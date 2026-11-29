@@ -82,10 +82,15 @@ export function useFileTreeOperations({
   const [newItemName, setNewItemName] = useState('');
   const [operationLoading, setOperationLoading] = useState(false);
   // Enter and the blur fallback both confirm create/rename; the request disables
-  // the inline input, which blurs it and arms the fallback while the first
-  // request is still in flight. State checks cannot see that from stale
-  // closures, so the guard has to be a ref.
+  // the inline input, which blurs it and arms the 100ms fallback. State checks
+  // cannot see that from stale closures, so two refs guard it: the in-flight
+  // flag covers a second confirm while the first request is still running, and
+  // the session marker covers a fallback firing after the request finished —
+  // on a fast network it would re-confirm the already-renamed old path and the
+  // server answers 404 (409 for create). The stale closure reads the live
+  // session from the ref; handleStart*/handleCancel* keep it in sync.
   const confirmInFlightRef = useRef(false);
+  const editSessionRef = useRef<'rename' | 'create' | null>(null);
 
   // Validation
   const validateFilename = useCallback((name: string): string | null => {
@@ -106,18 +111,20 @@ export function useFileTreeOperations({
 
   // Rename operations
   const handleStartRename = useCallback((item: FileTreeNode) => {
+    editSessionRef.current = 'rename';
     setRenamingItem(item);
     setRenameValue(item.name);
     setIsCreating(false);
   }, []);
 
   const handleCancelRename = useCallback(() => {
+    editSessionRef.current = null;
     setRenamingItem(null);
     setRenameValue('');
   }, []);
 
   const handleConfirmRename = useCallback(async () => {
-    if (!renamingItem || !selectedProject || confirmInFlightRef.current) return;
+    if (!renamingItem || editSessionRef.current !== 'rename' || !selectedProject || confirmInFlightRef.current) return;
 
     const error = validateFilename(renameValue);
     if (error) {
@@ -196,6 +203,7 @@ export function useFileTreeOperations({
 
   // Create operations
   const handleStartCreate = useCallback((parentPath: string, type: 'file' | 'directory') => {
+    editSessionRef.current = 'create';
     setNewItemParent(parentPath || '');
     setNewItemType(type);
     setNewItemName(type === 'file' ? 'untitled.txt' : 'new-folder');
@@ -204,13 +212,14 @@ export function useFileTreeOperations({
   }, []);
 
   const handleCancelCreate = useCallback(() => {
+    editSessionRef.current = null;
     setIsCreating(false);
     setNewItemParent('');
     setNewItemName('');
   }, []);
 
   const handleConfirmCreate = useCallback(async () => {
-    if (!selectedProject || confirmInFlightRef.current) return;
+    if (editSessionRef.current !== 'create' || !selectedProject || confirmInFlightRef.current) return;
 
     const error = validateFilename(newItemName);
     if (error) {

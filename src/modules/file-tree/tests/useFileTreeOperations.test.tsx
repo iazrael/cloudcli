@@ -80,6 +80,49 @@ describe('useFileTreeOperations duplicate confirmation guard', () => {
     expect(showToast).toHaveBeenCalledWith('Renamed successfully', 'success');
   });
 
+  it('ignores the blur fallback when it fires after the rename request finished', async () => {
+    renameFile.mockResolvedValue(okResponse());
+    const showToast = vi.fn();
+    const { result } = renderHook(() =>
+      useFileTreeOperations({ selectedProject: project, onRefresh: vi.fn(), showToast }),
+    );
+
+    act(() => result.current.handleStartRename({ name: 'a.txt', type: 'file', path: '/proj/a.txt' }));
+    act(() => result.current.setRenameValue('b.txt'));
+
+    // The component arms the fallback with the closure it had at blur time, so
+    // on a fast network the fallback runs after the first request finished and
+    // re-cleared the in-flight guard — it must not rename the old path again.
+    const staleFallback = result.current.handleConfirmRename;
+    await act(async () => { await result.current.handleConfirmRename(); });
+
+    await act(async () => { await staleFallback(); });
+
+    expect(renameFile).toHaveBeenCalledTimes(1);
+    expect(showToast.mock.calls.filter(([message]) => String(message).includes('not found'))).toHaveLength(0);
+    expect(showToast).toHaveBeenCalledWith('Renamed successfully', 'success');
+  });
+
+  it('ignores the blur fallback when it fires after the create request finished', async () => {
+    createFile.mockResolvedValue(okResponse());
+    const showToast = vi.fn();
+    const { result } = renderHook(() =>
+      useFileTreeOperations({ selectedProject: project, onRefresh: vi.fn(), showToast }),
+    );
+
+    act(() => result.current.handleStartCreate('', 'directory'));
+    act(() => result.current.setNewItemName('raw'));
+
+    const staleFallback = result.current.handleConfirmCreate;
+    await act(async () => { await result.current.handleConfirmCreate(); });
+
+    await act(async () => { await staleFallback(); });
+
+    expect(createFile).toHaveBeenCalledTimes(1);
+    expect(showToast.mock.calls.filter(([message]) => String(message).includes('already exists'))).toHaveLength(0);
+    expect(showToast).toHaveBeenCalledWith('Folder created successfully', 'success');
+  });
+
   it('allows a second create after the first one finished', async () => {
     createFile.mockResolvedValue(okResponse());
     const { result } = renderHook(() =>
