@@ -194,3 +194,172 @@ test('quota command timeout leaves headroom for slow agy /usage runs', () => {
   // killed healthy calls and surfaced as an empty quota card in the UI.
   assert.ok(ANTIGRAVITY_QUOTA_COMMAND_TIMEOUT_MS >= 30_000);
 });
+
+/** Minimal groups payload so normalizeQuotaPayload reaches the reset parsing. */
+function buildUsageStdout(extra: Record<string, unknown>): string {
+  return JSON.stringify({
+    command: {
+      name: 'usage',
+      data: {
+        groups: [
+          {
+            name: 'Gemini Models',
+            buckets: [
+              {
+                id: 'gemini-weekly',
+                name: 'Weekly Limit Remaining',
+                window: 'weekly',
+                remaining_fraction: 0.5,
+                reset_time: '2026-12-03T09:25:32Z',
+              },
+            ],
+          },
+        ],
+        ...extra,
+      },
+    },
+  });
+}
+
+async function fetchQuotaWithStdout(stdout: string, now: number) {
+  resetAntigravityQuotaCache();
+  return fetchAntigravityQuota(
+    {},
+    {
+      resolveEnginePath: () => '/bin/agy',
+      runCommand: async () => ({ stdout, stderr: '' }),
+      now: () => now,
+    },
+  );
+}
+
+const BANKED_TEST_NOW = Date.parse('2026-11-29T00:00:00Z');
+
+test('fetchAntigravityQuota maps top-level banked_resets onto reset credits', async () => {
+  const stdout = buildUsageStdout({
+    banked_resets: [
+      {
+        reset_id: 'reset-1',
+        provider: 'Gemini Models',
+        expires_at: '2026-12-15T00:00:00Z',
+      },
+      {
+        reset_id: 'reset-2',
+        provider: 'Gemini Models',
+        expires_at: '2026-12-20T00:00:00Z',
+        is_claimed: true,
+      },
+      {
+        reset_id: 'reset-3',
+        provider: 'Gemini Models',
+        expires_at: '2026-11-01T00:00:00Z',
+      },
+    ],
+  });
+
+  const result = await fetchQuotaWithStdout(stdout, BANKED_TEST_NOW);
+  assert.ok(result?.resetCredits);
+  const { credits } = result.resetCredits;
+  assert.equal(credits.length, 3);
+
+  assert.deepEqual(credits[0], {
+    id: 'reset-1',
+    resetType: 'Gemini Models',
+    available: true,
+    expireTime: '2026-12-15T00:00:00.000Z',
+  });
+  // Already-claimed and expired cards stay listed but not spendable.
+  assert.equal(credits[1].available, false);
+  assert.equal(credits[2].available, false);
+});
+
+test('fetchAntigravityQuota falls back to the group name for group-scoped banked_resets', async () => {
+  const stdout = JSON.stringify({
+    command: {
+      name: 'usage',
+      data: {
+        groups: [
+          {
+            name: 'Claude and GPT models',
+            buckets: [
+              {
+                id: '3p-weekly',
+                name: 'Weekly Limit Remaining',
+                window: 'weekly',
+                remaining_fraction: 0.1,
+              },
+            ],
+            banked_resets: [{ reset_id: 'reset-3p' }],
+          },
+        ],
+      },
+    },
+  });
+
+  const result = await fetchQuotaWithStdout(stdout, BANKED_TEST_NOW);
+  assert.ok(result?.resetCredits);
+  assert.deepEqual(result.resetCredits.credits[0], {
+    id: 'reset-3p',
+    resetType: 'Claude and GPT models',
+    available: true,
+  });
+});
+
+test('fetchAntigravityQuota scans the printed /usage table when no structured resets exist', async () => {
+  const payload = JSON.parse(buildUsageStdout({})) as { response?: string };
+  payload.response = [
+    'Gemini Models\tWeekly Limit Remaining\t50%\t2026-12-03T09:25:32Z',
+    '2 banked Gemini Models available (expires Dec 3, 2026)',
+    '1 banked Claude and GPT models available (no expiration)',
+  ].join('\n');
+
+  const result = await fetchQuotaWithStdout(JSON.stringify(payload), BANKED_TEST_NOW);
+  assert.ok(result?.resetCredits);
+  const { credits } = result.resetCredits;
+  assert.equal(credits.length, 2);
+
+  // One `N banked` line is one card with N uses; the panel sums `remaining`.
+  assert.deepEqual(credits[0], {
+    id: 'banked-Gemini Models-0',
+    resetType: 'Gemini Models',
+    available: true,
+    remaining: 2,
+    expireTime: new Date(Date.parse('Dec 3, 2026')).toISOString(),
+  });
+  assert.equal(Date.parse(credits[0].expireTime ?? ''), Date.parse('Dec 3, 2026'));
+  assert.equal(credits[1].remaining, 1);
+  assert.equal(credits[1].expireTime, undefined);
+});
+
+test('fetchAntigravityQuota prefers structured banked_resets over the printed table', async () => {
+  const payload = JSON.parse(
+    buildUsageStdout({ banked_resets: [{ reset_id: 'reset-json', provider: 'Gemini Models' }] }),
+  ) as { response?: string };
+  payload.response = '2 banked Gemini Models available (expires Dec 3, 2026)';
+
+  const result = await fetchQuotaWithStdout(JSON.stringify(payload), BANKED_TEST_NOW);
+  assert.ok(result?.resetCredits);
+  assert.equal(result.resetCredits.credits.length, 1);
+  assert.equal(result.resetCredits.credits[0].id, 'reset-json');
+});
+
+test('fetchAntigravityQuota leaves resetCredits absent when agy reports no banked resets', async () => {
+  const result = await fetchQuotaWithStdout(mockAgyUsageOutput, BANKED_TEST_NOW);
+  assert.ok(result);
+  assert.equal(result.resetCredits, undefined);
+});
+
+test('fetchAntigravityQuota skips malformed banked reset entries without losing groups', async () => {
+  const stdout = buildUsageStdout({
+    banked_resets: ['junk', null, 42, { provider: 'Gemini Models', expires_at: 'not-a-date' }],
+  });
+
+  const result = await fetchQuotaWithStdout(stdout, BANKED_TEST_NOW);
+  assert.ok(result?.resetCredits);
+  const { credits } = result.resetCredits;
+  // Non-object entries are dropped; the unparsable expiry just yields none.
+  assert.equal(credits.length, 1);
+  assert.equal(credits[0].expireTime, undefined);
+  assert.equal(result.groups.length, 1);
+  assert.equal(result.groups[0].buckets.length, 1);
+});
