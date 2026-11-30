@@ -287,7 +287,10 @@ export function normalizedToChatMessages(
       // A launch acknowledgement names its task, so an `updated` event for a
       // task launched before this page loaded — which carries no tool-use id
       // and follows no `started` event here — still finds its call.
-      const launchedTaskId = (msg.toolUseResult as { taskId?: unknown } | undefined)?.taskId;
+      // A workflow's acknowledgement names it `taskId`, a backgrounded
+      // command's `backgroundTaskId`, a background agent's `agentId`.
+      const acknowledgement = msg.toolUseResult as { taskId?: unknown; backgroundTaskId?: unknown; agentId?: unknown } | undefined;
+      const launchedTaskId = acknowledgement?.taskId ?? acknowledgement?.backgroundTaskId ?? acknowledgement?.agentId;
       if (typeof launchedTaskId === 'string' && launchedTaskId) {
         toolUseIdByTaskId.set(launchedTaskId, msg.toolId);
       }

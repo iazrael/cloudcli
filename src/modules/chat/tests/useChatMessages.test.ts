@@ -298,6 +298,32 @@ test('an updated event finds a call launched before this page loaded through its
   assert.equal(row?.taskStatus?.status, 'stopped');
 });
 
+test('an updated event finds a backgrounded command through its backgroundTaskId acknowledgement', () => {
+  // TaskStop on a backgrounded Bash emits only `task_updated {killed}`; the
+  // command's acknowledgement names the task `backgroundTaskId`, not `taskId`.
+  const bashCall = message('bash-call', {
+    kind: 'tool_use',
+    toolId: 'toolu_bash_1',
+    toolName: 'Bash',
+    toolInput: { command: 'sleep 600', run_in_background: true },
+  });
+  const launchAck = message('bash-ack', {
+    kind: 'tool_result',
+    toolId: 'toolu_bash_1',
+    content: 'Command running in background with ID: ba9ijj5dd',
+    toolUseResult: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'ba9ijj5dd' },
+  });
+  const killed = message('task-updated', {
+    kind: 'task_status',
+    event: 'updated',
+    taskId: 'ba9ijj5dd',
+    status: 'stopped',
+  });
+
+  const [row] = normalizedToChatMessages([bashCall, launchAck, killed]);
+  assert.equal(row?.taskStatus?.status, 'stopped');
+});
+
 test('keeps the images of an assistant row that has no text', () => {
   const images = [{ path: `/api/assets/images/inline-${'a'.repeat(64)}.png`, name: 'a menu' }];
   const [row] = normalizedToChatMessages([message('generated', { content: '', images })]);
