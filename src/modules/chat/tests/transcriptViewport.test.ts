@@ -169,6 +169,33 @@ test('a scroll the user did not make never releases the bottom pin', () => {
   );
 });
 
+test('a scrollbar drag keeps attributing scrolls after its input window has expired', () => {
+  const { result, pane } = setup();
+  const nowSpy = vi.spyOn(performance, 'now');
+  try {
+    // The user grabs the scrollbar at t=10s and holds the thumb still: no
+    // scroll and no further input events arrive. The drag's first scroll then
+    // lands 600ms later — past the 500ms window — and must still unpin,
+    // because the held gesture is the user's.
+    nowSpy.mockReturnValue(10_000);
+    pane.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    nowSpy.mockReturnValue(10_600);
+    act(() => result.current.handleScroll(5000));
+    assert.equal(result.current.isUserScrolledUp, true, 'a held scrollbar drag is the user scrolling up');
+
+    // Releasing the pointer ends the gesture. Back at the bottom (distance 0
+    // pins from any scroll), a stale scroll past the window can no longer unpin.
+    pane.dispatchEvent(new Event('pointerup', { bubbles: true }));
+    act(() => result.current.handleScroll(9200));
+    assert.equal(result.current.isUserScrolledUp, false, 'back at the bottom pins again');
+    nowSpy.mockReturnValue(11_200);
+    act(() => result.current.handleScroll(5000));
+    assert.equal(result.current.isUserScrolledUp, false, 'after release, a scroll without input cannot unpin');
+  } finally {
+    nowSpy.mockRestore();
+  }
+});
+
 test('a search jump centers the row and releases the bottom pin', () => {
   const { result, virtualizer } = setup();
 

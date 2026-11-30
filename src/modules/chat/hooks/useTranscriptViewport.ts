@@ -89,12 +89,18 @@ export function useTranscriptViewport({
   const [isUserScrolledUp, setIsUserScrolledUp] = useState(false);
   const isPinnedRef = useRef(true);
 
-  // When the user last touched, wheeled, keyed or grabbed the scrollbar inside
-  // the pane. Only scrolls inside that window may release the bottom pin: a
-  // scroll event is delivered a frame after the scroll, and while a live
-  // session replays its turn rows land in between, so a stale event reads
-  // as "far from the bottom" without the user having moved at all.
+  // When the user last touched, wheeled or keyed inside the pane. Only scrolls
+  // inside that window may release the bottom pin: a scroll event is delivered
+  // a frame after the scroll, and while a live session replays its turn rows
+  // land in between, so a stale event reads as "far from the bottom" without
+  // the user having moved at all.
   const lastUserScrollInputAtRef = useRef(Number.NEGATIVE_INFINITY);
+
+  // True while a pointer that went down inside the pane is still held. A
+  // scrollbar drag keeps scrolling long after the input window would have
+  // expired, and its scroll events carry no input event that could renew the
+  // window — so for the whole gesture, every scroll is the user's.
+  const pointerDownInPaneRef = useRef(false);
 
   // virtua needs to know a commit prepends rather than appends, so it holds
   // the viewport against the end of the list instead of the start.
@@ -154,7 +160,8 @@ export function useTranscriptViewport({
 
     const distanceFromBottom = virtualizer.scrollSize - offset - virtualizer.viewportSize;
     const now = performance.now();
-    const userDriven = now - lastUserScrollInputAtRef.current <= USER_SCROLL_INTENT_MS;
+    const userDriven = pointerDownInPaneRef.current
+      || now - lastUserScrollInputAtRef.current <= USER_SCROLL_INTENT_MS;
     if (userDriven) lastUserScrollInputAtRef.current = now;
     // Reaching the bottom pins from any scroll; leaving it unpins only when
     // the user did the leaving.
@@ -172,20 +179,40 @@ export function useTranscriptViewport({
   // Record scroll input inside the pane. Listened on the document so a pane
   // that mounts after this hook (loading states) is still covered.
   useEffect(() => {
-    const markUserScrollInput = (event: Event) => {
+    const inPane = (event: Event) => {
       const pane = scrollRef.current;
-      if (!pane || !(event.target instanceof Node) || !pane.contains(event.target)) return;
+      return Boolean(pane && event.target instanceof Node && pane.contains(event.target));
+    };
+    const markUserScrollInput = (event: Event) => {
+      if (!inPane(event)) return;
       if (event instanceof KeyboardEvent && !SCROLL_KEYS.has(event.key)) return;
       lastUserScrollInputAtRef.current = performance.now();
     };
-    const types = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const;
+    const types = ['wheel', 'touchmove', 'keydown'] as const;
     for (const type of types) {
       document.addEventListener(type, markUserScrollInput, { capture: true, passive: true });
     }
+    // A scrollbar drag emits no input of its own after pointerdown — wheel and
+    // touchmove are silent while the thumb moves — so the held-pointer flag
+    // carries the attribution until release instead of the 500 ms window.
+    const beginPointerGesture = (event: Event) => {
+      if (!inPane(event)) return;
+      pointerDownInPaneRef.current = true;
+      lastUserScrollInputAtRef.current = performance.now();
+    };
+    const endPointerGesture = () => {
+      pointerDownInPaneRef.current = false;
+    };
+    document.addEventListener('pointerdown', beginPointerGesture, { capture: true, passive: true });
+    document.addEventListener('pointerup', endPointerGesture, { capture: true });
+    document.addEventListener('pointercancel', endPointerGesture, { capture: true });
     return () => {
       for (const type of types) {
         document.removeEventListener(type, markUserScrollInput, { capture: true });
       }
+      document.removeEventListener('pointerdown', beginPointerGesture, { capture: true });
+      document.removeEventListener('pointerup', endPointerGesture, { capture: true });
+      document.removeEventListener('pointercancel', endPointerGesture, { capture: true });
     };
   }, []);
 
