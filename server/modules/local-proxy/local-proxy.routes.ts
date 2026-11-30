@@ -245,17 +245,22 @@ export function createLocalProxyRouter(authenticate: RequestHandler): express.Ro
 }
 
 /**
- * Sends root-absolute asset requests made by a proxied page back into that
- * page's proxy prefix.
+ * Sends root-absolute requests made by a proxied page back into that page's
+ * proxy prefix.
  *
- * Used by the server entrypoint, mounted ahead of the static handlers: a page
- * served through the proxy still asks for `/assets/app.js` on the cloudcli
- * origin, where it would hit the SPA's own static files. The Referer names the
- * proxy prefix that page came from, which is enough to redirect the request to
- * the right local service.
+ * Used by the server entrypoint, mounted ahead of every route: a page served
+ * through the proxy still asks for `/assets/app.js` or its own `/api/login` on
+ * the cloudcli origin, where they would hit the SPA's static files or the
+ * app's own API. The Referer names the proxy prefix that page came from, which
+ * is enough to redirect the request to the right local service.
+ *
+ * Only a document under the proxy prefix sends such a Referer, so cloudcli's
+ * own pages are never redirected. A non-browser client can forge one, but that
+ * only reroutes its own request into the proxy, which still needs the proxy
+ * session cookie. Requests to the proxy itself are left alone.
  */
 export const localProxyAbsolutePathFallback: RequestHandler = (req, res, next) => {
-  if (req.path.startsWith('/api/')) {
+  if (req.path === '/api/local-proxy' || req.path.startsWith('/api/local-proxy/')) {
     next();
     return;
   }

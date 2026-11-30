@@ -397,11 +397,34 @@ test('leaves the app own requests alone', async () => {
     });
     assert.equal(appReferer.status, 200);
 
-    // API calls from a proxied page must not be bounced into the proxy.
-    const apiCall = await fetch(`${baseUrl}/api/user/me`, {
+    // The app's own API calls carry the app's page as Referer.
+    const appApi = await fetch(`${baseUrl}/api/user/me`, {
       redirect: 'manual',
-      headers: { referer: `${baseUrl}/api/local-proxy/p/4174/report.html` },
+      headers: { referer: `${baseUrl}/session/abc` },
     });
-    assert.equal(apiCall.status, 200);
+    assert.equal(appApi.status, 200);
+
+    // Requests into the proxy itself are the proxy's business.
+    for (const path of ['/api/local-proxy/tickets', '/api/local-proxy/p/4174/next.html']) {
+      const proxied = await fetch(`${baseUrl}${path}`, {
+        redirect: 'manual',
+        headers: { referer: `${baseUrl}/api/local-proxy/p/4174/report.html` },
+      });
+      assert.equal(proxied.status, 200, path);
+    }
+  });
+});
+
+test('sends a proxied page own /api calls to its local service, not to cloudcli', async () => {
+  await withAbsolutePathFallback(async (baseUrl) => {
+    const referer = `${baseUrl}/api/local-proxy/p/4174/index.html`;
+
+    const read = await fetch(`${baseUrl}/api/users?page=2`, { redirect: 'manual', headers: { referer } });
+    assert.equal(read.status, 302);
+    assert.equal(read.headers.get('location'), '/api/local-proxy/p/4174/api/users?page=2');
+
+    const write = await fetch(`${baseUrl}/api/login`, { method: 'POST', redirect: 'manual', headers: { referer }, body: '{}' });
+    assert.equal(write.status, 307);
+    assert.equal(write.headers.get('location'), '/api/local-proxy/p/4174/api/login');
   });
 });
