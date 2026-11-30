@@ -39,6 +39,7 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
     supportsFiles: true,
     supportsAbort: true,
     supportsSteering: true,
+    supportsContextClearing: true,
     supportsSideQuestions: true,
     supportsPermissionRequests: true,
     supportsTokenUsage: true,
@@ -65,6 +66,7 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
     supportsFiles: true,
     supportsAbort: true,
     supportsSteering: false,
+    supportsContextClearing: false,
     supportsSideQuestions: false,
     supportsPermissionRequests: false,
     supportsTokenUsage: false,
@@ -91,6 +93,7 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
     supportsFiles: true,
     supportsAbort: true,
     supportsSteering: false,
+    supportsContextClearing: false,
     supportsSideQuestions: true,
     // `app-server` asks for sandbox escalations as JSON-RPC requests and
     // blocks the turn until one is answered, so they reach the same approval
@@ -122,6 +125,7 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
     supportsFiles: true,
     supportsAbort: true,
     supportsSteering: false,
+    supportsContextClearing: false,
     // The runtime answers on an ephemeral, read-only fork of the session
     // (opencode-side-question.ts), taken back off disk once it is done.
     supportsSideQuestions: true,
@@ -156,6 +160,7 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
     supportsFiles: true,
     supportsAbort: true,
     supportsSteering: false,
+    supportsContextClearing: false,
     supportsSideQuestions: false,
     // The zcode runtime carries the engine permission bridge (interaction/
     // requestPermission → chat cards), so its runtime.permissions facet is
@@ -188,6 +193,7 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
     supportsFiles: true,
     supportsAbort: true,
     supportsSteering: false,
+    supportsContextClearing: false,
     supportsSideQuestions: false,
     // ACP runtime bridges session/request_permission onto the pending-card
     // gateway (the print path still cannot ask); the facet is live behind the

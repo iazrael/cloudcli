@@ -52,6 +52,8 @@ export type MessageFieldsByKind = {
     content?: string;
     displayText?: string;
     transcriptAnchorId?: string;
+    /** Marks the divider row where a context clear happened (upstream #1787). */
+    contextCleared?: boolean;
     providerRowKey?: string;
     contentCompleteness?: 'complete' | 'truncated';
     images?: NormalizedMessage['images'];

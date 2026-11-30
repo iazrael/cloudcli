@@ -595,12 +595,17 @@ async function dispatchRun(
 
   // Record what this turn runs with so reopening the session later restores the
   // same model and reasoning effort, and so the resume path has a
-  // session-scoped model answer to use.
+  // session-scoped model answer to use. The permission mode joins them
+  // (ported from upstream v1.37.11 #1850 server half): reopening the session
+  // restores the mode the conversation actually ran with.
   if (typeof clientOptions.model === 'string' && clientOptions.model.trim()) {
     providerModelsService.setSessionModel(provider, sessionId, clientOptions.model);
   }
   if (typeof clientOptions.effort === 'string' && clientOptions.effort.trim()) {
     providerModelsService.setSessionEffort(provider, sessionId, clientOptions.effort);
+  }
+  if (typeof clientOptions.permissionMode === 'string' && clientOptions.permissionMode.trim()) {
+    sessionsDb.setSessionPermissionMode(sessionId, clientOptions.permissionMode);
   }
 
   const attachmentCandidates = [

@@ -1,6 +1,6 @@
 import { getConnection } from '@/modules/database/connection.js';
 import { projectsDb } from '@/modules/database/repositories/projects.db.js';
-import type { SessionForkAncestor, SessionWorktreeInfo } from '@/shared/types.js';
+import type { ClearedContextSegment, SessionForkAncestor, SessionWorktreeInfo } from '@/shared/types.js';
 import { isDefaultProjectDisplayName, normalizeProjectPath } from '@/shared/utils.js';
 
 type SessionRow = {
@@ -16,6 +16,8 @@ type SessionRow = {
   model: string | null;
   /** Reasoning effort this session runs with; NULL until the app records one for it. */
   effort: string | null;
+  /** Permission mode this session runs with; NULL until the app records one. */
+  permission_mode: string | null;
   /** The app session this one was branched from; NULL unless it is a fork. */
   forked_from_session_id: string | null;
   /** Git worktree the session runs in; NULL for main-checkout sessions. */
@@ -35,7 +37,7 @@ type RecentSessionsPage = {
 };
 
 const SESSION_ROW_COLUMNS =
-  'session_id, provider, provider_session_id, project_path, jsonl_path, custom_name, name_locked, model, effort, forked_from_session_id, worktree_path, worktree_branch, isArchived, isPinned, created_at, updated_at';
+  'session_id, provider, provider_session_id, project_path, jsonl_path, custom_name, name_locked, model, effort, permission_mode, forked_from_session_id, worktree_path, worktree_branch, isArchived, isPinned, created_at, updated_at';
 
 /**
  * Archives the project row a session just moved away from, but only when it
@@ -282,6 +284,7 @@ export const sessionsDb = {
     forkedFromSessionId: string;
     model: string | null;
     effort: string | null;
+    permissionMode?: string | null;
   }): string {
     const db = getConnection();
     const normalizedProjectPath = normalizeProjectPathForProvider(input.provider, input.projectPath);
@@ -295,8 +298,8 @@ export const sessionsDb = {
       db.prepare('DELETE FROM sessions WHERE session_id = ? AND session_id <> ?')
         .run(input.providerSessionId, input.sessionId);
       db.prepare(
-        `INSERT INTO sessions (session_id, provider, provider_session_id, custom_name, name_locked, project_path, jsonl_path, model, effort, forked_from_session_id, isArchived, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+        `INSERT INTO sessions (session_id, provider, provider_session_id, custom_name, name_locked, project_path, jsonl_path, model, effort, permission_mode, forked_from_session_id, isArchived, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
       ).run(
         input.sessionId,
         input.provider,
@@ -307,6 +310,7 @@ export const sessionsDb = {
         input.jsonlPath,
         input.model,
         input.effort,
+        input.permissionMode ?? null,
         input.forkedFromSessionId,
       );
     })();
@@ -461,6 +465,61 @@ export const sessionsDb = {
   },
 
   /**
+   * Clears a session's context: retires its provider session as an earlier
+   * part of the conversation and detaches the session, so the next run starts
+   * a new provider session that knows nothing of what came before.
+   *
+   * One transaction, so the session is never seen detached from a transcript
+   * that is not yet recorded as its history — a reader in between would show
+   * an empty conversation, and the indexer would take the transcript for a
+   * session of its own. Returns false, changing nothing, when the session has
+   * no provider session to retire.
+   */
+  clearProviderSessionContext(sessionId: string): boolean {
+    const db = getConnection();
+
+    return db.transaction(() => {
+      const session = db
+        .prepare('SELECT provider, provider_session_id, jsonl_path FROM sessions WHERE session_id = ?')
+        .get(sessionId) as Pick<SessionRow, 'provider' | 'provider_session_id' | 'jsonl_path'> | undefined;
+      if (!session?.provider_session_id) {
+        return false;
+      }
+
+      sessionsDb.markProviderSessionSuperseded({
+        providerSessionId: session.provider_session_id,
+        provider: session.provider,
+        sessionId,
+        jsonlPath: session.jsonl_path,
+        reason: 'context_cleared',
+      });
+      sessionsDb.detachProviderSession(sessionId);
+      return true;
+    })();
+  },
+
+  /**
+   * The provider sessions a session's context was cleared off, oldest first:
+   * the earlier parts of its conversation, in the order they happened.
+   */
+  getClearedContextSegments(sessionId: string): ClearedContextSegment[] {
+    const db = getConnection();
+    const rows = db
+      .prepare(
+        `SELECT provider_session_id, jsonl_path, created_at FROM superseded_provider_sessions
+         WHERE session_id = ? AND reason = 'context_cleared'
+         ORDER BY created_at ASC, rowid ASC`
+      )
+      .all(sessionId) as Array<{ provider_session_id: string; jsonl_path: string | null; created_at: string }>;
+
+    return rows.map((row) => ({
+      providerSessionId: row.provider_session_id,
+      jsonlPath: row.jsonl_path,
+      clearedAt: normalizeTimestamp(row.created_at) ?? row.created_at,
+    }));
+  },
+
+  /**
    * Records that a session has left a provider session behind for good.
    *
    * The transcript stays on disk, which is deliberate — the abandoned attempt
@@ -473,16 +532,36 @@ export const sessionsDb = {
     provider: string;
     sessionId: string;
     jsonlPath: string | null;
+    /** Defaults to 'edit': a discarded version, never read back as history. */
+    reason?: 'edit' | 'context_cleared';
   }): void {
     const db = getConnection();
     db.prepare(
-      `INSERT INTO superseded_provider_sessions (provider_session_id, provider, session_id, jsonl_path)
-       VALUES (?, ?, ?, ?)
+      `INSERT INTO superseded_provider_sessions (provider_session_id, provider, session_id, jsonl_path, reason)
+       VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(provider_session_id, provider) DO UPDATE SET
          session_id = excluded.session_id,
          jsonl_path = excluded.jsonl_path,
+         reason = excluded.reason,
          created_at = CURRENT_TIMESTAMP`
-    ).run(input.providerSessionId, input.provider, input.sessionId, input.jsonlPath);
+    ).run(input.providerSessionId, input.provider, input.sessionId, input.jsonlPath, input.reason ?? 'edit');
+  },
+
+  /**
+   * Fills in the transcript path of a provider session a session has left,
+   * when it was left before the indexer had seen its file.
+   *
+   * A session can be cleared seconds after its first turn, while its row
+   * still has no \`jsonl_path\`; the record of what it left behind then has
+   * none either, and that path is the only way the earlier conversation is
+   * read back and, later, deleted from disk. A path already recorded is kept.
+   */
+  recordSupersededTranscriptPath(providerSessionId: string, provider: string, jsonlPath: string): void {
+    const db = getConnection();
+    db.prepare(
+      `UPDATE superseded_provider_sessions SET jsonl_path = ?
+       WHERE provider_session_id = ? AND provider = ? AND jsonl_path IS NULL`
+    ).run(jsonlPath, providerSessionId, provider);
   },
 
   isProviderSessionSuperseded(providerSessionId: string, provider: string): boolean {
@@ -558,6 +637,42 @@ export const sessionsDb = {
        SET effort = ?
        WHERE session_id = ?`
     ).run(effort, sessionId);
+  },
+
+  /** Records the permission mode one session runs with, like `setSessionEffort`. */
+  setSessionPermissionMode(sessionId: string, permissionMode: string): void {
+    const db = getConnection();
+    db.prepare(
+      `UPDATE sessions
+       SET permission_mode = ?
+       WHERE session_id = ?`
+    ).run(permissionMode, sessionId);
+  },
+
+  /**
+   * The selection of the provider's most recently active session in a project,
+   * which a new chat in that project starts from.
+   */
+  getLatestProjectSelection(
+    projectPath: string,
+    provider: string,
+  ): Pick<SessionRow, 'model' | 'effort' | 'permission_mode'> | null {
+    const db = getConnection();
+    const row = db
+      .prepare(
+        `SELECT model, effort, permission_mode
+         FROM sessions
+         WHERE project_path = ?
+           AND provider = ?
+           AND isArchived = 0
+           AND (model IS NOT NULL OR permission_mode IS NOT NULL)
+         ORDER BY julianday(COALESCE(updated_at, created_at)) DESC, session_id DESC
+         LIMIT 1`
+      )
+      .get(normalizeProjectPath(projectPath), provider) as
+      Pick<SessionRow, 'model' | 'effort' | 'permission_mode'> | undefined;
+
+    return row ?? null;
   },
 
   /**

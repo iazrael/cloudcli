@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import {
@@ -439,6 +439,25 @@ export async function readJsonlIncrementally<TAccumulator>(
 export const IS_PLATFORM = process.env.VITE_IS_PLATFORM === 'true';
 
 // ---------------------------
+//----------------- SECRET COMPARISON UTILITIES ------------
+/**
+ * Compares a caller-supplied credential against the expected secret in
+ * constant time. Both values are hashed first so neither the content nor the
+ * length of the secret leaks through response timing. A non-string candidate
+ * (a missing header, or a repeated query parameter parsed as an array) never
+ * matches. The Auth module uses it for the global `API_KEY`, and Browser Use
+ * for its MCP bridge token.
+ */
+export function secretsMatch(candidate: unknown, expected: string): boolean {
+  if (typeof candidate !== 'string') {
+    return false;
+  }
+  const candidateDigest = createHash('sha256').update(candidate).digest();
+  const expectedDigest = createHash('sha256').update(expected).digest();
+  return timingSafeEqual(candidateDigest, expectedDigest);
+}
+
+// ---------------------------
 //----------------- NORMALIZED MESSAGE HELPER INPUT TYPES ------------
 /**
  * Input payload accepted by `createNormalizedMessage`.
@@ -684,35 +703,6 @@ const READ_ONLY_ROOTS = [...new Set([
  * its own, so one that does not exist on this machine — `/tmp` on Windows — is
  * skipped and the roots after it are still checked.
  */
-/**
- * One CLI's `--version` answer, for the Settings page's CLI-version card and
- * its updater. `version` is null when the command did not exit 0 or printed
- * nothing that looks like a release version.
- */
-export function parseCliVersion(output: string): string | null {
-  const match = output.match(/(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)/);
-  return match ? match[1] : null;
-}
-
-export function probeCliVersion(command: string, args: string[] = ['--version']): CliVersionProbe {
-  const result = spawn.sync(command, args, {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-    timeout: 5000,
-    windowsHide: true,
-  });
-
-  if (result.error) {
-    const timedOut = (result.error as NodeJS.ErrnoException).code === 'ETIMEDOUT';
-    return { installed: timedOut, exitCode: null, version: null };
-  }
-
-  return {
-    installed: true,
-    exitCode: result.status,
-    version: result.status === 0 ? parseCliVersion(String(result.stdout ?? '')) : null,
-  };
-}
 
 /**
  * Checks whether a normalized absolute path is the root itself or a descendant
@@ -1489,6 +1479,7 @@ export function buildDefaultProviderCurrentActiveModel(
 ): ProviderCurrentActiveModel {
   return {
     model: models.DEFAULT,
+    isFallback: true,
   };
 }
 
@@ -2567,6 +2558,168 @@ export const terminalTextStyles = {
   dim: (text: string): string =>
     `${ANSI_TERMINAL_STYLES.dim}${text}${ANSI_TERMINAL_STYLES.reset}`,
 };
+
+// ---------------------------
+// ---------------------------
+//----------------- JSONC UTILITIES ------------
+/**
+ * Removes JSONC comments (`//` line and `/*` block comments) without touching comment-like
+ * text inside string literals, so the result can go to `JSON.parse` once
+ * trailing commas are gone too (`stripTrailingCommas`).
+ *
+ * Used by the OpenCode provider, whose config files and inline
+ * `OPENCODE_CONFIG_CONTENT` are JSONC: its MCP config reader and its runtime.
+ */
+export function stripJsonComments(content: string): string {
+  let output = '';
+  let inString = false;
+  let quote = '';
+  let escaped = false;
+
+  for (let index = 0; index < content.length; index += 1) {
+    const char = content[index];
+    const next = content[index + 1];
+
+    if (inString) {
+      output += char;
+      if (escaped) {
+        escaped = false;
+      } else if (char === '\\') {
+        escaped = true;
+      } else if (char === quote) {
+        inString = false;
+        quote = '';
+      }
+      continue;
+    }
+
+    if (char === '"' || char === '\'') {
+      inString = true;
+      quote = char;
+      output += char;
+      continue;
+    }
+
+    if (char === '/' && next === '/') {
+      while (index < content.length && content[index] !== '\n') {
+        index += 1;
+      }
+      output += '\n';
+      continue;
+    }
+
+    if (char === '/' && next === '*') {
+      index += 2;
+      while (index < content.length && !(content[index] === '*' && content[index + 1] === '/')) {
+        index += 1;
+      }
+      index += 1;
+      continue;
+    }
+
+    output += char;
+  }
+
+  return output;
+}
+
+/**
+ * Removes the trailing commas JSONC allows before a closing `}` or `]`. Run it
+ * after `stripJsonComments`; like that helper it is used by the OpenCode
+ * provider's MCP config reader and runtime.
+ */
+export function stripTrailingCommas(content: string): string {
+  return content.replace(/,\s*([}\]])/g, '$1');
+}
+
+
+//----------------- CLI VERSION PROBE UTILITIES ------------
+/**
+ * Pulls the version number out of what a CLI prints for `--version`.
+ *
+ * Each provider CLI wraps it differently: `2.1.295 (Claude Code)`,
+ * `codex-cli 0.156.1`, a bare `1.18.25` from OpenCode, and the date-based
+ * `2026.07.20-8cc9c0b` from cursor-agent. This returns the first
+ * `major.minor.patch` token with any `-prerelease` or `+build` suffix, or null
+ * when the text has none.
+ */
+function parseCliVersion(output: string): string | null {
+  const match = stripAnsiSequences(output).match(/\d+\.\d+\.\d+(?:[-+][0-9A-Za-z][0-9A-Za-z.+-]*)?/);
+  return match ? match[0] : null;
+}
+
+/**
+ * Runs `<command> --version` and reports whether the CLI is there and which
+ * version it is.
+ *
+ * cross-spawn's sync form does not throw for a command it cannot start; it
+ * returns `{ error }` (ENOENT, EACCES, ...). Checks that only caught
+ * exceptions therefore reported a missing CLI as installed. Any such error now
+ * means "not installed", except ETIMEDOUT: that `--version` did start and was
+ * only slow, so the CLI counts as installed with an unknown version.
+ *
+ * Synchronous on purpose: provider status checks already ran `--version` this
+ * way, and the 5 s timeout bounds the wait. Used by every provider's auth
+ * status (`installed` and `installedVersion`) and by the providers module's
+ * CLI update service (the version before and after an update).
+ */
+export function probeCliVersion(command: string, args: string[] = ['--version']): CliVersionProbe {
+  const result = spawn.sync(command, args, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    timeout: 5000,
+    windowsHide: true,
+  });
+
+  if (result.error) {
+    const timedOut = (result.error as NodeJS.ErrnoException).code === 'ETIMEDOUT';
+    return { installed: timedOut, exitCode: null, version: null };
+  }
+
+  return {
+    installed: true,
+    exitCode: result.status,
+    version: result.status === 0 ? parseCliVersion(String(result.stdout ?? '')) : null,
+  };
+}
+
+const RELEASE_VERSION_PATTERN = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+/**
+ * Whether `version` is a whole `major.minor.patch` release, with an optional
+ * `-prerelease` and `+build`. Used by the providers module's CLI update
+ * service to drop a registry answer it could not compare.
+ */
+export function isReleaseVersion(version: string): boolean {
+  return RELEASE_VERSION_PATTERN.test(version);
+}
+
+/**
+ * Whether `candidate` is a later release than `current`. Both are
+ * `major.minor.patch` with an optional prerelease; a release outranks its own
+ * prereleases. Anything else (a date-based or unparsable version) compares as
+ * not newer, so callers never act on a guess.
+ *
+ * Used by the providers module's CLI update service (whether npm has a newer
+ * release) and its Codex CLI resolver (whether CloudCLI's bundled Codex is
+ * newer than the user's own install).
+ */
+export function isNewerVersion(candidate: string, current: string): boolean {
+  const next = RELEASE_VERSION_PATTERN.exec(candidate);
+  const installed = RELEASE_VERSION_PATTERN.exec(current);
+  if (!next || !installed) {
+    return false;
+  }
+
+  for (let index = 1; index <= 3; index += 1) {
+    const difference = Number(next[index]) - Number(installed[index]);
+    if (difference !== 0) {
+      return difference > 0;
+    }
+  }
+
+  return !next[4] && Boolean(installed[4]);
+}
 
 // ---------------------------
 //----------------- RUNTIME PATH RESOLUTION UTILITIES ------------

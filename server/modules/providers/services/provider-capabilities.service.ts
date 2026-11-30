@@ -53,6 +53,9 @@ function deriveCapabilities(providerId: LLMProvider, provider: {
     supportsEffort: catalog.supportsEffort,
     effortLevels: [...catalog.effortLevels],
     supportsSteering: typeof provider.runtime?.steer === 'function',
+    // Upstream #1787: clearing context needs a history reader that can read a
+    // transcript the session row no longer points at; today only claude does.
+    supportsContextClearing: providerId === 'claude',
     supportsSideQuestions: typeof provider.runtime?.askSideQuestion === 'function',
     supportsMessageEditing: typeof provider.sessions?.resolveEditAnchor === 'function',
     supportsSessionForking: provider.fork !== undefined,

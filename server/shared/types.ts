@@ -386,10 +386,14 @@ export type CustomProviderModelInput = {
  * `resolveSessionModel` surface a variant the app never persisted — the case
  * for sessions created through the Agent API or a provider CLI — instead of
  * making the composer fall back to the browser's per-provider preference.
+ * `isFallback` (upstream #1813) marks that the value is the catalog default,
+ * so a session really running on the default can be told apart from a lookup
+ * that found nothing.
  */
 export type ProviderCurrentActiveModel = {
   model: string;
   effort?: string | null;
+  isFallback?: boolean;
 };
 
 /**
@@ -445,6 +449,21 @@ export type ProviderSessionModel = {
  * the conversation's transcript moves to a new file while the app session id
  * must stay the same.
  */
+/**
+ * One earlier part of a conversation whose context was cleared, shared by the
+ * database module (which records it) and the providers module (which reads it
+ * back as history). Ported from upstream v1.37.11 (#1787).
+ * `providerSessionId` and `jsonlPath` address the provider transcript the
+ * session ran on before the clear; `jsonlPath` is null when the provider keeps
+ * no per-session file. `clearedAt` is an ISO timestamp and is where the
+ * "context cleared" marker sits in the stitched history.
+ */
+export type ClearedContextSegment = {
+  providerSessionId: string;
+  jsonlPath: string | null;
+  clearedAt: string;
+};
+
 export type ProviderSessionIdReplacement = {
   /**
    * Transcript the replacement session writes. Null when the superseded
@@ -452,6 +471,8 @@ export type ProviderSessionIdReplacement = {
    * watcher fills it in once the new file appears.
    */
   transcriptPath: string | null;
+  /** Set by the server on the row marking where the session's context was cleared (upstream #1787). */
+  contextCleared?: boolean;
 };
 
 /**
@@ -634,12 +655,18 @@ export type ProviderRunFunction = (
  * must use it — never the app-facing session id they were called with — when
  * matching transcript rows on disk, because app-created sessions use an
  * app-allocated id that the provider has never seen.
+ *
+ * `transcriptPath` reads that transcript file instead of the one the session
+ * row points at. It is how an earlier part of a conversation — one its context
+ * was cleared off — is read back, and must be paired with that part's own
+ * `providerSessionId`. Only readers that parse a per-session file honour it.
  */
 export type FetchHistoryOptions = {
   projectPath?: string;
   limit?: number | null;
   offset?: number;
   providerSessionId?: string;
+  transcriptPath?: string;
 };
 
 /**

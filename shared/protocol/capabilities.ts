@@ -85,7 +85,10 @@ export type ProviderCapabilities = {
    * model reads at its next tool-call boundary without the turn stopping.
    * Requires a runtime that keeps its CLI's input open during a turn.
    */
-  supportsSteering: boolean;
+      supportsSteering: boolean;
+    /** Whether a session's context can be cleared (upstream #1787): the next message
+     * starts a fresh provider session while the earlier conversation stays readable. */
+    supportsContextClearing: boolean;
   /**
    * Whether a question can be asked on the side while a session is active
    * (`chat.side_question`, upstream #1673), answered by a read-only fork of

@@ -451,6 +451,8 @@ export type NormalizedMessage = {
    * text similarity.
    */
   contentCompleteness?: 'complete' | 'truncated';
+  /** Set by the server on the row marking where the session's context was cleared (upstream #1787). */
+  contextCleared?: boolean;
   sessionId: string;
   timestamp: string;
   provider: LLMProvider;

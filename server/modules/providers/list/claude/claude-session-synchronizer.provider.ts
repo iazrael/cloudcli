@@ -186,6 +186,10 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
     // was itself discovered from disk (whose app id is its old provider id) it
     // would hand the row back to that transcript after a full rescan.
     if (sessionsDb.isProviderSessionSuperseded(parsed.sessionId, this.provider)) {
+      // Cleared or edited away before this file was ever indexed: its path is
+      // not on record yet, and the history reader needs it to show that part
+      // (ported from upstream v1.37.11 #1787).
+      sessionsDb.recordSupersededTranscriptPath(parsed.sessionId, this.provider, filePath);
       return null;
     }
 

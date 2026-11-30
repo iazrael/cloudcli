@@ -87,6 +87,7 @@ const NORMALIZED_MESSAGE_KEYS = [
   'text',
   'timestamp',
   'tokenBudget',
+  'contextCleared',
   'tokens',
   'toolId',
   'toolInput',

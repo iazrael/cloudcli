@@ -22,7 +22,9 @@
     "copied": "Message copied",
     "selectFormat": "Select copy format",
     "copyAsMarkdown": "Copy as markdown",
-    "copyAsText": "Copy as text"
+    "copyAsText": "Copy as text",
+    "markdownShort": "MD",
+    "textShort": "TXT"
   },
   "messageTypes": {
     "user": "U",
@@ -198,6 +200,13 @@
       "clearFailed": "Unable to cancel the queued message. Please try again later.",
       "confirmDelivery": "No server confirmation was received. Check both the queue and conversation history after refreshing before trying again.",
       "permission": "Whole queued message: {{mode}}. New additions apply the latest settings."
+    },
+    "attachmentRejected": {
+      "title_one": "Couldn't attach {{count}} file",
+      "title_other": "Couldn't attach {{count}} files",
+      "tooLarge": "is larger than {{maxSize}} MB",
+      "tooMany": "is over the {{maxCount}}-file limit",
+      "dismiss": "Dismiss"
     }
   },
   "composer": {
@@ -225,7 +234,16 @@
       "hintContinueShort": "Send anytime"
     },
     "permissionCycleHint": "Press Tab in the message box to switch modes",
-    "permissionTriggerLabel": "{{mode}}: {{heading}}"
+    "permissionTriggerLabel": "{{mode}}: {{heading}}",
+    "commands": {
+      "help": "Show help documentation for Claude Code",
+      "models": "View available models for the current provider",
+      "clear": "Clear this session's context and keep its history",
+      "cost": "Display token usage information",
+      "memory": "Open CLAUDE.md memory file for editing",
+      "config": "Open settings and configuration",
+      "status": "Show system status and version information"
+    }
   },
   "providerSelection": {
     "title": "Choose Your AI Assistant",
@@ -533,7 +551,13 @@
     "tokensLabel_one": "token",
     "tokensLabel_other": "tokens",
     "escClosesModal": "Esc closes the modal.",
-    "close": "Close"
+    "close": "Close",
+    "contextCleared": "Context cleared",
+    "clearContext": "Clear context",
+    "clearContextConfirm": "Clear this session's context? The conversation stays here, but the next message starts fresh.",
+    "clearContextEmpty": "The context is already clear.",
+    "clearContextFailed": "Could not clear the context: {{message}}",
+    "clearContextUnsupported": "Clearing context is not available for this provider."
   },
   "localProxy": {
     "linkHint": "This address only exists on the server; CloudCLI opens it through its local proxy.",

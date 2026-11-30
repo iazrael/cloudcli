@@ -1,6 +1,7 @@
 import express from 'express';
 import multer from 'multer';
 
+import { createAssetUploadMiddleware } from '@/modules/assets/upload.middleware.js';
 import {
   buildStoredAttachmentRecords,
   createAttachmentUploadStorage,
