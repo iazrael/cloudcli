@@ -77,7 +77,9 @@ function buildForwardedHeaders(req: Request, port: number): Record<string, strin
 export function createLocalProxyRouter(authenticate: RequestHandler): express.Router {
   const router = express.Router();
 
-  router.post('/tickets', authenticate, (req: Request, res: Response) => {
+  // The body parser lives on this route (not the router): #1805 parses bodies
+  // after auth, and the forward-only paths below carry no body.
+  router.post('/tickets', authenticate, express.json({ limit: '1mb' }), (req: Request, res: Response) => {
     const url = (req.body as { url?: unknown } | undefined)?.url;
     if (typeof url !== 'string' || !url.trim()) {
       throw new AppError('A target url is required.', {

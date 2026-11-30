@@ -124,12 +124,13 @@ test('Agent route passes an allowed permissionMode to the Claude runtime', async
   }
 });
 
-test('Agent route enforces an explicitly requested Claude mode and flags it for the runtime', async () => {
+test('Agent route forwards an explicitly requested Claude mode, even \'default\'', async () => {
+  // The fork's runtime pins any chat 'default' to the SDK default itself, so
+  // the route only needs to carry the mode through (no enforce flag).
   const explicit = await startClaudeRunWith({ permissionMode: 'default' });
   assert.equal(explicit.permissionMode, 'default');
-  assert.equal(explicit.enforcePermissionMode, true);
   const implicit = await startClaudeRunWith({});
-  assert.equal(implicit.enforcePermissionMode, false);
+  assert.equal(implicit.permissionMode, 'bypassPermissions');
 });
 
 test('Agent route rejects modes a provider cannot honour', async () => {

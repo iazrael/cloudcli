@@ -605,7 +605,7 @@ async function dispatchRun(
     providerModelsService.setSessionEffort(provider, sessionId, clientOptions.effort);
   }
   if (typeof clientOptions.permissionMode === 'string' && clientOptions.permissionMode.trim()) {
-    sessionsDb.setSessionPermissionMode(sessionId, clientOptions.permissionMode);
+    sessionsDb.setSessionPermissionMode(sessionId, clientOptions.permissionMode.trim());
   }
 
   const attachmentCandidates = [
