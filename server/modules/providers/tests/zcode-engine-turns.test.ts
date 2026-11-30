@@ -20,6 +20,11 @@ import { SESSION_LOST_METHOD } from '../list/zcode/zcode-codec.js';
 
 const SESSION = 'sess_engine_turn_1';
 
+// The registry sweeps turns whose last event is older than two hours of real
+// time, so fixtures are stamped relative to now — a fixed date would make the
+// whole file go red a couple of hours after it was written.
+const minutesAgo = (minutes: number): string => new Date(Date.now() - minutes * 60_000).toISOString();
+
 const sessionEvent = (
   type: string,
   options: { turnId?: string; timestamp?: string; payload?: Record<string, unknown> } = {},
@@ -40,44 +45,48 @@ const sessionEvent = (
 test('a turn the engine starts on its own is listed with its own start time', () => {
   clearZCodeEngineTurns();
 
+  const startedAt = Date.now() - 5 * 60_000;
   observeZCodeEngineTurn(sessionEvent('turn.started', {
     turnId: 'turn_1',
-    timestamp: new Date('2026-11-23T14:22:09.000Z').toISOString(),
+    timestamp: new Date(startedAt).toISOString(),
     payload: { backgroundSource: 'subagent', turnNumber: 4 },
   }));
 
   assert.deepEqual(listZCodeEngineTurns(), [{
     engineSessionId: SESSION,
-    startedAt: Date.parse('2026-11-23T14:22:09.000Z'),
+    startedAt,
   }]);
 });
 
 test('the turn disappears from the list once the engine reports its terminal event', () => {
   clearZCodeEngineTurns();
-  observeZCodeEngineTurn(sessionEvent('turn.started', { turnId: 'turn_1' }));
+  observeZCodeEngineTurn(sessionEvent('turn.started', { turnId: 'turn_1', timestamp: minutesAgo(1) }));
+  assert.equal(listZCodeEngineTurns().length, 1);
 
   observeZCodeEngineTurn(sessionEvent('turn.completed', { turnId: 'turn_1' }));
   assert.deepEqual(listZCodeEngineTurns(), []);
 
-  observeZCodeEngineTurn(sessionEvent('turn.started', { turnId: 'turn_2' }));
+  observeZCodeEngineTurn(sessionEvent('turn.started', { turnId: 'turn_2', timestamp: minutesAgo(1) }));
+  assert.equal(listZCodeEngineTurns().length, 1);
   observeZCodeEngineTurn(sessionEvent('turn.failed', { turnId: 'turn_2' }));
   assert.deepEqual(listZCodeEngineTurns(), []);
 });
 
 test('a repeated turn.started for the same turn keeps the original clock', () => {
   clearZCodeEngineTurns();
+  const original = Date.now() - 10 * 60_000;
   observeZCodeEngineTurn(sessionEvent('turn.started', {
     turnId: 'turn_1',
-    timestamp: new Date('2026-11-23T14:00:00.000Z').toISOString(),
+    timestamp: new Date(original).toISOString(),
   }));
   observeZCodeEngineTurn(sessionEvent('turn.started', {
     turnId: 'turn_1',
-    timestamp: new Date('2026-11-23T14:05:00.000Z').toISOString(),
+    timestamp: new Date(original + 5 * 60_000).toISOString(),
   }));
 
   assert.deepEqual(listZCodeEngineTurns(), [{
     engineSessionId: SESSION,
-    startedAt: Date.parse('2026-11-23T14:00:00.000Z'),
+    startedAt: original,
   }]);
 });
 
@@ -85,25 +94,27 @@ test('a preempted turn\'s late terminal event does not close the turn that repla
   clearZCodeEngineTurns();
   observeZCodeEngineTurn(sessionEvent('turn.started', {
     turnId: 'turn_engine_own',
-    timestamp: new Date('2026-11-23T14:00:00.000Z').toISOString(),
+    timestamp: minutesAgo(2),
   }));
   // The prompt preempts the engine's own turn and starts this one.
+  const replacementStartedAt = Date.now() - 60_000;
   observeZCodeEngineTurn(sessionEvent('turn.started', {
     turnId: 'turn_prompt',
-    timestamp: new Date('2026-11-23T14:01:00.000Z').toISOString(),
+    timestamp: new Date(replacementStartedAt).toISOString(),
   }));
 
   observeZCodeEngineTurn(sessionEvent('turn.completed', { turnId: 'turn_engine_own' }));
 
   assert.deepEqual(listZCodeEngineTurns(), [{
     engineSessionId: SESSION,
-    startedAt: Date.parse('2026-11-23T14:01:00.000Z'),
+    startedAt: replacementStartedAt,
   }]);
 });
 
 test('losing the engine session drops its turn', () => {
   clearZCodeEngineTurns();
-  observeZCodeEngineTurn(sessionEvent('turn.started', { turnId: 'turn_1' }));
+  observeZCodeEngineTurn(sessionEvent('turn.started', { turnId: 'turn_1', timestamp: minutesAgo(1) }));
+  assert.equal(listZCodeEngineTurns().length, 1);
 
   observeZCodeEngineTurn({
     method: SESSION_LOST_METHOD,
@@ -115,10 +126,10 @@ test('losing the engine session drops its turn', () => {
 
 test('an engine crash with no session named drops every turn', () => {
   clearZCodeEngineTurns();
-  observeZCodeEngineTurn(sessionEvent('turn.started', { turnId: 'turn_1' }));
+  observeZCodeEngineTurn(sessionEvent('turn.started', { turnId: 'turn_1', timestamp: minutesAgo(1) }));
   observeZCodeEngineTurn({
-    ...sessionEvent('turn.started', { turnId: 'turn_2' }),
-    params: { type: 'turn.started', sessionId: 'sess_engine_turn_2', turnId: 'turn_2', payload: {} },
+    ...sessionEvent('turn.started', { turnId: 'turn_2', timestamp: minutesAgo(1) }),
+    params: { type: 'turn.started', sessionId: 'sess_engine_turn_2', turnId: 'turn_2', timestamp: minutesAgo(1), payload: {} },
   });
   assert.equal(listZCodeEngineTurns().length, 2);
 

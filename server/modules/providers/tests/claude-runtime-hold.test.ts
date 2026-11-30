@@ -1284,6 +1284,10 @@ test('turning on bypass permissions waits for background work before starting a 
 
 test('a held process outlasts 23h59m of silence and is let go after 24 hours', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  // Sealed: the case means the DEFAULT ceiling. An operator's smaller
+  // CLOUDCLI_CLAUDE_BG_WAIT_CEILING_MS in the ambient environment (this
+  // machine exports 2h) would release early and fail the first assertion.
+  await withHoldCeiling(undefined, async () => {
   await withRun(async ({ script, sent }) => {
     await holdForBackgroundBash(script);
 
@@ -1299,6 +1303,7 @@ test('a held process outlasts 23h59m of silence and is let go after 24 hours', a
       sent.some((message) => message.kind === 'status' && /Background work reported nothing for 24h/.test(message.text ?? '')),
       'the ceiling says why the work is going away'
     );
+  });
   });
 });
 
