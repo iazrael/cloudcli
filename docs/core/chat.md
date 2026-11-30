@@ -319,3 +319,12 @@ MCP 客户端连接断开不关闭会话。运行记录与查询游标由 execut
 图片接近视口才申请签名，相邻申请合并，同图复用有效票据，已有有效票据时挂载首帧直接出图；Markdown 图片在内存里记住原始尺寸，行被虚拟列表卸载再挂载时先占住原来的高度，机制见 [frontend.md](./frontend.md#图片直连与缓存)；同秒续签也产生不同地址。图片解码或传输失败最多自动续签一次，仍失败则显示错误并允许手动重试。放大和保存图片会按需续签。签名 URL 不进入消息持久化；上传前本地预览和导出嵌入图片保留原有数据形式。
 
 助手消息也可以带 `images`，用于显示引擎生成的图片。这类消息可以没有文字，图片左对齐，和用户附件一样显示为固定大小的方形缩略图，完整缩放不裁切，点击打开统一查看器；用户附件右对齐并裁切填满。高度固定，所以这类图片不会让滚动位置变化。Markdown 导出写明图片数量，HTML 和 JSON 导出嵌入图片字节；导出文件里没有查看器，生成图片按阅读尺寸显示。
+
+## 清空会话上下文（上游 #1787）
+
+`POST /api/providers/sessions/:id/clear-context`（claude-only，`supportsContextClearing` 能力位）把当前引擎会话记入
+`superseded_provider_sessions`（`reason='context_cleared'`）并清掉会话行的引擎 id——下一条消息在同一个 app 会话里
+开一个全新的引擎会话。旧段不删：`getClearedContextSegments` 读出各段，历史读取把它们拼成带
+`contextCleared` 标记的分隔行（前端 MessageComponent 渲染为「上下文已清空」分隔条）。同步器在**项目准入之前**
+检查 superseded 并补记转录路径（`recordSupersededTranscriptPath`），所以先清空、后被索引的文件也能回读。
+`/clear` 内建命令与 composer 橡皮擦按钮都走同一条客户端链：确认 → 调 API → 清 token 计数 → 重载历史。

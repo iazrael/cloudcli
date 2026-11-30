@@ -212,7 +212,7 @@ ZCode 的 `SendMessage` 能把已结束的 agent 复活到后台。引擎把这�
 
 `server/modules/providers/services/provider-capabilities.service.ts`：
 
-- `deriveCapabilities` 从注册表里的切面**推导**能力——`runtime.permissions` 存在 ⇒ `supportsPermissionRequests`；`sessions.resolveEditAnchor` 存在 ⇒ `supportsMessageEditing`；`fork` 存在 ⇒ `supportsSessionForking`；`sessions.getTokenUsage` 存在 ⇒ `supportsTokenUsage`；`runtime.steer` 存在 ⇒ `supportsSteering`（`chat.steer` 把消息送进在途回合）；`runtime.askSideQuestion` 存在 ⇒ `supportsSideQuestions`。
+- `deriveCapabilities` 从注册表里的切面**推导**能力——`runtime.permissions` 存在 ⇒ `supportsPermissionRequests`；`sessions.resolveEditAnchor` 存在 ⇒ `supportsMessageEditing`；`fork` 存在 ⇒ `supportsSessionForking`；`sessions.getTokenUsage` 存在 ⇒ `supportsTokenUsage`；`runtime.steer` 存在 ⇒ `supportsSteering`（`chat.steer` 把消息送进在途回合）；`runtime.askSideQuestion` 存在 ⇒ `supportsSideQuestions`；`supportsContextClearing` 目前只有 claude 为真（清空上下文 #1787：同一条 app 会话换一个全新引擎会话，旧段留作可读历史）。
 - 静态部分（权限模式列表、图片/文件/中止/effort/压缩、引擎是否自带会话内调度 `supportsNativeScheduling`）来自 `provider-capabilities.catalog.ts` 的 `PROVIDER_CATALOG`。
 - `provider-capabilities.test.ts` 把推导结果钉在显式基线上：切面增删会以"评审过的测试差异"呈现，而不是静默改能力。
 - **`supportsNativeScheduling` 只是提示位，不参与启停**：CloudCLI 的循环定时任务（`scheduled-jobs`）对所有引擎可用；该位为 true（目前仅 claude 的 CronCreate/ScheduleWakeup）时，任务表单与 composer 重复入口提示"引擎自身也有会话内定时、冲突回合会被跳过"，行为不变。
