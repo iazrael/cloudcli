@@ -38,7 +38,14 @@ const defaultDependencies: ProviderTokenUsageServiceDependencies = {
   },
   getClaudeContextWindow: () => process.env.CONTEXT_WINDOW,
   getReportedClaudeContextWindow: (providerSessionId) => getReportedClaudeContextWindow(providerSessionId),
-  hasClearedContext: (sessionId) => sessionsDb.getClearedContextSegments(sessionId).length > 0,
+  hasClearedContext: (sessionId) => {
+    try {
+      return sessionsDb.getClearedContextSegments(sessionId).length > 0;
+    } catch {
+      // Same as above: without a database context, no clear is on record.
+      return false;
+    }
+  },
 };
 
 /**
