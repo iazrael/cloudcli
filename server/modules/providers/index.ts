@@ -41,9 +41,6 @@ export { closeCodexResidentSessions } from './list/codex/codex-session-manager.j
 // Claude processes kept alive between turns or for background work.
 export { closeClaudeResidentSessions } from './list/claude/claude-runtime.provider.js';
 
-// resolveCodexCommandLine: used by the websocket module's Shell tab to start
-// the same Codex install that chats run.
-export { resolveCodexCommandLine } from './list/codex/codex-cli.js';
 
 export { initializeSessionsWatcher } from './services/sessions-watcher.service.js';
 export { closeSessionsWatcher } from './services/sessions-watcher.service.js';

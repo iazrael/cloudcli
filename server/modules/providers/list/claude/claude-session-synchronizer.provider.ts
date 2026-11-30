@@ -168,6 +168,21 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
       return null;
     }
 
+    // A transcript a session was edited away from — or whose context was
+    // cleared — stays on disk on purpose, but it is nobody's conversation any
+    // more. Re-indexing it would add a sidebar entry for the version the user
+    // replaced — and for a session that was itself discovered from disk (whose
+    // app id is its old provider id) it would hand the row back to that
+    // transcript after a full rescan. Checked before the project gates:
+    // a cleared segment's directory need not pass admission for its history
+    // to stay readable (ported from upstream v1.37.11 #1787).
+    if (sessionsDb.isProviderSessionSuperseded(parsed.sessionId, this.provider)) {
+      // Cleared or edited away before this file was ever indexed: its path is
+      // not on record yet, and the history reader needs it to show that part.
+      sessionsDb.recordSupersededTranscriptPath(parsed.sessionId, this.provider, filePath);
+      return null;
+    }
+
     // An engine that canonicalizes its cwd records a filesystem equivalent of
     // the project the user opened (claude ≥ 2.1.327 resolves `/Users/...`
     // symlinks to `/Volumes/...`); file the session under the registered
@@ -177,19 +192,6 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
     // A transcript whose cwd is engine infrastructure, or a sandbox directory
     // the system has since reaped, is not a project.
     if (!admitsWorkspacePath(parsed.projectPath)) {
-      return null;
-    }
-
-    // A transcript a session was edited away from stays on disk on purpose,
-    // but it is nobody's conversation any more. Re-indexing it would add a
-    // sidebar entry for the version the user replaced — and for a session that
-    // was itself discovered from disk (whose app id is its old provider id) it
-    // would hand the row back to that transcript after a full rescan.
-    if (sessionsDb.isProviderSessionSuperseded(parsed.sessionId, this.provider)) {
-      // Cleared or edited away before this file was ever indexed: its path is
-      // not on record yet, and the history reader needs it to show that part
-      // (ported from upstream v1.37.11 #1787).
-      sessionsDb.recordSupersededTranscriptPath(parsed.sessionId, this.provider, filePath);
       return null;
     }
 

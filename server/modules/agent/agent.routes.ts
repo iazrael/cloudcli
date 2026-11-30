@@ -10,6 +10,25 @@ import { normalizeProjectPath } from '../../shared/utils.js';
 /** The providers an Agent API run can start: the ones with a runtime and a model catalog. */
 const AGENT_RUN_PROVIDERS = ['claude', 'cursor', 'codex', 'opencode', 'zcode', 'antigravity'];
 
+/**
+ * Permission modes an Agent API caller may ask for, per provider (ported from upstream #1863, extended to
+ * the fork's engines). The first entry is what a request that names none gets, which keeps the route's
+ * historical behaviour (agent runs bypass permissions). Only modes the runtime can actually honour are listed:
+ *   - claude: `default` asks for every edit and command, `acceptEdits` only for commands; `plan` only plans;
+ *   - codex: `acceptEdits` runs in the `workspace-write` sandbox without approval requests; `default` is not
+ *     offered because the Codex runtime cannot surface approval requests;
+ *   - opencode: `default` asks in the session's tab;
+ *   - cursor/zcode/antigravity: their runtimes cannot ask here, so bypass is the only mode.
+ */
+export const AGENT_PERMISSION_MODES: Readonly<Record<string, readonly string[]>> = {
+  claude: ['bypassPermissions', 'default', 'acceptEdits', 'plan'],
+  codex: ['bypassPermissions', 'acceptEdits'],
+  opencode: ['bypassPermissions', 'default'],
+  cursor: ['bypassPermissions'],
+  zcode: ['bypassPermissions'],
+  antigravity: ['bypassPermissions'],
+};
+
 /** The runnable providers whose runtime accepts a reasoning effort. */
 const AGENT_EFFORT_PROVIDERS = new Set(['claude', 'codex', 'opencode', 'zcode', 'antigravity']);
 
@@ -810,6 +829,15 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
    * still running. Uses the same app-id / provider-native-id lookup as the
    * other lifecycle routes.
    */
+  /**
+   * What this server's Agent API accepts beyond the basics, so a caller (e.g. a plugin) can detect it instead
+   * of probing with failing requests. Same API-key authentication as POST /api/agent. (Ported from
+   * upstream #1863; the fork's session-status endpoint is GET /:sessionId below.)
+   */
+  router.get('/capabilities', validateExternalApiKey, (_req, res) => {
+    res.json({ permissionModes: AGENT_PERMISSION_MODES, unattended: true, sessionStatus: true });
+  });
+
   router.get('/:sessionId', validateExternalApiKey, (req, res) => {
     const sessionRow = resolveSessionRow(req.params.sessionId);
     if (!sessionRow) {
@@ -1316,6 +1344,16 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
     }
     const provider = sessionRow?.provider ?? requestedProvider ?? 'claude';
 
+    // Ported from upstream #1863: a run's permission mode is per-request.
+    const allowedPermissionModes = AGENT_PERMISSION_MODES[provider] ?? ['bypassPermissions'];
+    const requestedPermissionMode = req.body.permissionMode ?? null;
+    if (requestedPermissionMode !== null && !allowedPermissionModes.includes(requestedPermissionMode)) {
+      return res.status(400).json({
+        error: `permissionMode must be one of ${allowedPermissionModes.map((mode) => `"${mode}"`).join(', ')} for provider "${provider}"`,
+      });
+    }
+    const permissionMode: string = requestedPermissionMode ?? allowedPermissionModes[0];
+
     let finalProjectPath = null;
     let clonedProjectCreated = false;
     let writer = null;
@@ -1482,7 +1520,9 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
             sessionId: appSessionId,
             model: model || providerModels?.DEFAULT,
             effort: effortForRun,
-            permissionMode: 'bypassPermissions', // Bypass all permissions for API calls
+            permissionMode,
+            // An explicitly requested mode is applied as is, even 'default'.
+            enforcePermissionMode: requestedPermissionMode !== null,
             // A caller that only reads this response cannot answer an MCP form;
             // one whose run a person watches in the UI says so with `false`.
             unattended
@@ -1495,7 +1535,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
             cwd: finalProjectPath,
             sessionId: appSessionId,
             model: model || cursorDefaultModel,
-            skipPermissions: true // Bypass permissions for Cursor
+            skipPermissions: permissionMode === 'bypassPermissions'
           }, run.writer);
         }
         if (provider === 'codex') {
@@ -1506,7 +1546,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
             sessionId: appSessionId,
             model: model || providerModels?.DEFAULT,
             effort: effortForRun,
-            permissionMode: 'bypassPermissions'
+            permissionMode
           }, run.writer);
         }
         if (provider === 'opencode') {
@@ -1517,7 +1557,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
             sessionId: appSessionId,
             model: model || providerModels?.DEFAULT,
             effort: effortForRun,
-            permissionMode: 'bypassPermissions' // Agent runs are non-interactive, like the other providers above
+            permissionMode
           }, run.writer);
         }
         if (provider === 'zcode') {
@@ -1528,7 +1568,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
             sessionId: appSessionId,
             model: model || providerModels?.DEFAULT,
             effort: effortForRun,
-            permissionMode: 'bypassPermissions'
+            permissionMode
           }, run.writer);
         }
         if (provider === 'antigravity') {
@@ -1539,7 +1579,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
             sessionId: appSessionId,
             model: model || providerModels?.DEFAULT,
             effort: effortForRun,
-            permissionMode: 'bypassPermissions'
+            permissionMode
           }, run.writer);
         }
         return Promise.resolve();

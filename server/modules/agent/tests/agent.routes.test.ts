@@ -118,6 +118,52 @@ async function withAgentServer(
   }
 }
 
+test('Agent route passes an allowed permissionMode to the Claude runtime', async () => {
+  for (const mode of ['default', 'acceptEdits', 'plan']) {
+    assert.equal((await startClaudeRunWith({ permissionMode: mode })).permissionMode, mode);
+  }
+});
+
+test('Agent route enforces an explicitly requested Claude mode and flags it for the runtime', async () => {
+  const explicit = await startClaudeRunWith({ permissionMode: 'default' });
+  assert.equal(explicit.permissionMode, 'default');
+  assert.equal(explicit.enforcePermissionMode, true);
+  const implicit = await startClaudeRunWith({});
+  assert.equal(implicit.enforcePermissionMode, false);
+});
+
+test('Agent route rejects modes a provider cannot honour', async () => {
+  await withAgentServer(createDependencies(), async (baseUrl) => {
+    const post = (body: Record<string, unknown>) => fetch(`${baseUrl}/api/agent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ projectPath: '/workspace/project', message: 'Run', stream: false, ...body }),
+    });
+    for (const [provider, permissionMode] of [['codex', 'default'], ['codex', 'plan'], ['cursor', 'default'], ['claude', 'yolo']] as const) {
+      const response = await post({ provider, permissionMode });
+      assert.equal(response.status, 400, `${provider}/${String(permissionMode)}`);
+      const body = await response.json() as { error: string };
+      assert.match(body.error, /permissionMode must be one of/);
+    }
+  });
+});
+
+test('Agent capabilities list the permission modes per provider behind the same API key check', async () => {
+  // Self-hosted mode so the key check itself is exercised; the default
+  // dependencies above run in platform mode, where a proxy already authed.
+  await withAgentServer(createDependencies({
+    platformMode: false,
+    apiKeys: { validateApiKey: (key: string) => (key === 'good-key' ? { id: 1 } : undefined) },
+  } as Partial<AgentDependencies>), async (baseUrl) => {
+    const headers = { 'x-api-key': 'good-key' };
+    const body = await (await fetch(`${baseUrl}/api/agent/capabilities`, { headers })).json() as { permissionModes: Record<string, string[]> };
+    assert.deepEqual(body.permissionModes.cursor, ['bypassPermissions']);
+    assert.deepEqual(body.permissionModes.codex, ['bypassPermissions', 'acceptEdits']);
+    assert.ok(body.permissionModes.claude.includes('acceptEdits'));
+    assert.equal((await fetch(`${baseUrl}/api/agent/capabilities`, { headers: { 'x-api-key': 'wrong' } })).status, 401);
+  });
+});
+
 test('Agent route rejects missing project input before invoking provider dependencies', async () => {
   await withAgentServer(createDependencies(), async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/agent`, {
@@ -618,8 +664,8 @@ async function runWithoutModel(
   return { models, catalogReads };
 }
 
-async function startClaudeRunWith(extraBody: Record<string, unknown>): Promise<{ unattended?: boolean; permissionMode?: string }> {
-  const runOptions: { unattended?: boolean; permissionMode?: string }[] = [];
+async function startClaudeRunWith(extraBody: Record<string, unknown>): Promise<{ unattended?: boolean; permissionMode?: string; enforcePermissionMode?: boolean }> {
+  const runOptions: { unattended?: boolean; permissionMode?: string; enforcePermissionMode?: boolean }[] = [];
   await withAgentServer(createDependencies({
     fileSystem: { access: async () => undefined } as unknown as AgentDependencies['fileSystem'],
     models: {
@@ -627,7 +673,7 @@ async function startClaudeRunWith(extraBody: Record<string, unknown>): Promise<{
       setSessionModel: () => null,
       setSessionEffort: () => null,
     } as unknown as AgentDependencies['models'],
-    queryClaude: (async (_prompt: string, options: { unattended?: boolean }) => {
+    queryClaude: (async (_prompt: string, options: { unattended?: boolean; permissionMode?: string; enforcePermissionMode?: boolean }) => {
       runOptions.push(options);
     }) as unknown as AgentDependencies['queryClaude'],
   }), async (baseUrl) => {

@@ -7,6 +7,11 @@ import { promisify } from 'node:util';
 import Database from 'better-sqlite3';
 
 import { sessionsDb } from '@/modules/database/index.js';
+import {
+  getOpenCodeDataDir,
+  parseOpenCodeJsonc,
+  readOpenCodeConfigs,
+} from '@/modules/providers/list/opencode/opencode-config.js';
 import { readLocalModelCatalog } from '@/modules/providers/services/model-context-window.service.js';
 import type { IProviderModels } from '@/shared/interfaces.js';
 import type {
@@ -66,7 +71,6 @@ export const OPENCODE_PREDEFINED_MODELS: ProviderModelsDefinition = {
 };
 
 /** Global OpenCode config files, in the order the CLI loads them. */
-const OPENCODE_CONFIG_FILES = ['config.json', 'opencode.json', 'opencode.jsonc'];
 
 /** Provider API keys OpenCode reads straight from the environment. */
 const OPENCODE_ENV_PROVIDER_IDS: Record<string, string> = {
@@ -77,10 +81,12 @@ const OPENCODE_ENV_PROVIDER_IDS: Record<string, string> = {
 
 const readOpenCodeJsonFile = async (filePath: string): Promise<Record<string, unknown> | null> => {
   try {
-    return readObjectRecord(JSON.parse(await readFile(filePath, 'utf8')));
+    // Ported from upstream #1783: JSONC (comments, trailing commas) parses too,
+    // so a v2 config file is no longer silently skipped.
+    return parseOpenCodeJsonc(await readFile(filePath, 'utf8'));
   } catch {
-    // Missing, unreadable, or comment-bearing (.jsonc) files simply contribute
-    // nothing; the auth store is the authoritative source below.
+    // Missing, unreadable, or malformed files simply contribute nothing; the
+    // auth store is the authoritative source below.
     return null;
   }
 };
@@ -135,45 +141,27 @@ const readDatabaseCredentialProviderIds = (): Set<string> => {
  */
 const readConnectedOpenCodeProviderIds = async (): Promise<Set<string> | null> => {
   const providerIds = new Set<string>();
-  const configDir = path.join(os.homedir(), '.config', 'opencode');
 
   for (const providerId of readDatabaseCredentialProviderIds()) {
     providerIds.add(providerId);
   }
 
-  const auth = await readOpenCodeJsonFile(
-    path.join(os.homedir(), '.local', 'share', 'opencode', 'auth.json'),
-  );
+  const auth = await readOpenCodeJsonFile(path.join(getOpenCodeDataDir(), 'auth.json'));
   for (const [providerId, credential] of Object.entries(auth ?? {})) {
     if (readObjectRecord(credential)) {
       providerIds.add(providerId);
     }
   }
 
-  const configs: Array<Record<string, unknown> | null> = [];
-  for (const configFile of OPENCODE_CONFIG_FILES) {
-    configs.push(await readOpenCodeJsonFile(path.join(configDir, configFile)));
-  }
-
-  // Custom config passed through OPENCODE_CONFIG (a file path) or
-  // OPENCODE_CONFIG_CONTENT (inline JSON) is read too, so providers declared
-  // there are not filtered out of the CLI listing.
-  const customConfigPath = readOptionalString(process.env.OPENCODE_CONFIG);
-  if (customConfigPath) {
-    configs.push(await readOpenCodeJsonFile(customConfigPath));
-  }
-  const inlineConfig = readOptionalString(process.env.OPENCODE_CONFIG_CONTENT);
-  if (inlineConfig) {
-    try {
-      configs.push(readObjectRecord(JSON.parse(inlineConfig)));
-    } catch {
-      // Malformed inline config contributes nothing, like an unreadable file.
-    }
-  }
-
-  for (const config of configs) {
-    for (const providerId of Object.keys(readObjectRecord(config?.provider) ?? {})) {
-      providerIds.add(providerId);
+  // Ported from upstream #1783: the global configs (XDG-aware, plus
+  // OPENCODE_CONFIG_DIR / OPENCODE_CONFIG / OPENCODE_CONFIG_CONTENT) are read
+  // JSONC-tolerantly, and providers under both the v1 `provider` and the v2
+  // `providers` key count as declared.
+  for (const { config } of await readOpenCodeConfigs()) {
+    for (const sectionKey of ['provider', 'providers'] as const) {
+      for (const providerId of Object.keys(readObjectRecord(config?.[sectionKey]) ?? {})) {
+        providerIds.add(providerId);
+      }
     }
   }
 

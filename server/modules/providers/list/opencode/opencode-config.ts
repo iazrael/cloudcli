@@ -49,7 +49,7 @@ export type OpenCodeConfiguredProvider = {
 const NO_CREDENTIAL: OpenCodeCredential = { kind: 'none' };
 
 /** OpenCode accepts JSONC in its config files and inline config. */
-const parseOpenCodeJsonc = (content: string): Record<string, unknown> | null => {
+export const parseOpenCodeJsonc = (content: string): Record<string, unknown> | null => {
   try {
     return readObjectRecord(JSON.parse(stripTrailingCommas(stripJsonComments(content))));
   } catch {

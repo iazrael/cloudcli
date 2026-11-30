@@ -1,4 +1,30 @@
 import { readFile } from 'node:fs/promises';
+
+import {
+  getOpenCodeDataDir,
+  hasFileCredential,
+  listConfiguredProviders,
+  readOpenCodeConfigs,
+  type OpenCodeCredential,
+} from '@/modules/providers/list/opencode/opencode-config.js';
+
+/**
+ * Whether a configured `apiKey` resolves to a key. Only presence is checked:
+ * no key value is read into, logged or returned by this process.
+ * (Ported from upstream #1783.)
+ */
+const isCredentialPresent = async (credential: OpenCodeCredential): Promise<boolean> => {
+  switch (credential.kind) {
+    case 'literal':
+      return true;
+    case 'env':
+      return Boolean(process.env[credential.name]?.trim());
+    case 'file':
+      return hasFileCredential(credential);
+    default:
+      return false;
+  }
+};
 import os from 'node:os';
 import path from 'node:path';
 
@@ -91,7 +117,7 @@ export class OpenCodeProviderAuth implements IProviderAuth {
     }
 
     try {
-      const authPath = path.join(os.homedir(), '.local', 'share', 'opencode', 'auth.json');
+      const authPath = path.join(getOpenCodeDataDir(), 'auth.json');
       const content = await readFile(authPath, 'utf8');
       const auth = readObjectRecord(JSON.parse(content)) ?? {};
 
@@ -131,6 +157,19 @@ export class OpenCodeProviderAuth implements IProviderAuth {
         email: envCredential,
         method: 'environment',
       };
+    }
+
+    // Ported from upstream #1783: provider keys declared in OpenCode's own
+    // config (v1 `provider` or v2 `providers`, JSONC tolerated) count as
+    // credentials too, so a config-file install is not reported as logged out.
+    for (const { id, credential } of listConfiguredProviders(await readOpenCodeConfigs())) {
+      if (await isCredentialPresent(credential)) {
+        return {
+          authenticated: true,
+          email: `${id} credentials`,
+          method: 'config_file',
+        };
+      }
     }
 
     return {

@@ -224,18 +224,29 @@ app.use('/api', (_req, res, next) => {
     res.setHeader('Pragma', 'no-cache');
     next();
 });
-app.use(express.json({
-    limit: '50mb',
-    type: (req) => {
-        // Skip multipart/form-data requests (for file uploads like images)
-        const contentType = req.headers['content-type'] || '';
-        if (contentType.includes('multipart/form-data')) {
-            return false;
-        }
-        return contentType.includes('json');
-    }
-}));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+function createBodyParsers(limit: string) {
+    return [
+        express.json({
+            limit,
+            type: (req) => {
+                // Skip multipart/form-data requests (for file uploads like images)
+                const contentType = req.headers['content-type'] || '';
+                if (contentType.includes('multipart/form-data')) {
+                    return false;
+                }
+                return contentType.includes('json');
+            }
+        }),
+        express.urlencoded({ limit, extended: true }),
+    ];
+}
+
+// Ported from upstream v1.37.11 (#1805): bodies are parsed only after a
+// route's auth check, so an unauthenticated client cannot make the server
+// buffer and parse a 50 MB payload. Routes that check credentials themselves
+// (bridge entries, the agent API's key auth, login) get a small cap instead.
+const parseAuthenticatedBody = createBodyParsers('50mb');
+const parsePublicBody = createBodyParsers('1mb');
 // Compress text responses (gzip/brotli by Accept-Encoding). Critical for
 // Cloudflare tunnel origins: uncompressed 4MB asset pushes saturate the
 // home upstream link (~160KB/s measured) and stall cold PWA starts.
@@ -255,78 +266,78 @@ app.get('/health', (req, res) => {
 // a narrow credential and with the engine's own call identity, so it is
 // mounted before the API-wide key check. Every other path keeps the usual
 // authentication.
-app.use('/api/tasks', taskBridgeRouter);
+app.use('/api/tasks', parsePublicBody, taskBridgeRouter);
 
 // 本机执行使用显式配置的专用令牌，单独校验鉴权。
-app.use('/mcp/execution', createExecutionModule().router);
+app.use('/mcp/execution', parsePublicBody, createExecutionModule().router);
 
 // 图片票据只授权单个资源；签发入口仍受 API key 和登录检查保护。
-app.use('/api/media', mediaRoutes.signed);
+app.use('/api/media', parsePublicBody, mediaRoutes.signed);
 
 // Optional API key validation (if configured)
 app.use('/api', validateApiKey);
-app.use('/api/media', mediaRoutes.signing);
+app.use('/api/media', validateApiKey, parsePublicBody, mediaRoutes.signing);
 
 // Authentication routes (public)
-app.use('/api/auth', authRoutes);
+app.use('/api/auth', parsePublicBody, authRoutes);
 
 // File Tree API Routes (protected)
-app.use('/api/file-tree', authenticateToken, fileTreeRoutes);
+app.use('/api/file-tree', authenticateToken, parseAuthenticatedBody, fileTreeRoutes);
 
 // Diagnostics API Routes (protected)
-app.use('/api/diagnostics', authenticateToken, diagnosticsRoutes);
+app.use('/api/diagnostics', authenticateToken, parseAuthenticatedBody, diagnosticsRoutes);
 
 // Projects API Routes (protected)
-app.use('/api/projects', authenticateToken, projectModuleRoutes);
+app.use('/api/projects', authenticateToken, parseAuthenticatedBody, projectModuleRoutes);
 
 // Chat attachment upload/serving (global ~/.cloudcli/assets store, protected)
-app.use('/api/assets', authenticateToken, assetsRoutes);
+app.use('/api/assets', authenticateToken, parseAuthenticatedBody, assetsRoutes);
 
 // Git API Routes (protected)
-app.use('/api/git', authenticateToken, gitRoutes);
+app.use('/api/git', authenticateToken, parseAuthenticatedBody, gitRoutes);
 
 // Git worktree management (protected)
-app.use('/api/worktrees', authenticateToken, worktreesRoutes);
+app.use('/api/worktrees', authenticateToken, parseAuthenticatedBody, worktreesRoutes);
 
 // Commands API Routes (protected)
-app.use('/api/commands', authenticateToken, commandsRoutes);
+app.use('/api/commands', authenticateToken, parseAuthenticatedBody, commandsRoutes);
 
 // Settings API Routes (protected)
-app.use('/api/settings', authenticateToken, settingsRoutes);
+app.use('/api/settings', authenticateToken, parseAuthenticatedBody, settingsRoutes);
 
-app.use('/api/system', authenticateToken, systemRoutes);
+app.use('/api/system', authenticateToken, parseAuthenticatedBody, systemRoutes);
 
-app.use('/api/notifications', authenticateToken, notificationRoutes);
+app.use('/api/notifications', authenticateToken, parseAuthenticatedBody, notificationRoutes);
 
 // User API Routes (protected)
-app.use('/api/user', authenticateToken, userRoutes);
+app.use('/api/user', authenticateToken, parseAuthenticatedBody, userRoutes);
 
 // Plugins API Routes (protected)
-app.use('/api/plugins', authenticateToken, pluginsRoutes);
+app.use('/api/plugins', authenticateToken, parseAuthenticatedBody, pluginsRoutes);
 
 // Browser MCP bridge API (local token protected)
-app.use('/api/browser-use-mcp', browserUseMcpRoutes);
+app.use('/api/browser-use-mcp', parsePublicBody, browserUseMcpRoutes);
 
 // Browser API Routes (protected)
-app.use('/api/browser-use', authenticateToken, browserUseRoutes);
+app.use('/api/browser-use', authenticateToken, parseAuthenticatedBody, browserUseRoutes);
 
 // Unified provider routes. Only the model-catalog read (GET /:provider/models)
 // accepts an API key; every write and the MCP configuration stay JWT-only.
 const isProviderModelCatalogRead = (req: Request) => (
   req.method === 'GET' && /^\/[^/]+\/models\/?$/.test(req.path)
 );
-app.use('/api/providers', authenticateTokenOrApiKeyWhen(isProviderModelCatalogRead), providerRoutes);
-app.use('/api/scheduled-messages', authenticateToken, scheduledMessagesRoutes);
-app.use('/api/tasks', taskContinuationsRouter);
-app.use('/api/scheduled-jobs', authenticateToken, scheduledJobsRoutes);
+app.use('/api/providers', authenticateTokenOrApiKeyWhen(isProviderModelCatalogRead), parseAuthenticatedBody, providerRoutes);
+app.use('/api/scheduled-messages', authenticateToken, parseAuthenticatedBody, scheduledMessagesRoutes);
+app.use('/api/tasks', parsePublicBody, taskContinuationsRouter);
+app.use('/api/scheduled-jobs', authenticateToken, parseAuthenticatedBody, scheduledJobsRoutes);
 
 // Scheduled Tasks MCP bridge API (local token protected)
-app.use('/api/scheduled-jobs-mcp', scheduledJobsMcpRoutes);
+app.use('/api/scheduled-jobs-mcp', parsePublicBody, scheduledJobsMcpRoutes);
 
 // Agent API Routes (uses API key authentication)
-app.use('/api/agent', agentRoutes);
+app.use('/api/agent', parsePublicBody, agentRoutes);
 
-app.use('/api/voice', authenticateToken, voiceRoutes);
+app.use('/api/voice', authenticateToken, parseAuthenticatedBody, voiceRoutes);
 
 // Loopback service proxy: ticket minting is JWT protected, the forwarded
 // requests authenticate with the proxy's own session cookie instead.
