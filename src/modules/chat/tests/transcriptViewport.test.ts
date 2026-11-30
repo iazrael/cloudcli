@@ -66,8 +66,12 @@ function setup(overrides: ViewportOverrides & { onLoadOlder?: LoadOlder } = {}) 
   // The hook writes to this ref through the Virtualizer's `ref` prop in the app.
   (rendered.result.current.virtualizerRef as { current: VirtualizerHandle | null }).current =
     virtualizer;
+  // The scroll container, so input events can be attributed to the pane.
+  const pane = document.createElement('div');
+  document.body.appendChild(pane);
+  (rendered.result.current.scrollRef as { current: HTMLDivElement | null }).current = pane;
 
-  return { ...rendered, onLoadOlder, virtualizer };
+  return { ...rendered, onLoadOlder, virtualizer, pane };
 }
 
 test('older history is requested two viewports before the top edge, not at it', () => {
@@ -127,10 +131,11 @@ test('the prepend shift is armed with the request and disarmed once rendered', a
 });
 
 test('the scroll-to-bottom affordance tracks the pin state', () => {
-  const { result, virtualizer } = setup();
+  const { result, virtualizer, pane } = setup();
   assert.equal(result.current.isUserScrolledUp, false, 'a fresh transcript starts pinned');
 
-  // 10000 - 5000 - 800 = 4200px from the bottom.
+  // The user scrolls up: 10000 - 5000 - 800 = 4200px from the bottom.
+  pane.dispatchEvent(new Event('touchmove', { bubbles: true }));
   act(() => result.current.handleScroll(5000));
   assert.equal(result.current.isUserScrolledUp, true);
 
@@ -145,6 +150,50 @@ test('the scroll-to-bottom affordance tracks the pin state', () => {
     [49, { align: 'end' }],
     'sticking addresses the last row by index, not a pixel offset',
   );
+});
+
+test('a scroll the user did not make never releases the bottom pin', () => {
+  const { result, virtualizer, rerender } = setup({ rowCount: 7 });
+
+  // A live session replays its turn: the stick lands on the first rows, and
+  // its scroll event arrives a frame later, after more rows have grown the
+  // list, so it reads as 4200px from the bottom with no input at all.
+  act(() => result.current.handleScroll(5000));
+  assert.equal(result.current.isUserScrolledUp, false, 'a stale scroll event is not the user scrolling up');
+
+  rerender({ rowCount: 40, tailSignal: 1 });
+  assert.deepEqual(
+    virtualizer.scrollToIndexCalls.at(-1),
+    [39, { align: 'end' }],
+    'the rows that land after it are still followed',
+  );
+});
+
+test('a scrollbar drag keeps attributing scrolls after its input window has expired', () => {
+  const { result, pane } = setup();
+  const nowSpy = vi.spyOn(performance, 'now');
+  try {
+    // The user grabs the scrollbar at t=10s and holds the thumb still: no
+    // scroll and no further input events arrive. The drag's first scroll then
+    // lands 600ms later — past the 500ms window — and must still unpin,
+    // because the held gesture is the user's.
+    nowSpy.mockReturnValue(10_000);
+    pane.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    nowSpy.mockReturnValue(10_600);
+    act(() => result.current.handleScroll(5000));
+    assert.equal(result.current.isUserScrolledUp, true, 'a held scrollbar drag is the user scrolling up');
+
+    // Releasing the pointer ends the gesture. Back at the bottom (distance 0
+    // pins from any scroll), a stale scroll past the window can no longer unpin.
+    pane.dispatchEvent(new Event('pointerup', { bubbles: true }));
+    act(() => result.current.handleScroll(9200));
+    assert.equal(result.current.isUserScrolledUp, false, 'back at the bottom pins again');
+    nowSpy.mockReturnValue(11_200);
+    act(() => result.current.handleScroll(5000));
+    assert.equal(result.current.isUserScrolledUp, false, 'after release, a scroll without input cannot unpin');
+  } finally {
+    nowSpy.mockRestore();
+  }
 });
 
 test('a search jump centers the row and releases the bottom pin', () => {
