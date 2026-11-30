@@ -32,7 +32,8 @@ async function withProxy(
   const upstreamPort = (upstream.address() as AddressInfo).port;
 
   const app = express();
-  app.use(express.json());
+  // Like server/index.ts: no body parser in front of the proxy, so write
+  // requests reach it as the raw body stream.
   app.use('/api/local-proxy', createLocalProxyRouter((_req: Request, _res: Response, next: NextFunction) => next()));
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     const status = error instanceof AppError ? error.statusCode : 500;
@@ -178,17 +179,136 @@ test('rejects a spent ticket', async () => {
   });
 });
 
-test('allows only GET and HEAD through the proxy', async () => {
-  await withProxy(respondWithEcho, async (harness) => {
-    const proxyPath = await mintProxyPath(harness);
-    const redirect = await fetch(`${harness.baseUrl}${proxyPath}`, { redirect: 'manual' });
-    const cookie = (redirect.headers.get('set-cookie') ?? '').split(';')[0];
+async function openProxySession(harness: ProxyHarness): Promise<string> {
+  const proxyPath = await mintProxyPath(harness);
+  const redirect = await fetch(`${harness.baseUrl}${proxyPath}`, { redirect: 'manual' });
+  return (redirect.headers.get('set-cookie') ?? '').split(';')[0];
+}
 
-    const response = await fetch(`${harness.baseUrl}/api/local-proxy/p/${harness.upstreamPort}/report.html`, {
+type SeenRequest = { method?: string; url?: string; headers: http.IncomingHttpHeaders; body: Buffer };
+
+const recordRequests = (seen: SeenRequest[]): http.RequestListener => (req, res) => {
+  const chunks: Buffer[] = [];
+  req.on('data', (chunk: Buffer) => chunks.push(chunk));
+  req.on('end', () => {
+    seen.push({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks) });
+    res.writeHead(201, { 'content-type': 'application/json' });
+    res.end('{"saved":true}');
+  });
+};
+
+test('forwards a proxied page form post with its body, and presents it as same-origin to the service', async () => {
+  const seen: SeenRequest[] = [];
+  await withProxy(recordRequests(seen), async (harness) => {
+    const cookie = await openProxySession(harness);
+    const pageUrl = `${harness.baseUrl}/api/local-proxy/p/${harness.upstreamPort}/form.html?step=2`;
+
+    const response = await fetch(`${harness.baseUrl}/api/local-proxy/p/${harness.upstreamPort}/api/items?x=1`, {
       method: 'POST',
-      headers: { cookie },
+      headers: {
+        cookie,
+        authorization: 'Bearer secret-jwt',
+        'content-type': 'application/json',
+        'sec-fetch-site': 'same-origin',
+        origin: harness.baseUrl,
+        referer: pageUrl,
+      },
+      body: JSON.stringify({ name: '中文' }),
     });
 
+    assert.equal(response.status, 201);
+    assert.deepEqual(await response.json(), { saved: true });
+    const forwarded = seen.at(-1)!;
+    assert.equal(forwarded.method, 'POST');
+    assert.equal(forwarded.url, '/api/items?x=1');
+    assert.equal(forwarded.headers['content-type'], 'application/json');
+    assert.deepEqual(JSON.parse(forwarded.body.toString('utf8')), { name: '中文' });
+    assert.equal(forwarded.headers.origin, `http://127.0.0.1:${harness.upstreamPort}`);
+    assert.equal(forwarded.headers.referer, `http://127.0.0.1:${harness.upstreamPort}/form.html?step=2`);
+    assert.equal(forwarded.headers.cookie, undefined);
+    assert.equal(forwarded.headers.authorization, undefined);
+  });
+});
+
+test('forwards PUT, PATCH and DELETE, and streams a binary body intact', async () => {
+  const seen: SeenRequest[] = [];
+  await withProxy(recordRequests(seen), async (harness) => {
+    const cookie = await openProxySession(harness);
+    const body = Buffer.alloc(3 * 1024 * 1024);
+    for (let i = 0; i < body.length; i += 1) body[i] = (i * 31) % 256;
+
+    for (const method of ['PUT', 'PATCH', 'DELETE']) {
+      const response = await fetch(`${harness.baseUrl}/api/local-proxy/p/${harness.upstreamPort}/upload`, {
+        method,
+        headers: { cookie, 'sec-fetch-site': 'same-origin', 'content-type': 'application/octet-stream' },
+        body,
+      });
+      assert.equal(response.status, 201, method);
+      assert.equal(seen.at(-1)!.method, method);
+      assert.ok(seen.at(-1)!.body.equals(body), `${method} body arrives byte for byte`);
+    }
+  });
+});
+
+test('turns away a write the proxied page did not send', async () => {
+  const seen: SeenRequest[] = [];
+  await withProxy(recordRequests(seen), async (harness) => {
+    const cookie = await openProxySession(harness);
+    const url = `${harness.baseUrl}/api/local-proxy/p/${harness.upstreamPort}/api/items`;
+    const host = new URL(harness.baseUrl).host;
+
+    const refused: Array<Record<string, string>> = [
+      // A same-site page on another host (another machine under the same domain).
+      { 'sec-fetch-site': 'same-site' },
+      { 'sec-fetch-site': 'cross-site' },
+      // A browser without Sec-Fetch-Site: Origin decides.
+      { origin: 'http://other-machine.example' },
+      // Neither signal.
+      {},
+    ];
+    for (const headers of refused) {
+      const response = await fetch(url, { method: 'POST', headers: { cookie, ...headers }, body: 'x' });
+      assert.equal(response.status, 403, JSON.stringify(headers));
+    }
+
+    const byOrigin = await fetch(url, { method: 'POST', headers: { cookie, origin: `http://${host}` }, body: 'x' });
+    assert.equal(byOrigin.status, 201);
+    const byForwardedHost = await fetch(url, {
+      method: 'POST',
+      headers: { cookie, origin: 'https://laptop.tailnet.ts.net', 'x-forwarded-host': 'laptop.tailnet.ts.net' },
+      body: 'x',
+    });
+    assert.equal(byForwardedHost.status, 201);
+    assert.equal(seen.length, 2, 'the refused writes never reached the service');
+  });
+});
+
+test('a write cannot spend a ticket, and needs the session cookie', async () => {
+  await withProxy(respondWithEcho, async (harness) => {
+    const proxyPath = await mintProxyPath(harness);
+
+    const write = await fetch(`${harness.baseUrl}${proxyPath}`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'sec-fetch-site': 'same-origin' },
+      body: 'x',
+    });
+    assert.equal(write.status, 401);
+    assert.equal(write.headers.get('set-cookie'), null);
+
+    // The ticket is still good for the document load it was minted for.
+    const read = await fetch(`${harness.baseUrl}${proxyPath}`, { redirect: 'manual' });
+    assert.equal(read.status, 302);
+  });
+});
+
+test('still refuses methods the proxy does not forward', async () => {
+  await withProxy(respondWithEcho, async (harness) => {
+    const cookie = await openProxySession(harness);
+    const response = await fetch(`${harness.baseUrl}/api/local-proxy/p/${harness.upstreamPort}/report.html`, {
+      method: 'OPTIONS',
+      headers: { cookie },
+    });
     assert.equal(response.status, 405);
   });
 });
@@ -249,6 +369,20 @@ test('redirects a proxied page root-absolute asset request back into its proxy p
 
     assert.equal(response.status, 302);
     assert.equal(response.headers.get('location'), '/api/local-proxy/p/4174/assets/app.js?v=1');
+  });
+});
+
+test('redirects a proxied page root-absolute write with 307 so the method and body survive', async () => {
+  await withAbsolutePathFallback(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/submit?draft=1`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { referer: `${baseUrl}/api/local-proxy/p/4174/form.html` },
+      body: 'a=1',
+    });
+
+    assert.equal(response.status, 307);
+    assert.equal(response.headers.get('location'), '/api/local-proxy/p/4174/submit?draft=1');
   });
 });
 

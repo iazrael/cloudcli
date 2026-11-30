@@ -25,6 +25,20 @@ const FORWARDED_REQUEST_HEADERS = [
   'if-modified-since',
 ] as const;
 
+// Methods that change state on the local service. They carry a body and are
+// only accepted from the proxied page itself (see isSameOriginRequest).
+const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+// What a write request needs on top of the read headers: the body's framing,
+// and the header XHR libraries mark their requests with.
+const FORWARDED_WRITE_HEADERS = [
+  'content-type',
+  'content-length',
+  'transfer-encoding',
+  'content-encoding',
+  'x-requested-with',
+] as const;
+
 function readCookie(cookieHeader: string | undefined, name: string): string | undefined {
   if (!cookieHeader) {
     return undefined;
@@ -55,19 +69,81 @@ function buildUpstreamPath(req: Request): string {
 
 function buildForwardedHeaders(req: Request, port: number): Record<string, string> {
   const headers: Record<string, string> = { host: `127.0.0.1:${port}` };
-  for (const name of FORWARDED_REQUEST_HEADERS) {
+  const names = WRITE_METHODS.has(req.method)
+    ? [...FORWARDED_REQUEST_HEADERS, ...FORWARDED_WRITE_HEADERS]
+    : FORWARDED_REQUEST_HEADERS;
+  for (const name of names) {
     const value = req.headers[name];
     if (typeof value === 'string') {
       headers[name] = value;
     }
   }
+  if (WRITE_METHODS.has(req.method)) {
+    // The request was verified as coming from the proxied page, so present it
+    // as same-origin to the service too. Frameworks that compare Origin with
+    // Host to stop CSRF (Next.js server actions, Django, Rails) would otherwise
+    // reject every proxied form post.
+    const target = `http://127.0.0.1:${port}`;
+    if (typeof req.headers.origin === 'string') {
+      headers.origin = target;
+    }
+    const referer = rewriteProxiedReferer(req.headers.referer, port);
+    if (referer) {
+      headers.referer = `${target}${referer}`;
+    }
+  }
   return headers;
+}
+
+// The path the proxied page was on, when the Referer is that page.
+function rewriteProxiedReferer(referer: string | undefined, port: number): string | null {
+  if (!referer) {
+    return null;
+  }
+  let url: URL;
+  try {
+    url = new URL(referer);
+  } catch {
+    return null;
+  }
+  const prefix = `${PROXY_PATH_PREFIX}/${port}/`;
+  return url.pathname.startsWith(prefix)
+    ? `/${url.pathname.slice(prefix.length)}${url.search}`
+    : null;
+}
+
+/**
+ * Whether a write request was sent by a page on the cloudcli origin — which,
+ * for a request carrying the proxy cookie, means the proxied page.
+ *
+ * The cookie is SameSite=Lax, so a cross-site POST already goes without it;
+ * this also turns away same-site pages on other hosts (e.g. other machines
+ * under the same tailnet domain). Browsers send Sec-Fetch-Site on every
+ * request; Origin, which they send on every POST, covers older ones.
+ */
+function isSameOriginRequest(req: Request): boolean {
+  const site = req.headers['sec-fetch-site'];
+  if (typeof site === 'string') {
+    return site === 'same-origin';
+  }
+  const origin = req.headers.origin;
+  const forwardedHost = req.headers['x-forwarded-host'];
+  const host = (typeof forwardedHost === 'string' ? forwardedHost.split(',')[0] : req.headers.host)?.trim();
+  if (typeof origin !== 'string' || !host) {
+    return false;
+  }
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Creates the routes that expose services listening on this machine to a remote
  * browser: `POST /tickets` mints a single-use ticket, `GET|HEAD /p/:port/*`
- * spends it and forwards the request.
+ * spends it and forwards the request, and `POST|PUT|PATCH|DELETE /p/:port/*`
+ * forward the proxied page's own writes, body streamed as-is.
  *
  * Used by the server entrypoint, which injects the JWT middleware as
  * `authenticate` — only ticket creation runs behind it, because the forwarded
@@ -93,6 +169,23 @@ export function createLocalProxyRouter(authenticate: RequestHandler): express.Ro
   const forward = (req: Request, res: Response, next: NextFunction): void => {
     const port = resolveForwardPort(String(req.params.port ?? ''));
     const sessionToken = readCookie(req.headers.cookie, LOCAL_PROXY_SESSION_COOKIE);
+    const isWrite = WRITE_METHODS.has(req.method);
+
+    if (isWrite && !hasValidProxySession(sessionToken)) {
+      // Tickets open a session on the first document load only.
+      res.status(401).json({
+        success: false,
+        error: { code: 'LOCAL_PROXY_UNAUTHORIZED', message: 'This proxy link is no longer valid.' },
+      });
+      return;
+    }
+    if (isWrite && !isSameOriginRequest(req)) {
+      res.status(403).json({
+        success: false,
+        error: { code: 'LOCAL_PROXY_CROSS_SITE', message: 'Only the proxied page itself can send this request.' },
+      });
+      return;
+    }
 
     if (!hasValidProxySession(sessionToken)) {
       const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : '';
@@ -122,6 +215,9 @@ export function createLocalProxyRouter(authenticate: RequestHandler): express.Ro
         path: buildUpstreamPath(req),
         method: req.method,
         headers: buildForwardedHeaders(req, port),
+        // No body parser runs on this router, so the request is still the raw
+        // body stream.
+        ...(isWrite ? { bodyStream: req } : {}),
         transformResponseHeaders: (headers, statusCode) => buildProxyResponseHeaders(headers, statusCode, port),
       },
       res,
@@ -131,10 +227,17 @@ export function createLocalProxyRouter(authenticate: RequestHandler): express.Ro
 
   router.get('/p/:port/*', forward);
   router.head('/p/:port/*', forward);
+  router.post('/p/:port/*', forward);
+  router.put('/p/:port/*', forward);
+  router.patch('/p/:port/*', forward);
+  router.delete('/p/:port/*', forward);
   router.all('/p/:port/*', (_req: Request, res: Response) => {
     res.status(405).json({
       success: false,
-      error: { code: 'LOCAL_PROXY_METHOD_NOT_ALLOWED', message: 'The local proxy only serves GET and HEAD.' },
+      error: {
+        code: 'LOCAL_PROXY_METHOD_NOT_ALLOWED',
+        message: 'The local proxy serves GET, HEAD, POST, PUT, PATCH and DELETE.',
+      },
     });
   });
 
@@ -177,5 +280,8 @@ export const localProxyAbsolutePathFallback: RequestHandler = (req, res, next) =
     return;
   }
 
-  res.redirect(302, `${PROXY_PATH_PREFIX}/${proxied[1]}${req.originalUrl}`);
+  // 307 for anything but a read: a browser follows a 302 with a GET and drops
+  // the body, so a page's root-absolute form post would arrive as a GET.
+  const status = req.method === 'GET' || req.method === 'HEAD' ? 302 : 307;
+  res.redirect(status, `${PROXY_PATH_PREFIX}/${proxied[1]}${req.originalUrl}`);
 };

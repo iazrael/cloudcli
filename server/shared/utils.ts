@@ -2790,6 +2790,11 @@ export type LoopbackForwardRequest = {
   method: string;
   headers: Record<string, string>;
   body?: string;
+  /**
+   * A request body streamed through as-is (the incoming request itself), for
+   * bodies the caller never parsed. Mutually exclusive with `body`.
+   */
+  bodyStream?: NodeJS.ReadableStream;
   transformResponseHeaders?: (
     headers: http.IncomingHttpHeaders,
     statusCode: number,
@@ -2845,6 +2850,15 @@ export function forwardToLoopbackService(
   );
 
   upstreamRequest.on('error', onError);
+
+  if (request.bodyStream) {
+    // The caller forwarded the body's own framing headers; pipe ends the
+    // upstream request when the body does. A body that fails mid-way aborts
+    // the upstream request instead of sending it truncated.
+    request.bodyStream.on('error', (error: Error) => upstreamRequest.destroy(error));
+    request.bodyStream.pipe(upstreamRequest);
+    return;
+  }
 
   if (request.body !== undefined) {
     upstreamRequest.setHeader('content-length', Buffer.byteLength(request.body));
