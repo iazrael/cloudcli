@@ -7,6 +7,7 @@ import PermissionContext from '@/modules/chat/context/PermissionContext';
 import type { ChatInterfaceProps, PermissionMode } from '@/shared/types';
 import { useChatProviderState } from '@/modules/chat/hooks/useChatProviderState';
 import { useChatSessionState } from '@/modules/chat/hooks/useChatSessionState';
+import { useEscapeToAbortSession } from '@/modules/chat/hooks/useEscapeToAbortSession';
 import { useChatRealtimeHandlers } from '@/modules/chat/hooks/useChatRealtimeHandlers';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import { useSessionStore } from '@/modules/chat/hooks/useSessionStore';
@@ -71,6 +72,7 @@ function ChatInterface({
     setProviderModel,
     supportsMessageEditing,
     supportsSteering,
+    supportsContextClearing,
     supportsSideQuestions,
     supportsSessionForking,
     currentProviderEffort,
@@ -173,6 +175,44 @@ function ChatInterface({
     onNavigateToSession,
   ]);
 
+  /**
+   * Clears the open session's context (ported from upstream #1787): the
+   * conversation stays on screen, with a divider where the clear happened, and
+   * the next message starts fresh.
+   */
+  const handleClearContext = useCallback(async () => {
+    const sessionId = currentSessionId || selectedSession?.id;
+    if (!supportsContextClearing) {
+      addMessage({ type: 'assistant', content: t('misc.clearContextUnsupported'), timestamp: Date.now() });
+      return;
+    }
+    // A chat that has not sent its first message has no context yet.
+    if (!sessionId) {
+      addMessage({ type: 'assistant', content: t('misc.clearContextEmpty'), timestamp: Date.now() });
+      return;
+    }
+
+    try {
+      const response = await api.clearSessionContext(sessionId);
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(payload?.error?.message || payload?.message || `HTTP ${response.status}`);
+      }
+      if (!payload?.data?.cleared) {
+        addMessage({ type: 'assistant', content: t('misc.clearContextEmpty'), timestamp: Date.now() });
+        return;
+      }
+      // The counter described the context that was just left behind.
+      setTokenBudget(null);
+      // Brings in the divider the server now ends the history with.
+      await requestLatestMessages(sessionId, true);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      addMessage({ type: 'error', content: t('misc.clearContextFailed', { message }), timestamp: Date.now() });
+    }
+  }, [addMessage, currentSessionId, requestLatestMessages, selectedSession?.id, setTokenBudget, supportsContextClearing, t]);
+
+
   const {
     input,
     setInput,
@@ -234,7 +274,8 @@ function ChatInterface({
     steerFromComposer,
     recallContentToComposer,
     askSideQuestionFromComposer,
-  } = useChatComposerState({
+} = useChatComposerState({
+    supportsContextClearing,
     selectedProject,
     selectedSession,
     currentSessionId,
@@ -317,25 +358,13 @@ function ChatInterface({
     sessionStore,
   });
 
-  useEffect(() => {
-    if (!canAbortSession) {
-      return;
-    }
-
-    const handleGlobalEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented) {
-        return;
-      }
-
-      event.preventDefault();
-      handleAbortSession();
-    };
-
-    document.addEventListener('keydown', handleGlobalEscape, { capture: true });
-    return () => {
-      document.removeEventListener('keydown', handleGlobalEscape, { capture: true });
-    };
-  }, [canAbortSession, handleAbortSession]);
+  // Ported from upstream #1791: Escape inside a rename field, a menu, a modal
+  // or the composer itself dismisses that layer instead of aborting the turn.
+  useEscapeToAbortSession({
+    canAbortSession,
+    onAbortSession: handleAbortSession,
+    composerRef: textareaRef,
+  });
 
   useEffect(() => {
     return () => {
@@ -672,6 +701,11 @@ function ChatInterface({
           onForceSendQueuedDraft={canForceSendQueuedDraft ? forceSendQueuedDraft : undefined}
           backgroundSendPrompt={backgroundSendPrompt}
           onResolveBackgroundSendPrompt={resolveBackgroundSendPrompt}
+          onClearContext={supportsContextClearing ? () => {
+            if (window.confirm(t('misc.clearContextConfirm'))) {
+              void handleClearContext();
+            }
+          } : undefined}
           supportsSteering={supportsSteering}
           pendingSteers={pendingSteers}
           onSteerFromComposer={supportsSteering ? steerFromComposer : undefined}

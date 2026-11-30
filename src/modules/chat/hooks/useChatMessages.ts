@@ -415,6 +415,8 @@ function convertRow(
       isCompactSummary: msg.isCompactSummary,
       transcriptAnchorId: msg.transcriptAnchorId,
       compact: msg.compact,
+      // The divider row where a context clear happened (upstream #1787).
+      contextCleared: msg.contextCleared,
     };
 
     switch (msg.kind) {

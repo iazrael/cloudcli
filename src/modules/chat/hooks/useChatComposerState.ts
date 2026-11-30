@@ -93,6 +93,10 @@ type UseChatComposerStateArgs = {
   hasActiveBackgroundTasks?: boolean;
   /** From the capability matrix: whether the provider can take a message into a running turn (`chat.steer`). Gates the composer's Steer affordance. */
   supportsSteering?: boolean;
+  /** From the capability matrix: whether this session's context can be cleared (upstream #1787). */
+  supportsContextClearing?: boolean;
+  /** Runs the clear-context flow for the open session; invoked by the /clear builtin command. */
+  onClearContext?: () => void;
   /** From the capability matrix: whether a side question can be asked beside this session (`chat.side_question`). Gates the composer's side-question affordance. */
   supportsSideQuestions?: boolean;
   processingSessions?: SessionActivityMap;
@@ -419,6 +423,8 @@ export function useChatComposerState({
   isLoading,
   isInputBlocked,
   isConnected,
+  supportsContextClearing,
+  onClearContext,
   backgroundTasks = [],
   hasActiveBackgroundTasks = false,
   supportsSteering = false,
@@ -529,6 +535,10 @@ export function useChatComposerState({
             data: (data || {}) as HelpCommandData,
             pending: false,
           });
+          break;
+
+        case 'clear':
+          onClearContext?.();
           break;
 
         case 'models':
@@ -747,6 +757,7 @@ export function useChatComposerState({
       addMessage,
       tokenBudget,
       updateInput,
+      onClearContext,
     ],
   );
 

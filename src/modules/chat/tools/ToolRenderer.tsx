@@ -1,5 +1,7 @@
 import React, { memo, useMemo, useCallback } from 'react';
 
+import { PluginToolRenderer, findToolRendererPlugin, useOptionalPlugins } from '@/modules/plugins';
+
 import type { DiffLine, Project,ToolStatus } from '@/shared/types';
 import { extractToolResultText, formatToolDisplayName, getMcpExecHint, getToolConfig, shouldHideToolResult } from '@/modules/chat/tools/configs/toolConfigs';
 import { OneLineDisplay } from '@/modules/chat/tools/OneLineDisplay';
@@ -34,6 +36,8 @@ type ToolRendererProps = {
   rawToolInput?: string;
   /** Lifecycle the provider reported, when it reports one. Overrides the result-based inference. */
   toolStatus?: string;
+  /** Set on the host rendering a plugin falls back to, so it does not recurse into the plugin again. */
+  disablePluginRenderer?: boolean;
 };
 
 // Exact denial messages from the Claude runtime adapter — other providers can't reliably signal denial
@@ -79,7 +83,41 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
   showRawParameters = false,
   rawToolInput,
   toolStatus: reportedStatus,
+  disablePluginRenderer = false,
 }) => {
+  // Ported from upstream #1862: a plugin whose manifest lists this tool in
+  // `toolRenderers` draws one row covering both the call and its result.
+  const plugins = useOptionalPlugins();
+  const rendererPlugin = useMemo(
+    () => (disablePluginRenderer ? null : findToolRendererPlugin(plugins, toolName)),
+    [disablePluginRenderer, plugins, toolName],
+  );
+
+  if (rendererPlugin) {
+    if (mode === 'result') return null;
+    const hostProps = {
+      toolName, toolInput, toolResult, toolId, onFileOpen, createDiff, selectedProject, showRawParameters, rawToolInput,
+      toolStatus: reportedStatus, disablePluginRenderer: true,
+    };
+    return (
+      <PluginToolRenderer
+        plugin={rendererPlugin}
+        toolName={toolName}
+        toolId={toolId}
+        toolInput={parseToolPayload(toolInput)}
+        toolResult={toolResult}
+        status={(deriveToolStatus(toolResult, reportedStatus))}
+        selectedProject={selectedProject}
+        fallback={(
+          <>
+            <ToolRenderer {...hostProps} mode="input" />
+            {toolResult && <ToolRenderer {...hostProps} mode="result" />}
+          </>
+        )}
+      />
+    );
+  }
+
   const config = getToolConfig(toolName);
   const displayConfig: any = mode === 'input' ? config.input : config.result;
   // Namespaced MCP ids are unreadable as-is; every renderer gets the friendly

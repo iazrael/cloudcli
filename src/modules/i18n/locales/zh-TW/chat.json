@@ -17,7 +17,13 @@
     "outputAssets": "結果附件（{{count}}）",
     "fullOutput": "完整輸出.txt",
     "compacted": "已壓縮",
-    "compactionSummary": "完整摘要"
+    "compactionSummary": "完整摘要",
+    "clearContext": "清空上下文",
+    "clearContextConfirm": "清空目前會話的上下文？對話仍留在螢幕上，下一則訊息從全新上下文開始。",
+    "clearContextEmpty": "還沒有可清空的內容：這個會話尚未發送過訊息。",
+    "clearContextUnsupported": "該引擎不支援清空會話上下文。",
+    "clearContextFailed": "清空上下文失敗：{{message}}",
+    "contextCleared": "上下文已清空"
   },
   "codeBlock": {
     "copy": "複製",

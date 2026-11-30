@@ -687,6 +687,9 @@ export function useChatProviderState({
   // the primary providers (claude, codex) implement both.
   const supportsMessageEditing = providerCapabilities?.[provider]?.supportsMessageEditing ?? true;
   const supportsSteering = providerCapabilities?.[provider]?.supportsSteering ?? false;
+  // Context clearing (upstream #1787) ships for claude only; default false,
+  // since a clear starts a fresh provider session under the same app session.
+  const supportsContextClearing = providerCapabilities?.[provider]?.supportsContextClearing ?? false;
   // Side questions default to false, unlike the gates above: asking one
   // spawns a provider process, so the button only appears once the server
   // matrix confirms the runtime can take it.
@@ -834,6 +837,7 @@ export function useChatProviderState({
     setProvider,
     supportsMessageEditing,
     supportsSteering,
+    supportsContextClearing,
     supportsSideQuestions,
     supportsSessionForking,
     providerModels,

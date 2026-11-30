@@ -5,6 +5,9 @@ type TreeNode = {
   parentId: string | null;
   children: TreeNode[];
   rank: number;
+  // Ported from upstream #1812: a pin lifts its entire family; only root
+  // ordering changes, never ancestry. Families without a pin sort by rank.
+  pinRank: number;
 };
 
 /**
@@ -15,10 +18,18 @@ type TreeNode = {
  * while actual page rows take precedence over their older context snapshots.
  */
 export function buildProjectSessionTree(sessions: SessionWithProvider[], projectId: string) {
+  // Pinned sessions carry `isPinned` on their list rows (a boolean — the fork
+  // keeps no pin order). A pinned family floats above unpinned ones wholesale;
+  // among pinned families recency (the shared rank) decides.
+  const pinnedIds = new Set<string>();
+  for (const session of sessions) {
+    if (session.isPinned) pinnedIds.add(session.id);
+  }
+
   const nodes = new Map<string, TreeNode>();
   sessions.forEach((session, rank) => {
     if (!nodes.has(session.id)) {
-      nodes.set(session.id, { session, parentId: null, children: [], rank });
+      nodes.set(session.id, { session, parentId: null, children: [], rank, pinRank: pinnedIds.has(session.id) ? 0 : Infinity });
     }
   });
 
@@ -47,7 +58,13 @@ export function buildProjectSessionTree(sessions: SessionWithProvider[], project
         __projectId: projectId,
       } : null;
       if (!parent || parent.__provider !== session.__provider) break;
-      nodes.set(parentId, { session: parent, parentId: null, children: [], rank: Infinity });
+      nodes.set(parentId, {
+        session: parent,
+        parentId: null,
+        children: [],
+        rank: Infinity,
+        pinRank: (pinnedIds.has(parentId) || hint?.isPinned) ? 0 : Infinity,
+      });
       child = parent;
     }
   }
@@ -95,10 +112,14 @@ export function buildProjectSessionTree(sessions: SessionWithProvider[], project
     if (node.parentId) {
       const parent = nodes.get(node.parentId)!;
       parent.rank = Math.min(parent.rank, node.rank);
+      parent.pinRank = Math.min(parent.pinRank, node.pinRank);
     }
     node.children.sort((a, b) => a.rank - b.rank);
   }
-  roots.sort((a, b) => a.rank - b.rank);
+  roots.sort((a, b) => {
+    if (a.pinRank !== b.pinRank) return a.pinRank - b.pinRank;
+    return a.rank - b.rank;
+  });
 
   const rows: { session: SessionWithProvider; parentId: string | null; depth: number; hasChildren: boolean; isLastSibling: boolean }[] = [];
   const stack = roots.map((node, index) => ({ node, depth: 0, isLastSibling: index === roots.length - 1 })).reverse();

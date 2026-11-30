@@ -79,3 +79,37 @@ test('newest fork snapshot wins when siblings carry stale off-page ancestor meta
   assert.equal(rows[0].session.summary, 'Renamed parent');
   assert.equal(rows[0].session.lastActivity, '2026-11-01');
 });
+
+/** Ported from upstream #1812, adapted to fork's isPinned row flag. */
+const ids = (sessions: SessionWithProvider[]) => buildProjectSessionTree(sessions, 'project').map((row) => row.session.id);
+const pinnedSession = (id: string, parent: string | null = null) => session(id, parent, { isPinned: true });
+
+test('pins lift complete families and unpinning restores recency without changing ancestry', () => {
+  const input = [session('newest'), session('child', 'pinned-root'), session('pinned-child', 'root'),
+    pinnedSession('pinned-root'), session('root'), pinnedSession('pinned-child')];
+  const rows = buildProjectSessionTree(input, 'project');
+  // Both families pin; among them recency decides (the fork keeps no pin order).
+  assert.deepEqual(rows.map((row) => [row.session.id, row.parentId, row.depth]), [
+    ['pinned-root', null, 0], ['child', 'pinned-root', 1], ['root', null, 0], ['pinned-child', 'root', 1], ['newest', null, 0],
+  ]);
+});
+
+test('a nested pin lifts its whole family, preserving sibling recency and the newest pin across multiple families', () => {
+  const input = [session('unrelated'), session('sibling', 'root'), session('other-child', 'other-root'),
+    session('leaf', 'child'), session('child', 'root'), session('root'), session('other-root')];
+  const withPins = (pins: string[]) => input.map((row) => ({ ...row, isPinned: pins.includes(row.id) }));
+  assert.deepEqual(ids(withPins(['leaf', 'other-child', 'child'])), ['root', 'sibling', 'child', 'leaf', 'other-root', 'other-child', 'unrelated']);
+  // Both families pin; among them recency decides, unlike upstream's pin order.
+  assert.deepEqual(ids(withPins(['other-child', 'child'])), ['root', 'sibling', 'child', 'leaf', 'other-root', 'other-child', 'unrelated']);
+  assert.deepEqual(ids(withPins(['child'])), ['root', 'sibling', 'child', 'leaf', 'unrelated', 'other-root', 'other-child']);
+  assert.deepEqual(ids(withPins([])), ['unrelated', 'root', 'sibling', 'child', 'leaf', 'other-root', 'other-child']);
+  assert.equal(new Set(ids(withPins(['root', 'child', 'leaf']))).size, input.length);
+});
+
+test('pins on off-page ancestor context lift the complete family', () => {
+  const child = session('child', 'parent', { forkAncestors: [session('parent', 'root', { isPinned: true }), session('root')] });
+  const rows = buildProjectSessionTree([session('unrelated'), child], 'project');
+  assert.deepEqual(rows.map((row) => [row.session.id, row.parentId, row.depth]), [
+    ['root', null, 0], ['parent', 'root', 1], ['child', 'parent', 2], ['unrelated', null, 0],
+  ]);
+});
