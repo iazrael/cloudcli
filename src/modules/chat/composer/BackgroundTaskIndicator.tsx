@@ -42,7 +42,7 @@ export default function BackgroundTaskIndicator({ tasks, onAbort, queuesInput = 
 
   return (
     <div
-      className="settings-content-enter mx-auto mb-2 max-w-[54.25rem] rounded-xl border border-sky-500/25 bg-sky-500/[0.04] px-3 py-2 text-xs"
+      className="settings-content-enter mx-auto mb-2 chat-content-width rounded-xl border border-sky-500/25 bg-sky-500/[0.04] px-3 py-2 text-xs"
       role="status"
       aria-live="polite"
     >
