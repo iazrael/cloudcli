@@ -10,7 +10,9 @@ import { sessionsDb } from '@/modules/database/index.js';
 import {
   getOpenCodeDataDir,
   parseOpenCodeJsonc,
+  readOpenCodeConfiguredModels,
   readOpenCodeConfigs,
+  type OpenCodeConfiguredModel,
 } from '@/modules/providers/list/opencode/opencode-config.js';
 import { readLocalModelCatalog } from '@/modules/providers/services/model-context-window.service.js';
 import type { IProviderModels } from '@/shared/interfaces.js';
@@ -270,22 +272,55 @@ const readOpenCodeCatalogEntries = (): Map<string, OpenCodeCatalogModelEntry> =>
 export const DEFAULT_OPENCODE_CONTEXT_WINDOW = 200_000;
 
 /**
- * Reads the context window one model declares in the cached models.dev
- * catalog (`limit.context`, in tokens).
+ * Reads the context window one model declares (`limit.context`, in tokens):
+ * the user's OpenCode config first — it overrides models.dev in the engine
+ * too, and is the only source for a custom model — then the cached
+ * models.dev catalog.
  *
- * Consumer: opencode-runtime's token budget denominator (composer usage bar).
- * Returns null when the catalog, the family or the model is missing or
- * silent — callers fall back to DEFAULT_OPENCODE_CONTEXT_WINDOW.
+ * Consumer: the OpenCode sessions provider (readOpenCodeSessionContextWindow).
+ * Returns null when neither source knows the model — callers fall back to
+ * DEFAULT_OPENCODE_CONTEXT_WINDOW.
  */
 export function readOpenCodeModelContextLimit(modelRef: { providerID: string; id: string }): number | null {
-  const record = readOpenCodeCatalogEntries().get(`${modelRef.providerID}/${modelRef.id}`);
+  const key = `${modelRef.providerID}/${modelRef.id}`;
+  const configuredLimit = readOpenCodeConfiguredModels().get(key)?.contextLimit;
+  if (configuredLimit) {
+    return configuredLimit;
+  }
+  const record = readOpenCodeCatalogEntries().get(key);
   const context = Number(readObjectRecord(record?.limit)?.context);
   return Number.isFinite(context) && context > 0 ? context : null;
 }
 
+/**
+ * Effort values for one model: the catalog's tiers, then the config's
+ * `variants`. As in the engine, a config entry adds a variant and
+ * `disabled: true` removes one, including a catalog tier.
+ */
+const resolveOpenCodeEffortValues = (
+  catalogEntry: OpenCodeCatalogModelEntry | undefined,
+  configuredModel: OpenCodeConfiguredModel | undefined,
+): string[] => {
+  const reasoning = catalogEntry?.capabilities?.reasoning;
+  const rawEffortValues = Array.isArray(reasoning?.effort)
+    ? (reasoning.supported === false ? [] : reasoning.effort)
+    : (catalogEntry?.reasoning_options ?? []).find((option) => option?.type === 'effort')?.values ?? [];
+  const effortValues = rawEffortValues.filter((entry): entry is string => typeof entry === 'string');
+
+  const configuredVariants = configuredModel?.variants ?? new Map<string, boolean>();
+  const merged = effortValues.filter((value) => configuredVariants.get(value) !== false);
+  for (const [variant, enabled] of configuredVariants) {
+    if (enabled && !merged.includes(variant)) {
+      merged.push(variant);
+    }
+  }
+  return merged;
+};
+
 const buildOpenCodeModelOption = (
   value: string,
   catalogEntries: Map<string, OpenCodeCatalogModelEntry> = new Map(),
+  configuredModels: Map<string, OpenCodeConfiguredModel> = new Map(),
 ): ProviderModelOption => {
   const curated = OPENCODE_PREDEFINED_MODELS.OPTIONS.find((option) => option.value === value);
   if (curated) {
@@ -298,15 +333,14 @@ const buildOpenCodeModelOption = (
   // name — stamping them "OpenCode Zen" would misrepresent where the run goes.
   const gateway = OPENCODE_FAMILY_DESCRIPTIONS[familyId] ?? humanizeOpenCodeModelLabel(familyId);
   const catalogEntry = catalogEntries.get(value);
-  const reasoning = catalogEntry?.capabilities?.reasoning;
-  const rawEffortValues = Array.isArray(reasoning?.effort)
-    ? (reasoning.supported === false ? [] : reasoning.effort)
-    : (catalogEntry?.reasoning_options ?? []).find((option) => option?.type === 'effort')?.values ?? [];
-  const effortValues = rawEffortValues.filter((entry): entry is string => typeof entry === 'string');
+  // A model the user declared in their OpenCode config: its name, like its
+  // variants, overrides models.dev (the engine merges them the same way).
+  const configuredModel = configuredModels.get(value);
+  const effortValues = resolveOpenCodeEffortValues(catalogEntry, configuredModel);
 
   return {
     value,
-    label: catalogEntry?.name?.trim() || humanizeOpenCodeModelLabel(modelId),
+    label: configuredModel?.name || catalogEntry?.name?.trim() || humanizeOpenCodeModelLabel(modelId),
     description: modelId.endsWith('-free') && familyId.startsWith('opencode')
       ? `${gateway} · Free`
       : gateway,
@@ -326,8 +360,11 @@ const buildOpenCodeModelOption = (
 const buildAccountScopedOpenCodeCatalog = (
   modelIds: string[],
   catalogEntries: Map<string, OpenCodeCatalogModelEntry>,
+  configuredModels: Map<string, OpenCodeConfiguredModel>,
 ): ProviderModelsDefinition => {
-  const options = modelIds.map((modelId) => buildOpenCodeModelOption(modelId, catalogEntries));
+  const options = modelIds.map(
+    (modelId) => buildOpenCodeModelOption(modelId, catalogEntries, configuredModels),
+  );
   const curatedDefault = OPENCODE_PREDEFINED_MODELS.DEFAULT;
   return {
     OPTIONS: options,
@@ -435,7 +472,14 @@ const loadOpenCodeCatalog = async (): Promise<OpenCodeCatalogLoad> => {
   // covers the fallback path (CLI missing, failing, or answering empty).
   const cliModelIds = await readOpenCodeCliModelIds();
   if (cliModelIds.length > 0) {
-    return { models: buildAccountScopedOpenCodeCatalog(cliModelIds, readOpenCodeCatalogEntries()), fromCli: true };
+    return {
+      models: buildAccountScopedOpenCodeCatalog(
+        cliModelIds,
+        readOpenCodeCatalogEntries(),
+        readOpenCodeConfiguredModels(await readOpenCodeConfigs()),
+      ),
+      fromCli: true,
+    };
   }
 
   return {
