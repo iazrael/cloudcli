@@ -127,11 +127,12 @@ function opaqueCredential(): AntigravityTokenInfo {
  * removed too).
  *
  * The token file written by a completed `agy` login counts as authenticated;
- * so does a credential-store login (macOS keychain or Windows Credential
- * Manager) when the file is gone, because agy silently refreshes from the
- * store on its next run. `installation_id` and `settings.json` are created on
- * first launch regardless of login state, so they must never mark the
- * provider as authenticated.
+ * so does a credential-store login (macOS keychain, Windows Credential
+ * Manager, or the Linux desktop keyring) when the file is gone, because agy
+ * silently refreshes from the store on its next run — and agy 1.5+ on Linux
+ * writes the login there only, never to the token file. `installation_id` and
+ * `settings.json` are created on first launch regardless of login state, so
+ * they must never mark the provider as authenticated.
  */
 function readAntigravityCredential(): AntigravityTokenInfo | null {
   const tokenFile = getAntigravityOauthTokenPath();
