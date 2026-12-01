@@ -789,9 +789,19 @@
     max-width: max(54.25rem, 80%);
   }
 
+  /* The transcript sits directly in the pane, while the composer's 80% resolves
+     inside .chat-composer-shell, whose content box is the pane minus 2rem of
+     horizontal padding at sm and up. Take the same 80% of that narrower box so
+     the transcript column ends at the composer's edges on wide panes. */
+  .chat-transcript-width {
+    min-width: 0;
+    max-width: max(54.25rem, calc((100% - 2rem) * 0.8));
+  }
+
   /* On narrow screens, let chat content use the full width instead of leaving large side margins. */
   @media (max-width: 768px) {
-    .chat-content-width {
+    .chat-content-width,
+    .chat-transcript-width {
       max-width: 100%;
     }
   }

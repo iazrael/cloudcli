@@ -370,7 +370,7 @@ function ChatMessagesPane({
         </div>
       )}
 
-      <div className="mx-auto w-full chat-content-width px-4">
+      <div className="mx-auto w-full chat-transcript-width px-4">
         <MarkdownWorkspaceContext.Provider value={markdownWorkspace}>
           <Virtualizer
             ref={virtualizerRef}
