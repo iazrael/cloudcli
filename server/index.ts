@@ -252,6 +252,12 @@ const parsePublicBody = createBodyParsers('1mb');
 // home upstream link (~160KB/s measured) and stall cold PWA starts.
 app.use(compression());
 
+// Ahead of every route, /api included: a page served through the local proxy
+// asks for its root-absolute paths — assets, and its own `/api/...` calls — on
+// this origin, and they belong to the local service. Only requests whose
+// Referer is a proxied page are touched; the app's own pages never are one.
+app.use(localProxyAbsolutePathFallback);
+
 // Public health check endpoint (no authentication required)
 app.get('/health', (req, res) => {
     res.json({
@@ -342,10 +348,6 @@ app.use('/api/voice', authenticateToken, parseAuthenticatedBody, voiceRoutes);
 // Loopback service proxy: ticket minting is JWT protected, the forwarded
 // requests authenticate with the proxy's own session cookie instead.
 app.use('/api/local-proxy', createLocalProxyRouter(authenticateToken));
-
-// Must precede the static handlers: a page served through the proxy asks for
-// its root-absolute assets on this origin, and they belong to the local service.
-app.use(localProxyAbsolutePathFallback);
 
 // Serve the branded index shell for the SPA root before static files so the
 // injected apple title is present when iOS adds the app to the home screen.
