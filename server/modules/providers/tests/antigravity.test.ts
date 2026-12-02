@@ -17,6 +17,7 @@ import type { ProviderModelOption } from '@/shared/types.js';
 
 import { AntigravityProviderAuth } from '../list/antigravity/antigravity-auth.provider.js';
 import {
+  hasLinuxSecretServiceCredential,
   hasMacKeychainCredential,
   hasWindowsCredentialManagerCredential,
 } from '../list/antigravity/antigravity-credential-store.js';
@@ -204,6 +205,66 @@ test('credential-store probes detect macOS keychain and Windows Credential Manag
     hasWindowsCredentialManagerCredential(() => { throw new Error('cmdkey unavailable'); }),
     false,
   );
+});
+
+test('Linux Secret Service probe detects an agy keyring login', () => {
+  // agy 1.5+ logs in through the Go keyring library, which on Linux stores a
+  // generic Secret Service item instead of writing antigravity-oauth-token.
+  const restoreRuntimeDir = withEnvValue('XDG_RUNTIME_DIR', '/run/user/4242');
+  const restoreBusAddress = withEnvValue('DBUS_SESSION_BUS_ADDRESS', '');
+
+  try {
+    const calls: Array<{ command: string; args: string[] }> = [];
+    assert.equal(
+      hasLinuxSecretServiceCredential((command, args) => {
+        calls.push({ command, args });
+        return "([objectpath '/org/freedesktop/secrets/collection/login/10'], @ao [])";
+      }),
+      true,
+    );
+    // The address falls back to the runtime directory, and the search is
+    // scoped to agy's own attributes so other Google items cannot match.
+    assert.equal(calls[0].command, 'gdbus');
+    assert.ok(calls[0].args.includes('--address'));
+    assert.ok(calls[0].args.includes('unix:path=/run/user/4242/bus'));
+    const search = calls[0].args.at(-1) ?? '';
+    assert.match(search, /'service': 'gemini'/);
+    assert.match(search, /'username': 'antigravity'/);
+
+    // A locked item still means the credential exists.
+    assert.equal(
+      hasLinuxSecretServiceCredential(
+        () => "(@ao [], [objectpath '/org/freedesktop/secrets/collection/login/10'])",
+      ),
+      true,
+    );
+    // Deprecated/nonexistent gdbus: no credential rather than a throw.
+    assert.equal(
+      hasLinuxSecretServiceCredential(() => { throw new Error('gdbus unavailable'); }),
+      false,
+    );
+  } finally {
+    restoreBusAddress();
+    restoreRuntimeDir();
+  }
+
+  // No session bus at all: do not spawn anything.
+  const restoreRuntimeDirOnly = withEnvValue('XDG_RUNTIME_DIR', '');
+  const restoreBusAddressOnly = withEnvValue('DBUS_SESSION_BUS_ADDRESS', '');
+  try {
+    let ran = false;
+    assert.equal(
+      hasLinuxSecretServiceCredential(() => {
+        ran = true;
+        return "([objectpath '/org/freedesktop/secrets/collection/login/10'], @ao [])";
+      }),
+      false,
+    );
+    assert.equal(ran, false);
+  } finally {
+    restoreBusAddressOnly();
+    restoreRuntimeDirOnly();
+  }
 });
 
 test('AntigravityProviderModels returns builtin models fallback', async () => {

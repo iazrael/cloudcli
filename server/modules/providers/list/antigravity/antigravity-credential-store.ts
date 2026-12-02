@@ -3,8 +3,10 @@
  *
  * Detects an agy login kept outside the OAuth token file, in the operating
  * system's credential store: the macOS login keychain (service `gemini`,
- * account `antigravity`) or the Windows Credential Manager generic credential
- * (`gemini:antigravity`, written by agy through the Go keyring library).
+ * account `antigravity`), the Windows Credential Manager generic credential
+ * (`gemini:antigravity`), or the Linux Secret Service item (attributes
+ * `service=gemini`, `username=antigravity`) — all written by agy through the
+ * Go keyring library.
  *
  * agy writes the token file on a completed login, but later refreshes can
  * update only the credential store — and a failed refresh can clear the file
@@ -15,6 +17,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import path from 'node:path';
 
 /**
  * The macOS keychain addresses the agy credential as service + account;
@@ -101,10 +104,61 @@ export function hasWindowsCredentialManagerCredential(
 }
 
 /**
+ * Session bus address for the Linux probe. It is passed to `gdbus` explicitly
+ * instead of relying on the inherited environment: a server started by PM2 (or
+ * a systemd user unit) may never have exported `DBUS_SESSION_BUS_ADDRESS` while
+ * still owning the standard user bus under the runtime directory.
+ */
+function getSessionBusAddress(): string | null {
+  const explicit = process.env.DBUS_SESSION_BUS_ADDRESS;
+  if (explicit) return explicit;
+  const runtimeDir = process.env.XDG_RUNTIME_DIR;
+  return runtimeDir ? `unix:path=${path.join(runtimeDir, 'bus')}` : null;
+}
+
+/**
+ * Linux Secret Service: agy 1.5+ writes the login through the Go keyring
+ * library into the desktop keyring as a generic item with attributes
+ * `service=gemini`, `username=antigravity`, and no longer creates
+ * `antigravity-oauth-token` in the data root. `gdbus` (glib2) is used because
+ * it ships with both GNOME and KDE desktops, unlike `secret-tool`.
+ *
+ * `SearchItems` returns the unlocked and the locked matches; a path in either
+ * list means the credential exists (an unknown lock state must not read as
+ * logged out). A missing address, missing `gdbus`, or an unreachable bus all
+ * yield false, which is the previous headless-server behavior.
+ *
+ * Consumers: hasStoredAntigravityCredential; the antigravity test suite, which
+ * injects a runner to pin both outcomes.
+ */
+export function hasLinuxSecretServiceCredential(
+  run: CredentialStoreCommandRunner = runCredentialStoreCommand,
+): boolean {
+  const address = getSessionBusAddress();
+  if (!address) return false;
+  try {
+    const stdout = run('gdbus', [
+      'call',
+      '--address', address,
+      '--dest', 'org.freedesktop.secrets',
+      '--object-path', '/org/freedesktop/secrets',
+      '--method', 'org.freedesktop.Secret.Service.SearchItems',
+      `{'service': '${ANTIGRAVITY_KEYCHAIN_SERVICE}', 'username': '${ANTIGRAVITY_KEYCHAIN_ACCOUNT}'}`,
+    ]);
+    // `([objectpath '/org/freedesktop/secrets/collection/login/10'], @ao [])`
+    // when found; `(@ao [], @ao [])` when the attributes match nothing.
+    return /objectpath\s+'[^']+'/.test(stdout);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Detects whether agy has login credentials in the current platform's
- * credential store. Linux desktop keyrings are not probed: agy stores the
- * login in the token file there. Set `CLOUDCLI_ANTIGRAVITY_SKIP_CREDENTIAL_STORE=1`
- * to force a negative result (test isolation).
+ * credential store: the macOS keychain, the Windows Credential Manager, or the
+ * Linux desktop keyring (Secret Service). Set
+ * `CLOUDCLI_ANTIGRAVITY_SKIP_CREDENTIAL_STORE=1` to force a negative result
+ * (test isolation).
  *
  * Consumers: AntigravityProviderAuth, as the credential fallback when the
  * OAuth token file is absent.
@@ -121,6 +175,9 @@ export function hasStoredAntigravityCredential(): boolean {
   }
   if (process.platform === 'win32') {
     return hasWindowsCredentialManagerCredential();
+  }
+  if (process.platform === 'linux') {
+    return hasLinuxSecretServiceCredential();
   }
   return false;
 }
