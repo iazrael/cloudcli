@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { afterEach, test } from 'vitest';
+import { afterEach, test, vi } from 'vitest';
 
 import { SessionTimelineStore } from '@/modules/chat/utils/sessionTimelineStore';
 import type { NormalizedMessage, ServerEvent } from '@/shared/types';
@@ -307,7 +307,9 @@ test('multiple observer failures remain diagnosable after the contiguous backlog
   const store = new SessionTimelineStore({ notify: () => { throw new Error('observer failed'); } });
   stores.push(store);
   store.setActiveSession('session');
-  store.applyServerEvent(ack(3));
+  // Not a running turn's replay: a replay backlog renders once at its
+  // watermark, and this test exercises per-event observer failures.
+  store.applyServerEvent(ack(3, { isProcessing: false }));
   const effects: string[] = [];
   const options = { onDirective: (directive: { effect: string }) => effects.push(directive.effect) };
   store.applyServerEvent(event(3, 'complete', { success: true }), options);
@@ -364,4 +366,77 @@ test('a fresh-page baseline still recovers a missing portion of the active turn'
   store.applyServerEvent(ack(20, { replayFromSeq: 15, replayAfterSeq: 10 }), { onDirective: (d) => effects.push(d.effect) });
   assert.equal(store.getResumeSeq('session'), 10);
   assert.ok(effects.includes('recover_stream'));
+});
+
+// ─── Subscribe backlog ──────────────────────────────────────────────────────
+
+function countingStore() {
+  const counter = { notifies: 0 };
+  const store = new SessionTimelineStore({ notify: () => { counter.notifies += 1; } });
+  store.setActiveSession('session');
+  stores.push(store);
+  return { store, counter };
+}
+
+const thinking = (seq: number) => event(seq, 'thinking', { id: `reasoning-${seq}`, content: `chunk ${seq}` });
+
+test('a replay backlog merges and renders once, at its last frame', () => {
+  // A fresh page on a long run receives the whole running turn. Each frame
+  // arrives in its own socket task, so a notify per frame was a transcript
+  // render per frame — thousands of them before the latest row showed.
+  const { store, counter } = countingStore();
+  store.applyServerEvent(ack(300));
+  counter.notifies = 0;
+  for (let seq = 1; seq < 300; seq += 1) store.applyServerEvent(thinking(seq));
+  assert.equal(counter.notifies, 0, 'nothing renders while the backlog is still arriving');
+  store.applyServerEvent(thinking(300));
+  assert.equal(counter.notifies, 1);
+  const rows = store.getMessages('session');
+  assert.equal(rows.length, 300);
+  assert.equal(rows.at(-1)?.content, 'chunk 300');
+
+  // Past the watermark, frames render as they arrive again.
+  store.applyServerEvent(thinking(301));
+  assert.equal(counter.notifies, 2);
+  assert.equal(store.getMessages('session').at(-1)?.content, 'chunk 301');
+});
+
+test('a backlog whose tail never comes stops deferring the view', () => {
+  vi.useFakeTimers();
+  try {
+    const { store, counter } = countingStore();
+    store.applyServerEvent(ack(10));
+    store.applyServerEvent(thinking(1));
+    counter.notifies = 0;
+    vi.advanceTimersByTime(5_000);
+    assert.equal(counter.notifies, 1);
+    assert.deepEqual(store.getMessages('session').map((row) => row.id), ['reasoning-1']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('an ack with nothing to replay, or a stale one, opens no backlog', () => {
+  const idle = countingStore();
+  // A fresh page whose running turn has produced nothing yet.
+  idle.store.applyServerEvent(ack(40, { replayFromSeq: 41, replayAfterSeq: 40 }));
+  idle.counter.notifies = 0;
+  idle.store.applyServerEvent(thinking(41));
+  assert.equal(idle.counter.notifies, 1);
+
+  const finished = countingStore();
+  finished.store.applyServerEvent(ack(5, { isProcessing: false }));
+  finished.counter.notifies = 0;
+  finished.store.applyServerEvent(thinking(1));
+  assert.equal(finished.counter.notifies, 1, 'a finished run replays nothing worth batching');
+});
+
+test('a newer ack closes the previous backlog and renders what it held', () => {
+  const { store, counter } = countingStore();
+  store.applyServerEvent(ack(10));
+  store.applyServerEvent(thinking(1));
+  counter.notifies = 0;
+  store.applyServerEvent(ack(1, { isProcessing: false }));
+  assert.ok(counter.notifies >= 1);
+  assert.deepEqual(store.getMessages('session').map((row) => row.id), ['reasoning-1']);
 });

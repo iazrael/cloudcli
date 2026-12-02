@@ -53,6 +53,7 @@ import {
   readFrameSeq,
   readFrameSessionId,
 } from '@shared/protocol/frameNarrowing';
+import type { ChatSubscribedEvent } from '@shared/protocol/frames';
 import {
   isOptimisticPromptRow,
   reconcileOptimisticPrompts,
@@ -175,6 +176,9 @@ const SESSION_HISTORY_REQUEST_TIMEOUT_MS = 30_000;
 const STALE_THRESHOLD_MS = 30_000;
 
 const MAX_REALTIME_MESSAGES = 500;
+
+/** How long a subscribe backlog may stay open before the store stops waiting for its tail. */
+const REPLAY_BACKLOG_TIMEOUT_MS = 3_000;
 
 function createEmptySlot(): SessionSlot {
   return {
@@ -1020,6 +1024,12 @@ export class SessionTimelineStore {
   private readonly eventReplay = new SessionEventReplay();
   // Observer notifications wait until the event's state and cursor commit.
   private stagedNotifications: Set<string> | null = null;
+  /**
+   * The replay each session is still receiving after its `chat_subscribed`
+   * ack: the watermark its last frame carries, and the timer that gives up on
+   * a tail that never comes.
+   */
+  private readonly replayBacklogs = new Map<string, { untilSeq: number; timer: ReturnType<typeof setTimeout> }>();
 
   constructor(options: SessionTimelineStoreOptions = {}) {
     this.fetchPage = options.fetchPage ?? requestSessionHistoryPage;
@@ -1027,6 +1037,10 @@ export class SessionTimelineStore {
   }
 
   private notify(sessionId: string): void {
+    if (this.replayBacklogs.has(sessionId)) {
+      // The backlog's last frame renders everything at once.
+      return;
+    }
     if (this.stagedNotifications) {
       this.stagedNotifications.add(sessionId);
       return;
@@ -1064,6 +1078,53 @@ export class SessionTimelineStore {
     options: ApplyServerEventOptions = {},
   ): ServerEventDirective | null {
     const sid = readFrameSessionId(msg) || options.fallbackSessionId || null;
+    // A newer ack supersedes whatever backlog the previous one opened.
+    if (sid && isChatSubscribedEvent(msg)) this.endReplayBacklog(sid);
+    try {
+      return this.receiveServerEvent(msg, options, sid);
+    } finally {
+      if (sid) {
+        if (isChatSubscribedEvent(msg)) {
+          this.beginReplayBacklog(sid, msg);
+        } else if (this.replayBacklogs.has(sid) && this.getResumeSeq(sid) >= this.replayBacklogs.get(sid)!.untilSeq) {
+          this.endReplayBacklog(sid);
+        }
+      }
+    }
+  }
+
+  /**
+   * Opens the window of replayed frames a `chat_subscribed` ack announces. A
+   * fresh page on a long run receives the whole running turn, frame by frame,
+   * each in its own socket task, so a notify per frame was a transcript render
+   * per frame. The notify waits for the watermark instead. A stale ack opens
+   * nothing: history recovery owns that window.
+   */
+  private beginReplayBacklog(sessionId: string, ack: ChatSubscribedEvent): void {
+    if (!ack.isProcessing || ack.stale || this.getResumeSeq(sessionId) >= ack.lastSeq) {
+      return;
+    }
+    const timer = setTimeout(() => this.endReplayBacklog(sessionId), REPLAY_BACKLOG_TIMEOUT_MS);
+    this.replayBacklogs.set(sessionId, { untilSeq: ack.lastSeq, timer });
+  }
+
+  /**
+   * Closes a backlog with one render for everything it applied. Only the
+   * notify was held back: the timeline itself stayed current frame by frame.
+   */
+  private endReplayBacklog(sessionId: string): void {
+    const backlog = this.replayBacklogs.get(sessionId);
+    if (!backlog) return;
+    clearTimeout(backlog.timer);
+    this.replayBacklogs.delete(sessionId);
+    if (this.slots.has(sessionId)) this.notify(sessionId);
+  }
+
+  private receiveServerEvent(
+    msg: ServerEvent,
+    options: ApplyServerEventOptions,
+    sid: string | null,
+  ): ServerEventDirective | null {
     let first: ServerEventDirective | null = null;
     const emit = (directive: ServerEventDirective | null) => {
       if (!directive) return;
@@ -1171,6 +1232,8 @@ export class SessionTimelineStore {
     this.eventReplay.finishRecovery(sessionId, recoveryId,
       (event) => this.stageEventState(event, options, (directive) => { if (directive) options.onDirective?.(directive); }),
       () => options.onDirective?.({ effect: 'replay_request', sessionId }));
+    // The held frames were applied by recovery, not through applyServerEvent.
+    this.endReplayBacklog(sessionId);
   }
 
   private applyEventState(msg: ServerEvent, options: ApplyServerEventOptions): ServerEventDirective | null {
