@@ -43,7 +43,7 @@ export function ScheduledMessageList({
   }
 
   return (
-    <div className="mx-auto mb-2 flex max-w-[54.25rem] flex-col gap-1.5">
+    <div className="mx-auto mb-2 flex chat-content-width flex-col gap-1.5">
       {visibleJobs.map((job) => {
         // A one-off has no expression worth reading; its instant is the whole
         // schedule. Either way the banner is only shown while it is enabled,
