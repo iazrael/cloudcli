@@ -161,10 +161,11 @@ function summarizeGitOutput(gitOutput: string): string | null {
  * server's terminal: GIT_TERMINAL_PROMPT=0 for git, and on POSIX no
  * controlling terminal at all for git and the ssh it starts.
  */
-export function getPluginGitSpawnOptions(): Pick<SpawnOptions, 'env' | 'detached'> {
+export function getPluginGitSpawnOptions(): Pick<SpawnOptions, 'env' | 'detached' | 'windowsHide'> {
   return {
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
     detached: RUN_GIT_WITHOUT_TERMINAL,
+    windowsHide: true,
   };
 }
 

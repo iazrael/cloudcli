@@ -76,6 +76,7 @@ export function startPluginServer(name, pluginDir, serverEntry) {
       cwd: pluginDir,
       env: buildPluginEnv(name),
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     });
 
     let resolved = false;

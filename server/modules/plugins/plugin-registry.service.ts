@@ -165,6 +165,7 @@ function runPluginCommand(command, args, options, onSuccess, onError) {
   const child = spawn(command, args, {
     cwd: options.cwd,
     stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
   });
 
   let stderr = '';
@@ -565,6 +566,7 @@ export function installPluginFromGit(url) {
         const npmProcess = spawn('npm', PLUGIN_NPM_INSTALL_ARGS, {
           cwd: tempDir,
           stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
         });
 
         npmProcess.on('close', (npmCode) => {
@@ -644,6 +646,7 @@ export function updatePluginFromGit(name) {
         const npmProcess = spawn('npm', PLUGIN_NPM_INSTALL_ARGS, {
           cwd: pluginDir,
           stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
         });
         npmProcess.on('close', (npmCode) => {
           if (npmCode !== 0) {
