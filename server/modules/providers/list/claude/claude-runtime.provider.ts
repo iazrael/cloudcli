@@ -228,6 +228,8 @@ type ClaudeTurnHooks = {
   isResidentIdle: (() => boolean) | null;
   hasWork: (() => boolean) | null;
   writtenByAnotherWhileIdle: (() => Promise<boolean>) | null;
+  /** Hard-stops the CLI process; only a stop that gives up the process uses it. */
+  abortProcess: (() => void) | null;
 };
 
 /** One live CLI process entry in the session map. */
@@ -918,7 +920,8 @@ function addSession(
     withdrawPendingTurn: turnHooks.withdrawPendingTurn || carried?.withdrawPendingTurn || null,
     isResidentIdle: turnHooks.isResidentIdle || carried?.isResidentIdle || null,
     hasWork: turnHooks.hasWork || carried?.hasWork || null,
-    writtenByAnotherWhileIdle: turnHooks.writtenByAnotherWhileIdle || carried?.writtenByAnotherWhileIdle || null
+    writtenByAnotherWhileIdle: turnHooks.writtenByAnotherWhileIdle || carried?.writtenByAnotherWhileIdle || null,
+    abortProcess: turnHooks.abortProcess || carried?.abortProcess || null
   });
   // The history reader reports a background agent as running or stopped by
   // whether this entry exists, and the cached history does not see this map.
@@ -1416,7 +1419,8 @@ async function prepareTurnInputs(
 function heldProcessCompatibilityKey(sdkOptions: ClaudeSdkOptions, baseAllowedTools: string[]): string {
   const {
     model: _model, permissionMode: _permissionMode, effort: _effort, allowedTools: _allowedTools,
-    resume: _resume, env: _env, hooks: _hooks, canUseTool: _canUseTool, ...fixedAtStart
+    resume: _resume, env: _env, hooks: _hooks, canUseTool: _canUseTool, abortController: _abortController,
+    ...fixedAtStart
   } = sdkOptions;
   // Plan mode's own additions to `allowedTools` follow the permission mode,
   // so only the user's list counts.
@@ -1745,6 +1749,11 @@ async function runClaudeProcess(
   try {
     // The key is fixed before `canUseTool` can widen `allowedTools` for a remembered grant.
     const { sdkOptions, promptMessages, compatibilityKey, configFingerprint } = await prepareTurnInputs(command, options, context, providerSessionId);
+    // A full stop (one that gives up the process) closes stdin and aborts
+    // this controller, so the SDK force-kills the CLI after its grace window.
+    // A turn-only stop leaves it alone and keeps the background work.
+    const abortController = new AbortController();
+    sdkOptions.abortController = abortController;
     // What the process was started with, for the switches a continued turn makes.
     const startedWithEffort = sdkOptions.effort !== undefined;
     const startedInPlan = sdkOptions.permissionMode === 'plan';
@@ -2287,6 +2296,10 @@ async function runClaudeProcess(
     };
     const turnHooks: ClaudeTurnHooks = {
       isTurnInFlight, steerInput: steerIntoTurn, continueTurn, withdrawPendingTurn, isResidentIdle, hasWork, writtenByAnotherWhileIdle,
+      // A full stop closes stdin and then aborts this controller. The SDK
+      // force-kills the CLI after its short grace window, instead of letting
+      // it wind down for minutes while background work keeps reporting.
+      abortProcess: () => abortController.abort(),
     };
     // Track the query instance for abort capability
     const mapKey = sessionKey();
@@ -2486,8 +2499,8 @@ async function runClaudeProcess(
       // `stopped` notification — so when that was the last outstanding task
       // nothing will ever push the `result` the release below waits for, and
       // the process would sit until the idle ceiling. Release it here. A
-      // completed task is different: the CLI relays its result in a turn of
-      // its own, which closing stdin now would cut short.
+      // task that completed or failed is different: the CLI relays its result
+      // in a turn of its own, which closing stdin now would cut short.
       if (
         heldForBackgroundWork
         && message.type === 'system'
@@ -2858,8 +2871,11 @@ export async function abortClaudeSDKSession(sessionId: string): Promise<boolean>
     }
 
     // Release the held stdin stream; without this the CLI stays up for the rest
-    // of the post-turn hold even though the user cancelled.
+    // of the post-turn hold even though the user cancelled. Aborting the query
+    // controller then force-kills it once the SDK's short grace window passes,
+    // instead of leaving it to the CLI's multi-minute background wind-down.
     session.releaseInput?.();
+    session.abortProcess?.();
 
     // Update session status
     session.status = 'aborted';
@@ -2947,6 +2963,7 @@ export function getClaudeSDKSessionStartTime(sessionId: string): number | null {
 export function closeClaudeResidentSessions(): void {
   for (const session of activeSessions.values()) {
     session.releaseInput?.();
+    session.abortProcess?.();
   }
 }
 
@@ -3202,5 +3219,8 @@ export const claudeRuntime = {
   closeSessionAdmission: (sessionId: string) => { closedAdmissions.add(sessionId); },
   openSessionAdmission: (sessionId: string) => { closedAdmissions.delete(sessionId); },
   /** Lets the session's process go, such as an idle-resident one. */
-  releaseSession: (sessionId: string) => { getSession(sessionId)?.releaseInput?.(); },
+  releaseSession: (sessionId: string) => {
+    getSession(sessionId)?.releaseInput?.();
+    getSession(sessionId)?.abortProcess?.();
+  },
 };

@@ -260,8 +260,12 @@ export function createBackgroundWorkTracker() {
       const message = object(raw);
       const state = sessions.get(sessionKey);
       if (!message || !state || message.type !== 'system' || typeof message.task_id !== 'string') return false;
+      // Only work that ends on its own gets a reply turn. `stopped` and
+      // `killed` both mean the user or the app ended it, so the CLI wakes no
+      // model turn for them; counting `killed` as a completion left the run
+      // waiting for a report that never came.
       const finished = message.subtype === 'task_notification'
-        ? message.status !== 'stopped'
+        ? REPLY_TASK_STATUSES.has(String(message.status))
         : message.subtype === 'task_updated' && REPLY_TASK_STATUSES.has(String(object(message.patch)?.status));
       const toolUseId = resolveCall(state, message);
       return finished && Boolean(toolUseId && state.records.get(toolUseId)?.card);

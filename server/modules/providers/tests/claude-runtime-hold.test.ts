@@ -699,7 +699,7 @@ for (const [toolName, input, output] of [
 const interruptedResult = () => ({ type: 'result', subtype: 'error_during_execution', session_id: NATIVE_ID, duration_ms: 1, num_turns: 1 });
 
 test('stopping a reply stops only the turn; background work it launched keeps running and reports back', async () => {
-  await withRun(async ({ script, sent }) => {
+  await withRun(async ({ script, sent, queryOptions }) => {
     script.emit(init());
     script.emit(toolUse('toolu_bg', 'Bash', { command: 'sleep 25', run_in_background: true }));
     script.emit(taskStarted('b1', 'toolu_bg', 'local_bash'));
@@ -711,6 +711,7 @@ test('stopping a reply stops only the turn; background work it launched keeps ru
     await script.drain();
 
     assert.equal(script.released(), false, 'the process stays up for the background Bash');
+    assert.equal(queryOptions[0]?.abortController?.signal.aborted, false, 'a turn-only stop must not hard-abort the process');
     assert.deepEqual(listClaudeSDKBackgroundWork().map((entry) => entry.tasks.map((task) => task.taskId)), [['b1']]);
     assert.equal(sent.some((message) => message.kind === 'complete'), false, 'the abort path reports the stopped turn, not the runtime');
     assert.deepEqual(lastStatus(sent)?.backgroundTasks?.map((task) => task.taskId), ['b1'], 'the strip keeps the task and its stop handle');
@@ -725,7 +726,7 @@ test('stopping a reply stops only the turn; background work it launched keeps ru
 });
 
 test('stopping a reply with no background work still lets the process go', async () => {
-  await withRun(async ({ script }) => {
+  await withRun(async ({ script, queryOptions }) => {
     script.emit(init());
     script.emit(toolUse('toolu_fg', 'Bash', { command: 'sleep 60' }));
     await script.drain();
@@ -733,6 +734,7 @@ test('stopping a reply with no background work still lets the process go', async
     // The held prompt stream notices its release on the next tick.
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(script.released(), true);
+    assert.equal(queryOptions[0]?.abortController?.signal.aborted, true, 'a full stop hard-aborts a process it gives up');
   });
 });
 
