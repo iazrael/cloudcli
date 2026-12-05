@@ -47,6 +47,10 @@ const logFile = process.env.ZCODE_STUB_LOG;
 // and every emitted event carries this id — so it must follow the id the
 // client resumed with or the runtime filters the turn events out.
 let sessionId = 'sess_stub_1';
+// The background agent's delayed stop. A mode that reports that stop itself
+// cancels it, so one agent never stops twice and a late duplicate cannot land
+// in a later test that reuses the same session and agent ids.
+let pendingAgentStop = null;
 // Mirrors engine 0.17.1: a created session's row is written only when its
 // first input arrives through the legacy session/send; a sendText command on
 // a session never written fails its foreign key. A resumed session comes
@@ -221,6 +225,8 @@ rl.on('line', (line) => {
   if (msg.method === 'session/subscribe' && readMode() === 'handover-window') {
     const ev = (type, payload) => send({ method: 'session/event', params: { sessionId, type, payload } });
     ev('model_streaming', { kind: 'text_delta', delta: 'window text' });
+    clearTimeout(pendingAgentStop);
+    pendingAgentStop = null;
     ev('subagent_stopped', { agentId: 'agent_bg_1', agentType: 'general-purpose', background: true, childSessionId: 'sess_subagent_agent_bg_1', parentToolCallId: 'call_agent_bg', status: 'completed', totalDurationMs: 1500, totalToolUseCount: 2, totalTokens: 300 });
     // A turn-ending event of the earlier turn, straggling in.
     ev('turn_complete', { usage: { inputTokens: 1, outputTokens: 1 } });
@@ -413,7 +419,8 @@ rl.on('line', (line) => {
       ev('subagent_spawned', { ...agent, description: 'Review the fix', prompt: 'look', status: 'running' });
       ev('model_streaming', { kind: 'tool_result', toolCallId: 'call_agent_bg', result: { success: true, content: 'Async agent launched successfully.\\nagentId: agent_bg_1' } });
       ev('turn_complete', { usage: { inputTokens: 3, outputTokens: 4 } });
-      setTimeout(() => {
+      pendingAgentStop = setTimeout(() => {
+        pendingAgentStop = null;
         if (crash) {
           process.exit(1);
         }
