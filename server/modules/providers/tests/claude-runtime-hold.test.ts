@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { appendFile, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 
 import { ClaudeSessionsProvider } from '@/modules/providers/list/claude/claude-sessions.provider.js';
 import { CLAUDE_PREDEFINED_MODELS } from '@/modules/providers/list/claude/claude-models.provider.js';
@@ -798,6 +798,26 @@ async function until(condition: () => boolean): Promise<void> {
   while (!condition() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
 }
 
+/**
+ * Advances mocked `setTimeout` in 10ms steps until `condition` holds.
+ *
+ * The runtime interleaves real file reads with its timers, so how many
+ * event-loop turns this takes depends on machine load. A fixed 50-turn
+ * budget ran out under the full parallel suite: the test went on to wait for
+ * a turn whose prompt had not been sent, with no live timer left to keep the
+ * process up, and node cancelled the rest of the file. The budget is now
+ * wall-clock time. Mocked time stays well short of the 30s stop fallback
+ * that callers test, and a miss fails here instead of hanging later.
+ */
+async function advanceMockedTimersUntil(t: TestContext, condition: () => boolean): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  for (let advanced = 0; !condition() && advanced < 10_000 && Date.now() < deadline; advanced += 10) {
+    t.mock.timers.tick(10);
+    await tick();
+  }
+  assert.ok(condition(), 'the runtime did not reach the expected state in time');
+}
+
 /** Ends the first turn with a background Bash still running, so the process is held. */
 async function holdForBackgroundBash(script: Scripted): Promise<void> {
   script.emit(init());
@@ -1211,7 +1231,7 @@ test('an earlier stop\'s fallback timer cannot release the process during a late
   await withRun(async ({ script, nextTurn }) => {
     await holdForBackgroundBash(script);
     const second = nextTurn('next');
-    for (let i = 0; i < 50 && script.prompts.length < 2; i += 1) { t.mock.timers.tick(10); await tick(); }
+    await advanceMockedTimersUntil(t, () => script.prompts.length >= 2);
     script.emit(init());
     await script.drain();
     assert.equal(await abortClaudeSDKSession(SESSION_ID), true);
@@ -1220,7 +1240,7 @@ test('an earlier stop\'s fallback timer cannot release the process during a late
     await second.done;
 
     const third = nextTurn('again');
-    for (let i = 0; i < 50 && script.prompts.length < 3; i += 1) { t.mock.timers.tick(10); await tick(); }
+    await advanceMockedTimersUntil(t, () => script.prompts.length >= 3);
     script.emit(init());
     await script.drain();
     assert.equal(await abortClaudeSDKSession(SESSION_ID), true);
