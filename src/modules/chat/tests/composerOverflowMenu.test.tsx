@@ -57,6 +57,12 @@ describe('ComposerOverflowMenu', () => {
     expect(screen.queryByText('87K / 400K')).toBeNull();
   });
 
+  it('leads the usage row with an icon so it reads as a row, not a section heading', () => {
+    render(<ComposerOverflowMenu {...baseProps} />);
+    fireEvent.click(screen.getByRole('button', { name: 'input.moreTools' }));
+    expect(screen.getByRole('menuitem', { name: 'input.contextUsage' }).querySelector('svg')).toBeTruthy();
+  });
+
   it('opens the token usage detail from the usage row', () => {
     const onShowTokenUsage = vi.fn();
     render(<ComposerOverflowMenu {...baseProps} tokenBudget={{ used: 87_000, total: 400_000 }} onShowTokenUsage={onShowTokenUsage} />);

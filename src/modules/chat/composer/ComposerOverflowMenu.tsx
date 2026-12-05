@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { ChevronLeft, Clock, PlusIcon, SquareSlashIcon } from 'lucide-react';
+import { ChevronLeft, Clock, Gauge, PlusIcon, SquareSlashIcon } from 'lucide-react';
 
 import { formatTokenCount, readTokenUsageTotals } from '@/modules/chat/composer/tokenUsage';
 import { ComposerMenuItem } from '@/modules/chat/composer/ComposerMenuPrimitives';
@@ -168,24 +168,31 @@ export function ComposerOverflowMenu({
                   close();
                   onShowTokenUsage();
                 }}
-                className="w-full rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+                className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
               >
-                <span className="flex items-center justify-between gap-2 text-xs">
-                  <span className="text-muted-foreground">{t('input.contextUsage')}</span>
+                {/* Same 16px icon column as ComposerMenuItem so the three rows
+                    line up; the row stays hand-rolled for its numbers and bar. */}
+                <span className="flex h-4 w-4 shrink-0 items-center justify-center">
+                  <Gauge className="h-4 w-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-muted-foreground">{t('input.contextUsage')}</span>
+                    {contextWindow > 0 && (
+                      <span className="font-medium text-foreground">
+                        {formatTokenCount(usedTokens)} / {formatTokenCount(contextWindow)}
+                      </span>
+                    )}
+                  </span>
                   {contextWindow > 0 && (
-                    <span className="font-medium text-foreground">
-                      {formatTokenCount(usedTokens)} / {formatTokenCount(contextWindow)}
+                    <span className="mt-1.5 block h-1 overflow-hidden rounded-full bg-muted">
+                      <span
+                        className="block h-full rounded-full bg-primary"
+                        style={{ width: `${Math.min(100, Math.round((usedTokens / contextWindow) * 100))}%` }}
+                      />
                     </span>
                   )}
                 </span>
-                {contextWindow > 0 && (
-                  <span className="mt-1.5 block h-1 overflow-hidden rounded-full bg-muted">
-                    <span
-                      className="block h-full rounded-full bg-primary"
-                      style={{ width: `${Math.min(100, Math.round((usedTokens / contextWindow) * 100))}%` }}
-                    />
-                  </span>
-                )}
               </button>
 
               <ComposerMenuItem
