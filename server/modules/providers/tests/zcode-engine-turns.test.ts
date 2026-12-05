@@ -162,9 +162,12 @@ test('a turn with no engine event for two hours is dropped', () => {
 
 test('an event on the session keeps a long-running turn alive', () => {
   clearZCodeEngineTurns();
+  // Read the clock once: computing the expected start from a second
+  // Date.now() was off by one whenever a millisecond ticked in between.
+  const startedAt = Date.now() - 3 * 60 * 60 * 1000;
   observeZCodeEngineTurn(sessionEvent('turn.started', {
     turnId: 'turn_1',
-    timestamp: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+    timestamp: new Date(startedAt).toISOString(),
   }));
   // A tool call's progress or a streamed delta: silence is what expires a turn,
   // not its age.
@@ -175,6 +178,6 @@ test('an event on the session keeps a long-running turn alive', () => {
 
   assert.deepEqual(listZCodeEngineTurns(), [{
     engineSessionId: SESSION,
-    startedAt: Date.parse(new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString()),
+    startedAt,
   }]);
 });

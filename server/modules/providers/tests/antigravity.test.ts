@@ -1935,7 +1935,9 @@ test('AntigravityProviderModels normalizes a display-label default model from se
       'utf8',
     );
 
-    const models = new AntigravityProviderModels();
+    // Pin the builtin catalog: an installed agy reports its own live list,
+    // which need not carry the model this label names.
+    const models = new AntigravityProviderModels(undefined, async () => null);
     const active = await models.getCurrentActiveModel();
     assert.equal(active.model, 'gemini-3.8-flash');
   } finally {
