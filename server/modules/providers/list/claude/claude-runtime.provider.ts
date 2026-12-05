@@ -20,7 +20,7 @@ import path from 'path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { ElicitationRequest, ElicitationResult, EffortLevel, Options, PermissionMode, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 
-import { createBackgroundWorkTracker } from '@/modules/providers/list/claude/claude-background-work.js';
+import { createBackgroundWorkTracker, endsTaskWithoutReply } from '@/modules/providers/list/claude/claude-background-work.js';
 import { createSubagentOriginTracker } from '@/modules/providers/list/claude/claude-subagent-origin.js';
 import {
   appendFilesInputTag,
@@ -341,6 +341,27 @@ const turnOnlyAbortTokens = new WeakMap<object, symbol>();
 // giving up on the process. The CLI answers interrupt() at once; this only
 // catches one that never does, so it cannot sit on stdin for ever.
 const TURN_ONLY_ABORT_RESULT_WAIT_MS = 30_000;
+// How long a full stop waits for the CLI to take its interrupt before it ends
+// the process regardless.
+const FULL_STOP_INTERRUPT_WAIT_MS = 3_000;
+
+/** Interrupts the query, rejecting if the CLI has not answered within `ms`. */
+async function interruptWithin(instance: { interrupt: () => Promise<unknown> }, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const pending = Promise.resolve().then(() => instance.interrupt());
+  // A late rejection after the timeout must not go unhandled.
+  pending.catch(() => {});
+  try {
+    await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`interrupt not answered within ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 // How long a held process gets to switch model, permission mode or effort
 // before the turn moves to a fresh process instead.
 const HELD_PROCESS_SWITCH_TIMEOUT_MS = 10_000;
@@ -2495,17 +2516,16 @@ async function runClaudeProcess(
       if (taskCardsChanged || wakeupsExpired || expectsBackgroundReply) broadcastBackgroundTasks();
       scheduleWakeupCardExpiry();
 
-      // A task the user stopped gets no follow-up turn from the CLI — only its
-      // `stopped` notification — so when that was the last outstanding task
+      // A task the user stopped or the app killed gets no follow-up turn from
+      // the CLI — only its `stopped` notification or `killed` patch — so when
+      // that was the last outstanding task
       // nothing will ever push the `result` the release below waits for, and
       // the process would sit until the idle ceiling. Release it here. A
       // task that completed or failed is different: the CLI relays its result
       // in a turn of its own, which closing stdin now would cut short.
       if (
         heldForBackgroundWork
-        && message.type === 'system'
-        && message.subtype === 'task_notification'
-        && message.status === 'stopped'
+        && endsTaskWithoutReply(message)
         && !backgroundWork.hasPending(loopKey)
         && !backgroundReplyPending
         && !pendingTurn
@@ -2853,13 +2873,11 @@ export async function abortClaudeSDKSession(sessionId: string): Promise<boolean>
     // Mark before interrupting so the run loop knows not to emit its own
     // terminal complete (the abort handler sends the aborted one).
     abortedInstances.add(session.instance);
-    const turnOnlyToken = Symbol('turn-only-abort');
-    if (turnOnly) turnOnlyAbortTokens.set(session.instance, turnOnlyToken);
-
-    // Call interrupt() on the query instance
-    await session.instance.interrupt();
 
     if (turnOnly) {
+      const turnOnlyToken = Symbol('turn-only-abort');
+      turnOnlyAbortTokens.set(session.instance, turnOnlyToken);
+      await session.instance.interrupt();
       const { instance } = session;
       setTimeout(() => {
         if (turnOnlyAbortTokens.get(instance) !== turnOnlyToken) return;
@@ -2870,12 +2888,23 @@ export async function abortClaudeSDKSession(sessionId: string): Promise<boolean>
       return true;
     }
 
-    // Release the held stdin stream; without this the CLI stays up for the rest
-    // of the post-turn hold even though the user cancelled. Aborting the query
-    // controller then force-kills it once the SDK's short grace window passes,
-    // instead of leaving it to the CLI's multi-minute background wind-down.
-    session.releaseInput?.();
-    session.abortProcess?.();
+    // A full stop gives the process up whatever interrupt() does. It is a
+    // control request the CLI must answer, and a CLI stuck winding down
+    // background work may answer late or reject it; neither may skip the
+    // release and the abort below.
+    try {
+      await interruptWithin(session.instance, FULL_STOP_INTERRUPT_WAIT_MS);
+    } catch (error) {
+      console.warn(`[Claude SDK] Session ${sessionId} did not take the interrupt; ending the process anyway:`, error);
+    } finally {
+      // Release the held stdin stream; without this the CLI stays up for the
+      // rest of the post-turn hold even though the user cancelled. Aborting
+      // the query controller then force-kills it once the SDK's short grace
+      // window passes, instead of leaving it to the CLI's multi-minute
+      // background wind-down.
+      session.releaseInput?.();
+      session.abortProcess?.();
+    }
 
     // Update session status
     session.status = 'aborted';

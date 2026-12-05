@@ -305,6 +305,9 @@ for (const status of ['completed', 'failed', 'killed', 'stopped']) {
       script.emit({ type: 'system', subtype: 'task_updated', task_id: 'patched', patch: { status } });
       await script.drain();
       assert.deepEqual(sent.filter((message) => message.text === 'background_tasks').at(-1)?.backgroundTasks, []);
+      // A stop or kill gets no reply turn, so the hold must not wait for one.
+      const repliesAfter = status === 'completed' || status === 'failed';
+      assert.equal(script.released(), !repliesAfter, repliesAfter ? 'the reply turn is still to come' : 'nothing will report back');
     });
   });
 }
@@ -617,6 +620,46 @@ test('a rejected SDK interrupt leaves its tasks stoppable and allows the turn to
     await script.drain();
     assert.ok(sent.some((message) => message.kind === 'complete'), 'a failed cancel must not suppress completion');
     assert.deepEqual(listClaudeSDKBackgroundWork().map((entry) => entry.tasks.map((task) => task.taskId)), [['a1']]);
+  });
+});
+
+test('a full stop ends the process even when the CLI rejects its interrupt', async () => {
+  await withRun(async ({ script, queryOptions, sent }) => {
+    script.emit(init());
+    script.emit(toolUse('toolu_agent', 'Agent', { run_in_background: true }));
+    script.emit(taskStarted('a1', 'toolu_agent', 'local_agent'));
+    script.emit(result());
+    await script.drain();
+    script.interrupt = async () => { throw new Error('interrupt rejected'); };
+    assert.equal(await abortClaudeSDKSession(SESSION_ID), true, 'the process is given up, so the stop succeeds');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(script.released(), true);
+    assert.equal(queryOptions[0]?.abortController?.signal.aborted, true);
+    assert.equal(sent.some((message) => message.kind === 'error'), false, 'the abort is not reported as a failed run');
+  });
+});
+
+test('a full stop ends the process when the CLI never answers its interrupt', async (t) => {
+  await withRun(async ({ script, queryOptions }) => {
+    script.emit(init());
+    script.emit(toolUse('toolu_agent', 'Agent', { run_in_background: true }));
+    script.emit(taskStarted('a1', 'toolu_agent', 'local_agent'));
+    script.emit(result());
+    await script.drain();
+    script.interrupt = () => new Promise<void>(() => {});
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      const stopping = abortClaudeSDKSession(SESSION_ID);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(queryOptions[0]?.abortController?.signal.aborted, false, 'the CLI gets its chance to take the interrupt');
+      t.mock.timers.tick(3_000);
+      assert.equal(await stopping, true);
+    } finally {
+      t.mock.timers.reset();
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(script.released(), true);
+    assert.equal(queryOptions[0]?.abortController?.signal.aborted, true);
   });
 });
 
