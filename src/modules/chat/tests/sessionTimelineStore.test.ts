@@ -569,6 +569,307 @@ test('an unproven turn keeps its unkeyed placeholder beside an older identical p
   assert.equal(store.getMessages(SESSION_ID).filter((row) => row.content === repeated).length, 2);
 });
 
+// ─── Unkeyed ACP segments the engine never closes: agy holds its turn open on
+// a background command and sends nothing after the model's last words, so no
+// `stream_end` ever finalizes the row. History's copy of that reply is then
+// the only thing that can end the segment (incident 2026-12-05, f622fcf7).
+
+const OPEN_STREAM_ID = `__streaming_${SESSION_ID}`;
+const TAIL_PAGE = { limit: SESSION_MESSAGES_PAGE_SIZE, offset: 0 };
+const pageOf = (messages: NormalizedMessage[]) => ({ messages, total: messages.length, hasMore: false });
+
+function openStreamRow(store: SessionTimelineStore): NormalizedMessage | undefined {
+  return store.getSessionSlot(SESSION_ID)!.realtimeMessages.find((row) => row.id === OPEN_STREAM_ID);
+}
+
+function rowsHolding(store: SessionTimelineStore, content: string): NormalizedMessage[] {
+  return store.getMessages(SESSION_ID).filter((row) => (row.content ?? '').trim() === content);
+}
+
+test('an open ACP segment retires when history lands its exact twin while the run is still in progress', async () => {
+  const streamedContent = 'The push is running in the background; I will report when it lands.';
+  const initialUser = msg(1, { provider: 'antigravity', content: 'is the push done?' });
+  const persistedReply = msg(2, {
+    id: 'msg_session_280',
+    provider: 'antigravity',
+    content: streamedContent,
+    providerRowKey: 'assistant-step:280',
+  });
+  const landed = pageOf([initialUser, persistedReply]);
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([initialUser]) },
+      { params: TAIL_PAGE, page: landed },
+      { params: TAIL_PAGE, page: landed },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: streamedContent.slice(0, 30) });
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: streamedContent.slice(30) });
+  await tickThrottle();
+  // No `stream_end` and no `complete` follow: the engine is waiting on a
+  // background command and sends nothing more.
+  assert.deepEqual(rowsHolding(store, streamedContent).map((row) => row.id), [OPEN_STREAM_ID]);
+
+  await store.refreshLatestFromServer(SESSION_ID);
+
+  assert.deepEqual(rowsHolding(store, streamedContent).map((row) => row.id), ['msg_session_280']);
+  assert.equal(openStreamRow(store), undefined, 'the refresh drops the row history owns');
+  assert.equal(store.getSessionSlot(SESSION_ID)!.realtimeMessages.length, 0);
+
+  // The buffer died with its row: what the engine streams next is a new
+  // segment, not a tail glued onto the reply history already holds.
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: 'The push finished.' });
+  await tickThrottle();
+
+  assert.equal(openStreamRow(store)?.content, 'The push finished.');
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => row.id),
+    ['m1', 'msg_session_280', OPEN_STREAM_ID],
+  );
+});
+
+test('the page that sent the prompt retires its open ACP segment the same way', async () => {
+  const streamedContent = 'Still pushing: 53% of the branch is uploaded at 30 KiB/s.';
+  const earlierReply = msg(2, { id: 'msg_session_263', provider: 'antigravity', content: 'The deploy branch push is at 44%.' });
+  const persistedPrompt = msg(3, { id: 'msg_session_264', provider: 'antigravity', content: '还没推送完吗' });
+  const persistedReply = msg(4, { id: 'msg_session_280', provider: 'antigravity', content: streamedContent });
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([earlierReply]) },
+      { params: TAIL_PAGE, page: pageOf([earlierReply, persistedPrompt, persistedReply]) },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  store.appendRealtime(SESSION_ID, {
+    id: 'local_prompt_1',
+    sessionId: SESSION_ID,
+    timestamp: new Date(BASE_TIME + 9000).toISOString(),
+    provider: 'antigravity',
+    kind: 'text',
+    role: 'user',
+    content: '还没推送完吗',
+  });
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: streamedContent });
+  await tickThrottle();
+
+  await store.refreshLatestFromServer(SESSION_ID);
+
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => row.id),
+    ['msg_session_263', 'msg_session_264', 'msg_session_280'],
+  );
+  assert.equal(openStreamRow(store), undefined);
+});
+
+test('an open ACP segment a subscribe replay rebuilds after history landed stays out of the view', async () => {
+  // A phone that slept through the reply: on resume the tail refresh lands
+  // first, then the replay delivers the turn's frames and rebuilds the open
+  // row. The engine is silent, so no later refresh comes to prune it.
+  const streamedContent = 'Still pushing: 53% of the branch is uploaded at 30 KiB/s.';
+  const earlierReply = msg(2, { id: 'msg_session_263', provider: 'antigravity', content: 'The deploy branch push is at 44%.' });
+  const persistedPrompt = msg(3, { id: 'msg_session_264', provider: 'antigravity', content: '还没推送完吗' });
+  const persistedReply = msg(4, { id: 'msg_session_280', provider: 'antigravity', content: streamedContent });
+  const landed = pageOf([earlierReply, persistedPrompt, persistedReply]);
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([earlierReply]) },
+      { params: TAIL_PAGE, page: landed },
+      { params: TAIL_PAGE, page: landed },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  store.appendRealtime(SESSION_ID, {
+    id: 'local_prompt_1',
+    sessionId: SESSION_ID,
+    timestamp: new Date(BASE_TIME + 9000).toISOString(),
+    provider: 'antigravity',
+    kind: 'text',
+    role: 'user',
+    content: '还没推送完吗',
+  });
+  await store.refreshLatestFromServer(SESSION_ID);
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: streamedContent });
+  await tickThrottle();
+
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => row.id),
+    ['msg_session_263', 'msg_session_264', 'msg_session_280'],
+  );
+  assert.ok(openStreamRow(store), 'the row itself waits for the next prune');
+
+  await store.refreshLatestFromServer(SESSION_ID);
+  assert.equal(openStreamRow(store), undefined);
+});
+
+test('an unkeyed placeholder a replay finalizes after history landed stays out of the view', async () => {
+  const streamedContent = 'The push is running in the background; I will report when it lands.';
+  const initialUser = msg(1, { provider: 'antigravity', content: 'is the push done?' });
+  const persistedReply = msg(2, {
+    id: 'msg_session_280',
+    provider: 'antigravity',
+    content: streamedContent,
+    providerRowKey: 'assistant-step:280',
+  });
+  const landed = pageOf([initialUser, persistedReply]);
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([initialUser]) },
+      { params: TAIL_PAGE, page: landed },
+      { params: TAIL_PAGE, page: landed },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  await store.refreshLatestFromServer(SESSION_ID);
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: streamedContent });
+  emitAntigravity(store, { kind: 'stream_end', sessionId: SESSION_ID });
+
+  assert.deepEqual(rowsHolding(store, streamedContent).map((row) => row.id), ['msg_session_280']);
+  assert.ok(
+    store.getSessionSlot(SESSION_ID)!.realtimeMessages.some((row) => row.id.startsWith('__streamed_')),
+    'the row itself waits for the next prune',
+  );
+
+  await store.refreshLatestFromServer(SESSION_ID);
+  assert.equal(store.getSessionSlot(SESSION_ID)!.realtimeMessages.length, 0);
+});
+
+test('an open ACP segment that is only a prefix of the persisted reply waits for the stream', async () => {
+  const firstHalf = 'The push is slow because the uplink is the bottleneck.';
+  const streamedContent = `${firstHalf} About thirty megabytes remain.`;
+  const initialUser = msg(1, { provider: 'antigravity', content: 'is the push done?' });
+  const persistedReply = msg(2, { id: 'msg_session_280', provider: 'antigravity', content: streamedContent });
+  const landed = pageOf([initialUser, persistedReply]);
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([initialUser]) },
+      { params: TAIL_PAGE, page: landed },
+      { params: TAIL_PAGE, page: landed },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: firstHalf });
+  await tickThrottle();
+  await store.refreshLatestFromServer(SESSION_ID);
+
+  // The stream is still in flight. Closing the segment on a prefix would cut
+  // what follows into a tail no persisted row matches, so the row stays whole.
+  assert.equal(openStreamRow(store)?.content, firstHalf);
+
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: streamedContent.slice(firstHalf.length) });
+  await tickThrottle();
+
+  // The body is whole: history owns the segment from here, before any refresh.
+  assert.deepEqual(rowsHolding(store, streamedContent).map((row) => row.id), ['msg_session_280']);
+
+  await store.refreshLatestFromServer(SESSION_ID);
+  assert.equal(openStreamRow(store), undefined);
+});
+
+test('an open ACP segment equal to an earlier reply of the turn is not that reply', async () => {
+  // Two steps open with the same sentence and a throttled push happens to stop
+  // right at its end. The turn has moved on since that row, so it is not this
+  // segment's persisted copy and the segment keeps streaming, unsplit.
+  const repeated = 'Understood, running it now.';
+  const initialUser = msg(1, { provider: 'antigravity', content: 'run the deploy' });
+  const earlierReply = msg(2, { id: 'msg_session_271', provider: 'antigravity', content: repeated });
+  const laterToolCall = msg(4, {
+    id: 'msg_session_275',
+    kind: 'tool_use',
+    role: undefined,
+    toolId: 'call-275',
+    toolName: 'run_command',
+    toolInput: {},
+  });
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([initialUser, earlierReply, laterToolCall]) },
+      { params: TAIL_PAGE, page: pageOf([initialUser, earlierReply, laterToolCall]) },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: repeated });
+  await tickThrottle();
+  await store.refreshLatestFromServer(SESSION_ID);
+
+  assert.equal(openStreamRow(store)?.content, repeated, 'an earlier row never retires the open segment');
+
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: ' This time over HTTPS.' });
+  await tickThrottle();
+
+  assert.equal(openStreamRow(store)?.content, `${repeated} This time over HTTPS.`);
+});
+
+test('an open ACP segment in an unproven turn is kept beside an identical persisted reply', async () => {
+  const repeated = 'Understood, running it now.';
+  const initialUser = msg(1, { provider: 'antigravity', content: 'first question' });
+  const olderReply = msg(2, { id: 'msg_session_271_old', provider: 'antigravity', content: repeated });
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([initialUser, olderReply]) },
+      { params: TAIL_PAGE, page: pageOf([initialUser, olderReply]) },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  store.appendRealtime(SESSION_ID, {
+    id: 'local_prompt_2',
+    sessionId: SESSION_ID,
+    timestamp: new Date(BASE_TIME + 9000).toISOString(),
+    provider: 'antigravity',
+    kind: 'text',
+    role: 'user',
+    content: 'second question',
+  });
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: repeated });
+  await tickThrottle();
+  await store.refreshLatestFromServer(SESSION_ID);
+
+  // The live turn is not provable yet (its prompt has no persisted copy), so
+  // the older turn's identical reply may not retire the open row.
+  assert.equal(rowsHolding(store, repeated).length, 2);
+  assert.equal(openStreamRow(store)?.content, repeated);
+});
+
+test('a keyed open segment stays with the key rule', async () => {
+  const streamedContent = 'The push is running in the background; I will report when it lands.';
+  const initialUser = msg(1, { provider: 'antigravity', content: 'is the push done?' });
+  const persistedReply = msg(2, {
+    id: 'msg_session_280',
+    provider: 'antigravity',
+    content: streamedContent,
+    providerRowKey: 'assistant-step:280',
+  });
+  const landed = pageOf([initialUser, persistedReply]);
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([initialUser]) },
+      { params: TAIL_PAGE, page: landed },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  emitAntigravity(store, {
+    kind: 'stream_delta',
+    sessionId: SESSION_ID,
+    content: streamedContent,
+    providerRowKey: 'assistant-step:280',
+  });
+  await tickThrottle();
+  await store.refreshLatestFromServer(SESSION_ID);
+
+  // The key relates the two rows, so the view holds one copy; the row is left
+  // for the key rule to finish, not dropped by the open-segment rule.
+  assert.deepEqual(rowsHolding(store, streamedContent).map((row) => row.id), ['msg_session_280']);
+  assert.ok(openStreamRow(store));
+});
+
 test('a truncated persisted row yields to the fuller unkeyed ACP stream', async () => {
   const completeReply = `${'A detailed implementation step with concrete safeguards. '.repeat(8)}Final verification.`;
   const persistedPrefix = completeReply.slice(0, Math.floor(completeReply.length * 0.3));

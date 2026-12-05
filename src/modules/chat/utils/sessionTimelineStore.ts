@@ -34,6 +34,10 @@
  *   calls.
  * - Server history and realtime rows are stable-merged: each source keeps its
  *   own order because their wall clocks are not a shared causal clock.
+ * - A text segment the engine never closes (agy waiting silently on a
+ *   background command) is owned by history once its turn's last persisted row
+ *   holds exactly its body: the merge skips it and the prune drops it with its
+ *   buffer, or the same reply rendered twice for the whole wait.
  *
  * Consumer: `useSessionStore` (the React adapter) is the only production
  * consumer; `sessionTimelineStore.test.ts` and the hook-level
@@ -332,6 +336,20 @@ function isStreamedTextPlaceholder(message: NormalizedMessage): boolean {
   return message.id.startsWith('__streamed_');
 }
 
+/** Whether a row is streamed text whose segment is still open — deltas keep growing it. */
+function isOpenStreamRow(message: NormalizedMessage): boolean {
+  return message.id.startsWith('__streaming_');
+}
+
+/**
+ * Whether a row is a streamed segment the wire named no step for, so only its
+ * body can relate it to history: the open `__streaming_` row or a finalized
+ * `__streamed_` placeholder, either carrying no `providerRowKey`.
+ */
+function isUnkeyedStreamedRow(message: NormalizedMessage): boolean {
+  return !message.providerRowKey && (isOpenStreamRow(message) || isStreamedTextPlaceholder(message));
+}
+
 /**
  * The persisted rows of the turn a live row belongs to, or an empty list when
  * that turn cannot be proven.
@@ -457,6 +475,60 @@ function reconcileStreamedPlaceholderByContent(
 }
 
 /**
+ * Reconciles a text segment that is still streaming against the persisted
+ * rows of its own turn.
+ *
+ * An engine need not ever close a text segment: agy holds its turn open on a
+ * background command and sends nothing after the model's last words, so no
+ * `stream_end` finalizes the placeholder, and history's copy of the same reply
+ * rendered beside the open `__streaming_` row for the whole wait. The engine's
+ * record is then the only thing that can say the step is finished, so the
+ * comparison is stricter than a finalized placeholder's: the turn's LAST
+ * persisted row must be an assistant row holding exactly this body.
+ *
+ * A prefix is never accepted — the segment may still be growing, and closing
+ * it on a prefix would cut the deltas that follow into a tail no persisted
+ * row matches. Nor is an earlier row of the turn: a new reply that happens to
+ * open with an earlier reply's whole text is not that row. The last-row
+ * requirement rules it out, since agy persists a tool row (or ends the turn)
+ * between one text step and the next.
+ */
+function reconcileOpenStreamByContent(
+  stream: NormalizedMessage,
+  serverTurnRows: NormalizedMessage[],
+): StreamedPlaceholderReconciliation {
+  // Trimmed for the same reason the placeholder comparison is: the persisted
+  // reader trims the bodies it stores, the live row keeps its deltas as sent.
+  const liveContent = (stream.content || '').trim();
+  if (!liveContent) return { verdict: 'retain' };
+  const last = serverTurnRows[serverTurnRows.length - 1];
+  if (
+    !last
+    || last.kind !== 'text'
+    || last.role !== 'assistant'
+    || last.provider !== stream.provider
+    || (last.content || '').trim() !== liveContent
+  ) {
+    return { verdict: 'retain' };
+  }
+  return { verdict: 'retire' };
+}
+
+/**
+ * The verdict an unkeyed streamed segment earns against its proven turn: an
+ * open segment is held to `reconcileOpenStreamByContent`, a finalized
+ * placeholder to `reconcileStreamedPlaceholderByContent`.
+ */
+function reconcileUnkeyedStream(
+  message: NormalizedMessage,
+  serverTurnRows: NormalizedMessage[],
+): StreamedPlaceholderReconciliation {
+  return isOpenStreamRow(message)
+    ? reconcileOpenStreamByContent(message, serverTurnRows)
+    : reconcileStreamedPlaceholderByContent(message, serverTurnRows);
+}
+
+/**
  * After a server refresh, drop the realtime rows the persisted transcript
  * already owns.
  *
@@ -471,10 +543,12 @@ function reconcileStreamedPlaceholderByContent(
  *
  * - the optimistic prompt, retired against the persisted user row that
  *   appeared after the transcript position recorded at send time;
- * - the streamed-text placeholder, retired once the engine's own row for the
+ * - the streamed-text segment, retired once the engine's own row for the
  *   segment arrives, a persisted row reconciles with it by
  *   `providerRowKey`, or — for the ACP segments whose engine names no step
- *   on the wire — its own proven turn provably holds its full body;
+ *   on the wire — its own proven turn provably holds its full body; a segment
+ *   still open only once the turn's last persisted row holds exactly that
+ *   body, since no `stream_end` names its end while the engine waits silently;
  * - the synthetic settle row, which leaves with the card it settles.
  */
 function pruneRealtimeSupersededByServer(
@@ -518,6 +592,14 @@ function pruneRealtimeSupersededByServer(
 
     if (isOptimisticPromptRow(message)) {
       return true;
+    }
+
+    // An unkeyed segment still streaming is judged by its proven turn the way
+    // a placeholder is, on the stricter open-segment rule: agy may never send
+    // the `stream_end` that would finalize it. A keyed open segment stays with
+    // the key rule the merge applies.
+    if (isOpenStreamRow(message) && !message.providerRowKey) {
+      return reconcileOpenStreamByContent(message, serverTurnForRealtimeRow(message)).verdict !== 'retire';
     }
 
     if (isStreamedTextPlaceholder(message)) {
@@ -722,24 +804,24 @@ function computeMerged(
     providerRowReconciliations.set(message.id, reconciliation);
     return reconciliation;
   };
+  // Every unkeyed streamed segment's verdict against its proven turn, computed
+  // once: it names the persisted rows a fuller segment supersedes and, below,
+  // keeps a retired segment out of the view until the prune drops its row.
+  const unkeyedStreamVerdicts = new Map<string, StreamedPlaceholderReconciliation>();
   const serverRowsSupersededByRealtime = new Set(
     reconciledRealtime.flatMap((message) => {
-      // An unkeyed ACP placeholder that holds the fuller body retires the
+      // An unkeyed streamed segment that holds the fuller body retires the
       // truncated persisted variant (the full transcript has not caught up
       // yet); the keyed rows below reconcile the same way through their key.
-      if (
-        message.kind === 'text'
-        && message.role === 'assistant'
-        && isStreamedTextPlaceholder(message)
-        && !message.providerRowKey
-      ) {
+      if (isUnkeyedStreamedRow(message)) {
         // Retired prompts stay in `realtime` as turn boundaries, so the turn
         // lookup scans the unfiltered list, exactly like the prune pass does.
-        const match = reconcileStreamedPlaceholderByContent(
+        const verdict = reconcileUnkeyedStream(
           message,
           resolveRealtimeTurnServerRows(server, realtime, provenAnchors, message),
         );
-        return match.verdict === 'supersede' ? [match.serverMessageId] : [];
+        unkeyedStreamVerdicts.set(message.id, verdict);
+        return verdict.verdict === 'supersede' ? [verdict.serverMessageId] : [];
       }
       if (
         !message.providerRowKey
@@ -761,6 +843,14 @@ function computeMerged(
       return false;
     }
     if (message.kind === 'thinking' && isThinkingRowEchoOnServer(message, server)) {
+      return false;
+    }
+    // History already owns a streamed segment its proven turn holds in full.
+    // The prune drops the row itself when history is applied; until then — a
+    // segment a subscribe replay rebuilt after the last refresh, or a
+    // `stream_end` that landed late in the same replay — it stays out of the
+    // view, or the reply rendered twice for as long as the engine stayed silent.
+    if (unkeyedStreamVerdicts.get(message.id)?.verdict === 'retire') {
       return false;
     }
     if (
