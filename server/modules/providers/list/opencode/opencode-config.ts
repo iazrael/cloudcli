@@ -1,4 +1,4 @@
-import { constants as fsConstants } from 'node:fs';
+import { constants as fsConstants, readFileSync } from 'node:fs';
 import { access, readFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -80,14 +80,13 @@ const getOpenCodeGlobalConfigDir = (): string => path.join(readXdgDir('XDG_CONFI
 export const getOpenCodeDataDir = (): string => path.join(readXdgDir('XDG_DATA_HOME', '.local', 'share'), 'opencode');
 
 /**
- * Reads the global config files, `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG` (a
- * file path) and `OPENCODE_CONFIG_CONTENT` (inline config). Malformed or
- * unreadable sources are skipped rather than failing the caller.
+ * Every config file path OpenCode may load, in load order: the global files,
+ * `OPENCODE_CONFIG_DIR`, then `OPENCODE_CONFIG` (a file path).
  *
  * v1 reads `OPENCODE_CONFIG_DIR` on top of the global directory and v2 instead
- * of it. Both are read here, so nothing either version could load is missed.
+ * of it. Both are listed here, so nothing either version could load is missed.
  */
-export const readOpenCodeConfigs = async (): Promise<OpenCodeConfigSource[]> => {
+const listOpenCodeConfigFilePaths = (): string[] => {
   const configDir = getOpenCodeGlobalConfigDir();
   const filePaths = OPENCODE_CONFIG_FILES.map((fileName) => path.join(configDir, fileName));
 
@@ -101,21 +100,143 @@ export const readOpenCodeConfigs = async (): Promise<OpenCodeConfigSource[]> => 
     filePaths.push(path.resolve(customConfigPath));
   }
 
+  return filePaths;
+};
+
+/** `OPENCODE_CONFIG_CONTENT` (inline config), which OpenCode applies last. */
+const readInlineOpenCodeConfig = (): OpenCodeConfigSource | null => {
+  const inlineConfig = readOptionalString(process.env.OPENCODE_CONFIG_CONTENT);
+  const config = inlineConfig ? parseOpenCodeJsonc(inlineConfig) : null;
+  return config ? { config, sourceDir: null } : null;
+};
+
+/**
+ * Reads the global config files, `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG` (a
+ * file path) and `OPENCODE_CONFIG_CONTENT` (inline config). Malformed or
+ * unreadable sources are skipped rather than failing the caller.
+ */
+export const readOpenCodeConfigs = async (): Promise<OpenCodeConfigSource[]> => {
   const sources: OpenCodeConfigSource[] = [];
-  for (const filePath of filePaths) {
+  for (const filePath of listOpenCodeConfigFilePaths()) {
     const source = await readConfigFile(filePath);
     if (source) {
       sources.push(source);
     }
   }
 
-  const inlineConfig = readOptionalString(process.env.OPENCODE_CONFIG_CONTENT);
-  const config = inlineConfig ? parseOpenCodeJsonc(inlineConfig) : null;
-  if (config) {
-    sources.push({ config, sourceDir: null });
+  const inlineSource = readInlineOpenCodeConfig();
+  if (inlineSource) {
+    sources.push(inlineSource);
   }
 
   return sources;
+};
+
+/**
+ * Synchronous twin of readOpenCodeConfigs for the context-window lookups,
+ * which run inside synchronous usage builders. The files are small user
+ * configs, so a blocking read is cheap.
+ */
+const readOpenCodeConfigsSync = (): OpenCodeConfigSource[] => {
+  const sources: OpenCodeConfigSource[] = [];
+  for (const filePath of listOpenCodeConfigFilePaths()) {
+    try {
+      const config = parseOpenCodeJsonc(readFileSync(filePath, 'utf8'));
+      if (config) {
+        sources.push({ config, sourceDir: path.dirname(filePath) });
+      }
+    } catch {
+      // A missing or unreadable file contributes nothing.
+    }
+  }
+
+  const inlineSource = readInlineOpenCodeConfig();
+  if (inlineSource) {
+    sources.push(inlineSource);
+  }
+
+  return sources;
+};
+
+/** Model metadata a user declared under `provider.<providerID>.models.<modelID>`. */
+export type OpenCodeConfiguredModel = {
+  name?: string;
+  /** `limit.context`, in tokens. */
+  contextLimit?: number;
+  /**
+   * Variant ids in declaration order, mapped to whether they are enabled. A
+   * `disabled: true` entry stays in the map as false, so it can also switch
+   * off a variant the models.dev catalog offers.
+   */
+  variants: Map<string, boolean>;
+};
+
+/**
+ * Applies one model's `variants` to the accumulated map. v1 (and most JSONC
+ * configs) write an object keyed by variant id; the v2 schema writes an array
+ * of `{ id, ... }` entries. Either form may mark an entry `disabled: true`.
+ */
+const applyConfiguredVariants = (variants: Map<string, boolean>, rawVariants: unknown): void => {
+  const entries: Array<[string, unknown]> = Array.isArray(rawVariants)
+    ? rawVariants.flatMap((entry) => {
+      const id = readOptionalString(readObjectRecord(entry)?.id);
+      return id ? [[id, entry] as [string, unknown]] : [];
+    })
+    : Object.entries(readObjectRecord(rawVariants) ?? {});
+
+  for (const [rawId, entry] of entries) {
+    const id = rawId.trim();
+    if (id) {
+      variants.set(id, readObjectRecord(entry)?.disabled !== true);
+    }
+  }
+};
+
+/**
+ * Collects the model metadata the configs declare, keyed `<providerID>/<modelID>`.
+ *
+ * Custom models (a local `@ai-sdk/openai-compatible` endpoint, say) are
+ * absent from the models.dev catalog, so their display name, context window
+ * and reasoning variants exist only here. Later sources override earlier
+ * ones field by field, as OpenCode merges its configs; variants accumulate.
+ * Both the v1 `provider` and the v2 `providers` sections are read.
+ *
+ * Consumers: the OpenCode models adapter (picker label, effort values, the
+ * model context limit) and OpenCode context usage (the usage-bar window).
+ * Without an argument the configs are read synchronously.
+ */
+export const readOpenCodeConfiguredModels = (
+  configs: OpenCodeConfigSource[] = readOpenCodeConfigsSync(),
+): Map<string, OpenCodeConfiguredModel> => {
+  const models = new Map<string, OpenCodeConfiguredModel>();
+  for (const { config } of configs) {
+    for (const sectionKey of PROVIDER_SECTION_KEYS) {
+      for (const [providerId, providerEntry] of Object.entries(readObjectRecord(config[sectionKey]) ?? {})) {
+        const modelEntries = readObjectRecord(readObjectRecord(providerEntry)?.models) ?? {};
+        for (const [modelId, modelEntry] of Object.entries(modelEntries)) {
+          const modelRecord = readObjectRecord(modelEntry);
+          if (!modelRecord) {
+            continue;
+          }
+
+          const key = `${providerId}/${modelId}`;
+          const model = models.get(key) ?? { variants: new Map<string, boolean>() };
+          const name = readOptionalString(modelRecord.name);
+          if (name) {
+            model.name = name;
+          }
+          const contextLimit = Number(readObjectRecord(modelRecord.limit)?.context);
+          if (Number.isFinite(contextLimit) && contextLimit > 0) {
+            model.contextLimit = contextLimit;
+          }
+          applyConfiguredVariants(model.variants, modelRecord.variants);
+          models.set(key, model);
+        }
+      }
+    }
+  }
+
+  return models;
 };
 
 /**
