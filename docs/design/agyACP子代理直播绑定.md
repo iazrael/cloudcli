@@ -45,6 +45,7 @@ Antigravity 走 ACP 时，子代理**运行期间**就在时间线里显示成�
 - **排空不挂死**：未绑定的调用只在引擎最后一次报告它之后的宽限期内（3 个轮询周期）算作未完成。没有回执的派发不会把回合挂住。
 - **回合结束后判活**：引擎返回 `end_turn` 之后，排空循环每轮看一眼每个在册子代理转录的大小和修改时间。转录超过 60 秒（环境变量 `CLOUDCLI_ANTIGRAVITY_AGENT_QUIET_TIMEOUT` 可覆盖）没有变化、且末行不是进行中的步骤（等待结果的工具调用，或 `RUNNING` 的后台任务）时，这个子代理判为被放弃；全部在册子代理都被判为放弃，就按转录结算并结束回合。只要还有子代理在写、或有子代理停在步骤里（一条跑几分钟的命令）、或有后台命令、或有待绑定调用，就照旧等。
 - **对外可见**：绑定后广播 `background_tasks`；运行时补上 `listBackgroundWork()`，内容就是登记簿。
+- **直播下发汇报结果**：子代理汇报到达时（ACP 与 print 两条直播路径），除发送 `task_status(completed)` 外，同步下发一条挂到该 `Agent` 卡 `toolId` 的 `tool_result`（承载汇报正文），让卡片底部实时展示 `Result` 区块，与历史刷新一致。
 
 ### 前端（`src/modules/chat/composer/ActivityIndicator.tsx`）
 

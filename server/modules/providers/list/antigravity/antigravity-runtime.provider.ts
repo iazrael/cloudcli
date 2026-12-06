@@ -55,6 +55,7 @@ import { readCanonicalAntigravityTranscript } from './antigravity-transcript.pro
 import {
   antigravityBackgroundWork,
   buildAntigravityAgentToolId,
+  buildAntigravityToolRowId,
   createAntigravityAgentRow,
   extractAntigravitySubagents,
   isAgentMidStep,
@@ -73,6 +74,19 @@ import { AntigravityAcpSessionManager } from './antigravity-acp-session-manager.
 import { AntigravityAcpTranslator } from './antigravity-acp-translator.js';
 import { antigravityAcpCards, formatQuestionAnswers } from './antigravity-acp-bridge.js';
 import { ANTIGRAVITY_QUESTION_TOOL as QUESTION_TOOL_NAME } from './antigravity-question.js';
+
+/** The live `tool_result` carrying an agent's final report back to its `Agent` card. */
+function createAgentReportResult(sessionId: string | null, toolId: string, report: string): NormalizedMessage {
+  return createNormalizedMessage({
+    id: `${buildAntigravityToolRowId(sessionId, toolId)}_result`,
+    kind: 'tool_result',
+    toolId,
+    content: report,
+    isError: false,
+    sessionId,
+    provider: PROVIDER,
+  });
+}
 
 const PROVIDER = 'antigravity';
 
@@ -630,15 +644,17 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
               reportFingerprint = fingerprint;
             }
             // A report can precede the live launch; apply cached receipts too.
-            for (const id of agentReports.keys()) {
+            for (const [id, report] of agentReports) {
               if (reportsClosed) return;
               const task = antigravityBackgroundWork.get(sessionKey, id);
               if (!task) continue;
               await agentTail.stop(id);
               // A result, abort or process exit can win while the final read waits.
               if (reportsClosed || !antigravityBackgroundWork.end(sessionKey, id)) continue;
+              const reportSessionId = capturedSessionId || sessionId || null;
+              writer.send(createAgentReportResult(reportSessionId, task.toolUseId, report));
               writer.send(createTaskStatusMessage(
-                { provider: PROVIDER, sessionId: capturedSessionId || sessionId || null,
+                { provider: PROVIDER, sessionId: reportSessionId,
                   taskId: id, toolUseId: task.toolUseId, taskType: LOCAL_AGENT_TASK_TYPE },
                 { event: 'notification', status: 'completed' },
               ));
@@ -1951,14 +1967,15 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
             // can be announced after the pass that first read its receipt.
             if (bindSpawnCalls()) broadcastBackgroundTasks();
 
-            // Agents that reported are done: one task_status per report, the
-            // same judgement history applies at refresh.
-            for (const [agentId] of agentReports) {
+            // Agents that reported are done: one tool_result + task_status per
+            // report, matching the card shape history rebuilds at refresh.
+            for (const [agentId, report] of agentReports) {
               if (reportsClosed) return;
               const task = antigravityBackgroundWork.get(sessionKey, agentId);
               if (!task) continue;
               await agentTail.stop(agentId);
               if (reportsClosed || !antigravityBackgroundWork.end(sessionKey, agentId)) continue;
+              writer.send(createAgentReportResult(capturedSessionId, task.toolUseId, report));
               writer.send(createTaskStatusMessage(
                 {
                   provider: PROVIDER,

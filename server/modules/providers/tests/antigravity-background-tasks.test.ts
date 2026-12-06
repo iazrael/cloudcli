@@ -399,6 +399,12 @@ test('a formal agent report retires only that agent while its parent keeps worki
         assert.equal(sent.some((msg) => msg.kind === 'complete'), false, 'the parent is still working');
         const notices = taskStatuses(sent).filter((msg) => msg.event === 'notification');
         assert.deepEqual(notices.map((msg) => [msg.taskId, msg.status]), [[first, 'completed']]);
+        const reportResults = sent.filter((msg) => msg.kind === 'tool_result' && msg.toolId === `tool_2:${first}`);
+        assert.deepEqual(
+          reportResults.map((msg) => ({ id: msg.id, toolId: msg.toolId, content: msg.content, isError: msg.isError })),
+          [{ id: `msg_${parent}_tool_2:${first}_result`, toolId: `tool_2:${first}`, content: 'approved', isError: false }],
+          'the agent report is delivered as a tool_result on its card',
+        );
         const finalStep = sent.findIndex((msg) => msg.parentToolUseId === `tool_2:${first}` && msg.content === 'Done.');
         assert.ok(finalStep >= 0 && finalStep < sent.indexOf(notices[0]), 'final child activity precedes its completion');
         const strips = sent.filter((msg) => msg.kind === 'status' && msg.text === 'background_tasks');
@@ -407,6 +413,7 @@ test('a formal agent report retires only that agent while its parent keeps worki
         await fs.appendFile(file, JSON.stringify({ step_index: 5, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: report }) + '\n');
         await new Promise((resolve) => setTimeout(resolve, 2200));
         assert.equal(taskStatuses(sent).filter((msg) => msg.event === 'notification').length, 1);
+        assert.equal(sent.filter((msg) => msg.kind === 'tool_result' && msg.toolId === `tool_2:${first}`).length, 1);
         assert.equal(taskStatuses(sent).filter((msg) => msg.event === 'started' && msg.taskId === first).length, 1, 'a replayed launch cannot resurrect a completed agent');
       } finally {
         await runtime.abort(parent);

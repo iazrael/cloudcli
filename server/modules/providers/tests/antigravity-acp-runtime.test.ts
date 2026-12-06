@@ -960,14 +960,26 @@ test(`${roles.length > 1 ? 'parallel spawn calls each take' : 'a spawned agent i
     assert.ok(!messages.some((message) => message.kind === 'task_status' && message.taskId === 'old-agent'), "an earlier turn's receipt is not bound again");
     assert.ok(!messages.some((message) => message.kind === 'complete'), 'the turn stays open while the agents run');
 
-    // The agents report: their cards settle before the engine ends the turn.
+    // The agents report: their cards settle with the report body before the engine ends the turn.
     await writeRows(parentLog, agents.map((agent, position) => row(5 + agents.length + position, 'SYSTEM', 'SYSTEM_MESSAGE', {
-      content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user. <SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-06T02:38:29Z sender=${agent} priority=MESSAGE_PRIORITY_HIGH content=REVIEW-OK\n</SYSTEM_MESSAGE>`,
+      content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user. <SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-06T02:38:29Z sender=${agent} priority=MESSAGE_PRIORITY_HIGH content=REVIEW-OK-${position}\n</SYSTEM_MESSAGE>`,
     })), true);
-    for (const agent of agents) {
-      await writeRows(brainLogOf(agent), [row(3, 'MODEL', 'PLANNER_RESPONSE', { content: 'REVIEW-OK' })], true);
+    for (const [position, agent] of agents.entries()) {
+      await writeRows(brainLogOf(agent), [row(3, 'MODEL', 'PLANNER_RESPONSE', { content: `REVIEW-OK-${position}` })], true);
     }
     await waitFor(() => messages.filter((message) => message.kind === 'task_status' && message.status === 'completed').length === agents.length, 8000);
+    assert.deepEqual(
+      messages
+        .filter((message) => message.kind === 'tool_result' && String(message.toolId ?? '').startsWith('call_spawn_'))
+        .map((message) => ({ id: message.id, toolId: message.toolId, content: message.content, isError: message.isError })),
+      agents.map((agent, position) => ({
+        id: `msg_acp-conv-1_call_spawn_${position}:${agent}_result`,
+        toolId: `call_spawn_${position}:${agent}`,
+        content: `REVIEW-OK-${position}`,
+        isError: false,
+      })),
+      'each settled agent card receives its final report as a tool_result',
+    );
     fs.writeFileSync(reportedMarker, '');
 
     assert.deepEqual(await runPromise, { sessionId: 'acp-conv-1', success: true });

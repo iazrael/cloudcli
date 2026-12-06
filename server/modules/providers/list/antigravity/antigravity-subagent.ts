@@ -83,7 +83,8 @@ export function buildAntigravityToolId(stepIndex: number | undefined, positionIn
  * call identity; deriving the row id from it is what lets the client see the
  * live card and the persisted card as the same row instead of rendering both.
  *
- * Consumers: the sessions provider (tool rows) and this module (agent rows).
+ * Consumers: the sessions provider (tool rows), the runtime (live agent report
+ * results), and this module (agent rows).
  */
 export function buildAntigravityToolRowId(sessionId: string | null, toolId: string): string {
   return `msg_${sessionId ?? ''}_${toolId}`;
