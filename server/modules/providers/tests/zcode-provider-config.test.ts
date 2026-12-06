@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { clearEnginePathCache } from '@/modules/providers/list/zcode/zcode-engine-path.js';
 import {
   buildZCodeAccountSyncPayload,
   findBuiltinConfig,
@@ -40,11 +41,22 @@ const withEngineLayout = async (
   // and leak machine state into these cases.
   const previousStorage = process.env.ZCODE_STORAGE_DIR;
   process.env.ZCODE_STORAGE_DIR = path.join(root, 'storage');
+  // Pins engine resolution to the fixture bundle for tryResolveEnginePath
+  // consumers (readZCodeBuiltinTemplateState behind the account-sync payload):
+  // without the pin the resolver would find the developer's installed ZCode
+  // and leak its bundled plan catalog into the payload. The resolver caches
+  // per process, so it is reset around every case.
+  const previousEngine = process.env.CLOUDCLI_ZCODE_ENGINE;
+  process.env.CLOUDCLI_ZCODE_ENGINE = enginePath;
+  clearEnginePathCache();
   try {
     await runTest(enginePath, configPath);
   } finally {
     if (previousStorage === undefined) delete process.env.ZCODE_STORAGE_DIR;
     else process.env.ZCODE_STORAGE_DIR = previousStorage;
+    if (previousEngine === undefined) delete process.env.CLOUDCLI_ZCODE_ENGINE;
+    else process.env.CLOUDCLI_ZCODE_ENGINE = previousEngine;
+    clearEnginePathCache();
   }
 };
 
@@ -279,6 +291,49 @@ test('buildZCodeAccountSyncPayload entitles only the start plan when only the tr
           current: true,
         },
       });
+    } finally {
+      if (previousStorage === undefined) delete process.env.ZCODE_STORAGE_DIR;
+      else process.env.ZCODE_STORAGE_DIR = previousStorage;
+    }
+  });
+});
+
+test('buildZCodeAccountSyncPayload follows the builtin start-plan catalog when readable', async () => {
+  await withEngineLayout(path.join('provider', 'zcode-builtin.json'), async (_enginePath, configPath) => {
+    assert.ok(configPath);
+    await writeFile(configPath, JSON.stringify({
+      revision: 48,
+      config: {
+        modelConfigRules: { modelRules: [] },
+        providerConfigRules: { providerRules: [{
+          providerId: 'account:bigmodel-start-plan',
+          providerName: 'BigModel Start Plan',
+          config: { builtinModelIds: ['GLM-5.4', 'GLM-5.3-Flash', 'GLM-5.2', 'GLM-5-Turbo'] },
+        }] },
+      },
+    }), 'utf8');
+
+    const previousStorage = process.env.ZCODE_STORAGE_DIR;
+    const storageDir = await mkdtemp(path.join(os.tmpdir(), 'zcode-payload-catalog-'));
+    process.env.ZCODE_STORAGE_DIR = storageDir;
+    const v2Dir = path.join(storageDir, 'v2');
+    await mkdir(v2Dir, { recursive: true });
+    await writeFile(path.join(v2Dir, 'credentials.json'), JSON.stringify({ zcodejwttoken: 'test-jwt-token' }), 'utf8');
+
+    try {
+      const payload = buildZCodeAccountSyncPayload(configPath);
+      assert.ok(payload);
+      // The engine registry list mirrors the builtin config's start-plan
+      // catalog instead of the pinned fallback pair, so catalog rotations
+      // (the weekend GLM-5.4 build) reach the engine without a cloudcli
+      // release.
+      assert.deepEqual(
+        (payload.providers as Record<string, unknown>)['account:bigmodel-start-plan'],
+        {
+          access: { type: 'zhipu-account', entitled: true },
+          builtinModelIds: ['GLM-5.4', 'GLM-5.3-Flash', 'GLM-5.2', 'GLM-5-Turbo'],
+        },
+      );
     } finally {
       if (previousStorage === undefined) delete process.env.ZCODE_STORAGE_DIR;
       else process.env.ZCODE_STORAGE_DIR = previousStorage;

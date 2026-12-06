@@ -1086,3 +1086,39 @@ test('runtime-catalog plan ids route to the individual provider', async () => {
     assert.equal(resolveZCodeModelRef('GLM-4.7').providerId, 'builtin:bigmodel-coding-plan');
   });
 });
+
+test('getSupportedModels pins the trial option to the start-plan catalog head', async () => {
+  await withZCodeStorage(async (storageDir) => {
+    await withRuntimeBuiltinCache(storageDir, {
+      revision: 48,
+      providerRules: [
+        INDIVIDUAL_PLAN_RULE,
+        {
+          providerId: 'account:bigmodel-start-plan',
+          providerName: 'BigModel Start Plan',
+          config: { builtinModelIds: ['GLM-5.4', 'GLM-5.3-Flash', 'GLM-5.2', 'GLM-5-Turbo'] },
+        },
+      ],
+      modelRules: GLM_RUNTIME_MODEL_RULES,
+    });
+    await mkdir(path.join(storageDir, 'v2'), { recursive: true });
+    await writeFile(path.join(storageDir, 'v2', 'credentials.json'), JSON.stringify({
+      zcodejwttoken: encryptZCodeCredentialValue('trial-jwt-token'),
+    }), 'utf8');
+
+    const definition = await new ZCodeProviderModels().getSupportedModels();
+
+    // The trial option follows the catalog head (GLM-5.4 during a promo
+    // rotation), keyed by its account-scoped id; personal options stay bare.
+    const trial = definition.OPTIONS.at(-1);
+    assert.equal(trial?.value, 'account:bigmodel-start-plan/GLM-5.4');
+    assert.equal(trial?.label, 'GLM-5.4（体验）');
+    assert.deepEqual(trial?.effort?.values.map((entry) => entry.value), ['low', 'high', 'max']);
+    // Personal entries and the anchored default are untouched by the pin.
+    assert.deepEqual(
+      definition.OPTIONS.slice(0, -1).map((option) => option.value),
+      ['GLM-5.4', 'GLM-5.3', 'GLM-5.3-Flash'],
+    );
+    assert.equal(definition.DEFAULT, 'GLM-5.3-Flash');
+  });
+});

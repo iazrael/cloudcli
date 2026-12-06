@@ -83,7 +83,8 @@ export function buildAntigravityToolId(stepIndex: number | undefined, positionIn
  * call identity; deriving the row id from it is what lets the client see the
  * live card and the persisted card as the same row instead of rendering both.
  *
- * Consumers: the sessions provider (tool rows) and this module (agent rows).
+ * Consumers: the sessions provider (tool rows), the runtime (live agent report
+ * results), and this module (agent rows).
  */
 export function buildAntigravityToolRowId(sessionId: string | null, toolId: string): string {
   return `msg_${sessionId ?? ''}_${toolId}`;
@@ -199,7 +200,7 @@ export function readInvokedAgentSpecs(args: unknown): AntigravityAgentSpec[] {
   });
 }
 
-/** Singular and batch receipt headers used by the sessions provider to bind spawn results. */
+/** Singular and batch receipt headers: what `readSpawnReceipts` and the sessions provider recognize a spawn receipt by. */
 export const SPAWN_RECEIPT_PATTERN = /(?:^|\r?\n)Created the following subagents?:/;
 
 /**
@@ -226,6 +227,29 @@ export function parseCreatedSubagentIds(receipt: string): string[] {
   return Array.from(receipt.matchAll(CONVERSATION_ID_PATTERN), (match) => match[1]);
 }
 
+/**
+ * The conversation ids each spawn receipt in a transcript names, one entry per
+ * receipt row, in transcript order.
+ *
+ * agy writes a receipt as a plain engine row ("Created At: …\nCompleted At:
+ * …\nCreated the following subagent: {…}"), never inside a `<SYSTEM_MESSAGE>`
+ * block, and leaves one row per agent. Parallel calls can therefore only be
+ * told apart by this order.
+ *
+ * Consumer: the ACP runtime, which deals the rows to the spawn calls it saw.
+ */
+export function readSpawnReceipts(entries: Iterable<AnyRecord>): string[][] {
+  const receipts: string[][] = [];
+  for (const entry of entries) {
+    if (entry.source === 'USER_EXPLICIT' || entry.type === 'USER_INPUT') continue;
+    const content = readOptionalString(entry.content);
+    if (!content || !SPAWN_RECEIPT_PATTERN.test(content)) continue;
+    const conversationIds = parseCreatedSubagentIds(content);
+    if (conversationIds.length > 0) receipts.push(conversationIds);
+  }
+  return receipts;
+}
+
 const AGENT_REPORT_PATTERN = /sender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s+priority=\S+\s+content=([\s\S]*?)(?:\n<\/SYSTEM_MESSAGE>|$)/gi;
 
 /**
@@ -249,13 +273,8 @@ const NON_OUTCOME_ROW_TYPES = new Set(['CHECKPOINT', 'SYSTEM_MESSAGE', 'EPHEMERA
 /** How much of a transcript's tail is read to judge how it ended. */
 const TRANSCRIPT_TAIL_BYTES = 256 * 1024;
 
-/**
- * How an agent ended, from the last meaningful row of its own transcript:
- * an engine error is `failed`; a planner reply that asks for no further tool
- * is `completed`; anything else (a tool still running or just returned, no
- * transcript at all) leaves the agent unfinished, which reads `stopped`.
- */
-export function judgeAgentTranscriptRows(rows: AnyRecord[]): SubagentInfo['status'] {
+/** The agent's own last row, in step order: bookkeeping rows are passed over. */
+function lastAgentRow(rows: AnyRecord[]): AnyRecord | undefined {
   const ordered = rows
     .map((row, position) => ({ row, position }))
     .sort((a, b) => {
@@ -265,45 +284,58 @@ export function judgeAgentTranscriptRows(rows: AnyRecord[]): SubagentInfo['statu
     })
     .map((entry) => entry.row);
   for (let index = ordered.length - 1; index >= 0; index -= 1) {
-    const row = ordered[index];
-    const type = readOptionalString(row.type);
-    if (type && NON_OUTCOME_ROW_TYPES.has(type)) {
-      continue;
-    }
-    if (type === 'ERROR_MESSAGE') {
-      return 'failed';
-    }
-    const asksForTool = Array.isArray(row.tool_calls) && row.tool_calls.length > 0;
-    return type === 'PLANNER_RESPONSE' && readOptionalString(row.status) === 'DONE' && !asksForTool
-      ? 'completed'
-      : 'stopped';
+    const type = readOptionalString(ordered[index].type);
+    if (!(type && NON_OUTCOME_ROW_TYPES.has(type))) return ordered[index];
   }
-  return 'stopped';
+  return undefined;
+}
+
+/** Whether a planner row asks for tools, i.e. whether their results are still to follow. */
+const asksForTools = (row: AnyRecord): boolean => Array.isArray(row.tool_calls) && row.tool_calls.length > 0;
+
+/** A planner reply that completed: the agent's own words, with or without tool calls. */
+const isPlannerReply = (row: AnyRecord): boolean =>
+  readOptionalString(row.type) === 'PLANNER_RESPONSE' && readOptionalString(row.status) === 'DONE';
+
+/**
+ * How an agent ended, from the last meaningful row of its own transcript:
+ * an engine error is `failed`; a planner reply that asks for no further tool
+ * is `completed`; anything else (a tool still running or just returned, no
+ * transcript at all) leaves the agent unfinished, which reads `stopped`.
+ */
+function judgeAgentTranscriptRows(rows: AnyRecord[]): SubagentInfo['status'] {
+  const row = lastAgentRow(rows);
+  if (!row) return 'stopped';
+  if (readOptionalString(row.type) === 'ERROR_MESSAGE') {
+    return 'failed';
+  }
+  return isPlannerReply(row) && !asksForTools(row) ? 'completed' : 'stopped';
 }
 
 /**
- * The one judgement of how an agent ended, shared by the live settle at the
- * turn result and the history reader, so a card reads the same either way.
- * Reads the tail of the agent's own transcript in the brain directory by its
- * conversation id (synchronously: the live settle runs inside the stdout
- * handler and must finish before the turn's `complete`).
- *
- * `report` is the answer the agent sent its parent, when the parent's
- * transcript holds one; it is proof of completion on its own.
+ * The path of an agent's own transcript in the brain directory, or null when
+ * its id is unusable or no transcript exists yet.
  */
-export function judgeAntigravityAgent(conversationId: string, report?: string): SubagentInfo['status'] {
-  if (report !== undefined) {
-    return 'completed';
-  }
+function findAgentTranscript(conversationId: string): string | null {
   let safeId: string;
   try {
     safeId = sanitizeLeafDirectoryName(conversationId, 'antigravity session id');
   } catch {
-    return 'stopped';
+    return null;
   }
-  const transcriptPath = getAntigravityTranscriptCandidates(safeId).find((candidate) => fs.existsSync(candidate));
+  return getAntigravityTranscriptCandidates(safeId).find((candidate) => fs.existsSync(candidate)) ?? null;
+}
+
+/**
+ * The rows in the tail of an agent's own transcript in the brain directory,
+ * read by conversation id; null when the id is unusable, no transcript exists
+ * or it cannot be read. Synchronous: the live settle runs inside the stdout
+ * handler and must finish before the turn's `complete`.
+ */
+function readAgentTranscriptTail(conversationId: string): AnyRecord[] | null {
+  const transcriptPath = findAgentTranscript(conversationId);
   if (!transcriptPath) {
-    return 'stopped';
+    return null;
   }
   let text: string;
   try {
@@ -323,7 +355,7 @@ export function judgeAntigravityAgent(conversationId: string, report?: string): 
     }
   } catch (error) {
     console.error(`[AntigravitySubagent] Could not read the transcript of agent ${conversationId}:`, error);
-    return 'stopped';
+    return null;
   }
   const rows: AnyRecord[] = [];
   for (const line of text.split('\n')) {
@@ -335,5 +367,53 @@ export function judgeAntigravityAgent(conversationId: string, report?: string): 
       if (!(error instanceof SyntaxError)) throw error;
     }
   }
-  return judgeAgentTranscriptRows(rows);
+  return rows;
+}
+
+/**
+ * The size and modification time of an agent's transcript: the cheap signal
+ * that the agent wrote another row. Null while no transcript exists yet;
+ * throws when the transcript cannot be examined, so a read failure is never
+ * mistaken for silence.
+ *
+ * Consumer: the ACP runtime's check that an agent is still at work.
+ */
+export function readAgentTranscriptStamp(conversationId: string): string | null {
+  const transcript = findAgentTranscript(conversationId);
+  if (!transcript) return null;
+  const { size, mtimeMs } = fs.statSync(transcript);
+  return `${size}:${mtimeMs}`;
+}
+
+/**
+ * The one judgement of how an agent ended, shared by the live settle at the
+ * turn result and the history reader, so a card reads the same either way.
+ *
+ * `report` is the answer the agent sent its parent, when the parent's
+ * transcript holds one; it is proof of completion on its own.
+ */
+export function judgeAntigravityAgent(conversationId: string, report?: string): SubagentInfo['status'] {
+  if (report !== undefined) {
+    return 'completed';
+  }
+  const rows = readAgentTranscriptTail(conversationId);
+  return rows ? judgeAgentTranscriptRows(rows) : 'stopped';
+}
+
+/**
+ * Whether an agent's transcript ends inside a step: a tool call still waiting
+ * for its result, or a tool the agent moved to the background. agy writes no
+ * "in progress" row for a foreground command, so the call itself is the
+ * marker, and its result can land minutes later (a build, a test suite).
+ * Between steps an agent writes its next row within seconds.
+ *
+ * Consumer: the ACP runtime's check that an agent the engine stopped waiting
+ * for has really stopped.
+ */
+export function isAgentMidStep(conversationId: string): boolean {
+  const rows = readAgentTranscriptTail(conversationId);
+  const row = rows ? lastAgentRow(rows) : undefined;
+  if (!row) return false;
+  if (readOptionalString(row.status) === 'RUNNING') return true;
+  return isPlannerReply(row) && asksForTools(row);
 }

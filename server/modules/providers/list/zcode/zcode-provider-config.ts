@@ -502,6 +502,24 @@ export function readZCodeIndividualPlanModelIds(): Set<string> | null {
 }
 
 /**
+ * The start plan's (体验套餐) granted models: same builtin-config source as
+ * the individual plan — `builtinModelIds` of the `account:bigmodel-start-plan`
+ * rule, kept in the catalog's display order (headline model first). Null when
+ * the builtin file or its provider rules are unavailable; callers keep their
+ * pinned fallback rather than hiding the plan.
+ *
+ * Consumers: `appendStartPlanModelIfEligible` in zcode-models.provider.ts and
+ * `buildZCodeAccountSyncPayload` below.
+ */
+export function readZCodeStartPlanModelIds(): string[] | null {
+  const ids = readZCodeBuiltinTemplateState()
+    ?.planModelIds
+    ?.get('account:bigmodel-start-plan');
+  if (!ids || ids.length === 0) return null;
+  return ids;
+}
+
+/**
  * Effective reasoningLevel values for a model id: the values of the LAST
  * builtin `modelRules` row whose pattern matches it (the engine ships the
  * `.*` catch-all first, matching anchored and case-insensitively). Rows
@@ -574,12 +592,13 @@ export function resolveZCodeBuiltinRevision(builtinConfigPath: string): string |
  * the engine's executable registry view.
  *
  * The engine's registry takes an account provider's model list from
- * `builtinModelIds` in this payload, so the start plan also carries the pair
- * the ZCode App sends for the same account (captured from its log). The field
- * overlays — and so replaces — the static builtin list (GLM-5.3-Flash/
- * GLM-5.2/GLM-5-Turbo only), and without it a GLM-5.3 selection is rerouted
- * to the engine's default model. The individual plan's static list already
- * matches the picker, so it stays access-only.
+ * `builtinModelIds` in this payload. The start plan carries the builtin
+ * config's own start-plan catalog — the same list the picker pins — falling
+ * back to the pair the ZCode App sent for this account (captured from its
+ * log) when the catalog is unreadable. The field overlays — and so replaces —
+ * the static builtin list, and without it a selection absent from the static
+ * list is rerouted to the engine's default model. The individual plan's
+ * catalog already matches the picker, so it stays access-only.
  *
  * Returns null when neither credential is stored or the built-in config is unavailable.
  */
@@ -603,7 +622,9 @@ export function buildZCodeAccountSyncPayload(builtinConfigPath: string): Record<
     basedOnZCodeBuiltinRevision,
     providers: Object.fromEntries(entitledProviderIds.map((providerId) => [providerId, {
       access: { type: 'zhipu-account', entitled: true },
-      ...(providerId === 'account:bigmodel-start-plan' ? { builtinModelIds: ['GLM-5.3-Flash', 'GLM-5.3'] } : {}),
+      ...(providerId === 'account:bigmodel-start-plan'
+        ? { builtinModelIds: readZCodeStartPlanModelIds() ?? ['GLM-5.3-Flash', 'GLM-5.3'] }
+        : {}),
     }])),
     states: Object.fromEntries(entitledProviderIds.map((providerId) => [providerId, {
       availability: 'available', entitled: true, current: true,

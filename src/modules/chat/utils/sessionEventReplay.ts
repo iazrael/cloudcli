@@ -142,7 +142,7 @@ export class SessionEventReplay {
       }
       const initialSubscription = state.epoch === undefined && state.cursor === 0 && !state.needsRecovery;
       const changed = state.epoch !== undefined && state.epoch !== ack.streamEpoch;
-      if (state.epoch !== ack.streamEpoch) {
+      if (changed) {
         state.cursor = 0;
         state.recovery = undefined;
         callbacks.resetStream();

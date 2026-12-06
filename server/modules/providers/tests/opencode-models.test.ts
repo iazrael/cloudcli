@@ -19,6 +19,10 @@ const OPENCODE_ENV_KEYS = [
   'OPENAI_API_KEY',
   'OPENCODE_CONFIG',
   'OPENCODE_CONFIG_CONTENT',
+  'OPENCODE_CONFIG_DIR',
+  // The config lookups follow XDG; a developer's own XDG_CONFIG_HOME would
+  // otherwise leak their real opencode.jsonc into the fixture.
+  'XDG_CONFIG_HOME',
 ];
 
 /**
@@ -630,4 +634,177 @@ test('OpenCode back-fills an app session effort from the engine variant', async 
     }
     await rm(tempSessionsDirectory, { recursive: true, force: true });
   }
+});
+
+/** Seeds OpenCode's cached models.dev catalog (the `kv` row the CLI refreshes). */
+const writeOpenCodeModelsDevCatalog = async (
+  homeDir: string,
+  catalog: Record<string, unknown>,
+): Promise<void> => {
+  const dbPath = path.join(homeDir, '.local', 'share', 'opencode', 'opencode.db');
+  await mkdir(path.dirname(dbPath), { recursive: true });
+  const db = new Database(dbPath);
+  try {
+    db.exec('CREATE TABLE kv (key text PRIMARY KEY, value text NOT NULL);');
+    db.prepare('INSERT INTO kv (key, value) VALUES (?, ?)').run(
+      'models-dev:catalog',
+      JSON.stringify({ updatedAt: 1, digest: 'd', body: JSON.stringify(catalog) }),
+    );
+  } finally {
+    db.close();
+  }
+};
+
+test('OpenCode reads custom model name, variants and context limit from the user config', async () => {
+  await withOpenCodeHome(
+    async (homeDir) => {
+      process.env.CLOUDCLI_OPENCODE_CLI = await writeFakeOpenCodeCli(
+        homeDir,
+        ['local/qwen3-coder', 'lab/glm-air', 'opencode/beam-free', 'opencode/terra-mini', 'local/plain'].join('\n'),
+      );
+      await writeOpenCodeModelsDevCatalog(homeDir, {
+        opencode: {
+          models: {
+            'beam-free': {
+              name: 'Beam Free',
+              limit: { context: 1_000_000 },
+              capabilities: { reasoning: { supported: true, effort: ['low', 'high'] } },
+            },
+            'terra-mini': {
+              name: 'Terra Mini',
+              limit: { context: 400_000 },
+              capabilities: { reasoning: { supported: true, effort: ['low', 'medium', 'high'] } },
+            },
+          },
+        },
+      });
+
+      const configDir = path.join(homeDir, '.config', 'opencode');
+      await mkdir(configDir, { recursive: true });
+      // JSONC with comments and trailing commas, as users actually write it.
+      await writeFile(path.join(configDir, 'opencode.jsonc'), `{
+        // v1 layout: variants keyed by id, \`disabled: true\` switches one off.
+        "provider": {
+          "local": {
+            "npm": "@ai-sdk/openai-compatible",
+            "models": {
+              "qwen3-coder": {
+                "name": "Qwen3 Coder (local)",
+                "limit": { "context": 131072, "output": 8192 },
+                "variants": {
+                  "off": { "reasoningEffort": "none" },
+                  "medium": { "reasoningEffort": "medium" },
+                  "high": {},
+                  "xhigh": { "disabled": true },
+                },
+              },
+              "plain": {},
+            },
+          },
+          // A models.dev model the user tweaks: the config drops a catalog
+          // tier and adds one of its own.
+          "opencode": {
+            "models": {
+              "beam-free": { "variants": { "low": { "disabled": true }, "max": {} } },
+            },
+          },
+        },
+        // v2 layout: variants as an array of { id }.
+        "providers": {
+          "lab": {
+            "models": {
+              "glm-air": {
+                "name": "GLM Air",
+                "limit": { "context": 65536 },
+                "variants": [{ "id": "medium" }, { "id": "high" }, { "id": "max", "disabled": true }],
+              },
+            },
+          },
+        },
+      }`, 'utf8');
+    },
+    async (adapter) => {
+      const options = new Map((await adapter.getSupportedModels()).OPTIONS.map((option) => [option.value, option]));
+
+      assert.deepEqual(options.get('local/qwen3-coder'), {
+        value: 'local/qwen3-coder',
+        label: 'Qwen3 Coder (local)',
+        description: 'Local',
+        effort: { values: [{ value: 'off' }, { value: 'medium' }, { value: 'high' }] },
+      });
+      assert.deepEqual(options.get('lab/glm-air'), {
+        value: 'lab/glm-air',
+        label: 'GLM Air',
+        description: 'Lab',
+        effort: { values: [{ value: 'medium' }, { value: 'high' }] },
+      });
+      // Catalog tiers merge with the config: `low` is disabled, `max` added.
+      assert.deepEqual(options.get('opencode/beam-free')?.effort, {
+        values: [{ value: 'high' }, { value: 'max' }],
+      });
+      assert.equal(options.get('opencode/beam-free')?.label, 'Beam Free');
+      // A models.dev model the config never mentions keeps its catalog data.
+      assert.deepEqual(options.get('opencode/terra-mini'), {
+        value: 'opencode/terra-mini',
+        label: 'Terra Mini',
+        description: 'OpenCode Zen',
+        effort: { values: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }] },
+      });
+      // A declared model without metadata falls back to the humanized id.
+      assert.deepEqual(options.get('local/plain'), {
+        value: 'local/plain',
+        label: 'Plain',
+        description: 'Local',
+      });
+
+      assert.equal(readOpenCodeModelContextLimit({ providerID: 'local', id: 'qwen3-coder' }), 131_072);
+      assert.equal(readOpenCodeModelContextLimit({ providerID: 'lab', id: 'glm-air' }), 65_536);
+      assert.equal(readOpenCodeModelContextLimit({ providerID: 'opencode', id: 'terra-mini' }), 400_000);
+      assert.equal(readOpenCodeModelContextLimit({ providerID: 'local', id: 'plain' }), null);
+    },
+  );
+});
+
+test('OpenCode config sources merge in load order for custom models', async () => {
+  await withOpenCodeHome(
+    async (homeDir) => {
+      process.env.CLOUDCLI_OPENCODE_CLI = await writeFakeOpenCodeCli(homeDir, 'local/qwen3-coder');
+      const configDir = path.join(homeDir, '.config', 'opencode');
+      await mkdir(configDir, { recursive: true });
+      await writeFile(path.join(configDir, 'opencode.json'), JSON.stringify({
+        provider: {
+          local: {
+            models: {
+              'qwen3-coder': {
+                name: 'Qwen Global',
+                limit: { context: 32_768 },
+                variants: { low: {}, high: {} },
+              },
+            },
+          },
+        },
+      }), 'utf8');
+      // Inline config loads last: it renames, widens the window, disables
+      // `low` and adds `max`, while `high` survives from the file.
+      process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+        provider: {
+          local: {
+            models: {
+              'qwen3-coder': {
+                name: 'Qwen Inline',
+                limit: { context: 262_144 },
+                variants: { low: { disabled: true }, max: {} },
+              },
+            },
+          },
+        },
+      });
+    },
+    async (adapter) => {
+      const [option] = (await adapter.getSupportedModels()).OPTIONS;
+      assert.equal(option.label, 'Qwen Inline');
+      assert.deepEqual(option.effort, { values: [{ value: 'high' }, { value: 'max' }] });
+      assert.equal(readOpenCodeModelContextLimit({ providerID: 'local', id: 'qwen3-coder' }), 262_144);
+    },
+  );
 });

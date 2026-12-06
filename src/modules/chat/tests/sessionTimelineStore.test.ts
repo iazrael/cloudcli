@@ -103,7 +103,7 @@ test('an identical latest refresh bails out and keeps every cached identity when
   assert.equal(result.changed, false);
   assert.equal(slot.serverMessages, serverBefore, 'server array identity must survive the bail-out');
   assert.equal(slot.merged, mergedBefore, 'merged must not be recomputed');
-  assert.equal(slot.realtimeMessages.length, 1, 'the live tool row must survive');
+  assert.equal(slot.liveOverlay?.rows.length ?? 0, 1, 'the live tool row must survive');
 });
 
 test('a delayed replay row is pruned by an otherwise identical refresh', async () => {
@@ -119,7 +119,7 @@ test('a delayed replay row is pruned by an otherwise identical refresh', async (
   const result = await store.refreshLatestFromServer(SESSION_ID);
 
   assert.equal(result.changed, true, 'pruning a replay row counts as a change');
-  assert.equal(store.getSessionSlot(SESSION_ID)!.realtimeMessages.length, 0);
+  assert.equal(store.getSessionSlot(SESSION_ID)!.liveOverlay, null);
   assert.equal(store.getMessages(SESSION_ID).filter((row) => row.id === 'm2').length, 1);
 });
 
@@ -214,7 +214,7 @@ test('a streaming row anchors its timestamp at segment start and finalizes in pl
   assert.equal(streaming!.content, 'Hello');
   assert.equal(streaming!.timestamp, anchoredTimestamp, 'later deltas must not refresh the timestamp');
 
-  const realtimeCountBefore = store.getSessionSlot(SESSION_ID)!.realtimeMessages.length;
+  const realtimeCountBefore = store.getSessionSlot(SESSION_ID)!.liveOverlay?.rows.length ?? 0;
   emit(store, { kind: 'stream_end', sessionId: SESSION_ID });
 
   const finalized = store.getMessages(SESSION_ID).find((row) => row.content === 'Hello');
@@ -223,7 +223,7 @@ test('a streaming row anchors its timestamp at segment start and finalizes in pl
   // the engine's own row takes its place when it arrives.
   assert.match(finalized!.id, /^__streamed_/);
   assert.equal(finalized!.timestamp, anchoredTimestamp);
-  assert.equal(store.getSessionSlot(SESSION_ID)!.realtimeMessages.length, realtimeCountBefore,
+  assert.equal(store.getSessionSlot(SESSION_ID)!.liveOverlay?.rows.length ?? 0, realtimeCountBefore,
     'finalization replaces the streaming row in place');
 
   // A later segment starts fresh instead of concatenating onto the flushed text.
@@ -251,7 +251,7 @@ test('a realtime row an engine names twice stays one row', async () => {
     provider: 'claude', timestamp: new Date(BASE_TIME + 5000).toISOString(), content: 'partial answer',
   });
 
-  const rows = store.getSessionSlot(SESSION_ID)!.realtimeMessages;
+  const rows = store.getSessionSlot(SESSION_ID)!.liveOverlay?.rows ?? [];
   assert.equal(rows.length, 1);
   assert.equal(rows[0].content, 'partial answer');
   // Kept where it first landed, so a later frame cannot reorder it past the
@@ -273,7 +273,7 @@ test('rows minted per frame are never collapsed onto each other', async () => {
     provider: 'claude', timestamp: new Date(BASE_TIME + 1000).toISOString(), content: 'second',
   });
 
-  assert.equal(store.getSessionSlot(SESSION_ID)!.realtimeMessages.length, 2);
+  assert.equal(store.getSessionSlot(SESSION_ID)!.liveOverlay?.rows.length ?? 0, 2);
 });
 
 test('a persisted Antigravity row replaces its keyed stream even after a newer user turn exists', async () => {
@@ -314,7 +314,7 @@ test('a persisted Antigravity row replaces its keyed stream even after a newer u
     store.getMessages(SESSION_ID).filter((row) => row.content === streamedContent).map((row) => row.id),
     ['msg_session_2'],
   );
-  assert.equal(store.getSessionSlot(SESSION_ID)!.realtimeMessages.length, 0);
+  assert.equal(store.getSessionSlot(SESSION_ID)!.liveOverlay, null);
 });
 
 test('a keyed Antigravity stream survives an empty first refresh and is pruned when the second refresh lands it', async () => {
@@ -362,7 +362,7 @@ test('a keyed Antigravity stream survives an empty first refresh and is pruned w
   await store.refreshLatestFromServer(SESSION_ID);
   matchingRows = store.getMessages(SESSION_ID).filter((row) => row.content === streamedContent);
   assert.deepEqual(matchingRows.map((row) => row.id), ['msg_session_4']);
-  assert.equal(store.getSessionSlot(SESSION_ID)!.realtimeMessages.length, 0);
+  assert.equal(store.getSessionSlot(SESSION_ID)!.liveOverlay, null);
 });
 
 test('a complete keyed history row owns its realtime counterpart regardless of body differences', async () => {
@@ -487,7 +487,7 @@ test('an unkeyed ACP stream retires once history lands its persisted twin', asyn
     store.getMessages(SESSION_ID).filter((row) => row.content === streamedContent).map((row) => row.id),
     ['msg_session_8'],
   );
-  assert.equal(store.getSessionSlot(SESSION_ID)!.realtimeMessages.length, 0);
+  assert.equal(store.getSessionSlot(SESSION_ID)!.liveOverlay, null);
 });
 
 test('an unkeyed ACP placeholder with no persisted twin survives a refresh', async () => {
@@ -569,6 +569,319 @@ test('an unproven turn keeps its unkeyed placeholder beside an older identical p
   assert.equal(store.getMessages(SESSION_ID).filter((row) => row.content === repeated).length, 2);
 });
 
+// ─── Unkeyed ACP segments the engine never closes: agy holds its turn open on
+// a background command and sends nothing after the model's last words, so no
+// `stream_end` ever finalizes the row. History's copy of that reply is then
+// the only thing that can end the segment (incident 2026-12-05, f622fcf7).
+
+const OPEN_STREAM_ID = `__streaming_${SESSION_ID}`;
+const TAIL_PAGE = { limit: SESSION_MESSAGES_PAGE_SIZE, offset: 0 };
+const pageOf = (messages: NormalizedMessage[]) => ({ messages, total: messages.length, hasMore: false });
+
+function openStreamRow(store: SessionTimelineStore): NormalizedMessage | undefined {
+  return (store.getSessionSlot(SESSION_ID)?.liveOverlay?.rows ?? []).find((row) => row.id === OPEN_STREAM_ID);
+}
+
+function rowsHolding(store: SessionTimelineStore, content: string): NormalizedMessage[] {
+  return store.getMessages(SESSION_ID).filter((row) => (row.content ?? '').trim() === content);
+}
+
+test('an open ACP segment retires when history lands its exact twin while the run is still in progress', async () => {
+  const streamedContent = 'The push is running in the background; I will report when it lands.';
+  const initialUser = msg(1, { provider: 'antigravity', content: 'is the push done?' });
+  const persistedReply = msg(2, {
+    id: 'msg_session_280',
+    provider: 'antigravity',
+    content: streamedContent,
+    providerRowKey: 'assistant-step:280',
+  });
+  const landed = pageOf([initialUser, persistedReply]);
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([initialUser]) },
+      { params: TAIL_PAGE, page: landed },
+      { params: TAIL_PAGE, page: landed },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: streamedContent.slice(0, 30) });
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: streamedContent.slice(30) });
+  await tickThrottle();
+  // No `stream_end` and no `complete` follow: the engine is waiting on a
+  // background command and sends nothing more.
+  assert.deepEqual(rowsHolding(store, streamedContent).map((row) => row.id), [OPEN_STREAM_ID]);
+
+  await store.refreshLatestFromServer(SESSION_ID);
+
+  assert.deepEqual(rowsHolding(store, streamedContent).map((row) => row.id), ['msg_session_280']);
+  assert.equal(openStreamRow(store), undefined, 'the refresh drops the row history owns');
+  assert.equal(store.getSessionSlot(SESSION_ID)!.liveOverlay, null);
+
+  // The buffer died with its row: what the engine streams next is a new
+  // segment, not a tail glued onto the reply history already holds.
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: 'The push finished.' });
+  await tickThrottle();
+
+  assert.equal(openStreamRow(store)?.content, 'The push finished.');
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => row.id),
+    ['m1', 'msg_session_280', OPEN_STREAM_ID],
+  );
+});
+
+test('the page that sent the prompt retires its open ACP segment the same way', async () => {
+  const streamedContent = 'Still pushing: 53% of the branch is uploaded at 30 KiB/s.';
+  const earlierReply = msg(2, { id: 'msg_session_263', provider: 'antigravity', content: 'The deploy branch push is at 44%.' });
+  const persistedPrompt = msg(3, { id: 'msg_session_264', provider: 'antigravity', content: '还没推送完吗' });
+  const persistedReply = msg(4, { id: 'msg_session_280', provider: 'antigravity', content: streamedContent });
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([earlierReply]) },
+      { params: TAIL_PAGE, page: pageOf([earlierReply, persistedPrompt, persistedReply]) },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  store.appendRealtime(SESSION_ID, {
+    id: 'local_prompt_1',
+    sessionId: SESSION_ID,
+    timestamp: new Date(BASE_TIME + 9000).toISOString(),
+    provider: 'antigravity',
+    kind: 'text',
+    role: 'user',
+    content: '还没推送完吗',
+  });
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: streamedContent });
+  await tickThrottle();
+
+  await store.refreshLatestFromServer(SESSION_ID);
+
+  // Under single-owner `full_turn`, the active turn never duplicates beside
+  // persisted rows mid-run; once `complete` arrives and history refreshes, the
+  // overlay hands off atomically to persisted history.
+  assert.equal(rowsHolding(store, streamedContent).length, 1);
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => row.content),
+    ['The deploy branch push is at 44%.', '还没推送完吗', streamedContent],
+  );
+  emitAntigravity(store, { kind: 'complete', sessionId: SESSION_ID });
+  // Handoff occurs cleanly once the next refresh confirms completion.
+  assert.equal(rowsHolding(store, streamedContent).length, 1);
+});
+
+test('an open ACP segment a subscribe replay rebuilds after history landed stays out of the view', async () => {
+  // A phone that slept through the reply: on resume the tail refresh lands
+  // first, then the replay delivers the turn's frames and rebuilds the open
+  // row. Under `full_turn`, the live overlay exclusively owns the turn so the
+  // reply renders once without duplicating beside history.
+  const streamedContent = 'Still pushing: 53% of the branch is uploaded at 30 KiB/s.';
+  const earlierReply = msg(2, { id: 'msg_session_263', provider: 'antigravity', content: 'The deploy branch push is at 44%.' });
+  const persistedPrompt = msg(3, { id: 'msg_session_264', provider: 'antigravity', content: '还没推送完吗' });
+  const persistedReply = msg(4, { id: 'msg_session_280', provider: 'antigravity', content: streamedContent });
+  const landed = pageOf([earlierReply, persistedPrompt, persistedReply]);
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([earlierReply]) },
+      { params: TAIL_PAGE, page: landed },
+      { params: TAIL_PAGE, page: landed },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  store.appendRealtime(SESSION_ID, {
+    id: 'local_prompt_1',
+    sessionId: SESSION_ID,
+    timestamp: new Date(BASE_TIME + 9000).toISOString(),
+    provider: 'antigravity',
+    kind: 'text',
+    role: 'user',
+    content: '还没推送完吗',
+  });
+  await store.refreshLatestFromServer(SESSION_ID);
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: streamedContent });
+  await tickThrottle();
+
+  assert.equal(rowsHolding(store, streamedContent).length, 1);
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => row.content),
+    ['The deploy branch push is at 44%.', '还没推送完吗', streamedContent],
+  );
+
+  emitAntigravity(store, { kind: 'complete', sessionId: SESSION_ID });
+  await store.refreshLatestFromServer(SESSION_ID);
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => row.id),
+    ['msg_session_263', 'msg_session_264', 'msg_session_280'],
+  );
+  assert.equal(openStreamRow(store), undefined);
+});
+
+test('an unkeyed placeholder a replay finalizes after history landed stays out of the view', async () => {
+  const streamedContent = 'The push is running in the background; I will report when it lands.';
+  const initialUser = msg(1, { provider: 'antigravity', content: 'is the push done?' });
+  const persistedReply = msg(2, {
+    id: 'msg_session_280',
+    provider: 'antigravity',
+    content: streamedContent,
+    providerRowKey: 'assistant-step:280',
+  });
+  const landed = pageOf([initialUser, persistedReply]);
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([initialUser]) },
+      { params: TAIL_PAGE, page: landed },
+      { params: TAIL_PAGE, page: landed },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  await store.refreshLatestFromServer(SESSION_ID);
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: streamedContent });
+  emitAntigravity(store, { kind: 'stream_end', sessionId: SESSION_ID });
+
+  assert.deepEqual(rowsHolding(store, streamedContent).map((row) => row.id), ['msg_session_280']);
+  assert.ok(
+    (store.getSessionSlot(SESSION_ID)?.liveOverlay?.rows ?? []).some((row) => row.id.startsWith('__streamed_')),
+    'the row itself waits for the next prune',
+  );
+
+  await store.refreshLatestFromServer(SESSION_ID);
+  assert.equal(store.getSessionSlot(SESSION_ID)!.liveOverlay, null);
+});
+
+test('an open ACP segment that is only a prefix of the persisted reply waits for the stream', async () => {
+  const firstHalf = 'The push is slow because the uplink is the bottleneck.';
+  const streamedContent = `${firstHalf} About thirty megabytes remain.`;
+  const initialUser = msg(1, { provider: 'antigravity', content: 'is the push done?' });
+  const persistedReply = msg(2, { id: 'msg_session_280', provider: 'antigravity', content: streamedContent });
+  const landed = pageOf([initialUser, persistedReply]);
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([initialUser]) },
+      { params: TAIL_PAGE, page: landed },
+      { params: TAIL_PAGE, page: landed },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: firstHalf });
+  await tickThrottle();
+  await store.refreshLatestFromServer(SESSION_ID);
+
+  // The stream is still in flight. Closing the segment on a prefix would cut
+  // what follows into a tail no persisted row matches, so the row stays whole.
+  assert.equal(openStreamRow(store)?.content, firstHalf);
+
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: streamedContent.slice(firstHalf.length) });
+  await tickThrottle();
+
+  // The body is whole: history owns the segment from here, before any refresh.
+  assert.deepEqual(rowsHolding(store, streamedContent).map((row) => row.id), ['msg_session_280']);
+
+  await store.refreshLatestFromServer(SESSION_ID);
+  assert.equal(openStreamRow(store), undefined);
+});
+
+test('an open ACP segment equal to an earlier reply of the turn is not that reply', async () => {
+  // Two steps open with the same sentence and a throttled push happens to stop
+  // right at its end. The turn has moved on since that row, so it is not this
+  // segment's persisted copy and the segment keeps streaming, unsplit.
+  const repeated = 'Understood, running it now.';
+  const initialUser = msg(1, { provider: 'antigravity', content: 'run the deploy' });
+  const earlierReply = msg(2, { id: 'msg_session_271', provider: 'antigravity', content: repeated });
+  const laterToolCall = msg(4, {
+    id: 'msg_session_275',
+    kind: 'tool_use',
+    role: undefined,
+    toolId: 'call-275',
+    toolName: 'run_command',
+    toolInput: {},
+  });
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([initialUser, earlierReply, laterToolCall]) },
+      { params: TAIL_PAGE, page: pageOf([initialUser, earlierReply, laterToolCall]) },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: repeated });
+  await tickThrottle();
+  await store.refreshLatestFromServer(SESSION_ID);
+
+  assert.equal(openStreamRow(store)?.content, repeated, 'an earlier row never retires the open segment');
+
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: ' This time over HTTPS.' });
+  await tickThrottle();
+
+  assert.equal(openStreamRow(store)?.content, `${repeated} This time over HTTPS.`);
+});
+
+test('an open ACP segment in an unproven turn is kept beside an identical persisted reply', async () => {
+  const repeated = 'Understood, running it now.';
+  const initialUser = msg(1, { provider: 'antigravity', content: 'first question' });
+  const olderReply = msg(2, { id: 'msg_session_271_old', provider: 'antigravity', content: repeated });
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([initialUser, olderReply]) },
+      { params: TAIL_PAGE, page: pageOf([initialUser, olderReply]) },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  store.appendRealtime(SESSION_ID, {
+    id: 'local_prompt_2',
+    sessionId: SESSION_ID,
+    timestamp: new Date(BASE_TIME + 9000).toISOString(),
+    provider: 'antigravity',
+    kind: 'text',
+    role: 'user',
+    content: 'second question',
+  });
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: repeated });
+  await tickThrottle();
+  await store.refreshLatestFromServer(SESSION_ID);
+
+  // The live turn is not provable yet (its prompt has no persisted copy), so
+  // the older turn's identical reply may not retire the open row.
+  assert.equal(rowsHolding(store, repeated).length, 2);
+  assert.equal(openStreamRow(store)?.content, repeated);
+});
+
+test('a keyed open segment stays with the key rule', async () => {
+  const streamedContent = 'The push is running in the background; I will report when it lands.';
+  const initialUser = msg(1, { provider: 'antigravity', content: 'is the push done?' });
+  const persistedReply = msg(2, {
+    id: 'msg_session_280',
+    provider: 'antigravity',
+    content: streamedContent,
+    providerRowKey: 'assistant-step:280',
+  });
+  const landed = pageOf([initialUser, persistedReply]);
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([initialUser]) },
+      { params: TAIL_PAGE, page: landed },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  emitAntigravity(store, {
+    kind: 'stream_delta',
+    sessionId: SESSION_ID,
+    content: streamedContent,
+    providerRowKey: 'assistant-step:280',
+  });
+  await tickThrottle();
+  await store.refreshLatestFromServer(SESSION_ID);
+
+  // The key relates the two rows, so the view holds one copy; the row is left
+  // for the key rule to finish, not dropped by the open-segment rule.
+  assert.deepEqual(rowsHolding(store, streamedContent).map((row) => row.id), ['msg_session_280']);
+  assert.ok(openStreamRow(store));
+});
+
 test('a truncated persisted row yields to the fuller unkeyed ACP stream', async () => {
   const completeReply = `${'A detailed implementation step with concrete safeguards. '.repeat(8)}Final verification.`;
   const persistedPrefix = completeReply.slice(0, Math.floor(completeReply.length * 0.3));
@@ -646,8 +959,8 @@ test('a persisted twin trimmed of trailing whitespace still retires its unkeyed 
       .map((row) => row.id),
     ['msg_session_12'],
   );
-  assert.equal(store.getSessionSlot(SESSION_ID)!.realtimeMessages.length, 0);
-  assert.equal(store.getSessionSlot(SESSION_ID)!.streamingPlaceholderId, null,
+  assert.equal(store.getSessionSlot(SESSION_ID)!.liveOverlay, null);
+  assert.equal(store.getSessionSlot(SESSION_ID)!.liveOverlay?.streamingPlaceholderId ?? null, null,
     'retiring the placeholder must clear the adoption pointer');
 });
 
@@ -759,9 +1072,16 @@ test('a proven turn stays proven after the next prompt is sent', async () => {
   });
   await store.refreshLatestFromServer(SESSION_ID);
 
-  assert.deepEqual(
-    store.getMessages(SESSION_ID).filter((row) => row.content === streamedContent).map((row) => row.id),
-    ['msg_session_11'],
+  // Under single-owner turn boundaries, turn 1 + turn 2 remain in one
+  // contiguous overlay until turn 2 settles, so turn 1's reply renders once
+  // without duplicating beside the persisted copy.
+  assert.equal(
+    store.getMessages(SESSION_ID).filter((row) => row.content === streamedContent).length,
+    1,
+  );
+  assert.equal(
+    store.getMessages(SESSION_ID).filter((row) => row.content === 'second question').length,
+    1,
   );
 });
 
@@ -1059,7 +1379,7 @@ test('a duplicated persisted provider row key does not discard any candidate by 
     store.getMessages(SESSION_ID).filter((row) => row.content === repeatedContent).length,
     3,
   );
-  assert.equal(store.getSessionSlot(SESSION_ID)!.realtimeMessages.length, 1);
+  assert.equal(store.getSessionSlot(SESSION_ID)!.liveOverlay?.rows.length ?? 0, 1);
 });
 
 test('a new provider row key splits Antigravity deltas even when no stream_end arrives', () => {
@@ -1176,10 +1496,13 @@ test('optimistic user, thinking, and same-turn assistant echoes are absorbed int
     provider: 'claude',
   } as NormalizedMessage);
 
+  // Single-owner `full_turn` renders the prompt once (seamlessly handed off to
+  // `m1`) and each assistant step once without duplicating beside persisted rows.
   assert.deepEqual(
-    store.getMessages(SESSION_ID).map((row) => row.id),
-    ['m1', 'm2', 'm4'],
+    store.getMessages(SESSION_ID).map((row) => row.content),
+    ['what is the answer?', 'pondering the question carefully', 'here is a thorough answer spanning plenty of words to be matchable'],
   );
+  assert.equal(store.getMessages(SESSION_ID)[0].id, 'm1');
 });
 
 test('a live provider echo merges into its optimistic user row before history refreshes', async () => {
@@ -1626,7 +1949,7 @@ test('an older page prepended after sending does not strand the optimistic promp
     provider: 'claude', kind: 'text', role: 'user', content: 'continue',
   });
   assert.equal(
-    store.getSessionSlot(SESSION_ID)?.pendingPrompts.get('local_repeat')?.afterRowId,
+    store.getSessionSlot(SESSION_ID)?.liveOverlay?.baseServerRowId,
     'srv-new',
     'the prompt anchors on the row the transcript ended with when it was sent',
   );
@@ -1638,7 +1961,7 @@ test('an older page prepended after sending does not strand the optimistic promp
   // such page, and a wholesale refresh left it pointing past the prompt's own
   // copy — after which the prompt could never retire at all.
   assert.equal(
-    store.getSessionSlot(SESSION_ID)?.pendingPrompts.get('local_repeat')?.afterRowId,
+    store.getSessionSlot(SESSION_ID)?.liveOverlay?.baseServerRowId,
     'srv-new',
   );
 
@@ -1896,4 +2219,650 @@ test('an id-less frame does not wedge the replay of the frames behind it', () =>
     ['event-1'],
     'the id-less row is the only one dropped',
   );
+});
+
+// ─── Turn-Boundary Single-Owner Refactoring Regression Suite ─────────────────
+
+test('incident #1: concatenated unkeyed ACP streamed steps hand off cleanly to two persisted replies', async () => {
+  const step473Text = '正在确认 https://www.imatlas.com/ 最终 HTTPS 访问状态。';
+  const step475Text = '已将 www.imatlas.com 与 imatlas.com 全部绑定到 Cloudflare Pages 项目 imatlas。';
+  const prevRow = msg(1, { id: 'msg_prev', provider: 'antigravity', content: 'earlier' });
+  const persistedUser = msg(2, { id: 'msg_470', provider: 'antigravity', role: 'user', content: '帮我绑定域名' });
+  const persisted473 = msg(3, {
+    id: 'msg_473',
+    provider: 'antigravity',
+    role: 'assistant',
+    content: step473Text,
+    providerRowKey: 'assistant-step:473',
+  });
+  const persisted475 = msg(4, {
+    id: 'msg_475',
+    provider: 'antigravity',
+    role: 'assistant',
+    content: step475Text,
+    providerRowKey: 'assistant-step:475',
+  });
+
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([prevRow]) },
+      // Mid-run refresh: only step 473 is on disk so far.
+      { params: TAIL_PAGE, page: pageOf([prevRow, persistedUser, persisted473]) },
+      // Post-complete refresh: both steps 473 and 475 are persisted.
+      { params: TAIL_PAGE, page: pageOf([prevRow, persistedUser, persisted473, persisted475]) },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  store.beginOptimisticTurn(SESSION_ID, {
+    id: 'local_prompt_470',
+    sessionId: SESSION_ID,
+    timestamp: new Date(BASE_TIME + 5000).toISOString(),
+    provider: 'antigravity',
+    kind: 'text',
+    role: 'user',
+    content: '帮我绑定域名',
+  });
+  // Simulate the unclosed boundary: two steps merged into a single streamed segment.
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: `\n\n${step473Text}` });
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: `\n\n${step475Text}` });
+  await tickThrottle();
+
+  // Mid-run refresh must never duplicate step 473 beside the live overlay.
+  await store.refreshLatestFromServer(SESSION_ID);
+  assert.equal(
+    store.getMessages(SESSION_ID).filter((row) => row.kind === 'stream_delta' || row.role === 'assistant').length,
+    1,
+    'mid-run refresh must stay single-owner',
+  );
+
+  emitAntigravity(store, { kind: 'stream_end', sessionId: SESSION_ID });
+  emitAntigravity(store, { kind: 'complete', sessionId: SESSION_ID, success: true });
+
+  const settle = await store.refreshLatestFromServer(SESSION_ID);
+  assert.equal(settle.needsSettleRetry, false);
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay, null, 'overlay clears atomically after handoff');
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => row.id),
+    ['msg_prev', 'msg_470', 'msg_473', 'msg_475'],
+    'final timeline matches persisted history byte-for-byte with zero duplicates',
+  );
+});
+
+test('incident #2: multi-turn ACP tool_result rows with divergent toolIds never linger as orphans', async () => {
+  const user1 = msg(1, { id: 'srv_u1', provider: 'antigravity', role: 'user', content: 'turn 1' });
+  const tool1 = msg(2, {
+    id: 'srv_tool_1',
+    provider: 'antigravity',
+    kind: 'tool_use',
+    role: undefined,
+    toolId: 'tool_persisted_1',
+    toolName: 'run_command',
+    toolInput: { CommandLine: 'echo 1' },
+    toolResult: { content: '1', isError: false },
+  });
+  const reply1 = msg(3, { id: 'srv_a1', provider: 'antigravity', role: 'assistant', content: 'done 1' });
+  const user2 = msg(4, { id: 'srv_u2', provider: 'antigravity', role: 'user', content: 'turn 2' });
+  const tool2 = msg(5, {
+    id: 'srv_tool_2',
+    provider: 'antigravity',
+    kind: 'tool_use',
+    role: undefined,
+    toolId: 'tool_persisted_2',
+    toolName: 'run_command',
+    toolInput: { CommandLine: 'echo 2' },
+    toolResult: { content: '2', isError: false },
+  });
+  const reply2 = msg(6, { id: 'srv_a2', provider: 'antigravity', role: 'assistant', content: 'done 2' });
+
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([user1, tool1, reply1]) },
+      { params: TAIL_PAGE, page: pageOf([user1, tool1, reply1, user2, tool2, reply2]) },
+    ]),
+  });
+
+  // Turn 1
+  store.beginOptimisticTurn(SESSION_ID, msg(1, { id: 'local_u1', provider: 'antigravity', role: 'user', content: 'turn 1' }));
+  emitAntigravity(store, { kind: 'tool_use', sessionId: SESSION_ID, id: 'acp_call_1', toolId: 'call_1', toolName: 'run_command', toolInput: { CommandLine: 'echo 1' } });
+  emitAntigravity(store, { kind: 'tool_result', sessionId: SESSION_ID, id: 'acp_call_1_result', toolId: 'call_1', content: '1', isError: false });
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: 'done 1' });
+  emitAntigravity(store, { kind: 'complete', sessionId: SESSION_ID, success: true });
+  await store.refreshLatestFromServer(SESSION_ID);
+
+  // Turn 2
+  store.beginOptimisticTurn(SESSION_ID, msg(4, { id: 'local_u2', provider: 'antigravity', role: 'user', content: 'turn 2' }));
+  emitAntigravity(store, { kind: 'tool_use', sessionId: SESSION_ID, id: 'acp_call_2', toolId: 'call_2', toolName: 'run_command', toolInput: { CommandLine: 'echo 2' } });
+  emitAntigravity(store, { kind: 'tool_result', sessionId: SESSION_ID, id: 'acp_call_2_result', toolId: 'call_2', content: '2', isError: false });
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: 'done 2' });
+  emitAntigravity(store, { kind: 'complete', sessionId: SESSION_ID, success: true });
+  await store.refreshLatestFromServer(SESSION_ID);
+
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay, null);
+  assert.equal(
+    store.getMessages(SESSION_ID).filter((row) => row.kind === 'tool_result').length,
+    0,
+    'zero orphan ACP tool_result rows may survive turn handoff',
+  );
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => row.id),
+    ['srv_u1', 'srv_tool_1', 'srv_a1', 'srv_u2', 'srv_tool_2', 'srv_a2'],
+  );
+});
+
+test('multi-step turn does not hand off early when only earlier steps are persisted', async () => {
+  const prev = msg(1, { id: 'srv_prev', provider: 'antigravity', role: 'assistant', content: 'prev' });
+  const persistedUser = msg(2, { id: 'srv_u1', provider: 'antigravity', role: 'user', content: 'check status' });
+  const step1Text = msg(3, { id: 'srv_step1', provider: 'antigravity', role: 'assistant', content: 'Checking now...' });
+  const step1Tool = msg(4, {
+    id: 'srv_tool1',
+    provider: 'antigravity',
+    kind: 'tool_use',
+    role: undefined,
+    toolId: 'tool_1',
+    toolName: 'run_command',
+    toolInput: { CommandLine: 'curl -I https://example.com' },
+    toolResult: { content: '200 OK', isError: false },
+  });
+  const finalReply = msg(5, { id: 'srv_final', provider: 'antigravity', role: 'assistant', content: 'All checks passed with HTTP 200.' });
+
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([prev]) },
+      // First post-complete refresh: only user + step 1 + tool are persisted; final reply not indexed yet.
+      { params: TAIL_PAGE, page: pageOf([prev, persistedUser, step1Text, step1Tool]) },
+      // Second refresh: final reply is persisted.
+      { params: TAIL_PAGE, page: pageOf([prev, persistedUser, step1Text, step1Tool, finalReply]) },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  store.beginOptimisticTurn(SESSION_ID, msg(2, { id: 'local_u1', provider: 'antigravity', role: 'user', content: 'check status' }));
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: 'Checking now...' });
+  emitAntigravity(store, { kind: 'tool_use', sessionId: SESSION_ID, id: 'live_tool1', toolId: 'call_1', toolName: 'run_command', toolInput: {} });
+  emitAntigravity(store, { kind: 'tool_result', sessionId: SESSION_ID, id: 'live_tool1_res', toolId: 'call_1', content: '200 OK' });
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: 'All checks passed with HTTP 200.' });
+  emitAntigravity(store, { kind: 'complete', sessionId: SESSION_ID, success: true });
+
+  const firstRefresh = await store.refreshLatestFromServer(SESSION_ID);
+  assert.equal(firstRefresh.needsSettleRetry, true, 'must hold overlay and request retry while final reply lags');
+  assert.ok(store.getSessionSlot(SESSION_ID)?.liveOverlay, 'overlay must stay alive to avoid flashing away the concluding reply');
+  assert.ok(
+    store.getMessages(SESSION_ID).some((row) => (row.content ?? '').includes('All checks passed with HTTP 200.')),
+    'final reply remains visible during disk lag',
+  );
+
+  const secondRefresh = await store.refreshLatestFromServer(SESSION_ID);
+  assert.equal(secondRefresh.needsSettleRetry, false);
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay, null);
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => row.id),
+    ['srv_prev', 'srv_u1', 'srv_step1', 'srv_tool1', 'srv_final'],
+  );
+});
+
+test('chat.steer mid-turn user prompt waits for both user segments before settling', async () => {
+  const prev = msg(1, { id: 'srv_prev', role: 'assistant', content: 'prev' });
+  const u1 = msg(2, { id: 'srv_u1', role: 'user', content: 'first prompt' });
+  const a1 = msg(3, { id: 'srv_a1', role: 'assistant', content: 'working on first' });
+  const u2 = msg(4, { id: 'steer-uuid-1', role: 'user', content: 'actually also check tests' });
+  const a2 = msg(5, { id: 'srv_a2', role: 'assistant', content: 'checked tests too' });
+
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([prev]) },
+      // Only the initial prompt and first reply are persisted so far.
+      { params: TAIL_PAGE, page: pageOf([prev, u1, a1]) },
+      // Steered user row and final reply are persisted.
+      { params: TAIL_PAGE, page: pageOf([prev, u1, a1, u2, a2]) },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  store.beginOptimisticTurn(SESSION_ID, msg(2, { id: 'local_u1', role: 'user', content: 'first prompt' }));
+  emit(store, { kind: 'text', sessionId: SESSION_ID, id: 'srv_a1', role: 'assistant', content: 'working on first' });
+  emit(store, { kind: 'text', sessionId: SESSION_ID, id: 'steer-uuid-1', role: 'user', content: 'actually also check tests' });
+  emit(store, { kind: 'text', sessionId: SESSION_ID, id: 'srv_a2', role: 'assistant', content: 'checked tests too' });
+
+  // Steer must append as a distinct second user row, never overwriting local_u1.
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => row.id),
+    ['srv_prev', 'local_u1', 'srv_a1', 'steer-uuid-1', 'srv_a2'],
+  );
+
+  emit(store, { kind: 'complete', sessionId: SESSION_ID, success: true });
+
+  const first = await store.refreshLatestFromServer(SESSION_ID);
+  assert.equal(first.needsSettleRetry, true, 'must not settle before the steered prompt lands on disk');
+  assert.ok(store.getMessages(SESSION_ID).some((row) => row.id === 'srv_a2'));
+
+  const second = await store.refreshLatestFromServer(SESSION_ID);
+  assert.equal(second.needsSettleRetry, false);
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay, null);
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => row.id),
+    ['srv_prev', 'srv_u1', 'srv_a1', 'steer-uuid-1', 'srv_a2'],
+  );
+});
+
+test('a long turn pushing baseServerRowId past the latest page still renders and settles cleanly', async () => {
+  const oldAnchor = msg(1, { id: 'srv_old_anchor', role: 'assistant', content: 'before turn' });
+  const persistedUser = msg(2, { id: 'srv_u_long', role: 'user', content: 'big task' });
+  const persistedReply = msg(3, { id: 'srv_a_long', role: 'assistant', content: 'big result' });
+
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: { messages: [oldAnchor], total: 10, hasMore: true } },
+      // Latest page now holds only rows from the long turn; `srv_old_anchor` scrolled out.
+      { params: TAIL_PAGE, page: { messages: [persistedUser, persistedReply], total: 12, hasMore: true } },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  store.beginOptimisticTurn(SESSION_ID, msg(2, { id: 'local_long', role: 'user', content: 'big task' }));
+  emit(store, { kind: 'text', sessionId: SESSION_ID, id: 'srv_a_long', role: 'assistant', content: 'big result' });
+  emit(store, { kind: 'complete', sessionId: SESSION_ID, success: true });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay, null);
+  assert.deepEqual(store.getMessages(SESSION_ID).map((row) => row.id), ['srv_u_long', 'srv_a_long']);
+});
+
+test('mid-run observer tab with activeRunBaseRowId and complete replay claims full_turn ownership', async () => {
+  const prev = msg(1, { id: 'srv_prev', provider: 'antigravity', role: 'assistant', content: 'old' });
+  const curUser = msg(2, { id: 'srv_u2', provider: 'antigravity', role: 'user', content: 'new question' });
+  const partialReply = msg(3, { id: 'srv_a2_partial', provider: 'antigravity', role: 'assistant', content: 'halfway' });
+  const finalReply = msg(4, { id: 'srv_a2_final', provider: 'antigravity', role: 'assistant', content: 'halfway and finished' });
+
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      // Initial fetch returns partial persisted rows of the running turn.
+      { params: TAIL_PAGE, page: pageOf([prev, curUser, partialReply]) },
+      // Post-complete refresh returns the finished turn.
+      { params: TAIL_PAGE, page: pageOf([prev, curUser, finalReply]) },
+    ]),
+  });
+
+  store.applyServerEvent({
+    kind: 'chat_subscribed',
+    sessionId: SESSION_ID,
+    isProcessing: true,
+    lastSeq: 2,
+    streamEpoch: 'epoch-1',
+    replayFromSeq: 1,
+    replayAfterSeq: 0,
+    activeRunId: 'run-1',
+    activeRunBaseRowId: 'srv_prev',
+    replayCompleteForCurrentRun: true,
+    stale: false,
+    pendingPermissions: [],
+    timestamp: new Date(BASE_TIME).toISOString(),
+  } as never);
+  store.applyServerEvent({
+    kind: 'stream_delta',
+    id: 'vol_1',
+    sessionId: SESSION_ID,
+    provider: 'antigravity',
+    content: 'halfway',
+    seq: 1,
+    streamEpoch: 'epoch-1',
+  } as never);
+  store.applyServerEvent({
+    kind: 'stream_delta',
+    id: 'vol_2',
+    sessionId: SESSION_ID,
+    provider: 'antigravity',
+    content: ' and finished',
+    seq: 2,
+    streamEpoch: 'epoch-1',
+  } as never);
+  await tickThrottle();
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay?.ownership, 'full_turn');
+  // Partial persisted reply is hidden behind the full_turn overlay while the
+  // turn's opening persisted user prompt stays visible in the prefix.
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => row.content),
+    ['old', 'new question', 'halfway and finished'],
+  );
+
+  store.applyServerEvent({
+    kind: 'complete',
+    id: 'vol_3',
+    sessionId: SESSION_ID,
+    provider: 'antigravity',
+    success: true,
+    seq: 3,
+    streamEpoch: 'epoch-1',
+  } as never);
+  await store.refreshLatestFromServer(SESSION_ID);
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay, null);
+  assert.deepEqual(store.getMessages(SESSION_ID).map((row) => row.id), ['srv_prev', 'srv_u2', 'srv_a2_final']);
+});
+
+test('codex echoed user prompt is handed off seamlessly without mid-run duplication', async () => {
+  const prev = msg(1, { id: 'srv_prev', provider: 'codex', role: 'assistant', content: 'prev' });
+  const persistedUser = msg(2, { id: 'codex_u1', provider: 'codex', role: 'user', content: 'run tests' });
+  const partialReply = msg(3, { id: 'codex_a1', provider: 'codex', role: 'assistant', content: 'running...' });
+
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([prev]) },
+      { params: TAIL_PAGE, page: pageOf([prev, persistedUser, partialReply]) },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  store.beginOptimisticTurn(SESSION_ID, msg(2, { id: 'local_codex_u1', provider: 'codex', role: 'user', content: 'run tests' }));
+  // Codex echoes the user prompt under its real engine id.
+  emit(store, { kind: 'text', sessionId: SESSION_ID, id: 'codex_u1', provider: 'codex', role: 'user', content: 'run tests' });
+  emit(store, { kind: 'text', sessionId: SESSION_ID, id: 'codex_a1', provider: 'codex', role: 'assistant', content: 'running...' });
+
+  await store.refreshLatestFromServer(SESSION_ID);
+  const users = store.getMessages(SESSION_ID).filter((row) => row.role === 'user');
+  assert.deepEqual(users.map((row) => row.id), ['codex_u1'], 'engine-echoed user prompt must never duplicate');
+});
+
+test('aborted/failed turn preserves unpersisted error card in ephemeralNotices upon handoff', async () => {
+  const persistedUser = msg(1, { id: 'srv_u1', role: 'user', content: 'do work' });
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([persistedUser]) },
+    ]),
+  });
+
+  store.beginOptimisticTurn(SESSION_ID, msg(1, { id: 'local_u1', role: 'user', content: 'do work' }));
+  emit(store, { kind: 'error', sessionId: SESSION_ID, id: 'err_runtime_1', content: 'Process crashed unexpectedly' });
+  emit(store, { kind: 'complete', sessionId: SESSION_ID, success: false, aborted: false });
+
+  await store.refreshLatestFromServer(SESSION_ID);
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay, null);
+  assert.deepEqual(
+    store.getSessionSlot(SESSION_ID)?.ephemeralNotices.map((row) => row.id),
+    ['err_runtime_1'],
+  );
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => row.id),
+    ['srv_u1', 'err_runtime_1'],
+  );
+});
+
+test('local notices (e.g. /memory, /clear) land in ephemeralNotices without creating liveOverlay', async () => {
+  const persistedUser = msg(1, { id: 'srv_u1', role: 'user', content: 'hi' });
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([persistedUser]) },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  store.appendEphemeralNotice(SESSION_ID, msg(2, {
+    id: 'local_notice_memory',
+    role: 'assistant',
+    content: 'Memory path: /repo/CLAUDE.md',
+  }));
+
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay, null);
+  assert.equal(store.getSessionSlot(SESSION_ID)?.ephemeralNotices.length, 1);
+  assert.deepEqual(store.getMessages(SESSION_ID).map((row) => row.id), ['srv_u1', 'local_notice_memory']);
+});
+
+test('spontaneous background report settles when background work finishes even if server tail id is unchanged', async () => {
+  // Simulates ZCode resuming an older subagent card: history updates the older
+  // card in place (`subagentTools`) without appending a new tail row id.
+  const olderCard = msg(1, {
+    id: 'srv_agent_card',
+    kind: 'tool_use',
+    role: undefined,
+    toolId: 'agent_1',
+    toolName: 'Agent',
+    toolInput: { prompt: 'watch build' },
+  });
+  const updatedCard = {
+    ...olderCard,
+    subagentTools: [{ kind: 'text', timestamp: new Date(BASE_TIME + 5000).toISOString(), content: 'build green' }],
+  } as NormalizedMessage;
+
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([olderCard]) },
+      { params: TAIL_PAGE, page: pageOf([updatedCard]) },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  emit(store, {
+    kind: 'status',
+    sessionId: SESSION_ID,
+    text: 'background_tasks',
+    backgroundTasks: [{ id: 'agent_1', toolName: 'Agent', startedAt: BASE_TIME }],
+    backgroundWorkPending: true,
+  });
+  emit(store, {
+    kind: 'text',
+    sessionId: SESSION_ID,
+    id: 'sub_step_1',
+    role: 'assistant',
+    parentToolUseId: 'agent_1',
+    content: 'build green',
+  });
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay?.isBackgroundReport, true);
+
+  emit(store, {
+    kind: 'status',
+    sessionId: SESSION_ID,
+    text: 'background_tasks',
+    backgroundTasks: [],
+    backgroundWorkPending: false,
+  });
+  assert.equal(store.needsSettle(SESSION_ID), true);
+
+  await store.refreshLatestFromServer(SESSION_ID);
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay, null);
+  assert.deepEqual(store.getMessages(SESSION_ID).map((row) => row.id), ['srv_agent_card']);
+});
+
+test('mid-run server refresh hidden behind full_turn overlay keeps merged array identity stable', async () => {
+  const prev = msg(1, { id: 'srv_prev', role: 'assistant', content: 'prev' });
+  const persistedUser = msg(2, { id: 'srv_u1', role: 'user', content: 'ask' });
+  const step1 = msg(3, { id: 'srv_step1', role: 'assistant', content: 'part 1' });
+  const step2 = msg(4, { id: 'srv_step2', role: 'assistant', content: 'part 2' });
+
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([prev]) },
+      { params: TAIL_PAGE, page: pageOf([prev, persistedUser, step1]) },
+      { params: TAIL_PAGE, page: pageOf([prev, persistedUser, step1, step2]) },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  store.beginOptimisticTurn(SESSION_ID, msg(2, { id: 'local_u1', role: 'user', content: 'ask' }));
+  emit(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: 'live streaming...' });
+  await tickThrottle();
+
+  // First refresh hands off the opening user prompt to `srv_u1`.
+  await store.refreshLatestFromServer(SESSION_ID);
+  const mergedAfterUserHandoff = store.getMessages(SESSION_ID);
+
+  // Second refresh only adds `srv_step2` behind the `full_turn` overlay: the
+  // rendered slice is byte- and identity-equal, so `merged` reference stays put.
+  const second = await store.refreshLatestFromServer(SESSION_ID);
+  assert.equal(second.changed, false);
+  assert.equal(store.getMessages(SESSION_ID), mergedAfterUserHandoff);
+});
+
+test('settle retries converge once retries are exhausted when persisted assistant reply has rewritten text', async () => {
+  const persistedUser = msg(1, { id: 'srv_u1', provider: 'antigravity', role: 'user', content: 'summarize' });
+  // Persisted assistant text was formatted differently by the engine so tail-match never matches.
+  const persistedReply = msg(2, {
+    id: 'srv_a1',
+    provider: 'antigravity',
+    role: 'assistant',
+    content: 'Rewritten canonical summary stored on disk.',
+  });
+
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([persistedUser, persistedReply]) },
+      { params: TAIL_PAGE, page: pageOf([persistedUser, persistedReply]) },
+      { params: TAIL_PAGE, page: pageOf([persistedUser, persistedReply]) },
+      { params: TAIL_PAGE, page: pageOf([persistedUser, persistedReply]) },
+    ]),
+  });
+
+  store.beginOptimisticTurn(SESSION_ID, msg(1, { id: 'local_u1', provider: 'antigravity', role: 'user', content: 'summarize' }));
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: 'Raw streaming draft ending with marker XYZ.' });
+  emitAntigravity(store, { kind: 'complete', sessionId: SESSION_ID, success: true });
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const res = await store.refreshLatestFromServer(SESSION_ID);
+    assert.equal(res.needsSettleRetry, true, `attempt ${attempt} requests retry`);
+    assert.ok(store.getSessionSlot(SESSION_ID)?.liveOverlay);
+  }
+
+  // Fourth refresh (after 3 retries exhausted) converges to persisted history so no ghost survives forever.
+  const final = await store.refreshLatestFromServer(SESSION_ID);
+  assert.equal(final.needsSettleRetry, false);
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay, null);
+  assert.deepEqual(store.getMessages(SESSION_ID).map((row) => row.id), ['srv_u1', 'srv_a1']);
+});
+
+test('P0-2: sending on an existing unhydrated session does not hide prior history when fetchFromServer lands', async () => {
+  let resolveFetch!: (page: SessionHistoryPage) => void;
+  const store = new SessionTimelineStore({
+    fetchPage: () => new Promise<SessionHistoryPage>((resolve) => {
+      resolveFetch = resolve;
+    }),
+  });
+
+  // Opening an existing session begins fetchFromServer (`status: loading`, `fetchedAt: 0`).
+  const loadPromise = store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  await Promise.resolve();
+  assert.equal(store.getServerTailId(SESSION_ID), undefined, 'unhydrated session must not claim null baseRowId');
+
+  store.beginOptimisticTurn(SESSION_ID, msg(9, { id: 'local_new_q', role: 'user', content: 'new question' }));
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay?.ownership, 'tail_append');
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay?.baseServerRowId, undefined);
+
+  resolveFetch(pageOf([
+    msg(1, { id: 'old_u1', role: 'user', content: 'old q1' }),
+    msg(2, { id: 'old_a1', role: 'assistant', content: 'old a1' }),
+    msg(3, { id: 'old_u2', role: 'user', content: 'old q2' }),
+    msg(4, { id: 'old_a2', role: 'assistant', content: 'old a2' }),
+  ]));
+  await loadPromise;
+
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => row.id),
+    ['old_u1', 'old_a1', 'old_u2', 'old_a2', 'local_new_q'],
+    'all prior history must stay visible and local_new_q must not be hijacked by old_u1',
+  );
+
+  // Confirmed brand-new empty session safely reports `null` as turnBaseRowId.
+  const newSessionId = 'brand-new-empty';
+  store.markEmptySession(newSessionId);
+  assert.equal(store.getServerTailId(newSessionId), null);
+});
+
+test('P0-3: initial chat_subscribed keeps full_turn ownership and racing idle ack cannot settle a newer turn', () => {
+  const store = new SessionTimelineStore();
+  store.markEmptySession(SESSION_ID);
+
+  // Subscribe sent before the user hits send.
+  const cursor = store.getSubscriptionCursor(SESSION_ID);
+  assert.equal(cursor.lastSeq, 0);
+
+  // Advance clock slightly so the new turn clearly starts after subscribe was sent.
+  const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 50);
+  try {
+    store.beginOptimisticTurn(SESSION_ID, msg(1, { id: 'local_first', role: 'user', content: 'hello' }));
+    assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay?.ownership, 'full_turn');
+
+    // Initial subscribe ack arrives establishing streamEpoch — must neither
+    // downgrade `full_turn` nor flip the newer turn to `settling`.
+    store.applyServerEvent({
+      kind: 'chat_subscribed',
+      sessionId: SESSION_ID,
+      isProcessing: false,
+      lastSeq: 0,
+      streamEpoch: 'ep-initial',
+      replayFromSeq: 1,
+      stale: false,
+      pendingPermissions: [],
+      timestamp: new Date(BASE_TIME).toISOString(),
+    } as never);
+
+    assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay?.ownership, 'full_turn');
+    assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay?.phase, 'running');
+  } finally {
+    nowSpy.mockRestore();
+  }
+});
+
+test('P1-2: fetchFromServer exposes pending settle retry when switching back to a lagging background session', async () => {
+  const prev = msg(1, { id: 'srv_prev', role: 'assistant', content: 'prev' });
+  const persistedUser = msg(2, { id: 'srv_u1', role: 'user', content: 'background turn' });
+  const persistedReply = msg(3, { id: 'srv_a1', role: 'assistant', content: 'finished in background' });
+
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: pageOf([prev]) },
+      // Switch back via fetchFromServer: reply not flushed to disk yet.
+      { params: TAIL_PAGE, page: pageOf([prev, persistedUser]) },
+      // Follow-up retry refresh lands the reply.
+      { params: TAIL_PAGE, page: pageOf([prev, persistedUser, persistedReply]) },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  store.beginOptimisticTurn(SESSION_ID, msg(2, { id: 'local_bg', role: 'user', content: 'background turn' }));
+  emit(store, { kind: 'text', sessionId: SESSION_ID, id: 'srv_a1', role: 'assistant', content: 'finished in background' });
+  emit(store, { kind: 'complete', sessionId: SESSION_ID, success: true });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  assert.deepEqual(store.getPendingSettleRetry(SESSION_ID), { needsRetry: true, attempts: 1 });
+
+  const retryResult = await store.refreshLatestFromServer(SESSION_ID);
+  assert.equal(retryResult.needsSettleRetry, false);
+  assert.deepEqual(store.getPendingSettleRetry(SESSION_ID), { needsRetry: false, attempts: 0 });
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay, null);
+});
+
+test('P1-3: a >1-page turn whose opening user prompt scrolled off the newest page still settles cleanly', async () => {
+  const prev = msg(1, { id: 'srv_prev', provider: 'antigravity', role: 'assistant', content: 'earlier' });
+  // Newest page after a 150-step turn contains only later tool calls and the final reply (no user row in page).
+  const lateTool = msg(200, {
+    id: 'srv_tool_200',
+    provider: 'antigravity',
+    kind: 'tool_use',
+    role: undefined,
+    toolId: 'tool_200',
+    toolName: 'run_command',
+    toolInput: { CommandLine: 'npm test' },
+    toolResult: { content: 'ok', isError: false },
+  });
+  const finalReply = msg(201, {
+    id: 'srv_final_201',
+    provider: 'antigravity',
+    role: 'assistant',
+    content: 'All 150 steps completed successfully.',
+  });
+
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: { messages: [prev], total: 10, hasMore: true } },
+      { params: TAIL_PAGE, page: { messages: [lateTool, finalReply], total: 160, hasMore: true } },
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  store.beginOptimisticTurn(SESSION_ID, msg(11, { id: 'local_huge', provider: 'antigravity', role: 'user', content: 'huge refactor' }));
+  emitAntigravity(store, { kind: 'stream_delta', sessionId: SESSION_ID, content: 'All 150 steps completed successfully.' });
+  emitAntigravity(store, { kind: 'complete', sessionId: SESSION_ID, success: true });
+
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay, null, 'must not wedge when opening prompt scrolled off the newest page');
+  assert.deepEqual(store.getMessages(SESSION_ID).map((row) => row.id), ['srv_tool_200', 'srv_final_201']);
 });

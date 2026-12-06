@@ -59,6 +59,7 @@ Restarting PM2 abruptly drops the live websocket/HTTP connection. The agent must
 
 Saying "发布/发版本" (release a version) means running this whole pipeline unattended, in this exact order — the tag must exist before the build, or the sidebar version string drifts:
 
+0. **Code review first, every release.** Run the `$code-review` skill over `<last-tag>..HEAD` before drafting notes; hard findings block the release until fixed. No release skips this step.
 1. Draft release notes from `git log <last-tag>..HEAD`: user-facing changes grouped under 新功能/问题修复 (内部 only when notable), drop internal refactors/tests/chore, append the compare link. Bump minor when features landed, patch otherwise.
 2. Bump three places: `npm version X.Y.Z --no-git-tag-version` (package.json + lock) and hand-edit `redirect-package/package.json`.
 3. `git commit --no-verify -m "chore(release): bump version to X.Y.Z"`, scoped to exactly those three files.

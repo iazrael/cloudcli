@@ -47,11 +47,17 @@ export function useSessionStore(): SessionTimelineStore {
         rendered: store.getMessages(sessionId),
         snapshot: {
           serverMessages: slot.serverMessages,
-          realtimeMessages: slot.realtimeMessages,
-          retiredOptimisticUserAnchors: [...slot.retiredOptimisticUserAnchors.entries()],
-          provenOptimisticUserAnchors: [...slot.provenOptimisticUserAnchors],
-          pendingPrompts: [...slot.pendingPrompts.entries()],
-          runEnded: slot.runEnded,
+          liveOverlay: slot.liveOverlay
+            ? {
+              ownership: slot.liveOverlay.ownership,
+              phase: slot.liveOverlay.phase,
+              baseServerRowId: slot.liveOverlay.baseServerRowId,
+              settleAttempts: slot.liveOverlay.settleAttempts,
+              isBackgroundReport: slot.liveOverlay.isBackgroundReport,
+              rows: slot.liveOverlay.rows,
+            }
+            : null,
+          ephemeralNotices: slot.ephemeralNotices,
         },
       };
     });

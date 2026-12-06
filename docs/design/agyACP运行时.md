@@ -18,7 +18,7 @@ antigravity 运行时从 print 单回合 spawn（`-p --input-format stream-json 
 - **提问闭环**：`ask_question` → `tool_call`（in_progress→pending）+ 问题文本回显 → `session/prompt` 返回 `end_turn` 挂起；下一条 `session/prompt`（答案文本）→ 引擎立即 `tool_call_update: completed` 并带真答案继续。不走 ACP v2 `elicitation/create`，是自家"回合停→下一条 prompt 即答案"约定（同 claude plan 模式形状）。
 - **权限桥**：`toolPermission: request-review` 下 `session/request_permission` 到达，带完整 `toolCall`（toolCallId/name/args/kind/title/locations/content diff 预览）+ `options:[{optionId:"allow",kind:"allow_once"},{optionId:"deny",kind:"reject_once"}]`；回 `{outcome:{outcome:"selected_once",optionId:"allow"}}`→执行落盘；回 `{outcome:{outcome:"cancel"}}`→工具 `failed`、回合 `end_turn` 优雅收场。write_file 与 run_command（含 IsDaemon 后台）都走此通道。
 - **后台任务**：`run_command IsDaemon:true` 回合结束后引擎主动推 `tool_call_update: completed` + 完成消息（退出码/输出/brain `.system_generated/tasks/task-N.log` 日志路径）。
-- **子代理**：父级一张 `invoke_subagent` 卡，内部步骤不上 ACP 流、只落 brain 转录——与 print 同构，agent-tail 零改动。
+- **子代理**：父级一张 `invoke_subagent` 卡，内部步骤不上 ACP 流、只落 brain 转录——与 print 同构，agent-tail 零改动。（2026-12-06 以 agy 1.5.25 复测：`invoke_subagent` 只发 `in_progress` 与 11 毫秒后的无 content `completed` 两帧，`session/prompt` 挂起到子代理汇报才返回；直播期间如何绑卡见 [[agyACP子代理直播绑定]]。）
 - **abort**：`session/cancel` 通知 → prompt 立即 resolve `stopReason:"cancelled"`，会话继续可用。
 - **转录**：ACP 会话照常落 `conversations/*.db` + `brain/<id>/` + `annotations/*.pbtxt`（与 print 同构）。
 - **能力**：initialize 返回 `loadSession`/resume/close/load/list、promptCapabilities（image/embeddedContext）、`_meta.antigravity{tier, systemPrompt.append}`；session/new 带模型列表 + modes（default/accept-edits/auto/plan…）+ 斜杠命令。

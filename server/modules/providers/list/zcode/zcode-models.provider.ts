@@ -24,6 +24,7 @@ import {
   readZCodeIndividualPlanModelIds,
   readZCodeModelContextWindow,
   readZCodeModelReasoningValues,
+  readZCodeStartPlanModelIds,
   readZCodeTemplateModelDefaults,
   resolveZCodeProviderApiType,
 } from './zcode-provider-config.js';
@@ -36,9 +37,8 @@ import {
 export const ZCODE_START_PLAN_PROVIDER_ID = 'account:bigmodel-start-plan';
 /** Used by the send model resolver and runtime header bridge to keep account identity consistent. */
 export const ZCODE_INDIVIDUAL_PLAN_PROVIDER_ID = 'account:bigmodel-individual-coding-plan';
-const ZCODE_START_PLAN_MODEL_ID = 'GLM-5.3-Flash';
-const ZCODE_START_PLAN_MODEL_VALUE = `${ZCODE_START_PLAN_PROVIDER_ID}/${ZCODE_START_PLAN_MODEL_ID}`;
-const ZCODE_START_PLAN_MODEL_LABEL = 'GLM-5.3-Flash（体验）';
+/** Trial-plan entry for installs whose builtin config carries no start-plan rule to follow. */
+const ZCODE_START_PLAN_FALLBACK_MODEL_ID = 'GLM-5.3-Flash';
 /** Plan catalog fallback for installs without a readable builtin config. */
 const ZCODE_PERSONAL_MODELS_FALLBACK = new Set(['GLM-5.3', 'GLM-5.3-Flash']);
 
@@ -55,20 +55,36 @@ function getPersonalPlanModelIds(): Set<string> {
 }
 
 /**
+ * Trial-plan model id: the builtin config's first start-plan catalog entry —
+ * the App's display order puts the headline model there — falling back to
+ * Flash when the catalog is unreadable.
+ */
+function getStartPlanModelId(): string {
+  return readZCodeStartPlanModelIds()?.[0] ?? ZCODE_START_PLAN_FALLBACK_MODEL_ID;
+}
+
+/**
  * Appends the pinned trial-plan option when the account holds a trial JWT.
- * The trial model stays a single hard-coded entry: the plan's billing API
- * cannot be turned into a usable model catalog, so the plan grants exactly
- * this Flash model. Kept ungrouped so the menu stays flat like claude's.
+ * The pinned model follows the builtin config's start-plan catalog head, so
+ * promo rotations (the weekend GLM-5.4 build …) land without a cloudcli
+ * release. The plan's billing API still cannot be turned into a usable model
+ * catalog, so the option stays a single ungrouped entry and the menu keeps
+ * claude's flat shape.
  */
 function appendStartPlanModelIfEligible(options: ProviderModelOption[]): ProviderModelOption[] {
-  if (!readDecryptedZCodeJwtToken() || options.some((opt) => opt.value === ZCODE_START_PLAN_MODEL_VALUE)) {
+  if (!readDecryptedZCodeJwtToken()) {
+    return options;
+  }
+  const modelId = getStartPlanModelId();
+  const value = `${ZCODE_START_PLAN_PROVIDER_ID}/${modelId}`;
+  if (options.some((opt) => opt.value === value)) {
     return options;
   }
   return [
     ...options,
     {
-      value: ZCODE_START_PLAN_MODEL_VALUE,
-      label: ZCODE_START_PLAN_MODEL_LABEL,
+      value,
+      label: `${modelId}（体验）`,
       description: 'ZCode 体验套餐专享模型',
       effort: {
         default: 'max',

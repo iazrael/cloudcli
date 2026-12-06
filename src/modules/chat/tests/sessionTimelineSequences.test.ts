@@ -585,6 +585,8 @@ test('an aborted complete still settles unmatched tool cards', () => {
 
   const synthetic = timeline.sessionStore.getMessages(SESSION_ID).find((row) => row.id === '__finalized_tool-aborted');
   assert.ok(synthetic, 'an aborted run must still settle its in-flight cards');
+  assert.equal(timeline.requestLatestMessages.mock.calls.length, 1, 'an aborted run must still refresh persisted history for handoff');
+  assert.deepEqual(timeline.requestLatestMessages.mock.calls[0], [SESSION_ID, true]);
 
   timeline.cleanup();
 });

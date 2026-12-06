@@ -136,6 +136,23 @@ export function startsBackgroundWork(message: unknown): boolean {
  * Crons and untimed wakeups have no completion event, so they settle when the
  * turn after their launching turn ends.
  */
+/**
+ * Whether a task event ends a task the CLI follows with no reply turn: one the
+ * user stopped or the app killed, whether a notification or a terminal patch
+ * reports it.
+ *
+ * Consumer: claude-runtime.provider.ts — a held process is released when its
+ * last outstanding task ended without a reply turn.
+ */
+export function endsTaskWithoutReply(raw: unknown): boolean {
+  const message = object(raw);
+  if (!message || message.type !== 'system') return false;
+  if (message.subtype === 'task_notification') return !REPLY_TASK_STATUSES.has(String(message.status));
+  if (message.subtype !== 'task_updated') return false;
+  const status = String(object(message.patch)?.status);
+  return TERMINAL_TASK_STATUSES.has(status) && !REPLY_TASK_STATUSES.has(status);
+}
+
 export function createBackgroundWorkTracker() {
   const sessions = new Map<string | null, SessionWork>();
 
@@ -260,8 +277,12 @@ export function createBackgroundWorkTracker() {
       const message = object(raw);
       const state = sessions.get(sessionKey);
       if (!message || !state || message.type !== 'system' || typeof message.task_id !== 'string') return false;
+      // Only work that ends on its own gets a reply turn. `stopped` and
+      // `killed` both mean the user or the app ended it, so the CLI wakes no
+      // model turn for them. Notifications only carry `killed` defensively:
+      // the SDK reports it through `task_updated`.
       const finished = message.subtype === 'task_notification'
-        ? message.status !== 'stopped'
+        ? REPLY_TASK_STATUSES.has(String(message.status))
         : message.subtype === 'task_updated' && REPLY_TASK_STATUSES.has(String(object(message.patch)?.status));
       const toolUseId = resolveCall(state, message);
       return finished && Boolean(toolUseId && state.records.get(toolUseId)?.card);

@@ -139,6 +139,26 @@ function readClientRuntimeOptions(value: unknown): AnyRecord {
   );
 }
 
+/**
+ * Validates the optional client-supplied `turnBaseRowId` anchor on `chat.send`
+ * and `chat.edit-send`. `null` explicitly denotes the first turn of an empty
+ * session; invalid or oversized strings are ignored so the turn falls back to
+ * tail-append without failing the request.
+ */
+function readOptionalTurnBaseRowId(value: unknown): string | null | undefined {
+  if (value === null) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 256) {
+    return undefined;
+  }
+  return trimmed;
+}
+
 /** The session title the client put in its send options, if any. */
 function readSessionSummary(options: unknown): string | null {
   const summary = options && typeof options === 'object' ? (options as AnyRecord).sessionSummary : undefined;
@@ -566,6 +586,8 @@ async function dispatchRun(
 }> {
   const provider = session.provider as LLMProvider;
 
+  const baseRowId = readOptionalTurnBaseRowId(data.turnBaseRowId);
+
   const run = chatRunRegistry.startRun({
     appSessionId: sessionId,
     provider,
@@ -574,6 +596,7 @@ async function dispatchRun(
     userId,
     // The composer sends the title it shows; a stored name is the fallback.
     sessionName: readSessionSummary(data.options) ?? session.custom_name,
+    ...(baseRowId !== undefined ? { baseRowId } : {}),
   });
 
   if (!run) {
@@ -1028,9 +1051,10 @@ function handleChatSubscribe(
     // A new page loads completed turns through paginated REST history. Replaying
     // the entire session would resurrect rows outside that page at its tail.
     // Existing cursors still catch up across turns, including transient output.
+    const activeRun = isProcessing ? chatRunRegistry.getRun(sessionId) : undefined;
     const replayAfterSeq = (target as AnyRecord).replayScope === 'current_run'
       && epoch === undefined && lastSeq === 0 && isProcessing
-      ? chatRunRegistry.getRun(sessionId)?.replayAfterSeq
+      ? activeRun?.replayAfterSeq
       : undefined;
     let replay = chatRunRegistry.replayEvents(sessionId, replayAfterSeq ?? lastSeq);
     const changedEpoch = epoch !== undefined && epoch !== replay.streamEpoch;
@@ -1044,6 +1068,11 @@ function handleChatSubscribe(
       streamEpoch: replay.streamEpoch,
       replayFromSeq: isProcessing ? Math.max(replay.replayFromSeq, (replayAfterSeq ?? 0) + 1) : replay.lastSeq + 1,
       ...(replayAfterSeq !== undefined ? { replayAfterSeq } : {}),
+      ...(activeRun ? {
+        activeRunId: activeRun.runId,
+        ...(activeRun.baseRowId !== undefined ? { activeRunBaseRowId: activeRun.baseRowId } : {}),
+        replayCompleteForCurrentRun: activeRun.channel.lastDroppedSeq <= activeRun.replayAfterSeq,
+      } : {}),
       stale: changedEpoch || replay.stale || (!isProcessing && lastSeq < replay.lastSeq),
       pendingPermissions,
       backgroundTasks,

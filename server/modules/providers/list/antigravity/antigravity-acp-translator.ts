@@ -41,6 +41,7 @@ type AcpToolContent = { type?: string; text?: string; path?: string; newText?: s
 const SEGMENT_CLOSING_UPDATES = new Set([
   'tool_call',
   'tool_call_update',
+  'usage_update',
   'plan',
   'checkpoint',
 ]);
@@ -77,7 +78,7 @@ type AcpTranslation = {
   messages: NormalizedMessage[];
   /** An `invoke_subagent` call started; the runtime begins receipt polling for it. */
   spawnStarted?: { toolCallId: string; specs: AntigravityAgentSpec[] };
-  /** An `invoke_subagent` call finished; unbound spawns settle from the transcript. */
+  /** An `invoke_subagent` call finished; the runtime dates the call, as its receipt lands a moment later. */
   spawnSettled?: { toolCallId: string };
   /** A tool is parked waiting for the user (permission request or question answer). */
   toolPending?: {
@@ -160,7 +161,12 @@ export class AntigravityAcpTranslator {
       case 'tool_call_update':
         return this.translateToolUpdate(kind, update, closedByThisUpdate);
       case 'usage_update':
-        return { messages: [this.translateUsage(update)] };
+        return {
+          messages: [
+            ...(closedByThisUpdate ? [closedByThisUpdate] : []),
+            this.translateUsage(update),
+          ],
+        };
       default:
         // session_info_update (titles), available_commands_update, plan and
         // future kinds carry nothing the print stream would have shown.
@@ -235,9 +241,14 @@ export class AntigravityAcpTranslator {
     // render as their Agent cards and never as tool rows (print parity).
     if (toolName === ANTIGRAVITY_SPAWN_TOOL) {
       if (kind === 'tool_call') {
+        // A call that arrives already finished is history replayed after
+        // `session/load` (agy 1.5.25: one completed frame, no content), not a
+        // spawn of this run; reporting it would let an earlier turn's call
+        // take the receipt of a later one.
+        const replayed = status === 'completed' || status === 'failed' || status === 'cancelled';
         return {
           messages: closedSegment ? [closedSegment] : [],
-          spawnStarted: { toolCallId, specs: readInvokedAgentSpecs(update.args ?? update.rawInput) },
+          ...(replayed ? {} : { spawnStarted: { toolCallId, specs: readInvokedAgentSpecs(update.args ?? update.rawInput) } }),
         };
       }
       return {

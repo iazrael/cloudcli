@@ -103,6 +103,7 @@ function ChatInterface({
   const {
     chatMessages,
     addMessage,
+    getTurnBaseRowId,
     sessionActivity,
     isProcessing,
     canAbortSession,
@@ -164,11 +165,13 @@ function ChatInterface({
   // the session gateway before the first send. Record it locally and put it
   // in the URL — this id never changes again, so there is no later handoff.
   const handleSessionEstablished = useCallback<NonNullable<ChatInterfaceProps['onSessionEstablished']>>((sessionId, context) => {
+    sessionStore.markEmptySession(sessionId);
     persistPermissionModeForSession(sessionId);
     setCurrentSessionId(sessionId);
     onSessionEstablished?.(sessionId, context);
     onNavigateToSession?.(sessionId);
   }, [
+    sessionStore,
     persistPermissionModeForSession,
     setCurrentSessionId,
     onSessionEstablished,
@@ -300,6 +303,7 @@ function ChatInterface({
     onShowSettings,
     stickToBottomAfterSend: stickToBottom,
     addMessage,
+    getTurnBaseRowId,
     setPendingPermissionRequests,
     resolvePermissionModeForProvider,
     isInputBlocked,

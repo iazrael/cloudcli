@@ -120,6 +120,8 @@ type UseChatComposerStateArgs = {
   /** Sticks the transcript to the bottom after a send: unpins and settles past the new row's commit. */
   stickToBottomAfterSend: () => void;
   addMessage: (msg: ChatMessage) => void;
+  /** Reads the persisted row id immediately preceding the turn being sent, for server-side turn anchoring. */
+  getTurnBaseRowId?: (sessionId: string, editingAnchorId?: string | null) => string | null | undefined;
   setPendingPermissionRequests: Dispatch<SetStateAction<PendingPermissionRequest[]>>;
 }
 
@@ -442,6 +444,7 @@ export function useChatComposerState({
   onShowSettings,
   stickToBottomAfterSend,
   addMessage,
+  getTurnBaseRowId,
   setPendingPermissionRequests,
 }: UseChatComposerStateArgs) {
   const { t } = useTranslation('chat');
@@ -1454,6 +1457,10 @@ export function useChatComposerState({
           ...(editingAnchorId ? { replacesAnchorId: editingAnchorId } : {}),
         };
 
+        // Capture the turn's persisted baseline before echoing the optimistic
+        // prompt so mid-run observer tabs anchor at the exact turn boundary.
+        const turnBaseRowId = getTurnBaseRowId?.(targetSessionId, editingAnchorId);
+
         addMessage(userMessage);
         // Mark this request as processing in the per-session activity map (the
         // single source of truth the indicator derives from). The id is always
@@ -1474,6 +1481,7 @@ export function useChatComposerState({
           type: editingAnchorId ? 'chat.edit-send' : 'chat.send',
           sessionId: targetSessionId,
           ...(editingAnchorId ? { anchorId: editingAnchorId } : {}),
+          ...(turnBaseRowId !== undefined ? { turnBaseRowId } : {}),
           content: messageContent,
           options: {
             ...(queuedSubmission?.options ?? buildSendOptions(messageContent)),

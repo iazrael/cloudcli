@@ -333,32 +333,30 @@ export function useChatRealtimeHandlers({
             if (sessionId) {
               sessionHadBackgroundTasksRef.current.delete(sessionId);
             }
-            if (aborted) {
-              // Abort was requested — the complete event confirms it. No
-              // further UI action is needed beyond clearing the entry above.
-              return;
+          }
+
+          if (!aborted) {
+            // Celebrate only successful runs (failed runs end with success: false).
+            // If background tasks are still running, defer celebration until they complete.
+            const hasRunningBgTasks = Boolean(
+              sessionId && sessionStore.hasPendingBackgroundWork(sessionId),
+            );
+            if (sessionId && hasRunningBgTasks) {
+              sessionHadBackgroundTasksRef.current.set(sessionId, true);
+            }
+            if (success && !hasRunningBgTasks) {
+              if (sessionId) {
+                sessionHadBackgroundTasksRef.current.delete(sessionId);
+              }
+              showCompletionTitleIndicator();
+              void playChatCompletionSound();
             }
           }
 
-          // Celebrate only successful runs (failed runs end with success: false).
-          // If background tasks are still running, defer celebration until they complete.
-          const hasRunningBgTasks = Boolean(
-            sessionId && sessionStore.hasPendingBackgroundWork(sessionId),
-          );
-          if (sessionId && hasRunningBgTasks) {
-            sessionHadBackgroundTasksRef.current.set(sessionId, true);
-          }
-          if (success && !hasRunningBgTasks) {
-            if (sessionId) {
-              sessionHadBackgroundTasksRef.current.delete(sessionId);
-            }
-            showCompletionTitleIndicator();
-            void playChatCompletionSound();
-          }
-
-          // The session id is stable for the whole conversation (allocated
-          // before the first send), so the only follow-up is syncing the
-          // viewed conversation with the now-persisted transcript.
+          // Sync the viewed conversation with the now-persisted transcript on
+          // every terminal outcome (including aborted runs) so the settling
+          // overlay hands off cleanly. Non-viewed sessions stay marked settling
+          // in the store and refresh automatically when switched back into view.
           if (sessionId && sessionId === activeViewSessionIdRef.current) {
             void requestLatestMessages(sessionId, isActiveRef.current);
           }
@@ -400,6 +398,10 @@ export function useChatRealtimeHandlers({
               });
               showCompletionTitleIndicator();
               void playChatCompletionSound();
+              // Reconcile spontaneous background reports and resumed subagent
+              // cards with persisted history once background work finishes.
+              const allowNetwork = isActiveRef.current && directive.sessionId === activeViewSessionIdRef.current;
+              void requestLatestMessages(directive.sessionId, allowNetwork);
             }
           } else if (directive.text && directive.sessionId) {
             onSessionProcessing?.(directive.sessionId, {

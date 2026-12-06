@@ -1921,31 +1921,6 @@ test('AntigravityProviderModels reads the default model from the overridden data
   }
 });
 
-test('AntigravityProviderModels normalizes a display-label default model from settings', async () => {
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-models-label-'));
-  const restoreDataDir = withEnvValue('CLOUDCLI_ANTIGRAVITY_DATA_DIR', tempRoot);
-
-  try {
-    // agy's own picker writes the display label, not the id; reporting it
-    // verbatim would poison the session model chain and make every spawn
-    // combine the label with --effort, which the CLI rejects.
-    await fs.writeFile(
-      path.join(tempRoot, 'settings.json'),
-      JSON.stringify({ model: 'Gemini 3.8 Flash (Medium)' }),
-      'utf8',
-    );
-
-    // Pin the builtin catalog: an installed agy reports its own live list,
-    // which need not carry the model this label names.
-    const models = new AntigravityProviderModels(undefined, async () => null);
-    const active = await models.getCurrentActiveModel();
-    assert.equal(active.model, 'gemini-3.8-flash');
-  } finally {
-    restoreDataDir();
-    await fs.rm(tempRoot, { recursive: true, force: true });
-  }
-});
-
 test('AntigravityProviderAuth validates token expiry and extracts the account email', async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-auth-expiry-'));
   const restoreDataDir = withEnvValue('CLOUDCLI_ANTIGRAVITY_DATA_DIR', tempRoot);

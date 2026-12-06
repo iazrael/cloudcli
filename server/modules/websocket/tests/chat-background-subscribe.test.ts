@@ -283,3 +283,67 @@ test('a fresh tab replays only the active turn while a reconnect catches up acro
     assert.deepEqual(reconnect.slice(1).map((frame) => frame.kind), ['error', 'complete', 'stream_delta']);
   });
 });
+
+test('chat.send turnBaseRowId is validated and surfaced on chat_subscribed for active runs', async () => {
+  await withIsolatedDatabase(async () => {
+    let finishRun!: () => void;
+    const sender = createFakeSocket();
+    const runtime = {
+      hasRuntime: () => true,
+      hasBackgroundWork: () => false,
+      isBackgroundWorkPending: () => false,
+      getPendingApprovalsForSession: () => [],
+      run: () => new Promise<void>((resolve) => {
+        finishRun = resolve;
+      }),
+    };
+    handleChatConnection(sender as never, { user: { id: 1 } } as never, { runtime: runtime as never });
+
+    sender.emit('message', JSON.stringify({
+      type: 'chat.send',
+      sessionId: SESSION_ID,
+      content: 'hello',
+      turnBaseRowId: 'row-42',
+    }));
+    await settle();
+
+    const activeRun = chatRunRegistry.getRun(SESSION_ID);
+    assert.ok(activeRun);
+    assert.equal(activeRun.baseRowId, 'row-42');
+
+    const observer = createFakeSocket();
+    handleChatConnection(observer as never, { user: { id: 1 } } as never, { runtime: runtime as never });
+    observer.emit('message', JSON.stringify({
+      type: 'chat.subscribe',
+      sessions: [{ sessionId: SESSION_ID, lastSeq: 0, replayScope: 'current_run' }],
+    }));
+    await settle();
+
+    const ack = observer.frames[0];
+    assert.equal(ack?.kind, 'chat_subscribed');
+    assert.equal(ack?.isProcessing, true);
+    assert.equal(ack?.activeRunId, activeRun.runId);
+    assert.equal(ack?.activeRunBaseRowId, 'row-42');
+    assert.equal(ack?.replayCompleteForCurrentRun, true);
+
+    finishRun();
+    await settle();
+
+    // Invalid oversized turnBaseRowId is ignored rather than failing the send.
+    const sender2 = createFakeSocket();
+    handleChatConnection(sender2 as never, { user: { id: 1 } } as never, { runtime: runtime as never });
+    sender2.emit('message', JSON.stringify({
+      type: 'chat.send',
+      sessionId: SESSION_ID,
+      content: 'second',
+      turnBaseRowId: 'x'.repeat(300),
+    }));
+    await settle();
+    const activeRun2 = chatRunRegistry.getRun(SESSION_ID);
+    assert.ok(activeRun2);
+    assert.equal(activeRun2.baseRowId, undefined);
+
+    finishRun();
+    await settle();
+  });
+});

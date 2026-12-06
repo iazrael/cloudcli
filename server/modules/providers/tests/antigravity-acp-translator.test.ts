@@ -185,6 +185,21 @@ test('invoke_subagent suppresses tool rows and reports spawn lifecycle', () => {
   assert.equal(settled.messages.length, 0);
 });
 
+test('a spawn call that arrives already completed is replayed history, not a spawn to bind', () => {
+  // Probe (agy 1.5.25): after `session/load` the engine replays an earlier
+  // turn's spawn as one `tool_call` frame with no content, already completed.
+  const translator = new AntigravityAcpTranslator();
+  const replayed = translator.translate(update({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'call_earlier_turn',
+    name: 'invoke_subagent',
+    status: 'completed',
+    args: { Prompt: 'Reply with pong', Role: 'Ping Pong Responder' },
+  }));
+  assert.equal(replayed.spawnStarted, undefined, 'the replay announces no spawn of this run');
+  assert.equal(replayed.messages.length, 0);
+});
+
 test('usage_update becomes a token_budget status frame', () => {
   const translator = new AntigravityAcpTranslator();
   translator.setSessionId('conv-1');
@@ -194,6 +209,35 @@ test('usage_update becomes a token_budget status frame', () => {
   const budget = usage.messages[0].tokenBudget as { used: number; total: number };
   assert.equal(budget.used, 16061);
   assert.equal(budget.total, 1048576);
+});
+
+test('usage_update closes an open text segment so consecutive planner steps do not merge', () => {
+  const translator = new AntigravityAcpTranslator();
+  translator.setSessionId('conv-1');
+
+  const first = translator.translate(update({
+    sessionUpdate: 'agent_message_chunk',
+    content: { type: 'text', text: '正在确认访问状态。' },
+  }));
+  assert.deepEqual(first.messages.map((m) => m.kind), ['stream_delta']);
+
+  const usage = translator.translate(update({
+    sessionUpdate: 'usage_update',
+    used: 42000,
+    size: 1048576,
+  }));
+  assert.deepEqual(
+    usage.messages.map((m) => m.kind),
+    ['stream_end', 'status'],
+    'usage_update must close the open text segment before emitting token_budget',
+  );
+  assert.equal(usage.messages[1].text, 'token_budget');
+
+  const second = translator.translate(update({
+    sessionUpdate: 'agent_message_chunk',
+    content: { type: 'text', text: '已完成全部配置。' },
+  }));
+  assert.deepEqual(second.messages.map((m) => m.kind), ['stream_delta']);
 });
 
 test('unknown update kinds produce no messages', () => {
