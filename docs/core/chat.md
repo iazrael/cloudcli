@@ -45,6 +45,7 @@
 - **附件上传幂等**（`server/modules/assets/services/upload-replay.service.ts`）：每个附件有一个标识，自动重试和手动重试都复用它。后端在解析 multipart、写入文件前登记上传，按已鉴权用户和上传入口隔离，同标识的并发请求等待首次结果，成功响应丢失后也复用已存文件。
 - **会话网关幂等**（`sessionsService.createAppSession`）：每次提交携带一个 `clientRequestId`，短 TTL 内重复请求返回首次分配的同一个 session（若该会话已被删除则重新分配）。这挡的是前端闩看不见的重放——请求重试、另一个标签页。
 - **run 登记**（`chatRunRegistry.startRun`）：同一会话已有 run 在跑时，重复的 `chat.send` 得到 `RUN_IN_PROGRESS` 协议错误而不是第二次运行。
+- **已完成 run 的晚到帧**（`ChatSessionWriter.extraAudience`）：已完成的 run 只要会话仍有后台状态（retention guard 为真），其 writer 后续发出的帧同时投递给会话当前 audience——后来的一轮（如被拒的消息）会顶掉它在登记表里的位置，之后重连的 socket 已挂不到它上面。
 
 `POST /api/providers/sessions` 的 `initialMessage` 只作标题来源，客户端只发前缀，不发整条消息——它正处在用户等待的那段窗口里。
 

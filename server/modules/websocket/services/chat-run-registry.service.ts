@@ -549,6 +549,15 @@ export const chatRunRegistry = {
         recordProviderSessionId(run, providerSessionId, replacement);
       },
       decorateOutboundEvent: (message) => decorateAndRecordEvent(run, message),
+      // Once the round is over, an engine still holding the session's
+      // background work reports through this writer: those reports reach every
+      // tab watching the session now, including one that reconnected after a
+      // later round (a refused message, say) replaced this run in the
+      // registry, where `chat.subscribe` can no longer attach to it. The same
+      // condition that keeps a completed run attachable decides it.
+      extraAudience: () => (run.status === 'completed' && retainCompletedRun(run.appSessionId)
+        ? (sessionChannels.get(run.appSessionId) ?? run.channel).audience
+        : null),
     });
 
     runs.set(input.appSessionId, run);
@@ -626,9 +635,8 @@ export const chatRunRegistry = {
       run.writer.updateWebSocket(connection);
       return true;
     }
-    // A finished run keeps its own audience: a socket that opens the
-    // conversation afterwards does not receive that run's late events, it
-    // replays them instead.
+    // A finished run's late events reach the socket through the session's
+    // audience (its writer's `extraAudience`), so it is not attached here.
     return Boolean(channel);
   },
 

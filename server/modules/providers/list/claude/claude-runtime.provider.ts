@@ -2276,14 +2276,23 @@ async function runClaudeProcess(
     // folded into it.
     const continueTurn = (next: HeldTurnRequest): Promise<void> | null => {
       const awaitingStoppedResult = turnOnlyAbortTokens.has(queryInstance);
-      if ((!turnCompleteSent && !awaitingStoppedResult) || pendingTurn || processGoingAway()
-        || next.compatibilityKey !== compatibilityKey
-        // Measured: a process does not see a CLAUDE.md written after it started.
-        || (residentIdle && next.configFingerprint !== configFingerprint)
-        || (startedInPlan && next.sdkOptions.permissionMode !== 'plan')
-        // Measured: the CLI refuses bypass unless launched with it.
-        || (!startedWithBypass && next.sdkOptions.permissionMode === 'bypassPermissions')
-        || (startedWithEffort && next.sdkOptions.effort === undefined && next.modelTakesEffort)) {
+      const refusal = (!turnCompleteSent && !awaitingStoppedResult) ? 'reply in flight'
+        : pendingTurn ? 'another turn pending'
+          : processGoingAway() ? 'process going away'
+            : next.compatibilityKey !== compatibilityKey ? 'start options differ'
+              // Measured: a process does not see a CLAUDE.md written after it started.
+              : (residentIdle && next.configFingerprint !== configFingerprint) ? 'config changed'
+                : (startedInPlan && next.sdkOptions.permissionMode !== 'plan') ? 'left plan mode'
+                  // Measured: the CLI refuses bypass unless launched with it.
+                  : (!startedWithBypass && next.sdkOptions.permissionMode === 'bypassPermissions') ? 'bypass not launched'
+                    : (startedWithEffort && next.sdkOptions.effort === undefined && next.modelTakesEffort) ? 'effort reset'
+                      : null;
+      if (refusal) {
+        // With background work outstanding a refusal surfaces as a deferred
+        // send the user cannot act on, so the reason must be in the log.
+        if (backgroundWork.hasPending(sessionKey())) {
+          console.warn(`[Claude SDK] Held process refused the next turn of ${sessionKey()}: ${refusal}`);
+        }
         return null;
       }
       return new Promise<void>((resolve) => {
