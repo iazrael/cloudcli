@@ -421,6 +421,7 @@ test('only a main-thread task that finishes on its own asks for a follow-up repl
   assert.equal(tracker.settlesMainThreadWork('s1', notified('own', 'completed')), true);
   assert.equal(tracker.settlesMainThreadWork('s1', updated('own', { status: 'failed' })), true);
   assert.equal(tracker.settlesMainThreadWork('s1', notified('own', 'stopped')), false, 'a stop gets no reply turn');
+  assert.equal(tracker.settlesMainThreadWork('s1', notified('own', 'killed')), false, 'an app kill gets no reply turn');
   assert.equal(tracker.settlesMainThreadWork('s1', notified('child', 'completed')), false, 'nested work reports to its agent');
   assert.equal(tracker.settlesMainThreadWork('s1', {
     type: 'system', subtype: 'task_notification', task_id: 'housekeeping', status: 'completed',

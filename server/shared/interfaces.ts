@@ -91,7 +91,9 @@ export interface IProviderRuntime {
   /**
    * Releases the resources the session holds, such as a process that stays
    * alive between rounds. Called once the session's work is over; the
-   * admission stays closed until the caller opens it again.
+   * admission stays closed until the caller opens it again. A provider may
+   * force-terminate that process (Claude aborts it after the SDK's short
+   * grace window), so callers check the session has no work first.
    */
   releaseSession?(sessionId: string): void;
   /**
