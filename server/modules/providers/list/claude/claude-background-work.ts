@@ -140,6 +140,9 @@ export function startsBackgroundWork(message: unknown): boolean {
  * Whether a task event ends a task the CLI follows with no reply turn: one the
  * user stopped or the app killed, whether a notification or a terminal patch
  * reports it.
+ *
+ * Consumer: claude-runtime.provider.ts — a held process is released when its
+ * last outstanding task ended without a reply turn.
  */
 export function endsTaskWithoutReply(raw: unknown): boolean {
   const message = object(raw);
