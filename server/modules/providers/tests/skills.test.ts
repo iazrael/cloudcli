@@ -51,7 +51,11 @@ const resolveGitWalkTempBase = async (): Promise<string> => {
     return gitWalkTempBase;
   }
 
-  const candidates = process.platform === 'win32' ? [os.tmpdir()] : ['/tmp', os.tmpdir()];
+  // `/var/tmp` and `/dev/shm` back `/tmp` up: a sandbox can leave an empty
+  // `.git` mount point at `/tmp/.git`, which disqualifies all of `/tmp`.
+  const candidates = process.platform === 'win32'
+    ? [os.tmpdir()]
+    : [...new Set(['/tmp', os.tmpdir(), '/var/tmp', '/dev/shm'])];
   for (const candidate of candidates) {
     try {
       await fs.stat(candidate);

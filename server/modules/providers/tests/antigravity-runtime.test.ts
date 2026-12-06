@@ -372,10 +372,25 @@ test('token budget carries the run cumulative and persists it for offline reads'
   assert.deepEqual(budgets.map((budget) => budget.cumulative?.outputTokens), [52, 53, 53]);
 
   // The persisted snapshot carries the same cumulative block so `/cost` reads
-  // it back after a reload without a transcript pass.
-  const persisted = JSON.parse(
-    await fs.readFile(path.join(dataDir, 'brain', 'stub-conv-usage', 'token_usage.json'), 'utf8'),
-  ) as BudgetShape;
+  // it back after a reload without a transcript pass. The runtime persists
+  // without awaiting the write, and `writeFile` truncates before it writes,
+  // so the run can resolve while the file is still empty (seen under the full
+  // parallel suite as "Unexpected end of JSON input"). Wait for the final
+  // snapshot instead of reading once.
+  const usageFile = path.join(dataDir, 'brain', 'stub-conv-usage', 'token_usage.json');
+  const readPersisted = async (): Promise<BudgetShape | null> => {
+    try {
+      return JSON.parse(await fs.readFile(usageFile, 'utf8')) as BudgetShape;
+    } catch {
+      return null;
+    }
+  };
+  let persisted = await readPersisted();
+  for (const deadline = Date.now() + 2_000; persisted?.cumulative?.used !== 26775 && Date.now() < deadline;) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    persisted = await readPersisted();
+  }
+  assert.ok(persisted, 'token_usage.json holds a snapshot');
   assert.equal(persisted.used, 13594);
   assert.deepEqual(persisted.cumulative, { used: 26775, inputTokens: 26722, outputTokens: 53 });
 
