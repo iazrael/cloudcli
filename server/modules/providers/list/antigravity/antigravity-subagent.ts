@@ -292,22 +292,37 @@ function lastAgentRow(rows: AnyRecord[]): AnyRecord | undefined {
 /** Whether a planner row asks for tools, i.e. whether their results are still to follow. */
 const asksForTools = (row: AnyRecord): boolean => Array.isArray(row.tool_calls) && row.tool_calls.length > 0;
 
+/** A planner reply that completed: the agent's own words, with or without tool calls. */
+const isPlannerReply = (row: AnyRecord): boolean =>
+  readOptionalString(row.type) === 'PLANNER_RESPONSE' && readOptionalString(row.status) === 'DONE';
+
 /**
  * How an agent ended, from the last meaningful row of its own transcript:
  * an engine error is `failed`; a planner reply that asks for no further tool
  * is `completed`; anything else (a tool still running or just returned, no
  * transcript at all) leaves the agent unfinished, which reads `stopped`.
  */
-export function judgeAgentTranscriptRows(rows: AnyRecord[]): SubagentInfo['status'] {
+function judgeAgentTranscriptRows(rows: AnyRecord[]): SubagentInfo['status'] {
   const row = lastAgentRow(rows);
   if (!row) return 'stopped';
-  const type = readOptionalString(row.type);
-  if (type === 'ERROR_MESSAGE') {
+  if (readOptionalString(row.type) === 'ERROR_MESSAGE') {
     return 'failed';
   }
-  return type === 'PLANNER_RESPONSE' && readOptionalString(row.status) === 'DONE' && !asksForTools(row)
-    ? 'completed'
-    : 'stopped';
+  return isPlannerReply(row) && !asksForTools(row) ? 'completed' : 'stopped';
+}
+
+/**
+ * The path of an agent's own transcript in the brain directory, or null when
+ * its id is unusable or no transcript exists yet.
+ */
+function findAgentTranscript(conversationId: string): string | null {
+  let safeId: string;
+  try {
+    safeId = sanitizeLeafDirectoryName(conversationId, 'antigravity session id');
+  } catch {
+    return null;
+  }
+  return getAntigravityTranscriptCandidates(safeId).find((candidate) => fs.existsSync(candidate)) ?? null;
 }
 
 /**
@@ -317,13 +332,7 @@ export function judgeAgentTranscriptRows(rows: AnyRecord[]): SubagentInfo['statu
  * handler and must finish before the turn's `complete`.
  */
 function readAgentTranscriptTail(conversationId: string): AnyRecord[] | null {
-  let safeId: string;
-  try {
-    safeId = sanitizeLeafDirectoryName(conversationId, 'antigravity session id');
-  } catch {
-    return null;
-  }
-  const transcriptPath = getAntigravityTranscriptCandidates(safeId).find((candidate) => fs.existsSync(candidate));
+  const transcriptPath = findAgentTranscript(conversationId);
   if (!transcriptPath) {
     return null;
   }
@@ -361,6 +370,21 @@ function readAgentTranscriptTail(conversationId: string): AnyRecord[] | null {
 }
 
 /**
+ * The size and modification time of an agent's transcript: the cheap signal
+ * that the agent wrote another row. Null while no transcript exists yet;
+ * throws when the transcript cannot be examined, so a read failure is never
+ * mistaken for silence.
+ *
+ * Consumer: the ACP runtime's check that an agent is still at work.
+ */
+export function readAgentTranscriptStamp(conversationId: string): string | null {
+  const transcript = findAgentTranscript(conversationId);
+  if (!transcript) return null;
+  const { size, mtimeMs } = fs.statSync(transcript);
+  return `${size}:${mtimeMs}`;
+}
+
+/**
  * The one judgement of how an agent ended, shared by the live settle at the
  * turn result and the history reader, so a card reads the same either way.
  *
@@ -390,5 +414,5 @@ export function isAgentMidStep(conversationId: string): boolean {
   const row = rows ? lastAgentRow(rows) : undefined;
   if (!row) return false;
   if (readOptionalString(row.status) === 'RUNNING') return true;
-  return readOptionalString(row.type) === 'PLANNER_RESPONSE' && readOptionalString(row.status) === 'DONE' && asksForTools(row);
+  return isPlannerReply(row) && asksForTools(row);
 }

@@ -60,6 +60,7 @@ import {
   isAgentMidStep,
   judgeAntigravityAgent,
   readAgentReports,
+  readAgentTranscriptStamp,
   readInvokedAgentSpecs,
   readSpawnReceipts,
 } from './antigravity-subagent.js';
@@ -155,7 +156,7 @@ const DEFAULT_IDLE_TIMEOUT = '30m';
  * nothing then would ever settle that agent. An agent between steps writes its
  * next row within seconds (46 s at most across 1,218 measured steps), so one
  * silent for this long is read as abandoned and settled from what it wrote.
- * Overridable per run with `agentQuietTimeout`.
+ * Overridable with `CLOUDCLI_ANTIGRAVITY_AGENT_QUIET_TIMEOUT`.
  */
 const DEFAULT_AGENT_QUIET_TIMEOUT = '60s';
 
@@ -231,28 +232,6 @@ const AGENT_REPORT_POLL_INTERVAL_MS = 2_000;
  * newer call.
  */
 const UNBOUND_SPAWN_GRACE_MS = 3 * AGENT_REPORT_POLL_INTERVAL_MS;
-
-/**
- * The size and modification time of an agent's transcript: the cheap signal
- * that the agent wrote another step. Null while no transcript exists yet, or
- * when its id names no readable file.
- *
- * Consumer: the ACP runtime's check that an agent is still at work.
- */
-function readAgentTranscriptStamp(conversationId: string): string | null {
-  let transcript: string | undefined;
-  let size: number;
-  let mtimeMs: number;
-  try {
-    const safeId = sanitizeLeafDirectoryName(conversationId, 'antigravity session id');
-    transcript = getAntigravityTranscriptCandidates(safeId).find((candidate) => fsSync.existsSync(candidate));
-    if (!transcript) return null;
-    ({ size, mtimeMs } = fsSync.statSync(transcript));
-  } catch {
-    return null;
-  }
-  return `${size}:${mtimeMs}`;
-}
 
 const STDERR_TAIL_LIMIT = 4_000;
 
@@ -1477,9 +1456,8 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       ?? process.env.CLOUDCLI_ANTIGRAVITY_IDLE_TIMEOUT
       ?? DEFAULT_IDLE_TIMEOUT;
     const watchdogMs = parseGoDurationMs(idleTimeout) ?? parseGoDurationMs(DEFAULT_IDLE_TIMEOUT) ?? 0;
-    const agentQuietMs = parseGoDurationMs(readOptionalString(options.agentQuietTimeout) ?? DEFAULT_AGENT_QUIET_TIMEOUT)
-      ?? parseGoDurationMs(DEFAULT_AGENT_QUIET_TIMEOUT)
-      ?? 0;
+    const agentQuietTimeout = process.env.CLOUDCLI_ANTIGRAVITY_AGENT_QUIET_TIMEOUT ?? DEFAULT_AGENT_QUIET_TIMEOUT;
+    const agentQuietMs = parseGoDurationMs(agentQuietTimeout) ?? parseGoDurationMs(DEFAULT_AGENT_QUIET_TIMEOUT) ?? 0;
     let watchdogTimer: NodeJS.Timeout | null = null;
     let watchdogExpired = false;
     // A card the user is thinking about must not count as engine silence:
@@ -1751,8 +1729,8 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       /** One `invoke_subagent` call of this run, kept to the end of the run so a late receipt still finds it. */
       type AcpSpawnCall = {
         specs: ReturnType<typeof readInvokedAgentSpecs>;
-        /** Agents the receipts have named for this call so far. */
-        bound: number;
+        /** How many agents the receipts have named for this call so far. */
+        boundCount: number;
         /** When the engine last reported on the call. */
         reportedAt: number;
       };
@@ -1761,13 +1739,16 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       acpBoundSpawnIds.set(capturedSessionId, boundSpawnIds);
       /** Whether a receipt landing now still belongs to this call. */
       const spawnCallTakesReceipts = (call: AcpSpawnCall): boolean =>
-        call.bound < Math.max(1, call.specs.length) && Date.now() - call.reportedAt < UNBOUND_SPAWN_GRACE_MS;
+        call.boundCount < Math.max(1, call.specs.length) && Date.now() - call.reportedAt < UNBOUND_SPAWN_GRACE_MS;
       const isDaemonCommandCall = (message: NormalizedMessage): boolean =>
         message.toolName === 'run_command'
         && readObjectRecord(message.toolInput)?.IsDaemon === true
         && !antigravityBackgroundWork.get(sessionKey, String(message.toolId));
+      /** A spawn call inside its grace that no receipt has named an agent for yet. */
+      const hasUnboundSpawn = (): boolean =>
+        [...spawnCalls.values()].some((call) => call.boundCount === 0 && spawnCallTakesReceipts(call));
       const outstandingBackgroundWork = (): boolean =>
-        [...spawnCalls.values()].some((call) => call.bound === 0 && spawnCallTakesReceipts(call))
+        hasUnboundSpawn()
         || antigravityBackgroundWork.list().some((entry) => entry.sessionId === sessionKey && entry.tasks.length > 0);
       const outstandingTasks = () =>
         antigravityBackgroundWork.list().find((entry) => entry.sessionId === sessionKey)?.tasks ?? [];
@@ -1777,6 +1758,8 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
        * whether that last row leaves a step running is read once per stamp.
        */
       const agentWrites = new Map<string, { stamp: string | null; wroteAt: number; midStep?: boolean }>();
+      /** Agents whose transcript could not be examined, each warned about once. */
+      const unreadableAgents = new Set<string>();
       /**
        * Whether the turn is now held only by agents that have stopped working.
        *
@@ -1794,11 +1777,21 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         // A backgrounded command or a spawn still waiting for its receipt
         // keeps its own wait.
         if (tasks.some((task) => task.taskType !== LOCAL_AGENT_TASK_TYPE)) return false;
-        if ([...spawnCalls.values()].some((call) => call.bound === 0 && spawnCallTakesReceipts(call))) return false;
+        if (hasUnboundSpawn()) return false;
         const now = Date.now();
         let allGone = true;
         for (const task of tasks) {
-          const stamp = readAgentTranscriptStamp(task.taskId);
+          let stamp: string | null;
+          try {
+            stamp = readAgentTranscriptStamp(task.taskId);
+          } catch (error) {
+            if (!unreadableAgents.has(task.taskId)) {
+              unreadableAgents.add(task.taskId);
+              console.warn(`[AntigravityAcp] Could not examine the transcript of agent ${task.taskId}:`, error);
+            }
+            allGone = false;
+            continue;
+          }
           const known = agentWrites.get(task.taskId);
           if (!known || known.stamp !== stamp) {
             agentWrites.set(task.taskId, { stamp, wroteAt: now });
@@ -1884,7 +1877,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
             boundSpawnIds.add(conversationId);
             // A batch declares one spec per agent; past the declared count the
             // call's own spec stands in.
-            const spec = call.specs[call.bound] ?? call.specs[0];
+            const spec = call.specs[call.boundCount] ?? call.specs[0];
             const toolUseId = buildAntigravityAgentToolId(callToolId, conversationId);
             antigravityBackgroundWork.start(sessionKey, {
               taskId: conversationId,
@@ -1910,7 +1903,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
               toolId: toolUseId,
               spec: spec ?? {},
             }));
-            call.bound += 1;
+            call.boundCount += 1;
           }
           boundAny = true;
         }
@@ -1941,7 +1934,6 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
             }));
             const fingerprint = JSON.stringify(stamps);
             if (fingerprint !== reportFingerprint) {
-              // Metadata unchanged: the cached receipts and reports stand.
               reportFingerprint = fingerprint;
               const rows = await readCanonicalAntigravityTranscript(handle.sessionId);
               if (reportsClosed) return;
@@ -2164,7 +2156,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         if (translation.spawnStarted) {
           spawnCalls.set(translation.spawnStarted.toolCallId, {
             specs: translation.spawnStarted.specs,
-            bound: 0,
+            boundCount: 0,
             reportedAt: Date.now(),
           });
         }

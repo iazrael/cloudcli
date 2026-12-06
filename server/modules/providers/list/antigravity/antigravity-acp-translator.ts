@@ -78,7 +78,7 @@ type AcpTranslation = {
   messages: NormalizedMessage[];
   /** An `invoke_subagent` call started; the runtime begins receipt polling for it. */
   spawnStarted?: { toolCallId: string; specs: AntigravityAgentSpec[] };
-  /** An `invoke_subagent` call finished; unbound spawns settle from the transcript. */
+  /** An `invoke_subagent` call finished; the runtime dates the call, as its receipt lands a moment later. */
   spawnSettled?: { toolCallId: string };
   /** A tool is parked waiting for the user (permission request or question answer). */
   toolPending?: {

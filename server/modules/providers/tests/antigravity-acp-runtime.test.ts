@@ -443,7 +443,10 @@ test('end_turn with an outstanding spawn drains instead of settling early', asyn
   const result = await runPromise;
   assert.deepEqual(result, { sessionId: 'acp-conv-1', success: true });
   const drainedFor = Date.now() - startedAt;
-  assert.ok(drainedFor >= 1500, `run drained until the spawn settled (drained ${drainedFor}ms)`);
+  // The unbound spawn holds the run for its grace (three report polls) and
+  // the summary grace after it: never shorter, and not a minute longer.
+  assert.ok(drainedFor >= 7000, `run drained until the unbound spawn fell out of its grace (drained ${drainedFor}ms)`);
+  assert.ok(drainedFor <= 30_000, `an unbound spawn does not hold the run past its grace (drained ${drainedFor}ms)`);
   assert.ok(messages.some((message) => message.kind === 'complete'), 'drained run still settles with complete');
   assert.ok(messages.some((message) => message.kind === 'stream_delta' && String(message.content).includes('评审已汇总')), 'post-end_turn frames streamed through the pump');
 });
@@ -1000,8 +1003,9 @@ test('after the engine ended the turn, a silent agent is settled only once it is
   const { messages, writer } = createWriter();
   let runPromise: Promise<unknown> | undefined;
   let settled = false;
+  process.env.CLOUDCLI_ANTIGRAVITY_AGENT_QUIET_TIMEOUT = '400ms';
   try {
-    runPromise = runtime.run('review it', { sessionId, cwd: workspaceDir, agentQuietTimeout: '400ms' }, writer, context);
+    runPromise = runtime.run('review it', { sessionId, cwd: workspaceDir }, writer, context);
     await waitFor(() => fs.existsSync(sentMarker), 8000);
     await writeRows(parentLog, [
       row(0, 'USER_EXPLICIT', 'USER_INPUT', { content: '<USER_REQUEST>review it</USER_REQUEST>' }),
@@ -1021,15 +1025,20 @@ test('after the engine ended the turn, a silent agent is settled only once it is
     await new Promise((resolve) => setTimeout(resolve, 8_000));
     assert.ok(!messages.some((message) => message.kind === 'complete'), 'an agent inside a step keeps the ended turn open');
 
-    // Its step returned; an agent still writing keeps the run open for it.
-    for (let step = 2; step < 5; step += 1) {
+    // Its step returned and it keeps working. A settle trails its decision by
+    // up to 2 s of polling and the 3 s grace, so the writes go on for longer
+    // than that: a run that ignored them would have settled inside this window.
+    for (let step = 2; step < 11; step += 1) {
       await writeRows(brainLogOf(ABANDONED_AGENT), [row(step, 'MODEL', 'GENERIC', { content: `step ${step}` })], true);
       await new Promise((resolve) => setTimeout(resolve, 700));
-      assert.ok(!messages.some((message) => message.kind === 'complete'), 'a writing agent keeps the ended turn open');
     }
+    assert.ok(!messages.some((message) => message.kind === 'complete'), 'an agent still writing keeps the ended turn open');
 
     // It goes quiet: the run settles it from its transcript and finishes.
-    assert.deepEqual(await runPromise, { sessionId: 'acp-conv-1', success: true });
+    assert.deepEqual(await Promise.race([
+      runPromise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('the run did not settle after its agent went quiet')), 30_000)),
+    ]), { sessionId: 'acp-conv-1', success: true });
     settled = true;
     const outcome = messages.find((message) => message.kind === 'task_status' && message.taskId === ABANDONED_AGENT && message.status);
     assert.equal(outcome?.status, 'stopped', 'an agent that never reported reads as stopped');
@@ -1042,6 +1051,7 @@ test('after the engine ended the turn, a silent agent is settled only once it is
     }
     delete process.env.AGY_ACP_END_TURN;
     delete process.env.AGY_ACP_SPAWN_SENT;
+    delete process.env.CLOUDCLI_ANTIGRAVITY_AGENT_QUIET_TIMEOUT;
     await fs.promises.rm(sentMarker, { force: true });
     await fs.promises.rm(path.join(brainDir, ABANDONED_AGENT), { recursive: true, force: true });
   }
