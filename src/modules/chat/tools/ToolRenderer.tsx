@@ -93,31 +93,9 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
     [disablePluginRenderer, plugins, toolName],
   );
 
-  if (rendererPlugin) {
-    if (mode === 'result') return null;
-    const hostProps = {
-      toolName, toolInput, toolResult, toolId, onFileOpen, createDiff, selectedProject, showRawParameters, rawToolInput,
-      toolStatus: reportedStatus, disablePluginRenderer: true,
-    };
-    return (
-      <PluginToolRenderer
-        plugin={rendererPlugin}
-        toolName={toolName}
-        toolId={toolId}
-        toolInput={parseToolPayload(toolInput)}
-        toolResult={toolResult}
-        status={(deriveToolStatus(toolResult, reportedStatus))}
-        selectedProject={selectedProject}
-        fallback={(
-          <>
-            <ToolRenderer {...hostProps} mode="input" />
-            {toolResult && <ToolRenderer {...hostProps} mode="result" />}
-          </>
-        )}
-      />
-    );
-  }
-
+  // These derivations sit above the plugin early return so the hook order is
+  // stable across renders: a plugin renderer attaching or detaching between
+  // renders must not change which hooks this component calls.
   const config = getToolConfig(toolName);
   const displayConfig: any = mode === 'input' ? config.input : config.result;
   // Namespaced MCP ids are unreadable as-is; every renderer gets the friendly
@@ -153,6 +131,31 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
       onFileOpen(value);
     }
   }, [displayConfig, parsedData, onFileOpen]);
+
+  if (rendererPlugin) {
+    if (mode === 'result') return null;
+    const hostProps = {
+      toolName, toolInput, toolResult, toolId, onFileOpen, createDiff, selectedProject, showRawParameters, rawToolInput,
+      toolStatus: reportedStatus, disablePluginRenderer: true,
+    };
+    return (
+      <PluginToolRenderer
+        plugin={rendererPlugin}
+        toolName={toolName}
+        toolId={toolId}
+        toolInput={parseToolPayload(toolInput)}
+        toolResult={toolResult}
+        status={(deriveToolStatus(toolResult, reportedStatus))}
+        selectedProject={selectedProject}
+        fallback={(
+          <>
+            <ToolRenderer {...hostProps} mode="input" />
+            {toolResult && <ToolRenderer {...hostProps} mode="result" />}
+          </>
+        )}
+      />
+    );
+  }
 
   if (!displayConfig) return null;
 

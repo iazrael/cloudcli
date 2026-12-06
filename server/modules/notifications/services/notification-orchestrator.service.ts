@@ -1,6 +1,6 @@
 import webPush from 'web-push';
-import { webhookNotificationsService } from '@/modules/notifications/services/webhook-notifications.service.js';
 
+import { webhookNotificationsService } from '@/modules/notifications/services/webhook-notifications.service.js';
 import {
   hasConnection,
   notificationPreferencesDb,
