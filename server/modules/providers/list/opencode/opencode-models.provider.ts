@@ -277,7 +277,8 @@ export const DEFAULT_OPENCODE_CONTEXT_WINDOW = 200_000;
  * too, and is the only source for a custom model — then the cached
  * models.dev catalog.
  *
- * Consumer: the OpenCode sessions provider (readOpenCodeSessionContextWindow).
+ * Consumers: the OpenCode sessions provider (readOpenCodeSessionContextWindow)
+ * and opencode-runtime (the token budget denominator for the composer usage bar).
  * Returns null when neither source knows the model — callers fall back to
  * DEFAULT_OPENCODE_CONTEXT_WINDOW.
  */
