@@ -3,6 +3,15 @@ import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
+
+// These routes lazily boot provider modules whose synchronizers scan the
+// engine data under HOME. Point HOME at a throwaway dir before anything
+// scans, so a developer's — or a hosted session's — live transcripts and
+// session stores cannot leak into these fixtures (the plugin git tests
+// do the same for their registry import).
+const fixtureHome = await mkdtemp(path.join(tmpdir(), 'scheduled-jobs-routes-home-'));
+process.env.HOME = fixtureHome;
+process.env.USERPROFILE = fixtureHome;
 import path from 'node:path';
 import test from 'node:test';
 

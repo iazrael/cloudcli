@@ -18,7 +18,6 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
-import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
@@ -109,17 +108,6 @@ let serverPort = 0;
 let authToken = '';
 const serverOutput: string[] = [];
 
-function findFreePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const { port } = probe.address() as net.AddressInfo;
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
 async function waitForServerHealth(timeoutMs = 60_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -137,8 +125,25 @@ async function waitForServerHealth(timeoutMs = 60_000): Promise<void> {
   throw new Error(`server did not become healthy within ${timeoutMs}ms:\n${serverOutput.join('')}`);
 }
 
+/** Resolves the child's OS-assigned port from its listening log line. */
+async function readBoundServerPort(timeoutMs = 60_000): Promise<number> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (serverProcess?.exitCode !== null && serverProcess?.exitCode !== undefined) {
+      throw new Error(`server exited early with code ${serverProcess.exitCode}:\n${serverOutput.join('')}`);
+    }
+    const found = serverOutput.join('').match(/Server listening on bound port (\d+)/);
+    if (found) return Number.parseInt(found[1]!, 10);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  throw new Error(`server never reported its bound port within ${timeoutMs}ms:\n${serverOutput.join('')}`);
+}
+
 before(async () => {
-  serverPort = await findFreePort();
+  // SERVER_PORT=0 lets the child bind an OS-assigned port and report it, so
+  // no parallel test can take the port during the ~15s tsx cold start; the
+  // probe-then-spawn dance used to serve /health from whichever process won
+  // the race, pointing the whole file at a foreign server.
   serverProcess = spawn(process.execPath, [tsxCliPath, 'server/index.ts'], {
     cwd: repoRoot,
     env: {
@@ -147,7 +152,7 @@ before(async () => {
       // watcher roots and any other home-relative state stay isolated from
       // the developer's real environment.
       HOME: e2eHome,
-      SERVER_PORT: String(serverPort),
+      SERVER_PORT: '0',
       HOST: '127.0.0.1',
       DATABASE_PATH: path.join(e2eHome, 'auth.db'),
       JWT_SECRET: 'antigravity-e2e-secret',
@@ -164,6 +169,7 @@ before(async () => {
   serverProcess.stdout?.on('data', (chunk: Buffer) => serverOutput.push(chunk.toString()));
   serverProcess.stderr?.on('data', (chunk: Buffer) => serverOutput.push(chunk.toString()));
 
+  serverPort = await readBoundServerPort();
   await waitForServerHealth();
 
   const registerResponse = await fetch(`http://127.0.0.1:${serverPort}/api/auth/register`, {
@@ -223,11 +229,19 @@ function connectWebSocket(): Promise<WebSocket> {
   });
 }
 
-async function waitFor(ws: WebSocket, predicate: (message: WireMessage) => boolean, label: string): Promise<WireMessage> {
+async function waitFor(
+  ws: WebSocket,
+  predicate: (message: WireMessage) => boolean,
+  label: string,
+  /** When given, frames belonging to any other session never match: the
+   * socket receives the gateway's unfiltered broadcasts, and a hosted
+   * session's live traffic must not satisfy this file's assertions. */
+  sessionId?: string,
+): Promise<WireMessage> {
   const messages = (ws as WebSocket & { messages: WireMessage[] }).messages;
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
-    const found = messages.find(predicate);
+    const found = messages.find((message) => predicate(message) && (sessionId === undefined || message.sessionId === sessionId));
     if (found) return found;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
@@ -291,16 +305,16 @@ test('chat.send drives the full WebUI path: REST session → WS stream → remap
     const appSessionId = await createAppSession('hello from e2e');
     sendChat(ws, appSessionId, 'hello from e2e');
 
-    const delta = await waitFor(ws, (msg) => msg.kind === 'stream_delta', 'stream_delta');
+    const delta = await waitFor(ws, (msg) => msg.kind === 'stream_delta', 'stream_delta', appSessionId);
     assert.equal(delta.content, 'OK');
     assert.equal(delta.sessionId, appSessionId, 'stream deltas must carry the stable app session id');
     assert.equal(delta.providerRowKey, 'assistant-step:2', 'provider row identity must survive the WebSocket path');
 
-    const upsert = await waitFor(ws, (msg) => msg.kind === 'session_upserted', 'session_upserted');
+    const upsert = await waitFor(ws, (msg) => msg.kind === 'session_upserted', 'session_upserted', appSessionId);
     assert.equal(upsert.sessionId, appSessionId);
     assert.equal(upsert.providerSessionId, 'stub-conv-1', 'canonical upsert maps the app id to the provider id');
 
-    const complete = await waitFor(ws, (msg) => msg.kind === 'complete', 'complete');
+    const complete = await waitFor(ws, (msg) => msg.kind === 'complete', 'complete', appSessionId);
     assert.equal(complete.sessionId, appSessionId, 'complete must be remapped to the app session id');
     assert.equal(complete.actualSessionId, appSessionId, 'provider-native ids must never reach the client');
     assert.equal(complete.tokens, 42);

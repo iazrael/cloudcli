@@ -504,6 +504,13 @@ async function startServer() {
                 console.warn('[WARN] Could not write local server marker:', error.message);
             });
 
+            // The actually bound port: SERVER_PORT=0 makes the OS pick a free
+            // port, which spawned-server tests resolve by parsing this line
+            // instead of racing findFreePort against the slow tsx cold start.
+            const address = server.address();
+            const boundPort = address && typeof address === 'object' ? address.port : SERVER_PORT;
+            console.log(`${terminalTextStyles.info('[INFO]')} Server listening on bound port ${boundPort}`);
+
             console.log('');
             console.log(terminalTextStyles.dim('═'.repeat(63)));
             console.log(`  ${terminalTextStyles.bright('CloudCLI Server - Ready')}`);
