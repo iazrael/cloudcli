@@ -57,6 +57,7 @@ import {
   buildAntigravityAgentToolId,
   createAntigravityAgentRow,
   extractAntigravitySubagents,
+  isAgentMidStep,
   judgeAntigravityAgent,
   readAgentReports,
   readInvokedAgentSpecs,
@@ -148,6 +149,17 @@ const PERMISSION_MODE_ARGS: Record<string, string[]> = {
 const DEFAULT_IDLE_TIMEOUT = '30m';
 
 /**
+ * How long a followed agent's transcript may stay unchanged, outside a running
+ * step, after the engine ended the turn (ACP path). agy 1.5.25 ends a subagent
+ * without a report when its command is refused and returns `end_turn` at once;
+ * nothing then would ever settle that agent. An agent between steps writes its
+ * next row within seconds (46 s at most across 1,218 measured steps), so one
+ * silent for this long is read as abandoned and settled from what it wrote.
+ * Overridable per run with `agentQuietTimeout`.
+ */
+const DEFAULT_AGENT_QUIET_TIMEOUT = '60s';
+
+/**
  * Parses a Go duration string (`30m`, `90s`, `1h30m`, `500ms`) into
  * milliseconds. Returns null when the string carries no recognizable unit, so
  * an unparsable override degrades to the default rather than to no timeout at
@@ -219,6 +231,28 @@ const AGENT_REPORT_POLL_INTERVAL_MS = 2_000;
  * newer call.
  */
 const UNBOUND_SPAWN_GRACE_MS = 3 * AGENT_REPORT_POLL_INTERVAL_MS;
+
+/**
+ * The size and modification time of an agent's transcript: the cheap signal
+ * that the agent wrote another step. Null while no transcript exists yet, or
+ * when its id names no readable file.
+ *
+ * Consumer: the ACP runtime's check that an agent is still at work.
+ */
+function readAgentTranscriptStamp(conversationId: string): string | null {
+  let transcript: string | undefined;
+  let size: number;
+  let mtimeMs: number;
+  try {
+    const safeId = sanitizeLeafDirectoryName(conversationId, 'antigravity session id');
+    transcript = getAntigravityTranscriptCandidates(safeId).find((candidate) => fsSync.existsSync(candidate));
+    if (!transcript) return null;
+    ({ size, mtimeMs } = fsSync.statSync(transcript));
+  } catch {
+    return null;
+  }
+  return `${size}:${mtimeMs}`;
+}
 
 const STDERR_TAIL_LIMIT = 4_000;
 
@@ -1443,6 +1477,9 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       ?? process.env.CLOUDCLI_ANTIGRAVITY_IDLE_TIMEOUT
       ?? DEFAULT_IDLE_TIMEOUT;
     const watchdogMs = parseGoDurationMs(idleTimeout) ?? parseGoDurationMs(DEFAULT_IDLE_TIMEOUT) ?? 0;
+    const agentQuietMs = parseGoDurationMs(readOptionalString(options.agentQuietTimeout) ?? DEFAULT_AGENT_QUIET_TIMEOUT)
+      ?? parseGoDurationMs(DEFAULT_AGENT_QUIET_TIMEOUT)
+      ?? 0;
     let watchdogTimer: NodeJS.Timeout | null = null;
     let watchdogExpired = false;
     // A card the user is thinking about must not count as engine silence:
@@ -1732,6 +1769,49 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       const outstandingBackgroundWork = (): boolean =>
         [...spawnCalls.values()].some((call) => call.bound === 0 && spawnCallTakesReceipts(call))
         || antigravityBackgroundWork.list().some((entry) => entry.sessionId === sessionKey && entry.tasks.length > 0);
+      const outstandingTasks = () =>
+        antigravityBackgroundWork.list().find((entry) => entry.sessionId === sessionKey)?.tasks ?? [];
+      /**
+       * Each followed agent's transcript stamp and when it last changed. A
+       * first sighting counts as a write, so the quiet clock starts there;
+       * whether that last row leaves a step running is read once per stamp.
+       */
+      const agentWrites = new Map<string, { stamp: string | null; wroteAt: number; midStep?: boolean }>();
+      /**
+       * Whether the turn is now held only by agents that have stopped working.
+       *
+       * The engine has ended the turn by the time this is asked. An agent
+       * still at work writes another row within the quiet timeout, unless it
+       * is inside a step that takes longer (a command of several minutes):
+       * that one keeps its wait. One that is between steps and silent is one
+       * the engine gave up on (agy 1.5.25 ends a subagent without a report
+       * when its command is refused), and waiting for a report would hold the
+       * turn open for good.
+       */
+      const agentsGoneQuiet = (): boolean => {
+        const tasks = outstandingTasks();
+        if (agentQuietMs <= 0 || tasks.length === 0) return false;
+        // A backgrounded command or a spawn still waiting for its receipt
+        // keeps its own wait.
+        if (tasks.some((task) => task.taskType !== LOCAL_AGENT_TASK_TYPE)) return false;
+        if ([...spawnCalls.values()].some((call) => call.bound === 0 && spawnCallTakesReceipts(call))) return false;
+        const now = Date.now();
+        let allGone = true;
+        for (const task of tasks) {
+          const stamp = readAgentTranscriptStamp(task.taskId);
+          const known = agentWrites.get(task.taskId);
+          if (!known || known.stamp !== stamp) {
+            agentWrites.set(task.taskId, { stamp, wroteAt: now });
+            allGone = false;
+          } else if (now - known.wroteAt < agentQuietMs) {
+            allGone = false;
+          } else {
+            known.midStep ??= isAgentMidStep(task.taskId);
+            if (known.midStep) allGone = false;
+          }
+        }
+        return allGone;
+      };
       const historyReader = new AntigravitySessionsProvider();
       if (replayGuard) {
         void (async () => {
@@ -2412,7 +2492,12 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       // wait-for-agents behaviour, adapted to the early end_turn. The engine
       // keeps streaming during the drain, so the watchdog stays armed and an
       // abort or engine exit ends it immediately.
-          if (!wasCancelled && endedWithEndTurn && outstandingBackgroundWork()) {
+      //
+      // agy 1.5.25 ends the turn at once when it gives up on an agent (a
+      // refused command ends the subagent without a report). An agent whose
+      // transcript has gone quiet between steps is then settled from what it
+      // wrote instead of being waited for; one inside a long step still is.
+      if (!wasCancelled && endedWithEndTurn && outstandingBackgroundWork()) {
         console.info(`[AntigravityAcp] end_turn with outstanding background work; draining session ${sessionKey}`);
         while (
           outstandingBackgroundWork()
@@ -2425,6 +2510,10 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           // minutes). A truly wedged daemon shows as a running strip entry
           // the user can abort.
           touchWatchdog();
+          if (agentsGoneQuiet()) {
+            console.info(`[AntigravityAcp] the turn ended and its agents stopped writing; settling them: session ${sessionKey}`);
+            break;
+          }
           await new Promise<void>((resolve) => {
             const timer = setTimeout(resolve, AGENT_REPORT_POLL_INTERVAL_MS);
             timer.unref?.();

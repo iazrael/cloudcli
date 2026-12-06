@@ -5,7 +5,12 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { AntigravitySessionsProvider } from '@/modules/providers/list/antigravity/antigravity-sessions.provider.js';
-import { readInvokedAgentSpecs, readSpawnReceipts } from '@/modules/providers/list/antigravity/antigravity-subagent.js';
+import {
+  isAgentMidStep,
+  judgeAntigravityAgent,
+  readInvokedAgentSpecs,
+  readSpawnReceipts,
+} from '@/modules/providers/list/antigravity/antigravity-subagent.js';
 
 const CHILD = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
 const SPEC = { Role: 'Independent Reviewer', Prompt: 'Review the diff', TypeName: 'research', Model: 'inherit' };
@@ -122,4 +127,54 @@ test('spawn receipts are read from the plain rows agy writes them in, one entry 
   assert.deepEqual(readSpawnReceipts(rows), [[CHILD]]);
   // Parallel calls leave one receipt row per agent, in creation order.
   assert.deepEqual(readSpawnReceipts([rows[2], rows[3], { ...rows[2], step_index: 7 }]), [[CHILD], [CHILD]]);
+});
+
+/** Runs `run` with the child's transcript, and nothing else, under a throwaway data root. */
+async function withChildTranscript(rows: unknown[], run: () => Promise<void>) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-agent-midstep-'));
+  const oldRoot = process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR;
+  const logs = path.join(root, 'brain', CHILD, '.system_generated', 'logs');
+  await fs.mkdir(logs, { recursive: true });
+  await fs.writeFile(path.join(logs, 'transcript.jsonl'), rows.map((entry) => JSON.stringify(entry)).join('\n') + '\n');
+  try {
+    process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR = root;
+    await run();
+  } finally {
+    if (oldRoot === undefined) delete process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR;
+    else process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR = oldRoot;
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+
+test('an agent is mid-step only while a tool call or a background task is outstanding, which is not an ending either', async () => {
+  // Row shapes reduced from real agent transcripts (agy 1.5.25): a foreground
+  // command has no "in progress" row, so its call is what waits for the
+  // result; a tool moved to the background gets a RUNNING row.
+  const call = { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }] };
+  const answer = { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Reviewed the source' };
+  const report = { step_index: 4, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: '[Message] sender=<agent> content=Reviewed' };
+  const tails: [string, Record<string, unknown>[], boolean, string][] = [
+    ['a tool call awaiting its result', [call], true, 'stopped'],
+    ['a tool moved to the background', [{ step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'RUNNING', content: 'Tool is running as a background task' }], true, 'stopped'],
+    ['a tool call with only bookkeeping after it', [call, report], true, 'stopped'],
+    ['a result just returned', [{ step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: 'source body' }], false, 'stopped'],
+    ['a refused command', [{ step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'ERROR', error: 'permission check failed', content: 'Encountered error in step execution' }], false, 'stopped'],
+    ['a final answer', [answer], false, 'completed'],
+    ['a final answer followed by its report', [answer, report], false, 'completed'],
+    ['an engine error', [{ step_index: 2, source: 'MODEL', type: 'ERROR_MESSAGE', status: 'DONE', error: 'quota exceeded' }], false, 'failed'],
+  ];
+  for (const [label, tail, midStep, status] of tails) {
+    await withChildTranscript(tail, async () => {
+      assert.equal(isAgentMidStep(CHILD), midStep, label);
+      assert.equal(judgeAntigravityAgent(CHILD), status, label);
+      // A report is proof of completion whatever the transcript's last row.
+      assert.equal(judgeAntigravityAgent(CHILD, 'Reviewed the source'), 'completed', label);
+    });
+  }
+  await withChildTranscript([], async () => {
+    assert.equal(isAgentMidStep(CHILD), false, 'an agent that has written nothing is not mid-step');
+    assert.equal(judgeAntigravityAgent(CHILD), 'stopped');
+  });
+  assert.equal(isAgentMidStep('../outside'), false, 'an unusable id is not mid-step');
+  assert.equal(judgeAntigravityAgent('../outside'), 'stopped');
 });

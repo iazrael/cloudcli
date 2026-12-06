@@ -132,6 +132,13 @@ function handle(frame) {
         roles.forEach((_, index) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-conv-1', update: { sessionUpdate: 'tool_call_update', ...spawnOf(index), status: 'completed' } } }));
         send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-conv-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '评审进行中。' } } } });
         fs.writeFileSync(process.env.AGY_ACP_SPAWN_SENT, '');
+        // AGY_ACP_END_TURN: the engine gives up on the agent (agy 1.5.25 ends
+        // a subagent without a report when its command is refused) and ends
+        // the turn at once.
+        if (process.env.AGY_ACP_END_TURN === '1') {
+          send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 5, totalTokens: 105 } } });
+          promptId = null;
+        }
       }, 11);
       const finishWhenReported = () => {
         if (!fs.existsSync(process.env.AGY_ACP_REPORTED)) { setTimeout(finishWhenReported, 50); return; }
@@ -840,6 +847,32 @@ test('a resumed turn keeps the fresh reply intact while swallowing the replay', 
 const REVIEWER = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb';
 const PARALLEL_REVIEWER = 'cccccccc-3333-4333-8333-cccccccccccc';
 const PARALLEL_AUDITOR = 'dddddddd-4444-4444-8444-dddddddddddd';
+const ABANDONED_AGENT = 'eeeeeeee-5555-4555-8555-eeeeeeeeeeee';
+
+const brainDir = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain');
+/** The compact transcript file of one conversation, under the fixture home. */
+const brainLogOf = (conversationId: string) => path.join(brainDir, conversationId, '.system_generated', 'logs', 'transcript.jsonl');
+// The receipt row as agy 1.5.25 writes it: a plain GENERIC row led by its
+// timestamps, the agent id only in the body.
+const receipt = (conversationId: string) => [
+  'Created At: 2026-12-06T10:25:00+08:00',
+  'Completed At: 2026-12-06T10:25:01+08:00',
+  'Created the following subagent:',
+  '{',
+  `  "conversationId":  "${conversationId}",`,
+  '  "workspaceUris":  ["file:///repo"]',
+  '}',
+  'The subagent will send you a message when it has completed its task.',
+].join('\n');
+/** One transcript row as the engine persists it. */
+const row = (step_index: number, source: string, type: string, fields: Record<string, unknown>) =>
+  JSON.stringify({ step_index, source, type, status: 'DONE', ...fields });
+const writeRows = async (file: string, rows: string[], append: boolean) => {
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  const text = `${rows.join('\n')}\n`;
+  if (append) await fs.promises.appendFile(file, text);
+  else await fs.promises.writeFile(file, text);
+};
 
 for (const [roles, agents] of [
   [['Reviewer'], [REVIEWER]],
@@ -855,30 +888,8 @@ test(`${roles.length > 1 ? 'parallel spawn calls each take' : 'a spawned agent i
   const reportedMarker = path.join(stubDir, 'agent-reported');
   process.env.AGY_ACP_SPAWN_SENT = sentMarker;
   process.env.AGY_ACP_REPORTED = reportedMarker;
-  const brainDir = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain');
-  const parentLog = path.join(brainDir, 'acp-conv-1', '.system_generated', 'logs', 'transcript.jsonl');
-  const agentLogOf = (conversationId: string) => path.join(brainDir, conversationId, '.system_generated', 'logs', 'transcript.jsonl');
-  // The receipt row as agy 1.5.25 writes it: a plain GENERIC row led by its
-  // timestamps, the agent id only in the body.
-  const receipt = (conversationId: string) => [
-    'Created At: 2026-12-06T10:25:00+08:00',
-    'Completed At: 2026-12-06T10:25:01+08:00',
-    'Created the following subagent:',
-    '{',
-    `  "conversationId":  "${conversationId}",`,
-    '  "workspaceUris":  ["file:///repo"]',
-    '}',
-    'The subagent will send you a message when it has completed its task.',
-  ].join('\n');
-  const row = (step_index: number, source: string, type: string, fields: Record<string, unknown>) =>
-    JSON.stringify({ step_index, source, type, status: 'DONE', ...fields });
+  const parentLog = brainLogOf('acp-conv-1');
   const spawnCall = (Role: string) => ({ name: 'invoke_subagent', args: { Prompt: 'review the diff', Role } });
-  const writeRows = async (file: string, rows: string[], append: boolean) => {
-    await fs.promises.mkdir(path.dirname(file), { recursive: true });
-    const text = `${rows.join('\n')}\n`;
-    if (append) await fs.promises.appendFile(file, text);
-    else await fs.promises.writeFile(file, text);
-  };
   const stripsOf = () => messages.filter((message) => message.kind === 'status' && message.text === 'background_tasks');
   const { messages, writer } = createWriter();
   let runPromise: Promise<unknown> | undefined;
@@ -901,7 +912,7 @@ test(`${roles.length > 1 ? 'parallel spawn calls each take' : 'a spawned agent i
       ...agents.map((agent, position) => row(5 + position, 'MODEL', 'GENERIC', { content: receipt(agent) })),
     ], true);
     for (const agent of agents) {
-      await writeRows(agentLogOf(agent), [
+      await writeRows(brainLogOf(agent), [
         row(0, 'USER_EXPLICIT', 'USER_INPUT', { content: 'review the diff' }),
         row(1, 'MODEL', 'PLANNER_RESPONSE', { tool_calls: [{ name: 'read_file', args: { AbsolutePath: '/tmp/source' } }] }),
         row(2, 'MODEL', 'GENERIC', { content: 'Created At: x\nCompleted At: y\nShowing lines 1-3' }),
@@ -951,7 +962,7 @@ test(`${roles.length > 1 ? 'parallel spawn calls each take' : 'a spawned agent i
       content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user. <SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-06T02:38:29Z sender=${agent} priority=MESSAGE_PRIORITY_HIGH content=REVIEW-OK\n</SYSTEM_MESSAGE>`,
     })), true);
     for (const agent of agents) {
-      await writeRows(agentLogOf(agent), [row(3, 'MODEL', 'PLANNER_RESPONSE', { content: 'REVIEW-OK' })], true);
+      await writeRows(brainLogOf(agent), [row(3, 'MODEL', 'PLANNER_RESPONSE', { content: 'REVIEW-OK' })], true);
     }
     await waitFor(() => messages.filter((message) => message.kind === 'task_status' && message.status === 'completed').length === agents.length, 8000);
     fs.writeFileSync(reportedMarker, '');
@@ -978,3 +989,60 @@ test(`${roles.length > 1 ? 'parallel spawn calls each take' : 'a spawned agent i
   }
 });
 }
+
+test('after the engine ended the turn, a silent agent is settled only once it is between steps', async () => {
+  process.env.AGY_ACP_STUB_MODE = 'acp-spawn';
+  process.env.AGY_ACP_END_TURN = '1';
+  const sessionId = 'sess-acp-spawn-ended';
+  const sentMarker = path.join(stubDir, 'spawn-sent');
+  process.env.AGY_ACP_SPAWN_SENT = sentMarker;
+  const parentLog = brainLogOf('acp-conv-1');
+  const { messages, writer } = createWriter();
+  let runPromise: Promise<unknown> | undefined;
+  let settled = false;
+  try {
+    runPromise = runtime.run('review it', { sessionId, cwd: workspaceDir, agentQuietTimeout: '400ms' }, writer, context);
+    await waitFor(() => fs.existsSync(sentMarker), 8000);
+    await writeRows(parentLog, [
+      row(0, 'USER_EXPLICIT', 'USER_INPUT', { content: '<USER_REQUEST>review it</USER_REQUEST>' }),
+      row(1, 'MODEL', 'PLANNER_RESPONSE', { tool_calls: [{ name: 'invoke_subagent', args: { Prompt: 'review the diff', Role: 'Reviewer' } }] }),
+      row(2, 'MODEL', 'GENERIC', { content: receipt(ABANDONED_AGENT) }),
+    ], false);
+    await writeRows(brainLogOf(ABANDONED_AGENT), [
+      row(0, 'USER_EXPLICIT', 'USER_INPUT', { content: 'review the diff' }),
+      row(1, 'MODEL', 'PLANNER_RESPONSE', { tool_calls: [{ name: 'read_file', args: { AbsolutePath: '/tmp/source' } }] }),
+    ], false);
+    await waitFor(() => messages.some((message) => message.kind === 'task_status' && message.event === 'started'), 8000);
+
+    // The engine has already ended the turn, and the agent is inside a step (a
+    // command of several minutes): it writes nothing while that runs, and is
+    // kept waiting for past the quiet timeout. The settle trails its decision
+    // by a 3 s grace, so the wait has to cover a decision and the grace both.
+    await new Promise((resolve) => setTimeout(resolve, 8_000));
+    assert.ok(!messages.some((message) => message.kind === 'complete'), 'an agent inside a step keeps the ended turn open');
+
+    // Its step returned; an agent still writing keeps the run open for it.
+    for (let step = 2; step < 5; step += 1) {
+      await writeRows(brainLogOf(ABANDONED_AGENT), [row(step, 'MODEL', 'GENERIC', { content: `step ${step}` })], true);
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      assert.ok(!messages.some((message) => message.kind === 'complete'), 'a writing agent keeps the ended turn open');
+    }
+
+    // It goes quiet: the run settles it from its transcript and finishes.
+    assert.deepEqual(await runPromise, { sessionId: 'acp-conv-1', success: true });
+    settled = true;
+    const outcome = messages.find((message) => message.kind === 'task_status' && message.taskId === ABANDONED_AGENT && message.status);
+    assert.equal(outcome?.status, 'stopped', 'an agent that never reported reads as stopped');
+    assert.ok(messages.some((message) => message.kind === 'complete'), 'the run settles');
+    assert.deepEqual(runtime.listBackgroundWork(), [], 'the settled agent leaves the registry');
+  } finally {
+    if (runPromise && !settled) {
+      await runtime.abort(sessionId);
+      await runPromise.catch(() => {});
+    }
+    delete process.env.AGY_ACP_END_TURN;
+    delete process.env.AGY_ACP_SPAWN_SENT;
+    await fs.promises.rm(sentMarker, { force: true });
+    await fs.promises.rm(path.join(brainDir, ABANDONED_AGENT), { recursive: true, force: true });
+  }
+});
