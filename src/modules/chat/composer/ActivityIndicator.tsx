@@ -45,7 +45,9 @@ function describeBackgroundTasks(allTasks: BackgroundTaskSummary[], t: TFunction
  *
  * A session whose turn has ended while the tasks it launched still run is
  * drawn in the workflow and agent cards' purple, naming the work, and with no
- * Stop: nothing is responding, and the composer can send.
+ * Stop: nothing is responding, and the composer can send. While a reply is in
+ * flight, the tasks the session still runs (an agent the reply waits on, a
+ * backgrounded command) are named beside the action word the same way.
  *
  * Rendered by chat's ChatComposer above the input so the user can see and
  * interrupt the in-flight turn without leaving the composer.
@@ -105,9 +107,9 @@ export default function ActivityIndicator({ activity, onAbort, isInputFocused = 
         : t('claudeStatus.queuedInEngine', 'Queued — waiting for the engine'))
       : (renderedActivity.statusText || actionWords[Math.floor(elapsedSeconds / 4) % actionWords.length])
         .replace(/\.+$/, '');
-  const detail = isBackground && (!isReporting || (renderedActivity.tasks?.length ?? 0) > 0)
-    ? describeBackgroundTasks(renderedActivity.tasks ?? [], t)
-    : '';
+  // What still runs is named in both phases: an agent the reply waits on is
+  // as much the session's work as one that outlived the turn.
+  const detail = describeBackgroundTasks(renderedActivity.tasks ?? [], t);
 
   const minutes = Math.floor(elapsedSeconds / 60);
   const seconds = elapsedSeconds % 60;

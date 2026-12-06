@@ -241,9 +241,14 @@ export class AntigravityAcpTranslator {
     // render as their Agent cards and never as tool rows (print parity).
     if (toolName === ANTIGRAVITY_SPAWN_TOOL) {
       if (kind === 'tool_call') {
+        // A call that arrives already finished is history replayed after
+        // `session/load` (agy 1.5.25: one completed frame, no content), not a
+        // spawn of this run; reporting it would let an earlier turn's call
+        // take the receipt of a later one.
+        const replayed = status === 'completed' || status === 'failed' || status === 'cancelled';
         return {
           messages: closedSegment ? [closedSegment] : [],
-          spawnStarted: { toolCallId, specs: readInvokedAgentSpecs(update.args ?? update.rawInput) },
+          ...(replayed ? {} : { spawnStarted: { toolCallId, specs: readInvokedAgentSpecs(update.args ?? update.rawInput) } }),
         };
       }
       return {

@@ -35,6 +35,7 @@ import type {
   ProviderPermissionDecision,
   ProviderRuntimeContext,
   ProviderRuntimeWriter,
+  SessionBackgroundWork,
 } from '@/shared/types.js';
 import {
   createCompleteMessage,
@@ -57,10 +58,9 @@ import {
   createAntigravityAgentRow,
   extractAntigravitySubagents,
   judgeAntigravityAgent,
-  parseCreatedSubagentIds,
   readAgentReports,
   readInvokedAgentSpecs,
-  SPAWN_RECEIPT_PATTERN,
+  readSpawnReceipts,
 } from './antigravity-subagent.js';
 import {
   findCatalogOptionForModelString,
@@ -209,6 +209,16 @@ const AGENT_TAIL_FINAL_READ_TIMEOUT_MS = 5_000;
 
 /** Retry parent reports after the contentless live notice, including delayed transcript writes. */
 const AGENT_REPORT_POLL_INTERVAL_MS = 2_000;
+
+/**
+ * How long after the engine last reports on an `invoke_subagent` call its
+ * receipt may still land in the transcript (ACP path). The receipt is written
+ * within a second of the call, and the next poll reads it. A call still
+ * without one after this created no agent this runtime can follow: it stops
+ * holding the turn open, and takes no later receipt that may belong to a
+ * newer call.
+ */
+const UNBOUND_SPAWN_GRACE_MS = 3 * AGENT_REPORT_POLL_INTERVAL_MS;
 
 const STDERR_TAIL_LIMIT = 4_000;
 
@@ -446,6 +456,16 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
   readonly backgroundTasks = {
     list: (sessionId: string) => getAntigravityBackgroundTasksForSession(sessionId),
   };
+
+  /**
+   * The agents and backgrounded commands the Antigravity sessions still wait
+   * on. Read by the running-sessions poll (`sessions.service.ts`), which
+   * attaches it to a turn in flight so the composer's activity pill can name
+   * the work the reply waits on.
+   */
+  listBackgroundWork(): SessionBackgroundWork[] {
+    return antigravityBackgroundWork.list();
+  }
 
   /**
    * The pending-card gateway: `chat_subscribed` replays the cards and the
@@ -1685,19 +1705,32 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       const translator = new AntigravityAcpTranslator();
       translator.setSessionId(capturedSessionId);
 
-      // Subagent wiring: ACP frames never carry an agent's conversation id,
-      // so cards, registry entries and transcript tails bind from the parent
-      // transcript's spawn receipt — the same source history reads. Prints'
-      // step_update events carried the ids live; here a poll bridges the gap.
-      const pendingSpawnCalls = new Map<string, { specs: ReturnType<typeof readInvokedAgentSpecs> }>();
+      // Subagent wiring: ACP frames never carry an agent's conversation id —
+      // `invoke_subagent` completes milliseconds after it starts, with no
+      // content (agy 1.5.25 probe) — so cards, registry entries and transcript
+      // tails bind from the parent transcript's spawn receipt, the same source
+      // history reads. Prints' step_update events carried the ids live; here a
+      // poll bridges the gap.
+      /** One `invoke_subagent` call of this run, kept to the end of the run so a late receipt still finds it. */
+      type AcpSpawnCall = {
+        specs: ReturnType<typeof readInvokedAgentSpecs>;
+        /** Agents the receipts have named for this call so far. */
+        bound: number;
+        /** When the engine last reported on the call. */
+        reportedAt: number;
+      };
+      const spawnCalls = new Map<string, AcpSpawnCall>();
       const boundSpawnIds = acpBoundSpawnIds.get(capturedSessionId) ?? new Set<string>();
       acpBoundSpawnIds.set(capturedSessionId, boundSpawnIds);
+      /** Whether a receipt landing now still belongs to this call. */
+      const spawnCallTakesReceipts = (call: AcpSpawnCall): boolean =>
+        call.bound < Math.max(1, call.specs.length) && Date.now() - call.reportedAt < UNBOUND_SPAWN_GRACE_MS;
       const isDaemonCommandCall = (message: NormalizedMessage): boolean =>
         message.toolName === 'run_command'
         && readObjectRecord(message.toolInput)?.IsDaemon === true
         && !antigravityBackgroundWork.get(sessionKey, String(message.toolId));
       const outstandingBackgroundWork = (): boolean =>
-        pendingSpawnCalls.size > 0
+        [...spawnCalls.values()].some((call) => call.bound === 0 && spawnCallTakesReceipts(call))
         || antigravityBackgroundWork.list().some((entry) => entry.sessionId === sessionKey && entry.tasks.length > 0);
       const historyReader = new AntigravitySessionsProvider();
       if (replayGuard) {
@@ -1727,13 +1760,87 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
 
       let reportFingerprint: string | undefined;
       let agentReports = new Map<string, string>();
+      /** The receipts of the last transcript read, in transcript order. */
+      let spawnReceipts: string[][] = [];
       let reportsClosed = false;
       let reportRead: Promise<void> | null = null;
 
       /**
-       * One transcript pass that binds unbound spawn calls (new agent ids →
-       * cards, registry, tail) and settles agents whose reports arrived —
-       * print does both from live events plus the same transcript reads.
+       * Marks the agents of every receipt already in the transcript as bound:
+       * they belong to earlier turns, and after a server restart nothing else
+       * remembers them. Runs before the prompt goes out, so only this run's
+       * own receipts are left to bind.
+       */
+      const seedBoundSpawnIds = async (): Promise<void> => {
+        try {
+          const rows = await readCanonicalAntigravityTranscript(handle.sessionId);
+          for (const ids of readSpawnReceipts(rows.map((row) => row.entry))) {
+            for (const conversationId of ids) boundSpawnIds.add(conversationId);
+          }
+        } catch (error) {
+          console.warn('[AntigravityAcp] Could not read the spawn receipts of earlier turns:', error);
+        }
+      };
+
+      /**
+       * Deals the receipts to the spawn calls and starts each agent they
+       * name: registry entry, card, `task_status` and transcript tail.
+       *
+       * A receipt does not name its call, so rows go in transcript order to the
+       * calls in the order the engine announced them, until each call holds the
+       * number of agents it declared (one, unless it declared a batch). A row
+       * that no call can take is left alone: its call may be a frame this run
+       * has not processed yet.
+       */
+      const bindSpawnCalls = (): boolean => {
+        let boundAny = false;
+        for (const ids of spawnReceipts) {
+          const conversationIds = ids.filter((conversationId) => !boundSpawnIds.has(conversationId));
+          if (conversationIds.length === 0) continue;
+          const entry = [...spawnCalls.entries()].find(([, call]) => spawnCallTakesReceipts(call));
+          if (!entry) continue;
+          const [callToolId, call] = entry;
+          for (const conversationId of conversationIds) {
+            boundSpawnIds.add(conversationId);
+            // A batch declares one spec per agent; past the declared count the
+            // call's own spec stands in.
+            const spec = call.specs[call.bound] ?? call.specs[0];
+            const toolUseId = buildAntigravityAgentToolId(callToolId, conversationId);
+            antigravityBackgroundWork.start(sessionKey, {
+              taskId: conversationId,
+              toolUseId,
+              taskType: LOCAL_AGENT_TASK_TYPE,
+              description: spec?.role ?? 'Subagent',
+            });
+            agentTail.follow(conversationId, toolUseId);
+            writer.send(createTaskStatusMessage(
+              {
+                provider: PROVIDER,
+                sessionId: capturedSessionId,
+                taskId: conversationId,
+                toolUseId,
+                taskType: LOCAL_AGENT_TASK_TYPE,
+              },
+              { event: 'started', description: spec?.role },
+            ));
+            // The Agent card, keyed the way history keys it, so a refresh
+            // rebuilds the same row.
+            writer.send(createAntigravityAgentRow({
+              sessionId: capturedSessionId,
+              toolId: toolUseId,
+              spec: spec ?? {},
+            }));
+            call.bound += 1;
+          }
+          boundAny = true;
+        }
+        return boundAny;
+      };
+
+      /**
+       * One transcript pass that binds unbound spawn calls and settles the
+       * agents whose reports arrived — print does both from live events plus
+       * the same transcript reads.
        */
       const reconcileSpawnsAndReports = (): Promise<void> => {
         if (reportRead || reportsClosed) return reportRead ?? Promise.resolve();
@@ -1753,63 +1860,24 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
               }
             }));
             const fingerprint = JSON.stringify(stamps);
-            if (fingerprint === reportFingerprint) {
-              // Metadata unchanged; cached receipts already applied below.
-            } else {
+            if (fingerprint !== reportFingerprint) {
+              // Metadata unchanged: the cached receipts and reports stand.
               reportFingerprint = fingerprint;
               const rows = await readCanonicalAntigravityTranscript(handle.sessionId);
               if (reportsClosed) return;
-              const contents = rows.flatMap(({ entry }) => {
+              const entries = rows.map((row) => row.entry);
+              spawnReceipts = readSpawnReceipts(entries);
+              const contents = entries.flatMap((entry) => {
                 if (entry.status !== 'DONE' || entry.source === 'USER_EXPLICIT' || entry.type === 'USER_INPUT') return [];
                 const content = readOptionalString(entry.content) ?? '';
                 return Array.from(content.matchAll(/<SYSTEM_MESSAGE>\s*([\s\S]*?)(?:<\/SYSTEM_MESSAGE>|$)/gi), (match) => match[1]);
               });
-              const receiptIds = contents
-                .filter((content) => SPAWN_RECEIPT_PATTERN.test(content))
-                .flatMap((receipt) => parseCreatedSubagentIds(receipt));
-              // Multiple parallel spawn calls would share one receipt; ids
-              // bind FIFO in creation order (parallel spawns over ACP are
-              // rare, and the receipt itself does not name its call). A call
-              // whose receipt has not landed yet stays pending for the next
-              // poll instead of being dropped.
-              for (const [callToolId, { specs }] of [...pendingSpawnCalls.entries()]) {
-                let boundForCall = 0;
-                while (receiptIds.length > 0) {
-                  const conversationId = receiptIds.shift()!;
-                  if (boundSpawnIds.has(conversationId)) continue;
-                  boundSpawnIds.add(conversationId);
-                  const spec = specs[0];
-                  const toolUseId = `${callToolId}:${conversationId}`;
-                  antigravityBackgroundWork.start(sessionKey, {
-                    taskId: conversationId,
-                    toolUseId,
-                    taskType: LOCAL_AGENT_TASK_TYPE,
-                    description: spec?.role ?? 'Subagent',
-                  });
-                  agentTail.follow(conversationId, toolUseId);
-                  writer.send(createTaskStatusMessage(
-                    {
-                      provider: PROVIDER,
-                      sessionId: capturedSessionId,
-                      taskId: conversationId,
-                      toolUseId,
-                      taskType: LOCAL_AGENT_TASK_TYPE,
-                    },
-                    { event: 'started', description: spec?.role },
-                  ));
-                  // The Agent card, keyed the way history keys it, so a
-                  // refresh rebuilds the same row.
-                  writer.send(createAntigravityAgentRow({
-                    sessionId: capturedSessionId,
-                    toolId: buildAntigravityAgentToolId(callToolId, conversationId),
-                    spec: spec ?? {},
-                  }));
-                  boundForCall += 1;
-                }
-                if (boundForCall > 0) pendingSpawnCalls.delete(callToolId);
-              }
               agentReports = readAgentReports(contents);
             }
+            if (reportsClosed) return;
+            // Every pass, not only one that saw the transcript change: a call
+            // can be announced after the pass that first read its receipt.
+            if (bindSpawnCalls()) broadcastBackgroundTasks();
 
             // Agents that reported are done: one task_status per report, the
             // same judgement history applies at refresh.
@@ -2011,8 +2079,19 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
             }
           }
         }
-        if (translation.spawnStarted) pendingSpawnCalls.set(translation.spawnStarted.toolCallId, { specs: translation.spawnStarted.specs });
-        if (translation.spawnSettled) pendingSpawnCalls.delete(translation.spawnSettled.toolCallId);
+        // A spawn call stays until its receipt names its agents: the call's own
+        // frames carry no id, and the receipt lands about a second later.
+        if (translation.spawnStarted) {
+          spawnCalls.set(translation.spawnStarted.toolCallId, {
+            specs: translation.spawnStarted.specs,
+            bound: 0,
+            reportedAt: Date.now(),
+          });
+        }
+        if (translation.spawnSettled) {
+          const call = spawnCalls.get(translation.spawnSettled.toolCallId);
+          if (call) call.reportedAt = Date.now();
+        }
         const pendingTool = translation.toolPending;
         const cardToolName = pendingTool?.cardToolName;
         if (pendingTool?.toolName === QUESTION_TOOL_NAME && cardToolName) {
@@ -2144,6 +2223,10 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           return null;
         });
       };
+      // Every receipt already in the transcript belongs to an earlier turn;
+      // from here on, an unbound receipt can only be this run's own spawn.
+      await seedBoundSpawnIds();
+      cancellation.signal.throwIfAborted();
       let promptPromise = sendPrompt(promptWithAttachments);
 
       type AcpRaceOutcome =

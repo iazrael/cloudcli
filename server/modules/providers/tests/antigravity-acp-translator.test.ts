@@ -185,6 +185,21 @@ test('invoke_subagent suppresses tool rows and reports spawn lifecycle', () => {
   assert.equal(settled.messages.length, 0);
 });
 
+test('a spawn call that arrives already completed is replayed history, not a spawn to bind', () => {
+  // Probe (agy 1.5.25): after `session/load` the engine replays an earlier
+  // turn's spawn as one `tool_call` frame with no content, already completed.
+  const translator = new AntigravityAcpTranslator();
+  const replayed = translator.translate(update({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'call_earlier_turn',
+    name: 'invoke_subagent',
+    status: 'completed',
+    args: { Prompt: 'Reply with pong', Role: 'Ping Pong Responder' },
+  }));
+  assert.equal(replayed.spawnStarted, undefined, 'the replay announces no spawn of this run');
+  assert.equal(replayed.messages.length, 0);
+});
+
 test('usage_update becomes a token_budget status frame', () => {
   const translator = new AntigravityAcpTranslator();
   translator.setSessionId('conv-1');

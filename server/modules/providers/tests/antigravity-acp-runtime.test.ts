@@ -119,6 +119,28 @@ function handle(frame) {
       }, 1500);
       return;
     }
+    if (mode === 'acp-spawn') {
+      // Probe-verified agy 1.5.25: a spawn completes milliseconds after it
+      // starts and its update carries no agent id; the receipts reach the
+      // transcript afterwards, and the prompt returns only once the agents
+      // have reported. The test writes the transcript and says when to finish.
+      // One call per role in AGY_ACP_SPAWN_ROLES, announced in that order.
+      const roles = (process.env.AGY_ACP_SPAWN_ROLES ?? 'Reviewer').split('|');
+      const spawnOf = (index) => ({ toolCallId: 'call_spawn_' + index, name: 'invoke_subagent', args: { Prompt: 'review the diff', Role: roles[index] }, kind: 'other', title: 'Run invoke_subagent' });
+      roles.forEach((_, index) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-conv-1', update: { sessionUpdate: 'tool_call', ...spawnOf(index), status: 'in_progress' } } }));
+      setTimeout(() => {
+        roles.forEach((_, index) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-conv-1', update: { sessionUpdate: 'tool_call_update', ...spawnOf(index), status: 'completed' } } }));
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-conv-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '评审进行中。' } } } });
+        fs.writeFileSync(process.env.AGY_ACP_SPAWN_SENT, '');
+      }, 11);
+      const finishWhenReported = () => {
+        if (!fs.existsSync(process.env.AGY_ACP_REPORTED)) { setTimeout(finishWhenReported, 50); return; }
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-conv-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '评审完成。' } } } });
+        finish(frame.id);
+      };
+      setTimeout(finishWhenReported, 100);
+      return;
+    }
     if (mode === 'acp-async-command') {
       // Probe-verified agy behaviour: a command moved to the background by
       // WaitMsBeforeAsync keeps the prompt open and the stream silent until it
@@ -811,3 +833,148 @@ test('a resumed turn keeps the fresh reply intact while swallowing the replay', 
   assert.equal(streamed, '已把 zcode 和 opencode 一并对齐完成。', 'the fresh reply keeps every chunk including its first');
   assert.ok(messages.some((message) => message.kind === 'complete'), 'terminal frame present');
 });
+
+// Conversation ids as agy mints them: the report a parent receives names its
+// sender, and only a UUID-shaped id reads as an agent's report. Every scenario
+// spawns fresh agents, as a later turn of one conversation always would.
+const REVIEWER = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb';
+const PARALLEL_REVIEWER = 'cccccccc-3333-4333-8333-cccccccccccc';
+const PARALLEL_AUDITOR = 'dddddddd-4444-4444-8444-dddddddddddd';
+
+for (const [roles, agents] of [
+  [['Reviewer'], [REVIEWER]],
+  [['Reviewer', 'Auditor'], [PARALLEL_REVIEWER, PARALLEL_AUDITOR]],
+] as const) {
+test(`${roles.length > 1 ? 'parallel spawn calls each take' : 'a spawned agent is bound from'} its own receipt and run as cards while the prompt stays open`, async () => {
+  process.env.AGY_ACP_STUB_MODE = 'acp-spawn';
+  process.env.AGY_ACP_SPAWN_ROLES = roles.join('|');
+  // A session of its own: a resident engine is reused across turns, and with
+  // it the environment the stub read when it started.
+  const sessionId = `sess-acp-spawn-${roles.length}`;
+  const sentMarker = path.join(stubDir, 'spawn-sent');
+  const reportedMarker = path.join(stubDir, 'agent-reported');
+  process.env.AGY_ACP_SPAWN_SENT = sentMarker;
+  process.env.AGY_ACP_REPORTED = reportedMarker;
+  const brainDir = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain');
+  const parentLog = path.join(brainDir, 'acp-conv-1', '.system_generated', 'logs', 'transcript.jsonl');
+  const agentLogOf = (conversationId: string) => path.join(brainDir, conversationId, '.system_generated', 'logs', 'transcript.jsonl');
+  // The receipt row as agy 1.5.25 writes it: a plain GENERIC row led by its
+  // timestamps, the agent id only in the body.
+  const receipt = (conversationId: string) => [
+    'Created At: 2026-12-06T10:25:00+08:00',
+    'Completed At: 2026-12-06T10:25:01+08:00',
+    'Created the following subagent:',
+    '{',
+    `  "conversationId":  "${conversationId}",`,
+    '  "workspaceUris":  ["file:///repo"]',
+    '}',
+    'The subagent will send you a message when it has completed its task.',
+  ].join('\n');
+  const row = (step_index: number, source: string, type: string, fields: Record<string, unknown>) =>
+    JSON.stringify({ step_index, source, type, status: 'DONE', ...fields });
+  const spawnCall = (Role: string) => ({ name: 'invoke_subagent', args: { Prompt: 'review the diff', Role } });
+  const writeRows = async (file: string, rows: string[], append: boolean) => {
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    const text = `${rows.join('\n')}\n`;
+    if (append) await fs.promises.appendFile(file, text);
+    else await fs.promises.writeFile(file, text);
+  };
+  const stripsOf = () => messages.filter((message) => message.kind === 'status' && message.text === 'background_tasks');
+  const { messages, writer } = createWriter();
+  let runPromise: Promise<unknown> | undefined;
+  let settled = false;
+  try {
+    // An earlier turn's spawn: its receipt predates this run.
+    await writeRows(parentLog, [
+      row(0, 'USER_EXPLICIT', 'USER_INPUT', { content: '<USER_REQUEST>first review</USER_REQUEST>' }),
+      row(1, 'MODEL', 'PLANNER_RESPONSE', { tool_calls: [spawnCall('Earlier Reviewer')] }),
+      row(2, 'MODEL', 'GENERIC', { content: receipt('old-agent') }),
+    ], false);
+
+    runPromise = runtime.run('review it', { sessionId, cwd: workspaceDir }, writer, context);
+    await waitFor(() => fs.existsSync(sentMarker), 8000);
+    // The receipts land after the calls' completed frames, one row per agent
+    // in the order the calls were announced (the shape of a parallel spawn).
+    await writeRows(parentLog, [
+      row(3, 'USER_EXPLICIT', 'USER_INPUT', { content: '<USER_REQUEST>review it</USER_REQUEST>' }),
+      row(4, 'MODEL', 'PLANNER_RESPONSE', { tool_calls: roles.map(spawnCall) }),
+      ...agents.map((agent, position) => row(5 + position, 'MODEL', 'GENERIC', { content: receipt(agent) })),
+    ], true);
+    for (const agent of agents) {
+      await writeRows(agentLogOf(agent), [
+        row(0, 'USER_EXPLICIT', 'USER_INPUT', { content: 'review the diff' }),
+        row(1, 'MODEL', 'PLANNER_RESPONSE', { tool_calls: [{ name: 'read_file', args: { AbsolutePath: '/tmp/source' } }] }),
+        row(2, 'MODEL', 'GENERIC', { content: 'Created At: x\nCompleted At: y\nShowing lines 1-3' }),
+      ], false);
+    }
+
+    const startedOf = () => messages.filter((message) => message.kind === 'task_status' && message.event === 'started');
+    await waitFor(() => startedOf().length === agents.length, 8000);
+
+    // What names a task on the wire and in the registry, in both shapes.
+    type TaskWords = { taskId?: string; toolUseId?: string; taskType?: string; description?: string };
+    const describe = ({ taskId, toolUseId, taskType, description }: TaskWords) => ({ taskId, toolUseId, taskType, description });
+    assert.deepEqual(
+      startedOf().map(describe),
+      agents.map((agent, position) => ({ taskId: agent, toolUseId: `call_spawn_${position}:${agent}`, taskType: 'local_agent', description: roles[position] })),
+      'each agent starts under the card of its own call',
+    );
+    assert.deepEqual(
+      messages.filter((message) => message.kind === 'tool_use' && message.toolName === 'Agent')
+        .map((message) => ({ id: message.id, toolId: message.toolId, role: (message.toolInput as Record<string, unknown> | undefined)?.subagent_type })),
+      agents.map((agent, position) => ({ id: `msg_acp-conv-1_call_spawn_${position}:${agent}`, toolId: `call_spawn_${position}:${agent}`, role: roles[position] })),
+      'the cards are keyed the way history keys them',
+    );
+    // The tail follows the agent's transcript on its own poll, so its first
+    // step trails the card by a moment.
+    for (const [position, agent] of agents.entries()) {
+      const isStepOfAgent = (message: NormalizedMessage) =>
+        message.kind === 'tool_use' && message.toolName === 'read_file' && message.parentToolUseId === `call_spawn_${position}:${agent}`;
+      await waitFor(() => messages.some(isStepOfAgent), 8000);
+      assert.ok(messages.some(isStepOfAgent), "each agent's own steps stream into its card");
+    }
+    const stripTasks = () => (stripsOf().slice(-1)[0]?.backgroundTasks as Array<{ toolName: string; description: string }> | undefined)
+      ?.map((task) => [task.toolName, task.description]);
+    assert.deepEqual(stripTasks(), roles.map((role) => ['Agent', role]), 'the strip lists the running agents');
+    const [work] = runtime.listBackgroundWork();
+    assert.equal(work?.sessionId, sessionId);
+    assert.deepEqual(
+      work?.tasks.map(describe),
+      agents.map((agent, position) => ({ taskId: agent, toolUseId: `call_spawn_${position}:${agent}`, taskType: 'local_agent', description: roles[position] })),
+      'the running-sessions poll can name the agents',
+    );
+    assert.ok(!messages.some((message) => message.kind === 'task_status' && message.taskId === 'old-agent'), "an earlier turn's receipt is not bound again");
+    assert.ok(!messages.some((message) => message.kind === 'complete'), 'the turn stays open while the agents run');
+
+    // The agents report: their cards settle before the engine ends the turn.
+    await writeRows(parentLog, agents.map((agent, position) => row(5 + agents.length + position, 'SYSTEM', 'SYSTEM_MESSAGE', {
+      content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user. <SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-06T02:38:29Z sender=${agent} priority=MESSAGE_PRIORITY_HIGH content=REVIEW-OK\n</SYSTEM_MESSAGE>`,
+    })), true);
+    for (const agent of agents) {
+      await writeRows(agentLogOf(agent), [row(3, 'MODEL', 'PLANNER_RESPONSE', { content: 'REVIEW-OK' })], true);
+    }
+    await waitFor(() => messages.filter((message) => message.kind === 'task_status' && message.status === 'completed').length === agents.length, 8000);
+    fs.writeFileSync(reportedMarker, '');
+
+    assert.deepEqual(await runPromise, { sessionId: 'acp-conv-1', success: true });
+    settled = true;
+    assert.deepEqual(runtime.listBackgroundWork(), [], 'the settled agents leave the registry');
+    assert.deepEqual(stripsOf().slice(-1)[0]?.backgroundTasks, [], 'strip cleared after completion');
+  } finally {
+    // A failed assertion must not leave the turn open behind the test.
+    if (runPromise && !settled) {
+      fs.writeFileSync(reportedMarker, '');
+      await runtime.abort(sessionId);
+      await runPromise.catch(() => {});
+    }
+    delete process.env.AGY_ACP_SPAWN_SENT;
+    delete process.env.AGY_ACP_REPORTED;
+    delete process.env.AGY_ACP_SPAWN_ROLES;
+    await fs.promises.rm(sentMarker, { force: true });
+    await fs.promises.rm(reportedMarker, { force: true });
+    for (const agent of agents) {
+      await fs.promises.rm(path.join(brainDir, agent), { recursive: true, force: true });
+    }
+  }
+});
+}

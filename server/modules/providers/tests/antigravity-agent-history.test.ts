@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { AntigravitySessionsProvider } from '@/modules/providers/list/antigravity/antigravity-sessions.provider.js';
-import { readInvokedAgentSpecs } from '@/modules/providers/list/antigravity/antigravity-subagent.js';
+import { readInvokedAgentSpecs, readSpawnReceipts } from '@/modules/providers/list/antigravity/antigravity-subagent.js';
 
 const CHILD = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa';
 const SPEC = { Role: 'Independent Reviewer', Prompt: 'Review the diff', TypeName: 'research', Model: 'inherit' };
@@ -95,4 +95,31 @@ test('single-agent input accepts the recorded shape and rejects unrelated or mal
   for (const invalid of [null, [], 'text', {}, { Model: 'inherit' }, { Role: 1, Prompt: [] }, { ...SPEC, Subagents: {} }]) {
     assert.deepEqual(readInvokedAgentSpecs(invalid), []);
   }
+});
+
+test('spawn receipts are read from the plain rows agy writes them in, one entry per receipt', () => {
+  // Reduced from a real conversation (agy 1.5.25): the receipt is a GENERIC row
+  // led by its timestamps and never wrapped in <SYSTEM_MESSAGE>; the agent's
+  // report later is the row that does carry the wrapper.
+  const rows = [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: `Created the following subagent:\n{"conversationId": "not-an-agent"}` },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'invoke_subagent', args: SPEC }] },
+    { step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: [
+      'Created At: 2026-12-06T10:25:00+08:00',
+      'Completed At: 2026-12-06T10:25:01+08:00',
+      'Created the following subagent:',
+      '{',
+      `  "conversationId":  "${CHILD}",`,
+      '  "workspaceUris":  ["file:///repo"]',
+      '}',
+      'The subagent will send you a message when it has completed its task.',
+    ].join('\n') },
+    { step_index: 3, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: 'Created At: x\nCompleted At: y\nOK' },
+    { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Waiting for the reviewer.' },
+    { step_index: 5, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user. <SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-06T02:38:29Z sender=${CHILD} priority=MESSAGE_PRIORITY_HIGH content=Done\n</SYSTEM_MESSAGE>` },
+  ];
+
+  assert.deepEqual(readSpawnReceipts(rows), [[CHILD]]);
+  // Parallel calls leave one receipt row per agent, in creation order.
+  assert.deepEqual(readSpawnReceipts([rows[2], rows[3], { ...rows[2], step_index: 7 }]), [[CHILD], [CHILD]]);
 });

@@ -92,3 +92,27 @@ test('a response in flight still shows the Stop button and the primary dot', () 
   assert.ok(container.querySelector('.bg-primary'));
   assert.equal(container.querySelector('.bg-purple-500'), null);
 });
+
+test('a response in flight names the agent it waits on, keeping its Stop button and primary dot', () => {
+  // Antigravity holds the turn open while a subagent runs (agy 1.5.25), so the
+  // agent is work the reply waits on, not background work: the pill stays that
+  // of a response and says what the response is waiting for.
+  const onAbort = vi.fn();
+  const { container } = renderWithTheme(
+    <ActivityIndicator
+      activity={{
+        statusText: null,
+        canInterrupt: true,
+        startedAt: Date.now() - 30_000,
+        tasks: [task({ taskId: 'agent-1', toolUseId: 'call_spawn:agent-1', taskType: 'local_agent', description: 'Independent Code Reviewer', workflowName: undefined })],
+      }}
+      onAbort={onAbort}
+    />,
+  );
+
+  assert.match(container.textContent ?? '', /Agent Independent Code Reviewer/);
+  assert.doesNotMatch(container.textContent ?? '', /Background work/, 'a reply in flight is not drawn as background work');
+  assert.ok(screen.getByRole('button', { name: 'Stop' }));
+  assert.ok(container.querySelector('.bg-primary'));
+  assert.equal(container.querySelector('.bg-purple-500'), null);
+});

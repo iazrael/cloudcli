@@ -199,7 +199,7 @@ export function readInvokedAgentSpecs(args: unknown): AntigravityAgentSpec[] {
   });
 }
 
-/** Singular and batch receipt headers used by the sessions provider to bind spawn results. */
+/** Singular and batch receipt headers: what `readSpawnReceipts` and the sessions provider recognize a spawn receipt by. */
 export const SPAWN_RECEIPT_PATTERN = /(?:^|\r?\n)Created the following subagents?:/;
 
 /**
@@ -224,6 +224,29 @@ const CONVERSATION_ID_PATTERN = /"conversationId"\s*:\s*"([^"]+)"/g;
  */
 export function parseCreatedSubagentIds(receipt: string): string[] {
   return Array.from(receipt.matchAll(CONVERSATION_ID_PATTERN), (match) => match[1]);
+}
+
+/**
+ * The conversation ids each spawn receipt in a transcript names, one entry per
+ * receipt row, in transcript order.
+ *
+ * agy writes a receipt as a plain engine row ("Created At: …\nCompleted At:
+ * …\nCreated the following subagent: {…}"), never inside a `<SYSTEM_MESSAGE>`
+ * block, and leaves one row per agent. Parallel calls can therefore only be
+ * told apart by this order.
+ *
+ * Consumer: the ACP runtime, which deals the rows to the spawn calls it saw.
+ */
+export function readSpawnReceipts(entries: Iterable<AnyRecord>): string[][] {
+  const receipts: string[][] = [];
+  for (const entry of entries) {
+    if (entry.source === 'USER_EXPLICIT' || entry.type === 'USER_INPUT') continue;
+    const content = readOptionalString(entry.content);
+    if (!content || !SPAWN_RECEIPT_PATTERN.test(content)) continue;
+    const conversationIds = parseCreatedSubagentIds(content);
+    if (conversationIds.length > 0) receipts.push(conversationIds);
+  }
+  return receipts;
 }
 
 const AGENT_REPORT_PATTERN = /sender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s+priority=\S+\s+content=([\s\S]*?)(?:\n<\/SYSTEM_MESSAGE>|$)/gi;
