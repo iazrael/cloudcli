@@ -95,6 +95,13 @@ type ChatRun = {
   writer: ChatSessionWriter;
   /** Last session event before this run; fresh pages replay only this turn. */
   readonly replayAfterSeq: number;
+  /**
+   * Last persisted row id before this turn started, supplied by an interactive
+   * client (`null` for an empty session's first turn, `undefined` for detached
+   * runs or legacy clients). Forwarded on `chat_subscribed` so mid-run tabs can
+   * anchor their live overlay at the exact turn boundary.
+   */
+  readonly baseRowId?: string | null;
   startedAt: number;
   completedAt: number | null;
   /**
@@ -483,6 +490,8 @@ export const chatRunRegistry = {
     userId: string | number | null;
     /** What the user calls the session, for notification titles. */
     sessionName?: string | null;
+    /** Last persisted row id before this turn started, when supplied by the sender. */
+    baseRowId?: string | null;
   }): ChatRun | null {
     const existing = runs.get(input.appSessionId);
     if (existing && existing.status === 'running') {
@@ -517,6 +526,7 @@ export const chatRunRegistry = {
       },
       writer: null as unknown as ChatSessionWriter,
       replayAfterSeq: channel.lastSeq,
+      ...(input.baseRowId !== undefined ? { baseRowId: input.baseRowId } : {}),
       startedAt: Date.now(),
       completedAt: null,
       endReason: null,

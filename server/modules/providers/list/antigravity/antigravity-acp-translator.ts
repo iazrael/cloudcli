@@ -41,6 +41,7 @@ type AcpToolContent = { type?: string; text?: string; path?: string; newText?: s
 const SEGMENT_CLOSING_UPDATES = new Set([
   'tool_call',
   'tool_call_update',
+  'usage_update',
   'plan',
   'checkpoint',
 ]);
@@ -160,7 +161,12 @@ export class AntigravityAcpTranslator {
       case 'tool_call_update':
         return this.translateToolUpdate(kind, update, closedByThisUpdate);
       case 'usage_update':
-        return { messages: [this.translateUsage(update)] };
+        return {
+          messages: [
+            ...(closedByThisUpdate ? [closedByThisUpdate] : []),
+            this.translateUsage(update),
+          ],
+        };
       default:
         // session_info_update (titles), available_commands_update, plan and
         // future kinds carry nothing the print stream would have shown.

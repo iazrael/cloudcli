@@ -33,7 +33,7 @@ const REQUESTED_SERVER_RUNS = 50;
 const MAX_SUMMARY_LENGTH = 120;
 
 export type DiagnosticsReport = {
-  schemaVersion: 3;
+  schemaVersion: 4;
   takenAt: string;
   sessionId: string | null;
   /** Both directions, oldest first, including frames from earlier page loads. */
@@ -43,11 +43,15 @@ export type DiagnosticsReport = {
     /** Merged rows in render order, reduced to what identifies them. */
     rendered: Array<Pick<NormalizedMessage, 'id' | 'kind' | 'role' | 'toolId'> & { summary?: string }>;
     server: string[];
-    realtime: string[];
-    retiredOptimisticUserAnchors: Array<[string, string]>;
-    /** Pairings whose proof holds; a live row reconciles against its own turn only through these. */
-    provenOptimisticUserAnchors: string[];
-    runEnded: boolean;
+    liveOverlay: {
+      ownership: 'full_turn' | 'tail_append';
+      phase: 'running' | 'settling';
+      baseServerRowId: string | null | undefined;
+      settleAttempts: number;
+      isBackgroundReport: boolean;
+      rowIds: string[];
+    } | null;
+    ephemeralNotices: string[];
   } | null;
   startup: StartupDiagnosticsSection | null;
   /** Touches that should have scrolled the transcript and did not. */
@@ -86,7 +90,7 @@ export function buildDiagnosticsReport(input: {
   serverRuns: RunOutcomeRecord[] | { error: string };
 }): DiagnosticsReport {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     takenAt: new Date().toISOString(),
     sessionId: input.sessionId,
     frames: [...readRecordedFrames()],
@@ -100,10 +104,17 @@ export function buildDiagnosticsReport(input: {
           summary: truncate(row.content),
         })),
         server: input.snapshot.serverMessages.map((row) => row.id),
-        realtime: input.snapshot.realtimeMessages.map((row) => row.id),
-        retiredOptimisticUserAnchors: input.snapshot.retiredOptimisticUserAnchors,
-        provenOptimisticUserAnchors: input.snapshot.provenOptimisticUserAnchors,
-        runEnded: input.snapshot.runEnded,
+        liveOverlay: input.snapshot.liveOverlay
+          ? {
+            ownership: input.snapshot.liveOverlay.ownership,
+            phase: input.snapshot.liveOverlay.phase,
+            baseServerRowId: input.snapshot.liveOverlay.baseServerRowId,
+            settleAttempts: input.snapshot.liveOverlay.settleAttempts,
+            isBackgroundReport: input.snapshot.liveOverlay.isBackgroundReport,
+            rowIds: input.snapshot.liveOverlay.rows.map((row) => row.id),
+          }
+          : null,
+        ephemeralNotices: input.snapshot.ephemeralNotices.map((row) => row.id),
       }
       : null,
     startup: input.startup,

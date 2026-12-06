@@ -22,6 +22,9 @@ import { findSearchTargetIndex } from '@/modules/chat/utils/searchTargetLocator'
 /** How long a search hit stays flashed after the jump lands. */
 const SEARCH_HIGHLIGHT_DURATION_MS = 4000;
 
+/** Bounded backoff delays (ms) when retrying post-complete persistence catch-up. */
+const SETTLE_RETRY_DELAYS_MS = [300, 800, 2000] as const;
+
 type UseChatSessionStateArgs = {
   isActive: boolean;
   selectedProject: Project | null;
@@ -317,10 +320,51 @@ export function useChatSessionState({
     }
   }, []);
 
+  /**
+   * Per-session timers retrying post-complete history refreshes when disk
+   * persistence lags behind the live `complete` frame. Cleared on settle,
+   * next send, or unmount so no orphaned timer can refresh a closed view.
+   */
+  const settleRetryTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const clearSettleRetryTimer = useCallback((sessionId: string) => {
+    const existing = settleRetryTimersRef.current.get(sessionId);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      settleRetryTimersRef.current.delete(sessionId);
+    }
+  }, []);
+
+  useEffect(() => {
+    const timers = settleRetryTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const scheduleSettleRetryIfNeeded = useCallback((sessionId: string, needsRetry: boolean, attempts: number) => {
+    clearSettleRetryTimer(sessionId);
+    if (!needsRetry || !isActiveRef.current || activeSessionIdRef.current !== sessionId) {
+      return;
+    }
+    const delayIndex = Math.max(0, Math.min(attempts - 1, SETTLE_RETRY_DELAYS_MS.length - 1));
+    const delayMs = SETTLE_RETRY_DELAYS_MS[delayIndex];
+    const timer = setTimeout(() => {
+      settleRetryTimersRef.current.delete(sessionId);
+      if (isActiveRef.current && activeSessionIdRef.current === sessionId && sessionStore.needsSettle(sessionId)) {
+        void refreshCoordinatorRef.current?.request(sessionId, true);
+      }
+    }, delayMs);
+    settleRetryTimersRef.current.set(sessionId, timer);
+  }, [clearSettleRetryTimer, sessionStore]);
+
   const latestRefreshExecutorRef = useRef<(sessionId: string) => Promise<boolean | void>>(
     async () => true,
   );
   latestRefreshExecutorRef.current = async (sessionId: string) => {
+    clearSettleRetryTimer(sessionId);
     const result = await sessionStore.refreshLatestFromServer(sessionId, {
       limit: SESSION_MESSAGES_PAGE_SIZE,
       canRequest: () => (
@@ -332,6 +376,7 @@ export function useChatSessionState({
     if (slot && activeSessionIdRef.current === sessionId) {
       syncPaginationFromSlot(sessionId, slot);
     }
+    scheduleSettleRetryIfNeeded(sessionId, result.needsSettleRetry, result.settleAttempts);
     return !result.deferred;
   };
 
@@ -379,12 +424,17 @@ export function useChatSessionState({
     const prov = (localStorage.getItem('selected-provider') as LLMProvider) || 'claude';
     const normalized = chatMessageToNormalized(pendingUserMessage, activeSessionId, prov);
     if (normalized) {
-      sessionStore.appendRealtime(activeSessionId, normalized);
+      if (pendingUserMessage.type === 'user') {
+        clearSettleRetryTimer(activeSessionId);
+        sessionStore.beginOptimisticTurn(activeSessionId, normalized);
+      } else {
+        sessionStore.appendEphemeralNotice(activeSessionId, normalized);
+      }
     }
 
     flushedPendingUserMessageRef.current = pendingUserMessage;
     setPendingUserMessage(null);
-  }, [activeSessionId, pendingUserMessage, sessionStore]);
+  }, [activeSessionId, clearSettleRetryTimer, pendingUserMessage, sessionStore]);
 
   const storeMessages = activeSessionId ? sessionStore.getMessages(activeSessionId) : [];
 
@@ -429,9 +479,32 @@ export function useChatSessionState({
     const prov = (localStorage.getItem('selected-provider') as LLMProvider) || 'claude';
     const normalized = chatMessageToNormalized(msg, activeSessionId, prov);
     if (normalized) {
-      sessionStore.appendRealtime(activeSessionId, normalized);
+      if (msg.type === 'user') {
+        clearSettleRetryTimer(activeSessionId);
+        const existingSlot = sessionStore.getSessionSlot(activeSessionId);
+        const unhydratedExistingSession = Boolean(
+          selectedSession?.id === activeSessionId
+          && !existingSlot?.fetchedAt
+          && !existingSlot?.confirmedEmpty
+          && (existingSlot?.serverMessages.length ?? 0) === 0,
+        );
+        sessionStore.beginOptimisticTurn(activeSessionId, normalized, {
+          anchorUnknown: unhydratedExistingSession,
+        });
+      } else {
+        sessionStore.appendEphemeralNotice(activeSessionId, normalized);
+      }
     }
-  }, [activeSessionId, sessionStore]);
+  }, [activeSessionId, clearSettleRetryTimer, selectedSession?.id, sessionStore]);
+
+  const getTurnBaseRowId = useCallback(
+    (sessionId: string, editingAnchorId?: string | null): string | null | undefined => (
+      editingAnchorId
+        ? sessionStore.getServerRowIdBeforeAnchor(sessionId, editingAnchorId)
+        : sessionStore.getServerTailId(sessionId)
+    ),
+    [sessionStore],
+  );
 
   const rewindMessages = useCallback((count: number) => setViewHiddenCount(count), []);
 
@@ -561,9 +634,9 @@ export function useChatSessionState({
       && Boolean(existingSlot?.fetchedAt);
 
     // Returning from another tab must not reset pagination or scroll. Refresh
-    // a stale hydrated session through the bounded tail path instead.
+    // a stale or settling hydrated session through the bounded tail path.
     if (isCurrentHydratedSession) {
-      if (sessionStore.isStale(selectedSessionId)) {
+      if (sessionStore.isStale(selectedSessionId) || sessionStore.needsSettle(selectedSessionId)) {
         void requestLatestMessages(selectedSessionId);
       }
       return;
@@ -584,6 +657,9 @@ export function useChatSessionState({
     setViewportResetSignal((signal) => signal + 1);
 
     if (sessionChanged) {
+      if (currentSessionId) {
+        clearSettleRetryTimer(currentSessionId);
+      }
       setTokenBudgetEntry(null);
     }
 
@@ -593,6 +669,7 @@ export function useChatSessionState({
 
     // Fetch from server → store updates → chatMessages re-derives automatically
     setIsLoadingSessionMessages(true);
+    clearSettleRetryTimer(selectedSessionId);
     sessionStore.fetchFromServer(selectedSessionId, {
       limit: SESSION_MESSAGES_PAGE_SIZE,
       offset: 0,
@@ -603,6 +680,8 @@ export function useChatSessionState({
     }).then(slot => {
       if (slot) {
         syncPaginationFromSlot(selectedSessionId, slot);
+        const retry = sessionStore.getPendingSettleRetry(selectedSessionId);
+        scheduleSettleRetryIfNeeded(selectedSessionId, retry.needsRetry, retry.attempts);
       }
       setIsLoadingSessionMessages(false);
     }).catch(() => {
@@ -861,6 +940,7 @@ export function useChatSessionState({
   return {
     chatMessages,
     addMessage,
+    getTurnBaseRowId,
     rewindMessages,
     sessionActivity,
     isProcessing,

@@ -1,12 +1,21 @@
 /**
  * Session Timeline Store
  *
- * Framework-free owner of one app's chat timelines: for every session it
- * holds the persisted rows (server pages), the live rows (websocket frames),
- * the merged view, pagination metadata, the stream-segment buffers, and the
- * reconnect resume seq. React attaches as a thin adapter (`useSessionStore`)
- * that instantiates one store per app mount and re-renders on the active
- * session's notify; nothing in here imports React.
+ * Framework-free owner of one app's chat timelines using a three-zone
+ * single-owner turn model:
+ *
+ * - Zone 1 (`serverMessages`): persisted authoritative history from REST,
+ *   supporting tail refreshes and older-page prepends.
+ * - Zone 2 (`liveOverlay`): optional temporary live state for ONLY the single
+ *   active or settling turn (or background spontaneous report). In normal
+ *   `full_turn` mode it exclusively owns rendering after `baseServerRowId`, so
+ *   partial persisted rows of the same turn never interleave beside live rows.
+ *   Once the turn completes and persisted history catches up, the entire
+ *   overlay is atomically cleared (`liveOverlay = null`).
+ * - Zone 3 (`ephemeralNotices`): never-persisted local notices and errors
+ *   (`protocol_error_*`, `__replay_recovery_error_*`, local slash-command
+ *   output, and unpersisted terminal error cards), excluded from history
+ *   reconciliation.
  *
  * Two hard invariants keep the scroll geometry stable — they are contracts
  * with the transcript renderer, not implementation details, and every method
@@ -19,30 +28,9 @@
  *    streaming rows, keyed by message id or toolId) or a whole-array replace
  *    that preserves equivalent rows' identities. There is no third way.
  *
- * Ordering contracts that live INSIDE this module (each was a past bug):
- * - `applyServerEvent` flushes the buffered stream segment before applying any
- *   content-bearing frame (the routing table owns the gate), or a whole
- *   turn's text landed in one streaming bubble. A subagent's step
- *   (`parentToolUseId`) passes without flushing, or the parent's reply was
- *   cut into one fragment per step.
- * - `pruneRealtimeSupersededByServer` runs before the content-level bail-out
- *   of a latest refresh, or a delayed ws replay row survives forever.
- * - A drifting tail-relative offset during an older-page fetch is realigned
- *   by one bounded latest-page refresh before the retry.
- * - The streaming row's timestamp anchors at segment start and never
- *   refreshes, so the finalized text sorts ahead of the turn's later tool
- *   calls.
- * - Server history and realtime rows are stable-merged: each source keeps its
- *   own order because their wall clocks are not a shared causal clock.
- * - A text segment the engine never closes (agy waiting silently on a
- *   background command) is owned by history once its turn's last persisted row
- *   holds exactly its body: the merge skips it and the prune drops it with its
- *   buffer, or the same reply rendered twice for the whole wait.
- *
  * Consumer: `useSessionStore` (the React adapter) is the only production
- * consumer; `sessionTimelineStore.test.ts` and the hook-level
- * `sessionTimelineSequences.test.ts` drive it with scripted pages — frames go
- * through `applyServerEvent`, history through the fetch methods.
+ * consumer; `sessionTimelineStore.test.ts` and `sessionTimelineSequences.test.ts`
+ * drive it directly with scripted pages and frames.
  */
 
 import { SessionEventReplay } from '@/modules/chat/utils/sessionEventReplay';
@@ -60,10 +48,8 @@ import {
 import type { ChatSubscribedEvent } from '@shared/protocol/frames';
 import {
   isOptimisticPromptRow,
-  reconcileOptimisticPrompts,
   upsertToolUseRow,
 } from '@/modules/chat/utils/sessionMessageReconciliation';
-import type { PendingPrompt } from '@/modules/chat/utils/sessionMessageReconciliation';
 import { isThinkingRowEchoOnServer, upsertThinkingRow } from '@/modules/chat/utils/sessionThinkingRows';
 import {
   claimExactServerToolCall,
@@ -82,7 +68,6 @@ import {
 } from '@/modules/chat/utils/sessionMessagePagination';
 import type { SessionMessagesRequestOptions } from '@/modules/chat/utils/sessionMessagePagination';
 import {
-  compareMessagesChronologically,
   readMessageTime,
   reconcileProviderRowText,
 } from '@/modules/chat/utils/sessionMessageTurnDedupe';
@@ -91,58 +76,72 @@ import {
 
 export type SessionStatus = 'idle' | 'loading' | 'streaming' | 'error';
 
-export type SessionSlot = {
-  serverMessages: NormalizedMessage[];
-  realtimeMessages: NormalizedMessage[];
+export type LiveTurnOwnership = 'full_turn' | 'tail_append';
+
+export type LiveTurnPhase = 'running' | 'settling';
+
+export type LiveTurnOverlay = {
+  /** Live rows belonging to the active or settling turn interval. */
+  rows: NormalizedMessage[];
   /**
-   * What the transcript held when each optimistic prompt was sent, so the
-   * prompt can be paired with its persisted copy without consulting a clock,
-   * an array length or the prompt's own text. Entries are dropped with the
-   * row they describe.
+   * `full_turn` exclusively owns everything after `baseServerRowId`.
+   * `tail_append` is the degraded fallback for stale reconnects, mid-run
+   * observers without a client base anchor, or spontaneous background reports.
    */
-  pendingPrompts: Map<string, PendingPrompt>;
+  ownership: LiveTurnOwnership;
   /**
-   * Remembers which persisted user row took over each optimistic prompt. The
-   * pairing outlives paginated server windows so a session reload cannot
-   * revive already-retired prompts when their server rows fall outside the
-   * latest page; the retained local row still anchors unfinished live work.
+   * Last persisted row id before this turn began:
+   * - `string`: exact server anchor id;
+   * - `null`: first turn of an empty session;
+   * - `undefined`: unknown anchor (forces `tail_append`).
    */
-  retiredOptimisticUserAnchors: Map<string, string>;
-  /**
-   * Optimistic prompts whose pairing has been proven — the fact a live row
-   * needs before it may reconcile against that turn's persisted rows. Proof
-   * can rest on a send-time anchor or on the run having ended; the latter is
-   * cleared by the next send (`runEnded`), so it is latched here to keep the
-   * finished turn nameable however late its persisted reply indexes.
-   */
-  provenOptimisticUserAnchors: Set<string>;
-  /**
-   * The placeholder row holding streamed text that no engine row has claimed
-   * yet, or `null`. Every engine follows a streamed segment with a real row
-   * carrying its own id; until that row arrives the placeholder is all the
-   * reply the transcript has.
-   */
+  baseServerRowId: string | null | undefined;
+  /** Whether `serverMessages` was non-empty when the overlay started. */
+  hadServerHistoryAtStart: boolean;
+  phase: LiveTurnPhase;
+  completeOutcome?: { success: boolean; aborted: boolean };
+  /** Bounded retry counter while waiting for disk persistence after `complete`. */
+  settleAttempts: number;
+  /** True for spontaneous background reports emitted outside any foreground run. */
+  isBackgroundReport: boolean;
+  /** Placeholder row holding the latest closed streamed segment awaiting engine adoption. */
   streamingPlaceholderId: string | null;
-  /** Counts streamed segments so their placeholders get distinct ids. */
+  /** Optional server run id reported by `chat_subscribed`. */
+  runId?: string;
+  /** Client clock when this live turn started (guards stale idle `chat_subscribed` acks). */
+  startedAt: number;
+};
+
+type ActiveRunContext = {
+  runId?: string;
+  baseRowId?: string | null;
+  replayCompleteForCurrentRun?: boolean;
+};
+
+export type SessionSlot = {
+  /** Zone 1: persisted authoritative history from REST. */
+  serverMessages: NormalizedMessage[];
+  /** Zone 2: temporary live state for the active or settling turn, or null when idle. */
+  liveOverlay: LiveTurnOverlay | null;
+  /** Zone 3: never-persisted local notices and error cards. */
+  ephemeralNotices: NormalizedMessage[];
+  /** True when the session was just created empty via POST /sessions (distinct from an unhydrated existing session). */
+  confirmedEmpty: boolean;
+  /** True when the latest `fetchFromServer` / `refreshLatestFromServer` left a settling overlay awaiting a retry. */
+  lastSettleNeedsRetry: boolean;
+  /** Counts streamed segments so placeholders receive distinct ids. */
   streamedSegmentCount: number;
-  /**
-   * Whether this session's run has finished. A finished run is the deadline
-   * for every placeholder: once the transcript has been refreshed after it,
-   * anything still unmatched is retired rather than left on screen forever.
-   */
-  runEnded: boolean;
-  /**
-   * For each realtime row, the id of the last server row that was already
-   * present when the row first arrived — everything the transcript held by
-   * then necessarily happened before it. Recorded once per row and never
-   * revised, this is the arrival half of the merge's causal ordering; the
-   * empty string means the transcript was empty and the row has no floor.
-   */
-  realtimeArrivalAnchors: Map<string, string>;
+  /** Latest active-run metadata received from `chat_subscribed`. */
+  activeRunContext: ActiveRunContext | null;
+  /** Whether the server currently reports a foreground run in progress. */
+  serverReportedProcessing: boolean;
   merged: NormalizedMessage[];
   /** @internal Cache-invalidation refs for computeMerged */
   _lastServerRef: NormalizedMessage[];
-  _lastRealtimeRef: NormalizedMessage[];
+  _lastOverlayRef: LiveTurnOverlay | null;
+  _lastOverlayRowsRef: NormalizedMessage[] | null;
+  _lastEphemeralRef: NormalizedMessage[];
+  _lastHasMore: boolean;
   /**
    * @internal Serializes history reads for this session so an older-page
    * request calculates its offset after any latest-page refresh completes.
@@ -170,34 +169,32 @@ export type SessionSlot = {
    * means the message waits for the work.
    */
   backgroundWorkQueuesInput?: boolean;
-}
+};
 
 const EMPTY: NormalizedMessage[] = [];
 const SESSION_HISTORY_REQUEST_TIMEOUT_MS = 30_000;
-
-// ─── Stale threshold ─────────────────────────────────────────────────────────
-
 const STALE_THRESHOLD_MS = 30_000;
-
-const MAX_REALTIME_MESSAGES = 500;
-
-/** How long a subscribe backlog may stay open before the store stops waiting for its tail. */
+const MAX_LIVE_OVERLAY_ROWS = 500;
+const MAX_EPHEMERAL_NOTICES = 50;
+const MAX_SETTLE_ATTEMPTS = 3;
 const REPLAY_BACKLOG_TIMEOUT_MS = 3_000;
 
 function createEmptySlot(): SessionSlot {
   return {
     serverMessages: EMPTY,
-    realtimeMessages: EMPTY,
-    pendingPrompts: new Map(),
-    retiredOptimisticUserAnchors: new Map(),
-    provenOptimisticUserAnchors: new Set(),
-    streamingPlaceholderId: null,
+    liveOverlay: null,
+    ephemeralNotices: EMPTY,
+    confirmedEmpty: false,
+    lastSettleNeedsRetry: false,
     streamedSegmentCount: 0,
-    runEnded: false,
-    realtimeArrivalAnchors: new Map(),
+    activeRunContext: null,
+    serverReportedProcessing: false,
     merged: EMPTY,
     _lastServerRef: EMPTY,
-    _lastRealtimeRef: EMPTY,
+    _lastOverlayRef: null,
+    _lastOverlayRowsRef: null,
+    _lastEphemeralRef: EMPTY,
+    _lastHasMore: false,
     status: 'idle',
     fetchedAt: 0,
     total: 0,
@@ -264,9 +261,6 @@ export const requestSessionHistoryPage: SessionPageFetcher = async (sessionId, o
     const data = body?.data ?? body;
     const messages: NormalizedMessage[] = Array.isArray(data.messages) ? data.messages : [];
 
-    // The server sends the session's whole side-question list on every page
-    // (not just the page's own rows), so the store is replaced here rather
-    // than merged, regardless of which page this request fetched.
     if (Array.isArray(data.sideQuestions)) {
       sideQuestionStore.replaceForSession(sessionId, data.sideQuestions);
     }
@@ -286,16 +280,18 @@ export const requestSessionHistoryPage: SessionPageFetcher = async (sessionId, o
   }
 };
 
-type LatestHistoryRefreshResult = {
+export type LatestHistoryRefreshResult = {
   applied: boolean;
   changed: boolean;
   deferred: boolean;
+  /** True when a settling turn still awaits disk catch-up and should retry. */
+  needsSettleRetry: boolean;
+  /** Number of settle refresh attempts already consumed for the current overlay. */
+  settleAttempts: number;
 };
 
 export type CanRequestHistory = () => boolean;
 
-// Token usage is JSON response data, so compare its serialized value instead
-// of treating each freshly parsed response object as a state change.
 function hasEquivalentTokenUsage(left: unknown, right: unknown): boolean {
   return Object.is(left, right) || JSON.stringify(left) === JSON.stringify(right);
 }
@@ -312,643 +308,656 @@ function enqueueHistoryMutation<T>(
   return result;
 }
 
-/**
- * The id of the row that holds a streamed segment's text until the engine's
- * own row for that segment arrives.
- *
- * Streaming deltas carry no id of their own — they are fragments of a row
- * that does not exist yet — so the text has to live somewhere addressable
- * while it arrives. Every engine follows the segment with a real row that
- * has an engine-derived id, and `adoptStreamedSegment` swaps it in; the
- * placeholder is what the transcript shows in between.
- */
 function buildStreamedTextPlaceholderId(sessionId: string, segment: number): string {
   return `__streamed_${sessionId}_${segment}`;
 }
 
-/** Whether a frame is a subagent's step, shown inside its `Agent` card. */
 function isSubagentStep(message: NormalizedMessage | null): boolean {
   return Boolean(message?.parentToolUseId);
 }
 
-/** Whether a row is streamed text still waiting for the engine's own row. */
 function isStreamedTextPlaceholder(message: NormalizedMessage): boolean {
   return message.id.startsWith('__streamed_');
 }
 
-/** Whether a row is streamed text whose segment is still open — deltas keep growing it. */
 function isOpenStreamRow(message: NormalizedMessage): boolean {
   return message.id.startsWith('__streaming_');
 }
 
-/**
- * Whether a row is a streamed segment the wire named no step for, so only its
- * body can relate it to history: the open `__streaming_` row or a finalized
- * `__streamed_` placeholder, either carrying no `providerRowKey`.
- */
-function isUnkeyedStreamedRow(message: NormalizedMessage): boolean {
-  return !message.providerRowKey && (isOpenStreamRow(message) || isStreamedTextPlaceholder(message));
+function isSyntheticFinalizedRow(message: NormalizedMessage): boolean {
+  return message.kind === 'tool_result' && message.id.startsWith('__finalized_');
+}
+
+function isEphemeralNoticeId(id: string): boolean {
+  return id.startsWith('protocol_error_') || id.startsWith('__replay_recovery_error_');
+}
+
+function isTopLevelUserRow(message: NormalizedMessage): boolean {
+  return !message.parentToolUseId && message.kind === 'text' && message.role === 'user';
+}
+
+function isTopLevelAssistantTextRow(message: NormalizedMessage): boolean {
+  return !message.parentToolUseId
+    && ((message.kind === 'text' && message.role === 'assistant') || message.kind === 'stream_delta');
+}
+
+function isSubstantiveOutputRow(message: NormalizedMessage): boolean {
+  if (message.parentToolUseId) return false;
+  if (isSyntheticFinalizedRow(message)) return false;
+  if (message.kind === 'text') return message.role === 'assistant';
+  return (
+    message.kind === 'stream_delta'
+    || message.kind === 'tool_use'
+    || message.kind === 'thinking'
+    || message.kind === 'error'
+    || message.kind === 'task_notification'
+    || message.kind === 'interactive_prompt'
+  );
+}
+
+function hasStableEngineRowId(id: string): boolean {
+  return (
+    !id.startsWith('local_')
+    && !id.startsWith('__streamed_')
+    && !id.startsWith('__streaming_')
+    && !id.startsWith('__finalized_')
+    && !isVolatileMessageId(id)
+  );
+}
+
+function compactText(text: string | undefined): string {
+  return (text ?? '').replace(/\s+/g, '');
 }
 
 /**
- * The persisted rows of the turn a live row belongs to, or an empty list when
- * that turn cannot be proven.
- *
- * The turn is named by the nearest user row above the live row, and the
- * pairing computed by `reconcileOptimisticPrompts` says which persisted row
- * that prompt became. Proof comes from that pairing or from a transcript
- * anchor — never from what the prompt says, which is how an identical prompt
- * from an earlier turn used to be accepted as proof.
+ * Resolves the server slice index (`cutIdx`) for a `full_turn` overlay.
+ * Returns `{ mode: 'full_turn', cutIdx }` when the boundary is valid, or
+ * `{ mode: 'tail_append' }` when the anchor is unknown or was rewritten away.
  */
-function resolveRealtimeTurnServerRows(
+function resolveFullTurnCut(
   serverMessages: NormalizedMessage[],
-  realtimeMessages: NormalizedMessage[],
-  provenAnchors: Map<string, string>,
-  message: NormalizedMessage,
-): NormalizedMessage[] {
-  const realtimeIndex = realtimeMessages.findIndex((candidate) => candidate.id === message.id);
-  if (realtimeIndex < 0) return [];
+  overlay: LiveTurnOverlay,
+  hasMore: boolean,
+): { mode: 'full_turn'; cutIdx: number } | { mode: 'tail_append' } {
+  if (overlay.ownership !== 'full_turn') {
+    return { mode: 'tail_append' };
+  }
+  const anchor = overlay.baseServerRowId;
+  if (anchor === undefined) {
+    return { mode: 'tail_append' };
+  }
+  if (anchor === null) {
+    return { mode: 'full_turn', cutIdx: -1 };
+  }
+  const index = serverMessages.findIndex((row) => row.id === anchor);
+  if (index >= 0) {
+    return { mode: 'full_turn', cutIdx: index };
+  }
+  // A long turn can push the anchor out of the newest page window. When we
+  // know history was loaded at turn start and older pages exist, the current
+  // newest page sits entirely after the anchor.
+  if (hasMore && overlay.hadServerHistoryAtStart) {
+    return { mode: 'full_turn', cutIdx: -1 };
+  }
+  return { mode: 'tail_append' };
+}
 
-  let turnStart = -1;
-  let namedByLivePrompt = false;
-  for (let index = realtimeIndex - 1; index >= 0; index -= 1) {
-    const candidate = realtimeMessages[index];
-    if (candidate.kind !== 'text' || candidate.role !== 'user') {
+/**
+ * Extracts the persisted rows belonging to the turn owned by `overlay`, plus
+ * whether `baseServerRowId` has scrolled past the newest loaded page window.
+ */
+function resolveServerTurnRows(
+  serverMessages: NormalizedMessage[],
+  overlay: LiveTurnOverlay,
+  hasMore: boolean,
+): { rows: NormalizedMessage[]; anchorScrolledOut: boolean } {
+  if (serverMessages.length === 0) {
+    return { rows: EMPTY, anchorScrolledOut: false };
+  }
+
+  const anchor = overlay.baseServerRowId;
+  if (anchor === null) {
+    return { rows: serverMessages, anchorScrolledOut: false };
+  }
+  if (typeof anchor === 'string') {
+    const anchorIndex = serverMessages.findIndex((row) => row.id === anchor);
+    if (anchorIndex >= 0) {
+      return { rows: serverMessages.slice(anchorIndex + 1), anchorScrolledOut: false };
+    }
+    if (hasMore && overlay.hadServerHistoryAtStart) {
+      return { rows: serverMessages, anchorScrolledOut: true };
+    }
+  }
+
+  // Fallback for `tail_append` (no client base anchor or anchor rewritten):
+  // find the earliest persisted row matching any live row identity, or the
+  // newest persisted user row.
+  let earliestMatch = -1;
+  const liveIds = new Set(
+    overlay.rows
+      .map((row) => row.id)
+      .filter((id) => hasStableEngineRowId(id)),
+  );
+  const liveToolIds = new Set(
+    overlay.rows
+      .filter((row) => row.kind === 'tool_use' && Boolean(row.toolId))
+      .map((row) => row.toolId as string),
+  );
+  const liveKeys = new Set(
+    overlay.rows
+      .map((row) => row.providerRowKey)
+      .filter((key): key is string => Boolean(key)),
+  );
+
+  for (let i = 0; i < serverMessages.length; i++) {
+    const row = serverMessages[i];
+    if (
+      liveIds.has(row.id)
+      || (row.kind === 'tool_use' && row.toolId && liveToolIds.has(row.toolId))
+      || (row.providerRowKey && liveKeys.has(row.providerRowKey))
+    ) {
+      earliestMatch = i;
+      break;
+    }
+  }
+
+  if (earliestMatch >= 0) {
+    // Walk back to include the user prompt opening that turn when present.
+    for (let i = earliestMatch; i >= 0; i--) {
+      if (isTopLevelUserRow(serverMessages[i])) {
+        return { rows: serverMessages.slice(i), anchorScrolledOut: false };
+      }
+    }
+    return { rows: serverMessages.slice(earliestMatch), anchorScrolledOut: false };
+  }
+
+  for (let i = serverMessages.length - 1; i >= 0; i--) {
+    if (isTopLevelUserRow(serverMessages[i])) {
+      return { rows: serverMessages.slice(i), anchorScrolledOut: false };
+    }
+  }
+  return { rows: EMPTY, anchorScrolledOut: false };
+}
+
+/**
+ * Checks whether any persisted row in `serverTurnRows` is still explicitly
+ * truncated relative to the fuller body held in `liveRows` (protects
+ * Antigravity `transcript_full.jsonl` catch-up lag).
+ */
+function hasTruncatedPersistedLag(
+  liveRows: NormalizedMessage[],
+  serverTurnRows: NormalizedMessage[],
+): boolean {
+  const truncatedServerTexts = serverTurnRows.filter(
+    (row) =>
+      row.kind === 'text'
+      && row.role === 'assistant'
+      && row.contentCompleteness === 'truncated',
+  );
+  if (truncatedServerTexts.length === 0) {
+    return false;
+  }
+
+  for (const live of liveRows) {
+    if (!isTopLevelAssistantTextRow(live)) continue;
+    const liveBody = (live.content || '').trim();
+    if (!liveBody) continue;
+
+    if (live.providerRowKey) {
+      if (reconcileProviderRowText(live, serverTurnRows).winner === 'realtime') {
+        return true;
+      }
       continue;
     }
-    namedByLivePrompt = true;
-    // Only a proven pairing may name the turn. A prompt paired on the
-    // permissive path — sent before any history was loaded — can point at
-    // an older turn that merely happens to be the newest one in the
-    // window, and fingerprinting against it would hide a real card.
-    const pairedServerId = provenAnchors.get(candidate.id)
-      ?? (candidate.id.startsWith('local_') ? null : candidate.id);
-    turnStart = pairedServerId === null
-      ? -1
-      : serverMessages.findIndex((row) => row.id === pairedServerId);
-    if (turnStart < 0 && candidate.transcriptAnchorId) {
-      turnStart = serverMessages.findIndex((row) => row.transcriptAnchorId === candidate.transcriptAnchorId);
-    }
-    break;
-  }
 
-  // A live prompt that cannot be placed leaves the turn unproven; falling
-  // back to the newest persisted turn would be a guess about which turn
-  // this row belongs to, and a wrong one hides a card the user ran.
-  if (turnStart < 0 && namedByLivePrompt) {
-    return [];
-  }
-
-  if (turnStart < 0) {
-    // No live prompt names this turn (a tab that did not send, a session
-    // resumed mid-run). A live row cannot precede a turn already on disk,
-    // so it belongs to the newest persisted one.
-    for (let index = serverMessages.length - 1; index >= 0; index -= 1) {
-      const candidate = serverMessages[index];
-      if (candidate.kind === 'text' && candidate.role === 'user') {
-        turnStart = index;
-        break;
+    // Unkeyed stream segment (e.g. Antigravity ACP): hold off handoff while a
+    // truncated persisted assistant row is a strict prefix of the live body.
+    for (const srv of truncatedServerTexts) {
+      if (srv.provider !== live.provider) continue;
+      const serverBody = (srv.content || '').trim();
+      if (serverBody.length > 0 && liveBody.length > serverBody.length && liveBody.startsWith(serverBody)) {
+        return true;
       }
     }
   }
-  if (turnStart < 0) return [];
 
-  const turnEnd = serverMessages.findIndex(
-    (candidate, index) => index > turnStart && candidate.kind === 'text' && candidate.role === 'user',
-  );
-  return serverMessages.slice(turnStart, turnEnd < 0 ? undefined : turnEnd);
+  return false;
 }
 
-/** What a bounded content comparison concluded about one unkeyed segment. */
-type StreamedPlaceholderReconciliation =
-  | { verdict: 'retain' }
-  | { verdict: 'retire' }
-  | { verdict: 'supersede'; serverMessageId: string };
+/**
+ * Evaluates whether a settling successful turn has caught up on disk, guarding
+ * against premature handoff mid-way through a multi-step turn where earlier
+ * steps were already persisted before the final reply was flushed.
+ */
+function isSuccessfulTurnPersisted(
+  overlay: LiveTurnOverlay,
+  serverTurnRows: NormalizedMessage[],
+  anchorScrolledOut = false,
+): boolean {
+  if (hasTruncatedPersistedLag(overlay.rows, serverTurnRows)) {
+    return false;
+  }
+
+  const liveTopUsers = overlay.rows.filter(isTopLevelUserRow);
+  const serverTopUsers = serverTurnRows.filter(isTopLevelUserRow);
+
+  let serverAfterLastUser = serverTurnRows;
+  if (liveTopUsers.length > 0) {
+    const lastLiveUser = liveTopUsers[liveTopUsers.length - 1];
+    if (hasStableEngineRowId(lastLiveUser.id)) {
+      // A live user row with a stable engine id (e.g. mid-turn `chat.steer`
+      // UUID or Codex prompt echo) must be matched by exact id so a mid-run
+      // observer tab cannot mistake the opening prompt for the steered prompt.
+      const matchedIndex = serverTurnRows.findIndex((row) => row.id === lastLiveUser.id);
+      if (matchedIndex < 0) {
+        // When a >100-row turn scrolled even the steered prompt off the page
+        // (extremely rare), only allow the scroll-out bypass when the last
+        // live user was the opening prompt, not a late steer without a match.
+        if (!(anchorScrolledOut && liveTopUsers.length === 1)) {
+          return false;
+        }
+      } else {
+        serverAfterLastUser = serverTurnRows.slice(matchedIndex + 1);
+      }
+    } else if (!anchorScrolledOut) {
+      if (serverTopUsers.length < liveTopUsers.length) {
+        return false;
+      }
+      // Pair the last live optimistic prompt against its corresponding
+      // persisted user row so a newer turn's user prompt appended afterwards
+      // does not hide this turn's reply.
+      const correspondingServerUser = serverTopUsers[liveTopUsers.length - 1];
+      const correspondingIndex = serverTurnRows.lastIndexOf(correspondingServerUser);
+      serverAfterLastUser = serverTurnRows.slice(correspondingIndex + 1);
+    }
+  }
+
+  let liveAfterLastUser = overlay.rows;
+  if (liveTopUsers.length > 0) {
+    const lastLiveUser = liveTopUsers[liveTopUsers.length - 1];
+    const lastLiveUserIndex = overlay.rows.lastIndexOf(lastLiveUser);
+    liveAfterLastUser = overlay.rows.slice(lastLiveUserIndex + 1);
+  }
+
+  const liveOutputs = liveAfterLastUser.filter(isSubstantiveOutputRow);
+  if (liveOutputs.length === 0) {
+    return true;
+  }
+
+  const serverOutputs = serverAfterLastUser.filter(isSubstantiveOutputRow);
+  if (serverOutputs.length === 0) {
+    return false;
+  }
+
+  // Locate the last non-empty top-level assistant text row emitted after the
+  // last prompt, so a multi-step turn whose earlier steps are already on disk
+  // waits until the concluding reply has also landed.
+  let lastLiveText: NormalizedMessage | null = null;
+  let lastLiveTextIdx = -1;
+  let lastLiveToolIdx = -1;
+  for (let i = 0; i < liveAfterLastUser.length; i++) {
+    const row = liveAfterLastUser[i];
+    if (row.parentToolUseId) continue;
+    if (isTopLevelAssistantTextRow(row) && compactText(row.content).length > 0) {
+      lastLiveText = row;
+      lastLiveTextIdx = i;
+    } else if (row.kind === 'tool_use') {
+      lastLiveToolIdx = i;
+    }
+  }
+
+  const retriesExhausted = overlay.settleAttempts >= MAX_SETTLE_ATTEMPTS;
+  const serverAssistantTexts = serverAfterLastUser.filter(
+    (row) => !row.parentToolUseId && row.kind === 'text' && row.role === 'assistant' && compactText(row.content).length > 0,
+  );
+
+  if (lastLiveText) {
+    if (serverAssistantTexts.length === 0) {
+      // No assistant text persisted after the last prompt yet — never drop a
+      // live reply on an empty server tail.
+      return false;
+    }
+
+    if (hasStableEngineRowId(lastLiveText.id)) {
+      if (serverAfterLastUser.some((row) => row.id === lastLiveText!.id)) {
+        return true;
+      }
+      if (
+        lastLiveText.providerRowKey
+        && reconcileProviderRowText(lastLiveText, serverAfterLastUser).winner === 'server'
+      ) {
+        return true;
+      }
+      return retriesExhausted;
+    }
+
+    if (lastLiveText.providerRowKey) {
+      if (reconcileProviderRowText(lastLiveText, serverAfterLastUser).winner === 'server') {
+        return true;
+      }
+      return retriesExhausted;
+    }
+
+    // Unkeyed streamed segment (e.g. Antigravity ACP): verify the persisted
+    // tail has reached the end of the concluding reply rather than an earlier
+    // pre-tool preamble.
+    if (lastLiveTextIdx > lastLiveToolIdx && lastLiveToolIdx >= 0) {
+      const lastServerToolIdx = serverAfterLastUser.reduce(
+        (acc, row, idx) => (!row.parentToolUseId && row.kind === 'tool_use' ? idx : acc),
+        -1,
+      );
+      const lastServerTextIdx = serverAfterLastUser.reduce(
+        (acc, row, idx) =>
+          (!row.parentToolUseId && row.kind === 'text' && row.role === 'assistant' && compactText(row.content).length > 0
+            ? idx
+            : acc),
+        -1,
+      );
+      if (lastServerToolIdx >= 0 && lastServerTextIdx < lastServerToolIdx) {
+        return false;
+      }
+    }
+
+    const liveCompact = compactText(lastLiveText.content);
+    const serverCompact = serverAssistantTexts.map((row) => compactText(row.content)).join('');
+    const tailLen = Math.min(24, liveCompact.length);
+    const tailNeedle = liveCompact.slice(-tailLen);
+    if (tailNeedle.length > 0 && serverCompact.includes(tailNeedle)) {
+      return true;
+    }
+
+    // Once retries are exhausted and assistant text is on disk without
+    // truncation, converge so formatting differences cannot strand an overlay.
+    return retriesExhausted;
+  }
+
+  // Tool/thinking-only turn: check the latest substantive output if it has a
+  // stable engine id.
+  const lastLiveOutput = liveOutputs[liveOutputs.length - 1];
+  if (lastLiveOutput && hasStableEngineRowId(lastLiveOutput.id)) {
+    if (serverAfterLastUser.some((row) => row.id === lastLiveOutput.id)) {
+      return true;
+    }
+    if (lastLiveOutput.kind === 'tool_use' && lastLiveOutput.toolId) {
+      if (serverAfterLastUser.some((row) => row.kind === 'tool_use' && row.toolId === lastLiveOutput.toolId)) {
+        return true;
+      }
+    }
+    return retriesExhausted;
+  }
+
+  return true;
+}
+
+function isUnkeyedStreamRow(row: NormalizedMessage): boolean {
+  return !row.providerRowKey && (isOpenStreamRow(row) || isStreamedTextPlaceholder(row));
+}
+
+function getLatestPersistedTurnRows(server: NormalizedMessage[]): NormalizedMessage[] {
+  for (let i = server.length - 1; i >= 0; i--) {
+    if (isTopLevelUserRow(server[i])) {
+      return server.slice(i);
+    }
+  }
+  return EMPTY;
+}
 
 /**
- * Reconciles a streamed segment that carries no row key against the
- * persisted assistant rows of its own turn.
- *
- * The Antigravity ACP engine names a transcript step only in its persisted
- * record, so its live deltas can carry no `providerRowKey` and the segment's
- * placeholder has no identity to join on — the exact gap that left a reply
- * on screen twice once history landed its keyed twin. The comparison stays
- * inside the proven turn and concludes only on full-body shapes: an exact
- * twin retires the live copy (history owns it), a complete persisted row
- * that starts with the closed segment is the same reply held more fully and
- * retires it too, and a truncated persisted row the segment extends yields
- * to the fuller live copy until the full transcript catches up. Anything
- * else — a different body, a partial overlap, a row of another turn —
- * retains the placeholder, so output that exists nowhere else is never
- * deleted on a guess.
+ * Reconciles an unkeyed streamed segment in `tail_append` degraded mode
+ * against the newest persisted turn so a mid-run observer without a base
+ * anchor does not show a duplicate reply while the engine waits silently.
  */
-function reconcileStreamedPlaceholderByContent(
-  placeholder: NormalizedMessage,
-  serverTurnRows: NormalizedMessage[],
-): StreamedPlaceholderReconciliation {
-  // The persisted reader trims every body it stores, while the placeholder
-  // holds the deltas as they arrived; comparing the raw live text would fail
-  // every shape test on a segment that merely ends in whitespace, and the
-  // trimmed persisted twin could never claim it.
-  const liveContent = (placeholder.content || '').trim();
-  if (!liveContent) return { verdict: 'retain' };
-  const candidates = serverTurnRows.filter((row) =>
-    row.kind === 'text'
-    && row.role === 'assistant'
-    && row.provider === placeholder.provider
-    && Boolean(row.content),
+function reconcileTailAppendUnkeyedStream(
+  row: NormalizedMessage,
+  latestTurn: NormalizedMessage[],
+): { verdict: 'retain' } | { verdict: 'retire' } | { verdict: 'supersede'; serverMessageId: string } {
+  const liveBody = (row.content || '').trim();
+  if (!liveBody || latestTurn.length === 0) {
+    return { verdict: 'retain' };
+  }
+  if (isOpenStreamRow(row)) {
+    const last = latestTurn[latestTurn.length - 1];
+    if (
+      last
+      && last.kind === 'text'
+      && last.role === 'assistant'
+      && last.provider === row.provider
+      && (last.content || '').trim() === liveBody
+    ) {
+      return { verdict: 'retire' };
+    }
+    return { verdict: 'retain' };
+  }
+  const candidates = latestTurn.filter(
+    (candidate) =>
+      candidate.kind === 'text'
+      && candidate.role === 'assistant'
+      && candidate.provider === row.provider
+      && Boolean(candidate.content),
   );
-  // Exact twin first, so a truncated sibling can never steal a segment whose
-  // complete persisted copy is also in the turn.
-  if (candidates.some((row) => (row.content || '').trim() === liveContent)) {
+  if (candidates.some((candidate) => (candidate.content || '').trim() === liveBody)) {
     return { verdict: 'retire' };
   }
-  for (const row of candidates) {
-    const serverContent = (row.content || '').trim();
-    if ((row.contentCompleteness ?? 'complete') === 'complete') {
-      if (serverContent.startsWith(liveContent)) return { verdict: 'retire' };
-    } else if (liveContent.startsWith(serverContent)) {
-      return { verdict: 'supersede', serverMessageId: row.id };
+  for (const candidate of candidates) {
+    const serverBody = (candidate.content || '').trim();
+    if ((candidate.contentCompleteness ?? 'complete') === 'complete') {
+      if (serverBody.startsWith(liveBody)) return { verdict: 'retire' };
+    } else if (liveBody.startsWith(serverBody)) {
+      return { verdict: 'supersede', serverMessageId: candidate.id };
     }
   }
   return { verdict: 'retain' };
 }
 
 /**
- * Reconciles a text segment that is still streaming against the persisted
- * rows of its own turn.
- *
- * An engine need not ever close a text segment: agy holds its turn open on a
- * background command and sends nothing after the model's last words, so no
- * `stream_end` finalizes the placeholder, and history's copy of the same reply
- * rendered beside the open `__streaming_` row for the whole wait. The engine's
- * record is then the only thing that can say the step is finished, so the
- * comparison is stricter than a finalized placeholder's: the turn's LAST
- * persisted row must be an assistant row holding exactly this body.
- *
- * A prefix is never accepted — the segment may still be growing, and closing
- * it on a prefix would cut the deltas that follow into a tail no persisted
- * row matches. Nor is an earlier row of the turn: a new reply that happens to
- * open with an earlier reply's whole text is not that row. The last-row
- * requirement rules it out, since agy persists a tool row (or ends the turn)
- * between one text step and the next.
+ * Tail-append merge used only in degraded paths (stale reconnects, mid-run
+ * observers without `activeRunBaseRowId`, or spontaneous background reports).
  */
-function reconcileOpenStreamByContent(
-  stream: NormalizedMessage,
-  serverTurnRows: NormalizedMessage[],
-): StreamedPlaceholderReconciliation {
-  // Trimmed for the same reason the placeholder comparison is: the persisted
-  // reader trims the bodies it stores, the live row keeps its deltas as sent.
-  const liveContent = (stream.content || '').trim();
-  if (!liveContent) return { verdict: 'retain' };
-  const last = serverTurnRows[serverTurnRows.length - 1];
-  if (
-    !last
-    || last.kind !== 'text'
-    || last.role !== 'assistant'
-    || last.provider !== stream.provider
-    || (last.content || '').trim() !== liveContent
-  ) {
-    return { verdict: 'retain' };
-  }
-  return { verdict: 'retire' };
-}
-
-/**
- * The verdict an unkeyed streamed segment earns against its proven turn: an
- * open segment is held to `reconcileOpenStreamByContent`, a finalized
- * placeholder to `reconcileStreamedPlaceholderByContent`.
- */
-function reconcileUnkeyedStream(
-  message: NormalizedMessage,
-  serverTurnRows: NormalizedMessage[],
-): StreamedPlaceholderReconciliation {
-  return isOpenStreamRow(message)
-    ? reconcileOpenStreamByContent(message, serverTurnRows)
-    : reconcileStreamedPlaceholderByContent(message, serverTurnRows);
-}
-
-/**
- * After a server refresh, drop the realtime rows the persisted transcript
- * already owns.
- *
- * Every engine derives a transcript row's id from its own record, so a live
- * row and its persisted copy arrive under the same id and this is a set
- * membership test — no text comparison, no turn reconstruction, no array
- * arithmetic. Rows not yet on disk (common right after `complete`, while
- * indexing lags) stay, so the pane never flashes the empty state.
- *
- * Three kinds of row have no engine id to be matched on, and each has a
- * bounded way out rather than an open-ended guess:
- *
- * - the optimistic prompt, retired against the persisted user row that
- *   appeared after the transcript position recorded at send time;
- * - the streamed-text segment, retired once the engine's own row for the
- *   segment arrives, a persisted row reconciles with it by
- *   `providerRowKey`, or — for the ACP segments whose engine names no step
- *   on the wire — its own proven turn provably holds its full body; a segment
- *   still open only once the turn's last persisted row holds exactly that
- *   body, since no `stream_end` names its end while the engine waits silently;
- * - the synthetic settle row, which leaves with the card it settles.
- */
-function pruneRealtimeSupersededByServer(
-  serverMessages: NormalizedMessage[],
-  realtimeMessages: NormalizedMessage[],
-  slot: Pick<SessionSlot, 'pendingPrompts' | 'retiredOptimisticUserAnchors' | 'provenOptimisticUserAnchors' | 'runEnded' | 'streamingPlaceholderId'>,
-): NormalizedMessage[] {
-  if (realtimeMessages.length === 0) {
-    return realtimeMessages;
-  }
-
-  const serverIds = new Set(serverMessages.map((message) => message.id));
-  const claimedServerRowIds = new Set<string>();
-  const allServerTools = collectServerToolCalls(serverMessages);
-
-  // Optimistic prompts are kept in `realtimeMessages` even once retired: they
-  // are what records where each turn begins, which the merge needs to place a
-  // live reply below its own prompt. Hiding them is the merge's job.
-  const { retiredAnchors, provenAnchors } = reconcileOptimisticPrompts(
-    serverMessages,
-    realtimeMessages,
-    slot.pendingPrompts,
-    slot.runEnded,
-    slot.retiredOptimisticUserAnchors,
-    slot.provenOptimisticUserAnchors,
-  );
-  for (const [localId, serverId] of retiredAnchors) {
-    slot.retiredOptimisticUserAnchors.set(localId, serverId);
-  }
-  for (const localId of provenAnchors.keys()) {
-    slot.provenOptimisticUserAnchors.add(localId);
-  }
-
-  const serverTurnForRealtimeRow = (message: NormalizedMessage): NormalizedMessage[] =>
-    resolveRealtimeTurnServerRows(serverMessages, realtimeMessages, provenAnchors, message);
-
-  const retained = realtimeMessages.filter((message) => {
-    if (serverIds.has(message.id)) {
-      return false;
-    }
-
-    if (isOptimisticPromptRow(message)) {
-      return true;
-    }
-
-    // An unkeyed segment still streaming is judged by its proven turn the way
-    // a placeholder is, on the stricter open-segment rule: agy may never send
-    // the `stream_end` that would finalize it. A keyed open segment stays with
-    // the key rule the merge applies.
-    if (isOpenStreamRow(message) && !message.providerRowKey) {
-      return reconcileOpenStreamByContent(message, serverTurnForRealtimeRow(message)).verdict !== 'retire';
-    }
-
-    if (isStreamedTextPlaceholder(message)) {
-      // Only a row that provably holds the same text may retire it: the
-      // engine's own row (handled by the id test above and by
-      // `adoptStreamedSegment`), a persisted row the provider reconciles
-      // by key, or — for the unkeyed ACP segments that carry no key at
-      // all — the segment's own proven turn holding its full body.
-      // Retiring it on a timer or at the end of the run would delete output
-      // that exists nowhere else — several engines print text they never
-      // persist.
-      if (!message.providerRowKey) {
-        return reconcileStreamedPlaceholderByContent(message, serverTurnForRealtimeRow(message)).verdict !== 'retire';
-      }
-      return reconcileProviderRowText(message, serverMessages).winner !== 'server';
-    }
-
-    if (message.kind === 'tool_use' && message.toolId) {
-      // An engine that names a call the same way on both transports is
-      // already handled by the id test above; this catches the ones whose row
-      // ids differ but whose native call id does not.
-      if (claimExactServerToolCall(message, allServerTools, claimedServerRowIds)) {
-        return false;
-      }
-      // Codex has no shared identity for a tool call at all: the rollout
-      // records it as `ctc_…`/`call_…` while the live stream announces
-      // `exec-…`, and nothing links the two but the command itself. Matching
-      // by argument fingerprint is the only way to recognise the card, so it
-      // is confined to the one persisted turn the prompt pairing proves —
-      // never across turns, where an identical command is a real second call.
-      const serverTools = collectServerToolCalls(serverTurnForRealtimeRow(message));
-      if (claimMatchingServerToolCall(message, serverTools, claimedServerRowIds)) {
-        return false;
-      }
-    }
-
-    return true;
-  });
-
-  // A synthesized finalize row exists to settle one unpaired live card. Once
-  // that card is gone (pruned as an echo above), the synthetic matches no
-  // prune branch and no server id, so it would survive forever.
-  const retainedToolUseIds = new Set(
-    retained
-      .filter((message) => message.kind === 'tool_use' && message.toolId)
-      .map((message) => message.toolId as string),
-  );
-  const pruned = retained.filter((message) => {
-    if (message.kind === 'tool_result' && message.id.startsWith('__finalized_')) {
-      return message.toolId !== undefined && retainedToolUseIds.has(message.toolId);
-    }
-    return true;
-  });
-  // A prune that retired the placeholder the adoption pointer names must
-  // clear the pointer, or the next engine row appends beside the gap instead
-  // of taking its place and its segment-start timestamp.
-  if (slot.streamingPlaceholderId && !pruned.some((row) => row.id === slot.streamingPlaceholderId)) {
-    slot.streamingPlaceholderId = null;
-  }
-  return pruned;
-}
-
-/**
- * Resolves, for each realtime row, the lowest server index it may be placed
- * after.
- *
- * A realtime row belongs to the turn opened by the nearest optimistic user row
- * above it — `realtimeMessages` is append-ordered, so that relationship is
- * already recorded by position and needs no extra field. Once the persisted
- * copy of that user turn retires the optimistic row, the pair is split across
- * the two sources; `retiredAnchors` says which server row took over, and that
- * row's index becomes the floor its turn's live rows may not sort above.
- *
- * Rows whose turn has no persisted counterpart yet get no floor and fall back
- * to timestamp placement.
- */
-function resolveRealtimeFloors(
-  serverMessages: NormalizedMessage[],
-  realtimeMessages: NormalizedMessage[],
-  retiredAnchors: Map<string, string>,
-  arrivalAnchors: Map<string, string>,
-): Map<string, number> {
-  const serverIndexById = new Map(serverMessages.map((message, index) => [message.id, index]));
-  const floors = new Map<string, number>();
-  let turnFloor: number | null = null;
-
-  for (const message of realtimeMessages) {
-    if (message.kind === 'text' && message.role === 'user') {
-      // A live user row opens a turn. Its floor is the persisted copy of that
-      // prompt — the row an optimistic stand-in was retired against, or the
-      // engine's own row once the transcript holds it. A prompt with no
-      // persisted copy yet ends the previous turn without opening a floored
-      // one: its rows cannot be placed relative to a server row that does not
-      // exist.
-      const anchorServerId = retiredAnchors.get(message.id) ?? message.id;
-      const anchorIndex = serverIndexById.get(anchorServerId);
-      turnFloor = anchorIndex === undefined ? null : anchorIndex;
-      continue;
-    }
-
-    const arrivalAnchorId = arrivalAnchors.get(message.id);
-    const arrivalFloor = arrivalAnchorId ? serverIndexById.get(arrivalAnchorId) : undefined;
-
-    // Both floors are statements about the same row, so the later one wins:
-    // the turn anchor knows which user turn caused it, the arrival anchor
-    // knows what the transcript already held when it appeared.
-    const floor = turnFloor !== null && arrivalFloor !== undefined
-      ? Math.max(turnFloor, arrivalFloor)
-      : turnFloor ?? arrivalFloor;
-
-    if (floor !== undefined && floor !== null) {
-      floors.set(message.id, floor);
-    }
-  }
-
-  return floors;
-}
-
-/**
- * Interleaves two already ordered sources without reordering either source.
- *
- * Each source's own order is authoritative — server rows follow the transcript,
- * realtime rows follow arrival. Only the interleave has to be decided, and the
- * two sources' timestamps come from different machines, so a causal anchor
- * decides it wherever one exists: a realtime row is held back until every
- * server row up to and including its turn's anchor has been emitted.
- * Timestamps place only the rows no anchor covers.
- */
-function stableMergeMessageSources(
-  serverMessages: NormalizedMessage[],
-  realtimeMessages: NormalizedMessage[],
-  realtimeTurnFloors: Map<string, number> = new Map(),
-): NormalizedMessage[] {
-  const merged: NormalizedMessage[] = [];
-  let serverIndex = 0;
-  let realtimeIndex = 0;
-
-  while (serverIndex < serverMessages.length && realtimeIndex < realtimeMessages.length) {
-    const realtimeMessage = realtimeMessages[realtimeIndex];
-    const floor = realtimeTurnFloors.get(realtimeMessage.id);
-    const heldBackByAnchor = floor !== undefined && serverIndex <= floor;
-
-    if (
-      heldBackByAnchor
-      || compareMessagesChronologically(serverMessages[serverIndex], realtimeMessage) <= 0
-    ) {
-      merged.push(serverMessages[serverIndex]);
-      serverIndex++;
-    } else {
-      merged.push(realtimeMessage);
-      realtimeIndex++;
-    }
-  }
-
-  merged.push(
-    ...serverMessages.slice(serverIndex),
-    ...realtimeMessages.slice(realtimeIndex),
-  );
-  return merged;
-}
-
-function computeMerged(
+function mergeTailAppend(
   server: NormalizedMessage[],
-  realtime: NormalizedMessage[],
-  arrivalAnchors: Map<string, string>,
-  slot: Pick<SessionSlot, 'pendingPrompts' | 'retiredOptimisticUserAnchors' | 'provenOptimisticUserAnchors' | 'runEnded'>,
+  overlay: LiveTurnOverlay,
 ): NormalizedMessage[] {
-  if (realtime.length === 0) {
+  const liveRows = overlay.rows;
+  if (liveRows.length === 0) {
     return server;
   }
-
-  const serverIds = new Set(server.map((message) => message.id));
-  const { retiredAnchors, provenAnchors } = reconcileOptimisticPrompts(
-    server,
-    realtime,
-    slot.pendingPrompts,
-    slot.runEnded,
-    slot.retiredOptimisticUserAnchors,
-    slot.provenOptimisticUserAnchors,
-  );
-  for (const [localId, serverId] of retiredAnchors) {
-    slot.retiredOptimisticUserAnchors.set(localId, serverId);
-  }
-  for (const localId of provenAnchors.keys()) {
-    slot.provenOptimisticUserAnchors.add(localId);
-  }
-  // Retired prompts stay in `realtime` as turn boundaries; the merge is where
-  // they stop being rendered.
-  const reconciledRealtime = realtime.filter(
-    (message) => !slot.retiredOptimisticUserAnchors.has(message.id),
-  );
   if (server.length === 0) {
-    return reconciledRealtime;
+    return liveRows;
   }
-  const providerRowReconciliations = new Map<string, ReturnType<typeof reconcileProviderRowText>>();
-  const reconcileRealtimeProviderRow = (message: NormalizedMessage) => {
-    const cached = providerRowReconciliations.get(message.id);
-    if (cached) {
-      return cached;
-    }
-    const reconciliation = reconcileProviderRowText(message, server);
-    providerRowReconciliations.set(message.id, reconciliation);
-    return reconciliation;
-  };
-  // Every unkeyed streamed segment's verdict against its proven turn, computed
-  // once: it names the persisted rows a fuller segment supersedes and, below,
-  // keeps a retired segment out of the view until the prune drops its row.
-  const unkeyedStreamVerdicts = new Map<string, StreamedPlaceholderReconciliation>();
-  const serverRowsSupersededByRealtime = new Set(
-    reconciledRealtime.flatMap((message) => {
-      // An unkeyed streamed segment that holds the fuller body retires the
-      // truncated persisted variant (the full transcript has not caught up
-      // yet); the keyed rows below reconcile the same way through their key.
-      if (isUnkeyedStreamedRow(message)) {
-        // Retired prompts stay in `realtime` as turn boundaries, so the turn
-        // lookup scans the unfiltered list, exactly like the prune pass does.
-        const verdict = reconcileUnkeyedStream(
-          message,
-          resolveRealtimeTurnServerRows(server, realtime, provenAnchors, message),
-        );
-        unkeyedStreamVerdicts.set(message.id, verdict);
-        return verdict.verdict === 'supersede' ? [verdict.serverMessageId] : [];
-      }
-      if (
-        !message.providerRowKey
-        || !((message.kind === 'text' && message.role === 'assistant') || message.kind === 'stream_delta')
-      ) {
-        return [];
-      }
-      const reconciliation = reconcileRealtimeProviderRow(message);
-      return reconciliation.winner === 'realtime' && reconciliation.serverMessageId
-        ? [reconciliation.serverMessageId]
-        : [];
-    }),
+
+  const serverIds = new Set(server.map((row) => row.id));
+  const allServerTools = collectServerToolCalls(server);
+  const hasUnpersistedOverlayUser = overlay.rows.some(
+    (row) => isTopLevelUserRow(row) && !serverIds.has(row.id),
   );
-  const extra = reconciledRealtime.filter((message) => {
-    // The id is the join. Everything below covers only the rows that have no
-    // engine id yet: streamed text still waiting for its row, and the rows
-    // whose engines reconcile through `providerRowKey` instead.
-    if (serverIds.has(message.id)) {
+  // Never match turn-scoped heuristics against an earlier persisted turn when
+  // the overlay carries a live user prompt that has not reached disk yet.
+  const latestTurnRows = hasUnpersistedOverlayUser ? EMPTY : getLatestPersistedTurnRows(server);
+  const latestTurnTools = collectServerToolCalls(latestTurnRows);
+  const claimedServerToolRowIds = new Set<string>();
+  const serverSettledToolIds = new Set<string>();
+  for (const row of server) {
+    if (row.kind === 'tool_use' && row.toolId && row.toolResult !== undefined) {
+      serverSettledToolIds.add(row.toolId);
+    } else if (row.kind === 'tool_result' && row.toolId) {
+      serverSettledToolIds.add(row.toolId);
+    }
+  }
+
+  const serverRowsSupersededByRealtime = new Set<string>();
+  const providerRowCache = new Map<string, ReturnType<typeof reconcileProviderRowText>>();
+  const unkeyedVerdicts = new Map<string, ReturnType<typeof reconcileTailAppendUnkeyedStream>>();
+  const reconcileKeyed = (row: NormalizedMessage) => {
+    const cached = providerRowCache.get(row.id);
+    if (cached) return cached;
+    const result = reconcileProviderRowText(row, server);
+    providerRowCache.set(row.id, result);
+    return result;
+  };
+
+  for (const row of liveRows) {
+    if (isUnkeyedStreamRow(row)) {
+      const verdict = reconcileTailAppendUnkeyedStream(row, latestTurnRows);
+      unkeyedVerdicts.set(row.id, verdict);
+      if (verdict.verdict === 'supersede') {
+        serverRowsSupersededByRealtime.add(verdict.serverMessageId);
+      }
+      continue;
+    }
+    if (row.providerRowKey && isTopLevelAssistantTextRow(row)) {
+      const verdict = reconcileKeyed(row);
+      if (verdict.winner === 'realtime' && verdict.serverMessageId) {
+        serverRowsSupersededByRealtime.add(verdict.serverMessageId);
+      }
+    }
+  }
+
+  // Determine whether the optimistic prompt at the start of this overlay
+  // already has a persisted counterpart after `baseServerRowId`.
+  let hasPersistedUserAfterBase = false;
+  if (overlay.baseServerRowId === null) {
+    hasPersistedUserAfterBase = server.some(isTopLevelUserRow);
+  } else if (typeof overlay.baseServerRowId === 'string') {
+    const baseIdx = server.findIndex((row) => row.id === overlay.baseServerRowId);
+    if (baseIdx >= 0) {
+      hasPersistedUserAfterBase = server.slice(baseIdx + 1).some(isTopLevelUserRow);
+    }
+  }
+
+  const extra = liveRows.filter((row) => {
+    if (serverIds.has(row.id)) {
       return false;
     }
-    if (message.kind === 'thinking' && isThinkingRowEchoOnServer(message, server)) {
+    if (isOptimisticPromptRow(row) && hasPersistedUserAfterBase) {
       return false;
     }
-    // History already owns a streamed segment its proven turn holds in full.
-    // The prune drops the row itself when history is applied; until then — a
-    // segment a subscribe replay rebuilt after the last refresh, or a
-    // `stream_end` that landed late in the same replay — it stays out of the
-    // view, or the reply rendered twice for as long as the engine stayed silent.
-    if (unkeyedStreamVerdicts.get(message.id)?.verdict === 'retire') {
+    if (row.kind === 'thinking' && isThinkingRowEchoOnServer(row, server)) {
       return false;
     }
-    if (
-      (message.kind === 'text' && message.role === 'assistant')
-      || message.kind === 'stream_delta'
-    ) {
-      if (reconcileRealtimeProviderRow(message).winner === 'server') {
+    if (unkeyedVerdicts.get(row.id)?.verdict === 'retire') {
+      return false;
+    }
+    if (row.kind === 'tool_use' && row.toolId) {
+      if (claimExactServerToolCall(row, allServerTools, claimedServerToolRowIds)) {
+        return false;
+      }
+      if (claimMatchingServerToolCall(row, latestTurnTools, claimedServerToolRowIds)) {
+        return false;
+      }
+    }
+    if (row.kind === 'tool_result' && row.toolId && serverSettledToolIds.has(row.toolId)) {
+      return false;
+    }
+    if (row.providerRowKey && isTopLevelAssistantTextRow(row)) {
+      if (reconcileKeyed(row).winner === 'server') {
         return false;
       }
     }
     return true;
   });
 
-  const prunedServer = server.filter((message) => !serverRowsSupersededByRealtime.has(message.id));
+  const prunedServer = serverRowsSupersededByRealtime.size > 0
+    ? server.filter((row) => !serverRowsSupersededByRealtime.has(row.id))
+    : server;
 
   if (extra.length === 0) {
     return prunedServer;
   }
-
-  // Interleave the two sources without reordering either one. Placement
-  // follows each live row's causal anchor where one exists; the clocks only
-  // place rows no anchor covers.
-  return stableMergeMessageSources(
-    prunedServer,
-    extra,
-    resolveRealtimeFloors(
-      prunedServer,
-      realtime,
-      slot.retiredOptimisticUserAnchors,
-      arrivalAnchors,
-    ),
-  );
+  return [...prunedServer, ...extra];
 }
 
-/**
- * Stamps every realtime row that does not have one yet with the transcript
- * tail as it stands right now.
- *
- * This runs on the same pass that rebuilds the merged view, which happens
- * after every slot mutation, so a row is stamped on the recompute triggered by
- * its own arrival. An existing stamp is never revised — the point is what the
- * transcript held *then*, not now.
- */
-function recordRealtimeArrivalAnchors(slot: SessionSlot): void {
-  const anchors = slot.realtimeArrivalAnchors;
-  const serverTailId = slot.serverMessages.length > 0
-    ? slot.serverMessages[slot.serverMessages.length - 1].id
-    : '';
+function computeMerged(slot: SessionSlot): NormalizedMessage[] {
+  const { serverMessages, liveOverlay, ephemeralNotices, hasMore } = slot;
+  let core: NormalizedMessage[];
 
-  for (const message of slot.realtimeMessages) {
-    if (!anchors.has(message.id)) {
-      anchors.set(message.id, serverTailId);
+  if (!liveOverlay || liveOverlay.rows.length === 0) {
+    core = serverMessages;
+  } else {
+    const cut = resolveFullTurnCut(serverMessages, liveOverlay, hasMore);
+    if (cut.mode === 'full_turn') {
+      let prefixEnd = cut.cutIdx + 1;
+      let overlayStart = 0;
+
+      // Seamless user-row handoff: once the server persists this turn's opening
+      // user prompt at `cutIdx + 1`, let it take over immediately so the user
+      // bubble gains its real id, attachment URLs and `transcriptAnchorId`,
+      // while all assistant/tool output remains exclusively owned by the overlay.
+      // For a mid-run observer / F5-refreshed tab whose overlay contains no
+      // opening user row (most engines do not echo prompts over WS), keep the
+      // persisted prompt visible in the prefix instead of hiding it mid-turn.
+      const firstOverlayRow = liveOverlay.rows[0];
+      const nextServerRow = serverMessages[prefixEnd];
+      if (nextServerRow && isTopLevelUserRow(nextServerRow)) {
+        if (
+          firstOverlayRow
+          && isTopLevelUserRow(firstOverlayRow)
+          && (isOptimisticPromptRow(firstOverlayRow) || firstOverlayRow.id === nextServerRow.id)
+        ) {
+          prefixEnd += 1;
+          overlayStart = 1;
+        } else if (!firstOverlayRow || !isTopLevelUserRow(firstOverlayRow)) {
+          prefixEnd += 1;
+        }
+      }
+
+      const prefix = prefixEnd === 0 ? EMPTY : serverMessages.slice(0, prefixEnd);
+      const overlayTail = overlayStart === 0 ? liveOverlay.rows : liveOverlay.rows.slice(overlayStart);
+
+      if (prefix.length === 0) {
+        core = overlayTail;
+      } else if (overlayTail.length === 0) {
+        core = prefix;
+      } else {
+        core = [...prefix, ...overlayTail];
+      }
+    } else {
+      core = mergeTailAppend(serverMessages, liveOverlay);
     }
   }
 
-  // Rows retired by a prune or a replacement leave their stamps behind; drop
-  // them so a long-lived session's map stays proportional to its live rows.
-  if (
-    anchors.size > slot.realtimeMessages.length
-    || slot.retiredOptimisticUserAnchors.size > slot.realtimeMessages.length
-    || slot.provenOptimisticUserAnchors.size > slot.realtimeMessages.length
-  ) {
-    const liveIds = new Set(slot.realtimeMessages.map((message) => message.id));
-    for (const id of anchors.keys()) {
-      if (!liveIds.has(id)) {
-        anchors.delete(id);
-      }
-    }
-    for (const id of slot.retiredOptimisticUserAnchors.keys()) {
-      if (!liveIds.has(id)) {
-        slot.retiredOptimisticUserAnchors.delete(id);
-      }
-    }
-    for (const id of slot.provenOptimisticUserAnchors) {
-      if (!liveIds.has(id)) {
-        slot.provenOptimisticUserAnchors.delete(id);
-      }
-    }
+  if (ephemeralNotices.length === 0) {
+    return core;
   }
+  return core.length === 0 ? ephemeralNotices : [...core, ...ephemeralNotices];
+}
+
+function sameRowReferences(left: NormalizedMessage[], right: NormalizedMessage[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    if (!Object.is(left[i], right[i])) return false;
+  }
+  return true;
 }
 
 /**
- * Recompute slot.merged only when the input arrays have actually changed
- * (by reference). Returns true if merged was recomputed.
+ * Recompute slot.merged only when its zone inputs changed. Returns true when
+ * the merged array identity actually changed (avoiding redundant renders when
+ * a mid-turn server refresh only appended rows hidden behind a `full_turn`
+ * overlay).
  */
 function recomputeMergedIfNeeded(slot: SessionSlot): boolean {
-  if (slot.serverMessages === slot._lastServerRef && slot.realtimeMessages === slot._lastRealtimeRef) {
+  const overlayRowsRef = slot.liveOverlay?.rows ?? null;
+  if (
+    slot.serverMessages === slot._lastServerRef
+    && slot.liveOverlay === slot._lastOverlayRef
+    && overlayRowsRef === slot._lastOverlayRowsRef
+    && slot.ephemeralNotices === slot._lastEphemeralRef
+    && slot.hasMore === slot._lastHasMore
+  ) {
     return false;
   }
   slot._lastServerRef = slot.serverMessages;
-  slot._lastRealtimeRef = slot.realtimeMessages;
-  recordRealtimeArrivalAnchors(slot);
-  slot.merged = computeMerged(
-    slot.serverMessages,
-    slot.realtimeMessages,
-    slot.realtimeArrivalAnchors,
-    slot,
-  );
+  slot._lastOverlayRef = slot.liveOverlay;
+  slot._lastOverlayRowsRef = overlayRowsRef;
+  slot._lastEphemeralRef = slot.ephemeralNotices;
+  slot._lastHasMore = slot.hasMore;
+
+  const nextMerged = computeMerged(slot);
+  if (sameRowReferences(slot.merged, nextMerged)) {
+    return false;
+  }
+  slot.merged = nextMerged;
   return true;
 }
 
@@ -967,12 +976,6 @@ function olderPagePrecedesCachedHistory(
 
 // ─── The store ───────────────────────────────────────────────────────────────
 
-/**
- * What one server event kind means to the timeline. This table is the single
- * authority on realtime protocol routing — the flush gate, the persistence
- * decision and the state action all come from here, so adding a kind is one
- * row instead of a sweep across handler tables.
- */
 const SERVER_EVENT_ROUTES: Record<string, { flushesStream: boolean; action: ServerEventAction }> = {
   // Provider timeline rows.
   text: { flushesStream: true, action: 'append' },
@@ -1006,11 +1009,6 @@ const SERVER_EVENT_ROUTES: Record<string, { flushesStream: boolean; action: Serv
   scheduled_messages_changed: { flushesStream: false, action: 'none' },
 };
 
-/**
- * Unknown kinds flush and append like any content row: the timeline stays a
- * lossless record of frames it does not yet understand, exactly as it did
- * before this table existed.
- */
 const UNKNOWN_EVENT_ROUTE: { flushesStream: boolean; action: ServerEventAction } = {
   flushesStream: true,
   action: 'append',
@@ -1032,12 +1030,6 @@ type ServerEventAction =
   | 'permissionCancelled'
   | 'none';
 
-/**
- * The side effects one frame requires from the handler, extracted by
- * `applyServerEvent`. The store owns what a frame *means*; the handler owns
- * how the app *reacts* (sounds, permission lists, refreshes) — this union is
- * the seam between the two.
- */
 export type ServerEventDirective =
   | { effect: 'replay_request'; sessionId: string }
   | { effect: 'recover_stream'; sessionId: string; recoveryId: number }
@@ -1100,25 +1092,16 @@ export class SessionTimelineStore {
   private readonly fetchPage: SessionPageFetcher;
   private readonly notifyListener: (sessionId: string) => void;
 
-  // Per-session stream-segment buffers with their 100ms throttle timers, and
-  // the per-session reconnect resume seq. Timeline state, store-owned.
   private readonly streamTimers = new Map<string, number>();
-  /** Retains the open text segment's body and cross-transport identity until it is finalized. */
   private readonly accumulatedStreams = new Map<string, {
     content: string;
     provider: LLMProvider;
     providerRowKey?: string;
   }>();
   private readonly resumeSeqs = new Map<string, number>();
-  // The transport ledger separates server watermarks from successfully applied events.
+  private readonly subscribeSentAt = new Map<string, number>();
   private readonly eventReplay = new SessionEventReplay();
-  // Observer notifications wait until the event's state and cursor commit.
   private stagedNotifications: Set<string> | null = null;
-  /**
-   * The replay each session is still receiving after its `chat_subscribed`
-   * ack: the watermark its last frame carries, and the timer that gives up on
-   * a tail that never comes.
-   */
   private readonly replayBacklogs = new Map<string, { untilSeq: number; timer: ReturnType<typeof setTimeout> }>();
 
   constructor(options: SessionTimelineStoreOptions = {}) {
@@ -1128,7 +1111,6 @@ export class SessionTimelineStore {
 
   private notify(sessionId: string): void {
     if (this.replayBacklogs.has(sessionId)) {
-      // The backlog's last frame renders everything at once.
       return;
     }
     if (this.stagedNotifications) {
@@ -1156,19 +1138,488 @@ export class SessionTimelineStore {
   }
 
   /**
+   * Marks a freshly created session (from `POST /api/providers/sessions`) as
+   * confirmed empty so its first turn safely claims `baseServerRowId: null`
+   * without waiting for a redundant history fetch.
+   */
+  markEmptySession(sessionId: string): void {
+    const slot = this.getSlot(sessionId);
+    if (slot.serverMessages.length === 0) {
+      slot.confirmedEmpty = true;
+    }
+  }
+
+  /**
+   * Returns the last persisted row id for `sessionId` (`null` for a confirmed
+   * empty session, `undefined` when history is still loading or a previous
+   * overlay has not yet settled), used to stamp `turnBaseRowId` on `chat.send`.
+   */
+  getServerTailId(sessionId: string): string | null | undefined {
+    const slot = this.slots.get(sessionId);
+    if (!slot) {
+      return undefined;
+    }
+    if (slot.liveOverlay !== null) {
+      return undefined;
+    }
+    if (slot.serverMessages.length > 0) {
+      return slot.serverMessages[slot.serverMessages.length - 1].id;
+    }
+    if (slot.confirmedEmpty || slot.fetchedAt > 0) {
+      return null;
+    }
+    return undefined;
+  }
+
+  /**
+   * Returns the last surviving persisted row id before `anchorId` for
+   * `chat.edit-send` (`null` when editing the first message, `undefined` when
+   * `anchorId` is not in the loaded window).
+   */
+  getServerRowIdBeforeAnchor(sessionId: string, anchorId: string): string | null | undefined {
+    const slot = this.slots.get(sessionId);
+    if (!slot) return undefined;
+    const cutIndex = slot.serverMessages.findIndex((row) => row.transcriptAnchorId === anchorId);
+    if (cutIndex < 0) return undefined;
+    return cutIndex === 0 ? null : slot.serverMessages[cutIndex - 1].id;
+  }
+
+  /** Whether this session holds a settling overlay waiting for history catch-up. */
+  needsSettle(sessionId: string): boolean {
+    const overlay = this.slots.get(sessionId)?.liveOverlay;
+    return Boolean(overlay && (overlay.phase === 'settling' || (overlay.isBackgroundReport && !this.hasPendingBackgroundWork(sessionId))));
+  }
+
+  /** Reports whether the last `fetchFromServer` left a settling overlay awaiting a retry. */
+  getPendingSettleRetry(sessionId: string): { needsRetry: boolean; attempts: number } {
+    const slot = this.slots.get(sessionId);
+    if (!slot?.lastSettleNeedsRetry || !slot.liveOverlay) {
+      return { needsRetry: false, attempts: 0 };
+    }
+    return { needsRetry: true, attempts: slot.liveOverlay.settleAttempts };
+  }
+
+  private clearStreamBuffers(sessionId: string): void {
+    const timer = this.streamTimers.get(sessionId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.streamTimers.delete(sessionId);
+    }
+    this.accumulatedStreams.delete(sessionId);
+  }
+
+  private clearLiveOverlay(sessionId: string, slot: SessionSlot): void {
+    this.clearStreamBuffers(sessionId);
+    slot.liveOverlay = null;
+    slot.lastSettleNeedsRetry = false;
+  }
+
+  private createLiveOverlay(
+    slot: SessionSlot,
+    opts: {
+      ownership: LiveTurnOwnership;
+      baseServerRowId: string | null | undefined;
+      isBackgroundReport: boolean;
+      rows?: NormalizedMessage[];
+      runId?: string;
+    },
+  ): LiveTurnOverlay {
+    const ownership: LiveTurnOwnership =
+      opts.ownership === 'full_turn' && opts.baseServerRowId === undefined
+        ? 'tail_append'
+        : opts.ownership;
+    return {
+      rows: opts.rows ?? EMPTY,
+      ownership,
+      baseServerRowId: opts.baseServerRowId,
+      hadServerHistoryAtStart: slot.serverMessages.length > 0,
+      phase: 'running',
+      settleAttempts: 0,
+      isBackgroundReport: opts.isBackgroundReport,
+      streamingPlaceholderId: null,
+      ...(opts.runId ? { runId: opts.runId } : {}),
+      startedAt: Date.now(),
+    };
+  }
+
+  /**
+   * Ensures `slot.liveOverlay` exists for an incoming live engine frame.
+   * Uses `activeRunContext` from `chat_subscribed` when available so a mid-run
+   * observer tab with complete replay claims `full_turn` ownership cleanly.
+   */
+  private ensureLiveOverlayForEngineFrame(sessionId: string, slot: SessionSlot): LiveTurnOverlay {
+    if (slot.liveOverlay) {
+      if (slot.liveOverlay.phase === 'settling') {
+        // A spontaneous background report or a new detached turn arrived before
+        // the previous turn settled. Try settling the finished turn first; if
+        // history has not caught up yet, continue the same unpersisted window
+        // back in `running` phase so nothing flashes away or duplicates.
+        this.trySettleLiveOverlay(sessionId, slot, false);
+        if (slot.liveOverlay) {
+          slot.liveOverlay = {
+            ...slot.liveOverlay,
+            phase: 'running',
+            completeOutcome: undefined,
+            settleAttempts: 0,
+            isBackgroundReport: !slot.serverReportedProcessing && this.hasPendingBackgroundWork(sessionId),
+          };
+          return slot.liveOverlay;
+        }
+      } else {
+        return slot.liveOverlay;
+      }
+    }
+
+    const ctx = slot.activeRunContext;
+    if (ctx && ctx.replayCompleteForCurrentRun && ctx.baseRowId !== undefined) {
+      slot.liveOverlay = this.createLiveOverlay(slot, {
+        ownership: 'full_turn',
+        baseServerRowId: ctx.baseRowId,
+        isBackgroundReport: false,
+        runId: ctx.runId,
+      });
+      return slot.liveOverlay;
+    }
+
+    const isBackgroundReport = !slot.serverReportedProcessing && this.hasPendingBackgroundWork(sessionId);
+    const serverTailId = slot.serverMessages.length > 0
+      ? slot.serverMessages[slot.serverMessages.length - 1].id
+      : undefined;
+    slot.liveOverlay = this.createLiveOverlay(slot, {
+      ownership: 'tail_append',
+      baseServerRowId: serverTailId,
+      isBackgroundReport,
+      runId: ctx?.runId,
+    });
+    return slot.liveOverlay;
+  }
+
+  private commitOverlayRows(slot: SessionSlot, overlay: LiveTurnOverlay, rows: NormalizedMessage[]): void {
+    const bounded = rows.length > MAX_LIVE_OVERLAY_ROWS ? rows.slice(-MAX_LIVE_OVERLAY_ROWS) : rows;
+    slot.liveOverlay = {
+      ...overlay,
+      rows: bounded,
+    };
+  }
+
+  /**
+   * Starts (or joins) an interactive turn with a local optimistic user message.
+   * Consumer: `useChatSessionState.addMessage` for user prompts and
+   * `appendRealtime` when given a `local_*` user prompt row.
+   */
+  beginOptimisticTurn(
+    sessionId: string,
+    msg: NormalizedMessage,
+    options: { anchorUnknown?: boolean } = {},
+  ): void {
+    if (typeof msg.id !== 'string' || msg.id.length === 0) {
+      return;
+    }
+    const slot = this.getSlot(sessionId);
+    const message: NormalizedMessage = msg.sessionId === sessionId ? msg : { ...msg, sessionId };
+    slot.serverReportedProcessing = true;
+
+    // If a previous turn is still settling — or even still `running` after a
+    // missed `complete` while the server already persisted that turn — try to
+    // hand it off cleanly before opening the next turn's overlay.
+    if (slot.liveOverlay) {
+      if (slot.liveOverlay.phase === 'settling') {
+        this.trySettleLiveOverlay(sessionId, slot, false);
+      } else if (!slot.liveOverlay.isBackgroundReport && slot.liveOverlay.rows.some(isTopLevelUserRow)) {
+        const prior = resolveServerTurnRows(slot.serverMessages, slot.liveOverlay, slot.hasMore);
+        if (isSuccessfulTurnPersisted(slot.liveOverlay, prior.rows, prior.anchorScrolledOut)) {
+          this.clearLiveOverlay(sessionId, slot);
+        }
+      }
+    }
+
+    if (!slot.liveOverlay) {
+      const historyLoading = slot.status === 'loading' && slot.fetchedAt === 0 && !slot.confirmedEmpty;
+      const baseServerRowId = slot.serverMessages.length > 0
+        ? slot.serverMessages[slot.serverMessages.length - 1].id
+        : (options.anchorUnknown || historyLoading ? undefined : null);
+      slot.liveOverlay = this.createLiveOverlay(slot, {
+        ownership: baseServerRowId === undefined ? 'tail_append' : 'full_turn',
+        baseServerRowId,
+        isBackgroundReport: false,
+        rows: [message],
+      });
+    } else if (slot.liveOverlay.phase === 'settling') {
+      // Back-to-back send while the prior turn has not landed on disk yet:
+      // keep the same baseServerRowId and extend the overlay continuously so
+      // both turns remain visible without flashing or duplicating until the
+      // newer turn settles.
+      slot.liveOverlay = {
+        ...slot.liveOverlay,
+        phase: 'running',
+        completeOutcome: undefined,
+        settleAttempts: 0,
+        isBackgroundReport: false,
+        startedAt: Date.now(),
+        rows: [...slot.liveOverlay.rows, message],
+      };
+    } else if (slot.liveOverlay.isBackgroundReport) {
+      // User sent a new foreground turn while a background report overlay was
+      // active (e.g. Claude held process). Keep both in order without dropping
+      // the report rows.
+      slot.liveOverlay = {
+        ...slot.liveOverlay,
+        isBackgroundReport: false,
+        startedAt: Date.now(),
+        rows: [...slot.liveOverlay.rows, message],
+      };
+    } else {
+      // Queued message echo (`queued_message_dispatched`) may arrive slightly
+      // after the first live frames of the run. Prepend if no user prompt is
+      // present yet and never overwrite `baseServerRowId`.
+      const hasUserRow = slot.liveOverlay.rows.some(isTopLevelUserRow);
+      if (!hasUserRow) {
+        slot.liveOverlay = {
+          ...slot.liveOverlay,
+          rows: [message, ...slot.liveOverlay.rows],
+        };
+      } else if (!slot.liveOverlay.rows.some((row) => row.id === message.id)) {
+        slot.liveOverlay = {
+          ...slot.liveOverlay,
+          rows: [...slot.liveOverlay.rows, message],
+        };
+      }
+    }
+
+    slot.lastSettleNeedsRetry = false;
+    recomputeMergedIfNeeded(slot);
+    this.notify(sessionId);
+  }
+
+  /**
+   * Appends (or replaces by id) a never-persisted local notice/error in Zone 3.
+   * Never creates a `liveOverlay` and never participates in turn handoff.
+   */
+  appendEphemeralNotice(sessionId: string, msg: NormalizedMessage): void {
+    if (typeof msg.id !== 'string' || msg.id.length === 0) {
+      return;
+    }
+    const slot = this.getSlot(sessionId);
+    const message: NormalizedMessage = msg.sessionId === sessionId ? msg : { ...msg, sessionId };
+    const existingIdx = slot.ephemeralNotices.findIndex((row) => row.id === message.id);
+    let next: NormalizedMessage[];
+    if (existingIdx >= 0) {
+      next = [...slot.ephemeralNotices];
+      next[existingIdx] = message;
+    } else {
+      next = [...slot.ephemeralNotices, message];
+      if (next.length > MAX_EPHEMERAL_NOTICES) {
+        next = next.slice(-MAX_EPHEMERAL_NOTICES);
+      }
+    }
+    slot.ephemeralNotices = next;
+    recomputeMergedIfNeeded(slot);
+    this.notify(sessionId);
+  }
+
+  /** Removes one Zone 3 ephemeral notice by id. */
+  clearEphemeralNotice(sessionId: string, id: string): void {
+    const slot = this.slots.get(sessionId);
+    if (!slot || !slot.ephemeralNotices.some((row) => row.id === id)) {
+      return;
+    }
+    const next = slot.ephemeralNotices.filter((row) => row.id !== id);
+    slot.ephemeralNotices = next.length > 0 ? next : EMPTY;
+    recomputeMergedIfNeeded(slot);
+    this.notify(sessionId);
+  }
+
+  /**
+   * Attempts atomic turn handoff once `slot.serverMessages` has been updated.
+   * Returns whether the overlay changed/cleared and whether the caller should
+   * schedule a bounded retry refresh.
+   */
+  private trySettleLiveOverlay(
+    sessionId: string,
+    slot: SessionSlot,
+    fromServerRefresh: boolean,
+  ): { settled: boolean; needsRetry: boolean; attempts: number } {
+    const overlay = slot.liveOverlay;
+    if (!overlay) {
+      return { settled: false, needsRetry: false, attempts: 0 };
+    }
+
+    // Spontaneous background report (no `complete` frame): settle once
+    // background work finishes and history has been refreshed. If the report
+    // emitted top-level substantive output (e.g. Codex/Claude follow-up reply),
+    // verify disk catch-up with bounded retries so it never flashes away; if
+    // it only emitted subagent steps (`parentToolUseId`, e.g. ZCode resumed
+    // cards updating in place), settle immediately once refreshed.
+    if (overlay.isBackgroundReport && overlay.phase === 'running') {
+      if (this.hasPendingBackgroundWork(sessionId) || !fromServerRefresh) {
+        return { settled: false, needsRetry: false, attempts: overlay.settleAttempts };
+      }
+      const resolved = resolveServerTurnRows(slot.serverMessages, overlay, slot.hasMore);
+      const hasTopLevelOutput = overlay.rows.some(isSubstantiveOutputRow);
+      const ready = hasTopLevelOutput
+        ? isSuccessfulTurnPersisted(overlay, resolved.rows, resolved.anchorScrolledOut)
+        : !hasTruncatedPersistedLag(overlay.rows, resolved.rows);
+      if (!ready) {
+        if (overlay.settleAttempts < MAX_SETTLE_ATTEMPTS) {
+          slot.liveOverlay = { ...overlay, settleAttempts: overlay.settleAttempts + 1 };
+          slot.lastSettleNeedsRetry = true;
+          return { settled: false, needsRetry: true, attempts: slot.liveOverlay.settleAttempts };
+        }
+        slot.lastSettleNeedsRetry = false;
+        return { settled: false, needsRetry: false, attempts: overlay.settleAttempts };
+      }
+      this.clearLiveOverlay(sessionId, slot);
+      return { settled: true, needsRetry: false, attempts: 0 };
+    }
+
+    // Running foreground turn:
+    if (overlay.phase === 'running') {
+      // `full_turn` never drops rows piece-by-piece mid-run.
+      if (overlay.ownership === 'full_turn') {
+        return { settled: false, needsRetry: false, attempts: 0 };
+      }
+      // `tail_append` (degraded path): drop rows already owned by persisted
+      // history (exact id, exact/turn-scoped tool call, keyed complete row, or
+      // unkeyed ACP stream retired by the latest turn's final row) so memory
+      // stays bounded and any retired open stream drops its buffer cleanly.
+      if (fromServerRefresh && slot.serverMessages.length > 0) {
+        const serverIds = new Set(slot.serverMessages.map((row) => row.id));
+        const allServerTools = collectServerToolCalls(slot.serverMessages);
+        const hasUnpersistedOverlayUser = overlay.rows.some(
+          (row) => isTopLevelUserRow(row) && !serverIds.has(row.id),
+        );
+        const latestTurnRows = hasUnpersistedOverlayUser
+          ? EMPTY
+          : getLatestPersistedTurnRows(slot.serverMessages);
+        const latestTurnTools = collectServerToolCalls(latestTurnRows);
+        const claimedTools = new Set<string>();
+        const remaining = overlay.rows.filter((row) => {
+          if (serverIds.has(row.id)) return false;
+          if (row.kind === 'tool_use' && row.toolId) {
+            if (claimExactServerToolCall(row, allServerTools, claimedTools)) return false;
+            if (claimMatchingServerToolCall(row, latestTurnTools, claimedTools)) return false;
+          }
+          if (isUnkeyedStreamRow(row)) {
+            return reconcileTailAppendUnkeyedStream(row, latestTurnRows).verdict !== 'retire';
+          }
+          if (row.providerRowKey && !isOpenStreamRow(row) && isTopLevelAssistantTextRow(row)) {
+            return reconcileProviderRowText(row, slot.serverMessages).winner !== 'server';
+          }
+          return true;
+        });
+
+        const streamId = `__streaming_${sessionId}`;
+        if (
+          overlay.rows.some((row) => row.id === streamId)
+          && !remaining.some((row) => row.id === streamId)
+        ) {
+          this.clearStreamBuffers(sessionId);
+        }
+
+        const retainedToolIds = new Set(
+          remaining.filter((row) => row.kind === 'tool_use' && row.toolId).map((row) => row.toolId as string),
+        );
+        const pruned = remaining.filter((row) => (
+          isSyntheticFinalizedRow(row) ? Boolean(row.toolId && retainedToolIds.has(row.toolId)) : true
+        ));
+
+        if (pruned.length === 0) {
+          this.clearLiveOverlay(sessionId, slot);
+          return { settled: true, needsRetry: false, attempts: 0 };
+        }
+        if (pruned.length !== overlay.rows.length) {
+          const placeholderStillPresent = Boolean(
+            overlay.streamingPlaceholderId && pruned.some((row) => row.id === overlay.streamingPlaceholderId),
+          );
+          slot.liveOverlay = {
+            ...overlay,
+            rows: pruned,
+            streamingPlaceholderId: placeholderStillPresent ? overlay.streamingPlaceholderId : null,
+          };
+          return { settled: true, needsRetry: false, attempts: 0 };
+        }
+      }
+      return { settled: false, needsRetry: false, attempts: 0 };
+    }
+
+    // Settling turn (`complete` received):
+    const outcome = overlay.completeOutcome ?? { success: true, aborted: false };
+    const resolved = resolveServerTurnRows(slot.serverMessages, overlay, slot.hasMore);
+    const serverTurnRows = resolved.rows;
+
+    if (!outcome.success || outcome.aborted) {
+      if (serverTurnRows.length > 0 && !hasTruncatedPersistedLag(overlay.rows, serverTurnRows)) {
+        // Preserve unpersisted terminal error cards in Zone 3 so the user
+        // still sees why the run failed or aborted.
+        const serverHasError = serverTurnRows.some((row) => row.kind === 'error');
+        if (!serverHasError) {
+          const liveErrors = overlay.rows.filter((row) => !row.parentToolUseId && row.kind === 'error');
+          if (liveErrors.length > 0) {
+            const nextNotices = [...slot.ephemeralNotices];
+            for (const errRow of liveErrors) {
+              if (!nextNotices.some((n) => n.id === errRow.id)) {
+                nextNotices.push(errRow);
+              }
+            }
+            slot.ephemeralNotices = nextNotices.slice(-MAX_EPHEMERAL_NOTICES);
+          }
+        }
+        this.clearLiveOverlay(sessionId, slot);
+        return { settled: true, needsRetry: false, attempts: 0 };
+      }
+
+      if (fromServerRefresh) {
+        if (overlay.settleAttempts < MAX_SETTLE_ATTEMPTS) {
+          slot.liveOverlay = { ...overlay, settleAttempts: overlay.settleAttempts + 1 };
+          slot.lastSettleNeedsRetry = true;
+          return { settled: false, needsRetry: true, attempts: slot.liveOverlay.settleAttempts };
+        }
+        slot.lastSettleNeedsRetry = false;
+        // Retries exhausted with nothing persisted on disk: migrate error-only
+        // overlays into Zone 3 and clear; if a user prompt was shown with no
+        // disk record, retain the overlay until the next send or reload.
+        const hasUser = overlay.rows.some(isTopLevelUserRow);
+        const liveErrors = overlay.rows.filter((row) => !row.parentToolUseId && row.kind === 'error');
+        if (!hasUser && liveErrors.length > 0) {
+          const nextNotices = [...slot.ephemeralNotices];
+          for (const errRow of liveErrors) {
+            if (!nextNotices.some((n) => n.id === errRow.id)) {
+              nextNotices.push(errRow);
+            }
+          }
+          slot.ephemeralNotices = nextNotices.slice(-MAX_EPHEMERAL_NOTICES);
+          this.clearLiveOverlay(sessionId, slot);
+          return { settled: true, needsRetry: false, attempts: 0 };
+        }
+      }
+      return { settled: false, needsRetry: false, attempts: overlay.settleAttempts };
+    }
+
+    // Successful turn handoff:
+    if (isSuccessfulTurnPersisted(overlay, serverTurnRows, resolved.anchorScrolledOut)) {
+      this.clearLiveOverlay(sessionId, slot);
+      return { settled: true, needsRetry: false, attempts: 0 };
+    }
+
+    if (fromServerRefresh && overlay.settleAttempts < MAX_SETTLE_ATTEMPTS) {
+      slot.liveOverlay = { ...overlay, settleAttempts: overlay.settleAttempts + 1 };
+      slot.lastSettleNeedsRetry = true;
+      return { settled: false, needsRetry: true, attempts: slot.liveOverlay.settleAttempts };
+    }
+
+    slot.lastSettleNeedsRetry = false;
+    return { settled: false, needsRetry: false, attempts: overlay.settleAttempts };
+  }
+
+  /**
    * The one entry point for server frames. Applies the frame's timeline state
-   * — flush gate, upserts, appends, truncation, stream lifecycle, resume seq,
-   * in the order this module's contracts require — and returns the side
-   * effects the handler owes the rest of the app. The transport ledger orders
-   * sequenced frames and calls onDirective between buffered events. The return
-   * value is the first directive; production receivers must use onDirective.
+   * and returns the side effects the handler owes the rest of the app.
    */
   applyServerEvent(
     msg: ServerEvent,
     options: ApplyServerEventOptions = {},
   ): ServerEventDirective | null {
     const sid = readFrameSessionId(msg) || options.fallbackSessionId || null;
-    // A newer ack supersedes whatever backlog the previous one opened.
     if (sid && isChatSubscribedEvent(msg)) this.endReplayBacklog(sid);
     try {
       return this.receiveServerEvent(msg, options, sid);
@@ -1183,13 +1634,6 @@ export class SessionTimelineStore {
     }
   }
 
-  /**
-   * Opens the window of replayed frames a `chat_subscribed` ack announces. A
-   * fresh page on a long run receives the whole running turn, frame by frame,
-   * each in its own socket task, so a notify per frame was a transcript render
-   * per frame. The notify waits for the watermark instead. A stale ack opens
-   * nothing: history recovery owns that window.
-   */
   private beginReplayBacklog(sessionId: string, ack: ChatSubscribedEvent): void {
     if (!ack.isProcessing || ack.stale || this.getResumeSeq(sessionId) >= ack.lastSeq) {
       return;
@@ -1198,10 +1642,6 @@ export class SessionTimelineStore {
     this.replayBacklogs.set(sessionId, { untilSeq: ack.lastSeq, timer });
   }
 
-  /**
-   * Closes a backlog with one render for everything it applied. Only the
-   * notify was held back: the timeline itself stayed current frame by frame.
-   */
   private endReplayBacklog(sessionId: string): void {
     const backlog = this.replayBacklogs.get(sessionId);
     if (!backlog) return;
@@ -1239,7 +1679,11 @@ export class SessionTimelineStore {
     return first;
   }
 
-  private stageEventState(msg: ServerEvent, options: ApplyServerEventOptions, emit: (directive: ServerEventDirective | null) => void): () => void {
+  private stageEventState(
+    msg: ServerEvent,
+    options: ApplyServerEventOptions,
+    emit: (directive: ServerEventDirective | null) => void,
+  ): () => void {
     const previous = this.stagedNotifications;
     const notifications = new Set<string>();
     this.stagedNotifications = notifications;
@@ -1267,16 +1711,23 @@ export class SessionTimelineStore {
   setEventRecoveryError(sessionId: string, content: string | null, provider?: LLMProvider): void {
     const id = `__replay_recovery_error_${sessionId}`;
     if (content !== null) {
-      this.appendRealtime(sessionId, { id, sessionId, provider: this.slots.get(sessionId)?.realtimeMessages.at(-1)?.provider
-        ?? this.slots.get(sessionId)?.serverMessages.at(-1)?.provider ?? provider ?? 'claude',
-        timestamp: new Date().toISOString(), kind: 'error', content });
+      const slot = this.slots.get(sessionId);
+      const resolvedProvider =
+        slot?.liveOverlay?.rows.at(-1)?.provider
+        ?? slot?.serverMessages.at(-1)?.provider
+        ?? provider
+        ?? 'claude';
+      this.appendEphemeralNotice(sessionId, {
+        id,
+        sessionId,
+        provider: resolvedProvider,
+        timestamp: new Date().toISOString(),
+        kind: 'error',
+        content,
+      });
       return;
     }
-    const slot = this.slots.get(sessionId);
-    if (!slot || !slot.realtimeMessages.some(row => row.id === id)) return;
-    slot.realtimeMessages = slot.realtimeMessages.filter(row => row.id !== id);
-    recomputeMergedIfNeeded(slot);
-    this.notify(sessionId);
+    this.clearEphemeralNotice(sessionId, id);
   }
 
   /** A new socket must establish its epoch through a fresh subscription ack. */
@@ -1287,10 +1738,15 @@ export class SessionTimelineStore {
 
   /** Shared by initial subscription, reconnect and gap recovery. */
   getSubscriptionCursor(sessionId: string) {
+    this.subscribeSentAt.set(sessionId, Date.now());
     const streamEpoch = this.getStreamEpoch(sessionId);
     const lastSeq = this.getResumeSeq(sessionId);
-    return { sessionId, lastSeq, ...(streamEpoch ? { streamEpoch } : {}),
-      ...(!streamEpoch && lastSeq === 0 ? { replayScope: 'current_run' as const } : {}) };
+    return {
+      sessionId,
+      lastSeq,
+      ...(streamEpoch ? { streamEpoch } : {}),
+      ...(!streamEpoch && lastSeq === 0 ? { replayScope: 'current_run' as const } : {}),
+    };
   }
 
   /** Reconnect subscribes cached background conversations as well as the visible one. */
@@ -1299,14 +1755,21 @@ export class SessionTimelineStore {
   private closeTransportStream(sessionId: string): void {
     this.flushStream(sessionId);
     this.finalizeStreaming(sessionId);
-    // The closed segment remains visible, but a later epoch/recovery segment
-    // cannot claim it solely because it was the most recent placeholder.
     const slot = this.slots.get(sessionId);
-    if (slot) slot.streamingPlaceholderId = null;
-    this.accumulatedStreams.delete(sessionId);
-    const timer = this.streamTimers.get(sessionId);
-    if (timer !== undefined) clearTimeout(timer);
-    this.streamTimers.delete(sessionId);
+    if (slot?.liveOverlay) {
+      // A transport gap or epoch change means frames may have been missed, so
+      // this overlay can no longer claim exclusive `full_turn` ownership over
+      // the persisted transcript. Downgrade to `tail_append` until settle.
+      slot.liveOverlay = {
+        ...slot.liveOverlay,
+        ownership: 'tail_append',
+        streamingPlaceholderId: null,
+      };
+      if (recomputeMergedIfNeeded(slot)) {
+        this.notify(sessionId);
+      }
+    }
+    this.clearStreamBuffers(sessionId);
   }
 
   /** Restores an unreplayable gap from history before advancing its baseline. */
@@ -1319,10 +1782,12 @@ export class SessionTimelineStore {
       throw new Error(`History recovery failed for ${sessionId}`);
     }
     this.setEventRecoveryError(sessionId, null);
-    this.eventReplay.finishRecovery(sessionId, recoveryId,
+    this.eventReplay.finishRecovery(
+      sessionId,
+      recoveryId,
       (event) => this.stageEventState(event, options, (directive) => { if (directive) options.onDirective?.(directive); }),
-      () => options.onDirective?.({ effect: 'replay_request', sessionId }));
-    // The held frames were applied by recovery, not through applyServerEvent.
+      () => options.onDirective?.({ effect: 'replay_request', sessionId }),
+    );
     this.endReplayBacklog(sessionId);
   }
 
@@ -1330,31 +1795,14 @@ export class SessionTimelineStore {
     const sid = readFrameSessionId(msg) || options.fallbackSessionId || null;
     const provider = isNormalizedMessageEvent(msg) ? msg.provider ?? options.provider ?? 'claude' : options.provider ?? 'claude';
 
-    // Replay progress first — before any routing (order-sensitive contract).
     const frameSeq = readFrameSeq(msg);
     if (sid && frameSeq !== null && !('streamEpoch' in msg)) {
       this.noteSeq(sid, frameSeq);
     }
 
     const route = SERVER_EVENT_ROUTES[msg.kind] ?? UNKNOWN_EVENT_ROUTE;
-    // Everything the route table dispatches beyond the gateway's own frames is
-    // a provider message; narrowing once here is what lets those branches read
-    // message fields at all.
     const message = isNormalizedMessageEvent(msg) ? msg : null;
     if (sid && route.flushesStream && !isSubagentStep(message)) {
-      // Any content-bearing frame ends the current text segment: once the
-      // model moves from prose to a tool call or its next thinking block, the
-      // buffered text must finalize as its own message instead of absorbing
-      // whatever comes after it. zcode's engine never emits text-boundary
-      // events, so without this flush a whole turn's text landed in one
-      // streaming bubble.
-      //
-      // A subagent's step is not the parent model moving on: it is another
-      // agent's work, drawn inside its card, arriving on the same stream while
-      // the parent may still be writing. Every engine forwards those steps
-      // live, so letting them flush cut one reply into a fragment per step —
-      // and the reply's own row could adopt only the last fragment, leaving
-      // the rest beside it as a duplicate.
       this.flushStream(sid);
     }
 
@@ -1363,9 +1811,6 @@ export class SessionTimelineStore {
         return null;
 
       case 'truncate': {
-        // An already-sent message was replaced. Every client watching this
-        // session drops the superseded turns before the replacement streams
-        // in, so a second tab does not end up showing the question twice.
         if (sid && message && typeof message.anchorId === 'string') {
           this.truncateAt(sid, message.anchorId);
         }
@@ -1374,9 +1819,34 @@ export class SessionTimelineStore {
 
       case 'protocolError': {
         if (!sid || !isProtocolErrorEvent(msg)) return null;
-        // Surface the failure in the conversation — the run never started (or
-        // was rejected), so no `complete` follows.
-        this.appendRealtime(sid, {
+        // If an edit-send was rejected before truncation, drop the lone
+        // unaccepted replacement echo so it does not linger at the tail.
+        const slot = this.slots.get(sid);
+        if (slot) {
+          if (
+            msg.code !== 'NO_SUCH_TASK'
+            && msg.code !== 'TASK_ID_REQUIRED'
+            && msg.code !== 'TASK_STOP_FAILED'
+            && msg.code !== 'ABORT_FAILED'
+            && msg.code !== 'RUN_IN_PROGRESS'
+          ) {
+            slot.serverReportedProcessing = false;
+          }
+          if (
+            slot.liveOverlay
+            && slot.liveOverlay.rows.length === 1
+            && slot.liveOverlay.rows[0].replacesAnchorId
+            && (
+              msg.code === 'ANCHOR_NOT_FOUND'
+              || msg.code === 'ANCHOR_LOOKUP_FAILED'
+              || msg.code === 'EDIT_REWIND_FAILED'
+              || msg.code === 'EDIT_NOT_SUPPORTED'
+            )
+          ) {
+            this.clearLiveOverlay(sid, slot);
+          }
+        }
+        this.appendEphemeralNotice(sid, {
           id: `protocol_error_${Date.now()}`,
           sessionId: sid,
           timestamp: new Date().toISOString(),
@@ -1389,11 +1859,51 @@ export class SessionTimelineStore {
 
       case 'ack': {
         if (!sid || !isChatSubscribedEvent(msg)) return null;
-        // Only legacy connections merge the ack watermark into their cursor.
-        // The epoch ledger advances through applied events or history recovery.
         if (!('streamEpoch' in msg) && msg.lastSeq > 0) {
           this.noteSeq(sid, msg.lastSeq);
         }
+        const slot = this.getSlot(sid);
+        slot.serverReportedProcessing = msg.isProcessing;
+        if (msg.isProcessing) {
+          slot.activeRunContext = {
+            runId: msg.activeRunId,
+            baseRowId: msg.activeRunBaseRowId,
+            replayCompleteForCurrentRun: !msg.stale && msg.replayCompleteForCurrentRun === true,
+          };
+          // If a mid-run observer tab already has an overlay or received
+          // complete replay metadata, reconcile ownership now.
+          if (slot.liveOverlay && msg.stale) {
+            slot.liveOverlay = { ...slot.liveOverlay, ownership: 'tail_append' };
+            recomputeMergedIfNeeded(slot);
+            this.notify(sid);
+          }
+        } else {
+          slot.activeRunContext = null;
+          // If this tab still held a running overlay from before a disconnect
+          // and the server says the run is already idle, transition it to
+          // `settling` so the refresh that follows can hand off cleanly. Guard
+          // against a racing idle ack emitted for a subscribe sent *before* a
+          // brand-new turn started locally.
+          const sentAt = this.subscribeSentAt.get(sid);
+          const ackDescribesOverlay =
+            sentAt === undefined
+            || msg.stale
+            || (slot.liveOverlay !== null && slot.liveOverlay.startedAt <= sentAt);
+          if (
+            ackDescribesOverlay
+            && slot.liveOverlay
+            && slot.liveOverlay.phase === 'running'
+            && !slot.liveOverlay.isBackgroundReport
+          ) {
+            slot.liveOverlay = {
+              ...slot.liveOverlay,
+              phase: 'settling',
+              completeOutcome: { success: true, aborted: false },
+              settleAttempts: 0,
+            };
+          }
+        }
+
         const ackBgTasks = Array.isArray(msg.backgroundTasks) ? msg.backgroundTasks : undefined;
         if (ackBgTasks) {
           this.setBackgroundState(sid, ackBgTasks, msg.backgroundWorkPending, msg.backgroundCanInterrupt, msg.backgroundWorkQueuesInput);
@@ -1419,9 +1929,6 @@ export class SessionTimelineStore {
 
       case 'streamEnd': {
         if (!sid) return null;
-        // Flushes the buffered text (finalizing its row when any existed),
-        // then closes the synthetic streaming row even when nothing was
-        // buffered — finalizeStreaming is a no-op when none exists.
         this.flushStream(sid);
         this.finalizeStreaming(sid);
         return null;
@@ -1440,21 +1947,30 @@ export class SessionTimelineStore {
       }
 
       case 'complete': {
-        // Terminal state: settle tool cards whose result frame never arrived,
-        // so a lost frame cannot leave a card running forever.
+        const success = message?.success !== false;
+        const aborted = message?.aborted === true;
         if (sid) {
           this.finalizeRunningTools(sid);
-          // The run is the deadline for rows that never got an engine id. The
-          // refresh that follows this event is the last chance for a
-          // persisted copy to show up; after it, anything still unmatched is
-          // retired rather than left duplicating the transcript forever.
-          this.getSlot(sid).runEnded = true;
+          const slot = this.getSlot(sid);
+          slot.serverReportedProcessing = false;
+          slot.activeRunContext = null;
+          if (slot.liveOverlay) {
+            slot.liveOverlay = {
+              ...slot.liveOverlay,
+              phase: 'settling',
+              completeOutcome: { success, aborted },
+              settleAttempts: 0,
+              isBackgroundReport: false,
+            };
+            recomputeMergedIfNeeded(slot);
+            this.notify(sid);
+          }
         }
         return {
           effect: 'complete',
           sessionId: sid,
-          success: message?.success !== false,
-          aborted: message?.aborted === true,
+          success,
+          aborted,
         };
       }
 
@@ -1470,8 +1986,6 @@ export class SessionTimelineStore {
           canInterrupt: message?.canInterrupt !== false,
           tokenBudget: message?.tokenBudget,
           backgroundTasks: statusBgTasks,
-          // What the engine is doing with the round, so the caller can tell
-          // "waiting for the engine" from "the engine is working on it".
           activityState: message?.activityState,
         };
       }
@@ -1535,13 +2049,7 @@ export class SessionTimelineStore {
         slot.offset = (requestOptions.offset ?? 0) + data.messages.length;
         slot.fetchedAt = Date.now();
         slot.status = 'idle';
-        const realtimeBeforePrune = slot.realtimeMessages;
-        slot.realtimeMessages = pruneRealtimeSupersededByServer(
-          slot.serverMessages,
-          slot.realtimeMessages,
-          slot,
-        );
-        this.discardStreamBufferIfPruned(sessionId, realtimeBeforePrune, slot.realtimeMessages);
+        this.trySettleLiveOverlay(sessionId, slot, true);
         recomputeMergedIfNeeded(slot);
         if (data.tokenUsage !== undefined) {
           slot.tokenUsage = data.tokenUsage;
@@ -1559,9 +2067,7 @@ export class SessionTimelineStore {
   }
 
   /**
-   * Load one older page and prepend it to the server view. A tail-relative
-   * offset can shift while the transcript is still growing, so one bounded
-   * latest-page reconciliation realigns the cache before the single retry.
+   * Load one older page and prepend it to the server view.
    */
   async fetchMore(
     sessionId: string,
@@ -1632,8 +2138,7 @@ export class SessionTimelineStore {
 
   /**
    * Refreshes only the persisted tail and stitches it onto the contiguous
-   * cached suffix. Large turns request a small offset bridge rather than the
-   * whole transcript, and the final state is applied atomically.
+   * cached suffix, then attempts atomic handoff for any settling overlay.
    */
   async refreshLatestFromServer(
     sessionId: string,
@@ -1656,16 +2161,18 @@ export class SessionTimelineStore {
         return { slot, ...result };
       } catch (error) {
         console.error(`[SessionStore] latest refresh failed for ${sessionId}:`, error);
-        return { slot, applied: false, changed: false, deferred: false };
+        return {
+          slot,
+          applied: false,
+          changed: false,
+          deferred: false,
+          needsSettleRetry: false,
+          settleAttempts: slot.liveOverlay?.settleAttempts ?? 0,
+        };
       }
     });
   }
 
-  /**
-   * The bounded tail reconciliation behind `refreshLatestFromServer`. Every
-   * request is finite; Claude/Codex bridge discovery may use more than one
-   * bounded chunk because their response `total` omits paginated tool results.
-   */
   private async refreshLatestSlotFromServer(
     sessionId: string,
     slot: SessionSlot,
@@ -1673,7 +2180,13 @@ export class SessionTimelineStore {
     canRequest: CanRequestHistory = () => true,
   ): Promise<LatestHistoryRefreshResult> {
     if (!canRequest()) {
-      return { applied: false, changed: false, deferred: true };
+      return {
+        applied: false,
+        changed: false,
+        deferred: true,
+        needsSettleRetry: false,
+        settleAttempts: slot.liveOverlay?.settleAttempts ?? 0,
+      };
     }
 
     const previousServerMessages = slot.serverMessages;
@@ -1687,8 +2200,6 @@ export class SessionTimelineStore {
     let nextServerMessages: NormalizedMessage[] | null = null;
     let nextHasMore = previousHasMore;
 
-    // A page with no older rows is the complete authoritative transcript. This
-    // also removes cached rows after a provider-side truncation.
     if (!latestPage.hasMore) {
       nextServerMessages = latestPage.messages;
       nextHasMore = false;
@@ -1715,13 +2226,25 @@ export class SessionTimelineStore {
         );
         if (!bridgeRequest) break;
         if (!canRequest()) {
-          return { applied: false, changed: false, deferred: true };
+          return {
+            applied: false,
+            changed: false,
+            deferred: true,
+            needsSettleRetry: false,
+            settleAttempts: slot.liveOverlay?.settleAttempts ?? 0,
+          };
         }
 
         const bridgePage = await this.fetchPage(sessionId, bridgeRequest);
         if (bridgePage.total !== latestPage.total) {
           console.warn(`[SessionStore] History changed while bridging ${sessionId}; retaining cached suffix.`);
-          return { applied: false, changed: false, deferred: false };
+          return {
+            applied: false,
+            changed: false,
+            deferred: false,
+            needsSettleRetry: false,
+            settleAttempts: slot.liveOverlay?.settleAttempts ?? 0,
+          };
         }
         if (bridgePage.messages.length === 0) break;
 
@@ -1731,7 +2254,13 @@ export class SessionTimelineStore {
           || !olderPagePrecedesCachedHistory(bridgePage.messages, fetchedWindow)
         ) {
           console.warn(`[SessionStore] History shifted while bridging ${sessionId}; retaining cached suffix.`);
-          return { applied: false, changed: false, deferred: false };
+          return {
+            applied: false,
+            changed: false,
+            deferred: false,
+            needsSettleRetry: false,
+            settleAttempts: slot.liveOverlay?.settleAttempts ?? 0,
+          };
         }
 
         fetchedWindow = bridgeMerge.messages;
@@ -1770,205 +2299,150 @@ export class SessionTimelineStore {
 
     if (!nextServerMessages) {
       console.warn(`[SessionStore] Could not bridge latest history for ${sessionId}; retaining cached suffix.`);
-      return { applied: false, changed, deferred: false };
+      return {
+        applied: false,
+        changed,
+        deferred: false,
+        needsSettleRetry: false,
+        settleAttempts: slot.liveOverlay?.settleAttempts ?? 0,
+      };
     }
 
-    // Content-level bail-out: an identical refresh (byte-equal rows, same
-    // pagination metadata, no realtime rows to prune) keeps the cached array
-    // identity so the merged recompute and consumer re-renders are skipped.
-    // Trailing `session_upserted` frames after a finished run used to trigger
-    // several of these no-op refreshes in a row. The prune is computed first:
-    // realtime rows that a delayed ws replay appended after the server already
-    // persisted them must still be superseded here.
-    const prunedRealtimeMessages = pruneRealtimeSupersededByServer(
-      nextServerMessages,
-      slot.realtimeMessages,
-      slot,
-    );
-    if (
+    const serverContentUnchanged =
       nextServerMessages.length === previousServerMessages.length
       && latestPage.total === previousTotal
       && nextHasMore === previousHasMore
-      && prunedRealtimeMessages.length === slot.realtimeMessages.length
-      && nextServerMessages.every((row, index) => normalizedRowsEquivalent(previousServerMessages[index], row))
-    ) {
-      slot.fetchedAt = Date.now();
-      return { applied: true, changed, deferred: false };
+      && nextServerMessages.every((row, index) => normalizedRowsEquivalent(previousServerMessages[index], row));
+
+    if (!serverContentUnchanged) {
+      slot.serverMessages = nextServerMessages;
+      slot.total = latestPage.total;
+      slot.offset = nextServerMessages.length;
+      slot.hasMore = nextHasMore;
     }
-
-    slot.serverMessages = nextServerMessages;
-    slot.total = latestPage.total;
-    slot.offset = nextServerMessages.length;
-    slot.hasMore = nextHasMore;
     slot.fetchedAt = Date.now();
-    this.discardStreamBufferIfPruned(sessionId, slot.realtimeMessages, prunedRealtimeMessages);
-    slot.realtimeMessages = prunedRealtimeMessages;
-    recomputeMergedIfNeeded(slot);
 
-    return { applied: true, changed: true, deferred: false };
+    // Always attempt settle even when `serverMessages` itself was unchanged —
+    // e.g. a mid-run refresh already loaded the final rows before `complete`
+    // flipped the overlay to `settling`.
+    const settle = this.trySettleLiveOverlay(sessionId, slot, true);
+    const mergedChanged = recomputeMergedIfNeeded(slot);
+
+    return {
+      applied: true,
+      changed: changed || settle.settled || mergedChanged || (!serverContentUnchanged && !slot.liveOverlay),
+      deferred: false,
+      needsSettleRetry: settle.needsRetry,
+      settleAttempts: settle.attempts,
+    };
   }
 
   /**
    * Append a realtime (WebSocket) message to the correct session slot.
-   * This works regardless of which session is actively viewed.
+   * Routes ephemeral notice ids to Zone 3, optimistic user prompts to
+   * `beginOptimisticTurn`, and live engine rows to Zone 2 (`liveOverlay`).
    */
   appendRealtime(sessionId: string, msg: NormalizedMessage): void {
-    // A frame with no id is not a renderable timeline row — gateway frames
-    // such as `session_removed` carry only their own payload. Admitting one
-    // made every later recompute throw in the optimistic-echo pass.
     if (typeof msg.id !== 'string' || msg.id.length === 0) {
       return;
     }
+    if (isEphemeralNoticeId(msg.id)) {
+      this.appendEphemeralNotice(sessionId, msg);
+      return;
+    }
+    if (isOptimisticPromptRow(msg)) {
+      this.beginOptimisticTurn(sessionId, msg);
+      return;
+    }
+
     const slot = this.getSlot(sessionId);
-    const message =
-      msg.sessionId === sessionId
-        ? msg
-        : { ...msg, sessionId };
+    const message: NormalizedMessage = msg.sessionId === sessionId ? msg : { ...msg, sessionId };
+    const overlay = this.ensureLiveOverlayForEngineFrame(sessionId, slot);
 
-    // An optimistic prompt records the transcript's last row at send time.
-    // Everything persisted after that row is newer than the prompt, so the
-    // first user row past it is the prompt's own copy — settled without a
-    // clock, a row count, or a look at what the prompt says.
-    if (isOptimisticPromptRow(message) && !slot.pendingPrompts.has(message.id)) {
-      slot.pendingPrompts.set(message.id, {
-        afterRowId: slot.serverMessages.length > 0
-          ? slot.serverMessages[slot.serverMessages.length - 1].id
-          : null,
-      });
-      slot.runEnded = false;
-    }
-
-    let updated = this.replaceRealtimeRowById(slot, message)
-      ?? this.adoptEngineRow(slot, message)
-      ?? [...slot.realtimeMessages, message];
-    if (updated.length > MAX_REALTIME_MESSAGES) {
-      updated = updated.slice(-MAX_REALTIME_MESSAGES);
-    }
-    slot.realtimeMessages = updated;
+    const updated =
+      this.replaceOverlayRowById(overlay, message)
+      ?? this.adoptEngineRow(overlay, message)
+      ?? [...overlay.rows, message];
+    this.commitOverlayRows(slot, overlay, updated);
     recomputeMergedIfNeeded(slot);
     this.notify(sessionId);
   }
 
-  /**
-   * Replaces a realtime row an engine has already named, or returns null when
-   * this row is new.
-   *
-   * A transcript row's id is derived from the engine's own record, so two
-   * frames carrying one id are one row — the second is the first grown or
-   * corrected. Realtime frames were previously only reconciled against
-   * *history* by id and appended against each other, so an engine that
-   * reported one reply as it was written put every partial in the transcript
-   * as its own message. Ids minted per frame (`vol_…`) are excluded: they
-   * promise nothing across frames.
-   *
-   * The original timestamp is kept, because it is where the row belongs
-   * relative to the tools around it — a later frame must not reorder it.
-   */
-  private replaceRealtimeRowById(
-    slot: SessionSlot,
+  private replaceOverlayRowById(
+    overlay: LiveTurnOverlay,
     message: NormalizedMessage,
   ): NormalizedMessage[] | null {
     if (isVolatileMessageId(message.id)) {
       return null;
     }
-    const index = slot.realtimeMessages.findIndex((row) => row.id === message.id);
+    const index = overlay.rows.findIndex((row) => row.id === message.id);
     if (index < 0) {
       return null;
     }
-    const next = [...slot.realtimeMessages];
-    next[index] = { ...message, timestamp: slot.realtimeMessages[index].timestamp };
+    const next = [...overlay.rows];
+    next[index] = { ...message, timestamp: overlay.rows[index].timestamp };
     return next;
   }
 
-  /**
-   * Lets an arriving engine row take the place of the client-side stand-in it
-   * makes obsolete, or returns null when it replaces nothing.
-   *
-   * Two rows in the timeline are written by the client because the engine has
-   * not named them yet: the text of a segment still streaming, and the prompt
-   * the user just sent. Both are stand-ins for a row the engine will name.
-   * When that row arrives it is swapped in, keeping the stand-in's position
-   * and start time, so the transcript carries the engine's identity from then
-   * on. Without the swap the stand-in and the persisted copy are two rows
-   * that only a text comparison could relate — which is how a message came to
-   * be rendered twice.
-   */
   private adoptEngineRow(
-    slot: SessionSlot,
+    overlay: LiveTurnOverlay,
     message: NormalizedMessage,
   ): NormalizedMessage[] | null {
-    // Both stand-ins hold the parent session's rows; a subagent's row is drawn
-    // in its card and stands in for neither.
     if (message.kind !== 'text' || isSubagentStep(message)) {
       return null;
     }
 
-    if (message.role === 'assistant' && slot.streamingPlaceholderId !== null) {
-      const index = slot.realtimeMessages.findIndex(
-        (row) => row.id === slot.streamingPlaceholderId,
-      );
-      slot.streamingPlaceholderId = null;
+    if (message.role === 'assistant' && overlay.streamingPlaceholderId !== null) {
+      const index = overlay.rows.findIndex((row) => row.id === overlay.streamingPlaceholderId);
+      overlay.streamingPlaceholderId = null;
       if (index < 0) {
         return null;
       }
-      const next = [...slot.realtimeMessages];
-      // The placeholder's timestamp is when the segment started streaming,
-      // which is where the reply belongs relative to the tools that followed.
-      next[index] = { ...message, timestamp: slot.realtimeMessages[index].timestamp };
+      const next = [...overlay.rows];
+      next[index] = { ...message, timestamp: overlay.rows[index].timestamp };
       return next;
     }
 
-    // Some engines echo the prompt back on the live stream (codex does, claude
-    // does not). The echo is the engine's own row for the send the optimistic
-    // prompt stands in for, so it takes that row's place rather than being
-    // appended beside it.
     if (message.role === 'user' && !message.id.startsWith('local_')) {
-      const index = slot.realtimeMessages.findIndex(
-        (row) => isOptimisticPromptRow(row) && !slot.retiredOptimisticUserAnchors.has(row.id),
-      );
+      const index = overlay.rows.findIndex((row) => isOptimisticPromptRow(row));
       if (index < 0) {
         return null;
       }
-      const standIn = slot.realtimeMessages[index];
-      const next = [...slot.realtimeMessages];
+      // Only adopt an optimistic prompt when this incoming user row is truly
+      // the engine's echo of that prompt (Codex echoes UserMessage right at
+      // turn start before assistant output). A mid-turn `chat.steer` arrives
+      // after assistant/tool rows with different content and must append as
+      // a distinct user row instead of overwriting the opening prompt.
+      const standIn = overlay.rows[index];
+      const hasOutputAfterStandIn = overlay.rows.slice(index + 1).some(isSubstantiveOutputRow);
+      const sameBody = (message.content || '').trim() === (standIn.content || '').trim();
+      if (hasOutputAfterStandIn && !sameBody) {
+        return null;
+      }
+      const next = [...overlay.rows];
       next[index] = { ...message, timestamp: standIn.timestamp };
-      slot.pendingPrompts.delete(standIn.id);
       return next;
     }
 
     return null;
   }
 
-  /**
-   * Ingest a realtime `thinking` frame. Frames sharing one message id belong
-   * to the same reasoning block (zcode emits per-delta frames with a stable
-   * block id; other providers emit one frame per block), so a matching row
-   * receives the frame's content instead of the frame becoming its own
-   * transcript entry.
-   */
   private upsertThinkingDelta(sessionId: string, msg: NormalizedMessage): void {
     const slot = this.getSlot(sessionId);
-    const normalizedMessage =
-      msg.sessionId === sessionId
-        ? msg
-        : { ...msg, sessionId };
-    slot.realtimeMessages = upsertThinkingRow(slot.realtimeMessages, normalizedMessage);
+    const normalizedMessage: NormalizedMessage = msg.sessionId === sessionId ? msg : { ...msg, sessionId };
+    const overlay = this.ensureLiveOverlayForEngineFrame(sessionId, slot);
+    const nextRows = upsertThinkingRow(overlay.rows, normalizedMessage);
+    this.commitOverlayRows(slot, overlay, nextRows);
     recomputeMergedIfNeeded(slot);
     this.notify(sessionId);
   }
 
-  /**
-   * Ingest a realtime tool_use frame. Frames sharing one toolId are snapshots
-   * of the same call (zcode streams arguments into the announced card), so the
-   * matching row is updated in place; see upsertToolUseRow.
-   */
   private upsertToolUse(sessionId: string, msg: NormalizedMessage): void {
     const slot = this.getSlot(sessionId);
-    const normalizedMessage =
-      msg.sessionId === sessionId
-        ? msg
-        : { ...msg, sessionId };
-    slot.realtimeMessages = upsertToolUseRow(slot.realtimeMessages, normalizedMessage);
+    const normalizedMessage: NormalizedMessage = msg.sessionId === sessionId ? msg : { ...msg, sessionId };
+    const overlay = this.ensureLiveOverlayForEngineFrame(sessionId, slot);
+    const nextRows = upsertToolUseRow(overlay.rows, normalizedMessage);
+    this.commitOverlayRows(slot, overlay, nextRows);
     recomputeMergedIfNeeded(slot);
     this.notify(sessionId);
   }
@@ -1980,22 +2454,15 @@ export class SessionTimelineStore {
     return Date.now() - slot.fetchedAt > STALE_THRESHOLD_MS;
   }
 
-  /**
-   * Update or create the session's streaming message (accumulated text so
-   * far) under a well-known id, so subsequent calls replace the same row.
-   *
-   * The row's timestamp anchors to when the segment *started* streaming and
-   * never refreshes afterwards: the finalized text must sort ahead of the
-   * tool calls the model makes after writing it, not drift to the last
-   * update and get pushed below them.
-   */
   private updateStreaming(
     sessionId: string,
     accumulatedStream: { content: string; provider: LLMProvider; providerRowKey?: string },
   ): void {
     const slot = this.getSlot(sessionId);
+    const overlay = this.ensureLiveOverlayForEngineFrame(sessionId, slot);
     const streamId = `__streaming_${sessionId}`;
-    const existing = slot.realtimeMessages.find((m) => m.id === streamId);
+    const idx = overlay.rows.findIndex((row) => row.id === streamId);
+    const existing = idx >= 0 ? overlay.rows[idx] : undefined;
     const msg: NormalizedMessage = {
       id: streamId,
       sessionId,
@@ -2005,70 +2472,53 @@ export class SessionTimelineStore {
       content: accumulatedStream.content,
       providerRowKey: accumulatedStream.providerRowKey,
     };
-    const idx = slot.realtimeMessages.findIndex(m => m.id === streamId);
-    if (idx >= 0) {
-      slot.realtimeMessages = [...slot.realtimeMessages];
-      slot.realtimeMessages[idx] = msg;
-    } else {
-      slot.realtimeMessages = [...slot.realtimeMessages, msg];
-    }
+    const nextRows = idx >= 0
+      ? overlay.rows.map((row, index) => (index === idx ? msg : row))
+      : [...overlay.rows, msg];
+    this.commitOverlayRows(slot, overlay, nextRows);
     recomputeMergedIfNeeded(slot);
     this.notify(sessionId);
   }
 
-  /**
-   * Closes the streamed segment: the accumulating `__streaming_` row becomes
-   * a placeholder assistant row that holds the text until the engine's own
-   * row for that segment arrives and takes its place. A no-op when no
-   * streaming row exists.
-   */
   private finalizeStreaming(sessionId: string): void {
     const slot = this.slots.get(sessionId);
-    if (!slot) return;
+    const overlay = slot?.liveOverlay;
+    if (!slot || !overlay) return;
     const streamId = `__streaming_${sessionId}`;
-    const idx = slot.realtimeMessages.findIndex(m => m.id === streamId);
-    if (idx >= 0) {
-      const stream = slot.realtimeMessages[idx];
-      slot.streamedSegmentCount += 1;
-      const placeholderId = buildStreamedTextPlaceholderId(sessionId, slot.streamedSegmentCount);
-      slot.realtimeMessages = [...slot.realtimeMessages];
-      slot.realtimeMessages[idx] = {
-        ...stream,
-        id: placeholderId,
-        kind: 'text',
-        role: 'assistant',
-      };
-      slot.streamingPlaceholderId = placeholderId;
-      recomputeMergedIfNeeded(slot);
-      this.notify(sessionId);
-    }
+    const idx = overlay.rows.findIndex((row) => row.id === streamId);
+    if (idx < 0) return;
+
+    const stream = overlay.rows[idx];
+    slot.streamedSegmentCount += 1;
+    const placeholderId = buildStreamedTextPlaceholderId(sessionId, slot.streamedSegmentCount);
+    const nextRows = [...overlay.rows];
+    nextRows[idx] = {
+      ...stream,
+      id: placeholderId,
+      kind: 'text',
+      role: 'assistant',
+    };
+    slot.liveOverlay = {
+      ...overlay,
+      rows: nextRows,
+      streamingPlaceholderId: placeholderId,
+    };
+    recomputeMergedIfNeeded(slot);
+    this.notify(sessionId);
   }
 
-  /**
-   * Settles every tool_use row whose `tool_result` frame never arrived.
-   *
-   * A run's `complete` frame is the terminal state — by then every tool call
-   * has been resolved engine-side, so a still-unpaired card can only mean the
-   * result frame was lost or the engine settles its tools in one batch at
-   * step end (zcode's parallel steps do exactly that). Without this, such a
-   * card renders as "running" forever.
-   *
-   * Each unpaired card gets a synthetic `tool_result` row appended, which the
-   * renderer's per-toolId attachment treats like any result. A genuine late
-   * result frame is ordered after the synthetic row, so the attachment map's
-   * last-write-wins keeps the real content.
-   */
   private finalizeRunningTools(sessionId: string): void {
     const slot = this.slots.get(sessionId);
-    if (!slot) return;
+    const overlay = slot?.liveOverlay;
+    if (!slot || !overlay) return;
 
     const settledToolIds = new Set(
-      slot.realtimeMessages
-        .filter((m) => m.kind === 'tool_result')
-        .map((m) => m.toolId ?? ''),
+      overlay.rows
+        .filter((row) => row.kind === 'tool_result')
+        .map((row) => row.toolId ?? ''),
     );
     const unpaired = new Map<string, NormalizedMessage>();
-    for (const row of slot.realtimeMessages) {
+    for (const row of overlay.rows) {
       if (row.kind !== 'tool_use' || !row.toolId || settledToolIds.has(row.toolId)) {
         continue;
       }
@@ -2088,16 +2538,11 @@ export class SessionTimelineStore {
       content: '',
       toolResult: { content: '', isError: false },
     }));
-    slot.realtimeMessages = [...slot.realtimeMessages, ...synthetic];
+    this.commitOverlayRows(slot, overlay, [...overlay.rows, ...synthetic]);
     recomputeMergedIfNeeded(slot);
     this.notify(sessionId);
   }
 
-  /**
-   * Buffers one `stream_delta` text fragment and (re)arms the session's 100ms
-   * throttle that pushes the accumulated text into its `__streaming_` row.
-   * Consumer: `applyServerEvent`'s stream_delta route.
-   */
   private appendStreamDelta(
     sessionId: string,
     message: NormalizedMessage,
@@ -2110,10 +2555,6 @@ export class SessionTimelineStore {
       && existing.providerRowKey !== message.providerRowKey
       && Boolean(existing.providerRowKey || message.providerRowKey)
     ) {
-      // A stable identity must cover the whole buffered segment. Close the
-      // current segment when the provider changes keys or crosses between a
-      // keyed row and an unkeyed stdout/notice frame; otherwise unrelated text
-      // inherits a key and prevents the persisted answer from reconciling.
       this.flushStream(sessionId);
     }
 
@@ -2135,40 +2576,6 @@ export class SessionTimelineStore {
     }
   }
 
-  /**
-   * Drops the session's pending stream buffer and throttle timer when a
-   * refresh pruned the streaming row as a transcript echo. The server now owns
-   * that text, so the buffer must die with its row: a later flush (replayed
-   * `stream_end`, a content frame) would otherwise re-append the stale
-   * accumulated text as a brand-new bubble — the duplicate reply seen after
-   * leaving the PWA mid-stream and coming back.
-   */
-  private discardStreamBufferIfPruned(
-    sessionId: string,
-    realtimeBefore: NormalizedMessage[],
-    realtimeAfter: NormalizedMessage[],
-  ): void {
-    const streamId = `__streaming_${sessionId}`;
-    if (!realtimeBefore.some((message) => message.id === streamId)) {
-      return;
-    }
-    if (realtimeAfter.some((message) => message.id === streamId)) {
-      return;
-    }
-    const timer = this.streamTimers.get(sessionId);
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      this.streamTimers.delete(sessionId);
-    }
-    this.accumulatedStreams.delete(sessionId);
-  }
-
-  /**
-   * Drains the session's buffered stream text into its `__streaming_` row and
-   * finalizes that row as a regular assistant text message. A no-op when
-   * nothing was buffered (the timer, if armed, is still cancelled). Consumer:
-   * `applyServerEvent`'s flush gate, stream_end and complete routes.
-   */
   private flushStream(sessionId: string): void {
     const timer = this.streamTimers.get(sessionId);
     if (timer !== undefined) {
@@ -2183,13 +2590,6 @@ export class SessionTimelineStore {
     }
   }
 
-  /**
-   * Records the highest live `seq` observed for the session. Consumers:
-   * `applyServerEvent` writes it on every sequenced frame and merges the
-   * `chat_subscribed` ack's authoritative watermark; `chat.subscribe` sends
-   * `getResumeSeq` as `lastSeq` so the server replays only the events this
-   * client actually missed.
-   */
   private noteSeq(sessionId: string, seq: number): void {
     const known = this.resumeSeqs.get(sessionId) ?? 0;
     if (seq > known) {
@@ -2205,7 +2605,7 @@ export class SessionTimelineStore {
   /**
    * Drops every session's pending stream buffer and cancels its throttle
    * timer. Consumer: ChatInterface's teardown (unmount / New Session / no
-   * session selected) — a fresh view must not inherit stale fragments.
+   * session selected).
    */
   resetStreamingState(): void {
     for (const timer of this.streamTimers.values()) {
@@ -2217,10 +2617,8 @@ export class SessionTimelineStore {
 
   /**
    * Drops every persisted row from `anchorId` onwards after an edit replaced
-   * an already-sent message, plus the live rows that belonged to the replaced
-   * turn. The optimistic replacement echo survives, re-anchored on the last
-   * surviving persisted row so it retires against its own copy and not one of
-   * the turns the edit removed.
+   * an already-sent message, clears the old live overlay, and re-anchors the
+   * replacement optimistic prompt (if present) on the surviving persisted tail.
    */
   private truncateAt(sessionId: string, anchorId: string): void {
     const slot = this.slots.get(sessionId);
@@ -2231,23 +2629,24 @@ export class SessionTimelineStore {
     );
     if (cutIndex < 0) return;
 
-    slot.serverMessages = slot.serverMessages.slice(0, cutIndex);
-    const replacements = slot.realtimeMessages.filter(
+    const replacements = (slot.liveOverlay?.rows ?? EMPTY).filter(
       (message) => message.replacesAnchorId === anchorId,
     );
-    const survivingTail = slot.serverMessages[slot.serverMessages.length - 1];
-    slot.pendingPrompts.clear();
-    slot.retiredOptimisticUserAnchors.clear();
-    slot.provenOptimisticUserAnchors.clear();
-    slot.realtimeMessages = replacements.length > 0
-      ? [replacements[replacements.length - 1]]
-      : [];
-    // The replacement prompt is newer than everything the cut left behind, so
-    // it anchors on the surviving tail rather than the row it replaced.
-    const replacement = slot.realtimeMessages[0];
-    if (replacement && isOptimisticPromptRow(replacement)) {
-      slot.pendingPrompts.set(replacement.id, { afterRowId: survivingTail?.id ?? null });
+
+    slot.serverMessages = slot.serverMessages.slice(0, cutIndex);
+    this.clearLiveOverlay(sessionId, slot);
+
+    const replacement = replacements.length > 0 ? replacements[replacements.length - 1] : null;
+    if (replacement) {
+      const survivingTail = slot.serverMessages[slot.serverMessages.length - 1];
+      slot.liveOverlay = this.createLiveOverlay(slot, {
+        ownership: 'full_turn',
+        baseServerRowId: survivingTail?.id ?? null,
+        isBackgroundReport: false,
+        rows: [replacement],
+      });
     }
+
     slot.total = slot.serverMessages.length;
     slot.offset = slot.serverMessages.length;
     recomputeMergedIfNeeded(slot);
@@ -2295,7 +2694,13 @@ export class SessionTimelineStore {
     return this.slots.get(sessionId)?.backgroundWorkQueuesInput !== false;
   }
 
-  private setBackgroundState(sid: string, tasks: ActiveBackgroundTask[], pending: unknown, canInterrupt: unknown, queuesInput: unknown): void {
+  private setBackgroundState(
+    sid: string,
+    tasks: ActiveBackgroundTask[],
+    pending: unknown,
+    canInterrupt: unknown,
+    queuesInput: unknown,
+  ): void {
     const slot = this.getSlot(sid);
     const wasPending = this.hasPendingBackgroundWork(sid);
     slot.backgroundTasks = tasks;

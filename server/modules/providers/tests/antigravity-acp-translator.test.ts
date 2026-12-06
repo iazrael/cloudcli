@@ -196,6 +196,35 @@ test('usage_update becomes a token_budget status frame', () => {
   assert.equal(budget.total, 1048576);
 });
 
+test('usage_update closes an open text segment so consecutive planner steps do not merge', () => {
+  const translator = new AntigravityAcpTranslator();
+  translator.setSessionId('conv-1');
+
+  const first = translator.translate(update({
+    sessionUpdate: 'agent_message_chunk',
+    content: { type: 'text', text: '正在确认访问状态。' },
+  }));
+  assert.deepEqual(first.messages.map((m) => m.kind), ['stream_delta']);
+
+  const usage = translator.translate(update({
+    sessionUpdate: 'usage_update',
+    used: 42000,
+    size: 1048576,
+  }));
+  assert.deepEqual(
+    usage.messages.map((m) => m.kind),
+    ['stream_end', 'status'],
+    'usage_update must close the open text segment before emitting token_budget',
+  );
+  assert.equal(usage.messages[1].text, 'token_budget');
+
+  const second = translator.translate(update({
+    sessionUpdate: 'agent_message_chunk',
+    content: { type: 'text', text: '已完成全部配置。' },
+  }));
+  assert.deepEqual(second.messages.map((m) => m.kind), ['stream_delta']);
+});
+
 test('unknown update kinds produce no messages', () => {
   const translator = new AntigravityAcpTranslator();
   const unknown = translator.translate(update({ sessionUpdate: 'a_future_update_kind', data: 1 }));

@@ -44,25 +44,36 @@ test('the report pairs the frames with the rows the timeline is holding', () => 
     rendered: [row({ id: 'local_1', role: 'user', content: '继续' }), row({ id: 'item-u1', role: 'user', content: '继续' })],
     snapshot: {
       serverMessages: [row({ id: 'item-u1', role: 'user' })],
-      realtimeMessages: [row({ id: 'local_1', role: 'user' })],
-      retiredOptimisticUserAnchors: [['local_1', 'item-u1']],
-      provenOptimisticUserAnchors: ['local_1'],
-      pendingPrompts: [['local_1', { afterRowId: null }]],
-      runEnded: false,
+      liveOverlay: {
+        ownership: 'full_turn',
+        phase: 'running',
+        baseServerRowId: null,
+        settleAttempts: 0,
+        isBackgroundReport: false,
+        rows: [row({ id: 'local_1', role: 'user' })],
+      },
+      ephemeralNotices: [row({ id: 'protocol_error_1', kind: 'error', content: 'boom' })],
     },
     startup: null,
     serverRuns: [],
   });
 
+  assert.equal(report.schemaVersion, 4);
   assert.equal(report.sessionId, 'sess-a');
   assert.equal(report.frames.length, 2);
   // Two rendered rows against one send is exactly the shape of the bug this
   // report exists to identify, and the report has to make it readable.
   assert.deepEqual(report.timeline?.rendered.map((r) => r.id), ['local_1', 'item-u1']);
   assert.deepEqual(report.timeline?.server, ['item-u1']);
-  assert.deepEqual(report.timeline?.realtime, ['local_1']);
-  assert.deepEqual(report.timeline?.retiredOptimisticUserAnchors, [['local_1', 'item-u1']]);
-  assert.deepEqual(report.timeline?.provenOptimisticUserAnchors, ['local_1']);
+  assert.deepEqual(report.timeline?.liveOverlay, {
+    ownership: 'full_turn',
+    phase: 'running',
+    baseServerRowId: null,
+    settleAttempts: 0,
+    isBackgroundReport: false,
+    rowIds: ['local_1'],
+  });
+  assert.deepEqual(report.timeline?.ephemeralNotices, ['protocol_error_1']);
 });
 
 test('a report taken with no session open still carries the frames', () => {
@@ -126,11 +137,8 @@ test('the report states, and keeps, its privacy guarantees', () => {
     rendered: [row({ id: 'item-1', role: 'assistant', content: 'z'.repeat(4000) })],
     snapshot: {
       serverMessages: [],
-      realtimeMessages: [],
-      retiredOptimisticUserAnchors: [],
-      provenOptimisticUserAnchors: [],
-      pendingPrompts: [],
-      runEnded: true,
+      liveOverlay: null,
+      ephemeralNotices: [],
     },
     startup: null,
     serverRuns: [],
