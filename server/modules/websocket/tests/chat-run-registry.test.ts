@@ -451,6 +451,32 @@ test('a held engine\'s late reports reach a tab that reconnected after a later r
   });
 });
 
+test('the frame that clears the strip reaches a reconnected tab even though the work already settled', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('app-clear', 'claude', '/workspace/demo');
+    const firstTab = new FakeConnection();
+    const heldRun = chatRunRegistry.startRun({ appSessionId: 'app-clear', provider: 'claude', providerSessionId: null, connection: firstTab, userId: null });
+    assert.ok(heldRun);
+    heldRun.writer.send({ kind: 'complete', provider: 'claude', exitCode: 0 });
+
+    const refused = chatRunRegistry.startRun({ appSessionId: 'app-clear', provider: 'claude', providerSessionId: null, connection: firstTab, userId: null });
+    assert.ok(refused);
+    chatRunRegistry.completeRunIfCurrent(refused, { exitCode: 1, reason: 'dispatch_failed' });
+
+    firstTab.readyState = 3;
+    const reconnected = new FakeConnection();
+    chatRunRegistry.attachConnection('app-clear', reconnected, { includeRun: true });
+
+    // The runtime settles the stopped task in its tracker first and only then
+    // broadcasts the emptied strip, so the guard already reads "no work".
+    chatRunRegistry.setRetentionGuard(() => false);
+    heldRun.writer.send({ kind: 'status', provider: 'claude', text: 'background_tasks', backgroundTasks: [] } as any);
+    const strip = reconnected.frames.filter((frame) => frame.text === 'background_tasks');
+    assert.equal(strip.length, 1, 'the emptied strip must reach the tab, or it shows the stopped task until a reload');
+    assert.deepEqual(strip[0]?.backgroundTasks, []);
+  });
+});
+
 test('a running round\'s events still go only to its own audience', async () => {
   await withIsolatedDatabase(() => {
     sessionsDb.createAppSession('app-own', 'claude', '/workspace/demo');

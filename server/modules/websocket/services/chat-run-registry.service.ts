@@ -188,6 +188,11 @@ const sessionChannels = new Map<string, ChatSessionChannel>();
  */
 const sessionWatermarks = new Map<string, number>();
 
+/** The composer strip's full snapshot: session state, safe for every tab watching the session. */
+function isBackgroundTasksSnapshot(message: NormalizedMessage): boolean {
+  return message.kind === 'status' && message.text === 'background_tasks';
+}
+
 /**
  * Answers whether a completed run must stay registered a while longer. Set by
  * the composition root to the provider runtimes' background-work check: a
@@ -554,8 +559,12 @@ export const chatRunRegistry = {
       // tab watching the session now, including one that reconnected after a
       // later round (a refused message, say) replaced this run in the
       // registry, where `chat.subscribe` can no longer attach to it. The same
-      // condition that keeps a completed run attachable decides it.
-      extraAudience: () => (run.status === 'completed' && retainCompletedRun(run.appSessionId)
+      // condition that keeps a completed run attachable decides it — except
+      // for the strip's snapshot: the runtime settles a stopped task before
+      // it broadcasts the emptied strip, so the guard already reads false for
+      // exactly the frame that clears it.
+      extraAudience: (message) => (run.status === 'completed'
+        && (retainCompletedRun(run.appSessionId) || isBackgroundTasksSnapshot(message))
         ? (sessionChannels.get(run.appSessionId) ?? run.channel).audience
         : null),
     });

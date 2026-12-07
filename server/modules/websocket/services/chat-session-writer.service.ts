@@ -55,9 +55,10 @@ type ChatSessionWriterOptions = {
    * resident engine keeps reporting through the finished run's writer
    * (background task progress, the strip's `background_tasks` frames), and a
    * tab that reconnected after the round ended never joined this writer's own
-   * audience, so it missed those reports until a reload.
+   * audience, so it missed those reports until a reload. Called with the
+   * frame being sent, since some frames go there regardless of the run's state.
    */
-  extraAudience?: () => Iterable<RealtimeClientConnection> | null;
+  extraAudience?: (message: NormalizedMessage) => Iterable<RealtimeClientConnection> | null;
   /**
    * What the user calls this session, for notification titles. A brand-new
    * session has no stored name yet, so the run's creator passes what it knows.
@@ -289,7 +290,7 @@ export class ChatSessionWriter {
         this.connections.delete(connection);
       }
     }
-    for (const connection of this.options.extraAudience?.() ?? []) {
+    for (const connection of this.options.extraAudience?.(message) ?? []) {
       if (!this.connections.has(connection) && connection.readyState === WS_OPEN_STATE) {
         connection.send(payload);
       }
