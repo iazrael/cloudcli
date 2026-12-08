@@ -45,7 +45,6 @@
 - **附件上传幂等**（`server/modules/assets/services/upload-replay.service.ts`）：每个附件有一个标识，自动重试和手动重试都复用它。后端在解析 multipart、写入文件前登记上传，按已鉴权用户和上传入口隔离，同标识的并发请求等待首次结果，成功响应丢失后也复用已存文件。
 - **会话网关幂等**（`sessionsService.createAppSession`）：每次提交携带一个 `clientRequestId`，短 TTL 内重复请求返回首次分配的同一个 session（若该会话已被删除则重新分配）。这挡的是前端闩看不见的重放——请求重试、另一个标签页。
 - **run 登记**（`chatRunRegistry.startRun`）：同一会话已有 run 在跑时，重复的 `chat.send` 得到 `RUN_IN_PROGRESS` 协议错误而不是第二次运行。
-- **已完成 run 的晚到帧**（`ChatSessionWriter.extraAudience`）：已完成的 run 只要会话仍有后台状态（retention guard 为真），其 writer 后续发出的帧同时投递给会话当前 audience——后来的一轮（如被拒的消息）会顶掉它在登记表里的位置，之后重连的 socket 已挂不到它上面。`status/background_tasks` 快照帧不看 guard、总是投递：runtime 先结算任务再广播清空后的任务条，这一帧发出时 guard 已为假。
 
 `POST /api/providers/sessions` 的 `initialMessage` 只作标题来源，客户端只发前缀，不发整条消息——它正处在用户等待的那段窗口里。
 
@@ -147,6 +146,7 @@ flowchart TD
   - 两种帧还说明新消息要不要等这批工作：状态帧和订阅确认都用 `backgroundWorkQueuesInput`，缺省为要等。Claude 发 `true`，页面保留队列直到原进程完成输入确认，不能安全续轮就继续等待（见 providers.md「Claude 后台任务生命周期」）。
   - 两种帧还说明这批工作能不能用 `chat.abort` 停：状态帧用 `canInterrupt`，订阅确认用 `backgroundCanInterrupt`。字段缺省按能停处理；ZCode 一轮结束后 agent 还在跑，此时发 `false`，后台阶段的活动不给停止按钮，排队照旧。
   - 卡片描述任务本身，等待状态还包括任务完成后的汇报回复。任务完成或唤醒到期时卡片立即消失，后续回复结束后才解除等待。未提供等待字段的引擎按卡片列表判断。
+  - **已完成 run 的晚到帧**（`ChatSessionWriter.extraAudience`）：已完成的 run 只要会话仍有后台状态（retention guard 为真），其 writer 后续发出的帧同时投递给会话当前 audience——后来的一轮（如被拒的消息）会顶掉它在登记表里的位置，之后重连的 socket 已挂不到它上面。`status/background_tasks` 快照帧不看 guard、总是投递：runtime 先结算任务再广播清空后的任务条，这一帧发出时 guard 已为假。
 - **输入防打断与智能排队**：
   - 新消息要不要排队由 `useChatSessionState` 的 `isInputBlocked` 决定：主轮正在回复时，支持 steer 的引擎（能力位 `supportsSteering`）由 composer 提供 Steer 入口，把消息经 `chat.steer` 送进在途回合——模型在下个工具调用边界读到并继续，服务端回 `chat_steer_accepted` 确认接走；拒收（`STEER_UNAVAILABLE`：回合已结束或引擎不能写入在跑回合）时客户端按普通发送重发，输入不丢。steer 消息的 id 是 v4 UUID 并成为它在 transcript 里的 uuid，回显按 id 认领。不支持 steer 的引擎主轮正在回复时一定排队；只剩后台工作时，按该会话的 `backgroundWorkQueuesInput` 决定。要排队时发送转入 `queuedDraft`，阻止新一轮打断后台子进程；Claude 的后台阶段先排队，服务端确认原进程可续轮并由 SDK 消费输入后才移除排队卡，任务条和活动指示照常显示。Codex 只剩宿主任务（`cloudcli_task_run` 起的命令）时同样不排队，见 providers.md「Codex 异步任务结果续开」。任务条的提示跟着走：主轮回复中写“本轮结束后发送”，后台工作挡输入时写“任务完成后自动发送”，不挡时写“可直接发送，后台任务继续运行”。
   - **后台发送确认对话框**：会话忙的原因只有后台任务（无在途回复、无已排队草稿）且非强制发送时，点发送先弹 `BackgroundSendDialog`：取消=原样退回文本与附件，不发送；排队=走既有静默排队路径；仍要发送=带 `forceInterrupt: true` 直发（非 Claude 引擎以此新开回合并停掉后台任务，弹窗文案已明示）。两条既有行为不变：在途回复期间发送仍静默排队；Claude held-process（`isInputBlocked=false`）发送仍直发并行、不弹窗。

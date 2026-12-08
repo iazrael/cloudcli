@@ -436,6 +436,12 @@ test('a held engine\'s late reports reach a tab that reconnected after a later r
     let working = true;
     chatRunRegistry.setRetentionGuard((sessionId) => sessionId === 'app-held' && working);
     try {
+      // While the work runs, the guard alone carries a plain report to the
+      // tab; the strip below would reach it without the guard, so it cannot
+      // stand in for this frame.
+      heldRun.writer.send({ kind: 'stream_delta', provider: 'claude', content: 'late report' });
+      assert.equal(reconnected.frames.filter((frame) => frame.content === 'late report').length, 1);
+
       heldRun.writer.send({ kind: 'status', provider: 'claude', text: 'background_tasks', backgroundTasks: [] } as any);
       const strip = reconnected.frames.filter((frame) => frame.text === 'background_tasks');
       assert.equal(strip.length, 1);
@@ -485,9 +491,39 @@ test('a running round\'s events still go only to its own audience', async () => 
     assert.ok(run);
     const lateTab = new FakeConnection();
     chatRunRegistry.attachConnection('app-own', lateTab, { includeRun: false });
-    run.writer.send({ kind: 'stream_delta', provider: 'claude', content: 'live' });
-    assert.equal(sender.frames.length, 1);
-    assert.equal(lateTab.frames.length, 0);
+    // Background work would open the session's audience to a finished run's
+    // reports, so it is the round still running that keeps this one private.
+    chatRunRegistry.setRetentionGuard((sessionId) => sessionId === 'app-own');
+    try {
+      run.writer.send({ kind: 'stream_delta', provider: 'claude', content: 'live' });
+      assert.equal(sender.frames.length, 1);
+      assert.equal(lateTab.frames.length, 0);
+    } finally {
+      chatRunRegistry.setRetentionGuard(() => false);
+    }
+  });
+});
+
+test('a socket watching both a held run and its session gets each late frame once', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('app-once', 'claude', '/workspace/demo');
+    const heldRun = chatRunRegistry.startRun({ appSessionId: 'app-once', provider: 'claude', providerSessionId: null, connection: null, userId: null });
+    assert.ok(heldRun);
+    heldRun.writer.send({ kind: 'complete', provider: 'claude', exitCode: 0 });
+
+    // The usual reconnect: the held run still holds the session's slot, so
+    // subscribing joins the run's own audience as well as the session's.
+    const tab = new FakeConnection();
+    chatRunRegistry.setRetentionGuard((sessionId) => sessionId === 'app-once');
+    try {
+      chatRunRegistry.attachConnection('app-once', tab, { includeRun: true });
+      heldRun.writer.send({ kind: 'stream_delta', provider: 'claude', content: 'late' });
+      assert.deepEqual(tab.frames.map((frame) => frame.content), ['late']);
+      heldRun.writer.send({ kind: 'status', provider: 'claude', text: 'background_tasks', backgroundTasks: [] } as any);
+      assert.equal(tab.frames.filter((frame) => frame.text === 'background_tasks').length, 1);
+    } finally {
+      chatRunRegistry.setRetentionGuard(() => false);
+    }
   });
 });
 

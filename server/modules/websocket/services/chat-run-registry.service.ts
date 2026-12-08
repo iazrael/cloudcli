@@ -644,8 +644,10 @@ export const chatRunRegistry = {
       run.writer.updateWebSocket(connection);
       return true;
     }
-    // A finished run's late events reach the socket through the session's
-    // audience (its writer's `extraAudience`), so it is not attached here.
+    // A finished run is not attached here: its `background_tasks` snapshots
+    // still reach the socket through the session's audience (its writer's
+    // `extraAudience`), and a run whose background work is outstanding is
+    // attached by the caller through `includeRun`.
     return Boolean(channel);
   },
 
