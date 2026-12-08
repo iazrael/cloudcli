@@ -1,4 +1,4 @@
-import { Check, GitBranch, Globe, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
+import { Check, ChevronRight, GitBranch, Globe, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -114,7 +114,31 @@ function BranchRow({ name, isCurrent, isRemote, aheadCount, behindCount, isMobil
 // Section header
 // ---------------------------------------------------------------------------
 
-function SectionHeader({ label, count }: { label: string; count: number }) {
+type SectionHeaderProps = {
+  label: string;
+  count: number;
+  isExpanded?: boolean;
+  onToggle?: () => void;
+};
+
+function SectionHeader({ label, count, isExpanded = true, onToggle }: SectionHeaderProps) {
+  if (onToggle) {
+    return (
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={isExpanded}
+        className="sticky top-0 z-10 flex w-full items-center justify-between border-b border-border/40 bg-background/95 px-4 py-2 text-left backdrop-blur-sm transition-colors hover:bg-accent/50"
+      >
+        <span className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          <ChevronRight className={`h-3.5 w-3.5 transition-transform ${isExpanded ? 'rotate-90' : ''}`} />
+          {label}
+        </span>
+        <span className="rounded-full bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{count}</span>
+      </button>
+    );
+  }
+
   return (
     <div className="sticky top-0 z-10 flex items-center justify-between bg-background/95 px-4 py-2 backdrop-blur-sm">
       <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{label}</span>
@@ -144,6 +168,8 @@ export default function BranchesView({
   const { t } = useTranslation();
   const [showNewBranchModal, setShowNewBranchModal] = useState(false);
   const [branchSearchQuery, setBranchSearchQuery] = useState('');
+  // Tracks whether the user manually expanded the remote section when not filtering.
+  const [isRemoteExpanded, setIsRemoteExpanded] = useState(false);
 
   const aheadCount = remoteStatus?.ahead ?? 0;
   const behindCount = remoteStatus?.behind ?? 0;
@@ -157,6 +183,9 @@ export default function BranchesView({
     () => (normalizedQuery ? remoteBranches.filter((branch) => branch.toLowerCase().includes(normalizedQuery)) : remoteBranches),
     [normalizedQuery, remoteBranches],
   );
+  // Auto-expand remote matches while searching, or when there are no local branches to show.
+  const isRemoteAutoExpanded = Boolean(normalizedQuery) || filteredLocalBranches.length === 0;
+  const showRemoteBranches = isRemoteExpanded || isRemoteAutoExpanded;
 
   const requestSwitch = (branch: string) => {
     onRequestConfirmation({
@@ -250,20 +279,26 @@ export default function BranchesView({
 
         {filteredRemoteBranches.length > 0 && (
           <>
-            <SectionHeader label={t('git:branches.remoteSection')} count={filteredRemoteBranches.length} />
-            {filteredRemoteBranches.map((branch) => (
-              <BranchRow
-                key={`remote:${branch}`}
-                name={branch}
-                isCurrent={false}
-                isRemote={true}
-                aheadCount={0}
-                behindCount={0}
-                isMobile={isMobile}
-                onSwitch={() => requestSwitch(branch)}
-                onDelete={() => requestDelete(branch)}
-              />
-            ))}
+            <SectionHeader
+              label={t('git:branches.remoteSection')}
+              count={filteredRemoteBranches.length}
+              isExpanded={showRemoteBranches}
+              onToggle={isRemoteAutoExpanded ? undefined : () => setIsRemoteExpanded((prev) => !prev)}
+            />
+            {showRemoteBranches &&
+              filteredRemoteBranches.map((branch) => (
+                <BranchRow
+                  key={`remote:${branch}`}
+                  name={branch}
+                  isCurrent={false}
+                  isRemote={true}
+                  aheadCount={0}
+                  behindCount={0}
+                  isMobile={isMobile}
+                  onSwitch={() => requestSwitch(branch)}
+                  onDelete={() => requestDelete(branch)}
+                />
+              ))}
           </>
         )}
 

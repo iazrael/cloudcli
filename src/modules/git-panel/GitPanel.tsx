@@ -45,7 +45,6 @@ export default function GitPanel({
     isLoading,
     isLoadingCommits,
     currentBranch,
-    branches,
     localBranches,
     remoteBranches,
     remoteRefs,
@@ -125,7 +124,8 @@ export default function GitPanel({
         <GitPanelHeader
           isMobile={isMobile}
           currentBranch={currentBranch}
-          branches={branches}
+          localBranches={localBranches}
+          remoteBranches={remoteBranches}
           remoteStatus={remoteStatus}
           isLoading={isLoading}
           isCreatingBranch={isCreatingBranch}
@@ -235,6 +235,7 @@ export default function GitPanel({
 
           {activeView === 'branches' && (
             <BranchesView
+              key={selectedProject.fullPath}
               isMobile={isMobile}
               isLoading={isLoading}
               currentBranch={currentBranch}

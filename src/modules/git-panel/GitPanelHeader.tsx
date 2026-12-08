@@ -1,4 +1,4 @@
-import { AlertCircle, Check, ChevronDown, Download, GitBranch, Plus, RefreshCw, RotateCcw, Search, Upload, X } from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, ChevronRight, Download, GitBranch, Globe, Plus, RefreshCw, RotateCcw, Search, Upload, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -8,7 +8,8 @@ import NewBranchModal from '@/modules/git-panel/modals/NewBranchModal';
 type GitPanelHeaderProps = {
   isMobile: boolean;
   currentBranch: string;
-  branches: string[];
+  localBranches: string[];
+  remoteBranches: string[];
   remoteStatus: GitRemoteStatus | null;
   isLoading: boolean;
   isCreatingBranch: boolean;
@@ -34,7 +35,8 @@ type GitPanelHeaderProps = {
 export default function GitPanelHeader({
   isMobile,
   currentBranch,
-  branches,
+  localBranches,
+  remoteBranches,
   remoteStatus,
   isLoading,
   isCreatingBranch,
@@ -59,25 +61,33 @@ export default function GitPanelHeader({
   const [showBranchDropdown, setShowBranchDropdown] = useState(false);
   const [showNewBranchModal, setShowNewBranchModal] = useState(false);
   const [branchSearchQuery, setBranchSearchQuery] = useState('');
+  // Tracks whether the user manually expanded the remote section in the switcher dropdown.
+  const [isRemoteExpanded, setIsRemoteExpanded] = useState(false);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const branchSearchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Focus the search box on open; drop any stale query on close.
+  // Focus the search box on open; drop any stale query and collapse remotes on close.
   useEffect(() => {
     if (showBranchDropdown) {
       branchSearchInputRef.current?.focus();
     } else {
       setBranchSearchQuery('');
+      setIsRemoteExpanded(false);
     }
   }, [showBranchDropdown]);
 
-  const filteredBranches = useMemo(() => {
-    const query = branchSearchQuery.trim().toLowerCase();
-    if (!query) {
-      return branches;
-    }
-    return branches.filter((branch) => branch.toLowerCase().includes(query));
-  }, [branches, branchSearchQuery]);
+  const normalizedQuery = branchSearchQuery.trim().toLowerCase();
+  const filteredLocalBranches = useMemo(
+    () => (normalizedQuery ? localBranches.filter((branch) => branch.toLowerCase().includes(normalizedQuery)) : localBranches),
+    [localBranches, normalizedQuery],
+  );
+  const filteredRemoteBranches = useMemo(
+    () => (normalizedQuery ? remoteBranches.filter((branch) => branch.toLowerCase().includes(normalizedQuery)) : remoteBranches),
+    [normalizedQuery, remoteBranches],
+  );
+  // Auto-expand remote matches while searching, or when there are no local branches to show.
+  const isRemoteAutoExpanded = Boolean(normalizedQuery) || filteredLocalBranches.length === 0;
+  const showRemoteBranches = isRemoteExpanded || isRemoteAutoExpanded;
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -193,23 +203,80 @@ export default function GitPanelHeader({
                 )}
               </div>
               <div className="max-h-64 overflow-y-auto py-1">
-                {filteredBranches.length === 0 ? (
+                {filteredLocalBranches.length === 0 && filteredRemoteBranches.length === 0 ? (
                   <div className="px-4 py-3 text-center text-sm text-muted-foreground">{t('git:header.noMatchingBranches')}</div>
                 ) : (
-                  filteredBranches.map((branch) => (
-                    <button
-                      key={branch}
-                      onClick={() => void handleSwitchBranch(branch)}
-                      className={`w-full px-4 py-2 text-left text-sm transition-colors hover:bg-accent ${
-                        branch === currentBranch ? 'bg-accent/50 text-foreground' : 'text-muted-foreground'
-                      }`}
-                    >
-                      <span className="flex items-center space-x-2">
-                        {branch === currentBranch && <Check className="h-3 w-3 text-primary" />}
-                        <span className={branch === currentBranch ? 'font-medium' : ''}>{branch}</span>
-                      </span>
-                    </button>
-                  ))
+                  <>
+                    {filteredLocalBranches.length > 0 && (
+                      <>
+                        {filteredRemoteBranches.length > 0 && (
+                          <div className="flex items-center justify-between px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                            <span>{t('git:branches.localSection')}</span>
+                            <span className="rounded-full bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
+                              {filteredLocalBranches.length}
+                            </span>
+                          </div>
+                        )}
+                        {filteredLocalBranches.map((branch) => (
+                          <button
+                            key={`local:${branch}`}
+                            type="button"
+                            onClick={() => void handleSwitchBranch(branch)}
+                            className={`w-full px-4 py-2 text-left text-sm transition-colors hover:bg-accent ${
+                              branch === currentBranch ? 'bg-accent/50 text-foreground' : 'text-muted-foreground'
+                            }`}
+                          >
+                            <span className="flex items-center space-x-2">
+                              {branch === currentBranch && <Check className="h-3 w-3 shrink-0 text-primary" />}
+                              <span className={`truncate ${branch === currentBranch ? 'font-medium' : ''}`}>{branch}</span>
+                            </span>
+                          </button>
+                        ))}
+                      </>
+                    )}
+
+                    {filteredRemoteBranches.length > 0 && (
+                      <div className={filteredLocalBranches.length > 0 ? 'mt-1 border-t border-border/60 pt-1' : undefined}>
+                        {isRemoteAutoExpanded ? (
+                          <div className="flex items-center justify-between px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                            <span>{t('git:branches.remoteSection')}</span>
+                            <span className="rounded-full bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
+                              {filteredRemoteBranches.length}
+                            </span>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setIsRemoteExpanded((prev) => !prev)}
+                            aria-expanded={showRemoteBranches}
+                            className="flex w-full items-center justify-between px-3 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+                          >
+                            <span className="flex items-center gap-1">
+                              <ChevronRight className={`h-3 w-3 transition-transform ${showRemoteBranches ? 'rotate-90' : ''}`} />
+                              <span>{t('git:branches.remoteSection')}</span>
+                            </span>
+                            <span className="rounded-full bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
+                              {filteredRemoteBranches.length}
+                            </span>
+                          </button>
+                        )}
+                        {showRemoteBranches &&
+                          filteredRemoteBranches.map((branch) => (
+                            <button
+                              key={`remote:${branch}`}
+                              type="button"
+                              onClick={() => void handleSwitchBranch(branch)}
+                              className="w-full px-4 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                            >
+                              <span className="flex items-center space-x-2">
+                                <Globe className="h-3 w-3 shrink-0 text-muted-foreground/80" />
+                                <span className="truncate">{branch}</span>
+                              </span>
+                            </button>
+                          ))}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
               <div className="border-t border-border py-1">
