@@ -412,6 +412,85 @@ test('a finished run\'s safety net cannot complete the session\'s next run', asy
   });
 });
 
+test('a held engine\'s late reports reach a tab that reconnected after a later round replaced its run', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('app-held', 'claude', '/workspace/demo');
+    const firstTab = new FakeConnection();
+    // The round that launched background work ends; its process stays up and
+    // keeps reporting through this run's writer.
+    const heldRun = chatRunRegistry.startRun({ appSessionId: 'app-held', provider: 'claude', providerSessionId: null, connection: firstTab, userId: null });
+    assert.ok(heldRun);
+    heldRun.writer.send({ kind: 'complete', provider: 'claude', exitCode: 0 });
+
+    // A message the engine refused while the work ran: its round starts and
+    // fails, replacing the held run in the registry.
+    const refused = chatRunRegistry.startRun({ appSessionId: 'app-held', provider: 'claude', providerSessionId: null, connection: firstTab, userId: null });
+    assert.ok(refused);
+    chatRunRegistry.completeRunIfCurrent(refused, { exitCode: 1, reason: 'dispatch_failed' });
+
+    // The page reconnects and subscribes again.
+    firstTab.readyState = 3;
+    const reconnected = new FakeConnection();
+    chatRunRegistry.attachConnection('app-held', reconnected, { includeRun: true });
+
+    let working = true;
+    chatRunRegistry.setRetentionGuard((sessionId) => sessionId === 'app-held' && working);
+    try {
+      heldRun.writer.send({ kind: 'status', provider: 'claude', text: 'background_tasks', backgroundTasks: [] } as any);
+      const strip = reconnected.frames.filter((frame) => frame.text === 'background_tasks');
+      assert.equal(strip.length, 1);
+      assert.deepEqual(strip[0]?.backgroundTasks, []);
+
+      // With the work gone the finished run keeps to its own audience again.
+      working = false;
+      heldRun.writer.send({ kind: 'stream_delta', provider: 'claude', content: 'stray' });
+      assert.ok(!reconnected.frames.some((frame) => frame.content === 'stray'));
+    } finally {
+      chatRunRegistry.setRetentionGuard(() => false);
+    }
+  });
+});
+
+test('the frame that clears the strip reaches a reconnected tab even though the work already settled', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('app-clear', 'claude', '/workspace/demo');
+    const firstTab = new FakeConnection();
+    const heldRun = chatRunRegistry.startRun({ appSessionId: 'app-clear', provider: 'claude', providerSessionId: null, connection: firstTab, userId: null });
+    assert.ok(heldRun);
+    heldRun.writer.send({ kind: 'complete', provider: 'claude', exitCode: 0 });
+
+    const refused = chatRunRegistry.startRun({ appSessionId: 'app-clear', provider: 'claude', providerSessionId: null, connection: firstTab, userId: null });
+    assert.ok(refused);
+    chatRunRegistry.completeRunIfCurrent(refused, { exitCode: 1, reason: 'dispatch_failed' });
+
+    firstTab.readyState = 3;
+    const reconnected = new FakeConnection();
+    chatRunRegistry.attachConnection('app-clear', reconnected, { includeRun: true });
+
+    // The runtime settles the stopped task in its tracker first and only then
+    // broadcasts the emptied strip, so the guard already reads "no work".
+    chatRunRegistry.setRetentionGuard(() => false);
+    heldRun.writer.send({ kind: 'status', provider: 'claude', text: 'background_tasks', backgroundTasks: [] } as any);
+    const strip = reconnected.frames.filter((frame) => frame.text === 'background_tasks');
+    assert.equal(strip.length, 1, 'the emptied strip must reach the tab, or it shows the stopped task until a reload');
+    assert.deepEqual(strip[0]?.backgroundTasks, []);
+  });
+});
+
+test('a running round\'s events still go only to its own audience', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('app-own', 'claude', '/workspace/demo');
+    const sender = new FakeConnection();
+    const run = chatRunRegistry.startRun({ appSessionId: 'app-own', provider: 'claude', providerSessionId: null, connection: sender, userId: null });
+    assert.ok(run);
+    const lateTab = new FakeConnection();
+    chatRunRegistry.attachConnection('app-own', lateTab, { includeRun: false });
+    run.writer.send({ kind: 'stream_delta', provider: 'claude', content: 'live' });
+    assert.equal(sender.frames.length, 1);
+    assert.equal(lateTab.frames.length, 0);
+  });
+});
+
 test('listRunningRuns returns only currently running app sessions', async () => {
   await withIsolatedDatabase(() => {
     sessionsDb.createAppSession('app-run-7', 'claude', '/workspace/demo');
