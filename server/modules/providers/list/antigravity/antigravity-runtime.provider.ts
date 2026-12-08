@@ -47,6 +47,7 @@ import {
 } from '@/shared/utils.js';
 
 import { getAntigravityAcpDataRoot, getAntigravityDataRoot, getAntigravityTranscriptCandidates } from './antigravity-data-root.js';
+import { readAntigravityConversationContextWindow } from './antigravity-context-window.js';
 import { tryResolveEnginePath } from './antigravity-engine-path.js';
 import { buildAntigravitySubprocessEnv } from './antigravity-subprocess-env.js';
 import { createAgentTranscriptTail } from './antigravity-agent-tail.js';
@@ -461,6 +462,15 @@ function installAcpSessionRouter(
       acpRoutedTranslators.set(sessionKey, translator);
     }
     for (const message of translator.translate(notification).messages) {
+      if (message.kind === 'status' && message.text === 'token_budget') {
+        const budget = readObjectRecord(message.tokenBudget);
+        const frameSessionId = readOptionalString(message.sessionId)
+          ?? readOptionalString(readObjectRecord(notification.params)?.sessionId);
+        const realWindow = readAntigravityConversationContextWindow(frameSessionId)?.maxContextTokens;
+        if (budget && realWindow) {
+          budget.total = realWindow;
+        }
+      }
       publish(sessionKey, message);
     }
   });
@@ -1041,9 +1051,11 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
                 outputTokens: runCumulative.outputTokens + outputTokens,
               };
               lastContextReading = { ...usage };
+              const activeSessionId = capturedSessionId || sessionId;
+              const contextWindow = readAntigravityConversationContextWindow(activeSessionId)?.maxContextTokens ?? 0;
               const tokenBudget = {
                 used,
-                total: 1048576,
+                total: contextWindow,
                 inputTokens,
                 outputTokens,
                 breakdown: {
@@ -1061,7 +1073,6 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
                 provider: PROVIDER,
               }));
 
-              const activeSessionId = capturedSessionId || sessionId;
               if (activeSessionId) {
                 void persistAntigravityTokenUsage(activeSessionId, tokenBudget);
               }
@@ -1129,9 +1140,11 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
             if (resultUsage.used > 0 || resultUsage.inputTokens > 0 || resultUsage.outputTokens > 0) {
               runCumulative = { ...resultUsage };
               const contextReading = lastContextReading ?? { ...resultUsage };
+              const activeSessionId = capturedSessionId || sessionId;
+              const contextWindow = readAntigravityConversationContextWindow(activeSessionId)?.maxContextTokens ?? 0;
               const tokenBudget = {
                 used: contextReading.used,
-                total: 1048576,
+                total: contextWindow,
                 inputTokens: contextReading.inputTokens,
                 outputTokens: contextReading.outputTokens,
                 breakdown: {
@@ -1148,7 +1161,6 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
                 sessionId: capturedSessionId || sessionId || null,
                 provider: PROVIDER,
               }));
-              const activeSessionId = capturedSessionId || sessionId;
               if (activeSessionId) {
                 void persistAntigravityTokenUsage(activeSessionId, tokenBudget);
               }
@@ -1641,6 +1653,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       // and matched against the session's available list; an unknown
       // combination keeps the engine's current model. The real-engine
       // acceptance pass verifies the switch actually takes effect.
+      let modelChangedForTurn = false;
       if (modelArgs.model) {
         const candidates = [
           modelArgs.effort ? `${modelArgs.model}-${modelArgs.effort}` : null,
@@ -1653,12 +1666,24 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           try {
             await handle.client.request('session/set_model', { sessionId: handle.sessionId, modelId: target });
             handle.currentModelId = target;
+            modelChangedForTurn = true;
           } catch (error) {
             if (handle.client.isClosed()) throw error;
             console.warn(`[AntigravityAcp] set_model ${target} failed; keeping ${handle.currentModelId}:`, error);
           }
         }
       }
+
+      // Baseline for the engine's recorded active context window (`gen_metadata`
+      // in `conversations/<id>.db`). After a mid-session model switch the DB
+      // still holds the previous model's row until this turn's generation lands,
+      // so we only accept a reading once `latestGenIdx` advances past it.
+      const preTurnWindow = readAntigravityConversationContextWindow(capturedSessionId);
+      let baselineGenIdx = preTurnWindow?.latestGenIdx ?? -1;
+      let lastKnownContextWindow: number | null = modelChangedForTurn
+        ? null
+        : (preTurnWindow?.maxContextTokens ?? null);
+      let lastReportedWindowSize: number | null = null;
 
       cancellation.signal.throwIfAborted();
       // The run writer already publishes to the session channel. Once the
@@ -2033,9 +2058,22 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         // applies between step usage and the result).
         if (readOptionalString(update?.sessionUpdate) === 'usage_update' && typeof update?.used === 'number') {
           lastContextReading = { used: update.used, inputTokens: 0, outputTokens: 0 };
+          if (typeof update.size === 'number' && update.size > 0) {
+            lastReportedWindowSize = update.size;
+          }
+          const dbWindow = readAntigravityConversationContextWindow(capturedSessionId);
+          if (dbWindow && (dbWindow.latestGenIdx > baselineGenIdx || !modelChangedForTurn)) {
+            lastKnownContextWindow = dbWindow.maxContextTokens;
+          }
         }
         const translation = translator.translate(notification);
         for (const message of translation.messages) {
+          if (message.kind === 'status' && message.text === 'token_budget' && lastKnownContextWindow !== null) {
+            const budget = readObjectRecord(message.tokenBudget);
+            if (budget) {
+              budget.total = lastKnownContextWindow;
+            }
+          }
           // Replay-guard buffering: resumed sessions replay history text
           // before the model's real output; hold the text until the guard
           // can tell them apart.
@@ -2414,14 +2452,21 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
 
         // The response usage is the round's authoritative bill; context stays
         // the last usage_update reading (identical accounting to the print
-        // path).
+        // path). By the time `session/prompt` resolves, `agy` has committed the
+        // turn's `gen_metadata` row with the true active `max_context_tokens`.
         resultUsage = readAntigravityUsageRecord(response?.usage ?? null);
+        const postTurnWindow = readAntigravityConversationContextWindow(capturedSessionId);
+        if (postTurnWindow && (postTurnWindow.latestGenIdx > baselineGenIdx || !modelChangedForTurn)) {
+          lastKnownContextWindow = postTurnWindow.maxContextTokens;
+          baselineGenIdx = postTurnWindow.latestGenIdx;
+          modelChangedForTurn = false;
+        }
         if (resultUsage.used > 0 || resultUsage.inputTokens > 0 || resultUsage.outputTokens > 0) {
           runCumulative = { ...resultUsage };
           const contextReading = lastContextReading ?? { ...resultUsage };
           const tokenBudget = {
             used: contextReading.used,
-            total: 1048576,
+            total: lastKnownContextWindow ?? lastReportedWindowSize ?? 0,
             inputTokens: contextReading.inputTokens,
             outputTokens: contextReading.outputTokens,
             breakdown: { input: contextReading.inputTokens, output: contextReading.outputTokens },

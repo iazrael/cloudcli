@@ -54,6 +54,7 @@ import {
   getAntigravitySummariesDbPath,
   getAntigravityTranscriptCandidates,
 } from './antigravity-data-root.js';
+import { readAntigravityConversationContextWindow } from './antigravity-context-window.js';
 import {
   ANTIGRAVITY_SPAWN_TOOL,
   antigravityBackgroundWork,
@@ -1075,7 +1076,12 @@ export class AntigravitySessionsProvider implements IProviderSessions {
       if (fs.existsSync(tokenUsagePath)) {
         try {
           const rawUsage = await readFile(tokenUsagePath, 'utf8');
-          tokenUsage = JSON.parse(rawUsage);
+          const parsedUsage = JSON.parse(rawUsage);
+          const usageRecord = readObjectRecord(parsedUsage);
+          const realContextWindow = readAntigravityConversationContextWindow(providerSessionId)?.maxContextTokens ?? null;
+          tokenUsage = usageRecord && realContextWindow !== null
+            ? { ...usageRecord, total: realContextWindow }
+            : parsedUsage;
         } catch {
           // Fall back gracefully
         }
@@ -1207,6 +1213,8 @@ export class AntigravitySessionsProvider implements IProviderSessions {
       });
     }
 
+    const realContextWindow = readAntigravityConversationContextWindow(input.nativeSessionId)?.maxContextTokens ?? null;
+
     // Check for persisted token_usage.json in session's brain directory
     const brainDir = path.resolve(sessionFilePath, '../../..');
     const tokenUsagePath = path.join(brainDir, 'token_usage.json');
@@ -1214,18 +1222,29 @@ export class AntigravitySessionsProvider implements IProviderSessions {
       try {
         const usageRaw = await readFile(tokenUsagePath, 'utf8');
         const usageJson = JSON.parse(usageRaw) as ProviderTokenUsageResult | null;
-        // Older builds persisted the turn-wide result sum, which can exceed
-        // the window; such a snapshot is not a context reading, so skip it.
-        const overflowsWindow = typeof usageJson?.total === 'number' && usageJson.used > usageJson.total;
+        // Older builds persisted the turn-wide result sum (without a
+        // `cumulative` block), which can exceed the window; such a snapshot is
+        // not a context reading, so skip it. Modern snapshots carry `cumulative`
+        // and may legitimately nudge slightly past the compaction threshold
+        // (e.g. 515K / 512K) right before compaction triggers.
+        const overflowsWindow = typeof usageJson?.total === 'number'
+          && usageJson.total > 0
+          && !usageJson.cumulative
+          && usageJson.used > usageJson.total;
         if (usageJson && typeof usageJson.used === 'number' && !overflowsWindow) {
-          return usageJson;
+          return realContextWindow !== null
+            ? { ...usageJson, total: realContextWindow }
+            : usageJson;
         }
       } catch {
         // Fall back to reading the transcript file.
       }
     }
 
-    return readAntigravityTokenUsage(sessionFilePath);
+    const transcriptUsage = await readAntigravityTokenUsage(sessionFilePath);
+    return realContextWindow !== null
+      ? { ...transcriptUsage, total: realContextWindow }
+      : transcriptUsage;
   }
 
   /**

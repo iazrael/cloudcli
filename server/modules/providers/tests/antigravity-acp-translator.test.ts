@@ -211,6 +211,15 @@ test('usage_update becomes a token_budget status frame', () => {
   assert.equal(budget.total, 1048576);
 });
 
+test('usage_update without size reports 0 instead of guessing a hardcoded window', () => {
+  const translator = new AntigravityAcpTranslator();
+  translator.setSessionId('conv-1');
+  const usage = translator.translate(update({ sessionUpdate: 'usage_update', used: 16061 }));
+  const budget = usage.messages[0].tokenBudget as { used: number; total: number };
+  assert.equal(budget.used, 16061);
+  assert.equal(budget.total, 0);
+});
+
 test('usage_update closes an open text segment so consecutive planner steps do not merge', () => {
   const translator = new AntigravityAcpTranslator();
   translator.setSessionId('conv-1');

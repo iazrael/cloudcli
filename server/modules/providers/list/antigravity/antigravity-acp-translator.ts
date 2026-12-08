@@ -209,7 +209,7 @@ export class AntigravityAcpTranslator {
 
   private translateUsage(update: Record<string, unknown>): NormalizedMessage {
     const used = typeof update.used === 'number' ? update.used : 0;
-    const total = typeof update.size === 'number' && update.size > 0 ? update.size : 1048576;
+    const total = typeof update.size === 'number' && update.size > 0 ? update.size : 0;
     return createNormalizedMessage({
       id: generateMessageId(PROVIDER),
       kind: 'status',

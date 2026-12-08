@@ -109,3 +109,22 @@ export function getAntigravityTranscriptCandidates(safeSessionId: string): strin
     path.join(os.homedir(), '.gemini', 'antigravity', 'brain', safeSessionId, '.system_generated', 'logs', 'transcript.jsonl'),
   ];
 }
+
+/**
+ * Returns `conversations/<id>.db` candidates for one session, newest layout
+ * first. When `CLOUDCLI_ANTIGRAVITY_DATA_DIR` is set, lookup stays inside the
+ * override tree instead of leaking into the host's legacy home directory.
+ * Consumed by `antigravity-context-window.ts` to read the engine's recorded
+ * `max_context_tokens`. `safeSessionId` must already be sanitized with
+ * `sanitizeLeafDirectoryName`.
+ */
+export function getAntigravityConversationDbCandidates(safeSessionId: string): string[] {
+  const candidates = [
+    path.join(getAntigravityDataRoot(), 'conversations', `${safeSessionId}.db`),
+    path.join(getAntigravityAcpDataRoot(), 'conversations', `${safeSessionId}.db`),
+  ];
+  if (!process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR?.trim()) {
+    candidates.push(path.join(os.homedir(), '.gemini', 'antigravity', 'conversations', `${safeSessionId}.db`));
+  }
+  return candidates;
+}
