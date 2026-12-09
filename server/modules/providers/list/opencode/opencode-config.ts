@@ -164,6 +164,13 @@ export type OpenCodeConfiguredModel = {
   /** `limit.context`, in tokens. */
   contextLimit?: number;
   /**
+   * Effort tiers from the v2.2+ `capabilities.reasoning.effort` field — the
+   * only tier source for a custom model, which models.dev does not list.
+   * When set, it replaces the catalog's tiers; `supported: false` makes it
+   * empty. `variants` then adds or disables tiers on top.
+   */
+  effortTiers?: string[];
+  /**
    * Variant ids in declaration order, mapped to whether they are enabled. A
    * `disabled: true` entry stays in the map as false, so it can also switch
    * off a variant the models.dev catalog offers.
@@ -193,12 +200,35 @@ const applyConfiguredVariants = (variants: Map<string, boolean>, rawVariants: un
 };
 
 /**
+ * Reads the effort tiers a model's `capabilities.reasoning` declares.
+ * Returns undefined when the config does not declare them, so an earlier
+ * source or the models.dev catalog still applies.
+ */
+const readConfiguredEffortTiers = (rawCapabilities: unknown): string[] | undefined => {
+  const reasoning = readObjectRecord(readObjectRecord(rawCapabilities)?.reasoning);
+  if (!reasoning) {
+    return undefined;
+  }
+  if (reasoning.supported === false) {
+    return [];
+  }
+  if (!Array.isArray(reasoning.effort)) {
+    return undefined;
+  }
+  return reasoning.effort
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+};
+
+/**
  * Collects the model metadata the configs declare, keyed `<providerID>/<modelID>`.
  *
  * Custom models (a local `@ai-sdk/openai-compatible` endpoint, say) are
  * absent from the models.dev catalog, so their display name, context window
- * and reasoning variants exist only here. Later sources override earlier
- * ones field by field, as OpenCode merges its configs; variants accumulate.
+ * and reasoning tiers (`capabilities.reasoning.effort`, `variants`) exist
+ * only here. Later sources override earlier ones field by field, as OpenCode
+ * merges its configs; variants accumulate.
  * Both the v1 `provider` and the v2 `providers` sections are read.
  *
  * Consumers: the OpenCode models adapter (picker label, effort values, the
@@ -228,6 +258,10 @@ export const readOpenCodeConfiguredModels = (
           const contextLimit = Number(readObjectRecord(modelRecord.limit)?.context);
           if (Number.isFinite(contextLimit) && contextLimit > 0) {
             model.contextLimit = contextLimit;
+          }
+          const effortTiers = readConfiguredEffortTiers(modelRecord.capabilities);
+          if (effortTiers) {
+            model.effortTiers = effortTiers;
           }
           applyConfiguredVariants(model.variants, modelRecord.variants);
           models.set(key, model);
