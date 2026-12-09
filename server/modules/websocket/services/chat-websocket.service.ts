@@ -24,6 +24,7 @@ import {
 import type {
   ActiveBackgroundTask,
   AnyRecord,
+  ApprovalNoteStatus,
   AuthenticatedWebSocketRequest,
   LLMProvider,
   NormalizedMessage,
@@ -105,6 +106,7 @@ export type ProviderRuntimeGateway = {
   isBackgroundWorkPending(sessionId: string): boolean;
   resolveToolApproval(requestId: string, payload: ProviderPermissionDecision): void;
   getPendingApprovalsForSession(sessionId: string): unknown[];
+  getApprovalNoteStatusesForSession?(sessionId: string): ApprovalNoteStatus[];
   getBackgroundTasksForSession?(sessionId: string): ActiveBackgroundTask[];
   /** False when the session's background work is held by a runtime that can no longer stop it. */
   canInterruptBackgroundWork?(sessionId: string): boolean;
@@ -1043,6 +1045,7 @@ function handleChatSubscribe(
     // Pending approvals are tracked under the app session id inside the
     // Claude runtime, so they can be looked up directly.
     const pendingPermissions = dependencies.runtime.getPendingApprovalsForSession(sessionId);
+    const approvalNoteStatuses = dependencies.runtime.getApprovalNoteStatusesForSession?.(sessionId) || [];
     const backgroundTasks = dependencies.runtime.getBackgroundTasksForSession?.(sessionId) || [];
 
     // `lastSeq` is the session's authoritative watermark (clients realign to
@@ -1075,6 +1078,7 @@ function handleChatSubscribe(
       } : {}),
       stale: changedEpoch || replay.stale || (!isProcessing && lastSeq < replay.lastSeq),
       pendingPermissions,
+      ...(approvalNoteStatuses.length > 0 ? { approvalNoteStatuses } : {}),
       backgroundTasks,
       backgroundWorkPending: dependencies.runtime.isBackgroundWorkPending(sessionId),
       backgroundCanInterrupt: dependencies.runtime.canInterruptBackgroundWork?.(sessionId) ?? true,

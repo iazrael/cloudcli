@@ -37,7 +37,13 @@ import { SessionEventReplay } from '@/modules/chat/utils/sessionEventReplay';
 import { sideQuestionStore } from '@/modules/chat/hooks/useSideQuestions';
 import { isVolatileMessageId } from '@shared/protocol/messageKinds';
 import { authenticatedFetch } from '@/shared/api';
-import type { ActiveBackgroundTask, LLMProvider, NormalizedMessage, ServerEvent } from '@/shared/types';
+import type {
+  ActiveBackgroundTask,
+  ApprovalNoteStatus,
+  LLMProvider,
+  NormalizedMessage,
+  ServerEvent,
+} from '@/shared/types';
 import {
   isChatSubscribedEvent,
   isNormalizedMessageEvent,
@@ -997,6 +1003,7 @@ const SERVER_EVENT_ROUTES: Record<string, { flushesStream: boolean; action: Serv
   permission_request: { flushesStream: false, action: 'permissionRequest' },
   permission_resolved: { flushesStream: false, action: 'permissionResolved' },
   permission_cancelled: { flushesStream: false, action: 'permissionCancelled' },
+  approval_note_status: { flushesStream: false, action: 'none' },
   // Sidebar/global events — owned by useProjectsState.
   session_upserted: { flushesStream: false, action: 'none' },
   session_removed: { flushesStream: false, action: 'none' },
@@ -1039,6 +1046,7 @@ export type ServerEventDirective =
       stale: boolean;
       isProcessing: boolean;
       pendingPermissions: unknown[] | null;
+      approvalNoteStatuses?: ApprovalNoteStatus[];
       backgroundTasks?: ActiveBackgroundTask[];
     }
   | { effect: 'protocol_error'; sessionId: string; code: unknown; error: unknown }
@@ -1916,6 +1924,9 @@ export class SessionTimelineStore {
           pendingPermissions: Array.isArray(msg.pendingPermissions)
             ? msg.pendingPermissions
             : null,
+          approvalNoteStatuses: Array.isArray(msg.approvalNoteStatuses)
+            ? msg.approvalNoteStatuses
+            : undefined,
           backgroundTasks: ackBgTasks,
         };
       }

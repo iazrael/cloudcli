@@ -16,6 +16,7 @@
 
 import type {
   ActiveBackgroundTask,
+  ApprovalNoteStatus,
   CompactionInfo,
   LLMProvider,
   MemoryCitation,
@@ -171,6 +172,9 @@ export type MessageFieldsByKind = {
     usage?: NormalizedMessage['usage'];
     outputFile?: string;
     agents?: NormalizedMessage['agents'];
+  };
+  approval_note_status: {
+    approvalNote?: ApprovalNoteStatus;
   };
 };
 

@@ -37,6 +37,7 @@ import ComposerAttachment from '@/modules/chat/composer/ComposerAttachment';
 import AttachmentRejectionNotice from '@/modules/chat/composer/AttachmentRejectionNotice';
 import VoiceInputButton from '@/modules/chat/composer/VoiceInputButton';
 import PermissionRequestsBanner from '@/modules/chat/composer/PermissionRequestsBanner';
+import { useApprovalNoteStatuses } from '@/modules/chat/utils/approvalNoteStatusStore';
 import TokenUsageSummary from '@/modules/chat/composer/TokenUsageSummary';
 import QueuedMessageCard from '@/modules/chat/composer/QueuedMessageCard';
 import SteeredMessageCard from '@/modules/chat/composer/SteeredMessageCard';
@@ -71,6 +72,9 @@ type ChatComposerProps = {
     decision: { allow?: boolean; message?: string; rememberEntry?: string | null; updatedInput?: unknown },
   ) => void;
   handleGrantToolPermission: (suggestion: { entry: string; toolName: string }) => { success: boolean };
+  sessionId?: string | null;
+  onDismissPermissionRequest?: (requestId: string) => void;
+  onInsertIntoComposer?: (text: string) => void;
   activity: SessionActivity | null;
   isLoading: boolean;
   /** Whether Stop can act now; busy work nothing can stop (a ZCode agent past its turn) keeps the send button. */
@@ -210,6 +214,9 @@ function ChatComposer({
   pendingPermissionRequests,
   handlePermissionDecision,
   handleGrantToolPermission,
+  sessionId = null,
+  onDismissPermissionRequest,
+  onInsertIntoComposer,
   activity,
   isLoading,
   canAbortSession,
@@ -362,6 +369,8 @@ function ChatComposer({
 
   // Hide the thinking/status bar while any permission request is pending
   const hasPendingPermissions = pendingPermissionRequests.length > 0;
+  const approvalNoteStatuses = useApprovalNoteStatuses(sessionId);
+  const showPermissionBanner = hasPendingPermissions || approvalNoteStatuses.length > 0;
   const hasActivityIndicator = Boolean(activity && !hasPendingPermissions);
 
   const hasQueuedDraft = Boolean(queuedDraft);
@@ -421,14 +430,17 @@ function ChatComposer({
         </div>
       )}
 
-      {pendingPermissionRequests.length > 0 && (
+      {showPermissionBanner && (
         <div className="mx-auto mb-3 chat-content-width">
           <PermissionRequestsBanner
             provider={provider}
             providerLabel={providerLabel}
+            sessionId={sessionId}
             pendingPermissionRequests={pendingPermissionRequests}
             handlePermissionDecision={handlePermissionDecision}
             handleGrantToolPermission={handleGrantToolPermission}
+            onDismissPermissionRequest={onDismissPermissionRequest}
+            onInsertIntoComposer={onInsertIntoComposer}
           />
         </div>
       )}

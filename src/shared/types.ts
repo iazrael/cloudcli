@@ -71,6 +71,7 @@ export type {
 
 export type {
   ActiveBackgroundTask,
+  ApprovalNoteStatus,
   BackgroundTaskStatus,
   CompactionInfo,
   GatewayEventKind,
@@ -78,6 +79,9 @@ export type {
   LLMProvider,
   MemoryCitation,
   MessageKind,
+  PermissionDecisionReceipt,
+  PermissionNoteDeliveryStage,
+  PermissionNoteTiming,
   ServerEventKind,
   ScheduledJobsChangedEvent,
   SessionRemovedEvent,
@@ -1365,12 +1369,14 @@ export type Plugin = {
   author: string;
   icon: string;
   type: 'react' | 'module';
-  slot: 'tab';
+  slot: 'tab' | 'permission-card';
   entry: string;
   server: string | null;
   permissions: string[];
   /** Tool names, or prefixes ending in `*`, whose chat rows this plugin renders via its module's `renderTool`. */
   toolRenderers?: string[];
+  /** Provider ids (or `*`) whose pending tool-approval cards mount this plugin when `slot` is `permission-card`. */
+  permissionCardProviders?: string[];
   enabled: boolean;
   serverRunning: boolean;
   dirName: string;

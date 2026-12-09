@@ -5,3 +5,11 @@ export { default as PluginTabContent } from '@/modules/plugins/PluginTabContent'
 // PluginToolRenderer + findToolRendererPlugin: used by chat's ToolRenderer so plugins can draw the rows of the tools they list in `toolRenderers`.
 export { default as PluginToolRenderer } from '@/modules/plugins/tool-renderers/PluginToolRenderer';
 export { findToolRendererPlugin } from '@/modules/plugins/tool-renderers/matchToolRenderer';
+// Permission-card plugin slots: used by chat's PermissionRequestsBanner so enabled `permission-card` plugins can extend pending tool approval cards.
+export { default as PluginPermissionCardSlot } from '@/modules/plugins/permission-cards/PluginPermissionCardSlot';
+export { default as PluginPermissionStatusSlot } from '@/modules/plugins/permission-cards/PluginPermissionStatusSlot';
+export { findPermissionCardPlugins } from '@/modules/plugins/permission-cards/matchPermissionCardPlugin';
+export type {
+  PluginPermissionCardRequest,
+  PluginPermissionDecisionInput,
+} from '@/modules/plugins/permission-cards/loadPermissionCardModule';

@@ -580,6 +580,19 @@ export const api = {
       del(
         `/api/providers/sessions/${encodeURIComponent(sessionId)}/side-questions/${encodeURIComponent(sideQuestionId)}`,
       ),
+    respondPermission: (
+      requestId: string,
+      payload: {
+        allow: boolean;
+        note?: string;
+        requireNote?: boolean;
+        message?: string;
+        updatedInput?: unknown;
+        rememberEntry?: unknown;
+      },
+    ) => post(`/api/providers/permissions/${encodeURIComponent(requestId)}/respond`, payload),
+    approvalNotes: (sessionId: string) =>
+      get(`/api/providers/sessions/${encodeURIComponent(sessionId)}/approval-notes`),
     claudeSettingsPermissions: () => get('/api/providers/claude/settings-permissions'),
 
     models: (provider: string) => get(`/api/providers/${provider}/models`),

@@ -37,6 +37,7 @@ const NORMALIZED_MESSAGE_KEYS = [
   'agents',
   'actualSessionId',
   'anchorId',
+  'approvalNote',
   'backgroundTasks',
   'canInterrupt',
   'commandArgs',

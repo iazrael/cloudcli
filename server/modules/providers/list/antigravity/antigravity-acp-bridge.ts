@@ -18,10 +18,28 @@
  * @module antigravity-acp-bridge
  */
 
-import type { AcpCardOutcome, NormalizedMessage, ProviderPermissionDecision } from '@/shared/types.js';
+import type {
+  AcpCardOutcome,
+  NormalizedMessage,
+  PermissionDecisionReceipt,
+  ProviderPermissionDecision,
+} from '@/shared/types.js';
 import { createNormalizedMessage, generateMessageId } from '@/shared/utils.js';
 
 const PENDING_CARD_TTL_MS = 30 * 60 * 1000;
+const RECENTLY_SETTLED_TTL_MS = 5 * 60 * 1000;
+const RECENTLY_SETTLED_MAX = 200;
+const MAX_APPROVAL_NOTE_LENGTH = 16_000;
+
+export type AcpNoteDeliveryPreflight =
+  | { ok: true }
+  | { ok: false; error: string; code?: string };
+
+type SettledRecord = {
+  reason: 'resolved' | 'expired' | 'aborted' | 'closed';
+  sessionId: string;
+  settledAt: number;
+};
 
 type AcpPendingCard = {
   requestId: string;
@@ -37,6 +55,10 @@ type AcpPendingCard = {
   /** The run's writer, so retraction frames reach the session's channel. */
   writer: { send: (message: NormalizedMessage) => void };
   settle: (outcome: AcpCardOutcome) => void;
+  /** Optional synchronous pre-commit check before committing a decision that carries a note. */
+  prepareNoteDelivery?: (decision: ProviderPermissionDecision, note: string) => AcpNoteDeliveryPreflight;
+  /** Optional async settlement path used when the decision carries a non-empty user note. */
+  settleWithNote?: (outcome: AcpCardOutcome, note: string) => Promise<PermissionDecisionReceipt>;
 };
 
 type TimedCard = AcpPendingCard & { timer: NodeJS.Timeout };
@@ -44,11 +66,14 @@ type TimedCard = AcpPendingCard & { timer: NodeJS.Timeout };
 /** Owns pending-card deadlines and settlement for the runtime and its gateway tests. */
 export class AntigravityAcpCardBridge {
   private readonly cards = new Map<string, TimedCard>();
+  private readonly inFlightClaims = new Map<string, string>();
+  private readonly recentlySettled = new Map<string, SettledRecord>();
 
   constructor(private readonly ttlMs = PENDING_CARD_TTL_MS) {}
 
   add(card: AcpPendingCard): void {
     if (this.cards.has(card.requestId)) throw new Error('Duplicate ACP card request ID');
+    this.recentlySettled.delete(card.requestId);
     const delay = Math.max(0, card.receivedAt.getTime() + this.ttlMs - Date.now());
     const timer = setTimeout(() => this.finish(card.requestId, { allow: false, expired: true }), delay);
     timer.unref();
@@ -57,6 +82,7 @@ export class AntigravityAcpCardBridge {
 
   /** Resolves a live card once. A response at or after the deadline expires it. */
   resolve(requestId: string, decision: ProviderPermissionDecision): boolean {
+    if (this.inFlightClaims.has(requestId)) return false;
     const card = this.cards.get(requestId);
     if (!card) return false;
     if (Date.now() >= card.receivedAt.getTime() + this.ttlMs) {
@@ -64,6 +90,229 @@ export class AntigravityAcpCardBridge {
       return false;
     }
     return this.finish(requestId, decision);
+  }
+
+  /**
+   * Resolves a card atomically and returns a structured receipt.
+   *
+   * Returns `null` when `requestId` does not belong to this bridge so the
+   * runtime dispatcher can try other providers. Pre-commit validation or note
+   * delivery preflight failures leave the card pending (`decisionCommitted: false`)
+   * so the user's draft and native allow/deny actions remain intact.
+   */
+  async resolveWithReceipt(
+    requestId: string,
+    decision: ProviderPermissionDecision,
+  ): Promise<PermissionDecisionReceipt | null> {
+    this.pruneRecentlySettled();
+    const inFlightSessionId = this.inFlightClaims.get(requestId);
+    if (inFlightSessionId !== undefined) {
+      return {
+        ok: false,
+        requestId,
+        sessionId: inFlightSessionId,
+        provider: 'antigravity',
+        status: 'already_resolved',
+        decisionCommitted: false,
+        noteAccepted: false,
+        noteStage: 'none',
+        noteTiming: null,
+        code: 'ALREADY_RESOLVED',
+        error: 'This approval request is already being processed.',
+      };
+    }
+
+    const card = this.cards.get(requestId);
+    if (!card) {
+      const settled = this.recentlySettled.get(requestId);
+      if (!settled) return null;
+      if (settled.reason === 'expired') {
+        return {
+          ok: false,
+          requestId,
+          sessionId: settled.sessionId,
+          provider: 'antigravity',
+          status: 'expired',
+          decisionCommitted: false,
+          noteAccepted: false,
+          noteStage: 'none',
+          noteTiming: null,
+          code: 'APPROVAL_EXPIRED',
+          error: 'This approval request has expired.',
+        };
+      }
+      return {
+        ok: false,
+        requestId,
+        sessionId: settled.sessionId,
+        provider: 'antigravity',
+        status: 'already_resolved',
+        decisionCommitted: false,
+        noteAccepted: false,
+        noteStage: 'none',
+        noteTiming: null,
+        code: 'ALREADY_RESOLVED',
+        error: 'This approval request has already been handled.',
+      };
+    }
+
+    if (Date.now() >= card.receivedAt.getTime() + this.ttlMs) {
+      this.finish(requestId, { allow: false, expired: true });
+      return {
+        ok: false,
+        requestId,
+        sessionId: card.sessionId,
+        provider: 'antigravity',
+        status: 'expired',
+        decisionCommitted: false,
+        noteAccepted: false,
+        noteStage: 'none',
+        noteTiming: null,
+        code: 'APPROVAL_EXPIRED',
+        error: 'This approval request has expired.',
+      };
+    }
+
+    const rawNote = typeof decision.note === 'string' ? decision.note : '';
+    const trimmedNote = rawNote.trim();
+    if (decision.requireNote && trimmedNote.length === 0) {
+      return {
+        ok: false,
+        requestId,
+        sessionId: card.sessionId,
+        provider: 'antigravity',
+        status: 'validation_error',
+        decisionCommitted: false,
+        noteAccepted: false,
+        noteStage: 'none',
+        noteTiming: null,
+        code: 'NOTE_REQUIRED',
+        error: 'A non-empty note is required for this action.',
+      };
+    }
+    if (trimmedNote.length > MAX_APPROVAL_NOTE_LENGTH) {
+      return {
+        ok: false,
+        requestId,
+        sessionId: card.sessionId,
+        provider: 'antigravity',
+        status: 'validation_error',
+        decisionCommitted: false,
+        noteAccepted: false,
+        noteStage: 'none',
+        noteTiming: null,
+        code: 'NOTE_TOO_LONG',
+        error: `Note must be at most ${MAX_APPROVAL_NOTE_LENGTH} characters.`,
+      };
+    }
+
+    if (trimmedNote.length === 0) {
+      const settledNow = this.finish(requestId, {
+        allow: Boolean(decision.allow),
+        updatedInput: decision.updatedInput,
+        message: decision.message,
+        rememberEntry: decision.rememberEntry,
+      });
+      if (!settledNow) {
+        return {
+          ok: false,
+          requestId,
+          sessionId: card.sessionId,
+          provider: 'antigravity',
+          status: 'already_resolved',
+          decisionCommitted: false,
+          noteAccepted: false,
+          noteStage: 'none',
+          noteTiming: null,
+          code: 'ALREADY_RESOLVED',
+          error: 'This approval request has already been handled.',
+        };
+      }
+      return {
+        ok: true,
+        requestId,
+        sessionId: card.sessionId,
+        provider: 'antigravity',
+        status: 'resolved',
+        decisionCommitted: true,
+        noteAccepted: false,
+        noteStage: 'none',
+        noteTiming: null,
+      };
+    }
+
+    if (!card.settleWithNote) {
+      return {
+        ok: false,
+        requestId,
+        sessionId: card.sessionId,
+        provider: 'antigravity',
+        status: 'unsupported',
+        decisionCommitted: false,
+        noteAccepted: false,
+        noteStage: 'failed',
+        noteTiming: null,
+        code: 'APPROVAL_NOTE_UNSUPPORTED',
+        error: 'This approval card does not support attaching a note.',
+      };
+    }
+
+    if (card.prepareNoteDelivery) {
+      const preflight = card.prepareNoteDelivery(decision, trimmedNote);
+      if (!preflight.ok) {
+        return {
+          ok: false,
+          requestId,
+          sessionId: card.sessionId,
+          provider: 'antigravity',
+          status: 'note_delivery_failed',
+          decisionCommitted: false,
+          noteAccepted: false,
+          noteStage: 'failed',
+          noteTiming: null,
+          code: preflight.code ?? 'NOTE_DELIVERY_UNAVAILABLE',
+          error: preflight.error,
+        };
+      }
+    }
+
+    // Synchronous atomic claim: no other tab, click, or WS frame can handle this
+    // card once removed from `cards` and added to `inFlightClaims`.
+    this.inFlightClaims.set(requestId, card.sessionId);
+    this.cards.delete(requestId);
+    clearTimeout(card.timer);
+    this.recordSettled(requestId, card.sessionId, decision);
+    try {
+      retractCard(card);
+      return await card.settleWithNote(
+        {
+          allow: Boolean(decision.allow),
+          updatedInput: decision.updatedInput,
+          message: decision.message,
+          rememberEntry: decision.rememberEntry,
+          note: trimmedNote,
+          requireNote: decision.requireNote,
+        },
+        trimmedNote,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        requestId,
+        sessionId: card.sessionId,
+        provider: 'antigravity',
+        status: 'note_delivery_failed',
+        decisionCommitted: true,
+        noteAccepted: false,
+        noteStage: 'failed',
+        noteTiming: null,
+        code: 'NOTE_DELIVERY_FAILED',
+        error: message,
+      };
+    } finally {
+      this.inFlightClaims.delete(requestId);
+    }
   }
 
   /** The pending cards for one app session, in the gateway's replay shape. */
@@ -127,12 +376,39 @@ export class AntigravityAcpCardBridge {
     if (!card) return false;
     this.cards.delete(requestId);
     clearTimeout(card.timer);
+    this.recordSettled(requestId, card.sessionId, outcome);
     try {
       retractCard(card);
     } finally {
       card.settle(outcome);
     }
     return true;
+  }
+
+  private recordSettled(requestId: string, sessionId: string, outcome: AcpCardOutcome): void {
+    const reason: SettledRecord['reason'] = outcome.expired
+      ? 'expired'
+      : outcome.aborted
+        ? 'aborted'
+        : outcome.message === 'The ACP connection closed.' || outcome.message === 'The turn was closed.'
+          ? 'closed'
+          : 'resolved';
+    this.recentlySettled.set(requestId, { reason, sessionId, settledAt: Date.now() });
+    this.pruneRecentlySettled();
+  }
+
+  private pruneRecentlySettled(): void {
+    const cutoff = Date.now() - RECENTLY_SETTLED_TTL_MS;
+    for (const [id, record] of this.recentlySettled) {
+      if (record.settledAt < cutoff) {
+        this.recentlySettled.delete(id);
+      }
+    }
+    while (this.recentlySettled.size > RECENTLY_SETTLED_MAX) {
+      const oldest = this.recentlySettled.keys().next().value;
+      if (oldest === undefined) break;
+      this.recentlySettled.delete(oldest);
+    }
   }
 
 }

@@ -1,0 +1,441 @@
+/**
+ * Antigravity Approval Notes Runtime Tests
+ *
+ * Exercises all four approval card actions (native Allow, native Deny,
+ * Allow & Note, Deny & Note) plus edge cases (parallel sibling -32603,
+ * post-commit prompt failure, duplicate resolution, and wire-contract
+ * validation) against a realistic stub `agy acp` binary.
+ */
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import { enforceNormalizedMessageContract } from '@/shared/normalized-message-contract.js';
+import type {
+  NormalizedMessage,
+  ProviderRuntimeContext,
+  ProviderRuntimeWriter,
+} from '@/shared/types.js';
+
+import { AntigravityRuntimeProvider, closeAntigravityAcpSessions } from '../list/antigravity/antigravity-runtime.provider.js';
+
+process.env.CLOUDCLI_ANTIGRAVITY_ACP = '1';
+const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notes-home-'));
+process.env.HOME = fakeHome;
+process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR = path.join(fakeHome, '.gemini', 'antigravity-cli');
+
+const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notes-stub-'));
+const stubPath = path.join(stubDir, 'agy');
+const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notes-ws-'));
+const logPath = path.join(stubDir, 'events.log');
+process.env.CLOUDCLI_ANTIGRAVITY_PATH = stubPath;
+
+const STUB_ACP = `#!/usr/bin/env node
+const fs = require('fs');
+const path = require('path');
+
+const logPath = process.env.AGY_NOTES_LOG || '/dev/null';
+const dataDir = process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR;
+const mode = process.env.AGY_NOTES_MODE || 'approve-handover';
+const sessionId = process.env.AGY_NOTES_CONV_ID || 'conv-notes-1';
+
+const log = (entry) => fs.appendFileSync(logPath, JSON.stringify(entry) + '\\n');
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + '\\n');
+
+function appendTranscript(stepIndex, row) {
+  const dir = path.join(dataDir, 'brain', sessionId, '.system_generated', 'logs');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.appendFileSync(
+    path.join(dir, 'transcript.jsonl'),
+    JSON.stringify({ step_index: stepIndex, created_at: new Date().toISOString(), ...row }) + '\\n',
+  );
+}
+
+let buf = '';
+let activePromptId = null;
+let waitingPermission = false;
+let step = 0;
+let pendingNoteText = null;
+let pendingNotePromptId = null;
+
+process.stdin.setEncoding('utf8');
+process.stdout.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  let idx;
+  while ((idx = buf.indexOf('\\n')) >= 0) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (line) handle(JSON.parse(line));
+  }
+});
+
+function handle(frame) {
+  if (frame.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: frame.id, result: { protocolVersion: 1 } });
+    return;
+  }
+  if (frame.method === 'session/new' || frame.method === 'session/load') {
+    send({
+      jsonrpc: '2.0',
+      id: frame.id,
+      result: {
+        sessionId,
+        modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] },
+        models: { currentModelId: 'gemini-4-hydrogen-low' },
+      },
+    });
+    return;
+  }
+  if (frame.method === 'session/set_mode' || frame.method === 'session/set_model') {
+    send({ jsonrpc: '2.0', id: frame.id, result: {} });
+    return;
+  }
+  if (frame.method === 'session/prompt') {
+    const text = frame.params?.prompt?.[0]?.text ?? '';
+    log({ kind: 'prompt', id: frame.id, text });
+
+    if (waitingPermission) {
+      send({
+        jsonrpc: '2.0',
+        id: frame.id,
+        error: {
+          code: -32603,
+          message: "Can't add this prompt to session " + sessionId + ': the running prompt is waiting for a permission or question answer; answer it or send session/cancel, then send this prompt again',
+        },
+      });
+      return;
+    }
+
+    // Second prompt arriving mid-turn (handover during tool execution)
+    if (activePromptId !== null) {
+      if (mode === 'post-commit-fail') {
+        send({ jsonrpc: '2.0', id: frame.id, error: { code: -32001, message: 'Injected ACP prompt error' } });
+        return;
+      }
+      const prevId = activePromptId;
+      activePromptId = frame.id;
+      pendingNoteText = text;
+      pendingNotePromptId = frame.id;
+      // Mirror real agy 1.5.27: handover resolves P1 immediately with end_turn while tool keeps running.
+      send({ jsonrpc: '2.0', id: prevId, result: { stopReason: 'end_turn', usage: { totalTokens: 100 } } });
+      return;
+    }
+
+    // Second prompt after rejection (P1 already ended)
+    if (step > 0) {
+      if (mode === 'reject-fail') {
+        send({ jsonrpc: '2.0', id: frame.id, error: { code: -32002, message: 'Injected reject note error' } });
+        return;
+      }
+      appendTranscript(step++, { type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>\\n' + text + '\\n</USER_REQUEST>' });
+      setTimeout(() => {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Re-proposed based on note: ' + text } },
+          },
+        });
+        send({ jsonrpc: '2.0', id: frame.id, result: { stopReason: 'end_turn', usage: { totalTokens: 200 } } });
+      }, 60);
+      return;
+    }
+
+    // First prompt of turn: request tool permission
+    activePromptId = frame.id;
+    appendTranscript(step++, { type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>\\n' + text + '\\n</USER_REQUEST>' });
+    appendTranscript(step++, { type: 'PLANNER_RESPONSE', status: 'DONE' });
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId,
+        update: { sessionUpdate: 'tool_call', toolCallId: 'call_1', name: 'run_command', args: { CommandLine: 'echo probe', BypassSandbox: true }, status: 'in_progress' },
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId,
+        update: { sessionUpdate: 'tool_call_update', toolCallId: 'call_1', name: 'run_command', args: { CommandLine: 'echo probe', BypassSandbox: true }, status: 'pending' },
+      },
+    });
+    waitingPermission = true;
+    send({
+      jsonrpc: '2.0',
+      id: 'perm-1',
+      method: 'session/request_permission',
+      params: {
+        sessionId,
+        toolCall: { toolCallId: 'call_1', name: 'run_command', args: { CommandLine: 'echo probe', BypassSandbox: true }, status: 'pending' },
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+    });
+    return;
+  }
+
+  // Permission reply from CloudCLI host
+  if (frame.id === 'perm-1' || frame.id === 'perm-2') {
+    waitingPermission = false;
+    const outcome = frame.result?.outcome;
+    log({ kind: 'perm_reply', id: frame.id, outcome });
+    const callId = frame.id === 'perm-1' ? 'call_1' : 'call_2';
+    const approved = outcome?.outcome === 'selected_once' && outcome?.optionId === 'allow';
+
+    if (!approved) {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: callId, name: 'run_command', status: 'in_progress' } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: callId, name: 'run_command', status: 'failed', rawOutput: 'user denied permission' } } });
+      appendTranscript(step++, { type: 'GENERIC', status: 'ERROR', content: 'user denied permission' });
+      const doneId = activePromptId;
+      activePromptId = null;
+      send({ jsonrpc: '2.0', id: doneId, result: { stopReason: 'end_turn', usage: { totalTokens: 110 } } });
+      return;
+    }
+
+    if (mode === 'parallel-32603' && frame.id === 'perm-1') {
+      // Tool 1 finishes fast and immediately opens perm-2 BEFORE the note arrives -> triggers -32603 retry queue.
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'call_1', name: 'run_command', status: 'completed', content: [{ type: 'content', content: { text: 'PAR_1_OK' } }] } } });
+      appendTranscript(step++, { type: 'GENERIC', status: 'DONE', content: 'PAR_1_OK' });
+      waitingPermission = true;
+      send({
+        jsonrpc: '2.0',
+        id: 'perm-2',
+        method: 'session/request_permission',
+        params: {
+          sessionId,
+          toolCall: { toolCallId: 'call_2', name: 'run_command', args: { CommandLine: 'echo par2', BypassSandbox: true }, status: 'pending' },
+          options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
+        },
+      });
+      return;
+    }
+
+    // Normal approved execution: emit in_progress, run 220ms, complete tool, flush note to transcript, emit reply!
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: callId, name: 'run_command', status: 'in_progress' } } });
+    setTimeout(() => {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: callId, name: 'run_command', status: 'completed', content: [{ type: 'content', content: { text: 'TOOL_OK' } }] } } });
+      appendTranscript(step++, { type: 'GENERIC', status: 'DONE', content: 'TOOL_OK' });
+      if (pendingNoteText) {
+        appendTranscript(step++, { type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>\\n' + pendingNoteText + '\\n</USER_REQUEST>' });
+      }
+      setTimeout(() => {
+        const reply = pendingNoteText ? 'Tool ran + saw note: ' + pendingNoteText : 'Tool ran (no note)';
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } } } });
+        const doneId = pendingNotePromptId ?? activePromptId;
+        activePromptId = null;
+        pendingNotePromptId = null;
+        pendingNoteText = null;
+        send({ jsonrpc: '2.0', id: doneId, result: { stopReason: 'end_turn', usage: { totalTokens: 250 } } });
+      }, 220);
+    }, 220);
+  }
+}
+`;
+
+fs.writeFileSync(stubPath, STUB_ACP, { mode: 0o755 });
+
+function buildRuntimeHarness() {
+  const runtime = new AntigravityRuntimeProvider();
+  const frames: NormalizedMessage[] = [];
+  const writer: ProviderRuntimeWriter = {
+    send(raw) {
+      const checked = enforceNormalizedMessageContract(raw);
+      assert.equal(checked.ok, true, `wire contract rejected frame: ${!checked.ok ? checked.reason : ''}`);
+      if (checked.ok) {
+        assert.deepEqual(checked.strippedKeys, [], `undeclared keys stripped: ${checked.strippedKeys.join(',')}`);
+        assert.deepEqual(checked.contractViolations, [], `row-identity violation: ${checked.contractViolations.join(';')}`);
+        frames.push(checked.message);
+      }
+    },
+  };
+  const context: ProviderRuntimeContext = {
+    resolveProviderSessionId: () => null,
+    resolveTranscriptPath: () => null,
+    resolveResumeModel: async () => undefined,
+    getProviderModels: async () => ({ OPTIONS: [], DEFAULT: 'gemini-4-neon-high' }),
+    normalizeMessage: () => [],
+    publishSessionEvent: () => undefined,
+    createBridgeCredential: () => null,
+    revokeBridgeCredential: () => undefined,
+    registerEngineToolCall: () => undefined,
+    isProviderInstalled: async () => true,
+  };
+  return { runtime, frames, writer, context };
+}
+
+async function waitForPending(runtime: AntigravityRuntimeProvider, sessionId: string, count = 1): Promise<Array<{ requestId: string }>> {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const list = runtime.permissions.listPending(sessionId) as Array<{ requestId: string }>;
+    if (list.length >= count) return list;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  throw new Error(`Timed out waiting for ${count} pending permission(s)`);
+}
+
+function readLog(): Array<Record<string, unknown>> {
+  if (!fs.existsSync(logPath)) return [];
+  return fs.readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+
+test.after(async () => {
+  await closeAntigravityAcpSessions();
+  fs.rmSync(fakeHome, { recursive: true, force: true });
+  fs.rmSync(stubDir, { recursive: true, force: true });
+  fs.rmSync(workspaceDir, { recursive: true, force: true });
+});
+
+test('Allow & Note executes tool once, hands over note, confirms transcript step, and marks read_by_model', async () => {
+  fs.rmSync(logPath, { force: true });
+  process.env.AGY_NOTES_LOG = logPath;
+  process.env.AGY_NOTES_MODE = 'approve-handover';
+  process.env.AGY_NOTES_CONV_ID = 'conv-approve-note';
+  const { runtime, frames, writer, context } = buildRuntimeHarness();
+
+  const runPromise = runtime.run('run echo probe', { sessionId: 'app-approve', cwd: workspaceDir }, writer, context);
+  const [card] = await waitForPending(runtime, 'app-approve');
+
+  // Race two submissions at once: only one commits and sends the note!
+  const [r1, r2] = await Promise.all([
+    runtime.permissions.resolveWithReceipt(card.requestId, { allow: true, note: '不要继续执行第二步', requireNote: true }),
+    runtime.permissions.resolveWithReceipt(card.requestId, { allow: true, note: '重复标签页说明', requireNote: true }),
+  ]);
+
+  assert.equal(r1?.ok, true);
+  assert.equal(r1?.status, 'accepted');
+  assert.equal(r1?.decisionCommitted, true);
+  assert.equal(r1?.noteStage, 'accepted_by_engine');
+  assert.equal(r1?.noteTiming, 'after_tool');
+  assert.equal(r2?.ok, false);
+  assert.equal(r2?.status, 'already_resolved');
+
+  await runPromise;
+
+  const events = readLog();
+  assert.equal(events.filter((e) => e.kind === 'perm_reply').length, 1);
+  assert.deepEqual(events.find((e) => e.kind === 'perm_reply')?.outcome, { outcome: 'selected_once', optionId: 'allow' });
+  const prompts = events.filter((e) => e.kind === 'prompt');
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[1].text, '不要继续执行第二步');
+
+  const noteStages = frames
+    .filter((f) => f.kind === 'approval_note_status')
+    .map((f) => f.approvalNote?.stage);
+  assert.ok(noteStages.includes('accepted_by_engine'));
+  assert.ok(noteStages.includes('recorded_in_session'));
+  assert.ok(noteStages.includes('read_by_model'));
+
+  // Live deterministic user row matches transcript step id.
+  const userRow = frames.find((f) => f.kind === 'text' && f.role === 'user');
+  assert.equal(userRow?.content, '不要继续执行第二步');
+  assert.equal(userRow?.id, 'msg_conv-approve-note_3');
+
+  const replyText = frames.filter((f) => f.kind === 'stream_delta').map((f) => f.content).join('');
+  assert.match(replyText, /不要继续执行第二步/);
+  assert.equal(runtime.permissions.listApprovalNoteStatuses('app-approve').at(-1)?.stage, 'read_by_model');
+  await closeAntigravityAcpSessions();
+});
+
+test('Deny & Note cancels tool call and delivers note immediately in the same run', async () => {
+  fs.rmSync(logPath, { force: true });
+  process.env.AGY_NOTES_LOG = logPath;
+  process.env.AGY_NOTES_MODE = 'deny-note';
+  process.env.AGY_NOTES_CONV_ID = 'conv-deny-note';
+  const { runtime, frames, writer, context } = buildRuntimeHarness();
+
+  const runPromise = runtime.run('run echo probe', { sessionId: 'app-deny', cwd: workspaceDir }, writer, context);
+  const [card] = await waitForPending(runtime, 'app-deny');
+
+  const receipt = await runtime.permissions.resolveWithReceipt(card.requestId, {
+    allow: false,
+    note: '请改成只读 pwd 命令重新申请',
+    requireNote: true,
+  });
+  assert.equal(receipt?.ok, true);
+  assert.equal(receipt?.status, 'accepted');
+  assert.equal(receipt?.decisionCommitted, true);
+  assert.equal(receipt?.noteTiming, 'after_rejection');
+
+  await runPromise;
+
+  const events = readLog();
+  assert.deepEqual(events.find((e) => e.kind === 'perm_reply')?.outcome, { outcome: 'cancel' });
+  const prompts = events.filter((e) => e.kind === 'prompt');
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[1].text, '请改成只读 pwd 命令重新申请');
+
+  const replyText = frames.filter((f) => f.kind === 'stream_delta').map((f) => f.content).join('');
+  assert.match(replyText, /Re-proposed based on note: 请改成只读 pwd 命令重新申请/);
+  assert.equal(runtime.permissions.listApprovalNoteStatuses('app-deny').at(-1)?.stage, 'read_by_model');
+  await closeAntigravityAcpSessions();
+});
+
+test('parallel sibling permission (-32603) queues note and delivers once sibling card resolves', async () => {
+  fs.rmSync(logPath, { force: true });
+  process.env.AGY_NOTES_LOG = logPath;
+  process.env.AGY_NOTES_MODE = 'parallel-32603';
+  process.env.AGY_NOTES_CONV_ID = 'conv-par-32603';
+  const { runtime, frames, writer, context } = buildRuntimeHarness();
+
+  const runPromise = runtime.run('run parallel', { sessionId: 'app-par', cwd: workspaceDir }, writer, context);
+  const [card1] = await waitForPending(runtime, 'app-par');
+
+  const r1 = await runtime.permissions.resolveWithReceipt(card1.requestId, {
+    allow: true,
+    note: '并发审批后的补充说明',
+    requireNote: true,
+  });
+  assert.equal(r1?.ok, true);
+  assert.equal(r1?.status, 'queued_after_cards');
+  assert.equal(r1?.noteStage, 'queued_after_cards');
+
+  const [card2] = await waitForPending(runtime, 'app-par');
+  runtime.permissions.resolve(card2.requestId, { allow: true });
+
+  await runPromise;
+
+  const noteStages = frames
+    .filter((f) => f.kind === 'approval_note_status')
+    .map((f) => f.approvalNote?.stage);
+  assert.ok(noteStages.includes('queued_after_cards'));
+  assert.ok(noteStages.includes('accepted_by_engine'));
+  assert.ok(noteStages.includes('read_by_model'));
+  await closeAntigravityAcpSessions();
+});
+
+test('post-commit ACP prompt error surfaces failed status with preserved note text', async () => {
+  fs.rmSync(logPath, { force: true });
+  process.env.AGY_NOTES_LOG = logPath;
+  process.env.AGY_NOTES_MODE = 'post-commit-fail';
+  process.env.AGY_NOTES_CONV_ID = 'conv-fail-note';
+  const { runtime, frames, writer, context } = buildRuntimeHarness();
+
+  const runPromise = runtime.run('run echo probe', { sessionId: 'app-fail', cwd: workspaceDir }, writer, context);
+  const [card] = await waitForPending(runtime, 'app-fail');
+
+  const receipt = await runtime.permissions.resolveWithReceipt(card.requestId, {
+    allow: true,
+    note: '这条说明在提交后遇到引擎报错',
+    requireNote: true,
+  });
+  assert.equal(receipt?.ok, false);
+  assert.equal(receipt?.status, 'note_delivery_failed');
+  assert.equal(receipt?.decisionCommitted, true);
+  assert.equal(receipt?.noteAccepted, false);
+  assert.match(receipt?.error ?? '', /Injected ACP prompt error/);
+
+  await runPromise;
+
+  const failedFrame = frames.find((f) => f.kind === 'approval_note_status' && f.approvalNote?.stage === 'failed');
+  assert.equal(failedFrame?.approvalNote?.noteText, '这条说明在提交后遇到引擎报错');
+  await closeAntigravityAcpSessions();
+});

@@ -3,8 +3,9 @@ import { useTranslation } from 'react-i18next';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 
 import type { ServerEvent } from '@/shared/context/WebSocketContext';
-import type { SteerOutcome, SideQuestionEvent } from '@/shared/types';
+import type { ApprovalNoteStatus, SteerOutcome, SideQuestionEvent } from '@/shared/types';
 import { showCompletionTitleIndicator } from '@/shared/utils';
+import { approvalNoteStatusStore } from '@/modules/chat/utils/approvalNoteStatusStore';
 import { sideQuestionStore } from '@/modules/chat/hooks/useSideQuestions';
 import { playChatCompletionSound, playNotificationSound } from '@/modules/chat/utils/notificationSound';
 import type { MarkSessionIdle, MarkSessionProcessing, SessionActivityMap, PendingPermissionRequest, ProjectSession, LLMProvider } from '@/shared/types';
@@ -174,6 +175,22 @@ export function useChatRealtimeHandlers({
         return;
       }
 
+      if (msg.kind === 'approval_note_status') {
+        const noteFrame = msg as unknown as { approvalNote?: ApprovalNoteStatus; sessionId?: string };
+        if (noteFrame.approvalNote && typeof noteFrame.approvalNote === 'object') {
+          const targetSessionId =
+            (typeof noteFrame.sessionId === 'string' && noteFrame.sessionId)
+            || noteFrame.approvalNote.sessionId;
+          if (targetSessionId) {
+            approvalNoteStatusStore.applyEvent({
+              ...noteFrame.approvalNote,
+              sessionId: targetSessionId,
+            });
+          }
+        }
+        return;
+      }
+
       // Sidebar/global events — owned by useProjectsState; queued-message
       // starts — owned by useQueuedMessageSync; scheduled-list changes —
       // owned by useScheduledMessages.
@@ -252,6 +269,10 @@ export function useChatRealtimeHandlers({
             onSessionIdle?.(directive.sessionId, {
               ifStartedBefore: statusCheckSentAtRef.current.get(directive.sessionId),
             });
+          }
+
+          if (directive.approvalNoteStatuses?.length) {
+            approvalNoteStatusStore.hydrateSession(directive.sessionId, directive.approvalNoteStatuses);
           }
 
           if (directive.sessionId === activeViewSessionIdRef.current && directive.pendingPermissions) {
