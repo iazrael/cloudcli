@@ -8,8 +8,12 @@ const STAGE_RANK: Record<PermissionNoteDeliveryStage, number> = {
   accepted_by_engine: 2,
   recorded_in_session: 3,
   read_by_model: 4,
-  failed: 5,
+  cancelled: 5,
+  failed: 6,
 };
+
+const isTerminalInterruptStage = (stage: PermissionNoteDeliveryStage): boolean =>
+  stage === 'failed' || stage === 'cancelled';
 
 const MAX_ENTRIES_PER_SESSION = 10;
 const EMPTY_LIST: ApprovalNoteStatus[] = [];
@@ -34,7 +38,7 @@ class ApprovalNoteStatusStore {
   applyEvent(status: ApprovalNoteStatus): void {
     const sessionId = status.sessionId;
     if (!sessionId || !status.noteId) return;
-    if (this.dismissed.has(status.noteId) && status.stage !== 'failed') return;
+    if (this.dismissed.has(status.noteId) && !isTerminalInterruptStage(status.stage)) return;
 
     const current = this.bySession.get(sessionId) ?? [];
     const existingIndex = current.findIndex((item) => item.noteId === status.noteId);
@@ -42,8 +46,11 @@ class ApprovalNoteStatusStore {
 
     if (existingIndex >= 0) {
       const existing = current[existingIndex];
-      // Do not regress a later stage (e.g. read_by_model) on replayed older events.
-      const keepExistingStage = STAGE_RANK[existing.stage] > STAGE_RANK[status.stage] && status.stage !== 'failed';
+      // Do not regress a later stage (e.g. read_by_model) or overwrite a terminal
+      // interrupt stage (cancelled/failed) on replayed older events.
+      const keepExistingStage =
+        isTerminalInterruptStage(existing.stage)
+        || (STAGE_RANK[existing.stage] > STAGE_RANK[status.stage] && !isTerminalInterruptStage(status.stage));
       const merged: ApprovalNoteStatus = keepExistingStage
         ? {
             ...existing,

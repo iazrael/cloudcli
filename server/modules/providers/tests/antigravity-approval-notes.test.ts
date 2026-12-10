@@ -94,6 +94,18 @@ function handle(frame) {
     send({ jsonrpc: '2.0', id: frame.id, result: {} });
     return;
   }
+  if (frame.method === 'session/cancel') {
+    log({ kind: 'session_cancel' });
+    waitingPermission = false;
+    const cancelId = pendingNotePromptId ?? activePromptId;
+    activePromptId = null;
+    pendingNotePromptId = null;
+    pendingNoteText = null;
+    if (cancelId !== null) {
+      send({ jsonrpc: '2.0', id: cancelId, result: { stopReason: 'cancelled', usage: { totalTokens: 120 } } });
+    }
+    return;
+  }
   if (frame.method === 'session/prompt') {
     const text = frame.params?.prompt?.[0]?.text ?? '';
     log({ kind: 'prompt', id: frame.id, text });
@@ -133,6 +145,7 @@ function handle(frame) {
       }
       appendTranscript(step++, { type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>\\n' + text + '\\n</USER_REQUEST>' });
       setTimeout(() => {
+        appendTranscript(step++, { type: 'PLANNER_RESPONSE', status: 'DONE' });
         send({
           jsonrpc: '2.0',
           method: 'session/update',
@@ -195,9 +208,17 @@ function handle(frame) {
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: callId, name: 'run_command', status: 'in_progress' } } });
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: callId, name: 'run_command', status: 'failed', rawOutput: 'user denied permission' } } });
       appendTranscript(step++, { type: 'GENERIC', status: 'ERROR', content: 'user denied permission' });
-      const doneId = activePromptId;
-      activePromptId = null;
-      send({ jsonrpc: '2.0', id: doneId, result: { stopReason: 'end_turn', usage: { totalTokens: 110 } } });
+      const finishDeny = () => {
+        const doneId = activePromptId;
+        if (doneId === null) return;
+        activePromptId = null;
+        send({ jsonrpc: '2.0', id: doneId, result: { stopReason: 'end_turn', usage: { totalTokens: 110 } } });
+      };
+      if (mode === 'deny-slow-end') {
+        setTimeout(finishDeny, 250);
+      } else {
+        finishDeny();
+      }
       return;
     }
 
@@ -222,19 +243,68 @@ function handle(frame) {
     // Normal approved execution: emit in_progress, run 220ms, complete tool, flush note to transcript, emit reply!
     send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: callId, name: 'run_command', status: 'in_progress' } } });
     setTimeout(() => {
+      if (activePromptId === null && pendingNotePromptId === null) return;
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: callId, name: 'run_command', status: 'completed', content: [{ type: 'content', content: { text: 'TOOL_OK' } }] } } });
       appendTranscript(step++, { type: 'GENERIC', status: 'DONE', content: 'TOOL_OK' });
+
+      if (mode === 'no-transcript-note') {
+        // Emit agent text, a brand new tool call, and end_turn WITHOUT writing matching USER_INPUT to transcript.jsonl.
+        setTimeout(() => {
+          if (activePromptId === null && pendingNotePromptId === null) return;
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Continuing without transcript match' } } } });
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'call_2', name: 'read_file', args: { Path: '/tmp/x' }, status: 'in_progress' } } });
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'call_2', name: 'read_file', status: 'completed' } } });
+          const doneId = pendingNotePromptId ?? activePromptId;
+          activePromptId = null;
+          pendingNotePromptId = null;
+          pendingNoteText = null;
+          if (doneId !== null) {
+            send({ jsonrpc: '2.0', id: doneId, result: { stopReason: 'end_turn', usage: { totalTokens: 250 } } });
+          }
+        }, 120);
+        return;
+      }
+
+      if (mode === 'late-transcript-note') {
+        // Emit early model output BEFORE USER_INPUT is flushed, then flush USER_INPUT + PLANNER_RESPONSE before end_turn.
+        setTimeout(() => {
+          if (activePromptId === null && pendingNotePromptId === null) return;
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Early chunk before transcript flush. ' } } } });
+          setTimeout(() => {
+            if (activePromptId === null && pendingNotePromptId === null) return;
+            if (pendingNoteText) {
+              appendTranscript(step++, { type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>\\n' + pendingNoteText + '\\n</USER_REQUEST>' });
+              appendTranscript(step++, { type: 'PLANNER_RESPONSE', status: 'DONE' });
+            }
+            setTimeout(() => {
+              const doneId = pendingNotePromptId ?? activePromptId;
+              activePromptId = null;
+              pendingNotePromptId = null;
+              pendingNoteText = null;
+              if (doneId !== null) {
+                send({ jsonrpc: '2.0', id: doneId, result: { stopReason: 'end_turn', usage: { totalTokens: 260 } } });
+              }
+            }, 80);
+          }, 120);
+        }, 60);
+        return;
+      }
+
       if (pendingNoteText) {
         appendTranscript(step++, { type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>\\n' + pendingNoteText + '\\n</USER_REQUEST>' });
       }
       setTimeout(() => {
+        if (activePromptId === null && pendingNotePromptId === null) return;
+        appendTranscript(step++, { type: 'PLANNER_RESPONSE', status: 'DONE' });
         const reply = pendingNoteText ? 'Tool ran + saw note: ' + pendingNoteText : 'Tool ran (no note)';
         send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } } } });
         const doneId = pendingNotePromptId ?? activePromptId;
         activePromptId = null;
         pendingNotePromptId = null;
         pendingNoteText = null;
-        send({ jsonrpc: '2.0', id: doneId, result: { stopReason: 'end_turn', usage: { totalTokens: 250 } } });
+        if (doneId !== null) {
+          send({ jsonrpc: '2.0', id: doneId, result: { stopReason: 'end_turn', usage: { totalTokens: 250 } } });
+        }
       }, 220);
     }, 220);
   }
@@ -333,6 +403,7 @@ test('Allow & Note executes tool once, hands over note, confirms transcript step
   assert.ok(noteStages.includes('accepted_by_engine'));
   assert.ok(noteStages.includes('recorded_in_session'));
   assert.ok(noteStages.includes('read_by_model'));
+  assert.ok(noteStages.indexOf('recorded_in_session') < noteStages.indexOf('read_by_model'));
 
   // Live deterministic user row matches transcript step id.
   const userRow = frames.find((f) => f.kind === 'text' && f.role === 'user');
@@ -408,7 +479,150 @@ test('parallel sibling permission (-32603) queues note and delivers once sibling
     .map((f) => f.approvalNote?.stage);
   assert.ok(noteStages.includes('queued_after_cards'));
   assert.ok(noteStages.includes('accepted_by_engine'));
+  assert.ok(noteStages.includes('recorded_in_session'));
   assert.ok(noteStages.includes('read_by_model'));
+  assert.ok(noteStages.indexOf('recorded_in_session') < noteStages.indexOf('read_by_model'));
+  await closeAntigravityAcpSessions();
+});
+
+test('read_by_model does not fire without transcript confirmation even after model output, new tool calls, and end_turn', async () => {
+  fs.rmSync(logPath, { force: true });
+  process.env.AGY_NOTES_LOG = logPath;
+  process.env.AGY_NOTES_MODE = 'no-transcript-note';
+  process.env.AGY_NOTES_CONV_ID = 'conv-no-transcript-note';
+  const { runtime, frames, writer, context } = buildRuntimeHarness();
+
+  const runPromise = runtime.run('run echo probe', { sessionId: 'app-no-transcript', cwd: workspaceDir }, writer, context);
+  const [card] = await waitForPending(runtime, 'app-no-transcript');
+
+  const receipt = await runtime.permissions.resolveWithReceipt(card.requestId, {
+    allow: true,
+    note: '这条说明未写入转录前不能误报已读',
+    requireNote: true,
+  });
+  assert.equal(receipt?.ok, true);
+  assert.equal(receipt?.noteStage, 'accepted_by_engine');
+
+  await runPromise;
+
+  const noteStages = frames
+    .filter((f) => f.kind === 'approval_note_status')
+    .map((f) => f.approvalNote?.stage);
+  assert.deepEqual(noteStages, ['accepted_by_engine']);
+  assert.equal(runtime.permissions.listApprovalNoteStatuses('app-no-transcript').at(-1)?.stage, 'accepted_by_engine');
+  await closeAntigravityAcpSessions();
+});
+
+test('early model output before transcript flush does not emit read_by_model or suppress later recorded_in_session', async () => {
+  fs.rmSync(logPath, { force: true });
+  process.env.AGY_NOTES_LOG = logPath;
+  process.env.AGY_NOTES_MODE = 'late-transcript-note';
+  process.env.AGY_NOTES_CONV_ID = 'conv-late-transcript-note';
+  const { runtime, frames, writer, context } = buildRuntimeHarness();
+
+  const runPromise = runtime.run('run echo probe', { sessionId: 'app-late-transcript', cwd: workspaceDir }, writer, context);
+  const [card] = await waitForPending(runtime, 'app-late-transcript');
+
+  const receipt = await runtime.permissions.resolveWithReceipt(card.requestId, {
+    allow: true,
+    note: '晚到转录应先确认已写入再升级已读',
+    requireNote: true,
+  });
+  assert.equal(receipt?.ok, true);
+  assert.equal(receipt?.noteStage, 'accepted_by_engine');
+
+  await runPromise;
+
+  const noteStages = frames
+    .filter((f) => f.kind === 'approval_note_status')
+    .map((f) => f.approvalNote?.stage);
+  assert.deepEqual(noteStages, ['accepted_by_engine', 'recorded_in_session', 'read_by_model']);
+  assert.equal(runtime.permissions.listApprovalNoteStatuses('app-late-transcript').at(-1)?.stage, 'read_by_model');
+  await closeAntigravityAcpSessions();
+});
+
+test('stopping while a queued note waits on an unanswered sibling card preserves the first approval decision and emits cancelled live and on reconnect', async () => {
+  fs.rmSync(logPath, { force: true });
+  process.env.AGY_NOTES_LOG = logPath;
+  process.env.AGY_NOTES_MODE = 'parallel-32603';
+  process.env.AGY_NOTES_CONV_ID = 'conv-par-stop';
+  const { runtime, frames, writer, context } = buildRuntimeHarness();
+
+  const runPromise = runtime.run('run parallel', { sessionId: 'app-par-stop', cwd: workspaceDir }, writer, context);
+  const [card1] = await waitForPending(runtime, 'app-par-stop');
+
+  const r1 = await runtime.permissions.resolveWithReceipt(card1.requestId, {
+    allow: true,
+    note: '另一张审批卡未处理时点击停止',
+    requireNote: true,
+  });
+  assert.equal(r1?.ok, true);
+  assert.equal(r1?.status, 'queued_after_cards');
+  assert.equal(r1?.decisionCommitted, true);
+  assert.equal(r1?.noteStage, 'queued_after_cards');
+
+  // Sibling card arrives and is intentionally left unanswered.
+  await waitForPending(runtime, 'app-par-stop');
+  const aborted = await runtime.abort('app-par-stop');
+  assert.equal(aborted, true);
+
+  await runPromise;
+
+  // Original approval decision for card1 remains intact, and the queued note was never sent after Stop.
+  const events = readLog();
+  const card1Reply = events.find((e) => e.kind === 'perm_reply' && e.id === 'perm-1');
+  assert.deepEqual(card1Reply?.outcome, { outcome: 'selected_once', optionId: 'allow' });
+  const prompts = events.filter((e) => e.kind === 'prompt');
+  assert.equal(prompts.length, 2, 'only initial prompt + rejected handover attempt should hit ACP; no post-stop dispatch');
+
+  // Live frames receive queued_after_cards followed by terminal cancelled status.
+  const noteFrames = frames
+    .filter((f) => f.kind === 'approval_note_status')
+    .map((f) => f.approvalNote);
+  assert.deepEqual(noteFrames.map((n) => n?.stage), ['queued_after_cards', 'cancelled']);
+  assert.equal(noteFrames.at(-1)?.code, 'TURN_CANCELLED');
+  assert.equal(noteFrames.at(-1)?.noteText, '另一张审批卡未处理时点击停止');
+
+  // Reconnect hydration (chat_subscribed.approvalNoteStatuses) also exposes terminal cancelled.
+  const hydrated = runtime.permissions.listApprovalNoteStatuses('app-par-stop');
+  assert.equal(hydrated.length, 1);
+  assert.equal(hydrated[0]?.stage, 'cancelled');
+  assert.equal(hydrated[0]?.code, 'TURN_CANCELLED');
+  await closeAntigravityAcpSessions();
+});
+
+test('stopping during a pending Deny & Note settles receipt and status as cancelled rather than failed', async () => {
+  fs.rmSync(logPath, { force: true });
+  process.env.AGY_NOTES_LOG = logPath;
+  process.env.AGY_NOTES_MODE = 'deny-slow-end';
+  process.env.AGY_NOTES_CONV_ID = 'conv-deny-stop';
+  const { runtime, frames, writer, context } = buildRuntimeHarness();
+
+  const runPromise = runtime.run('run echo probe', { sessionId: 'app-deny-stop', cwd: workspaceDir }, writer, context);
+  const [card] = await waitForPending(runtime, 'app-deny-stop');
+
+  const receiptPromise = runtime.permissions.resolveWithReceipt(card.requestId, {
+    allow: false,
+    note: '拒绝后未等发出就点停止',
+    requireNote: true,
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  const aborted = await runtime.abort('app-deny-stop');
+  assert.equal(aborted, true);
+
+  const [receipt] = await Promise.all([receiptPromise, runPromise]);
+  assert.equal(receipt?.ok, false);
+  assert.equal(receipt?.status, 'cancelled');
+  assert.equal(receipt?.decisionCommitted, true);
+  assert.equal(receipt?.noteAccepted, false);
+  assert.equal(receipt?.noteStage, 'cancelled');
+  assert.equal(receipt?.code, 'TURN_CANCELLED');
+
+  const noteFrames = frames
+    .filter((f) => f.kind === 'approval_note_status')
+    .map((f) => f.approvalNote);
+  assert.deepEqual(noteFrames.map((n) => n?.stage), ['cancelled']);
+  assert.equal(runtime.permissions.listApprovalNoteStatuses('app-deny-stop').at(-1)?.stage, 'cancelled');
   await closeAntigravityAcpSessions();
 });
 

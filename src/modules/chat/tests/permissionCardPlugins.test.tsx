@@ -216,4 +216,103 @@ describe('PermissionRequestsBanner with permission-card plugins', () => {
     expect(screen.getByText('Allow once')).toBeTruthy();
     expect(screen.getByText('Deny')).toBeTruthy();
   });
+
+  it('transitions queued_after_cards to terminal cancelled without regression and maps cancelled receipts accurately', async () => {
+    approvalNoteStatusStore.applyEvent({
+      noteId: 'note-stop-1',
+      requestId: 'acp_perm_1',
+      sessionId: 'sess-ag-stop',
+      provider: 'antigravity',
+      allow: true,
+      stage: 'queued_after_cards',
+      timing: 'after_pending_cards',
+      noteText: '排队中被停止的说明',
+      toolName: 'run_command',
+      timestamp: '2026-12-10T00:00:00Z',
+    });
+    approvalNoteStatusStore.dismiss('sess-ag-stop', 'note-stop-1');
+    expect(approvalNoteStatusStore.getForSession('sess-ag-stop')).toHaveLength(0);
+
+    // Terminal cancelled re-surfaces even if previously dismissed, and stale replays cannot overwrite it.
+    approvalNoteStatusStore.applyEvent({
+      noteId: 'note-stop-1',
+      requestId: 'acp_perm_1',
+      sessionId: 'sess-ag-stop',
+      provider: 'antigravity',
+      allow: true,
+      stage: 'cancelled',
+      timing: 'after_pending_cards',
+      noteText: '排队中被停止的说明',
+      toolName: 'run_command',
+      code: 'TURN_CANCELLED',
+      error: 'The Antigravity turn was stopped before the note was delivered.',
+      timestamp: '2026-12-10T00:00:01Z',
+    });
+    approvalNoteStatusStore.applyEvent({
+      noteId: 'note-stop-1',
+      requestId: 'acp_perm_1',
+      sessionId: 'sess-ag-stop',
+      provider: 'antigravity',
+      allow: true,
+      stage: 'queued_after_cards',
+      timing: 'after_pending_cards',
+      noteText: '排队中被停止的说明',
+      toolName: 'run_command',
+      timestamp: '2026-12-10T00:00:02Z',
+    });
+    expect(approvalNoteStatusStore.getForSession('sess-ag-stop')[0]?.stage).toBe('cancelled');
+
+    // PermissionRequestsBanner preserves noteStage: 'cancelled' from committed receipts instead of mapping to 'failed'.
+    mockState.plugins = [approvalNotesPlugin];
+    mockState.loadModule.mockResolvedValue({
+      renderPermissionCard: (container: HTMLElement, _ctx: unknown, host: { submitDecision: (d: unknown) => Promise<unknown> }) => {
+        const btn = document.createElement('button');
+        btn.textContent = '拒绝并说明';
+        btn.addEventListener('click', () => {
+          void host.submitDecision({ allow: false, note: '停止前取消的说明', requireNote: true });
+        });
+        container.appendChild(btn);
+        return { destroy: () => btn.remove() };
+      },
+    });
+    mockState.respondPermission.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: {
+          ok: false,
+          requestId: 'acp_perm_cancel',
+          sessionId: 'sess-ag-cancel',
+          provider: 'antigravity',
+          status: 'cancelled',
+          decisionCommitted: true,
+          noteAccepted: false,
+          noteStage: 'cancelled',
+          noteTiming: null,
+          noteId: 'acp_note_cancel',
+          code: 'TURN_CANCELLED',
+          error: 'The Antigravity turn was stopped before the note was delivered.',
+        },
+      }),
+    });
+
+    const onDismiss = vi.fn();
+    render(
+      <PermissionRequestsBanner
+        provider="antigravity"
+        providerLabel="Antigravity"
+        sessionId="sess-ag-cancel"
+        pendingPermissionRequests={[makeRequest({ requestId: 'acp_perm_cancel', sessionId: 'sess-ag-cancel' })]}
+        handlePermissionDecision={vi.fn()}
+        handleGrantToolPermission={vi.fn()}
+        onDismissPermissionRequest={onDismiss}
+      />,
+    );
+
+    fireEvent.click(await screen.findByText('拒绝并说明'));
+    await waitFor(() => {
+      expect(onDismiss).toHaveBeenCalledWith('acp_perm_cancel');
+      expect(approvalNoteStatusStore.getForSession('sess-ag-cancel')[0]?.stage).toBe('cancelled');
+    });
+  });
 });

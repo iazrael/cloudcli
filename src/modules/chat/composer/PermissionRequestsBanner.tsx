@@ -129,7 +129,7 @@ export default function PermissionRequestsBanner({
             sessionId: targetSessionId,
             provider,
             allow: Boolean(decision.allow),
-            stage: 'failed',
+            stage: receipt.noteStage === 'cancelled' ? 'cancelled' : 'failed',
             timing: null,
             noteText: trimmedNote,
             toolName: request.toolName,

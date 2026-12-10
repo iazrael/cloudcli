@@ -469,6 +469,10 @@ function cleanAntigravityUserInputText(rawContent: string): string {
     .trim();
 }
 
+function normalizeApprovalNoteText(text: string): string {
+  return text.replace(/\r\n?/g, '\n').trim();
+}
+
 /**
  * Installs the between-turns router for the session's current process: every
  * frame the engine pushes while no run pump is subscribed is translated and
@@ -1579,11 +1583,12 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
     let release: (() => void) | undefined;
     let finishAgentTails: (() => Promise<void>) | undefined;
     let stopAbortedOutput: (() => Promise<void>) | undefined;
-    let cleanupApprovalNotes: (() => void) | undefined;
+    let cleanupApprovalNotes: ((reason: 'cancelled' | 'ended') => void) | undefined;
     let capturedSessionId = sessionId ?? null;
     const finishAborted = async () => {
       clearWatchdog();
       await stopAbortedOutput?.();
+      cleanupApprovalNotes?.('cancelled');
       if (!completeSent) {
         completeSent = true;
         writer.send(createCompleteMessage({ provider: PROVIDER, sessionId: capturedSessionId, exitCode: 0, aborted: true }));
@@ -1733,6 +1738,10 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         },
       };
 
+      type TranscriptNoteCheckResult = {
+        recorded: boolean;
+        hasModelStepAfter: boolean;
+      };
       type TrackedApprovalNote = {
         noteId: string;
         requestId: string;
@@ -1745,7 +1754,9 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         recordedInTranscript: boolean;
         userRowEmitted: boolean;
         readByModel: boolean;
+        terminalEmitted: boolean;
         transcriptStepIndex: number | null;
+        transcriptCheckInFlight: Promise<TranscriptNoteCheckResult> | null;
         acceptanceSettled: boolean;
         resolveAcceptance: (receipt: PermissionDecisionReceipt) => void;
         cancelStartWait?: () => void;
@@ -1764,7 +1775,9 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       const activeNotePollTimers = new Set<NodeJS.Timeout>();
       const pendingApproveNoteDispatches = new Set<TrackedApprovalNote>();
       const postTurnNotes: TrackedApprovalNote[] = [];
+      let inFlightPostTurnNote: TrackedApprovalNote | null = null;
       const activeTrackingNotes: TrackedApprovalNote[] = [];
+      const pendingReadByModelChecks = new Set<Promise<void>>();
       const handedOverPromptHolder: { current: HandedOverNotePrompt | null } = { current: null };
 
       const emitApprovalNoteStatus = (
@@ -1817,53 +1830,91 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         }
       };
 
-      const checkTranscriptForNote = async (entry: TrackedApprovalNote): Promise<boolean> => {
-        if (entry.recordedInTranscript) return true;
+      const runTranscriptCheckForNote = async (entry: TrackedApprovalNote): Promise<TranscriptNoteCheckResult> => {
+        if (entry.terminalEmitted) {
+          return { recorded: entry.recordedInTranscript, hasModelStepAfter: false };
+        }
         try {
           const rows = await readCanonicalAntigravityTranscript(handle.sessionId);
+          if (entry.terminalEmitted) {
+            return { recorded: entry.recordedInTranscript, hasModelStepAfter: false };
+          }
+          let matchedStepIndex = entry.transcriptStepIndex;
+          if (!entry.recordedInTranscript) {
+            const expectedText = normalizeApprovalNoteText(entry.text);
+            for (let i = 0; i < rows.length; i += 1) {
+              const raw = rows[i]?.entry;
+              if (!raw) continue;
+              const stepIndex = typeof raw.step_index === 'number' ? Number(raw.step_index) : i;
+              if (stepIndex <= entry.baselineMaxStep) continue;
+              const rowType = readOptionalString(raw.type);
+              const rowSource = readOptionalString(raw.source);
+              if (rowType !== 'USER_INPUT' && rowSource !== 'USER_EXPLICIT') continue;
+              const cleaned = normalizeApprovalNoteText(
+                cleanAntigravityUserInputText(readOptionalString(raw.content) ?? ''),
+              );
+              if (cleaned !== expectedText) continue;
+              entry.recordedInTranscript = true;
+              entry.transcriptStepIndex = stepIndex;
+              matchedStepIndex = stepIndex;
+              if (!entry.userRowEmitted) {
+                entry.userRowEmitted = true;
+                cardWriter.send(createNormalizedMessage({
+                  id: `msg_${capturedSessionId}_${stepIndex}`,
+                  kind: 'text',
+                  role: 'user',
+                  content: entry.text,
+                  sessionId: capturedSessionId,
+                  provider: PROVIDER,
+                }));
+              }
+              emitApprovalNoteStatus(entry, 'recorded_in_session');
+              break;
+            }
+          }
+          if (!entry.recordedInTranscript || matchedStepIndex === null) {
+            return { recorded: false, hasModelStepAfter: false };
+          }
+          let hasModelStepAfter = false;
           for (let i = 0; i < rows.length; i += 1) {
             const raw = rows[i]?.entry;
             if (!raw) continue;
             const stepIndex = typeof raw.step_index === 'number' ? Number(raw.step_index) : i;
-            if (stepIndex <= entry.baselineMaxStep) continue;
+            if (stepIndex <= matchedStepIndex) continue;
             const rowType = readOptionalString(raw.type);
             const rowSource = readOptionalString(raw.source);
-            if (rowType !== 'USER_INPUT' && rowSource !== 'USER_EXPLICIT') continue;
-            const cleaned = cleanAntigravityUserInputText(readOptionalString(raw.content) ?? '');
-            if (cleaned !== entry.text) continue;
-            entry.recordedInTranscript = true;
-            entry.transcriptStepIndex = stepIndex;
-            if (!entry.userRowEmitted) {
-              entry.userRowEmitted = true;
-              cardWriter.send(createNormalizedMessage({
-                id: `msg_${capturedSessionId}_${stepIndex}`,
-                kind: 'text',
-                role: 'user',
-                content: entry.text,
-                sessionId: capturedSessionId,
-                provider: PROVIDER,
-              }));
+            if (rowType === 'PLANNER_RESPONSE' || rowSource === 'MODEL') {
+              hasModelStepAfter = true;
+              break;
             }
-            if (!entry.readByModel) {
-              emitApprovalNoteStatus(entry, 'recorded_in_session');
-            }
-            return true;
           }
+          return { recorded: true, hasModelStepAfter };
         } catch {
           // Best-effort transcript probe; fall through.
+          return { recorded: entry.recordedInTranscript, hasModelStepAfter: false };
         }
-        return false;
+      };
+
+      const checkTranscriptForNote = (entry: TrackedApprovalNote): Promise<TranscriptNoteCheckResult> => {
+        if (entry.transcriptCheckInFlight) return entry.transcriptCheckInFlight;
+        const promise = runTranscriptCheckForNote(entry).finally(() => {
+          if (entry.transcriptCheckInFlight === promise) {
+            entry.transcriptCheckInFlight = null;
+          }
+        });
+        entry.transcriptCheckInFlight = promise;
+        return promise;
       };
 
       const watchTranscriptForNote = (entry: TrackedApprovalNote): void => {
         const startPolling = () => {
-          if (settled || entry.recordedInTranscript || entry.readByModel) return;
+          if (settled || entry.recordedInTranscript || entry.terminalEmitted) return;
           let attempts = 0;
           const poll = () => {
-            if (settled || entry.recordedInTranscript || entry.readByModel) return;
+            if (settled || entry.recordedInTranscript || entry.terminalEmitted) return;
             attempts += 1;
-            void checkTranscriptForNote(entry).then((found) => {
-              if (found || settled || entry.readByModel || attempts >= APPROVAL_NOTE_TRANSCRIPT_MAX_ATTEMPTS) return;
+            void checkTranscriptForNote(entry).then(({ recorded }) => {
+              if (recorded || settled || entry.terminalEmitted || attempts >= APPROVAL_NOTE_TRANSCRIPT_MAX_ATTEMPTS) return;
               const timer = setTimeout(() => {
                 activeNotePollTimers.delete(timer);
                 poll();
@@ -1884,34 +1935,59 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         }
       };
 
-      const markNotesReadByModel = async (triggeringToolCallId?: string): Promise<void> => {
+      const markNotesReadByModel = async (
+        options: { triggeringToolCallId?: string; fromEndTurn?: boolean } = {},
+      ): Promise<void> => {
+        const { triggeringToolCallId, fromEndTurn = false } = options;
         for (const entry of activeTrackingNotes) {
-          if (entry.readByModel) continue;
+          if (entry.readByModel || entry.terminalEmitted) continue;
           if (entry.allow && !completedToolCalls.has(entry.toolCallId)) continue;
           if (triggeringToolCallId && triggeringToolCallId === entry.toolCallId) continue;
+          // Require transcript confirmation first so `read_by_model` never
+          // fires without `recorded_in_session` and never halts polling early.
+          const { recorded, hasModelStepAfter } = await checkTranscriptForNote(entry);
+          if (!recorded || entry.readByModel || entry.terminalEmitted) continue;
+          if (fromEndTurn && !hasModelStepAfter) continue;
           entry.readByModel = true;
-          await checkTranscriptForNote(entry);
           emitApprovalNoteStatus(entry, 'read_by_model');
         }
+      };
+
+      const scheduleReadByModelCheck = (
+        options: { triggeringToolCallId?: string; fromEndTurn?: boolean } = {},
+      ): void => {
+        const task = markNotesReadByModel(options).finally(() => {
+          pendingReadByModelChecks.delete(task);
+        });
+        pendingReadByModelChecks.add(task);
       };
 
       const startApproveNoteHandover = (entry: TrackedApprovalNote): void => {
         pendingApproveNoteDispatches.delete(entry);
         if (settled || cancellation.signal.aborted || !turnLoopActive || handle.client.isClosed()) {
-          const errMsg = 'The Antigravity turn ended before the note could be delivered.';
-          emitApprovalNoteStatus(entry, 'failed', { error: errMsg, code: 'TURN_UNAVAILABLE' });
+          const cancelled = cancellation.signal.aborted;
+          const stage: PermissionNoteDeliveryStage = cancelled ? 'cancelled' : 'failed';
+          const code = cancelled ? 'TURN_CANCELLED' : 'TURN_UNAVAILABLE';
+          const receiptStatus = cancelled ? 'cancelled' : 'note_delivery_failed';
+          const errMsg = cancelled
+            ? 'The Antigravity turn was stopped before the note was delivered.'
+            : 'The Antigravity turn ended before the note could be delivered.';
+          if (!entry.terminalEmitted) {
+            entry.terminalEmitted = true;
+            emitApprovalNoteStatus(entry, stage, { error: errMsg, code });
+          }
           settleEntryAcceptance(entry, {
             ok: false,
             requestId: entry.requestId,
             sessionId: sessionKey,
             provider: PROVIDER,
-            status: 'note_delivery_failed',
+            status: receiptStatus,
             decisionCommitted: true,
             noteAccepted: false,
-            noteStage: 'failed',
+            noteStage: stage,
             noteTiming: null,
             noteId: entry.noteId,
-            code: 'TURN_UNAVAILABLE',
+            code,
             error: errMsg,
           });
           return;
@@ -1950,6 +2026,28 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           const errMsg = error instanceof Error ? error.message : String(error);
           if (!slot.adopted) {
             if (handedOverPromptHolder.current === slot) handedOverPromptHolder.current = null;
+            if (cancellation.signal.aborted) {
+              const cancelMsg = 'The Antigravity turn was stopped before the note was delivered.';
+              if (!entry.terminalEmitted) {
+                entry.terminalEmitted = true;
+                emitApprovalNoteStatus(entry, 'cancelled', { error: cancelMsg, code: 'TURN_CANCELLED' });
+              }
+              settleEntryAcceptance(entry, {
+                ok: false,
+                requestId: entry.requestId,
+                sessionId: sessionKey,
+                provider: PROVIDER,
+                status: 'cancelled',
+                decisionCommitted: true,
+                noteAccepted: false,
+                noteStage: 'cancelled',
+                noteTiming: null,
+                noteId: entry.noteId,
+                code: 'TURN_CANCELLED',
+                error: cancelMsg,
+              });
+              return null;
+            }
             if (/waiting for a permission or question answer/i.test(errMsg)) {
               entry.timing = 'after_pending_cards';
               postTurnNotes.push(entry);
@@ -1967,7 +2065,10 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
                 noteId: entry.noteId,
               });
             } else {
-              emitApprovalNoteStatus(entry, 'failed', { error: errMsg, code: 'ACP_NOTE_PROMPT_FAILED' });
+              if (!entry.terminalEmitted) {
+                entry.terminalEmitted = true;
+                emitApprovalNoteStatus(entry, 'failed', { error: errMsg, code: 'ACP_NOTE_PROMPT_FAILED' });
+              }
               settleEntryAcceptance(entry, {
                 ok: false,
                 requestId: entry.requestId,
@@ -1986,7 +2087,8 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
             return null;
           }
           promptFailure.error = error;
-          if (!entry.readByModel) {
+          if (!cancellation.signal.aborted && !entry.readByModel && !entry.terminalEmitted) {
+            entry.terminalEmitted = true;
             emitApprovalNoteStatus(entry, 'failed', { error: errMsg, code: 'ACP_NOTE_PROMPT_FAILED' });
           }
           return null;
@@ -1994,54 +2096,81 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         handedOverPromptHolder.current = slot;
       };
 
-      cleanupApprovalNotes = () => {
+      cleanupApprovalNotes = (reason: 'cancelled' | 'ended') => {
         turnLoopActive = false;
         for (const timer of activeNotePollTimers) clearTimeout(timer);
         activeNotePollTimers.clear();
-        for (const entry of [...pendingApproveNoteDispatches, ...postTurnNotes]) {
+
+        const isCancelled = reason === 'cancelled' || cancellation.signal.aborted;
+        const stage: PermissionNoteDeliveryStage = isCancelled ? 'cancelled' : 'failed';
+        const code = isCancelled ? 'TURN_CANCELLED' : 'TURN_ENDED';
+        const receiptStatus = isCancelled ? 'cancelled' : 'note_delivery_failed';
+        const errMsg = isCancelled
+          ? 'The Antigravity turn was stopped before the note was delivered.'
+          : 'The Antigravity turn ended before the note could be delivered.';
+
+        const queuedEntries = [
+          ...pendingApproveNoteDispatches,
+          ...postTurnNotes,
+          ...(inFlightPostTurnNote ? [inFlightPostTurnNote] : []),
+        ];
+        inFlightPostTurnNote = null;
+        for (const entry of queuedEntries) {
           entry.cancelStartWait?.();
-          if (!entry.acceptanceSettled) {
-            const errMsg = 'The Antigravity turn ended before the note could be delivered.';
-            emitApprovalNoteStatus(entry, 'failed', { error: errMsg, code: 'TURN_ENDED' });
-            settleEntryAcceptance(entry, {
-              ok: false,
-              requestId: entry.requestId,
-              sessionId: sessionKey,
-              provider: PROVIDER,
-              status: 'note_delivery_failed',
-              decisionCommitted: true,
-              noteAccepted: false,
-              noteStage: 'failed',
-              noteTiming: null,
-              noteId: entry.noteId,
-              code: 'TURN_ENDED',
-              error: errMsg,
-            });
+          if (!entry.terminalEmitted) {
+            entry.terminalEmitted = true;
+            emitApprovalNoteStatus(entry, stage, { error: errMsg, code });
           }
+          settleEntryAcceptance(entry, {
+            ok: false,
+            requestId: entry.requestId,
+            sessionId: sessionKey,
+            provider: PROVIDER,
+            status: receiptStatus,
+            decisionCommitted: true,
+            noteAccepted: false,
+            noteStage: stage,
+            noteTiming: null,
+            noteId: entry.noteId,
+            code,
+            error: errMsg,
+          });
         }
         pendingApproveNoteDispatches.clear();
         postTurnNotes.length = 0;
+
         const dangling = handedOverPromptHolder.current;
         if (dangling && !dangling.adopted) {
           handedOverPromptHolder.current = null;
           const entry = dangling.entry;
-          if (!entry.acceptanceSettled) {
-            const errMsg = 'The Antigravity turn ended before the note handover completed.';
-            emitApprovalNoteStatus(entry, 'failed', { error: errMsg, code: 'TURN_ENDED' });
-            settleEntryAcceptance(entry, {
-              ok: false,
-              requestId: entry.requestId,
-              sessionId: sessionKey,
-              provider: PROVIDER,
-              status: 'note_delivery_failed',
-              decisionCommitted: true,
-              noteAccepted: false,
-              noteStage: 'failed',
-              noteTiming: null,
-              noteId: entry.noteId,
-              code: 'TURN_ENDED',
-              error: errMsg,
-            });
+          const danglingMsg = isCancelled
+            ? errMsg
+            : 'The Antigravity turn ended before the note handover completed.';
+          if (!entry.terminalEmitted) {
+            entry.terminalEmitted = true;
+            emitApprovalNoteStatus(entry, stage, { error: danglingMsg, code });
+          }
+          settleEntryAcceptance(entry, {
+            ok: false,
+            requestId: entry.requestId,
+            sessionId: sessionKey,
+            provider: PROVIDER,
+            status: receiptStatus,
+            decisionCommitted: true,
+            noteAccepted: false,
+            noteStage: stage,
+            noteTiming: null,
+            noteId: entry.noteId,
+            code,
+            error: danglingMsg,
+          });
+        }
+
+        if (isCancelled) {
+          for (const entry of activeTrackingNotes) {
+            if (entry.recordedInTranscript || entry.readByModel || entry.terminalEmitted) continue;
+            entry.terminalEmitted = true;
+            emitApprovalNoteStatus(entry, 'cancelled', { error: errMsg, code: 'TURN_CANCELLED' });
           }
         }
       };
@@ -2137,7 +2266,10 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
               return new Promise<PermissionDecisionReceipt>((resolveAcceptance) => {
                 const acceptanceTimeout = setTimeout(() => {
                   const errMsg = 'Timed out waiting for Antigravity ACP to confirm note acceptance.';
-                  emitApprovalNoteStatus(entry, 'failed', { error: errMsg, code: 'NOTE_ACCEPTANCE_TIMEOUT' });
+                  if (!entry.terminalEmitted) {
+                    entry.terminalEmitted = true;
+                    emitApprovalNoteStatus(entry, 'failed', { error: errMsg, code: 'NOTE_ACCEPTANCE_TIMEOUT' });
+                  }
                   settleEntryAcceptance(entry, {
                     ok: false,
                     requestId,
@@ -2167,7 +2299,9 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
                   recordedInTranscript: false,
                   userRowEmitted: false,
                   readByModel: false,
+                  terminalEmitted: false,
                   transcriptStepIndex: null,
+                  transcriptCheckInFlight: null,
                   acceptanceSettled: false,
                   resolveAcceptance: (receipt) => {
                     clearTimeout(acceptanceTimeout);
@@ -2521,11 +2655,11 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
             }
           }
           if (updateKind === 'tool_call' && activeTrackingNotes.length > 0) {
-            void markNotesReadByModel(toolCallId);
+            scheduleReadByModelCheck({ triggeringToolCallId: toolCallId });
           }
         }
         if (updateKind === 'agent_message_chunk' && activeTrackingNotes.length > 0) {
-          void markNotesReadByModel();
+          scheduleReadByModelCheck();
         }
         // The live context occupancy: usage_update frames carry the session's
         // used tokens directly (the response usage sums the whole turn and
@@ -2854,6 +2988,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         if (closed) writer.send(closed);
         await finishAgentTails?.();
         settleAgentsAtTurnEnd('stopped');
+        cleanupApprovalNotes?.('ended');
         if (!completeSent) {
           completeSent = true;
           writer.send(createCompleteMessage({ provider: PROVIDER, sessionId: capturedSessionId, exitCode: 1 }));
@@ -2959,6 +3094,10 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           void persistAntigravityTokenUsage(capturedSessionId, tokenBudget);
         }
 
+        if (wasCancelled || cancellation.signal.aborted) {
+          break;
+        }
+
         const handedOver = handedOverPromptHolder.current;
         if (stopReason === 'end_turn' && handedOver) {
           handedOverPromptHolder.current = null;
@@ -2996,7 +3135,9 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         if (stopReason === 'end_turn' && postTurnNotes.length > 0 && cardHold === 0) {
           let dispatchedNextPrompt = false;
           while (postTurnNotes.length > 0 && cardHold === 0) {
+            if (cancellation.signal.aborted) break;
             const entry = postTurnNotes.shift()!;
+            inFlightPostTurnNote = entry;
             const timing: PermissionNoteTiming = entry.allow ? 'after_tool' : 'after_rejection';
             entry.timing = timing;
             let immediateErr: Error | null = null;
@@ -3016,9 +3157,35 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
                 timer.unref();
               }),
             ]);
+            if (inFlightPostTurnNote === entry) inFlightPostTurnNote = null;
+            if (cancellation.signal.aborted) {
+              const cancelMsg = 'The Antigravity turn was stopped before the note was delivered.';
+              if (!entry.terminalEmitted) {
+                entry.terminalEmitted = true;
+                emitApprovalNoteStatus(entry, 'cancelled', { error: cancelMsg, code: 'TURN_CANCELLED' });
+              }
+              settleEntryAcceptance(entry, {
+                ok: false,
+                requestId: entry.requestId,
+                sessionId: sessionKey,
+                provider: PROVIDER,
+                status: 'cancelled',
+                decisionCommitted: true,
+                noteAccepted: false,
+                noteStage: 'cancelled',
+                noteTiming: null,
+                noteId: entry.noteId,
+                code: 'TURN_CANCELLED',
+                error: cancelMsg,
+              });
+              break;
+            }
             if (immediateErr) {
               const errMsg = (immediateErr as Error).message || String(immediateErr);
-              emitApprovalNoteStatus(entry, 'failed', { error: errMsg, code: 'ACP_NOTE_PROMPT_FAILED' });
+              if (!entry.terminalEmitted) {
+                entry.terminalEmitted = true;
+                emitApprovalNoteStatus(entry, 'failed', { error: errMsg, code: 'ACP_NOTE_PROMPT_FAILED' });
+              }
               settleEntryAcceptance(entry, {
                 ok: false,
                 requestId: entry.requestId,
@@ -3052,7 +3219,8 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
             watchTranscriptForNote(entry);
             promptPromise = rawNotePrompt.catch((error: Error) => {
               promptFailure.error = error;
-              if (!entry.readByModel) {
+              if (!cancellation.signal.aborted && !entry.readByModel && !entry.terminalEmitted) {
+                entry.terminalEmitted = true;
                 emitApprovalNoteStatus(entry, 'failed', { error: error.message, code: 'ACP_NOTE_PROMPT_FAILED' });
               }
               return null;
@@ -3110,7 +3278,10 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         }
 
         if (stopReason === 'end_turn' && activeTrackingNotes.length > 0) {
-          await markNotesReadByModel();
+          if (pendingReadByModelChecks.size > 0) {
+            await Promise.allSettled([...pendingReadByModelChecks]);
+          }
+          await markNotesReadByModel({ fromEndTurn: true });
         }
         break;
       }
@@ -3233,9 +3404,9 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       settled = true;
       throw error instanceof Error ? error : new Error(failure);
     } finally {
+      cleanupApprovalNotes?.(cancellation.signal.aborted ? 'cancelled' : 'ended');
       settled = true;
       clearWatchdog();
-      cleanupApprovalNotes?.();
       unsubscribe?.();
       try {
         if (release) {

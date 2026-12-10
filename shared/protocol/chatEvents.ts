@@ -625,6 +625,7 @@ export type PermissionNoteDeliveryStage =
   | 'accepted_by_engine'
   | 'recorded_in_session'
   | 'read_by_model'
+  | 'cancelled'
   | 'failed';
 
 export type PermissionNoteTiming =
@@ -668,6 +669,7 @@ export type PermissionDecisionReceipt = {
     | 'resolved'
     | 'accepted'
     | 'queued_after_cards'
+    | 'cancelled'
     | 'already_resolved'
     | 'expired'
     | 'not_found'
