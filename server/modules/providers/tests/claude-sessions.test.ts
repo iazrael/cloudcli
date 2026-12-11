@@ -2441,6 +2441,48 @@ test('synchronizeFile keeps an archived session archived when the CLI appends ex
   }
 });
 
+test('synchronizeFile picks up appended titles incrementally and restarts on a rewritten transcript', { concurrency: false }, async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'claude-sync-incremental-'));
+  const workspacePath = await createWorkspaceFixture();
+  const restoreHomeDir = patchHomeDir(tmp);
+
+  try {
+    await mkdir(path.join(tmp, '.claude'), { recursive: true });
+    const transcriptPath = await writeSessionJsonl(workspacePath, 'test-session-1.jsonl', [
+      JSON.stringify({ type: 'ai-title', aiTitle: 'First title', sessionId: 'test-session-1', cwd: workspacePath }),
+    ]);
+
+    await withIsolatedDatabase(async () => {
+      const synchronizer = new ClaudeSessionSynchronizer();
+      const sessionId = await synchronizer.synchronizeFile(transcriptPath);
+      assert.ok(sessionId);
+      assert.equal(sessionsDb.getSessionById(sessionId!)?.custom_name, 'First title');
+
+      // Appended lines are read from the stored offset: the newer title wins
+      // and the activity time from the already-consumed head is kept.
+      await appendFile(transcriptPath, [
+        JSON.stringify({ type: 'ai-title', aiTitle: 'Second title', sessionId: 'test-session-1', cwd: workspacePath }),
+        JSON.stringify({ type: 'cost-state', sessionId: 'test-session-1' }),
+        '',
+      ].join('\n'), 'utf8');
+      await synchronizer.synchronizeFile(transcriptPath);
+      assert.equal(sessionsDb.getSessionById(sessionId!)?.custom_name, 'Second title');
+      assert.equal(sessionsDb.getSessionById(sessionId!)?.updated_at, '2026-07-10T00:00:00.000Z');
+
+      // A transcript rewritten shorter (no ai-title any more) is rescanned
+      // from zero rather than keeping titles from the bytes that are gone.
+      await writeSessionJsonl(workspacePath, 'test-session-1.jsonl', [
+        JSON.stringify({ type: 'custom-title', customTitle: 'Renamed', sessionId: 'test-session-1' }),
+      ]);
+      await synchronizer.synchronizeFile(transcriptPath);
+      assert.equal(sessionsDb.getSessionById(sessionId!)?.custom_name, 'Renamed');
+    });
+  } finally {
+    restoreHomeDir();
+    await rm(tmp, { recursive: true, force: true });
+  }
+});
+
 test('synchronizeFile uses custom-title from JSONL when no DB custom_name and no ai-title', { concurrency: false }, async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'claude-sync-customtitle-'));
   const workspacePath = await createWorkspaceFixture();

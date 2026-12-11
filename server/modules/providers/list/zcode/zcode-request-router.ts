@@ -17,6 +17,7 @@
 import { setTimeout as setTimeoutFn, clearTimeout as clearTimeoutFn } from 'node:timers';
 
 import type { AnyRecord } from '@/shared/types.js';
+import { debugLog } from '@/shared/utils.js';
 
 import {
   encodeRequest,
@@ -308,7 +309,7 @@ export class RequestRouter {
   }
 
   private handleNotification(notification: ProtocolNotification): void {
-    console.debug(`[ZCode Protocol] Received notification: ${notification.method}`);
+    debugLog(`[ZCode Protocol] Received notification: ${notification.method}`);
 
     if (notification.method === 'session/event') {
       const sessionId = readNotificationSessionId(notification.params);

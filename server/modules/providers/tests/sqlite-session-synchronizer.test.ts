@@ -138,6 +138,7 @@ test('watch target derives the root from the database path and reuses the basena
     const target = synchronizer.getSessionWatchTarget();
 
     assert.equal(target.rootPath, tempDir);
+    assert.equal(target.depth, 0, 'only the database directory itself is polled');
     assert.equal(target.isTargetFile(path.join(tempDir, 'fixture.db')), true);
     assert.equal(target.isTargetFile(path.join(tempDir, 'fixture.db-wal')), true);
     assert.equal(target.isTargetFile(path.join(tempDir, 'other.db')), false);
