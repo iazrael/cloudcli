@@ -45,7 +45,8 @@ export type MessageKind =
   | 'session_created'
   | 'history_truncated'
   | 'task_notification'
-  | 'task_status';
+  | 'task_status'
+  | 'approval_note_status';
 
 /**
  * Event kinds added by the chat gateway layer on top of provider message kinds.
@@ -612,6 +613,77 @@ export type NormalizedMessage = {
   parentToolUseId?: string;
   sequence?: number;
   rowid?: number;
+  /** Live delivery progress for a note attached to a tool approval decision. */
+  approvalNote?: ApprovalNoteStatus;
+};
+
+//----------------- APPROVAL NOTE TYPES ------------
+
+export type PermissionNoteDeliveryStage =
+  | 'none'
+  | 'queued_after_cards'
+  | 'accepted_by_engine'
+  | 'recorded_in_session'
+  | 'read_by_model'
+  | 'cancelled'
+  | 'failed';
+
+export type PermissionNoteTiming =
+  | 'after_tool'
+  | 'after_rejection'
+  | 'after_pending_cards';
+
+/**
+ * Live delivery status for a note attached to a tool approval decision.
+ *
+ * Emitted on the session channel (never persisted as a chat bubble) so every
+ * open tab accurately distinguishes "engine accepted the request" from
+ * "recorded in the session transcript" and "read by the model".
+ */
+export type ApprovalNoteStatus = {
+  noteId: string;
+  requestId: string;
+  sessionId: string;
+  provider: LLMProvider;
+  allow: boolean;
+  stage: PermissionNoteDeliveryStage;
+  timing: PermissionNoteTiming | null;
+  noteText: string;
+  toolName?: string;
+  transcriptStepIndex?: number | null;
+  error?: string;
+  code?: string;
+  timestamp: string;
+};
+
+/**
+ * Structured host receipt returned when submitting a tool approval decision
+ * through the synchronous permission-response endpoint.
+ */
+export type PermissionDecisionReceipt = {
+  ok: boolean;
+  requestId: string;
+  sessionId: string | null;
+  provider: string | null;
+  status:
+    | 'resolved'
+    | 'accepted'
+    | 'queued_after_cards'
+    | 'cancelled'
+    | 'already_resolved'
+    | 'expired'
+    | 'not_found'
+    | 'validation_error'
+    | 'unsupported'
+    | 'note_delivery_failed';
+  /** True once the engine was answered; false means the card stays pending. */
+  decisionCommitted: boolean;
+  noteAccepted: boolean;
+  noteStage: PermissionNoteDeliveryStage;
+  noteTiming: PermissionNoteTiming | null;
+  noteId?: string | null;
+  error?: string;
+  code?: string;
 };
 
 //----------------- SIDE QUESTION TYPES ------------

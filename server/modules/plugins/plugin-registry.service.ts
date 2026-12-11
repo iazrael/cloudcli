@@ -68,7 +68,7 @@ function sanitizeRepoUrl(raw) {
   }
 }
 const ALLOWED_TYPES = ['react', 'module'];
-const ALLOWED_SLOTS = ['tab'];
+const ALLOWED_SLOTS = ['tab', 'permission-card'];
 
 export function getPluginsConfig() {
   migrateLegacyPluginPaths();
@@ -131,6 +131,13 @@ export function validateManifest(manifest) {
     if (!Array.isArray(manifest.toolRenderers) || manifest.toolRenderers.length > 50
       || !manifest.toolRenderers.every(p => typeof p === 'string' && /^[A-Za-z0-9_.-]+\*?$/.test(p))) {
       return { valid: false, error: 'toolRenderers must be an array of tool names or prefixes ending in "*"' };
+    }
+  }
+
+  if (manifest.permissionCardProviders !== undefined) {
+    if (!Array.isArray(manifest.permissionCardProviders) || manifest.permissionCardProviders.length > 20
+      || !manifest.permissionCardProviders.every(p => typeof p === 'string' && /^(\*|[a-z0-9_-]{1,40})$/.test(p))) {
+      return { valid: false, error: 'permissionCardProviders must be an array of provider ids or "*"' };
     }
   }
 
@@ -407,6 +414,7 @@ export function scanPlugins() {
         server: manifest.server || null,
         permissions: manifest.permissions || [],
         toolRenderers: manifest.toolRenderers || [],
+        permissionCardProviders: manifest.permissionCardProviders || [],
         enabled: config[manifest.name]?.enabled !== false, // enabled by default
         dirName: entry.name,
         repoUrl,

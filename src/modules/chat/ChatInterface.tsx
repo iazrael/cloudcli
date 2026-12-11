@@ -624,6 +624,13 @@ function ChatInterface({
           pendingPermissionRequests={pendingPermissionRequests}
           handlePermissionDecision={handlePermissionDecision}
           handleGrantToolPermission={handleGrantToolPermission}
+          sessionId={currentSessionId}
+          onDismissPermissionRequest={(requestId) => {
+            setPendingPermissionRequests((previous) =>
+              previous.filter((request) => request.requestId !== requestId),
+            );
+          }}
+          onInsertIntoComposer={(text) => recallContentToComposer(text, currentSessionId || selectedSession?.id || '')}
           activity={sessionActivity}
           isLoading={isProcessing}
           canAbortSession={canAbortSession}

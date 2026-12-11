@@ -12,6 +12,7 @@
  */
 
 import type {
+  ApprovalNoteStatus,
   NormalizedMessage,
   ScheduledJobsChangedEvent,
   SessionRemovedEvent,
@@ -61,6 +62,8 @@ export type ChatSubscribedEvent = {
    * dismiss.
    */
   pendingPermissions: unknown[];
+  /** Recent approval-note delivery statuses for the session, restored on subscribe. */
+  approvalNoteStatuses?: ApprovalNoteStatus[];
   backgroundTasks?: import('./chatEvents.js').ActiveBackgroundTask[];
   /** Includes a follow-up reply whose task card has already disappeared. */
   backgroundWorkPending?: boolean;

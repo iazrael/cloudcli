@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { api, readApiJson } from '@/shared/api';
 import type { Plugin } from '@/shared/types';
 import { invalidateToolRendererModules } from '@/modules/plugins/tool-renderers/loadToolRendererModule';
+import { invalidatePermissionCardModules } from '@/modules/plugins/permission-cards/loadPermissionCardModule';
 
 
 type PluginsContextValue = {
@@ -74,6 +75,7 @@ export function PluginsProvider({ children }: { children: ReactNode }) {
       const res = await api.plugins.uninstall(name);
       await readApiJson(res);
       invalidateToolRendererModules(name);
+      invalidatePermissionCardModules(name);
       await refreshPlugins();
       return { success: true };
     } catch (err) {
@@ -86,6 +88,7 @@ export function PluginsProvider({ children }: { children: ReactNode }) {
       const res = await api.plugins.update(name);
       await readApiJson(res);
       invalidateToolRendererModules(name);
+      invalidatePermissionCardModules(name);
       await refreshPlugins();
       return { success: true };
     } catch (err) {

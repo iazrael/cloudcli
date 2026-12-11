@@ -579,6 +579,7 @@ function convertRow(
       case 'permission_request':
       case 'permission_resolved':
       case 'permission_cancelled':
+      case 'approval_note_status':
       case 'session_created':
         // Skip — these are handled by useChatRealtimeHandlers
         break;

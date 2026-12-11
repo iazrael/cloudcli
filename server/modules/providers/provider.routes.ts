@@ -6,6 +6,7 @@ import { claudeSettingsPermissionsService } from '@/modules/providers/services/c
 import { providerCapabilitiesService } from '@/modules/providers/services/provider-capabilities.service.js';
 import { providerMcpService } from '@/modules/providers/services/mcp.service.js';
 import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
+import { providerRuntimeService } from '@/modules/providers/services/provider-runtime.service.js';
 import { providerTokenUsageService } from '@/modules/providers/services/provider-token-usage.service.js';
 import { providerSkillsService } from '@/modules/providers/services/skills.service.js';
 import { sessionConversationsSearchService } from '@/modules/providers/services/session-conversations-search.service.js';
@@ -50,6 +51,18 @@ const normalizeProviderParam = (value: unknown): string =>
   readPathParam(value, 'provider').trim().toLowerCase();
 
 const SESSION_ID_PATTERN = /^[a-zA-Z0-9._-]{1,120}$/;
+const PERMISSION_REQUEST_ID_PATTERN = /^[a-zA-Z0-9._:-]{1,160}$/;
+
+const parsePermissionRequestId = (value: unknown): string => {
+  const requestId = readPathParam(value, 'requestId').trim();
+  if (!PERMISSION_REQUEST_ID_PATTERN.test(requestId)) {
+    throw new AppError('Invalid requestId.', {
+      code: 'INVALID_REQUEST_ID',
+      statusCode: 400,
+    });
+  }
+  return requestId;
+};
 
 const parseSessionId = (value: unknown): string => {
   const sessionId = readPathParam(value, 'sessionId').trim();
@@ -1293,6 +1306,40 @@ router.get(
  * card is opened. History does not carry it: a run can spawn a dozen agents
  * with hundreds of tool calls each, and the card only lists them.
  */
+router.post(
+  '/permissions/:requestId/respond',
+  asyncHandler(async (req: Request, res: Response) => {
+    const requestId = parsePermissionRequestId(req.params.requestId);
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? req.body as Record<string, unknown>
+      : null;
+    if (!body || typeof body.allow !== 'boolean') {
+      throw new AppError('A boolean "allow" field is required.', {
+        code: 'INVALID_PERMISSION_DECISION',
+        statusCode: 400,
+      });
+    }
+    const receipt = await providerRuntimeService.resolveToolApprovalWithReceipt(requestId, {
+      allow: body.allow,
+      updatedInput: body.updatedInput,
+      message: typeof body.message === 'string' ? body.message : undefined,
+      rememberEntry: body.rememberEntry,
+      note: typeof body.note === 'string' ? body.note : undefined,
+      requireNote: body.requireNote === true,
+    });
+    res.json(createApiSuccessResponse(receipt));
+  }),
+);
+
+router.get(
+  '/sessions/:sessionId/approval-notes',
+  asyncHandler(async (req: Request, res: Response) => {
+    const sessionId = parseSessionId(req.params.sessionId);
+    const notes = providerRuntimeService.getApprovalNoteStatusesForSession(sessionId);
+    res.json(createApiSuccessResponse({ notes }));
+  }),
+);
+
 router.get(
   '/sessions/:sessionId/workflows/:runId/agents/:agentId',
   asyncHandler(async (req: Request, res: Response) => {

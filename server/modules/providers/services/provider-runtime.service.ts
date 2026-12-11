@@ -5,10 +5,12 @@ import type { IProvider } from '@/shared/interfaces.js';
 import { errorMessage } from '@/shared/utils.js';
 import type {
   ActiveBackgroundTask,
+  ApprovalNoteStatus,
   TaskBridgeEngineCall,
   AnyRecord,
   LLMProvider,
   NormalizedMessage,
+  PermissionDecisionReceipt,
   ProviderPermissionDecision,
   ProviderRunFunction,
   ProviderRuntimeContext,
@@ -299,9 +301,67 @@ export function createProviderRuntimeService(
       }
     },
 
+    /**
+     * Resolves a pending tool approval with a structured receipt.
+     *
+     * Providers that expose `permissions.resolveWithReceipt` handle atomic
+     * locking, expiry reporting, and optional approval-note delivery directly.
+     * Providers without it fall back to `resolve` only when `requireNote` is
+     * not set (refusing `requireNote: true` so a note is never dropped silently).
+     */
+    async resolveToolApprovalWithReceipt(
+      requestId: string,
+      decision: ProviderPermissionDecision,
+    ): Promise<PermissionDecisionReceipt> {
+      const providers = dependencies.listProviders();
+      for (const provider of providers) {
+        if (!provider.runtime.permissions?.resolveWithReceipt) continue;
+        const receipt = await provider.runtime.permissions.resolveWithReceipt(requestId, decision);
+        if (receipt !== null) {
+          return receipt;
+        }
+      }
+
+      if (decision.requireNote || (typeof decision.note === 'string' && decision.note.trim().length > 0)) {
+        return {
+          ok: false,
+          requestId,
+          sessionId: null,
+          provider: null,
+          status: 'not_found',
+          decisionCommitted: false,
+          noteAccepted: false,
+          noteStage: 'failed',
+          noteTiming: null,
+          code: 'APPROVAL_NOT_FOUND',
+          error: 'No active approval request supporting notes was found for this requestId.',
+        };
+      }
+
+      return {
+        ok: false,
+        requestId,
+        sessionId: null,
+        provider: null,
+        status: 'not_found',
+        decisionCommitted: false,
+        noteAccepted: false,
+        noteStage: 'none',
+        noteTiming: null,
+        code: 'APPROVAL_NOT_FOUND',
+        error: 'No active approval request was found for this requestId.',
+      };
+    },
+
     getPendingApprovalsForSession(sessionId: string): unknown[] {
       return dependencies.listProviders().flatMap(
         (provider) => provider.runtime.permissions?.listPending(sessionId) ?? [],
+      );
+    },
+
+    getApprovalNoteStatusesForSession(sessionId: string): ApprovalNoteStatus[] {
+      return dependencies.listProviders().flatMap(
+        (provider) => provider.runtime.permissions?.listApprovalNoteStatuses?.(sessionId) ?? [],
       );
     },
 

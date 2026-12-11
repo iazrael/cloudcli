@@ -75,6 +75,7 @@ import type {
 } from '../../shared/protocol/quota.js';
 import type {
   ActiveBackgroundTask,
+  ApprovalNoteStatus,
   BackgroundTaskSummary,
   CompactionInfo,
   GatewayEventKind,
@@ -82,6 +83,9 @@ import type {
   MemoryCitation,
   MessageKind,
   NormalizedMessage,
+  PermissionDecisionReceipt,
+  PermissionNoteDeliveryStage,
+  PermissionNoteTiming,
   ServerEventKind,
   SessionForkAncestor,
   ScheduledJobsChangedEvent,
@@ -101,6 +105,7 @@ import type {
 
 export type {
   ActiveBackgroundTask,
+  ApprovalNoteStatus,
   BackgroundTaskSummary,
   CompactionInfo,
   GatewayEventKind,
@@ -108,6 +113,9 @@ export type {
   MemoryCitation,
   MessageKind,
   NormalizedMessage,
+  PermissionDecisionReceipt,
+  PermissionNoteDeliveryStage,
+  PermissionNoteTiming,
   ServerEventKind,
   SessionForkAncestor,
   ScheduledJobsChangedEvent,
@@ -500,6 +508,10 @@ export type ProviderPermissionDecision = {
   updatedInput?: unknown;
   message?: string;
   rememberEntry?: unknown;
+  /** Optional follow-up user note attached to an approval decision. */
+  note?: string;
+  /** When true, refuse committing the decision if note delivery cannot be staged. */
+  requireNote?: boolean;
 };
 
 //----------------- ANTIGRAVITY ACP ------------
@@ -520,7 +532,14 @@ export type AcpCardOutcome = ProviderPermissionDecision & {
 
 export type ProviderRuntimePermissionGateway = {
   resolve(requestId: string, decision: ProviderPermissionDecision): void;
+  /** Resolves one card and returns a structured receipt (optional; falls back to resolve). */
+  resolveWithReceipt?(
+    requestId: string,
+    decision: ProviderPermissionDecision,
+  ): Promise<PermissionDecisionReceipt | null>;
   listPending(sessionId: string): unknown[];
+  /** Recent approval-note delivery statuses for a session, restored on subscribe/reconnect. */
+  listApprovalNoteStatuses?(sessionId: string): ApprovalNoteStatus[];
 };
 
 //----------------- CODEX AUTOMATIC SESSION TITLES ------------
