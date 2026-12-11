@@ -2286,6 +2286,26 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
               const noteId = generateMessageId('acp_note');
               return new Promise<PermissionDecisionReceipt>((resolveAcceptance) => {
                 const acceptanceTimeout = setTimeout(() => {
+                  // A note still queued behind a running turn has not been
+                  // offered to the engine, so there is nothing it failed to
+                  // accept: the receipt closes as queued and the turn's end
+                  // dispatches it.
+                  if (postTurnNotes.includes(entry)) {
+                    emitApprovalNoteStatus(entry, 'queued_after_cards');
+                    settleEntryAcceptance(entry, {
+                      ok: true,
+                      requestId,
+                      sessionId: sessionKey,
+                      provider: PROVIDER,
+                      status: 'queued_after_cards',
+                      decisionCommitted: true,
+                      noteAccepted: true,
+                      noteStage: 'queued_after_cards',
+                      noteTiming: entry.timing,
+                      noteId,
+                    });
+                    return;
+                  }
                   const errMsg = 'Timed out waiting for Antigravity ACP to confirm note acceptance.';
                   if (!entry.terminalEmitted) {
                     entry.terminalEmitted = true;

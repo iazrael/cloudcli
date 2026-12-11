@@ -268,6 +268,9 @@ function handle(frame) {
       };
       if (mode === 'deny-slow-end') {
         setTimeout(finishDeny, 250);
+      } else if (mode === 'deny-long-turn') {
+        // The model keeps working past the host's 5s acceptance window.
+        setTimeout(finishDeny, 5400);
       } else {
         finishDeny();
       }
@@ -749,6 +752,40 @@ test('identical deny notes each claim their own row in dispatch order', async ()
   assert.equal(typeof firstRow, 'number');
   assert.equal(typeof secondRow, 'number');
   assert.ok((firstRow ?? -1) < (secondRow ?? -1), `expected distinct rows in dispatch order, got ${firstRow} and ${secondRow}`);
+  await closeAntigravityAcpSessions();
+});
+
+test('a Deny & Note still waiting for the turn to end when the acceptance window closes is reported as queued and delivered afterwards', async () => {
+  fs.rmSync(logPath, { force: true });
+  process.env.AGY_NOTES_LOG = logPath;
+  process.env.AGY_NOTES_MODE = 'deny-long-turn';
+  process.env.AGY_NOTES_CONV_ID = 'conv-deny-long-turn';
+  const { runtime, frames, writer, context } = buildRuntimeHarness();
+
+  const runPromise = runtime.run('run echo probe', { sessionId: 'app-deny-long-turn', cwd: workspaceDir }, writer, context);
+  const [card] = await waitForPending(runtime, 'app-deny-long-turn');
+  const receipt = await runtime.permissions.resolveWithReceipt(card.requestId, {
+    allow: false,
+    note: '拒绝后模型继续干活超过回执等待窗口',
+    requireNote: true,
+  });
+
+  // The receipt closes with the 5s acceptance window while the turn still runs:
+  // the note has not been offered to the engine yet, so it cannot have failed.
+  assert.equal(receipt?.ok, true);
+  assert.equal(receipt?.status, 'queued_after_cards');
+  assert.equal(receipt?.decisionCommitted, true);
+  assert.equal(receipt?.noteStage, 'queued_after_cards');
+  assert.equal(receipt?.noteTiming, 'after_rejection');
+
+  await runPromise;
+
+  // The turn ends later and the note goes out; no failure was ever reported.
+  assert.deepEqual(
+    noteStagesFor(frames, receipt?.noteId),
+    ['queued_after_cards', 'accepted_by_engine', 'recorded_in_session', 'read_by_model'],
+  );
+  assert.equal(runtime.permissions.listApprovalNoteStatuses('app-deny-long-turn').at(-1)?.stage, 'read_by_model');
   await closeAntigravityAcpSessions();
 });
 
