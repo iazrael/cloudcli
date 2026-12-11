@@ -1777,6 +1777,9 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       const postTurnNotes: TrackedApprovalNote[] = [];
       let inFlightPostTurnNote: TrackedApprovalNote | null = null;
       const activeTrackingNotes: TrackedApprovalNote[] = [];
+      // Transcript step indexes already matched to a note. Identical notes match
+      // the same rows, so a row confirms exactly one note.
+      const claimedNoteSteps = new Set<number>();
       const pendingReadByModelChecks = new Set<Promise<void>>();
       const handedOverPromptHolder: { current: HandedOverNotePrompt | null } = { current: null };
 
@@ -1842,6 +1845,18 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           let matchedStepIndex = entry.transcriptStepIndex;
           if (!entry.recordedInTranscript) {
             const expectedText = normalizeApprovalNoteText(entry.text);
+            // Notes reach the engine one at a time, in activeTrackingNotes order,
+            // so the rows still owed to an earlier note with the same text stay
+            // reserved for it: a note whose own row never lands stays unconfirmed
+            // instead of borrowing its neighbour's.
+            const noteOrder = activeTrackingNotes.indexOf(entry);
+            const reservedRows = activeTrackingNotes.filter((other, index) => (
+              index < noteOrder
+              && !other.recordedInTranscript
+              && !other.terminalEmitted
+              && normalizeApprovalNoteText(other.text) === expectedText
+            )).length;
+            let skippedReservedRows = 0;
             for (let i = 0; i < rows.length; i += 1) {
               const raw = rows[i]?.entry;
               if (!raw) continue;
@@ -1854,8 +1869,14 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
                 cleanAntigravityUserInputText(readOptionalString(raw.content) ?? ''),
               );
               if (cleaned !== expectedText) continue;
+              if (claimedNoteSteps.has(stepIndex)) continue;
+              if (skippedReservedRows < reservedRows) {
+                skippedReservedRows += 1;
+                continue;
+              }
               entry.recordedInTranscript = true;
               entry.transcriptStepIndex = stepIndex;
+              claimedNoteSteps.add(stepIndex);
               matchedStepIndex = stepIndex;
               if (!entry.userRowEmitted) {
                 entry.userRowEmitted = true;

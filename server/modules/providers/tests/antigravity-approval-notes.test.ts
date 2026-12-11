@@ -60,6 +60,18 @@ let waitingPermission = false;
 let step = 0;
 let pendingNoteText = null;
 let pendingNotePromptId = null;
+let pendingPermCount = 1;
+
+// '*-single-row' modes leave a repeated note text out of the transcript, so two
+// identical notes on two approvals share one USER_INPUT row.
+const dropRepeatNoteRow = mode.endsWith('single-row');
+// 'parallel-deny*' modes open two sibling approvals at once and flush each note's
+// USER_INPUT row only with the turn's response, 265ms after accepting the prompt.
+// The host polls a freshly sent note at ~80ms and then every 150ms, so the earlier
+// note's polls miss its own row until its turn has ended: the later identical
+// note gets a poll in before it.
+const parallelDeny = mode.startsWith('parallel-deny');
+const noteRowTexts = new Set();
 
 process.stdin.setEncoding('utf8');
 process.stdout.setEncoding('utf8');
@@ -143,19 +155,27 @@ function handle(frame) {
         send({ jsonrpc: '2.0', id: frame.id, error: { code: -32002, message: 'Injected reject note error' } });
         return;
       }
-      appendTranscript(step++, { type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>\\n' + text + '\\n</USER_REQUEST>' });
+      const writeNoteRow = () => {
+        if (dropRepeatNoteRow && noteRowTexts.has(text)) return;
+        noteRowTexts.add(text);
+        appendTranscript(step++, { type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>\\n' + text + '\\n</USER_REQUEST>' });
+      };
+      if (!parallelDeny) writeNoteRow();
       setTimeout(() => {
+        if (parallelDeny) writeNoteRow();
         appendTranscript(step++, { type: 'PLANNER_RESPONSE', status: 'DONE' });
-        send({
-          jsonrpc: '2.0',
-          method: 'session/update',
-          params: {
-            sessionId,
-            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Re-proposed based on note: ' + text } },
-          },
-        });
+        if (!parallelDeny) {
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Re-proposed based on note: ' + text } },
+            },
+          });
+        }
         send({ jsonrpc: '2.0', id: frame.id, result: { stopReason: 'end_turn', usage: { totalTokens: 200 } } });
-      }, 60);
+      }, parallelDeny ? 265 : 60);
       return;
     }
 
@@ -193,12 +213,42 @@ function handle(frame) {
         ],
       },
     });
+    if (parallelDeny) {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'tool_call', toolCallId: 'call_2', name: 'run_command', args: { CommandLine: 'echo deny2', BypassSandbox: true }, status: 'in_progress' },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'tool_call_update', toolCallId: 'call_2', name: 'run_command', args: { CommandLine: 'echo deny2', BypassSandbox: true }, status: 'pending' },
+        },
+      });
+      pendingPermCount = 2;
+      send({
+        jsonrpc: '2.0',
+        id: 'perm-2',
+        method: 'session/request_permission',
+        params: {
+          sessionId,
+          toolCall: { toolCallId: 'call_2', name: 'run_command', args: { CommandLine: 'echo deny2', BypassSandbox: true }, status: 'pending' },
+          options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
+        },
+      });
+    }
     return;
   }
 
   // Permission reply from CloudCLI host
   if (frame.id === 'perm-1' || frame.id === 'perm-2') {
     waitingPermission = false;
+    pendingPermCount -= 1;
     const outcome = frame.result?.outcome;
     log({ kind: 'perm_reply', id: frame.id, outcome });
     const callId = frame.id === 'perm-1' ? 'call_1' : 'call_2';
@@ -208,6 +258,8 @@ function handle(frame) {
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: callId, name: 'run_command', status: 'in_progress' } } });
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: callId, name: 'run_command', status: 'failed', rawOutput: 'user denied permission' } } });
       appendTranscript(step++, { type: 'GENERIC', status: 'ERROR', content: 'user denied permission' });
+      // A sibling approval is still parked on the host: the turn stays open.
+      if (pendingPermCount > 0) return;
       const finishDeny = () => {
         const doneId = activePromptId;
         if (doneId === null) return;
@@ -222,11 +274,12 @@ function handle(frame) {
       return;
     }
 
-    if (mode === 'parallel-32603' && frame.id === 'perm-1') {
+    if ((mode === 'parallel-32603' || mode === 'parallel-32603-single-row') && frame.id === 'perm-1') {
       // Tool 1 finishes fast and immediately opens perm-2 BEFORE the note arrives -> triggers -32603 retry queue.
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'call_1', name: 'run_command', status: 'completed', content: [{ type: 'content', content: { text: 'PAR_1_OK' } }] } } });
       appendTranscript(step++, { type: 'GENERIC', status: 'DONE', content: 'PAR_1_OK' });
       waitingPermission = true;
+      pendingPermCount = 1;
       send({
         jsonrpc: '2.0',
         id: 'perm-2',
@@ -291,6 +344,7 @@ function handle(frame) {
       }
 
       if (pendingNoteText) {
+        noteRowTexts.add(pendingNoteText);
         appendTranscript(step++, { type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>\\n' + pendingNoteText + '\\n</USER_REQUEST>' });
       }
       setTimeout(() => {
@@ -355,6 +409,22 @@ async function waitForPending(runtime: AntigravityRuntimeProvider, sessionId: st
 function readLog(): Array<Record<string, unknown>> {
   if (!fs.existsSync(logPath)) return [];
   return fs.readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+
+const SAME_NOTE_TEXT = '只执行这一步';
+
+function noteStagesFor(frames: NormalizedMessage[], noteId: string | null | undefined): Array<string | undefined> {
+  return frames
+    .filter((f) => f.kind === 'approval_note_status' && f.approvalNote?.noteId === noteId)
+    .map((f) => f.approvalNote?.stage);
+}
+
+function recordedStepFor(frames: NormalizedMessage[], noteId: string | null | undefined): number | null | undefined {
+  return frames.find(
+    (f) => f.kind === 'approval_note_status'
+      && f.approvalNote?.noteId === noteId
+      && f.approvalNote?.stage === 'recorded_in_session',
+  )?.approvalNote?.transcriptStepIndex;
 }
 
 test.after(async () => {
@@ -538,6 +608,147 @@ test('early model output before transcript flush does not emit read_by_model or 
     .map((f) => f.approvalNote?.stage);
   assert.deepEqual(noteStages, ['accepted_by_engine', 'recorded_in_session', 'read_by_model']);
   assert.equal(runtime.permissions.listApprovalNoteStatuses('app-late-transcript').at(-1)?.stage, 'read_by_model');
+  await closeAntigravityAcpSessions();
+});
+
+test('identical notes on two approvals share one transcript row: only the note that wrote it is recorded', async () => {
+  fs.rmSync(logPath, { force: true });
+  process.env.AGY_NOTES_LOG = logPath;
+  process.env.AGY_NOTES_MODE = 'parallel-32603-single-row';
+  process.env.AGY_NOTES_CONV_ID = 'conv-same-note-single-row';
+  const { runtime, frames, writer, context } = buildRuntimeHarness();
+
+  const runPromise = runtime.run('run parallel', { sessionId: 'app-same-note-single', cwd: workspaceDir }, writer, context);
+  const [card1] = await waitForPending(runtime, 'app-same-note-single');
+  const r1 = await runtime.permissions.resolveWithReceipt(card1.requestId, {
+    allow: true,
+    note: SAME_NOTE_TEXT,
+    requireNote: true,
+  });
+  assert.equal(r1?.status, 'queued_after_cards');
+
+  const [card2] = await waitForPending(runtime, 'app-same-note-single');
+  const r2 = await runtime.permissions.resolveWithReceipt(card2.requestId, {
+    allow: true,
+    note: SAME_NOTE_TEXT,
+    requireNote: true,
+  });
+  assert.equal(r2?.status, 'accepted');
+
+  await runPromise;
+
+  // Card 2's handover note reached the engine first and wrote the only transcript
+  // row for this text; card 1's queued note went out afterwards and was left out.
+  assert.deepEqual(noteStagesFor(frames, r2?.noteId), ['accepted_by_engine', 'recorded_in_session', 'read_by_model']);
+  assert.deepEqual(noteStagesFor(frames, r1?.noteId), ['queued_after_cards', 'accepted_by_engine']);
+  assert.equal(
+    frames.filter((f) => f.kind === 'approval_note_status' && f.approvalNote?.stage === 'recorded_in_session').length,
+    1,
+  );
+  assert.equal(
+    frames.filter((f) => f.kind === 'text' && f.role === 'user' && f.content === SAME_NOTE_TEXT).length,
+    1,
+  );
+  assert.equal(
+    runtime.permissions.listApprovalNoteStatuses('app-same-note-single').find((s) => s.noteId === r1?.noteId)?.stage,
+    'accepted_by_engine',
+  );
+  await closeAntigravityAcpSessions();
+});
+
+test('identical notes on two approvals each claim their own transcript row', async () => {
+  fs.rmSync(logPath, { force: true });
+  process.env.AGY_NOTES_LOG = logPath;
+  process.env.AGY_NOTES_MODE = 'parallel-32603';
+  process.env.AGY_NOTES_CONV_ID = 'conv-same-note-two-rows';
+  const { runtime, frames, writer, context } = buildRuntimeHarness();
+
+  const runPromise = runtime.run('run parallel', { sessionId: 'app-same-note-two-rows', cwd: workspaceDir }, writer, context);
+  const [card1] = await waitForPending(runtime, 'app-same-note-two-rows');
+  const r1 = await runtime.permissions.resolveWithReceipt(card1.requestId, {
+    allow: true,
+    note: SAME_NOTE_TEXT,
+    requireNote: true,
+  });
+  const [card2] = await waitForPending(runtime, 'app-same-note-two-rows');
+  const r2 = await runtime.permissions.resolveWithReceipt(card2.requestId, {
+    allow: true,
+    note: SAME_NOTE_TEXT,
+    requireNote: true,
+  });
+
+  await runPromise;
+
+  assert.deepEqual(noteStagesFor(frames, r1?.noteId), ['queued_after_cards', 'accepted_by_engine', 'recorded_in_session', 'read_by_model']);
+  assert.deepEqual(noteStagesFor(frames, r2?.noteId), ['accepted_by_engine', 'recorded_in_session', 'read_by_model']);
+  // Card 2's handover note reached the engine first, so it owns the earlier row.
+  const firstRow = recordedStepFor(frames, r2?.noteId);
+  const secondRow = recordedStepFor(frames, r1?.noteId);
+  assert.equal(typeof firstRow, 'number');
+  assert.equal(typeof secondRow, 'number');
+  assert.ok((firstRow ?? -1) < (secondRow ?? -1), `expected distinct rows in dispatch order, got ${firstRow} and ${secondRow}`);
+  const userRowIds = frames
+    .filter((f) => f.kind === 'text' && f.role === 'user' && f.content === SAME_NOTE_TEXT)
+    .map((f) => f.id);
+  assert.equal(userRowIds.length, 2);
+  assert.equal(new Set(userRowIds).size, 2, 'both notes render as their own user row');
+  await closeAntigravityAcpSessions();
+});
+
+test("a later identical note does not claim the earlier note's row while that note is still unconfirmed", async () => {
+  fs.rmSync(logPath, { force: true });
+  process.env.AGY_NOTES_LOG = logPath;
+  process.env.AGY_NOTES_MODE = 'parallel-deny-single-row';
+  process.env.AGY_NOTES_CONV_ID = 'conv-deny-same-single';
+  const { runtime, frames, writer, context } = buildRuntimeHarness();
+
+  const runPromise = runtime.run('run parallel deny', { sessionId: 'app-deny-same-single', cwd: workspaceDir }, writer, context);
+  const [card1, card2] = await waitForPending(runtime, 'app-deny-same-single', 2);
+  const [r1, r2] = await Promise.all([
+    runtime.permissions.resolveWithReceipt(card1.requestId, { allow: false, note: SAME_NOTE_TEXT, requireNote: true }),
+    runtime.permissions.resolveWithReceipt(card2.requestId, { allow: false, note: SAME_NOTE_TEXT, requireNote: true }),
+  ]);
+
+  await runPromise;
+
+  assert.equal(r1?.status, 'accepted');
+  assert.equal(r2?.status, 'accepted');
+  assert.equal(readLog().filter((e) => e.kind === 'prompt' && e.text === SAME_NOTE_TEXT).length, 2);
+  // Note 2 polled the single row before note 1's next poll found it. The row
+  // belongs to the earlier note, so note 2 stays unconfirmed instead of taking it.
+  assert.deepEqual(noteStagesFor(frames, r1?.noteId), ['accepted_by_engine', 'recorded_in_session', 'read_by_model']);
+  assert.deepEqual(noteStagesFor(frames, r2?.noteId), ['accepted_by_engine']);
+  assert.equal(
+    runtime.permissions.listApprovalNoteStatuses('app-deny-same-single').find((s) => s.noteId === r2?.noteId)?.stage,
+    'accepted_by_engine',
+  );
+  await closeAntigravityAcpSessions();
+});
+
+test('identical deny notes each claim their own row in dispatch order', async () => {
+  fs.rmSync(logPath, { force: true });
+  process.env.AGY_NOTES_LOG = logPath;
+  process.env.AGY_NOTES_MODE = 'parallel-deny';
+  process.env.AGY_NOTES_CONV_ID = 'conv-deny-same-two-rows';
+  const { runtime, frames, writer, context } = buildRuntimeHarness();
+
+  const runPromise = runtime.run('run parallel deny', { sessionId: 'app-deny-same-two-rows', cwd: workspaceDir }, writer, context);
+  const [card1, card2] = await waitForPending(runtime, 'app-deny-same-two-rows', 2);
+  const [r1, r2] = await Promise.all([
+    runtime.permissions.resolveWithReceipt(card1.requestId, { allow: false, note: SAME_NOTE_TEXT, requireNote: true }),
+    runtime.permissions.resolveWithReceipt(card2.requestId, { allow: false, note: SAME_NOTE_TEXT, requireNote: true }),
+  ]);
+
+  await runPromise;
+
+  for (const receipt of [r1, r2]) {
+    assert.deepEqual(noteStagesFor(frames, receipt?.noteId), ['accepted_by_engine', 'recorded_in_session', 'read_by_model']);
+  }
+  const firstRow = recordedStepFor(frames, r1?.noteId);
+  const secondRow = recordedStepFor(frames, r2?.noteId);
+  assert.equal(typeof firstRow, 'number');
+  assert.equal(typeof secondRow, 'number');
+  assert.ok((firstRow ?? -1) < (secondRow ?? -1), `expected distinct rows in dispatch order, got ${firstRow} and ${secondRow}`);
   await closeAntigravityAcpSessions();
 });
 
