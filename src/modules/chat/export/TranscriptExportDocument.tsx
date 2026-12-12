@@ -6,6 +6,7 @@ import { TranscriptRenderContext } from '@/modules/chat/context/TranscriptRender
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import ToolGroupContainer from '@/modules/chat/transcript/ToolGroupContainer';
 import { groupConsecutiveTools, isToolGroupItem } from '@/modules/chat/utils/toolGrouping';
+import { collectAsyncQuestions } from '@/modules/chat/utils/asyncQuestions';
 
 type TranscriptExportDocumentProps = {
   messages: ChatMessage[];
@@ -41,6 +42,13 @@ export function TranscriptExportDocument({
   // renders as native <details> collapsed by default (failures open), so the
   // record stays complete without burying the dialogue in noise.
   const grouped = groupConsecutiveTools(messages, true);
+
+  // The live pane derives answered questions from the rows; the export needs
+  // the same map so an answered card renders answered (and expanded, via
+  // TranscriptRenderContext) instead of as an open question.
+  const asyncQuestionAnswers = new Map(
+    [...collectAsyncQuestions(messages).answers].map(([id, answer]) => [id, answer.answer]),
+  );
 
   // Derived per item from the preceding entry rather than accumulated in the
   // render loop, so the component body never reassigns a variable after render.
@@ -81,6 +89,7 @@ export function TranscriptExportDocument({
                 showThinking
                 selectedProject={selectedProject}
                 provider={provider}
+                asyncQuestionAnswers={asyncQuestionAnswers}
               />
             );
           })}
