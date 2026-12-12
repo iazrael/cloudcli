@@ -50,3 +50,19 @@ export function collectAsyncQuestions(messages: ChatMessage[]): AsyncQuestionSta
   }
   return { asked, answers };
 }
+
+/**
+ * True when an assistant row's content is exactly the questions it asked, so
+ * the transcript can skip the body and let the card carry the question. The
+ * server strips the option bullets only when the row's text is exactly what
+ * the tool assembled; comparing against that same stripped form keeps prose
+ * written around a question (which the server leaves alone) rendering as a
+ * body beside the card.
+ */
+export function isQuestionOnlyRow(message: ChatMessage): boolean {
+  if (message.type !== 'assistant' || !Array.isArray(message.asyncQuestions) || message.asyncQuestions.length === 0) {
+    return false;
+  }
+  const assembled = message.asyncQuestions.map((question) => question.title.trim()).join('\n\n');
+  return assembled !== '' && String(message.content || '').trim() === assembled;
+}
