@@ -1828,7 +1828,11 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
             if (step > maxStep) maxStep = step;
           }
           return maxStep;
-        } catch {
+        } catch (error) {
+          // A missing transcript (the session's first turn) or a transient read
+          // failure leaves the baseline "unknown": -1 lets every future step
+          // count as after it, so the note still confirms.
+          console.debug('[AntigravityRuntime] Could not derive the note baseline step from the transcript:', error);
           return -1;
         }
       };
