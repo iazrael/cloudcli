@@ -18,8 +18,10 @@ import { AntigravityAcpSessionManager, ensureAcpPermissionsPinned } from '../lis
 const realHome = os.homedir();
 const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-mgr-home-'));
 // ensureAcpPermissionsPinned resolves the Gemini dir via os.homedir(), which
-// honours $HOME on POSIX: point it at the fixture before anything runs.
+// honours $HOME on POSIX and USERPROFILE on Windows: point both at the
+// fixture before anything runs.
 process.env.HOME = fakeHome;
+process.env.USERPROFILE = fakeHome;
 process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR = path.join(fakeHome, '.gemini', 'antigravity-cli');
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
