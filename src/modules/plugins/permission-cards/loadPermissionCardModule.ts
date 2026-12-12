@@ -32,7 +32,14 @@ export type PluginPermissionDecisionInput = {
 };
 
 export type PluginPermissionCardHostApi = {
+  /** Submits the approval through the host's synchronous receipt endpoint. */
   submitDecision(decision: PluginPermissionDecisionInput): Promise<PermissionDecisionReceipt>;
+  /**
+   * Calls the plugin's own sidecar service through the same authenticated
+   * plugin proxy the `tab` and `toolRenderers` slots expose — deliberately part
+   * of this slot's surface (docs/core/frontend.md); no auth token ever reaches
+   * the plugin itself.
+   */
   rpc(method: string, path: string, body?: unknown): Promise<unknown>;
 };
 
