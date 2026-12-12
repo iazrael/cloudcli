@@ -3258,7 +3258,8 @@ export const claudeRuntime = {
   openSessionAdmission: (sessionId: string) => { closedAdmissions.delete(sessionId); },
   /** Lets the session's process go, such as an idle-resident one. */
   releaseSession: (sessionId: string) => {
-    getSession(sessionId)?.releaseInput?.();
-    getSession(sessionId)?.abortProcess?.();
+    const session = getSession(sessionId);
+    session?.releaseInput?.();
+    session?.abortProcess?.();
   },
 };
