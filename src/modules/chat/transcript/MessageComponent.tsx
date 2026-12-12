@@ -1,5 +1,5 @@
 import { memo, useCallback, useMemo, useRef } from 'react';
-import { Bot, ChevronDownIcon, GitBranchIcon, PencilIcon, XIcon } from 'lucide-react';
+import { Bot, ChevronDownIcon, CornerUpLeftIcon, GitBranchIcon, PencilIcon, XIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import LLMProviderLogo from '@/shared/ui/LLMProviderLogo';
@@ -208,6 +208,30 @@ const MessageComponent = memo(({ message, prevMessage, turnAnchorMessage, isTurn
               <ChatMessageFiles files={message.files} />
             )}
             <OutputAssets content={String(message.content || '')} />
+            {/* What this reply answered, quoted over the bubble — but only when
+                the folded question card is not the row directly above: adjacency
+                is the pairing, and only distance needs the label back. */}
+            {message.answeredQuestions && message.answeredQuestions.length > 0 && (() => {
+              const askRow = prevMessage?.type === 'assistant' && Array.isArray(prevMessage.asyncQuestions) ? prevMessage : null;
+              const distant = message.answeredQuestions.filter((answered) => !askRow?.asyncQuestions?.some((question) => question.id === answered.id));
+              if (distant.length === 0) {
+                return null;
+              }
+              return (
+                <div className="mb-1.5 flex flex-col items-end gap-1">
+                  {distant.map((answered) => (
+                    <div
+                      key={answered.id}
+                      className="flex max-w-full items-center gap-1 text-xs text-muted-foreground"
+                      title={answered.question}
+                    >
+                      <CornerUpLeftIcon aria-hidden className="h-3 w-3 flex-shrink-0" />
+                      <span className="truncate">{answered.question}</span>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
             {userCopyContent.trim().length > 0 || (!message.images?.length && !message.files?.length) ? (
               <div className="group max-w-full rounded-2xl rounded-br-md border border-border/60 bg-muted/60 px-3 py-2 text-foreground shadow-sm dark:bg-gray-800/60 sm:px-4">
                 <div dir="auto" className="break-words font-serif text-sm">

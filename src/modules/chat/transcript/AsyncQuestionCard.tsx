@@ -62,9 +62,17 @@ export const AsyncQuestionCard = ({ question, answer, answering = false, onAnswe
                 type="button"
                 onClick={() => setExpanded((value) => !value)}
                 aria-expanded={expanded}
-                className="-mx-1 flex w-full items-center gap-2 rounded px-1 py-0.5 text-left transition-colors hover:bg-muted/60"
+                title={t('asyncQuestion.answered', { defaultValue: 'Answered' })}
+                className="-mx-1 flex w-full items-center gap-2 rounded px-1 py-1 text-left transition-colors hover:bg-muted/60"
               >
-                <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">{question.title}</span>
+                {/* Collapsed, the row is the question (truncated); expanded, the
+                    full question below is the only copy, so the row keeps just
+                    the state label and the toggle. */}
+                {expanded ? (
+                  <span className="min-w-0 flex-1" />
+                ) : (
+                  <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">{question.title}</span>
+                )}
                 <span className="flex-shrink-0 text-[10px] text-muted-foreground">
                   {t('asyncQuestion.answered', { defaultValue: 'Answered' })}
                 </span>
@@ -77,15 +85,34 @@ export const AsyncQuestionCard = ({ question, answer, answering = false, onAnswe
                   </p>
                   {options.length > 0 && (
                     <div className="mt-2 space-y-1.5">
-                      {options.map((option) => (
-                        <div
-                          key={option}
-                          className="flex w-full items-center gap-2 rounded-md border border-border/60 bg-background/60 px-2.5 py-1.5 text-xs text-muted-foreground"
-                        >
-                          <span aria-hidden className="flex h-3.5 w-3.5 flex-shrink-0 items-center justify-center rounded-full border-[1.5px] border-gray-300 dark:border-gray-600" />
-                          <span className="min-w-0 flex-1 break-words">{option}</span>
-                        </div>
-                      ))}
+                      {options.map((option) => {
+                        // The pick reads as filled; a free-text answer names no
+                        // option and leaves the list unmarked.
+                        const picked = option === answer;
+                        return (
+                          <div
+                            key={option}
+                            data-picked={picked || undefined}
+                            className={`flex w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${
+                              picked
+                                ? 'border-blue-200 bg-blue-50/60 text-foreground dark:border-blue-800/60 dark:bg-blue-900/20'
+                                : 'border-border/60 bg-background/60 text-muted-foreground'
+                            }`}
+                          >
+                            <span
+                              aria-hidden
+                              className={`flex h-3.5 w-3.5 flex-shrink-0 items-center justify-center rounded-full border-[1.5px] ${
+                                picked
+                                  ? 'border-blue-600 bg-blue-600 dark:border-blue-400 dark:bg-blue-400'
+                                  : 'border-gray-300 dark:border-gray-600'
+                              }`}
+                            >
+                              {picked && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
+                            </span>
+                            <span className="min-w-0 flex-1 break-words">{option}</span>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>

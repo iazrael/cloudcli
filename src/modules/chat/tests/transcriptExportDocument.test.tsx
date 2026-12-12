@@ -49,9 +49,9 @@ describe('TranscriptExportDocument answered questions', () => {
 
     // The answers are derived from the rows themselves, so the card knows it
     // was answered even though no live handler is passed into the export.
-    // Expanded by default (the fold needs JS a document does not have): the
-    // truncated row plus the full question.
-    expect(screen.getAllByText(QUESTION_TITLE).length).toBe(2);
+    // Expanded by default (the fold needs JS a document does not have); the
+    // expanded detail is the question's only copy.
+    expect(screen.getAllByText(QUESTION_TITLE).length).toBe(1);
     expect(screen.getByText(/Answered|已回答/)).toBeTruthy();
     // The options render read-only, not as clickable open-card buttons.
     expect(screen.queryByRole('button', { name: ANSWER })).toBeNull();
