@@ -95,7 +95,49 @@ const EVENT_TYPE_ALIASES: Record<string, string> = {
   'turn.completed': 'turn_complete',
   'tool.updated': 'tool_call_scheduled',
   'permission.requested': 'permission_request',
+  'message.upserted': 'message_upserted',
 };
+
+/** The statuses a settled background command reports; anything else counts as stopped. */
+const BACKGROUND_NOTICE_STOP_STATUSES = new Set(['completed', 'failed']);
+
+/**
+ * One settled background command, as the engine's injected `<task-notification>`
+ * XML reports it. `toolUseId` is the Bash call that launched the command — the
+ * fallback identity that retires the card when the launch's acknowledgement
+ * text drifted out of the shape the runtime parses.
+ */
+type ZCodeBackgroundTaskNotice = {
+  taskId: string;
+  toolUseId?: string;
+  status: 'completed' | 'failed' | 'stopped';
+  summary?: string;
+};
+
+/**
+ * Parses the `<task-notification>` block a background command's settlement is
+ * announced with (`<task-id>`/`<tool-use-id>`/`<status>`/`<summary>`).
+ * Non-notification content answers null, so ordinary `message.upserted`
+ * traffic (the user's own prompt, assistant turns) keeps drawing nothing.
+ */
+function readZCodeBackgroundTaskNotice(content: string): ZCodeBackgroundTaskNotice | null {
+  if (!content.trimStart().startsWith('<task-notification>')) {
+    return null;
+  }
+  const read = (tag: string): string | undefined =>
+    new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(content)?.[1].trim() || undefined;
+  const taskId = read('task-id');
+  if (!taskId) {
+    return null;
+  }
+  const reported = read('status');
+  return {
+    taskId,
+    toolUseId: read('tool-use-id'),
+    status: BACKGROUND_NOTICE_STOP_STATUSES.has(reported ?? '') ? reported as 'completed' | 'failed' : 'stopped',
+    summary: read('summary'),
+  };
+}
 
 /** The statuses a settled subagent reports on its stop; `running` is the spawn. */
 const SUBAGENT_STOP_STATUSES = new Set(['completed', 'failed', 'stopped']);
@@ -505,6 +547,10 @@ export class ZCodeLiveEventNormalizer {
       return status ? [status] : [];
     }
 
+    if (normalizedType === 'message_upserted') {
+      return this.normalizeMessageUpserted(payload, eventSessionId, timestamp, baseId);
+    }
+
     if (normalizedType === 'model_complete' || normalizedType === 'turn_complete') {
       this.resetSession(eventSessionId);
       return [createNormalizedMessage({
@@ -598,6 +644,42 @@ export class ZCodeLiveEventNormalizer {
       }
     }
     return rows;
+  }
+
+  /**
+   * One `message.upserted` event: the engine announcing a whole message it
+   * wrote. Most announce the user's own prompt or an assistant turn, which the
+   * transcript already carries through the streaming events, so the only shape
+   * this draws is the synthetic background-task notification the engine
+   * injects when a backgrounded command settles (`<task-notification>` XML on
+   * a user message). Until now that event was dropped whole, so a command
+   * finishing after its turn never reached the page: no notice row, and no
+   * signal for the runtime to retire the command's strip card. The frame keeps
+   * the engine event's id, so a replayed run re-announces the same row instead
+   * of a new one.
+   */
+  private normalizeMessageUpserted(
+    payload: AnyRecord,
+    sessionId: string | null,
+    timestamp: string,
+    baseId: string,
+  ): NormalizedMessage[] {
+    const content = readOptionalString(payload.content);
+    const notice = content ? readZCodeBackgroundTaskNotice(content) : null;
+    if (!notice) {
+      return [];
+    }
+    return [createNormalizedMessage({
+      id: baseId,
+      sessionId,
+      timestamp,
+      provider: PROVIDER,
+      kind: 'task_notification',
+      taskId: notice.taskId,
+      ...(notice.toolUseId ? { toolUseId: notice.toolUseId } : {}),
+      status: notice.status,
+      ...(notice.summary ? { summary: notice.summary } : {}),
+    })];
   }
 
   /**

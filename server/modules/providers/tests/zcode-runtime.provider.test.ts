@@ -395,6 +395,38 @@ rl.on('line', (line) => {
       setTimeout(() => process.exit(1), 100);
       return;
     }
+    if (readMode() === 'bash-bg' || readMode() === 'bash-denied' || readMode() === 'bash-lost') {
+      // A backgrounded Bash launch: the snapshot carries run_in_background,
+      // the acknowledgement reports the engine handle, and (bash-bg only) the
+      // command settles after the turn through the injected task notification.
+      const ev = (type, payload) => send({ method: 'session/event', params: { sessionId, type, payload } });
+      ev('model_streaming', { kind: 'tool_call', toolCallId: 'call_bg_1', toolName: 'Bash', input: { command: 'node tools/flow-batch.mjs project.json', description: 'Run flow batch', run_in_background: true } });
+      if (readMode() === 'bash-denied') {
+        // The call never ran: a denial is an error result whose text names no
+        // engine handle, so nothing may register.
+        ev('model_streaming', { kind: 'tool_error', toolCallId: 'call_bg_1', error: 'Permission denied' });
+        ev('model_streaming', { kind: 'text_delta', delta: 'denied' });
+        ev('turn_complete', { usage: { inputTokens: 1, outputTokens: 1 } });
+        return;
+      }
+      ev('model_streaming', { kind: 'tool_result', toolCallId: 'call_bg_1', result: { success: true, content: 'Command running in background with ID: exec_1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d. Output is being written to: /tmp/flow.log. You will be notified when it completes.' } });
+      if (readMode() === 'bash-lost') {
+        // An agent is running alongside the command; the engine then dies and
+        // takes both with it.
+        ev('subagent_spawned', { agentId: 'agent_bg_2', agentType: 'general-purpose', background: true, childSessionId: 'sess_subagent_agent_bg_2', parentToolCallId: 'call_agent_bg_2', description: 'Audit', prompt: 'look', status: 'running' });
+        setTimeout(() => process.exit(1), 100);
+        return;
+      }
+      ev('model_streaming', { kind: 'text_delta', delta: 'launched' });
+      ev('turn_complete', { usage: { inputTokens: 2, outputTokens: 3 } });
+      // The notification is injected as a user message once the command
+      // settles, which crosses the wire as message.upserted.
+      setTimeout(() => {
+        const xml = ['<task-notification>', '<task-id>exec_1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d</task-id>', '<tool-use-id>call_bg_1</tool-use-id>', '<output-file>/tmp/flow.log</output-file>', '<status>completed</status>', '<summary>Background command "Run flow batch" completed</summary>', '</task-notification>'].join('\\n');
+        send({ method: 'session/event', params: { sessionId, type: 'message.upserted', payload: { content: xml } } });
+      }, 250);
+      return;
+    }
     if (readMode() === 'handover-window') {
       send({ method: 'session/event', params: { sessionId, type: 'model_streaming', payload: { kind: 'text_delta', delta: 'hi there' } } });
       send({ method: 'session/event', params: { sessionId, type: 'turn_complete', payload: { usage: { inputTokens: 3, outputTokens: 4 } } } });
@@ -1843,5 +1875,64 @@ test('an engine crash mid-turn settles the agents the run was waiting on as stop
     messages.indexOf(settled[0]) < messages.findIndex((message) => message.kind === 'complete'),
     'the card settles before the page sees the run complete',
   );
+  assert.deepEqual(runtime.listBackgroundWork(), []);
+});
+
+test('a backgrounded Bash launch lands on the strip and its notification retires it', async () => {
+  fsSync.writeFileSync(modeFilePath, 'bash-bg\n');
+  const runtime = new ZCodeRuntimeProvider();
+  const { messages, writer } = createWriter();
+
+  await runtime.run('run it', { sessionId: 'app-sess-bash-bg', cwd: stubDir }, writer, context);
+
+  // The acknowledgement registered the command on the strip under its
+  // launching call id, described by the call's own description.
+  assert.deepEqual(runtime.backgroundTasks.list('app-sess-bash-bg').map((task) => [task.toolName, task.id, task.command]), [
+    ['Bash', 'call_bg_1', 'Run flow batch'],
+  ]);
+  const firstStrip = messages.filter((message) => message.kind === 'status' && message.text === 'background_tasks')[0];
+  assert.deepEqual(firstStrip?.backgroundTasks?.map((task) => task.toolName), ['Bash']);
+
+  // The command settles after the turn; the injected notification retires the
+  // card and reaches the page as the notice row.
+  const deadline = Date.now() + 5000;
+  while (runtime.listBackgroundWork().length > 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.deepEqual(runtime.listBackgroundWork(), [], 'the settled command is retired');
+  const notice = messages.find((message) => message.kind === 'task_notification' && message.taskId);
+  assert.ok(notice, 'the settlement notification reaches the client');
+  assert.equal(notice?.taskId, 'exec_1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d');
+  assert.equal(notice?.toolUseId, 'call_bg_1');
+  assert.equal(notice?.status, 'completed');
+  assert.ok(notice?.summary?.includes('Run flow batch'));
+  const lastStrip = messages.filter((message) => message.kind === 'status' && message.text === 'background_tasks').at(-1);
+  assert.deepEqual(lastStrip?.backgroundTasks, [], 'the strip empties once the command reports');
+});
+
+test('a denied backgrounded call registers nothing on the strip', async () => {
+  fsSync.writeFileSync(modeFilePath, 'bash-denied\n');
+  const runtime = new ZCodeRuntimeProvider();
+  const { messages, writer } = createWriter();
+
+  await runtime.run('run it', { sessionId: 'app-sess-bash-denied', cwd: stubDir }, writer, context);
+
+  assert.deepEqual(runtime.listBackgroundWork(), []);
+  const listed = messages.filter((message) => message.kind === 'status' && message.text === 'background_tasks');
+  assert.deepEqual(listed, [], 'no strip broadcast for a call that never backgrounded');
+});
+
+test('an engine crash settles the background command and the agent by their own types', async () => {
+  fsSync.writeFileSync(modeFilePath, 'bash-lost\n');
+  const runtime = new ZCodeRuntimeProvider();
+  const { messages, writer } = createWriter();
+  const result = await runtime.run('run it', { sessionId: 'app-sess-bash-lost', cwd: stubDir }, writer, context);
+  assert.equal((result as { success: boolean }).success, false);
+
+  const settled = messages.filter((message) => message.kind === 'task_status' && message.event === 'notification');
+  assert.deepEqual(settled.map((message) => [message.taskType, message.toolUseId, message.status]).sort(), [
+    ['local_agent', 'call_agent_bg_2', 'stopped'],
+    ['local_bash', 'call_bg_1', 'stopped'],
+  ]);
   assert.deepEqual(runtime.listBackgroundWork(), []);
 });

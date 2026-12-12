@@ -165,6 +165,10 @@ export type MessageFieldsByKind = {
     status?: string;
     summary?: string;
     summaryKey?: string;
+    /** What settled, on the frames a background command's own settlement carries. */
+    taskId?: string;
+    /** The call that launched it, the card identity the runtime retires by. */
+    toolUseId?: string;
   };
   /** A live background-work event: what a launched agent, workflow or
    *  backgrounded command is doing after its turn has ended. */

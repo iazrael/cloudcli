@@ -49,6 +49,7 @@ import { notifyRunFailed, notifyRunStopped, rememberSessionReplyPreview } from '
 import { sessionsDb } from '@/modules/database/index.js';
 import {
   LOCAL_AGENT_TASK_TYPE,
+  LOCAL_BASH_TASK_TYPE,
   createBackgroundTasksStatusMessage,
   createTaskStatusMessage,
 } from '@/modules/providers/shared/background-work/task-status.js';
@@ -132,6 +133,27 @@ const runLifecycle = new ZCodeRunLifecycle();
  * the next run takes the session over.
  */
 const subagentWatchers = new Map<string, (notification: AnyRecord) => void>();
+
+/**
+ * Per app session: the backgrounded Bash calls whose launch the stream
+ * announced but whose acknowledgement has not arrived yet, holding the
+ * description the strip card will show (`tool_use` frames carry the input,
+ * the acknowledgement's result does not). The acknowledgement either
+ * registers the task — which consumes the entry — or, for a call that never
+ * backgrounded (denied, failed outright), drops it; a `resetSession` on the
+ * terminal engine events sweeps whatever a vanished call left behind.
+ */
+const bashBackgroundLaunchInputs = new Map<string, Map<string, string>>();
+
+/**
+ * The acknowledgement a backgrounded Bash call completes with. Three wordings
+ * exist engine-side (a `run_in_background` launch, an assistant-mode blocking
+ * budget moved the call, the user backgrounded it manually) and all share the
+ * `… background … ID: exec_<uuid>` shape the card's engine handle is parsed
+ * from. Anything else means the call finished in the foreground and registers
+ * nothing.
+ */
+const BACKGROUND_LAUNCH_ACK = /\bbackground\S*\s.*\bID:\s*(exec_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i;
 
 /**
  * Engine sessions this runtime created whose first prompt has not reached
@@ -690,6 +712,95 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
   }
 
   /**
+   * Remembers a backgrounded Bash call's strip description until its
+   * acknowledgement arrives. A call re-announces itself (snapshot, scheduled
+   * announce), so the last frame with a full input wins; foreground launches
+   * and other tools write nothing.
+   */
+  private captureBashBackgroundLaunch(appSessionKey: string, message: NormalizedMessage): void {
+    if (message.toolName !== 'Bash' || !message.toolId) {
+      return;
+    }
+    const input = readObjectRecord(message.toolInput);
+    if (!input || input.run_in_background !== true) {
+      return;
+    }
+    const command = readOptionalString(input.command);
+    const description = readOptionalString(input.description)
+      ?? command?.split('\n', 1)[0]?.trim()
+      ?? message.toolId;
+    const launches = bashBackgroundLaunchInputs.get(appSessionKey) ?? new Map<string, string>();
+    launches.set(message.toolId, description);
+    bashBackgroundLaunchInputs.set(appSessionKey, launches);
+  }
+
+  /**
+   * Registers the strip card a backgrounded Bash call's acknowledgement
+   * launches, and always consumes the call's remembered input. A result that
+   * does not match the background acknowledgement (a denied call, one that
+   * failed outright) registers nothing. The engine handle (`exec_*`) parsed
+   * from the acknowledgement is the registry key, so the settlement
+   * notification retires the card by it; the launching call id stays on the
+   * entry as the fallback identity and is what the strip row names.
+   */
+  private registerBashBackgroundTask(
+    appSessionKey: string,
+    message: NormalizedMessage,
+    engineSessionId: string | null,
+    writer: ProviderRuntimeWriter,
+    runOnSession: boolean,
+  ): void {
+    const toolUseId = message.toolId;
+    const launches = bashBackgroundLaunchInputs.get(appSessionKey);
+    const description = toolUseId ? launches?.get(toolUseId) : undefined;
+    if (toolUseId) {
+      launches?.delete(toolUseId);
+      if (launches?.size === 0) {
+        bashBackgroundLaunchInputs.delete(appSessionKey);
+      }
+    }
+    const taskId = message.content
+      ? BACKGROUND_LAUNCH_ACK.exec(message.content)?.[1]
+      : undefined;
+    if (!toolUseId || !description || !taskId) {
+      return;
+    }
+    zcodeBackgroundWork.start(appSessionKey, {
+      taskId,
+      toolUseId,
+      taskType: LOCAL_BASH_TASK_TYPE,
+      description,
+    });
+    this.broadcastBackgroundTasks(appSessionKey, engineSessionId, writer, runOnSession);
+  }
+
+  /**
+   * Retires the strip card a background command's settlement notification
+   * closes, and only then re-broadcasts the shorter list. The notification
+   * names the engine handle; an acknowledgement whose text drifted out of the
+   * parsed shape registered under the launching call id instead, so the
+   * lookup accepts either identity.
+   */
+  private retireZCodeBashTask(
+    appSessionKey: string,
+    message: NormalizedMessage,
+    engineSessionId: string | null,
+    writer: ProviderRuntimeWriter,
+    runOnSession: boolean,
+  ): void {
+    const entry = zcodeBackgroundWork.list()
+      .find((work) => work.sessionId === appSessionKey)
+      ?.tasks.find((task) => task.taskId === message.taskId
+        || (message.toolUseId !== undefined && task.toolUseId === message.toolUseId));
+    if (!entry) {
+      return;
+    }
+    if (zcodeBackgroundWork.end(appSessionKey, entry.taskId)) {
+      this.broadcastBackgroundTasks(appSessionKey, engineSessionId, writer, runOnSession);
+    }
+  }
+
+  /**
    * Detaches a run's listener from the engine session and, when agents it
    * launched are still running, leaves the lifecycle watcher behind so their
    * stops still reach the page and retire them from the background list.
@@ -726,10 +837,13 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     }
     for (const task of outstanding) {
       writer.send(createTaskStatusMessage(
-        { provider: 'zcode', sessionId: engineSessionId, taskId: task.taskId, toolUseId: task.toolUseId, taskType: LOCAL_AGENT_TASK_TYPE },
+        { provider: 'zcode', sessionId: engineSessionId, taskId: task.taskId, toolUseId: task.toolUseId, taskType: task.taskType },
         { event: 'notification', status: 'stopped' },
       ));
     }
+    // Calls whose acknowledgement never came have no terminal left to
+    // consume it; the dead engine takes them with it.
+    bashBackgroundLaunchInputs.delete(appSessionKey);
   }
 
   /**
@@ -758,21 +872,27 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
           return;
         }
 
-        // Only lifecycle events pass: the watcher must never normalize the
-        // rest of the stream, whose state belongs to the next run.
+        // Only lifecycle events and background-command settlements pass: the
+        // watcher must never normalize the rest of the stream, whose state
+        // belongs to the next run.
         const event = readZCodeSessionEvent(notification.params ?? notification, zcodeSessionId);
-        if (!event || !isZCodeSubagentLifecycleEvent(event.type)) {
+        if (!event
+          || (!isZCodeSubagentLifecycleEvent(event.type) && event.type !== 'message_upserted')) {
           return;
         }
 
-        // Same exit as the run's listener, so a lifecycle event becomes the
-        // same frame whoever hears it.
+        // Same exit as the run's listener, so a lifecycle event or a command
+        // settlement becomes the same frame whoever hears it.
         for (const message of context.normalizeMessage(notification.params ?? notification, zcodeSessionId)) {
-          if (message.kind !== 'task_status') {
+          if (message.kind === 'task_status') {
+            this.recordSubagentLifecycle(appSessionKey, message, writer, false);
+            writer.send(message);
             continue;
           }
-          this.recordSubagentLifecycle(appSessionKey, message, writer, false);
-          writer.send(message);
+          if (message.kind === 'task_notification' && message.taskId && message.toolUseId) {
+            this.retireZCodeBashTask(appSessionKey, message, zcodeSessionId, writer, false);
+            writer.send(message);
+          }
         }
         if (!zcodeBackgroundWork.hasSession(appSessionKey)) {
           this.standDownSubagentWatcher(zcodeSessionId);
@@ -1309,6 +1429,19 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
 
     if (message.kind === 'task_status') {
       this.recordSubagentLifecycle(handle.abortKey, message, writer, true);
+    }
+
+    // A backgrounded Bash call's strip card: its launch input is remembered
+    // for the description, its acknowledgement registers the task, and the
+    // settlement notification the engine injects retires it.
+    if (message.kind === 'tool_use') {
+      this.captureBashBackgroundLaunch(handle.abortKey, message);
+    }
+    if (message.kind === 'tool_result' && message.toolId) {
+      this.registerBashBackgroundTask(handle.abortKey, message, handle.sessionId, writer, true);
+    }
+    if (message.kind === 'task_notification' && message.taskId && message.toolUseId) {
+      this.retireZCodeBashTask(handle.abortKey, message, handle.sessionId, writer, true);
     }
 
     // A finished tool call retracts its own zombie card: the engine's
