@@ -113,7 +113,8 @@ function getSessionBusAddress(): string | null {
   const explicit = process.env.DBUS_SESSION_BUS_ADDRESS;
   if (explicit) return explicit;
   const runtimeDir = process.env.XDG_RUNTIME_DIR;
-  return runtimeDir ? `unix:path=${path.join(runtimeDir, 'bus')}` : null;
+  // A D-Bus address is always a POSIX path, whatever platform builds it.
+  return runtimeDir ? `unix:path=${path.posix.join(runtimeDir, 'bus')}` : null;
 }
 
 /**

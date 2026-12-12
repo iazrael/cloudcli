@@ -170,6 +170,9 @@ const session = (type: string, data: Record<string, unknown>) => ({
  * The runtime handles an engine event in the background, so the effect of the
  * event shows up a tick after the test pushed it into the feed.
  */
+// Give every waited `assert.ok` a message: a failing message-less one makes
+// node re-read and parse this whole file to word its error, and on a slow
+// machine that parse on every retry starves the poll until the deadline.
 const waitFor = async (assertion: () => void, timeoutMs = 2_000): Promise<void> => {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -299,12 +302,16 @@ test('the name the engine generated reaches the app row and is announced as a na
         data: { sessionID: 'ses_new', title: 'The name the engine chose' },
       });
 
+      const upsertsOf = () => sent.filter((payload): payload is { kind: string; metadataOnly?: boolean; session: { summary: string } } =>
+        (payload as { kind?: string }).kind === 'session_upserted');
+      // The row is written first and the announcement follows an async
+      // module load, so wait for both before counting.
       await waitFor(() => {
         assert.equal(sessionsDb.getSessionById('app-1')?.custom_name, 'The name the engine chose');
+        assert.ok(upsertsOf().length > 0, 'the rename has not been announced yet');
       });
 
-      const upserts = sent.filter((payload): payload is { kind: string; metadataOnly?: boolean; session: { summary: string } } =>
-        (payload as { kind?: string }).kind === 'session_upserted');
+      const upserts = upsertsOf();
       assert.equal(upserts.length, 1);
       assert.equal(upserts[0].metadataOnly, true);
       assert.equal(upserts[0].session.summary, 'The name the engine chose');
@@ -796,7 +803,7 @@ test('a background agent keeps its card running and the session working after th
     // The agent keeps working after the run: its steps reach the page through
     // the session channel, still tied to the card.
     service.emit(session('session.tool.called', { sessionID: CHILD, assistantMessageID: 'm_c', id: 'call_read', name: 'read', input: { path: 'a.ts' } }));
-    await waitFor(() => assert.ok(channel.published.some((frame) => frame.kind === 'tool_use' && frame.toolId === 'call_read')));
+    await waitFor(() => assert.ok(channel.published.some((frame) => frame.kind === 'tool_use' && frame.toolId === 'call_read'), 'the frame has not been published yet'));
     const childRow = channel.published.find((frame) => frame.toolId === 'call_read');
     assert.equal(childRow?.parentToolUseId, BG_CALL);
     assert.equal(childRow?.sessionId, 'app-1');
@@ -816,7 +823,7 @@ test('the engine\'s notice settles the agent, and the report turn it starts reac
     service.emit(session('session.execution.succeeded', { sessionID: CHILD }));
     service.emit(inboxNotice({ source: 'subagent', childID: CHILD, agent: 'General', state: 'completed' }));
     service.emit(session('session.execution.started', {}));
-    await waitFor(() => assert.ok(channel.published.some((frame) => frame.kind === 'task_status' && frame.status === 'completed')));
+    await waitFor(() => assert.ok(channel.published.some((frame) => frame.kind === 'task_status' && frame.status === 'completed'), 'the frame has not been published yet'));
     const settled = channel.published.find((frame) => frame.kind === 'task_status' && frame.status === 'completed');
     assert.equal(settled?.toolUseId, BG_CALL);
     assert.deepEqual(runtime.backgroundTasks?.list('app-1'), []);
@@ -834,7 +841,7 @@ test('the engine\'s notice settles the agent, and the report turn it starts reac
     assert.equal(runtime.backgroundTasks?.canInterrupt?.('app-1'), true, 'abort can stop the report turn');
     service.emit(session('session.text.ended', { assistantMessageID: 'm_report', ordinal: 0, text: 'The review found two problems.' }));
     service.emit(session('session.execution.succeeded', {}));
-    await waitFor(() => assert.ok(channel.published.some((frame) => frame.kind === 'text' && frame.content === 'The review found two problems.')));
+    await waitFor(() => assert.ok(channel.published.some((frame) => frame.kind === 'text' && frame.content === 'The review found two problems.'), 'the frame has not been published yet'));
 
     await waitFor(() => assert.equal(runtime.getSessionActivity?.('app-1') ?? null, null));
     assert.deepEqual(runtime.listBackgroundWork?.(), []);
@@ -977,7 +984,7 @@ test('a background agent\'s permission request after the run still reaches the p
 
     service.emit(session('session.tool.called', { sessionID: CHILD, assistantMessageID: 'm_c', id: 'call_shell', name: 'shell', input: { command: 'rm x' } }));
     service.emit({ type: 'permission.asked', data: { id: 'per_bg', sessionID: CHILD, action: 'shell', resources: ['rm x'], source: { type: 'tool', messageID: 'm_c', id: 'call_shell' } } });
-    await waitFor(() => assert.ok(channel.published.some((frame) => frame.kind === 'permission_request' && frame.requestId === 'per_bg')));
+    await waitFor(() => assert.ok(channel.published.some((frame) => frame.kind === 'permission_request' && frame.requestId === 'per_bg'), 'the frame has not been published yet'));
     runtime.permissions?.resolve('per_bg', { allow: false });
     const reply = await service.waitForRequest((request) => request.path.endsWith('/permission/per_bg/reply'));
     assert.equal(reply.path, `/api/session/${CHILD}/permission/per_bg/reply`);
@@ -1019,7 +1026,7 @@ test('the report turn the engine starts in the same tick the run ends is not los
 
     assert.deepEqual(runtime.getSessionActivity?.('app-1'), { queued: false, reporting: true });
     service.emit(session('session.text.ended', { assistantMessageID: 'm_report', ordinal: 0, text: 'Reported.' }));
-    await waitFor(() => assert.ok(channel.published.some((frame) => frame.kind === 'text' && frame.content === 'Reported.')));
+    await waitFor(() => assert.ok(channel.published.some((frame) => frame.kind === 'text' && frame.content === 'Reported.'), 'the frame has not been published yet'));
   });
 });
 

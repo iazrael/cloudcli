@@ -25,7 +25,12 @@ import type {
 import { AntigravityRuntimeProvider, closeAntigravityAcpSessions } from '../list/antigravity/antigravity-runtime.provider.js';
 
 process.env.CLOUDCLI_ANTIGRAVITY_ACP = '1';
-process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-rt-home-'));
+// os.homedir() reads HOME on POSIX and USERPROFILE on Windows: point both at
+// the fixture, or the runtime pins settings and writes transcripts in the
+// developer's real ~/.gemini.
+const fixtureHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-rt-home-'));
+process.env.HOME = fixtureHome;
+process.env.USERPROFILE = fixtureHome;
 
 const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-rt-'));
 const stubPath = path.join(stubDir, 'agy');
