@@ -44,8 +44,6 @@ export function readZCodeBackgroundSettlements(providerSessionId: string): ZCode
     console.log(`[DEBUG-bash-settle] reader: db open failed at ${dbPath}`);
     return [];
   }
-    return [];
-  }
 
   try {
     const rows = db.prepare(`
