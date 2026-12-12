@@ -1,6 +1,7 @@
 # ZCode 后台 Bash 任务卡片
 
-> 状态：实施中（2026-12-12）
+> 已存档：方案已实施并验证（`cf3f0e68..4a629236`），现状事实已并入 [providers.md](../core/providers.md) 的 background 登记簿与 ZCode 段落。
+> 状态：已落地（2026-12-12）
 > 基准：cf3f0e68 / 2026-12-12
 > 分支：`feat/zcode-bash-background-strip`
 > 目标：zcode 会话里 Bash `run_in_background` 的后台命令现在完全不进输入框上方的 background 卡片（任务在跑，页面看起来 idle，也无法感知进度）。把它接入既有 background 工作注册表，让卡片出现、完成时收卡，完成通知同时以通知行进时间线。
