@@ -441,22 +441,35 @@ const acpRoutedTranslators = new Map<string, AntigravityAcpTranslator>();
 const acpActiveTurns = new Map<string, AbortController>();
 
 const MAX_APPROVAL_NOTE_STATUSES_PER_SESSION = 10;
+/** Sessions kept in the in-memory history; beyond it the oldest-inserted session is dropped. */
+const MAX_APPROVAL_NOTE_STATUS_SESSIONS = 200;
 const APPROVAL_NOTE_TRANSCRIPT_POLL_MS = 150;
 const APPROVAL_NOTE_TRANSCRIPT_MAX_ATTEMPTS = 40;
 const APPROVAL_NOTE_START_FALLBACK_MS = 300;
 const APPROVAL_NOTE_ACCEPTANCE_TIMEOUT_MS = 5_000;
 const approvalNoteStatusHistory = new Map<string, ApprovalNoteStatus[]>();
 
-function recordApprovalNoteStatus(sessionKey: string, status: ApprovalNoteStatus): void {
+/**
+ * Records one approval-note delivery status for the session. Exported for
+ * antigravity-approval-notes.test.ts, which pins the per-session and
+ * per-instance caps.
+ */
+export function recordApprovalNoteStatus(sessionKey: string, status: ApprovalNoteStatus): void {
   const current = approvalNoteStatusHistory.get(sessionKey) ?? [];
   const next = [...current.filter((entry) => entry.noteId !== status.noteId), status];
   if (next.length > MAX_APPROVAL_NOTE_STATUSES_PER_SESSION) {
     next.splice(0, next.length - MAX_APPROVAL_NOTE_STATUSES_PER_SESSION);
   }
   approvalNoteStatusHistory.set(sessionKey, next);
+  while (approvalNoteStatusHistory.size > MAX_APPROVAL_NOTE_STATUS_SESSIONS) {
+    const oldest = approvalNoteStatusHistory.keys().next().value;
+    if (oldest === undefined) break;
+    approvalNoteStatusHistory.delete(oldest);
+  }
 }
 
-function listAntigravityApprovalNoteStatuses(sessionId: string): ApprovalNoteStatus[] {
+/** The session's recent approval-note statuses; exported for the same tests. */
+export function listAntigravityApprovalNoteStatuses(sessionId: string): ApprovalNoteStatus[] {
   return [...(approvalNoteStatusHistory.get(sessionId) ?? [])];
 }
 

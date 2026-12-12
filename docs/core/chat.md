@@ -134,7 +134,7 @@ flowchart TD
 
 权限卡片的推送通知由网关统一发（`ChatSessionWriter.send` 看到 `permission_request` 就调用通知服务），各引擎适配器不再各自发一份；没有前台回复在跑时到达的卡片（后台 agent 在一轮结束后发出的请求）不会把会话记成“处理中”，只记成后台工作。
 
-**审批附言**：`slot: "permission-card"` 插件可在审批卡上附一句说明（如「只执行这一步」），经 `POST /api/providers/permissions/:requestId/respond` 提交，同步拿到结构化回执 `PermissionDecisionReceipt`；`decisionCommitted` 区分「引擎已应答」与「卡片仍待处理」，提交前校验失败、过期、已被处理都不会降级成普通同意。附言的投递进度以 `approval_note_status` 帧在会话通道广播、不进历史：`queued_after_cards` → `accepted_by_engine` → `recorded_in_session` → `read_by_model`，终态另有 `failed` 与 `cancelled`（停止时还没发出的附言记 `cancelled`，已应答的审批决定不撤回）。附言在引擎转录里落定后，运行时补发一条与历史行同 id 的直播用户行（`msg_<引擎会话>_<步骤号>`），刷新后由历史接手。附言状态只存服务端内存（每会话最近 10 条，重启即清），`chat_subscribed.approvalNoteStatuses` 随订阅带回，刷新与重连不丢。投递时序、转录核对与回执语义见 providers.md「审批附言」。
+**审批附言**：`slot: "permission-card"` 插件可在审批卡上附一句说明（如「只执行这一步」），经 `POST /api/providers/permissions/:requestId/respond` 提交，同步拿到结构化回执 `PermissionDecisionReceipt`；`decisionCommitted` 区分「引擎已应答」与「卡片仍待处理」，提交前校验失败、过期、已被处理都不会降级成普通同意。附言的投递进度以 `approval_note_status` 帧在会话通道广播、不进历史：`queued_after_cards` → `accepted_by_engine` → `recorded_in_session` → `read_by_model`，终态另有 `failed` 与 `cancelled`（停止时还没发出的附言记 `cancelled`，已应答的审批决定不撤回）。附言在引擎转录里落定后，运行时补发一条与历史行同 id 的直播用户行（`msg_<引擎会话>_<步骤号>`），刷新后由历史接手。附言状态只存服务端内存（每会话最近 10 条、最多 200 个会话，重启即清），`chat_subscribed.approvalNoteStatuses` 随订阅带回，刷新与重连不丢。投递时序、转录核对与回执语义见 providers.md「审批附言」。
 
 回合结束的推送正文也由 writer 统一供料：run writer 构造时清掉该会话的通知回复预览，之后每条 `text`+`assistant` 帧都刷新它（五家引擎的出站消息都过这一处，runtime 零改动）；回合终止通知（completed/aborted）把预览作为推送正文。失败的最终错误文本由通知编排层落 `session_turn_failures` 表（见 [overview.md](./overview.md)），历史读取方据此让重载后的时间线与推送一致。
 

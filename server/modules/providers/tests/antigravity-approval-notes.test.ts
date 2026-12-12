@@ -20,7 +20,12 @@ import type {
   ProviderRuntimeWriter,
 } from '@/shared/types.js';
 
-import { AntigravityRuntimeProvider, closeAntigravityAcpSessions } from '../list/antigravity/antigravity-runtime.provider.js';
+import {
+  AntigravityRuntimeProvider,
+  closeAntigravityAcpSessions,
+  listAntigravityApprovalNoteStatuses,
+  recordApprovalNoteStatus,
+} from '../list/antigravity/antigravity-runtime.provider.js';
 
 process.env.CLOUDCLI_ANTIGRAVITY_ACP = '1';
 const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notes-home-'));
@@ -900,4 +905,30 @@ test('post-commit ACP prompt error surfaces failed status with preserved note te
   const failedFrame = frames.find((f) => f.kind === 'approval_note_status' && f.approvalNote?.stage === 'failed');
   assert.equal(failedFrame?.approvalNote?.noteText, '这条说明在提交后遇到引擎报错');
   await closeAntigravityAcpSessions();
+});
+
+test('approval note status history evicts the oldest session beyond the instance cap', () => {
+  const baseStatus = {
+    requestId: 'req-history',
+    provider: 'antigravity' as const,
+    allow: true,
+    stage: 'accepted_by_engine' as const,
+    timing: 'after_tool' as const,
+    noteText: '只执行这一步',
+    timestamp: new Date().toISOString(),
+  };
+  // Fill past the per-instance cap so the first-recorded sessions are evicted.
+  const sessionCount = 205;
+  for (let i = 0; i < sessionCount; i += 1) {
+    recordApprovalNoteStatus(`sess-history-${i}`, { ...baseStatus, sessionId: `sess-history-${i}`, noteId: `note-${i}` });
+  }
+  assert.equal(listAntigravityApprovalNoteStatuses('sess-history-0').length, 0, 'oldest session is evicted');
+  assert.equal(listAntigravityApprovalNoteStatuses('sess-history-4').length, 0, 'eviction reaches past the newest 200');
+  assert.equal(listAntigravityApprovalNoteStatuses('sess-history-5').length, 1, 'newest 200 sessions are kept');
+
+  // The per-session cap still holds regardless of how many notes land there.
+  for (let i = 0; i < 15; i += 1) {
+    recordApprovalNoteStatus('sess-history-204', { ...baseStatus, sessionId: 'sess-history-204', noteId: `note-extra-${i}` });
+  }
+  assert.equal(listAntigravityApprovalNoteStatuses('sess-history-204').length, 10);
 });
