@@ -23,6 +23,7 @@ import type {
   ProviderRuntimeWriter,
 } from '@/shared/types.js';
 import { closeConnection, initializeDatabase } from '@/modules/database/index.js';
+import Database from 'better-sqlite3';
 import { clearSessionReplyPreview, getSessionReplyPreview } from '@/modules/notifications/index.js';
 
 import { protocolClient } from '../list/zcode/zcode-protocol.client.js';
@@ -395,10 +396,12 @@ rl.on('line', (line) => {
       setTimeout(() => process.exit(1), 100);
       return;
     }
-    if (readMode() === 'bash-bg' || readMode() === 'bash-denied' || readMode() === 'bash-lost') {
+    if (readMode() === 'bash-bg' || readMode() === 'bash-bg-silent' || readMode() === 'bash-denied' || readMode() === 'bash-lost') {
       // A backgrounded Bash launch: the snapshot carries run_in_background,
       // the acknowledgement reports the engine handle, and (bash-bg only) the
       // command settles after the turn through the injected task notification.
+      // bash-bg-silent mirrors the real engine: the settlement is written into
+      // the session store provider-context-only and NO wire event ever fires.
       const ev = (type, payload) => send({ method: 'session/event', params: { sessionId, type, payload } });
       ev('model_streaming', { kind: 'tool_call', toolCallId: 'call_bg_1', toolName: 'Bash', input: { command: 'node tools/flow-batch.mjs project.json', description: 'Run flow batch', run_in_background: true } });
       if (readMode() === 'bash-denied') {
@@ -420,11 +423,14 @@ rl.on('line', (line) => {
       ev('model_streaming', { kind: 'text_delta', delta: 'launched' });
       ev('turn_complete', { usage: { inputTokens: 2, outputTokens: 3 } });
       // The notification is injected as a user message once the command
-      // settles, which crosses the wire as message.upserted.
-      setTimeout(() => {
-        const xml = ['<task-notification>', '<task-id>exec_1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d</task-id>', '<tool-use-id>call_bg_1</tool-use-id>', '<output-file>/tmp/flow.log</output-file>', '<status>completed</status>', '<summary>Background command "Run flow batch" completed</summary>', '</task-notification>'].join('\\n');
-        send({ method: 'session/event', params: { sessionId, type: 'message.upserted', payload: { content: xml } } });
-      }, 250);
+      // settles, which crosses the wire as message.upserted — the assumed
+      // engine. The silent variant is the real one: nothing is announced.
+      if (readMode() !== 'bash-bg-silent') {
+        setTimeout(() => {
+          const xml = ['<task-notification>', '<task-id>exec_1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d</task-id>', '<tool-use-id>call_bg_1</tool-use-id>', '<output-file>/tmp/flow.log</output-file>', '<status>completed</status>', '<summary>Background command "Run flow batch" completed</summary>', '</task-notification>'].join('\\n');
+          send({ method: 'session/event', params: { sessionId, type: 'message.upserted', payload: { content: xml } } });
+        }, 250);
+      }
       return;
     }
     if (readMode() === 'handover-window') {
@@ -1908,6 +1914,59 @@ test('a backgrounded Bash launch lands on the strip and its notification retires
   assert.ok(notice?.summary?.includes('Run flow batch'));
   const lastStrip = messages.filter((message) => message.kind === 'status' && message.text === 'background_tasks').at(-1);
   assert.deepEqual(lastStrip?.backgroundTasks, [], 'the strip empties once the command reports');
+});
+
+test('a silent engine still retires the card through the session-store reconciliation', async () => {
+  // The real engine injects the settlement provider-context-only: it lands in
+  // the session store and in the model's context, and no session event is ever
+  // published. The runtime must reconcile the card against the store itself.
+  const storageDir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'zcode-bash-settle-'));
+  const dbDir = path.join(storageDir, 'cli', 'db');
+  fsSync.mkdirSync(dbDir, { recursive: true });
+  const store = new Database(path.join(dbDir, 'db.sqlite'));
+  store.exec(`
+    CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, sequence INTEGER, data TEXT);
+    CREATE TABLE part (id TEXT, session_id TEXT, message_id TEXT, time_created INTEGER, sequence INTEGER, data TEXT);
+  `);
+  const xml = ['<task-notification>', '<task-id>exec_1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d</task-id>', '<tool-use-id>call_bg_1</tool-use-id>', '<output-file>/tmp/flow.log</output-file>', '<status>completed</status>', '<summary>Background command "Run flow batch" completed</summary>', '</task-notification>'].join('\n');
+  store.prepare('INSERT INTO message (id, session_id, time_created, sequence, data) VALUES (?, ?, ?, ?, ?)')
+    .run('msg_ntf_1', 'sess_stub_1', Date.now(), 1, JSON.stringify({ role: 'user' }));
+  store.prepare('INSERT INTO part (id, session_id, message_id, time_created, sequence, data) VALUES (?, ?, ?, ?, ?, ?)')
+    .run('part_ntf_1', 'sess_stub_1', 'msg_ntf_1', Date.now(), 1, JSON.stringify({ type: 'text', text: xml }));
+  store.close();
+
+  process.env.ZCODE_STORAGE_DIR = storageDir;
+  process.env.ZCODE_BASH_RECONCILE_INTERVAL_MS = '50';
+  try {
+    fsSync.writeFileSync(modeFilePath, 'bash-bg-silent\n');
+    const runtime = new ZCodeRuntimeProvider();
+    const { messages, writer } = createWriter();
+
+    await runtime.run('run it', { sessionId: 'app-sess-bash-silent', cwd: stubDir }, writer, context);
+    // The reconciler may retire the card before the run even resolves, so the
+    // registration is asserted through the strip broadcasts, not the registry.
+    const strips = messages.filter((message) => message.kind === 'status' && message.text === 'background_tasks');
+    assert.ok(strips.some((strip) => strip.backgroundTasks?.some((task) => task.id === 'call_bg_1')), 'the card registers on the strip');
+
+    const deadline = Date.now() + 5000;
+    while (runtime.listBackgroundWork().length > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.deepEqual(runtime.listBackgroundWork(), [], 'the store reconciliation retires the settled card');
+
+    // The notice rides the store row's id, spelled the way history spells ids,
+    // so the live frame and the persisted row fold into one on reload.
+    const notice = messages.find((message) => message.kind === 'task_notification' && message.taskId);
+    assert.ok(notice, 'the settlement notice reaches the client');
+    assert.equal(notice?.id, 'msg_ntf_1_part_ntf_1');
+    assert.equal(notice?.status, 'completed');
+    const lastStrip = messages.filter((message) => message.kind === 'status' && message.text === 'background_tasks').at(-1);
+    assert.deepEqual(lastStrip?.backgroundTasks, [], 'the strip empties once the store reports');
+  } finally {
+    delete process.env.ZCODE_STORAGE_DIR;
+    delete process.env.ZCODE_BASH_RECONCILE_INTERVAL_MS;
+    fsSync.rmSync(storageDir, { recursive: true, force: true });
+  }
 });
 
 test('a denied backgrounded call registers nothing on the strip', async () => {

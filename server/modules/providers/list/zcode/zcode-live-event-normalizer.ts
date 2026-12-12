@@ -119,8 +119,13 @@ type ZCodeBackgroundTaskNotice = {
  * announced with (`<task-id>`/`<tool-use-id>`/`<status>`/`<summary>`).
  * Non-notification content answers null, so ordinary `message.upserted`
  * traffic (the user's own prompt, assistant turns) keeps drawing nothing.
+ *
+ * Also consumed by the runtime's settle reconciler
+ * (`zcode-bash-settle-reader.ts`), which parses the same blocks out of the
+ * session store: the engine injects these messages provider-context-only, so
+ * the store row is the only settlement signal that ever exists.
  */
-function readZCodeBackgroundTaskNotice(content: string): ZCodeBackgroundTaskNotice | null {
+export function readZCodeBackgroundTaskNotice(content: string): ZCodeBackgroundTaskNotice | null {
   if (!content.trimStart().startsWith('<task-notification>')) {
     return null;
   }

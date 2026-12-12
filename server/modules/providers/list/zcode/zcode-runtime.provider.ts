@@ -64,6 +64,7 @@ import {
   ZCODE_CANCELLED_NOTICE,
   ZCODE_CANCELLED_NOTICE_KEY,
 } from './zcode-live-event-normalizer.js';
+import { readZCodeBackgroundSettlements } from './zcode-bash-settle-reader.js';
 import { buildZCodeSendModelParams } from './zcode-models.provider.js';
 import { EngineSilenceTimeoutError, ZCodeRunLifecycle, resolveSilenceTimeoutMs } from './zcode-run-lifecycle.js';
 import type { RunHandle, RunSettle } from './zcode-run-lifecycle.js';
@@ -144,6 +145,28 @@ const subagentWatchers = new Map<string, (notification: AnyRecord) => void>();
  * terminal engine events sweeps whatever a vanished call left behind.
  */
 const bashBackgroundLaunchInputs = new Map<string, Map<string, string>>();
+
+/**
+ * How often a session's settle reconciler re-reads the store for settlement
+ * rows while one of its bash cards is outstanding. The env override exists
+ * for the runtime tests, which drive the tick at 50ms.
+ */
+const BASH_SETTLE_RECONCILE_INTERVAL_MS = 15_000;
+
+function bashSettleReconcileIntervalMs(): number {
+  const parsed = Number.parseInt(process.env.ZCODE_BASH_RECONCILE_INTERVAL_MS ?? '', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : BASH_SETTLE_RECONCILE_INTERVAL_MS;
+}
+
+/**
+ * Per app session: the reconciler watching for a bash card's settlement in
+ * the session store. The engine injects the `<task-notification>` message
+ * provider-context-only (the model's context and the store, never a session
+ * event), so the wire-based retirement never fires and the store is the only
+ * signal there is. One interval per session, armed when a bash card registers
+ * and disarmed by its own tick once no bash card is left.
+ */
+const bashSettleWatches = new Map<string, { timer: NodeJS.Timeout; engineSessionId: string }>();
 
 /**
  * The acknowledgement a backgrounded Bash call completes with. Three wordings
@@ -772,6 +795,71 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
       description,
     });
     this.broadcastBackgroundTasks(appSessionKey, engineSessionId, writer, runOnSession);
+    this.armBashSettleReconciliation(appSessionKey, engineSessionId, writer);
+  }
+
+  /**
+   * Arms the per-session settle reconciler for a bash card. The wire-based
+   * retirement never fires — the engine injects the settlement message
+   * provider-context-only — so the store is polled instead, at an interval
+   * that only runs while a card is outstanding.
+   */
+  private armBashSettleReconciliation(appSessionKey: string, engineSessionId: string | null, writer: ProviderRuntimeWriter): void {
+    if (!engineSessionId) {
+      return;
+    }
+    const existing = bashSettleWatches.get(appSessionKey);
+    if (existing) {
+      existing.engineSessionId = engineSessionId;
+      return;
+    }
+    const timer = setInterval(() => {
+      this.reconcileBashSettlements(appSessionKey, writer);
+    }, bashSettleReconcileIntervalMs());
+    timer.unref();
+    bashSettleWatches.set(appSessionKey, { timer, engineSessionId });
+  }
+
+  /**
+   * One settle-reconciler tick: while bash cards are outstanding, read the
+   * session store's settlement rows and retire every card one of them names —
+   * sending the notice frame first so the page draws the settlement row the
+   * wire never delivered. Idempotent: a retired card no longer matches, so a
+   * replayed tick neither re-sends the frame nor re-broadcasts.
+   */
+  private reconcileBashSettlements(appSessionKey: string, writer: ProviderRuntimeWriter): void {
+    const watch = bashSettleWatches.get(appSessionKey);
+    if (!watch) {
+      return;
+    }
+    const outstanding = zcodeBackgroundWork.list()
+      .find((work) => work.sessionId === appSessionKey)
+      ?.tasks.filter((task) => task.taskType === LOCAL_BASH_TASK_TYPE) ?? [];
+    if (outstanding.length === 0) {
+      clearInterval(watch.timer);
+      bashSettleWatches.delete(appSessionKey);
+      return;
+    }
+    const settlements = readZCodeBackgroundSettlements(watch.engineSessionId);
+    for (const settlement of settlements) {
+      const hit = outstanding.some((task) => task.taskId === settlement.taskId
+        || (settlement.toolUseId !== undefined && task.toolUseId === settlement.toolUseId));
+      if (!hit) {
+        continue;
+      }
+      const frame = createNormalizedMessage({
+        id: settlement.rowId,
+        sessionId: watch.engineSessionId,
+        provider: 'zcode',
+        kind: 'task_notification',
+        taskId: settlement.taskId,
+        ...(settlement.toolUseId ? { toolUseId: settlement.toolUseId } : {}),
+        status: settlement.status,
+        ...(settlement.summary ? { summary: settlement.summary } : {}),
+      });
+      writer.send(frame);
+      this.retireZCodeBashTask(appSessionKey, frame, watch.engineSessionId, writer, false);
+    }
   }
 
   /**
