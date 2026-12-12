@@ -385,7 +385,9 @@ test('an async question reads the same live and from history, with its options l
 
   // The bullets were the only thing the engine drew that the page draws
   // itself; the paragraph is left exactly as the model wrote it.
-  assert.equal(readCodexRolloutItem(ASYNC_QUESTION_ROLLOUT)?.text, ASYNC_QUESTION_TITLE);
+  const reread = readCodexRolloutItem(ASYNC_QUESTION_ROLLOUT);
+  assert.ok(reread?.kind === 'agent_message');
+  assert.equal(reread.text, ASYNC_QUESTION_TITLE);
 });
 
 test('each question keeps the position the engine gave it, and a free-text one has no options', () => {

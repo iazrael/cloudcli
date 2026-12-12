@@ -66,6 +66,8 @@ export type MessageFieldsByKind = {
     asyncQuestions?: AsyncQuestion[];
     /** User rows: the questions this turn answers. */
     answeredQuestions?: AnsweredQuestion[];
+    /** User rows: the client message id the turn was sent with, when the engine echoes it back. */
+    clientMessageId?: string;
     parentToolUseId?: string;
     commandName?: string;
     commandMessage?: string;

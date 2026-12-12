@@ -62,6 +62,13 @@ export type CodexThreadItem =
     id: string;
     text: string;
     images?: Array<{ path?: string; data?: string }>;
+    /**
+     * The client-generated message id the turn was sent with, when the engine
+     * records one (Codex's `clientId`): what the composer pairs its steered
+     * messages' echoes by, since the echo's own id is the engine's generated
+     * one and never the id the client sent.
+     */
+    clientMessageId?: string;
     /** Set when the user's text was the reply envelope for async questions; `text` then holds the answers. */
     answeredQuestions?: AnsweredQuestion[];
   }
@@ -312,6 +319,7 @@ function readUserMessageItem(
   id: string,
   text: string,
   images: Array<{ path?: string; data?: string }> | undefined,
+  clientId: unknown,
 ): CodexThreadItem {
   const answeredQuestions = readCodexQuestionReply(text);
   return {
@@ -320,6 +328,7 @@ function readUserMessageItem(
     text: answeredQuestions ? answeredQuestions.map((reply) => reply.answer).join('\n\n') : text,
     images,
     ...(answeredQuestions ? { answeredQuestions } : {}),
+    ...(typeof clientId === 'string' && clientId ? { clientMessageId: clientId } : {}),
   };
 }
 
@@ -567,7 +576,7 @@ export function readCodexRolloutItem(raw: unknown): CodexThreadItem | null {
 
   switch (item.type) {
     case 'UserMessage':
-      return readUserMessageItem(id, readCodexItemText(item.content), readUserImages(item));
+      return readUserMessageItem(id, readCodexItemText(item.content), readUserImages(item), item.client_id);
 
     case 'AgentMessage':
       return readAgentMessageItem(id, readCodexItemText(item.content), item.delivery, item.questions);
@@ -699,7 +708,7 @@ export function readCodexAppServerItem(raw: unknown): CodexThreadItem | null {
 
   switch (item.type) {
     case 'userMessage':
-      return readUserMessageItem(id, readCodexItemText(item.content), readUserImages(item));
+      return readUserMessageItem(id, readCodexItemText(item.content), readUserImages(item), item.clientId);
 
     case 'agentMessage':
       return readAgentMessageItem(id, typeof item.text === 'string' ? item.text : '', item.delivery, item.questions);
@@ -910,6 +919,7 @@ export function codexThreadItemToRows(item: CodexThreadItem, timestamp: string):
         message: { role: 'user', content: item.text },
         ...(item.images ? { images: item.images } : {}),
         ...(item.answeredQuestions ? { answeredQuestions: item.answeredQuestions } : {}),
+        ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
       }];
     }
 

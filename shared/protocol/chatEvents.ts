@@ -627,6 +627,13 @@ export type NormalizedMessage = {
    * provider when it reads the engine's reply envelope off the user's text.
    */
   answeredQuestions?: AnsweredQuestion[];
+  /**
+   * User `text` rows only: the client-generated message id the turn was sent
+   * with, when the engine echoes it back (Codex's `clientId`). The echo's own
+   * id is the engine's generated one, so the composer pairs its steered
+   * messages' echoes by this instead.
+   */
+  clientMessageId?: string;
   toolUseResult?: unknown;
   /**
    * The app session id a `complete` frame settles on. Provider-native ids never

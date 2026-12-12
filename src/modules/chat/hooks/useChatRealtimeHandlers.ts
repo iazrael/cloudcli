@@ -157,12 +157,17 @@ export function useChatRealtimeHandlers({
       }
       // A user message on the live stream is a steered message the agent just
       // read (the turn's own prompt is never echoed); the composer drops its
-      // card if it is one of its own.
-      const liveFrame = msg as unknown as { kind?: unknown; sessionId?: unknown; role?: unknown; id?: unknown };
+      // card if it is one of its own. The echo's id is the engine's generated
+      // one, so the pairing prefers the client message id the provider echoes
+      // back on the row when it has one (Codex's `clientId`).
+      const liveFrame = msg as unknown as { kind?: unknown; sessionId?: unknown; role?: unknown; id?: unknown; clientMessageId?: unknown };
       if (liveFrame.kind === 'text' && liveFrame.role === 'user' && typeof liveFrame.id === 'string') {
+        const echoId = typeof liveFrame.clientMessageId === 'string' && liveFrame.clientMessageId
+          ? liveFrame.clientMessageId
+          : liveFrame.id;
         onSteerOutcome?.(
           typeof liveFrame.sessionId === 'string' ? liveFrame.sessionId : (activeViewSessionIdRef.current ?? ''),
-          liveFrame.id,
+          echoId,
           'delivered',
         );
       }

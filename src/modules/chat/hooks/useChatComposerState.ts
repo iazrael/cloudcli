@@ -1240,12 +1240,18 @@ export function useChatComposerState({
   }, [attachmentQueue, isLoading, sessionKey, setInput, updatePendingSteers, updatePendingAnswers]);
 
   // Cards belong to the session they were sent into; switching away drops
-  // them (the messages themselves are already the run's, on the server).
+  // them (the messages themselves are already the run's, on the server). An
+  // answer rides the steer that carries it, so dropping the steer — a session
+  // switch, or any other removal — drops its in-flight state too, or the
+  // question's card would stay disabled forever.
   useEffect(() => {
     if (pendingSteersRef.current.some((steer) => steer.sessionKey !== sessionKey)) {
       updatePendingSteers((current) => current.filter((steer) => steer.sessionKey === sessionKey));
     }
-  }, [sessionKey, updatePendingSteers]);
+    if (pendingAnswersRef.current.some((entry) => !pendingSteersRef.current.some((steer) => steer.messageId === entry.messageId))) {
+      updatePendingAnswers((current) => current.filter((entry) => pendingSteersRef.current.some((steer) => steer.messageId === entry.messageId)));
+    }
+  }, [sessionKey, updatePendingSteers, updatePendingAnswers]);
 
   // Only the open session's cards are shown.
   const visiblePendingSteers = useMemo(

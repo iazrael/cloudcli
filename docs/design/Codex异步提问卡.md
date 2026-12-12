@@ -41,9 +41,11 @@
 
 ### 三、Codex 插话
 
-`codexRuntime` 补上 `steer`：活动回合的 `turnId` 存在且状态为 `running` 时调用 `turn/steer`（`expectedTurnId` 作前置条件），否则返回 `false`。常驻进程经会话管理器在它自己的连接上调用，并校验进程代次；短连接直接用本轮的连接。确认等待 10 秒：引擎收下输入就应答，超时按拒绝处理，消息改走普通发送。
+`codexRuntime` 补上 `steer`：活动回合的 `turnId` 存在且状态为 `running` 时调用 `turn/steer`（`expectedTurnId` 作前置条件），否则返回 `false`。常驻进程经会话管理器在它自己的连接上调用，并校验进程代次；短连接直接用本轮的连接。确认等待 10 秒（两路共用同一个 `STEER_CONFIRMATION_MS`）：引擎收下输入就应答，超时按拒绝处理，消息改走普通发送。
 
-WebSocket 侧 `chat.steer`、`chat_steer_accepted`、`STEER_UNAVAILABLE` 及前端的回退都是现成的，不改；网关把客户端的 `answeredQuestions` 选项原样带给运行时。`supportsSteering` 由「运行时有没有 `steer`」推导，Codex 的发送菜单因此多出「插话」项，能力基线测试随之更新。
+回显配对：引擎对插话的回显行 id 是引擎自生成的（`UserMessageItem.id = new_item_id()`），发送 id 记在 `clientId` 字段里随行带回。线程项读取器把它带成用户行的 `clientMessageId`，前端实时处理在报 `delivered` 时优先用配对；否则已读走的回答会在回合结束时被误判成未读、塞回输入框（独立审查发现的 blocker，已修）。
+
+WebSocket 侧 `chat.steer`、`chat_steer_accepted`、`STEER_UNAVAILABLE` 及前端的回退都是现成的，不改；网关把客户端的 `answeredQuestions` 选项原样带给运行时。`supportsSteering` 由「运行时有没有 `steer`」推导，Codex 回复中时 composer 因此出现「插话」按钮（`canSteerRunningTurn`），能力基线测试随之更新。
 
 ### 四、前端
 
@@ -82,13 +84,14 @@ WebSocket 侧 `chat.steer`、`chat_steer_accepted`、`STEER_UNAVAILABLE` 及前�
 ## 风险与回滚
 
 - **插话是新接入的调用**。回合刚结束时 `turn/steer` 会被拒，靠现有的 `STEER_UNAVAILABLE` 回退兜底。模型在下一次工具调用边界才读到回答，不是即时。
-- **能力面扩大**：Codex 的发送菜单多出「插话」项，影响面比提问卡大，需要一并验收。
+- **能力面扩大**：Codex 回复中时 composer 多出「插话」按钮，影响面比提问卡大，需要一并验收。
 - **信封格式必须完全一致**，否则 Codex 当普通文字处理，卡片也关联不上回答。
 - **回合结束后回答**走新回合：信封在非插话回合里的解析行为尚未在源码中核实，以第 6 项实测为准；不行就退回官方兜底格式「`> 标题` + 回答」。
 - **回滚**：改动集中在 Codex 模块、协议的两个可选字段和一处前端渲染，revert 一个提交即可；老字段不受影响。
 
 ## 进度与缺口
 
-- 服务端（协议字段、线程项读写、信封解析与包装、`turn/steer`）与前端（卡片、待回答条、回答气泡、回答动作、i18n）已实现；服务端全量测试 2854 通过，新增用例见「验证」。
-- 待做：前端全量测试与 lint 结果确认、真实会话端到端截图验收、docs/core 三篇的同步（进行中）。
+- 服务端（协议字段、线程项读写、信封解析与包装、`turn/steer`）与前端（卡片、待回答条、回答气泡、回答动作、i18n）已实现；服务端全量 2854 通过、前端全量 1983 通过，双端 typecheck 与 lint（回到基线 300 条）通过。
+- 开发端口（3011/3012）历史会话目视验收通过：转录内提问卡（正文选项行已剥掉、改为可点按钮）与输入框上方待回答条均正常渲染。实时插话闭环（提问 → 点选项 → 回合不中断 → 回显已答）因账号 Codex 配额耗尽（14:27 恢复）暂未实测，待配额恢复后补。
 - 不在本次范围：`send_message_to_user_async`（同样 `delivery: "async"` 但无选项）的高亮；提问到达时的推送通知。
+- 已知差异（均为优雅降级，不影响闭环）：选项长度上限按 JS UTF-16 长度过滤、官方 TUI 按 UTF-8 字节，CJK 长选项两侧取舍不同，最坏情况是正文保留圆点列表；旧版桌面端「以整条消息 id 应答」的信封无法按问题 id 配对，卡片会一直显示未答（官方 TUI 有兜底，本仓未做）。

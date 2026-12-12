@@ -435,7 +435,9 @@ test('steering a running resident round writes into its turn, and the answer com
     assert.equal(server.calls.some((call) => call.method === 'turn/interrupt'), false);
 
     // The engine echoes the answer on the turn it is still running. The row
-    // carries the answers, never the envelope the engine was told with.
+    // carries the answers, never the envelope the engine was told with, and
+    // the client message id the steer was sent with — the echo's own id is
+    // the engine's generated one, which is what the composer pairs by.
     server.handlers.onNotification?.('item/completed', {
       threadId: THREAD_ID,
       turnId: TURN_ID,
@@ -449,6 +451,7 @@ test('steering a running resident round writes into its turn, and the answer com
     const echoed = await waitFor(() => messages.find((message) => message.type === 'user'));
     assert.equal(echoed.message.content, ANSWER.answer);
     assert.deepEqual(echoed.answeredQuestions, [ANSWER]);
+    assert.equal(echoed.clientMessageId, STEER_MESSAGE_ID);
 
     // An answer list with a bad entry names no question: the text goes as it is.
     assert.equal(await codexRuntime.steer('resident-steer-session', 'plain text', {

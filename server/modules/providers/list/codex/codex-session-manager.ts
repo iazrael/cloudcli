@@ -1284,8 +1284,8 @@ export function stopCodexResidentRound(appSessionId: string): Promise<ResidentSt
   return round.stopping;
 }
 
-/** How long a steer waits for the engine to say it took the input. */
-const STEER_CONFIRMATION_MS = 10_000;
+/** How long a steer waits for the engine to say it took the input. Shared with the runtime, which times its short-connection steer by the same budget. */
+export const STEER_CONFIRMATION_MS = 10_000;
 
 /**
  * Delivers input into the turn of the session's running round.

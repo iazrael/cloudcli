@@ -1711,6 +1711,7 @@ export class CodexSessionsProvider implements IProviderSessions {
         // only the reader knows which prompt opened one.
         transcriptAnchorId: readNonEmptyString(raw.turnId),
         answeredQuestions: raw.answeredQuestions,
+        clientMessageId: readNonEmptyString(raw.clientMessageId),
       })];
     }
 

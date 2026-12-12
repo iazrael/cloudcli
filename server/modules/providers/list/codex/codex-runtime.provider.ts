@@ -51,6 +51,7 @@ import {
   releaseCodexResidentSessionResources,
   steerCodexResidentRound,
   stopCodexResidentRound,
+  STEER_CONFIRMATION_MS,
   submitCodexResidentRound,
   type CodexResidentSession,
 } from '@/modules/providers/list/codex/codex-session-manager.js';
@@ -204,12 +205,6 @@ const DETACHED_COMMAND_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const TERMINATE_RETRY_MS = 500;
 /** Terminate attempts before the stop closes the connection instead. */
 const TERMINATE_MAX_ATTEMPTS = 20;
-/**
- * How long a steer waits for the engine to say it took the message. The answer
- * comes as soon as the input is in the turn, so a wait this long means the
- * engine will not answer; the message then goes the ordinary way instead.
- */
-const STEER_CONFIRMATION_MS = 10_000;
 
 /**
  * One approval Codex is blocked on, waiting for a human.

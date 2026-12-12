@@ -40,6 +40,7 @@ const NORMALIZED_MESSAGE_KEYS = [
   'answeredQuestions',
   'approvalNote',
   'asyncQuestions',
+  'clientMessageId',
   'backgroundTasks',
   'canInterrupt',
   'commandArgs',
