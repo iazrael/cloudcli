@@ -8,7 +8,8 @@ import {
   findFilesRecursivelyCreatedAfter,
   normalizeSessionName,
   readFileTimestamps,
-  readJsonlRecords,
+  readJsonlIncrementally,
+  type JsonlIncrementalState,
 } from '@/shared/utils.js';
 import type { IProviderSessionSynchronizer } from '@/shared/interfaces.js';
 import type { ProviderSessionWatchTarget } from '@/shared/types.js';
@@ -31,12 +32,29 @@ type TranscriptScan = {
   lastActivityAt?: string;
 };
 
+/** What a transcript scan keeps across the records it has consumed so far. */
+type TranscriptScanAccumulator = {
+  /** Only records of this session count; a different id restarts the scan. */
+  sessionId: string;
+  customTitle?: string;
+  aiTitle?: string;
+  lastPrompt?: string;
+  lastActivityMs: number;
+};
+
 /**
  * Session indexer for Claude transcript artifacts.
  */
 export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
   private readonly provider = 'claude' as const;
   private readonly claudeHome = path.join(os.homedir(), '.claude');
+
+  /**
+   * One byte-offset cursor per transcript path. The watcher fires on every
+   * append to a live session, so each scan parses only the newly appended
+   * lines instead of re-reading a transcript that can reach hundreds of MB.
+   */
+  private readonly transcriptScanCursors = new Map<string, JsonlIncrementalState<TranscriptScanAccumulator>>();
 
   /**
    * Declares the watched artifact layout: the projects directory holding the
@@ -247,63 +265,65 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
     sessionId: string
   ): Promise<TranscriptScan> {
     try {
-      let foundCustomTitle: string | undefined;
-      let foundAiTitle: string | undefined;
-      let foundLastPrompt: string | undefined;
-      let lastActivityMs = Number.NEGATIVE_INFINITY;
-
-      // Read line by line: a long-running session's transcript can reach
-      // hundreds of megabytes, and this scan runs on every watcher event.
-      // Building the whole-file string here made a 133 MB transcript peak at
-      // ~450 MB RSS per scan, which stacked until PM2's memory limit killed
-      // the server mid-turn.
-      for await (const data of readJsonlRecords(filePath)) {
-        const eventType = typeof data.type === 'string' ? data.type : undefined;
-        const eventSessionId = typeof data.sessionId === 'string' ? data.sessionId : undefined;
-
-        if (eventSessionId !== sessionId) {
-          continue;
-        }
-
-        if (typeof data.timestamp === 'string') {
-          const recordMs = Date.parse(data.timestamp);
-          if (Number.isFinite(recordMs) && recordMs > lastActivityMs) {
-            lastActivityMs = recordMs;
+      // Incremental: only the lines appended since the previous scan of this
+      // path are parsed (a replaced or truncated file restarts from zero).
+      // Reading line by line also keeps a long transcript from ever being
+      // built as one string — a 133 MB transcript once peaked at ~450 MB RSS
+      // per scan and stacked until PM2's memory limit killed the server.
+      const cached = this.transcriptScanCursors.get(filePath);
+      const state = await readJsonlIncrementally<TranscriptScanAccumulator>(
+        filePath,
+        cached?.accumulator.sessionId === sessionId ? cached : null,
+        () => ({ sessionId, lastActivityMs: Number.NEGATIVE_INFINITY }),
+        (scan, data) => {
+          if (data.sessionId !== scan.sessionId) {
+            return;
           }
-        }
 
-        if (eventType === 'custom-title') {
-          const title = typeof data.customTitle === 'string' ? data.customTitle : undefined;
-          if (title?.trim()) {
-            foundCustomTitle = title;
+          if (typeof data.timestamp === 'string') {
+            const recordMs = Date.parse(data.timestamp);
+            if (Number.isFinite(recordMs) && recordMs > scan.lastActivityMs) {
+              scan.lastActivityMs = recordMs;
+            }
           }
-        } else if (eventType === 'ai-title') {
-          const title = typeof data.aiTitle === 'string' ? data.aiTitle : undefined;
-          if (title?.trim()) {
-            foundAiTitle = title;
+
+          if (data.type === 'custom-title') {
+            if (typeof data.customTitle === 'string' && data.customTitle.trim()) {
+              scan.customTitle = data.customTitle;
+            }
+          } else if (data.type === 'ai-title') {
+            if (typeof data.aiTitle === 'string' && data.aiTitle.trim()) {
+              scan.aiTitle = data.aiTitle;
+            }
+          } else if (data.type === 'last-prompt') {
+            if (typeof data.lastPrompt === 'string' && data.lastPrompt.trim()) {
+              scan.lastPrompt = data.lastPrompt;
+            }
           }
-        } else if (eventType === 'last-prompt') {
-          const prompt = typeof data.lastPrompt === 'string' ? data.lastPrompt : undefined;
-          if (prompt?.trim()) {
-            foundLastPrompt = prompt;
-          }
-        }
+        },
+      );
+      if (!state) {
+        this.transcriptScanCursors.delete(filePath);
+        return {};
       }
+      this.transcriptScanCursors.set(filePath, state);
 
-      const lastActivityAt = Number.isFinite(lastActivityMs)
-        ? new Date(lastActivityMs).toISOString()
+      const scan = state.accumulator;
+      const lastActivityAt = Number.isFinite(scan.lastActivityMs)
+        ? new Date(scan.lastActivityMs).toISOString()
         : undefined;
       let title: DerivedSessionTitle | undefined;
-      if (foundCustomTitle) {
-        title = { name: foundCustomTitle, generated: true };
-      } else if (foundAiTitle) {
-        title = { name: foundAiTitle, generated: true };
-      } else if (foundLastPrompt) {
-        title = { name: foundLastPrompt, generated: false };
+      if (scan.customTitle) {
+        title = { name: scan.customTitle, generated: true };
+      } else if (scan.aiTitle) {
+        title = { name: scan.aiTitle, generated: true };
+      } else if (scan.lastPrompt) {
+        title = { name: scan.lastPrompt, generated: false };
       }
       return { title, lastActivityAt };
     } catch {
       // Ignore missing/unreadable files so sync can continue.
+      this.transcriptScanCursors.delete(filePath);
     }
 
     return {};
