@@ -52,6 +52,8 @@ import {
 } from '@/shared/utils.js';
 
 import { getAntigravityAcpDataRoot, getAntigravityDataRoot, getAntigravityTranscriptCandidates } from './antigravity-data-root.js';
+import { createApprovalNoteTracker } from './antigravity-approval-notes.js';
+import { listAntigravityApprovalNoteStatuses } from './antigravity-approval-note-history.js';
 import { readAntigravityConversationContextWindow } from './antigravity-context-window.js';
 import { tryResolveEnginePath } from './antigravity-engine-path.js';
 import { buildAntigravitySubprocessEnv } from './antigravity-subprocess-env.js';
@@ -439,53 +441,6 @@ const acpRoutedClients = new Map<string, AntigravityAcpClient>();
 const acpLiveRunPumps = new Set<string>();
 const acpRoutedTranslators = new Map<string, AntigravityAcpTranslator>();
 const acpActiveTurns = new Map<string, AbortController>();
-
-const MAX_APPROVAL_NOTE_STATUSES_PER_SESSION = 10;
-/** Sessions kept in the in-memory history; beyond it the oldest-inserted session is dropped. */
-const MAX_APPROVAL_NOTE_STATUS_SESSIONS = 200;
-const APPROVAL_NOTE_TRANSCRIPT_POLL_MS = 150;
-const APPROVAL_NOTE_TRANSCRIPT_MAX_ATTEMPTS = 40;
-const APPROVAL_NOTE_START_FALLBACK_MS = 300;
-const APPROVAL_NOTE_ACCEPTANCE_TIMEOUT_MS = 5_000;
-const approvalNoteStatusHistory = new Map<string, ApprovalNoteStatus[]>();
-
-/**
- * Records one approval-note delivery status for the session. Exported for
- * antigravity-approval-notes.test.ts, which pins the per-session and
- * per-instance caps.
- */
-export function recordApprovalNoteStatus(sessionKey: string, status: ApprovalNoteStatus): void {
-  const current = approvalNoteStatusHistory.get(sessionKey) ?? [];
-  const next = [...current.filter((entry) => entry.noteId !== status.noteId), status];
-  if (next.length > MAX_APPROVAL_NOTE_STATUSES_PER_SESSION) {
-    next.splice(0, next.length - MAX_APPROVAL_NOTE_STATUSES_PER_SESSION);
-  }
-  approvalNoteStatusHistory.set(sessionKey, next);
-  while (approvalNoteStatusHistory.size > MAX_APPROVAL_NOTE_STATUS_SESSIONS) {
-    const oldest = approvalNoteStatusHistory.keys().next().value;
-    if (oldest === undefined) break;
-    approvalNoteStatusHistory.delete(oldest);
-  }
-}
-
-/** The session's recent approval-note statuses; exported for the same tests. */
-export function listAntigravityApprovalNoteStatuses(sessionId: string): ApprovalNoteStatus[] {
-  return [...(approvalNoteStatusHistory.get(sessionId) ?? [])];
-}
-
-function cleanAntigravityUserInputText(rawContent: string): string {
-  return rawContent
-    .replace(/<USER_REQUEST>\s*/g, '')
-    .replace(/<\/USER_REQUEST>\s*/g, '')
-    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g, '')
-    .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/g, '')
-    .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/gi, '')
-    .trim();
-}
-
-function normalizeApprovalNoteText(text: string): string {
-  return text.replace(/\r\n?/g, '\n').trim();
-}
 
 /**
  * Installs the between-turns router for the session's current process: every
@@ -1752,448 +1707,36 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         },
       };
 
-      type TranscriptNoteCheckResult = {
-        recorded: boolean;
-        hasModelStepAfter: boolean;
-      };
-      type TrackedApprovalNote = {
-        noteId: string;
-        requestId: string;
-        toolCallId: string;
-        toolName: string;
-        allow: boolean;
-        text: string;
-        timing: PermissionNoteTiming | null;
-        baselineMaxStep: number;
-        recordedInTranscript: boolean;
-        userRowEmitted: boolean;
-        readByModel: boolean;
-        terminalEmitted: boolean;
-        transcriptStepIndex: number | null;
-        transcriptCheckInFlight: Promise<TranscriptNoteCheckResult> | null;
-        acceptanceSettled: boolean;
-        resolveAcceptance: (receipt: PermissionDecisionReceipt) => void;
-        cancelStartWait?: () => void;
-      };
-      type HandedOverNotePrompt = {
-        entry: TrackedApprovalNote;
-        rawPromise: Promise<unknown>;
-        wrappedPromise: Promise<unknown>;
-        adopted: boolean;
-      };
-
-      let turnLoopActive = false;
       const completedToolCalls = new Set<string>();
       const toolStartWaiters = new Map<string, () => void>();
       const toolCompleteWaiters = new Map<string, Array<() => void>>();
-      const activeNotePollTimers = new Set<NodeJS.Timeout>();
-      const pendingApproveNoteDispatches = new Set<TrackedApprovalNote>();
-      const postTurnNotes: TrackedApprovalNote[] = [];
-      let inFlightPostTurnNote: TrackedApprovalNote | null = null;
-      const activeTrackingNotes: TrackedApprovalNote[] = [];
-      // Transcript step indexes already matched to a note. Identical notes match
-      // the same rows, so a row confirms exactly one note.
-      const claimedNoteSteps = new Set<number>();
-      const pendingReadByModelChecks = new Set<Promise<void>>();
-      const handedOverPromptHolder: { current: HandedOverNotePrompt | null } = { current: null };
 
-      const emitApprovalNoteStatus = (
-        entry: TrackedApprovalNote,
-        stage: PermissionNoteDeliveryStage,
-        extra?: { error?: string; code?: string },
-      ): void => {
-        const status: ApprovalNoteStatus = {
-          noteId: entry.noteId,
-          requestId: entry.requestId,
-          sessionId: sessionKey,
-          provider: PROVIDER,
-          allow: entry.allow,
-          stage,
-          timing: entry.timing,
-          noteText: entry.text,
-          toolName: entry.toolName,
-          transcriptStepIndex: entry.transcriptStepIndex,
-          ...(extra?.error ? { error: extra.error } : {}),
-          ...(extra?.code ? { code: extra.code } : {}),
-          timestamp: new Date().toISOString(),
-        };
-        recordApprovalNoteStatus(sessionKey, status);
-        cardWriter.send(createNormalizedMessage({
-          id: generateMessageId(PROVIDER),
-          kind: 'approval_note_status',
-          approvalNote: status,
-          sessionId: capturedSessionId,
-          provider: PROVIDER,
-        }));
-      };
-
-      const settleEntryAcceptance = (entry: TrackedApprovalNote, receipt: PermissionDecisionReceipt): void => {
-        if (entry.acceptanceSettled) return;
-        entry.acceptanceSettled = true;
-        entry.resolveAcceptance(receipt);
-      };
-
-      const readMaxTranscriptStep = async (): Promise<number> => {
-        try {
-          const rows = await readCanonicalAntigravityTranscript(handle.sessionId);
-          let maxStep = -1;
-          for (let i = 0; i < rows.length; i += 1) {
-            const step = typeof rows[i]?.entry.step_index === 'number' ? Number(rows[i].entry.step_index) : i;
-            if (step > maxStep) maxStep = step;
-          }
-          return maxStep;
-        } catch (error) {
-          // A missing transcript (the session's first turn) or a transient read
-          // failure leaves the baseline "unknown": -1 lets every future step
-          // count as after it, so the note still confirms.
-          console.debug('[AntigravityRuntime] Could not derive the note baseline step from the transcript:', error);
-          return -1;
-        }
-      };
-
-      const runTranscriptCheckForNote = async (entry: TrackedApprovalNote): Promise<TranscriptNoteCheckResult> => {
-        if (entry.terminalEmitted) {
-          return { recorded: entry.recordedInTranscript, hasModelStepAfter: false };
-        }
-        try {
-          const rows = await readCanonicalAntigravityTranscript(handle.sessionId);
-          if (entry.terminalEmitted) {
-            return { recorded: entry.recordedInTranscript, hasModelStepAfter: false };
-          }
-          let matchedStepIndex = entry.transcriptStepIndex;
-          if (!entry.recordedInTranscript) {
-            const expectedText = normalizeApprovalNoteText(entry.text);
-            // Notes reach the engine one at a time, in activeTrackingNotes order,
-            // so the rows still owed to an earlier note with the same text stay
-            // reserved for it: a note whose own row never lands stays unconfirmed
-            // instead of borrowing its neighbour's.
-            const noteOrder = activeTrackingNotes.indexOf(entry);
-            const reservedRows = activeTrackingNotes.filter((other, index) => (
-              index < noteOrder
-              && !other.recordedInTranscript
-              && !other.terminalEmitted
-              && normalizeApprovalNoteText(other.text) === expectedText
-            )).length;
-            let skippedReservedRows = 0;
-            for (let i = 0; i < rows.length; i += 1) {
-              const raw = rows[i]?.entry;
-              if (!raw) continue;
-              const stepIndex = typeof raw.step_index === 'number' ? Number(raw.step_index) : i;
-              if (stepIndex <= entry.baselineMaxStep) continue;
-              const rowType = readOptionalString(raw.type);
-              const rowSource = readOptionalString(raw.source);
-              if (rowType !== 'USER_INPUT' && rowSource !== 'USER_EXPLICIT') continue;
-              const cleaned = normalizeApprovalNoteText(
-                cleanAntigravityUserInputText(readOptionalString(raw.content) ?? ''),
-              );
-              if (cleaned !== expectedText) continue;
-              if (claimedNoteSteps.has(stepIndex)) continue;
-              if (skippedReservedRows < reservedRows) {
-                skippedReservedRows += 1;
-                continue;
-              }
-              entry.recordedInTranscript = true;
-              entry.transcriptStepIndex = stepIndex;
-              claimedNoteSteps.add(stepIndex);
-              matchedStepIndex = stepIndex;
-              if (!entry.userRowEmitted) {
-                entry.userRowEmitted = true;
-                cardWriter.send(createNormalizedMessage({
-                  id: `msg_${capturedSessionId}_${stepIndex}`,
-                  kind: 'text',
-                  role: 'user',
-                  content: entry.text,
-                  sessionId: capturedSessionId,
-                  provider: PROVIDER,
-                }));
-              }
-              emitApprovalNoteStatus(entry, 'recorded_in_session');
-              break;
-            }
-          }
-          if (!entry.recordedInTranscript || matchedStepIndex === null) {
-            return { recorded: false, hasModelStepAfter: false };
-          }
-          let hasModelStepAfter = false;
-          for (let i = 0; i < rows.length; i += 1) {
-            const raw = rows[i]?.entry;
-            if (!raw) continue;
-            const stepIndex = typeof raw.step_index === 'number' ? Number(raw.step_index) : i;
-            if (stepIndex <= matchedStepIndex) continue;
-            const rowType = readOptionalString(raw.type);
-            const rowSource = readOptionalString(raw.source);
-            if (rowType === 'PLANNER_RESPONSE' || rowSource === 'MODEL') {
-              hasModelStepAfter = true;
-              break;
-            }
-          }
-          return { recorded: true, hasModelStepAfter };
-        } catch {
-          // Best-effort transcript probe; fall through.
-          return { recorded: entry.recordedInTranscript, hasModelStepAfter: false };
-        }
-      };
-
-      const checkTranscriptForNote = (entry: TrackedApprovalNote): Promise<TranscriptNoteCheckResult> => {
-        if (entry.transcriptCheckInFlight) return entry.transcriptCheckInFlight;
-        const promise = runTranscriptCheckForNote(entry).finally(() => {
-          if (entry.transcriptCheckInFlight === promise) {
-            entry.transcriptCheckInFlight = null;
-          }
-        });
-        entry.transcriptCheckInFlight = promise;
-        return promise;
-      };
-
-      const watchTranscriptForNote = (entry: TrackedApprovalNote): void => {
-        const startPolling = () => {
-          if (settled || entry.recordedInTranscript || entry.terminalEmitted) return;
-          let attempts = 0;
-          const poll = () => {
-            if (settled || entry.recordedInTranscript || entry.terminalEmitted) return;
-            attempts += 1;
-            void checkTranscriptForNote(entry).then(({ recorded }) => {
-              if (recorded || settled || entry.terminalEmitted || attempts >= APPROVAL_NOTE_TRANSCRIPT_MAX_ATTEMPTS) return;
-              const timer = setTimeout(() => {
-                activeNotePollTimers.delete(timer);
-                poll();
-              }, APPROVAL_NOTE_TRANSCRIPT_POLL_MS);
-              timer.unref();
-              activeNotePollTimers.add(timer);
-            });
-          };
-          poll();
-        };
-
-        if (!entry.allow || completedToolCalls.has(entry.toolCallId)) {
-          startPolling();
-        } else {
-          const list = toolCompleteWaiters.get(entry.toolCallId) ?? [];
-          list.push(startPolling);
-          toolCompleteWaiters.set(entry.toolCallId, list);
-        }
-      };
-
-      const markNotesReadByModel = async (
-        options: { triggeringToolCallId?: string; fromEndTurn?: boolean } = {},
-      ): Promise<void> => {
-        const { triggeringToolCallId, fromEndTurn = false } = options;
-        for (const entry of activeTrackingNotes) {
-          if (entry.readByModel || entry.terminalEmitted) continue;
-          if (entry.allow && !completedToolCalls.has(entry.toolCallId)) continue;
-          if (triggeringToolCallId && triggeringToolCallId === entry.toolCallId) continue;
-          // Require transcript confirmation first so `read_by_model` never
-          // fires without `recorded_in_session` and never halts polling early.
-          const { recorded, hasModelStepAfter } = await checkTranscriptForNote(entry);
-          if (!recorded || entry.readByModel || entry.terminalEmitted) continue;
-          if (fromEndTurn && !hasModelStepAfter) continue;
-          entry.readByModel = true;
-          emitApprovalNoteStatus(entry, 'read_by_model');
-        }
-      };
-
-      const scheduleReadByModelCheck = (
-        options: { triggeringToolCallId?: string; fromEndTurn?: boolean } = {},
-      ): void => {
-        const task = markNotesReadByModel(options).finally(() => {
-          pendingReadByModelChecks.delete(task);
-        });
-        pendingReadByModelChecks.add(task);
-      };
-
-      const startApproveNoteHandover = (entry: TrackedApprovalNote): void => {
-        pendingApproveNoteDispatches.delete(entry);
-        if (settled || cancellation.signal.aborted || !turnLoopActive || handle.client.isClosed()) {
-          const cancelled = cancellation.signal.aborted;
-          const stage: PermissionNoteDeliveryStage = cancelled ? 'cancelled' : 'failed';
-          const code = cancelled ? 'TURN_CANCELLED' : 'TURN_UNAVAILABLE';
-          const receiptStatus = cancelled ? 'cancelled' : 'note_delivery_failed';
-          const errMsg = cancelled
-            ? 'The Antigravity turn was stopped before the note was delivered.'
-            : 'The Antigravity turn ended before the note could be delivered.';
-          if (!entry.terminalEmitted) {
-            entry.terminalEmitted = true;
-            emitApprovalNoteStatus(entry, stage, { error: errMsg, code });
-          }
-          settleEntryAcceptance(
-            entry,
-            permissionDecisionReceipt(
-              { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: receiptStatus },
-              { decisionCommitted: true, noteStage: stage, noteId: entry.noteId, code, error: errMsg },
-            ),
-          );
-          return;
-        }
-        if (cardHold > 0 || handedOverPromptHolder.current !== null) {
-          entry.timing = 'after_pending_cards';
-          postTurnNotes.push(entry);
-          emitApprovalNoteStatus(entry, 'queued_after_cards');
-          settleEntryAcceptance(
-            entry,
-            permissionDecisionReceipt(
-              { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: 'queued_after_cards' },
-              {
-                ok: true,
-                decisionCommitted: true,
-                noteAccepted: true,
-                noteStage: 'queued_after_cards',
-                noteTiming: 'after_pending_cards',
-                noteId: entry.noteId,
-              },
-            ),
-          );
-          return;
-        }
-
-        touchWatchdog();
-        const rawPromise = handle.client.request('session/prompt', {
+      // Approval-note tracking: the status frames, transcript confirmation,
+      // handover prompt and post-turn queue live in the tracker; this method
+      // keeps only turn-loop control.
+      const notes = createApprovalNoteTracker({
+        engineSessionId: handle.sessionId,
+        frameSessionId: capturedSessionId,
+        sessionKey,
+        cardWriter,
+        isSettled: () => settled,
+        isAborted: () => cancellation.signal.aborted,
+        getCardHold: () => cardHold,
+        touchWatchdog,
+        promptEngine: (text) => handle.client.request('session/prompt', {
           sessionId: handle.sessionId,
-          prompt: [{ type: 'text', text: entry.text }],
-        });
-        const slot: HandedOverNotePrompt = {
-          entry,
-          rawPromise,
-          wrappedPromise: Promise.resolve(null),
-          adopted: false,
-        };
-        slot.wrappedPromise = rawPromise.catch((error: Error) => {
-          const errMsg = error instanceof Error ? error.message : String(error);
-          if (!slot.adopted) {
-            if (handedOverPromptHolder.current === slot) handedOverPromptHolder.current = null;
-            if (cancellation.signal.aborted) {
-              const cancelMsg = 'The Antigravity turn was stopped before the note was delivered.';
-              if (!entry.terminalEmitted) {
-                entry.terminalEmitted = true;
-                emitApprovalNoteStatus(entry, 'cancelled', { error: cancelMsg, code: 'TURN_CANCELLED' });
-              }
-              settleEntryAcceptance(
-                entry,
-                permissionDecisionReceipt(
-                  { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: 'cancelled' },
-                  {
-                    decisionCommitted: true,
-                    noteStage: 'cancelled',
-                    noteId: entry.noteId,
-                    code: 'TURN_CANCELLED',
-                    error: cancelMsg,
-                  },
-                ),
-              );
-              return null;
-            }
-            if (/waiting for a permission or question answer/i.test(errMsg)) {
-              entry.timing = 'after_pending_cards';
-              postTurnNotes.push(entry);
-              emitApprovalNoteStatus(entry, 'queued_after_cards');
-              settleEntryAcceptance(
-                entry,
-                permissionDecisionReceipt(
-                  { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: 'queued_after_cards' },
-                  {
-                    ok: true,
-                    decisionCommitted: true,
-                    noteAccepted: true,
-                    noteStage: 'queued_after_cards',
-                    noteTiming: 'after_pending_cards',
-                    noteId: entry.noteId,
-                  },
-                ),
-              );
-            } else {
-              if (!entry.terminalEmitted) {
-                entry.terminalEmitted = true;
-                emitApprovalNoteStatus(entry, 'failed', { error: errMsg, code: 'ACP_NOTE_PROMPT_FAILED' });
-              }
-              settleEntryAcceptance(
-                entry,
-                permissionDecisionReceipt(
-                  { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: 'note_delivery_failed' },
-                  {
-                    decisionCommitted: true,
-                    noteStage: 'failed',
-                    noteId: entry.noteId,
-                    code: 'ACP_NOTE_PROMPT_FAILED',
-                    error: errMsg,
-                  },
-                ),
-              );
-            }
-            return null;
-          }
+          prompt: [{ type: 'text', text }],
+        }),
+        isEngineClosed: () => handle.client.isClosed(),
+        completedToolCalls,
+        toolStartWaiters,
+        toolCompleteWaiters,
+        onHandoverAdoptedFailure: (entry, error) => {
           promptFailure.error = error;
-          if (!cancellation.signal.aborted && !entry.readByModel && !entry.terminalEmitted) {
-            entry.terminalEmitted = true;
-            emitApprovalNoteStatus(entry, 'failed', { error: errMsg, code: 'ACP_NOTE_PROMPT_FAILED' });
-          }
-          return null;
-        });
-        handedOverPromptHolder.current = slot;
-      };
-
-      cleanupApprovalNotes = (reason: 'cancelled' | 'ended') => {
-        turnLoopActive = false;
-        for (const timer of activeNotePollTimers) clearTimeout(timer);
-        activeNotePollTimers.clear();
-
-        const isCancelled = reason === 'cancelled' || cancellation.signal.aborted;
-        const stage: PermissionNoteDeliveryStage = isCancelled ? 'cancelled' : 'failed';
-        const code = isCancelled ? 'TURN_CANCELLED' : 'TURN_ENDED';
-        const receiptStatus = isCancelled ? 'cancelled' : 'note_delivery_failed';
-        const errMsg = isCancelled
-          ? 'The Antigravity turn was stopped before the note was delivered.'
-          : 'The Antigravity turn ended before the note could be delivered.';
-
-        const queuedEntries = [
-          ...pendingApproveNoteDispatches,
-          ...postTurnNotes,
-          ...(inFlightPostTurnNote ? [inFlightPostTurnNote] : []),
-        ];
-        inFlightPostTurnNote = null;
-        for (const entry of queuedEntries) {
-          entry.cancelStartWait?.();
-          if (!entry.terminalEmitted) {
-            entry.terminalEmitted = true;
-            emitApprovalNoteStatus(entry, stage, { error: errMsg, code });
-          }
-          settleEntryAcceptance(
-            entry,
-            permissionDecisionReceipt(
-              { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: receiptStatus },
-              { decisionCommitted: true, noteStage: stage, noteId: entry.noteId, code, error: errMsg },
-            ),
-          );
-        }
-        pendingApproveNoteDispatches.clear();
-        postTurnNotes.length = 0;
-
-        const dangling = handedOverPromptHolder.current;
-        if (dangling && !dangling.adopted) {
-          handedOverPromptHolder.current = null;
-          const entry = dangling.entry;
-          const danglingMsg = isCancelled
-            ? errMsg
-            : 'The Antigravity turn ended before the note handover completed.';
-          if (!entry.terminalEmitted) {
-            entry.terminalEmitted = true;
-            emitApprovalNoteStatus(entry, stage, { error: danglingMsg, code });
-          }
-          settleEntryAcceptance(
-            entry,
-            permissionDecisionReceipt(
-              { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: receiptStatus },
-              { decisionCommitted: true, noteStage: stage, noteId: entry.noteId, code, error: danglingMsg },
-            ),
-          );
-        }
-
-        if (isCancelled) {
-          for (const entry of activeTrackingNotes) {
-            if (entry.recordedInTranscript || entry.readByModel || entry.terminalEmitted) continue;
-            entry.terminalEmitted = true;
-            emitApprovalNoteStatus(entry, 'cancelled', { error: errMsg, code: 'TURN_CANCELLED' });
-          }
-        }
-      };
+          notes.settleLatePromptFailure(entry, error);
+        },
+      });
+      cleanupApprovalNotes = (reason) => notes.cleanup(reason);
 
       // The permission bridge: agy parks the tool on this JSON-RPC request
       // and waits for the gateway's decision or the card's own expiry.
@@ -2228,7 +1771,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           provider: PROVIDER,
         });
         let cachedBaselineStep = -1;
-        void readMaxTranscriptStep().then((maxStep) => { cachedBaselineStep = maxStep; });
+        void notes.readMaxTranscriptStep().then((maxStep) => { cachedBaselineStep = maxStep; });
         cardHold += 1;
         clearWatchdog();
         return new Promise((resolveAnswer) => {
@@ -2258,7 +1801,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
             writer: cardWriter,
             settle: commitPermissionAnswer,
             prepareNoteDelivery: (decision) => {
-              if (settled || cancellation.signal.aborted || !turnLoopActive) {
+              if (settled || cancellation.signal.aborted || !notes.isTurnLoopActive()) {
                 return {
                   ok: false,
                   code: 'TURN_NOT_ACTIVE',
@@ -2281,104 +1824,15 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
               }
               return { ok: true };
             },
-            settleWithNote: (outcome, noteText) => {
-              const noteId = generateMessageId('acp_note');
-              return new Promise<PermissionDecisionReceipt>((resolveAcceptance) => {
-                const acceptanceTimeout = setTimeout(() => {
-                  // A note still queued behind a running turn has not been
-                  // offered to the engine, so there is nothing it failed to
-                  // accept: the receipt closes as queued and the turn's end
-                  // dispatches it.
-                  if (postTurnNotes.includes(entry)) {
-                    emitApprovalNoteStatus(entry, 'queued_after_cards');
-                    settleEntryAcceptance(
-                      entry,
-                      permissionDecisionReceipt(
-                        { requestId, sessionId: sessionKey, provider: PROVIDER, status: 'queued_after_cards' },
-                        {
-                          ok: true,
-                          decisionCommitted: true,
-                          noteAccepted: true,
-                          noteStage: 'queued_after_cards',
-                          noteTiming: entry.timing,
-                          noteId,
-                        },
-                      ),
-                    );
-                    return;
-                  }
-                  const errMsg = 'Timed out waiting for Antigravity ACP to confirm note acceptance.';
-                  if (!entry.terminalEmitted) {
-                    entry.terminalEmitted = true;
-                    emitApprovalNoteStatus(entry, 'failed', { error: errMsg, code: 'NOTE_ACCEPTANCE_TIMEOUT' });
-                  }
-                  settleEntryAcceptance(
-                    entry,
-                    permissionDecisionReceipt(
-                      { requestId, sessionId: sessionKey, provider: PROVIDER, status: 'note_delivery_failed' },
-                      {
-                        decisionCommitted: true,
-                        noteStage: 'failed',
-                        noteId,
-                        code: 'NOTE_ACCEPTANCE_TIMEOUT',
-                        error: errMsg,
-                      },
-                    ),
-                  );
-                }, APPROVAL_NOTE_ACCEPTANCE_TIMEOUT_MS);
-                acceptanceTimeout.unref();
-
-                const entry: TrackedApprovalNote = {
-                  noteId,
-                  requestId,
-                  toolCallId,
-                  toolName,
-                  allow: Boolean(outcome.allow),
-                  text: noteText,
-                  timing: outcome.allow ? 'after_tool' : 'after_rejection',
-                  baselineMaxStep: cachedBaselineStep,
-                  recordedInTranscript: false,
-                  userRowEmitted: false,
-                  readByModel: false,
-                  terminalEmitted: false,
-                  transcriptStepIndex: null,
-                  transcriptCheckInFlight: null,
-                  acceptanceSettled: false,
-                  resolveAcceptance: (receipt) => {
-                    clearTimeout(acceptanceTimeout);
-                    resolveAcceptance(receipt);
-                  },
-                };
-
-                if (outcome.allow) {
-                  pendingApproveNoteDispatches.add(entry);
-                  let fired = false;
-                  const trigger = () => {
-                    if (fired) return;
-                    fired = true;
-                    clearTimeout(fallbackTimer);
-                    if (toolStartWaiters.get(toolCallId) === trigger) {
-                      toolStartWaiters.delete(toolCallId);
-                    }
-                    startApproveNoteHandover(entry);
-                  };
-                  const fallbackTimer = setTimeout(trigger, APPROVAL_NOTE_START_FALLBACK_MS);
-                  fallbackTimer.unref();
-                  entry.cancelStartWait = () => {
-                    fired = true;
-                    clearTimeout(fallbackTimer);
-                    if (toolStartWaiters.get(toolCallId) === trigger) {
-                      toolStartWaiters.delete(toolCallId);
-                    }
-                  };
-                  toolStartWaiters.set(toolCallId, trigger);
-                  commitPermissionAnswer(outcome);
-                } else {
-                  postTurnNotes.push(entry);
-                  commitPermissionAnswer(outcome);
-                }
-              });
-            },
+            settleWithNote: (outcome, noteText) => notes.beginNoteDelivery({
+              requestId,
+              toolCallId,
+              toolName,
+              outcome,
+              noteText,
+              baselineMaxStep: cachedBaselineStep,
+              commitAnswer: () => commitPermissionAnswer(outcome),
+            }),
           });
           cardWriter.send(requestFrame);
         });
@@ -2695,12 +2149,12 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
               }
             }
           }
-          if (updateKind === 'tool_call' && activeTrackingNotes.length > 0) {
-            scheduleReadByModelCheck({ triggeringToolCallId: toolCallId });
+          if (updateKind === 'tool_call' && notes.hasActiveNotes()) {
+            notes.scheduleReadByModelCheck({ triggeringToolCallId: toolCallId });
           }
         }
-        if (updateKind === 'agent_message_chunk' && activeTrackingNotes.length > 0) {
-          scheduleReadByModelCheck();
+        if (updateKind === 'agent_message_chunk' && notes.hasActiveNotes()) {
+          notes.scheduleReadByModelCheck();
         }
         // The live context occupancy: usage_update frames carry the session's
         // used tokens directly (the response usage sums the whole turn and
@@ -3004,7 +2458,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       // from here on, an unbound receipt can only be this run's own spawn.
       await seedBoundSpawnIds();
       cancellation.signal.throwIfAborted();
-      turnLoopActive = true;
+      notes.markTurnLoopActive(true);
       let promptPromise = sendPrompt(promptWithAttachments);
 
       type AcpRaceOutcome =
@@ -3139,48 +2593,25 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           break;
         }
 
-        const handedOver = handedOverPromptHolder.current;
+        const handedOver = notes.peekHandover();
         if (stopReason === 'end_turn' && handedOver) {
-          handedOverPromptHolder.current = null;
+          notes.clearHandover();
           handedOver.adopted = true;
-          const entry = handedOver.entry;
-          entry.timing = 'after_tool';
-          activeTrackingNotes.push(entry);
-          emitApprovalNoteStatus(entry, 'accepted_by_engine');
-          settleEntryAcceptance(
-            entry,
-            permissionDecisionReceipt(
-              { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: 'accepted' },
-              {
-                ok: true,
-                decisionCommitted: true,
-                noteAccepted: true,
-                noteStage: 'accepted_by_engine',
-                noteTiming: 'after_tool',
-                noteId: entry.noteId,
-              },
-            ),
-          );
-          watchTranscriptForNote(entry);
+          notes.acceptHandover(handedOver.entry);
           promptPromise = handedOver.wrappedPromise;
           race = await awaitTurnEnd();
           continue;
         }
 
-        if (stopReason === 'end_turn' && pendingApproveNoteDispatches.size > 0) {
-          for (const pendingEntry of [...pendingApproveNoteDispatches]) {
-            pendingEntry.cancelStartWait?.();
-            pendingApproveNoteDispatches.delete(pendingEntry);
-            postTurnNotes.push(pendingEntry);
-          }
+        if (stopReason === 'end_turn') {
+          notes.flushPendingApproveDispatches();
         }
 
-        if (stopReason === 'end_turn' && postTurnNotes.length > 0 && cardHold === 0) {
+        if (stopReason === 'end_turn' && notes.hasQueuedPostTurnNotes() && cardHold === 0) {
           let dispatchedNextPrompt = false;
-          while (postTurnNotes.length > 0 && cardHold === 0) {
+          while (notes.hasQueuedPostTurnNotes() && cardHold === 0) {
             if (cancellation.signal.aborted) break;
-            const entry = postTurnNotes.shift()!;
-            inFlightPostTurnNote = entry;
+            const entry = notes.takeNextPostTurnNote();
             const timing: PermissionNoteTiming = entry.allow ? 'after_tool' : 'after_rejection';
             entry.timing = timing;
             let immediateErr: Error | null = null;
@@ -3200,72 +2631,19 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
                 timer.unref();
               }),
             ]);
-            if (inFlightPostTurnNote === entry) inFlightPostTurnNote = null;
+            notes.endPostTurnDispatch(entry);
             if (cancellation.signal.aborted) {
-              const cancelMsg = 'The Antigravity turn was stopped before the note was delivered.';
-              if (!entry.terminalEmitted) {
-                entry.terminalEmitted = true;
-                emitApprovalNoteStatus(entry, 'cancelled', { error: cancelMsg, code: 'TURN_CANCELLED' });
-              }
-              settleEntryAcceptance(
-                entry,
-                permissionDecisionReceipt(
-                  { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: 'cancelled' },
-                  {
-                    decisionCommitted: true,
-                    noteStage: 'cancelled',
-                    noteId: entry.noteId,
-                    code: 'TURN_CANCELLED',
-                    error: cancelMsg,
-                  },
-                ),
-              );
+              notes.settlePostTurnCancelled(entry);
               break;
             }
             if (immediateErr) {
-              const errMsg = (immediateErr as Error).message || String(immediateErr);
-              if (!entry.terminalEmitted) {
-                entry.terminalEmitted = true;
-                emitApprovalNoteStatus(entry, 'failed', { error: errMsg, code: 'ACP_NOTE_PROMPT_FAILED' });
-              }
-              settleEntryAcceptance(
-                entry,
-                permissionDecisionReceipt(
-                  { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: 'note_delivery_failed' },
-                  {
-                    decisionCommitted: true,
-                    noteStage: 'failed',
-                    noteId: entry.noteId,
-                    code: 'ACP_NOTE_PROMPT_FAILED',
-                    error: errMsg,
-                  },
-                ),
-              );
+              notes.settlePostTurnFailed(entry, (immediateErr as Error).message || String(immediateErr));
               continue;
             }
-            activeTrackingNotes.push(entry);
-            emitApprovalNoteStatus(entry, 'accepted_by_engine');
-            settleEntryAcceptance(
-              entry,
-              permissionDecisionReceipt(
-                { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: 'accepted' },
-                {
-                  ok: true,
-                  decisionCommitted: true,
-                  noteAccepted: true,
-                  noteStage: 'accepted_by_engine',
-                  noteTiming: timing,
-                  noteId: entry.noteId,
-                },
-              ),
-            );
-            watchTranscriptForNote(entry);
+            notes.acceptPostTurn(entry, timing);
             promptPromise = rawNotePrompt.catch((error: Error) => {
               promptFailure.error = error;
-              if (!cancellation.signal.aborted && !entry.readByModel && !entry.terminalEmitted) {
-                entry.terminalEmitted = true;
-                emitApprovalNoteStatus(entry, 'failed', { error: error.message, code: 'ACP_NOTE_PROMPT_FAILED' });
-              }
+              notes.settleLatePromptFailure(entry, error);
               return null;
             });
             race = await awaitTurnEnd();
@@ -3320,15 +2698,12 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           continue;
         }
 
-        if (stopReason === 'end_turn' && activeTrackingNotes.length > 0) {
-          if (pendingReadByModelChecks.size > 0) {
-            await Promise.allSettled([...pendingReadByModelChecks]);
-          }
-          await markNotesReadByModel({ fromEndTurn: true });
+        if (stopReason === 'end_turn' && notes.hasActiveNotes()) {
+          await notes.settleReadByModelAtEndTurn();
         }
         break;
       }
-      turnLoopActive = false;
+      notes.markTurnLoopActive(false);
 
       // end_turn is a text boundary: close the reply segment now, not after
       // the drain below. A drain can hold the run open for many minutes, and

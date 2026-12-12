@@ -21,11 +21,10 @@ import type {
 } from '@/shared/types.js';
 
 import {
-  AntigravityRuntimeProvider,
-  closeAntigravityAcpSessions,
   listAntigravityApprovalNoteStatuses,
   recordApprovalNoteStatus,
-} from '../list/antigravity/antigravity-runtime.provider.js';
+} from '../list/antigravity/antigravity-approval-note-history.js';
+import { AntigravityRuntimeProvider, closeAntigravityAcpSessions } from '../list/antigravity/antigravity-runtime.provider.js';
 
 process.env.CLOUDCLI_ANTIGRAVITY_ACP = '1';
 const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notes-home-'));
