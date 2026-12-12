@@ -156,3 +156,4 @@ electron/*.tar.gz
 server/**/tests/read-only-roots-fixture-*/
 server/**/tests/file-tree-outside-*/
 server/**/tests/workspace-fixture-*/
+.playwright-cli/
