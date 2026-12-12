@@ -16,6 +16,10 @@ const isTerminalInterruptStage = (stage: PermissionNoteDeliveryStage): boolean =
   stage === 'failed' || stage === 'cancelled';
 
 const MAX_ENTRIES_PER_SESSION = 10;
+/** Sessions held in memory; beyond it the first-seen session is dropped (it re-hydrates on subscribe). */
+const MAX_SESSIONS = 100;
+/** Dismissed note ids kept against replayed events; beyond it the oldest dismissal is forgotten. */
+const MAX_DISMISSED_NOTE_IDS = 200;
 const EMPTY_LIST: ApprovalNoteStatus[] = [];
 
 type Listener = () => void;
@@ -71,6 +75,11 @@ class ApprovalNoteStatusStore {
     }
 
     this.bySession.set(sessionId, next);
+    while (this.bySession.size > MAX_SESSIONS) {
+      const oldest = this.bySession.keys().next().value;
+      if (oldest === undefined) break;
+      this.bySession.delete(oldest);
+    }
     this.notify();
   }
 
@@ -86,6 +95,11 @@ class ApprovalNoteStatusStore {
   dismiss(sessionId: string, noteId: string): void {
     if (!sessionId || !noteId) return;
     this.dismissed.add(noteId);
+    while (this.dismissed.size > MAX_DISMISSED_NOTE_IDS) {
+      const oldest = this.dismissed.values().next().value;
+      if (oldest === undefined) break;
+      this.dismissed.delete(oldest);
+    }
     const current = this.bySession.get(sessionId);
     if (!current) return;
     const next = current.filter((item) => item.noteId !== noteId);
