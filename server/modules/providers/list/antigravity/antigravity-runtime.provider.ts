@@ -45,6 +45,7 @@ import {
   createCompleteMessage,
   createNormalizedMessage,
   generateMessageId,
+  permissionDecisionReceipt,
   readObjectRecord,
   readOptionalString,
   sanitizeLeafDirectoryName,
@@ -2001,38 +2002,33 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
             entry.terminalEmitted = true;
             emitApprovalNoteStatus(entry, stage, { error: errMsg, code });
           }
-          settleEntryAcceptance(entry, {
-            ok: false,
-            requestId: entry.requestId,
-            sessionId: sessionKey,
-            provider: PROVIDER,
-            status: receiptStatus,
-            decisionCommitted: true,
-            noteAccepted: false,
-            noteStage: stage,
-            noteTiming: null,
-            noteId: entry.noteId,
-            code,
-            error: errMsg,
-          });
+          settleEntryAcceptance(
+            entry,
+            permissionDecisionReceipt(
+              { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: receiptStatus },
+              { decisionCommitted: true, noteStage: stage, noteId: entry.noteId, code, error: errMsg },
+            ),
+          );
           return;
         }
         if (cardHold > 0 || handedOverPromptHolder.current !== null) {
           entry.timing = 'after_pending_cards';
           postTurnNotes.push(entry);
           emitApprovalNoteStatus(entry, 'queued_after_cards');
-          settleEntryAcceptance(entry, {
-            ok: true,
-            requestId: entry.requestId,
-            sessionId: sessionKey,
-            provider: PROVIDER,
-            status: 'queued_after_cards',
-            decisionCommitted: true,
-            noteAccepted: true,
-            noteStage: 'queued_after_cards',
-            noteTiming: 'after_pending_cards',
-            noteId: entry.noteId,
-          });
+          settleEntryAcceptance(
+            entry,
+            permissionDecisionReceipt(
+              { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: 'queued_after_cards' },
+              {
+                ok: true,
+                decisionCommitted: true,
+                noteAccepted: true,
+                noteStage: 'queued_after_cards',
+                noteTiming: 'after_pending_cards',
+                noteId: entry.noteId,
+              },
+            ),
+          );
           return;
         }
 
@@ -2057,57 +2053,57 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
                 entry.terminalEmitted = true;
                 emitApprovalNoteStatus(entry, 'cancelled', { error: cancelMsg, code: 'TURN_CANCELLED' });
               }
-              settleEntryAcceptance(entry, {
-                ok: false,
-                requestId: entry.requestId,
-                sessionId: sessionKey,
-                provider: PROVIDER,
-                status: 'cancelled',
-                decisionCommitted: true,
-                noteAccepted: false,
-                noteStage: 'cancelled',
-                noteTiming: null,
-                noteId: entry.noteId,
-                code: 'TURN_CANCELLED',
-                error: cancelMsg,
-              });
+              settleEntryAcceptance(
+                entry,
+                permissionDecisionReceipt(
+                  { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: 'cancelled' },
+                  {
+                    decisionCommitted: true,
+                    noteStage: 'cancelled',
+                    noteId: entry.noteId,
+                    code: 'TURN_CANCELLED',
+                    error: cancelMsg,
+                  },
+                ),
+              );
               return null;
             }
             if (/waiting for a permission or question answer/i.test(errMsg)) {
               entry.timing = 'after_pending_cards';
               postTurnNotes.push(entry);
               emitApprovalNoteStatus(entry, 'queued_after_cards');
-              settleEntryAcceptance(entry, {
-                ok: true,
-                requestId: entry.requestId,
-                sessionId: sessionKey,
-                provider: PROVIDER,
-                status: 'queued_after_cards',
-                decisionCommitted: true,
-                noteAccepted: true,
-                noteStage: 'queued_after_cards',
-                noteTiming: 'after_pending_cards',
-                noteId: entry.noteId,
-              });
+              settleEntryAcceptance(
+                entry,
+                permissionDecisionReceipt(
+                  { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: 'queued_after_cards' },
+                  {
+                    ok: true,
+                    decisionCommitted: true,
+                    noteAccepted: true,
+                    noteStage: 'queued_after_cards',
+                    noteTiming: 'after_pending_cards',
+                    noteId: entry.noteId,
+                  },
+                ),
+              );
             } else {
               if (!entry.terminalEmitted) {
                 entry.terminalEmitted = true;
                 emitApprovalNoteStatus(entry, 'failed', { error: errMsg, code: 'ACP_NOTE_PROMPT_FAILED' });
               }
-              settleEntryAcceptance(entry, {
-                ok: false,
-                requestId: entry.requestId,
-                sessionId: sessionKey,
-                provider: PROVIDER,
-                status: 'note_delivery_failed',
-                decisionCommitted: true,
-                noteAccepted: false,
-                noteStage: 'failed',
-                noteTiming: null,
-                noteId: entry.noteId,
-                code: 'ACP_NOTE_PROMPT_FAILED',
-                error: errMsg,
-              });
+              settleEntryAcceptance(
+                entry,
+                permissionDecisionReceipt(
+                  { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: 'note_delivery_failed' },
+                  {
+                    decisionCommitted: true,
+                    noteStage: 'failed',
+                    noteId: entry.noteId,
+                    code: 'ACP_NOTE_PROMPT_FAILED',
+                    error: errMsg,
+                  },
+                ),
+              );
             }
             return null;
           }
@@ -2146,20 +2142,13 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
             entry.terminalEmitted = true;
             emitApprovalNoteStatus(entry, stage, { error: errMsg, code });
           }
-          settleEntryAcceptance(entry, {
-            ok: false,
-            requestId: entry.requestId,
-            sessionId: sessionKey,
-            provider: PROVIDER,
-            status: receiptStatus,
-            decisionCommitted: true,
-            noteAccepted: false,
-            noteStage: stage,
-            noteTiming: null,
-            noteId: entry.noteId,
-            code,
-            error: errMsg,
-          });
+          settleEntryAcceptance(
+            entry,
+            permissionDecisionReceipt(
+              { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: receiptStatus },
+              { decisionCommitted: true, noteStage: stage, noteId: entry.noteId, code, error: errMsg },
+            ),
+          );
         }
         pendingApproveNoteDispatches.clear();
         postTurnNotes.length = 0;
@@ -2175,20 +2164,13 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
             entry.terminalEmitted = true;
             emitApprovalNoteStatus(entry, stage, { error: danglingMsg, code });
           }
-          settleEntryAcceptance(entry, {
-            ok: false,
-            requestId: entry.requestId,
-            sessionId: sessionKey,
-            provider: PROVIDER,
-            status: receiptStatus,
-            decisionCommitted: true,
-            noteAccepted: false,
-            noteStage: stage,
-            noteTiming: null,
-            noteId: entry.noteId,
-            code,
-            error: danglingMsg,
-          });
+          settleEntryAcceptance(
+            entry,
+            permissionDecisionReceipt(
+              { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: receiptStatus },
+              { decisionCommitted: true, noteStage: stage, noteId: entry.noteId, code, error: danglingMsg },
+            ),
+          );
         }
 
         if (isCancelled) {
@@ -2296,18 +2278,20 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
                   // dispatches it.
                   if (postTurnNotes.includes(entry)) {
                     emitApprovalNoteStatus(entry, 'queued_after_cards');
-                    settleEntryAcceptance(entry, {
-                      ok: true,
-                      requestId,
-                      sessionId: sessionKey,
-                      provider: PROVIDER,
-                      status: 'queued_after_cards',
-                      decisionCommitted: true,
-                      noteAccepted: true,
-                      noteStage: 'queued_after_cards',
-                      noteTiming: entry.timing,
-                      noteId,
-                    });
+                    settleEntryAcceptance(
+                      entry,
+                      permissionDecisionReceipt(
+                        { requestId, sessionId: sessionKey, provider: PROVIDER, status: 'queued_after_cards' },
+                        {
+                          ok: true,
+                          decisionCommitted: true,
+                          noteAccepted: true,
+                          noteStage: 'queued_after_cards',
+                          noteTiming: entry.timing,
+                          noteId,
+                        },
+                      ),
+                    );
                     return;
                   }
                   const errMsg = 'Timed out waiting for Antigravity ACP to confirm note acceptance.';
@@ -2315,20 +2299,19 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
                     entry.terminalEmitted = true;
                     emitApprovalNoteStatus(entry, 'failed', { error: errMsg, code: 'NOTE_ACCEPTANCE_TIMEOUT' });
                   }
-                  settleEntryAcceptance(entry, {
-                    ok: false,
-                    requestId,
-                    sessionId: sessionKey,
-                    provider: PROVIDER,
-                    status: 'note_delivery_failed',
-                    decisionCommitted: true,
-                    noteAccepted: false,
-                    noteStage: 'failed',
-                    noteTiming: null,
-                    noteId,
-                    code: 'NOTE_ACCEPTANCE_TIMEOUT',
-                    error: errMsg,
-                  });
+                  settleEntryAcceptance(
+                    entry,
+                    permissionDecisionReceipt(
+                      { requestId, sessionId: sessionKey, provider: PROVIDER, status: 'note_delivery_failed' },
+                      {
+                        decisionCommitted: true,
+                        noteStage: 'failed',
+                        noteId,
+                        code: 'NOTE_ACCEPTANCE_TIMEOUT',
+                        error: errMsg,
+                      },
+                    ),
+                  );
                 }, APPROVAL_NOTE_ACCEPTANCE_TIMEOUT_MS);
                 acceptanceTimeout.unref();
 
@@ -3151,18 +3134,20 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           entry.timing = 'after_tool';
           activeTrackingNotes.push(entry);
           emitApprovalNoteStatus(entry, 'accepted_by_engine');
-          settleEntryAcceptance(entry, {
-            ok: true,
-            requestId: entry.requestId,
-            sessionId: sessionKey,
-            provider: PROVIDER,
-            status: 'accepted',
-            decisionCommitted: true,
-            noteAccepted: true,
-            noteStage: 'accepted_by_engine',
-            noteTiming: 'after_tool',
-            noteId: entry.noteId,
-          });
+          settleEntryAcceptance(
+            entry,
+            permissionDecisionReceipt(
+              { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: 'accepted' },
+              {
+                ok: true,
+                decisionCommitted: true,
+                noteAccepted: true,
+                noteStage: 'accepted_by_engine',
+                noteTiming: 'after_tool',
+                noteId: entry.noteId,
+              },
+            ),
+          );
           watchTranscriptForNote(entry);
           promptPromise = handedOver.wrappedPromise;
           race = await awaitTurnEnd();
@@ -3209,20 +3194,19 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
                 entry.terminalEmitted = true;
                 emitApprovalNoteStatus(entry, 'cancelled', { error: cancelMsg, code: 'TURN_CANCELLED' });
               }
-              settleEntryAcceptance(entry, {
-                ok: false,
-                requestId: entry.requestId,
-                sessionId: sessionKey,
-                provider: PROVIDER,
-                status: 'cancelled',
-                decisionCommitted: true,
-                noteAccepted: false,
-                noteStage: 'cancelled',
-                noteTiming: null,
-                noteId: entry.noteId,
-                code: 'TURN_CANCELLED',
-                error: cancelMsg,
-              });
+              settleEntryAcceptance(
+                entry,
+                permissionDecisionReceipt(
+                  { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: 'cancelled' },
+                  {
+                    decisionCommitted: true,
+                    noteStage: 'cancelled',
+                    noteId: entry.noteId,
+                    code: 'TURN_CANCELLED',
+                    error: cancelMsg,
+                  },
+                ),
+              );
               break;
             }
             if (immediateErr) {
@@ -3231,36 +3215,37 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
                 entry.terminalEmitted = true;
                 emitApprovalNoteStatus(entry, 'failed', { error: errMsg, code: 'ACP_NOTE_PROMPT_FAILED' });
               }
-              settleEntryAcceptance(entry, {
-                ok: false,
-                requestId: entry.requestId,
-                sessionId: sessionKey,
-                provider: PROVIDER,
-                status: 'note_delivery_failed',
-                decisionCommitted: true,
-                noteAccepted: false,
-                noteStage: 'failed',
-                noteTiming: null,
-                noteId: entry.noteId,
-                code: 'ACP_NOTE_PROMPT_FAILED',
-                error: errMsg,
-              });
+              settleEntryAcceptance(
+                entry,
+                permissionDecisionReceipt(
+                  { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: 'note_delivery_failed' },
+                  {
+                    decisionCommitted: true,
+                    noteStage: 'failed',
+                    noteId: entry.noteId,
+                    code: 'ACP_NOTE_PROMPT_FAILED',
+                    error: errMsg,
+                  },
+                ),
+              );
               continue;
             }
             activeTrackingNotes.push(entry);
             emitApprovalNoteStatus(entry, 'accepted_by_engine');
-            settleEntryAcceptance(entry, {
-              ok: true,
-              requestId: entry.requestId,
-              sessionId: sessionKey,
-              provider: PROVIDER,
-              status: 'accepted',
-              decisionCommitted: true,
-              noteAccepted: true,
-              noteStage: 'accepted_by_engine',
-              noteTiming: timing,
-              noteId: entry.noteId,
-            });
+            settleEntryAcceptance(
+              entry,
+              permissionDecisionReceipt(
+                { requestId: entry.requestId, sessionId: sessionKey, provider: PROVIDER, status: 'accepted' },
+                {
+                  ok: true,
+                  decisionCommitted: true,
+                  noteAccepted: true,
+                  noteStage: 'accepted_by_engine',
+                  noteTiming: timing,
+                  noteId: entry.noteId,
+                },
+              ),
+            );
             watchTranscriptForNote(entry);
             promptPromise = rawNotePrompt.catch((error: Error) => {
               promptFailure.error = error;

@@ -2,7 +2,7 @@ import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
 import type { IProvider } from '@/shared/interfaces.js';
-import { errorMessage } from '@/shared/utils.js';
+import { errorMessage, permissionDecisionReceipt } from '@/shared/utils.js';
 import type {
   ActiveBackgroundTask,
   ApprovalNoteStatus,
@@ -323,34 +323,23 @@ export function createProviderRuntimeService(
       }
 
       if (decision.requireNote || (typeof decision.note === 'string' && decision.note.trim().length > 0)) {
-        return {
-          ok: false,
-          requestId,
-          sessionId: null,
-          provider: null,
-          status: 'not_found',
-          decisionCommitted: false,
-          noteAccepted: false,
-          noteStage: 'failed',
-          noteTiming: null,
-          code: 'APPROVAL_NOT_FOUND',
-          error: 'No active approval request supporting notes was found for this requestId.',
-        };
+        return permissionDecisionReceipt(
+          { requestId, sessionId: null, provider: null, status: 'not_found' },
+          {
+            noteStage: 'failed',
+            code: 'APPROVAL_NOT_FOUND',
+            error: 'No active approval request supporting notes was found for this requestId.',
+          },
+        );
       }
 
-      return {
-        ok: false,
-        requestId,
-        sessionId: null,
-        provider: null,
-        status: 'not_found',
-        decisionCommitted: false,
-        noteAccepted: false,
-        noteStage: 'none',
-        noteTiming: null,
-        code: 'APPROVAL_NOT_FOUND',
-        error: 'No active approval request was found for this requestId.',
-      };
+      return permissionDecisionReceipt(
+        { requestId, sessionId: null, provider: null, status: 'not_found' },
+        {
+          code: 'APPROVAL_NOT_FOUND',
+          error: 'No active approval request was found for this requestId.',
+        },
+      );
     },
 
     getPendingApprovalsForSession(sessionId: string): unknown[] {

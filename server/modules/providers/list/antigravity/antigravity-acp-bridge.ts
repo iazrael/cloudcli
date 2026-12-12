@@ -24,7 +24,7 @@ import type {
   PermissionDecisionReceipt,
   ProviderPermissionDecision,
 } from '@/shared/types.js';
-import { createNormalizedMessage, generateMessageId } from '@/shared/utils.js';
+import { createNormalizedMessage, generateMessageId, permissionDecisionReceipt } from '@/shared/utils.js';
 
 const PENDING_CARD_TTL_MS = 30 * 60 * 1000;
 const RECENTLY_SETTLED_TTL_MS = 5 * 60 * 1000;
@@ -120,19 +120,10 @@ export class AntigravityAcpCardBridge {
     this.pruneRecentlySettled();
     const inFlightSessionId = this.inFlightClaims.get(requestId);
     if (inFlightSessionId !== undefined) {
-      return {
-        ok: false,
-        requestId,
-        sessionId: inFlightSessionId,
-        provider: 'antigravity',
-        status: 'already_resolved',
-        decisionCommitted: false,
-        noteAccepted: false,
-        noteStage: 'none',
-        noteTiming: null,
-        code: 'ALREADY_RESOLVED',
-        error: 'This approval request is already being processed.',
-      };
+      return permissionDecisionReceipt(
+        { requestId, sessionId: inFlightSessionId, provider: 'antigravity', status: 'already_resolved' },
+        { code: 'ALREADY_RESOLVED', error: 'This approval request is already being processed.' },
+      );
     }
 
     const card = this.cards.get(requestId);
@@ -140,83 +131,38 @@ export class AntigravityAcpCardBridge {
       const settled = this.recentlySettled.get(requestId);
       if (!settled) return null;
       if (settled.reason === 'expired') {
-        return {
-          ok: false,
-          requestId,
-          sessionId: settled.sessionId,
-          provider: 'antigravity',
-          status: 'expired',
-          decisionCommitted: false,
-          noteAccepted: false,
-          noteStage: 'none',
-          noteTiming: null,
-          code: 'APPROVAL_EXPIRED',
-          error: 'This approval request has expired.',
-        };
+        return permissionDecisionReceipt(
+          { requestId, sessionId: settled.sessionId, provider: 'antigravity', status: 'expired' },
+          { code: 'APPROVAL_EXPIRED', error: 'This approval request has expired.' },
+        );
       }
-      return {
-        ok: false,
-        requestId,
-        sessionId: settled.sessionId,
-        provider: 'antigravity',
-        status: 'already_resolved',
-        decisionCommitted: false,
-        noteAccepted: false,
-        noteStage: 'none',
-        noteTiming: null,
-        code: 'ALREADY_RESOLVED',
-        error: 'This approval request has already been handled.',
-      };
+      return permissionDecisionReceipt(
+        { requestId, sessionId: settled.sessionId, provider: 'antigravity', status: 'already_resolved' },
+        { code: 'ALREADY_RESOLVED', error: 'This approval request has already been handled.' },
+      );
     }
 
     if (Date.now() >= card.receivedAt.getTime() + this.ttlMs) {
       this.finish(requestId, { allow: false, expired: true });
-      return {
-        ok: false,
-        requestId,
-        sessionId: card.sessionId,
-        provider: 'antigravity',
-        status: 'expired',
-        decisionCommitted: false,
-        noteAccepted: false,
-        noteStage: 'none',
-        noteTiming: null,
-        code: 'APPROVAL_EXPIRED',
-        error: 'This approval request has expired.',
-      };
+      return permissionDecisionReceipt(
+        { requestId, sessionId: card.sessionId, provider: 'antigravity', status: 'expired' },
+        { code: 'APPROVAL_EXPIRED', error: 'This approval request has expired.' },
+      );
     }
 
     const rawNote = typeof decision.note === 'string' ? decision.note : '';
     const trimmedNote = rawNote.trim();
     if (decision.requireNote && trimmedNote.length === 0) {
-      return {
-        ok: false,
-        requestId,
-        sessionId: card.sessionId,
-        provider: 'antigravity',
-        status: 'validation_error',
-        decisionCommitted: false,
-        noteAccepted: false,
-        noteStage: 'none',
-        noteTiming: null,
-        code: 'NOTE_REQUIRED',
-        error: 'A non-empty note is required for this action.',
-      };
+      return permissionDecisionReceipt(
+        { requestId, sessionId: card.sessionId, provider: 'antigravity', status: 'validation_error' },
+        { code: 'NOTE_REQUIRED', error: 'A non-empty note is required for this action.' },
+      );
     }
     if (trimmedNote.length > MAX_APPROVAL_NOTE_LENGTH) {
-      return {
-        ok: false,
-        requestId,
-        sessionId: card.sessionId,
-        provider: 'antigravity',
-        status: 'validation_error',
-        decisionCommitted: false,
-        noteAccepted: false,
-        noteStage: 'none',
-        noteTiming: null,
-        code: 'NOTE_TOO_LONG',
-        error: `Note must be at most ${MAX_APPROVAL_NOTE_LENGTH} characters.`,
-      };
+      return permissionDecisionReceipt(
+        { requestId, sessionId: card.sessionId, provider: 'antigravity', status: 'validation_error' },
+        { code: 'NOTE_TOO_LONG', error: `Note must be at most ${MAX_APPROVAL_NOTE_LENGTH} characters.` },
+      );
     }
 
     if (trimmedNote.length === 0) {
@@ -227,65 +173,39 @@ export class AntigravityAcpCardBridge {
         rememberEntry: decision.rememberEntry,
       });
       if (!settledNow) {
-        return {
-          ok: false,
-          requestId,
-          sessionId: card.sessionId,
-          provider: 'antigravity',
-          status: 'already_resolved',
-          decisionCommitted: false,
-          noteAccepted: false,
-          noteStage: 'none',
-          noteTiming: null,
-          code: 'ALREADY_RESOLVED',
-          error: 'This approval request has already been handled.',
-        };
+        return permissionDecisionReceipt(
+          { requestId, sessionId: card.sessionId, provider: 'antigravity', status: 'already_resolved' },
+          { code: 'ALREADY_RESOLVED', error: 'This approval request has already been handled.' },
+        );
       }
-      return {
-        ok: true,
-        requestId,
-        sessionId: card.sessionId,
-        provider: 'antigravity',
-        status: 'resolved',
-        decisionCommitted: true,
-        noteAccepted: false,
-        noteStage: 'none',
-        noteTiming: null,
-      };
+      return permissionDecisionReceipt(
+        { requestId, sessionId: card.sessionId, provider: 'antigravity', status: 'resolved' },
+        { ok: true, decisionCommitted: true },
+      );
     }
 
     if (!card.settleWithNote) {
-      return {
-        ok: false,
-        requestId,
-        sessionId: card.sessionId,
-        provider: 'antigravity',
-        status: 'unsupported',
-        decisionCommitted: false,
-        noteAccepted: false,
-        noteStage: 'failed',
-        noteTiming: null,
-        code: 'APPROVAL_NOTE_UNSUPPORTED',
-        error: 'This approval card does not support attaching a note.',
-      };
+      return permissionDecisionReceipt(
+        { requestId, sessionId: card.sessionId, provider: 'antigravity', status: 'unsupported' },
+        {
+          noteStage: 'failed',
+          code: 'APPROVAL_NOTE_UNSUPPORTED',
+          error: 'This approval card does not support attaching a note.',
+        },
+      );
     }
 
     if (card.prepareNoteDelivery) {
       const preflight = card.prepareNoteDelivery(decision, trimmedNote);
       if (!preflight.ok) {
-        return {
-          ok: false,
-          requestId,
-          sessionId: card.sessionId,
-          provider: 'antigravity',
-          status: 'note_delivery_failed',
-          decisionCommitted: false,
-          noteAccepted: false,
-          noteStage: 'failed',
-          noteTiming: null,
-          code: preflight.code ?? 'NOTE_DELIVERY_UNAVAILABLE',
-          error: preflight.error,
-        };
+        return permissionDecisionReceipt(
+          { requestId, sessionId: card.sessionId, provider: 'antigravity', status: 'note_delivery_failed' },
+          {
+            noteStage: 'failed',
+            code: preflight.code ?? 'NOTE_DELIVERY_UNAVAILABLE',
+            error: preflight.error,
+          },
+        );
       }
     }
 
@@ -310,19 +230,15 @@ export class AntigravityAcpCardBridge {
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return {
-        ok: false,
-        requestId,
-        sessionId: card.sessionId,
-        provider: 'antigravity',
-        status: 'note_delivery_failed',
-        decisionCommitted: true,
-        noteAccepted: false,
-        noteStage: 'failed',
-        noteTiming: null,
-        code: 'NOTE_DELIVERY_FAILED',
-        error: message,
-      };
+      return permissionDecisionReceipt(
+        { requestId, sessionId: card.sessionId, provider: 'antigravity', status: 'note_delivery_failed' },
+        {
+          decisionCommitted: true,
+          noteStage: 'failed',
+          code: 'NOTE_DELIVERY_FAILED',
+          error: message,
+        },
+      );
     } finally {
       this.inFlightClaims.delete(requestId);
     }

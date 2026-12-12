@@ -21,7 +21,7 @@ import { Transform } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
-import type { CliVersionProbe } from '@/shared/types.js';
+import type { CliVersionProbe, PermissionDecisionReceipt } from '@/shared/types.js';
 
 import type { MessageInputForKind, VolatileMessageId } from '../../shared/protocol/messageKinds.js';
 import { VOLATILE_MESSAGE_ID_PREFIX } from '../../shared/protocol/messageKinds.js';
@@ -1157,6 +1157,46 @@ export function createCompleteMessage(opts: {
     success: exitCode === 0 && !aborted,
     aborted,
   });
+}
+
+// ---------------------------
+//----------------- PERMISSION DECISION RECEIPT UTILITIES ------------
+/** Identity and status fields every receipt construction site spells out; the rest is defaulted. */
+type PermissionDecisionReceiptSeed = Pick<
+  PermissionDecisionReceipt,
+  'requestId' | 'sessionId' | 'provider' | 'status'
+>;
+
+/**
+ * Builds a `PermissionDecisionReceipt` with the constant defaults filled in
+ * (decision not committed, note not accepted, stage `none`, no timing), so a
+ * construction site only spells what makes it different. Used by antigravity's
+ * ACP bridge and runtime provider and by the provider runtime service, which
+ * hand-build the receipt at more than two dozen call sites.
+ */
+export function permissionDecisionReceipt(
+  seed: PermissionDecisionReceiptSeed,
+  detail: Partial<
+    Pick<
+      PermissionDecisionReceipt,
+      'ok' | 'decisionCommitted' | 'noteAccepted' | 'noteStage' | 'noteTiming' | 'noteId' | 'code' | 'error'
+    >
+  > = {},
+): PermissionDecisionReceipt {
+  return {
+    ok: detail.ok ?? false,
+    requestId: seed.requestId,
+    sessionId: seed.sessionId,
+    provider: seed.provider,
+    status: seed.status,
+    decisionCommitted: detail.decisionCommitted ?? false,
+    noteAccepted: detail.noteAccepted ?? false,
+    noteStage: detail.noteStage ?? 'none',
+    noteTiming: detail.noteTiming ?? null,
+    ...(detail.noteId !== undefined ? { noteId: detail.noteId } : {}),
+    ...(detail.code !== undefined ? { code: detail.code } : {}),
+    ...(detail.error !== undefined ? { error: detail.error } : {}),
+  };
 }
 
 // ---------------------------
