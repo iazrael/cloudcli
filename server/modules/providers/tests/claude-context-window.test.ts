@@ -9,32 +9,40 @@ import Database from 'better-sqlite3';
 import { ClaudeSessionsProvider } from '@/modules/providers/list/claude/claude-sessions.provider.js';
 import { CLAUDE_PREDEFINED_MODELS } from '@/modules/providers/list/claude/claude-models.provider.js';
 import { clearClaudeGatewayCache } from '@/modules/providers/list/claude/claude-gateway.js';
-import { queryClaudeSDK } from '@/modules/providers/list/claude/claude-runtime.provider.js';
+import { abortClaudeSDKSession, queryClaudeSDK } from '@/modules/providers/list/claude/claude-runtime.provider.js';
 import { createProviderTokenUsageService } from '@/modules/providers/services/provider-token-usage.service.js';
 import type { NormalizedMessage, ProviderRuntimeContext } from '@/shared/types.js';
 
 /**
- * The context-window total comes from the window the SDK reports for the model
- * that served the turn (`result.modelUsage[model].contextWindow`), not from the
- * server-wide CONTEXT_WINDOW setting, which cannot know which model — or which
- * 200K/1M variant of it — a session runs. CONTEXT_WINDOW stays the fallback for
- * runs that report no window.
+ * The context-window total comes from the effective window the SDK measures
+ * (`getContextUsage()` — the active autocompact window) when available,
+ * falling back to `result.modelUsage[model].contextWindow` when the control
+ * request is unavailable or fails, and finally to local metadata /
+ * `CONTEXT_WINDOW`.
  */
 
 type Emitted = Record<string, unknown>;
+
+type ScriptedOptions = {
+  resumeProviderSessionId?: string | null;
+  getContextUsage?: (options: { detail: 'summary' }) => Promise<unknown>;
+};
 
 /** Drives `queryClaudeSDK` through one scripted SDK stream and returns every message it sent. */
 async function runScripted(
   appSessionId: string,
   stream: Emitted[],
-  resumeProviderSessionId: string | null = null,
+  resumeOrOptions: string | null | ScriptedOptions = null,
 ): Promise<NormalizedMessage[]> {
+  const opts: ScriptedOptions = typeof resumeOrOptions === 'object' && resumeOrOptions !== null
+    ? resumeOrOptions
+    : { resumeProviderSessionId: resumeOrOptions };
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'claude-context-window-'));
   const sent: NormalizedMessage[] = [];
   const writer = { send: (message: NormalizedMessage) => { sent.push(message); }, userId: null };
   const sessions = new ClaudeSessionsProvider({ getLiveRunStartTime: () => null });
   const context: ProviderRuntimeContext = {
-    resolveProviderSessionId: () => resumeProviderSessionId,
+    resolveProviderSessionId: () => opts.resumeProviderSessionId ?? null,
     resolveResumeModel: async () => undefined,
     getProviderModels: async () => CLAUDE_PREDEFINED_MODELS as never,
     normalizeMessage: (raw, sessionId) => sessions.normalizeMessage(raw, sessionId),
@@ -43,7 +51,10 @@ async function runScripted(
       // Drain the held prompt like the CLI would read its stdin.
       void (async () => { for await (const _message of prompt) { /* read */ } })();
       const iterator = (async function* () { yield* stream; })();
-      return Object.assign(iterator, { interrupt: async () => {} }) as never;
+      return Object.assign(iterator, {
+        interrupt: async () => {},
+        ...(opts.getContextUsage ? { getContextUsage: opts.getContextUsage } : {}),
+      }) as never;
     },
   };
 
@@ -389,5 +400,264 @@ test('the history-derived window falls back to the local catalog for a gateway m
         }
       });
     });
+  });
+});
+
+test('getContextUsage autocompact window beats result.modelUsage across live frames, reload, and resume', async () => {
+  await withContextWindowEnv(undefined, async () => {
+    const nativeId = 'native-autocompact-400k';
+    const sent = await runScripted(
+      'app-autocompact-400k',
+      [
+        { type: 'system', subtype: 'init', session_id: nativeId },
+        assistant(nativeId, 'claude-fable-5-2'),
+        // Claude Code 2.1.337+ runs 1M models under a 400k autocompact policy
+        // window: `getContextUsage()` reports 400k while `result.modelUsage`
+        // reports the 1M hard limit.
+        result(nativeId, { 'claude-fable-5-2[1m]': modelUsageEntry(1_000_000, 'claude-fable-5-2') }),
+      ],
+      {
+        getContextUsage: async () => ({ rawMaxTokens: 400_000, maxTokens: 400_000 }),
+      },
+    );
+
+    const totals = tokenBudgets(sent).map((budget) => budget.total);
+    assert.ok(totals.length > 0);
+    assert.equal(totals.at(-1), 400_000);
+    assert.ok(!totals.includes(1_000_000), `expected result.modelUsage 1M never to appear, got ${JSON.stringify(totals)}`);
+
+    const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'claude-context-window-400k-'));
+    const transcriptPath = path.join(tempDirectory, `${nativeId}.jsonl`);
+    try {
+      await writeFile(transcriptPath, `${JSON.stringify({ type: 'assistant', message: { model: 'claude-fable-5-2', usage } })}\n`);
+      const service = createProviderTokenUsageService({
+        getSessionById: () => ({
+          session_id: 'app-autocompact-400k',
+          provider: 'claude',
+          provider_session_id: nativeId,
+          jsonl_path: transcriptPath,
+        }) as never,
+        isProviderSessionSuperseded: () => false,
+      });
+
+      const reloaded = await service.getSessionTokenUsage('app-autocompact-400k');
+      assert.equal(reloaded.total, 400_000);
+    } finally {
+      await rm(tempDirectory, { recursive: true, force: true });
+    }
+
+    const resumed = await runScripted(
+      'app-autocompact-400k',
+      [
+        { type: 'system', subtype: 'init', session_id: nativeId },
+        assistant(nativeId, 'claude-fable-5-2'),
+        result(nativeId, { 'claude-fable-5-2[1m]': modelUsageEntry(1_000_000, 'claude-fable-5-2') }),
+      ],
+      {
+        resumeProviderSessionId: nativeId,
+        getContextUsage: async () => ({ rawMaxTokens: 400_000, maxTokens: 400_000 }),
+      },
+    );
+    assert.deepEqual(tokenBudgets(resumed).map((budget) => budget.total), [400_000]);
+  });
+});
+
+test('a late getContextUsage answer corrects the live budget and blocks result.modelUsage from overwriting it', async () => {
+  await withContextWindowEnv(undefined, async () => {
+    const nativeId = 'native-late-measure';
+    const cwd = await mkdtemp(path.join(os.tmpdir(), 'claude-context-window-late-'));
+    const sent: NormalizedMessage[] = [];
+    const writer = { send: (message: NormalizedMessage) => { sent.push(message); }, userId: null };
+    const sessions = new ClaudeSessionsProvider({ getLiveRunStartTime: () => null });
+
+    let releaseContextUsage!: (value: unknown) => void;
+    const usageDeferred = new Promise<unknown>((resolve) => { releaseContextUsage = resolve; });
+    let releaseResult!: () => void;
+    const resultGate = new Promise<void>((resolve) => { releaseResult = resolve; });
+
+    const context: ProviderRuntimeContext = {
+      resolveProviderSessionId: () => null,
+      resolveResumeModel: async () => undefined,
+      getProviderModels: async () => CLAUDE_PREDEFINED_MODELS as never,
+      normalizeMessage: (raw, sessionId) => sessions.normalizeMessage(raw, sessionId),
+      isProviderInstalled: async () => true,
+      createQuery: ({ prompt }) => {
+        void (async () => { for await (const _message of prompt) { /* read */ } })();
+        const iterator = (async function* () {
+          yield { type: 'system', subtype: 'init', session_id: nativeId };
+          yield assistant(nativeId, 'claude-fable-5-2');
+          await new Promise((resolve) => setImmediate(resolve));
+          releaseContextUsage({ rawMaxTokens: 400_000, maxTokens: 400_000 });
+          await resultGate;
+          yield result(nativeId, { 'claude-fable-5-2[1m]': modelUsageEntry(1_000_000, 'claude-fable-5-2') });
+        })();
+        return Object.assign(iterator, {
+          interrupt: async () => {},
+          getContextUsage: async () => {
+            const answer = await usageDeferred;
+            setImmediate(releaseResult);
+            return answer;
+          },
+        }) as never;
+      },
+    };
+
+    try {
+      await queryClaudeSDK('hello', { sessionId: 'app-late-measure', cwd }, writer as never, context);
+      assert.deepEqual(tokenBudgets(sent).map((budget) => budget.total), [160_000, 400_000]);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+});
+
+test('a failing getContextUsage falls back cleanly to result.modelUsage', async () => {
+  await withContextWindowEnv(undefined, async () => {
+    const nativeId = 'native-measure-fails';
+    const sent = await runScripted(
+      'app-measure-fails',
+      [
+        { type: 'system', subtype: 'init', session_id: nativeId },
+        assistant(nativeId, 'claude-fable-5-2'),
+        result(nativeId, { 'claude-fable-5-2[1m]': modelUsageEntry(1_000_000, 'claude-fable-5-2') }),
+      ],
+      {
+        getContextUsage: async () => { throw new Error('control request unsupported'); },
+      },
+    );
+
+    assert.equal(tokenBudgets(sent).at(-1)!.total, 1_000_000);
+  });
+});
+
+test('a held process keeps 400k across turns and re-measures after setModel', async () => {
+  await withContextWindowEnv(undefined, async () => {
+    const appSessionId = 'app-held-window';
+    const nativeId = 'native-held-window';
+    const cwd = await mkdtemp(path.join(os.tmpdir(), 'claude-context-window-held-'));
+    const sessions = new ClaudeSessionsProvider({ getLiveRunStartTime: () => null });
+
+    let activeModel = 'fable';
+    let contextUsageCalls = 0;
+    const queue: Array<Emitted | null> = [];
+    let wake: (() => void) | null = null;
+    const push = (frame: Emitted | null) => {
+      queue.push(frame);
+      wake?.();
+    };
+    const promptsReceived: unknown[] = [];
+    let promptWaiter: (() => void) | null = null;
+    const waitForPromptCount = (count: number) => new Promise<void>((resolve, reject) => {
+      if (promptsReceived.length >= count) { resolve(); return; }
+      const timer = setTimeout(() => reject(new Error(`Timed out waiting for prompt #${count}`)), 5_000);
+      promptWaiter = () => {
+        if (promptsReceived.length >= count) {
+          clearTimeout(timer);
+          promptWaiter = null;
+          resolve();
+        }
+      };
+    });
+
+    const context: ProviderRuntimeContext = {
+      resolveProviderSessionId: () => null,
+      resolveResumeModel: async () => undefined,
+      getProviderModels: async () => CLAUDE_PREDEFINED_MODELS as never,
+      normalizeMessage: (raw, sessionId) => sessions.normalizeMessage(raw, sessionId),
+      isProviderInstalled: async () => true,
+      createQuery: ({ prompt }) => {
+        void (async () => {
+          for await (const message of prompt) {
+            promptsReceived.push(message);
+            promptWaiter?.();
+          }
+          push(null);
+        })();
+        const iterator = (async function* () {
+          for (;;) {
+            if (queue.length === 0) {
+              await new Promise<void>((resolve) => { wake = resolve; });
+              wake = null;
+              continue;
+            }
+            const next = queue.shift();
+            if (next === null || next === undefined) return;
+            yield next;
+          }
+        })();
+        return Object.assign(iterator, {
+          interrupt: async () => {},
+          setModel: async (model?: string) => {
+            if (model) activeModel = model;
+          },
+          setPermissionMode: async () => {},
+          applyFlagSettings: async () => {},
+          getContextUsage: async () => {
+            contextUsageCalls += 1;
+            const windowSize = activeModel === 'haiku' ? 200_000 : 400_000;
+            return { rawMaxTokens: windowSize, maxTokens: windowSize };
+          },
+        }) as never;
+      },
+    };
+
+    const turn1Sent: NormalizedMessage[] = [];
+    const turn2Sent: NormalizedMessage[] = [];
+    const turn3Sent: NormalizedMessage[] = [];
+
+    try {
+      const turn1 = queryClaudeSDK(
+        'turn 1',
+        { sessionId: appSessionId, cwd, model: 'fable', residentBetweenTurns: true },
+        { send: (message: NormalizedMessage) => { turn1Sent.push(message); }, userId: null } as never,
+        context,
+      );
+      await waitForPromptCount(1);
+      push({ type: 'system', subtype: 'init', session_id: nativeId });
+      await new Promise((resolve) => setImmediate(resolve));
+      push(assistant(nativeId, 'claude-fable-5-2'));
+      push(result(nativeId, { 'claude-fable-5-2[1m]': modelUsageEntry(1_000_000, 'claude-fable-5-2') }));
+      await turn1;
+
+      assert.deepEqual(tokenBudgets(turn1Sent).map((b) => b.total), [400_000]);
+      assert.equal(contextUsageCalls, 1);
+
+      const turn2 = queryClaudeSDK(
+        'turn 2',
+        { sessionId: appSessionId, cwd, model: 'fable', residentBetweenTurns: true },
+        { send: (message: NormalizedMessage) => { turn2Sent.push(message); }, userId: null } as never,
+        context,
+      );
+      await waitForPromptCount(2);
+      push({ type: 'system', subtype: 'init', session_id: nativeId });
+      push(assistant(nativeId, 'claude-fable-5-2'));
+      push(result(nativeId, { 'claude-fable-5-2[1m]': modelUsageEntry(1_000_000, 'claude-fable-5-2') }));
+      await turn2;
+
+      assert.deepEqual(tokenBudgets(turn2Sent).map((b) => b.total), [400_000]);
+      assert.equal(contextUsageCalls, 1);
+
+      const turn3 = queryClaudeSDK(
+        'turn 3',
+        { sessionId: appSessionId, cwd, model: 'haiku', residentBetweenTurns: true },
+        { send: (message: NormalizedMessage) => { turn3Sent.push(message); }, userId: null } as never,
+        context,
+      );
+      await waitForPromptCount(3);
+      push({ type: 'system', subtype: 'init', session_id: nativeId });
+      await new Promise((resolve) => setImmediate(resolve));
+      push(assistant(nativeId, 'claude-haiku-5-5'));
+      push(result(nativeId, {
+        'claude-fable-5-2[1m]': modelUsageEntry(1_000_000, 'claude-fable-5-2'),
+        'claude-haiku-5-5': modelUsageEntry(200_000, 'claude-haiku-5-5'),
+      }));
+      await turn3;
+
+      assert.deepEqual(tokenBudgets(turn3Sent).map((b) => b.total), [200_000]);
+      assert.equal(contextUsageCalls, 2);
+    } finally {
+      await abortClaudeSDKSession(appSessionId);
+      await rm(cwd, { recursive: true, force: true });
+    }
   });
 });

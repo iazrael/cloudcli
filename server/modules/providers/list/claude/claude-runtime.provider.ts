@@ -1070,6 +1070,43 @@ function readReportedContextWindow(sdkMessage: unknown, mainModel: string | null
 }
 
 /**
+ * Bounded probe for the SDK's live effective context window (`getContextUsage`).
+ * Shares an in-flight control request, stops after the first positive answer,
+ * and caps retries so an unsupported or failing CLI costs at most `maxAttempts`
+ * requests per model.
+ */
+function createBoundedContextWindowProbe(
+  readWindow: () => Promise<number | null>,
+  onWindow: (windowSize: number) => void,
+  maxAttempts = 2,
+): () => Promise<void> {
+  let attempts = 0;
+  let inFlight: Promise<void> | null = null;
+  let captured = false;
+
+  return () => {
+    if (inFlight) return inFlight;
+    if (captured || attempts >= maxAttempts) return Promise.resolve();
+    attempts += 1;
+    inFlight = Promise.resolve()
+      .then(readWindow)
+      .then((windowSize) => {
+        if (typeof windowSize === 'number' && Number.isFinite(windowSize) && windowSize > 0) {
+          captured = true;
+          onWindow(Math.round(windowSize));
+        }
+      })
+      .catch(() => {
+        // Control request unavailable or still warming up; retry once or fall back to `result.modelUsage`.
+      })
+      .finally(() => {
+        inFlight = null;
+      });
+    return inFlight;
+  };
+}
+
+/**
  * Builds a context-window budget from an Anthropic-shaped usage payload.
  *
  * `input_tokens + cache_read + cache_creation` is one request's whole prompt,
@@ -1626,6 +1663,7 @@ async function runClaudeProcess(
   let reportedContextWindow = getReportedClaudeContextWindow(providerSessionId) ?? null;
   let mainThreadModel: string | null = null;
   let lastSentTokenBudget: TokenBudget | null = null;
+  let streamLoopEnded = false;
   // Idle-turn detection: a resumed turn that only acknowledges an injected
   // task-notification ("No response requested.") leaves the user's prompt
   // unacted upon. Signals are collected across the stream and evaluated once
@@ -2160,6 +2198,74 @@ async function runClaudeProcess(
       return transcriptWrittenByAnother(transcriptPath, idleTranscriptOffset, ownEntryUuids);
     };
 
+    // Effective context window measured from `getContextUsage({ detail: 'summary' })`.
+    // Claude Code distinguishes the model's hard limit (`result.modelUsage`, e.g. 1M)
+    // from the active autocompact policy window (`rawMaxTokens`, e.g. 400k under
+    // `tengu_glimmering_blanket`, or whatever `CLAUDE_CODE_AUTO_COMPACT_WINDOW` sets).
+    // Once `getContextUsage()` answers, it is authoritative for this model so the
+    // composer reflects the real compaction ceiling and `result.modelUsage` does not
+    // overwrite it; `result.modelUsage` stays the fallback when the probe is unavailable.
+    let measuredContextWindow: number | null = null;
+    let contextWindowGeneration = 0;
+
+    const applyObservedContextWindow = (windowSize: number, sessionIdHint?: string | null) => {
+      const changed = windowSize !== reportedContextWindow;
+      reportedContextWindow = windowSize;
+      const memoryKey = sessionIdHint || capturedSessionId || providerSessionId || '';
+      if (memoryKey) {
+        rememberClaudeContextWindow(memoryKey, windowSize);
+      }
+      const cacheKey = sessionKey();
+      if (changed && cacheKey) {
+        // A history page cached before this update carries the old total.
+        sessionHistoryCache.invalidate(cacheKey);
+      }
+    };
+
+    const publishContextWindowCorrection = (windowSize: number) => {
+      if (streamLoopEnded || supersededInstances.has(queryInstance)) return;
+      const current = getSession(sessionKey());
+      if (!current && abortedInstances.has(queryInstance)) return;
+      if (lastSentTokenBudget && lastSentTokenBudget.total !== windowSize) {
+        lastSentTokenBudget = { ...lastSentTokenBudget, total: windowSize };
+        ws.send(createNormalizedMessage({
+          kind: 'status',
+          text: 'token_budget',
+          tokenBudget: lastSentTokenBudget,
+          sessionId: capturedSessionId || sessionId || null,
+          provider: 'claude',
+        }));
+      }
+    };
+
+    const createProcessContextWindowProbe = () => {
+      const generation = contextWindowGeneration;
+      return createBoundedContextWindowProbe(
+        async () => {
+          const query = queryInstance as unknown as {
+            getContextUsage?: (options: { detail: 'summary' }) => Promise<unknown>;
+          };
+          if (typeof query.getContextUsage !== 'function') return null;
+          const usage = await query.getContextUsage({ detail: 'summary' }) as Record<string, unknown> | null;
+          const total = Number(usage?.rawMaxTokens) || Number(usage?.maxTokens);
+          return Number.isFinite(total) && total > 0 ? total : null;
+        },
+        (windowSize) => {
+          if (generation !== contextWindowGeneration) return;
+          measuredContextWindow = windowSize;
+          applyObservedContextWindow(windowSize);
+          publishContextWindowCorrection(windowSize);
+        },
+      );
+    };
+    let probeContextWindow = createProcessContextWindowProbe();
+    const resetContextWindowProbe = () => {
+      contextWindowGeneration += 1;
+      measuredContextWindow = null;
+      reportedContextWindow = null;
+      probeContextWindow = createProcessContextWindowProbe();
+    };
+
     // Applies a continued turn's model, permission mode and effort to the
     // live process. Measured: each takes effect from the next turn's request.
     const switchProcessFor = async (next: PendingHeldTurn) => {
@@ -2167,6 +2273,7 @@ async function runClaudeProcess(
       if (next.sdkOptions.model !== sdkOptions.model) {
         await queryInstance.setModel(next.sdkOptions.model);
         sdkOptions.model = next.sdkOptions.model;
+        resetContextWindowProbe();
       }
       const nextMode = next.sdkOptions.permissionMode ?? 'default';
       if (nextMode !== (sdkOptions.permissionMode ?? 'default')) {
@@ -2234,6 +2341,7 @@ async function runClaudeProcess(
       sessionSummary = next.options.sessionSummary;
       turnCompleteSent = false;
       assistantBudgetSent = false;
+      lastSentTokenBudget = null;
       turnSawTaskNotification = false;
       turnAssistantText = '';
       turnToolUseCount = 0;
@@ -2357,6 +2465,7 @@ async function runClaudeProcess(
         leaveResidentIdle();
         if (Array.isArray(message.slash_commands)) slashCommands = new Set(message.slash_commands);
         requestSessionTitle();
+        void probeContextWindow();
       }
       // Capture the provider session id from the stream.
       //
@@ -2376,6 +2485,9 @@ async function runClaudeProcess(
         const capturedKey = sessionKey();
         if (capturedKey) {
           addSession(capturedKey, queryInstance, ws, releasePromptStream, turnHooks);
+        }
+        if (measuredContextWindow !== null) {
+          rememberClaudeContextWindow(capturedSessionId, measuredContextWindow);
         }
 
         const replacement =
@@ -2459,17 +2571,15 @@ async function runClaudeProcess(
         mainThreadModel = message.message.model;
       }
 
-      // Only a turn's `result` states the window of the model that served it.
-      const turnContextWindow = readReportedContextWindow(message, mainThreadModel);
-      const contextWindowChanged = Boolean(turnContextWindow) && turnContextWindow !== reportedContextWindow;
+      // Fallback when `getContextUsage()` is unavailable or failed: read the
+      // model's hard window from the turn's `result.modelUsage`. Once
+      // `getContextUsage()` has measured the effective window, keep it so
+      // `result.modelUsage` does not overwrite an active autocompact window.
+      const turnContextWindow = measuredContextWindow === null
+        ? readReportedContextWindow(message, mainThreadModel)
+        : null;
       if (turnContextWindow) {
-        reportedContextWindow = turnContextWindow;
-        rememberClaudeContextWindow(message.session_id || capturedSessionId || '', turnContextWindow);
-        const cacheKey = sessionKey();
-        if (contextWindowChanged && cacheKey) {
-          // A history page cached before this turn ended carries the old total.
-          sessionHistoryCache.invalidate(cacheKey);
-        }
+        applyObservedContextWindow(turnContextWindow, message.session_id);
       }
 
       // Extract and send token budget updates from assistant usage payloads,
@@ -2491,6 +2601,7 @@ async function runClaudeProcess(
       if (tokenBudgetData) {
         if (message.type === 'assistant') {
           assistantBudgetSent = true;
+          void probeContextWindow();
         }
         lastSentTokenBudget = tokenBudgetData;
         ws.send(createNormalizedMessage({ kind: 'status', text: 'token_budget', tokenBudget: tokenBudgetData, sessionId: capturedSessionId || sessionId || null, provider: 'claude' }));
@@ -2770,6 +2881,7 @@ async function runClaudeProcess(
       error
     });
   } finally {
+    streamLoopEnded = true;
     // Always close stdin — otherwise an aborted or failed run leaves the CLI
     // process (and its MCP servers) alive until the server exits.
     if (idleReleaseTimer) {
