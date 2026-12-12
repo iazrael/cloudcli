@@ -1710,6 +1710,7 @@ export class CodexSessionsProvider implements IProviderSessions {
         // id addresses the message; the turn is what an edit cuts at, and
         // only the reader knows which prompt opened one.
         transcriptAnchorId: readNonEmptyString(raw.turnId),
+        answeredQuestions: raw.answeredQuestions,
       })];
     }
 
@@ -1753,6 +1754,7 @@ export class CodexSessionsProvider implements IProviderSessions {
         content,
         images,
         memoryCitations: raw.memoryCitations,
+        asyncQuestions: raw.asyncQuestions,
       })];
     }
 

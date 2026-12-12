@@ -20,7 +20,8 @@ import { useScheduledJobs } from '@/modules/scheduled-jobs';
 import { useProviderCapabilitiesMap } from '@/shared/hooks/useProviderCapabilities';
 import ChatMessagesPane from '@/modules/chat/transcript/ChatMessagesPane';
 import ProviderSelectionEmptyState from '@/modules/chat/transcript/ProviderSelectionEmptyState';
-import type { ChatMessage, ScheduledMessage } from '@/shared/types';
+import { collectAsyncQuestions } from '@/modules/chat/utils/asyncQuestions';
+import type { AsyncQuestion, ChatMessage, ScheduledMessage } from '@/shared/types';
 import { api } from '@/shared/api';
 import ChatComposer from '@/modules/chat/composer/ChatComposer';
 import CommandResultModal from '@/modules/chat/modals/CommandResultModal';
@@ -275,6 +276,8 @@ function ChatInterface({
     pendingSteers,
     handleSteerOutcome,
     steerFromComposer,
+    answerAsyncQuestions,
+    pendingAnswers,
     recallContentToComposer,
     askSideQuestionFromComposer,
 } = useChatComposerState({
@@ -311,6 +314,28 @@ function ChatInterface({
     hasActiveBackgroundTasks,
     isConnected,
   });
+
+  // Mid-turn questions and their answers, derived from the rows themselves so
+  // the cards, the pending bar and the user bubbles always agree with what the
+  // conversation said. In-flight answers come from the composer, keyed by the
+  // steer that carries them.
+  const asyncQuestionState = useMemo(() => collectAsyncQuestions(chatMessages), [chatMessages]);
+  const asyncQuestionAnswers = useMemo(
+    () => new Map([...asyncQuestionState.answers].map(([id, answer]) => [id, answer.answer])),
+    [asyncQuestionState],
+  );
+  const answeringAsyncQuestionIds = useMemo(
+    () => new Set(pendingAnswers.flatMap((entry) => entry.answers.map((answer) => answer.id))),
+    [pendingAnswers],
+  );
+  const openAsyncQuestions = useMemo(() => (
+    asyncQuestionState.asked.filter((question) => !asyncQuestionAnswers.has(question.id))
+  ), [asyncQuestionState, asyncQuestionAnswers]);
+
+  /** Answers one question from its card; the hook batches whichever answers it is given. */
+  const answerOneAsyncQuestion = useCallback((question: AsyncQuestion, answer: string) => {
+    answerAsyncQuestions([{ id: question.id, question: question.title, answer }]);
+  }, [answerAsyncQuestions]);
 
   useQueuedMessageSync({
     activeSessionId: selectedSession?.id || currentSessionId || null,
@@ -596,6 +621,9 @@ function ChatInterface({
             })
             : undefined}
           onForkFromMessage={supportsSessionForking ? handleForkFromMessage : undefined}
+          asyncQuestionAnswers={asyncQuestionAnswers}
+          answeringAsyncQuestionIds={answeringAsyncQuestionIds}
+          onAnswerAsyncQuestion={answerOneAsyncQuestion}
           isLoadingMoreMessages={isLoadingMoreMessages}
           createDiff={createDiff}
           onFileOpen={onFileOpen}
@@ -631,6 +659,9 @@ function ChatInterface({
             );
           }}
           onInsertIntoComposer={(text) => recallContentToComposer(text, currentSessionId || selectedSession?.id || '')}
+          openAsyncQuestions={openAsyncQuestions}
+          answeringAsyncQuestionIds={answeringAsyncQuestionIds}
+          onAnswerAsyncQuestion={answerOneAsyncQuestion}
           activity={sessionActivity}
           isLoading={isProcessing}
           canAbortSession={canAbortSession}

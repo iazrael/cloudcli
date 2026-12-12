@@ -7,6 +7,7 @@ import { Shimmer } from '@/shared/ui/Shimmer';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/shared/ui/Collapsible';
 import type {
+  AsyncQuestion,
   ChatMessage,
   DiffLine,
   Project,
@@ -24,6 +25,7 @@ import { OutputAssets } from '@/modules/chat/transcript/OutputAssets';
 import { Markdown } from '@/modules/chat/transcript/Markdown';
 import { StreamingMarkdown } from '@/modules/chat/transcript/StreamingMarkdown';
 import { MemoryCitations } from '@/modules/chat/transcript/MemoryCitations';
+import { AsyncQuestionCard } from '@/modules/chat/transcript/AsyncQuestionCard';
 import MessageCopyControl from '@/modules/chat/transcript/MessageCopyControl';
 import MessageModelLabel from '@/modules/chat/transcript/MessageModelLabel';
 import MessageSpeakControl from '@/modules/chat/transcript/MessageSpeakControl';
@@ -52,6 +54,12 @@ type MessageComponentProps = {
   /** Why the edit control is disabled right now; shown as its tooltip. */
   editDisabledReason?: string;
   onForkFromMessage?: (message: ChatMessage) => void;
+  /** The answers the transcript records for mid-turn questions, keyed by question id. */
+  asyncQuestionAnswers?: Map<string, string>;
+  /** Question ids whose answer is still on its way; their choices are disabled so a second click cannot double-answer. */
+  answeringAsyncQuestionIds?: ReadonlySet<string>;
+  /** Sends one answer to a mid-turn question into the conversation. */
+  onAnswerAsyncQuestion?: (question: AsyncQuestion, answer: string) => void;
 };
 
 type InteractiveOption = {
@@ -77,7 +85,7 @@ function SideQuestionDismissButton({ label, onDismiss }: { label: string; onDism
   );
 }
 
-const MessageComponent = memo(({ message, prevMessage, turnAnchorMessage, isTurnFinalAssistant = true, createDiff, onFileOpen, showRawParameters, showThinking, isThinkingStreaming, selectedProject, provider, onEditMessage, editDisabledReason, onForkFromMessage }: MessageComponentProps) => {
+const MessageComponent = memo(({ message, prevMessage, turnAnchorMessage, isTurnFinalAssistant = true, createDiff, onFileOpen, showRawParameters, showThinking, isThinkingStreaming, selectedProject, provider, onEditMessage, editDisabledReason, onForkFromMessage, asyncQuestionAnswers, answeringAsyncQuestionIds, onAnswerAsyncQuestion }: MessageComponentProps) => {
   const { t } = useTranslation('chat');
   // Folds (thinking, compaction summary) render as native <details> here so
   // they stay expandable in the statically rendered exported document.
@@ -199,6 +207,22 @@ const MessageComponent = memo(({ message, prevMessage, turnAnchorMessage, isTurn
               <ChatMessageFiles files={message.files} />
             )}
             <OutputAssets content={String(message.content || '')} />
+            {/* What this reply answered, quoted above the answer itself: the
+                envelope the engine reads is never shown, only what was asked
+                and what was picked. */}
+            {message.answeredQuestions && message.answeredQuestions.length > 0 && (
+              <div className="mb-1.5 space-y-1">
+                {message.answeredQuestions.map((answered) => (
+                  <div
+                    key={answered.id}
+                    className="line-clamp-2 border-l-2 border-blue-400/60 pl-2 text-xs text-muted-foreground"
+                    title={answered.question}
+                  >
+                    {answered.question}
+                  </div>
+                ))}
+              </div>
+            )}
             {userCopyContent.trim().length > 0 || (!message.images?.length && !message.files?.length) ? (
               <div className="group max-w-full rounded-2xl rounded-br-md border border-border/60 bg-muted/60 px-3 py-2 text-foreground shadow-sm dark:bg-gray-800/60 sm:px-4">
                 <div dir="auto" className="break-words font-serif text-sm">
@@ -648,6 +672,23 @@ const MessageComponent = memo(({ message, prevMessage, turnAnchorMessage, isTurn
 
             {message.memoryCitations && message.memoryCitations.length > 0 && (
               <MemoryCitations citations={message.memoryCitations} />
+            )}
+
+            {/* Questions this reply asked mid-turn and kept working through.
+                A question the transcript records an answer for shows the pick;
+                an open one offers its suggestions and a free-text answer. */}
+            {message.type === 'assistant' && message.asyncQuestions && message.asyncQuestions.length > 0 && (
+              <div className="mt-2 w-full max-w-xl space-y-2">
+                {message.asyncQuestions.map((question) => (
+                  <AsyncQuestionCard
+                    key={question.id}
+                    question={question}
+                    answer={asyncQuestionAnswers?.get(question.id)}
+                    answering={answeringAsyncQuestionIds?.has(question.id) ?? false}
+                    onAnswer={onAnswerAsyncQuestion ?? (() => {})}
+                  />
+                ))}
+              </div>
             )}
 
             {(shouldShowAssistantCopyControl || (!isGrouped && !message.isThinking)) && (

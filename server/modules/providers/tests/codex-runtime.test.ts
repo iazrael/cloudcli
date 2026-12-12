@@ -192,6 +192,11 @@ async function waitFor<T>(read: () => T | undefined): Promise<T> {
   throw new Error('the expected value never arrived');
 }
 
+/** Resolves once the fake engine has reported the turn started, so the round has a turn to steer into. */
+function messages_turnStarted(server: FakeServer): boolean | undefined {
+  return server.calls.some((call) => call.method === 'turn/start') ? true : undefined;
+}
+
 function runtimeContext(resumed: boolean): ProviderRuntimeContext {
   return {
     resolveProviderSessionId: () => resumed ? THREAD_ID : null,
@@ -381,6 +386,143 @@ test('stopping a running resident round interrupts the turn the engine started',
     process.env.CLOUDCLI_CODEX_RESIDENT = '0';
     closeCodexResidentSessions();
   }
+});
+
+/** A turn that starts and stays in flight, so there is a round to steer into. */
+function replayTurnInFlight(server: FakeServer): void {
+  server.handlers.onNotification?.('turn/started', {
+    threadId: THREAD_ID,
+    turn: { id: TURN_ID, status: 'inProgress' },
+  } as any);
+}
+
+const ANSWER = {
+  id: '["request_user_input_async","call_b8080035a9624fd3ae9f037aa4f946bd",0]',
+  question: '请在网页点「I agree」，完成后告诉我。',
+  answer: '我已在网页确认',
+};
+const ANSWER_ENVELOPE = '<send_user_message_question_reply>\n'
+  + '[{"answer":"我已在网页确认","question":"请在网页点「I agree」，完成后告诉我。",'
+  + '"questionItemId":"[\\"request_user_input_async\\",\\"call_b8080035a9624fd3ae9f037aa4f946bd\\",0]"}]\n'
+  + '</send_user_message_question_reply>';
+const STEER_MESSAGE_ID = '488132f3-a307-4240-a8e2-1e2858d08a6a';
+const steers = (server: FakeServer) => server.calls.filter((call) => call.method === 'turn/steer');
+
+test('steering a running resident round writes into its turn, and the answer comes back as the user\'s row', async (t) => {
+  const server = installFakeAppServer(t, replayTurnInFlight);
+  const messages: any[] = [];
+  process.env.CLOUDCLI_CODEX_RESIDENT = '1';
+  try {
+    const run = codexRuntime.run('hey there', {
+      sessionId: 'resident-steer-session',
+      cwd: process.cwd(),
+    }, { isWebSocketWriter: true, send: (message) => messages.push(message) }, runtimeContext(false));
+
+    await waitFor(() => server.calls.some((call) => call.method === 'thread/queue/add'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    assert.equal(await codexRuntime.steer('resident-steer-session', ANSWER.answer, {
+      messageId: STEER_MESSAGE_ID,
+      answeredQuestions: [ANSWER],
+    }), true);
+    assert.deepEqual(steers(server).at(-1)?.params, {
+      threadId: THREAD_ID,
+      expectedTurnId: TURN_ID,
+      clientUserMessageId: STEER_MESSAGE_ID,
+      input: [{ type: 'text', text: ANSWER_ENVELOPE, text_elements: [] }],
+    });
+    // The turn that asked is the one still working: it is never interrupted.
+    assert.equal(server.calls.some((call) => call.method === 'turn/interrupt'), false);
+
+    // The engine echoes the answer on the turn it is still running. The row
+    // carries the answers, never the envelope the engine was told with.
+    server.handlers.onNotification?.('item/completed', {
+      threadId: THREAD_ID,
+      turnId: TURN_ID,
+      item: {
+        type: 'userMessage',
+        id: '01a2680a-9569-7e40-911a-ac51682dd8f6',
+        clientId: STEER_MESSAGE_ID,
+        content: [{ type: 'text', text: ANSWER_ENVELOPE, text_elements: [] }],
+      },
+    } as any);
+    const echoed = await waitFor(() => messages.find((message) => message.type === 'user'));
+    assert.equal(echoed.message.content, ANSWER.answer);
+    assert.deepEqual(echoed.answeredQuestions, [ANSWER]);
+
+    // An answer list with a bad entry names no question: the text goes as it is.
+    assert.equal(await codexRuntime.steer('resident-steer-session', 'plain text', {
+      messageId: STEER_MESSAGE_ID,
+      answeredQuestions: [{ answer: '' }],
+    }), true);
+    assert.deepEqual(steers(server).at(-1)?.params.input, [{ type: 'text', text: 'plain text', text_elements: [] }]);
+
+    server.handlers.onNotification?.('turn/completed', {
+      threadId: THREAD_ID,
+      turn: { id: TURN_ID, status: 'completed', error: null },
+    } as any);
+    await run;
+
+    // The round is over, so nothing can take the message and the caller is told.
+    assert.equal(await codexRuntime.steer('resident-steer-session', 'too late', {
+      messageId: STEER_MESSAGE_ID,
+    }), false);
+    assert.equal(steers(server).length, 2);
+  } finally {
+    process.env.CLOUDCLI_CODEX_RESIDENT = '0';
+    closeCodexResidentSessions();
+  }
+});
+
+test('steering a round on a short connection writes into the turn it started', async (t) => {
+  const server = installFakeAppServer(t, replayTurnInFlight);
+
+  const run = codexRuntime.run('hey there', {
+    sessionId: 'short-steer-session',
+    cwd: process.cwd(),
+  }, { isWebSocketWriter: true, send: () => {} }, runtimeContext(true));
+  await waitFor(() => messages_turnStarted(server));
+
+  assert.equal(await codexRuntime.steer('short-steer-session', 'a nudge', { messageId: STEER_MESSAGE_ID }), true);
+  assert.deepEqual(steers(server).at(-1)?.params, {
+    threadId: THREAD_ID,
+    expectedTurnId: TURN_ID,
+    clientUserMessageId: STEER_MESSAGE_ID,
+    input: [{ type: 'text', text: 'a nudge', text_elements: [] }],
+  });
+
+  server.handlers.onNotification?.('turn/completed', {
+    threadId: THREAD_ID,
+    turn: { id: TURN_ID, status: 'completed', error: null },
+  } as any);
+  await run;
+});
+
+test('an answer sent as a new turn is spelled for the engine, and reaches the client as the answers', async (t) => {
+  const server = installFakeAppServer(t);
+  const messages: any[] = [];
+
+  await codexRuntime.run(ANSWER.answer, {
+    sessionId: 'app-session-answer',
+    cwd: process.cwd(),
+    answeredQuestions: [ANSWER],
+  }, { isWebSocketWriter: true, send: (message) => messages.push(message) }, runtimeContext(true));
+
+  assert.deepEqual(server.calls.find((call) => call.method === 'turn/start')?.params.input, [
+    { type: 'text', text: ANSWER_ENVELOPE, text_elements: [] },
+  ]);
+  // What the page sent is what the page is told back: the friendly text.
+  assert.ok(!messages.some((message) => JSON.stringify(message).includes('send_user_message_question_reply')));
+
+  // Without a well-formed answer list the message is an ordinary one.
+  await codexRuntime.run('ordinary', {
+    sessionId: 'app-session-answer',
+    cwd: process.cwd(),
+    answeredQuestions: [{ answer: 'orphan' }],
+  }, { isWebSocketWriter: true, send: (message) => messages.push(message) }, runtimeContext(true));
+  assert.deepEqual(server.calls.filter((call) => call.method === 'turn/start').at(-1)?.params.input, [
+    { type: 'text', text: 'ordinary', text_elements: [] },
+  ]);
 });
 
 test('an approval the engine asks for with no round in flight is answered', async (t) => {

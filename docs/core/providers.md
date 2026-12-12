@@ -51,6 +51,8 @@ Codex 的聊天、认证状态里的版本探测和额度读取共用一个启�
 
 **引擎自发的回合走会话通道**：引擎为汇报后台结果自己起的回合不属于用户那一轮，它的事件经 `chatRunRegistry` 的会话通道发出（见 chat.md 的会话通道），由装配层注入的发布入口交给网关编号和投递；运行时自己不向浏览器发包。
 
+**回合中途提问与插话。** `request_user_input_async` 让模型在不结束回合的情况下提问：工具立即返回 `{"accepted":true}`，提问作为 `agentMessage`（`delivery: "async"` + `questions[{title, options}]`）下发，正文是引擎自己拼的「标题 + 选项行」。`codex-thread-items.ts` 的两个读取器（rollout 与 app-server 字段名相同）把问题收进 `agent_message.questions`，id 取官方客户端回信信封里的 `questionItemId`（`JSON.stringify(["request_user_input_async", <消息项 id>, <问题下标>])`）；只在正文与引擎拼法完全一致时剥掉选项行，对不上就保留原文（与官方 TUI 一致：元数据与正文分歧就不再修饰）。用户消息是官方应答信封（`<send_user_message_question_reply>` 包 `[{answer, question, questionItemId}]`，单对象或数组都可）时解析成 `answeredQuestions`、正文换成回答本身；信封不完整或前后有别的文字时按普通文字处理。运行时的 `steer` 用 `turn/steer`（`expectedTurnId` 前置条件）把消息写进在途回合，常驻进程经会话管理器在它自己的连接上调用并校验进程代次，短连接用本轮连接；无在途回合、回合已终态或引擎拒绝都返回 false，消息由网关回退成普通发送。发送（`chat.send` 的 `answeredQuestions` 选项）与插话两个方向都由服务端把答案包成官方信封再交引擎，前端只见到友好文本与结构化答案。
+
 **常驻进程的宿主任务凭证走窄桥接**：常驻进程活过发起它的那一轮，进程环境里的每轮能力令牌会一直有效，所以常驻进程带的是一枚窄桥接凭证（绑定用户、应用会话与进程代次）。桥接凭证本身没有任何任务权限：MCP 把引擎自己的调用身份（`tools/call` 元数据里的 `callId`、`threadId` 与 `x-codex-turn-metadata.turn_id`）交给宿主，宿主只接受它确实观测到的那次引擎调用，并用那一轮的能力执行任务。调用快照包含进程代次、原生线程、回合、调用 id、工具名和参数摘要；JSON 对象键序不影响摘要，数组顺序保留。回调必须命中同一快照，登记幂等按原生调用身份决定，HTTP 或 stdio 请求序号不决定任务身份。重复事件不能改写既有快照，原生事件校验失败只关闭所属会话。旧轮次、别的线程、参数被替换、引擎没报过的调用一律拒绝；启用全局 API Key 时常驻进程不接触该 Key，桥接入口挂在通用 API Key 中间件之前并自行鉴权。任务续接开关关着时，每轮没有能力令牌，引擎调用不会登记；桥接入口先查开关，直接返回 `TASK_CONTINUATIONS_DISABLED`（409），不等待观测。MCP 把宿主错误体里 `error.code` 与说明原样带给模型。
 
 ## Codex 自动标题

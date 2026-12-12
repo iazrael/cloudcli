@@ -4,7 +4,7 @@ import type { RefObject } from 'react';
 import { Virtualizer } from 'virtua';
 import type { VirtualizerHandle } from 'virtua';
 
-import type { ChatMessage, Project, ProjectSession, LLMProvider } from '@/shared/types';
+import type { AsyncQuestion, ChatMessage, Project, ProjectSession, LLMProvider } from '@/shared/types';
 import { getIntrinsicMessageKey } from '@/modules/chat/utils/messageKeys';
 import { isToolGroupItem } from '@/modules/chat/utils/toolGrouping';
 import type { MessageListItem } from '@/modules/chat/utils/toolGrouping';
@@ -64,6 +64,12 @@ type ChatMessagesPaneProps = {
   editDisabledReason?: string;
   /** Present when the provider supports forking the session from a message. */
   onForkFromMessage?: (message: ChatMessage) => void;
+  /** The answers the transcript records for mid-turn questions, keyed by question id. */
+  asyncQuestionAnswers?: Map<string, string>;
+  /** Question ids whose answer is still on its way; their choices are disabled. */
+  answeringAsyncQuestionIds?: ReadonlySet<string>;
+  /** Sends one answer to a mid-turn question into the conversation. */
+  onAnswerAsyncQuestion?: (question: AsyncQuestion, answer: string) => void;
   isLoadingMoreMessages: boolean;
   /** Row a search jump landed on, flashed to orient the reader. */
   highlightedItemIndex: number | null;
@@ -129,6 +135,9 @@ function ChatMessagesPane({
   onEditMessage,
   editDisabledReason,
   onForkFromMessage,
+  asyncQuestionAnswers,
+  answeringAsyncQuestionIds,
+  onAnswerAsyncQuestion,
   isLoadingMoreMessages,
   highlightedItemIndex,
   createDiff,
@@ -317,6 +326,9 @@ function ChatMessagesPane({
             onEditMessage={onEditMessage}
             editDisabledReason={editDisabledReason}
             onForkFromMessage={onForkFromMessage}
+            asyncQuestionAnswers={asyncQuestionAnswers}
+            answeringAsyncQuestionIds={answeringAsyncQuestionIds}
+            onAnswerAsyncQuestion={onAnswerAsyncQuestion}
           />
         )}
       </div>
@@ -336,6 +348,9 @@ function ChatMessagesPane({
     showRawParameters,
     showThinking,
     transcriptItems,
+    asyncQuestionAnswers,
+    answeringAsyncQuestionIds,
+    onAnswerAsyncQuestion,
   ]);
 
   return (

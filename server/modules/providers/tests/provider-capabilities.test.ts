@@ -109,7 +109,9 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
     supportsImages: true,
     supportsFiles: true,
     supportsAbort: true,
-    supportsSteering: false,
+    // The runtime writes into the running turn with `turn/steer`, which is
+    // how the answer to an async question reaches the turn that asked it.
+    supportsSteering: true,
     supportsContextClearing: false,
     supportsSideQuestions: true,
     // `app-server` asks for sandbox escalations as JSON-RPC requests and

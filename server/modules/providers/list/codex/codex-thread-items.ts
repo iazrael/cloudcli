@@ -29,7 +29,7 @@
 
 import { liftMemoryCitations } from '@/modules/providers/shared/memory-citations.js';
 import { toImageAttachments } from '@/shared/image-attachments.js';
-import type { AnyRecord } from '@/shared/types.js';
+import type { AnsweredQuestion, AnyRecord, AsyncQuestion } from '@/shared/types.js';
 import {
   compactProviderPayload,
   readObjectRecord,
@@ -57,8 +57,16 @@ export type CodexItemFileChange = {
  * between a live frame and the row a later history read returns.
  */
 export type CodexThreadItem =
-  | { kind: 'user_message'; id: string; text: string; images?: Array<{ path?: string; data?: string }> }
-  | { kind: 'agent_message'; id: string; text: string }
+  | {
+    kind: 'user_message';
+    id: string;
+    text: string;
+    images?: Array<{ path?: string; data?: string }>;
+    /** Set when the user's text was the reply envelope for async questions; `text` then holds the answers. */
+    answeredQuestions?: AnsweredQuestion[];
+  }
+  /** `questions` is set when Codex delivered the message without ending the turn (`request_user_input_async`). */
+  | { kind: 'agent_message'; id: string; text: string; questions?: AsyncQuestion[] }
   | { kind: 'reasoning'; id: string; text: string }
   | {
     kind: 'command_execution';
@@ -151,6 +159,179 @@ export function readCodexItemText(content: unknown): string {
     })
     .filter(Boolean)
     .join('\n');
+}
+
+//----------------- ASYNC QUESTIONS ------------
+
+/** The tool an async question came from, as Codex's own clients name it inside the question's id. */
+const ASYNC_QUESTION_TOOL = 'request_user_input_async';
+const QUESTION_REPLY_OPEN = '<send_user_message_question_reply>';
+const QUESTION_REPLY_CLOSE = '</send_user_message_question_reply>';
+/** What Codex's own clients keep of model-authored suggestions: no more options, none longer. */
+const MAX_ASYNC_QUESTION_OPTIONS = 32;
+const MAX_ASYNC_QUESTION_OPTION_LENGTH = 512;
+
+/**
+ * Reads the questions of an agent message Codex delivered without ending the
+ * turn.
+ *
+ * `request_user_input_async` returns at once and the turn carries on, so the
+ * message is a question the user can still answer. Its id is spelled the way
+ * Codex's CLI and desktop app spell it in a reply — the tool name, the item
+ * id, and the question's own position — because that is what pairs the answer
+ * with the question back at the engine. A question without a title is dropped,
+ * and the positions of the rest stay the engine's.
+ *
+ * Undefined for every message that is not such a question.
+ */
+function readAsyncQuestions(itemId: string, delivery: unknown, questions: unknown): AsyncQuestion[] | undefined {
+  if (delivery !== 'async' || !Array.isArray(questions)) {
+    return undefined;
+  }
+  const read: AsyncQuestion[] = [];
+  questions.forEach((entry: unknown, index: number) => {
+    const question = readObjectRecord(entry);
+    const title = question?.title;
+    if (typeof title !== 'string' || !title.trim()) {
+      return;
+    }
+    const options = Array.isArray(question?.options) ? question.options : [];
+    read.push({
+      id: JSON.stringify([ASYNC_QUESTION_TOOL, itemId, index]),
+      title,
+      options: options
+        .filter((option: unknown): option is string => typeof option === 'string' && option.trim().length > 0)
+        .slice(0, MAX_ASYNC_QUESTION_OPTIONS)
+        .filter((option) => option.length <= MAX_ASYNC_QUESTION_OPTION_LENGTH),
+    });
+  });
+  return read.length > 0 ? read : undefined;
+}
+
+/**
+ * Takes the suggested answers back out of an async question's visible text.
+ *
+ * The tool appends each question's options to its title as Markdown bullets,
+ * which is right for a terminal and wrong for a page that draws them as
+ * buttons. The bullets are removed only when the text is exactly what the tool
+ * assembles from the questions it reported; anything else is some other
+ * rendering of the message and is left alone.
+ */
+function readAsyncQuestionText(text: string, questions: AsyncQuestion[]): string {
+  const assembled = questions
+    .map((question) => [question.title, ...question.options.map((option) => `- ${option}`)].join('\n'))
+    .join('\n\n');
+  return text.trim() === assembled.trim()
+    ? questions.map((question) => question.title.trim()).join('\n\n')
+    : text;
+}
+
+/**
+ * Reads the reply Codex's own clients send for an async question: the user's
+ * whole message is an envelope around one reply object or an array of them.
+ *
+ * Null for anything else — no envelope, a broken one, text around it, an entry
+ * that is not a reply — which then stays the ordinary user text it looks like.
+ * A reply that names no question cannot be paired with one, so it does not
+ * count either.
+ */
+function readCodexQuestionReply(text: string): AnsweredQuestion[] | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith(QUESTION_REPLY_OPEN) || !trimmed.endsWith(QUESTION_REPLY_CLOSE)) {
+    return null;
+  }
+  let payload: unknown;
+  try {
+    payload = JSON.parse(trimmed.slice(QUESTION_REPLY_OPEN.length, -QUESTION_REPLY_CLOSE.length));
+  } catch {
+    // Not JSON between the tags: not the envelope, whatever else it is.
+    return null;
+  }
+  const entries: unknown[] = Array.isArray(payload) ? payload : [payload];
+  if (entries.length === 0) {
+    return null;
+  }
+  const replies: AnsweredQuestion[] = [];
+  for (const entry of entries) {
+    const record = readObjectRecord(entry);
+    if (typeof record?.questionItemId !== 'string' || !record.questionItemId
+      || typeof record.question !== 'string' || typeof record.answer !== 'string') {
+      return null;
+    }
+    replies.push({ id: record.questionItemId, question: record.question, answer: record.answer });
+  }
+  return replies;
+}
+
+/**
+ * Spells the answers to async questions the way Codex's own clients do, as the
+ * envelope `readCodexQuestionReply` reads back.
+ *
+ * The engine pairs each answer with its question by the id, so the model is
+ * told which question is being answered even though the turn moved on.
+ *
+ * Consumer: the Codex chat runtime (`codex-runtime.provider.ts`), for a
+ * message the user sent as an answer.
+ */
+export function buildCodexQuestionReply(replies: AnsweredQuestion[]): string {
+  const payload = replies.map(({ id, question, answer }) => ({ answer, question, questionItemId: id }));
+  return `${QUESTION_REPLY_OPEN}\n${JSON.stringify(payload)}\n${QUESTION_REPLY_CLOSE}`;
+}
+
+/**
+ * Reads the answers a message carries for async questions, off the options a
+ * client sent along with it.
+ *
+ * The options cross the websocket, so nothing about them is assumed: the
+ * result is a list of well-formed answers or nothing. A list with one bad
+ * entry is dropped whole, because half an answer list would tell the engine
+ * the user answered questions she did not.
+ *
+ * Consumer: the Codex chat runtime (`codex-runtime.provider.ts`), on send and
+ * on steer.
+ */
+export function readCodexAnsweredQuestions(value: unknown): AnsweredQuestion[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    return undefined;
+  }
+  const replies: AnsweredQuestion[] = [];
+  for (const entry of value) {
+    const record = readObjectRecord(entry);
+    if (typeof record?.id !== 'string' || !record.id.trim()
+      || typeof record.question !== 'string'
+      || typeof record.answer !== 'string' || !record.answer.trim()) {
+      return undefined;
+    }
+    replies.push({ id: record.id, question: record.question, answer: record.answer });
+  }
+  return replies;
+}
+
+/** One user message as a thread item, its reply envelope replaced by the answers if it was one. */
+function readUserMessageItem(
+  id: string,
+  text: string,
+  images: Array<{ path?: string; data?: string }> | undefined,
+): CodexThreadItem {
+  const answeredQuestions = readCodexQuestionReply(text);
+  return {
+    kind: 'user_message',
+    id,
+    text: answeredQuestions ? answeredQuestions.map((reply) => reply.answer).join('\n\n') : text,
+    images,
+    ...(answeredQuestions ? { answeredQuestions } : {}),
+  };
+}
+
+/** One agent message as a thread item, its suggested answers lifted out of the text when it is an async question. */
+function readAgentMessageItem(id: string, text: string, delivery: unknown, questions: unknown): CodexThreadItem {
+  const read = readAsyncQuestions(id, delivery, questions);
+  return {
+    kind: 'agent_message',
+    id,
+    text: read ? readAsyncQuestionText(text, read) : text,
+    ...(read ? { questions: read } : {}),
+  };
 }
 
 /**
@@ -386,10 +567,10 @@ export function readCodexRolloutItem(raw: unknown): CodexThreadItem | null {
 
   switch (item.type) {
     case 'UserMessage':
-      return { kind: 'user_message', id, text: readCodexItemText(item.content), images: readUserImages(item) };
+      return readUserMessageItem(id, readCodexItemText(item.content), readUserImages(item));
 
     case 'AgentMessage':
-      return { kind: 'agent_message', id, text: readCodexItemText(item.content) };
+      return readAgentMessageItem(id, readCodexItemText(item.content), item.delivery, item.questions);
 
     case 'Reasoning': {
       const summary = Array.isArray(item.summary_text) ? item.summary_text : [];
@@ -518,10 +699,10 @@ export function readCodexAppServerItem(raw: unknown): CodexThreadItem | null {
 
   switch (item.type) {
     case 'userMessage':
-      return { kind: 'user_message', id, text: readCodexItemText(item.content), images: readUserImages(item) };
+      return readUserMessageItem(id, readCodexItemText(item.content), readUserImages(item));
 
     case 'agentMessage':
-      return { kind: 'agent_message', id, text: typeof item.text === 'string' ? item.text : '' };
+      return readAgentMessageItem(id, typeof item.text === 'string' ? item.text : '', item.delivery, item.questions);
 
     case 'reasoning': {
       const summary = Array.isArray(item.summary) ? item.summary : [];
@@ -728,6 +909,7 @@ export function codexThreadItemToRows(item: CodexThreadItem, timestamp: string):
         timestamp,
         message: { role: 'user', content: item.text },
         ...(item.images ? { images: item.images } : {}),
+        ...(item.answeredQuestions ? { answeredQuestions: item.answeredQuestions } : {}),
       }];
     }
 
@@ -756,6 +938,7 @@ export function codexThreadItemToRows(item: CodexThreadItem, timestamp: string):
         timestamp,
         message: { role: 'assistant', content: cited.text },
         memoryCitations: cited.memoryCitations,
+        ...(item.questions ? { asyncQuestions: item.questions } : {}),
       }];
     }
 

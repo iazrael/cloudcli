@@ -49,13 +49,16 @@ import {
   openCodexResidentSessionAdmission,
   releaseCodexResidentSession,
   releaseCodexResidentSessionResources,
+  steerCodexResidentRound,
   stopCodexResidentRound,
   submitCodexResidentRound,
   type CodexResidentSession,
 } from '@/modules/providers/list/codex/codex-session-manager.js';
 import {
+  buildCodexQuestionReply,
   buildCodexSubagentAgentRow,
   codexThreadItemToRows,
+  readCodexAnsweredQuestions,
   readCodexAppServerItem,
   readCodexCommandLine,
   readCodexSubagentLabel,
@@ -167,6 +170,12 @@ type ActiveCodexSession = {
    */
   /** Ends the round. Resolves once the engine confirmed what it did. */
   stop: () => Promise<unknown>;
+  /**
+   * Delivers one message into the round's running turn. Resolves false when
+   * the round has no turn the engine can take it, so the caller sends the
+   * message the ordinary way.
+   */
+  steer: (command: string, options: { messageId: string; answeredQuestions?: unknown }) => Promise<boolean>;
   /** Set once the server reports the turn; `turn/interrupt` needs it. */
   threadId: string | null;
   turnId: string | null;
@@ -195,6 +204,12 @@ const DETACHED_COMMAND_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const TERMINATE_RETRY_MS = 500;
 /** Terminate attempts before the stop closes the connection instead. */
 const TERMINATE_MAX_ATTEMPTS = 20;
+/**
+ * How long a steer waits for the engine to say it took the message. The answer
+ * comes as soon as the input is in the turn, so a wait this long means the
+ * engine will not answer; the message then goes the ordinary way instead.
+ */
+const STEER_CONFIRMATION_MS = 10_000;
 
 /**
  * One approval Codex is blocked on, waiting for a human.
@@ -1523,12 +1538,63 @@ async function queryCodex(
       return Promise.resolve('interrupted');
     };
 
+    /**
+     * Delivers one message into the round's running turn ("steering").
+     *
+     * The model reads it at its next tool-call boundary and the turn goes on,
+     * which is what the answer to an async question needs: the turn that
+     * asked is still working, and interrupting it would lose that work.
+     *
+     * `turn/steer` names the turn it expects, so a round that ended, or whose
+     * process was replaced, is refused by the engine rather than the message
+     * landing in whatever turn runs by then. False comes back for every such
+     * case, and the gateway then tells the client to send it the ordinary way.
+     * Attachments are not steered: this path spells text only.
+     */
+    const steerRound = async (
+      command: string,
+      options: { messageId: string; answeredQuestions?: unknown },
+    ): Promise<boolean> => {
+      const session = currentSession();
+      const turnId = session?.status === 'running' ? session.turnId : null;
+      if (!turnId || !capturedSessionId) {
+        return false;
+      }
+      const answeredQuestions = readCodexAnsweredQuestions(options.answeredQuestions);
+      const input = toAppServerInput([{
+        text: answeredQuestions ? buildCodexQuestionReply(answeredQuestions) : command,
+      }]);
+      try {
+        if (residentGeneration !== null) {
+          return await steerCodexResidentRound(residentKey, {
+            generation: residentGeneration,
+            input,
+            clientUserMessageId: options.messageId,
+          });
+        }
+        if (!connection) {
+          return false;
+        }
+        await connection.call('turn/steer', {
+          threadId: capturedSessionId,
+          expectedTurnId: turnId,
+          input,
+          clientUserMessageId: options.messageId,
+        }, { timeoutMs: STEER_CONFIRMATION_MS });
+        return true;
+      } catch (error) {
+        console.warn(`[Codex] Steer for session ${residentKey} was not accepted:`, error);
+        return false;
+      }
+    };
+
     const registerSession = (id: string | null) => {
       if (!id) {
         return;
       }
       runSession = {
         stop: stopRound,
+        steer: steerRound,
         threadId: capturedSessionId,
         turnId: null,
         status: 'running',
@@ -1709,7 +1775,11 @@ async function queryCodex(
     // the images from their local asset paths. The CLI requires non-empty
     // prompt text even when images carry the whole message, so an
     // attachment-only turn gets a small text instruction.
-    const promptWithFiles = appendFilesInputTag(command, files);
+    // An answer to an async question is spelled the way Codex's own clients
+    // spell it, so the engine can pair it with the question it answers.
+    const answeredQuestions = readCodexAnsweredQuestions(options.answeredQuestions);
+    const commandForTurn = answeredQuestions ? buildCodexQuestionReply(answeredQuestions) : command;
+    const promptWithFiles = appendFilesInputTag(commandForTurn, files);
     const normalizedImages = normalizeImageDescriptors(images);
     const promptForTurn = !promptWithFiles.trim() && normalizedImages.length > 0
       ? 'Please analyze the attached image(s).'
@@ -1994,6 +2064,23 @@ async function askCodexSideQuestion(
 export const codexRuntime = {
   run: queryCodex,
   abort: abortCodexSession,
+  /**
+   * Delivers a message into the session's running turn; the gateway's
+   * `chat.steer` is the caller. Only a round whose turn the engine has
+   * started can take one, so a round still waiting in the engine's queue
+   * reports false and the message is not lost to the wait.
+   */
+  async steer(
+    sessionId: string,
+    command: string,
+    options: { messageId: string; answeredQuestions?: unknown },
+  ): Promise<boolean> {
+    const session = activeCodexSessions.get(sessionId);
+    if (!session || session.status !== 'running') {
+      return false;
+    }
+    return session.steer(command, options);
+  },
   askSideQuestion: askCodexSideQuestion,
   permissions: {
     /**

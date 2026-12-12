@@ -77,6 +77,10 @@ OpenCode 引擎名称和 Codex 自动标题以「仅元数据」增量（`sessio
 账号配额的形状（`ProviderQuotaData` 等）同样出自协议（`shared/protocol/quota.ts`），
 此前它在前后端共有三份、命名还不一致。
 
+### 回合中途提问的已答状态只从行推导
+
+引擎中途提问（`text` 行的 `asyncQuestions`）与其回答（用户 `text` 行的 `answeredQuestions`）都随协议行走，已答状态由 `collectAsyncQuestions`（`src/modules/chat/utils/asyncQuestions.ts`）从消息列表推导，时间线卡片、composer 待回答条与回答气泡三处共用，不建平行 store 状态；回答在途的禁用态是 composer 本地的 `pendingAnswers`，生命周期跟随插话卡片（见 [chat.md](./chat.md)）。
+
 ### 帧是联合类型，不是字典
 
 WebSocket 进来的帧类型 `ServerEvent` 定义在 `shared/protocol/frames.ts`，是按 `kind` 判别的联合，

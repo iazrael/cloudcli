@@ -94,6 +94,36 @@ export type MemoryCitation = {
 };
 
 /**
+ * One question an engine asked mid-turn without stopping for the answer
+ * (Codex's `request_user_input_async`). The turn keeps running, so the row
+ * stays answerable while it is open; a reply comes back as an `AnsweredQuestion`.
+ */
+export type AsyncQuestion = {
+  /**
+   * The engine's own identity for the question, as its own clients spell it in
+   * a reply (Codex: the JSON text `["request_user_input_async", <item id>, <index>]`).
+   * It is what pairs a question with its answer, on a live stream and on a
+   * later history read alike.
+   */
+  id: string;
+  title: string;
+  /** Suggested answers in display order, the recommended one first. Empty when the engine asked for a free-text answer only. */
+  options: string[];
+};
+
+/**
+ * One question a user turn answers, read off the engine's reply envelope, which
+ * never reaches the client as text: `content` carries the answers themselves.
+ */
+export type AnsweredQuestion = {
+  /** The `AsyncQuestion.id` this answers. */
+  id: string;
+  /** The question as the reply restates it. */
+  question: string;
+  answer: string;
+};
+
+/**
  * A compaction, as the transcript records it.
  *
  * `running` is the status the CLI sends when it starts compacting, `done` the
@@ -585,6 +615,18 @@ export type NormalizedMessage = {
   subagent?: SubagentInfo;
   /** Stored memory the reply drew on, when the provider reports it. */
   memoryCitations?: MemoryCitation[];
+  /**
+   * Assistant `text` rows only: the questions the engine asked mid-turn and
+   * kept working through (Codex's `request_user_input_async`). The client
+   * renders them as an answerable card and sends each answer back as a user
+   * turn carrying `answeredQuestions`.
+   */
+  asyncQuestions?: AsyncQuestion[];
+  /**
+   * User `text` rows only: the questions this turn answers. Set by the
+   * provider when it reads the engine's reply envelope off the user's text.
+   */
+  answeredQuestions?: AnsweredQuestion[];
   toolUseResult?: unknown;
   /**
    * The app session id a `complete` frame settles on. Provider-native ids never

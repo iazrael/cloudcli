@@ -28,6 +28,7 @@ import {
   openCodexResidentSessionAdmission,
   releaseCodexResidentSession,
   stopCodexResidentRound,
+  steerCodexResidentRound,
   submitCodexResidentRound,
 } from '@/modules/providers/list/codex/codex-session-manager.js';
 
@@ -51,6 +52,8 @@ type FakeServer = {
    * counts as busy and refuses the start.
    */
   queueHeld: boolean;
+  /** Whether the fake engine refuses a steer, as it does when the turn named is not the one running. */
+  steerRefused?: boolean;
 };
 
 const notify = (server: FakeServer, method: string, params: unknown): void => {
@@ -130,6 +133,9 @@ function installFakeAppServer(t: any): FakeServer {
             }
           }
           return { deleted: false };
+        }
+        if (method === 'turn/steer' && server.steerRefused) {
+          throw new Error('no active turn matches the one named');
         }
         return {};
       },
@@ -375,6 +381,67 @@ test('stopping a running round interrupts it and stopping a queued round drops t
     assert.equal(await stopCodexResidentRound('app-6'), 'interrupted');
     const interrupt = server.calls.find((call) => call.method === 'turn/interrupt');
     assert.equal(interrupt?.params.turnId, 'turn-2');
+  } finally {
+    closeCodexResidentSessions();
+  }
+});
+
+test('steering names the turn of the running round, and nothing else takes one', async (t) => {
+  const server = installFakeAppServer(t);
+  const answer = { input: [{ type: 'text', text: '<reply>' }], clientUserMessageId: 'steer-1' };
+  const steers = () => server.calls.filter((call) => call.method === 'turn/steer');
+  try {
+    const session = await acquireCodexResidentSession({
+      appSessionId: 'app-steer',
+      nativeThreadId: null,
+      workingDirectory: '/tmp',
+      approvalPolicy: 'never',
+      sandbox: 'workspace-write',
+      sandboxPolicy: { type: 'workspaceWrite', networkAccess: false },
+    });
+
+    // No round, then a round still waiting in the engine's queue: neither has
+    // a turn the engine could take the message.
+    assert.equal(await steerCodexResidentRound('app-steer', answer), false);
+    await submitCodexResidentRound({
+      appSessionId: 'app-steer',
+      input: [{ type: 'text', text: 'hello' }],
+      onEvent: () => {},
+      onRequest: () => undefined,
+    });
+    assert.equal(await steerCodexResidentRound('app-steer', answer), false);
+    assert.equal(steers().length, 0);
+
+    drainQueue(server, 'turn-steer');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.equal(await steerCodexResidentRound('app-steer', { ...answer, clientUserMessageId: 'steer-2' }), true);
+    assert.deepEqual(steers().at(-1)?.params, {
+      threadId: THREAD_ID,
+      expectedTurnId: 'turn-steer',
+      input: [{ type: 'text', text: '<reply>' }],
+      clientUserMessageId: 'steer-2',
+    });
+
+    // The caller met another process than the one running now.
+    assert.equal(await steerCodexResidentRound('app-steer', {
+      ...answer, clientUserMessageId: 'steer-3', generation: session.generation + 1,
+    }), false);
+    assert.equal(await steerCodexResidentRound('app-unknown', answer), false);
+    assert.equal(steers().length, 1);
+
+    // A refusal by the engine is reported, not thrown: the caller then sends
+    // the message the ordinary way.
+    server.steerRefused = true;
+    assert.equal(await steerCodexResidentRound('app-steer', { ...answer, clientUserMessageId: 'steer-4' }), false);
+    assert.equal(steers().length, 2);
+
+    // The turn ended, so the round has nothing left to deliver into.
+    server.steerRefused = false;
+    notify(server, 'turn/completed', { threadId: THREAD_ID, turn: { id: 'turn-steer', status: 'completed' } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(await steerCodexResidentRound('app-steer', { ...answer, clientUserMessageId: 'steer-5' }), false);
+    assert.equal(steers().length, 2);
   } finally {
     closeCodexResidentSessions();
   }

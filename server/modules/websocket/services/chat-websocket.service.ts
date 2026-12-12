@@ -95,7 +95,7 @@ export type ProviderRuntimeGateway = {
   abort(provider: LLMProvider, sessionId: string): Promise<boolean>;
   stopBackgroundTask(provider: LLMProvider, sessionId: string, taskId: string): Promise<boolean>;
   /** 把消息送进在途回合（steering）；false 表示没有能接它的回合。 */
-  steer(provider: LLMProvider, sessionId: string, command: string, options: { messageId: string; images?: unknown; files?: unknown }): Promise<boolean>;
+  steer(provider: LLMProvider, sessionId: string, command: string, options: { messageId: string; images?: unknown; files?: unknown; answeredQuestions?: unknown }): Promise<boolean>;
   /** 旁路问题：由 provider 自身会话的只读 fork 回答；永不 reject，失败走 error outcome。 */
   askSideQuestion(provider: LLMProvider, request: SideQuestionRequest, sink: SideQuestionSink): Promise<SideQuestionOutcome>;
   /** Whether a provider runtime still holds background work for the session after its turn ended. */
@@ -255,6 +255,9 @@ async function handleChatSteer(
       images: attachments.filter(isImageAttachmentDescriptor),
       files: attachments.filter((descriptor) => !isImageAttachmentDescriptor(descriptor)),
       messageId,
+      // Read by the provider alone: it decides what an answer to its engine's
+      // question looks like, or sends the text as any other message.
+      answeredQuestions: clientOptions.answeredQuestions,
     })
     : false;
 

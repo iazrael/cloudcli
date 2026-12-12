@@ -19,6 +19,8 @@ import type {
 } from '@shared/protocol/chatEvents';
 
 import type {
+  AnsweredQuestion,
+  AsyncQuestion,
   BackgroundTaskStatus,
   CompactionInfo,
   LiveTaskStatus,
@@ -71,7 +73,9 @@ export type {
 
 export type {
   ActiveBackgroundTask,
+  AnsweredQuestion,
   ApprovalNoteStatus,
+  AsyncQuestion,
   BackgroundTaskStatus,
   CompactionInfo,
   GatewayEventKind,
@@ -620,6 +624,15 @@ export type ChatMessage = {
    * session's own rows. Absent on every row the session itself owns.
    */
   sideQuestion?: { sideQuestionId: string; sessionId: string; status: string };
+  /**
+   * Assistant rows: questions the engine asked mid-turn and kept working
+   * through (Codex's `request_user_input_async`). Rendered as an answerable
+   * card under the reply; each answer goes back as a user turn carrying
+   * `answeredQuestions`.
+   */
+  asyncQuestions?: AsyncQuestion[];
+  /** User rows: the questions this turn answers, as the provider read them off the reply. */
+  answeredQuestions?: AnsweredQuestion[];
 }
 
 /** The user's locally persisted Claude preferences (default permission mode and allowed/disallowed tool lists, plus project sort order) read from and written back to browser storage. */

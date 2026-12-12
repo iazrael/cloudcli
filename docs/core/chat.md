@@ -228,6 +228,8 @@ flowchart LR
 
 **提问卡的选择在渲染层兜底折叠。** 用户对 `AskUserQuestion` 的选择，服务端只在历史读取时由 `prepareTranscriptMessages` 从结果确认句折进调用的 `input.answers`（见 [providers.md](./providers.md)）；直播回合内结构化记录还没落盘，结果只有确认句，卡片读不到折入的答案会错显成 Skipped。因此 ToolRenderer 渲染提问卡（`contentType: 'question-answer'`）时做同一折叠兜底：结果已附到卡上且 `input.answers` 为空时，按 `toolUseResult.answers` → 结果 JSON → 确认句（`User has answered your questions: "问题"="回答".` / `Your questions have been answered: "问题"="回答".`）的顺序折出答案，按问题文本对齐；引擎写"用户未回答"的结果句不含确认措辞，折不出答案，卡片照常显示 Skipped。折叠只改渲染入参，不动时间线数据。
 
+**Codex 的回合中途提问是卡片而不是正文。** `request_user_input_async` 不结束回合：提问作为 `agentMessage`（`delivery: "async"` + `questions`）下发，正文是引擎自己拼的「标题 + 选项行」。服务端收进 `text` 行的 `asyncQuestions`（id 是官方客户端回信用的 `questionItemId`）、把应答信封解析成用户行的 `answeredQuestions`（正文换成回答本身），实时与历史共用一条路径（见 [providers.md](./providers.md)）。前端 `collectAsyncQuestions` 只从行推导未答/已答，无平行状态：助手行下渲染可点提问卡（点选项即答），输入框上方有 `AsyncQuestionBar` 待回答条，用户行在正文上方引用所答问题。回答发送：回合在跑时经 `chat.steer` 插话进当前回合，`answeredQuestions` 随 options 走、由服务端包成官方信封（信封只在服务端构造，不经 websocket）；回合已结束按 `chat.send` 普通发送，服务端同样包信封。插话被拒（`STEER_UNAVAILABLE`）时前端转排队兜底，排队选项带上答案；回答在途（回显未到）时卡片按钮禁用，状态随插话卡片的生命周期清理。
+
 **已知缺口（不伪造，写在这里）**：在 `tail_append` 降级路径运行中，zcode 的 thinking 行因两路 id 不同（实时是开段事件的 `${id}_reasoning`，落盘是 `(message_id, part_id)`）仍靠 `sessionThinkingRows.ts` 的整段正文相等判重，回合结束切权后整体清零。zcode 的 assistant **正文**不受此影响：两路都发布 `zcode-message:<message_id>` 作为 `providerRowKey`，走身份对账。
 
 **压缩行在转换之后统一折叠。** 各引擎的压缩行（带 `compact`）与摘要行（`isCompactSummary`）见 [providers.md](./providers.md)。

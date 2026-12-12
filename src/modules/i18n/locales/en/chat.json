@@ -658,5 +658,13 @@
       "label": "Send anyway",
       "description": "Send now; this stops the background work"
     }
+  },
+  "asyncQuestion": {
+    "barTitle": "Waiting for your answer",
+    "other": "Other…",
+    "otherPlaceholder": "Type your answer",
+    "send": "Answer",
+    "skip": "Skip",
+    "answered": "Answered"
   }
 }

@@ -108,6 +108,9 @@ function chatMessageToNormalized(
     // its files immediately, before the server-backed copy replaces it.
     images: Array.isArray(msg.images) && msg.images.length > 0 ? msg.images : undefined,
     files: Array.isArray(msg.files) && msg.files.length > 0 ? msg.files : undefined,
+    // The answers an echo of an answer carries, so the question cards read
+    // them off the optimistic row before the engine's echo replaces it.
+    answeredQuestions: msg.answeredQuestions,
   } as NormalizedMessage;
 }
 

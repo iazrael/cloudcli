@@ -16,7 +16,9 @@
 
 import type {
   ActiveBackgroundTask,
+  AnsweredQuestion,
   ApprovalNoteStatus,
+  AsyncQuestion,
   CompactionInfo,
   LLMProvider,
   MemoryCitation,
@@ -60,6 +62,10 @@ export type MessageFieldsByKind = {
     images?: NormalizedMessage['images'];
     files?: NormalizedMessage['files'];
     memoryCitations?: MemoryCitation[];
+    /** Assistant rows: questions the engine asked mid-turn and kept working through. */
+    asyncQuestions?: AsyncQuestion[];
+    /** User rows: the questions this turn answers. */
+    answeredQuestions?: AnsweredQuestion[];
     parentToolUseId?: string;
     commandName?: string;
     commandMessage?: string;

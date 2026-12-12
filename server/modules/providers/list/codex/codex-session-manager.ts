@@ -1284,6 +1284,46 @@ export function stopCodexResidentRound(appSessionId: string): Promise<ResidentSt
   return round.stopping;
 }
 
+/** How long a steer waits for the engine to say it took the input. */
+const STEER_CONFIRMATION_MS = 10_000;
+
+/**
+ * Delivers input into the turn of the session's running round.
+ *
+ * `turn/steer` names the turn it expects, so a round that ended — or whose
+ * turn another process runs now that this one was replaced — is refused by
+ * the engine instead of the input landing in whatever turn happens to run.
+ * False comes back for every round with no turn to deliver into, and the
+ * caller then sends the input the ordinary way.
+ *
+ * Consumer: `codex-runtime.provider.ts`, for the runtime's `steer`.
+ */
+export async function steerCodexResidentRound(
+  appSessionId: string,
+  options: { generation?: number; input: AnyRecord[]; clientUserMessageId: string },
+): Promise<boolean> {
+  const session = residentSessions.get(appSessionId);
+  const round = session?.round;
+  if (!session || session.disposed || !round?.turnId || round.stopping || round.terminalSeen) {
+    return false;
+  }
+  if (options.generation !== undefined && session.generation !== options.generation) {
+    return false;
+  }
+  try {
+    await session.connection.call('turn/steer', {
+      threadId: session.threadId,
+      expectedTurnId: round.turnId,
+      input: options.input,
+      clientUserMessageId: options.clientUserMessageId,
+    }, { timeoutMs: STEER_CONFIRMATION_MS });
+    return true;
+  } catch (error) {
+    console.warn(`[Codex] Steer for ${appSessionId} was not accepted:`, error);
+    return false;
+  }
+}
+
 /** Only the captured round may be failed by its own stop timeout. */
 function forceUnknownStop(session: ResidentSession, round: ResidentRound, error: unknown, cause: 'stop' | 'interrupt'): void {
   if (session.disposed || session.round !== round || round.terminalSeen) return;

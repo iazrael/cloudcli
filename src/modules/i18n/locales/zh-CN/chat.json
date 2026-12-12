@@ -667,5 +667,13 @@
       "label": "仍然发送",
       "description": "立即发送，并停止后台任务"
     }
+  },
+  "asyncQuestion": {
+    "barTitle": "等你回答",
+    "other": "其他…",
+    "otherPlaceholder": "输入你的回答",
+    "send": "回答",
+    "skip": "跳过",
+    "answered": "已回答"
   }
 }

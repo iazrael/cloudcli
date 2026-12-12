@@ -146,8 +146,14 @@ export interface IProviderRuntime {
    * #1760): the model reads it at its next tool-call boundary without the
    * turn stopping. Resolves false when there is no live run that can take
    * it — the caller sends the message the ordinary way instead.
+   *
+   * `answeredQuestions` marks the message as the answer to questions the
+   * engine asked mid-turn (`AsyncQuestion` on an assistant row): an array of
+   * `{ id, question, answer }` as the client sent it, unchecked here. A
+   * runtime that knows the spelling spells it for its engine; the others
+   * send the text alone.
    */
-  steer?(sessionId: string, command: string, options: { messageId: string; images?: unknown; files?: unknown }): Promise<boolean>;
+  steer?(sessionId: string, command: string, options: { messageId: string; images?: unknown; files?: unknown; answeredQuestions?: unknown }): Promise<boolean>;
   /**
    * Answers a side question on a read-only fork of the provider's own
    * session (upstream #1673): never rejects, all failures come back as

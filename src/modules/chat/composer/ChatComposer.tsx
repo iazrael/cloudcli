@@ -17,7 +17,7 @@ import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
 import type { QueuedDraft } from '@/modules/chat/hooks/useChatComposerState';
 import type { LLMProvider, SessionActivity, ScheduledJob, ScheduledMessage } from '@/shared/types';
 import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
-import type { BackgroundSendChoice, BackgroundSendPrompt, PendingPermissionRequest, PendingSteer, PermissionMode } from '@/shared/types';
+import type { AsyncQuestion, BackgroundSendChoice, BackgroundSendPrompt, PendingPermissionRequest, PendingSteer, PermissionMode } from '@/shared/types';
 import type { ComposerAttachmentBlock, ComposerAttachmentItem, ComposerAttachmentQueue } from '@/shared/types';
 import type { ProviderModelOption } from '@/shared/types';
 import {
@@ -41,6 +41,8 @@ import { useApprovalNoteStatuses } from '@/modules/chat/utils/approvalNoteStatus
 import TokenUsageSummary from '@/modules/chat/composer/TokenUsageSummary';
 import QueuedMessageCard from '@/modules/chat/composer/QueuedMessageCard';
 import SteeredMessageCard from '@/modules/chat/composer/SteeredMessageCard';
+import { AsyncQuestionBar } from '@/modules/chat/composer/AsyncQuestionBar';
+import type { OpenAsyncQuestion } from '@/modules/chat/utils/asyncQuestions';
 import { ScheduleMessagePopover } from '@/modules/chat/composer/ScheduleMessagePopover';
 import { ScheduledMessageList } from '@/modules/chat/composer/ScheduledMessageList';
 import BackgroundTaskIndicator from '@/modules/chat/composer/BackgroundTaskIndicator';
@@ -195,6 +197,12 @@ type ChatComposerProps = {
   sideQuestionSessionId?: string | null;
   /** Messages sent into the running turn that the agent has not read yet, each shown as a card above the composer until its echo lands in the transcript. */
   pendingSteers?: PendingSteer[];
+  /** Mid-turn questions nobody has answered yet, oldest first; shown as a bar above the composer while the stream scrolls their cards away. */
+  openAsyncQuestions?: OpenAsyncQuestion[];
+  /** Question ids whose answer is still on its way; their choices are disabled. */
+  answeringAsyncQuestionIds?: ReadonlySet<string>;
+  /** Sends one answer to a mid-turn question into the conversation. */
+  onAnswerAsyncQuestion?: (question: AsyncQuestion, answer: string) => void;
 }
 
 /**
@@ -209,6 +217,8 @@ const SHOW_SCHEDULE_TRIGGER = true;
 // A stable empty default, so a composer with no steered messages (every
 // caller but the chat tab) does not get a new array each render.
 const NO_PENDING_STEERS: PendingSteer[] = [];
+// Same, for the composer's pending-question bar.
+const NO_OPEN_ASYNC_QUESTIONS: OpenAsyncQuestion[] = [];
 
 function ChatComposer({
   pendingPermissionRequests,
@@ -301,6 +311,9 @@ function ChatComposer({
   onResolveBackgroundSendPrompt,
   supportsSteering = false,
   pendingSteers = NO_PENDING_STEERS,
+  openAsyncQuestions = NO_OPEN_ASYNC_QUESTIONS,
+  answeringAsyncQuestionIds,
+  onAnswerAsyncQuestion,
   onSteerFromComposer,
   supportsSideQuestions = false,
   onAskSideQuestion,
@@ -483,6 +496,14 @@ function ChatComposer({
       {pendingSteers.map((steer) => (
         <SteeredMessageCard key={steer.messageId} steer={steer} providerLabel={providerLabel} />
       ))}
+
+      {openAsyncQuestions.length > 0 && (
+        <AsyncQuestionBar
+          questions={openAsyncQuestions}
+          answeringIds={answeringAsyncQuestionIds}
+          onAnswer={onAnswerAsyncQuestion}
+        />
+      )}
 
       {queuedDraft && (
         <QueuedMessageCard

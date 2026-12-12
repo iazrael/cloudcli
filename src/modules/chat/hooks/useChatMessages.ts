@@ -458,6 +458,7 @@ function convertRow(
               timestamp: msg.timestamp,
               images,
               files,
+              answeredQuestions: msg.answeredQuestions,
               ...sharedMetadata,
             });
           }
@@ -470,6 +471,7 @@ function convertRow(
             images,
             memoryCitations: msg.memoryCitations,
             model: msg.model,
+            asyncQuestions: msg.asyncQuestions,
             ...sharedMetadata,
           });
         }

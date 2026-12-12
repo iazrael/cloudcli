@@ -519,5 +519,13 @@
     "dismiss": "拒絕",
     "alwaysAllow": "一律允許",
     "alwaysAllowCovers": "「一律允許」適用於"
+  },
+  "asyncQuestion": {
+    "barTitle": "等你回答",
+    "other": "其他…",
+    "otherPlaceholder": "輸入你的回答",
+    "send": "回答",
+    "skip": "跳過",
+    "answered": "已回答"
   }
 }

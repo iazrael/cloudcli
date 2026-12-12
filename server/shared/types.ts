@@ -75,7 +75,9 @@ import type {
 } from '../../shared/protocol/quota.js';
 import type {
   ActiveBackgroundTask,
+  AnsweredQuestion,
   ApprovalNoteStatus,
+  AsyncQuestion,
   BackgroundTaskSummary,
   CompactionInfo,
   GatewayEventKind,
@@ -105,7 +107,9 @@ import type {
 
 export type {
   ActiveBackgroundTask,
+  AnsweredQuestion,
   ApprovalNoteStatus,
+  AsyncQuestion,
   BackgroundTaskSummary,
   CompactionInfo,
   GatewayEventKind,

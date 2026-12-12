@@ -1,0 +1,94 @@
+# Codex 异步提问卡
+
+> 状态：实施中 · 基准：3e9259f9 / 2026-12-12
+> 分支：`feat/codex-async-question`
+> 目标：Codex 在回合中途提问时，页面显示可点的提问卡；点选项即答，回答插话进当前回合，不打断模型正在做的事。
+
+## 为什么要改
+
+真实会话 `38d203ea-0ce0-4544-a94f-690e11c0a422`（2026-12-12）：模型调用 `request_user_input_async`，让用户去网页点「I agree」后告知它，选项是「我已在网页确认」。页面把它当普通正文渲染，选项成了一颗 markdown 圆点；用户只能手动打字回答，而回合进行中发消息会中断当前回合——记录里原回合被 `turn_aborted (interrupted)`，2 秒后才开新回合。这个工具的设计本意是「边问边干」，中断正好相反。
+
+## 引擎的真实语义
+
+以下从本机 `codex-cli 0.171.0` 导出的协议绑定和源码标签 `rust-v0.171.0` 核实：
+
+- `request_user_input_async` 的参数是 `questions: [{ title, options? }]`。工具立刻返回 `{"accepted":true}`，回合继续。
+- 提问作为一个 `agentMessage` 线程项下发，带 `delivery: "async"` 和 `questions`。`text` 是各问题的 `标题 + "\n- 选项"`，多个问题之间空一行。实时通知和历史记录（rollout）字段名相同。
+- 官方客户端的应答是一条用户消息：`<send_user_message_question_reply>` 包住 `[{ answer, question, questionItemId }]`，插话进当前回合。`questionItemId` 是 `JSON.stringify(["request_user_input_async", <消息项 id>, <问题下标>])`。界面上显示为「`> 标题` + 空行 + 回答」。
+- 官方 TUI 的交互区在输入框上方：选项单选、首个为推荐项、始终可自由输入；到达时不抢焦点；回合结束时清掉未答提问。
+- 上游 claudecodeui（v1.37.13）没有实现。
+
+## 方案
+
+### 一、线程项带上提问，正文去掉选项行
+
+`codex-thread-items.ts` 的两个读取器（rollout 与 app-server）遇到 `delivery === "async"` 且 `questions` 非空的智能体消息时，把问题收进 `agent_message.questions`。正文里的选项行是引擎自己拼的，按同样的拼法反推：只有正文与「标题 + 选项行」完全吻合时才去掉选项行，对不上就保留原文（与官方 TUI「元数据与正文不一致就不再修饰」一致）。
+
+用户消息若是应答信封，解析成 `user_message.answeredQuestions`，正文换成回答本身。信封不完整（缺字段、JSON 坏、前后有多余文字）时按普通文字处理，不解析。
+
+信封只在服务端构造：前端的回答动作发的是「友好文本 + 结构化 `answeredQuestions` 选项」，Codex 运行时在发送与插话两个方向上都把答案包成信封再交给引擎。这样信封不经过 websocket，前端的乐观回显、插话卡片、排队草稿这些直接显示原文的地方不会漏出引擎格式；服务端再把它翻译回去（正文换回答、字段带上答案）。
+
+`codex-sessions.provider.ts` 的 `normalizeHistoryEntry` 把这两个字段带到 `text` 行上；实时与历史共用这一处，两条路径不会漂移。
+
+### 二、线协议
+
+`shared/protocol/chatEvents.ts` 增加 `AsyncQuestion`、`AnsweredQuestion` 两个类型和两个可选字段，都只出现在 `text` 行：
+
+- 助手行 `asyncQuestions`：`[{ id, title, options }]`，`id` 就是 `questionItemId`。
+- 用户行 `answeredQuestions`：`[{ id, question, answer }]`。
+
+`messageKinds.ts` 的 `text` 字段集和 `normalized-message-contract.ts` 的字段白名单同步登记。前端只看字段，不按引擎名分支。
+
+### 三、Codex 插话
+
+`codexRuntime` 补上 `steer`：活动回合的 `turnId` 存在且状态为 `running` 时调用 `turn/steer`（`expectedTurnId` 作前置条件），否则返回 `false`。常驻进程经会话管理器在它自己的连接上调用，并校验进程代次；短连接直接用本轮的连接。确认等待 10 秒：引擎收下输入就应答，超时按拒绝处理，消息改走普通发送。
+
+WebSocket 侧 `chat.steer`、`chat_steer_accepted`、`STEER_UNAVAILABLE` 及前端的回退都是现成的，不改；网关把客户端的 `answeredQuestions` 选项原样带给运行时。`supportsSteering` 由「运行时有没有 `steer`」推导，Codex 的发送菜单因此多出「插话」项，能力基线测试随之更新。
+
+### 四、前端
+
+展示形态（已与产品确认）：时间线卡片 + 输入框上方待回答条。信封不出现在前端任何位置：卡片和待回答条发的是结构化回答（`AsyncQuestion` 的 id + 回答文本），由服务端包成引擎信封。
+
+- **时间线卡片**（`AsyncQuestionCard`）：助手正文照常渲染，下面跟一张提问卡，每个问题一行选项按钮，点选项即答；「其他…」展开行内输入。回合在跑时走 `chat.steer`，回合已结束走普通发送（`chat.send` 的 `answeredQuestions` 选项）。回答后卡片显示所选，不再出现按钮。
+- **待回答条**（`AsyncQuestionBar`）：有未答提问时显示在输入框上方，全部未答问题各占一张紧凑卡。回合不停出新内容会把卡片顶出视口，这一条保证随时能答。可跳过——只在本条里隐藏（本地 state），转录卡上还在。
+- **回答气泡**：带 `answeredQuestions` 的用户行在正文上方逐条引用所答问题（两行截断），正文就是回答本身。
+- **已答状态**：`collectAsyncQuestions` 从时间线行推导——助手行的 `asyncQuestions` 是提问、用户行的 `answeredQuestions` 是回答，卡片、待回答条、气泡三处共用这一个推导，不设平行状态（frontend.md 的规则）。回答在途时（插话已接走、回显未到）按钮禁用，状态由 composer 的 `pendingAnswers` 跟随插话卡片的生命周期清理。
+
+不做 30 秒自动跳过：真实场景里用户离开两分半才回来，计时跳过会误伤。
+
+## 改动范围
+
+| 文件 | 改什么 |
+| --- | --- |
+| `shared/protocol/chatEvents.ts`、`messageKinds.ts` | `AsyncQuestion`、`AnsweredQuestion` 类型；`text` 行的两个字段 |
+| `server/shared/normalized-message-contract.ts` | 字段白名单登记 |
+| `server/modules/providers/list/codex/codex-thread-items.ts` | 两个读取器收 `questions`；应答信封解析；行与消息上带字段 |
+| `server/modules/providers/list/codex/codex-sessions.provider.ts` | `normalizeHistoryEntry` 透传两个字段 |
+| `server/modules/providers/list/codex/codex-runtime.provider.ts`、`codex-session-manager.ts` | `steer`；常驻回合的插话调用 |
+| `src/shared/types.ts`、`src/shared/utils.ts` | 类型再导出；应答信封的构造 |
+| `src/modules/chat/transcript/`、`src/modules/chat/composer/`、`src/modules/chat/hooks/` | 提问卡、待回答条、回答气泡、回答动作 |
+| `src/modules/chat/locales/*/chat.json` | 文案 |
+| `docs/core/chat.md`、`docs/core/providers.md` | 同步协议与能力 |
+
+## 验证
+
+1. 线程项：同一提问在 rollout 与 app-server 两种读法下得到相同的行；正文去掉选项行；正文与元数据不吻合时保留原文。
+2. 应答信封：完整信封解析成 `answeredQuestions`；单对象与数组两种写法；坏信封按普通文字处理。
+3. 线协议：两个字段通过出站契约，不被剥掉。
+4. 插话：活动回合调用 `turn/steer` 并带 `expectedTurnId`；无活动回合返回 `false`；进程代次不符时拒绝。能力基线更新。
+5. 前端：卡片三态（待答、已答、回答中）、待回答条的显示与跳过、回答气泡的引用显示、`STEER_UNAVAILABLE` 回退为普通发送。
+6. 开发端口上用真实 Codex 会话走一遍「提问 → 点选项 → 回合不中断 → 卡片显示已答」，截图目视检查；回合结束后再答一次，确认按新回合发送且模型正常读到。
+
+## 风险与回滚
+
+- **插话是新接入的调用**。回合刚结束时 `turn/steer` 会被拒，靠现有的 `STEER_UNAVAILABLE` 回退兜底。模型在下一次工具调用边界才读到回答，不是即时。
+- **能力面扩大**：Codex 的发送菜单多出「插话」项，影响面比提问卡大，需要一并验收。
+- **信封格式必须完全一致**，否则 Codex 当普通文字处理，卡片也关联不上回答。
+- **回合结束后回答**走新回合：信封在非插话回合里的解析行为尚未在源码中核实，以第 6 项实测为准；不行就退回官方兜底格式「`> 标题` + 回答」。
+- **回滚**：改动集中在 Codex 模块、协议的两个可选字段和一处前端渲染，revert 一个提交即可；老字段不受影响。
+
+## 进度与缺口
+
+- 服务端（协议字段、线程项读写、信封解析与包装、`turn/steer`）与前端（卡片、待回答条、回答气泡、回答动作、i18n）已实现；服务端全量测试 2854 通过，新增用例见「验证」。
+- 待做：前端全量测试与 lint 结果确认、真实会话端到端截图验收、docs/core 三篇的同步（进行中）。
+- 不在本次范围：`send_message_to_user_async`（同样 `delivery: "async"` 但无选项）的高亮；提问到达时的推送通知。

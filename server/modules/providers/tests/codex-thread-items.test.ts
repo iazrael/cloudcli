@@ -19,11 +19,14 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  buildCodexQuestionReply,
   codexThreadItemToRows,
+  readCodexAnsweredQuestions,
   readCodexAppServerItem,
   readCodexRolloutItem,
 } from '@/modules/providers/list/codex/codex-thread-items.js';
 import { CodexSessionsProvider } from '@/modules/providers/list/codex/codex-sessions.provider.js';
+import { enforceNormalizedMessageContract } from '@/shared/normalized-message-contract.js';
 
 const TIMESTAMP = '2026-09-21T16:35:41.044Z';
 
@@ -331,4 +334,227 @@ test('viewing an image reads the same live and from history, as a Read of that f
   assert.deepEqual(JSON.parse(use.toolInput), { file_path: '/work/temp/%E5%9B%BE.png' });
   assert.equal(result.type, 'tool_result');
   assert.equal(result.toolCallId, 'exec-5');
+});
+
+//----------------- ASYNC QUESTIONS ------------
+
+/** From a real session (2026-12-12): the tool asked the user to confirm on a web page and carried on. */
+const ASYNC_QUESTION_ITEM_ID = 'call_b8080035a9624fd3ae9f037aa4f946bd';
+const ASYNC_QUESTION_TITLE = 'Flow 首次上传开场分镜时，要求确认你有权使用该图片并同意 Google 的使用政策。'
+  + '请在专用 Chrome 的 Flow 标签页点「I agree」，完成后告诉我，我会继续生成和裁剪。';
+const ASYNC_QUESTION = { title: ASYNC_QUESTION_TITLE, options: ['我已在网页确认'] };
+/** What the tool assembles for the transcript: each title followed by its options as bullets. */
+const ASYNC_QUESTION_VISIBLE_TEXT = `${ASYNC_QUESTION_TITLE}\n- 我已在网页确认`;
+const ASYNC_QUESTION_ID = JSON.stringify(['request_user_input_async', ASYNC_QUESTION_ITEM_ID, 0]);
+
+/** The rollout entry the engine wrote for the question. */
+const ASYNC_QUESTION_ROLLOUT = {
+  type: 'AgentMessage',
+  id: ASYNC_QUESTION_ITEM_ID,
+  content: [{ type: 'Text', text: ASYNC_QUESTION_VISIBLE_TEXT }],
+  phase: 'final_answer',
+  delivery: 'async',
+  questions: [ASYNC_QUESTION],
+};
+
+/**
+ * The same item as `item/completed` carries it. Not captured off a live run:
+ * the field names are the ones the protocol bindings of codex-cli 0.171.0
+ * declare for `agentMessage` (`codex app-server generate-ts --experimental`),
+ * which spell `delivery` and `questions` exactly as the rollout does and give
+ * the message one `text`.
+ */
+const ASYNC_QUESTION_APP_SERVER = {
+  type: 'agentMessage',
+  id: ASYNC_QUESTION_ITEM_ID,
+  text: ASYNC_QUESTION_VISIBLE_TEXT,
+  phase: 'final_answer',
+  memoryCitation: null,
+  delivery: 'async',
+  questions: [ASYNC_QUESTION],
+};
+
+test('an async question reads the same live and from history, with its options lifted out of the text', () => {
+  const live = readCodexAppServerItem(ASYNC_QUESTION_APP_SERVER);
+  const persisted = readCodexRolloutItem(ASYNC_QUESTION_ROLLOUT);
+  assert.ok(live?.kind === 'agent_message');
+  assert.deepEqual(live, persisted);
+
+  assert.equal(live.text, ASYNC_QUESTION_TITLE);
+  assert.deepEqual(live.questions, [{ id: ASYNC_QUESTION_ID, ...ASYNC_QUESTION }]);
+
+  // The bullets were the only thing the engine drew that the page draws
+  // itself; the paragraph is left exactly as the model wrote it.
+  assert.equal(readCodexRolloutItem(ASYNC_QUESTION_ROLLOUT)?.text, ASYNC_QUESTION_TITLE);
+});
+
+test('each question keeps the position the engine gave it, and a free-text one has no options', () => {
+  const item = readCodexAppServerItem({
+    type: 'agentMessage',
+    id: 'call-1',
+    text: 'Which environment should I use?\n- Staging\n- Production\n\nWhat deadline should I use?',
+    phase: 'final_answer',
+    delivery: 'async',
+    questions: [
+      { title: 'Which environment should I use?', options: ['Staging', 'Production'] },
+      { title: 'What deadline should I use?', options: null },
+    ],
+  });
+  assert.ok(item?.kind === 'agent_message');
+  assert.deepEqual(item.questions, [
+    { id: JSON.stringify(['request_user_input_async', 'call-1', 0]), title: 'Which environment should I use?', options: ['Staging', 'Production'] },
+    { id: JSON.stringify(['request_user_input_async', 'call-1', 1]), title: 'What deadline should I use?', options: [] },
+  ]);
+  assert.equal(item.text, 'Which environment should I use?\n\nWhat deadline should I use?');
+});
+
+test('a message that is not an async question keeps its text and carries no questions', () => {
+  // Ordinary assistant text reports no delivery and no questions.
+  const plain = readCodexAppServerItem({
+    type: 'agentMessage', id: 'msg_1', text: '- Staging', phase: 'commentary', delivery: null, questions: null,
+  });
+  assert.ok(plain?.kind === 'agent_message');
+  assert.equal(plain.questions, undefined);
+
+  // Questions without the async delivery are some other message's metadata.
+  const undelivered = readCodexRolloutItem({
+    type: 'AgentMessage', id: 'call_2', content: [{ type: 'Text', text: 'Which?' }], questions: [ASYNC_QUESTION],
+  });
+  assert.ok(undelivered?.kind === 'agent_message');
+  assert.equal(undelivered.questions, undefined);
+
+  // A text that is not what the tool assembles is some other rendering of the
+  // message: it is shown as it is rather than cut.
+  const diverged = readCodexAppServerItem({
+    type: 'agentMessage',
+    id: 'call_3',
+    text: 'Which environment should I use?\n\n* Staging\n* Production',
+    delivery: 'async',
+    questions: [{ title: 'Which environment should I use?', options: ['Staging', 'Production'] }],
+  });
+  assert.ok(diverged?.kind === 'agent_message');
+  assert.equal(diverged.text, 'Which environment should I use?\n\n* Staging\n* Production');
+  assert.equal(diverged.questions?.length, 1);
+});
+
+test('the question reaches the client as a field the outbound contract lets through', () => {
+  const item = readCodexAppServerItem(ASYNC_QUESTION_APP_SERVER);
+  assert.ok(item?.kind === 'agent_message');
+  const [row, ...rest] = codexThreadItemToRows(item, TIMESTAMP);
+  assert.equal(rest.length, 0);
+  assert.equal(row.type, 'assistant');
+  assert.equal(row.message.content, ASYNC_QUESTION_TITLE);
+
+  const [message, ...more] = new CodexSessionsProvider().normalizeMessage(row, 's');
+  assert.equal(more.length, 0);
+  assert.equal(message.kind, 'text');
+  assert.equal(message.role, 'assistant');
+  assert.deepEqual(message.asyncQuestions, [{ id: ASYNC_QUESTION_ID, ...ASYNC_QUESTION }]);
+
+  const gate = enforceNormalizedMessageContract(message);
+  assert.ok(gate.ok);
+  assert.deepEqual(gate.strippedKeys, []);
+  assert.deepEqual(gate.message.asyncQuestions, message.asyncQuestions);
+});
+
+/** The answer as the page sends it and the rows carry it. */
+const QUESTION_ANSWER = { id: ASYNC_QUESTION_ID, question: ASYNC_QUESTION_TITLE, answer: '我已在网页确认' };
+const SECOND_ANSWER = { id: '["request_user_input_async","call-1",1]', question: 'What deadline should I use?', answer: 'Friday' };
+/** How the same answer rides inside the envelope, as Codex's own clients spell it. */
+const envelopeEntry = ({ id, question, answer }: typeof QUESTION_ANSWER) => ({ answer, question, questionItemId: id });
+/** The envelope as Codex's own tests spell it (`tui/src/async_question_reply_tests.rs`). */
+const QUESTION_REPLY_TEXT = `<send_user_message_question_reply>\n${JSON.stringify([envelopeEntry(QUESTION_ANSWER)])}\n</send_user_message_question_reply>`;
+
+test('a reply to an async question reads the same live and from history, as the answers it carries', () => {
+  const live = readCodexAppServerItem({
+    type: 'userMessage',
+    id: 'msg-reply-1',
+    clientId: '488132f3-a307-4240-a8e2-1e2858d08a6a',
+    content: [{ type: 'text', text: QUESTION_REPLY_TEXT, text_elements: [] }],
+  });
+  const persisted = readCodexRolloutItem({
+    type: 'UserMessage',
+    id: 'msg-reply-1',
+    client_id: '488132f3-a307-4240-a8e2-1e2858d08a6a',
+    content: [{ type: 'text', text: QUESTION_REPLY_TEXT, text_elements: [] }],
+  });
+  assert.ok(live?.kind === 'user_message');
+  assert.deepEqual(live, persisted);
+
+  // The envelope is how the engine is told, never something a person reads.
+  assert.equal(live.text, '我已在网页确认');
+  assert.deepEqual(live.answeredQuestions, [QUESTION_ANSWER]);
+
+  const [row] = codexThreadItemToRows(live, TIMESTAMP);
+  assert.equal(row.message.content, '我已在网页确认');
+  const [message] = new CodexSessionsProvider().normalizeMessage(row, 's');
+  assert.equal(message.role, 'user');
+  assert.equal(message.content, '我已在网页确认');
+  assert.deepEqual(message.answeredQuestions, [QUESTION_ANSWER]);
+
+  const gate = enforceNormalizedMessageContract(message);
+  assert.ok(gate.ok);
+  assert.deepEqual(gate.strippedKeys, []);
+});
+
+test('a reply envelope is accepted as one object or a list, and nothing short of one is a reply', () => {
+  const read = (text: string) => readCodexAppServerItem({
+    type: 'userMessage', id: 'msg-reply-2', content: [{ type: 'text', text }],
+  });
+
+  // The desktop sends one object where the CLI sends a list of one.
+  const single = read(` \n<send_user_message_question_reply>\n${JSON.stringify({ ...envelopeEntry(QUESTION_ANSWER), extra: true })}\n</send_user_message_question_reply>\n `);
+  assert.ok(single?.kind === 'user_message');
+  assert.deepEqual(single.answeredQuestions, [QUESTION_ANSWER]);
+
+  const batched = read(`<send_user_message_question_reply>${JSON.stringify([envelopeEntry(QUESTION_ANSWER), envelopeEntry(SECOND_ANSWER)])}</send_user_message_question_reply>`);
+  assert.ok(batched?.kind === 'user_message');
+  assert.equal(batched.text, '我已在网页确认\n\nFriday');
+  assert.deepEqual(batched.answeredQuestions, [QUESTION_ANSWER, SECOND_ANSWER]);
+
+  for (const text of [
+    '> Which environment?\n\nStaging',
+    '<send_user_message_question_reply>[]</send_user_message_question_reply>',
+    `<send_user_message_question_reply>${JSON.stringify([envelopeEntry(QUESTION_ANSWER), null])}</send_user_message_question_reply>`,
+    `Quoted: <send_user_message_question_reply>${JSON.stringify(envelopeEntry(QUESTION_ANSWER))}</send_user_message_question_reply>`,
+    `<send_user_message_question_reply>${JSON.stringify(envelopeEntry(QUESTION_ANSWER))}</send_user_message_question_reply> trailing text`,
+    // An answer that names no question cannot be paired with one.
+    `<send_user_message_question_reply>${JSON.stringify([{ answer: 'Staging', question: 'Which?' }])}</send_user_message_question_reply>`,
+    '<send_user_message_question_reply>not json</send_user_message_question_reply>',
+  ]) {
+    const item = read(text);
+    assert.ok(item?.kind === 'user_message', text);
+    assert.equal(item.text, text);
+    assert.equal(item.answeredQuestions, undefined);
+  }
+});
+
+test('a reply the runtime spells for the engine is the envelope, and reads back as the answers it was built from', () => {
+  const replies = [QUESTION_ANSWER];
+  const text = buildCodexQuestionReply(replies);
+  assert.equal(text, QUESTION_REPLY_TEXT);
+
+  const item = readCodexRolloutItem({
+    type: 'UserMessage', id: 'msg-reply-3', content: [{ type: 'Text', text }],
+  });
+  assert.ok(item?.kind === 'user_message');
+  assert.deepEqual(item.answeredQuestions, replies);
+  assert.equal(item.text, '我已在网页确认');
+});
+
+test('answers a message carries are taken as a whole or not at all', () => {
+  assert.deepEqual(readCodexAnsweredQuestions([QUESTION_ANSWER, SECOND_ANSWER]), [QUESTION_ANSWER, SECOND_ANSWER]);
+
+  for (const value of [
+    undefined,
+    'answered',
+    [],
+    [{ ...QUESTION_ANSWER, id: ' ' }],
+    [{ ...QUESTION_ANSWER, question: 7 }],
+    [{ ...QUESTION_ANSWER, answer: '' }],
+    [QUESTION_ANSWER, { answer: 'Friday', question: 'What deadline should I use?' }],
+    [QUESTION_ANSWER, null],
+  ]) {
+    assert.equal(readCodexAnsweredQuestions(value), undefined, JSON.stringify(value));
+  }
 });

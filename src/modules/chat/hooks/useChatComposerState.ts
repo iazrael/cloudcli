@@ -34,6 +34,7 @@ import {
 } from '@/shared/chatDrafts';
 import type {
   ActiveBackgroundTask,
+  AnsweredQuestion,
   BackgroundSendChoice,
   BackgroundSendPrompt,
   ChatAttachment,
@@ -1010,6 +1011,19 @@ export function useChatComposerState({
     setPendingSteers(next);
   }, []);
 
+  // Mid-turn questions an answer has been sent for but the engine has not
+  // echoed yet. The question cards disable their choices while an answer is in
+  // flight (so a second click cannot double-answer), and the entry goes when
+  // the echo lands, when the steer is refused (the queued draft takes the
+  // answers over), or when the run ends without reading the answer.
+  const [pendingAnswers, setPendingAnswers] = useState<Array<{ messageId: string; answers: AnsweredQuestion[] }>>([]);
+  const pendingAnswersRef = useRef(pendingAnswers);
+  const updatePendingAnswers = useCallback((update: (current: Array<{ messageId: string; answers: AnsweredQuestion[] }>) => Array<{ messageId: string; answers: AnsweredQuestion[] }>) => {
+    const next = update(pendingAnswersRef.current);
+    pendingAnswersRef.current = next;
+    setPendingAnswers(next);
+  }, []);
+
   // Sends a message into the session's running turn (`chat.steer`): the agent
   // reads it at its next tool call, without the turn stopping. It leaves the
   // composer at once, as a sent message does, and waits as a card until the
@@ -1055,6 +1069,9 @@ export function useChatComposerState({
         if (pendingSteersRef.current.some((steer) => isEchoOfSteer(messageId, steer.messageId))) {
           updatePendingSteers((current) => current.filter((steer) => !isEchoOfSteer(messageId, steer.messageId)));
         }
+        // The engine's echo is in the transcript, so the cards read the
+        // answers off the rows from here on.
+        updatePendingAnswers((current) => current.filter((entry) => entry.messageId !== messageId));
         return;
       }
 
@@ -1071,13 +1088,19 @@ export function useChatComposerState({
 
       // Refused: the turn had already ended when it arrived. The user meant it
       // for this conversation now, so it queues as the next turn — the
-      // server-side queue sends it as soon as the session is idle.
+      // server-side queue sends it as soon as the session is idle. An answer
+      // rides with its questions, so the queue's send is still spelled for the
+      // engine when it goes out.
       updatePendingSteers((current) => current.filter((candidate) => candidate.messageId !== messageId));
+      const answered = pendingAnswersRef.current.find((entry) => entry.messageId === messageId)?.answers;
+      updatePendingAnswers((current) => current.filter((entry) => entry.messageId !== messageId));
       void (async () => {
         try {
           const response = await appendQueuedMessage(steer.sessionKey, {
             content: steer.content,
-            options: buildSendOptions(steer.content),
+            options: answered
+              ? { ...buildSendOptions(steer.content), answeredQuestions: answered }
+              : buildSendOptions(steer.content),
             attachments: steer.uploadedAttachments,
           });
           const durableDraft: QueuedDraft = {
@@ -1109,8 +1132,80 @@ export function useChatComposerState({
         }
       })();
     },
-    [addMessage, buildSendOptions, restoreComposerAfterFailedSubmit, updatePendingSteers],
+    [addMessage, buildSendOptions, restoreComposerAfterFailedSubmit, updatePendingSteers, updatePendingAnswers],
   );
+
+  /**
+   * Sends the answers to mid-turn questions (`request_user_input_async`).
+   *
+   * While the turn that asked is still running, the answers are steered into
+   * it (`chat.steer`) — interrupting the turn would lose exactly the work the
+   * question was asked about. Otherwise they are a turn of their own. Either
+   * way the message text is the answers themselves, and the structured
+   * answers ride in the options: the backend spells the envelope the engine
+   * pairs with its questions, so the envelope never crosses the websocket
+   * from the client.
+   */
+  const answerAsyncQuestions = useCallback((answers: AnsweredQuestion[]) => {
+    if (!sessionKey || answers.length === 0) {
+      return;
+    }
+    const content = answers.map((answer) => answer.answer).join('\n\n');
+    const messageId = createSteerMessageId();
+
+    if (supportsSteering && isLoading) {
+      updatePendingSteers((current) => [...current, {
+        messageId,
+        sessionKey,
+        content,
+        attachments: [],
+        uploadedAttachments: [],
+        status: 'sending',
+      }]);
+      updatePendingAnswers((current) => [...current, { messageId, answers }]);
+      sendMessage({
+        type: 'chat.steer',
+        sessionId: sessionKey,
+        messageId,
+        content,
+        options: { answeredQuestions: answers },
+      });
+      recordSentMessage(content, sessionKey);
+      return;
+    }
+
+    // No turn to steer into: the answer is a turn of its own. The optimistic
+    // echo carries the answers, so the cards flip to answered at once.
+    addMessage({ type: 'user', content, timestamp: new Date(), answeredQuestions: answers });
+    onSessionProcessing?.(sessionKey, {
+      statusText: null,
+      canInterrupt: true,
+    });
+    stickToBottomAfterSend();
+    sendMessage({
+      type: 'chat.send',
+      sessionId: sessionKey,
+      content,
+      options: {
+        ...buildSendOptions(content),
+        answeredQuestions: answers,
+        attachments: [],
+      },
+    });
+    recordSentMessage(content, sessionKey);
+  }, [
+    addMessage,
+    buildSendOptions,
+    isLoading,
+    onSessionProcessing,
+    recordSentMessage,
+    sendMessage,
+    sessionKey,
+    stickToBottomAfterSend,
+    supportsSteering,
+    updatePendingAnswers,
+    updatePendingSteers,
+  ]);
 
   // The run ended with a steered message the server took but the agent never
   // read — the user stopped the run, or it failed. Nothing will send it now,
@@ -1130,6 +1225,9 @@ export function useChatComposerState({
       return;
     }
     updatePendingSteers((current) => current.filter((steer) => !unread.includes(steer)));
+    // An unread answer is back in the composer too, so its question is open again.
+    const unreadIds = new Set(unread.map((steer) => steer.messageId));
+    updatePendingAnswers((current) => current.filter((entry) => !unreadIds.has(entry.messageId)));
     const restored = [...unread.map((steer) => steer.content), inputValueRef.current]
       .filter((part) => part.trim())
       .join('\n\n');
@@ -1139,7 +1237,7 @@ export function useChatComposerState({
       attachmentQueue.restore(sessionKey, unread.flatMap((steer) => steer.attachments).map((file) => ({ file, uploaded: null as unknown })));
       writeDraftText(sessionKey, restored);
     }
-  }, [attachmentQueue, isLoading, sessionKey, setInput, updatePendingSteers]);
+  }, [attachmentQueue, isLoading, sessionKey, setInput, updatePendingSteers, updatePendingAnswers]);
 
   // Cards belong to the session they were sent into; switching away drops
   // them (the messages themselves are already the run's, on the server).
@@ -2078,6 +2176,9 @@ export function useChatComposerState({
     resolveBackgroundSendPrompt,
     pendingSteers: visiblePendingSteers,
     handleSteerOutcome,
+    /** Sends the answers to the engine's mid-turn questions. */
+    answerAsyncQuestions,
+    pendingAnswers,
     backgroundTasks,
     hasActiveBackgroundTasks,
     handleVoiceTranscript,
