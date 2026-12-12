@@ -41,6 +41,19 @@ type SettledRecord = {
   settledAt: number;
 };
 
+/**
+ * Classifies why a card left the bridge, for `SettledRecord.reason`. Closure is
+ * a structured flag set by the retraction sites (`{ closed: true }`), never the
+ * outcome's message text — that text is not a contract. Exported for
+ * antigravity-acp-bridge.test.ts, which pins the classification.
+ */
+export function classifyAcpCardSettledReason(outcome: AcpCardOutcome): SettledRecord['reason'] {
+  if (outcome.expired) return 'expired';
+  if (outcome.aborted) return 'aborted';
+  if (outcome.closed) return 'closed';
+  return 'resolved';
+}
+
 type AcpPendingCard = {
   requestId: string;
   /** The app session key the gateway addresses cards by. */
@@ -386,13 +399,7 @@ export class AntigravityAcpCardBridge {
   }
 
   private recordSettled(requestId: string, sessionId: string, outcome: AcpCardOutcome): void {
-    const reason: SettledRecord['reason'] = outcome.expired
-      ? 'expired'
-      : outcome.aborted
-        ? 'aborted'
-        : outcome.message === 'The ACP connection closed.' || outcome.message === 'The turn was closed.'
-          ? 'closed'
-          : 'resolved';
+    const reason = classifyAcpCardSettledReason(outcome);
     this.recentlySettled.set(requestId, { reason, sessionId, settledAt: Date.now() });
     this.pruneRecentlySettled();
   }

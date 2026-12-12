@@ -12,6 +12,7 @@ import type { AcpCardOutcome } from '@/shared/types.js';
 
 import {
   AntigravityAcpCardBridge,
+  classifyAcpCardSettledReason,
   formatQuestionAnswers,
 } from '../list/antigravity/antigravity-acp-bridge.js';
 
@@ -28,6 +29,16 @@ const buildCard = (overrides: Partial<AcpPendingCard> = {}): AcpPendingCard => (
   writer: { send: () => undefined },
   settle: () => undefined,
   ...overrides,
+});
+
+test('classifyAcpCardSettledReason reads the structured flags, never the message text', () => {
+  assert.equal(classifyAcpCardSettledReason({ allow: false, expired: true }), 'expired');
+  assert.equal(classifyAcpCardSettledReason({ allow: false, aborted: true }), 'aborted');
+  assert.equal(classifyAcpCardSettledReason({ allow: false, closed: true }), 'closed');
+  assert.equal(classifyAcpCardSettledReason({ allow: true }), 'resolved');
+  // A message that happens to read like the old closure sentinels is not a
+  // closure: only the `closed` flag classifies as such.
+  assert.equal(classifyAcpCardSettledReason({ allow: false, message: 'The ACP connection closed.' }), 'resolved');
 });
 
 test('resolve settles the card and takes it off the replay list', () => {

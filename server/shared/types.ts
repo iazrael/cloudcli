@@ -525,11 +525,15 @@ export type AcpNotification = { method: string; params: unknown };
 
 /**
  * Decision delivered by the ACP card bridge to a suspended Antigravity turn.
- * Expiry denies the pending action. Abort settles the cancelled turn without a follow-up prompt.
+ * Expiry denies the pending action. Abort settles the cancelled turn without a
+ * follow-up prompt. Closure (the ACP connection or the turn ended under the
+ * card) retracts the cards so waiters settle without an answer.
  */
 export type AcpCardOutcome = ProviderPermissionDecision & {
   aborted?: boolean;
   expired?: boolean;
+  /** Set by the retraction sites when the connection or the turn closed. */
+  closed?: boolean;
 };
 
 // ---------------------------

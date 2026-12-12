@@ -411,7 +411,7 @@ const getAcpManager = (): AntigravityAcpSessionManager => {
         if (acpRoutedClients.get(appSessionId) !== client) return;
         acpRoutedClients.delete(appSessionId);
         acpRoutedTranslators.delete(appSessionId);
-        antigravityAcpCards.retractAllForSession(appSessionId, { allow: false, message: 'The ACP connection closed.' });
+        antigravityAcpCards.retractAllForSession(appSessionId, { allow: false, closed: true, message: 'The ACP connection closed.' });
       },
     }, enginePath);
   }
@@ -3457,7 +3457,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         if (release) {
           acpLiveRunPumps.delete(sessionKey);
           acpRoutedTranslators.delete(sessionKey);
-          antigravityAcpCards.retractAllForSession(sessionKey, { allow: false, message: 'The turn was closed.' });
+          antigravityAcpCards.retractAllForSession(sessionKey, { allow: false, closed: true, message: 'The turn was closed.' });
           await finishAgentTails?.();
         }
       } finally {
