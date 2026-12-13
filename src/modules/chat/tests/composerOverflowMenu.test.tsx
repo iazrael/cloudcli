@@ -12,24 +12,11 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-// The schedule utils come through the scheduled-jobs barrel, whose panel
-// exports drag the real i18n config into the test; the menu only needs the
-// cron builders, so stub the barrel here.
-vi.mock('@/modules/scheduled-jobs', () => ({
-  buildCronExpression: vi.fn(() => '0 9 * * *'),
-  readLocalTimezone: vi.fn(() => 'UTC'),
-}));
-
 const baseProps = {
   tokenBudget: null,
   onShowTokenUsage: vi.fn(),
   slashCommandsCount: 97,
   onToggleCommandMenu: vi.fn(),
-  canSchedule: true,
-  onScheduleMessage: vi.fn(),
-  onScheduleTask: vi.fn(),
-  supportsNativeScheduling: false,
-  recurringEnabled: true,
 };
 
 describe('ComposerOverflowMenu', () => {
@@ -79,22 +66,6 @@ describe('ComposerOverflowMenu', () => {
     fireEvent.click(screen.getByText('input.showAllCommands'));
     expect(onToggleCommandMenu).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('input.showAllCommands')).toBeNull();
-  });
-
-  it('disables scheduled send without a draft', () => {
-    render(<ComposerOverflowMenu {...baseProps} canSchedule={false} />);
-    fireEvent.click(screen.getByRole('button', { name: 'input.moreTools' }));
-    expect(screen.getByRole('menuitem', { name: 'schedule.trigger' }).hasAttribute('disabled')).toBe(true);
-  });
-
-  it('switches to the schedule view and back', () => {
-    render(<ComposerOverflowMenu {...baseProps} />);
-    fireEvent.click(screen.getByRole('button', { name: 'input.moreTools' }));
-    fireEvent.click(screen.getByText('schedule.trigger'));
-    expect(screen.getByText('schedule.in.30')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: 'schedule.heading' })); // the back row
-    expect(screen.getByText('input.showAllCommands')).toBeTruthy();
   });
 
   it('closes on outside pointer down', () => {

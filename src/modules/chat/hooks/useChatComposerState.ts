@@ -323,7 +323,12 @@ type SubmitOptions = {
   skipCommandInterception?: boolean;
 };
 
-const createFakeSubmitEvent = () => {
+/**
+ * A submit event stand-in for callers without a DOM event. Used inside this
+ * hook (steer, voice send, scheduled sends) and by chat's ChatComposer, whose
+ * send-options menu rows reach the same submit path from a plain menu row.
+ */
+export const createFakeSubmitEvent = () => {
   return { preventDefault: () => undefined } as unknown as FormEvent<HTMLFormElement>;
 };
 

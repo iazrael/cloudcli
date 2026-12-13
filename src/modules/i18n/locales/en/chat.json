@@ -655,6 +655,10 @@
       "label": "Side question",
       "description": "Ask on the side now; the session never sees it"
     },
+    "schedule": {
+      "label": "Schedule send",
+      "description": "Send later as a new message"
+    },
     "stop": {
       "label": "Stop",
       "description": "End the response being written"

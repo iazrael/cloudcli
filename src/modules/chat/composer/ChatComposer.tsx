@@ -15,6 +15,7 @@ import { PaperclipIcon, SquareSlashIcon, MessageSquarePlusIcon, MessagesSquareIc
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
 import type { QueuedDraft } from '@/modules/chat/hooks/useChatComposerState';
+import { createFakeSubmitEvent } from '@/modules/chat/hooks/useChatComposerState';
 import type { LLMProvider, SessionActivity, ScheduledJob, ScheduledMessage } from '@/shared/types';
 import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
 import { recordViewportSample } from '@/shared/diagnostics/viewportDiagnostics';
@@ -52,6 +53,8 @@ import type { ActiveBackgroundTask } from '@/shared/types';
 import ComposerModelMenu from '@/modules/chat/composer/ComposerModelMenu';
 import ComposerPermissionMenu from '@/modules/chat/composer/ComposerPermissionMenu';
 import ComposerOverflowMenu from '@/modules/chat/composer/ComposerOverflowMenu';
+import ComposerSendMenu from '@/modules/chat/composer/ComposerSendMenu';
+import type { ComposerSendMenuChoice } from '@/modules/chat/composer/ComposerSendMenu';
 
 type MentionableFile = {
   name: string;
@@ -567,6 +570,38 @@ function ChatComposer({
     [attachmentBlock, hasDraftContent, isFullscreen, offersStop, onSubmit],
   );
 
+  // The mobile send-options menu routes every "how this draft goes out"
+  // choice through the same path as its on-row equivalent: queue/send go
+  // through the composer submit (the hook decides queueing vs. the background
+  // confirm), steer and side question mirror their desktop buttons, stop
+  // aborts the session.
+  const handleSendMenuSelect = useCallback(
+    (choice: ComposerSendMenuChoice) => {
+      switch (choice) {
+        case 'queue':
+        case 'send':
+          handleComposerSubmit(createFakeSubmitEvent());
+          break;
+        case 'steer':
+          onSteerFromComposer?.();
+          if (isFullscreen) {
+            setIsFullscreen(false);
+          }
+          break;
+        case 'sideQuestion':
+          onAskSideQuestion?.(sideQuestionSessionId, input);
+          if (isFullscreen) {
+            setIsFullscreen(false);
+          }
+          break;
+        case 'stop':
+          onAbortSession();
+          break;
+      }
+    },
+    [handleComposerSubmit, isFullscreen, input, onAbortSession, onAskSideQuestion, onSteerFromComposer, sideQuestionSessionId],
+  );
+
   return (
     <div
       data-composer-fullscreen={isFullscreen ? 'true' : undefined}
@@ -853,19 +888,15 @@ function ChatComposer({
 
         <PromptInputFooter className={isFullscreen ? 'composer-fullscreen-footer shrink-0 border-t border-border/50 bg-background' : undefined}>
           <PromptInputTools className="min-w-0">
-            {/* Mobile-only ＋ panel: the low-frequency tools (usage, commands,
-                schedule) collect behind it so the main row stays lean. */}
+            {/* Mobile-only ＋ panel: the low-frequency tools (usage, commands)
+                collect behind it so the main row stays lean; send-related
+                actions live in the send-options menu beside the submit. */}
             <div className="sm:hidden">
               <ComposerOverflowMenu
                 tokenBudget={tokenBudget}
                 onShowTokenUsage={onShowTokenUsage}
                 slashCommandsCount={slashCommandsCount}
                 onToggleCommandMenu={onToggleCommandMenu}
-                canSchedule={Boolean(input.trim())}
-                onScheduleMessage={onScheduleMessage}
-                onScheduleTask={onScheduleTask}
-                supportsNativeScheduling={supportsNativeScheduling}
-                recurringEnabled={scheduledJobsEnabled}
               />
             </div>
 
@@ -934,7 +965,7 @@ function ChatComposer({
             )}
 
             {/* Scheduled send keeps its desktop trigger; phones reach the same
-                form through the ＋ panel above. */}
+                form through the send-options menu beside the submit button. */}
             {SHOW_SCHEDULE_TRIGGER && (
               <div className="hidden sm:flex">
                 <ScheduleMessagePopover
@@ -967,6 +998,8 @@ function ChatComposer({
             />
 
             {canSteerRunningTurn && onSteerFromComposer && (
+              // Desktop-only: on phones the steer action lives in the
+              // send-options menu beside the submit button.
               <PromptInputButton
                 tooltip={{ content: t('input.steer.button', { provider: providerLabel, defaultValue: 'Send into the running {{provider}} turn' }) }}
                 onClick={(e: MouseEvent<HTMLButtonElement>) => {
@@ -979,13 +1012,15 @@ function ChatComposer({
                 disabled={isSubmitting || Boolean(attachmentBlock)}
                 aria-label={t('input.steer.button', { provider: providerLabel, defaultValue: 'Send into the running {{provider}} turn' })}
                 title={t('input.steer.button', { provider: providerLabel, defaultValue: 'Send into the running {{provider}} turn' })}
-                className="h-10 w-10 sm:h-10 sm:w-10"
+                className="hidden h-10 w-10 sm:inline-flex sm:h-10 sm:w-10"
               >
                 <MessageSquarePlusIcon className="h-4 w-4" />
               </PromptInputButton>
             )}
 
             {canAskSideQuestion && (
+              // Desktop-only: on phones the side question lives in the
+              // send-options menu beside the submit button.
               <PromptInputButton
                 tooltip={{ content: t('sideQuestion.label', { defaultValue: 'Side question · not part of the session' }) }}
                 onClick={(e: MouseEvent<HTMLButtonElement>) => {
@@ -998,55 +1033,79 @@ function ChatComposer({
                 disabled={isSubmitting || Boolean(attachmentBlock)}
                 aria-label={t('sideQuestion.label', { defaultValue: 'Side question · not part of the session' })}
                 title={t('sideQuestion.label', { defaultValue: 'Side question · not part of the session' })}
-                className="h-10 w-10 sm:h-10 sm:w-10"
+                className="hidden h-10 w-10 sm:inline-flex sm:h-10 sm:w-10"
               >
                 <MessagesSquareIcon className="h-4 w-4" />
               </PromptInputButton>
             )}
 
-            <PromptInputSubmit
-              onClick={
-                canQueueDraft
-                  ? (e: MouseEvent<HTMLButtonElement>) => {
-                      e.preventDefault();
-                      handleComposerSubmit(e);
-                    }
-                  : offersStop
-                    ? onAbortSession
-                    : isRecording
-                      ? (e: MouseEvent<HTMLButtonElement>) => {
-                          e.preventDefault();
-                          voiceStop({ send: true });
-                          if (isFullscreen) {
-                            setIsFullscreen(false);
+            {/* Mobile split send control: the main zone sends/stops, the strip
+                opens the send-options menu (queue, steer, side question,
+                scheduled send, stop) so those never sit on the row itself.
+                Desktop keeps the plain send button and its standalone rows. */}
+            <div className="flex shrink-0 items-center">
+              <PromptInputSubmit
+                onClick={
+                  canQueueDraft
+                    ? (e: MouseEvent<HTMLButtonElement>) => {
+                        e.preventDefault();
+                        handleComposerSubmit(e);
+                      }
+                    : offersStop
+                      ? onAbortSession
+                      : isRecording
+                        ? (e: MouseEvent<HTMLButtonElement>) => {
+                            e.preventDefault();
+                            voiceStop({ send: true });
+                            if (isFullscreen) {
+                              setIsFullscreen(false);
+                            }
                           }
-                        }
-                      : undefined
-              }
-              // Attachments win over Stop: a button the user reached for to send
-              // must not turn into one that interrupts the turn. Stop stays in
-              // the activity bar.
-              disabled={
-                isSubmitting || attachmentBlock
-                  ? true
-                  : offersStop
-                    ? false
-                    : isRecording
+                        : undefined
+                }
+                // Attachments win over Stop: a button the user reached for to send
+                // must not turn into one that interrupts the turn. Stop stays in
+                // the activity bar.
+                disabled={
+                  isSubmitting || attachmentBlock
+                    ? true
+                    : offersStop
                       ? false
-                      : isTranscribing
-                        ? true
-                        : !input.trim() && attachments.length === 0
-              }
-              aria-label={submitAriaLabel}
-              title={submitAriaLabel}
-              className="h-10 w-10 sm:h-10 sm:w-10"
-            >
-              {isSubmitting || isTranscribing ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : canQueueDraft ? (
-                <ArrowUpIcon className="h-4 w-4" />
-              ) : undefined}
-            </PromptInputSubmit>
+                      : isRecording
+                        ? false
+                        : isTranscribing
+                          ? true
+                          : !input.trim() && attachments.length === 0
+                }
+                aria-label={submitAriaLabel}
+                title={submitAriaLabel}
+                className="h-10 w-10 rounded-r-none sm:h-10 sm:w-10 sm:rounded-lg"
+              >
+                {isSubmitting || isTranscribing ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : canQueueDraft ? (
+                  <ArrowUpIcon className="h-4 w-4" />
+                ) : undefined}
+              </PromptInputSubmit>
+
+              <ComposerSendMenu
+                variant="attached"
+                className="sm:hidden"
+                state={isReplyInFlight ? 'responding' : hasActiveBackgroundTasks ? 'background' : 'idle'}
+                hasInput={hasDraftContent}
+                hasText={Boolean(input.trim())}
+                canAbortSession={canAbortSession}
+                supportsSteering={supportsSteering && !hasPendingPermissions && Boolean(onSteerFromComposer)}
+                supportsSideQuestions={supportsSideQuestions && !hasPendingPermissions && Boolean(sideQuestionSessionId) && Boolean(onAskSideQuestion)}
+                sendByCtrlEnter={sendByCtrlEnter}
+                canSchedule={Boolean(input.trim())}
+                onScheduleMessage={onScheduleMessage}
+                onScheduleTask={onScheduleTask}
+                supportsNativeScheduling={supportsNativeScheduling}
+                recurringEnabled={scheduledJobsEnabled}
+                onSelect={handleSendMenuSelect}
+              />
+            </div>
           </div>
         </PromptInputFooter>
       </PromptInput>

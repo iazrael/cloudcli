@@ -287,6 +287,10 @@
       "label": "Ara soru",
       "description": "Şimdi ayrıca sor; oturum bunu görmez"
     },
+    "schedule": {
+      "label": "Daha sonra gönder",
+      "description": "Bu mesajı daha sonra yeni mesaj olarak gönder"
+    },
     "stop": {
       "label": "Durdur",
       "description": "Yazılmakta olan yanıtı bitir"

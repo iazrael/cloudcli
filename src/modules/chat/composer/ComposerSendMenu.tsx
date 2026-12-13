@@ -1,15 +1,17 @@
 import { useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { ChevronUpIcon } from 'lucide-react';
+import { ChevronLeft, ChevronUpIcon, Clock } from 'lucide-react';
 
 import { useComposerMenuAnchor } from '@/modules/chat/hooks/useComposerMenuAnchor';
 import { Button } from '@/shared/ui/Button';
+import { cn } from '@/shared/utils';
 import {
   ComposerMenuItem,
   ComposerMenuSeparator,
   ComposerMenuSurface,
 } from '@/modules/chat/composer/ComposerMenuPrimitives';
+import { ScheduleMessageContent } from '@/modules/chat/composer/ScheduleMessagePopover';
 
 const isApplePlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -17,11 +19,11 @@ const isApplePlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.te
 // this stays out of i18n (unlike the row's label and description).
 const SIDE_QUESTION_SHORTCUT = isApplePlatform ? '⌥↵' : 'Alt+↵';
 
-export type ComposerSendMenuState = 'responding' | 'background';
+export type ComposerSendMenuState = 'responding' | 'background' | 'idle';
 export type ComposerSendMenuChoice = 'queue' | 'steer' | 'sideQuestion' | 'stop' | 'send';
 
 type ComposerSendMenuProps = {
-  /** Whether a turn is still being written, or only background work runs. */
+  /** Whether a turn is still being written, or only background work runs; `idle` means neither. */
   state: ComposerSendMenuState;
   /** Queue and Send anyway need text or an attachment; Stop never does. */
   hasInput: boolean;
@@ -35,6 +37,26 @@ type ComposerSendMenuProps = {
   supportsSteering?: boolean;
   /** Mirrors the composer's "send with Ctrl+Enter" setting, so Queue's hint names the key that actually sends; defaults to false, Enter-to-send, like the composer's own default. */
   sendByCtrlEnter?: boolean;
+  /** Schedule-send handlers; the row (and its form view) only render when both are provided, so callers without scheduled send keep the old row set. */
+  onScheduleMessage?: (scheduledFor: Date) => void;
+  /** Creates a task bound to the current session instead of a one-off message. */
+  onScheduleTask?: (schedule: {
+    cronExpression?: string;
+    runAt?: string;
+    timezone: string;
+    /** Days before the bound session is rotated; omitted never rotates. */
+    rotateAfterDays?: number;
+  }) => void;
+  /** The menu only lists scheduled send for a schedulable draft; dimmed otherwise. */
+  canSchedule?: boolean;
+  /** Whether the engine also schedules inside its own session (drives the form hint). */
+  supportsNativeScheduling?: boolean;
+  /** Whether the scheduled-tasks feature is on; hides the recurring half when off. */
+  recurringEnabled?: boolean;
+  /** `attached` renders the trigger as a narrow strip flush with the send button's right edge (the mobile composer joins them into one control); default `standalone` keeps the round icon button. */
+  variant?: 'standalone' | 'attached';
+  /** Extra classes for the trigger, e.g. the caller's responsive visibility. */
+  className?: string;
   onSelect: (choice: ComposerSendMenuChoice) => void;
 };
 
@@ -52,21 +74,45 @@ function ShortcutHint({ children }: { children: string }) {
 }
 
 /**
- * Rendered by chat's ChatComposer in place of the send button while a turn is
- * written or only background work runs. The destructive choice (Stop, or
- * Send anyway over background work) is last and red, as in the
- * background-send dialog, so a tap on the first row can never stop or
- * override anything.
+ * Rendered by chat's ChatComposer beside the send button on phones, where the
+ * "how does this draft go out" actions (queue, steer, side question, scheduled
+ * send, stop) collect behind one menu instead of separate row buttons; the
+ * desktop composer keeps its own standalone buttons and never renders this.
+ * The destructive choice (Stop, or Send anyway over background work) is last
+ * and red, as in the background-send dialog, so a tap on the first row can
+ * never stop or override anything; with nothing running (`idle`) there is
+ * nothing to stop, so that row drops out entirely.
  */
-export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, supportsSideQuestions = false, supportsSteering = false, canAbortSession = true, sendByCtrlEnter = false, onSelect }: ComposerSendMenuProps) {
+export default function ComposerSendMenu({
+  state,
+  hasInput,
+  hasText = hasInput,
+  supportsSideQuestions = false,
+  supportsSteering = false,
+  canAbortSession = true,
+  sendByCtrlEnter = false,
+  onScheduleMessage,
+  onScheduleTask,
+  canSchedule = false,
+  supportsNativeScheduling = false,
+  recurringEnabled = false,
+  variant = 'standalone',
+  className,
+  onSelect,
+}: ComposerSendMenuProps) {
   const { t } = useTranslation('chat');
   const [isOpen, setIsOpen] = useState(false);
-  const close = useCallback(() => setIsOpen(false), []);
-  const { triggerRef, menuRef, anchor, updateAnchor } = useComposerMenuAnchor(isOpen, close);
+  // Which half is open; reset when the menu closes so it always reopens on the list.
+  const [view, setView] = useState<'menu' | 'schedule'>('menu');
+  const close = useCallback(() => {
+    setIsOpen(false);
+    setView('menu');
+  }, []);
+  const { triggerRef, menuRef, anchor, updateAnchor } = useComposerMenuAnchor(isOpen, close, 22 * 16);
 
   const triggerLabel = t('sendMenu.trigger', { defaultValue: 'Send options' });
   const select = (choice: ComposerSendMenuChoice) => {
-    setIsOpen(false);
+    close();
     onSelect(choice);
   };
 
@@ -105,62 +151,110 @@ export default function ComposerSendMenu({ state, hasInput, hasText = hasInput, 
         aria-expanded={isOpen}
         aria-label={triggerLabel}
         title={triggerLabel}
-        className="h-10 w-10 shrink-0 rounded-lg"
+        className={cn(
+          variant === 'attached'
+            // Sits flush against the send button's right edge: square corners on
+            // that side, one hairline divider, narrow width so the pair reads as
+            // a single split control.
+            ? 'h-10 w-7 shrink-0 rounded-l-none border-l border-l-primary-foreground/30 px-0'
+            : 'h-10 w-10 shrink-0 rounded-lg',
+          className,
+        )}
       >
-        <ChevronUpIcon className="h-5 w-5" />
+        <ChevronUpIcon className={variant === 'attached' ? 'h-4 w-4' : 'h-5 w-5'} />
       </Button>
 
       {isOpen && anchor && createPortal(
         <ComposerMenuSurface anchor={anchor} menuRef={menuRef} ariaLabel={triggerLabel}>
-          <ComposerMenuItem
-            disabled={!hasInput}
-            isSelected={false}
-            role="menuitem"
-            label={t('sendMenu.queue.label', { defaultValue: 'Queue' })}
-            description={queueDescription}
-            trailing={queueShortcut ? <ShortcutHint>{queueShortcut}</ShortcutHint> : undefined}
-            onSelect={() => select('queue')}
-          />
-          {state === 'responding' && supportsSteering && (
-            // Right under Queue: both send the message to this session, and
-            // differ only in when it is read. The first row stays Queue, so a
-            // tap that lands early still does the safe thing.
-            <ComposerMenuItem
-              disabled={!hasInput}
-              isSelected={false}
-              role="menuitem"
-              label={t('sendMenu.steer.label', { defaultValue: 'Steer' })}
-              description={t('sendMenu.steer.description', { defaultValue: 'Send into this turn; read at the next tool call' })}
-              onSelect={() => select('steer')}
-            />
+          {view === 'schedule' && onScheduleMessage && onScheduleTask ? (
+            <div style={{ width: Math.min(340, anchor.maxWidth) }}>
+              <button
+                type="button"
+                onClick={() => setView('menu')}
+                aria-label={t('schedule.heading')}
+                className="flex items-center rounded-lg px-2 py-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <ScheduleMessageContent
+                onSchedule={onScheduleMessage}
+                onScheduleTask={onScheduleTask}
+                supportsNativeScheduling={supportsNativeScheduling}
+                recurringEnabled={recurringEnabled}
+                onDone={close}
+              />
+            </div>
+          ) : (
+            <>
+              {state !== 'idle' && (
+                <ComposerMenuItem
+                  disabled={!hasInput}
+                  isSelected={false}
+                  role="menuitem"
+                  label={t('sendMenu.queue.label', { defaultValue: 'Queue' })}
+                  description={queueDescription}
+                  trailing={queueShortcut ? <ShortcutHint>{queueShortcut}</ShortcutHint> : undefined}
+                  onSelect={() => select('queue')}
+                />
+              )}
+              {state === 'responding' && supportsSteering && (
+                // Right under Queue: both send the message to this session, and
+                // differ only in when it is read. The first row stays Queue, so a
+                // tap that lands early still does the safe thing.
+                <ComposerMenuItem
+                  disabled={!hasInput}
+                  isSelected={false}
+                  role="menuitem"
+                  label={t('sendMenu.steer.label', { defaultValue: 'Steer' })}
+                  description={t('sendMenu.steer.description', { defaultValue: 'Send into this turn; read at the next tool call' })}
+                  onSelect={() => select('steer')}
+                />
+              )}
+              {supportsSideQuestions && (
+                <ComposerMenuItem
+                  disabled={!hasText}
+                  isSelected={false}
+                  role="menuitem"
+                  label={t('sendMenu.sideQuestion.label', { defaultValue: 'Side question' })}
+                  description={t('sendMenu.sideQuestion.description', { defaultValue: 'Ask on the side now; the session never sees it' })}
+                  trailing={<ShortcutHint>{SIDE_QUESTION_SHORTCUT}</ShortcutHint>}
+                  onSelect={() => select('sideQuestion')}
+                />
+              )}
+              {onScheduleMessage && onScheduleTask && (
+                <ComposerMenuItem
+                  role="menuitem"
+                  icon={<Clock className="h-4 w-4" />}
+                  label={t('sendMenu.schedule.label', { defaultValue: 'Schedule send' })}
+                  description={t('sendMenu.schedule.description', { defaultValue: 'Send later as a new message' })}
+                  isSelected={false}
+                  disabled={!canSchedule}
+                  onSelect={() => setView('schedule')}
+                />
+              )}
+              {state !== 'idle' && (
+                <>
+                  <ComposerMenuSeparator />
+                  <ComposerMenuItem
+                    // Background state keeps its own input-only rule: "Send anyway"
+                    // does not stop anything. Only Stop (`responding`) depends on
+                    // whether the session can actually be interrupted — matching the
+                    // activity indicator's own Stop button, which hides for the same
+                    // `canInterrupt: false` case. `idle` has neither a turn to stop
+                    // nor background work to override, so the whole block drops out.
+                    disabled={state === 'background' ? !hasInput : !canAbortSession}
+                    isSelected={false}
+                    role="menuitem"
+                    label={lastLabel}
+                    description={lastDescription}
+                    trailing={lastShortcut ? <ShortcutHint>{lastShortcut}</ShortcutHint> : undefined}
+                    onSelect={() => select(lastChoice)}
+                    destructive
+                  />
+                </>
+              )}
+            </>
           )}
-          {supportsSideQuestions && (
-            <ComposerMenuItem
-              disabled={!hasText}
-              isSelected={false}
-              role="menuitem"
-              label={t('sendMenu.sideQuestion.label', { defaultValue: 'Side question' })}
-              description={t('sendMenu.sideQuestion.description', { defaultValue: 'Ask on the side now; the session never sees it' })}
-              trailing={<ShortcutHint>{SIDE_QUESTION_SHORTCUT}</ShortcutHint>}
-              onSelect={() => select('sideQuestion')}
-            />
-          )}
-          <ComposerMenuSeparator />
-          <ComposerMenuItem
-            // Background state keeps its own input-only rule: "Send anyway"
-            // does not stop anything. Only Stop (`responding`) depends on
-            // whether the session can actually be interrupted — matching the
-            // activity indicator's own Stop button, which hides for the same
-            // `canInterrupt: false` case.
-            disabled={state === 'background' ? !hasInput : !canAbortSession}
-            isSelected={false}
-            role="menuitem"
-            label={lastLabel}
-            description={lastDescription}
-            trailing={lastShortcut ? <ShortcutHint>{lastShortcut}</ShortcutHint> : undefined}
-            onSelect={() => select(lastChoice)}
-            destructive
-          />
         </ComposerMenuSurface>,
         document.body,
       )}

@@ -6,6 +6,14 @@ import { afterEach, test, vi } from 'vitest';
 import '@/modules/i18n';
 import ComposerSendMenu from '@/modules/chat/composer/ComposerSendMenu';
 
+// The schedule form (ComposerSendMenu's schedule view) pulls the cron builders
+// through the scheduled-jobs barrel, whose panel exports drag extra config
+// into the test; stub the barrel here.
+vi.mock('@/modules/scheduled-jobs', () => ({
+  buildCronExpression: vi.fn(() => '0 9 * * *'),
+  readLocalTimezone: vi.fn(() => 'UTC'),
+}));
+
 /**
  * While something runs, the send button stops being a one-tap Stop and opens
  * a menu with the choices that make sense in that state. The destructive one
@@ -52,7 +60,7 @@ const open = () => {
 const items = (menu: HTMLElement) => Array.from(menu.querySelectorAll<HTMLElement>('[role^="menuitem"]'));
 const labelOf = (item: HTMLElement) => {
   const text = item.textContent ?? '';
-  for (const label of ['Queue', 'Side question', 'Stop', 'Send anyway']) {
+  for (const label of ['Queue', 'Side question', 'Schedule send', 'Stop', 'Send anyway']) {
     if (text.startsWith(label)) return label;
   }
   return text;
@@ -280,4 +288,100 @@ test('every hint, wherever it appears, gates on hover and a fine pointer', () =>
     const hint = hintClass(item(menu, label));
     assert.ok(hint.includes('[@media(hover:hover)_and_(pointer:fine)]:inline-block'), `${label}'s hint carries the gate, got: ${hint}`);
   }
+});
+
+// ── idle state + scheduled send (the mobile send-options wiring) ──────────
+//
+// ChatComposer's mobile footer renders this menu attached to the send button
+// for every state, including nothing running. Idle has no turn to queue into
+// and nothing to stop, so both rows drop out and only the always-valid
+// choices remain; scheduled send arrives from the ＋ panel's schedule view.
+
+type ScheduledMenuState = SendMenuState | 'idle';
+
+const renderScheduledMenu = (
+  state: ScheduledMenuState,
+  hasInput: boolean,
+  supportsSideQuestions = true,
+) => {
+  const onSelect = vi.fn<(choice: SendMenuChoice) => void>();
+  const onScheduleMessage = vi.fn<(scheduledFor: Date) => void>();
+  const view = render(
+    <ComposerSendMenu
+      state={state}
+      hasInput={hasInput}
+      supportsSideQuestions={supportsSideQuestions}
+      canSchedule={hasInput}
+      onScheduleMessage={onScheduleMessage}
+      onScheduleTask={vi.fn()}
+      supportsNativeScheduling={false}
+      recurringEnabled
+      onSelect={onSelect}
+    />,
+  );
+  return { ...view, onSelect, onScheduleMessage };
+};
+
+test('with nothing running, the menu offers Side question and Schedule send, and neither Queue nor Stop', () => {
+  const { onSelect } = renderScheduledMenu('idle', true);
+  const menu = open();
+
+  assert.deepEqual(items(menu).map(labelOf), ['Side question', 'Schedule send']);
+  assert.equal(menu.querySelector('[class*="text-destructive"]'), null, 'idle carries no destructive row');
+  fireEvent.click(item(menu, 'Side question'));
+  assert.deepEqual(onSelect.mock.calls.map((args) => args[0]), ['sideQuestion']);
+});
+
+test('without side-question support, an idle menu offers only Schedule send', () => {
+  renderScheduledMenu('idle', true, false);
+  const menu = open();
+
+  assert.deepEqual(items(menu).map(labelOf), ['Schedule send']);
+});
+
+test('without input, Schedule send is disabled', () => {
+  renderScheduledMenu('idle', false);
+  const menu = open();
+
+  assert.ok(isDisabled(item(menu, 'Schedule send')));
+});
+
+test('Schedule send swaps the menu to the form, the back row returns, and a quick offset schedules once', () => {
+  const { onScheduleMessage } = renderScheduledMenu('idle', true);
+  const menu = open();
+
+  fireEvent.click(item(menu, 'Schedule send'));
+  // The form's own rows carry no defaultValue, so under this test's i18n
+  // instance they surface as their raw keys — same style the overflow menu's
+  // schedule-view tests used.
+  assert.ok(screen.getByText('schedule.in.30'), 'the form view shows the quick offsets');
+
+  // Back to the list first, then in again through the same row.
+  fireEvent.click(screen.getByRole('button', { name: 'schedule.heading' }));
+  assert.ok(item(screen.getByRole('menu'), 'Schedule send'), 'the back row restores the list');
+
+  fireEvent.click(item(screen.getByRole('menu'), 'Schedule send'));
+  fireEvent.click(screen.getByText('schedule.in.30'));
+  assert.equal(onScheduleMessage.mock.calls.length, 1);
+  assert.ok(onScheduleMessage.mock.calls[0][0] instanceof Date);
+  assert.equal(screen.queryByRole('menu'), null, 'committing closes the menu');
+});
+
+test('the attached variant joins the trigger to the send button as a narrow strip', () => {
+  const onSelect = vi.fn<(choice: SendMenuChoice) => void>();
+  render(
+    <ComposerSendMenu
+      state="idle"
+      hasInput
+      variant="attached"
+      className="sm:hidden"
+      supportsSideQuestions
+      onSelect={onSelect}
+    />,
+  );
+
+  const trigger = screen.getByRole('button', { name: 'Send options' });
+  assert.match(trigger.className, /rounded-l-none/, 'the left corners square off against the send button');
+  assert.match(trigger.className, /sm:hidden/, 'the strip hides where the desktop buttons take over');
+  assert.ok(!trigger.className.includes('w-10'), 'the strip is narrower than a full icon button');
 });

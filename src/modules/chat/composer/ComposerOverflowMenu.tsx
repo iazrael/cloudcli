@@ -1,36 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { ChevronLeft, Clock, Gauge, PlusIcon, SquareSlashIcon } from 'lucide-react';
+import { Gauge, PlusIcon, SquareSlashIcon } from 'lucide-react';
 
 import { formatTokenCount, readTokenUsageTotals } from '@/modules/chat/composer/tokenUsage';
 import { ComposerMenuItem } from '@/modules/chat/composer/ComposerMenuPrimitives';
 import { PromptInputButton } from '@/modules/chat/composer/PromptInputFork';
-import { ScheduleMessageContent } from '@/modules/chat/composer/ScheduleMessagePopover';
-
-/** What the ＋ panel is showing: the tool list, or the schedule form inside it. */
-type OverflowMenuView = 'menu' | 'schedule';
 
 type ComposerOverflowMenuProps = {
   tokenBudget: Record<string, unknown> | null;
   onShowTokenUsage: () => void;
   slashCommandsCount: number;
   onToggleCommandMenu: () => void;
-  /** The box holds a schedulable draft; scheduled send is dimmed without one. */
-  canSchedule: boolean;
-  onScheduleMessage: (scheduledFor: Date) => void;
-  /** Creates a task bound to the current session instead of a one-off message. */
-  onScheduleTask: (schedule: {
-    cronExpression?: string;
-    runAt?: string;
-    timezone: string;
-    /** Days before the bound session is rotated; omitted never rotates. */
-    rotateAfterDays?: number;
-  }) => void;
-  /** Whether the engine also schedules inside its own session (drives the hint). */
-  supportsNativeScheduling: boolean;
-  /** Whether the scheduled-tasks feature is on; hides the recurring half when off. */
-  recurringEnabled: boolean;
 };
 
 const PANEL_PREFERRED_WIDTH = 340;
@@ -46,33 +27,25 @@ type PanelAnchor = {
 
 /**
  * Rendered by chat's ChatComposer as the mobile composer's "＋" entry: the
- * low-frequency tools — token usage, slash commands, scheduled send — collect
- * behind it so the main row only carries high-frequency controls. Anchored
- * above its trigger growing rightward (the mirror image of the desktop menus,
- * which grow leftward from the send side).
+ * low-frequency tools — token usage, slash commands — collect behind it so
+ * the main row only carries high-frequency controls. Anchored above its
+ * trigger growing rightward (the mirror image of the desktop menus, which
+ * grow leftward from the send side).
  */
 export function ComposerOverflowMenu({
   tokenBudget,
   onShowTokenUsage,
   slashCommandsCount,
   onToggleCommandMenu,
-  canSchedule,
-  onScheduleMessage,
-  onScheduleTask,
-  supportsNativeScheduling,
-  recurringEnabled,
 }: ComposerOverflowMenuProps) {
   const { t } = useTranslation('chat');
   const [isOpen, setIsOpen] = useState(false);
-  // Which half is open; reset when the panel closes so it always reopens on the list.
-  const [view, setView] = useState<OverflowMenuView>('menu');
   const [anchor, setAnchor] = useState<PanelAnchor | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const close = useCallback(() => {
     setIsOpen(false);
-    setView('menu');
   }, []);
 
   const updateAnchor = useCallback(() => {
@@ -156,91 +129,60 @@ export function ComposerOverflowMenu({
             width: anchor.width,
           }}
         >
-          {view === 'menu' ? (
-            <>
-              {/* Always present: the usage row is the only route to the token
-                  breakdown on phones once the desktop chip is hidden. The
-                  numbers and bar appear once the session has a window size. */}
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  close();
-                  onShowTokenUsage();
-                }}
-                className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
-              >
-                {/* Same 16px icon column as ComposerMenuItem so the three rows
-                    line up; the row stays hand-rolled for its numbers and bar. */}
-                <span className="flex h-4 w-4 shrink-0 items-center justify-center">
-                  <Gauge className="h-4 w-4" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center justify-between gap-2 text-xs">
-                    <span className="text-muted-foreground">{t('input.contextUsage')}</span>
-                    {contextWindow > 0 && (
-                      <span className="font-medium text-foreground">
-                        {formatTokenCount(usedTokens)} / {formatTokenCount(contextWindow)}
-                      </span>
-                    )}
+          {/* Always present: the usage row is the only route to the token
+              breakdown on phones once the desktop chip is hidden. The
+              numbers and bar appear once the session has a window size. */}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              close();
+              onShowTokenUsage();
+            }}
+            className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+          >
+            {/* Same 16px icon column as ComposerMenuItem so the rows line up;
+                the row stays hand-rolled for its numbers and bar. */}
+            <span className="flex h-4 w-4 shrink-0 items-center justify-center">
+              <Gauge className="h-4 w-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-muted-foreground">{t('input.contextUsage')}</span>
+                {contextWindow > 0 && (
+                  <span className="font-medium text-foreground">
+                    {formatTokenCount(usedTokens)} / {formatTokenCount(contextWindow)}
                   </span>
-                  {contextWindow > 0 && (
-                    <span className="mt-1.5 block h-1 overflow-hidden rounded-full bg-muted">
-                      <span
-                        className="block h-full rounded-full bg-primary"
-                        style={{ width: `${Math.min(100, Math.round((usedTokens / contextWindow) * 100))}%` }}
-                      />
-                    </span>
-                  )}
+                )}
+              </span>
+              {contextWindow > 0 && (
+                <span className="mt-1.5 block h-1 overflow-hidden rounded-full bg-muted">
+                  <span
+                    className="block h-full rounded-full bg-primary"
+                    style={{ width: `${Math.min(100, Math.round((usedTokens / contextWindow) * 100))}%` }}
+                  />
                 </span>
-              </button>
+              )}
+            </span>
+          </button>
 
-              <ComposerMenuItem
-                role="menuitem"
-                icon={<SquareSlashIcon className="h-4 w-4" />}
-                label={t('input.showAllCommands')}
-                isSelected={false}
-                trailing={
-                  slashCommandsCount > 0 ? (
-                    <span className="rounded-full bg-primary px-1.5 text-[10px] font-bold text-primary-foreground">
-                      {slashCommandsCount}
-                    </span>
-                  ) : undefined
-                }
-                onSelect={() => {
-                  close();
-                  onToggleCommandMenu();
-                }}
-              />
-
-              <ComposerMenuItem
-                role="menuitem"
-                icon={<Clock className="h-4 w-4" />}
-                label={t('schedule.trigger')}
-                isSelected={false}
-                disabled={!canSchedule}
-                onSelect={() => setView('schedule')}
-              />
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => setView('menu')}
-                aria-label={t('schedule.heading')}
-                className="flex items-center rounded-lg px-2 py-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              <ScheduleMessageContent
-                onSchedule={onScheduleMessage}
-                onScheduleTask={onScheduleTask}
-                supportsNativeScheduling={supportsNativeScheduling}
-                recurringEnabled={recurringEnabled}
-                onDone={close}
-              />
-            </>
-          )}
+          <ComposerMenuItem
+            role="menuitem"
+            icon={<SquareSlashIcon className="h-4 w-4" />}
+            label={t('input.showAllCommands')}
+            isSelected={false}
+            trailing={
+              slashCommandsCount > 0 ? (
+                <span className="rounded-full bg-primary px-1.5 text-[10px] font-bold text-primary-foreground">
+                  {slashCommandsCount}
+                </span>
+              ) : undefined
+            }
+            onSelect={() => {
+              close();
+              onToggleCommandMenu();
+            }}
+          />
         </div>,
         document.body,
       )}

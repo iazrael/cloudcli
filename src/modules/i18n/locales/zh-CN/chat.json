@@ -664,6 +664,10 @@
       "label": "临时提问",
       "description": "立即单独提问，内容不会传入会话"
     },
+    "schedule": {
+      "label": "定时发送",
+      "description": "到点后作为新消息自动发出"
+    },
     "stop": {
       "label": "停止",
       "description": "停止生成当前回复"
