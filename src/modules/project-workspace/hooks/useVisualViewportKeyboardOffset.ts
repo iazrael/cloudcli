@@ -127,12 +127,26 @@ export function useVisualViewportKeyboardOffset() {
 
       const layoutShrunk = Math.max(0, unfocusedLayoutHeight - docClientHeight);
       const visualShrunk = Math.max(0, Math.max(docClientHeight, window.innerHeight) - visualViewport.height);
-      const fix0Top = fixedProbe ? fixedProbe.getBoundingClientRect().top : 0;
+      const probeRect = fixedProbe ? fixedProbe.getBoundingClientRect() : null;
+      const fix0Top = probeRect ? probeRect.top : 0;
+      const fix0Height = probeRect ? probeRect.height : 0;
       const hasFixedTopDrift = fix0Top < -1;
 
       const isClassicVisualShrink =
         visualShrunk >= MIN_KEYBOARD_HEIGHT_PX && layoutShrunk < MIN_KEYBOARD_HEIGHT_PX;
       const isLayoutResizedKeyboard = layoutShrunk >= MIN_KEYBOARD_HEIGHT_PX;
+
+      // During iOS 27's `resizes-content` keyboard animation, `documentElement.clientHeight`
+      // drops to the final height (~190ms) before WebKit shrinks the `position: fixed`
+      // containing block (`fix0Height` stays at the full pre-keyboard height) while the
+      // compositor pans the view upward. Clamping the shell to `top: 0; height: docClientHeight`
+      // during that transient moves it out of the panned view, causing a ~99ms white flash
+      // followed by a double jump. Hold off until WebKit's fixed containing block catches up.
+      if (isLayoutResizedKeyboard && fix0Height > docClientHeight + 10) {
+        recordViewportSample(trigger);
+        return;
+      }
+
       const isKeyboardOpen =
         isLayoutResizedKeyboard
         || isClassicVisualShrink

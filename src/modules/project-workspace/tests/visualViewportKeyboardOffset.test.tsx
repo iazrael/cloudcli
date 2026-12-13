@@ -242,6 +242,7 @@ test('replays real iOS 27 Safari resizes-content frames (#60 -> #63 -> #67 -> #7
   blurInput();
   let docClientHeight = 695;
   let probeTop = 0;
+  let probeHeight = 695;
 
   Object.defineProperty(window, 'innerWidth', { value: 393, configurable: true, writable: true });
   Object.defineProperty(window, 'innerHeight', { value: 695, configurable: true, writable: true });
@@ -257,11 +258,11 @@ test('replays real iOS 27 Safari resizes-content frames (#60 -> #63 -> #67 -> #7
   assert.ok(probe);
   probe.getBoundingClientRect = () => ({
     top: probeTop,
-    bottom: probeTop + docClientHeight,
+    bottom: probeTop + probeHeight,
     left: 0,
     right: 393,
     width: 393,
-    height: docClientHeight,
+    height: probeHeight,
     x: 0,
     y: probeTop,
     toJSON: () => ({}),
@@ -270,26 +271,27 @@ test('replays real iOS 27 Safari resizes-content frames (#60 -> #63 -> #67 -> #7
   // Focus textarea, then replay iOS 27 Safari keyboard frames:
   focusInput();
 
-  // #63: first keyboard resize — innerHeight=345, docClientHeight=345, vv.height=345, fix0.top=-310
+  // #63: transient mid-animation frame — docClientHeight=345 while fix0.height is still 695.
+  // Hold off to avoid clamping the shell out of the panned viewport (white flash).
   act(() => {
     window.innerHeight = 345;
     docClientHeight = 345;
     viewport.height = 345;
     viewport.offsetTop = 310;
     probeTop = -310;
+    probeHeight = 695;
     viewport.dispatchEvent(new Event('resize'));
   });
-  assert.equal(isKeyboardOpenAttr(), true);
-  assert.equal(readViewportTopVar(), '310px');
-  assert.equal(readViewportHeightVar(), '345px');
+  assert.equal(isKeyboardOpenAttr(), false);
 
-  // #67: mid-animation frame where fix0.top temporarily snaps to 0 while vv.offsetTop is stale 211.7
+  // #67: fixed containing block catches up to 345 while fix0.top is 0 and vv.offsetTop is stale 211.7
   act(() => {
     window.innerHeight = 247;
     docClientHeight = 345;
     viewport.height = 345;
     viewport.offsetTop = 211.7;
     probeTop = 0;
+    probeHeight = 345;
     window.dispatchEvent(new Event('scroll'));
   });
   assert.equal(isKeyboardOpenAttr(), true);
@@ -303,6 +305,7 @@ test('replays real iOS 27 Safari resizes-content frames (#60 -> #63 -> #67 -> #7
     viewport.height = 247;
     viewport.offsetTop = 98;
     probeTop = -98;
+    probeHeight = 345;
     viewport.dispatchEvent(new Event('resize'));
   });
   assert.equal(isKeyboardOpenAttr(), true);
@@ -339,10 +342,79 @@ test('replays real iOS 27 Safari resizes-content frames (#60 -> #63 -> #67 -> #7
     viewport.height = 695;
     viewport.offsetTop = 0;
     probeTop = 0;
+    probeHeight = 695;
     viewport.dispatchEvent(new Event('resize'));
   });
   assert.equal(isKeyboardOpenAttr(), false);
   assert.equal(readViewportTopVar(), '');
   assert.equal(readViewportHeightVar(), '');
   assert.equal(readKeyboardVar(), '0px');
+});
+
+test('replays real iOS 27 PWA standalone focus sequence (#100 -> #102 -> #106 -> #107) without transient white flash', () => {
+  blurInput();
+  let docClientHeight = 793;
+  let probeTop = 0;
+  let probeHeight = 793;
+
+  Object.defineProperty(window, 'innerWidth', { value: 393, configurable: true, writable: true });
+  Object.defineProperty(window, 'innerHeight', { value: 793, configurable: true, writable: true });
+  Object.defineProperty(document.documentElement, 'clientHeight', {
+    get: () => docClientHeight,
+    configurable: true,
+  });
+  viewport.height = 793;
+  viewport.offsetTop = 0;
+
+  renderHook(() => useVisualViewportKeyboardOffset());
+  const probe = document.querySelector<HTMLDivElement>('[data-keyboard-viewport-probe="true"]');
+  assert.ok(probe);
+  probe.getBoundingClientRect = () => ({
+    top: probeTop,
+    bottom: probeTop + probeHeight,
+    left: 0,
+    right: 393,
+    width: 393,
+    height: probeHeight,
+    x: 0,
+    y: probeTop,
+    toJSON: () => ({}),
+  });
+
+  // #100: focusin before keyboard animates
+  focusInput();
+
+  // #102 (+256ms): docClientHeight drops to 377 & vv.offsetTop=368 while fix0 is still 793 tall.
+  // Must NOT clamp shell to top:0/height:377 (which left [368, 745] blank for 99ms).
+  act(() => {
+    window.innerHeight = 377;
+    docClientHeight = 377;
+    viewport.height = 377;
+    viewport.offsetTop = 368;
+    probeTop = 0;
+    probeHeight = 793;
+    viewport.dispatchEvent(new Event('resize'));
+  });
+  assert.equal(isKeyboardOpenAttr(), false);
+  assert.equal(readViewportTopVar(), '');
+
+  // #106 (+355ms): scrollY catches up to 368, fix0 still 793 tall — still mid-transition.
+  act(() => {
+    probeTop = -368;
+    probeHeight = 793;
+    window.dispatchEvent(new Event('scroll'));
+  });
+  assert.equal(isKeyboardOpenAttr(), false);
+  assert.equal(readViewportTopVar(), '');
+
+  // #107 (+449ms): WebKit finishes resizes-content (fix0 height 377, top 0) — settles cleanly in one step.
+  act(() => {
+    viewport.offsetTop = 0;
+    probeTop = 0;
+    probeHeight = 377;
+    window.dispatchEvent(new Event('scroll'));
+  });
+  assert.equal(isKeyboardOpenAttr(), true);
+  assert.equal(readViewportTopVar(), '0px');
+  assert.equal(readViewportHeightVar(), '377px');
 });
