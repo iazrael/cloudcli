@@ -4,6 +4,8 @@
     "newProject": "New Project",
     "deleteProject": "Remove Project",
     "renameProject": "Rename Project",
+    "optionsTitle": "Project options",
+    "optionsFor": "Options for {{name}}",
     "noProjects": "No projects found",
     "loadingProjects": "Loading projects...",
     "searchPlaceholder": "Search projects...",

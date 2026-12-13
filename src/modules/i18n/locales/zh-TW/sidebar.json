@@ -4,6 +4,8 @@
     "newProject": "新增專案",
     "deleteProject": "移除專案",
     "renameProject": "重新命名專案",
+    "optionsTitle": "專案選項",
+    "optionsFor": "{{name}} 的專案選項",
     "noProjects": "找不到專案",
     "loadingProjects": "載入專案中...",
     "searchPlaceholder": "搜尋專案...",

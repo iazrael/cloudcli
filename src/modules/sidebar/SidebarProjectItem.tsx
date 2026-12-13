@@ -1,8 +1,8 @@
 import { memo, useEffect, useRef } from 'react';
-import { Check, ChevronDown, ChevronRight, Edit3, Star, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Edit3, MoreHorizontal, Star, Trash2, X } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
-import { Button } from '@/shared/ui';
+import { ActionMenu, Button } from '@/shared/ui';
 import { cn } from '@/shared/utils';
 import type { LLMProvider, Project, ProjectSession, SessionWithProvider, SidebarSessionSelection } from '@/shared/types';
 import SidebarProjectSessions from '@/modules/sidebar/SidebarProjectSessions';
@@ -61,7 +61,7 @@ const getSessionCountDisplay = (project: Project, sessions: SessionWithProvider[
   return String(total);
 };
 
-/** Rendered by SidebarProjectList for one project row, including its expand, rename, star and delete controls. */
+/** Rendered by SidebarProjectList for one project row, including its star control and the rename/delete actions (compact: overflow menu; desktop: hover-revealed). */
 function SidebarProjectItem({
   project,
   selectedProject,
@@ -255,35 +255,45 @@ function SidebarProjectItem({
                     </button>
                   </>
                 ) : (
-                  <>
-                    <button
-                      className="flex h-8 w-8 items-center justify-center rounded-lg border border-red-200 bg-red-500/10 active:scale-90 dark:border-red-800 dark:bg-red-900/30"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onDeleteProject(project);
-                      }}
-                    >
-                      <Trash2 className="h-4 w-4 text-red-600 dark:text-red-400" />
-                    </button>
-
-                    <button
-                      className="flex h-8 w-8 items-center justify-center rounded-lg border border-primary/20 bg-primary/10 active:scale-90 dark:border-primary/30 dark:bg-primary/20"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onStartEditingProject(project);
-                      }}
-                    >
-                      <Edit3 className="h-4 w-4 text-primary" />
-                    </button>
-
-                    <div className="flex h-6 w-6 items-center justify-center rounded-md bg-muted/30">
-                      {isExpanded ? (
-                        <ChevronDown className="h-3 w-3 text-muted-foreground" />
-                      ) : (
-                        <ChevronRight className="h-3 w-3 text-muted-foreground" />
+                  <div
+                    // 触发点击不能冒泡到卡片根节点的展开/收起；菜单本体走 portal，不受卡片点击影响。
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    <ActionMenu
+                      label={t('projects.optionsTitle')}
+                      ariaLabel={t('projects.optionsFor', { name: project.displayName })}
+                      icon={MoreHorizontal}
+                      iconOnly
+                      portal
+                      variant="ghost"
+                      size="icon"
+                      triggerClassName="h-8 w-8 rounded-lg border border-gray-200 bg-gray-500/10 text-muted-foreground active:scale-90 dark:border-gray-800 dark:bg-gray-900/30"
+                      menuClassName="w-[260px] rounded-xl p-1.5 shadow-xl"
+                      header={(
+                        <div className="mb-1 border-b border-border px-3 py-2">
+                          <p className="truncate text-xs font-medium text-foreground" title={project.displayName}>
+                            {project.displayName}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-muted-foreground">{sessionCountLabel}</p>
+                        </div>
                       )}
-                    </div>
-                  </>
+                      items={[
+                        {
+                          key: 'rename',
+                          label: t('projects.renameProject'),
+                          icon: Edit3,
+                          onSelect: () => onStartEditingProject(project),
+                        },
+                        {
+                          key: 'delete',
+                          label: t('projects.deleteProject'),
+                          icon: Trash2,
+                          isDanger: true,
+                          onSelect: () => onDeleteProject(project),
+                        },
+                      ]}
+                    />
+                  </div>
                 )}
               </div>
             </div>

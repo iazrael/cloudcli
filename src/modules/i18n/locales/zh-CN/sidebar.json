@@ -4,6 +4,8 @@
     "newProject": "新建项目",
     "deleteProject": "移除项目",
     "renameProject": "重命名项目",
+    "optionsTitle": "项目选项",
+    "optionsFor": "{{name}} 的项目选项",
     "noProjects": "未找到项目",
     "loadingProjects": "加载项目中...",
     "searchPlaceholder": "搜索项目...",
