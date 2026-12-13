@@ -243,8 +243,6 @@
     },
     "clickToChangeMode": "点击更改权限模式（或在输入框中按 Tab）",
     "showAllCommands": "显示所有命令",
-    "moreTools": "更多功能",
-    "contextUsage": "上下文用量",
     "clearInput": "清空输入",
     "expandEditor": "全屏编辑",
     "collapseEditor": "退出全屏",

@@ -53,7 +53,7 @@ function ComposerUsageStatusLine({ tokenBudget, onShowTokenUsage }: ComposerUsag
       className="block w-full cursor-pointer text-left focus-visible:outline-none"
     >
       <span className="flex justify-end px-3 pb-1.5">
-        <span className={`shrink-0 text-[11px] leading-none tabular-nums ${textClass}`}>
+        <span className={`shrink-0 text-[11px] tabular-nums leading-none ${textClass}`}>
           {formatTokenCount(usedTokens)} / {formatTokenCount(contextWindow)}
         </span>
       </span>

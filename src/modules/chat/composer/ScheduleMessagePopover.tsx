@@ -45,7 +45,7 @@ const TASK_CHOICES: ScheduleChoiceId[] = ['once', 'daily', 'weekdays', 'weekly',
 /**
  * The schedule form itself — quick offsets, a custom instant, and the recurring
  * task half — shared by the desktop ScheduleMessagePopover and the mobile
- * ComposerOverflowMenu's schedule view. State lives here, so a closed surface
+ * ComposerSendMenu's schedule view. State lives here, so a closed surface
  * forgets its draft form and the next open seeds a fresh "+1 hour".
  */
 export function ScheduleMessageContent({
@@ -279,7 +279,7 @@ type ScheduleMessagePopoverProps = {
  * Rendered by chat's ChatComposer beside the send button (desktop) so the
  * message in the box can be sent later — once, or as a scheduled task bound to
  * this session. The mobile composer reaches the same form through the
- * ComposerOverflowMenu's schedule view instead of this trigger.
+ * send-options menu beside the submit button instead of this trigger.
  */
 export function ScheduleMessagePopover({
   disabled,

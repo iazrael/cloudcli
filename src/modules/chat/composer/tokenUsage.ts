@@ -1,4 +1,4 @@
-/** Used by chat's TokenUsageSummary and ComposerOverflowMenu. */
+/** Used by chat's TokenUsageSummary and ComposerUsageStatusLine. */
 
 export const formatTokenCount = (value: number) => {
   if (!Number.isFinite(value) || value <= 0) {
@@ -26,7 +26,7 @@ const readUsageNumber = (value: unknown) => {
   return Number.isFinite(parsed) ? parsed : 0;
 };
 
-/** Used by chat's TokenUsageSummary and ComposerOverflowMenu to read one budget blob. */
+/** Used by chat's TokenUsageSummary, ComposerUsageStatusLine and ChatComposer to read one budget blob. */
 export type TokenUsageTotals = {
   /** Tokens the current context window holds. */
   usedTokens: number;
@@ -34,7 +34,7 @@ export type TokenUsageTotals = {
   contextWindow: number;
 };
 
-/** Used by chat's TokenUsageSummary and ComposerOverflowMenu to read one budget blob. */
+/** Used by chat's TokenUsageSummary, ComposerUsageStatusLine and ChatComposer to read one budget blob. */
 export const readTokenUsageTotals = (usage: Record<string, unknown> | null): TokenUsageTotals => {
   const breakdown =
     usage?.breakdown && typeof usage.breakdown === 'object'

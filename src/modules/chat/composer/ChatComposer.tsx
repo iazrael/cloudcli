@@ -17,13 +17,10 @@ import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
 import type { QueuedDraft } from '@/modules/chat/hooks/useChatComposerState';
 import { createFakeSubmitEvent } from '@/modules/chat/hooks/useChatComposerState';
 import { readTokenUsageTotals } from '@/modules/chat/composer/tokenUsage';
-import type { LLMProvider, SessionActivity, ScheduledJob, ScheduledMessage } from '@/shared/types';
+import type { LLMProvider, SessionActivity, ScheduledJob, ScheduledMessage,AsyncQuestion,BackgroundSendChoice,BackgroundSendPrompt,PendingPermissionRequest,PendingSteer,PermissionMode,ComposerAttachmentBlock,ComposerAttachmentItem,ComposerAttachmentQueue,ProviderModelOption,ActiveBackgroundTask } from '@/shared/types';
 import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
 import { cn } from '@/shared/utils';
 import { recordViewportSample } from '@/shared/diagnostics/viewportDiagnostics';
-import type { AsyncQuestion, BackgroundSendChoice, BackgroundSendPrompt, PendingPermissionRequest, PendingSteer, PermissionMode } from '@/shared/types';
-import type { ComposerAttachmentBlock, ComposerAttachmentItem, ComposerAttachmentQueue } from '@/shared/types';
-import type { ProviderModelOption } from '@/shared/types';
 import {
   PromptInput,
   PromptInputHeader,
@@ -52,10 +49,8 @@ import { ScheduleMessagePopover } from '@/modules/chat/composer/ScheduleMessageP
 import { ScheduledMessageList } from '@/modules/chat/composer/ScheduledMessageList';
 import BackgroundTaskIndicator from '@/modules/chat/composer/BackgroundTaskIndicator';
 import BackgroundSendDialog from '@/modules/chat/composer/BackgroundSendDialog';
-import type { ActiveBackgroundTask } from '@/shared/types';
 import ComposerModelMenu from '@/modules/chat/composer/ComposerModelMenu';
 import ComposerPermissionMenu from '@/modules/chat/composer/ComposerPermissionMenu';
-import ComposerOverflowMenu from '@/modules/chat/composer/ComposerOverflowMenu';
 import ComposerSendMenu from '@/modules/chat/composer/ComposerSendMenu';
 import type { ComposerSendMenuChoice } from '@/modules/chat/composer/ComposerSendMenu';
 
@@ -631,7 +626,7 @@ function ChatComposer({
       )}
 
       {!isFullscreen && showPermissionBanner && (
-        <div className="mx-auto mb-3 chat-content-width">
+        <div className="chat-content-width mx-auto mb-3">
           <PermissionRequestsBanner
             provider={provider}
             providerLabel={providerLabel}
@@ -656,7 +651,7 @@ function ChatComposer({
       )}
 
       {!isFullscreen && isEditingSentMessage && (
-        <div className="mx-auto mb-2 flex chat-content-width items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
+        <div className="chat-content-width mx-auto mb-2 flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
           <PencilIcon className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
           <span className="min-w-0 flex-1">
             {t('composer.editing.title')}
@@ -711,7 +706,7 @@ function ChatComposer({
       {/* The question panel replaces the input, but how to answer often depends on
           how much context is left, so the token usage stays reachable below it. */}
       {hasQuestionPanel && (
-        <div className="mx-auto flex chat-content-width justify-end">
+        <div className="chat-content-width mx-auto flex justify-end">
           <TokenUsageSummary usage={tokenBudget} onClick={onShowTokenUsage} />
         </div>
       )}
@@ -720,7 +715,7 @@ function ChatComposer({
         className={
           isFullscreen
             ? 'relative mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col'
-            : 'relative mx-auto chat-content-width'
+            : 'chat-content-width relative mx-auto'
         }
       >
         {isFullscreen && (
@@ -910,17 +905,9 @@ function ChatComposer({
           }
         >
           <PromptInputTools className="min-w-0">
-            {/* Mobile-only ＋ panel: the low-frequency tools (usage, commands)
-                collect behind it so the main row stays lean; send-related
-                actions live in the send-options menu beside the submit. */}
-            <div className="sm:hidden">
-              <ComposerOverflowMenu
-                tokenBudget={tokenBudget}
-                onShowTokenUsage={onShowTokenUsage}
-                slashCommandsCount={slashCommandsCount}
-                onToggleCommandMenu={onToggleCommandMenu}
-              />
-            </div>
+            {/* The ＋ overflow panel is gone: its usage row is superseded by the
+                tappable usage status line above, and its one remaining entry
+                (commands) now sits on the row itself, matching desktop. */}
 
             <PromptInputButton
               tooltip={{ content: t('input.attachFiles') }}
@@ -935,7 +922,7 @@ function ChatComposer({
             )}
 
             {/* Usage: a desktop fixture. On phones the reading lives in the
-                ＋ panel's "context usage" row, off the main row entirely. */}
+                status line above the footer, tap to open the breakdown. */}
             <div className="hidden sm:block">
               <TokenUsageSummary usage={tokenBudget} onClick={onShowTokenUsage} />
             </div>
@@ -955,7 +942,7 @@ function ChatComposer({
             <PromptInputButton
               tooltip={{ content: t('input.showAllCommands') }}
               onClick={onToggleCommandMenu}
-              className="relative hidden sm:inline-flex"
+              className="relative"
             >
               <SquareSlashIcon />
               {slashCommandsCount > 0 && (
