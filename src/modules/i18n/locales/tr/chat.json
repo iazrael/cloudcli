@@ -198,7 +198,8 @@
       "sending": "Gönderiliyor…",
       "willRead": "{{provider}} bunu bir sonraki araç çağrısında okuyacak",
       "attachments_one": "{{count}} dosya eklendi",
-      "attachments_other": "{{count}} dosya eklendi"
+      "attachments_other": "{{count}} dosya eklendi",
+      "button": "Devam eden {{provider}} turuna gönder"
     }
   },
   "composer": {

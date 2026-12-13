@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { ChevronLeft, ChevronUpIcon, Clock } from 'lucide-react';
+import { ChevronLeft, ChevronUpIcon, Clock, HourglassIcon, MessageSquarePlusIcon, MessagesSquareIcon, SendIcon, SquareIcon } from 'lucide-react';
 
 import { useComposerMenuAnchor } from '@/modules/chat/hooks/useComposerMenuAnchor';
 import { Button } from '@/shared/ui/Button';
@@ -188,9 +188,10 @@ export default function ComposerSendMenu({
             <>
               {state !== 'idle' && (
                 <ComposerMenuItem
+                  role="menuitem"
+                  icon={<HourglassIcon className="h-4 w-4" />}
                   disabled={!hasInput}
                   isSelected={false}
-                  role="menuitem"
                   label={t('sendMenu.queue.label', { defaultValue: 'Queue' })}
                   description={queueDescription}
                   trailing={queueShortcut ? <ShortcutHint>{queueShortcut}</ShortcutHint> : undefined}
@@ -200,21 +201,25 @@ export default function ComposerSendMenu({
               {state === 'responding' && supportsSteering && (
                 // Right under Queue: both send the message to this session, and
                 // differ only in when it is read. The first row stays Queue, so a
-                // tap that lands early still does the safe thing.
+                // tap that lands early still does the safe thing. Same icon as
+                // the desktop steer button.
                 <ComposerMenuItem
+                  role="menuitem"
+                  icon={<MessageSquarePlusIcon className="h-4 w-4" />}
                   disabled={!hasInput}
                   isSelected={false}
-                  role="menuitem"
                   label={t('sendMenu.steer.label', { defaultValue: 'Steer' })}
                   description={t('sendMenu.steer.description', { defaultValue: 'Send into this turn; read at the next tool call' })}
                   onSelect={() => select('steer')}
                 />
               )}
               {supportsSideQuestions && (
+                // Same icon as the desktop side-question button.
                 <ComposerMenuItem
+                  role="menuitem"
+                  icon={<MessagesSquareIcon className="h-4 w-4" />}
                   disabled={!hasText}
                   isSelected={false}
-                  role="menuitem"
                   label={t('sendMenu.sideQuestion.label', { defaultValue: 'Side question' })}
                   description={t('sendMenu.sideQuestion.description', { defaultValue: 'Ask on the side now; the session never sees it' })}
                   trailing={<ShortcutHint>{SIDE_QUESTION_SHORTCUT}</ShortcutHint>}
@@ -242,6 +247,9 @@ export default function ComposerSendMenu({
                     // activity indicator's own Stop button, which hides for the same
                     // `canInterrupt: false` case. `idle` has neither a turn to stop
                     // nor background work to override, so the whole block drops out.
+                    // Icons echo the submit button's own two shapes: the stop square
+                    // while a turn runs, the send arrow for sending right now.
+                    icon={state === 'responding' ? <SquareIcon className="h-4 w-4" /> : <SendIcon className="h-4 w-4" />}
                     disabled={state === 'background' ? !hasInput : !canAbortSession}
                     isSelected={false}
                     role="menuitem"

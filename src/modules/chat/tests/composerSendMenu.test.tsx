@@ -385,3 +385,20 @@ test('the attached variant joins the trigger to the send button as a narrow stri
   assert.match(trigger.className, /sm:hidden/, 'the strip hides where the desktop buttons take over');
   assert.ok(!trigger.className.includes('w-10'), 'the strip is narrower than a full icon button');
 });
+
+// Every row leads with its icon column so the menu reads as one list (the
+// schedule row's icon used to be the only one, indenting just that label).
+test('every row carries a leading icon', () => {
+  for (const state of ['responding', 'background', 'idle'] as const) {
+    const { unmount } = renderScheduledMenu(state, true);
+    const menu = open();
+
+    const rows = items(menu);
+    assert.ok(rows.length > 0, `the ${state} menu has rows`);
+    for (const row of rows) {
+      const iconColumn = row.querySelector('span');
+      assert.ok(iconColumn?.querySelector('svg'), `${labelOf(row)} leads with an icon`);
+    }
+    unmount();
+  }
+});

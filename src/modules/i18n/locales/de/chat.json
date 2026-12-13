@@ -151,7 +151,8 @@
       "sending": "Wird gesendet…",
       "willRead": "{{provider}} liest es beim nächsten Tool-Aufruf",
       "attachments_one": "{{count}} Datei angehängt",
-      "attachments_other": "{{count}} Dateien angehängt"
+      "attachments_other": "{{count}} Dateien angehängt",
+      "button": "In den laufenden {{provider}}-Durchlauf senden"
     }
   },
   "providerSelection": {

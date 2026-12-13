@@ -281,7 +281,8 @@
       "sending": "发送中…",
       "willRead": "{{provider}} 将在下次调用工具时读取",
       "attachments_one": "已附加 {{count}} 个文件",
-      "attachments_other": "已附加 {{count}} 个文件"
+      "attachments_other": "已附加 {{count}} 个文件",
+      "button": "插入正在运行的 {{provider}} 回合"
     }
   },
   "providerSelection": {
