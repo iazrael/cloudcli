@@ -76,6 +76,9 @@ export abstract class SqliteSessionSynchronizer<Row extends SqliteSynchronizerRo
   getSessionWatchTarget(): ProviderSessionWatchTarget {
     return {
       rootPath: path.dirname(this.getDatabasePath()),
+      // The database and its WAL sit directly in the root; descending into
+      // the engine's other data (snapshots, storage) only adds polled files.
+      depth: 0,
       isTargetFile: (filePath: string) =>
         this.watchedFileBasenames.includes(path.basename(filePath)),
     };

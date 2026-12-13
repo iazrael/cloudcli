@@ -14,6 +14,7 @@ import {
 } from '@/modules/websocket/index.js';
 import type { LLMProvider, ProviderSessionWatchTarget } from '@/shared/types.js';
 import { generateDisplayName } from '@/modules/projects/index.js';
+import { debugLog } from '@/shared/utils.js';
 
 type WatcherEventType = 'add' | 'change';
 
@@ -30,6 +31,9 @@ export function createWatcherIgnoredMatcher(rootPath: string): (filePath: string
       || segments.some((segment) => IGNORED_DIRECTORY_NAMES.has(segment));
   };
 }
+
+/** Watch depth for a provider whose target does not declare its own. */
+const DEFAULT_WATCH_DEPTH = 6;
 
 const PROJECTS_UPDATE_DEBOUNCE_MS = 500;
 const PROJECTS_UPDATE_MAX_WAIT_MS = 2_000;
@@ -93,7 +97,7 @@ async function onUpdate(
       return;
     }
 
-    console.log(`Session synchronization triggered by ${eventType} event for provider "${provider}"`, {
+    debugLog(`Session synchronization triggered by ${eventType} event for provider "${provider}"`, {
       filePath,
       sessionId: result.sessionId,
     });
@@ -231,7 +235,7 @@ export async function initializeSessionsWatcher(): Promise<void> {
           persistent: true,
           ignoreInitial: true,
           followSymlinks: false,
-          depth: 6,
+          depth: watchTarget.depth ?? DEFAULT_WATCH_DEPTH,
           usePolling: true,
           interval: 6_000,
           binaryInterval: 6_000,

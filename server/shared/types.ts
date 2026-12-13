@@ -260,6 +260,15 @@ export type ProviderSessionWatchTarget = {
    * filter; empty by default.
    */
   extraRootPaths?: string[];
+  /**
+   * How many directory levels below each root the watcher descends; 6 when
+   * omitted. The watcher polls (stats every entry it tracks on each tick), so
+   * a provider whose artifacts sit directly in the root must declare 0:
+   * OpenCode's data directory holds tens of thousands of unrelated snapshot
+   * and storage files next to `opencode.db`, and polling them all kept the
+   * libuv threadpool saturated while the server sat idle.
+   */
+  depth?: number;
   /** Returns true when a file event under any root should trigger a sync. */
   isTargetFile(filePath: string): boolean;
 };

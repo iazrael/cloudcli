@@ -346,8 +346,8 @@ const jsonlIncrementalQueues = new Map<string, Promise<unknown>>();
  * Returns null when the file does not exist. Filesystem errors other than a
  * missing file propagate, matching `readJsonlRecords`.
  *
- * Consumers: the Codex and Claude usage readers, which cache one state per
- * session transcript.
+ * Consumers: the Codex and Claude usage readers and the Claude session
+ * synchronizer's title/activity scan, each caching one state per transcript.
  */
 export async function readJsonlIncrementally<TAccumulator>(
   filename: string,
@@ -3121,3 +3121,28 @@ export function errorMessage(error: unknown): string {
  * Consumers: chat-websocket.service, provider.routes.
  */
 export const SIDE_QUESTION_ID_PATTERN = /^[A-Za-z0-9_-]{1,100}$/;
+
+// ---------------------------
+//----------------- DEBUG-LEVEL DIAGNOSTIC LOGGING ------------
+/**
+ * Whether per-event diagnostic logging is on: set `CLOUDCLI_DEBUG=1` (or
+ * `true`) in the server's environment. Read once at startup; PM2-managed
+ * servers take it from the ecosystem file, not the shell profile.
+ */
+const debugLoggingEnabled = /^(1|true)$/i.test(process.env.CLOUDCLI_DEBUG ?? '');
+
+/**
+ * Logs a high-frequency diagnostic line only when `CLOUDCLI_DEBUG` is set.
+ *
+ * For messages that fire per filesystem event or per engine notification:
+ * left on `console.log` they grew the PM2 out log by tens of megabytes on an
+ * idle server. Lifecycle events, warnings and errors keep using `console.*`.
+ *
+ * Consumers: sessions-watcher.service (per-file sync), zcode-request-router
+ * (per-notification trace).
+ */
+export function debugLog(...args: unknown[]): void {
+  if (debugLoggingEnabled) {
+    console.log(...args);
+  }
+}
