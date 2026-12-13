@@ -18,9 +18,14 @@ import {
   recordOutboundFrame,
   resetRecordedFrames,
 } from '@/shared/diagnostics/frameRecorder';
+import {
+  recordViewportSample,
+  resetViewportDiagnostics,
+} from '@/shared/diagnostics/viewportDiagnostics';
 
 beforeEach(() => {
   resetRecordedFrames();
+  resetViewportDiagnostics();
   registerTimelineSnapshotSource(null);
 });
 
@@ -58,7 +63,7 @@ test('the report pairs the frames with the rows the timeline is holding', () => 
     serverRuns: [],
   });
 
-  assert.equal(report.schemaVersion, 4);
+  assert.equal(report.schemaVersion, 5);
   assert.equal(report.sessionId, 'sess-a');
   assert.equal(report.frames.length, 2);
   // Two rendered rows against one send is exactly the shape of the bug this
@@ -153,4 +158,18 @@ test('the report states, and keeps, its privacy guarantees', () => {
   const serialized = JSON.stringify(report);
   assert.equal(serialized.includes('y'.repeat(200)), false);
   assert.equal(serialized.includes('z'.repeat(200)), false);
+});
+
+test('the report folds in recorded viewport geometry samples', () => {
+  recordViewportSample('vv-resize');
+  const report = buildDiagnosticsReport({
+    sessionId: null,
+    rendered: null,
+    snapshot: null,
+    startup: null,
+    serverRuns: [],
+  });
+
+  assert.equal(report.viewportTrace.length, 1);
+  assert.equal(report.viewportTrace[0].trigger, 'vv-resize');
 });

@@ -17,6 +17,7 @@ import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
 import type { QueuedDraft } from '@/modules/chat/hooks/useChatComposerState';
 import type { LLMProvider, SessionActivity, ScheduledJob, ScheduledMessage } from '@/shared/types';
 import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
+import { recordViewportSample } from '@/shared/diagnostics/viewportDiagnostics';
 import type { AsyncQuestion, BackgroundSendChoice, BackgroundSendPrompt, PendingPermissionRequest, PendingSteer, PermissionMode } from '@/shared/types';
 import type { ComposerAttachmentBlock, ComposerAttachmentItem, ComposerAttachmentQueue } from '@/shared/types';
 import type { ProviderModelOption } from '@/shared/types';
@@ -431,6 +432,8 @@ function ChatComposer({
     if (isFullscreen) {
       textarea.style.height = '';
       onTextareaScrollSync(textarea);
+      recordViewportSample('fullscreen-enter');
+      requestAnimationFrame(() => recordViewportSample('fullscreen-enter-raf'));
     } else if (wasFullscreenRef.current) {
       if (textarea.value.trim()) {
         // Re-run the composer input handler so both compact height and
@@ -443,6 +446,8 @@ function ChatComposer({
         textarea.style.height = 'auto';
         onTextareaScrollSync(textarea);
       }
+      recordViewportSample('fullscreen-exit');
+      requestAnimationFrame(() => recordViewportSample('fullscreen-exit-raf'));
     }
 
     wasFullscreenRef.current = isFullscreen;

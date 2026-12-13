@@ -15,7 +15,10 @@ function ProjectWorkspaceShell({
   navigate,
 }: ProjectWorkspaceShellProps) {
   return (
-    <div className="workspace-viewport-fixed fixed inset-0 flex bg-background">
+    <div
+      data-workspace-shell="true"
+      className="workspace-viewport-fixed fixed inset-0 flex bg-background"
+    >
       <ProjectEffects navigate={navigate} />
       <ProjectSidebarRegion isMobile={isMobile} />
 

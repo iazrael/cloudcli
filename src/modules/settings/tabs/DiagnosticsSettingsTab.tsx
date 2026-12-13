@@ -7,6 +7,7 @@ import { Button } from '@/shared/ui';
 import { downloadDiagnosticsReport } from '@/shared/diagnostics/diagnosticsReport';
 import { resetRecordedFrames } from '@/shared/diagnostics/frameRecorder';
 import { clearStartupDiagnosticsHistory } from '@/shared/diagnostics/startupDiagnostics';
+import { resetViewportDiagnostics } from '@/shared/diagnostics/viewportDiagnostics';
 import SettingsCard from '@/modules/settings/SettingsCard';
 import SettingsSection from '@/modules/settings/SettingsSection';
 
@@ -41,6 +42,7 @@ export default function DiagnosticsSettingsTab() {
   const handleClear = async () => {
     resetRecordedFrames();
     clearStartupDiagnosticsHistory();
+    resetViewportDiagnostics();
     try {
       await api.diagnostics.clearRuns();
     } catch (error) {

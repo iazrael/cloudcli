@@ -23,6 +23,11 @@ import { readScrollScreenings } from '@/shared/diagnostics/scrollScreening';
 import type { ScrollScreening } from '@/shared/diagnostics/scrollScreening';
 import { createStartupDiagnosticsSection } from '@/shared/diagnostics/startupDiagnostics';
 import type { StartupDiagnosticsSection } from '@/shared/diagnostics/startupDiagnostics';
+import {
+  readViewportDiagnostics,
+  recordViewportSample,
+} from '@/shared/diagnostics/viewportDiagnostics';
+import type { ViewportDiagnosticSample } from '@/shared/diagnostics/viewportDiagnostics';
 import type { NormalizedMessage, RunOutcomeRecord, TimelineSnapshot } from '@/shared/types';
 import { saveOrShareBlob } from '@/shared/utils';
 
@@ -33,7 +38,7 @@ const REQUESTED_SERVER_RUNS = 50;
 const MAX_SUMMARY_LENGTH = 120;
 
 export type DiagnosticsReport = {
-  schemaVersion: 4;
+  schemaVersion: 5;
   takenAt: string;
   sessionId: string | null;
   /** Both directions, oldest first, including frames from earlier page loads. */
@@ -56,6 +61,8 @@ export type DiagnosticsReport = {
   startup: StartupDiagnosticsSection | null;
   /** Touches that should have scrolled the transcript and did not. */
   scrollScreenings: ScrollScreening[];
+  /** Live viewport, virtual-keyboard and composer geometry samples (pure numbers, no chat text). */
+  viewportTrace: ViewportDiagnosticSample[];
   /**
    * How the server says recent runs ended, or why it could not be asked. The
    * report is still worth having when this fails — an unreachable server is
@@ -90,7 +97,7 @@ export function buildDiagnosticsReport(input: {
   serverRuns: RunOutcomeRecord[] | { error: string };
 }): DiagnosticsReport {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     takenAt: new Date().toISOString(),
     sessionId: input.sessionId,
     frames: [...readRecordedFrames()],
@@ -119,6 +126,7 @@ export function buildDiagnosticsReport(input: {
       : null,
     startup: input.startup,
     scrollScreenings: [...readScrollScreenings()],
+    viewportTrace: [...readViewportDiagnostics()],
     serverRuns: input.serverRuns,
     privacy: {
       includesChatContent: false,
@@ -165,6 +173,7 @@ async function readServerRuns(): Promise<RunOutcomeRecord[] | { error: string }>
  * Consumers: the settings Diagnostics tab and the chat export menu.
  */
 export async function createDiagnosticsReport(sessionId: string | null): Promise<DiagnosticsReport> {
+  recordViewportSample('report-snapshot');
   const timeline = sessionId ? timelineSnapshotSource?.(sessionId) ?? null : null;
   // Gathered in parallel because the startup section awaits the service worker
   // and caches, and neither section depends on the other.

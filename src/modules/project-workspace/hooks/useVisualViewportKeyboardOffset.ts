@@ -1,5 +1,7 @@
 import { useEffect } from 'react';
 
+import { recordViewportSample } from '@/shared/diagnostics/viewportDiagnostics';
+
 /** Smallest visual-viewport shrinkage treated as a visible keyboard; anything less is layout noise. */
 const MIN_KEYBOARD_HEIGHT_PX = 150;
 
@@ -66,12 +68,13 @@ export function useVisualViewportKeyboardOffset() {
       delete root.dataset.keyboardOpen;
     };
 
-    const updateViewportGeometry = () => {
+    const updateViewportGeometry = (trigger: string) => {
       // If no editable element has focus, the iOS virtual keyboard cannot be open.
       // Prevent stale viewport measurements or initial load glitches from resizing the shell.
       const active = getActiveElement();
       if (!isEditableElement(active)) {
         clearKeyboardViewport();
+        recordViewportSample(trigger);
         return;
       }
 
@@ -80,12 +83,14 @@ export function useVisualViewportKeyboardOffset() {
         : 1;
       if (scale > MAX_UNZOOMED_SCALE) {
         clearKeyboardViewport();
+        recordViewportSample(trigger);
         return;
       }
 
       const shrunkHeight = window.innerHeight - visualViewport.height;
       if (shrunkHeight < MIN_KEYBOARD_HEIGHT_PX) {
         clearKeyboardViewport();
+        recordViewportSample(trigger);
         return;
       }
 
@@ -97,14 +102,20 @@ export function useVisualViewportKeyboardOffset() {
       root.style.setProperty('--visual-viewport-top', `${visibleTop}px`);
       root.style.setProperty('--visual-viewport-height', `${visibleHeight}px`);
       root.dataset.keyboardOpen = 'true';
+      recordViewportSample(trigger);
     };
 
-    updateViewportGeometry();
+    updateViewportGeometry('mount');
 
-    visualViewport.addEventListener('resize', updateViewportGeometry);
-    visualViewport.addEventListener('scroll', updateViewportGeometry);
-    window.addEventListener('resize', updateViewportGeometry);
-    window.addEventListener('scroll', updateViewportGeometry, { passive: true });
+    const handleVvResize = () => updateViewportGeometry('vv-resize');
+    const handleVvScroll = () => updateViewportGeometry('vv-scroll');
+    const handleWinResize = () => updateViewportGeometry('win-resize');
+    const handleWinScroll = () => updateViewportGeometry('win-scroll');
+
+    visualViewport.addEventListener('resize', handleVvResize);
+    visualViewport.addEventListener('scroll', handleVvScroll);
+    window.addEventListener('resize', handleWinResize);
+    window.addEventListener('scroll', handleWinScroll, { passive: true });
 
     let focusTimers: ReturnType<typeof setTimeout>[] = [];
 
@@ -117,9 +128,9 @@ export function useVisualViewportKeyboardOffset() {
 
     const handleFocusIn = () => {
       clearFocusTimers();
-      updateViewportGeometry();
+      updateViewportGeometry('focusin');
       for (const delayMs of FOCUS_IN_RESYNC_DELAYS_MS) {
-        focusTimers.push(setTimeout(updateViewportGeometry, delayMs));
+        focusTimers.push(setTimeout(() => updateViewportGeometry(`focusin-${delayMs}ms`), delayMs));
       }
     };
 
@@ -127,13 +138,13 @@ export function useVisualViewportKeyboardOffset() {
       clearFocusTimers();
       // Tick 1 (50ms): clear if focus didn't move to another editable control
       focusTimers.push(setTimeout(() => {
-        updateViewportGeometry();
+        updateViewportGeometry('focusout-50ms');
       }, 50));
 
       // Tick 2 (350ms): after iOS keyboard slide-down animation settles,
       // force clear and repair any lingering window scroll
       focusTimers.push(setTimeout(() => {
-        updateViewportGeometry();
+        updateViewportGeometry('focusout-350ms');
         if (!isEditableElement(getActiveElement()) && window.scrollY !== 0) {
           window.scrollTo(0, 0);
         }
@@ -144,7 +155,7 @@ export function useVisualViewportKeyboardOffset() {
     // iOS hides the virtual keyboard without a resize event. Resync immediately.
     const handleResume = () => {
       clearFocusTimers();
-      updateViewportGeometry();
+      updateViewportGeometry('resume');
     };
 
     document.addEventListener('focusin', handleFocusIn);
@@ -154,10 +165,10 @@ export function useVisualViewportKeyboardOffset() {
 
     return () => {
       clearFocusTimers();
-      visualViewport.removeEventListener('resize', updateViewportGeometry);
-      visualViewport.removeEventListener('scroll', updateViewportGeometry);
-      window.removeEventListener('resize', updateViewportGeometry);
-      window.removeEventListener('scroll', updateViewportGeometry);
+      visualViewport.removeEventListener('resize', handleVvResize);
+      visualViewport.removeEventListener('scroll', handleVvScroll);
+      window.removeEventListener('resize', handleWinResize);
+      window.removeEventListener('scroll', handleWinScroll);
       document.removeEventListener('focusin', handleFocusIn);
       document.removeEventListener('focusout', handleFocusOut);
       document.removeEventListener('visibilitychange', handleResume);
