@@ -805,7 +805,6 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
    * that only runs while a card is outstanding.
    */
   private armBashSettleReconciliation(appSessionKey: string, engineSessionId: string | null, writer: ProviderRuntimeWriter): void {
-    console.log(`[DEBUG-bash-settle] arm session=${appSessionKey} engine=${engineSessionId} interval=${bashSettleReconcileIntervalMs()}`);
     if (!engineSessionId) {
       return;
     }
@@ -819,7 +818,6 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     }, bashSettleReconcileIntervalMs());
     timer.unref();
     bashSettleWatches.set(appSessionKey, { timer, engineSessionId });
-    console.log(`[DEBUG-bash-settle] armed session=${appSessionKey}`);
   }
 
   /**
@@ -843,14 +841,12 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
       return;
     }
     const settlements = readZCodeBackgroundSettlements(watch.engineSessionId);
-    console.log(`[DEBUG-bash-settle] tick session=${appSessionKey} engine=${watch.engineSessionId} outstanding=${outstanding.length} settlements=${settlements.length}`);
     for (const settlement of settlements) {
       const hit = outstanding.some((task) => task.taskId === settlement.taskId
         || (settlement.toolUseId !== undefined && task.toolUseId === settlement.toolUseId));
       if (!hit) {
         continue;
       }
-      console.log(`[DEBUG-bash-settle] hit task=${settlement.taskId} row=${settlement.rowId}`);
       const frame = createNormalizedMessage({
         id: settlement.rowId,
         sessionId: watch.engineSessionId,

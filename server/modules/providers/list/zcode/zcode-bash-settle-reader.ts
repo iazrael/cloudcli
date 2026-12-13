@@ -32,16 +32,13 @@ export type ZCodeBackgroundSettlement = {
  */
 export function readZCodeBackgroundSettlements(providerSessionId: string): ZCodeBackgroundSettlement[] {
   const dbPath = getZCodeDatabasePath();
-  const dbExists = fsSync.existsSync(dbPath);
-  if (!dbExists) {
-    console.log(`[DEBUG-bash-settle] reader: db missing at ${dbPath}`);
+  if (!fsSync.existsSync(dbPath)) {
     return [];
   }
   let db: Database.Database;
   try {
     db = new Database(dbPath, { readonly: true, fileMustExist: true });
   } catch {
-    console.log(`[DEBUG-bash-settle] reader: db open failed at ${dbPath}`);
     return [];
   }
 
@@ -81,7 +78,6 @@ export function readZCodeBackgroundSettlements(providerSessionId: string): ZCode
         ...(notice.summary ? { summary: notice.summary } : {}),
       });
     }
-    console.log(`[DEBUG-bash-settle] reader: rows=${rows.length} parsed=${settlements.length}`);
     return settlements;
   } catch {
     return [];
