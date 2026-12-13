@@ -237,12 +237,13 @@ test('pinch-zoomed visual viewport is not treated as an open keyboard', () => {
   assert.equal(readKeyboardVar(), '0px');
 });
 
-test('replays real iOS 27 Safari resizes-content frames (#60 -> #63 -> #67 -> #70 -> #0 -> #108 -> #115)', () => {
+test('replays real iOS 27 non-PWA Safari frames when Safari resists scrollTo(0, 0) (caps height to paintable fix0.bottom)', () => {
   // Start unfocused at the real iPhone 393x695 baseline.
   blurInput();
   let docClientHeight = 695;
   let probeTop = 0;
   let probeHeight = 695;
+  const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
 
   Object.defineProperty(window, 'innerWidth', { value: 393, configurable: true, writable: true });
   Object.defineProperty(window, 'innerHeight', { value: 695, configurable: true, writable: true });
@@ -272,7 +273,7 @@ test('replays real iOS 27 Safari resizes-content frames (#60 -> #63 -> #67 -> #7
   focusInput();
 
   // #63: transient mid-animation frame — docClientHeight=345 while fix0.height is still 695.
-  // Hold off to avoid clamping the shell out of the panned viewport (white flash).
+  // Hold off to avoid clamping the shell out of the panned viewport (white flash) or scrolling mid-animation.
   act(() => {
     window.innerHeight = 345;
     docClientHeight = 345;
@@ -283,6 +284,7 @@ test('replays real iOS 27 Safari resizes-content frames (#60 -> #63 -> #67 -> #7
     viewport.dispatchEvent(new Event('resize'));
   });
   assert.equal(isKeyboardOpenAttr(), false);
+  assert.equal(scrollToSpy.mock.calls.length, 0);
 
   // #67: fixed containing block catches up to 345 while fix0.top is 0 and vv.offsetTop is stale 211.7
   act(() => {
@@ -298,7 +300,8 @@ test('replays real iOS 27 Safari resizes-content frames (#60 -> #63 -> #67 -> #7
   assert.equal(readViewportTopVar(), '0px');
   assert.equal(readViewportHeightVar(), '345px');
 
-  // #70: settled keyboard — innerHeight=247 === vv.height=247, docClientHeight=345, fix0.top=-98
+  // #70: settled non-PWA keyboard — Safari clamps scrollY=98 (fix0=[-98, 247]) and resists scrollTo(0, 0).
+  // Height must stay capped to fix0.bottom (247px) so top+height (98+247=345) never overflows WKContentView.
   act(() => {
     window.innerHeight = 247;
     docClientHeight = 345;
@@ -307,23 +310,30 @@ test('replays real iOS 27 Safari resizes-content frames (#60 -> #63 -> #67 -> #7
     probeTop = -98;
     probeHeight = 345;
     viewport.dispatchEvent(new Event('resize'));
+    window.dispatchEvent(new Event('scroll'));
+    viewport.dispatchEvent(new Event('scroll'));
   });
   assert.equal(isKeyboardOpenAttr(), true);
   assert.equal(readViewportTopVar(), '98px');
-  assert.equal(readViewportHeightVar(), '345px');
+  assert.equal(readViewportHeightVar(), '247px');
+  // Same-tick resize+scroll burst only consumes a single scroll reset attempt.
+  assert.equal(scrollToSpy.mock.calls.length, 1);
 
-  // #0: momentum scroll drift — fix0.top=-168 still restores shell to [0, 345]
+  // #0: momentum scroll drift — fix0=[-168, 177] keeps shell inside paintable [168, 345]
   act(() => {
+    vi.advanceTimersByTime(100);
     viewport.offsetTop = 168;
     probeTop = -168;
     viewport.dispatchEvent(new Event('scroll'));
   });
   assert.equal(isKeyboardOpenAttr(), true);
   assert.equal(readViewportTopVar(), '168px');
-  assert.equal(readViewportHeightVar(), '345px');
+  assert.equal(readViewportHeightVar(), '177px');
+  assert.equal(scrollToSpy.mock.calls.length, 2);
 
-  // #108: accessory/bar settles — vv.height=322, fix0.top=-23
+  // #108: accessory/bar settles — vv.height=322, fix0=[-23, 322]
   act(() => {
+    vi.advanceTimersByTime(100);
     window.innerHeight = 322;
     viewport.height = 322;
     viewport.offsetTop = 23;
@@ -332,7 +342,15 @@ test('replays real iOS 27 Safari resizes-content frames (#60 -> #63 -> #67 -> #7
   });
   assert.equal(isKeyboardOpenAttr(), true);
   assert.equal(readViewportTopVar(), '23px');
-  assert.equal(readViewportHeightVar(), '345px');
+  assert.equal(readViewportHeightVar(), '322px');
+  assert.equal(scrollToSpy.mock.calls.length, 3);
+
+  // Further scroll events in the same keyboard session must not keep firing scrollTo(0, 0).
+  act(() => {
+    vi.advanceTimersByTime(200);
+    viewport.dispatchEvent(new Event('scroll'));
+  });
+  assert.equal(scrollToSpy.mock.calls.length, 3);
 
   // #115: keyboard dismissed — clears all overrides cleanly
   blurInput();
@@ -349,6 +367,87 @@ test('replays real iOS 27 Safari resizes-content frames (#60 -> #63 -> #67 -> #7
   assert.equal(readViewportTopVar(), '');
   assert.equal(readViewportHeightVar(), '');
   assert.equal(readKeyboardVar(), '0px');
+  scrollToSpy.mockRestore();
+});
+
+test('replays real iOS 27 non-PWA Safari frames when scrollTo(0, 0) succeeds (restores full 345px canvas)', () => {
+  blurInput();
+  let docClientHeight = 695;
+  let probeTop = 0;
+  let probeHeight = 695;
+  let currentScrollY = 0;
+
+  Object.defineProperty(window, 'innerWidth', { value: 393, configurable: true, writable: true });
+  Object.defineProperty(window, 'innerHeight', { value: 695, configurable: true, writable: true });
+  Object.defineProperty(window, 'scrollY', {
+    get: () => currentScrollY,
+    configurable: true,
+  });
+  Object.defineProperty(document.documentElement, 'clientHeight', {
+    get: () => docClientHeight,
+    configurable: true,
+  });
+  viewport.height = 695;
+  viewport.offsetTop = 0;
+
+  const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation((...args: unknown[]) => {
+    const nextY = typeof args[1] === 'number' ? args[1] : 0;
+    currentScrollY = nextY;
+    probeTop = -nextY;
+    viewport.offsetTop = nextY;
+  });
+
+  renderHook(() => useVisualViewportKeyboardOffset());
+  const probe = document.querySelector<HTMLDivElement>('[data-keyboard-viewport-probe="true"]');
+  assert.ok(probe);
+  probe.getBoundingClientRect = () => ({
+    top: probeTop,
+    bottom: probeTop + probeHeight,
+    left: 0,
+    right: 393,
+    width: 393,
+    height: probeHeight,
+    x: 0,
+    y: probeTop,
+    toJSON: () => ({}),
+  });
+
+  // Focus textarea, then replay exact v2.31.0 diagnostic trace (#03 -> #07 -> #15):
+  focusInput();
+
+  // #03 (+180ms): transient frame while fixed block is still 695 tall
+  act(() => {
+    window.innerHeight = 345;
+    docClientHeight = 345;
+    currentScrollY = 350;
+    viewport.height = 345;
+    viewport.offsetTop = 350;
+    probeTop = -350;
+    probeHeight = 695;
+    viewport.dispatchEvent(new Event('resize'));
+  });
+  assert.equal(isKeyboardOpenAttr(), false);
+  assert.equal(scrollToSpy.mock.calls.length, 0);
+
+  // #07 (+343ms): fixed block settles to 345 with leftover scrollY=98 (fix0=[-98, 247]).
+  // scrollTo(0, 0) slides WKContentView back to [0, 345], unlocking the full 345px canvas.
+  act(() => {
+    window.innerHeight = 247;
+    docClientHeight = 345;
+    currentScrollY = 98;
+    viewport.height = 247;
+    viewport.offsetTop = 98;
+    probeTop = -98;
+    probeHeight = 345;
+    viewport.dispatchEvent(new Event('resize'));
+  });
+  assert.equal(scrollToSpy.mock.calls.length, 1);
+  assert.deepEqual(scrollToSpy.mock.calls[0], [0, 0]);
+  assert.equal(isKeyboardOpenAttr(), true);
+  assert.equal(readViewportTopVar(), '0px');
+  assert.equal(readViewportHeightVar(), '345px');
+
+  scrollToSpy.mockRestore();
 });
 
 test('replays real iOS 27 PWA standalone focus sequence (#100 -> #102 -> #106 -> #107) without transient white flash', () => {

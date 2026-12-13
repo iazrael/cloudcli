@@ -356,9 +356,7 @@ function ChatMessagesPane({
   return (
     <div
       ref={scrollRef}
-      className={`chat-messages-pane relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden ${
-        hasActivityIndicator ? 'pb-12 sm:pb-14' : 'pb-3 sm:pb-4'
-      }`}
+      className="chat-messages-pane relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
     >
       {/* Zero-height so it adds no offset ahead of the virtualized rows. */}
       <div className="pointer-events-none sticky top-3 z-10 flex h-0 justify-end pr-4 sm:pr-4">
@@ -385,7 +383,11 @@ function ChatMessagesPane({
         </div>
       )}
 
-      <div className="mx-auto w-full chat-transcript-width px-4">
+      {/* Keep bottom clearance inside the scrollable content so the flex-1 scroll
+          container can shrink down to 0px on cramped mobile keyboard viewports. */}
+      <div className={`mx-auto w-full chat-transcript-width px-4 ${
+        hasActivityIndicator ? 'pb-12 sm:pb-14' : 'pb-3 sm:pb-4'
+      }`}>
         <MarkdownWorkspaceContext.Provider value={markdownWorkspace}>
           <Virtualizer
             ref={virtualizerRef}

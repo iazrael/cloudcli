@@ -14,6 +14,12 @@ const FOCUS_IN_RESYNC_DELAYS_MS = [50, 180, 380, 550] as const;
 /** Wait for iOS to finish its keyboard-hide animation before re-syncing after focus loss. */
 const FOCUS_OUT_RESYNC_DELAYS_MS = [50, 350] as const;
 
+/** Max attempts to reset stale document scrollY per keyboard-open session (prevents scroll-fight loops). */
+const MAX_SCROLL_RESET_ATTEMPTS = 3;
+
+/** Cooldown between scrollTo(0, 0) attempts so same-tick resize+scroll bursts count as one attempt. */
+const SCROLL_RESET_COOLDOWN_MS = 80;
+
 function getActiveElement(): Element | null {
   let active = document.activeElement;
   while (active?.shadowRoot?.activeElement) {
@@ -62,12 +68,14 @@ function createFixedViewportProbe(): HTMLDivElement | null {
  *
  * 1. `interactive-widget=resizes-content` (iOS 27 Safari): the browser shrinks
  *    `documentElement.clientHeight` to the real canvas above the keyboard and
- *    floating address pill (e.g. 695 → 345px), but shrinks `window.innerHeight`
- *    and `visualViewport.height` even further (e.g. 247px) and pans `scrollY`
- *    upward (98–168px). Native `fixed inset-0` then sits at `[-98, 247]`,
- *    clipping the top header / fullscreen bar off-screen and leaving a 98px
- *    blank band above the address pill. Compensating `top` by `-fixedProbe.top`
- *    and locking height to `docClientHeight` restores the shell to `[0, 345]`.
+ *    floating address pill (e.g. 695 → 345px). In non-PWA Safari, the pre-resize
+ *    focus pan leaves `scrollY` clamped to `adjustedContentInset.bottom` (98px)
+ *    instead of 0, shifting `WKContentView` up to `[-98, 247]` so anything placed
+ *    below `vy = 247` (`layout_y > 345`) is hard-clipped behind bare scroll-view
+ *    background. Once WebKit's fixed containing block settles, reset `scrollY` to 0
+ *    (bounded to avoid scroll-fight loops) to restore the full `[0, 345]` canvas,
+ *    and cap height to `fix0Bottom` whenever a negative `fix0Top` persists so the
+ *    composer never extends past `WKContentView`'s bottom edge.
  *
  * 2. Classic iOS 15–18 Safari (layout viewport stays 695px while
  *    `visualViewport.height` shrinks to 345px): lock height to
@@ -85,8 +93,12 @@ export function useVisualViewportKeyboardOffset() {
 
     let lastViewportWidth = window.innerWidth;
     let unfocusedLayoutHeight = readLayoutViewportHeight();
+    let scrollResetAttempts = 0;
+    let lastScrollResetAt = -Infinity;
 
     const clearKeyboardViewport = () => {
+      scrollResetAttempts = 0;
+      lastScrollResetAt = -Infinity;
       root.style.setProperty('--keyboard-height', '0px');
       root.style.removeProperty('--visual-viewport-top');
       root.style.removeProperty('--visual-viewport-height');
@@ -127,10 +139,10 @@ export function useVisualViewportKeyboardOffset() {
 
       const layoutShrunk = Math.max(0, unfocusedLayoutHeight - docClientHeight);
       const visualShrunk = Math.max(0, Math.max(docClientHeight, window.innerHeight) - visualViewport.height);
-      const probeRect = fixedProbe ? fixedProbe.getBoundingClientRect() : null;
-      const fix0Top = probeRect ? probeRect.top : 0;
+      let probeRect = fixedProbe ? fixedProbe.getBoundingClientRect() : null;
+      let fix0Top = probeRect ? probeRect.top : 0;
+      let fix0Bottom = probeRect ? probeRect.bottom : 0;
       const fix0Height = probeRect ? probeRect.height : 0;
-      const hasFixedTopDrift = fix0Top < -1;
 
       const isClassicVisualShrink =
         visualShrunk >= MIN_KEYBOARD_HEIGHT_PX && layoutShrunk < MIN_KEYBOARD_HEIGHT_PX;
@@ -147,6 +159,27 @@ export function useVisualViewportKeyboardOffset() {
         return;
       }
 
+      // In non-PWA iOS 27 Safari with `resizes-content`, the focus animation scrolls
+      // `WKScrollView` (e.g. scrollY=350) and once `fixed` settles to `docClientHeight`
+      // (345px), Safari clamps `scrollY` to `adjustedContentInset.bottom` (98px) instead
+      // of 0. Resetting scrollY back to 0 slides `WKContentView` back to `[0, docClientHeight]`
+      // so the full canvas above the floating address pill is paintable.
+      const now = Date.now();
+      if (
+        isLayoutResizedKeyboard
+        && (fix0Top < -0.5 || window.scrollY > 0)
+        && scrollResetAttempts < MAX_SCROLL_RESET_ATTEMPTS
+        && now - lastScrollResetAt >= SCROLL_RESET_COOLDOWN_MS
+      ) {
+        scrollResetAttempts += 1;
+        lastScrollResetAt = now;
+        window.scrollTo(0, 0);
+        probeRect = fixedProbe ? fixedProbe.getBoundingClientRect() : null;
+        fix0Top = probeRect ? probeRect.top : 0;
+        fix0Bottom = probeRect ? probeRect.bottom : 0;
+      }
+
+      const hasFixedTopDrift = fix0Top < -1;
       const isKeyboardOpen =
         isLayoutResizedKeyboard
         || isClassicVisualShrink
@@ -158,9 +191,19 @@ export function useVisualViewportKeyboardOffset() {
         return;
       }
 
+      // When `resizes-content` still has a scrolled fixed block (`fix0Top < 0`),
+      // `WKContentView` only paints `[0, docClientHeight]` in layout coords — on screen
+      // `[fix0Top, fix0Bottom]`. Cap height to `fix0Bottom` so `visibleTop + visibleHeight`
+      // never overflows `docClientHeight` and gets clipped behind bare background color.
+      const rawLayoutHeight = Math.max(docClientHeight, visualViewport.height);
+      const paintableLayoutHeight =
+        !isClassicVisualShrink && probeRect && fix0Height > 0 && fix0Top < -0.5 && fix0Bottom > 0
+          ? Math.min(rawLayoutHeight, Math.round(fix0Bottom))
+          : rawLayoutHeight;
+
       const visibleHeight = isClassicVisualShrink
         ? Math.max(0, Math.round(visualViewport.height))
-        : Math.max(0, Math.round(Math.max(docClientHeight, visualViewport.height)));
+        : Math.max(0, Math.round(paintableLayoutHeight));
 
       // Compensate the actual negative shift applied to native `fixed; top: 0`
       // so the shell's screen top stays pinned at 0 even during Safari pans.
@@ -202,6 +245,8 @@ export function useVisualViewportKeyboardOffset() {
 
     const handleFocusIn = () => {
       clearFocusTimers();
+      scrollResetAttempts = 0;
+      lastScrollResetAt = -Infinity;
       updateViewportGeometry('focusin');
       for (const delayMs of FOCUS_IN_RESYNC_DELAYS_MS) {
         focusTimers.push(setTimeout(() => updateViewportGeometry(`focusin-${delayMs}ms`), delayMs));
