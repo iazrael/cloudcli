@@ -28,6 +28,11 @@ describe('ComposerUsageStatusLine', () => {
     const fill = findFill(container, '22%');
     expect(fill).toBeTruthy();
     expect(fill?.className).toContain('bg-primary');
+    // The track is the composer's divider: full-width, flush against the
+    // footer, which drops its border-t while this renders.
+    const track = container.querySelector('span.bg-muted');
+    expect(track).toBeTruthy();
+    expect(track?.className).not.toContain('rounded');
   });
 
   it('vanishes entirely when the window size is unknown', () => {

@@ -15,9 +15,10 @@ type ComposerUsageStatusLineProps = {
 
 /**
  * Rendered by chat's ChatComposer as the mobile composer's persistent
- * context-usage status line — a full-width bar plus "198K / 1.0M" between the
- * textarea and the footer tools, so the reading no longer lives only behind
- * the ＋ panel. Click opens the token breakdown.
+ * context-usage status line: "198K / 1.0M" right-aligned above a full-width
+ * usage bar that doubles as the divider between the textarea and the footer
+ * tools (ChatComposer drops the footer's border-t while this renders, so the
+ * reading never adds a second rule). Click opens the token breakdown.
  */
 function ComposerUsageStatusLine({ tokenBudget, onShowTokenUsage }: ComposerUsageStatusLineProps) {
   const { t } = useTranslation();
@@ -49,13 +50,18 @@ function ComposerUsageStatusLine({ tokenBudget, onShowTokenUsage }: ComposerUsag
         total: formatTokenCount(contextWindow),
         defaultValue: 'Current context: {{used}} / {{total}} tokens',
       })}
-      className="flex w-full cursor-pointer items-center gap-2.5 px-3 pb-2 text-left focus-visible:outline-none"
+      className="block w-full cursor-pointer text-left focus-visible:outline-none"
     >
-      <span className="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
-        <span className={`block h-full rounded-full ${fillClass}`} style={{ width: `${Math.round(ratio * 100)}%` }} />
+      <span className="flex justify-end px-3 pb-1.5">
+        <span className={`shrink-0 text-[11px] leading-none tabular-nums ${textClass}`}>
+          {formatTokenCount(usedTokens)} / {formatTokenCount(contextWindow)}
+        </span>
       </span>
-      <span className={`shrink-0 text-[11px] leading-none tabular-nums ${textClass}`}>
-        {formatTokenCount(usedTokens)} / {formatTokenCount(contextWindow)}
+      {/* The track doubles as the composer's divider: it sits flush against the
+          footer, whose border-t is dropped while this line renders, so the
+          reading never adds a second rule under the textarea. */}
+      <span className="block h-[3px] w-full overflow-hidden bg-muted">
+        <span className={`block h-full ${fillClass}`} style={{ width: `${Math.round(ratio * 100)}%` }} />
       </span>
     </button>
   );

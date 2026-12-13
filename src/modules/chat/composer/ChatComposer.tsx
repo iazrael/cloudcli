@@ -16,8 +16,10 @@ import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
 import type { QueuedDraft } from '@/modules/chat/hooks/useChatComposerState';
 import { createFakeSubmitEvent } from '@/modules/chat/hooks/useChatComposerState';
+import { readTokenUsageTotals } from '@/modules/chat/composer/tokenUsage';
 import type { LLMProvider, SessionActivity, ScheduledJob, ScheduledMessage } from '@/shared/types';
 import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
+import { cn } from '@/shared/utils';
 import { recordViewportSample } from '@/shared/diagnostics/viewportDiagnostics';
 import type { AsyncQuestion, BackgroundSendChoice, BackgroundSendPrompt, PendingPermissionRequest, PendingSteer, PermissionMode } from '@/shared/types';
 import type { ComposerAttachmentBlock, ComposerAttachmentItem, ComposerAttachmentQueue } from '@/shared/types';
@@ -514,6 +516,10 @@ function ChatComposer({
   const approvalNoteStatuses = useApprovalNoteStatuses(sessionId);
   const showPermissionBanner = hasPendingPermissions || approvalNoteStatuses.length > 0;
   const hasActivityIndicator = Boolean(activity && !hasPendingPermissions);
+  // The mobile usage line's bar doubles as the composer divider, so the
+  // footer must drop its own border-t while the line renders (desktop never
+  // sees the line and keeps the border).
+  const showUsageDivider = readTokenUsageTotals(tokenBudget).contextWindow > 0;
 
   const hasQueuedDraft = Boolean(queuedDraft);
   const isBusy = isInputBlocked ?? (isLoading || Boolean(hasActiveBackgroundTasks));
@@ -887,14 +893,22 @@ function ChatComposer({
             />
         </PromptInputBody>
 
-        {/* Mobile usage status line: bar + numbers persist between the
-            textarea and the footer tools so the reading no longer lives only
-            behind the ＋ panel; desktop keeps its chip in the tools row. */}
+        {/* Mobile usage status line: numbers + a full-width bar that doubles
+            as the divider between the textarea and the footer tools, so the
+            reading no longer lives only behind the ＋ panel; desktop keeps
+            its chip in the tools row. */}
         <div className="sm:hidden">
           <ComposerUsageStatusLine tokenBudget={tokenBudget} onShowTokenUsage={onShowTokenUsage} />
         </div>
 
-        <PromptInputFooter className={isFullscreen ? 'composer-fullscreen-footer shrink-0 border-t border-border/50 bg-background' : undefined}>
+        <PromptInputFooter
+          className={
+            cn(
+              isFullscreen ? 'composer-fullscreen-footer shrink-0 border-t border-border/50 bg-background' : undefined,
+              showUsageDivider && 'border-t-0 sm:border-t',
+            )
+          }
+        >
           <PromptInputTools className="min-w-0">
             {/* Mobile-only ＋ panel: the low-frequency tools (usage, commands)
                 collect behind it so the main row stays lean; send-related
