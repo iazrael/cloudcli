@@ -253,11 +253,16 @@ const STORED_PNG = /^\/api\/assets\/images\/inline-[a-f0-9]{64}\.png$/;
 function withTemporaryHome(run: () => void): void {
   const home = mkdtempSync(path.join(tmpdir(), 'codex-image-'));
   const previous = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  // os.homedir() reads HOME on POSIX and USERPROFILE on Windows.
   process.env.HOME = home;
+  process.env.USERPROFILE = home;
   try {
     run();
   } finally {
     process.env.HOME = previous;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
     rmSync(home, { recursive: true, force: true });
   }
 }

@@ -28,7 +28,9 @@ import { AntigravityRuntimeProvider, closeAntigravityAcpSessions } from '../list
 
 process.env.CLOUDCLI_ANTIGRAVITY_ACP = '1';
 const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notes-home-'));
+// os.homedir() reads HOME on POSIX and USERPROFILE on Windows.
 process.env.HOME = fakeHome;
+process.env.USERPROFILE = fakeHome;
 process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR = path.join(fakeHome, '.gemini', 'antigravity-cli');
 
 const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-notes-stub-'));
