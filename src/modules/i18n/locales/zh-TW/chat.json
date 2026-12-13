@@ -170,6 +170,9 @@
     "moreTools": "更多功能",
     "contextUsage": "上下文用量",
     "clearInput": "清空輸入",
+    "expandEditor": "全螢幕編輯",
+    "collapseEditor": "退出全螢幕",
+    "fullscreenTitle": "全螢幕編輯",
     "scrollToBottom": "捲動到底部",
     "queue": {
       "sendNext": "排隊傳送下一則訊息",
