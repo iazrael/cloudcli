@@ -172,7 +172,9 @@
       "label": "Enfileirado",
       "willSend": "Enviará quando isto terminar",
       "edit": "Editar mensagem enfileirada",
-      "delete": "Excluir mensagem enfileirada"
+      "delete": "Excluir mensagem enfileirada",
+      "expand": "Mostrar tudo",
+      "collapse": "Recolher"
     }
   },
   "composer": {

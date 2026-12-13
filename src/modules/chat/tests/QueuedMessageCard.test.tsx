@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 
 import QueuedMessageCard from '@/modules/chat/composer/QueuedMessageCard';
@@ -59,5 +59,61 @@ describe('QueuedMessageCard', () => {
 
     fireEvent.click(forceSendBtn);
     expect(onForceSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides the toggle for content that fits in two lines', () => {
+    render(
+      <QueuedMessageCard
+        content="short message"
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTitle('Show all')).toBeNull();
+    expect(screen.queryByTitle('Collapse')).toBeNull();
+  });
+
+  describe('with overflowing content', () => {
+    // jsdom has no layout: force every element to report overflow so the
+    // measurement effect behaves like a real browser with tall content.
+    beforeAll(() => {
+      Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+        configurable: true,
+        get: () => 200,
+      });
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+        configurable: true,
+        get: () => 40,
+      });
+    });
+
+    afterAll(() => {
+      Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight');
+      Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight');
+    });
+
+    it('starts collapsed to two lines and toggles between preview and full text', () => {
+      render(
+        <QueuedMessageCard
+          content={'line1\nline2\nline3\nline4'}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+        />,
+      );
+
+      const content = screen.getByText(/line1/);
+      expect(content.className).toContain('line-clamp-2');
+
+      const toggle = screen.getByTitle('Show all');
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+      fireEvent.click(toggle);
+      expect(content.className).toContain('max-h-28');
+      expect(screen.getByTitle('Collapse').getAttribute('aria-expanded')).toBe('true');
+
+      fireEvent.click(screen.getByTitle('Collapse'));
+      expect(content.className).toContain('line-clamp-2');
+    });
   });
 });

@@ -160,7 +160,9 @@
       "label": "Diantrekan",
       "willSend": "Akan dikirim setelah proses ini selesai",
       "edit": "Edit pesan antrean",
-      "delete": "Hapus pesan antrean"
+      "delete": "Hapus pesan antrean",
+      "expand": "Tampilkan semua",
+      "collapse": "Ciutkan"
     }
   },
   "composer": {

@@ -189,7 +189,9 @@
       "label": "Sırada",
       "willSend": "Bu iş bitince gönderilecek",
       "edit": "Sıradaki mesajı düzenle",
-      "delete": "Sıradaki mesajı sil"
+      "delete": "Sıradaki mesajı sil",
+      "expand": "Tümünü göster",
+      "collapse": "Daralt"
     },
     "steer": {
       "label": "Yönlendirme",

@@ -186,7 +186,9 @@
       "label": "Ve frontě",
       "willSend": "Odešle se po dokončení",
       "edit": "Upravit zprávu ve frontě",
-      "delete": "Smazat zprávu ve frontě"
+      "delete": "Smazat zprávu ve frontě",
+      "expand": "Zobrazit vše",
+      "collapse": "Sbalit"
     }
   },
   "composer": {

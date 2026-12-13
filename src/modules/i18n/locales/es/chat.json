@@ -177,7 +177,9 @@
       "label": "En cola",
       "willSend": "Se enviará cuando esto termine",
       "edit": "Editar mensaje en cola",
-      "delete": "Eliminar mensaje en cola"
+      "delete": "Eliminar mensaje en cola",
+      "expand": "Mostrar todo",
+      "collapse": "Contraer"
     }
   },
   "composer": {

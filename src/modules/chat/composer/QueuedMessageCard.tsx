@@ -1,5 +1,6 @@
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { PencilIcon, XIcon, Zap } from 'lucide-react';
+import { ChevronDown, ChevronUp, PencilIcon, XIcon, Zap } from 'lucide-react';
 
 type QueuedMessageCardProps = {
   content: string;
@@ -26,6 +27,26 @@ export default function QueuedMessageCard({
 }: QueuedMessageCardProps) {
   const { t } = useTranslation('chat');
 
+  // The card sits above the composer on small screens, so the queued text
+  // starts as a two-line preview and only expands on demand.
+  const [collapsed, setCollapsed] = useState(true);
+  // Whether the text actually overflows the collapsed preview; short messages
+  // hide the toggle instead of rendering a dead control.
+  const [clippable, setClippable] = useState(false);
+  const contentRef = useRef<HTMLParagraphElement>(null);
+
+  useEffect(() => {
+    const el = contentRef.current;
+    if (!el) return;
+    // scrollHeight reports the full text height even while line-clamped or
+    // scroll-clipped, so one comparison works for both states.
+    setClippable(el.scrollHeight > el.clientHeight + 1);
+  }, [content, collapsed]);
+
+  const toggleLabel = collapsed
+    ? t('input.queue.expand', { defaultValue: 'Show all' })
+    : t('input.queue.collapse', { defaultValue: 'Collapse' });
+
   return (
     <div className="settings-content-enter mx-auto mb-2 chat-content-width rounded-xl rounded-t-none border border-dashed border-primary/25 bg-primary/[0.04] px-3 py-2">
       <div className="flex items-start gap-2.5">
@@ -42,8 +63,28 @@ export default function QueuedMessageCard({
                   })
                 : t('input.queue.willSend', { defaultValue: 'Will send when this finishes' })}
             </span>
+            {clippable && (
+              <button
+                type="button"
+                onClick={() => setCollapsed((value) => !value)}
+                aria-expanded={!collapsed}
+                aria-label={toggleLabel}
+                title={toggleLabel}
+                className="ml-auto inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground"
+              >
+                {collapsed ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+              </button>
+            )}
           </div>
-          <p tabIndex={0} className="mt-0.5 max-h-28 overflow-y-auto whitespace-pre-wrap break-words rounded-sm text-sm text-foreground/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{content}</p>
+          <p
+            ref={contentRef}
+            tabIndex={0}
+            className={`mt-0.5 rounded-sm text-sm text-foreground/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+              collapsed ? 'line-clamp-2' : 'max-h-28 overflow-y-auto'
+            } whitespace-pre-wrap break-words`}
+          >
+            {content}
+          </p>
           {permissionMode && (
             <p className="mt-1 text-xs text-muted-foreground">
               {t('input.queue.permission', {

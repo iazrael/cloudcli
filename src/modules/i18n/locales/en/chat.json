@@ -197,6 +197,8 @@
       "willSendAfterBackground": "Will send when the background tasks finish",
       "forceSend": "Send now; background tasks keep running",
       "forceSendButton": "Send now",
+      "expand": "Show all",
+      "collapse": "Collapse",
       "append": "Add to queued message",
       "notCombinable": "Slash commands must be sent separately and cannot be added to the queued message.",
       "failed": "Failed to queue message: {{message}}",

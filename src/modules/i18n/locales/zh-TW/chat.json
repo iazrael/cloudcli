@@ -181,6 +181,8 @@
       "willSendAfterBackground": "背景任務完成後將自動傳送",
       "forceSend": "立即傳送，背景任務繼續執行",
       "forceSendButton": "立即傳送",
+      "expand": "展開全部",
+      "collapse": "收合",
       "append": "加入排隊訊息",
       "notCombinable": "無法將訊息加入排隊：斜線指令會單獨執行，因此無法與排隊訊息合併。請在排隊訊息送出後再傳送。"
     }

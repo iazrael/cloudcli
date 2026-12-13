@@ -260,6 +260,8 @@
       "willSendAfterBackground": "后台任务完成后将自动发送",
       "forceSend": "立即发送，后台任务继续运行",
       "forceSendButton": "立即发送",
+      "expand": "展开全部",
+      "collapse": "收起",
       "append": "添加到排队消息",
       "notCombinable": "斜杠命令必须单独发送，不能追加到当前排队消息。",
       "failed": "排队失败：{{message}}",
