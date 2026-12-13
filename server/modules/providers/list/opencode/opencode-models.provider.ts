@@ -294,18 +294,20 @@ export function readOpenCodeModelContextLimit(modelRef: { providerID: string; id
 }
 
 /**
- * Effort values for one model: the catalog's tiers, then the config's
- * `variants`. As in the engine, a config entry adds a variant and
- * `disabled: true` removes one, including a catalog tier.
+ * Effort values for one model: the config's `capabilities.reasoning.effort`
+ * tiers (which override the catalog's, as config overrides models.dev in the
+ * engine) or else the catalog's, then the config's `variants`. As in the
+ * engine, a config entry adds a variant and `disabled: true` removes one,
+ * including a base tier.
  */
 const resolveOpenCodeEffortValues = (
   catalogEntry: OpenCodeCatalogModelEntry | undefined,
   configuredModel: OpenCodeConfiguredModel | undefined,
 ): string[] => {
   const reasoning = catalogEntry?.capabilities?.reasoning;
-  const rawEffortValues = Array.isArray(reasoning?.effort)
+  const rawEffortValues = configuredModel?.effortTiers ?? (Array.isArray(reasoning?.effort)
     ? (reasoning.supported === false ? [] : reasoning.effort)
-    : (catalogEntry?.reasoning_options ?? []).find((option) => option?.type === 'effort')?.values ?? [];
+    : (catalogEntry?.reasoning_options ?? []).find((option) => option?.type === 'effort')?.values ?? []);
   const effortValues = rawEffortValues.filter((entry): entry is string => typeof entry === 'string');
 
   const configuredVariants = configuredModel?.variants ?? new Map<string, boolean>();

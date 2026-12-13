@@ -765,6 +765,59 @@ test('OpenCode reads custom model name, variants and context limit from the user
   );
 });
 
+test("OpenCode reads effort tiers from a config model's capabilities.reasoning", async () => {
+  await withOpenCodeHome(
+    async (homeDir) => {
+      process.env.CLOUDCLI_OPENCODE_CLI = await writeFakeOpenCodeCli(
+        homeDir,
+        ['local/zeal-35b', 'local/tuned', 'opencode/terra-mini'].join('\n'),
+      );
+      await writeOpenCodeModelsDevCatalog(homeDir, {
+        opencode: {
+          models: {
+            'terra-mini': {
+              name: 'Terra Mini',
+              capabilities: { reasoning: { supported: true, effort: ['low', 'medium', 'high'] } },
+            },
+          },
+        },
+      });
+      const configDir = path.join(homeDir, '.config', 'opencode');
+      await mkdir(configDir, { recursive: true });
+      await writeFile(path.join(configDir, 'opencode.jsonc'), `{
+        // v2.2+ layout: a custom model declares its tiers under capabilities.
+        "providers": {
+          "local": {
+            "models": {
+              "zeal-35b": {
+                "name": "Zeal 35B",
+                "capabilities": { "reasoning": { "supported": true, "effort": ["off", "low", "high", "xhigh"] } },
+              },
+              // Declared tiers combine with variants like catalog tiers do.
+              "tuned": {
+                "capabilities": { "reasoning": { "effort": ["low", "high"] } },
+                "variants": { "low": { "disabled": true }, "max": {} },
+              },
+            },
+          },
+          // Turning reasoning off in the config hides the catalog's tiers.
+          "opencode": {
+            "models": { "terra-mini": { "capabilities": { "reasoning": { "supported": false } } } },
+          },
+        },
+      }`, 'utf8');
+    },
+    async (adapter) => {
+      const options = new Map((await adapter.getSupportedModels()).OPTIONS.map((option) => [option.value, option]));
+      assert.deepEqual(options.get('local/zeal-35b')?.effort, {
+        values: [{ value: 'off' }, { value: 'low' }, { value: 'high' }, { value: 'xhigh' }],
+      });
+      assert.deepEqual(options.get('local/tuned')?.effort, { values: [{ value: 'high' }, { value: 'max' }] });
+      assert.equal(options.get('opencode/terra-mini')?.effort, undefined);
+    },
+  );
+});
+
 test('OpenCode config sources merge in load order for custom models', async () => {
   await withOpenCodeHome(
     async (homeDir) => {
