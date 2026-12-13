@@ -61,6 +61,7 @@ import type {
 } from '@/shared/types';
 import { describeBackgroundTask, ownBackgroundTasks } from '@/modules/chat/utils/backgroundTasks';
 import { escapeRegExp } from '@/modules/chat/utils/chatFormatting';
+import { resizeComposerTextarea } from '@/modules/chat/utils/composerTextareaResize';
 
 import { useFileMentions } from '@/modules/chat/hooks/useFileMentions';
 import type { SlashCommand } from '@/shared/types';
@@ -824,20 +825,12 @@ export function useChatComposerState({
   }, []);
 
   const resizeTextarea = useCallback((target: HTMLTextAreaElement) => {
-    target.style.height = 'auto';
-    const nextHeight = Math.max(22, target.scrollHeight);
-    target.style.height = `${nextHeight}px`;
-
-    let lineHeight = textareaLineHeightRef.current;
-    if (!lineHeight) {
-      lineHeight = parseInt(window.getComputedStyle(target).lineHeight);
-      textareaLineHeightRef.current = Number.isFinite(lineHeight) ? lineHeight : 24;
-    }
-
-    const expanded = nextHeight > (textareaLineHeightRef.current || 24) * 2;
-    setIsTextareaExpanded((previous) => previous === expanded ? previous : expanded);
+    const result = resizeComposerTextarea(target, textareaLineHeightRef.current);
+    textareaLineHeightRef.current = result.lineHeight;
+    setIsTextareaExpanded((previous) => previous === result.expanded ? previous : result.expanded);
     lastAutosizedInputRef.current = target.value;
-  }, []);
+    syncInputOverlayScroll(target);
+  }, [syncInputOverlayScroll]);
 
   const handleAttachmentFiles = useCallback((files: File[]) => {
     attachmentQueue.add(draftScopeRef.current ?? '', files);
@@ -895,7 +888,7 @@ export function useChatComposerState({
     updateInput('');
     resetCommandMenuState();
     setIsTextareaExpanded(false);
-    if (textareaRef.current) {
+    if (textareaRef.current && textareaRef.current.dataset.fullscreenEditor !== 'true') {
       textareaRef.current.style.height = 'auto';
     }
     if (selectedProjectId) {
@@ -1861,7 +1854,9 @@ export function useChatComposerState({
     if (!textareaRef.current || input.trim()) {
       return;
     }
-    textareaRef.current.style.height = 'auto';
+    if (textareaRef.current.dataset.fullscreenEditor !== 'true') {
+      textareaRef.current.style.height = 'auto';
+    }
     setIsTextareaExpanded(false);
   }, [input]);
 
@@ -1874,7 +1869,9 @@ export function useChatComposerState({
       setCursorPosition(cursorPos);
 
       if (!newValue.trim()) {
-        event.target.style.height = 'auto';
+        if (event.target.dataset.fullscreenEditor !== 'true') {
+          event.target.style.height = 'auto';
+        }
         setIsTextareaExpanded(false);
         resetCommandMenuState();
         return;
@@ -1894,7 +1891,7 @@ export function useChatComposerState({
     setEditingAnchorId(null);
     resetCommandMenuState();
     setIsTextareaExpanded(false);
-    if (textareaRef.current) {
+    if (textareaRef.current && textareaRef.current.dataset.fullscreenEditor !== 'true') {
       textareaRef.current.style.height = 'auto';
     }
   }, [resetCommandMenuState, setEditingAnchorId, updateInput]);
@@ -2022,7 +2019,9 @@ export function useChatComposerState({
     updateInput('');
     resetCommandMenuState();
     if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
+      if (textareaRef.current.dataset.fullscreenEditor !== 'true') {
+        textareaRef.current.style.height = 'auto';
+      }
       textareaRef.current.focus();
     }
     setIsTextareaExpanded(false);

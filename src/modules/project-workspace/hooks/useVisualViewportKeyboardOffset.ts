@@ -3,6 +3,12 @@ import { useEffect } from 'react';
 /** Smallest visual-viewport shrinkage treated as a visible keyboard; anything less is layout noise. */
 const MIN_KEYBOARD_HEIGHT_PX = 150;
 
+/** Ignore pinch-zoomed viewports where visualViewport.height shrinks from zoom rather than a keyboard. */
+const MAX_UNZOOMED_SCALE = 1.05;
+
+/** Follow-up sync ticks after focusin to catch iOS Safari shifting visualViewport.offsetTop silently. */
+const FOCUS_IN_RESYNC_DELAYS_MS = [50, 180, 380] as const;
+
 /** Wait for iOS to finish its keyboard-hide animation before re-syncing after focus loss. */
 const FOCUS_OUT_RESYNC_DELAY_MS = 350;
 
@@ -30,14 +36,19 @@ function isEditableElement(element: Element | null): boolean {
 }
 
 /**
- * Keeps the fixed workspace shell above the virtual keyboard in iOS Safari.
+ * Keeps fixed workspace surfaces pinned to the live visual viewport while an
+ * iOS virtual keyboard is open.
  *
- * The shell lifts its bottom edge by `--keyboard-height`, so a stale non-zero
- * value leaves a blank band where the keyboard used to be. The virtual keyboard
- * on iOS can only exist when an editable element (input, textarea, contenteditable)
- * is focused. When no editable element is focused (initial page load, reading chat,
- * after blur, or returning from background tabs/apps), any viewport shrinkage is
- * layout noise or stale geometry and must be strictly forced to 0.
+ * Pinning only `bottom` by `--keyboard-height` broke on iOS Safari whenever
+ * Safari panned `visualViewport.offsetTop` or disagreed between
+ * `window.innerHeight` and the fixed containing block (floating address bar /
+ * keyboard accessory bar), clipping the top header off-screen and leaving a
+ * blank band between the composer and the keyboard.
+ *
+ * Instead, while an editable element is focused and the visual viewport is
+ * shrunk by a keyboard, we publish the exact visible rectangle
+ * (`--visual-viewport-top`, `--visual-viewport-height`, `data-keyboard-open`)
+ * so fixed shells track `[offsetTop, offsetTop + height]` directly.
  */
 export function useVisualViewportKeyboardOffset() {
   useEffect(() => {
@@ -46,74 +57,94 @@ export function useVisualViewportKeyboardOffset() {
       return undefined;
     }
 
-    const setKeyboardHeight = (heightPx: number) => {
-      document.documentElement.style.setProperty('--keyboard-height', `${heightPx}px`);
+    const root = document.documentElement;
+
+    const clearKeyboardViewport = () => {
+      root.style.setProperty('--keyboard-height', '0px');
+      root.style.removeProperty('--visual-viewport-top');
+      root.style.removeProperty('--visual-viewport-height');
+      delete root.dataset.keyboardOpen;
     };
 
-    const updateKeyboardHeight = () => {
+    const updateViewportGeometry = () => {
       // If no editable element has focus, the iOS virtual keyboard cannot be open.
-      // Prevent stale viewport measurements or initial load glitches from lifting the shell.
+      // Prevent stale viewport measurements or initial load glitches from resizing the shell.
       const active = getActiveElement();
       if (!isEditableElement(active)) {
-        setKeyboardHeight(0);
+        clearKeyboardViewport();
         return;
       }
 
-      // The keyboard is the bottom band of the layout viewport the visual
-      // viewport does not cover; offsetTop removes the page scroll iOS applies
-      // while lifting a focused input so scrolling never looks like a keyboard.
-      const hiddenHeight = window.innerHeight - visualViewport.offsetTop - visualViewport.height;
-      const keyboardHeight = hiddenHeight >= MIN_KEYBOARD_HEIGHT_PX ? hiddenHeight : 0;
-      setKeyboardHeight(keyboardHeight);
+      const scale = typeof visualViewport.scale === 'number' && Number.isFinite(visualViewport.scale)
+        ? visualViewport.scale
+        : 1;
+      if (scale > MAX_UNZOOMED_SCALE) {
+        clearKeyboardViewport();
+        return;
+      }
+
+      const shrunkHeight = window.innerHeight - visualViewport.height;
+      if (shrunkHeight < MIN_KEYBOARD_HEIGHT_PX) {
+        clearKeyboardViewport();
+        return;
+      }
+
+      const visibleTop = Math.max(0, Math.round(visualViewport.offsetTop));
+      const visibleHeight = Math.max(0, Math.round(visualViewport.height));
+      const keyboardHeight = Math.max(0, Math.round(shrunkHeight));
+
+      root.style.setProperty('--keyboard-height', `${keyboardHeight}px`);
+      root.style.setProperty('--visual-viewport-top', `${visibleTop}px`);
+      root.style.setProperty('--visual-viewport-height', `${visibleHeight}px`);
+      root.dataset.keyboardOpen = 'true';
     };
 
-    updateKeyboardHeight();
+    updateViewportGeometry();
 
-    visualViewport.addEventListener('resize', updateKeyboardHeight);
-    visualViewport.addEventListener('scroll', updateKeyboardHeight);
-    window.addEventListener('resize', updateKeyboardHeight);
+    visualViewport.addEventListener('resize', updateViewportGeometry);
+    visualViewport.addEventListener('scroll', updateViewportGeometry);
+    window.addEventListener('resize', updateViewportGeometry);
+    window.addEventListener('scroll', updateViewportGeometry, { passive: true });
 
-    let focusOutTimer1: ReturnType<typeof setTimeout> | undefined;
-    let focusOutTimer2: ReturnType<typeof setTimeout> | undefined;
+    let focusTimers: ReturnType<typeof setTimeout>[] = [];
 
     const clearFocusTimers = () => {
-      if (focusOutTimer1 !== undefined) {
-        clearTimeout(focusOutTimer1);
-        focusOutTimer1 = undefined;
+      for (const timer of focusTimers) {
+        clearTimeout(timer);
       }
-      if (focusOutTimer2 !== undefined) {
-        clearTimeout(focusOutTimer2);
-        focusOutTimer2 = undefined;
-      }
+      focusTimers = [];
     };
 
     const handleFocusIn = () => {
       clearFocusTimers();
-      updateKeyboardHeight();
+      updateViewportGeometry();
+      for (const delayMs of FOCUS_IN_RESYNC_DELAYS_MS) {
+        focusTimers.push(setTimeout(updateViewportGeometry, delayMs));
+      }
     };
 
     const handleFocusOut = () => {
       clearFocusTimers();
       // Tick 1 (50ms): clear if focus didn't move to another editable control
-      focusOutTimer1 = setTimeout(() => {
-        updateKeyboardHeight();
-      }, 50);
+      focusTimers.push(setTimeout(() => {
+        updateViewportGeometry();
+      }, 50));
 
       // Tick 2 (350ms): after iOS keyboard slide-down animation settles,
       // force clear and repair any lingering window scroll
-      focusOutTimer2 = setTimeout(() => {
-        updateKeyboardHeight();
+      focusTimers.push(setTimeout(() => {
+        updateViewportGeometry();
         if (!isEditableElement(getActiveElement()) && window.scrollY !== 0) {
           window.scrollTo(0, 0);
         }
-      }, FOCUS_OUT_RESYNC_DELAY_MS);
+      }, FOCUS_OUT_RESYNC_DELAY_MS));
     };
 
     // When returning from background (app switch, screen unlock) or BFCache restore,
     // iOS hides the virtual keyboard without a resize event. Resync immediately.
     const handleResume = () => {
       clearFocusTimers();
-      updateKeyboardHeight();
+      updateViewportGeometry();
     };
 
     document.addEventListener('focusin', handleFocusIn);
@@ -123,14 +154,18 @@ export function useVisualViewportKeyboardOffset() {
 
     return () => {
       clearFocusTimers();
-      visualViewport.removeEventListener('resize', updateKeyboardHeight);
-      visualViewport.removeEventListener('scroll', updateKeyboardHeight);
-      window.removeEventListener('resize', updateKeyboardHeight);
+      visualViewport.removeEventListener('resize', updateViewportGeometry);
+      visualViewport.removeEventListener('scroll', updateViewportGeometry);
+      window.removeEventListener('resize', updateViewportGeometry);
+      window.removeEventListener('scroll', updateViewportGeometry);
       document.removeEventListener('focusin', handleFocusIn);
       document.removeEventListener('focusout', handleFocusOut);
       document.removeEventListener('visibilitychange', handleResume);
       window.removeEventListener('pageshow', handleResume);
-      document.documentElement.style.removeProperty('--keyboard-height');
+      root.style.removeProperty('--keyboard-height');
+      root.style.removeProperty('--visual-viewport-top');
+      root.style.removeProperty('--visual-viewport-height');
+      delete root.dataset.keyboardOpen;
     };
   }, []);
 }

@@ -183,6 +183,9 @@
     "moreTools": "More options",
     "contextUsage": "Context usage",
     "clearInput": "Clear input",
+    "expandEditor": "Fullscreen editor",
+    "collapseEditor": "Exit fullscreen",
+    "fullscreenTitle": "Fullscreen editor",
     "scrollToBottom": "Scroll to bottom",
     "queue": {
       "sendNext": "Queue next message",

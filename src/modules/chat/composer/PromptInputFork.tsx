@@ -29,10 +29,12 @@ const usePromptInput = () => {
 
 export type PromptInputProps = {
   status?: PromptInputStatus;
+  /** Strips the compact card chrome so the form fills the fullscreen editor layer cleanly. */
+  fullscreen?: boolean;
 } & React.FormHTMLAttributes<HTMLFormElement>;
 
 export const PromptInput = React.forwardRef<HTMLFormElement, PromptInputProps>(
-  ({ className, status = 'ready', children, ...props }, ref) => {
+  ({ className, status = 'ready', fullscreen = false, children, ...props }, ref) => {
     const contextValue = React.useMemo(() => ({ status }), [status]);
 
     return (
@@ -41,7 +43,9 @@ export const PromptInput = React.forwardRef<HTMLFormElement, PromptInputProps>(
           ref={ref}
           data-slot="prompt-input"
           className={cn(
-            'relative overflow-hidden rounded-xl border border-border/50 bg-card/80 shadow-sm backdrop-blur-sm transition-all duration-200 focus-within:border-primary/30 focus-within:shadow-md focus-within:ring-1 focus-within:ring-primary/15',
+            fullscreen
+              ? 'relative flex min-h-0 flex-1 flex-col overflow-hidden bg-transparent'
+              : 'relative overflow-hidden rounded-xl border border-border/50 bg-card/80 shadow-sm backdrop-blur-sm transition-[border-color,box-shadow] duration-200 focus-within:border-primary/30 focus-within:shadow-md focus-within:ring-1 focus-within:ring-primary/15',
             className
           )}
           {...props}
@@ -86,15 +90,27 @@ PromptInputBody.displayName = 'PromptInputBody';
 
 /* ─── PromptInputTextarea ────────────────────────────────────────── */
 
+export type PromptInputTextareaProps = {
+  /** Expands the textarea to fill the fullscreen editor instead of clamping to compact max-height. */
+  fullscreen?: boolean;
+  /** Reserves right-side padding for the top-right fullscreen expand button in compact mode. */
+  reserveTopRightAction?: boolean;
+} & React.TextareaHTMLAttributes<HTMLTextAreaElement>;
+
 export const PromptInputTextarea = React.forwardRef<
   HTMLTextAreaElement,
-  React.TextareaHTMLAttributes<HTMLTextAreaElement>
->(({ className, ...props }, ref) => (
+  PromptInputTextareaProps
+>(({ className, fullscreen = false, reserveTopRightAction = false, ...props }, ref) => (
   <textarea
     ref={ref}
     data-slot="prompt-input-textarea"
     className={cn(
-      'chat-input-placeholder block max-h-[40vh] w-full resize-none overflow-y-auto bg-transparent px-4 py-2 text-sm leading-6 text-foreground placeholder-muted-foreground/50 focus:outline-none sm:max-h-[300px]',
+      'chat-input-placeholder block w-full resize-none overflow-y-auto bg-transparent text-sm leading-6 text-foreground placeholder-muted-foreground/50 transition-none focus:outline-none',
+      fullscreen
+        ? 'h-full flex-1 px-4 py-3'
+        : reserveTopRightAction
+          ? 'max-h-[40vh] py-2 pl-4 pr-10 sm:max-h-[300px]'
+          : 'max-h-[40vh] px-4 py-2 sm:max-h-[300px]',
       className
     )}
     {...props}

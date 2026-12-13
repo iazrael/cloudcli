@@ -179,6 +179,36 @@
     right: var(--safe-area-inset-right);
     bottom: 0;
   }
+
+  /* Pin full-viewport fixed shells directly to the live visual viewport while an
+     iOS virtual keyboard is open, eliminating both top header clip from offsetTop
+     and the blank gap between the composer and the keyboard/floating bar. */
+  html[data-keyboard-open="true"] .workspace-viewport-fixed {
+    top: var(--visual-viewport-top, 0px);
+    bottom: auto;
+    height: var(--visual-viewport-height, 100dvh);
+  }
+
+  html[data-keyboard-open="true"] body.pwa-mode .workspace-viewport-fixed {
+    top: calc(var(--header-total-padding) + var(--visual-viewport-top, 0px));
+    bottom: auto;
+    height: calc(var(--visual-viewport-height, 100dvh) - var(--header-total-padding));
+  }
+
+  .composer-fullscreen-footer {
+    padding-bottom: max(0.5rem, var(--safe-area-inset-bottom));
+  }
+
+  html[data-keyboard-open="true"] .composer-fullscreen-footer {
+    padding-bottom: 0.5rem;
+  }
+
+  /* While the virtual keyboard shrinks the viewport on iOS, cap the compact
+     composer textarea against the live visual viewport height instead of full
+     40vh so the header and footer (send bar) stay visible on screen. */
+  html[data-keyboard-open="true"] textarea[data-slot="prompt-input-textarea"]:not([data-fullscreen-editor="true"]) {
+    max-height: min(40vh, max(120px, calc(var(--visual-viewport-height, 400px) * 0.35)));
+  }
   
   /* WebKit 可从顶边超过 10px 高的固定色带取样。裁剪到空文本让色带不实际绘制。 */
   .ios-pwa-status-strip {
@@ -874,11 +904,6 @@
     display: block !important;
     scrollbar-width: thin;
     scrollbar-color: rgba(156, 163, 175, 0.3) transparent;
-  }
-
-  /* Ensure container fits textarea tightly */
-  .chat-input-placeholder:not(:focus) {
-    height: auto;
   }
   
   .chat-input-placeholder::-webkit-scrollbar {
