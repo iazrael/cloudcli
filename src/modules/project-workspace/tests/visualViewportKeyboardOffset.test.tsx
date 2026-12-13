@@ -236,3 +236,113 @@ test('pinch-zoomed visual viewport is not treated as an open keyboard', () => {
   assert.equal(isKeyboardOpenAttr(), false);
   assert.equal(readKeyboardVar(), '0px');
 });
+
+test('replays real iOS 27 Safari resizes-content frames (#60 -> #63 -> #67 -> #70 -> #0 -> #108 -> #115)', () => {
+  // Start unfocused at the real iPhone 393x695 baseline.
+  blurInput();
+  let docClientHeight = 695;
+  let probeTop = 0;
+
+  Object.defineProperty(window, 'innerWidth', { value: 393, configurable: true, writable: true });
+  Object.defineProperty(window, 'innerHeight', { value: 695, configurable: true, writable: true });
+  Object.defineProperty(document.documentElement, 'clientHeight', {
+    get: () => docClientHeight,
+    configurable: true,
+  });
+  viewport.height = 695;
+  viewport.offsetTop = 0;
+
+  renderHook(() => useVisualViewportKeyboardOffset());
+  const probe = document.querySelector<HTMLDivElement>('[data-keyboard-viewport-probe="true"]');
+  assert.ok(probe);
+  probe.getBoundingClientRect = () => ({
+    top: probeTop,
+    bottom: probeTop + docClientHeight,
+    left: 0,
+    right: 393,
+    width: 393,
+    height: docClientHeight,
+    x: 0,
+    y: probeTop,
+    toJSON: () => ({}),
+  });
+
+  // Focus textarea, then replay iOS 27 Safari keyboard frames:
+  focusInput();
+
+  // #63: first keyboard resize — innerHeight=345, docClientHeight=345, vv.height=345, fix0.top=-310
+  act(() => {
+    window.innerHeight = 345;
+    docClientHeight = 345;
+    viewport.height = 345;
+    viewport.offsetTop = 310;
+    probeTop = -310;
+    viewport.dispatchEvent(new Event('resize'));
+  });
+  assert.equal(isKeyboardOpenAttr(), true);
+  assert.equal(readViewportTopVar(), '310px');
+  assert.equal(readViewportHeightVar(), '345px');
+
+  // #67: mid-animation frame where fix0.top temporarily snaps to 0 while vv.offsetTop is stale 211.7
+  act(() => {
+    window.innerHeight = 247;
+    docClientHeight = 345;
+    viewport.height = 345;
+    viewport.offsetTop = 211.7;
+    probeTop = 0;
+    window.dispatchEvent(new Event('scroll'));
+  });
+  assert.equal(isKeyboardOpenAttr(), true);
+  assert.equal(readViewportTopVar(), '0px');
+  assert.equal(readViewportHeightVar(), '345px');
+
+  // #70: settled keyboard — innerHeight=247 === vv.height=247, docClientHeight=345, fix0.top=-98
+  act(() => {
+    window.innerHeight = 247;
+    docClientHeight = 345;
+    viewport.height = 247;
+    viewport.offsetTop = 98;
+    probeTop = -98;
+    viewport.dispatchEvent(new Event('resize'));
+  });
+  assert.equal(isKeyboardOpenAttr(), true);
+  assert.equal(readViewportTopVar(), '98px');
+  assert.equal(readViewportHeightVar(), '345px');
+
+  // #0: momentum scroll drift — fix0.top=-168 still restores shell to [0, 345]
+  act(() => {
+    viewport.offsetTop = 168;
+    probeTop = -168;
+    viewport.dispatchEvent(new Event('scroll'));
+  });
+  assert.equal(isKeyboardOpenAttr(), true);
+  assert.equal(readViewportTopVar(), '168px');
+  assert.equal(readViewportHeightVar(), '345px');
+
+  // #108: accessory/bar settles — vv.height=322, fix0.top=-23
+  act(() => {
+    window.innerHeight = 322;
+    viewport.height = 322;
+    viewport.offsetTop = 23;
+    probeTop = -23;
+    viewport.dispatchEvent(new Event('resize'));
+  });
+  assert.equal(isKeyboardOpenAttr(), true);
+  assert.equal(readViewportTopVar(), '23px');
+  assert.equal(readViewportHeightVar(), '345px');
+
+  // #115: keyboard dismissed — clears all overrides cleanly
+  blurInput();
+  act(() => {
+    window.innerHeight = 695;
+    docClientHeight = 695;
+    viewport.height = 695;
+    viewport.offsetTop = 0;
+    probeTop = 0;
+    viewport.dispatchEvent(new Event('resize'));
+  });
+  assert.equal(isKeyboardOpenAttr(), false);
+  assert.equal(readViewportTopVar(), '');
+  assert.equal(readViewportHeightVar(), '');
+  assert.equal(readKeyboardVar(), '0px');
+});

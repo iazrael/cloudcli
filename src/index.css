@@ -147,7 +147,7 @@
   
   /* Root element with safe area padding for PWA */
   #root {
-    min-height: 100vh;
+    height: 100%;
     margin: 0;
     padding: 0;
     box-sizing: border-box;

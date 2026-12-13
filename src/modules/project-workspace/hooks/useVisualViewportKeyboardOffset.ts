@@ -2,17 +2,17 @@ import { useEffect } from 'react';
 
 import { recordViewportSample } from '@/shared/diagnostics/viewportDiagnostics';
 
-/** Smallest visual-viewport shrinkage treated as a visible keyboard; anything less is layout noise. */
+/** Smallest viewport shrinkage treated as a visible keyboard; anything less is layout noise. */
 const MIN_KEYBOARD_HEIGHT_PX = 150;
 
 /** Ignore pinch-zoomed viewports where visualViewport.height shrinks from zoom rather than a keyboard. */
 const MAX_UNZOOMED_SCALE = 1.05;
 
-/** Follow-up sync ticks after focusin to catch iOS Safari shifting visualViewport.offsetTop silently. */
-const FOCUS_IN_RESYNC_DELAYS_MS = [50, 180, 380] as const;
+/** Follow-up sync ticks after focusin to catch iOS Safari settling keyboard geometry past 400ms. */
+const FOCUS_IN_RESYNC_DELAYS_MS = [50, 180, 380, 550] as const;
 
 /** Wait for iOS to finish its keyboard-hide animation before re-syncing after focus loss. */
-const FOCUS_OUT_RESYNC_DELAY_MS = 350;
+const FOCUS_OUT_RESYNC_DELAYS_MS = [50, 350] as const;
 
 function getActiveElement(): Element | null {
   let active = document.activeElement;
@@ -37,20 +37,41 @@ function isEditableElement(element: Element | null): boolean {
   return false;
 }
 
+function readLayoutViewportHeight(): number {
+  const clientHeight = document.documentElement.clientHeight;
+  return clientHeight > 0 ? clientHeight : window.innerHeight;
+}
+
+function createFixedViewportProbe(): HTMLDivElement | null {
+  if (typeof document === 'undefined' || !document.body) {
+    return null;
+  }
+  const el = document.createElement('div');
+  el.setAttribute('aria-hidden', 'true');
+  el.dataset.keyboardViewportProbe = 'true';
+  el.style.cssText = 'position:fixed;top:0;right:0;bottom:0;left:0;pointer-events:none;visibility:hidden;z-index:-1;';
+  document.body.appendChild(el);
+  return el;
+}
+
 /**
- * Keeps fixed workspace surfaces pinned to the live visual viewport while an
- * iOS virtual keyboard is open.
+ * Keeps fixed workspace surfaces pinned cleanly to the visible canvas while a
+ * mobile virtual keyboard is open.
  *
- * Pinning only `bottom` by `--keyboard-height` broke on iOS Safari whenever
- * Safari panned `visualViewport.offsetTop` or disagreed between
- * `window.innerHeight` and the fixed containing block (floating address bar /
- * keyboard accessory bar), clipping the top header off-screen and leaving a
- * blank band between the composer and the keyboard.
+ * Handles both iOS Safari keyboard geometry models observed on real devices:
  *
- * Instead, while an editable element is focused and the visual viewport is
- * shrunk by a keyboard, we publish the exact visible rectangle
- * (`--visual-viewport-top`, `--visual-viewport-height`, `data-keyboard-open`)
- * so fixed shells track `[offsetTop, offsetTop + height]` directly.
+ * 1. `interactive-widget=resizes-content` (iOS 27 Safari): the browser shrinks
+ *    `documentElement.clientHeight` to the real canvas above the keyboard and
+ *    floating address pill (e.g. 695 → 345px), but shrinks `window.innerHeight`
+ *    and `visualViewport.height` even further (e.g. 247px) and pans `scrollY`
+ *    upward (98–168px). Native `fixed inset-0` then sits at `[-98, 247]`,
+ *    clipping the top header / fullscreen bar off-screen and leaving a 98px
+ *    blank band above the address pill. Compensating `top` by `-fixedProbe.top`
+ *    and locking height to `docClientHeight` restores the shell to `[0, 345]`.
+ *
+ * 2. Classic iOS 15–18 Safari (layout viewport stays 695px while
+ *    `visualViewport.height` shrinks to 345px): lock height to
+ *    `visualViewport.height` and track `offsetTop` / `-fixedProbe.top`.
  */
 export function useVisualViewportKeyboardOffset() {
   useEffect(() => {
@@ -60,6 +81,10 @@ export function useVisualViewportKeyboardOffset() {
     }
 
     const root = document.documentElement;
+    const fixedProbe = createFixedViewportProbe();
+
+    let lastViewportWidth = window.innerWidth;
+    let unfocusedLayoutHeight = readLayoutViewportHeight();
 
     const clearKeyboardViewport = () => {
       root.style.setProperty('--keyboard-height', '0px');
@@ -69,34 +94,69 @@ export function useVisualViewportKeyboardOffset() {
     };
 
     const updateViewportGeometry = (trigger: string) => {
-      // If no editable element has focus, the iOS virtual keyboard cannot be open.
-      // Prevent stale viewport measurements or initial load glitches from resizing the shell.
+      const currentWidth = window.innerWidth;
+      const docClientHeight = readLayoutViewportHeight();
       const active = getActiveElement();
-      if (!isEditableElement(active)) {
+      const editableFocused = isEditableElement(active);
+
+      const scale = typeof visualViewport.scale === 'number' && Number.isFinite(visualViewport.scale)
+        ? visualViewport.scale
+        : 1;
+
+      if (Math.abs(currentWidth - lastViewportWidth) > 20) {
+        lastViewportWidth = currentWidth;
+        unfocusedLayoutHeight = Math.max(docClientHeight, window.innerHeight);
+      }
+
+      // If no editable element has focus, the virtual keyboard cannot be open.
+      // Refresh the unfocused baseline height and clear any keyboard offset.
+      if (!editableFocused) {
+        if (scale <= MAX_UNZOOMED_SCALE && docClientHeight > 0) {
+          unfocusedLayoutHeight = docClientHeight;
+        }
         clearKeyboardViewport();
         recordViewportSample(trigger);
         return;
       }
 
-      const scale = typeof visualViewport.scale === 'number' && Number.isFinite(visualViewport.scale)
-        ? visualViewport.scale
-        : 1;
       if (scale > MAX_UNZOOMED_SCALE) {
         clearKeyboardViewport();
         recordViewportSample(trigger);
         return;
       }
 
-      const shrunkHeight = window.innerHeight - visualViewport.height;
-      if (shrunkHeight < MIN_KEYBOARD_HEIGHT_PX) {
+      const layoutShrunk = Math.max(0, unfocusedLayoutHeight - docClientHeight);
+      const visualShrunk = Math.max(0, Math.max(docClientHeight, window.innerHeight) - visualViewport.height);
+      const fix0Top = fixedProbe ? fixedProbe.getBoundingClientRect().top : 0;
+      const hasFixedTopDrift = fix0Top < -1;
+
+      const isClassicVisualShrink =
+        visualShrunk >= MIN_KEYBOARD_HEIGHT_PX && layoutShrunk < MIN_KEYBOARD_HEIGHT_PX;
+      const isLayoutResizedKeyboard = layoutShrunk >= MIN_KEYBOARD_HEIGHT_PX;
+      const isKeyboardOpen =
+        isLayoutResizedKeyboard
+        || isClassicVisualShrink
+        || (hasFixedTopDrift && (layoutShrunk > 0 || visualShrunk > 0 || window.scrollY > 0));
+
+      if (!isKeyboardOpen) {
         clearKeyboardViewport();
         recordViewportSample(trigger);
         return;
       }
 
-      const visibleTop = Math.max(0, Math.round(visualViewport.offsetTop));
-      const visibleHeight = Math.max(0, Math.round(visualViewport.height));
-      const keyboardHeight = Math.max(0, Math.round(shrunkHeight));
+      const visibleHeight = isClassicVisualShrink
+        ? Math.max(0, Math.round(visualViewport.height))
+        : Math.max(0, Math.round(Math.max(docClientHeight, visualViewport.height)));
+
+      // Compensate the actual negative shift applied to native `fixed; top: 0`
+      // so the shell's screen top stays pinned at 0 even during Safari pans.
+      const visibleTop = fix0Top < -0.5
+        ? Math.round(-fix0Top)
+        : isClassicVisualShrink
+          ? Math.max(0, Math.round(visualViewport.offsetTop))
+          : 0;
+
+      const keyboardHeight = Math.max(0, Math.round(Math.max(layoutShrunk, visualShrunk)));
 
       root.style.setProperty('--keyboard-height', `${keyboardHeight}px`);
       root.style.setProperty('--visual-viewport-top', `${visibleTop}px`);
@@ -136,19 +196,14 @@ export function useVisualViewportKeyboardOffset() {
 
     const handleFocusOut = () => {
       clearFocusTimers();
-      // Tick 1 (50ms): clear if focus didn't move to another editable control
-      focusTimers.push(setTimeout(() => {
-        updateViewportGeometry('focusout-50ms');
-      }, 50));
-
-      // Tick 2 (350ms): after iOS keyboard slide-down animation settles,
-      // force clear and repair any lingering window scroll
-      focusTimers.push(setTimeout(() => {
-        updateViewportGeometry('focusout-350ms');
-        if (!isEditableElement(getActiveElement()) && window.scrollY !== 0) {
-          window.scrollTo(0, 0);
-        }
-      }, FOCUS_OUT_RESYNC_DELAY_MS));
+      for (const delayMs of FOCUS_OUT_RESYNC_DELAYS_MS) {
+        focusTimers.push(setTimeout(() => {
+          updateViewportGeometry(`focusout-${delayMs}ms`);
+          if (delayMs >= 300 && !isEditableElement(getActiveElement()) && window.scrollY !== 0) {
+            window.scrollTo(0, 0);
+          }
+        }, delayMs));
+      }
     };
 
     // When returning from background (app switch, screen unlock) or BFCache restore,
@@ -173,6 +228,7 @@ export function useVisualViewportKeyboardOffset() {
       document.removeEventListener('focusout', handleFocusOut);
       document.removeEventListener('visibilitychange', handleResume);
       window.removeEventListener('pageshow', handleResume);
+      fixedProbe?.remove();
       root.style.removeProperty('--keyboard-height');
       root.style.removeProperty('--visual-viewport-top');
       root.style.removeProperty('--visual-viewport-height');

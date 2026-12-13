@@ -187,8 +187,8 @@ export default function ProviderSelectionEmptyState({
 
   if (!selectedSession && !currentSessionId) {
     return (
-      <div className="flex h-full items-center justify-center px-4">
-        <div className="w-full max-w-[34.25rem]">
+      <div className="flex min-h-0 flex-1 overflow-y-auto px-4">
+        <div className="m-auto w-full max-w-[34.25rem] py-4">
           <div className="mb-8 text-center">
             <h2 className="text-lg font-semibold tracking-tight text-foreground sm:text-xl">
               {t("providerSelection.title")}
@@ -364,8 +364,8 @@ export default function ProviderSelectionEmptyState({
 
   if (selectedSession) {
     return (
-      <div className="flex h-full items-center justify-center">
-        <div className="max-w-[34.25rem] px-6 text-center">
+      <div className="flex min-h-0 flex-1 overflow-y-auto">
+        <div className="m-auto max-w-[34.25rem] px-6 py-4 text-center">
           <p className="mb-1.5 text-lg font-semibold text-foreground">
             {t("session.continue.title")}
           </p>
