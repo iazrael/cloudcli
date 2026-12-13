@@ -41,6 +41,7 @@ import VoiceInputButton from '@/modules/chat/composer/VoiceInputButton';
 import PermissionRequestsBanner from '@/modules/chat/composer/PermissionRequestsBanner';
 import { useApprovalNoteStatuses } from '@/modules/chat/utils/approvalNoteStatusStore';
 import TokenUsageSummary from '@/modules/chat/composer/TokenUsageSummary';
+import ComposerUsageStatusLine from '@/modules/chat/composer/ComposerUsageStatusLine';
 import QueuedMessageCard from '@/modules/chat/composer/QueuedMessageCard';
 import SteeredMessageCard from '@/modules/chat/composer/SteeredMessageCard';
 import { AsyncQuestionBar } from '@/modules/chat/composer/AsyncQuestionBar';
@@ -885,6 +886,13 @@ function ChatComposer({
               placeholder={placeholder}
             />
         </PromptInputBody>
+
+        {/* Mobile usage status line: bar + numbers persist between the
+            textarea and the footer tools so the reading no longer lives only
+            behind the ＋ panel; desktop keeps its chip in the tools row. */}
+        <div className="sm:hidden">
+          <ComposerUsageStatusLine tokenBudget={tokenBudget} onShowTokenUsage={onShowTokenUsage} />
+        </div>
 
         <PromptInputFooter className={isFullscreen ? 'composer-fullscreen-footer shrink-0 border-t border-border/50 bg-background' : undefined}>
           <PromptInputTools className="min-w-0">
