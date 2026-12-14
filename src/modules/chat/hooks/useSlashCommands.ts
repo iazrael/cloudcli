@@ -254,7 +254,12 @@ export function useSlashCommands({
       setFilteredCommands(slashCommands);
     }
 
-    textareaRef.current?.focus();
+    // Desktop keeps the textarea focused so typing filters and arrows navigate
+    // the menu. On phones the focus pops the keyboard and scrolls the composer,
+    // where the menu is touch-navigated only.
+    if (window.matchMedia('(min-width: 640px)').matches) {
+      textareaRef.current?.focus();
+    }
   }, [showCommandMenu, slashCommands, textareaRef]);
 
   const handleCommandInputChange = useCallback(
