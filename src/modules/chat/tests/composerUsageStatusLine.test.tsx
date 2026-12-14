@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 
 import ComposerUsageStatusLine from '@/modules/chat/composer/ComposerUsageStatusLine';
 
@@ -14,7 +14,6 @@ vi.mock('react-i18next', () => ({
 
 const baseProps = {
   tokenBudget: null,
-  onShowTokenUsage: vi.fn(),
 };
 
 const findFill = (container: HTMLElement, width: string) =>
@@ -24,7 +23,9 @@ describe('ComposerUsageStatusLine', () => {
   it('renders the bar and numbers when the budget carries a window', () => {
     const { container } = render(<ComposerUsageStatusLine {...baseProps} tokenBudget={{ used: 87_000, total: 400_000 }} />);
     expect(screen.getByText('87K / 400K')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Show token usage' })).toBeTruthy();
+    // The line is a passive reading: taps on the full-width bar were constantly
+    // mis-hit on phones, so no button semantics and no click here.
+    expect(container.querySelector('button')).toBeNull();
     const fill = findFill(container, '22%');
     expect(fill).toBeTruthy();
     expect(fill?.className).toContain('bg-primary');
@@ -37,19 +38,10 @@ describe('ComposerUsageStatusLine', () => {
 
   it('vanishes entirely when the window size is unknown', () => {
     const { rerender, container } = render(<ComposerUsageStatusLine {...baseProps} tokenBudget={null} />);
-    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByText('87K / 400K')).toBeNull();
     rerender(<ComposerUsageStatusLine {...baseProps} tokenBudget={{ used: 87_000 }} />);
-    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByText('87K / 400K')).toBeNull();
     expect(container.querySelectorAll('span')).toHaveLength(0);
-  });
-
-  it('opens the token usage detail on click', () => {
-    const onShowTokenUsage = vi.fn();
-    render(
-      <ComposerUsageStatusLine {...baseProps} tokenBudget={{ used: 87_000, total: 400_000 }} onShowTokenUsage={onShowTokenUsage} />,
-    );
-    fireEvent.click(screen.getByText('87K / 400K'));
-    expect(onShowTokenUsage).toHaveBeenCalledTimes(1);
   });
 
   it('turns amber at 70% and red at 90%', () => {

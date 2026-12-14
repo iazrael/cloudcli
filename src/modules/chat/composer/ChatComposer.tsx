@@ -10,7 +10,7 @@ import type {
   RefObject,
   TouchEvent,
 } from 'react';
-import { PaperclipIcon, SquareSlashIcon, MessageSquarePlusIcon, MessagesSquareIcon, XIcon, Loader2, ArrowUpIcon, PencilIcon, EraserIcon, Maximize2Icon, Minimize2Icon } from 'lucide-react';
+import { ActivityIcon, PaperclipIcon, SquareSlashIcon, MessageSquarePlusIcon, MessagesSquareIcon, XIcon, Loader2, ArrowUpIcon, PencilIcon, EraserIcon, Maximize2Icon, Minimize2Icon } from 'lucide-react';
 
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
@@ -891,9 +891,11 @@ function ChatComposer({
         {/* Mobile usage status line: numbers + a full-width bar that doubles
             as the divider between the textarea and the footer tools, so the
             reading no longer lives only behind the ＋ panel; desktop keeps
-            its chip in the tools row. */}
+            its chip in the tools row. Passive on purpose: a tap target
+            spanning the bar was constantly mis-hit on phones, so opening the
+            breakdown moved to the footer's usage button. */}
         <div className="sm:hidden">
-          <ComposerUsageStatusLine tokenBudget={tokenBudget} onShowTokenUsage={onShowTokenUsage} />
+          <ComposerUsageStatusLine tokenBudget={tokenBudget} />
         </div>
 
         <PromptInputFooter
@@ -905,8 +907,8 @@ function ChatComposer({
           }
         >
           <PromptInputTools className="min-w-0">
-            {/* The ＋ overflow panel is gone: its usage row is superseded by the
-                tappable usage status line above, and its one remaining entry
+            {/* The ＋ overflow panel is gone: its usage row lives on as the
+                footer's usage button below, and its one remaining entry
                 (commands) now sits on the row itself, matching desktop. */}
 
             <PromptInputButton
@@ -921,8 +923,20 @@ function ChatComposer({
               <VoiceInputButton state={voiceState} onToggle={voiceToggle} errorMsg={voiceError} />
             )}
 
-            {/* Usage: a desktop fixture. On phones the reading lives in the
-                status line above the footer, tap to open the breakdown. */}
+            {/* Usage entry, like the paperclip: phones get an always-present
+                icon button (no hover to preview anything, and the panel holds
+                session totals even before the status line has a window to
+                measure); desktop keeps the numeric chip. */}
+            <div className="sm:hidden">
+              <PromptInputButton
+                tooltip={{ content: t('chat:misc.showTokenUsage') }}
+                onClick={onShowTokenUsage}
+                aria-label={t('chat:misc.showTokenUsage')}
+              >
+                <ActivityIcon />
+              </PromptInputButton>
+            </div>
+
             <div className="hidden sm:block">
               <TokenUsageSummary usage={tokenBudget} onClick={onShowTokenUsage} />
             </div>

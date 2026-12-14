@@ -1,5 +1,4 @@
 import { memo } from 'react';
-import { useTranslation } from 'react-i18next';
 
 import { formatTokenCount, readTokenUsageTotals } from '@/modules/chat/composer/tokenUsage';
 
@@ -10,7 +9,6 @@ const USAGE_RED_RATIO = 0.9;
 
 type ComposerUsageStatusLineProps = {
   tokenBudget: Record<string, unknown> | null;
-  onShowTokenUsage: () => void;
 };
 
 /**
@@ -18,13 +16,15 @@ type ComposerUsageStatusLineProps = {
  * context-usage status line: "198K / 1.0M" right-aligned above a full-width
  * usage bar that doubles as the divider between the textarea and the footer
  * tools (ChatComposer drops the footer's border-t while this renders, so the
- * reading never adds a second rule). Click opens the token breakdown.
+ * reading never adds a second rule). A passive reading: the full-width bar
+ * sat right above the footer tools and a tap target there was constantly
+ * mis-hit on phones, so the token breakdown moved to the footer's usage
+ * button (ChatComposer).
  */
-function ComposerUsageStatusLine({ tokenBudget, onShowTokenUsage }: ComposerUsageStatusLineProps) {
-  const { t } = useTranslation();
+function ComposerUsageStatusLine({ tokenBudget }: ComposerUsageStatusLineProps) {
   const { usedTokens, contextWindow } = readTokenUsageTotals(tokenBudget);
-  // Same gate as the ＋ panel's usage row: without a known window there is
-  // nothing to measure against, so the line vanishes instead of reading 0 / 0.
+  // Without a known window there is nothing to measure against, so the line
+  // vanishes instead of reading 0 / 0.
   if (contextWindow <= 0) {
     return null;
   }
@@ -41,17 +41,7 @@ function ComposerUsageStatusLine({ tokenBudget, onShowTokenUsage }: ComposerUsag
         : 'text-muted-foreground';
 
   return (
-    <button
-      type="button"
-      onClick={onShowTokenUsage}
-      aria-label={t('chat:misc.showTokenUsage', { defaultValue: 'Show token usage' })}
-      title={t('chat:misc.contextTokensUsed', {
-        used: formatTokenCount(usedTokens),
-        total: formatTokenCount(contextWindow),
-        defaultValue: 'Current context: {{used}} / {{total}} tokens',
-      })}
-      className="block w-full cursor-pointer text-left focus-visible:outline-none"
-    >
+    <div className="block w-full text-left">
       <span className="flex justify-end px-3 pb-1.5">
         <span className={`shrink-0 text-[11px] tabular-nums leading-none ${textClass}`}>
           {formatTokenCount(usedTokens)} / {formatTokenCount(contextWindow)}
@@ -63,7 +53,7 @@ function ComposerUsageStatusLine({ tokenBudget, onShowTokenUsage }: ComposerUsag
       <span className="block h-[3px] w-full overflow-hidden bg-muted">
         <span className={`block h-full ${fillClass}`} style={{ width: `${Math.round(ratio * 100)}%` }} />
       </span>
-    </button>
+    </div>
   );
 }
 

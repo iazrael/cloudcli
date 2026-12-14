@@ -1,7 +1,7 @@
 import { createRef } from 'react';
 import type { ComponentProps } from 'react';
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import ChatComposer from '@/modules/chat/composer/ChatComposer';
@@ -124,5 +124,16 @@ describe('ChatComposer send gate', () => {
     const button = screen.getByLabelText('input.attachments.stillUploading');
     expect(button).toHaveProperty('disabled', true);
     expect(button.querySelector('.fill-current')).toBeNull();
+  });
+
+  it('opens the token breakdown from the mobile footer usage button', () => {
+    const onShowTokenUsage = vi.fn();
+    renderComposer({ onShowTokenUsage });
+    // The status line is a passive reading now, so the footer icon button is
+    // the phones' entry. It and the desktop chip share the aria-label; the
+    // button sits first in the footer's DOM order.
+    const [mobileEntry] = screen.getAllByLabelText('misc.showTokenUsage');
+    fireEvent.click(mobileEntry);
+    expect(onShowTokenUsage).toHaveBeenCalledTimes(1);
   });
 });
