@@ -223,6 +223,33 @@ function ChatMessagesPane({
     return pane ? observeScrollStuck(pane) : undefined;
   }, [scrollRef]);
 
+  // virtua's iOS momentum workaround writes `overflow-y: hidden` onto the scroll
+  // container inline and restores it on the next macrotask. That write is not
+  // idempotent: if a second row-height correction fires before the first restore
+  // timer runs, the second one captures "hidden" as the value to restore, and
+  // the container is left with `overflow-y: hidden` for good — the browser then
+  // refuses every touch scroll (programmatic scrolling still works) until the
+  // page reloads. Recheck one macrotask after the value becomes "hidden": by
+  // then a legitimate write has already been restored, so whatever is still
+  // there is a leftover and gets cleared.
+  useEffect(() => {
+    const pane = scrollRef.current;
+    if (!pane) return undefined;
+    let recheck: ReturnType<typeof setTimeout> | undefined;
+    const observer = new MutationObserver(() => {
+      if (pane.style.overflowY !== 'hidden') return;
+      clearTimeout(recheck);
+      recheck = setTimeout(() => {
+        if (pane.style.overflowY === 'hidden') pane.style.overflowY = '';
+      }, 0);
+    });
+    observer.observe(pane, { attributes: true, attributeFilter: ['style'] });
+    return () => {
+      observer.disconnect();
+      clearTimeout(recheck);
+    };
+  }, [scrollRef]);
+
   // Stable, deterministic keys for the rows rendered this pass.
   //
   // `normalizedToChatMessages` rebuilds fresh ChatMessage objects on every
