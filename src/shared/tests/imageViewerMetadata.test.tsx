@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import { UnifiedImageViewer } from '@/shared/ui/UnifiedImageViewer';
+import { ImageViewerSurface } from '@/shared/ui/ImageViewerSurface';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -45,4 +46,18 @@ test('uses a public source URL but never presents a signed URL or embedded bytes
     expect(screen.getByText('无文件路径')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '复制路径' })).toBeNull();
   }
+});
+
+test('hideFooterPath drops the path row but keeps decoded dimensions for header-path hosts', () => {
+  const { rerender } = render(<ImageViewerSurface src="/repo/a.png" alt="a" filePath="/repo/a.png" hideFooterPath />);
+  expect(screen.queryByText('/repo/a.png')).toBeNull();
+  expect(screen.queryByRole('button', { name: '复制路径' })).toBeNull();
+  const image = screen.getByRole('img');
+  Object.defineProperties(image, { naturalWidth: { configurable: true, value: 32 }, naturalHeight: { configurable: true, value: 16 } });
+  fireEvent.load(image);
+  expect(screen.getByText('32 × 16 px')).toBeTruthy();
+  // 无尺寸可显示时 footer 整体隐藏，不留空条。
+  rerender(<ImageViewerSurface src="/repo/b.png" alt="b" filePath="/repo/b.png" hideFooterPath />);
+  expect(screen.queryByText('32 × 16 px')).toBeNull();
+  expect(screen.queryByText('无文件路径')).toBeNull();
 });

@@ -23,6 +23,8 @@ type ImageViewerSurfaceProps = {
   dark?: boolean;
   /** Solid color painted directly behind the image ('dark' black, 'light' white); omitted keeps transparent page background for inline embeds. */
   backdrop?: 'dark' | 'light';
+  /** 编辑器媒体预览把路径与复制收进头部（与代码编辑器一致）时置 true：隐藏 footer 路径行，仅保留尺寸显示；聊天等默认 false 不受影响。 */
+  hideFooterPath?: boolean;
   onScaleChange?: (scale: number) => void;
   onError?: () => void;
   onLoad?: () => void;
@@ -41,6 +43,7 @@ export function ImageViewerSurface({
   filePath,
   dark = false,
   backdrop,
+  hideFooterPath = false,
   onScaleChange,
   onError,
   onLoad,
@@ -416,21 +419,25 @@ export function ImageViewerSurface({
           }}
         />
       </div>
-      <footer className={`relative z-10 max-h-[30%] shrink-0 touch-auto select-text overflow-y-auto border-t px-4 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 text-xs ${dark ? 'border-white/10 bg-black/60 text-white/80' : 'border-border bg-background text-muted-foreground'}`}>
-        {visibleDimensions && <p className="mb-1 text-center font-mono">{visibleDimensions.width} × {visibleDimensions.height} px</p>}
-        <div className="flex items-start gap-2">
-          <p className="min-w-0 flex-1 whitespace-pre-wrap break-all font-mono">{displayPath || t('imageViewer.noPath', { defaultValue: '无文件路径' })}</p>
-          {displayPath && <button type="button" onClick={() => void copyPath()}
-            className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md border border-current px-2 hover:opacity-80"
-            aria-label={t('fileOperations.copyPath', { defaultValue: '复制路径' })}
-            title={t('fileOperations.copyPath', { defaultValue: '复制路径' })}>
-            <Copy className="h-4 w-4" aria-hidden="true" />
-          </button>}
-        </div>
-        {copyResult?.key === copyKey && <p role="status" className="mt-1">
-          {copyResult.copied ? t('imageViewer.copied', { defaultValue: '路径已复制。' }) : t('imageViewer.copyFailed', { defaultValue: '复制失败，请选中上方路径手动复制。' })}
-        </p>}
-      </footer>
+      {(!hideFooterPath || visibleDimensions) && (
+        <footer className={`relative z-10 max-h-[30%] shrink-0 touch-auto select-text overflow-y-auto border-t px-4 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 text-xs ${dark ? 'border-white/10 bg-black/60 text-white/80' : 'border-border bg-background text-muted-foreground'}`}>
+          {visibleDimensions && <p className="mb-1 text-center font-mono">{visibleDimensions.width} × {visibleDimensions.height} px</p>}
+          {!hideFooterPath && (
+            <div className="flex items-start gap-2">
+              <p className="min-w-0 flex-1 whitespace-pre-wrap break-all font-mono">{displayPath || t('imageViewer.noPath', { defaultValue: '无文件路径' })}</p>
+              {displayPath && <button type="button" onClick={() => void copyPath()}
+                className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md border border-current px-2 hover:opacity-80"
+                aria-label={t('fileOperations.copyPath', { defaultValue: '复制路径' })}
+                title={t('fileOperations.copyPath', { defaultValue: '复制路径' })}>
+                <Copy className="h-4 w-4" aria-hidden="true" />
+              </button>}
+            </div>
+          )}
+          {copyResult?.key === copyKey && <p role="status" className="mt-1">
+            {copyResult.copied ? t('imageViewer.copied', { defaultValue: '路径已复制。' }) : t('imageViewer.copyFailed', { defaultValue: '复制失败，请选中上方路径手动复制。' })}
+          </p>}
+        </footer>
+      )}
     </div>
   );
 }

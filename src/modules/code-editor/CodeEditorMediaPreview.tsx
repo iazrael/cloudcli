@@ -216,36 +216,19 @@ export default function CodeEditorMediaPreview({
   const isSvg = getPreviewMimeType(file.name) === 'image/svg+xml';
   const canOpenInNewTab = Boolean(currentUrl) && !isSvg;
 
-  // 音视频沿用图片查看器的路径行：truncate 的完整路径（title 提示全路径）+ 复制按钮。
+  // 路径与复制按钮放头部（与代码编辑器一致），反馈按文件路径区分，2 秒后恢复。
   const pathCopied = copiedPath === file.path;
-  const pathCaption = (
-    <div className="flex min-w-0 max-w-full items-center gap-1">
-      <p className="truncate text-xs text-muted-foreground" title={file.path}>{file.path}</p>
-      <button
-        type="button"
-        onClick={() => void handleCopyPath()}
-        className={`flex shrink-0 items-center justify-center rounded p-0.5 transition-colors ${
-          pathCopied
-            ? 'text-green-600 dark:text-green-400'
-            : 'text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:text-gray-500 dark:hover:bg-gray-800 dark:hover:text-gray-200'
-        }`}
-        aria-label={pathCopied ? labels.pathCopied : labels.copyPath}
-        title={pathCopied ? labels.pathCopied : labels.copyPath}
-      >
-        {pathCopied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-      </button>
-    </div>
-  );
 
   const renderMedia = () => {
     if (!currentUrl) return null;
     switch (kind) {
       case 'image':
+        // 路径与复制已在头部：隐藏查看器 footer 的路径行，仅保留尺寸显示。
         return (
           <CodeEditorImageViewer
             src={currentUrl}
-            filePath={file.path}
             alt={file.name}
+            hideFooterPath
             viewerRef={imageViewerRef}
             onScaleChange={setImageScale}
             onError={signed.onError} onLoad={signed.onLoad}
@@ -269,23 +252,16 @@ export default function CodeEditorMediaPreview({
           </Suspense>
         );
       case 'video':
-        // 路径行预留约 2rem：视频高度上限扣掉它，纵向不溢出（服务端 Range 支撑 seek）。
         return (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 p-2">
-            <video src={currentUrl} controls className="max-h-[calc(100%-2.5rem)] max-w-full" autoPlay={false}>
-              {labels.error}
-            </video>
-            {pathCaption}
-          </div>
+          <video src={currentUrl} controls className="max-h-full max-w-full" autoPlay={false}>
+            {labels.error}
+          </video>
         );
       case 'audio':
         return (
-          <div className="flex w-full max-w-xl flex-col items-center gap-4 px-6">
-            <audio src={currentUrl} controls className="w-full">
-              {labels.error}
-            </audio>
-            {pathCaption}
-          </div>
+          <audio src={currentUrl} controls className="w-full max-w-xl">
+            {labels.error}
+          </audio>
         );
       default:
         return null;
@@ -467,10 +443,29 @@ export default function CodeEditorMediaPreview({
     </div>
   );
 
+  // 头部与代码编辑器同构：文件名一行、truncate 路径 + 复制按钮一行。
   const header = (
     <div className="flex flex-shrink-0 items-center justify-between border-b border-border px-3 py-1.5">
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        <h3 className="truncate text-sm font-medium text-gray-900 dark:text-white">{file.name}</h3>
+      <div className="flex min-w-0 flex-1 shrink items-center gap-2">
+        <div className="min-w-0 shrink">
+          <h3 className="truncate text-sm font-medium text-gray-900 dark:text-white">{file.name}</h3>
+          <div className="flex min-w-0 items-center gap-1">
+            <p className="truncate text-xs text-gray-500 dark:text-gray-400" title={file.path}>{file.path}</p>
+            <button
+              type="button"
+              onClick={() => void handleCopyPath()}
+              className={`flex shrink-0 items-center justify-center rounded p-0.5 transition-colors ${
+                pathCopied
+                  ? 'text-green-600 dark:text-green-400'
+                  : 'text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:text-gray-500 dark:hover:bg-gray-800 dark:hover:text-gray-200'
+              }`}
+              aria-label={pathCopied ? labels.pathCopied : labels.copyPath}
+              title={pathCopied ? labels.pathCopied : labels.copyPath}
+            >
+              {pathCopied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+            </button>
+          </div>
+        </div>
       </div>
       {headerActions}
     </div>
