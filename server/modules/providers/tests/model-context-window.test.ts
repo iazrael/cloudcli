@@ -3,6 +3,7 @@ import { mkdtemp, rm, mkdir, utimes } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { gzipSync } from 'node:zlib';
 
 import Database from 'better-sqlite3';
 
@@ -114,6 +115,50 @@ test('models found only in other families are not borrowed', async () => {
     assert.equal(resolveModelContextWindow('claude-sonnet-5-5', { allowCatalog: true }), null);
     assert.equal(resolveModelContextWindow('minimax-m3.1-flash', { allowCatalog: true }), null);
   });
+});
+
+test('the v7 gzip/base64 array catalog supplies context windows', async () => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'model-context-window-v7-'));
+  const originalHomedir = os.homedir;
+  (os as any).homedir = () => homeDir;
+  try {
+    const dbPath = path.join(homeDir, '.local', 'share', 'opencode', 'opencode.db');
+    await mkdir(path.dirname(dbPath), { recursive: true });
+    const db = new Database(dbPath);
+    try {
+      db.exec('CREATE TABLE kv (key text PRIMARY KEY, value text NOT NULL);');
+      db.prepare('INSERT INTO kv (key, value) VALUES (?, ?)').run(
+        'models-dev:v7:catalog',
+        JSON.stringify({
+          updatedAt: 1,
+          digest: 'd',
+          version: '2.5.1',
+          base: gzipSync(Buffer.from(JSON.stringify([
+            {
+              info: { id: 'opencode-go' },
+              models: [
+                {
+                  id: 'deepseek-v4.1-flash',
+                  modelID: 'deepseek-v4.1-flash',
+                  limit: { context: 1_000_000 },
+                },
+              ],
+            },
+          ]))).toString('base64'),
+        }),
+      );
+    } finally {
+      db.close();
+    }
+
+    assert.equal(
+      resolveModelContextWindow('deepseek-v4.1-flash', { allowCatalog: true }),
+      1_000_000,
+    );
+  } finally {
+    (os as any).homedir = originalHomedir;
+    await rm(homeDir, { recursive: true, force: true });
+  }
 });
 
 test('an unknown model or a missing catalog resolves to null', async () => {
