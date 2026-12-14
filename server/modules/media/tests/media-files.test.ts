@@ -70,18 +70,38 @@ test('replacing an image after inspection cannot return replacement bytes; destr
   });
 });
 
-test('audio files can be signed for streaming preview; other binaries stay rejected', async () => {
+test('audio and video files can be signed for streaming preview; other binaries stay rejected', async () => {
   await fixture(async ({ files, project }) => {
     await writeFile(path.join(project, 'bgm.wav'), 'WAVBYTES');
+    await writeFile(path.join(project, 'clip.mp4'), 'VIDEOBYTES');
     await writeFile(path.join(project, 'notes.html'), '<p>hi</p>');
-    const inspected = await files.resolveMedia({ kind: 'project', projectId: 'p', path: 'bgm.wav' });
-    assert.equal(inspected.contentType, 'audio/wav');
-    const stream = await files.openMedia(inspected);
+    const audio = await files.resolveMedia({ kind: 'project', projectId: 'p', path: 'bgm.wav' });
+    assert.equal(audio.contentType, 'audio/wav');
+    const video = await files.resolveMedia({ kind: 'project', projectId: 'p', path: 'clip.mp4' });
+    assert.equal(video.contentType, 'video/mp4');
+    const stream = await files.openMedia(audio);
     const chunks: Buffer[] = [];
     for await (const chunk of stream) chunks.push(Buffer.from(chunk));
     assert.deepEqual(Buffer.concat(chunks), Buffer.from('WAVBYTES'));
     await assert.rejects(files.resolveMedia({ kind: 'project', projectId: 'p', path: 'notes.html' }),
       (error: unknown) => error instanceof AppError && error.statusCode === 415);
+  });
+});
+
+test('openMedia slices bytes for closed ranges and reads whole files without one', async () => {
+  await fixture(async ({ files, project }) => {
+    await writeFile(path.join(project, 'clip.mp4'), '0123456789');
+    const inspected = await files.resolveMedia({ kind: 'project', projectId: 'p', path: 'clip.mp4' });
+    const readBytes = async (range?: { start?: number; end?: number }) => {
+      const stream = await files.openMedia(inspected, range);
+      const chunks: Buffer[] = [];
+      for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+      return Buffer.concat(chunks);
+    };
+    assert.deepEqual(await readBytes({ start: 2, end: 4 }), Buffer.from('234'));
+    assert.deepEqual(await readBytes({ start: 7 }), Buffer.from('789'));
+    assert.deepEqual(await readBytes({ end: 1 }), Buffer.from('01'));
+    assert.deepEqual(await readBytes(), Buffer.from('0123456789'));
   });
 });
 

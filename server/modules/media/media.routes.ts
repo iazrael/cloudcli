@@ -16,6 +16,31 @@ const sourceSchema = z.discriminatedUnion('kind', [
 const batchSchema = z.object({ files: z.array(sourceSchema).min(1).max(50) }).strict()
   .refine(({ files }) => new Set(files.map(({ id }) => id)).size === files.length);
 
+type ByteRange = { start: number; end: number };
+
+/**
+ * 解析单区间 `Range` 请求头（`bytes=start-end` 或后缀 `bytes=-N`），收敛到文件内的闭区间。
+ * 语法不合法（含逗号多区间）或 `If-Range` 与当前 ETag 不匹配（文件已变）时忽略区间回退全量；
+ * 可解析但无法满足（首字节越界，含空文件）时置 `unsatisfiable`，由路由回 416。
+ */
+function parseByteRange(header: string | undefined, size: number, etagChanged: boolean): { range: ByteRange | null; unsatisfiable: boolean } {
+  if (!header || etagChanged) return { range: null, unsatisfiable: false };
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!match || (match[1] === '' && match[2] === '')) return { range: null, unsatisfiable: false };
+  if (match[1] === '') {
+    const suffix = Number(match[2]);
+    if (suffix === 0 || size === 0) return { range: null, unsatisfiable: true };
+    return { range: { start: Math.max(0, size - suffix), end: size - 1 }, unsatisfiable: false };
+  }
+  const start = Number(match[1]);
+  const end = match[2] === '' ? size - 1 : Math.min(Number(match[2]), size - 1);
+  if (start >= size || start > end) {
+    // 首字节越界即不可满足（RFC 7233 建议 416）；last < first 属语法非法，忽略回退全量。
+    return { range: null, unsatisfiable: start >= size };
+  }
+  return { range: { start, end }, unsatisfiable: false };
+}
+
 /** 供媒体装配使用；只有签名读取路由置于 API key 中间件前，签发仍走普通鉴权。 */
 export function createMediaRouter(service: ReturnType<typeof createMediaTicketService>, authenticate: RequestHandler) {
   const signed = express.Router();
@@ -53,10 +78,25 @@ export function createMediaRouter(service: ReturnType<typeof createMediaTicketSe
       response.removeHeader('Pragma');
       response.setHeader('Cache-Control', `private, max-age=${MEDIA_CACHE_SECONDS}`);
       response.setHeader('ETag', file.etag);
+      response.setHeader('Accept-Ranges', 'bytes');
       if (request.fresh) { response.status(304).end(); return; }
+      const rangeHeader = typeof request.headers.range === 'string' ? request.headers.range : undefined;
+      const ifRange = typeof request.headers['if-range'] === 'string' ? request.headers['if-range'] : undefined;
+      const { range, unsatisfiable } = parseByteRange(rangeHeader, file.size, ifRange !== undefined && ifRange !== file.etag);
+      if (unsatisfiable) {
+        response.setHeader('Content-Range', `bytes */${file.size}`);
+        response.status(416).end();
+        return;
+      }
       // 打开文件时再次核对身份，避免检查与打开之间目标被替换。
-      const stream = await file.open();
-      response.setHeader('Content-Length', file.size);
+      const stream = await file.open(range ?? undefined);
+      if (range) {
+        response.status(206);
+        response.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${file.size}`);
+        response.setHeader('Content-Length', range.end - range.start + 1);
+      } else {
+        response.setHeader('Content-Length', file.size);
+      }
       await pipeline(stream, response);
     } catch (error) { fail(error, response); }
   });

@@ -3,7 +3,7 @@ import { open, realpath, stat } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
 import path from 'node:path';
 
-import type { SignedMediaFile, SignedMediaSource } from '@/shared/types.js';
+import type { SignedMediaFile, SignedMediaRange, SignedMediaSource } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
 /** 供媒体装配解析并流式读取可预览媒体；测试注入路径策略，使用真实文件检查生命周期。 */
@@ -12,9 +12,9 @@ export function createMediaFiles(dependencies: {
   resolveAssetPath: (filename: string) => string | null;
 }) {
   const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/apng', 'image/gif', 'image/webp', 'image/svg+xml', 'image/avif', 'image/bmp', 'image/x-icon', 'image/vnd.microsoft.icon']);
-  // 音频按 MIME 前缀放行而非显式集合：值来自 mime-types 按扩展名查表，变体
-  // （audio/x-wav 等）交由前缀覆盖。音频 MIME 无脚本语义，SVG 那类白名单约束不适用。
-  const isAudioType = (contentType: string) => contentType.startsWith('audio/');
+  // 音频与视频按 MIME 前缀放行而非显式集合：值来自 mime-types 按扩展名查表，变体
+  // （audio/x-wav 等）交由前缀覆盖。音视频 MIME 无脚本语义，SVG 那类白名单约束不适用。
+  const isStreamableType = (contentType: string) => contentType.startsWith('audio/') || contentType.startsWith('video/');
 
   function fileError(statusCode: number): never {
     throw new AppError('Media is unavailable', { statusCode, code: 'MEDIA_UNAVAILABLE' });
@@ -74,18 +74,22 @@ export function createMediaFiles(dependencies: {
         else if (/^\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg(?:\s|>)/i.test(bytes.toString('utf8'))) resolved.contentType = 'image/svg+xml';
       } finally { await handle.close(); }
     }
-    if (!IMAGE_TYPES.has(resolved.contentType) && !isAudioType(resolved.contentType)) fileError(415);
+    // mime-types 按扩展名查 .mp4 得 IANA 注册名 application/mp4；归一为浏览器
+    // 兼容性最好的 video/mp4，放行闸门继续只按 audio//video/ 前缀判断。
+    if (resolved.contentType === 'application/mp4') resolved.contentType = 'video/mp4';
+    if (!IMAGE_TYPES.has(resolved.contentType) && !isStreamableType(resolved.contentType)) fileError(415);
     const metadata = await stat(resolved.path);
     if (!metadata.isFile()) fileError(403);
     return { source: resolved.source, contentType: resolved.contentType, etag: etag(metadata), size: metadata.size };
   },
-  async openMedia(file: SignedMediaFile) {
+  async openMedia(file: SignedMediaFile, range?: SignedMediaRange) {
     const resolved = await locate(file.source);
     const handle = await open(resolved.path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       const metadata = await handle.stat();
       if (!metadata.isFile() || etag(metadata) !== file.etag) fileError(409);
-      return handle.createReadStream();
+      // fs 原生支持闭区间字节读取（视频拖动进度条的 Range/206 数据源）；区间已由路由按文件大小收敛。
+      return handle.createReadStream(range);
     } catch (error) { await handle.close(); throw error; }
   },
   };

@@ -272,6 +272,8 @@ export default function CodeEditor({
           fullscreen: t('actions.fullscreen', 'Fullscreen'),
           exitFullscreen: t('actions.exitFullscreen', 'Exit fullscreen'),
           close: t('actions.close', 'Close'),
+          copyPath: t('actions.copyPath', 'Copy file path'),
+          pathCopied: t('actions.pathCopied', 'File path copied'),
           zoomIn: t('filePreview.zoomIn', 'Zoom in'),
           zoomOut: t('filePreview.zoomOut', 'Zoom out'),
           resetZoom: t('filePreview.resetZoom', 'Reset zoom'),

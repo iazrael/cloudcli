@@ -2099,13 +2099,16 @@ export type SignedMediaFile = {
   size: number;
 };
 
+/** `openMedia` 的可选字节区间（闭区间）；省略 `start` 表示从文件头读，省略 `end` 表示读到文件尾。 */
+export type SignedMediaRange = { start?: number; end?: number };
+
 /** 媒体服务依赖，由生产装配或文件及账号测试适配器提供；时间单位为 Unix 秒。 */
 export type SignedMediaDependencies = {
   secret: string;
   now?: () => number;
   userExists: (id: string) => boolean | Promise<boolean>;
   resolveMedia: (source: SignedMediaSource) => Promise<SignedMediaFile>;
-  openMedia: (file: SignedMediaFile) => Promise<Readable>;
+  openMedia: (file: SignedMediaFile, range?: SignedMediaRange) => Promise<Readable>;
 };
 
 // ---------------------------

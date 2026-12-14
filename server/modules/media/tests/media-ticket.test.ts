@@ -22,7 +22,13 @@ async function fixture(run: (base: string, state: { now: number; active: boolean
       }
       return { source, contentType: source.kind === 'asset' && source.filename.endsWith('.svg') ? 'image/svg+xml' : 'image/png', etag: `"v${state.version}"`, size: 3 };
     },
-    openMedia: async () => Readable.from(['PNG']),
+    openMedia: async (_file, range) => {
+      // 模拟真实 openMedia 的区间语义：闭区间切片，缺省端补全为头/尾。
+      const all = Buffer.from('PNG');
+      const start = range?.start ?? 0;
+      const end = range?.end ?? all.length - 1;
+      return Readable.from([all.subarray(start, end + 1)]);
+    },
   });
   const routers = createMediaRouter(service, (req, res, next) => {
     if (req.header('authorization') !== 'Bearer test-login') { res.sendStatus(401); return; }
@@ -155,5 +161,51 @@ test('SVG direct navigation is sandboxed and scripts cannot run in the applicati
     assert.equal(response.headers.get('content-type'), 'image/svg+xml');
     assert.match(response.headers.get('content-security-policy')!, /sandbox/);
     assert.match(response.headers.get('content-security-policy')!, /default-src 'none'/);
+  });
+});
+
+test('single-range requests stream partial bytes; unsatisfiable ranges get 416 and junk falls back to 200', async () => {
+  await fixture(async (base) => {
+    const { files: [image] } = await readBatch(await issue(base));
+    const fetchRange = (range: string, extra: Record<string, string> = {}) =>
+      fetch(base + image.url, { headers: { range, ...extra } });
+    const middle = await fetchRange('bytes=1-2');
+    assert.equal(middle.status, 206);
+    assert.equal(await middle.text(), 'NG');
+    assert.equal(middle.headers.get('content-range'), 'bytes 1-2/3');
+    assert.equal(middle.headers.get('content-length'), '2');
+    assert.equal(middle.headers.get('accept-ranges'), 'bytes');
+    const tail = await fetchRange('bytes=-2');
+    assert.equal(tail.status, 206);
+    assert.equal(tail.headers.get('content-range'), 'bytes 1-2/3');
+    const openEnded = await fetchRange('bytes=0-');
+    assert.equal(openEnded.status, 206);
+    assert.equal(openEnded.headers.get('content-range'), 'bytes 0-2/3');
+    assert.equal(await openEnded.text(), 'PNG');
+    const beyond = await fetchRange('bytes=5-');
+    assert.equal(beyond.status, 416);
+    assert.equal(beyond.headers.get('content-range'), 'bytes */3');
+    const malformed = await fetchRange('bytes=abc');
+    assert.equal(malformed.status, 200);
+    assert.equal(await malformed.text(), 'PNG');
+    const multiRange = await fetchRange('bytes=0-1,2');
+    assert.equal(multiRange.status, 200);
+    assert.equal(await multiRange.text(), 'PNG');
+  });
+});
+
+test('If-Range with a changed ETag ignores the range so clients never splice mismatched bytes', async () => {
+  await fixture(async (base, state) => {
+    const { files: [image] } = await readBatch(await issue(base));
+    const matched = await fetch(base + image.url, { headers: { range: 'bytes=1-2', 'if-range': '"v1"' } });
+    assert.equal(matched.status, 206);
+    assert.equal(await matched.text(), 'NG');
+    state.version = 2;
+    const stale = await fetch(base + image.url, { headers: { range: 'bytes=1-2', 'if-range': '"v1"' } });
+    assert.equal(stale.status, 200);
+    assert.equal(await stale.text(), 'PNG');
+    assert.equal(stale.headers.get('etag'), '"v2"');
+    const fresh = await fetch(base + image.url, { headers: { range: 'bytes=1-2', 'if-range': '"v2"' } });
+    assert.equal(fresh.status, 206);
   });
 });

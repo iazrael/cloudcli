@@ -1,6 +1,8 @@
 import { useTranslation } from 'react-i18next';
+import { Check, Copy } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
+import { copyTextToClipboard } from '@/shared/utils';
 import { useSignedMedia } from '@/shared/hooks/useSignedMedia';
 import { authenticatedFetch } from '@/shared/api';
 import type { CodeEditorFile, PreviewKind } from '@/shared/types';
@@ -33,6 +35,8 @@ type CodeEditorMediaPreviewProps = {
     fullscreen: string;
     exitFullscreen: string;
     close: string;
+    copyPath: string;
+    pathCopied: string;
     zoomIn?: string;
     zoomOut?: string;
     resetZoom?: string;
@@ -51,7 +55,7 @@ const looksLikePdf = async (blob: Blob): Promise<boolean> => {
   return new TextDecoder('latin1').decode(header).includes('%PDF-');
 };
 
-/** Rendered by CodeEditor inside the code-editor module to preview image and PDF files instead of opening them as text. */
+/** Rendered by CodeEditor inside the code-editor module to preview image, audio, video and PDF files instead of opening them as text. */
 export default function CodeEditorMediaPreview({
   file,
   kind,
@@ -63,11 +67,11 @@ export default function CodeEditorMediaPreview({
   labels,
 }: CodeEditorMediaPreviewProps) {
   const { t } = useTranslation();
-  // 其他媒体仍使用校验后的 Blob URL，支持原生播放与 PDF 查看。
+  // PDF 仍使用校验后的 Blob URL（magic-byte 校验需要整文件）。
   const [url, setUrl] = useState<string | null>(null);
-  // 保留其他媒体的传输和格式校验错误。
+  // 保留 PDF 的传输和格式校验错误。
   const [error, setError] = useState<string | null>(null);
-  // 其他媒体的加载生命周期独立于签名图片请求。
+  // PDF 的加载生命周期独立于签名媒体请求。
   const [loading, setLoading] = useState(true);
   // Identifies which file the current `url` was loaded for. Rendering is gated on
   // this so a blob from a previously-opened file can never show under the new
@@ -92,9 +96,22 @@ export default function CodeEditorMediaPreview({
   // 回调身份保持稳定，避免 viewer 因 props 变化重新加载文档。
   const handlePdfPageInfo = useCallback((info: PdfPageInfo | null) => setPdfPage(info), []);
 
-  // 图片与音频都走签名 URL 由浏览器直接加载字节（音频因此能边下边播）；其余
-  // 媒体仍 fetch 整文件 blob，以支持进度条 seek 与 PDF magic-byte 校验。
-  const usesSignedUrl = kind === 'image' || kind === 'audio';
+  // 音视频路径行的复制反馈按文件路径区分，切换文件后自动失效；2 秒后恢复图标。
+  const [copiedPath, setCopiedPath] = useState<string | null>(null);
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
+  }, []);
+  const handleCopyPath = async () => {
+    if (!(await copyTextToClipboard(file.path))) return;
+    setCopiedPath(file.path);
+    if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
+    copyResetTimerRef.current = setTimeout(() => setCopiedPath(null), 2000);
+  };
+
+  // 图片、音频、视频都走签名 URL 由浏览器直接加载字节（音视频因此能边下边播，
+  // 进度条 seek 由服务端 Range/206 支撑）；PDF 仍 fetch 整文件 blob 做 magic-byte 校验。
+  const usesSignedUrl = kind === 'image' || kind === 'audio' || kind === 'video';
   const signed = useSignedMedia(usesSignedUrl ? isExternal
     ? { kind: 'external', path: file.path, ...(projectId ? { projectId } : {}) }
     : projectId ? { kind: 'project', projectId, path: file.path } : null : null, { eager: true });
@@ -119,8 +136,7 @@ export default function CodeEditorMediaPreview({
         setUrl(null);
 
         // The content endpoint requires the auth header, so we fetch the bytes
-        // ourselves and hand the media element a blob URL instead of a bare src.
-        // Fetching a blob (rather than streaming) also lets <video>/<audio> seek.
+        // ourselves and hand the PDF element chain a blob URL instead of a bare src.
         const contentUrl = isExternal
           ? `/api/file-tree/external-file/content?path=${encodeURIComponent(file.path)}${projectId ? `&projectId=${encodeURIComponent(projectId)}` : ''}`
           : `/api/file-tree/projects/${projectId}/files/content?path=${encodeURIComponent(file.path)}`;
@@ -135,11 +151,11 @@ export default function CodeEditorMediaPreview({
         // Pick the MIME type to expose to the browser. Preserve a valid
         // Content-Type from the server, but supply an extension-specific
         // default when it is missing or generic (application/octet-stream),
-        // otherwise formats like webm/ogg/flac/svg won't render.
+        // otherwise formats like svg won't render. Videos and audio load via
+        // signed URLs, so only PDF bytes ever reach this blob path.
         const fallbackMime = getPreviewMimeType(file.name);
         const isGenericType = !blob.type || blob.type === 'application/octet-stream';
-        const isMislabeledVideo = kind === 'video' && Boolean(fallbackMime) && !blob.type.startsWith('video/');
-        let outType = isGenericType || isMislabeledVideo ? (fallbackMime ?? blob.type) : blob.type;
+        let outType = isGenericType ? (fallbackMime ?? blob.type) : blob.type;
 
         if (kind === 'pdf') {
           // The PDF renders in a same-origin <iframe>, so verify the bytes are
@@ -200,6 +216,27 @@ export default function CodeEditorMediaPreview({
   const isSvg = getPreviewMimeType(file.name) === 'image/svg+xml';
   const canOpenInNewTab = Boolean(currentUrl) && !isSvg;
 
+  // 音视频沿用图片查看器的路径行：truncate 的完整路径（title 提示全路径）+ 复制按钮。
+  const pathCopied = copiedPath === file.path;
+  const pathCaption = (
+    <div className="flex min-w-0 max-w-full items-center gap-1">
+      <p className="truncate text-xs text-muted-foreground" title={file.path}>{file.path}</p>
+      <button
+        type="button"
+        onClick={() => void handleCopyPath()}
+        className={`flex shrink-0 items-center justify-center rounded p-0.5 transition-colors ${
+          pathCopied
+            ? 'text-green-600 dark:text-green-400'
+            : 'text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:text-gray-500 dark:hover:bg-gray-800 dark:hover:text-gray-200'
+        }`}
+        aria-label={pathCopied ? labels.pathCopied : labels.copyPath}
+        title={pathCopied ? labels.pathCopied : labels.copyPath}
+      >
+        {pathCopied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+      </button>
+    </div>
+  );
+
   const renderMedia = () => {
     if (!currentUrl) return null;
     switch (kind) {
@@ -232,18 +269,22 @@ export default function CodeEditorMediaPreview({
           </Suspense>
         );
       case 'video':
+        // 路径行预留约 2rem：视频高度上限扣掉它，纵向不溢出（服务端 Range 支撑 seek）。
         return (
-          <video src={currentUrl} controls className="max-h-full max-w-full" autoPlay={false}>
-            {labels.error}
-          </video>
+          <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 p-2">
+            <video src={currentUrl} controls className="max-h-[calc(100%-2.5rem)] max-w-full" autoPlay={false}>
+              {labels.error}
+            </video>
+            {pathCaption}
+          </div>
         );
       case 'audio':
         return (
           <div className="flex w-full max-w-xl flex-col items-center gap-4 px-6">
-            <p className="max-w-full truncate text-sm text-muted-foreground">{file.name}</p>
             <audio src={currentUrl} controls className="w-full">
               {labels.error}
             </audio>
+            {pathCaption}
           </div>
         );
       default:

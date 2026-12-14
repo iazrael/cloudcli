@@ -14,11 +14,14 @@ beforeEach(() => {
 });
 afterEach(() => { vi.clearAllMocks(); });
 
+// labels 自视频流式改造起含必填的复制文案；音视频路径行与复制反馈用例共用。
+const labels = { loading: 'loading', error: 'error', openInNewTab: 'open', fullscreen: 'full', exitFullscreen: 'exit', close: 'close', copyPath: '复制路径', pathCopied: '路径已复制' };
+
 it('the image editor loads a signed URL instead of fetching image bytes as a Blob', async () => {
   const fetchMock = vi.spyOn(globalThis, 'fetch');
   render(<CodeEditorMediaPreview file={{ name: 'shot.png', path: '/repo/shot.png', projectId: 'editor-p' }}
     kind="image" projectId="editor-p" isSidebar isFullscreen={false} onClose={() => {}} onToggleFullscreen={() => {}}
-    labels={{ loading: 'loading', error: 'error', openInNewTab: 'open', fullscreen: 'full', exitFullscreen: 'exit', close: 'close' }} />);
+    labels={labels} />);
   expect((await screen.findByRole('img')).getAttribute('src')).toBe('/api/media/signed?ticket=editor');
   expect(requestSignedUrls).toHaveBeenCalledWith([expect.objectContaining({ kind: 'project', projectId: 'editor-p', path: '/repo/shot.png' })]);
   expect(fetchMock).not.toHaveBeenCalled();
@@ -28,12 +31,30 @@ it('the audio preview loads a signed URL instead of fetching the file as a Blob'
   const fetchMock = vi.spyOn(globalThis, 'fetch');
   const { container } = render(<CodeEditorMediaPreview file={{ name: 'bgm.wav', path: '/repo/bgm.wav', projectId: 'editor-p' }}
     kind="audio" projectId="editor-p" isSidebar isFullscreen={false} onClose={() => {}} onToggleFullscreen={() => {}}
-    labels={{ loading: 'loading', error: 'error', openInNewTab: 'open', fullscreen: 'full', exitFullscreen: 'exit', close: 'close' }} />);
-  await screen.findByText('bgm.wav');
+    labels={labels} />);
+  // 音频下方是完整路径行（含复制按钮），不再是单独的文件名。
+  await screen.findByText('/repo/bgm.wav');
   // <audio> 无隐式 ARIA 角色，按元素查。
   expect(container.querySelector('audio')?.getAttribute('src')).toBe('/api/media/signed?ticket=editor');
   expect(requestSignedUrls).toHaveBeenCalledWith([expect.objectContaining({ kind: 'project', projectId: 'editor-p', path: '/repo/bgm.wav' })]);
   expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('the video preview loads a signed URL instead of fetching the file as a Blob and copies its path', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  const fetchMock = vi.spyOn(globalThis, 'fetch');
+  const { container } = render(<CodeEditorMediaPreview file={{ name: 'film.mp4', path: '/repo/film.mp4', projectId: 'editor-p' }}
+    kind="video" projectId="editor-p" isSidebar isFullscreen={false} onClose={() => {}} onToggleFullscreen={() => {}}
+    labels={labels} />);
+  await screen.findByText('/repo/film.mp4');
+  // <video> 无隐式 ARIA 角色，按元素查；播放器直接挂签名 URL，不再整文件 fetch。
+  expect(container.querySelector('video')?.getAttribute('src')).toBe('/api/media/signed?ticket=editor');
+  expect(requestSignedUrls).toHaveBeenCalledWith([expect.objectContaining({ kind: 'project', projectId: 'editor-p', path: '/repo/film.mp4' })]);
+  expect(fetchMock).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '复制路径' }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith('/repo/film.mp4'));
+  expect(screen.getByRole('button', { name: '路径已复制' })).toBeTruthy();
 });
 
 it('renews an expired ticket before opening an image in a new tab', async () => {
@@ -42,7 +63,7 @@ it('renews an expired ticket before opening an image in a new tab', async () => 
   vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
   render(<CodeEditorMediaPreview file={{ name: 'other.png', path: '/repo/other.png', projectId: 'editor-p' }}
     kind="image" projectId="editor-p" isSidebar isFullscreen={false} onClose={() => {}} onToggleFullscreen={() => {}}
-    labels={{ loading: 'loading', error: 'error', openInNewTab: 'open', fullscreen: 'full', exitFullscreen: 'exit', close: 'close' }} />);
+    labels={labels} />);
   await screen.findByRole('img');
   const realNow = Date.now();
   vi.spyOn(Date, 'now').mockReturnValue(realNow + 700_000);
@@ -57,7 +78,7 @@ it('shows dimensions and copies the file path in the editor preview', async () =
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
   render(<CodeEditorMediaPreview file={{ name: 'metadata.png', path: '/repo/metadata.png' }}
     kind="image" projectId="editor-p" isSidebar={false} isFullscreen onClose={() => {}} onToggleFullscreen={() => {}}
-    labels={{ loading: 'loading', error: 'error', openInNewTab: 'open', fullscreen: 'full', exitFullscreen: 'exit', close: 'close' }} />);
+    labels={labels} />);
   const image = await screen.findByRole('img');
   Object.defineProperties(image, { naturalWidth: { value: 640 }, naturalHeight: { value: 480 } });
   fireEvent.load(image);

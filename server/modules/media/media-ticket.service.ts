@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 
 import jwt from 'jsonwebtoken';
 
-import type { SignedMediaDependencies, SignedMediaRequest, SignedMediaResult, SignedMediaSource } from '@/shared/types.js';
+import type { SignedMediaDependencies, SignedMediaRange, SignedMediaRequest, SignedMediaResult, SignedMediaSource } from '@/shared/types.js';
 import { AppError, errorStatusCode } from '@/shared/utils.js';
 
 const ISSUER = 'cloudcli-media';
@@ -58,7 +58,7 @@ export function createMediaTicketService(dependencies: SignedMediaDependencies) 
         || !await dependencies.userExists(claims.sub)) denied();
       // 字节传输或返回 304 前都重新检查，目录权限和符号链接可能已变化。
       const file = await dependencies.resolveMedia(claims.source);
-      return { ...file, open: () => dependencies.openMedia(file) };
+      return { ...file, open: (range?: SignedMediaRange) => dependencies.openMedia(file, range) };
     },
   };
 }
