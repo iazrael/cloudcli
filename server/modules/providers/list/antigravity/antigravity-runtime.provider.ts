@@ -414,6 +414,7 @@ const getAcpManager = (): AntigravityAcpSessionManager => {
         if (acpRoutedClients.get(appSessionId) !== client) return;
         acpRoutedClients.delete(appSessionId);
         acpRoutedTranslators.delete(appSessionId);
+        acpLastBills.delete(appSessionId);
         antigravityAcpCards.retractAllForSession(appSessionId, { allow: false, closed: true, message: 'The ACP connection closed.' });
       },
     }, enginePath);
@@ -441,6 +442,13 @@ const acpRoutedClients = new Map<string, AntigravityAcpClient>();
 const acpLiveRunPumps = new Set<string>();
 const acpRoutedTranslators = new Map<string, AntigravityAcpTranslator>();
 const acpActiveTurns = new Map<string, AbortController>();
+/**
+ * The last settled turn bill per session (`session/prompt` response usage).
+ * `usage_update` frames carry no input/output split, so every translator a
+ * later turn or the between-turns router creates re-reports this bill instead
+ * of zeroing the halves the panel already showed.
+ */
+const acpLastBills = new Map<string, { used: number; inputTokens: number; outputTokens: number }>();
 
 /**
  * Installs the between-turns router for the session's current process: every
@@ -466,6 +474,8 @@ function installAcpSessionRouter(
       translator = new AntigravityAcpTranslator();
       const frameSessionId = readOptionalString(readObjectRecord(notification.params)?.sessionId) ?? null;
       translator.setSessionId(frameSessionId);
+      const lastBill = acpLastBills.get(sessionKey);
+      if (lastBill) translator.setLastCumulative(lastBill);
       acpRoutedTranslators.set(sessionKey, translator);
     }
     for (const message of translator.translate(notification).messages) {
@@ -1840,6 +1850,11 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
 
       const translator = new AntigravityAcpTranslator();
       translator.setSessionId(capturedSessionId);
+      // This run's translator is fresh each turn, but the bill is the
+      // session's: seed it so mid-turn frames re-report the previous turn's
+      // bill instead of zeroing the halves.
+      const lastBill = acpLastBills.get(sessionKey);
+      if (lastBill) translator.setLastCumulative(lastBill);
 
       // Subagent wiring: ACP frames never carry an agent's conversation id —
       // `invoke_subagent` completes milliseconds after it starts, with no
@@ -2569,6 +2584,12 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         }
         if (resultUsage.used > 0 || resultUsage.inputTokens > 0 || resultUsage.outputTokens > 0) {
           runCumulative = { ...resultUsage };
+          // Mid-turn `usage_update` frames have no halves of their own; keep
+          // the settled bill on this run's translator and for the session's
+          // later turns (a fresh translator per run) so they re-report it
+          // instead of wiping the turn-end numbers the panel already showed.
+          translator.setLastCumulative(resultUsage);
+          acpLastBills.set(sessionKey, { ...resultUsage });
           const contextReading = lastContextReading ?? { ...resultUsage };
           const tokenBudget = {
             used: contextReading.used,

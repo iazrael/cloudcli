@@ -115,10 +115,22 @@ export class AntigravityAcpTranslator {
   /** Tool calls already emitted as rows, so a stray pending update can still render. */
   private readonly seenToolCalls = new Set<string>();
   private sessionId: string | null = null;
+  /**
+   * The turn's settled bill (`session/prompt` response usage), fed back by the
+   * runtime when a turn ends. `usage_update` frames carry no input/output
+   * split, so without it they would zero the halves the panel just showed.
+   */
+  private lastCumulative: { used: number; inputTokens: number; outputTokens: number } | null = null;
 
   /** Pins the session id the translator stamps onto rows. */
   setSessionId(sessionId: string | null): void {
     this.sessionId = sessionId;
+  }
+
+  /** Records the latest turn-end bill for reuse by mid-turn `usage_update` frames. */
+  setLastCumulative(cumulative: { used: number; inputTokens: number; outputTokens: number }): void {
+    if (cumulative.used <= 0 && cumulative.inputTokens <= 0 && cumulative.outputTokens <= 0) return;
+    this.lastCumulative = { ...cumulative };
   }
 
   private getSessionId(): string | null {
@@ -220,7 +232,11 @@ export class AntigravityAcpTranslator {
         inputTokens: 0,
         outputTokens: 0,
         breakdown: { input: 0, output: 0 },
-        cumulative: { used, inputTokens: 0, outputTokens: 0 },
+        // Mid-turn frames re-report the settled bill instead of zeroing the
+        // halves; `used` stays this frame's context reading either way.
+        cumulative: this.lastCumulative
+          ? { ...this.lastCumulative }
+          : { used, inputTokens: 0, outputTokens: 0 },
       },
       sessionId: this.getSessionId(),
       provider: PROVIDER,

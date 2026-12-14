@@ -185,6 +185,73 @@ test('cost command supplements a live total with persisted input and output toke
   assert.equal(data.tokenBreakdown?.output, 3_000);
 });
 
+test('cost command fills the zero halves of a live cumulative block from the snapshot', async () => {
+  // An ACP `usage_update` frame reports the context occupancy but no halves
+  // until the turn's bill lands; the persisted snapshot knows both halves.
+  const mockTokenUsage = {
+    getSessionTokenUsage: async () => ({
+      used: 189_493,
+      inputTokens: 0,
+      outputTokens: 0,
+      breakdown: { input: 0, output: 0 },
+      cumulative: { used: 10_664_597, inputTokens: 308_923, outputTokens: 44_811 },
+    }),
+  };
+
+  const cost = await executeCommand(
+    '/cost',
+    {
+      provider: 'antigravity',
+      sessionId: 'test-session-123',
+      tokenUsage: {
+        used: 189_493,
+        total: 512_000,
+        cumulative: { used: 189_493, inputTokens: 0, outputTokens: 0 },
+      },
+    },
+    {},
+    mockTokenUsage,
+  );
+
+  const data = cost.data as { cumulativeUsage?: { used: number; inputTokens: number; outputTokens: number } };
+
+  // Per-field fill: the live block's `used` stays, the zero halves come from
+  // the snapshot.
+  assert.deepEqual(data.cumulativeUsage, { used: 189_493, inputTokens: 308_923, outputTokens: 44_811 });
+});
+
+test('cost command keeps a live cumulative block that already carries both halves', async () => {
+  const mockTokenUsage = {
+    getSessionTokenUsage: async () => ({
+      used: 189_493,
+      inputTokens: 0,
+      outputTokens: 0,
+      breakdown: { input: 0, output: 0 },
+      cumulative: { used: 4_396_381, inputTokens: 1_707_733, outputTokens: 119_950 },
+    }),
+  };
+
+  const cost = await executeCommand(
+    '/cost',
+    {
+      provider: 'antigravity',
+      sessionId: 'test-session-123',
+      tokenUsage: {
+        used: 189_493,
+        total: 512_000,
+        cumulative: { used: 10_664_597, inputTokens: 308_923, outputTokens: 44_811 },
+      },
+    },
+    {},
+    mockTokenUsage,
+  );
+
+  const data = cost.data as { cumulativeUsage?: { used: number; inputTokens: number; outputTokens: number } };
+
+  // The turn-end bill arrived live; a stale snapshot must not overwrite it.
+  assert.deepEqual(data.cumulativeUsage, { used: 10_664_597, inputTokens: 308_923, outputTokens: 44_811 });
+});
+
 test('cost command returns immediate session token usage without blocking on quota', async () => {
   const mockTokenUsage = {
     getSessionTokenUsage: async () => ({

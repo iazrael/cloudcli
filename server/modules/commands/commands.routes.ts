@@ -365,6 +365,18 @@ Custom commands can be created in:
           }
           if (!hasCumulativeUsage && persisted.cumulative) {
             merged.cumulative = persisted.cumulative;
+          } else if (persisted.cumulative) {
+            // The live block can exist with zero halves (an ACP `usage_update`
+            // frame reports the settled bill only after the turn ends): fill
+            // the zero fields instead of replacing the reported block.
+            const live = readCumulativeBlock(merged) ?? { used: 0, inputTokens: 0, outputTokens: 0 };
+            const snapshotInput = Number(persisted.cumulative.inputTokens ?? 0) || 0;
+            const snapshotOutput = Number(persisted.cumulative.outputTokens ?? 0) || 0;
+            merged.cumulative = {
+              used: live.used,
+              inputTokens: live.inputTokens > 0 ? live.inputTokens : snapshotInput,
+              outputTokens: live.outputTokens > 0 ? live.outputTokens : snapshotOutput,
+            };
           }
           tokenUsage = merged;
         }

@@ -382,6 +382,23 @@ test('an ACP turn streams updates and settles with a complete frame', async () =
   const createdRows = messages.filter((message) => message.kind === 'session_created');
   assert.equal(createdRows.length, 1, 'resident session is reused without re-announcing');
   assert.match(getSessionReplyPreview('sess-acp-1') ?? '', /working/);
+
+  // Each turn emits two budget frames: the mid-turn `usage_update` and the
+  // turn-end bill. The second turn's mid-turn frame must re-report the first
+  // turn's settled bill — a fresh translator per run must not zero the halves
+  // mid-turn again.
+  const budgets = messages.filter((message) => message.kind === 'status' && message.text === 'token_budget');
+  assert.equal(budgets.length, 4, 'one usage frame and one bill frame per turn');
+  const firstMid = budgets[0].tokenBudget as {
+    cumulative: { used: number; inputTokens: number; outputTokens: number };
+  };
+  assert.deepEqual(firstMid.cumulative, { used: 900, inputTokens: 0, outputTokens: 0 }, 'no bill yet on the first turn');
+  const secondMid = budgets[2].tokenBudget as {
+    used: number;
+    cumulative: { used: number; inputTokens: number; outputTokens: number };
+  };
+  assert.equal(secondMid.used, 900);
+  assert.deepEqual(secondMid.cumulative, { used: 105, inputTokens: 100, outputTokens: 5 });
 });
 
 test('abort cancels the in-flight turn over session/cancel', async () => {

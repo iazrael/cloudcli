@@ -2010,6 +2010,46 @@ test('AntigravitySessionsProvider reads token usage from the indexed transcript'
   }
 });
 
+test('AntigravitySessionsProvider sums ACP transcripts flat per-step token rows', async () => {
+  const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'antigravity-token-usage-acp-'));
+  const transcriptPath = path.join(tempDirectory, 'transcript.jsonl');
+
+  try {
+    // agy's ACP transcripts bill each planner step flat on the row: fresh
+    // input, cache reads and output, with no nested usage block and no
+    // total_tokens.
+    await fs.writeFile(transcriptPath, [
+      JSON.stringify({ step_index: 0, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', content: 'hello' }),
+      JSON.stringify({
+        step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE',
+        input_tokens: 100, cache_read_tokens: 900, output_tokens: 20,
+      }),
+      JSON.stringify({
+        step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE',
+        input_tokens: 50, output_tokens: 30,
+      }),
+    ].join('\n'));
+
+    const sessions = new AntigravitySessionsProvider();
+    const usage = await sessions.getTokenUsage({
+      appSessionId: 'app-session',
+      nativeSessionId: 'conv-acp',
+      jsonlPath: transcriptPath,
+      projectPath: null,
+    });
+
+    // Cumulative halves stay fresh-only (matching the turn-end bill frame);
+    // cache reads ride in the totals.
+    assert.deepEqual(usage.cumulative, { used: 1_100, inputTokens: 150, outputTokens: 50 });
+    // Context is the last step's occupancy, cache included (this row carries
+    // no cache_read_tokens field, so occupancy is its input + output).
+    assert.equal(usage.used, 80);
+    assert.deepEqual(usage.breakdown, { input: 50, output: 30 });
+  } finally {
+    await fs.rm(tempDirectory, { recursive: true, force: true });
+  }
+});
+
 test('AntigravitySessionsProvider prefers persisted token_usage.json over the transcript', async () => {
   const tempDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'antigravity-token-usage-json-'));
   // Transcript candidates live at brain/<id>/.system_generated/logs/transcript.jsonl;

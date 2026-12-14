@@ -42,12 +42,19 @@ type ProviderTokenUsageResult = {
 | codex | `last_token_usage` | `total_token_usage` | `model_context_window` |
 | opencode | 最后一条 assistant 消息的 `tokens` | `session_v2` 的 token 列，或逐条求和 | 引擎不提供 |
 | zcode | 最后一条带 `tokens` 的消息 | 全部消息求和 | 引擎不提供 |
-| antigravity | 最后一个 step 的 usage | `result.usage`（本身是本次运行累计），没有 result 时累加 step | 运行时已知的窗口常量 |
+| antigravity | 最后一个 step 的 usage | `result.usage`（本身是本次运行累计），没有 result 时累加 step；ACP 模式按转录顶层 `input_tokens`/`output_tokens` 记录累加（`cache_read_tokens` 计入总用量，不计入输入两半，与 agy 账单口径一致） | 运行时已知的窗口常量 |
 | cursor | 不支持 | — | — |
 
 Codex 的实时事件与 roll-out 读取共用 `services/codex-usage.ts` 的一个解析函数，保证两条路径永远同值。
 
 Antigravity 的累计块由运行时直接产出：`token_budget` 帧与持久化的 `token_usage.json` 都带 `cumulative`（step 到达时逐步累加，`result` 的 usage 是权威运行累计，到达时替换并补发一帧终值），`getTokenUsage` 读快照即可拿到累计；快照缺 `cumulative`（旧文件）才落到转录读取器。
+
+ACP 模式（默认）的口径与帧序（实测 agy 1.5.x，2026-12-14）：
+
+- turn 途中的 `usage_update` 通知只带 `used`（上下文占用）与 `size`（窗口），没有输入/输出拆分——这是 agy 的 ACP 协议形状，不是 cloudcli 能读取的缺失。
+- turn 结束时 `session/prompt` 响应若带 `usage`，即为该会话权威账单（`total_tokens` 含缓存读，`input_tokens` 只算新鲜输入）：运行时以此发出带真实两半的终帧并写 `token_usage.json`。agy 偶尔不带（旧版本、异常回合），此时两半为零。
+- 因此 turn 途中的 `usage_update` 帧必须携带最近一次账单的两半：账单按会话存在运行时的模块级表里（`acpLastBills`），每轮新建的 translator 和轮间路由的 translator 创建时都从中播种，回合结束时写回，ACP 连接退出时清除。否则账单帧会被下一轮的中途帧顶掉、面板回到「—」。
+- 转录读取器认识 ACP 转录的顶层 `{input_tokens, cache_read_tokens, output_tokens}` 记录：累计两半按新鲜输入/输出逐条累加，总用量与上下文占用把 `cache_read_tokens` 一并计入；快照与账单帧同口径，只是把 agy 重试过的内部 step 也计入，数字可能略高于账单。
 
 ### 接口
 
@@ -61,7 +68,7 @@ Antigravity 的累计块由运行时直接产出：`token_budget` 帧与持久�
 }
 ```
 
-路由在实时载荷缺 `cumulative` 时读一次 provider 的持久化快照补齐；已有累计量就不再读。
+路由在实时载荷缺 `cumulative` 时读一次 provider 的持久化快照补齐；已有累计量就不再读。实时累计块只缺个别字段（两半为零）时按字段填补，不整块覆盖——`used` 已有值保持实时值，两半取快照的非零值。
 
 ### 前端
 
@@ -75,7 +82,7 @@ Antigravity 的累计块由运行时直接产出：`token_budget` 帧与持久�
 - `readJsonlIncrementally` 单测：只消费新增尾部、半行等待、文件被替换后重来、并发不重复计数。
 - codex runtime 的 `token_budget` 事件断言累计块。
 - antigravity runtime 单测：step 帧逐步累加累计、`result` 以其 usage 为准补发终帧、`token_usage.json` 携带同一累计块。
-- `/cost` 路由单测：有实时累计时不读持久化；缺累计时补齐。
+- `/cost` 路由单测：有实时累计时不读持久化；缺累计时补齐；实时块两半为零时按字段补齐且不覆盖已有字段。
 - 前端 command modal 单测：四行固定、累计值正确、`used` 不再当总量。
 - 手动：对一个 Codex 长会话执行 `/cost`，与 roll-out 里最后一组 `token_count` 对齐。
 

@@ -267,6 +267,20 @@ async function readAntigravityTokenUsage(filename: string): Promise<ProviderToke
       contextTotal = readUsageNumber(entry.total_tokens ?? entry.tokens);
       contextInputTokens = readUsageNumber(entry.input_tokens ?? entry.prompt_tokens);
       contextOutputTokens = readUsageNumber(entry.output_tokens ?? entry.completion_tokens);
+    } else if (typeof entry.input_tokens === 'number' || typeof entry.output_tokens === 'number') {
+      // agy ACP transcripts bill each planner step flat on the row (no nested
+      // usage block): fresh input, cache reads and output. The halves stay
+      // fresh-only to match the turn-end bill frame; cache rides in the
+      // totals the way agy's `total_tokens` does.
+      const freshInput = readUsageNumber(entry.input_tokens);
+      const outputTokens = readUsageNumber(entry.output_tokens);
+      const cacheRead = readUsageNumber(entry.cache_read_tokens);
+      contextInputTokens = freshInput;
+      contextOutputTokens = outputTokens;
+      contextTotal = freshInput + cacheRead + outputTokens;
+      cumulativeInputTokens += freshInput;
+      cumulativeOutputTokens += outputTokens;
+      cumulativeTotal += contextTotal;
     }
   }
 
