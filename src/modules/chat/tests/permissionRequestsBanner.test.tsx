@@ -4,6 +4,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import type { PendingPermissionRequest } from '@/shared/types';
 import PermissionRequestsBanner from '@/modules/chat/composer/PermissionRequestsBanner';
 
+vi.mock('@/modules/project-workspace', () => ({ useOptionalProjectActions: () => null }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, options?: { defaultValue?: string }) => options?.defaultValue ?? key,

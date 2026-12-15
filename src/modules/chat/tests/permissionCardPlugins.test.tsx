@@ -22,6 +22,7 @@ vi.mock('@/shared/context/ThemeContext', () => ({
   useTheme: () => ({ isDarkMode: false }),
 }));
 
+vi.mock('@/modules/project-workspace', () => ({ useOptionalProjectActions: () => null }));
 vi.mock('@/shared/api', () => ({
   api: {
     providers: {
