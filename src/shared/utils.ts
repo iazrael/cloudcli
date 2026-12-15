@@ -250,8 +250,17 @@ export const isSkillCommand = (command: SlashCommand): boolean =>
 export const isEnginePromptCommand = (command: SlashCommand): boolean =>
   isSkillCommand(command) || command.type === 'engine';
 
+/**
+ * Reads a session's own name: the persisted `summary` (the custom name the sessions
+ * API returns for every provider), else the `name` a Cursor session object may carry
+ * locally, else ''. Used by `getSessionTitle` and by the spoken session name, which
+ * says nothing in place of a placeholder.
+ */
+export const getSessionOwnName = (session: ProjectSession): string =>
+  (session.summary as string) || (session.name as string) || '';
+
 export const getSessionTitle = (session: ProjectSession): string =>
-  (session.summary as string) || 'New Session';
+  getSessionOwnName(session) || 'New Session';
 
 /**
  * Worktree label for a session running in a git worktree of its owning

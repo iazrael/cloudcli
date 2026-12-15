@@ -17,6 +17,8 @@ export type UiPreferences = {
   /** Allows multiple project groups and restores their browser-local expansion. */
   keepProjectsExpanded: boolean;
   voiceEnabled: boolean;
+  /** Says the project and session name after the notification sound. */
+  speakSessionNames: boolean;
   /** Hides the workspace terminal tab entry while keeping the terminal itself functional. */
   showTerminalTab: boolean;
   /** Hides the workspace quick settings drawer and its draggable edge handle. */
@@ -36,6 +38,7 @@ const DEFAULTS: UiPreferences = {
   sidebarVisible: true,
   keepProjectsExpanded: false,
   voiceEnabled: false,
+  speakSessionNames: false,
   showTerminalTab: true,
   showQuickSettingsPanel: true,
 };

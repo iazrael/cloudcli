@@ -235,7 +235,10 @@
       "title": "声音",
       "description": "聊天运行完成时播放短提示音。",
       "enabled": "已启用",
-      "test": "测试声音"
+      "test": "测试声音",
+      "speech": "朗读项目与会话名",
+      "speechHint": "提示音后由浏览器读出是哪个会话，多个会话同时运行时知道该去看哪里。",
+      "speechSample": "my-project, 修复登录 bug"
     },
     "events": {
       "title": "事件类型",

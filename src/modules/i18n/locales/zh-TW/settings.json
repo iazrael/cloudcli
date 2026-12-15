@@ -158,7 +158,10 @@
       "title": "聲音",
       "description": "聊天執行完成時播放短提示音。",
       "enabled": "已啟用",
-      "test": "測試聲音"
+      "test": "測試聲音",
+      "speech": "唸出專案與工作階段名稱",
+      "speechHint": "提示音後由瀏覽器唸出是哪個工作階段，多個工作階段同時執行時知道該看哪裡。",
+      "speechSample": "my-project, 修復登入 bug"
     },
     "events": {
       "title": "事件類型",

@@ -7,7 +7,7 @@ import type { ApprovalNoteStatus, SteerOutcome, SideQuestionEvent } from '@/shar
 import { showCompletionTitleIndicator } from '@/shared/utils';
 import { approvalNoteStatusStore } from '@/modules/chat/utils/approvalNoteStatusStore';
 import { sideQuestionStore } from '@/modules/chat/hooks/useSideQuestions';
-import { playChatCompletionSound, playNotificationSound } from '@/modules/chat/utils/notificationSound';
+import { playSessionNotification } from '@/shared/spokenSessionNames';
 import type { MarkSessionIdle, MarkSessionProcessing, SessionActivityMap, PendingPermissionRequest, ProjectSession, LLMProvider } from '@/shared/types';
 import type { ServerEventDirective } from '@/modules/chat/utils/sessionTimelineStore';
 import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
@@ -296,7 +296,7 @@ export function useChatRealtimeHandlers({
             setPendingPermissionRequests(nextPendingPermissionRequests);
 
             if (hasPendingActionablePermissionRequests && !hadActionablePermissionRequests) {
-              void playNotificationSound();
+              void playSessionNotification({ event: 'attention', sessionId: directive.sessionId });
             }
           }
           return;
@@ -375,7 +375,7 @@ export function useChatRealtimeHandlers({
                 sessionHadBackgroundTasksRef.current.delete(sessionId);
               }
               showCompletionTitleIndicator();
-              void playChatCompletionSound();
+              void playSessionNotification({ event: 'finished', sessionId: sessionId ?? undefined });
             }
           }
 
@@ -423,7 +423,7 @@ export function useChatRealtimeHandlers({
                 backgroundOnly: true,
               });
               showCompletionTitleIndicator();
-              void playChatCompletionSound();
+              void playSessionNotification({ event: 'finished', sessionId: directive.sessionId });
               // Reconcile spontaneous background reports and resumed subagent
               // cards with persisted history once background work finishes.
               const allowNetwork = isActiveRef.current && directive.sessionId === activeViewSessionIdRef.current;
@@ -444,7 +444,7 @@ export function useChatRealtimeHandlers({
             return;
           }
           if (isActionablePermissionRequest({ toolName: directive.toolName })) {
-            void playNotificationSound();
+            void playSessionNotification({ event: 'attention', sessionId: directive.sessionId ?? undefined });
           }
 
           if (directive.sessionId === activeViewSessionIdRef.current) {
