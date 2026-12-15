@@ -53,8 +53,8 @@ type ChatMessagesPaneProps = {
   transcriptItems: MessageListItem[];
   /** True while the viewed session has an active provider run in flight. */
   isProcessing?: boolean;
-  /** True while ChatComposer's floating activity/stop tab is rendered above the input. */
-  hasActivityIndicator?: boolean;
+  /** Bottom clearance owned by useTranscriptViewport, in px. */
+  bottomClearance: number;
   /** The full transcript, for the export menu. */
   chatMessages: ChatMessage[];
   selectedSession: ProjectSession | null;
@@ -135,7 +135,7 @@ function ChatMessagesPane({
   shiftOnPrepend,
   transcriptItems,
   isProcessing = false,
-  hasActivityIndicator = false,
+  bottomClearance,
   chatMessages,
   selectedSession,
   provider,
@@ -423,10 +423,13 @@ function ChatMessagesPane({
       )}
 
       {/* Keep bottom clearance inside the scrollable content so the flex-1 scroll
-          container can shrink down to 0px on cramped mobile keyboard viewports. */}
-      <div className={`mx-auto w-full chat-transcript-width px-4 ${
-        hasActivityIndicator ? 'pb-12 sm:pb-14' : 'pb-3 sm:pb-4'
-      }`}>
+          container can shrink down to 0px on cramped mobile keyboard viewports.
+          The hook also feeds the same value to virtua's end-alignment offset,
+          since virtua's viewport cannot see this wrapper's padding. */}
+      <div
+        className="mx-auto w-full chat-transcript-width px-4"
+        style={{ paddingBottom: bottomClearance }}
+      >
         <MarkdownWorkspaceContext.Provider value={markdownWorkspace}>
           <Virtualizer
             ref={virtualizerRef}
