@@ -276,6 +276,14 @@
       "cancel": "취소"
     }
   },
+  "quote": {
+    "reply": "답장에 인용",
+    "replyInNewSession": "새 세션에서 인용",
+    "copy": "복사",
+    "menuLabel": "선택한 텍스트 작업",
+    "goToSource": "인용된 메시지로 이동",
+    "untitledSource": "이전 세션"
+  },
   "export": {
     "trigger": "대화 내보내기",
     "heading": "내보내기 형식",

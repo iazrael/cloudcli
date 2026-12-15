@@ -107,7 +107,7 @@ async function setup() {
       isLoadingMoreMessages={false}
       highlightedItemIndex={null}
       createDiff={() => []}
-      selectedProject={project}
+      onQuoteInReply={() => {}} onOpenQuoteSource={() => {}} selectedProject={project}
     />,
   );
   const pane = scrollRef.current!;

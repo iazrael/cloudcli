@@ -4,13 +4,14 @@ import type { RefObject } from 'react';
 import { Virtualizer } from 'virtua';
 import type { VirtualizerHandle } from 'virtua';
 
-import type { AsyncQuestion, ChatMessage, Project, ProjectSession, LLMProvider } from '@/shared/types';
+import type { AsyncQuestion, ChatMessage, Project, ProjectSession, LLMProvider, QuoteReference } from '@/shared/types';
 import { getIntrinsicMessageKey } from '@/modules/chat/utils/messageKeys';
 import { isToolGroupItem } from '@/modules/chat/utils/toolGrouping';
 import type { MessageListItem } from '@/modules/chat/utils/toolGrouping';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import ToolGroupContainer from '@/modules/chat/transcript/ToolGroupContainer';
 import ChatExportMenu from '@/modules/chat/transcript/ChatExportMenu';
+import QuoteSelectionMenu from '@/modules/chat/transcript/QuoteSelectionMenu';
 import { observeScrollStuck } from '@/shared/diagnostics/scrollScreening';
 import { MarkdownWorkspaceContext } from '@/modules/chat/context/MarkdownWorkspaceContext';
 
@@ -64,6 +65,12 @@ type ChatMessagesPaneProps = {
   editDisabledReason?: string;
   /** Present when the provider supports forking the session from a message. */
   onForkFromMessage?: (message: ChatMessage) => void;
+  /** Puts text selected in a reply into the composer as a quote. */
+  onQuoteInReply: (selectedText: string) => void;
+  /** Starts a new session with the selected text quoted in its composer; absent when one cannot be started from here. */
+  onQuoteInNewSession?: (selectedText: string) => void;
+  /** Goes to the reply a quote in a sent message was taken from. */
+  onOpenQuoteSource: (reference: QuoteReference, message: ChatMessage) => void;
   /** The answers the transcript records for mid-turn questions, keyed by question id. */
   asyncQuestionAnswers?: Map<string, string>;
   /** Question ids whose answer is still on its way; their choices are disabled. */
@@ -135,6 +142,9 @@ function ChatMessagesPane({
   onEditMessage,
   editDisabledReason,
   onForkFromMessage,
+  onQuoteInReply,
+  onQuoteInNewSession,
+  onOpenQuoteSource,
   asyncQuestionAnswers,
   answeringAsyncQuestionIds,
   onAnswerAsyncQuestion,
@@ -353,6 +363,7 @@ function ChatMessagesPane({
             onEditMessage={onEditMessage}
             editDisabledReason={editDisabledReason}
             onForkFromMessage={onForkFromMessage}
+            onOpenQuoteSource={onOpenQuoteSource}
             asyncQuestionAnswers={asyncQuestionAnswers}
             answeringAsyncQuestionIds={answeringAsyncQuestionIds}
             onAnswerAsyncQuestion={onAnswerAsyncQuestion}
@@ -369,6 +380,7 @@ function ChatMessagesPane({
     editDisabledReason,
     onFileOpen,
     onForkFromMessage,
+    onOpenQuoteSource,
     provider,
     rowContext,
     selectedProject,
@@ -429,6 +441,12 @@ function ChatMessagesPane({
           </Virtualizer>
         </MarkdownWorkspaceContext.Provider>
       </div>
+
+      <QuoteSelectionMenu
+        containerRef={scrollRef}
+        onQuoteInReply={onQuoteInReply}
+        onQuoteInNewSession={onQuoteInNewSession}
+      />
     </div>
   );
 }

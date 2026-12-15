@@ -281,6 +281,14 @@
       "cancel": "Abbrechen"
     }
   },
+  "quote": {
+    "reply": "In Antwort zitieren",
+    "replyInNewSession": "In neuer Sitzung zitieren",
+    "copy": "Kopieren",
+    "menuLabel": "Aktionen für markierten Text",
+    "goToSource": "Zur zitierten Nachricht",
+    "untitledSource": "frühere Sitzung"
+  },
   "export": {
     "trigger": "Unterhaltung exportieren",
     "heading": "Exportieren als",

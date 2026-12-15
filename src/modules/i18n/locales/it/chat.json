@@ -263,6 +263,14 @@
       "cancel": "Annulla"
     }
   },
+  "quote": {
+    "reply": "Cita nella risposta",
+    "replyInNewSession": "Cita in una nuova sessione",
+    "copy": "Copia",
+    "menuLabel": "Azioni per il testo selezionato",
+    "goToSource": "Vai al messaggio citato",
+    "untitledSource": "sessione precedente"
+  },
   "export": {
     "trigger": "Esporta conversazione",
     "heading": "Esporta come",

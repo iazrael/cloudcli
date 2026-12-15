@@ -464,6 +464,14 @@
     "unsupported": "该引擎不支持旁路提问。",
     "noSession": "旁路提问需要一个已有的会话；这个会话还没有开始。"
   },
+  "quote": {
+    "reply": "在回复中引用",
+    "replyInNewSession": "在新会话中引用",
+    "copy": "复制",
+    "menuLabel": "所选文本操作",
+    "goToSource": "跳转到被引用的消息",
+    "untitledSource": "之前的会话"
+  },
   "export": {
     "trigger": "导出对话",
     "heading": "导出为",

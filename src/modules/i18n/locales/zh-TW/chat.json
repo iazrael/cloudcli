@@ -383,6 +383,14 @@
     "unsupported": "此引擎不支援旁路提問。",
     "noSession": "旁路提問需要一個已有對話；這個對話還沒開始。"
   },
+  "quote": {
+    "reply": "在回覆中引用",
+    "replyInNewSession": "在新工作階段中引用",
+    "copy": "複製",
+    "menuLabel": "所選文字的動作",
+    "goToSource": "前往被引用的訊息",
+    "untitledSource": "先前的工作階段"
+  },
   "export": {
     "trigger": "匯出對話",
     "heading": "匯出為",

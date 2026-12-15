@@ -46,7 +46,7 @@ const renderPane = (selectedSession: ProjectSession | null, virtualizerRef: RefO
     <ChatMessagesPane scrollRef={createRef()} virtualizerRef={virtualizerRef} onScroll={parentOnScroll}
       shiftOnPrepend={false} transcriptItems={items} chatMessages={items} selectedSession={selectedSession}
       provider="codex" isLoadingMoreMessages={false} highlightedItemIndex={null} createDiff={() => []}
-      selectedProject={project} />
+      onQuoteInReply={() => {}} onOpenQuoteSource={() => {}} selectedProject={project} />
   </UiPreferencesProvider></ThemeProvider>;
 
 const range = () => virtualizerProps.current?.keepMounted;

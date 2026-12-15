@@ -259,6 +259,14 @@
     "permissionCycleHint": "Appuyez sur Tab dans la zone de saisie pour changer de mode",
     "permissionTriggerLabel": "{{mode}} : {{heading}}"
   },
+  "quote": {
+    "reply": "Citer dans la réponse",
+    "replyInNewSession": "Citer dans une nouvelle session",
+    "copy": "Copier",
+    "menuLabel": "Actions sur le texte sélectionné",
+    "goToSource": "Aller au message cité",
+    "untitledSource": "session précédente"
+  },
   "export": {
     "trigger": "Exporter la conversation",
     "heading": "Exporter en",

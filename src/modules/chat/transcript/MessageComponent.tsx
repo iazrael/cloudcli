@@ -12,6 +12,7 @@ import type {
   DiffLine,
   Project,
   Provider,
+  QuoteReference,
 } from '@/shared/types';
 import { formatUsageLimitText } from '@/modules/chat/utils/chatFormatting';
 import { parseErrorCardContent } from '@/modules/chat/utils/errorCardContent';
@@ -55,6 +56,11 @@ type MessageComponentProps = {
   /** Why the edit control is disabled right now; shown as its tooltip. */
   editDisabledReason?: string;
   onForkFromMessage?: (message: ChatMessage) => void;
+  /**
+   * Goes to the reply a quote in this turn was taken from. The message comes
+   * along because the source is looked for among the replies before it.
+   */
+  onOpenQuoteSource?: (reference: QuoteReference, message: ChatMessage) => void;
   /** The answers the transcript records for mid-turn questions, keyed by question id. */
   asyncQuestionAnswers?: Map<string, string>;
   /** Question ids whose answer is still on its way; their choices are disabled so a second click cannot double-answer. */
@@ -86,11 +92,19 @@ function SideQuestionDismissButton({ label, onDismiss }: { label: string; onDism
   );
 }
 
-const MessageComponent = memo(({ message, prevMessage, turnAnchorMessage, isTurnFinalAssistant = true, createDiff, onFileOpen, showRawParameters, showThinking, isThinkingStreaming, selectedProject, provider, onEditMessage, editDisabledReason, onForkFromMessage, asyncQuestionAnswers, answeringAsyncQuestionIds, onAnswerAsyncQuestion }: MessageComponentProps) => {
+const MessageComponent = memo(({ message, prevMessage, turnAnchorMessage, isTurnFinalAssistant = true, createDiff, onFileOpen, showRawParameters, showThinking, isThinkingStreaming, selectedProject, provider, onEditMessage, editDisabledReason, onForkFromMessage, onOpenQuoteSource, asyncQuestionAnswers, answeringAsyncQuestionIds, onAnswerAsyncQuestion }: MessageComponentProps) => {
   const { t } = useTranslation('chat');
   // Folds (thinking, compaction summary) render as native <details> here so
   // they stay expandable in the statically rendered exported document.
   const isExporting = useIsExportingTranscript();
+  // Stable across stream ticks, since it is part of what the memoized markdown
+  // render is keyed on. An exported document has no transcript to scroll.
+  const handleQuoteClick = useMemo(
+    () => (onOpenQuoteSource && !isExporting
+      ? (reference: QuoteReference) => onOpenQuoteSource(reference, message)
+      : undefined),
+    [isExporting, message, onOpenQuoteSource],
+  );
   // A side question never groups with its neighbours: it is drawn as its own
   // tinted aside regardless of what came before or after it.
   const isGrouped = Boolean(prevMessage) && !message.sideQuestion && !prevMessage?.sideQuestion && prevMessage?.type === message.type &&
@@ -238,6 +252,7 @@ const MessageComponent = memo(({ message, prevMessage, turnAnchorMessage, isTurn
                   <Markdown
                     breaks
                     className="prose prose-sm max-w-none font-serif dark:prose-invert"
+                    onQuoteClick={handleQuoteClick}
                   >
                     {message.content}
                   </Markdown>

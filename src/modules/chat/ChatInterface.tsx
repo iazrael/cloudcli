@@ -5,6 +5,8 @@ import { ArrowDownIcon } from 'lucide-react';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
 import PermissionContext from '@/modules/chat/context/PermissionContext';
 import type { ChatInterfaceProps, PermissionMode } from '@/shared/types';
+import { readDraftText, writeDraftText } from '@/shared/chatDrafts';
+import { appendQuoteToDraft, buildQuoteBlock, setPendingQuoteJump } from '@/modules/chat/utils/quoteReply';
 import { useChatProviderState } from '@/modules/chat/hooks/useChatProviderState';
 import { useChatSessionState } from '@/modules/chat/hooks/useChatSessionState';
 import { useEscapeToAbortSession } from '@/modules/chat/hooks/useEscapeToAbortSession';
@@ -21,7 +23,7 @@ import { useProviderCapabilitiesMap } from '@/shared/hooks/useProviderCapabiliti
 import ChatMessagesPane from '@/modules/chat/transcript/ChatMessagesPane';
 import ProviderSelectionEmptyState from '@/modules/chat/transcript/ProviderSelectionEmptyState';
 import { collectAsyncQuestions } from '@/modules/chat/utils/asyncQuestions';
-import type { AsyncQuestion, ChatMessage, ScheduledMessage } from '@/shared/types';
+import type { AsyncQuestion, ChatMessage, QuoteReference, ScheduledMessage } from '@/shared/types';
 import { api } from '@/shared/api';
 import ChatComposer from '@/modules/chat/composer/ChatComposer';
 import CommandResultModal from '@/modules/chat/modals/CommandResultModal';
@@ -38,6 +40,7 @@ function ChatInterface({
   onSessionIdle,
   processingSessions,
   onNavigateToSession,
+  onStartNewSession,
   onSessionEstablished,
   onShowSettings,
   showRawParameters,
@@ -124,6 +127,7 @@ function ChatInterface({
     handleScroll,
     stickToBottom,
     requestLatestMessages,
+    revealQuoteSource,
     backgroundTasks,
     hasActiveBackgroundTasks,
     isReplyInFlight,
@@ -387,6 +391,94 @@ function ChatInterface({
     sessionStore,
   });
 
+  // Puts the caret under a quote that was just handed to the composer. The
+  // quote may not be in the textarea yet — one taken to a new session arrives
+  // with that session's draft, a few renders later — so this waits for it,
+  // and gives up rather than focus a composer that never received it.
+  const focusComposerAfterQuote = useCallback((quoteBlock: string) => {
+    // Focused at once as well, while the tap that asked for the quote is still
+    // being handled: a phone only raises its keyboard for a focus made then.
+    textareaRef.current?.focus({ preventScroll: true });
+    let framesLeft = 30;
+    const focusWhenQuoted = () => {
+      const textarea = textareaRef.current;
+      if (textarea && textarea.value.includes(quoteBlock)) {
+        textarea.focus();
+        const caretPosition = textarea.value.length;
+        textarea.setSelectionRange(caretPosition, caretPosition);
+        textarea.scrollTop = textarea.scrollHeight;
+        return;
+      }
+      framesLeft -= 1;
+      if (framesLeft > 0) {
+        window.requestAnimationFrame(focusWhenQuoted);
+      }
+    };
+    window.requestAnimationFrame(focusWhenQuoted);
+  }, [textareaRef]);
+
+  /** Quotes text selected in a reply into this session's composer, ready to be answered. */
+  const handleQuoteInReply = useCallback((selectedText: string) => {
+    const quoteBlock = buildQuoteBlock(selectedText);
+    setInput((previous) => appendQuoteToDraft(previous, quoteBlock));
+    focusComposerAfterQuote(quoteBlock);
+  }, [focusComposerAfterQuote, setInput]);
+
+  const quoteSourceSessionId = selectedSession?.id || currentSessionId;
+  const quoteSourceTitle = selectedSession?.summary || selectedSession?.title;
+  /**
+   * Opens a new session in this project with the selected text quoted in its
+   * composer. The quote is written to the new chat's draft first, so it is
+   * what the composer shows when it gets there, and it names this session so
+   * the new one can lead back to the reply.
+   */
+  const handleQuoteInNewSession = useCallback((selectedText: string) => {
+    if (!selectedProject || !onStartNewSession) return;
+    const quoteBlock = buildQuoteBlock(selectedText, quoteSourceSessionId ? {
+      sessionId: quoteSourceSessionId,
+      title: quoteSourceTitle || t('quote.untitledSource'),
+    } : undefined);
+    // An edit of a sent message belongs to the session being left. Kept, it
+    // would turn the new session's first send into an edit of a message that
+    // session does not have, which the server refuses after the composer has
+    // already let go of the text.
+    if (editingAnchorId) {
+      cancelEditMessage();
+    }
+    // A chat that has not been sent yet keeps its draft under its project.
+    const newChatDraftScope = `project:${selectedProject.projectId}`;
+    writeDraftText(newChatDraftScope, appendQuoteToDraft(readDraftText(newChatDraftScope), quoteBlock));
+    onStartNewSession(selectedProject);
+    focusComposerAfterQuote(quoteBlock);
+  }, [
+    cancelEditMessage,
+    editingAnchorId,
+    focusComposerAfterQuote,
+    onStartNewSession,
+    quoteSourceSessionId,
+    quoteSourceTitle,
+    selectedProject,
+    t,
+  ]);
+
+  /**
+   * Goes to the reply a quote in a sent message was taken from: a scroll when
+   * it was said in this session, a switch to its own session — which scrolls
+   * once it has loaded — when the quote names another one.
+   */
+  const handleOpenQuoteSource = useCallback((reference: QuoteReference, message: ChatMessage) => {
+    if (reference.sessionId && reference.sessionId !== quoteSourceSessionId) {
+      if (reference.quote) {
+        setPendingQuoteJump(reference.sessionId, { quote: reference.quote, quotedAt: message.timestamp });
+      }
+      onNavigateToSession?.(reference.sessionId);
+      return;
+    }
+    if (reference.quote) {
+      revealQuoteSource(reference.quote, message.timestamp);
+    }
+  }, [onNavigateToSession, quoteSourceSessionId, revealQuoteSource]);
+
   // Ported from upstream #1791: Escape inside a rename field, a menu, a modal
   // or the composer itself dismisses that layer instead of aborting the turn.
   useEscapeToAbortSession({
@@ -621,6 +713,9 @@ function ChatInterface({
             })
             : undefined}
           onForkFromMessage={supportsSessionForking ? handleForkFromMessage : undefined}
+          onQuoteInReply={handleQuoteInReply}
+          onQuoteInNewSession={onStartNewSession ? handleQuoteInNewSession : undefined}
+          onOpenQuoteSource={handleOpenQuoteSource}
           asyncQuestionAnswers={asyncQuestionAnswers}
           answeringAsyncQuestionIds={answeringAsyncQuestionIds}
           onAnswerAsyncQuestion={answerOneAsyncQuestion}

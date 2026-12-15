@@ -986,6 +986,12 @@ export type DiffStats = {
 
 // ---------------------------
 
+/** A quote in a sent message, as read off its rendered blockquote when it is clicked: the quoted text, and the session it was taken from when the quote names another one (null when it was said in the session it sits in). Passed up from the markdown renderer so the chat can scroll to the reply the text came from. */
+export type QuoteReference = {
+  quote: string;
+  sessionId: string | null;
+};
+
 //----------------- CHAT TOOL RENDERING ------------
 
 /** One entry of an agent todo list as produced by the TodoWrite/TodoRead tools, rendered as a single status row in the tool todo-list view. */
@@ -1915,6 +1921,8 @@ export type ChatInterfaceProps = {
   onSessionIdle?: MarkSessionIdle;
   processingSessions?: SessionActivityMap;
   onNavigateToSession?: (targetSessionId: string, options?: SessionNavigationOptions) => void;
+  /** Opens a blank new session in a project, as the sidebar's New Session does; present when a quote may be taken into one. */
+  onStartNewSession?: (project: Project) => void;
   onSessionEstablished?: (sessionId: string, context: SessionEstablishedContext) => void;
   onShowSettings?: () => void;
   showRawParameters?: boolean;

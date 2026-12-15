@@ -30,7 +30,7 @@ const renderPane = (selectedProject: Project, content: string, isStreaming = fal
     <ChatMessagesPane scrollRef={createRef()} virtualizerRef={createRef()} onScroll={() => {}}
       shiftOnPrepend={false} transcriptItems={[message]} chatMessages={[message]} selectedSession={null}
       provider="codex" isLoadingMoreMessages={false} highlightedItemIndex={null} createDiff={() => []}
-      selectedProject={selectedProject} />
+      onQuoteInReply={() => {}} onOpenQuoteSource={() => {}} selectedProject={selectedProject} />
   </UiPreferencesProvider></ThemeProvider>;
 };
 
@@ -65,7 +65,7 @@ it('shows an assistant image with no text as a fixed thumbnail', async () => {
     <ChatMessagesPane scrollRef={createRef()} virtualizerRef={createRef()} onScroll={() => {}}
       shiftOnPrepend={false} transcriptItems={[message]} chatMessages={[message]} selectedSession={null}
       provider="codex" isLoadingMoreMessages={false} highlightedItemIndex={null} createDiff={() => []}
-      selectedProject={project} />
+      onQuoteInReply={() => {}} onOpenQuoteSource={() => {}} selectedProject={project} />
   </UiPreferencesProvider></ThemeProvider>);
   const image = await screen.findByRole('img', { name: 'A menu concept' });
   expect(image.getAttribute('src')).toBe('/api/media/signed?ticket=transcript');

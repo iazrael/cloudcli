@@ -28,7 +28,7 @@ React 18 + TypeScript + Vite 7（`vite.config.js`，别名 `@` → `src/`，`@sh
 
 插件槽位有三种：`tab`（工作区标签页）、`toolRenderers`（聊天工具行）、`permission-card`（审批卡内；宿主不自带界面，文案与交互由插件提供）。只有 `tab` 进 `WorkspaceTabs`；`permission-card` 按 `permissionCardProviders`（引擎 id 或 `*`，不声明即对所有引擎生效）匹配当前会话引擎后挂进 `PermissionRequestsBanner`，原生同意/拒绝按钮仍由宿主渲染，插件提交期间置灰。插件拿到的宿主接口只有 `submitDecision`（走审批回执端点）和指向自己插件服务端的 `rpc`（状态条另有 `dismissNoteStatus` / `insertIntoComposer`），碰不到登录令牌与 WebSocket。`permission-card` 模块与工具行渲染器同一套加载方式（带鉴权取资产 → Blob URL import，按「插件:入口」缓存，更新/卸载时失效）；加载或渲染失败只打 console.error，回退为纯原生审批卡。
 
-输入框草稿和排队消息也不走 Context：`src/shared/chatDrafts.ts` 按作用域（会话 id，或新会话的 `project:<id>`）存，服务端 `auth.db` 为准，localStorage 只做首屏镜像，订阅用 `subscribeToChatDrafts`。文本保存和队列追加、清空使用独立接口；重载逐字段保留尚未确认的本地文本和请求期间变化的队列。排队消息只由服务端发出，页面只回显与派发指纹匹配的本地消息，其他内容由历史补齐，见 [chat.md](./chat.md) 的「排队消息与草稿协议」。退出登录使未完成请求的结果失效，不能重新填回上一用户的数据。
+输入框草稿和排队消息也不走 Context：`src/shared/chatDrafts.ts` 按作用域（会话 id，或新会话的 `project:<id>`）存，服务端 `auth.db` 为准，localStorage 只做首屏镜像，订阅用 `subscribeToChatDrafts`。文本保存和队列追加、清空使用独立接口；重载逐字段保留尚未确认的本地文本和请求期间变化的队列。排队消息只由服务端发出，页面只回显与派发指纹匹配的本地消息，其他内容由历史补齐，见 [chat.md](./chat.md) 的「排队消息与草稿协议」。退出登录使未完成请求的结果失效，不能重新填回上一用户的数据。「引用到新会话」的引用块同样写进 `project:<id>` 草稿作用域，引用来源只记录在消息文本内的 `/session/<id>` 归属链接里，不设独立状态（机制见 [chat.md](./chat.md) 引用回复一节）。工作区经 `ChatInterfaceProps.onStartNewSession` 把 `handleNewSession` 交给聊天，是聊天开新会话的唯一入口。
 
 项目展开偏好由 `UiPreferencesContext` 管理，默认关闭；开启后允许多个普通项目分组展开。展开集合使用数据库 projectId，保存在当前浏览器中；运行中分组使用独立的折叠集合。权限模式名称按输入栏实际剩余宽度显示，布局测量跟随输入栏、工具和发送控件的尺寸变化，不用屏幕断点推断输入区宽度。
 

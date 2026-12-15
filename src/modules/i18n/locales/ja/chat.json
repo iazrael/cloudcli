@@ -244,6 +244,14 @@
       "cancel": "キャンセル"
     }
   },
+  "quote": {
+    "reply": "返信で引用",
+    "replyInNewSession": "新しいセッションで引用",
+    "copy": "コピー",
+    "menuLabel": "選択テキストの操作",
+    "goToSource": "引用元のメッセージへ移動",
+    "untitledSource": "以前のセッション"
+  },
   "export": {
     "trigger": "会話をエクスポート",
     "heading": "エクスポート形式",
