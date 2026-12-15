@@ -167,7 +167,7 @@ flowchart TD
 
 ## 会话名播报（通知音后）
 
-通知音的四个播放点（权限批准转变、run 完成、本 fork 的后台任务收尾、`permission_request`）统一走 `src/shared/spokenSessionNames.ts` 的 `playSessionNotification({event, sessionId})`：提示音后按 `speakSessionNames` 偏好（默认关，且被 Sound 开关门控）用浏览器语音读「项目, 会话名」，Web Locks 串行化、60s 内不重播同句。会话名只来自事件自带的 sessionId 在 `useProjectsState` 共享的项目列表里的行名（无名字不读占位符）；事件不带 sessionId 时经 store 的 fallback 落到当前查看会话（fork 与上游「宁可不读」的差异：真实服务端事件都带 id，fallback 只服务传输合成帧）。注销/换用户时项目列表撤回，等待中的播报一并丢弃。
+通知音的四个播放点（权限批准转变、run 完成、本 fork 的后台任务收尾、`permission_request`）统一走 `src/shared/spokenSessionNames.ts` 的 `playSessionNotification({event, sessionId})`：提示音后按 `speakSessionNames` 偏好（默认关，且被 Sound 开关门控）用浏览器语音读「项目, 会话名」，Web Locks 串行化、5s 重播窗口内不重复同句。会话名只来自事件自带的 sessionId 在 `useProjectsState` 共享的项目列表里的行名（无名字不读占位符）；事件不带 sessionId 时经 store 的 fallback 落到当前查看会话（fork 与上游「宁可不读」的差异：真实服务端事件都带 id，fallback 只服务传输合成帧）。注销/换用户时项目列表撤回，等待中的播报一并丢弃。
 
 ## run 的结束原因（诊断契约）
 

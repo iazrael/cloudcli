@@ -64,7 +64,6 @@ const renderComposer = (initial: RenderArgs) => {
       stickToBottomAfterSend: () => undefined,
       sendMessage: (message) => { sent.push(message as { type: string }); },
       addMessage: (message) => { messages.push(message as { type: string; content: unknown }); },
-      setIsUserScrolledUp: () => undefined,
       setPendingPermissionRequests: () => undefined,
     }),
   { initialProps: initial });
@@ -249,4 +248,37 @@ test('side-question submissions (/btw, Alt+Enter) refuse a mismatched route with
     sideQuestions().map((message) => [message.sessionId, message.question]),
     [[ROUTE_SESSION, 'explain on target']],
   );
+});
+
+test("a custom command's answer landing after the route switched leaves the new chat alone", async () => {
+  const pending = { resolve: (response: Response) => undefined } as { resolve: (response: Response) => void };
+  const gate = new Promise<Response>((resolve) => { pending.resolve = resolve; });
+  fetchMock.mockImplementation(async (url: RequestInfo | URL) => {
+    const u = String(url);
+    if (u === '/api/commands/execute') return gate;
+    // The composer needs /expand to exist as a custom command for the submit
+    // to take the command path at all.
+    if (u === '/api/commands/list') {
+      return jsonResponse({ custom: [{ name: '/expand', description: 'Expand', namespace: 'claude', metadata: { type: 'custom' } }] });
+    }
+    return jsonResponse([]);
+  });
+
+  const { view, chatSends } = renderComposer({ session: { id: 'A' } as ProjectSession, routeSessionId: 'A' });
+  await act(async () => { view.result.current.setInput('/expand'); });
+  let executing!: Promise<boolean>;
+  await act(async () => { executing = view.result.current.handleSubmit({ preventDefault: () => undefined } as never); });
+
+  // 服务器还在跑命令，用户已经带着路由切到 B（B 也已绑定）。
+  await act(async () => { view.rerender({ session: { id: 'B' } as ProjectSession, routeSessionId: 'B' }); });
+  await act(async () => {
+    pending.resolve(jsonResponse({ type: 'custom', content: 'expanded body' }));
+    await executing;
+  });
+
+  // 命令体留给 A 的草稿（A 上没动过）；B 的输入框和草稿不被触碰，也不自动提交。
+  assert.equal(readDraftText('A'), 'expanded body');
+  assert.equal(readDraftText('B'), '');
+  assert.equal(view.result.current.input, '');
+  assert.equal(chatSends().length, 0);
 });

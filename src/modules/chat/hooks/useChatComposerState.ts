@@ -655,7 +655,10 @@ export function useChatComposerState({
     setCommandModalPayload(null);
   }, []);
 
-  const handleCustomCommand = useCallback(async (result: CommandExecutionResult) => {
+  const handleCustomCommand = useCallback(async (
+    result: CommandExecutionResult,
+    isCurrentTarget: () => boolean,
+  ) => {
     const { content, hasBashCommands } = result;
 
     if (hasBashCommands) {
@@ -677,8 +680,10 @@ export function useChatComposerState({
 
     // Defer submit to next tick so the command text is reflected in UI before dispatching.
     // The expanded body is the message itself: it skips slash-command interception.
+    // The submit also waits for the target check: a command whose answer lands
+    // after the user moved on must not fire its body into the new chat.
     setTimeout(() => {
-      if (handleSubmitRef.current) {
+      if (isCurrentTarget() && inputValueRef.current === commandContent && handleSubmitRef.current) {
         handleSubmitRef.current(createFakeSubmitEvent(), undefined, undefined, { skipCommandInterception: true });
       }
     }, 0);
@@ -689,6 +694,14 @@ export function useChatComposerState({
       if (!command || !selectedProject || refuseUnresolvedRouteSession()) {
         return;
       }
+      // The answer to a command may land after the user moved on: capture the
+      // target now and judge at arrival, so neither the clear, the composer
+      // refill nor the auto-submit can act on a chat that is no longer this
+      // one.
+      const scope = draftScopeRef.current;
+      const route = commandTargetRef.current.routeSessionId;
+      const isCurrentTarget = () => draftScopeRef.current === scope
+        && commandTargetRef.current.routeSessionId === route;
 
       // A built-in modal command opens its modal now, not after the round trip:
       // on a slow link that wait was seconds with nothing on screen.
@@ -705,6 +718,11 @@ export function useChatComposerState({
 
       try {
         const effectiveInput = rawInput ?? input;
+        // The text the command was asked with. `clearComposerForSubmit` has
+        // already emptied the composer by the time this runs, so the render
+        // closure is what still knows it; the arrival check below compares
+        // the old scope's draft against it.
+        const originalInput = effectiveInput;
         // Everything typed after the command name is its argument text, line
         // breaks included (`[\s\S]`, unlike `.`), trimmed as the Claude Code CLI
         // does. `$ARGUMENTS` gets it verbatim; `$1`, `$2`, … get its tokens.
@@ -756,6 +774,16 @@ export function useChatComposerState({
         }
 
         const result = (await response.json()) as CommandExecutionResult;
+        if (!isCurrentTarget()) {
+          // The composer moved on while the server ran the command. A custom
+          // body still belongs to the chat it was asked in: leave it on that
+          // scope's draft, but only while nothing else has been typed there.
+          if (scope && result.type === 'custom') {
+            const saved = readDraftText(scope);
+            if (!saved || saved === originalInput) writeDraftText(scope, result.content || '');
+          }
+          return;
+        }
         if (result.type === 'builtin') {
           if (!modalKind || ownsModal()) {
             handleBuiltInCommand(result);
@@ -764,7 +792,7 @@ export function useChatComposerState({
             updateInput('');
           }
         } else if (result.type === 'custom') {
-          await handleCustomCommand(result);
+          await handleCustomCommand(result, isCurrentTarget);
         }
       } catch (error) {
         if (modalKind) {
@@ -1316,6 +1344,15 @@ export function useChatComposerState({
         )
         || !selectedProject
       ) {
+        return false;
+      }
+
+      // Check route binding before the in-flight queue, `/btw`, steering and
+      // normal send - and before the upload gate, so a refusal always explains
+      // itself instead of falling through to a silent upload-wait return.
+      // None of these paths may land in the previous conversation or allocate
+      // a duplicate session while the routed session resolves.
+      if (!queuedSubmission && refuseUnresolvedRouteSession()) {
         return false;
       }
 

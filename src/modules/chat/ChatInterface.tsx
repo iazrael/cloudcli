@@ -530,6 +530,13 @@ function ChatInterface({
   // user just routed away from; until the route binds, the scheduled list hides.
   const boundScheduleSessionId = currentSessionId || selectedSession?.id || null;
   const scheduledSessionId = routeSessionId && routeSessionId !== boundScheduleSessionId ? null : boundScheduleSessionId;
+  // The round trip behind scheduling outlasts a keystroke and a chat switch:
+  // the post-success clear reads these mirrors, which track the composer now,
+  // not the values this callback was created with.
+  const composerScopeRef = useRef(routeSessionId || selectedSession?.id || currentSessionId || (selectedProject ? `project:${selectedProject.projectId}` : null));
+  composerScopeRef.current = routeSessionId || selectedSession?.id || currentSessionId || (selectedProject ? `project:${selectedProject.projectId}` : null);
+  const inputValueRef = useRef(input);
+  inputValueRef.current = input;
   const {
     scheduledMessages,
     schedule: scheduleMessage,
@@ -575,13 +582,17 @@ function ChatInterface({
     const content = input.trim();
     if (!content) return;
     if (!scheduledSessionId || (routeSessionId && routeSessionId !== scheduledSessionId)) return;
+    const scopeAtSubmit = composerScopeRef.current;
 
     const scheduled = await scheduleMessage({
       content,
       scheduledFor,
       options: { model: currentProviderModel, effort: currentProviderEffort, permissionMode },
     });
-    if (scheduled) {
+    // Only the text that was scheduled, still in the scope it was scheduled
+    // from, leaves the composer: newer typing and a chat that changed during
+    // the round trip are neither ours to clear nor in the scope we captured.
+    if (scheduled && composerScopeRef.current === scopeAtSubmit && inputValueRef.current === content) {
       setInput('');
     }
   }, [currentProviderEffort, currentProviderModel, input, permissionMode, routeSessionId, scheduleMessage, scheduledSessionId, setInput]);
@@ -596,6 +607,7 @@ function ChatInterface({
     const sessionId = currentSessionId || selectedSession?.id;
     if (!content || !sessionId) return;
     if (routeSessionId && routeSessionId !== sessionId) return;
+    const scopeAtSubmit = composerScopeRef.current;
 
     try {
       await createScheduledJob({
@@ -609,7 +621,11 @@ function ChatInterface({
         runAt: schedule.runAt,
         timezone: schedule.timezone,
       });
-      setInput('');
+      // Same captured-scope-and-text rule as handleScheduleMessage: a newer
+      // edit or a chat switch during the request keeps the composer as it is.
+      if (composerScopeRef.current === scopeAtSubmit && inputValueRef.current === content) {
+        setInput('');
+      }
     } catch (error) {
       console.error('Failed to create scheduled task:', error);
     }
