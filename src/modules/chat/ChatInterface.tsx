@@ -41,6 +41,7 @@ function ChatInterface({
   processingSessions,
   onNavigateToSession,
   onStartNewSession,
+  routeSessionId = null,
   onSessionEstablished,
   onShowSettings,
   showRawParameters,
@@ -190,6 +191,9 @@ function ChatInterface({
    */
   const handleClearContext = useCallback(async () => {
     const sessionId = currentSessionId || selectedSession?.id;
+    // The route names a conversation this view has not bound yet: clearing
+    // here would clear the previous conversation's context instead.
+    if (routeSessionId && routeSessionId !== sessionId) return;
     if (!supportsContextClearing) {
       addMessage({ type: 'assistant', content: t('misc.clearContextUnsupported'), timestamp: Date.now() });
       return;
@@ -218,7 +222,7 @@ function ChatInterface({
       const message = error instanceof Error ? error.message : String(error);
       addMessage({ type: 'error', content: t('misc.clearContextFailed', { message }), timestamp: Date.now() });
     }
-  }, [addMessage, currentSessionId, requestLatestMessages, selectedSession?.id, setTokenBudget, supportsContextClearing, t]);
+  }, [addMessage, currentSessionId, requestLatestMessages, routeSessionId, selectedSession?.id, setTokenBudget, supportsContextClearing, t]);
 
 
   const {
@@ -289,6 +293,7 @@ function ChatInterface({
     selectedProject,
     selectedSession,
     currentSessionId,
+    routeSessionId,
     provider,
     permissionMode,
     cyclePermissionMode,
@@ -521,12 +526,16 @@ function ChatInterface({
   // overlapping the last message.
   const hasActivityIndicator = Boolean(sessionActivity && pendingPermissionRequests.length === 0);
 
+  // A schedule bound to the previous chat would fire into the conversation the
+  // user just routed away from; until the route binds, the scheduled list hides.
+  const boundScheduleSessionId = currentSessionId || selectedSession?.id || null;
+  const scheduledSessionId = routeSessionId && routeSessionId !== boundScheduleSessionId ? null : boundScheduleSessionId;
   const {
     scheduledMessages,
     schedule: scheduleMessage,
     cancel: cancelScheduledMessage,
     refresh: refreshScheduledMessages,
-  } = useScheduledMessages(currentSessionId || selectedSession?.id || null, subscribe);
+  } = useScheduledMessages(scheduledSessionId, subscribe);
 
   // 撤回定时消息（排队消息的编辑按钮同款）：先让服务端取消，成功才把文本放回
   // 输入框；失败时横幅原样保留，用户重试。定时消息不带附件，只还原文本。
@@ -565,6 +574,7 @@ function ChatInterface({
   const handleScheduleMessage = useCallback(async (scheduledFor: Date) => {
     const content = input.trim();
     if (!content) return;
+    if (!scheduledSessionId || (routeSessionId && routeSessionId !== scheduledSessionId)) return;
 
     const scheduled = await scheduleMessage({
       content,
@@ -574,7 +584,7 @@ function ChatInterface({
     if (scheduled) {
       setInput('');
     }
-  }, [currentProviderEffort, currentProviderModel, input, permissionMode, scheduleMessage, setInput]);
+  }, [currentProviderEffort, currentProviderModel, input, permissionMode, routeSessionId, scheduleMessage, scheduledSessionId, setInput]);
 
   const handleScheduleTask = useCallback(async (schedule: {
     cronExpression?: string;
@@ -585,6 +595,7 @@ function ChatInterface({
     const content = input.trim();
     const sessionId = currentSessionId || selectedSession?.id;
     if (!content || !sessionId) return;
+    if (routeSessionId && routeSessionId !== sessionId) return;
 
     try {
       await createScheduledJob({
@@ -609,6 +620,7 @@ function ChatInterface({
     currentSessionId,
     input,
     permissionMode,
+    routeSessionId,
     selectedSession?.id,
     setInput,
   ]);

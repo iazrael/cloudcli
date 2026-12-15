@@ -124,6 +124,7 @@
     "technicalDetails": "Technische Details"
   },
   "input": {
+    "routeSessionUnresolved": "Diese Unterhaltung wird noch geladen. Bitte kurz warten oder sie in der Seitenleiste erneut öffnen und dann senden.",
     "placeholder": "/ für Befehle, @ für Dateien eingeben oder {{provider}} etwas fragen...",
     "placeholderDefault": "Nachricht eingeben...",
     "disabled": "Eingabe deaktiviert",

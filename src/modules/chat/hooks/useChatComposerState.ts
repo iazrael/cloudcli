@@ -116,6 +116,17 @@ type UseChatComposerStateArgs = {
    * /session/:id and records it as the current session.
    */
   onSessionEstablished?: (sessionId: string, context: SessionEstablishedContext) => void;
+  /**
+   * The session id the route names, when there is one.
+   *
+   * A `/session/<id>` URL is the user saying which conversation this is. Until
+   * that id is resolved into `selectedSession`, the composer has no session to
+   * send to, and treating that gap as "brand-new chat" allocated a second
+   * session and sent the same message into it, leaving the conversation the
+   * user was looking at untouched (two sessions, one task). Sending is refused
+   * while the route names a session this view has not bound yet.
+   */
+  routeSessionId?: string | null;
   onInputFocusChange?: (focused: boolean) => void;
   onFileOpen?: (filePath: string, diffInfo?: unknown) => void;
   onShowSettings?: () => void;
@@ -453,12 +464,13 @@ export function useChatComposerState({
   addMessage,
   getTurnBaseRowId,
   setPendingPermissionRequests,
+  routeSessionId = null,
 }: UseChatComposerStateArgs) {
   const { t } = useTranslation('chat');
   const draftGenerationRef = useRef(getChatDraftSessionGeneration());
   const [input, setInput] = useState(() => {
     if (typeof window !== 'undefined' && selectedProject) {
-      const scope = selectedSession?.id || currentSessionId || `project:${selectedProject.projectId}`;
+      const scope = routeSessionId || selectedSession?.id || currentSessionId || `project:${selectedProject.projectId}`;
       return readDraftText(scope) || safeLocalStorage.getItem(`draft_input_${selectedProject.projectId}`) || '';
     }
     return '';
@@ -494,7 +506,28 @@ export function useChatComposerState({
   const sessionKey = selectedSession?.id || currentSessionId || null;
   const sessionKeyRef = useRef(sessionKey);
   sessionKeyRef.current = sessionKey;
-  const draftScope = sessionKey ?? (selectedProjectId ? `project:${selectedProjectId}` : null);
+  // The route names a conversation this view has not bound yet, or names one
+  // while the view still holds another. Shared by normal submits, `/btw`,
+  // slash commands and the side-question paths so no entry can deliver into
+  // the wrong conversation.
+  const commandTargetRef = useRef({ routeSessionId, boundSessionId: sessionKey });
+  commandTargetRef.current = { routeSessionId, boundSessionId: sessionKey };
+  const refuseUnresolvedRouteSession = useCallback(
+    (): boolean => {
+      const { routeSessionId: routed, boundSessionId } = commandTargetRef.current;
+      if (!routed || boundSessionId === routed) {
+        return false;
+      }
+      addMessage({
+        type: 'error',
+        content: t('input.routeSessionUnresolved'),
+        timestamp: Date.now(),
+      });
+      return true;
+    },
+    [addMessage, t],
+  );
+  const draftScope = routeSessionId ?? sessionKey ?? (selectedProjectId ? `project:${selectedProjectId}` : null);
   const draftScopeRef = useRef(draftScope);
   draftScopeRef.current = draftScope;
   const inputOwnerRef = useRef(draftScope);
@@ -653,7 +686,7 @@ export function useChatComposerState({
 
   const executeCommand = useCallback(
     async (command: SlashCommand, rawInput?: string, options?: { preserveInput?: boolean }) => {
-      if (!command || !selectedProject) {
+      if (!command || !selectedProject || refuseUnresolvedRouteSession()) {
         return;
       }
 
@@ -1291,6 +1324,13 @@ export function useChatComposerState({
         return false;
       }
 
+      // Check route binding before the in-flight queue, `/btw`, steering and
+      // normal send: none of them may land in the previous conversation or
+      // allocate a duplicate session while the routed session resolves.
+      if (!queuedSubmission && refuseUnresolvedRouteSession()) {
+        return false;
+      }
+
       // Claude resumes an edited conversation in a fresh CLI process, which
       // would kill the background work its held process is still running. The
       // runtime refuses that with PROVIDER_INPUT_DEFERRED; refusing it here,
@@ -1640,6 +1680,7 @@ export function useChatComposerState({
       buildSendOptions,
       currentSessionId,
       executeCommand,
+      refuseUnresolvedRouteSession,
       isLoading,
       isInputBlocked,
       isConnected,
@@ -1911,6 +1952,9 @@ export function useChatComposerState({
    */
   const askSideQuestionFromComposer = useCallback(
     (sessionId: string | null, text: string) => {
+      if (refuseUnresolvedRouteSession()) {
+        return;
+      }
       if (!supportsSideQuestions) {
         addMessage({
           type: 'error',
@@ -1931,7 +1975,7 @@ export function useChatComposerState({
         clearComposerAfterSideQuestion();
       }
     },
-    [addMessage, askSideQuestion, clearComposerAfterSideQuestion, currentProviderModel, isConnected, supportsSideQuestions, t],
+    [addMessage, askSideQuestion, clearComposerAfterSideQuestion, currentProviderModel, isConnected, refuseUnresolvedRouteSession, supportsSideQuestions, t],
   );
 
   const handleKeyDown = useCallback(

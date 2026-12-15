@@ -146,6 +146,7 @@
     "loading": "Carregando…"
   },
   "input": {
+    "routeSessionUnresolved": "Esta conversa ainda está carregando. Aguarde um momento ou reabra-a na barra lateral e envie novamente.",
     "placeholder": "Digite / para comandos, @ para arquivos, ou pergunte ao {{provider}} qualquer coisa...",
     "placeholderDefault": "Digite sua mensagem...",
     "disabled": "Entrada desabilitada",

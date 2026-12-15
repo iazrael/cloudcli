@@ -127,6 +127,7 @@
     "loading": "로딩 중…"
   },
   "input": {
+    "routeSessionUnresolved": "이 대화는 아직 불러오는 중입니다. 잠시 기다리거나 사이드바에서 다시 연 뒤 전송하세요.",
     "placeholder": "/를 입력하여 명령어, @를 입력하여 파일, 또는 {{provider}}에게 무엇이든 물어보세요...",
     "placeholderDefault": "메시지를 입력하세요...",
     "disabled": "입력 비활성화",

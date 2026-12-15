@@ -145,6 +145,7 @@
     "technicalDetails": "技術細節"
   },
   "input": {
+    "routeSessionUnresolved": "這個對話還在載入中。請稍等一下，或從側邊欄重新開啟它，然後再傳送。",
     "placeholder": "輸入 / 叫用指令，@ 選取檔案，或向 {{provider}} 提問...",
     "placeholderDefault": "輸入您的訊息...",
     "disabled": "輸入已停用",

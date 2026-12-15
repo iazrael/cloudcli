@@ -134,6 +134,7 @@
     "loading": "Memuat…"
   },
   "input": {
+    "routeSessionUnresolved": "Percakapan ini masih dimuat. Tunggu sebentar atau buka lagi dari bilah samping, lalu kirim ulang.",
     "placeholder": "Ketik / untuk perintah, @ untuk file, atau tanyakan apa saja kepada {{provider}}...",
     "placeholderDefault": "Ketik pesan...",
     "disabled": "Input dinonaktifkan",

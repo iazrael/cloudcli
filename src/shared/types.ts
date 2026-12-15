@@ -1923,6 +1923,8 @@ export type ChatInterfaceProps = {
   onNavigateToSession?: (targetSessionId: string, options?: SessionNavigationOptions) => void;
   /** Opens a blank new session in a project, as the sidebar's New Session does; present when a quote may be taken into one. */
   onStartNewSession?: (project: Project) => void;
+  /** The session id the route names, when it names one; see `routeSessionId` on the composer. */
+  routeSessionId?: string | null;
   onSessionEstablished?: (sessionId: string, context: SessionEstablishedContext) => void;
   onShowSettings?: () => void;
   showRawParameters?: boolean;

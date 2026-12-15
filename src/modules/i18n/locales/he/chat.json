@@ -124,6 +124,7 @@
     "loading": "טוען…"
   },
   "input": {
+    "routeSessionUnresolved": "השיחה הזו עדיין נטענת. המתינו רגע או פתחו אותה מחדש מסרגל הצד ואז שלחו שוב.",
     "placeholder": "/ לפקודות, @ לקבצים, או כל שאלה ל-{{provider}}…",
     "placeholderDefault": "הקלדת הודעה…",
     "disabled": "הקלט מושבת",

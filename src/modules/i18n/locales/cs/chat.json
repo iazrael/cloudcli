@@ -160,6 +160,7 @@
     "loading": "Načítání…"
   },
   "input": {
+    "routeSessionUnresolved": "Tato konverzace se ještě načítá. Chvíli počkejte, nebo ji znovu otevřete v postranním panelu a odešlete znovu.",
     "placeholder": "Napište / pro příkazy, @ pro soubory nebo dotaz, na který odpoví {{provider}}...",
     "placeholderDefault": "Napište zprávu...",
     "disabled": "Vstup je vypnutý",
