@@ -54,7 +54,7 @@ export type ToolDisplayConfig = {
     // Special result handlers
     contentType?: 'markdown' | 'file-list' | 'todo-list' | 'text' | 'success-message' | 'task' | 'question-answer' | 'background-tasks';
     getMessage?: (result: any) => string;
-    getContentProps?: (result: any) => any;
+    getContentProps?: (result: any, context?: { toolName: string }) => any;
   };
 };
 
@@ -155,12 +155,63 @@ export function getMcpExecHint(toolName: string): string | null {
   return null;
 }
 
+function sortJsonKeys(_key: string, value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return value;
+  }
+  const record = value as Record<string, unknown>;
+  return Object.fromEntries(Object.keys(record).sort().map((key) => [key, record[key]]));
+}
+
+function containsJsonNumber(value: unknown): boolean {
+  if (typeof value === 'number') {
+    return true;
+  }
+  return value !== null && typeof value === 'object' && Object.values(value).some(containsJsonNumber);
+}
+
+// The Codex SDK wraps text blocks in an object. Keep the raw output whenever
+// unwrapping would hide non-text blocks, annotations, or separate structured data.
+function readWrappedMcpText(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined;
+  }
+  const { content, structured_content, ...otherFields } = value as Record<string, unknown>;
+  if (Object.values(otherFields).some((field) => field != null) || !Array.isArray(content) || content.length === 0) {
+    return undefined;
+  }
+  if (!content.every((block: any) => block?.type === 'text' && typeof block.text === 'string'
+    && Object.keys(block).every((key) => key === 'type' || key === 'text' || block[key] == null))) {
+    return undefined;
+  }
+
+  const text = content.map((block: any) => block.text).join('\n');
+  if (structured_content != null) {
+    try {
+      const parsedText: unknown = JSON.parse(text);
+      // JSON.parse can round distinct integers and decimals to the same Number.
+      if (containsJsonNumber(parsedText) || containsJsonNumber(structured_content)) {
+        return undefined;
+      }
+      if (JSON.stringify(parsedText, sortJsonKeys) !== JSON.stringify(structured_content, sortJsonKeys)) {
+        return undefined;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return text || undefined;
+}
+
 /**
  * Flattens a tool result into displayable text, unwrapping the MCP content
  * array shape (`[{type: "text", text: "..."}]`) that MCP servers return and
- * stringifying anything else structured.
+ * stringifying anything else structured. For `mcp__*` tools the Codex SDK's
+ * object wrapper (`{content: [...], structured_content}`) is unwrapped too,
+ * but only when nothing would be lost in doing so; otherwise the raw output
+ * stays.
  */
-export function extractToolResultText(toolResult: any): string {
+export function extractToolResultText(toolResult: any, toolName?: string): string {
   let content = toolResult?.content || '';
 
   if (typeof content === 'string') {
@@ -173,6 +224,8 @@ export function extractToolResultText(toolResult: any): string {
         if (textParts.length > 0) {
           content = textParts.join('\n');
         }
+      } else if (toolName?.startsWith('mcp__')) {
+        content = readWrappedMcpText(parsed) ?? content;
       }
     } catch {
       // Not JSON or not MCP format, use as-is
@@ -1067,8 +1120,8 @@ export const TOOL_CONFIGS: Record<string, ToolDisplayConfig> = {
       type: 'collapsible',
       title: 'Output',
       contentType: 'text',
-      getContentProps: (result) => ({
-        content: extractToolResultText(result),
+      getContentProps: (result, context) => ({
+        content: extractToolResultText(result, context?.toolName),
         format: 'plain'
       })
     }

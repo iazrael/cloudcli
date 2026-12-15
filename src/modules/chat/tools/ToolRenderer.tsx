@@ -282,6 +282,7 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
       : false;
 
     const contentProps = displayConfig.getContentProps?.(questionInput, {
+      toolName,
       selectedProject,
       createDiff,
       onFileOpen
@@ -413,7 +414,7 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
     // Combined view: the flattened output rides inside the input render so one
     // tool call stays one row; the separate result render is skipped upstream.
     const inlineOutput = mode === 'input' && toolResult && !toolResult.isError && !shouldHideToolResult(toolName, toolResult, toolInput)
-      ? extractToolResultText(toolResult)
+      ? extractToolResultText(toolResult, toolName)
       : undefined;
 
     const mcpIcon = toolName.startsWith('mcp__')
