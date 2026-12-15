@@ -36,6 +36,10 @@
 
 领取包装保存在原 JSON 列中，旧版本派发器不能识别。回滚旧版本前须暂停领取并处理未确认的领取记录；没有表结构迁移不代表可以直接切回旧派发器。
 
+### 路由会话未解析时拒发
+
+`/session/<id>` 解析进 `selectedSession` 之前，composer 的 `routeSessionId` 既是草稿作用域的首选（解析完成后 `sessionKey` 与它相等，作用域无缝衔接），也是发送闸门——`handleSubmit`（含在途排队、`/btw`、steer、普通发送）、`executeCommand`、旁问入口（Alt+Enter 汇聚的 `askSideQuestionFromComposer`）在「路由命名了本视图尚未绑定的会话」时一律拒绝，文字留在原地并出错误行（`input.routeSessionUnresolved`）；清空上下文与两个定时面（列表 hook id、提交动作）同规则，未绑定时定时列表隐藏。守卫读 `commandTargetRef`，不依赖重渲染。
+
 ### 一次提交只产生一次发送
 
 从点击发送到消息被后端接收之间存在一段异步窗口：排队请求、以及新会话在 `POST /api/providers/sessions` 里分配 id。窗口期内会话 id 还不存在，因此一次提交被重放就会各自开出一个新会话。以下闸门共同保证"一次提交 = 一个会话 = 一次 run"：
@@ -160,6 +164,10 @@ flowchart TD
   - **停止失败**：找不到运行任务、缺少任务句柄、引擎拒绝停止和会话取消失败均保留现有活动，不解除排队；发送被 `RUN_IN_PROGRESS` 拒绝时同样保留，因为拒绝本身说明还有运行在进行。异常响应携带所属会话；`TASK_STOP_FAILED` 与 `ABORT_FAILED` 分别表示任务停止和会话取消的引擎异常，错误仍进入聊天记录。
   - **可视化呈现**：输入框上方通过 `BackgroundTaskIndicator` 实时展示运行中的后台任务（工具名、命令、动态已用时间）。提交按钮只在停止能起作用、且输入框里没有可以直接发出的内容时显示成停止；会话忙但停不了时保持发送按钮，空输入时禁用，输入内容后点击按排队/后台发送确认对话框规则处理；Claude held-process 阶段输入了内容，点击发送仍直发并行、不弹窗。
   - **完工庆祝防误报**：`useChatRealtimeHandlers` 在收到 `complete` 时，若会话仍有后台等待，则暂不触发完工音效与窗口标题提示；待后台等待解除时统一触发。卡片消失本身不表示汇报回复已结束。
+
+## 会话名播报（通知音后）
+
+通知音的四个播放点（权限批准转变、run 完成、本 fork 的后台任务收尾、`permission_request`）统一走 `src/shared/spokenSessionNames.ts` 的 `playSessionNotification({event, sessionId})`：提示音后按 `speakSessionNames` 偏好（默认关，且被 Sound 开关门控）用浏览器语音读「项目, 会话名」，Web Locks 串行化、60s 内不重播同句。会话名只来自事件自带的 sessionId 在 `useProjectsState` 共享的项目列表里的行名（无名字不读占位符）；事件不带 sessionId 时经 store 的 fallback 落到当前查看会话（fork 与上游「宁可不读」的差异：真实服务端事件都带 id，fallback 只服务传输合成帧）。注销/换用户时项目列表撤回，等待中的播报一并丢弃。
 
 ## run 的结束原因（诊断契约）
 
