@@ -28,10 +28,13 @@ export default function QueuedMessageCard({
   const { t } = useTranslation('chat');
 
   // The card sits above the composer on small screens, so the queued text
-  // starts as a two-line preview and only expands on demand.
+  // starts as a two-line preview and only expands on demand; the permission
+  // note is folded with the same state so it costs no height while collapsed.
   const [collapsed, setCollapsed] = useState(true);
   // Whether the text actually overflows the collapsed preview; short messages
-  // hide the toggle instead of rendering a dead control.
+  // hide the toggle instead of rendering a dead control. A permission note
+  // keeps the toggle alive even for short text — the note is folded away and
+  // this button is the only way to reveal it.
   const [clippable, setClippable] = useState(false);
   const contentRef = useRef<HTMLParagraphElement>(null);
 
@@ -63,7 +66,7 @@ export default function QueuedMessageCard({
                   })
                 : t('input.queue.willSend', { defaultValue: 'Will send when this finishes' })}
             </span>
-            {clippable && (
+            {(clippable || permissionMode) && (
               <button
                 type="button"
                 onClick={() => setCollapsed((value) => !value)}
@@ -85,7 +88,7 @@ export default function QueuedMessageCard({
           >
             {content}
           </p>
-          {permissionMode && (
+          {permissionMode && !collapsed && (
             <p className="mt-1 text-xs text-muted-foreground">
               {t('input.queue.permission', {
                 mode: t(`codex.modes.${permissionMode}`, { defaultValue: permissionMode }),

@@ -74,6 +74,29 @@ describe('QueuedMessageCard', () => {
     expect(screen.queryByTitle('Collapse')).toBeNull();
   });
 
+  it('keeps the toggle when a permission note exists and folds the note with the card', () => {
+    render(
+      <QueuedMessageCard
+        content="short message"
+        permissionMode="bypassPermissions"
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+
+    // Short text alone would hide the toggle; the folded note must keep it.
+    expect(screen.getByTitle('Show all')).toBeTruthy();
+    // Collapsed by default: the note is hidden with the two-line preview.
+    expect(screen.queryByText(/Whole queued message/)).toBeNull();
+
+    fireEvent.click(screen.getByTitle('Show all'));
+    expect(screen.getByText(/Whole queued message/)).toBeTruthy();
+    expect(screen.getByTitle('Collapse').getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.click(screen.getByTitle('Collapse'));
+    expect(screen.queryByText(/Whole queued message/)).toBeNull();
+  });
+
   describe('with overflowing content', () => {
     // jsdom has no layout: force every element to report overflow so the
     // measurement effect behaves like a real browser with tall content.
