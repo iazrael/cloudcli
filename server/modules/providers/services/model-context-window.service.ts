@@ -8,7 +8,7 @@
  * falling back to one server-wide default.
  *
  * The data source is the models.dev catalog the OpenCode CLI caches in its own
- * database (`kv` -> `models-dev:v2:catalog` / `models-dev:catalog`). It is a
+ * database (`kv` -> `models-dev:vN:catalog`, legacy `models-dev:catalog`). It is a
  * local read-only file, refreshed by the CLI itself, and carries `limit.context`
  * per `<family>/<modelId>`.
  *
@@ -19,17 +19,18 @@
  */
 
 import fs from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 
 import Database from 'better-sqlite3';
 
-import { readJsonRecord, readObjectRecord } from '@/shared/utils.js';
+import { readJsonRecord, readObjectRecord, readOptionalString } from '@/shared/utils.js';
 import { getOpenCodeDatabasePath } from '@/modules/providers/list/opencode/opencode-data-root.js';
 
 /** One catalog record; only `limit.context` is read here. */
 export type LocalModelCatalogEntry = Record<string, unknown>;
 
-/** `kv` keys of the cached models.dev catalog, newest layout first (v2.2 renamed it). */
-const CATALOG_KV_KEYS = ['models-dev:v2:catalog', 'models-dev:catalog'];
+/** `models-dev:v7:catalog` (v7), `models-dev:v2:catalog` (v2.2+), or `models-dev:catalog` (legacy). */
+const CATALOG_KV_KEY_PATTERN = /^models-dev:(?:v(\d+):)?catalog$/;
 
 type CatalogCache = {
   path: string;
@@ -40,27 +41,83 @@ type CatalogCache = {
 /** Parsed catalog, invalidated when the OpenCode database file changes. */
 let catalogCache: CatalogCache | null = null;
 
+/** Pre-v7 stores an object/JSON string under `body`; v7 stores gzip+base64 JSON under `base`. */
+const decodeCatalogBody = (value: unknown): unknown => {
+  const parsed = readJsonRecord(value);
+  let body: unknown = parsed?.body;
+  if (typeof body === 'string') {
+    try {
+      body = JSON.parse(body);
+    } catch {
+      return null;
+    }
+  }
+  if (body !== undefined) {
+    return body;
+  }
+
+  const encodedBase = readOptionalString(parsed?.base);
+  if (!encodedBase) {
+    return null;
+  }
+  try {
+    const bytes = Buffer.from(encodedBase, 'base64');
+    const text = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b
+      ? gunzipSync(bytes).toString('utf8')
+      : bytes.toString('utf8');
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+};
+
 function readCatalogFromDatabase(dbPath: string): Map<string, LocalModelCatalogEntry> {
   const entries = new Map<string, LocalModelCatalogEntry>();
   try {
     const db = new Database(dbPath, { readonly: true, fileMustExist: true });
     try {
-      const readKey = db.prepare('SELECT value FROM kv WHERE key = ?');
-      const row = CATALOG_KV_KEYS
-        .map((key) => readKey.get(key) as { value?: string } | undefined)
-        .find((candidate) => candidate?.value);
-      const parsed = readJsonRecord(row?.value);
-      let body: unknown = parsed?.body;
-      if (typeof body === 'string') {
-        body = JSON.parse(body);
-      }
-      const families = readObjectRecord(body) ?? {};
-      for (const [familyId, family] of Object.entries(families)) {
-        const models = readObjectRecord(readObjectRecord(family)?.models) ?? {};
-        for (const [modelId, model] of Object.entries(models)) {
-          const record = readObjectRecord(model);
-          if (record) {
-            entries.set(`${familyId}/${modelId}`, record);
+      const rows = db.prepare("SELECT key, value FROM kv WHERE key LIKE 'models-dev:%'").all() as Array<{
+        key?: unknown;
+        value?: unknown;
+      }>;
+      const catalogRow = rows
+        .map((row) => {
+          const key = typeof row.key === 'string' ? row.key : '';
+          const match = CATALOG_KV_KEY_PATTERN.exec(key);
+          return match ? { value: row.value, version: Number(match[1] ?? 1) } : null;
+        })
+        .filter((entry): entry is { value: unknown; version: number } => Boolean(entry))
+        .sort((left, right) => right.version - left.version)[0];
+      const body = decodeCatalogBody(catalogRow?.value);
+      if (Array.isArray(body)) {
+        for (const providerEntry of body) {
+          const providerRecord = readObjectRecord(providerEntry);
+          if (!providerRecord) {
+            continue;
+          }
+          const providerInfo = readObjectRecord(providerRecord.info);
+          const providerId = readOptionalString(providerInfo?.id) ?? readOptionalString(providerRecord.id);
+          for (const modelEntry of Array.isArray(providerRecord.models) ? providerRecord.models : []) {
+            const record = readObjectRecord(modelEntry);
+            if (!record) {
+              continue;
+            }
+            const modelId = readOptionalString(record.modelID) ?? readOptionalString(record.id);
+            const resolvedProviderId = providerId ?? readOptionalString(record.providerID);
+            if (modelId && resolvedProviderId) {
+              entries.set(`${resolvedProviderId}/${modelId}`, record);
+            }
+          }
+        }
+      } else {
+        const families = readObjectRecord(body) ?? {};
+        for (const [familyId, family] of Object.entries(families)) {
+          const models = readObjectRecord(readObjectRecord(family)?.models) ?? {};
+          for (const [modelId, model] of Object.entries(models)) {
+            const record = readObjectRecord(model);
+            if (record) {
+              entries.set(`${familyId}/${modelId}`, record);
+            }
           }
         }
       }

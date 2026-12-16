@@ -3,6 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { gzipSync } from 'node:zlib';
 
 import Database from 'better-sqlite3';
 
@@ -355,6 +356,96 @@ test('OpenCode reads effort tiers from the v2.2 catalog key and layout', async (
         },
         { value: 'opencode-go/plain', label: 'Plain', description: 'OpenCode Go' },
       ]);
+    },
+  );
+});
+
+test('OpenCode reads effort tiers from the v7 catalog key and gzip array layout', async () => {
+  // OpenCode v2.5.1 writes `models-dev:v7:catalog`: a gzip+base64 `base`
+  // holding an array of providers whose models carry `variants`.
+  await withOpenCodeHome(
+    async (homeDir) => {
+      const cliPath = await writeFakeOpenCodeCli(
+        homeDir,
+        ['opencode-go/deepseek-v4.1-flash', 'opencode-go/plain', 'opencode/gpt-5.6-terra'].join('\n'),
+      );
+      process.env.CLOUDCLI_OPENCODE_CLI = cliPath;
+
+      const dbPath = path.join(homeDir, '.local', 'share', 'opencode', 'opencode.db');
+      await mkdir(path.dirname(dbPath), { recursive: true });
+      const db = new Database(dbPath);
+      try {
+        db.exec('CREATE TABLE kv (key text PRIMARY KEY, value text NOT NULL);');
+        const insert = db.prepare('INSERT INTO kv (key, value) VALUES (?, ?)');
+        insert.run(
+          'models-dev:v2:catalog',
+          JSON.stringify({ body: { 'opencode-go': { models: {} } } }),
+        );
+        insert.run(
+          'models-dev:v7:catalog',
+          JSON.stringify({
+            updatedAt: 1,
+            digest: 'd',
+            version: '2.5.1',
+            base: gzipSync(Buffer.from(JSON.stringify([
+              {
+                info: { id: 'opencode-go' },
+                models: [
+                  {
+                    id: 'deepseek-v4.1-flash',
+                    modelID: 'deepseek-v4.1-flash',
+                    name: 'DeepSeek V4.1 Flash',
+                    variants: [
+                      { id: 'low', settings: { reasoningEffort: 'low' } },
+                      { id: 'high', settings: { reasoningEffort: 'high' } },
+                      { id: 'max', settings: { reasoningEffort: 'max' } },
+                    ],
+                    limit: { context: 1_000_000 },
+                  },
+                  { id: 'plain', name: 'Plain', variants: [] },
+                ],
+              },
+              {
+                info: { id: 'opencode' },
+                models: [
+                  {
+                    id: 'gpt-5.6-terra',
+                    modelID: 'gpt-5.6-terra',
+                    name: 'GPT 5.6 Terra',
+                    variants: [{ id: 'none' }, { id: 'low' }, { id: 'high' }],
+                    limit: { context: 400_000 },
+                  },
+                ],
+              },
+            ]))).toString('base64'),
+          }),
+        );
+      } finally {
+        db.close();
+      }
+    },
+    async (adapter) => {
+      const catalog = await adapter.getSupportedModels();
+
+      assert.deepEqual(catalog.OPTIONS, [
+        {
+          value: 'opencode-go/deepseek-v4.1-flash',
+          label: 'DeepSeek V4.1 Flash',
+          description: 'OpenCode Go',
+          effort: { values: [{ value: 'low' }, { value: 'high' }, { value: 'max' }] },
+        },
+        { value: 'opencode-go/plain', label: 'Plain', description: 'OpenCode Go' },
+        {
+          value: 'opencode/gpt-5.6-terra',
+          label: 'GPT 5.6 Terra',
+          description: 'OpenCode Zen',
+          effort: { values: [{ value: 'none' }, { value: 'low' }, { value: 'high' }] },
+        },
+      ]);
+      assert.equal(
+        readOpenCodeModelContextLimit({ providerID: 'opencode-go', id: 'deepseek-v4.1-flash' }),
+        1_000_000,
+      );
     },
   );
 });

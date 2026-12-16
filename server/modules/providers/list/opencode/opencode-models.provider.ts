@@ -244,10 +244,25 @@ type OpenCodeCatalogModelEntry = {
   name?: string;
   /** models.dev window fields, in tokens — the usage denominator's source. */
   limit?: { context?: number; output?: number };
-  /** v2.2+ layout: effort tiers live under `capabilities.reasoning.effort`. */
+  /** v2.2 layout: effort tiers live under `capabilities.reasoning.effort`. */
   capabilities?: { reasoning?: { supported?: boolean; effort?: unknown[] } };
   /** Pre-v2.2 layout. */
   reasoning_options?: Array<{ type?: string; values?: string[] }>;
+  /** v2.5.1+ layout: reasoning variants live under `variants: [{ id, settings }]`. */
+  variants?: unknown;
+};
+
+const readOpenCodeCatalogVariantIds = (variants: unknown): string[] => {
+  const ids: string[] = [];
+  for (const variant of Array.isArray(variants) ? variants : Object.keys(readObjectRecord(variants) ?? {})) {
+    const id = typeof variant === 'string'
+      ? variant.trim()
+      : readOptionalString(readObjectRecord(variant)?.id)?.trim();
+    if (id && !ids.includes(id)) {
+      ids.push(id);
+    }
+  }
+  return ids;
 };
 
 /**
@@ -300,14 +315,29 @@ export function readOpenCodeModelContextLimit(modelRef: { providerID: string; id
  * engine, a config entry adds a variant and `disabled: true` removes one,
  * including a base tier.
  */
+const resolveOpenCodeCatalogEffortValues = (
+  catalogEntry: OpenCodeCatalogModelEntry | undefined,
+): unknown[] => {
+  const reasoning = catalogEntry?.capabilities?.reasoning;
+  if (reasoning?.supported === false) {
+    return [];
+  }
+  if (Array.isArray(reasoning?.effort)) {
+    return reasoning.effort;
+  }
+  const legacyEffortValues = (catalogEntry?.reasoning_options ?? [])
+    .find((option) => option?.type === 'effort')?.values;
+  if (Array.isArray(legacyEffortValues) && legacyEffortValues.length > 0) {
+    return legacyEffortValues;
+  }
+  return readOpenCodeCatalogVariantIds(catalogEntry?.variants);
+};
+
 const resolveOpenCodeEffortValues = (
   catalogEntry: OpenCodeCatalogModelEntry | undefined,
   configuredModel: OpenCodeConfiguredModel | undefined,
 ): string[] => {
-  const reasoning = catalogEntry?.capabilities?.reasoning;
-  const rawEffortValues = configuredModel?.effortTiers ?? (Array.isArray(reasoning?.effort)
-    ? (reasoning.supported === false ? [] : reasoning.effort)
-    : (catalogEntry?.reasoning_options ?? []).find((option) => option?.type === 'effort')?.values ?? []);
+  const rawEffortValues = configuredModel?.effortTiers ?? resolveOpenCodeCatalogEffortValues(catalogEntry);
   const effortValues = rawEffortValues.filter((entry): entry is string => typeof entry === 'string');
 
   const configuredVariants = configuredModel?.variants ?? new Map<string, boolean>();
@@ -326,10 +356,6 @@ const buildOpenCodeModelOption = (
   configuredModels: Map<string, OpenCodeConfiguredModel> = new Map(),
 ): ProviderModelOption => {
   const curated = OPENCODE_PREDEFINED_MODELS.OPTIONS.find((option) => option.value === value);
-  if (curated) {
-    return curated;
-  }
-
   const familyId = value.slice(0, value.indexOf('/'));
   const modelId = value.slice(value.indexOf('/') + 1);
   // Direct-connect families (anthropic/openai/...) are labeled with their own
@@ -339,14 +365,18 @@ const buildOpenCodeModelOption = (
   // A model the user declared in their OpenCode config: its name, like its
   // variants, overrides models.dev (the engine merges them the same way).
   const configuredModel = configuredModels.get(value);
+  if (curated && !catalogEntry && !configuredModel) {
+    return curated;
+  }
+
   const effortValues = resolveOpenCodeEffortValues(catalogEntry, configuredModel);
 
   return {
     value,
-    label: configuredModel?.name || catalogEntry?.name?.trim() || humanizeOpenCodeModelLabel(modelId),
-    description: modelId.endsWith('-free') && familyId.startsWith('opencode')
+    label: configuredModel?.name || catalogEntry?.name?.trim() || curated?.label || humanizeOpenCodeModelLabel(modelId),
+    description: curated?.description ?? (modelId.endsWith('-free') && familyId.startsWith('opencode')
       ? `${gateway} · Free`
-      : gateway,
+      : gateway),
     ...(effortValues.length > 0
       ? { effort: { values: effortValues.map((effortValue) => ({ value: effortValue })) } }
       : {}),
