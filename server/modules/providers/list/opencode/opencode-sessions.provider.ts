@@ -373,7 +373,11 @@ type OpenCodeV2PartReader = {
  * v2.0–v2.2 stored blocks inline in `session_message.data.content`; v2.3 moved
  * them into `session_part` rows and left `content: []` behind. A database can
  * hold both shapes across an upgrade, so each message uses its `session_part`
- * rows when it has any and falls back to the inline array otherwise.
+ * rows when it has any and falls back to the inline array otherwise. The
+ * engine reads a row that has both as the parts followed by the inline array
+ * (an older build appended those blocks inline after the split), and so does
+ * this reader — the appended blocks continue after the parts, which is where
+ * they sat in the message before the split and what the part ids encode.
  */
 const createOpenCodeV2PartReader = (db: Database.Database): OpenCodeV2PartReader => {
   const hasSessionPartTable = Boolean(db.prepare(
@@ -407,6 +411,24 @@ const createOpenCodeV2PartReader = (db: Database.Database): OpenCodeV2PartReader
             data,
           });
         });
+        // The engine's reader keeps a split row's leftover inline blocks after
+        // its parts; an older build wrote them there without renumbering the
+        // split ones, so parts.length + i restores their message index.
+        if (Array.isArray(inlineContent)) {
+          inlineContent.forEach((block, index) => {
+            const data = readObjectRecord(block);
+            const type = readOptionalString(data?.type);
+            if (data && type) {
+              blocks.push({
+                ordinal: partRows.length + index,
+                type,
+                timeCreated: null,
+                timeUpdated: null,
+                data,
+              });
+            }
+          });
+        }
         return blocks;
       }
     }

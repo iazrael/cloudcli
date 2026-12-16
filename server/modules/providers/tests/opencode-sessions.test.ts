@@ -748,7 +748,9 @@ test('OpenCode sessions provider reads v2.3+ session_part history beside inline 
   // Reading only the inline array drops every reply from a reloaded session,
   // while user prompts keep showing from the inline `text` field. Older rows
   // in the same database still carry blocks inline, so both shapes must
-  // coexist.
+  // coexist. A split row can also hold both at once — an older build appended
+  // blocks inline after its parts were split — and the engine reads those as
+  // the parts followed by the inline array, which is what msg_a3 asserts.
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'opencode-v2-session-part-'));
   const restoreHomeDir = patchHomeDir(tempRoot);
 
@@ -802,7 +804,8 @@ test('OpenCode sessions provider reads v2.3+ session_part history beside inline 
           ('msg_u1', 'ses_parts', 'user', 1, 1000, 1000, '{"time":{"created":1000},"text":"你好"}'),
           ('msg_a1', 'ses_parts', 'assistant', 2, 1100, 1200, '{"time":{"created":1100},"content":[{"type":"text","text":"old inline answer"}]}'),
           ('msg_u2', 'ses_parts', 'user', 3, 2000, 2000, '{"time":{"created":2000},"text":"again"}'),
-          ('msg_a2', 'ses_parts', 'assistant', 4, 2100, 3000, '{"time":{"created":2100},"content":[]}');
+          ('msg_a2', 'ses_parts', 'assistant', 4, 2100, 3000, '{"time":{"created":2100},"content":[]}'),
+          ('msg_a3', 'ses_parts', 'assistant', 5, 3100, 3300, '{"time":{"created":3100},"content":[{"type":"text","text":"late inline note"},{"type":"tool","id":"call_2","name":"read","state":{"status":"completed","input":{"path":"/tmp/y"},"content":[{"type":"text","text":"body"}]}}]}');
       `);
       const insertPart = db.prepare(`
         INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data)
@@ -830,6 +833,14 @@ test('OpenCode sessions provider reads v2.3+ session_part history beside inline 
         'msg_a2', 'ses_parts', 3, 'text', null, 2210, 2220,
         JSON.stringify({ type: 'text', text: 'follow-up' }),
       );
+      insertPart.run(
+        'msg_a3', 'ses_parts', 0, 'reasoning', null, 3110, 3120,
+        JSON.stringify({ type: 'reasoning', text: 'late thinking' }),
+      );
+      insertPart.run(
+        'msg_a3', 'ses_parts', 1, 'text', null, 3130, 3140,
+        JSON.stringify({ type: 'text', text: 'split answer' }),
+      );
     } finally {
       db.close();
     }
@@ -851,12 +862,19 @@ test('OpenCode sessions provider reads v2.3+ session_part history beside inline 
         ['text', 'assistant', 'new part answer', 'msg_a2_text_0'],
         ['tool_use', undefined, 'write', 'msg_a2_msg_a2_2'],
         ['text', 'assistant', 'follow-up', 'msg_a2_text_1'],
+        ['thinking', undefined, 'late thinking', 'msg_a3_reasoning_0'],
+        ['text', 'assistant', 'split answer', 'msg_a3_text_0'],
+        ['text', 'assistant', 'late inline note', 'msg_a3_text_1'],
+        ['tool_use', undefined, 'read', 'msg_a3_msg_a3_3'],
       ],
     );
     const tool = history.messages.find((message) => message.kind === 'tool_use');
     assert.equal(tool?.toolId, 'call_1');
     assert.deepEqual(tool?.toolInput, { path: '/tmp/x' });
     assert.deepEqual(tool?.toolResult, { content: 'ok', isError: false });
+    const lateTool = history.messages.filter((message) => message.kind === 'tool_use')[1];
+    assert.equal(lateTool?.toolId, 'call_2');
+    assert.deepEqual(lateTool?.toolInput, { path: '/tmp/y' });
   } finally {
     restoreHomeDir();
     await rm(tempRoot, { recursive: true, force: true });
