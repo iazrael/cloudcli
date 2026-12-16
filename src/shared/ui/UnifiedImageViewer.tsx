@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Contrast, Download, Minus, Plus, RotateCcw, X } from 'lucide-react';
+import { Contrast, Download, Loader2, Minus, Plus, RotateCcw, X } from 'lucide-react';
 
 import { saveOrShareBlob } from '@/shared/utils';
 import {
@@ -212,7 +212,8 @@ export function UnifiedImageViewer({
             title={isDownloading ? '正在下载图片' : '下载图片'}
             aria-label={isDownloading ? '正在下载图片' : '下载图片'}
           >
-            <Download className="h-4 w-4" aria-hidden="true" />
+            {/* 拉取整图期间给"点了"的即时反馈；iOS 分享面板在 blob 就绪后弹出。 */}
+            {isDownloading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Download className="h-4 w-4" aria-hidden="true" />}
           </button>
 
           {/* High-contrast close button with permanent background */}

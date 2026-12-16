@@ -17,7 +17,7 @@ beforeEach(() => {
 afterEach(() => { vi.clearAllMocks(); });
 
 // labels 自视频流式改造起含必填的复制文案；音视频路径行与复制反馈用例共用。
-const labels = { loading: 'loading', error: 'error', openInNewTab: 'open', fullscreen: 'full', exitFullscreen: 'exit', close: 'close', copyPath: '复制路径', pathCopied: '路径已复制', download: '下载', downloadFailed: '下载失败' };
+const labels = { loading: 'loading', error: 'error', openInNewTab: 'open', fullscreen: 'full', exitFullscreen: 'exit', close: 'close', copyPath: '复制路径', pathCopied: '路径已复制', download: '下载', downloadFailed: '下载失败', downloading: '正在下载…' };
 
 it('the image editor loads a signed URL instead of fetching image bytes as a Blob', async () => {
   const fetchMock = vi.spyOn(globalThis, 'fetch');
@@ -111,4 +111,16 @@ it('shows the failure notice when the audio download request fails', async () =>
   await screen.findByText('/repo/bgm.wav');
   fireEvent.click(screen.getByRole('button', { name: '下载' }));
   expect((await screen.findByRole('alert')).textContent).toContain('下载失败');
+});
+
+it('marks the download as in progress while the video bytes are fetching', async () => {
+  // fetch 永不 resolve，停在下载中状态：按钮换成"正在下载…"并禁用。
+  vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(new Promise(() => {}));
+  render(<CodeEditorMediaPreview file={{ name: 'film.mp4', path: '/repo/film.mp4', projectId: 'editor-p' }}
+    kind="video" projectId="editor-p" isSidebar isFullscreen={false} onClose={() => {}} onToggleFullscreen={() => {}}
+    labels={labels} />);
+  await screen.findByText('/repo/film.mp4');
+  fireEvent.click(screen.getByRole('button', { name: '下载' }));
+  const busy = await screen.findByRole('button', { name: '正在下载…' });
+  expect((busy as HTMLButtonElement).disabled).toBe(true);
 });

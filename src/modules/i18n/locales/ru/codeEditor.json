@@ -40,7 +40,8 @@
     "prevPage": "Предыдущая страница",
     "nextPage": "Следующая страница",
     "download": "Скачать",
-    "downloadFailed": "Не удалось скачать"
+    "downloadFailed": "Не удалось скачать",
+    "downloading": "Скачивание…"
   },
   "unsavedChanges": {
     "confirmClose": "Есть несохраненные изменения. Закрыть этот файл и отменить их?",

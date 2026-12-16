@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { Check, Copy, Download } from 'lucide-react';
+import { Check, Copy, Download, Loader2 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
 import { copyTextToClipboard, saveOrShareBlob } from '@/shared/utils';
@@ -39,6 +39,7 @@ type CodeEditorMediaPreviewProps = {
     pathCopied: string;
     download: string;
     downloadFailed: string;
+    downloading: string;
     zoomIn?: string;
     zoomOut?: string;
     resetZoom?: string;
@@ -421,10 +422,11 @@ export default function CodeEditorMediaPreview({
           onClick={() => void handleDownloadMedia()}
           disabled={isDownloadingMedia}
           className="flex items-center justify-center rounded-md p-1.5 text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white disabled:cursor-wait disabled:opacity-40"
-          aria-label={labels.download}
-          title={labels.download}
+          aria-label={isDownloadingMedia ? labels.downloading : labels.download}
+          title={isDownloadingMedia ? labels.downloading : labels.download}
         >
-          <Download className="h-4 w-4" aria-hidden="true" />
+          {/* 拉取整文件期间可能持续数秒：旋转图标给出"点了"的即时反馈，分享面板随后弹出。 */}
+          {isDownloadingMedia ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Download className="h-4 w-4" aria-hidden="true" />}
         </button>
       )}
       {canOpenInNewTab && currentUrl && (

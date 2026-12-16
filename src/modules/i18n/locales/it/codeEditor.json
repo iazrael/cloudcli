@@ -40,7 +40,8 @@
     "prevPage": "Pagina precedente",
     "nextPage": "Pagina successiva",
     "download": "Scarica",
-    "downloadFailed": "Download non riuscito"
+    "downloadFailed": "Download non riuscito",
+    "downloading": "Download in corso…"
   },
   "unsavedChanges": {
     "confirmClose": "Ci sono modifiche non salvate. Chiudere questo file e scartarle?",

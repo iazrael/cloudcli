@@ -276,6 +276,7 @@ export default function CodeEditor({
           pathCopied: t('actions.pathCopied', 'File path copied'),
           download: t('filePreview.download', 'Download'),
           downloadFailed: t('filePreview.downloadFailed', 'Download failed'),
+          downloading: t('filePreview.downloading', 'Downloading…'),
           zoomIn: t('filePreview.zoomIn', 'Zoom in'),
           zoomOut: t('filePreview.zoomOut', 'Zoom out'),
           resetZoom: t('filePreview.resetZoom', 'Reset zoom'),

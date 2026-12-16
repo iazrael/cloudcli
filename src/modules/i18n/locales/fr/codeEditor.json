@@ -40,7 +40,8 @@
     "prevPage": "Page précédente",
     "nextPage": "Page suivante",
     "download": "Télécharger",
-    "downloadFailed": "Échec du téléchargement"
+    "downloadFailed": "Échec du téléchargement",
+    "downloading": "Téléchargement…"
   },
   "unsavedChanges": {
     "confirmClose": "Vous avez des modifications non enregistrées. Fermer ce fichier et les abandonner ?",
