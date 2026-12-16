@@ -742,6 +742,145 @@ test('OpenCode sessions provider reads v2 session_message history and token colu
   }
 });
 
+test('OpenCode sessions provider reads v2.3+ session_part history beside inline content', { concurrency: false }, async () => {
+  // v2.3 moved an assistant message's content blocks out of
+  // `session_message.data.content` (now `[]`) into `session_part` rows.
+  // Reading only the inline array drops every reply from a reloaded session,
+  // while user prompts keep showing from the inline `text` field. Older rows
+  // in the same database still carry blocks inline, so both shapes must
+  // coexist. A split row can also hold both at once — an older build appended
+  // blocks inline after its parts were split — and the engine reads those as
+  // the parts followed by the inline array, which is what msg_a3 asserts.
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'opencode-v2-session-part-'));
+  const restoreHomeDir = patchHomeDir(tempRoot);
+
+  try {
+    const dataDir = path.join(tempRoot, '.local', 'share', 'opencode');
+    await mkdir(dataDir, { recursive: true });
+    const db = new Database(path.join(dataDir, 'opencode.db'));
+    try {
+      db.exec(`
+        CREATE TABLE session_v2 (
+          id text PRIMARY KEY,
+          project_id text NOT NULL,
+          slug text NOT NULL,
+          directory text NOT NULL,
+          title text,
+          version text NOT NULL,
+          tokens_input integer DEFAULT 0 NOT NULL,
+          tokens_output integer DEFAULT 0 NOT NULL,
+          tokens_reasoning integer DEFAULT 0 NOT NULL,
+          tokens_cache_read integer DEFAULT 0 NOT NULL,
+          tokens_cache_write integer DEFAULT 0 NOT NULL,
+          time_created integer NOT NULL,
+          time_updated integer NOT NULL
+        );
+        CREATE TABLE session_message (
+          id text PRIMARY KEY,
+          session_id text NOT NULL,
+          type text NOT NULL,
+          seq integer NOT NULL,
+          time_created integer NOT NULL,
+          time_updated integer NOT NULL,
+          data text NOT NULL
+        );
+        CREATE TABLE session_part (
+          message_id text NOT NULL,
+          session_id text NOT NULL,
+          ordinal integer NOT NULL,
+          type text NOT NULL,
+          call_id text,
+          time_created integer NOT NULL,
+          time_updated integer NOT NULL,
+          data text NOT NULL,
+          PRIMARY KEY (message_id, ordinal)
+        );
+        INSERT INTO session_v2 (
+          id, project_id, slug, directory, title, version, time_created, time_updated
+        ) VALUES (
+          'ses_parts', 'proj_1', 'parts-session', '/tmp/proj', 'Parts session', '2.5.1', 1000, 4000
+        );
+        INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES
+          ('msg_u1', 'ses_parts', 'user', 1, 1000, 1000, '{"time":{"created":1000},"text":"你好"}'),
+          ('msg_a1', 'ses_parts', 'assistant', 2, 1100, 1200, '{"time":{"created":1100},"content":[{"type":"text","text":"old inline answer"}]}'),
+          ('msg_u2', 'ses_parts', 'user', 3, 2000, 2000, '{"time":{"created":2000},"text":"again"}'),
+          ('msg_a2', 'ses_parts', 'assistant', 4, 2100, 3000, '{"time":{"created":2100},"content":[]}'),
+          ('msg_a3', 'ses_parts', 'assistant', 5, 3100, 3300, '{"time":{"created":3100},"content":[{"type":"text","text":"late inline note"},{"type":"tool","id":"call_2","name":"read","state":{"status":"completed","input":{"path":"/tmp/y"},"content":[{"type":"text","text":"body"}]}}]}');
+      `);
+      const insertPart = db.prepare(`
+        INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      insertPart.run(
+        'msg_a2', 'ses_parts', 0, 'reasoning', null, 2110, 2120,
+        JSON.stringify({ type: 'reasoning', text: 'thinking' }),
+      );
+      insertPart.run(
+        'msg_a2', 'ses_parts', 1, 'text', null, 2130, 2140,
+        JSON.stringify({ type: 'text', text: 'new part answer' }),
+      );
+      insertPart.run(
+        'msg_a2', 'ses_parts', 2, 'tool', 'call_1', 2150, 2200,
+        JSON.stringify({
+          type: 'tool',
+          id: 'call_1',
+          name: 'write',
+          executed: false,
+          state: { status: 'completed', input: { path: '/tmp/x' }, content: [{ type: 'text', text: 'ok' }] },
+        }),
+      );
+      insertPart.run(
+        'msg_a2', 'ses_parts', 3, 'text', null, 2210, 2220,
+        JSON.stringify({ type: 'text', text: 'follow-up' }),
+      );
+      insertPart.run(
+        'msg_a3', 'ses_parts', 0, 'reasoning', null, 3110, 3120,
+        JSON.stringify({ type: 'reasoning', text: 'late thinking' }),
+      );
+      insertPart.run(
+        'msg_a3', 'ses_parts', 1, 'text', null, 3130, 3140,
+        JSON.stringify({ type: 'text', text: 'split answer' }),
+      );
+    } finally {
+      db.close();
+    }
+
+    const history = await new OpenCodeSessionsProvider().fetchHistory('ses_parts');
+
+    assert.deepEqual(
+      history.messages.map((message) => [
+        message.kind,
+        message.kind === 'text' ? message.role : undefined,
+        message.content ?? message.toolName,
+        message.id,
+      ]),
+      [
+        ['text', 'user', '你好', 'msg_u1_msg_u1_text'],
+        ['text', 'assistant', 'old inline answer', 'msg_a1_text_0'],
+        ['text', 'user', 'again', 'msg_u2_msg_u2_text'],
+        ['thinking', undefined, 'thinking', 'msg_a2_reasoning_0'],
+        ['text', 'assistant', 'new part answer', 'msg_a2_text_0'],
+        ['tool_use', undefined, 'write', 'msg_a2_msg_a2_2'],
+        ['text', 'assistant', 'follow-up', 'msg_a2_text_1'],
+        ['thinking', undefined, 'late thinking', 'msg_a3_reasoning_0'],
+        ['text', 'assistant', 'split answer', 'msg_a3_text_0'],
+        ['text', 'assistant', 'late inline note', 'msg_a3_text_1'],
+        ['tool_use', undefined, 'read', 'msg_a3_msg_a3_3'],
+      ],
+    );
+    const tool = history.messages.find((message) => message.kind === 'tool_use');
+    assert.equal(tool?.toolId, 'call_1');
+    assert.deepEqual(tool?.toolInput, { path: '/tmp/x' });
+    assert.deepEqual(tool?.toolResult, { content: 'ok', isError: false });
+    const lateTool = history.messages.filter((message) => message.kind === 'tool_use')[1];
+    assert.equal(lateTool?.toolId, 'call_2');
+    assert.deepEqual(lateTool?.toolInput, { path: '/tmp/y' });
+  } finally {
+    restoreHomeDir();
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
 test('zero-width-space text and reasoning parts are skipped on history and live reads', { concurrency: false }, async () => {
   // ses_eb34f87e3ffe (2026-10-18): DeepSeek ended every later segment with a
   // single U+200B. `.trim()` passes it, so each persisted part surfaced as a
@@ -1002,6 +1141,8 @@ type SeededSubagent = {
   noticeAt?: number;
   /** When a second background call resumed the same agent; none by default. */
   resumedAt?: number;
+  /** Persist content blocks in v2.3+ `session_part` rows instead of inline `content`. */
+  sessionParts?: boolean;
 };
 
 /** Seeds a v2 database whose parent session called the `subagent` tool once. */
@@ -1021,6 +1162,16 @@ const seedSubagentSession = (homeDir: string, options: SeededSubagent): void => 
         time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL
       );
     `);
+    if (options.sessionParts) {
+      db.exec(`
+        CREATE TABLE session_part (
+          message_id text NOT NULL, session_id text NOT NULL, ordinal integer NOT NULL,
+          type text NOT NULL, call_id text, time_created integer NOT NULL,
+          time_updated integer NOT NULL, data text NOT NULL,
+          PRIMARY KEY (message_id, ordinal)
+        );
+      `);
+    }
     db.prepare(`INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated, time_idle)
       VALUES ('ses_parent', 'proj', NULL, 'p', '/tmp/proj', 'Parent', '2.0.31', 1000, 2000, ?)`)
       .run(options.busy ? null : 5000);
@@ -1043,13 +1194,52 @@ const seedSubagentSession = (homeDir: string, options: SeededSubagent): void => 
     } else if (options.withChild) {
       state.metadata = { sessionID: 'ses_child' };
     }
+    const insertAssistantContent = (
+      messageId: string,
+      sessionId: string,
+      seq: number,
+      createdAt: number,
+      updatedAt: number,
+      content: Array<Record<string, unknown>>,
+    ) => {
+      const messageData = options.sessionParts ? { content: [] } : { content };
+      db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+        messageId,
+        sessionId,
+        'assistant',
+        seq,
+        createdAt,
+        updatedAt,
+        JSON.stringify(messageData),
+      );
+      if (!options.sessionParts) {
+        return;
+      }
+      const insertPart = db.prepare(`
+        INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      content.forEach((part, ordinal) => {
+        const data = part.type === 'tool'
+          ? { ...part, id: part.id, name: part.name, state: part.state }
+          : part;
+        insertPart.run(
+          messageId,
+          sessionId,
+          ordinal,
+          String(part.type),
+          part.type === 'tool' ? (part.id as string | null) : null,
+          createdAt,
+          updatedAt,
+          JSON.stringify(data),
+        );
+      });
+    };
     const parentContent = [{ type: 'tool', id: 'call_sub', name: 'subagent', state }];
-    db.prepare("INSERT INTO session_message VALUES ('msg_p', 'ses_parent', 'assistant', 1, 1500, 1600, ?)")
-      .run(JSON.stringify({ content: parentContent }));
+    insertAssistantContent('msg_p', 'ses_parent', 1, 1500, 1600, parentContent);
     if (options.resumedAt !== undefined) {
       const again = [{ type: 'tool', id: 'call_sub_again', name: 'subagent', state: { ...state, input: { ...(state.input as Record<string, unknown>), sessionID: 'ses_child' } } }];
-      db.prepare("INSERT INTO session_message VALUES ('msg_p2', 'ses_parent', 'assistant', 3, ?, ?, ?)")
-        .run(options.resumedAt, options.resumedAt, JSON.stringify({ content: again }));
+      insertAssistantContent('msg_p2', 'ses_parent', 3, options.resumedAt, options.resumedAt, again);
     }
     if (options.notice) {
       db.prepare("INSERT INTO session_message VALUES ('msg_notice', 'ses_parent', 'synthetic', 4, ?, ?, ?)")
@@ -1063,8 +1253,7 @@ const seedSubagentSession = (homeDir: string, options: SeededSubagent): void => 
       { type: 'text', text: 'Reading the diff.' },
       { type: 'tool', id: 'call_read', name: 'read', state: { status: 'completed', input: { path: '/tmp/a.ts' }, content: [{ type: 'text', text: 'file body' }] } },
     ];
-    db.prepare("INSERT INTO session_message VALUES ('msg_c', 'ses_child', 'assistant', 1, 1200, 1800, ?)")
-      .run(JSON.stringify({ content: childContent }));
+    insertAssistantContent('msg_c', 'ses_child', 1, 1200, 1800, childContent);
   } finally {
     db.close();
   }
@@ -1167,6 +1356,26 @@ test('a background call does not take the notice of a later call on the same age
     const resumed = history.messages.find((message) => message.kind === 'tool_use' && message.toolId === 'call_sub_again');
     assert.equal(first?.subagent?.status, 'stopped');
     assert.equal(resumed?.subagent?.status, 'completed');
+  });
+});
+
+test('session_part background launches keep a later notice from ending an earlier call', { concurrency: false }, async () => {
+  await withSubagentHome(async (homeDir) => {
+    seedSubagentSession(homeDir, {
+      status: 'completed',
+      busy: false,
+      background: true,
+      notice: 'completed',
+      noticeAt: 3000,
+      resumedAt: 2500,
+      sessionParts: true,
+    });
+    const history = await new OpenCodeSessionsProvider().fetchHistory('ses_parent');
+    const first = history.messages.find((message) => message.kind === 'tool_use' && message.toolId === 'call_sub');
+    const resumed = history.messages.find((message) => message.kind === 'tool_use' && message.toolId === 'call_sub_again');
+    assert.equal(first?.subagent?.status, 'stopped');
+    assert.equal(resumed?.subagent?.status, 'completed');
+    assert.deepEqual(resumed?.subagentTools?.map((entry) => entry.kind), ['text', 'tool']);
   });
 });
 
