@@ -1,9 +1,46 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { RefObject } from 'react';
 import type { VirtualizerHandle } from 'virtua';
 
 /** Viewport distance from the bottom that still counts as parked at the bottom. */
 const PIN_BOTTOM_THRESHOLD_PX = 60;
+
+/**
+ * Bottom clearance below the last row, mirroring the transcript wrapper's old
+ * Tailwind pb-3 / pb-12 (and sm:pb-4 / sm:pb-14) spacing. virtua measures the
+ * pane's content box, so clearance kept only in wrapper padding is invisible to
+ * `scrollToIndex(..., { align: 'end' })`; the same number has to reach both the
+ * wrapper padding and virtua's scroll offset.
+ */
+const BOTTOM_CLEARANCE_PX = 12;
+const BOTTOM_CLEARANCE_SM_PX = 16;
+const ACTIVITY_BOTTOM_CLEARANCE_PX = 48;
+const ACTIVITY_BOTTOM_CLEARANCE_SM_PX = 56;
+
+/** Tailwind's `sm` breakpoint, matching the responsive clearance values. */
+const SM_VIEWPORT_QUERY = '(min-width: 640px)';
+
+let smViewportQuery: MediaQueryList | null = null;
+
+function getSmViewportQuery(): MediaQueryList | null {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return null;
+  return (smViewportQuery ??= window.matchMedia(SM_VIEWPORT_QUERY));
+}
+
+function subscribeSmViewport(onChange: () => void): () => void {
+  const media = getSmViewportQuery();
+  if (!media) return () => {};
+  media.addEventListener('change', onChange);
+  return () => media.removeEventListener('change', onChange);
+}
+
+function getSmViewportSnapshot(): boolean {
+  return getSmViewportQuery()?.matches ?? false;
+}
+
+function useSmViewport(): boolean {
+  return useSyncExternalStore(subscribeSmViewport, getSmViewportSnapshot, () => false);
+}
 
 /**
  * How far ahead of the top edge older history starts loading, in viewports.
@@ -44,11 +81,15 @@ type UseTranscriptViewportOptions = {
    * above this hook's call site.
    */
   resetSignal: number;
+  /** Mirrors ChatComposer's floating activity/stop tab above the input. */
+  hasActivityIndicator: boolean;
 };
 
 export type TranscriptViewport = {
   scrollRef: RefObject<HTMLDivElement>;
   virtualizerRef: RefObject<VirtualizerHandle>;
+  /** Padding the transcript wrapper applies below the last row, in px. */
+  bottomClearance: number;
   /** Drives the scroll-to-bottom affordance; the only pin state that renders. */
   isUserScrolledUp: boolean;
   /** True for the commit that prepends older rows, so virtua shifts instead of appends. */
@@ -80,9 +121,14 @@ export function useTranscriptViewport({
   rowCount,
   onLoadOlder,
   resetSignal,
+  hasActivityIndicator,
 }: UseTranscriptViewportOptions): TranscriptViewport {
   const scrollRef = useRef<HTMLDivElement>(null);
   const virtualizerRef = useRef<VirtualizerHandle>(null);
+  const isSmViewport = useSmViewport();
+  const bottomClearance = hasActivityIndicator
+    ? (isSmViewport ? ACTIVITY_BOTTOM_CLEARANCE_SM_PX : ACTIVITY_BOTTOM_CLEARANCE_PX)
+    : (isSmViewport ? BOTTOM_CLEARANCE_SM_PX : BOTTOM_CLEARANCE_PX);
 
   // Pin state renders only when it flips, because it drives the
   // scroll-to-bottom button; the ref mirror is what scroll-time code reads.
@@ -133,8 +179,8 @@ export function useTranscriptViewport({
     setIsUserScrolledUp(false);
     const virtualizer = virtualizerRef.current;
     if (!virtualizer || rowCount === 0) return;
-    virtualizer.scrollToIndex(rowCount - 1, { align: 'end' });
-  }, [rowCount]);
+    virtualizer.scrollToIndex(rowCount - 1, { align: 'end', offset: bottomClearance });
+  }, [rowCount, bottomClearance]);
 
   const requestOlder = useCallback(() => {
     if (!isActiveRef.current || olderRequestInFlightRef.current) return;
@@ -158,7 +204,7 @@ export function useTranscriptViewport({
     const virtualizer = virtualizerRef.current;
     if (!virtualizer || !isActiveRef.current) return;
 
-    const distanceFromBottom = virtualizer.scrollSize - offset - virtualizer.viewportSize;
+    const distanceFromBottom = virtualizer.scrollSize + bottomClearance - offset - virtualizer.viewportSize;
     const now = performance.now();
     const userDriven = pointerDownInPaneRef.current
       || now - lastUserScrollInputAtRef.current <= USER_SCROLL_INTENT_MS;
@@ -174,7 +220,7 @@ export function useTranscriptViewport({
     if (offset < virtualizer.viewportSize * PREFETCH_VIEWPORTS) {
       requestOlder();
     }
-  }, [requestOlder]);
+  }, [requestOlder, bottomClearance]);
 
   // Record scroll input inside the pane. Listened on the document so a pane
   // that mounts after this hook (loading states) is still covered.
@@ -223,8 +269,8 @@ export function useTranscriptViewport({
     if (!isActive || rowCount === 0) return;
     if (!pendingInitialStickRef.current && !isPinnedRef.current) return;
     pendingInitialStickRef.current = false;
-    virtualizerRef.current?.scrollToIndex(rowCount - 1, { align: 'end' });
-  }, [tailSignal, rowCount, isActive]);
+    virtualizerRef.current?.scrollToIndex(rowCount - 1, { align: 'end', offset: bottomClearance });
+  }, [tailSignal, rowCount, isActive, bottomClearance]);
 
   // Disarm the prepend shift once the request has settled and its rows have
   // been rendered, so an append landing later is not mistaken for more history.
@@ -249,6 +295,7 @@ export function useTranscriptViewport({
   return {
     scrollRef,
     virtualizerRef,
+    bottomClearance,
     isUserScrolledUp,
     shiftOnPrepend,
     handleScroll,

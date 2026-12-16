@@ -56,6 +56,7 @@ function setup(overrides: ViewportOverrides & { onLoadOlder?: LoadOlder } = {}) 
       tailSignal: 0,
       rowCount: 50,
       resetSignal: 0,
+      hasActivityIndicator: false,
       ...overrides,
       ...props,
       onLoadOlder,
@@ -134,12 +135,12 @@ test('the scroll-to-bottom affordance tracks the pin state', () => {
   const { result, virtualizer, pane } = setup();
   assert.equal(result.current.isUserScrolledUp, false, 'a fresh transcript starts pinned');
 
-  // The user scrolls up: 10000 - 5000 - 800 = 4200px from the bottom.
+  // The user scrolls up: 10000 + 12 - 5000 - 800 = 4212px from the bottom.
   pane.dispatchEvent(new Event('touchmove', { bubbles: true }));
   act(() => result.current.handleScroll(5000));
   assert.equal(result.current.isUserScrolledUp, true);
 
-  // Within the 60px threshold of the bottom (10000 - 9160 - 800 = 40).
+  // Within the 60px threshold of the bottom (10000 + 12 - 9160 - 800 = 52).
   act(() => result.current.handleScroll(9160));
   assert.equal(result.current.isUserScrolledUp, false);
 
@@ -147,8 +148,8 @@ test('the scroll-to-bottom affordance tracks the pin state', () => {
   assert.equal(result.current.isUserScrolledUp, false);
   assert.deepEqual(
     virtualizer.scrollToIndexCalls.at(-1),
-    [49, { align: 'end' }],
-    'sticking addresses the last row by index, not a pixel offset',
+    [49, { align: 'end', offset: 12 }],
+    'sticking addresses the last row by index and clears the wrapper bottom padding',
   );
 });
 
@@ -164,9 +165,30 @@ test('a scroll the user did not make never releases the bottom pin', () => {
   rerender({ rowCount: 40, tailSignal: 1 });
   assert.deepEqual(
     virtualizer.scrollToIndexCalls.at(-1),
-    [39, { align: 'end' }],
+    [39, { align: 'end', offset: 12 }],
     'the rows that land after it are still followed',
   );
+});
+
+test('the activity tab clearance is fed to virtua and re-sticks while pinned', () => {
+  const { virtualizer, rerender, pane, result } = setup({ rowCount: 7 });
+
+  rerender({ hasActivityIndicator: true });
+  assert.deepEqual(
+    virtualizer.scrollToIndexCalls.at(-1),
+    [6, { align: 'end', offset: 48 }],
+    'the floating activity tab hides behind wrapper padding unless virtua scrolls past it',
+  );
+
+  rerender({ hasActivityIndicator: false });
+  assert.deepEqual(virtualizer.scrollToIndexCalls.at(-1), [6, { align: 'end', offset: 12 }]);
+
+  // A reader who scrolled up keeps their position when the indicator toggles.
+  pane.dispatchEvent(new Event('touchmove', { bubbles: true }));
+  act(() => result.current.handleScroll(5000));
+  const callsBeforeToggle = virtualizer.scrollToIndexCalls.length;
+  rerender({ hasActivityIndicator: true });
+  assert.equal(virtualizer.scrollToIndexCalls.length, callsBeforeToggle);
 });
 
 test('a scrollbar drag keeps attributing scrolls after its input window has expired', () => {

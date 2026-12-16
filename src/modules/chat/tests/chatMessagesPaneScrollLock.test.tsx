@@ -108,6 +108,7 @@ async function setup() {
       highlightedItemIndex={null}
       createDiff={() => []}
       onQuoteInReply={() => {}} onOpenQuoteSource={() => {}} selectedProject={project}
+      bottomClearance={0}
     />,
   );
   const pane = scrollRef.current!;

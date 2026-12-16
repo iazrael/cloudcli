@@ -124,6 +124,7 @@ function ChatInterface({
     createDiff,
     scrollRef,
     virtualizerRef,
+    bottomClearance,
     shiftOnPrepend,
     handleScroll,
     stickToBottom,
@@ -147,6 +148,7 @@ function ChatInterface({
     statusCheckSentAtRef,
     sessionStore,
     showThinking: Boolean(showThinking),
+    hasPendingPermissions: pendingPermissionRequests.length > 0,
   });
 
   const namedBackgroundTasks = useMemo(() => {
@@ -521,11 +523,6 @@ function ChatInterface({
     }
   }, [currentSessionId, provider, selectProviderEffort, selectedSession?.id]);
 
-  // Mirrors ChatComposer's own visibility check so the message pane can
-  // reserve enough bottom space to keep the floating status tab from
-  // overlapping the last message.
-  const hasActivityIndicator = Boolean(sessionActivity && pendingPermissionRequests.length === 0);
-
   // A schedule bound to the previous chat would fire into the conversation the
   // user just routed away from; until the route binds, the scheduled list hides.
   const boundScheduleSessionId = currentSessionId || selectedSession?.id || null;
@@ -730,7 +727,7 @@ function ChatInterface({
           transcriptItems={transcriptItems}
           highlightedItemIndex={highlightedItemIndex}
           isProcessing={isProcessing}
-          hasActivityIndicator={hasActivityIndicator}
+          bottomClearance={bottomClearance}
           chatMessages={chatMessages}
           selectedSession={selectedSession}
           provider={provider}
