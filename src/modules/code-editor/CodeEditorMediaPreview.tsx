@@ -1,8 +1,8 @@
 import { useTranslation } from 'react-i18next';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, Download } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
-import { copyTextToClipboard } from '@/shared/utils';
+import { copyTextToClipboard, saveOrShareBlob } from '@/shared/utils';
 import { useSignedMedia } from '@/shared/hooks/useSignedMedia';
 import { authenticatedFetch } from '@/shared/api';
 import type { CodeEditorFile, PreviewKind } from '@/shared/types';
@@ -37,6 +37,8 @@ type CodeEditorMediaPreviewProps = {
     close: string;
     copyPath: string;
     pathCopied: string;
+    download: string;
+    downloadFailed: string;
     zoomIn?: string;
     zoomOut?: string;
     resetZoom?: string;
@@ -108,6 +110,11 @@ export default function CodeEditorMediaPreview({
     if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
     copyResetTimerRef.current = setTimeout(() => setCopiedPath(null), 2000);
   };
+
+  // 音视频下载在途标记：防止重复点击，按钮置灰。
+  const [isDownloadingMedia, setIsDownloadingMedia] = useState(false);
+  // 音视频下载失败提示（预览体顶部一行）；再次点击下载时清除。
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   // 图片、音频、视频都走签名 URL 由浏览器直接加载字节（音视频因此能边下边播，
   // 进度条 seek 由服务端 Range/206 支撑）；PDF 仍 fetch 整文件 blob 做 magic-byte 校验。
@@ -209,6 +216,30 @@ export default function CodeEditorMediaPreview({
   const currentError = usesSignedUrl ? (signed.error || (!isExternal && !projectId) ? labels.error : null) : error;
   const currentLoading = usesSignedUrl ? !currentUrl && !currentError : loading;
 
+  // 下载音视频：按需续签票据后 fetch 整文件，交给 saveOrShareBlob——触屏（iOS PWA）
+  // 弹系统分享面板点"存储图像/存储视频"进相册，桌面走经典下载链接；与
+  // UnifiedImageViewer 的图片下载同构。票据 10 分钟短时效，预览放久了必须续签。
+  const handleDownloadMedia = async () => {
+    if (!currentUrl || isDownloadingMedia) return;
+    setIsDownloadingMedia(true);
+    setDownloadError(null);
+    try {
+      const freshUrl = await signed.ensureFresh();
+      if (!freshUrl) throw new Error('Signed media URL unavailable');
+      // Plain fetch: the ticket itself is the credential, don't attach the app auth header.
+      const response = await fetch(freshUrl, { referrerPolicy: 'no-referrer' });
+      if (!response.ok) throw new Error(`Request failed with status ${response.status}`);
+      await saveOrShareBlob(await response.blob(), file.name);
+    } catch (downloadFailure: unknown) {
+      // Dismissing the share sheet is a normal outcome, not a failure.
+      if (downloadFailure instanceof DOMException && downloadFailure.name === 'AbortError') return;
+      console.error('[Media] Download failed:', downloadFailure);
+      setDownloadError(labels.downloadFailed);
+    } finally {
+      setIsDownloadingMedia(false);
+    }
+  };
+
   // SVGs render safely inline via <img> (scripts don't execute there), but the
   // open-in-new-tab link is a top-level navigation. A blob URL inherits the
   // app's origin, so a user-controlled SVG with an embedded <script> would run
@@ -270,6 +301,11 @@ export default function CodeEditorMediaPreview({
 
   const previewBody = (
     <div className={`relative flex min-h-0 w-full flex-1 flex-col items-center justify-center bg-muted/30 ${kind === 'image' ? 'overflow-hidden p-0' : 'p-2'}`}>
+      {downloadError && (
+        <p role="alert" className="absolute inset-x-0 top-2 z-10 px-4 text-center text-sm text-red-500 dark:text-red-400">
+          {downloadError}
+        </p>
+      )}
       {currentLoading && (
         <div className="text-sm text-muted-foreground">{labels.loading}</div>
       )}
@@ -378,6 +414,18 @@ export default function CodeEditorMediaPreview({
           </button>
           <div className="mx-1 h-3.5 w-px bg-border/60" />
         </>
+      )}
+      {(kind === 'video' || kind === 'audio') && currentUrl && (
+        <button
+          type="button"
+          onClick={() => void handleDownloadMedia()}
+          disabled={isDownloadingMedia}
+          className="flex items-center justify-center rounded-md p-1.5 text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white disabled:cursor-wait disabled:opacity-40"
+          aria-label={labels.download}
+          title={labels.download}
+        >
+          <Download className="h-4 w-4" aria-hidden="true" />
+        </button>
       )}
       {canOpenInNewTab && currentUrl && (
         <a

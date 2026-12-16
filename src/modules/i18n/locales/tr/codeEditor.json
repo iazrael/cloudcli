@@ -43,6 +43,8 @@
     "loading": "Önizleme yükleniyor...",
     "error": "Bu dosya görüntülenemiyor.",
     "openInNewTab": "Yeni sekmede aç",
+    "download": "İndir",
+    "downloadFailed": "İndirme başarısız",
     "prevPage": "Önceki sayfa",
     "nextPage": "Sonraki sayfa"
   },

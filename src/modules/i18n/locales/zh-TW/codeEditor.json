@@ -36,7 +36,9 @@
   },
   "filePreview": {
     "prevPage": "上一頁",
-    "nextPage": "下一頁"
+    "nextPage": "下一頁",
+    "download": "下載",
+    "downloadFailed": "下載失敗"
   },
   "unsavedChanges": {
     "confirmClose": "您有未儲存的變更。關閉此檔案並放棄這些變更？",

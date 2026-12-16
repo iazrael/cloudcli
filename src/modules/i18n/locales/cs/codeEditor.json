@@ -41,6 +41,8 @@
     "loading": "Načítání náhledu...",
     "error": "Tento soubor nelze zobrazit.",
     "openInNewTab": "Otevřít na nové kartě",
+    "download": "Stáhnout",
+    "downloadFailed": "Stahování se nezdařilo",
     "prevPage": "Předchozí stránka",
     "nextPage": "Další stránka"
   }

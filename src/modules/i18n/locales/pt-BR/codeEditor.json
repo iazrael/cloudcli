@@ -40,6 +40,8 @@
     "loading": "Carregando visualização...",
     "error": "Não é possível exibir este arquivo.",
     "openInNewTab": "Abrir em nova aba",
+    "download": "Baixar",
+    "downloadFailed": "Falha no download",
     "prevPage": "Página anterior",
     "nextPage": "Próxima página"
   },

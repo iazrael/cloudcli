@@ -38,7 +38,9 @@
   },
   "filePreview": {
     "prevPage": "Page précédente",
-    "nextPage": "Page suivante"
+    "nextPage": "Page suivante",
+    "download": "Télécharger",
+    "downloadFailed": "Échec du téléchargement"
   },
   "unsavedChanges": {
     "confirmClose": "Vous avez des modifications non enregistrées. Fermer ce fichier et les abandonner ?",

@@ -38,7 +38,9 @@
   },
   "filePreview": {
     "prevPage": "Vorherige Seite",
-    "nextPage": "Nächste Seite"
+    "nextPage": "Nächste Seite",
+    "download": "Herunterladen",
+    "downloadFailed": "Download fehlgeschlagen"
   },
   "unsavedChanges": {
     "confirmClose": "Du hast ungespeicherte Änderungen. Diese Datei schließen und die Änderungen verwerfen?",

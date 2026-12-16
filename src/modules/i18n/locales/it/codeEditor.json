@@ -38,7 +38,9 @@
   },
   "filePreview": {
     "prevPage": "Pagina precedente",
-    "nextPage": "Pagina successiva"
+    "nextPage": "Pagina successiva",
+    "download": "Scarica",
+    "downloadFailed": "Download non riuscito"
   },
   "unsavedChanges": {
     "confirmClose": "Ci sono modifiche non salvate. Chiudere questo file e scartarle?",

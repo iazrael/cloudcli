@@ -40,6 +40,8 @@
     "loading": "Memuat pratinjau...",
     "error": "File ini tidak dapat ditampilkan.",
     "openInNewTab": "Buka di tab baru",
+    "download": "Unduh",
+    "downloadFailed": "Gagal mengunduh",
     "prevPage": "Halaman sebelumnya",
     "nextPage": "Halaman berikutnya"
   },

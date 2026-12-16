@@ -2,12 +2,14 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type * as sharedApi from '@/shared/api';
+import type * as sharedUtils from '@/shared/utils';
 import type { SignedMediaRequest } from '@/shared/types';
 import CodeEditorMediaPreview from '@/modules/code-editor/CodeEditorMediaPreview';
 
-const { requestSignedUrls } = vi.hoisted(() => ({ requestSignedUrls: vi.fn() }));
+const { requestSignedUrls, saveOrShareBlob } = vi.hoisted(() => ({ requestSignedUrls: vi.fn(), saveOrShareBlob: vi.fn() }));
 
 vi.mock('@/shared/api', async (original) => ({ ...await original<typeof sharedApi>(), requestSignedUrls }));
+vi.mock('@/shared/utils', async (original) => ({ ...await original<typeof sharedUtils>(), saveOrShareBlob }));
 beforeEach(() => {
   localStorage.setItem('auth-token', crypto.randomUUID());
   requestSignedUrls.mockReset().mockImplementation(async (files: SignedMediaRequest[]) => ({ ok: true, json: async () => ({ files: files.map(({ id }) => ({ id, url: '/api/media/signed?ticket=editor', expiresAt: Date.now() + 600_000 })) }) }));
@@ -15,7 +17,7 @@ beforeEach(() => {
 afterEach(() => { vi.clearAllMocks(); });
 
 // labels 自视频流式改造起含必填的复制文案；音视频路径行与复制反馈用例共用。
-const labels = { loading: 'loading', error: 'error', openInNewTab: 'open', fullscreen: 'full', exitFullscreen: 'exit', close: 'close', copyPath: '复制路径', pathCopied: '路径已复制' };
+const labels = { loading: 'loading', error: 'error', openInNewTab: 'open', fullscreen: 'full', exitFullscreen: 'exit', close: 'close', copyPath: '复制路径', pathCopied: '路径已复制', download: '下载', downloadFailed: '下载失败' };
 
 it('the image editor loads a signed URL instead of fetching image bytes as a Blob', async () => {
   const fetchMock = vi.spyOn(globalThis, 'fetch');
@@ -86,4 +88,27 @@ it('shows dimensions and copies the file path in the editor preview', async () =
   expect(screen.getByText('/repo/metadata.png')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '复制路径' }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith('/repo/metadata.png'));
+});
+
+it('downloads the video through saveOrShareBlob with its file name', async () => {
+  // mockResolvedValueOnce 用完即失效，不泄漏给其他用例的 fetch 断言。
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({ ok: true, blob: async () => new Blob(['film'], { type: 'video/mp4' }) } as Response);
+  render(<CodeEditorMediaPreview file={{ name: 'film.mp4', path: '/repo/film.mp4', projectId: 'editor-p' }}
+    kind="video" projectId="editor-p" isSidebar isFullscreen={false} onClose={() => {}} onToggleFullscreen={() => {}}
+    labels={labels} />);
+  await screen.findByText('/repo/film.mp4');
+  // 下载先续签票据再 fetch 整文件，字节交给 saveOrShareBlob（触屏分享面板 / 桌面下载链接）。
+  fireEvent.click(screen.getByRole('button', { name: '下载' }));
+  await waitFor(() => expect(saveOrShareBlob).toHaveBeenCalledWith(expect.any(Blob), 'film.mp4'));
+  expect(fetchMock).toHaveBeenCalledWith('/api/media/signed?ticket=editor', expect.objectContaining({ referrerPolicy: 'no-referrer' }));
+});
+
+it('shows the failure notice when the audio download request fails', async () => {
+  vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('network down'));
+  render(<CodeEditorMediaPreview file={{ name: 'bgm.wav', path: '/repo/bgm.wav', projectId: 'editor-p' }}
+    kind="audio" projectId="editor-p" isSidebar isFullscreen={false} onClose={() => {}} onToggleFullscreen={() => {}}
+    labels={labels} />);
+  await screen.findByText('/repo/bgm.wav');
+  fireEvent.click(screen.getByRole('button', { name: '下载' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('下载失败');
 });

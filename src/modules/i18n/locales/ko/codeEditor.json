@@ -40,6 +40,8 @@
     "loading": "미리보기 로딩 중...",
     "error": "이 파일을 표시할 수 없습니다.",
     "openInNewTab": "새 탭에서 열기",
+    "download": "다운로드",
+    "downloadFailed": "다운로드 실패",
     "prevPage": "이전 페이지",
     "nextPage": "다음 페이지"
   },
