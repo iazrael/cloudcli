@@ -467,7 +467,7 @@ test('resolveSilenceTimeoutMs defaults to 1 hour and respects environment overri
   }
 });
 
-test('requestProviderRuntimeHeaders bridges the start-plan provider with the trial JWT', async () => {
+test('requestProviderRuntimeHeaders no longer bridges the removed trial plan', async () => {
   const previous = process.env.ZCODE_STORAGE_DIR;
   const tempDir = await mkdtemp(path.join(os.tmpdir(), 'zcode-runtime-headers-'));
   process.env.ZCODE_STORAGE_DIR = tempDir;
@@ -487,9 +487,10 @@ test('requestProviderRuntimeHeaders bridges the start-plan provider with the tri
       method: 'interaction/requestProviderRuntimeHeaders',
       params: { providerId: 'account:bigmodel-start-plan' },
     });
-    // The decrypted plain token must reach the engine, never raw ciphertext.
+    // The trial-plan chain is removed: the request falls through unbridged
+    // even when a trial JWT is on disk.
     assert.deepEqual(answer, {
-      result: { headersApplied: true, requestAuth: { apiKey: 'jwt-header-token-123' } },
+      error: { code: -32601, message: 'Method not found: interaction/requestProviderRuntimeHeaders' },
     });
   } finally {
     if (previous === undefined) delete process.env.ZCODE_STORAGE_DIR;

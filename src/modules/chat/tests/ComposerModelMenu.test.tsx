@@ -24,9 +24,9 @@ describe('ComposerModelMenu', () => {
       group: 'BigModel (个人)',
     },
     {
-      value: 'account:bigmodel-start-plan/GLM-5.3-Flash',
-      label: 'GLM-5.3-Flash',
-      group: 'BigModel (体验)',
+      value: 'custom-provider/GLM-5.3-Air',
+      label: 'GLM-5.3-Air',
+      group: 'Custom',
     },
   ];
 
@@ -36,7 +36,7 @@ describe('ComposerModelMenu', () => {
         effort="default"
         effortOptions={[]}
         onSelectEffort={vi.fn()}
-        model="account:bigmodel-start-plan/GLM-5.3-Flash"
+        model="account:bigmodel-individual-coding-plan/GLM-5.3-Flash"
         modelOptions={modelOptions}
         onSelectModel={vi.fn()}
         modelsLoading={false}
@@ -47,7 +47,7 @@ describe('ComposerModelMenu', () => {
 
     const trigger = screen.getByRole('button');
     assert.equal(trigger.textContent?.trim(), 'GLM-5.3-Flash');
-    assert.equal(trigger.textContent?.includes('account:bigmodel-start-plan'), false);
+    assert.equal(trigger.textContent?.includes('account:bigmodel-individual-coding-plan'), false);
 
     // Even if options are still loading and model is just raw id string, it should not leak raw providerId
     rerender(
@@ -55,7 +55,7 @@ describe('ComposerModelMenu', () => {
         effort="default"
         effortOptions={[]}
         onSelectEffort={vi.fn()}
-        model="account:bigmodel-start-plan/GLM-5.3-Flash"
+        model="account:bigmodel-individual-coding-plan/GLM-5.3-Flash"
         modelOptions={[]}
         onSelectModel={vi.fn()}
         modelsLoading={true}
@@ -73,7 +73,7 @@ describe('ComposerModelMenu', () => {
         effort="default"
         effortOptions={[]}
         onSelectEffort={vi.fn()}
-        model="account:bigmodel-start-plan/GLM-5.3-Flash"
+        model="GLM-5.3-Flash"
         modelOptions={modelOptions}
         onSelectModel={onSelectModel}
         modelsLoading={false}
@@ -86,7 +86,7 @@ describe('ComposerModelMenu', () => {
     fireEvent.click(screen.getByRole('button'));
 
     // The sub-item collapsible parent shows modelLabel and group
-    const modelRow = screen.getByText('GLM-5.3-Flash · BigModel (体验)');
+    const modelRow = screen.getByText('GLM-5.3-Flash · BigModel (个人)');
     assert.ok(modelRow);
 
     // Expand model section
@@ -94,19 +94,19 @@ describe('ComposerModelMenu', () => {
 
     // Check headings
     assert.ok(screen.getByText('BigModel (个人)'));
-    assert.ok(screen.getByText('BigModel (体验)'));
+    assert.ok(screen.getByText('Custom'));
 
     // Check all 3 model options are rendered
     const items = screen.getAllByText('GLM-5.3-Flash');
     assert.ok(items.length >= 2); // In menu and button
 
-    // Click the start-plan option
-    const startPlanItem = screen.getByRole('menuitemradio', {
+    // Click the active option
+    const activeItem = screen.getByRole('menuitemradio', {
       name: /GLM-5.3-Flash/i,
       checked: true,
     });
-    assert.ok(startPlanItem);
-    fireEvent.click(startPlanItem);
-    expect(onSelectModel).toHaveBeenCalledWith('account:bigmodel-start-plan/GLM-5.3-Flash');
+    assert.ok(activeItem);
+    fireEvent.click(activeItem);
+    expect(onSelectModel).toHaveBeenCalledWith('GLM-5.3-Flash');
   });
 });

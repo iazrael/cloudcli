@@ -784,7 +784,13 @@ export function readDecryptedZCodeIndividualPlanApiKey(
   }, storageDir, env);
 }
 
-/** Used by trial-plan model discovery, send auth, and account activation. */
+/**
+ * Decrypts the standalone `zcodejwttoken` entry. The trial-plan model chain
+ * that used to consume it is removed; the quota context reads this entry
+ * through its own path, so this helper now only serves the quota tests' decryption
+ * coverage. Delete alongside that usage if the trial credentials stop being
+ * recognized entirely.
+ */
 export function readDecryptedZCodeJwtToken(
   storageDir = getZCodeStorageDir(),
   env: NodeJS.ProcessEnv = process.env,

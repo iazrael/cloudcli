@@ -92,7 +92,7 @@ test('ZCodeProtocolClient sends provider/updateAccountConfig before first busine
   const fakePayload = {
     revision: '1',
     basedOnZCodeBuiltinRevision: 'zcode-builtin:30:abc',
-    providers: { 'account:bigmodel-start-plan': { access: { type: 'zhipu-account', entitled: true } } },
+    providers: { 'account:bigmodel-individual-coding-plan': { access: { type: 'zhipu-account', entitled: true } } },
   };
 
   const client = new ZCodeProtocolClient(
@@ -143,7 +143,7 @@ test('ZCodeProtocolClient re-syncs after process crash and restart', async () =>
   const fakePayload = {
     revision: '1',
     basedOnZCodeBuiltinRevision: 'zcode-builtin:30:abc',
-    providers: { 'account:bigmodel-start-plan': { access: { type: 'zhipu-account', entitled: true } } },
+    providers: { 'account:bigmodel-individual-coding-plan': { access: { type: 'zhipu-account', entitled: true } } },
   };
 
   const client = new ZCodeProtocolClient(

@@ -336,7 +336,7 @@ test('readZCodeSessionModelInfoFromDb returns model and variant from latest mess
   });
 });
 
-test('getSupportedModels appends the pinned trial Flash option when a trial JWT exists', async () => {
+test('getSupportedModels no longer appends a trial option even when a trial JWT exists', async () => {
   await withZCodeStorage(async (storageDir) => {
     const cliDir = path.join(storageDir, 'cli');
     const v2Dir = path.join(storageDir, 'v2');
@@ -368,19 +368,10 @@ test('getSupportedModels appends the pinned trial Flash option when a trial JWT 
     const models = new ZCodeProviderModels();
     const definition = await models.getSupportedModels();
 
-    // The trial plan appends exactly one pinned option keyed by its
-    // account-scoped id; personal options stay bare and ungrouped.
+    // The trial-plan chain is removed: no pinned option, bare personal ids only.
     assert.deepEqual(
       definition.OPTIONS.map((opt) => opt.value),
-      ['GLM-5.3', 'GLM-5.3-Flash', 'account:bigmodel-start-plan/GLM-5.3-Flash']
-    );
-    const trial = definition.OPTIONS[2];
-    assert.equal(trial.label, 'GLM-5.3-Flash（体验）');
-    assert.equal(trial.group, undefined);
-    assert.equal(trial.effort?.default, 'max');
-    assert.deepEqual(
-      trial.effort?.values.map((value) => value.value),
-      ['low', 'high', 'max']
+      ['GLM-5.3', 'GLM-5.3-Flash']
     );
     assert.equal(definition.DEFAULT, 'GLM-5.3-Flash');
   });
@@ -415,33 +406,6 @@ test('getSupportedModels falls back to the builtin catalog when only the legacy 
       definition.OPTIONS.map((opt) => opt.value),
       ['GLM-5.3', 'GLM-5.3-Flash']
     );
-  });
-});
-
-test('buildZCodeSendModelParams sends start-plan refs on the trial plan with its JWT', async () => {
-  await withZCodeStorage(async (storageDir) => {
-    const v2Dir = path.join(storageDir, 'v2');
-    await mkdir(v2Dir, { recursive: true });
-    const encryptedToken = encryptZCodeCredentialValue('trial-jwt-token');
-    assert.match(encryptedToken, /^enc:v1:/);
-    await writeFile(
-      path.join(v2Dir, 'credentials.json'),
-      JSON.stringify({ zcodejwttoken: encryptedToken }),
-      'utf8'
-    );
-
-    const params = buildZCodeSendModelParams('account:bigmodel-start-plan/GLM-5.3-Flash', 'high');
-    assert.ok(params);
-    assert.deepEqual(params.modelSelection, {
-      providerId: 'account:bigmodel-start-plan',
-      modelId: 'GLM-5.3-Flash',
-      options: { reasoningLevel: 'high' },
-    });
-    // The decrypted plain token must be passed, never raw ciphertext.
-    assert.deepEqual(params.modelExecution, {
-      selectionScope: 'execution',
-      requestAuth: { apiKey: 'trial-jwt-token' },
-    });
   });
 });
 
@@ -517,10 +481,6 @@ test('account plan selection fails when its credential is missing', async () => 
   await withZCodeStorage(async () => {
     assert.throws(() => buildZCodeSendModelParams('account:bigmodel-individual-coding-plan/GLM-5.3-Flash'),
       /individual.*credential/i);
-    // The trial selection needs its own trial JWT; it never falls back to the
-    // individual key or the engine default.
-    assert.throws(() => buildZCodeSendModelParams('account:bigmodel-start-plan/GLM-5.3-Flash'),
-      /start.*credential/i);
   });
 });
 
@@ -551,7 +511,7 @@ test('a same-name custom model keeps its provider when an individual-plan key ex
   });
 });
 
-test('readZCodeSessionModelInfoFromDb re-scopes start-plan sessions for picker highlighting', async () => {
+test('readZCodeSessionModelInfoFromDb reports bare ids regardless of the stored providerID', async () => {
   await withZCodeStorage(async (storageDir) => {
     const dbDir = path.join(storageDir, 'cli', 'db');
     await mkdir(dbDir, { recursive: true });
@@ -571,7 +531,9 @@ test('readZCodeSessionModelInfoFromDb re-scopes start-plan sessions for picker h
       const insert = db.prepare(
         'INSERT INTO message (id, session_id, time_created, time_updated, data, sequence) VALUES (?, ?, ?, ?, ?, ?)'
       );
-      // Real engine writes providerID and modelID (uppercase ID)
+      // Real engine writes providerID and modelID (uppercase ID). A legacy
+      // session may still carry the removed trial-plan scope; the readback
+      // reports the bare id either way.
       insert.run('m_start', 'sess_start_plan', 2000, 2000, JSON.stringify({
         role: 'user',
         model: {
@@ -593,10 +555,8 @@ test('readZCodeSessionModelInfoFromDb re-scopes start-plan sessions for picker h
     }
 
     const { readZCodeSessionModelInfoFromDb } = await import('@/modules/providers/list/zcode/zcode-models.provider.js');
-    // The trial option is the only picker entry keyed by its scoped id, so
-    // the start-plan readback re-attaches the scope for exact matching.
     assert.deepEqual(readZCodeSessionModelInfoFromDb('sess_start_plan'), {
-      modelId: 'account:bigmodel-start-plan/GLM-5.3-Flash',
+      modelId: 'GLM-5.3-Flash',
       variant: 'max',
     });
     // Individual-plan sessions report bare ids that match the personal options.
@@ -1084,41 +1044,5 @@ test('runtime-catalog plan ids route to the individual provider', async () => {
     });
     // Outside the catalog a bare id keeps the legacy default routing.
     assert.equal(resolveZCodeModelRef('GLM-4.7').providerId, 'builtin:bigmodel-coding-plan');
-  });
-});
-
-test('getSupportedModels pins the trial option to the start-plan catalog head', async () => {
-  await withZCodeStorage(async (storageDir) => {
-    await withRuntimeBuiltinCache(storageDir, {
-      revision: 48,
-      providerRules: [
-        INDIVIDUAL_PLAN_RULE,
-        {
-          providerId: 'account:bigmodel-start-plan',
-          providerName: 'BigModel Start Plan',
-          config: { builtinModelIds: ['GLM-5.4', 'GLM-5.3-Flash', 'GLM-5.2', 'GLM-5-Turbo'] },
-        },
-      ],
-      modelRules: GLM_RUNTIME_MODEL_RULES,
-    });
-    await mkdir(path.join(storageDir, 'v2'), { recursive: true });
-    await writeFile(path.join(storageDir, 'v2', 'credentials.json'), JSON.stringify({
-      zcodejwttoken: encryptZCodeCredentialValue('trial-jwt-token'),
-    }), 'utf8');
-
-    const definition = await new ZCodeProviderModels().getSupportedModels();
-
-    // The trial option follows the catalog head (GLM-5.4 during a promo
-    // rotation), keyed by its account-scoped id; personal options stay bare.
-    const trial = definition.OPTIONS.at(-1);
-    assert.equal(trial?.value, 'account:bigmodel-start-plan/GLM-5.4');
-    assert.equal(trial?.label, 'GLM-5.4（体验）');
-    assert.deepEqual(trial?.effort?.values.map((entry) => entry.value), ['low', 'high', 'max']);
-    // Personal entries and the anchored default are untouched by the pin.
-    assert.deepEqual(
-      definition.OPTIONS.slice(0, -1).map((option) => option.value),
-      ['GLM-5.4', 'GLM-5.3', 'GLM-5.3-Flash'],
-    );
-    assert.equal(definition.DEFAULT, 'GLM-5.3-Flash');
   });
 });

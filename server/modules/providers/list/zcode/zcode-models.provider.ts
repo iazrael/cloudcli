@@ -18,27 +18,18 @@ import {
   readTrimmedStringRecord,
 } from '@/shared/utils.js';
 
-import { readZCodeIndividualPlanAuthContext, readDecryptedZCodeJwtToken } from './zcode-credentials.js';
+import { readZCodeIndividualPlanAuthContext } from './zcode-credentials.js';
 import { getZCodeDatabasePath, getZCodeStorageDir } from './zcode-data-root.js';
 import {
   readZCodeIndividualPlanModelIds,
   readZCodeModelContextWindow,
   readZCodeModelReasoningValues,
-  readZCodeStartPlanModelIds,
   readZCodeTemplateModelDefaults,
   resolveZCodeProviderApiType,
 } from './zcode-provider-config.js';
 
-/**
- * Account id of the BigModel trial plan (体验套餐). The picker keys its pinned
- * option by it, the send resolver routes it to the trial quota, and the
- * runtime header bridge answers it with the trial JWT.
- */
-export const ZCODE_START_PLAN_PROVIDER_ID = 'account:bigmodel-start-plan';
 /** Used by the send model resolver and runtime header bridge to keep account identity consistent. */
 export const ZCODE_INDIVIDUAL_PLAN_PROVIDER_ID = 'account:bigmodel-individual-coding-plan';
-/** Trial-plan entry for installs whose builtin config carries no start-plan rule to follow. */
-const ZCODE_START_PLAN_FALLBACK_MODEL_ID = 'GLM-5.3-Flash';
 /** Plan catalog fallback for installs without a readable builtin config. */
 const ZCODE_PERSONAL_MODELS_FALLBACK = new Set(['GLM-5.3', 'GLM-5.3-Flash']);
 
@@ -52,50 +43,6 @@ const ZCODE_PERSONAL_MODELS_FALLBACK = new Set(['GLM-5.3', 'GLM-5.3-Flash']);
  */
 function getPersonalPlanModelIds(): Set<string> {
   return readZCodeIndividualPlanModelIds() ?? ZCODE_PERSONAL_MODELS_FALLBACK;
-}
-
-/**
- * Trial-plan model id: the builtin config's first start-plan catalog entry —
- * the App's display order puts the headline model there — falling back to
- * Flash when the catalog is unreadable.
- */
-function getStartPlanModelId(): string {
-  return readZCodeStartPlanModelIds()?.[0] ?? ZCODE_START_PLAN_FALLBACK_MODEL_ID;
-}
-
-/**
- * Appends the pinned trial-plan option when the account holds a trial JWT.
- * The pinned model follows the builtin config's start-plan catalog head, so
- * promo rotations (the weekend GLM-5.4 build …) land without a cloudcli
- * release. The plan's billing API still cannot be turned into a usable model
- * catalog, so the option stays a single ungrouped entry and the menu keeps
- * claude's flat shape.
- */
-function appendStartPlanModelIfEligible(options: ProviderModelOption[]): ProviderModelOption[] {
-  if (!readDecryptedZCodeJwtToken()) {
-    return options;
-  }
-  const modelId = getStartPlanModelId();
-  const value = `${ZCODE_START_PLAN_PROVIDER_ID}/${modelId}`;
-  if (options.some((opt) => opt.value === value)) {
-    return options;
-  }
-  return [
-    ...options,
-    {
-      value,
-      label: `${modelId}（体验）`,
-      description: 'ZCode 体验套餐专享模型',
-      effort: {
-        default: 'max',
-        values: [
-          { value: 'low', description: EFFORT_DESCRIPTIONS.low },
-          { value: 'high', description: EFFORT_DESCRIPTIONS.high },
-          { value: 'max', description: EFFORT_DESCRIPTIONS.max },
-        ],
-      },
-    },
-  ];
 }
 
 export const ZCODE_BUILTIN_MODELS: ProviderModelsDefinition = {
@@ -515,12 +462,10 @@ const readZCodeModelConfig = async (): Promise<ProviderModelsDefinition> => {
 
   // Model keys stay bare (`GLM-5.3`) so the picker reads like claude's and
   // antigravity's; the account scoping is applied at send resolution instead.
-  // The trial plan is the one exception: its pinned option carries the scoped
-  // id because the bare Flash id already belongs to the personal plan.
   // The default model stays anchored to the Flash entry so a catalog reorder
   // cannot drift it (the ZCode App's own default for the personal plan).
   return {
-    OPTIONS: appendStartPlanModelIfEligible(modelOptions),
+    OPTIONS: modelOptions,
     DEFAULT: modelOptions.some((option) => option.value === 'GLM-5.3-Flash')
       ? 'GLM-5.3-Flash'
       : modelOptions[0]?.value ?? ZCODE_BUILTIN_MODELS.DEFAULT,
@@ -566,22 +511,11 @@ export function readZCodeSessionModelInfoFromDb(providerSessionId: string): { mo
       return null;
     }
 
-    // Only the trial option is keyed by its account-scoped id in the picker,
-    // so its readback re-attaches the scope for exact matching; individual-plan
-    // sessions report bare ids that match the personal options directly.
-    const providerId = readOptionalString(messageData?.providerID)
-      || readOptionalString(messageData?.providerId)
-      || readOptionalString(modelRecord?.providerID)
-      || readOptionalString(modelRecord?.providerId);
-    const modelId = providerId === ZCODE_START_PLAN_PROVIDER_ID
-      ? `${ZCODE_START_PLAN_PROVIDER_ID}/${rawModelId}`
-      : rawModelId;
-
     const variant = readOptionalString(messageData?.variant)
       || readOptionalString(modelRecord?.variant);
 
     return {
-      modelId,
+      modelId: rawModelId,
       variant: variant || undefined,
     };
   } catch {
@@ -675,9 +609,9 @@ export function resolveZCodeModelRef(
     };
   }
 
-  if (requestedProviderId === ZCODE_START_PLAN_PROVIDER_ID || requestedProviderId === ZCODE_INDIVIDUAL_PLAN_PROVIDER_ID) {
-    // Explicit account-plan selections route to their own quota: the trial
-    // plan keeps its pinned option and the individual plan its personal quota.
+  if (requestedProviderId === ZCODE_INDIVIDUAL_PLAN_PROVIDER_ID) {
+    // Explicit account-plan selections route to their own quota: the
+    // individual plan keeps its personal quota.
     return {
       providerId: requestedProviderId,
       modelId: requestedModelId,
@@ -785,16 +719,12 @@ export function buildZCodeSendModelParams(
 } | null {
   const explicitSelection = resolveZCodeModelRef(modelKey, reasoningLevel);
 
-  if (explicitSelection.providerId === ZCODE_START_PLAN_PROVIDER_ID
-      || explicitSelection.providerId === ZCODE_INDIVIDUAL_PLAN_PROVIDER_ID) {
-    const individual = explicitSelection.providerId === ZCODE_INDIVIDUAL_PLAN_PROVIDER_ID
-      ? readZCodeIndividualPlanAuthContext() : null;
+  if (explicitSelection.providerId === ZCODE_INDIVIDUAL_PLAN_PROVIDER_ID) {
+    const individual = readZCodeIndividualPlanAuthContext();
     if (individual?.kind === 'unavailable') throw new Error(individual.error);
-    const apiKey = explicitSelection.providerId === ZCODE_START_PLAN_PROVIDER_ID
-      ? readDecryptedZCodeJwtToken() : individual?.kind === 'legacy' ? individual.apiKey : null;
+    const apiKey = individual?.kind === 'legacy' ? individual.apiKey : null;
     if (!apiKey && individual?.kind !== 'project') {
-      const plan = explicitSelection.providerId === ZCODE_START_PLAN_PROVIDER_ID ? 'start' : 'individual';
-      throw new Error(`ZCode ${plan} plan credential is missing or ambiguous`);
+      throw new Error('ZCode individual plan credential is missing or ambiguous');
     }
     const selectedReasoningLevel = explicitSelection.options?.reasoningLevel ?? 'max';
     return {

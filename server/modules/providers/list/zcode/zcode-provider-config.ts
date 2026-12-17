@@ -21,7 +21,7 @@ import * as path from 'node:path';
 import { readObjectRecord, readOptionalString, readTrimmedStringRecord } from '@/shared/utils.js';
 import type { AnyRecord } from '@/shared/types.js';
 
-import { readZCodeIndividualPlanAuthContext, readDecryptedZCodeJwtToken } from './zcode-credentials.js';
+import { readZCodeIndividualPlanAuthContext } from './zcode-credentials.js';
 import { getZCodeStorageDir } from './zcode-data-root.js';
 import { tryResolveEnginePath } from './zcode-engine-path.js';
 
@@ -502,24 +502,6 @@ export function readZCodeIndividualPlanModelIds(): Set<string> | null {
 }
 
 /**
- * The start plan's (体验套餐) granted models: same builtin-config source as
- * the individual plan — `builtinModelIds` of the `account:bigmodel-start-plan`
- * rule, kept in the catalog's display order (headline model first). Null when
- * the builtin file or its provider rules are unavailable; callers keep their
- * pinned fallback rather than hiding the plan.
- *
- * Consumers: `appendStartPlanModelIfEligible` in zcode-models.provider.ts and
- * `buildZCodeAccountSyncPayload` below.
- */
-export function readZCodeStartPlanModelIds(): string[] | null {
-  const ids = readZCodeBuiltinTemplateState()
-    ?.planModelIds
-    ?.get('account:bigmodel-start-plan');
-  if (!ids || ids.length === 0) return null;
-  return ids;
-}
-
-/**
  * Effective reasoningLevel values for a model id: the values of the LAST
  * builtin `modelRules` row whose pattern matches it (the engine ships the
  * `.*` catch-all first, matching anchored and case-insensitively). Rows
@@ -587,44 +569,34 @@ export function resolveZCodeBuiltinRevision(builtinConfigPath: string): string |
  * plans.
  *
  * In app-server mode, the engine starts fail-closed by marking all account
- * providers as `entitled: false`. A trial JWT entitles the start-plan (体验)
- * provider and usable personal-project credentials (or a legacy API key) entitle the individual provider in
- * the engine's executable registry view.
+ * providers as `entitled: false`. Usable personal-project credentials (or a
+ * legacy API key) entitle the individual provider in the engine's executable
+ * registry view. The trial plan (体验套餐) is no longer entitled — its model
+ * chain was removed from cloudcli.
  *
  * The engine's registry takes an account provider's model list from
- * `builtinModelIds` in this payload. The start plan carries the builtin
- * config's own start-plan catalog — the same list the picker pins — falling
- * back to the pair the ZCode App sent for this account (captured from its
- * log) when the catalog is unreadable. The field overlays — and so replaces —
- * the static builtin list, and without it a selection absent from the static
- * list is rerouted to the engine's default model. The individual plan's
- * catalog already matches the picker, so it stays access-only.
+ * `builtinModelIds` in this payload. The individual plan's catalog already
+ * matches the picker, so it stays access-only.
  *
- * Returns null when neither credential is stored or the built-in config is unavailable.
+ * Returns null when no individual credential is stored or the built-in config
+ * is unavailable.
  */
 export function buildZCodeAccountSyncPayload(builtinConfigPath: string): Record<string, unknown> | null {
-  const jwtToken = readDecryptedZCodeJwtToken();
   const individual = readZCodeIndividualPlanAuthContext();
   const hasIndividualCredential = individual && individual.kind !== 'unavailable';
-  if (!jwtToken && !hasIndividualCredential) return null;
+  if (!hasIndividualCredential) return null;
 
   const basedOnZCodeBuiltinRevision = resolveZCodeBuiltinRevision(builtinConfigPath);
   if (!basedOnZCodeBuiltinRevision) return null;
 
-  // Literal ids on purpose: zcode-models.provider.ts imports this module, so
+  // Literal id on purpose: zcode-models.provider.ts imports this module, so
   // importing its constants back would form a cycle.
-  const entitledProviderIds = [
-    ...(jwtToken ? ['account:bigmodel-start-plan'] : []),
-    ...(hasIndividualCredential ? ['account:bigmodel-individual-coding-plan'] : []),
-  ];
+  const entitledProviderIds = ['account:bigmodel-individual-coding-plan'];
   return {
     revision: '1',
     basedOnZCodeBuiltinRevision,
     providers: Object.fromEntries(entitledProviderIds.map((providerId) => [providerId, {
       access: { type: 'zhipu-account', entitled: true },
-      ...(providerId === 'account:bigmodel-start-plan'
-        ? { builtinModelIds: readZCodeStartPlanModelIds() ?? ['GLM-5.3-Flash', 'GLM-5.3'] }
-        : {}),
     }])),
     states: Object.fromEntries(entitledProviderIds.map((providerId) => [providerId, {
       availability: 'available', entitled: true, current: true,

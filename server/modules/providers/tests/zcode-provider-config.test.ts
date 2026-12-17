@@ -202,7 +202,7 @@ test('resolveZCodeBuiltinRevision returns null for missing or invalid config', a
   }
 });
 
-test('buildZCodeAccountSyncPayload entitles both account plans from their credentials', async () => {
+test('buildZCodeAccountSyncPayload ignores the trial JWT and entitles only the individual plan', async () => {
   await withEngineLayout(path.join('provider', 'zcode-builtin.json'), async (_enginePath, configPath) => {
     assert.ok(configPath);
     await writeFile(configPath, JSON.stringify({ revision: 30 }), 'utf8');
@@ -212,7 +212,7 @@ test('buildZCodeAccountSyncPayload entitles both account plans from their creden
     process.env.ZCODE_STORAGE_DIR = storageDir;
     const v2Dir = path.join(storageDir, 'v2');
     await mkdir(v2Dir, { recursive: true });
-    // Both credentials present: each account plan gets its own entitlement.
+    // Both credentials present: the removed trial plan stays unentitled.
     await writeFile(path.join(v2Dir, 'credentials.json'), JSON.stringify({
       zcodejwttoken: 'test-jwt-token',
       'account-provider:coding-plan:account:bigmodel-individual-coding-plan:account:123:api-key': 'individual-key',
@@ -224,16 +224,6 @@ test('buildZCodeAccountSyncPayload entitles both account plans from their creden
       assert.equal(payload.revision, '1');
       assert.ok((payload.basedOnZCodeBuiltinRevision as string).startsWith('zcode-builtin:30:'));
       assert.deepEqual(payload.providers, {
-        'account:bigmodel-start-plan': {
-          access: {
-            type: 'zhipu-account',
-            entitled: true,
-          },
-          // The ZCode App sends this same pair for the trial plan; without it
-          // the engine's registry misses GLM-5.3 (absent from the static
-          // builtin list) and silently falls back to the default model.
-          builtinModelIds: ['GLM-5.3-Flash', 'GLM-5.3'],
-        },
         'account:bigmodel-individual-coding-plan': {
           access: {
             type: 'zhipu-account',
@@ -242,11 +232,6 @@ test('buildZCodeAccountSyncPayload entitles both account plans from their creden
         },
       });
       assert.deepEqual(payload.states, {
-        'account:bigmodel-start-plan': {
-          availability: 'available',
-          entitled: true,
-          current: true,
-        },
         'account:bigmodel-individual-coding-plan': {
           availability: 'available',
           entitled: true,
@@ -260,7 +245,7 @@ test('buildZCodeAccountSyncPayload entitles both account plans from their creden
   });
 });
 
-test('buildZCodeAccountSyncPayload entitles only the start plan when only the trial JWT exists', async () => {
+test('buildZCodeAccountSyncPayload returns null when only a trial JWT exists', async () => {
   await withEngineLayout(path.join('provider', 'zcode-builtin.json'), async (_enginePath, configPath) => {
     assert.ok(configPath);
     await writeFile(configPath, JSON.stringify({ revision: 30 }), 'utf8');
@@ -273,67 +258,7 @@ test('buildZCodeAccountSyncPayload entitles only the start plan when only the tr
     await writeFile(path.join(v2Dir, 'credentials.json'), JSON.stringify({ zcodejwttoken: 'test-jwt-token' }), 'utf8');
 
     try {
-      const payload = buildZCodeAccountSyncPayload(configPath);
-      assert.ok(payload);
-      assert.deepEqual(payload.providers, {
-        'account:bigmodel-start-plan': {
-          access: {
-            type: 'zhipu-account',
-            entitled: true,
-          },
-          builtinModelIds: ['GLM-5.3-Flash', 'GLM-5.3'],
-        },
-      });
-      assert.deepEqual(payload.states, {
-        'account:bigmodel-start-plan': {
-          availability: 'available',
-          entitled: true,
-          current: true,
-        },
-      });
-    } finally {
-      if (previousStorage === undefined) delete process.env.ZCODE_STORAGE_DIR;
-      else process.env.ZCODE_STORAGE_DIR = previousStorage;
-    }
-  });
-});
-
-test('buildZCodeAccountSyncPayload follows the builtin start-plan catalog when readable', async () => {
-  await withEngineLayout(path.join('provider', 'zcode-builtin.json'), async (_enginePath, configPath) => {
-    assert.ok(configPath);
-    await writeFile(configPath, JSON.stringify({
-      revision: 48,
-      config: {
-        modelConfigRules: { modelRules: [] },
-        providerConfigRules: { providerRules: [{
-          providerId: 'account:bigmodel-start-plan',
-          providerName: 'BigModel Start Plan',
-          config: { builtinModelIds: ['GLM-5.4', 'GLM-5.3-Flash', 'GLM-5.2', 'GLM-5-Turbo'] },
-        }] },
-      },
-    }), 'utf8');
-
-    const previousStorage = process.env.ZCODE_STORAGE_DIR;
-    const storageDir = await mkdtemp(path.join(os.tmpdir(), 'zcode-payload-catalog-'));
-    process.env.ZCODE_STORAGE_DIR = storageDir;
-    const v2Dir = path.join(storageDir, 'v2');
-    await mkdir(v2Dir, { recursive: true });
-    await writeFile(path.join(v2Dir, 'credentials.json'), JSON.stringify({ zcodejwttoken: 'test-jwt-token' }), 'utf8');
-
-    try {
-      const payload = buildZCodeAccountSyncPayload(configPath);
-      assert.ok(payload);
-      // The engine registry list mirrors the builtin config's start-plan
-      // catalog instead of the pinned fallback pair, so catalog rotations
-      // (the weekend GLM-5.4 build) reach the engine without a cloudcli
-      // release.
-      assert.deepEqual(
-        (payload.providers as Record<string, unknown>)['account:bigmodel-start-plan'],
-        {
-          access: { type: 'zhipu-account', entitled: true },
-          builtinModelIds: ['GLM-5.4', 'GLM-5.3-Flash', 'GLM-5.2', 'GLM-5-Turbo'],
-        },
-      );
+      assert.equal(buildZCodeAccountSyncPayload(configPath), null);
     } finally {
       if (previousStorage === undefined) delete process.env.ZCODE_STORAGE_DIR;
       else process.env.ZCODE_STORAGE_DIR = previousStorage;
