@@ -9,6 +9,7 @@ import { ICON_SIZE_CLASS, getFileIconData } from '@/modules/file-tree/utils/file
 import { useFileTreeOperations } from '@/modules/file-tree/hooks/useFileTreeOperations';
 import { useFileTreeSearch } from '@/modules/file-tree/hooks/useFileTreeSearch';
 import { useFileTreeViewMode } from '@/modules/file-tree/hooks/useFileTreeViewMode';
+import { useShowHiddenPreference } from '@/modules/file-tree/hooks/useShowHiddenPreference';
 import { useFileTreeUpload } from '@/modules/file-tree/hooks/useFileTreeUpload';
 import { useLazyFileTree } from '@/modules/file-tree/hooks/useLazyFileTree';
 import type { DirectoryRevealRequest, FileTreeImageSelection, FileTreeNode,Project } from '@/shared/types';
@@ -57,8 +58,8 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
     }
   }, [toast]);
 
-  // 显示隐藏/忽略文件是会话内临时开关：不持久化，刷新页面即回到默认隐藏。
-  const [showHidden, setShowHidden] = useState(false);
+  // 显示隐藏/忽略文件开关按项目记住在浏览器本地，切换项目恢复该项目上次的选择。
+  const { showHidden, setShowHidden } = useShowHiddenPreference(selectedProject);
   const {
     items,
     loading,
@@ -286,7 +287,7 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
         viewMode={viewMode}
         onViewModeChange={changeViewMode}
         showHidden={showHidden}
-        onToggleShowHidden={() => setShowHidden((previous) => !previous)}
+        onToggleShowHidden={() => setShowHidden(!showHidden)}
         searchQuery={search.searchQuery}
         onSearchQueryChange={setSearchQuery}
         onUploadFiles={upload.handleFileSelect}

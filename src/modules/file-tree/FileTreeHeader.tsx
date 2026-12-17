@@ -11,8 +11,8 @@ import type { FileTreeViewMode } from '@/shared/types';
 type FileTreeHeaderProps = {
   viewMode: FileTreeViewMode;
   onViewModeChange: (mode: FileTreeViewMode) => void;
-  // Session-only toggle: when on, the server also returns gitignored and
-  // fallback-ignored entries (VCS metadata stays hidden).
+  // Per-project remembered toggle: when on, the server also returns gitignored
+  // and fallback-ignored entries (VCS metadata stays hidden).
   showHidden?: boolean;
   onToggleShowHidden?: () => void;
   searchQuery: string;

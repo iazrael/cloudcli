@@ -319,10 +319,17 @@ export function useLazyFileTree(selectedProject: Project | null, showHidden = fa
   // re-read: open folders re-read right away, and refresh marks the collapsed
   // ones stale so they re-read the same way when next opened. The ref skips
   // the mount, where the project effect above already loads the root.
-  const appliedShowHiddenRef = useRef(showHidden);
+  const appliedShowHiddenRef = useRef({ projectId, showHidden });
   useEffect(() => {
-    if (appliedShowHiddenRef.current === showHidden) return;
-    appliedShowHiddenRef.current = showHidden;
+    const applied = appliedShowHiddenRef.current;
+    appliedShowHiddenRef.current = { projectId, showHidden };
+    // A project switch that also flips the mode is fully handled by the
+    // project effect above: it reloads the root through the new project's
+    // fetchDirectories, which already carries the remembered mode. Re-running
+    // here would abort that root fetch and re-read the previous project's
+    // expanded paths against the new project.
+    if (applied.projectId !== projectId) return;
+    if (applied.showHidden === showHidden) return;
     if (!projectId) return;
     const session = { generation: sessionRef.current.generation + 1, controller: new AbortController() };
     sessionRef.current = session;

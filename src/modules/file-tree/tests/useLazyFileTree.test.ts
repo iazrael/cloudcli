@@ -214,4 +214,19 @@ describe('useLazyFileTree', () => {
     await waitFor(() => expect(fake.calls).toEqual([[`${ROOT}/docs`]]));
     expect(listDirectories).toHaveBeenLastCalledWith('p1', [`${ROOT}/docs`], expect.anything(), true);
   });
+
+  it('leaves the showHidden refresh out when a project switch flips the mode too', async () => {
+    const { result, rerender } = await renderTree();
+    act(() => result.current.toggleDirectory(`${ROOT}/src`));
+    await waitFor(() => expect(find(result.current.items, 'src')?.children).toHaveLength(2));
+    fake.calls.length = 0;
+
+    rerender({ current: { ...project, projectId: 'p2' }, hidden: true });
+
+    // The project reload alone covers the root, already under the new mode;
+    // the flip effect skips so it cannot abort that root fetch and repeat it.
+    await waitFor(() => expect(listDirectories).toHaveBeenLastCalledWith('p2', [''], expect.anything(), true));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(fake.calls).toEqual([['']]);
+  });
 });
