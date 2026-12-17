@@ -2866,3 +2866,54 @@ test('P1-3: a >1-page turn whose opening user prompt scrolled off the newest pag
   assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay, null, 'must not wedge when opening prompt scrolled off the newest page');
   assert.deepEqual(store.getMessages(SESSION_ID).map((row) => row.id), ['srv_tool_200', 'srv_final_201']);
 });
+
+test('a refreshed tab whose replay beats its history fetch does not redraw a turn longer than one page', async () => {
+  // The running turn's persisted rows fill the newest page, so the row the
+  // turn started after is on an older page. Live tool ids differ from the
+  // persisted ones (Antigravity ACP), so nothing dedupes them in `tail_append`.
+  const persistedTool = msg(10, {
+    id: 'srv_tool_10', provider: 'antigravity', kind: 'tool_use', role: undefined, content: undefined,
+    toolId: 'step_10', toolName: 'run_command', toolInput: { CommandLine: 'ls' },
+  });
+  const persistedReply = msg(12, { id: 'srv_reply_12', provider: 'antigravity', role: 'assistant', content: 'first report of the turn' });
+
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedFetcher([
+      { params: TAIL_PAGE, page: { messages: [persistedTool, persistedReply], total: 40, hasMore: true } },
+    ]),
+  });
+
+  const frame = (seq: number, body: Record<string, unknown>) => store.applyServerEvent({
+    sessionId: SESSION_ID, provider: 'antigravity', seq, streamEpoch: 'epoch-1', ...body,
+  } as never);
+  store.applyServerEvent({
+    kind: 'chat_subscribed',
+    sessionId: SESSION_ID,
+    isProcessing: true,
+    lastSeq: 4,
+    streamEpoch: 'epoch-1',
+    replayFromSeq: 1,
+    replayAfterSeq: 0,
+    activeRunId: 'run-1',
+    activeRunBaseRowId: 'srv_before_turn',
+    replayCompleteForCurrentRun: true,
+    stale: false,
+    pendingPermissions: [],
+    timestamp: new Date(BASE_TIME).toISOString(),
+  } as never);
+  frame(1, { kind: 'tool_use', id: 'live_tool', toolId: 'acp_call_1', toolName: 'run_command', toolInput: { CommandLine: 'ls' } });
+  frame(2, { kind: 'tool_result', id: 'live_tool_result', toolId: 'acp_call_1', content: 'ok' });
+  frame(3, { kind: 'stream_delta', id: 'vol_1', content: 'first report of the turn' });
+  frame(4, { kind: 'stream_end', id: 'vol_2' });
+
+  // History lands only now, after the whole replay.
+  await store.fetchFromServer(SESSION_ID, TAIL_PAGE);
+
+  const rows = store.getMessages(SESSION_ID);
+  assert.deepEqual(
+    rows.map((row) => row.kind),
+    ['tool_use', 'tool_result', 'text'],
+    'the turn must be drawn once, from the replay, ending on its reply',
+  );
+  assert.equal(rows.filter((row) => row.kind === 'tool_use').length, 1, 'the persisted copy of the call must stay hidden behind the overlay');
+});

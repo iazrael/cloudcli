@@ -1230,6 +1230,12 @@ export class SessionTimelineStore {
       isBackgroundReport: boolean;
       rows?: NormalizedMessage[];
       runId?: string;
+      /**
+       * Set when the anchor came from the server's `chat_subscribed` ack: the
+       * row it names was persisted before the turn began, whether or not this
+       * page's own history fetch has landed yet.
+       */
+      anchorPersistedAtStart?: boolean;
     },
   ): LiveTurnOverlay {
     const ownership: LiveTurnOwnership =
@@ -1240,7 +1246,7 @@ export class SessionTimelineStore {
       rows: opts.rows ?? EMPTY,
       ownership,
       baseServerRowId: opts.baseServerRowId,
-      hadServerHistoryAtStart: slot.serverMessages.length > 0,
+      hadServerHistoryAtStart: opts.anchorPersistedAtStart === true || slot.serverMessages.length > 0,
       phase: 'running',
       settleAttempts: 0,
       isBackgroundReport: opts.isBackgroundReport,
@@ -1285,6 +1291,11 @@ export class SessionTimelineStore {
         baseServerRowId: ctx.baseRowId,
         isBackgroundReport: false,
         runId: ctx.runId,
+        // A refreshed tab's ack and replay routinely beat its history fetch.
+        // Judging by the still-empty slot would make a turn longer than one
+        // page fall back to `tail_append` once the page lands, drawing the
+        // replayed turn a second time beneath its persisted rows.
+        anchorPersistedAtStart: typeof ctx.baseRowId === 'string',
       });
       return slot.liveOverlay;
     }
