@@ -158,8 +158,11 @@ export const clearEnginePathCache = resolver.clearEnginePathCache;
  * null when the engine is not inside an app bundle: an override path, or a
  * non-macOS install, where the engine keeps its own version.
  *
- * Consumer: `buildZCodeEngineSpawnEnv` in zcode-engine-supervisor.ts, which
- * hands the value to the engine as `ZCODE_APP_VERSION`.
+ * Sole consumer: the desktop-credentials format check in zcode-credentials.ts,
+ * which compares this version against 3.18.2 to pick the project-token auth
+ * branch. It is no longer injected as `ZCODE_APP_VERSION` — the engine now
+ * stamps model requests with its own version, and the trial-plan gateway
+ * rejects those (see buildZCodeEngineSpawnEnv).
  */
 export function readZCodeAppVersion(enginePath: string): string | null {
   const infoPlistPath = path.resolve(path.dirname(enginePath), '..', '..', 'Info.plist');

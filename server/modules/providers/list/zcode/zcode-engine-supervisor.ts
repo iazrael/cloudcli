@@ -31,7 +31,7 @@ import {
   ZCODE_BUILTIN_PROVIDER_CONFIG_ENV,
   ZCODE_PERSONAL_PROVIDER_CONFIG_ENV,
 } from './zcode-provider-config.js';
-import { readZCodeAppVersion, tryResolveEnginePath } from './zcode-engine-path.js';
+import { tryResolveEnginePath } from './zcode-engine-path.js';
 
 /** How much of the engine's stderr to keep for crash explanations. */
 const STDERR_TAIL_LIMIT = 4000;
@@ -39,12 +39,9 @@ const STDERR_TAIL_LIMIT = 4000;
 /**
  * Builds the environment for one engine spawn.
  *
- * Consumers: the default `spawnProcess` below and the supervisor tests, which
- * assert what reaches the engine without starting a real process. Called per
- * spawn so a restart after a ZCode App upgrade reports the new version.
+ * Consumer: the default `spawnProcess` below.
  */
 export function buildZCodeEngineSpawnEnv(enginePath: string): NodeJS.ProcessEnv {
-  const appVersion = readZCodeAppVersion(enginePath);
   return {
     ...process.env,
     // Ensure ZCode uses the expected storage directory (shared data-root
@@ -59,10 +56,11 @@ export function buildZCodeEngineSpawnEnv(enginePath: string): NodeJS.ProcessEnv 
     // The packaged engine cannot locate its own built-in provider config
     // (see zcode-provider-config); hand it the resolved paths instead.
     ...resolveZCodeProviderConfigEnv(enginePath),
-    // The engine stamps this into each model request's User-Agent and
-    // X-ZCode-App-Version. Without it they fall back to the engine's own
-    // version, and the trial-plan gateway answers 405 (code 3012).
-    ...(appVersion ? { ZCODE_APP_VERSION: appVersion } : {}),
+    // Deliberately no ZCODE_APP_VERSION: the engine stamps its own version
+    // into model requests' User-Agent / X-ZCode-App-Version. The trial-plan
+    // gateway rejects those with 405 (code 3012); supporting it would require
+    // spoofing a desktop-app version, which cloudcli dropped as unmaintainable.
+    // Paid coding plans are unaffected.
   };
 }
 

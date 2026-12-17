@@ -4,7 +4,6 @@ import { readObjectRecord, readOptionalString } from '@/shared/utils.js';
 
 import { readZCodeIndividualPlanAuthContext } from './zcode-credentials.js';
 import { getZCodeStorageDir } from './zcode-data-root.js';
-import { readZCodeAppVersion, tryResolveEnginePath } from './zcode-engine-path.js';
 
 // One active account only. Tokens never reach disk or logs; changing the login
 // or project invalidates both the cached token and any outstanding exchange.
@@ -51,8 +50,6 @@ export async function resolveZCodeIndividualPlanRequestAuth(params: Record<strin
   if (entry.auth && Date.now() < entry.expiresAt - 120_000) return entry.auth;
   if (entry.pending) return entry.pending;
   const pending = (async () => {
-    const enginePath = tryResolveEnginePath();
-    const version = enginePath ? readZCodeAppVersion(enginePath) : null;
     const url = `https://bigmodel.cn/api/biz/v1/organization/${encodeURIComponent(context.organizationId)}/projects/${encodeURIComponent(context.projectId)}/api_keys/${encodeURIComponent(context.apiKeyId)}/access_tokens`;
     const startedAt = Date.now();
     let response: Response;
@@ -61,7 +58,8 @@ export async function resolveZCodeIndividualPlanRequestAuth(params: Record<strin
         method: 'POST',
         redirect: 'error',
         headers: { Authorization: `Bearer ${context.loginToken.replace(/^Bearer\s+/i, '')}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clientType: 'zcode', clientVersion: version ?? '3.18.2' }),
+        // The gateway validates the value loosely; a fixed desktop-era version passes.
+        body: JSON.stringify({ clientType: 'zcode', clientVersion: '3.18.2' }),
         signal: AbortSignal.timeout(15_000),
       });
     } catch {

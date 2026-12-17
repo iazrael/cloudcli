@@ -69,15 +69,11 @@ export function resolveIsActiveQuotaGroup(
     return Boolean(normalizedModel) && groupText.includes(normalizedModel);
   }
 
-  // ZCode splits one account into scoped allowances — the coding plan pool,
-  // the app-level MCP allowance, and the start plan trial. The model id's
-  // plan segment decides; without one the coding plan pool is the session's,
-  // and neither app-level allowance ever is.
+  // ZCode splits one account into scoped allowances — the coding plan pool
+  // and the app-level MCP allowance. Without a plan segment the coding plan
+  // pool is the session's; the app-level allowance never is.
   if (bucketPartitioned && groupText.includes('zcode')) {
-    if (normalizedModel.includes('start-plan')) {
-      return groupText.includes('start plan');
-    }
-    return !groupText.includes('mcp') && !groupText.includes('start plan');
+    return !groupText.includes('mcp');
   }
 
   const familyMatch = matchesFamily(groupText, normalizedModel);
