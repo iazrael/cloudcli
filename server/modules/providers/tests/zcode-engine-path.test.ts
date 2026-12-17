@@ -65,6 +65,32 @@ test('tryResolveEnginePath ignores a CLOUDCLI_ZCODE_ENGINE value that is not a r
   });
 });
 
+test('tryResolveEnginePath rejects the standalone CLI shell wrapper', async () => {
+  // Exactly what install.sh writes to ~/.local/bin/zcode: a `#!/usr/bin/env
+  // sh` launcher the supervisor cannot spawn as `node <path>`.
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'zcode-engine-'));
+  const wrapperPath = path.join(tempDir, 'zcode');
+  await writeFile(
+    wrapperPath,
+    '#!/usr/bin/env sh\nexec node "$HOME/.zcode/runtime/current/bin/zcode.mjs" "$@"\n',
+    'utf8',
+  );
+
+  try {
+    await withEngineEnv(wrapperPath, async () => {
+      const resolved = tryResolveEnginePath();
+
+      // Never the wrapper; falls through to platform discovery instead.
+      assert.notEqual(resolved, wrapperPath);
+      if (resolved !== null) {
+        assert.equal(fs.statSync(resolved).isFile(), true);
+      }
+    });
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
 test('tryResolveEnginePath never throws on machines without ZCode', async () => {
   await withEngineEnv(undefined, async () => {
     // Whatever this machine has installed, the resolver must degrade to a
