@@ -118,18 +118,21 @@ it('queues immediately on mobile, survives preview unmount, shows completion toa
   const toastSave = await screen.findByRole('button', { name: 'Save' });
   expect(share).not.toHaveBeenCalled();
 
-  // First save cancelled -> task stays available in the drawer.
+  // First save cancelled -> task stays unsaved ("Ready to save" + "Save") in the drawer.
   fireEvent.click(toastSave);
   await waitFor(() => expect(share).toHaveBeenCalledTimes(1));
 
   fireEvent.click(screen.getByRole('button', { name: 'Downloads' }));
   const drawer = screen.getByRole('dialog');
   expect(within(drawer).getByText('film.mp4')).toBeTruthy();
+  expect(within(drawer).getByText(/Ready to save/)).toBeTruthy();
 
-  // Second save succeeds -> task is STILL retained until user clears it.
+  // Second save succeeds -> task is marked Saved with "Save again" and still retained until cleared.
   fireEvent.click(within(drawer).getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(share).toHaveBeenCalledTimes(2));
-  expect(within(drawer).getByText('film.mp4')).toBeTruthy();
+  expect(await within(drawer).findByText(/Saved/)).toBeTruthy();
+  expect(within(drawer).getByRole('button', { name: 'Save again' })).toBeTruthy();
+  expect(within(drawer).getByText('1 saved')).toBeTruthy();
 
   // Clear completed removes it.
   fireEvent.click(within(drawer).getByRole('button', { name: 'Clear completed' }));

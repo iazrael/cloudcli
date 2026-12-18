@@ -43,6 +43,7 @@ type DownloadTask = {
   received: number;
   total?: number;
   file?: File;
+  saved?: boolean;
   link?: { url: string; expiresAt: number };
   errorReason?: 'largeOpfsUnavailable' | 'failed';
 };
@@ -223,6 +224,7 @@ export function DownloadHost({ children }: { children: ReactNode }) {
       received: 0,
       total: undefined,
       file: undefined,
+      saved: false,
       errorReason: undefined,
     };
     applyTasks(rows => rows.map(row => (row.id === task.id ? nextTask : row)));
@@ -309,6 +311,7 @@ export function DownloadHost({ children }: { children: ReactNode }) {
     if (typeof navigator !== 'undefined' && navigator.canShare?.({ files: [file] })) {
       try {
         await navigator.share({ files: [file] });
+        updateTask(task.id, task.controller, { saved: true });
         return;
       } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') return;
@@ -316,7 +319,8 @@ export function DownloadHost({ children }: { children: ReactNode }) {
       }
     }
     downloadBlob(file, name);
-  }, []);
+    updateTask(task.id, task.controller, { saved: true });
+  }, [updateTask]);
 
   const directDownloadTask = useCallback(async (task: DownloadTask) => {
     const existingLink = task.link && task.link.expiresAt > Date.now() + 5000 ? task.link : undefined;
@@ -383,15 +387,18 @@ export function DownloadButton() {
   const { t } = useTranslation();
   if (!tasks.length) return null;
   const activeCount = tasks.filter(task => task.status === 'queued' || task.status === 'downloading').length;
+  const unsavedCount = tasks.filter(task => task.status === 'ready' && !task.saved).length;
+  const highlight = activeCount > 0 || unsavedCount > 0;
+  const badgeCount = activeCount > 0 ? activeCount : unsavedCount > 0 ? unsavedCount : tasks.length;
   return (
     <button
       type="button"
       onClick={openDrawer}
       aria-label={t('downloads.title')}
-      className="relative flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-primary hover:bg-muted"
+      className={`relative flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium hover:bg-muted ${highlight ? 'text-primary' : 'text-muted-foreground'}`}
     >
       {activeCount > 0 ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <Download size={15} aria-hidden="true" />}
-      <span>{activeCount > 0 ? activeCount : tasks.length}</span>
+      <span>{badgeCount}</span>
     </button>
   );
 }
@@ -482,13 +489,16 @@ function DownloadDrawer() {
   }, [closeDrawer]);
 
   const activeTasks = tasks.filter(task => task.status !== 'ready');
-  const completedTasks = tasks.filter(task => task.status === 'ready');
+  const unsavedTasks = tasks.filter(task => task.status === 'ready' && !task.saved);
+  const savedTasks = tasks.filter(task => task.status === 'ready' && task.saved);
+  const completedCount = unsavedTasks.length + savedTasks.length;
   const inProgressCount = tasks.filter(task => task.status === 'queued' || task.status === 'downloading').length;
-  const orderedTasks = [...activeTasks, ...completedTasks];
+  const orderedTasks = [...activeTasks, ...unsavedTasks, ...savedTasks];
 
   const summaryParts: string[] = [];
   if (inProgressCount > 0) summaryParts.push(t('downloads.summaryActive', { count: inProgressCount }));
-  if (completedTasks.length > 0) summaryParts.push(t('downloads.summaryCompleted', { count: completedTasks.length }));
+  if (unsavedTasks.length > 0) summaryParts.push(t('downloads.summaryUnsaved', { count: unsavedTasks.length }));
+  if (savedTasks.length > 0) summaryParts.push(t('downloads.summarySaved', { count: savedTasks.length }));
 
   return (
     <div
@@ -519,7 +529,7 @@ function DownloadDrawer() {
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            {completedTasks.length > 0 && (
+            {completedCount > 0 && (
               <button
                 type="button"
                 onClick={clearCompleted}
@@ -558,23 +568,35 @@ function DownloadDrawer() {
                 ? `${formatBytes(task.received)} / ${formatBytes(task.total)} · ${percent}%`
                 : formatBytes(task.received);
             } else if (task.status === 'ready') {
+              const stateLabel = task.saved ? t('downloads.saved') : t('downloads.completed');
               metaText = task.total
-                ? `${t('downloads.completed')} · ${formatBytes(task.total)}`
-                : t('downloads.completed');
+                ? `${stateLabel} · ${formatBytes(task.total)}`
+                : stateLabel;
             } else {
               metaText = task.errorReason === 'largeOpfsUnavailable'
                 ? t('downloads.largeOpfsUnavailable')
                 : t('downloads.failed');
             }
 
+            const isSaved = task.status === 'ready' && Boolean(task.saved);
+
             return (
               <div key={task.id} className="relative flex items-center gap-3 px-4 py-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                <div className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted ${isSaved ? 'text-muted-foreground/70' : 'text-muted-foreground'}`}>
                   <Icon size={18} aria-hidden="true" />
+                  {isSaved && (
+                    <CheckCircle2
+                      size={14}
+                      aria-hidden="true"
+                      className="absolute -bottom-1 -right-1 rounded-full bg-background text-emerald-500"
+                    />
+                  )}
                 </div>
 
                 <div className="min-w-0 flex-1 space-y-1">
-                  <p className="truncate text-sm font-medium">{task.name}</p>
+                  <p className={`truncate text-sm font-medium ${isSaved ? 'text-muted-foreground' : 'text-foreground'}`}>
+                    {task.name}
+                  </p>
                   {task.status === 'downloading' && (
                     <div
                       role="progressbar"
@@ -593,7 +615,15 @@ function DownloadDrawer() {
                   )}
                   <p
                     role="status"
-                    className={task.status === 'failed' ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}
+                    className={
+                      task.status === 'failed'
+                        ? 'text-xs text-destructive'
+                        : isSaved
+                          ? 'text-xs text-emerald-600 dark:text-emerald-400'
+                          : task.status === 'ready'
+                            ? 'text-xs font-medium text-primary'
+                            : 'text-xs text-muted-foreground'
+                    }
                   >
                     {metaText}
                   </p>
@@ -623,10 +653,12 @@ function DownloadDrawer() {
                     <button
                       type="button"
                       onClick={() => void saveTask(task)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
+                      className={isSaved
+                        ? 'inline-flex items-center gap-1 rounded-lg bg-muted px-2.5 py-1.5 text-xs font-medium text-foreground hover:opacity-80'
+                        : 'inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90'}
                     >
                       <Download size={13} aria-hidden="true" />
-                      {t('downloads.save')}
+                      {isSaved ? t('downloads.saveAgain') : t('downloads.save')}
                     </button>
                   )}
                   {task.status === 'failed' && (
