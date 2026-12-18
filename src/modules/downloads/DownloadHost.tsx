@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -23,6 +23,7 @@ import { requestDownloadLink } from '@/shared/api';
 import { DownloadContext } from '@/shared/context/DownloadContext';
 import { getIsPWA } from '@/shared/hooks/useDeviceSettings';
 import type { SignedMediaSource } from '@/shared/types';
+import { UnifiedImageViewer } from '@/shared/ui';
 import { downloadBlob } from '@/shared/utils';
 import {
   cleanDownloads,
@@ -60,6 +61,7 @@ type ManagerValue = {
   drawerOpen: boolean;
   openDrawer: () => void;
   closeDrawer: () => void;
+  openPreview: (task: DownloadTask) => void;
   cancelOrRemove: (task: DownloadTask) => void;
   clearCompleted: () => void;
   retryTask: (task: DownloadTask) => void;
@@ -72,6 +74,7 @@ const Manager = createContext<ManagerValue>({
   drawerOpen: false,
   openDrawer: () => {},
   closeDrawer: () => {},
+  openPreview: () => {},
   cancelOrRemove: () => {},
   clearCompleted: () => {},
   retryTask: () => {},
@@ -121,6 +124,16 @@ function getFileIcon(name: string) {
   return FileText;
 }
 
+type PreviewKind = 'image' | 'video' | 'audio';
+
+function getPreviewKind(name: string, mimeType?: string): PreviewKind | null {
+  const ext = name.split('.').pop()?.toLowerCase() ?? '';
+  if (IMAGE_EXTS.has(ext) || mimeType?.startsWith('image/')) return 'image';
+  if (VIDEO_EXTS.has(ext) || mimeType?.startsWith('video/')) return 'video';
+  if (AUDIO_EXTS.has(ext) || mimeType?.startsWith('audio/')) return 'audio';
+  return null;
+}
+
 function getSourceKey(source: SignedMediaSource): string {
   switch (source.kind) {
     case 'asset':
@@ -143,6 +156,8 @@ export function DownloadHost({ children }: { children: ReactNode }) {
   const [tasks, setTasks] = useState<DownloadTask[]>([]);
   // Non-blocking toast shown when a mobile download starts, finishes, or fails.
   const [toast, setToast] = useState<DownloadToast | null>(null);
+  // Active local media preview opened from a completed download row.
+  const [previewTaskId, setPreviewTaskId] = useState<string | null>(null);
 
   const controllers = useRef(new Set<AbortController>());
   const queue = useRef(Promise.resolve());
@@ -348,6 +363,16 @@ export function DownloadHost({ children }: { children: ReactNode }) {
 
   const openDrawer = useCallback(() => setDrawerOpen(true), []);
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
+  const openPreview = useCallback((task: DownloadTask) => {
+    if (task.status === 'ready' && task.file && getPreviewKind(task.name, task.file.type)) {
+      setPreviewTaskId(task.id);
+    }
+  }, []);
+  const closePreview = useCallback(() => setPreviewTaskId(null), []);
+
+  const activePreview = previewTaskId
+    ? tasks.find(row => row.id === previewTaskId && row.status === 'ready' && row.file) ?? null
+    : null;
 
   return (
     <DownloadContext.Provider value={start}>
@@ -357,6 +382,7 @@ export function DownloadHost({ children }: { children: ReactNode }) {
           drawerOpen,
           openDrawer,
           closeDrawer,
+          openPreview,
           cancelOrRemove,
           clearCompleted,
           retryTask,
@@ -369,9 +395,12 @@ export function DownloadHost({ children }: { children: ReactNode }) {
           <DownloadToastBar toast={toast} dismiss={dismissToast} />,
           document.body,
         )}
-        {drawerOpen && createPortal(
+        {drawerOpen && !activePreview && createPortal(
           <DownloadDrawer />,
           document.body,
+        )}
+        {activePreview && (
+          <DownloadPreviewModal task={activePreview} onClose={closePreview} />
         )}
       </Manager.Provider>
     </DownloadContext.Provider>
@@ -470,6 +499,7 @@ function DownloadDrawer() {
   const {
     tasks,
     closeDrawer,
+    openPreview,
     cancelOrRemove,
     clearCompleted,
     retryTask,
@@ -579,21 +609,13 @@ function DownloadDrawer() {
             }
 
             const isSaved = task.status === 'ready' && Boolean(task.saved);
+            const canPreview = task.status === 'ready' && Boolean(task.file) && Boolean(getPreviewKind(task.name, task.file?.type));
 
-            return (
-              <div key={task.id} className="relative flex items-center gap-3 px-4 py-3">
-                <div className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted ${isSaved ? 'text-muted-foreground/70' : 'text-muted-foreground'}`}>
-                  <Icon size={18} aria-hidden="true" />
-                  {isSaved && (
-                    <CheckCircle2
-                      size={14}
-                      aria-hidden="true"
-                      className="absolute -bottom-1 -right-1 rounded-full bg-background text-emerald-500"
-                    />
-                  )}
-                </div>
+            const bodyContent = (
+              <>
+                <TaskThumbnail task={task} Icon={Icon} isSaved={isSaved} />
 
-                <div className="min-w-0 flex-1 space-y-1">
+                <div className="min-w-0 flex-1 space-y-1 text-left">
                   <p className={`truncate text-sm font-medium ${isSaved ? 'text-muted-foreground' : 'text-foreground'}`}>
                     {task.name}
                   </p>
@@ -627,11 +649,31 @@ function DownloadDrawer() {
                   >
                     {metaText}
                   </p>
+                </div>
+              </>
+            );
+
+            return (
+              <div key={task.id} className="relative flex items-center gap-3 px-4 py-3">
+                <div className="min-w-0 flex-1 space-y-1">
+                  {canPreview ? (
+                    <button
+                      type="button"
+                      onClick={() => openPreview(task)}
+                      className="flex w-full min-w-0 items-center gap-3 rounded-lg text-left transition-opacity active:opacity-70"
+                    >
+                      {bodyContent}
+                    </button>
+                  ) : (
+                    <div className="flex min-w-0 items-center gap-3">
+                      {bodyContent}
+                    </div>
+                  )}
                   {((task.status === 'downloading' && isLarge) || task.status === 'failed') && (
                     <button
                       type="button"
                       onClick={() => void directDownloadTask(task)}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                      className="ml-12 inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
                     >
                       <ExternalLink size={12} aria-hidden="true" />
                       {t('downloads.browserDirect')}
@@ -732,5 +774,140 @@ function DownloadDrawer() {
         )}
       </section>
     </div>
+  );
+}
+
+function useObjectUrl(file: File | undefined, enabled: boolean): string | null {
+  const url = useMemo(() => {
+    if (!enabled || !file || typeof URL.createObjectURL !== 'function') return null;
+    return URL.createObjectURL(file);
+  }, [enabled, file]);
+
+  useEffect(() => {
+    if (!url) return;
+    return () => {
+      if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
+    };
+  }, [url]);
+
+  return url;
+}
+
+function TaskThumbnail({
+  task,
+  Icon,
+  isSaved,
+}: {
+  task: DownloadTask;
+  Icon: typeof FileText;
+  isSaved: boolean;
+}) {
+  const isReadyImage = task.status === 'ready'
+    && Boolean(task.file)
+    && getPreviewKind(task.name, task.file?.type) === 'image';
+  const thumbUrl = useObjectUrl(task.file, isReadyImage);
+
+  return (
+    <div className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted ${isSaved ? 'text-muted-foreground/70' : 'text-muted-foreground'}`}>
+      {thumbUrl ? (
+        <img
+          src={thumbUrl}
+          alt=""
+          className={`h-full w-full rounded-lg object-cover ${isSaved ? 'opacity-75' : ''}`}
+        />
+      ) : (
+        <Icon size={18} aria-hidden="true" />
+      )}
+      {isSaved && (
+        <CheckCircle2
+          size={14}
+          aria-hidden="true"
+          className="absolute -bottom-1 -right-1 rounded-full bg-background text-emerald-500"
+        />
+      )}
+    </div>
+  );
+}
+
+function DownloadPreviewModal({ task, onClose }: { task: DownloadTask; onClose: () => void }) {
+  const { saveTask } = useContext(Manager);
+  const { t } = useTranslation();
+  const kind = getPreviewKind(task.name, task.file?.type);
+  const objectUrl = useObjectUrl(task.file, Boolean(kind));
+
+  useEffect(() => {
+    if (kind === 'image') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [kind, onClose]);
+
+  if (!kind || !objectUrl) return null;
+
+  if (kind === 'image') {
+    return (
+      <UnifiedImageViewer
+        src={objectUrl}
+        title={task.name}
+        onClose={onClose}
+      />
+    );
+  }
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={task.name}
+      className="fixed inset-0 z-[10015] flex flex-col bg-black/95 text-white"
+    >
+      <header
+        className="flex shrink-0 items-center justify-between gap-3 border-b border-white/10 px-4 py-3"
+        style={{ paddingTop: 'max(0.75rem, env(safe-area-inset-top, 0px))' }}
+      >
+        <p className="min-w-0 flex-1 truncate text-sm font-medium">{task.name}</p>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void saveTask(task)}
+            className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/25"
+          >
+            <Download size={14} aria-hidden="true" />
+            {task.saved ? t('downloads.saveAgain') : t('downloads.save')}
+          </button>
+          <button
+            type="button"
+            aria-label={t('buttons.close')}
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-white/80 hover:bg-white/15 hover:text-white"
+          >
+            <X size={18} />
+          </button>
+        </div>
+      </header>
+
+      <div className="flex flex-1 items-center justify-center overflow-hidden p-4">
+        {kind === 'video' ? (
+          <video
+            src={objectUrl}
+            controls
+            playsInline
+            autoPlay
+            className="max-h-full max-w-full rounded-lg"
+          />
+        ) : (
+          <div className="flex w-full max-w-md flex-col items-center gap-5 rounded-2xl bg-white/10 p-6">
+            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-white/15">
+              <Music size={32} aria-hidden="true" />
+            </div>
+            <p className="w-full truncate text-center text-sm font-medium">{task.name}</p>
+            <audio src={objectUrl} controls autoPlay className="w-full" />
+          </div>
+        )}
+      </div>
+    </div>,
+    document.body,
   );
 }

@@ -313,3 +313,68 @@ it('deduplicates repeated clicks on the same file and renders toast and drawer a
   expect(await screen.findByText('Download complete')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
 });
+
+it('shows thumbnail for completed images and opens local viewer for images and videos', async () => {
+  const share = vi.fn().mockResolvedValue(undefined);
+  stubMobileEnvironment({ share, canShare: () => true });
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(linkResponse())
+    .mockResolvedValueOnce(new Response('img-bytes', { headers: { 'content-type': 'image/jpeg', 'content-length': '9' } }))
+    .mockResolvedValueOnce(linkResponse())
+    .mockResolvedValueOnce(new Response('vid-bytes', { headers: { 'content-type': 'video/mp4', 'content-length': '9' } }));
+
+  const createObjectURL = vi.fn()
+    .mockReturnValueOnce('blob:thumb-1')
+    .mockReturnValueOnce('blob:img-preview')
+    .mockReturnValueOnce('blob:thumb-2')
+    .mockReturnValueOnce('blob:vid-preview')
+    .mockReturnValue('blob:extra');
+  const revokeObjectURL = vi.fn();
+  const prevCreate = URL.createObjectURL;
+  const prevRevoke = URL.revokeObjectURL;
+  URL.createObjectURL = createObjectURL;
+  URL.revokeObjectURL = revokeObjectURL;
+
+  try {
+    render(app(true, 'cover.jpg', 'clip.mp4'));
+    fireEvent.click(screen.getByText('download-cover.jpg'));
+    await screen.findByText('Download complete');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    fireEvent.click(screen.getByText('download-clip.mp4'));
+    await screen.findByText('Download complete');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    // Open drawer: image row renders thumbnail.
+    fireEvent.click(screen.getByRole('button', { name: 'Downloads' }));
+    const drawer = screen.getByRole('dialog', { name: 'Downloads' });
+    const thumb = drawer.querySelector('img');
+    expect(thumb?.getAttribute('src')).toBe('blob:thumb-1');
+
+    // Click image row -> opens UnifiedImageViewer and hides drawer temporarily.
+    fireEvent.click(within(drawer).getByText('cover.jpg'));
+    expect(screen.queryByRole('dialog', { name: 'Downloads' })).toBeNull();
+    const imgViewer = await screen.findByRole('dialog');
+    expect(within(imgViewer).getByText('cover.jpg')).toBeTruthy();
+
+    // Close image viewer -> drawer restores and preview URL is revoked.
+    fireEvent.click(within(imgViewer).getByRole('button', { name: '关闭图片预览' }));
+    const restoredDrawer = await screen.findByRole('dialog', { name: 'Downloads' });
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:img-preview');
+
+    // Click video row -> opens local video preview with Save button.
+    fireEvent.click(within(restoredDrawer).getByText('clip.mp4'));
+    const videoDialog = await screen.findByRole('dialog', { name: 'clip.mp4' });
+    expect(videoDialog.querySelector('video')?.getAttribute('src')).toBe('blob:vid-preview');
+
+    fireEvent.click(within(videoDialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(within(videoDialog).getByRole('button', { name: 'Close' }));
+    await screen.findByRole('dialog', { name: 'Downloads' });
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:vid-preview');
+  } finally {
+    URL.createObjectURL = prevCreate;
+    URL.revokeObjectURL = prevRevoke;
+  }
+});
