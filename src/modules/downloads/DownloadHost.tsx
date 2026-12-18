@@ -495,6 +495,13 @@ function DownloadToastBar({ toast, dismiss }: { toast: DownloadToast; dismiss: (
   );
 }
 
+type OverflowMenuState = {
+  taskId: string;
+  top?: number;
+  bottom?: number;
+  right: number;
+};
+
 function DownloadDrawer() {
   const {
     tasks,
@@ -507,16 +514,18 @@ function DownloadDrawer() {
     directDownloadTask,
   } = useContext(Manager);
   const { t } = useTranslation();
-  // Tracks which task's overflow menu is currently open.
-  const [menuTaskId, setMenuTaskId] = useState<string | null>(null);
+  // Tracks the active overflow menu and its viewport-fixed anchor coordinates.
+  const [openMenu, setOpenMenu] = useState<OverflowMenuState | null>(null);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeDrawer();
+      if (event.key !== 'Escape') return;
+      if (openMenu) setOpenMenu(null);
+      else closeDrawer();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [closeDrawer]);
+  }, [closeDrawer, openMenu]);
 
   const activeTasks = tasks.filter(task => task.status !== 'ready');
   const unsavedTasks = tasks.filter(task => task.status === 'ready' && !task.saved);
@@ -545,7 +554,7 @@ function DownloadDrawer() {
       <section
         className="relative z-10 mx-auto flex max-h-[78dvh] w-full max-w-xl flex-col rounded-t-2xl border-t border-border bg-background text-foreground shadow-2xl"
         style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
-        onClick={() => setMenuTaskId(null)}
+        onClick={() => setOpenMenu(null)}
       >
         <div className="flex justify-center pb-1 pt-2.5">
           <span className="h-1 w-9 rounded-full bg-muted-foreground/30" aria-hidden="true" />
@@ -579,7 +588,10 @@ function DownloadDrawer() {
           </div>
         </header>
 
-        <div className="flex-1 divide-y divide-border/60 overflow-y-auto">
+        <div
+          className="flex-1 divide-y divide-border/60 overflow-y-auto"
+          onScroll={() => setOpenMenu(null)}
+        >
           {!orderedTasks.length && (
             <p className="px-4 py-10 text-center text-sm text-muted-foreground">{t('downloads.empty')}</p>
           )}
@@ -588,7 +600,7 @@ function DownloadDrawer() {
             const isBusy = task.status === 'queued' || task.status === 'downloading';
             const percent = task.total ? Math.min(100, Math.round((task.received / task.total) * 100)) : null;
             const isLarge = Boolean(task.total && task.total > LARGE_FILE_BYTES);
-            const menuOpen = menuTaskId === task.id;
+            const menuOpen = openMenu?.taskId === task.id;
 
             let metaText = '';
             if (task.status === 'queued') {
@@ -714,53 +726,29 @@ function DownloadDrawer() {
                     </button>
                   )}
 
-                  <div className="relative">
-                    <button
-                      type="button"
-                      aria-label={t('downloads.moreActions')}
-                      aria-expanded={menuOpen}
-                      onClick={event => {
-                        event.stopPropagation();
-                        setMenuTaskId(current => (current === task.id ? null : task.id));
-                      }}
-                      className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                    >
-                      <MoreHorizontal size={16} />
-                    </button>
-
-                    {menuOpen && (
-                      <div
-                        role="menu"
-                        onClick={event => event.stopPropagation()}
-                        className="absolute right-0 top-full z-20 mt-1 w-44 rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg"
-                      >
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setMenuTaskId(null);
-                            void directDownloadTask(task);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs hover:bg-muted"
-                        >
-                          <ExternalLink size={14} aria-hidden="true" />
-                          {t('downloads.browserDirect')}
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setMenuTaskId(null);
-                            cancelOrRemove(task);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-destructive hover:bg-muted"
-                        >
-                          <Trash2 size={14} aria-hidden="true" />
-                          {t('downloads.remove')}
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                  <button
+                    type="button"
+                    aria-label={t('downloads.moreActions')}
+                    aria-expanded={menuOpen}
+                    onClick={event => {
+                      event.stopPropagation();
+                      if (menuOpen) {
+                        setOpenMenu(null);
+                        return;
+                      }
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      const right = Math.max(8, window.innerWidth - rect.right);
+                      const spaceBelow = window.innerHeight - rect.bottom;
+                      if (spaceBelow >= 112) {
+                        setOpenMenu({ taskId: task.id, top: rect.bottom + 6, right });
+                      } else {
+                        setOpenMenu({ taskId: task.id, bottom: Math.max(8, window.innerHeight - rect.top + 6), right });
+                      }
+                    }}
+                    className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                  >
+                    <MoreHorizontal size={16} />
+                  </button>
                 </div>
               </div>
             );
@@ -773,6 +761,55 @@ function DownloadDrawer() {
           </footer>
         )}
       </section>
+
+      {openMenu && (() => {
+        const menuTask = tasks.find(row => row.id === openMenu.taskId);
+        if (!menuTask) return null;
+        return createPortal(
+          <>
+            <div
+              aria-hidden="true"
+              className="fixed inset-0 z-[10014]"
+              onClick={() => setOpenMenu(null)}
+            />
+            <div
+              role="menu"
+              style={{
+                top: openMenu.top,
+                bottom: openMenu.bottom,
+                right: openMenu.right,
+              }}
+              className="fixed z-[10015] w-44 rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpenMenu(null);
+                  void directDownloadTask(menuTask);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs hover:bg-muted"
+              >
+                <ExternalLink size={14} aria-hidden="true" />
+                {t('downloads.browserDirect')}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpenMenu(null);
+                  cancelOrRemove(menuTask);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-destructive hover:bg-muted"
+              >
+                <Trash2 size={14} aria-hidden="true" />
+                {t('downloads.remove')}
+              </button>
+            </div>
+          </>,
+          document.body,
+        );
+      })()}
     </div>
   );
 }

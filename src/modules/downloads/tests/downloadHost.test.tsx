@@ -378,3 +378,39 @@ it('shows thumbnail for completed images and opens local viewer for images and v
     URL.revokeObjectURL = prevRevoke;
   }
 });
+
+it('renders overflow menu in a fixed body portal opening upward when near the bottom edge', async () => {
+  stubMobileEnvironment();
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(linkResponse())
+    .mockResolvedValueOnce(new Response('img', { headers: { 'content-type': 'image/jpeg', 'content-length': '3' } }));
+
+  render(app(true, 'recheck07.jpg'));
+  fireEvent.click(screen.getByText('download-recheck07.jpg'));
+  await screen.findByText('Download complete');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Downloads' }));
+  const drawer = screen.getByRole('dialog', { name: 'Downloads' });
+  const moreBtn = within(drawer).getByRole('button', { name: 'More actions' });
+  vi.spyOn(moreBtn, 'getBoundingClientRect').mockReturnValue({
+    top: window.innerHeight - 50,
+    bottom: window.innerHeight - 20,
+    left: window.innerWidth - 44,
+    right: window.innerWidth - 16,
+    width: 28,
+    height: 30,
+    x: window.innerWidth - 44,
+    y: window.innerHeight - 50,
+    toJSON: () => {},
+  });
+
+  fireEvent.click(moreBtn);
+  const menu = screen.getByRole('menu');
+  expect(menu.className).toContain('fixed');
+  expect(menu.className).toContain('z-[10015]');
+  expect(menu.style.bottom).toBe('56px');
+  expect(menu.style.top).toBe('');
+
+  fireEvent.click(within(menu).getByRole('menuitem', { name: 'Remove' }));
+  expect(within(drawer).queryByText('recheck07.jpg')).toBeNull();
+});
