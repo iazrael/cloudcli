@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useTheme } from '@/shared/context/ThemeContext';
 import { api } from '@/shared/api';
 import { usePlugins } from '@/modules/plugins/context/PluginsContext';
-import { usePluginProjectActions, usePluginSessionActions } from '@/modules/plugins/usePluginProjectActions';
+import { usePluginHostActionRunners } from '@/modules/plugins/hooks/usePluginHostActionRunners';
 import type { Project, ProjectSession } from '@/shared/types';
 
 type PluginTabContentProps = {
@@ -67,12 +67,7 @@ export default function PluginTabContent({
   const moduleRef = useRef<any>(null);
 
   const plugin = plugins.find(p => p.name === pluginName);
-  const projectActions = usePluginProjectActions();
-  const projectActionsRef = useRef(projectActions);
-  projectActionsRef.current = projectActions;
-  const sessionActions = usePluginSessionActions();
-  const sessionActionsRef = useRef(sessionActions);
-  sessionActionsRef.current = sessionActions;
+  const { runProjectAction, runSessionAction } = usePluginHostActionRunners();
 
   // Keep contextRef current and notify the mounted plugin on every context change
   useEffect(() => {
@@ -109,16 +104,6 @@ export default function PluginTabContent({
         if (!active || !containerRef.current) return;
 
         moduleRef.current = mod;
-
-        const runProjectAction = async (projectPath: string, action: 'archive' | 'delete') => {
-          const run = projectActionsRef.current;
-          return run ? run(projectPath, action) : { ok: false as const, error: 'Project actions are not available here' };
-        };
-
-        const runSessionAction = async (sessionId: string, action: 'archive' | 'delete') => {
-          const run = sessionActionsRef.current;
-          return run ? run(sessionId, action) : { ok: false as const, error: 'Session actions are not available here' };
-        };
 
         // The host surface handed to the plugin module, distinct from the
         // app's own `api` client that backs `rpc` below.
