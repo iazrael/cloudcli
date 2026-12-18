@@ -1361,13 +1361,6 @@ export function useChatComposerState({
         return false;
       }
 
-      // Check route binding before the in-flight queue, `/btw`, steering and
-      // normal send: none of them may land in the previous conversation or
-      // allocate a duplicate session while the routed session resolves.
-      if (!queuedSubmission && refuseUnresolvedRouteSession()) {
-        return false;
-      }
-
       // Claude resumes an edited conversation in a fresh CLI process, which
       // would kill the background work its held process is still running. The
       // runtime refuses that with PROVIDER_INPUT_DEFERRED; refusing it here,

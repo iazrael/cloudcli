@@ -45,7 +45,7 @@ const event = { preventDefault: () => undefined } as never;
 const image = (name: string) => new File(['png'], name, { type: 'image/png' });
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-async function setup(options: { isLoading?: boolean; isConnected?: boolean } = {}) {
+async function setup(options: { isLoading?: boolean; isConnected?: boolean; routeSessionId?: string | null } = {}) {
   const { useChatComposerState } = await import('@/modules/chat/hooks/useChatComposerState');
   const added: ChatMessage[] = [];
   const sent: Array<{ type: string; content?: string; options?: { attachments?: unknown[] } }> = [];
@@ -54,6 +54,7 @@ async function setup(options: { isLoading?: boolean; isConnected?: boolean } = {
     selectedProject: project,
     selectedSession: { id: sessionId } as ProjectSession,
     currentSessionId: sessionId,
+    routeSessionId: options.routeSessionId,
     provider: 'claude',
     permissionMode: 'default',
     cyclePermissionMode: () => undefined,
@@ -130,6 +131,18 @@ test('Enter while uploading sends nothing and keeps the text', async () => {
   assert.equal(result.current.attachments.length, 1);
   assert.equal(sent.length, 0);
   assert.equal(added.length, 0);
+});
+
+test('an unresolved route is refused with an error even while an upload is still running', async () => {
+  // The route guard runs ahead of the upload gate: the refusal must explain
+  // itself instead of falling through to the silent upload-wait return.
+  const { attach, type, result, sent, added } = await setup({ routeSessionId: 'route-pending' });
+  await type('look at this');
+  await attach(image('a.png'));
+  await act(async () => { assert.equal(await result.current.handleSubmit(event), false); });
+  assert.equal(result.current.input, 'look at this');
+  assert.equal(sent.length, 0);
+  assert.equal(added.filter((message) => message.type === 'error').length, 1);
 });
 
 test('a text-only draft is still blocked by an unfinished attachment', async () => {
