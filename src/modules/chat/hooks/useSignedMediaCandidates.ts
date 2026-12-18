@@ -40,6 +40,7 @@ export function useSignedMediaCandidates(
     url,
     error,
     retry: () => { primarySigned.retry(); fallbackSigned.retry(); },
+    source: active.source,
     onLoad: active.onLoad,
     onError: active.onError,
     ensureFresh: active.ensureFresh,

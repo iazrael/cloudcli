@@ -944,3 +944,17 @@ export const requestSignedUrls = (files: SignedMediaRequest[], options: ApiReque
 /** 鉴权批量探测本地路径是否可读；聊天渲染据此决定路径引用是否可点。 */
 export const requestPathsExist = (items: PathExistenceRequest[], options: ApiRequestOptions = {}) =>
   post('/api/file-tree/paths/exists', { items }, options);
+
+/** Downloads request a short-lived attachment link without reading the file body. */
+export async function requestDownloadLink(source: SignedMediaRequest, name: string, signal: AbortSignal) {
+  const result = await readApiJson<{ url: string; expiresAt: number }>(
+    await post('/api/media/download-url', { file: source, name: source.kind === 'asset' ? name : undefined }, { signal }),
+  );
+  if (!result.url?.startsWith('/api/media/download?ticket=') || !Number.isFinite(result.expiresAt)
+    || result.expiresAt <= Date.now()) throw new Error('Invalid download link');
+  return result;
+}
+
+/** Only the explicit share action reads attachment bytes. The ticket is the sole credential. */
+export const fetchDownload = (url: string, signal: AbortSignal) =>
+  fetch(url, { signal, referrerPolicy: 'no-referrer', credentials: 'omit', redirect: 'error' });

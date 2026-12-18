@@ -1,6 +1,7 @@
-import { useCallback, useState } from 'react';
+import { useContext, useCallback, useState } from 'react';
 import type { ReactNode } from 'react';
 
+import { DownloadContext } from '@/shared/context/DownloadContext';
 import { LargeFileOpenDialog } from '@/modules/file-tree';
 import { api, readExternalFileContent } from '@/shared/api';
 import { LARGE_FILE_OPEN_BYTES } from '@/shared/constants';
@@ -41,6 +42,7 @@ export function useLargeFileOpenGuard(
   selectedProject: Project | null,
   handleFileOpen: OpenGuardHandler,
 ): UseLargeFileOpenGuardResult {
+  const download = useContext(DownloadContext);
   const projectId = selectedProject?.projectId;
   // Derived outside the callback so the memoizer's inferred dependency matches
   // the dependency list exactly.
@@ -90,6 +92,11 @@ export function useLargeFileOpenGuard(
       return handleFileOpen(filePath, diffInfo, line);
     }
     if (decision === 'download') {
+      if (download) {
+        download({ kind: isWorkspaceExternalPath(filePath, projectPath) ? 'external' : 'project', projectId, path: filePath },
+          filePath.split(/[\\/]/).pop() || filePath);
+        return false;
+      }
       setDownloading(true);
       try {
         // Absolute paths outside the project live behind the read-only
@@ -108,7 +115,7 @@ export function useLargeFileOpenGuard(
       }
     }
     return false;
-  }, [handleFileOpen, projectId, projectPath]);
+  }, [download, handleFileOpen, projectId, projectPath]);
 
   const guardDialog = pendingFile
     ? (

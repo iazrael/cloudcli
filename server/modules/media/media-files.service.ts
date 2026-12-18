@@ -57,10 +57,10 @@ export function createMediaFiles(dependencies: {
   }
 
   return {
-  async resolveMedia(source: SignedMediaSource) {
+  async resolveMedia(source: SignedMediaSource, download = false) {
     const resolved = await locate(source);
     // 无扩展名的工具截图仍可预览；只读文件头，不把完整图片读进内存。
-    if (resolved.contentType === 'application/octet-stream') {
+    if (!download && resolved.contentType === 'application/octet-stream') {
       const handle = await open(resolved.path, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
         const header = Buffer.alloc(512);
@@ -77,7 +77,7 @@ export function createMediaFiles(dependencies: {
     // mime-types 按扩展名查 .mp4 得 IANA 注册名 application/mp4；归一为浏览器
     // 兼容性最好的 video/mp4，放行闸门继续只按 audio//video/ 前缀判断。
     if (resolved.contentType === 'application/mp4') resolved.contentType = 'video/mp4';
-    if (!IMAGE_TYPES.has(resolved.contentType) && !isStreamableType(resolved.contentType)) fileError(415);
+    if (!download && !IMAGE_TYPES.has(resolved.contentType) && !isStreamableType(resolved.contentType)) fileError(415);
     const metadata = await stat(resolved.path);
     if (!metadata.isFile()) fileError(403);
     return { source: resolved.source, contentType: resolved.contentType, etag: etag(metadata), size: metadata.size };

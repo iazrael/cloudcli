@@ -2107,7 +2107,7 @@ export type SignedMediaDependencies = {
   secret: string;
   now?: () => number;
   userExists: (id: string) => boolean | Promise<boolean>;
-  resolveMedia: (source: SignedMediaSource) => Promise<SignedMediaFile>;
+  resolveMedia: (source: SignedMediaSource, download?: boolean) => Promise<SignedMediaFile>;
   openMedia: (file: SignedMediaFile, range?: SignedMediaRange) => Promise<Readable>;
 };
 

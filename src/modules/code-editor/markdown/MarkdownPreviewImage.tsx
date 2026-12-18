@@ -86,7 +86,7 @@ export default function MarkdownPreviewImage({ src, alt, title, context }: Markd
           src={signed.url}
           alt={label}
           title={title || label}
-          resolveSrc={signed.ensureFresh} onImageError={signed.onError} onImageLoad={signed.onLoad}
+          downloadSource={signed.source} resolveSrc={signed.ensureFresh} onImageError={signed.onError} onImageLoad={signed.onLoad}
           filePath={targetPath}
           onClose={() => setExpanded(false)}
         />

@@ -1,8 +1,9 @@
-import { MessageSquare, Terminal, Folder, GitBranch, Clock, MonitorPlay, type LucideIcon } from 'lucide-react';
+import { Download, MessageSquare, Terminal, Folder, GitBranch, Clock, MonitorPlay, type LucideIcon } from 'lucide-react';
 import { Fragment } from 'react';
 import type { Dispatch, KeyboardEvent, SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { useDownloadPlugin } from '@/modules/downloads';
 import { Tooltip, PillBar, Pill } from '@/shared/ui';
 import type { AppTab } from '@/shared/types';
 import { usePlugins,PluginIcon } from '@/modules/plugins';
@@ -70,6 +71,7 @@ export default function WorkspaceTabs({
   shouldShowShellTab = true,
 }: WorkspaceTabsProps) {
   const { t } = useTranslation();
+  const downloads = useDownloadPlugin();
   const { plugins } = usePlugins();
 
   const builtInTabs: BuiltInTab[] = [
@@ -78,6 +80,8 @@ export default function WorkspaceTabs({
     ...(shouldShowBrowserTab ? [BROWSER_TAB] : []),
     ...(shouldShowScheduledTab ? [SCHEDULED_TAB] : []),
   ];
+
+  if (downloads) builtInTabs.push({ kind: 'builtin', id: 'plugin:cloudcli-downloads', labelKey: 'downloads.title', icon: Download });
 
   const pluginTabs: PluginTab[] = plugins
     .filter((p) => p.enabled && (!p.slot || p.slot === 'tab'))

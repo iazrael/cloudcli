@@ -86,7 +86,7 @@ function LocalPreviewLink({ path, external, projectId, directory, title, childre
       }}>{t('common:buttons.retry')}</button>
     </span>}
     {expanded && signed.url && <UnifiedImageViewer src={signed.url} alt={label} title={title || label}
-      resolveSrc={signed.ensureFresh} onImageError={signed.onError} onImageLoad={signed.onLoad}
+      downloadSource={signed.source} resolveSrc={signed.ensureFresh} onImageError={signed.onError} onImageLoad={signed.onLoad}
       filePath={path} onClose={() => setExpanded(false)} />}
   </>;
 }

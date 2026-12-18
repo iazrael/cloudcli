@@ -1,4 +1,24 @@
 {
+  "downloads": {
+    "remove": "Remove",
+    "title": "Downloads",
+    "description": "Queue files for sharing on this device and track transfer progress.",
+    "install": "Install",
+    "uninstall": "Uninstall",
+    "empty": "Download a file to see it here.",
+    "signing": "Getting a secure link…",
+    "ready": "Choose where to save the file.",
+    "requested": "Download requested. Check Downloads in Safari or Files.",
+    "queued": "Queued",
+    "preparing": "Preparing to share…",
+    "share": "Ready to share. Choose Save Image, Save Video or Save to Files in the share sheet.",
+    "failed": "Unable to prepare the file. Check access, connection and storage, then retry.",
+    "unsupported": "File sharing unavailable. Try downloading to Files.",
+    "save": "Download to Files",
+    "send": "Share",
+    "prepare": "Prepare to share",
+    "memory": "Sharing loads the entire file. For large files, use Download to Files."
+  },
   "imageViewer": {
     "noPath": "No file path",
     "copied": "Path copied.",

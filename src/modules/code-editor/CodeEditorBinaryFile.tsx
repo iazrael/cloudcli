@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 
+import { DownloadContext } from '@/shared/context/DownloadContext';
 import { api, readExternalFileContent } from '@/shared/api';
 import type { CodeEditorFile } from '@/shared/types';
 import { saveOrShareBlob } from '@/shared/utils';
@@ -29,19 +30,21 @@ export default function CodeEditorBinaryFile({
   downloadFailedLabel,
 }: CodeEditorBinaryFileProps) {
   // 下载进行中标记：禁用按钮，避免重复点击重复拉取同一份字节。
+  const download = useContext(DownloadContext);
   const [downloading, setDownloading] = useState(false);
   // 下载失败的就地提示：二进制视图没有其他错误出口。
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
-  // 二进制文件只给下载不给编辑：外部只读文件走外部流式端点，项目内文件
-  // 复用文件树的字节端点；取到完整 blob 后交给 saveOrShareBlob，iOS 上
-  // 由它转系统分享面板，避免 blob URL 导航。
+  // 保留外部只读和项目文件各自的读取边界。
   const handleDownload = async () => {
     if (!file.isReadOnlyExternal && !file.projectId) {
       setDownloadError(downloadFailedLabel);
       return;
     }
 
+    if (download) return download(file.isReadOnlyExternal
+      ? { kind: 'external', path: file.path, projectId: file.projectId }
+      : { kind: 'project', path: file.path, projectId: file.projectId! }, file.name);
     setDownloading(true);
     setDownloadError(null);
     try {

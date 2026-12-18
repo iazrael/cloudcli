@@ -24,7 +24,7 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
         src={imageUrl}
         alt={file.name}
         title={file.name}
-        resolveSrc={signed.ensureFresh} onImageError={signed.onError} onImageLoad={signed.onLoad}
+        downloadSource={signed.source} resolveSrc={signed.ensureFresh} onImageError={signed.onError} onImageLoad={signed.onLoad}
         filePath={file.path}
         onClose={onClose}
       />

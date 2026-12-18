@@ -10,8 +10,8 @@ import jwt from 'jsonwebtoken';
 import { createMediaTicketService } from '@/modules/media/media-ticket.service.js';
 import { createMediaRouter } from '@/modules/media/media.routes.js';
 
-async function fixture(run: (base: string, state: { now: number; active: boolean; readable: boolean; version: number; authExpiresAt?: number }) => Promise<void>) {
-  const state = { now: 1_800_000_000, active: true, readable: true, version: 1, authExpiresAt: undefined as number | undefined };
+async function fixture(run: (base: string, state: { now: number; active: boolean; readable: boolean; version: number; openFailed?: boolean; authExpiresAt?: number }) => Promise<void>) {
+  const state = { now: 1_800_000_000, active: true, readable: true, version: 1, openFailed: false, authExpiresAt: undefined as number | undefined };
   const service = createMediaTicketService({
     secret: 'test-only-media-secret',
     now: () => state.now,
@@ -23,6 +23,7 @@ async function fixture(run: (base: string, state: { now: number; active: boolean
       return { source, contentType: source.kind === 'asset' && source.filename.endsWith('.svg') ? 'image/svg+xml' : 'image/png', etag: `"v${state.version}"`, size: 3 };
     },
     openMedia: async (_file, range) => {
+      if (state.openFailed) throw Object.assign(new Error('changed'), { statusCode: 409 });
       // 模拟真实 openMedia 的区间语义：闭区间切片，缺省端补全为头/尾。
       const all = Buffer.from('PNG');
       const start = range?.start ?? 0;
@@ -207,5 +208,47 @@ test('If-Range with a changed ETag ignores the range so clients never splice mis
     assert.equal(stale.headers.get('etag'), '"v2"');
     const fresh = await fetch(base + image.url, { headers: { range: 'bytes=1-2', 'if-range': '"v2"' } });
     assert.equal(fresh.status, 206);
+  });
+});
+
+test('download tickets bind the file version, force attachment and cannot be used for preview', async () => {
+  await fixture(async (base, state) => {
+    const source = { id: 'd', kind: 'project', projectId: 'p', path: '/repo/记录.png' };
+    const sign = (headers: Record<string, string>) => fetch(base + '/api/media/download-url', {
+      method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ file: source }),
+    });
+    assert.equal((await sign({})).status, 401);
+    const result = await sign({ authorization: 'Bearer test-login', 'x-api-key': 'test-key' });
+    assert.equal(result.status, 200);
+    const { url } = await result.json() as { url: string };
+    const bytes = await fetch(base + url, { headers: { Range: 'bytes=1-' } });
+    assert.equal(bytes.status, 206);
+    assert.match(bytes.headers.get('content-disposition')!, /attachment;.*filename\*=UTF-8''%E8%AE%B0%E5%BD%95.png/i);
+    assert.equal(bytes.headers.get('cache-control'), 'no-store, no-transform');
+    assert.equal(await bytes.text(), 'NG');
+    assert.equal((await fetch(base + url.replace('/download?', '/signed?'))).status, 403);
+    const { files: [preview] } = await readBatch(await issue(base, [source]));
+    assert.equal((await fetch(base + preview.url.replace('/signed?', '/download?'))).status, 403);
+    state.openFailed = true;
+    const conflict = await fetch(base + url);
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.headers.has('content-disposition'), false);
+    state.openFailed = false;
+    state.version++;
+    assert.equal((await fetch(base + url)).status, 403);
+  });
+});
+
+test('attachment downloads restore matching original names and reject path components', async () => {
+  await fixture(async base => {
+    const sign = (name: string) => fetch(base + '/api/media/download-url', {
+      method: 'POST', headers: { authorization: 'Bearer test-login', 'x-api-key': 'test-key', 'content-type': 'application/json' },
+      body: JSON.stringify({ file: { id: 'a', kind: 'asset', filename: 'stored-__.png' }, name }),
+    });
+    assert.equal((await sign('../x')).status, 400);
+    const { url } = await (await sign('记录.png')).json() as { url: string };
+    assert.match((await fetch(base + url)).headers.get('content-disposition')!, /%E8%AE%B0%E5%BD%95.png/i);
+    const renamed = await (await sign('记录.html')).json() as { url: string };
+    assert.match((await fetch(base + renamed.url)).headers.get('content-disposition')!, /stored-__.png/);
   });
 });

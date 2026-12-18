@@ -120,3 +120,13 @@ test('extensionless PNG screenshots and APNG previews remain readable', async ()
     }
   });
 });
+
+test('ordinary files are download-only and remain inside the authorized root', async () => {
+  await fixture(async ({ files, project }) => {
+    await writeFile(path.join(project, 'index.html'), '<html>');
+    const source = { kind: 'project' as const, projectId: 'p', path: 'index.html' };
+    await assert.rejects(files.resolveMedia(source), { statusCode: 415 });
+    assert.equal((await files.resolveMedia(source, true)).size, 6);
+    await assert.rejects(files.resolveMedia({ ...source, projectId: 'other' }, true), { statusCode: 403 });
+  });
+});

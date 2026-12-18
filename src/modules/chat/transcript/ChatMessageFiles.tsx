@@ -1,6 +1,7 @@
 import { DownloadIcon, FileArchiveIcon, FileCodeIcon, FileIcon, FileTextIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 
+import { DownloadContext } from '@/shared/context/DownloadContext';
 import { api } from '@/shared/api';
 import type { ChatAttachment } from '@/shared/types';
 import { saveOrShareBlob } from '@/shared/utils';
@@ -26,16 +27,18 @@ const getFileIcon = (file: ChatAttachment) => {
 };
 
 function ChatMessageFile({ file }: { file: ChatAttachment }) {
+  const download = useContext(DownloadContext);
   const [isDownloading, setIsDownloading] = useState(false);
   const name = file.name || file.path?.split(/[\\/]/).pop() || 'Attached file';
   const FileTypeIcon = getFileIcon(file);
   const size = formatFileSize(file.size);
 
-  const download = async () => {
+  const downloadAttachment = async () => {
     if (!file.path || isDownloading) return;
     const storedName = file.path.split(/[\\/]/).pop();
     if (!storedName) return;
 
+    if (download) return download({ kind: 'asset', filename: storedName }, name);
     setIsDownloading(true);
     try {
       const response = await api.assets.file(storedName);
@@ -53,7 +56,7 @@ function ChatMessageFile({ file }: { file: ChatAttachment }) {
   return (
     <button
       type="button"
-      onClick={() => void download()}
+      onClick={() => void downloadAttachment()}
       disabled={!file.path || isDownloading}
       className="group/file flex w-64 max-w-full items-center gap-3 rounded-xl border border-border/50 bg-card px-3 py-2.5 text-left shadow-sm transition-colors hover:bg-accent/60 disabled:cursor-default disabled:hover:bg-card"
       aria-label={`Download ${name}`}

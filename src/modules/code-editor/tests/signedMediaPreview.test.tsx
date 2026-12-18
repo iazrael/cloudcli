@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { DownloadContext } from '@/shared/context/DownloadContext';
 import type * as sharedApi from '@/shared/api';
 import type * as sharedUtils from '@/shared/utils';
 import type { SignedMediaRequest } from '@/shared/types';
@@ -123,4 +124,17 @@ it('marks the download as in progress while the video bytes are fetching', async
   fireEvent.click(screen.getByRole('button', { name: '下载' }));
   const busy = await screen.findByRole('button', { name: '正在下载…' });
   expect((busy as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('hands the project source to the workspace host without fetching a Blob', async () => {
+  const start = vi.fn();
+  const fetchMock = vi.spyOn(globalThis, 'fetch');
+  render(<DownloadContext.Provider value={start}>
+    <CodeEditorMediaPreview file={{ name: 'film.mp4', path: '/repo/film.mp4', projectId: 'editor-p' }}
+      kind="video" projectId="editor-p" isSidebar isFullscreen={false} onClose={() => {}} onToggleFullscreen={() => {}}
+      labels={labels} />
+  </DownloadContext.Provider>);
+  fireEvent.click(await screen.findByRole('button', { name: '下载' }));
+  expect(start).toHaveBeenCalledWith({ kind: 'project', projectId: 'editor-p', path: '/repo/film.mp4' }, 'film.mp4');
+  expect(fetchMock).not.toHaveBeenCalled();
 });

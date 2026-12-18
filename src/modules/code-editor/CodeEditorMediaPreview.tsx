@@ -1,7 +1,8 @@
 import { useTranslation } from 'react-i18next';
 import { Check, Copy, Download, Loader2 } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { useContext, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
+import { DownloadContext } from '@/shared/context/DownloadContext';
 import { copyTextToClipboard, saveOrShareBlob } from '@/shared/utils';
 import { useSignedMedia } from '@/shared/hooks/useSignedMedia';
 import { authenticatedFetch } from '@/shared/api';
@@ -69,6 +70,7 @@ export default function CodeEditorMediaPreview({
   onToggleFullscreen,
   labels,
 }: CodeEditorMediaPreviewProps) {
+  const download = useContext(DownloadContext);
   const { t } = useTranslation();
   // PDF 仍使用校验后的 Blob URL（magic-byte 校验需要整文件）。
   const [url, setUrl] = useState<string | null>(null);
@@ -217,11 +219,10 @@ export default function CodeEditorMediaPreview({
   const currentError = usesSignedUrl ? (signed.error || (!isExternal && !projectId) ? labels.error : null) : error;
   const currentLoading = usesSignedUrl ? !currentUrl && !currentError : loading;
 
-  // 下载音视频：按需续签票据后 fetch 整文件，交给 saveOrShareBlob——触屏（iOS PWA）
-  // 弹系统分享面板点"存储图像/存储视频"进相册，桌面走经典下载链接；与
-  // UnifiedImageViewer 的图片下载同构。票据 10 分钟短时效，预览放久了必须续签。
+  // 工作区直接提交来源。仅独立渲染时续签预览票据并读取完整文件。
   const handleDownloadMedia = async () => {
     if (!currentUrl || isDownloadingMedia) return;
+    if (download && signed.source) return download(signed.source, file.name);
     setIsDownloadingMedia(true);
     setDownloadError(null);
     try {
@@ -416,7 +417,7 @@ export default function CodeEditorMediaPreview({
           <div className="mx-1 h-3.5 w-px bg-border/60" />
         </>
       )}
-      {(kind === 'video' || kind === 'audio') && currentUrl && (
+      {usesSignedUrl && currentUrl && (
         <button
           type="button"
           onClick={() => void handleDownloadMedia()}
@@ -425,7 +426,6 @@ export default function CodeEditorMediaPreview({
           aria-label={isDownloadingMedia ? labels.downloading : labels.download}
           title={isDownloadingMedia ? labels.downloading : labels.download}
         >
-          {/* 拉取整文件期间可能持续数秒：旋转图标给出"点了"的即时反馈，分享面板随后弹出。 */}
           {isDownloadingMedia ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Download className="h-4 w-4" aria-hidden="true" />}
         </button>
       )}

@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { BrowserRouter as Router, Route, Routes } from 'react-router-dom';
 import { I18nextProvider } from 'react-i18next';
 
+import { DownloadHost } from '@/modules/downloads';
 import { ThemeProvider } from '@/shared/context/ThemeContext';
 import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
 import { AuthProvider, ProtectedRoute } from '@/modules/auth';
@@ -134,12 +135,14 @@ export default function App() {
           <WebSocketProvider>
             <PluginsProvider>
               <ProtectedRoute>
-                <Router basename={routerBasename}>
-                  <Routes>
-                    <Route path="/" element={<ProjectWorkspaceRoute />} />
-                    <Route path="/session/:sessionId" element={<ProjectWorkspaceRoute />} />
-                  </Routes>
-                </Router>
+                <DownloadHost>
+                  <Router basename={routerBasename}>
+                    <Routes>
+                      <Route path="/" element={<ProjectWorkspaceRoute />} />
+                      <Route path="/session/:sessionId" element={<ProjectWorkspaceRoute />} />
+                    </Routes>
+                  </Router>
+                </DownloadHost>
               </ProtectedRoute>
             </PluginsProvider>
           </WebSocketProvider>

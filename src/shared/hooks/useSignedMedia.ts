@@ -114,5 +114,5 @@ export function useSignedMedia(source: SignedMediaSource | null, { eager = false
     void load(current?.ticket?.url);
   };
   const ensureFresh = () => load();
-  return { observe, url: current?.error ? null : current?.ticket?.url ?? null, error: current?.error, onError, onLoad: () => { active.current.displayed = true; }, retry, ensureFresh };
+  return { source, observe, url: current?.error ? null : current?.ticket?.url ?? null, error: current?.error, onError, onLoad: () => { active.current.displayed = true; }, retry, ensureFresh };
 }

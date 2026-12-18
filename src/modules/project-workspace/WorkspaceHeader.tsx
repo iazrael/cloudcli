@@ -2,6 +2,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { DownloadButton } from '@/modules/downloads';
 import type { AppTab, Project, ProjectSession } from '@/shared/types';
 import { cn } from '@/shared/utils';
 import MobileMenuButton from '@/modules/project-workspace/MobileMenuButton';
@@ -108,6 +109,7 @@ export default function WorkspaceHeader({
             selectedSession={selectedSession}
             onRenameSession={onRenameSession}
           />
+          <DownloadButton />
           <WorkspaceConnectionStatus />
         </div>
 

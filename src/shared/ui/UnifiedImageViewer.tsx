@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Contrast, Download, Loader2, Minus, Plus, RotateCcw, X } from 'lucide-react';
 
+import { DownloadContext } from '@/shared/context/DownloadContext';
+import type { SignedMediaSource } from '@/shared/types';
 import { saveOrShareBlob } from '@/shared/utils';
 import {
   ImageViewerSurface,
@@ -18,6 +20,7 @@ type UnifiedImageViewerProps = {
   onClose: () => void;
   /** Initial solid backing; source-specific callers (e.g. mermaid diagrams) pass a theme-matched value. */
   defaultBackdrop?: 'dark' | 'light';
+  downloadSource?: SignedMediaSource | null;
   resolveSrc?: () => Promise<string | null>;
   onImageError?: () => void;
   onImageLoad?: () => void;
@@ -51,10 +54,12 @@ export function UnifiedImageViewer({
   filePath,
   onClose,
   defaultBackdrop = 'dark',
+  downloadSource,
   resolveSrc,
   onImageError,
   onImageLoad,
 }: UnifiedImageViewerProps) {
+  const download = useContext(DownloadContext);
   /** Current zoom scale displayed in the floating header control. */
   const [scale, setScale] = useState<number>(1);
 
@@ -92,6 +97,11 @@ export function UnifiedImageViewer({
 
   const downloadImage = async () => {
     if (isDownloading) return;
+    if (download && downloadSource) {
+      const path = downloadSource.kind === 'asset' ? downloadSource.filename : downloadSource.path;
+      const original = downloadSource.kind === 'asset' && title && /\.[a-z0-9]+$/i.test(title) ? title : path;
+      return download(downloadSource, original.split(/[\\/]/).pop() || displayName);
+    }
     setIsDownloading(true);
     setDownloadError(null);
     try {

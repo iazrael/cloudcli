@@ -520,7 +520,7 @@ function MarkdownImageContent({ src = '', alt, node: _node, projectId, worktreeP
       </button>
       {expanded === key && (
         <UnifiedImageViewer src={imageSrc} alt={alt ?? ''} title={alt ?? ''}
-          resolveSrc={signed.ensureFresh} onImageError={signed.onError} onImageLoad={signed.onLoad} filePath={localPath ?? workspaceRelative} onClose={() => setExpanded(null)} />
+          downloadSource={signed.source} resolveSrc={signed.ensureFresh} onImageError={signed.onError} onImageLoad={signed.onLoad} filePath={localPath ?? workspaceRelative} onClose={() => setExpanded(null)} />
       )}
     </>
   );
@@ -571,7 +571,7 @@ function ImageReferenceLink({ source, projectId, worktreePath, children }: {
       {!unresolved && <button type="button" onClick={open}>{t('common:buttons.retry')}</button>}
     </span>}
     {expanded && imageSrc && !error && <UnifiedImageViewer src={imageSrc} alt={source} title={source} filePath={path}
-      resolveSrc={target.kind === 'browser' ? undefined : signed.ensureFresh}
+      downloadSource={signed.source} resolveSrc={target.kind === 'browser' ? undefined : signed.ensureFresh}
       onImageError={target.kind === 'browser' ? () => setBrowserFailed(true) : signed.onError}
       onImageLoad={target.kind === 'browser' ? undefined : signed.onLoad}
       onClose={() => setExpanded(false)} />}

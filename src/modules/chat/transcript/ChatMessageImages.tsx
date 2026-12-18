@@ -87,7 +87,7 @@ export function ChatMessageImage({ image, projectId, variant = 'attachment' }: {
           src={src}
           alt={alt}
           title={alt}
-          resolveSrc={image.data && !image.data.startsWith('/api/') ? undefined : signed.ensureFresh}
+          downloadSource={signed.source} resolveSrc={image.data && !image.data.startsWith('/api/') ? undefined : signed.ensureFresh}
           onImageError={signed.onError} onImageLoad={signed.onLoad}
           filePath={image.path || (image.data?.startsWith('/api/assets/images/') ? image.data : undefined)}
           onClose={() => setExpanded(false)}
