@@ -20,7 +20,6 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 
-import { DownloadPluginSettings } from '@/modules/downloads';
 import { usePlugins } from '@/modules/plugins/context/PluginsContext';
 import type { Plugin } from '@/shared/types';
 import PluginIcon from '@/modules/plugins/PluginIcon';
@@ -589,8 +588,6 @@ export default function PluginSettingsTab() {
           {t('pluginSettings.description')}
         </p>
       </div>
-
-      <DownloadPluginSettings />
 
       {/* Install from Git — compact */}
       <div className="flex items-center gap-0 overflow-hidden rounded-lg border border-border bg-card">

@@ -15,7 +15,6 @@ type WorkspaceTitleProps = {
 };
 
 function getTabTitle(activeTab: AppTab, t: (key: string) => string, pluginDisplayName?: string) {
-  if (activeTab === 'plugin:cloudcli-downloads') return t('downloads.title');
   if (activeTab.startsWith('plugin:') && pluginDisplayName) {
     return pluginDisplayName;
   }

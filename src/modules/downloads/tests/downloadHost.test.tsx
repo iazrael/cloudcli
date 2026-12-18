@@ -2,28 +2,72 @@ import { useContext } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { DownloadHost, DownloadButton, DownloadPluginSettings } from '@/modules/downloads';
+import { DownloadHost, DownloadButton } from '@/modules/downloads';
 import { DownloadContext } from '@/shared/context/DownloadContext';
 import { initI18n, switchLanguage } from '@/modules/i18n';
 
 await initI18n();
 await switchLanguage('en');
 
-function Preview() {
+function Preview({ name = 'film.mp4' }: { name?: string }) {
   const start = useContext(DownloadContext)!;
-  return <button onClick={() => start({ kind: 'project', path: 'film.mp4', projectId: 'original' }, 'film.mp4')}>video</button>;
+  return (
+    <button type="button" onClick={() => start({ kind: 'project', path: name, projectId: 'original' }, name)}>
+      download-{name}
+    </button>
+  );
 }
 
-function app(preview = true) {
-  return <DownloadHost><DownloadPluginSettings /><DownloadButton />{preview && <Preview />}</DownloadHost>;
+function app(preview = true, name = 'film.mp4') {
+  return (
+    <DownloadHost>
+      <DownloadButton />
+      {preview && <Preview name={name} />}
+    </DownloadHost>
+  );
 }
 
-const link = () => Response.json({ url: '/api/media/download?ticket=fixture', expiresAt: Date.now() + 120000 });
+const linkResponse = () => Response.json({ url: '/api/media/download?ticket=fixture', expiresAt: Date.now() + 120000 });
+
+function stubDesktopEnvironment() {
+  vi.stubGlobal('navigator', {
+    maxTouchPoints: 0,
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+  });
+  vi.spyOn(window, 'matchMedia').mockReturnValue({
+    matches: false,
+    media: '',
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  });
+}
+
+function stubMobileEnvironment(extra: Record<string, unknown> = {}) {
+  vi.stubGlobal('navigator', {
+    maxTouchPoints: 5,
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',
+    share: vi.fn().mockResolvedValue(undefined),
+    canShare: () => true,
+    ...extra,
+  });
+  vi.spyOn(window, 'matchMedia').mockImplementation(query => ({
+    matches: query === '(pointer: coarse)',
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
+}
 
 beforeEach(() => {
-  localStorage.removeItem('cloudcli.downloadManager');
-  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
-  HTMLDialogElement.prototype.close = function () { this.open = false; };
+  stubDesktopEnvironment();
 });
 
 afterEach(() => {
@@ -31,59 +75,93 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('retains the original project task when the preview unmounts without reading any file bytes', async () => {
-  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(link());
-  const { rerender } = render(app());
-  fireEvent.click(screen.getByText('video'));
-  rerender(app(false));
-  const a = await screen.findByRole('link');
-  expect(a.getAttribute('href')).toBe('/api/media/download?ticket=fixture');
-  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Downloads' }));
-  expect(screen.getByText('film.mp4')).toBeTruthy();
+it('uses native browser download directly on desktop without opening the in-app manager', async () => {
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(linkResponse());
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+  render(app());
+  fireEvent.click(screen.getByText('download-film.mp4'));
+
+  await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
   expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Downloads' })).toBeNull();
+});
+
+it('queues immediately on mobile, survives preview unmount, shows completion toast, and retains completed task after saving', async () => {
+  const share = vi.fn()
+    .mockRejectedValueOnce(new DOMException('Cancelled', 'AbortError'))
+    .mockResolvedValueOnce(undefined);
+  stubMobileEnvironment({ share, canShare: () => true });
+
+  const fetchMock = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(linkResponse())
+    .mockResolvedValueOnce(new Response('media-bytes', {
+      headers: { 'content-type': 'video/mp4', 'content-length': '11' },
+    }));
+
+  const { rerender } = render(app());
+  fireEvent.click(screen.getByText('download-film.mp4'));
+
+  // Preview unmounts while transfer is in flight; no modal blocks the screen.
+  rerender(app(false));
+  expect(screen.queryByRole('dialog')).toBeNull();
+
+  // Completion toast appears with Save button.
+  const toastSave = await screen.findByRole('button', { name: 'Save' });
+  expect(share).not.toHaveBeenCalled();
+
+  // First save cancelled -> task stays available in the drawer.
+  fireEvent.click(toastSave);
+  await waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Downloads' }));
+  const drawer = screen.getByRole('dialog');
+  expect(within(drawer).getByText('film.mp4')).toBeTruthy();
+
+  // Second save succeeds -> task is STILL retained until user clears it.
+  fireEvent.click(within(drawer).getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(share).toHaveBeenCalledTimes(2));
+  expect(within(drawer).getByText('film.mp4')).toBeTruthy();
+
+  // Clear completed removes it.
+  fireEvent.click(within(drawer).getByRole('button', { name: 'Clear completed' }));
+  expect(within(drawer).queryByText('film.mp4')).toBeNull();
+  expect(fetchMock).toHaveBeenCalledTimes(2);
   expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).file.projectId).toBe('original');
 });
 
-it('lets the user retry a failed signature in place', async () => {
-  vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 403 })).mockResolvedValueOnce(link());
-  render(app());
-  fireEvent.click(screen.getByText('video'));
-  fireEvent.click(await screen.findByText('Retry'));
-  await screen.findByRole('link');
-  expect(screen.getAllByText('film.mp4')).toHaveLength(1);
+it('falls back to blob download when file sharing is unsupported for the file type', async () => {
+  stubMobileEnvironment({ share: vi.fn(), canShare: () => false });
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(linkResponse())
+    .mockResolvedValueOnce(new Response('zip-data', {
+      headers: { 'content-type': 'application/zip', 'content-length': '8' },
+    }));
+  const createObjectURL = vi.fn().mockReturnValue('blob:fixture');
+  const revokeObjectURL = vi.fn();
+  const prevCreate = URL.createObjectURL;
+  const prevRevoke = URL.revokeObjectURL;
+  URL.createObjectURL = createObjectURL;
+  URL.revokeObjectURL = revokeObjectURL;
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+  try {
+    render(app(true, 'bundle.zip'));
+    fireEvent.click(screen.getByText('download-bundle.zip'));
+
+    const saveButton = await screen.findByRole('button', { name: 'Save' });
+    fireEvent.click(saveButton);
+
+    await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+  } finally {
+    URL.createObjectURL = prevCreate;
+    URL.revokeObjectURL = prevRevoke;
+  }
 });
 
-it('never falls back to a whole Blob if plugin storage is missing', async () => {
-  vi.stubGlobal('navigator', { share: vi.fn() });
-  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(link());
-  render(app());
-  fireEvent.click(screen.getByText('Install'));
-  fireEvent.click(screen.getByText('video'));
-  fireEvent.click(await screen.findByText('Prepare to share'));
-  expect(screen.getByText(/sharing unavailable/)).toBeTruthy();
-  expect(fetchMock).toHaveBeenCalledTimes(1);
-  expect(screen.getByRole('link')).toBeTruthy();
-});
-
-it('preserves a prepared file when sharing is cancelled and removes it after sharing', async () => {
-  const share = vi.fn().mockRejectedValueOnce(new DOMException('Cancelled', 'AbortError')).mockResolvedValueOnce(undefined);
-  vi.stubGlobal('navigator', { share, canShare: () => true });
-  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(link()).mockResolvedValueOnce(link())
-    .mockResolvedValueOnce(new Response('media', { headers: { 'content-type': 'video/mp4' } }));
-  render(app());
-  fireEvent.click(screen.getByText('video'));
-  fireEvent.click(await screen.findByText('Prepare to share'));
-  const button = await screen.findByText('Share');
-  expect(share).not.toHaveBeenCalled();
-  fireEvent.click(button);
-  await waitFor(() => expect(share).toHaveBeenCalledTimes(1));
-  fireEvent.click(within(screen.getByRole('dialog')).getByText('Share'));
-  await waitFor(() => expect(screen.queryByText('film.mp4')).toBeNull());
-  expect(fetchMock).toHaveBeenCalledTimes(3);
-});
-
-it('serializes managed writes, keeps the head alive across sheet closure and cancels the queued item', async () => {
+it('serializes OPFS writes, keeps active download alive across drawer close, cancels queued task, and cleans up OPFS on remove', async () => {
   let finish!: () => void;
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -103,30 +181,83 @@ it('serializes managed writes, keeps the head alive across sheet closure and can
     })),
   };
   vi.stubGlobal('Worker', class {});
-  vi.stubGlobal('navigator', {
-    share: vi.fn(), canShare: () => true,
+  stubMobileEnvironment({
     storage: { getDirectory: async () => root },
     locks: { request: (_name: string, run: () => Promise<void>) => run() },
   });
+
   const bytes = new Response(body, { headers: { 'content-type': 'video/mp4', 'content-length': '3' } });
-  const blob = vi.spyOn(bytes, 'blob');
-  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(link()).mockResolvedValueOnce(link())
-    .mockResolvedValueOnce(bytes).mockResolvedValueOnce(link());
+  const blobSpy = vi.spyOn(bytes, 'blob');
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(linkResponse())
+    .mockResolvedValueOnce(bytes);
+
   render(app());
-  fireEvent.click(screen.getByText('Install'));
-  fireEvent.click(screen.getByText('video'));
-  fireEvent.click(await screen.findByText('Prepare to share'));
+  fireEvent.click(screen.getByText('download-film.mp4'));
   await waitFor(() => expect(root.getFileHandle).toHaveBeenCalledTimes(1));
-  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-  fireEvent.click(screen.getByText('video'));
-  fireEvent.click(await screen.findByText('Prepare to share'));
-  const queued = await screen.findByText('Queued');
-  fireEvent.click(within(queued.closest('article')!).getByText('Cancel'));
+
+  // Enqueue a second task while the first is still streaming.
+  fireEvent.click(screen.getByText('download-film.mp4'));
+  fireEvent.click(screen.getByRole('button', { name: 'Downloads' }));
+  const drawer = screen.getByRole('dialog');
+
+  const queuedStatus = await within(drawer).findByText('Queued');
+  const queuedRow = queuedStatus.closest('div.relative')!;
+  fireEvent.click(within(queuedRow as HTMLElement).getByRole('button', { name: 'Cancel' }));
+
+  // Close drawer while first task finishes.
+  fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }));
   finish();
-  await screen.findByText('Share');
+
+  await screen.findByRole('button', { name: 'Save' });
   expect(write).toHaveBeenCalledTimes(1);
-  expect(blob).not.toHaveBeenCalled();
-  expect(fetchMock).toHaveBeenCalledTimes(4);
-  fireEvent.click(screen.getByText('Remove'));
+  expect(blobSpy).not.toHaveBeenCalled();
+
+  // Open drawer and clear completed -> triggers OPFS cleanup.
+  fireEvent.click(screen.getByRole('button', { name: 'Downloads' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Clear completed' }));
   await waitFor(() => expect(root.removeEntry).toHaveBeenCalledTimes(1));
+});
+
+it('refuses in-memory fallback for large files when OPFS is unavailable and offers browser direct download', async () => {
+  stubMobileEnvironment();
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(linkResponse())
+    .mockResolvedValueOnce(new Response('ignored', {
+      headers: {
+        'content-type': 'video/mp4',
+        'content-length': String(250 * 1024 * 1024),
+      },
+    }));
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+  render(app());
+  fireEvent.click(screen.getByText('download-film.mp4'));
+
+  const viewBtn = await screen.findByRole('button', { name: 'View' });
+  fireEvent.click(viewBtn);
+
+  const drawer = screen.getByRole('dialog');
+  expect(await within(drawer).findByText(/File too large/)).toBeTruthy();
+
+  fireEvent.click(within(drawer).getByRole('button', { name: 'Download via browser' }));
+  await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
+});
+
+it('allows retrying a failed download in place without creating duplicates', async () => {
+  stubMobileEnvironment();
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    .mockResolvedValueOnce(linkResponse())
+    .mockResolvedValueOnce(new Response('ok', { headers: { 'content-type': 'video/mp4', 'content-length': '2' } }));
+
+  render(app());
+  fireEvent.click(screen.getByText('download-film.mp4'));
+
+  fireEvent.click(await screen.findByRole('button', { name: 'View' }));
+  const drawer = screen.getByRole('dialog');
+  fireEvent.click(await within(drawer).findByRole('button', { name: 'Retry' }));
+
+  await within(drawer).findByRole('button', { name: 'Save' });
+  expect(within(drawer).getAllByText('film.mp4')).toHaveLength(1);
 });

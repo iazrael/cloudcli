@@ -2,6 +2,22 @@
 import { fetchDownload } from '@/shared/api';
 
 const PREFIX = 'cloudcli-download-';
+/** Files above this size refuse in-memory fallback when OPFS is unavailable. */
+export const LARGE_FILE_BYTES = 200 * 1024 * 1024;
+
+export class LargeFileOpfsError extends Error {
+  constructor() {
+    super('OPFS unavailable for large file');
+    this.name = 'LargeFileOpfsError';
+  }
+}
+
+function canUseOpfs(): boolean {
+  return typeof navigator !== 'undefined'
+    && typeof navigator.storage?.getDirectory === 'function'
+    && Boolean(navigator.locks)
+    && typeof Worker !== 'undefined';
+}
 
 /** Remove interrupted downloads only when no other window holds the file's lock. */
 export async function cleanDownloads() {
@@ -15,16 +31,51 @@ export async function cleanDownloads() {
   }
 }
 
-/** The download host holds the lock until removal, including while the share sheet is open. */
-export async function prepareFile(url: string, name: string, managed: boolean, signal: AbortSignal,
-  progress: (received: number, total: number) => void): Promise<File> {
+/** Streams a signed download into OPFS when available, or memory for small files without OPFS. */
+export async function prepareFile(
+  url: string,
+  name: string,
+  signal: AbortSignal,
+  progress: (received: number, total: number) => void,
+): Promise<File> {
   const response = await fetchDownload(url, signal);
   if (!response.ok || !response.body) throw new Error('Download failed');
   const type = response.headers.get('Content-Type')?.split(';')[0] || 'application/octet-stream';
-  if (!managed) return new File([await response.blob()], name, { type });
+  const total = Number(response.headers.get('Content-Length')) || 0;
+
+  if (!canUseOpfs()) {
+    if (total > LARGE_FILE_BYTES) {
+      throw new LargeFileOpfsError();
+    }
+    const reader = response.body.getReader();
+    const chunks: BlobPart[] = [];
+    let received = 0;
+    let last = 0;
+    try {
+      while (true) {
+        if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          received += value.byteLength;
+          if (received > LARGE_FILE_BYTES) {
+            throw new LargeFileOpfsError();
+          }
+          if (performance.now() - last >= 150) {
+            last = performance.now();
+            progress(received, total);
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    progress(received, total || received);
+    return new File(chunks, name, { type });
+  }
 
   const key = PREFIX + crypto.randomUUID();
-  const total = Number(response.headers.get('Content-Length')) || 0;
   return new Promise<File>((resolve, reject) => {
     void navigator.locks.request(key, async () => {
       const root = await navigator.storage.getDirectory();
@@ -35,7 +86,7 @@ export async function prepareFile(url: string, name: string, managed: boolean, s
         const counter = new TransformStream<Uint8Array, Uint8Array>({
           transform(chunk, controller) {
             received += chunk.byteLength;
-            if (performance.now() - last >= 200) {
+            if (performance.now() - last >= 150) {
               last = performance.now();
               progress(received, total);
             }
@@ -63,6 +114,7 @@ export async function prepareFile(url: string, name: string, managed: boolean, s
         }
         const file = await handle.getFile();
         if (file.size !== received || (total && total !== received)) throw new Error('Incomplete download');
+        progress(received, total || received);
         resolve(new File([file], name, { type }));
         if (!signal.aborted) await new Promise<void>(done => signal.addEventListener('abort', () => done(), { once: true }));
       } finally {
@@ -70,7 +122,9 @@ export async function prepareFile(url: string, name: string, managed: boolean, s
       }
     }).catch(error => {
       reject(error);
-      if (signal.aborted && error?.name !== 'AbortError') console.warn('[Downloads] Temporary file cleanup failed', error instanceof Error ? error.name : 'Error');
+      if (signal.aborted && error?.name !== 'AbortError') {
+        console.warn('[Downloads] Temporary file cleanup failed', error instanceof Error ? error.name : 'Error');
+      }
     });
   });
 }

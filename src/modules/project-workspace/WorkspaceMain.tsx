@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, type Dispatch, type SetStateAction, useState } from 'react';
 
-import { DownloadList, useDownloadPlugin } from '@/modules/downloads';
 import { ChatInterface } from '@/modules/chat';
 import { FileTree } from '@/modules/file-tree';
 import { StandaloneShell } from '@/modules/standalone-shell';
@@ -81,7 +80,6 @@ function WorkspaceMain({
   const { markSessionProcessing, markSessionIdle } = useSessionProtectionActions();
 
   const browserUseEnabled = useBrowserUseEnabled();
-  const downloadsEnabled = useDownloadPlugin();
   const scheduledJobsEnabled = useScheduledJobsEnabled();
   const { showTerminalTab } = useUiPreferences();
 
@@ -128,10 +126,6 @@ function WorkspaceMain({
       setActiveTab('chat');
     }
   }, [shouldShowShellTab, activeTab, setActiveTab]);
-
-  useEffect(() => {
-    if (!downloadsEnabled && activeTab === 'plugin:cloudcli-downloads') setActiveTab('chat');
-  }, [downloadsEnabled, activeTab, setActiveTab]);
 
   useEffect(() => {
     if (!scheduledJobsEnabled && activeTab === 'scheduled') {
@@ -263,9 +257,7 @@ function WorkspaceMain({
             </div>
           )}
 
-          {activeTab === 'plugin:cloudcli-downloads' ? (
-            <div className="h-full overflow-auto"><DownloadList /></div>
-          ) : activeTab.startsWith('plugin:') && (
+          {activeTab.startsWith('plugin:') && (
             <div className="h-full overflow-hidden">
               <PluginTabContent
                 pluginName={activeTab.replace('plugin:', '')}

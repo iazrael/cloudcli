@@ -2,221 +2,665 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { Download, Share, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Archive,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  FileText,
+  Film,
+  Image as ImageIcon,
+  Loader2,
+  MoreHorizontal,
+  Music,
+  RotateCcw,
+  Trash2,
+  X,
+} from 'lucide-react';
 
 import { requestDownloadLink } from '@/shared/api';
-import { DownloadPluginContext } from '@/modules/downloads/pluginContext';
 import { DownloadContext } from '@/shared/context/DownloadContext';
+import { getIsPWA } from '@/shared/hooks/useDeviceSettings';
 import type { SignedMediaSource } from '@/shared/types';
-import { cleanDownloads, prepareFile } from '@/modules/downloads/prepareFile';
+import { downloadBlob } from '@/shared/utils';
+import {
+  cleanDownloads,
+  LARGE_FILE_BYTES,
+  LargeFileOpfsError,
+  prepareFile,
+} from '@/modules/downloads/prepareFile';
 
-type Task = {
+type TaskStatus = 'queued' | 'downloading' | 'ready' | 'failed';
+
+type DownloadTask = {
+  id: string;
   source: SignedMediaSource;
   name: string;
   controller: AbortController;
-  status: 'signing' | 'ready' | 'requested' | 'queued' | 'preparing' | 'share' | 'failed' | 'unsupported';
-  link?: { url: string; expiresAt: number };
-  file?: File;
-  received?: number;
+  status: TaskStatus;
+  received: number;
   total?: number;
+  file?: File;
+  link?: { url: string; expiresAt: number };
+  errorReason?: 'largeOpfsUnavailable' | 'failed';
 };
 
-const STORAGE_KEY = 'cloudcli.downloadManager';
-const Manager = createContext({
-  installed: false,
-  install: (_enabled: boolean) => {},
-  tasks: [] as Task[],
-  open: () => {},
-  remove: (_task: Task) => {},
-  sign: (_task: Task) => {},
-  update: (_task: Task, _patch: Partial<Task>) => {},
-  prepare: (_task: Task) => {},
+type DownloadToast =
+  | { id: string; kind: 'queued'; name: string }
+  | { id: string; kind: 'ready'; taskId: string; name: string }
+  | { id: string; kind: 'failed'; taskId: string; name: string }
+  | { id: string; kind: 'directError'; name: string };
+
+type ManagerValue = {
+  tasks: DownloadTask[];
+  drawerOpen: boolean;
+  openDrawer: () => void;
+  closeDrawer: () => void;
+  cancelOrRemove: (task: DownloadTask) => void;
+  clearCompleted: () => void;
+  retryTask: (task: DownloadTask) => void;
+  saveTask: (task: DownloadTask) => Promise<void>;
+  directDownloadTask: (task: DownloadTask) => Promise<void>;
+};
+
+const Manager = createContext<ManagerValue>({
+  tasks: [],
+  drawerOpen: false,
+  openDrawer: () => {},
+  closeDrawer: () => {},
+  cancelOrRemove: () => {},
+  clearCompleted: () => {},
+  retryTask: () => {},
+  saveTask: async () => {},
+  directDownloadTask: async () => {},
 });
 
-/** Mounted inside the authenticated app so switching tabs never owns a transfer. */
+const VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'm4v', 'mkv', 'avi', 'ogv']);
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'heic', 'avif']);
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'opus']);
+const ARCHIVE_EXTS = new Set(['zip', 'tar', 'gz', 'tgz', 'bz2', '7z', 'rar', 'xz']);
+
+function isMobileDownloadEnvironment(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  if (getIsPWA()) return true;
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    if (window.matchMedia('(pointer: coarse)').matches) return true;
+  }
+  return navigator.maxTouchPoints > 0 && /iPhone|iPad|iPod|Android|Mobile/i.test(navigator.userAgent);
+}
+
+function triggerDirectUrl(url: string, name: string): void {
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = name;
+  anchor.referrerPolicy = 'no-referrer';
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function getFileIcon(name: string) {
+  const ext = name.split('.').pop()?.toLowerCase() ?? '';
+  if (VIDEO_EXTS.has(ext)) return Film;
+  if (IMAGE_EXTS.has(ext)) return ImageIcon;
+  if (AUDIO_EXTS.has(ext)) return Music;
+  if (ARCHIVE_EXTS.has(ext)) return Archive;
+  return FileText;
+}
+
+/**
+ * Used by App to host the authenticated download pipeline so switching views
+ * or closing previews never interrupts an in-flight transfer.
+ */
 export function DownloadHost({ children }: { children: ReactNode }) {
-  // Installation belongs to this browser, independent of the current project.
-  const [installed, setInstalled] = useState(() => localStorage.getItem(STORAGE_KEY) === '1');
-  // The sheet can close without disposing an active task.
-  const [visible, setVisible] = useState(false);
-  // Immutable rows drive both the sheet and the full plugin tab.
-  const [tasks, setTasks] = useState<Task[]>([]);
-  // Track outstanding work for logout, including requests not yet rendered.
+  // Bottom drawer visibility is decoupled from task lifecycle so closing it keeps transfers alive.
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  // Active and completed mobile download tasks rendered by the header badge, toast, and drawer.
+  const [tasks, setTasks] = useState<DownloadTask[]>([]);
+  // Non-blocking toast shown when a mobile download starts, finishes, or fails.
+  const [toast, setToast] = useState<DownloadToast | null>(null);
+
   const controllers = useRef(new Set<AbortController>());
-  // Serialize disk writes across all projects.
   const queue = useRef(Promise.resolve());
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = useCallback((next: DownloadToast, durationMs: number) => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setToast(next);
+    toastTimer.current = setTimeout(() => {
+      setToast(current => (current?.id === next.id ? null : current));
+    }, durationMs);
+  }, []);
+
+  const dismissToast = useCallback(() => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setToast(null);
+  }, []);
 
   useEffect(() => {
     void cleanDownloads().catch(error => console.warn('[Downloads] Cleanup unavailable', error?.name));
     const active = controllers.current;
     return () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
       for (const controller of active) controller.abort();
       active.clear();
     };
   }, []);
 
-  const update = useCallback((task: Task, patch: Partial<Task>) => {
-    if (!task.controller.signal.aborted) {
-      setTasks(rows => rows.map(row => row.controller === task.controller ? { ...row, ...patch } : row));
-    }
+  const updateTask = useCallback((id: string, controller: AbortController, patch: Partial<DownloadTask>) => {
+    if (controller.signal.aborted) return;
+    setTasks(rows => rows.map(row => (row.id === id && row.controller === controller ? { ...row, ...patch } : row)));
   }, []);
 
-  const sign = useCallback(async (task: Task) => {
-    update(task, { status: 'signing', link: undefined });
-    try {
-      const link = await requestDownloadLink({ ...task.source, id: 'download' }, task.name, task.controller.signal);
-      update(task, { status: 'ready', link });
-    } catch {
-      update(task, { status: 'failed' });
-    }
-  }, [update]);
+  const enqueueTask = useCallback((task: DownloadTask) => {
+    const { id, controller, source, name } = task;
+    queue.current = queue.current.then(async () => {
+      const { signal } = controller;
+      if (signal.aborted) return;
+      updateTask(id, controller, { status: 'downloading', errorReason: undefined });
+      const link = await requestDownloadLink({ ...source, id: 'download' }, name, signal);
+      if (signal.aborted) return;
+      updateTask(id, controller, { link });
+      const file = await prepareFile(link.url, name, signal, (received, total) => {
+        updateTask(id, controller, { received, total: total || undefined });
+      });
+      if (signal.aborted) return;
+      updateTask(id, controller, {
+        status: 'ready',
+        file,
+        received: file.size,
+        total: file.size,
+      });
+      showToast({ id: crypto.randomUUID(), kind: 'ready', taskId: id, name }, 6000);
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      console.warn('[Downloads] Transfer failed', error instanceof Error ? error.name : 'Error');
+      const errorReason = error instanceof LargeFileOpfsError ? 'largeOpfsUnavailable' : 'failed';
+      updateTask(id, controller, { status: 'failed', errorReason });
+      showToast({ id: crypto.randomUUID(), kind: 'failed', taskId: id, name }, 5000);
+    });
+  }, [showToast, updateTask]);
 
   const start = useCallback((source: SignedMediaSource, name: string) => {
-    const task: Task = { source, name, controller: new AbortController(), status: 'signing' };
-    controllers.current.add(task.controller);
-    setTasks(rows => [task, ...rows]);
-    setVisible(true);
-    void sign(task);
-  }, [sign]);
-
-  function remove(task: Task) {
-    task.controller.abort();
-    controllers.current.delete(task.controller);
-    setTasks(rows => rows.filter(row => row.controller !== task.controller));
-  }
-
-  function prepare(task: Task) {
-    if (installed && (!navigator.storage?.getDirectory || !navigator.locks
-      || typeof Worker === 'undefined')) {
-      update(task, { status: 'unsupported' });
+    if (!isMobileDownloadEnvironment()) {
+      const controller = new AbortController();
+      controllers.current.add(controller);
+      void requestDownloadLink({ ...source, id: 'download' }, name, controller.signal)
+        .then(link => {
+          if (!controller.signal.aborted) triggerDirectUrl(link.url, name);
+        })
+        .catch(error => {
+          if (!controller.signal.aborted) {
+            console.warn('[Downloads] Direct download link failed', error instanceof Error ? error.name : 'Error');
+            showToast({ id: crypto.randomUUID(), kind: 'directError', name }, 4500);
+          }
+        })
+        .finally(() => {
+          controllers.current.delete(controller);
+        });
       return;
     }
-    update(task, { status: 'queued', received: undefined, total: undefined });
-    queue.current = queue.current.then(async () => {
-      const { signal } = task.controller;
-      if (signal.aborted) return;
-      update(task, { status: 'preparing' });
-      const link = await requestDownloadLink({ ...task.source, id: 'share' }, task.name, signal);
-      const file = await prepareFile(link.url, task.name, installed, signal,
-        (received, total) => update(task, { received, total }));
-      if (signal.aborted) return;
-      if (!navigator.canShare?.({ files: [file] })) {
-        task.controller.abort();
-        controllers.current.delete(task.controller);
-        const controller = new AbortController();
-        controllers.current.add(controller);
-        setTasks(rows => rows.map(row => row.controller === task.controller ? { ...row, controller, status: 'unsupported' } : row));
-        return;
+
+    const controller = new AbortController();
+    controllers.current.add(controller);
+    const task: DownloadTask = {
+      id: crypto.randomUUID(),
+      source,
+      name,
+      controller,
+      status: 'queued',
+      received: 0,
+    };
+    setTasks(rows => [task, ...rows]);
+    showToast({ id: crypto.randomUUID(), kind: 'queued', name }, 3500);
+    enqueueTask(task);
+  }, [enqueueTask, showToast]);
+
+  const cancelOrRemove = useCallback((task: DownloadTask) => {
+    task.controller.abort();
+    controllers.current.delete(task.controller);
+    setTasks(rows => rows.filter(row => row.id !== task.id));
+    setToast(current => (current && 'taskId' in current && current.taskId === task.id ? null : current));
+  }, []);
+
+  const clearCompleted = useCallback(() => {
+    setTasks(rows => {
+      const kept: DownloadTask[] = [];
+      for (const row of rows) {
+        if (row.status === 'ready') {
+          row.controller.abort();
+          controllers.current.delete(row.controller);
+        } else {
+          kept.push(row);
+        }
       }
-      update(task, { status: 'share', file });
-    }).catch(error => {
-      if (!task.controller.signal.aborted) console.warn('[Downloads] Preparation failed', error?.name);
-      update(task, { status: 'failed' });
+      return kept;
     });
-  }
+  }, []);
 
-  function install(enabled: boolean) {
-    localStorage.setItem(STORAGE_KEY, enabled ? '1' : '0');
-    setInstalled(enabled);
-  }
+  const retryTask = useCallback((task: DownloadTask) => {
+    task.controller.abort();
+    controllers.current.delete(task.controller);
+    const controller = new AbortController();
+    controllers.current.add(controller);
+    const nextTask: DownloadTask = {
+      ...task,
+      controller,
+      status: 'queued',
+      received: 0,
+      total: undefined,
+      file: undefined,
+      errorReason: undefined,
+    };
+    setTasks(rows => rows.map(row => (row.id === task.id ? nextTask : row)));
+    enqueueTask(nextTask);
+  }, [enqueueTask]);
 
-  return <DownloadPluginContext.Provider value={installed}>
+  const saveTask = useCallback(async (task: DownloadTask) => {
+    if (!task.file) return;
+    const { file, name } = task;
+    if (typeof navigator !== 'undefined' && navigator.canShare?.({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file] });
+        return;
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        console.warn('[Downloads] Share failed, falling back to blob link', error instanceof Error ? error.name : 'Error');
+      }
+    }
+    downloadBlob(file, name);
+  }, []);
+
+  const directDownloadTask = useCallback(async (task: DownloadTask) => {
+    const existingLink = task.link && task.link.expiresAt > Date.now() + 5000 ? task.link : undefined;
+    if (task.status === 'queued' || task.status === 'downloading') {
+      cancelOrRemove(task);
+    }
+    if (existingLink) {
+      triggerDirectUrl(existingLink.url, task.name);
+      return;
+    }
+    const controller = new AbortController();
+    controllers.current.add(controller);
+    try {
+      const link = await requestDownloadLink({ ...task.source, id: 'download' }, task.name, controller.signal);
+      if (!controller.signal.aborted) triggerDirectUrl(link.url, task.name);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        console.warn('[Downloads] Direct download fallback failed', error instanceof Error ? error.name : 'Error');
+        showToast({ id: crypto.randomUUID(), kind: 'directError', name: task.name }, 4500);
+      }
+    } finally {
+      controllers.current.delete(controller);
+    }
+  }, [cancelOrRemove, showToast]);
+
+  const openDrawer = useCallback(() => setDrawerOpen(true), []);
+  const closeDrawer = useCallback(() => setDrawerOpen(false), []);
+
+  return (
     <DownloadContext.Provider value={start}>
-      <Manager.Provider value={{ installed, install, tasks, open: () => setVisible(true), remove, sign, update, prepare }}>
+      <Manager.Provider
+        value={{
+          tasks,
+          drawerOpen,
+          openDrawer,
+          closeDrawer,
+          cancelOrRemove,
+          clearCompleted,
+          retryTask,
+          saveTask,
+          directDownloadTask,
+        }}
+      >
         {children}
-        {visible && createPortal(<DownloadSheet close={() => setVisible(false)} />, document.body)}
+        {toast && createPortal(
+          <DownloadToastBar toast={toast} dismiss={dismissToast} />,
+          document.body,
+        )}
+        {drawerOpen && createPortal(
+          <DownloadDrawer />,
+          document.body,
+        )}
       </Manager.Provider>
     </DownloadContext.Provider>
-  </DownloadPluginContext.Provider>;
+  );
 }
 
-function DownloadSheet({ close }: { close: () => void }) {
-  const { t } = useTranslation();
-  // Native modal keeps focus above the image viewer and editor overlays.
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const node = dialog.current!;
-    node.showModal();
-    return () => node.close();
-  }, []);
-  return <dialog ref={dialog} aria-label={t('downloads.title')} onCancel={close}
-    className="m-auto max-h-[80dvh] w-[min(94vw,30rem)] overflow-auto rounded-2xl bg-background text-foreground shadow-xl backdrop:bg-black/50">
-    <button type="button" aria-label={t('buttons.close')} onClick={close} className="absolute right-2 top-2 p-3"><X size={18} /></button>
-    <DownloadList />
-  </dialog>;
-}
-
-/** Workspace header restores the task sheet after closing a preview. */
+/**
+ * Used by WorkspaceHeader to show active/completed mobile download count
+ * and reopen the bottom download drawer.
+ */
 export function DownloadButton() {
-  const { tasks, open } = useContext(Manager);
+  const { tasks, openDrawer } = useContext(Manager);
   const { t } = useTranslation();
-  return tasks.length ? <button type="button" onClick={open} aria-label={t('downloads.title')}
-    className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-primary hover:bg-muted">
-    <Download size={16} />{tasks.length}
-  </button> : null;
-}
-
-/** Plugins settings install the bundled manager locally without a server process. */
-export function DownloadPluginSettings() {
-  const { installed, install } = useContext(Manager);
-  const { t } = useTranslation('common');
-  return <div className="flex items-center gap-3 rounded-lg border bg-card p-3 text-sm">
-    <Download size={18} />
-    <div className="flex-1"><strong>{t('downloads.title')}</strong>
-      <p className="text-xs text-muted-foreground">{t('downloads.description')}</p></div>
-    <button type="button" className="rounded-lg bg-muted px-3 py-2" onClick={() => install(!installed)}>
-      {t(installed ? 'downloads.uninstall' : 'downloads.install')}
+  if (!tasks.length) return null;
+  const activeCount = tasks.filter(task => task.status === 'queued' || task.status === 'downloading').length;
+  return (
+    <button
+      type="button"
+      onClick={openDrawer}
+      aria-label={t('downloads.title')}
+      className="relative flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-primary hover:bg-muted"
+    >
+      {activeCount > 0 ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <Download size={15} aria-hidden="true" />}
+      <span>{activeCount > 0 ? activeCount : tasks.length}</span>
     </button>
-  </div>;
+  );
 }
 
-const action = 'inline-flex min-h-10 items-center gap-2 rounded-lg bg-muted px-3 text-sm font-medium hover:opacity-80';
-
-/** Shared by the plugin workspace tab and the host's compact handoff sheet. */
-export function DownloadList() {
-  const { tasks, installed, update, remove, sign, prepare } = useContext(Manager);
+function DownloadToastBar({ toast, dismiss }: { toast: DownloadToast; dismiss: () => void }) {
+  const { tasks, openDrawer, saveTask } = useContext(Manager);
   const { t } = useTranslation();
-  return <section className="mx-auto max-w-2xl space-y-3 p-5">
-    <h2 className="pr-8 font-semibold">{t('downloads.title')}</h2>
-    {!tasks.length && <p className="text-sm text-muted-foreground">{t('downloads.empty')}</p>}
-    {tasks.map((task, index) => {
-      const busy = ['signing', 'preparing', 'queued'].includes(task.status);
-      return <article key={index} className="space-y-3 rounded-xl border bg-card p-3">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <h3 className="break-words text-sm font-medium">{task.name}</h3>
-            <p role="status" className="mt-1 text-xs text-muted-foreground">{t('downloads.' + task.status)}
-              {task.status === 'preparing' && task.received ? ' · ' + (task.received / 1048576).toFixed(1) + ' MB' : ''}
-            </p>
-          </div>
-          <button type="button" className="shrink-0 whitespace-nowrap p-2 text-xs text-muted-foreground" onClick={() => remove(task)}>
-            {t(busy ? 'buttons.cancel' : 'downloads.remove')}
-          </button>
+  const readyTask = toast.kind === 'ready' ? tasks.find(row => row.id === toast.taskId) : undefined;
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-4 left-1/2 z-50 flex w-[min(92vw,24rem)] -translate-x-1/2 items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 text-card-foreground shadow-lg"
+      style={{ marginBottom: 'env(safe-area-inset-bottom, 0px)' }}
+    >
+      {toast.kind === 'ready' && <CheckCircle2 size={18} className="shrink-0 text-emerald-500" aria-hidden="true" />}
+      {toast.kind === 'queued' && <Download size={18} className="shrink-0 text-primary" aria-hidden="true" />}
+      {(toast.kind === 'failed' || toast.kind === 'directError') && (
+        <AlertCircle size={18} className="shrink-0 text-destructive" aria-hidden="true" />
+      )}
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-xs font-medium">{toast.name}</p>
+        <p className="text-[11px] text-muted-foreground">
+          {toast.kind === 'queued' && t('downloads.toastQueued')}
+          {toast.kind === 'ready' && t('downloads.toastReady')}
+          {toast.kind === 'failed' && t('downloads.toastFailed')}
+          {toast.kind === 'directError' && t('downloads.toastDirectError')}
+        </p>
+      </div>
+      {toast.kind === 'ready' && readyTask && (
+        <button
+          type="button"
+          onClick={() => {
+            dismiss();
+            void saveTask(readyTask);
+          }}
+          className="shrink-0 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
+        >
+          {t('downloads.save')}
+        </button>
+      )}
+      {(toast.kind === 'queued' || toast.kind === 'failed') && (
+        <button
+          type="button"
+          onClick={() => {
+            dismiss();
+            openDrawer();
+          }}
+          className="shrink-0 rounded-lg bg-muted px-2.5 py-1.5 text-xs font-medium text-foreground hover:opacity-80"
+        >
+          {t('downloads.view')}
+        </button>
+      )}
+      <button
+        type="button"
+        aria-label={t('buttons.close')}
+        onClick={dismiss}
+        className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-muted"
+      >
+        <X size={14} />
+      </button>
+    </div>
+  );
+}
+
+function DownloadDrawer() {
+  const {
+    tasks,
+    closeDrawer,
+    cancelOrRemove,
+    clearCompleted,
+    retryTask,
+    saveTask,
+    directDownloadTask,
+  } = useContext(Manager);
+  const { t } = useTranslation();
+  // Tracks which task's overflow menu is currently open.
+  const [menuTaskId, setMenuTaskId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeDrawer();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [closeDrawer]);
+
+  const activeTasks = tasks.filter(task => task.status !== 'ready');
+  const completedTasks = tasks.filter(task => task.status === 'ready');
+  const inProgressCount = tasks.filter(task => task.status === 'queued' || task.status === 'downloading').length;
+  const orderedTasks = [...activeTasks, ...completedTasks];
+
+  const summaryParts: string[] = [];
+  if (inProgressCount > 0) summaryParts.push(t('downloads.summaryActive', { count: inProgressCount }));
+  if (completedTasks.length > 0) summaryParts.push(t('downloads.summaryCompleted', { count: completedTasks.length }));
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('downloads.title')}
+      className="fixed inset-0 z-50 flex flex-col justify-end"
+    >
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 bg-black/45"
+        onClick={closeDrawer}
+      />
+      <section
+        className="relative z-10 mx-auto flex max-h-[78dvh] w-full max-w-xl flex-col rounded-t-2xl border-t border-border bg-background text-foreground shadow-2xl"
+        style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+        onClick={() => setMenuTaskId(null)}
+      >
+        <div className="flex justify-center pb-1 pt-2.5">
+          <span className="h-1 w-9 rounded-full bg-muted-foreground/30" aria-hidden="true" />
         </div>
-        {task.status === 'preparing' && <progress className="w-full" value={task.total ? task.received : undefined} max={task.total || 1} />}
-        {!busy && <div className="flex flex-wrap gap-2">
-          {task.link ? <a download={task.name} href={task.link.url} referrerPolicy="no-referrer"
-            className={action + ' bg-primary text-primary-foreground'} onClick={event => {
-              if (task.link!.expiresAt <= Date.now() + 5000) {
-                event.preventDefault();
-                sign(task);
-              } else update(task, { status: 'requested' });
-            }}><Download size={16} />{t('downloads.save')}</a>
-            : <button type="button" className={action} onClick={() => sign(task)}>{t('buttons.retry')}</button>}
-          {task.file ? <button type="button" className={action} onClick={async () => {
-            try {
-              await navigator.share({ files: [task.file!] });
-              remove(task);
-            } catch (error) {
-              if (!(error instanceof DOMException && error.name === 'AbortError')) update(task, { status: 'failed' });
+
+        <header className="flex items-center justify-between gap-2 border-b border-border px-4 pb-3 pt-1">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold">{t('downloads.title')}</h2>
+            {summaryParts.length > 0 && (
+              <p className="text-xs text-muted-foreground">{summaryParts.join(' · ')}</p>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {completedTasks.length > 0 && (
+              <button
+                type="button"
+                onClick={clearCompleted}
+                className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                {t('downloads.clearCompleted')}
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label={t('buttons.close')}
+              onClick={closeDrawer}
+              className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <X size={18} />
+            </button>
+          </div>
+        </header>
+
+        <div className="flex-1 divide-y divide-border/60 overflow-y-auto">
+          {!orderedTasks.length && (
+            <p className="px-4 py-10 text-center text-sm text-muted-foreground">{t('downloads.empty')}</p>
+          )}
+          {orderedTasks.map(task => {
+            const Icon = getFileIcon(task.name);
+            const isBusy = task.status === 'queued' || task.status === 'downloading';
+            const percent = task.total ? Math.min(100, Math.round((task.received / task.total) * 100)) : null;
+            const isLarge = Boolean(task.total && task.total > LARGE_FILE_BYTES);
+            const menuOpen = menuTaskId === task.id;
+
+            let metaText = '';
+            if (task.status === 'queued') {
+              metaText = t('downloads.queued');
+            } else if (task.status === 'downloading') {
+              metaText = task.total
+                ? `${formatBytes(task.received)} / ${formatBytes(task.total)} · ${percent}%`
+                : formatBytes(task.received);
+            } else if (task.status === 'ready') {
+              metaText = task.total
+                ? `${t('downloads.completed')} · ${formatBytes(task.total)}`
+                : t('downloads.completed');
+            } else {
+              metaText = task.errorReason === 'largeOpfsUnavailable'
+                ? t('downloads.largeOpfsUnavailable')
+                : t('downloads.failed');
             }
-          }}><Share size={16} />{t('downloads.send')}</button>
-            : task.link && task.status !== 'unsupported' && typeof navigator.share === 'function' &&
-              <button type="button" className={action} onClick={() => prepare(task)}>{t('downloads.prepare')}</button>}
-        </div>}
-        {!installed && task.status === 'ready' && typeof navigator.share === 'function' &&
-          <p className="text-xs text-muted-foreground">{t('downloads.memory')}</p>}
-      </article>;
-    })}
-  </section>;
+
+            return (
+              <div key={task.id} className="relative flex items-center gap-3 px-4 py-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                  <Icon size={18} aria-hidden="true" />
+                </div>
+
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="truncate text-sm font-medium">{task.name}</p>
+                  {task.status === 'downloading' && (
+                    <div
+                      role="progressbar"
+                      aria-valuenow={percent ?? undefined}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                    >
+                      <div
+                        className={percent !== null
+                          ? 'h-full rounded-full bg-primary transition-[width] duration-150'
+                          : 'h-full w-1/3 animate-pulse rounded-full bg-primary'}
+                        style={percent !== null ? { width: `${percent}%` } : undefined}
+                      />
+                    </div>
+                  )}
+                  <p
+                    role="status"
+                    className={task.status === 'failed' ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}
+                  >
+                    {metaText}
+                  </p>
+                  {((task.status === 'downloading' && isLarge) || task.status === 'failed') && (
+                    <button
+                      type="button"
+                      onClick={() => void directDownloadTask(task)}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                    >
+                      <ExternalLink size={12} aria-hidden="true" />
+                      {t('downloads.browserDirect')}
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1">
+                  {isBusy && (
+                    <button
+                      type="button"
+                      onClick={() => cancelOrRemove(task)}
+                      className="rounded-lg bg-muted px-2.5 py-1.5 text-xs font-medium text-foreground hover:opacity-80"
+                    >
+                      {t('buttons.cancel')}
+                    </button>
+                  )}
+                  {task.status === 'ready' && (
+                    <button
+                      type="button"
+                      onClick={() => void saveTask(task)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
+                    >
+                      <Download size={13} aria-hidden="true" />
+                      {t('downloads.save')}
+                    </button>
+                  )}
+                  {task.status === 'failed' && (
+                    <button
+                      type="button"
+                      onClick={() => retryTask(task)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-muted px-2.5 py-1.5 text-xs font-medium text-foreground hover:opacity-80"
+                    >
+                      <RotateCcw size={13} aria-hidden="true" />
+                      {t('buttons.retry')}
+                    </button>
+                  )}
+
+                  <div className="relative">
+                    <button
+                      type="button"
+                      aria-label={t('downloads.moreActions')}
+                      aria-expanded={menuOpen}
+                      onClick={event => {
+                        event.stopPropagation();
+                        setMenuTaskId(current => (current === task.id ? null : task.id));
+                      }}
+                      className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      <MoreHorizontal size={16} />
+                    </button>
+
+                    {menuOpen && (
+                      <div
+                        role="menu"
+                        onClick={event => event.stopPropagation()}
+                        className="absolute right-0 top-full z-20 mt-1 w-44 rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMenuTaskId(null);
+                            void directDownloadTask(task);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs hover:bg-muted"
+                        >
+                          <ExternalLink size={14} aria-hidden="true" />
+                          {t('downloads.browserDirect')}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMenuTaskId(null);
+                            cancelOrRemove(task);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-destructive hover:bg-muted"
+                        >
+                          <Trash2 size={14} aria-hidden="true" />
+                          {t('downloads.remove')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {inProgressCount > 0 && (
+          <footer className="border-t border-border bg-muted/40 px-4 py-2 text-center text-[11px] text-muted-foreground">
+            {t('downloads.foregroundHint')}
+          </footer>
+        )}
+      </section>
+    </div>
+  );
 }
