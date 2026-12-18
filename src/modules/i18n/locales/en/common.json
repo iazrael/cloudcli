@@ -16,6 +16,7 @@
     "summaryActive": "{{count}} active",
     "summaryCompleted": "{{count}} completed",
     "toastQueued": "Added to downloads",
+    "toastAlreadyQueued": "Already in downloads",
     "toastReady": "Download complete",
     "toastFailed": "Download failed",
     "toastDirectError": "Unable to start download"

@@ -35,6 +35,7 @@ type TaskStatus = 'queued' | 'downloading' | 'ready' | 'failed';
 
 type DownloadTask = {
   id: string;
+  sourceKey: string;
   source: SignedMediaSource;
   name: string;
   controller: AbortController;
@@ -48,6 +49,7 @@ type DownloadTask = {
 
 type DownloadToast =
   | { id: string; kind: 'queued'; name: string }
+  | { id: string; kind: 'alreadyQueued'; name: string }
   | { id: string; kind: 'ready'; taskId: string; name: string }
   | { id: string; kind: 'failed'; taskId: string; name: string }
   | { id: string; kind: 'directError'; name: string };
@@ -118,6 +120,17 @@ function getFileIcon(name: string) {
   return FileText;
 }
 
+function getSourceKey(source: SignedMediaSource): string {
+  switch (source.kind) {
+    case 'asset':
+      return `asset:${source.projectId ?? ''}:${source.filename}:${source.fallbackPath ?? ''}`;
+    case 'project':
+      return `project:${source.projectId}:${source.path}`;
+    case 'external':
+      return `external:${source.projectId ?? ''}:${source.path}`;
+  }
+}
+
 /**
  * Used by App to host the authenticated download pipeline so switching views
  * or closing previews never interrupts an in-flight transfer.
@@ -133,6 +146,13 @@ export function DownloadHost({ children }: { children: ReactNode }) {
   const controllers = useRef(new Set<AbortController>());
   const queue = useRef(Promise.resolve());
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tasksRef = useRef<DownloadTask[]>([]);
+
+  const applyTasks = useCallback((updater: (rows: DownloadTask[]) => DownloadTask[]) => {
+    const next = updater(tasksRef.current);
+    tasksRef.current = next;
+    setTasks(next);
+  }, []);
 
   const showToast = useCallback((next: DownloadToast, durationMs: number) => {
     if (toastTimer.current) clearTimeout(toastTimer.current);
@@ -159,8 +179,8 @@ export function DownloadHost({ children }: { children: ReactNode }) {
 
   const updateTask = useCallback((id: string, controller: AbortController, patch: Partial<DownloadTask>) => {
     if (controller.signal.aborted) return;
-    setTasks(rows => rows.map(row => (row.id === id && row.controller === controller ? { ...row, ...patch } : row)));
-  }, []);
+    applyTasks(rows => rows.map(row => (row.id === id && row.controller === controller ? { ...row, ...patch } : row)));
+  }, [applyTasks]);
 
   const enqueueTask = useCallback((task: DownloadTask) => {
     const { id, controller, source, name } = task;
@@ -191,6 +211,24 @@ export function DownloadHost({ children }: { children: ReactNode }) {
     });
   }, [showToast, updateTask]);
 
+  const retryTask = useCallback((task: DownloadTask) => {
+    task.controller.abort();
+    controllers.current.delete(task.controller);
+    const controller = new AbortController();
+    controllers.current.add(controller);
+    const nextTask: DownloadTask = {
+      ...task,
+      controller,
+      status: 'queued',
+      received: 0,
+      total: undefined,
+      file: undefined,
+      errorReason: undefined,
+    };
+    applyTasks(rows => rows.map(row => (row.id === task.id ? nextTask : row)));
+    enqueueTask(nextTask);
+  }, [applyTasks, enqueueTask]);
+
   const start = useCallback((source: SignedMediaSource, name: string) => {
     if (!isMobileDownloadEnvironment()) {
       const controller = new AbortController();
@@ -211,30 +249,47 @@ export function DownloadHost({ children }: { children: ReactNode }) {
       return;
     }
 
+    const sourceKey = getSourceKey(source);
+    const existing = tasksRef.current.find(row => row.sourceKey === sourceKey);
+    if (existing) {
+      if (existing.status === 'queued' || existing.status === 'downloading') {
+        showToast({ id: crypto.randomUUID(), kind: 'alreadyQueued', name: existing.name }, 3500);
+        return;
+      }
+      if (existing.status === 'ready') {
+        showToast({ id: crypto.randomUUID(), kind: 'ready', taskId: existing.id, name: existing.name }, 6000);
+        return;
+      }
+      retryTask(existing);
+      showToast({ id: crypto.randomUUID(), kind: 'queued', name: existing.name }, 3500);
+      return;
+    }
+
     const controller = new AbortController();
     controllers.current.add(controller);
     const task: DownloadTask = {
       id: crypto.randomUUID(),
+      sourceKey,
       source,
       name,
       controller,
       status: 'queued',
       received: 0,
     };
-    setTasks(rows => [task, ...rows]);
+    applyTasks(rows => [task, ...rows]);
     showToast({ id: crypto.randomUUID(), kind: 'queued', name }, 3500);
     enqueueTask(task);
-  }, [enqueueTask, showToast]);
+  }, [applyTasks, enqueueTask, retryTask, showToast]);
 
   const cancelOrRemove = useCallback((task: DownloadTask) => {
     task.controller.abort();
     controllers.current.delete(task.controller);
-    setTasks(rows => rows.filter(row => row.id !== task.id));
+    applyTasks(rows => rows.filter(row => row.id !== task.id));
     setToast(current => (current && 'taskId' in current && current.taskId === task.id ? null : current));
-  }, []);
+  }, [applyTasks]);
 
   const clearCompleted = useCallback(() => {
-    setTasks(rows => {
+    applyTasks(rows => {
       const kept: DownloadTask[] = [];
       for (const row of rows) {
         if (row.status === 'ready') {
@@ -246,25 +301,7 @@ export function DownloadHost({ children }: { children: ReactNode }) {
       }
       return kept;
     });
-  }, []);
-
-  const retryTask = useCallback((task: DownloadTask) => {
-    task.controller.abort();
-    controllers.current.delete(task.controller);
-    const controller = new AbortController();
-    controllers.current.add(controller);
-    const nextTask: DownloadTask = {
-      ...task,
-      controller,
-      status: 'queued',
-      received: 0,
-      total: undefined,
-      file: undefined,
-      errorReason: undefined,
-    };
-    setTasks(rows => rows.map(row => (row.id === task.id ? nextTask : row)));
-    enqueueTask(nextTask);
-  }, [enqueueTask]);
+  }, [applyTasks]);
 
   const saveTask = useCallback(async (task: DownloadTask) => {
     if (!task.file) return;
@@ -368,11 +405,11 @@ function DownloadToastBar({ toast, dismiss }: { toast: DownloadToast; dismiss: (
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-4 left-1/2 z-50 flex w-[min(92vw,24rem)] -translate-x-1/2 items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 text-card-foreground shadow-lg"
+      className="fixed bottom-4 left-1/2 z-[10020] flex w-[min(92vw,24rem)] -translate-x-1/2 items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 text-card-foreground shadow-lg"
       style={{ marginBottom: 'env(safe-area-inset-bottom, 0px)' }}
     >
       {toast.kind === 'ready' && <CheckCircle2 size={18} className="shrink-0 text-emerald-500" aria-hidden="true" />}
-      {toast.kind === 'queued' && <Download size={18} className="shrink-0 text-primary" aria-hidden="true" />}
+      {(toast.kind === 'queued' || toast.kind === 'alreadyQueued') && <Download size={18} className="shrink-0 text-primary" aria-hidden="true" />}
       {(toast.kind === 'failed' || toast.kind === 'directError') && (
         <AlertCircle size={18} className="shrink-0 text-destructive" aria-hidden="true" />
       )}
@@ -380,6 +417,7 @@ function DownloadToastBar({ toast, dismiss }: { toast: DownloadToast; dismiss: (
         <p className="truncate text-xs font-medium">{toast.name}</p>
         <p className="text-[11px] text-muted-foreground">
           {toast.kind === 'queued' && t('downloads.toastQueued')}
+          {toast.kind === 'alreadyQueued' && t('downloads.toastAlreadyQueued')}
           {toast.kind === 'ready' && t('downloads.toastReady')}
           {toast.kind === 'failed' && t('downloads.toastFailed')}
           {toast.kind === 'directError' && t('downloads.toastDirectError')}
@@ -397,7 +435,7 @@ function DownloadToastBar({ toast, dismiss }: { toast: DownloadToast; dismiss: (
           {t('downloads.save')}
         </button>
       )}
-      {(toast.kind === 'queued' || toast.kind === 'failed') && (
+      {(toast.kind === 'queued' || toast.kind === 'alreadyQueued' || toast.kind === 'failed') && (
         <button
           type="button"
           onClick={() => {
@@ -457,7 +495,7 @@ function DownloadDrawer() {
       role="dialog"
       aria-modal="true"
       aria-label={t('downloads.title')}
-      className="fixed inset-0 z-50 flex flex-col justify-end"
+      className="fixed inset-0 z-[10010] flex flex-col justify-end"
     >
       <div
         aria-hidden="true"

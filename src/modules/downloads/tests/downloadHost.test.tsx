@@ -9,20 +9,27 @@ import { initI18n, switchLanguage } from '@/modules/i18n';
 await initI18n();
 await switchLanguage('en');
 
-function Preview({ name = 'film.mp4' }: { name?: string }) {
+function Preview({ name = 'film.mp4', secondName }: { name?: string; secondName?: string }) {
   const start = useContext(DownloadContext)!;
   return (
-    <button type="button" onClick={() => start({ kind: 'project', path: name, projectId: 'original' }, name)}>
-      download-{name}
-    </button>
+    <>
+      <button type="button" onClick={() => start({ kind: 'project', path: name, projectId: 'original' }, name)}>
+        download-{name}
+      </button>
+      {secondName && (
+        <button type="button" onClick={() => start({ kind: 'project', path: secondName, projectId: 'original' }, secondName)}>
+          download-{secondName}
+        </button>
+      )}
+    </>
   );
 }
 
-function app(preview = true, name = 'film.mp4') {
+function app(preview = true, name = 'film.mp4', secondName?: string) {
   return (
     <DownloadHost>
       <DownloadButton />
-      {preview && <Preview name={name} />}
+      {preview && <Preview name={name} secondName={secondName} />}
     </DownloadHost>
   );
 }
@@ -192,12 +199,12 @@ it('serializes OPFS writes, keeps active download alive across drawer close, can
     .mockResolvedValueOnce(linkResponse())
     .mockResolvedValueOnce(bytes);
 
-  render(app());
+  render(app(true, 'film.mp4', 'clip2.mp4'));
   fireEvent.click(screen.getByText('download-film.mp4'));
   await waitFor(() => expect(root.getFileHandle).toHaveBeenCalledTimes(1));
 
-  // Enqueue a second task while the first is still streaming.
-  fireEvent.click(screen.getByText('download-film.mp4'));
+  // Enqueue a second distinct task while the first is still streaming.
+  fireEvent.click(screen.getByText('download-clip2.mp4'));
   fireEvent.click(screen.getByRole('button', { name: 'Downloads' }));
   const drawer = screen.getByRole('dialog');
 
@@ -260,4 +267,46 @@ it('allows retrying a failed download in place without creating duplicates', asy
 
   await within(drawer).findByRole('button', { name: 'Save' });
   expect(within(drawer).getAllByText('film.mp4')).toHaveLength(1);
+});
+
+it('deduplicates repeated clicks on the same file and renders toast and drawer above fullscreen media overlays', async () => {
+  let finish!: () => void;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      finish = () => {
+        controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+        controller.close();
+      };
+    },
+  });
+  stubMobileEnvironment();
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(linkResponse())
+    .mockResolvedValueOnce(new Response(body, { headers: { 'content-type': 'image/png', 'content-length': '4' } }));
+
+  render(app(true, 'photo.png'));
+
+  // Clicking the same file repeatedly while active must not create duplicate tasks.
+  fireEvent.click(screen.getByText('download-photo.png'));
+  fireEvent.click(screen.getByText('download-photo.png'));
+  fireEvent.click(screen.getByText('download-photo.png'));
+
+  const toast = screen.getByRole('status');
+  expect(toast.className).toContain('z-[10020]');
+  expect(within(toast).getByText('Already in downloads')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Downloads' }));
+  const drawer = screen.getByRole('dialog');
+  expect(drawer.className).toContain('z-[10010]');
+  expect(within(drawer).getAllByText('photo.png')).toHaveLength(1);
+
+  // Finish transfer, close drawer, and click download again -> surfaces ready toast instead of re-queueing.
+  fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }));
+  finish();
+  await screen.findByText('Download complete');
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+  fireEvent.click(screen.getByText('download-photo.png'));
+  expect(await screen.findByText('Download complete')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
 });

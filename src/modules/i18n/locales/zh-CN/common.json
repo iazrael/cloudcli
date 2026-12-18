@@ -16,6 +16,7 @@
     "summaryActive": "{{count}} 个进行中",
     "summaryCompleted": "{{count}} 个已完成",
     "toastQueued": "已加入下载",
+    "toastAlreadyQueued": "已在下载队列中",
     "toastReady": "下载完成",
     "toastFailed": "下载失败",
     "toastDirectError": "无法获取下载链接"
