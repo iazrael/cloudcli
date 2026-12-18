@@ -250,6 +250,22 @@ function handle(frame) {
       finish(frame.id);
       return;
     }
+    if (mode === 'acp-question-coalesced') {
+      // agy 1.6.0: a multi-question ask arrives as one tool_call frame
+      // already in pending; no tool_call_update follows.
+      if (promptCount === 1) {
+        const args = { questions: JSON.stringify([{ question: '你希望使用哪种数据库？', options: ['PostgreSQL', 'SQLite'], is_multi_select: false }]) };
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-conv-1', update: { sessionUpdate: 'tool_call', toolCallId: 'call_ask', name: 'ask_question', args, status: 'pending', kind: 'other' } } });
+        send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 } } });
+        promptId = null;
+      } else {
+        const args = { questions: JSON.stringify([{ question: '你希望使用哪种数据库？', options: ['PostgreSQL', 'SQLite'], is_multi_select: false }]) };
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-conv-1', update: { sessionUpdate: 'tool_call_update', toolCallId: 'call_ask', name: 'ask_question', args, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'PostgreSQL' } }] } } });
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-conv-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '收到，用 PostgreSQL。' } } } });
+        send({ jsonrpc: '2.0', id: frame.id, result: { stopReason: 'end_turn', usage: { inputTokens: 20, outputTokens: 4, totalTokens: 24 } } });
+      }
+      return;
+    }
     if (mode === 'acp-question') {
       if (promptCount === 1) {
         const args = { questions: JSON.stringify([{ question: '你希望使用哪种数据库？', options: ['PostgreSQL', 'SQLite'], is_multi_select: false }]) };
@@ -595,6 +611,27 @@ test('a permission request parks on the card and the gateway answer continues th
   assert.ok(messages.some((message) => message.kind === 'permission_cancelled'), 'card retracted on settle');
   assert.ok(messages.some((message) => message.kind === 'tool_result' && message.toolId === 'call_write'), 'approved tool completed');
   assert.equal(runtime.permissions?.listPending('sess-acp-perm').length, 0);
+});
+
+test('a single pending ask_question tool_call frame still parks the run', async () => {
+  process.env.AGY_ACP_STUB_MODE = 'acp-question-coalesced';
+  process.env.AGY_ACP_PROMPTS_LOG = promptsLog;
+  const { messages, writer } = createWriter();
+  const runPromise = runtime.run('start', { sessionId: 'sess-acp-ask-coalesced', cwd: workspaceDir }, writer, context);
+
+  await waitFor(() => (runtime.permissions?.listPending('sess-acp-ask-coalesced') ?? []).length > 0);
+  assert.ok(!messages.some((message) => message.kind === 'complete'), 'the run parks on the card instead of settling');
+  const pending = runtime.permissions?.listPending('sess-acp-ask-coalesced')[0];
+  assert.equal(pending?.toolName, 'AskUserQuestion');
+  assert.ok((pending?.input as { questions?: unknown[] })?.questions?.length === 1, 'the card carries the parsed questions');
+
+  runtime.permissions?.resolve(pending?.requestId as string, {
+    allow: true,
+    updatedInput: { answers: { '你希望使用哪种数据库？': 'PostgreSQL' } },
+  });
+  const result = await runPromise;
+  assert.deepEqual(result, { sessionId: 'acp-conv-1', success: true });
+  assert.ok(messages.some((message) => message.kind === 'tool_result' && message.toolId === 'call_ask'), 'ask completed after the answer');
 });
 
 test('a parked question answers through the card and continues on the same run', async () => {
