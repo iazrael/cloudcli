@@ -21,10 +21,13 @@ import * as path from 'node:path';
 import { createCliEnginePathResolver } from '../../shared/engine-path/cli-engine-path.js';
 
 /**
- * Expected ZCode version for protocol compatibility checks.
- * Current validated version: 0.16.9.
+ * Expected ZCode version for protocol compatibility checks. The exact match
+ * warns on drift on purpose: a different engine build must re-validate the
+ * protocol before the baseline moves again. Current validated version:
+ * 0.18.4 (standalone CLI build; the App-bundled 0.18.0 has run the same
+ * protocol in production since 2026-11).
  */
-const EXPECTED_ZCODE_VERSION = '0.16.9';
+const EXPECTED_ZCODE_VERSION = '0.18.4';
 
 /**
  * Default install locations by platform. The engine is a `.cjs` bundle always
