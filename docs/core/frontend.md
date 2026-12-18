@@ -10,6 +10,8 @@
 
 React 18 + TypeScript + Vite 7（`vite.config.js`，别名 `@` → `src/`，`@shared` → 仓库根 `shared/`），测试 vitest，i18n 用 react-i18next。入口 `src/main.tsx` → `src/App.tsx`：两个工作区路由 `/` 与 `/session/:sessionId`，Context 挂载顺序也在 `App.tsx`。
 
+侧栏首次打开设置时通过 `React.lazy` 加载设置弹窗，`Suspense` 只包住该弹窗。设置页依赖插件面板，插件又通过工作区引用侧栏。保留这处动态导入可避免 `module-plugins` 和 `module-settings` 互相静态导入。
+
 ## 全局状态分层
 
 | Context | 文件 | 管什么 |
