@@ -16,6 +16,7 @@ import test from 'node:test';
 
 import type {
   NormalizedMessage,
+  ProviderCumulativeTokenUsage,
   ProviderRuntimeContext,
   ProviderRuntimeWriter,
 } from '@/shared/types.js';
@@ -360,7 +361,7 @@ test('token budget carries the run cumulative and persists it for offline reads'
 
   type BudgetShape = {
     used: number;
-    cumulative?: { used: number; inputTokens: number; outputTokens: number };
+    cumulative?: ProviderCumulativeTokenUsage;
   };
   const budgets = messages
     .filter((msg) => msg.kind === 'status' && msg.text === 'token_budget')

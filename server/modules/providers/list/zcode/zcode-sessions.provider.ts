@@ -11,6 +11,7 @@ import type {
   FetchHistoryResult,
   NormalizedMessage,
   ProviderSessionUsageInput,
+  ProviderCumulativeTokenUsage,
   ProviderTokenUsageResult,
   SubagentActivity,
   SubagentInfo,
@@ -158,7 +159,7 @@ function zcodeMessageOccupancy(totals: ZCodeTokenTotals): number {
  */
 function buildTokenUsage(
   context: ZCodeTokenTotals,
-  cumulative: { used: number; inputTokens: number; outputTokens: number },
+  cumulative: ProviderCumulativeTokenUsage,
   contextWindow: number | null,
 ): ProviderTokenUsageResult {
   return {

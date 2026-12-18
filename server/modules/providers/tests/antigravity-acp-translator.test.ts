@@ -9,6 +9,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import type { ProviderCumulativeTokenUsage } from '@/shared/types.js';
+
 import { AntigravityAcpTranslator } from '../list/antigravity/antigravity-acp-translator.js';
 
 const update = (payload: Record<string, unknown>) => ({
@@ -228,7 +230,7 @@ test('usage_update carries the settled bill once the runtime feeds one back', ()
   const usage = translator.translate(update({ sessionUpdate: 'usage_update', used: 189_493, size: 512_000 }));
   const budget = usage.messages[0].tokenBudget as {
     used: number;
-    cumulative: { used: number; inputTokens: number; outputTokens: number };
+    cumulative: ProviderCumulativeTokenUsage;
   };
   // The frame's context reading stays this update's occupancy; only the
   // cumulative block re-reports the bill instead of zeroing the halves.
@@ -243,7 +245,7 @@ test('a zero bill is ignored so the first turn still reports the raw occupancy',
 
   const usage = translator.translate(update({ sessionUpdate: 'usage_update', used: 16_061 }));
   const budget = usage.messages[0].tokenBudget as {
-    cumulative: { used: number; inputTokens: number; outputTokens: number };
+    cumulative: ProviderCumulativeTokenUsage;
   };
   assert.deepEqual(budget.cumulative, { used: 16_061, inputTokens: 0, outputTokens: 0 });
 });

@@ -36,6 +36,7 @@ import type {
   PermissionDecisionReceipt,
   PermissionNoteDeliveryStage,
   PermissionNoteTiming,
+  ProviderCumulativeTokenUsage,
   ProviderPermissionDecision,
   ProviderRuntimeContext,
   ProviderRuntimeWriter,
@@ -140,7 +141,7 @@ async function persistAntigravityTokenUsage(sessionId: string, tokenBudget: unkn
  * persisted snapshot. Missing numbers count as zero; `total_tokens` wins as
  * the used value, otherwise input + output.
  */
-function readAntigravityUsageRecord(usage: AnyRecord | null): { used: number; inputTokens: number; outputTokens: number } {
+function readAntigravityUsageRecord(usage: AnyRecord | null): ProviderCumulativeTokenUsage {
   const inputTokens = Number(usage?.input_tokens ?? usage?.inputTokens ?? usage?.prompt_tokens ?? 0) || 0;
   const outputTokens = Number(usage?.output_tokens ?? usage?.outputTokens ?? usage?.completion_tokens ?? usage?.candidates_tokens ?? 0) || 0;
   const used = Number(usage?.total_tokens ?? usage?.totalTokens ?? (inputTokens + outputTokens)) || 0;
@@ -448,7 +449,7 @@ const acpActiveTurns = new Map<string, AbortController>();
  * later turn or the between-turns router creates re-reports this bill instead
  * of zeroing the halves the panel already showed.
  */
-const acpLastBills = new Map<string, { used: number; inputTokens: number; outputTokens: number }>();
+const acpLastBills = new Map<string, ProviderCumulativeTokenUsage>();
 
 /**
  * Installs the between-turns router for the session's current process: every
@@ -601,7 +602,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
        * the context occupancy must stay the last call, never the turn sum.
        */
       let runCumulative = { used: 0, inputTokens: 0, outputTokens: 0 };
-      let lastContextReading: { used: number; inputTokens: number; outputTokens: number } | null = null;
+      let lastContextReading: ProviderCumulativeTokenUsage | null = null;
       /**
        * Set when the watchdog killed a wedged run, so `close` reports the
        * timeout instead of a bare signal termination.
@@ -1557,7 +1558,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
     let settled = false;
     let completeSent = false;
     let runCumulative = { used: 0, inputTokens: 0, outputTokens: 0 };
-    let lastContextReading: { used: number; inputTokens: number; outputTokens: number } | null = null;
+    let lastContextReading: ProviderCumulativeTokenUsage | null = null;
     let unsubscribe: (() => void) | undefined;
     let release: (() => void) | undefined;
     let finishAgentTails: (() => Promise<void>) | undefined;

@@ -18,6 +18,7 @@ import test from 'node:test';
 import { getSessionReplyPreview } from '@/modules/notifications/index.js';
 import type {
   NormalizedMessage,
+  ProviderCumulativeTokenUsage,
   ProviderRuntimeContext,
   ProviderRuntimeWriter,
 } from '@/shared/types.js';
@@ -390,12 +391,12 @@ test('an ACP turn streams updates and settles with a complete frame', async () =
   const budgets = messages.filter((message) => message.kind === 'status' && message.text === 'token_budget');
   assert.equal(budgets.length, 4, 'one usage frame and one bill frame per turn');
   const firstMid = budgets[0].tokenBudget as {
-    cumulative: { used: number; inputTokens: number; outputTokens: number };
+    cumulative: ProviderCumulativeTokenUsage;
   };
   assert.deepEqual(firstMid.cumulative, { used: 900, inputTokens: 0, outputTokens: 0 }, 'no bill yet on the first turn');
   const secondMid = budgets[2].tokenBudget as {
     used: number;
-    cumulative: { used: number; inputTokens: number; outputTokens: number };
+    cumulative: ProviderCumulativeTokenUsage;
   };
   assert.equal(secondMid.used, 900);
   assert.deepEqual(secondMid.cumulative, { used: 105, inputTokens: 100, outputTokens: 5 });

@@ -5,6 +5,8 @@ import test from 'node:test';
 
 import express from 'express';
 
+import type { ProviderCumulativeTokenUsage } from '@/shared/types.js';
+
 import { createCommandsRouter } from '../commands.routes.js';
 
 /**
@@ -213,7 +215,7 @@ test('cost command fills the zero halves of a live cumulative block from the sna
     mockTokenUsage,
   );
 
-  const data = cost.data as { cumulativeUsage?: { used: number; inputTokens: number; outputTokens: number } };
+  const data = cost.data as { cumulativeUsage?: ProviderCumulativeTokenUsage };
 
   // Per-field fill: the live block's `used` stays, the zero halves come from
   // the snapshot.
@@ -246,7 +248,7 @@ test('cost command keeps a live cumulative block that already carries both halve
     mockTokenUsage,
   );
 
-  const data = cost.data as { cumulativeUsage?: { used: number; inputTokens: number; outputTokens: number } };
+  const data = cost.data as { cumulativeUsage?: ProviderCumulativeTokenUsage };
 
   // The turn-end bill arrived live; a stale snapshot must not overwrite it.
   assert.deepEqual(data.cumulativeUsage, { used: 10_664_597, inputTokens: 308_923, outputTokens: 44_811 });
@@ -308,7 +310,7 @@ test('cost command keeps the context reading apart from the session total', asyn
 
   const data = cost.data as {
     tokenUsage: { used: number; total: number };
-    cumulativeUsage?: { used: number; inputTokens: number; outputTokens: number };
+    cumulativeUsage?: ProviderCumulativeTokenUsage;
   };
 
   assert.equal(data.tokenUsage.used, 335_960);
@@ -348,7 +350,7 @@ test('cost command does not read the persisted snapshot when the live frame has 
   );
 
   const data = cost.data as {
-    cumulativeUsage?: { used: number; inputTokens: number; outputTokens: number };
+    cumulativeUsage?: ProviderCumulativeTokenUsage;
   };
 
   assert.equal(reads, 0);
