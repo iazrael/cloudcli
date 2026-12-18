@@ -133,6 +133,43 @@ test('ask_question renders as the shared AskUserQuestion card', () => {
   assert.equal('multiSelect' in questions[0], false, 'single-select carries no flag');
 });
 
+test('a single pending ask_question tool_call frame signals the runtime', () => {
+  // agy 1.6.0 can coalesce a multi-question ask into one `tool_call` frame
+  // already in `pending`; no `tool_call_update` follows.
+  const translator = new AntigravityAcpTranslator();
+  translator.setSessionId('conv-1');
+  const ask = translator.translate(update({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'call_ask',
+    name: 'ask_question',
+    status: 'pending',
+    args: {
+      questions: [{ question: 'q?', options: ['a', 'b'], is_multi_select: false }],
+    },
+  }));
+  assert.equal(ask.messages.length, 1);
+  assert.equal(ask.messages[0].toolName, 'AskUserQuestion');
+  assert.equal(ask.toolPending?.toolCallId, 'call_ask');
+  assert.equal(ask.toolPending?.toolName, 'ask_question');
+  assert.equal(ask.toolPending?.cardToolName, 'AskUserQuestion');
+  const pendingQuestions = (ask.toolPending?.cardInput as { questions?: Array<{ question: string }> })?.questions;
+  assert.equal(pendingQuestions?.[0]?.question, 'q?');
+});
+
+test('a replayed finished ask_question call does not raise a pending card', () => {
+  const translator = new AntigravityAcpTranslator();
+  translator.setSessionId('conv-1');
+  const ask = translator.translate(update({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'call_old',
+    name: 'ask_question',
+    status: 'completed',
+    args: { questions: [{ question: 'old?', options: ['a'], is_multi_select: false }] },
+  }));
+  assert.equal(ask.messages.length, 1);
+  assert.equal(ask.toolPending, undefined);
+});
+
 test('a pending update signals the runtime and emits its row if missing', () => {
   const translator = new AntigravityAcpTranslator();
   translator.setSessionId('conv-1');

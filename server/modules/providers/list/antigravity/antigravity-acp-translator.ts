@@ -290,6 +290,26 @@ export class AntigravityAcpTranslator {
         sessionId: this.getSessionId(),
         provider: PROVIDER,
       }));
+      // agy does not always follow the in_progress -> pending two-frame
+      // dance: a multi-question ask arrives as a single `tool_call` frame
+      // already in `pending` (and the `tool_call_update` never comes). Raise
+      // the card from the call frame itself whenever the ask is not terminal.
+      if (
+        toolName === QUESTION_TOOL_NAME
+        && status !== 'completed'
+        && status !== 'failed'
+        && status !== 'cancelled'
+      ) {
+        return {
+          messages,
+          toolPending: {
+            toolCallId,
+            toolName,
+            cardToolName: card.toolName,
+            cardInput: card.toolInput,
+          },
+        };
+      }
       return { messages };
     }
 
