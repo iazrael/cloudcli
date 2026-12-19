@@ -42,7 +42,7 @@ type ProviderTokenUsageResult = {
 | codex | `last_token_usage` | `total_token_usage` | `model_context_window` |
 | opencode | 最后一条 assistant 消息的 `tokens` | `session_v2` 的 token 列，或逐条求和 | 引擎不提供 |
 | zcode | 最后一条带 `tokens` 的消息 | 全部消息求和 | 引擎不提供 |
-| antigravity | 最后一个 step 的 usage | `result.usage`（本身是本次运行累计），没有 result 时累加 step；ACP 模式按转录顶层 `input_tokens`/`output_tokens` 记录累加（`cache_read_tokens` 计入总用量，不计入输入两半，与 agy 账单口径一致） | 运行时已知的窗口常量 |
+| antigravity | 最后一个 step 的 usage | `result.usage`（本身是本次运行累计），没有 result 时累加 step；ACP 模式按转录顶层记录累加，`cache_read_tokens` 与 `total_tokens` 超出 input+output 的缓存部分都折进输入两半（与其他引擎同口径，见文末 2026-12-19 补记） | 运行时已知的窗口常量 |
 | cursor | 不支持 | — | — |
 
 Codex 的实时事件与 roll-out 读取共用 `services/codex-usage.ts` 的一个解析函数，保证两条路径永远同值。
@@ -52,9 +52,9 @@ Antigravity 的累计块由运行时直接产出：`token_budget` 帧与持久�
 ACP 模式（默认）的口径与帧序（实测 agy 1.5.x，2026-12-14）：
 
 - turn 途中的 `usage_update` 通知只带 `used`（上下文占用）与 `size`（窗口），没有输入/输出拆分——这是 agy 的 ACP 协议形状，不是 cloudcli 能读取的缺失。
-- turn 结束时 `session/prompt` 响应若带 `usage`，即为该会话权威账单（`total_tokens` 含缓存读，`input_tokens` 只算新鲜输入）：运行时以此发出带真实两半的终帧并写 `token_usage.json`。agy 偶尔不带（旧版本、异常回合），此时两半为零。
+- turn 结束时 `session/prompt` 响应若带 `usage`，即为该会话权威账单（`total_tokens` 含缓存读，`input_tokens` 只算新鲜输入，两者之差由运行时折进输入两半，见文末 2026-12-19 补记）：运行时以此发出带真实两半的终帧并写 `token_usage.json`。agy 偶尔不带（旧版本、异常回合），此时两半为零。
 - 因此 turn 途中的 `usage_update` 帧必须携带最近一次账单的两半：账单按会话存在运行时的模块级表里（`acpLastBills`），每轮新建的 translator 和轮间路由的 translator 创建时都从中播种，回合结束时写回，ACP 连接退出时清除。否则账单帧会被下一轮的中途帧顶掉、面板回到「—」。
-- 转录读取器认识 ACP 转录的顶层 `{input_tokens, cache_read_tokens, output_tokens}` 记录：累计两半按新鲜输入/输出逐条累加，总用量与上下文占用把 `cache_read_tokens` 一并计入；快照与账单帧同口径，只是把 agy 重试过的内部 step 也计入，数字可能略高于账单。
+- 转录读取器认识 ACP 转录的顶层 `{input_tokens, cache_read_tokens, output_tokens}` 记录：输入两半（上下文与累计）都把 `cache_read_tokens` 计入，输出两半照旧；快照与账单帧同口径，只是把 agy 重试过的内部 step 也计入，数字可能略高于账单。
 
 ### 接口
 
@@ -103,6 +103,14 @@ Antigravity 转录较小，保持整份读取。
 - 老版本服务端 + 新前端：没有 `cumulativeUsage` 时四行显示 `—`，不回退成用上下文冒充总量。
 - 累计值含缓存命中，数值会明显大于直觉的「新生成 token」，这是引擎账单口径，详情里的输入/输出行与之同源。
 
+
+## Antigravity 输入两半含缓存（2026-12-19 补齐口径）
+
+契约一条是「累计输入含缓存命中」：Codex 由引擎自报（cached 在 input 内）、Claude 显式加 cache_read/cache_creation、ZCode 引擎 input 自带缓存、OpenCode 显式加 cacheRead，四家都满足。antigravity 原是唯一例外——ACP 输入两半留在新鲜输入上，只把缓存读计入总用量（当时记为「与 agy 账单口径一致」），同一「累计输入」标签在 agy 与其他家语义不同、数值差一个数量级。改为对齐：
+
+- `readAntigravityUsageRecord`：把 `total_tokens − input − output` 的正值折进 inputTokens（agy 账单 `total_tokens` 含缓存读、`input_tokens` 只算新鲜输入，实测 2026-12-14）；`used` 不变。step 逐步累加、result 权威账单、`token_usage.json`、ACP 中途帧复播的 `lastCumulative` 都经此函数，一处修改全部生效。
+- 转录读取器：ACP 扁平分支的输入两半（上下文与累计）加 `cache_read_tokens`；嵌套 usage 与裸 `total_tokens` 分支把 total 超出 input+output 的部分折进输入。
+- 上下文占用的 `used` 一直把缓存读计入，本次不变。
 
 ## OpenCode（2026-11-22 补分母）
 

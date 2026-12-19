@@ -246,9 +246,13 @@ async function readAntigravityTokenUsage(filename: string): Promise<ProviderToke
     const usage = entry.usage ?? entry.result?.usage
       ?? (entry.event === 'result' ? entry.result?.usage : null) ?? entry.payload?.usage ?? null;
     if (usage) {
-      const inputTokens = readUsageNumber(usage.input_tokens ?? usage.inputTokens ?? usage.prompt_tokens);
+      const freshInputTokens = readUsageNumber(usage.input_tokens ?? usage.inputTokens ?? usage.prompt_tokens);
       const outputTokens = readUsageNumber(usage.output_tokens ?? usage.outputTokens ?? usage.completion_tokens);
-      const totalTokens = readUsageNumber(usage.total_tokens ?? usage.totalTokens) || inputTokens + outputTokens;
+      const totalTokens = readUsageNumber(usage.total_tokens ?? usage.totalTokens) || freshInputTokens + outputTokens;
+      // agy bills cache reads only in `total_tokens`; folding the difference
+      // into the input half keeps every reader on the app-wide contract:
+      // used = input + output, with cache hits counted as input.
+      const inputTokens = freshInputTokens + Math.max(0, totalTokens - freshInputTokens - outputTokens);
       if (isResult) {
         cumulativeInputTokens = inputTokens;
         cumulativeOutputTokens = outputTokens;
@@ -264,21 +268,25 @@ async function readAntigravityTokenUsage(filename: string): Promise<ProviderToke
         cumulativeTotal += totalTokens;
       }
     } else if (typeof entry.total_tokens === 'number' || typeof entry.tokens === 'number') {
+      const freshInput = readUsageNumber(entry.input_tokens ?? entry.prompt_tokens);
+      const outputTokens = readUsageNumber(entry.output_tokens ?? entry.completion_tokens);
       contextTotal = readUsageNumber(entry.total_tokens ?? entry.tokens);
-      contextInputTokens = readUsageNumber(entry.input_tokens ?? entry.prompt_tokens);
-      contextOutputTokens = readUsageNumber(entry.output_tokens ?? entry.completion_tokens);
+      contextOutputTokens = outputTokens;
+      // Cache rides in the total the way agy's `total_tokens` does; fold it
+      // into the input half so the halves add up to the occupancy.
+      contextInputTokens = freshInput + Math.max(0, contextTotal - freshInput - outputTokens);
     } else if (typeof entry.input_tokens === 'number' || typeof entry.output_tokens === 'number') {
       // agy ACP transcripts bill each planner step flat on the row (no nested
-      // usage block): fresh input, cache reads and output. The halves stay
-      // fresh-only to match the turn-end bill frame; cache rides in the
-      // totals the way agy's `total_tokens` does.
+      // usage block): fresh input, cache reads and output. Cache reads fold
+      // into the input halves — the same "input includes cache hits" reading
+      // every other provider reports — so the halves add up to the totals.
       const freshInput = readUsageNumber(entry.input_tokens);
       const outputTokens = readUsageNumber(entry.output_tokens);
       const cacheRead = readUsageNumber(entry.cache_read_tokens);
-      contextInputTokens = freshInput;
+      contextInputTokens = freshInput + cacheRead;
       contextOutputTokens = outputTokens;
       contextTotal = freshInput + cacheRead + outputTokens;
-      cumulativeInputTokens += freshInput;
+      cumulativeInputTokens += freshInput + cacheRead;
       cumulativeOutputTokens += outputTokens;
       cumulativeTotal += contextTotal;
     }

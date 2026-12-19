@@ -2026,7 +2026,7 @@ test('AntigravitySessionsProvider sums ACP transcripts flat per-step token rows'
       }),
       JSON.stringify({
         step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE',
-        input_tokens: 50, output_tokens: 30,
+        input_tokens: 50, cache_read_tokens: 200, output_tokens: 30,
       }),
     ].join('\n'));
 
@@ -2038,13 +2038,14 @@ test('AntigravitySessionsProvider sums ACP transcripts flat per-step token rows'
       projectPath: null,
     });
 
-    // Cumulative halves stay fresh-only (matching the turn-end bill frame);
-    // cache reads ride in the totals.
-    assert.deepEqual(usage.cumulative, { used: 1_100, inputTokens: 150, outputTokens: 50 });
-    // Context is the last step's occupancy, cache included (this row carries
-    // no cache_read_tokens field, so occupancy is its input + output).
-    assert.equal(usage.used, 80);
-    assert.deepEqual(usage.breakdown, { input: 50, output: 30 });
+    // Input halves include cache reads — the same "input includes cache hits"
+    // cumulative reading every other provider reports — so they add up to the
+    // totals.
+    assert.deepEqual(usage.cumulative, { used: 1_300, inputTokens: 1_250, outputTokens: 50 });
+    // Context is the last step's occupancy; its input half carries the row's
+    // cache reads too.
+    assert.equal(usage.used, 280);
+    assert.deepEqual(usage.breakdown, { input: 250, output: 30 });
   } finally {
     await fs.rm(tempDirectory, { recursive: true, force: true });
   }

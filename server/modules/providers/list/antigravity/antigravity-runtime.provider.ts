@@ -139,13 +139,18 @@ async function persistAntigravityTokenUsage(sessionId: string, tokenBudget: unkn
  * Reads one engine usage record (`step_update.usage` or `result.usage`) into
  * the used/input/output triplet shared by the token budget frames and the
  * persisted snapshot. Missing numbers count as zero; `total_tokens` wins as
- * the used value, otherwise input + output.
+ * the used value, otherwise input + output. agy bills cache reads only in
+ * `total_tokens` (`input_tokens` stays fresh-only), so the difference folds
+ * into the input half — the same "input includes cache hits" reading every
+ * other provider's cumulative block reports.
  */
 function readAntigravityUsageRecord(usage: AnyRecord | null): ProviderCumulativeTokenUsage {
-  const inputTokens = Number(usage?.input_tokens ?? usage?.inputTokens ?? usage?.prompt_tokens ?? 0) || 0;
+  const freshInputTokens = Number(usage?.input_tokens ?? usage?.inputTokens ?? usage?.prompt_tokens ?? 0) || 0;
   const outputTokens = Number(usage?.output_tokens ?? usage?.outputTokens ?? usage?.completion_tokens ?? usage?.candidates_tokens ?? 0) || 0;
-  const used = Number(usage?.total_tokens ?? usage?.totalTokens ?? (inputTokens + outputTokens)) || 0;
-  return { used, inputTokens, outputTokens };
+  const used = Number(usage?.total_tokens ?? usage?.totalTokens ?? (freshInputTokens + outputTokens)) || 0;
+  // Zero for records whose input already includes cache (used == input + output).
+  const cacheTokens = Math.max(0, used - freshInputTokens - outputTokens);
+  return { used, inputTokens: freshInputTokens + cacheTokens, outputTokens };
 }
 
 /**
