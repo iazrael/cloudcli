@@ -1,12 +1,12 @@
-import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, symlinkSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
 import {
+  appConfigDb,
   closeConnection,
   getConnection,
   executionsDb,
@@ -16,22 +16,25 @@ import {
   userDb,
 } from '@/modules/database/index.js';
 import {
-  buildExternalPrincipalKey,
   issueCoordinatorToken,
+  renewCoordinatorTokens,
+  revokeAllCoordinatorTokens,
   resolveMcpCaller,
 } from '@/modules/execution/execution-auth.service.js';
 import { createExecutionCallbackDispatcher } from '@/modules/execution/execution-callback-dispatcher.service.js';
 import { createExecutionKernel, type ExecutionCaller, type KernelLaunchResult } from '@/modules/execution/execution-kernel.service.js';
-import { migrateLegacyExecutionStore } from '@/modules/execution/execution-migration.service.js';
 import {
+  getExecutionSettings,
   resolveCoordinatorWorkerPermission,
   updateExecutionSettings,
 } from '@/modules/execution/execution-settings.service.js';
 import {
   collectGitSummary,
+  readWorktreePostCreateCommands,
   spawnPostCreateProcessGroup,
   withRepoMergeLock,
 } from '@/modules/execution/execution-worktree.service.js';
+import { ExecutionScheduler } from '@/modules/execution/execution-scheduler.service.js';
 import { AppError } from '@/shared/utils.js';
 
 function git(args: string[], cwd: string): string {
@@ -55,17 +58,18 @@ function setupTestEnv() {
   const execDir = path.join(root, 'executions');
   const repoDir = createTempRepo('exec-repo-');
   process.env.DATABASE_PATH = dbPath;
+  writeFileSync(process.env.DATABASE_PATH, '', { flag: 'wx' });
   initializeDatabase();
   const user = userDb.createUser('tester', 'hashed-password');
   projectsDb.createProjectPath(repoDir, 'Test Repo');
   updateExecutionSettings({
     enabled: true,
-    allowedProjectPaths: [repoDir],
     allowWorktreePostCreate: true,
-    defaultPermissionMode: 'bypassPermissions',
-    maxWorkerPermissionMode: 'bypassPermissions',
-    allowPermissionElevation: true,
   });
+  for (const id of ['coord-a', 'coord-b', 'coord-manual', 'coord-merge', 'coord-pc', 'coord-cb', 'coord-batch', 'init', 'cancel', 'original']) {
+    sessionsDb.createAppSession(id, 'zcode', repoDir, 'Coordinator');
+    sessionsDb.setSessionPermissionMode(id, 'bypassPermissions');
+  }
   return { root, execDir, repoDir, userId: Number(user.id) };
 }
 
@@ -88,11 +92,9 @@ function createFakeKernel(
     isSessionBusy?: (sessionId: string) => boolean;
   } = {},
 ) {
-  const externalToken = 'ext-test-token-0123456789abcdef0123456789abcdef';
   const kernel = createExecutionKernel({
     directory: execDir,
     externalRoots: [repoDir],
-    externalPrincipalKey: buildExternalPrincipalKey(externalToken),
     defaultUserId: () => userId,
     capabilities: async () => [
       {
@@ -130,7 +132,7 @@ function createFakeKernel(
     }),
   });
   kernel.initialize();
-  return { kernel, externalToken };
+  return { kernel };
 }
 
 async function waitUntil(predicate: () => boolean, timeoutMs = 4000): Promise<void> {
@@ -393,57 +395,6 @@ test('recovery cancel kills surviving postCreate children before settling', asyn
   }
 });
 
-test('legacy migration retry never regresses a task to an older confirmed run', async () => {
-  const env = setupTestEnv();
-  try {
-    const externalToken = 'ext-test-token-0123456789abcdef0123456789abcdef';
-    const principalKey = buildExternalPrincipalKey(externalToken);
-    const writeRecord = (runId: string, record: Record<string, unknown>) => {
-      mkdirSync(path.join(env.execDir, runId), { recursive: true });
-      writeFileSync(path.join(env.execDir, runId, 'state.json'), JSON.stringify(record));
-    };
-    writeRecord('run-old-1', {
-      version: 1, runId: 'run-old-1', sessionId: 'sess-partial', requestId: 'req-old', fingerprint: 'fp-old',
-      provider: 'codex', model: 'gpt-test', cwd: env.repoDir, state: 'succeeded', stopConfirmed: true,
-      response: 'old', startedAt: new Date(1000).toISOString(), endedAt: new Date(2000).toISOString(),
-    });
-    writeRecord('run-new-2', {
-      version: 1, runId: 'run-new-2', sessionId: 'sess-partial', requestId: 'req-new', fingerprint: 'fp-new',
-      provider: 'codex', model: 'gpt-test', cwd: env.repoDir, state: 'running', stopConfirmed: false,
-      response: 'new', startedAt: new Date(60_000).toISOString(),
-    });
-    // A partial first migration landed only the latest (unconfirmed) run.
-    executionsDb.createTaskWithRun({
-      task: {
-        task_id: 'task-partial', principal_key: principalKey, request_id: 'req-new', request_fingerprint: 'fp-new',
-        user_id: env.userId, caller_type: 'external', coordinator_session_id: null, parent_task_id: null,
-        batch_id: null, depth: 0, project_path: env.repoDir, workspace_mode: 'inplace', cwd: env.repoDir,
-        worktree_path: null, worktree_branch: null, base_branch: null, base_commit_sha: null,
-        worktree_created: 0, worktree_cleaned_at: null, provider: 'codex', model: 'gpt-test', effort: null,
-        permission_mode: 'default', worker_session_id: 'sess-partial', notify_mode: 'none', timeout_sec: null,
-        state: 'interrupted', stop_confirmed: 0, current_run_id: 'run-new-2', last_head_commit_sha: null,
-        summary_json: '{}', error: '执行服务重启，无法确认原执行已停止；请核对引擎现场',
-        started_at: new Date(60_000).toISOString(), ended_at: null,
-      },
-      run: {
-        run_id: 'run-new-2', task_id: 'task-partial', principal_key: principalKey, request_id: 'req-new',
-        request_fingerprint: 'fp-new', trigger: 'dispatch', attempt_no: 1, prompt: '', state: 'interrupted',
-        stop_confirmed: 0, response_preview: 'new', events_path: path.join(env.execDir, 'run-new-2', 'events.jsonl'),
-        error: null, started_at: new Date(60_000).toISOString(), ended_at: null,
-      },
-    });
-
-    migrateLegacyExecutionStore({ directory: env.execDir, externalPrincipalKey: principalKey, defaultUserId: env.userId });
-
-    const task = executionsDb.getTaskByWorkerSessionId('sess-partial')!;
-    assert.equal(task.state, 'interrupted', 'the newest unconfirmed run must own the task');
-    assert.equal(task.stop_confirmed, 0);
-    assert.equal(task.current_run_id, 'run-new-2');
-  } finally {
-    teardownTestEnv(env.root, env.repoDir);
-  }
-});
-
 test('acceptance #7: batch notifyMode waits for explicit seal or expectedCount and emits once', async () => {
   const env = setupTestEnv();
   try {
@@ -522,7 +473,6 @@ test('acceptance #8: restart recovery marks sending callbacks as needs_review wi
       requestId: 'cb-task', provider: 'codex', prompt: 'test', workspaceMode: 'inplace', notifyMode: 'none',
     }, caller);
     await waitUntil(() => executionsDb.getTaskById(task.taskId)?.state === 'succeeded');
-    sessionsDb.createAppSession('coord-cb', 'zcode', env.repoDir, 'Coordinator');
     executionsDb.insertCallback({
       callback_id: 'cb-sending-1',
       task_id: task.taskId,
@@ -562,45 +512,6 @@ test('acceptance #8: restart recovery marks sending callbacks as needs_review wi
     await dispatcher.drainOnce();
     assert.equal(delivered, 1);
     assert.equal(executionsDb.getCallbackById('cb-sending-1')?.status, 'delivered');
-  } finally {
-    teardownTestEnv(env.root, env.repoDir);
-  }
-});
-
-test('acceptance #9: legacy cancellation tombstones migrate into SQLite and keep blocking restarts', async () => {
-  const env = setupTestEnv();
-  try {
-    const cancelDir = path.join(env.execDir, '.cancellations');
-    mkdirSync(cancelDir, { recursive: true });
-    writeFileSync(path.join(cancelDir, 'legacy-req-99.json'), JSON.stringify({ requestId: 'legacy-req-99' }), 'utf8');
-
-    const externalToken = 'ext-test-token-0123456789abcdef0123456789abcdef';
-    const principalKey = buildExternalPrincipalKey(externalToken);
-    const migration = migrateLegacyExecutionStore({
-      directory: env.execDir,
-      externalPrincipalKey: principalKey,
-      defaultUserId: env.userId,
-    });
-    assert.equal(migration.migratedTombstones, 1);
-    assert.equal(migration.recoveryBlocked, false);
-    assert.equal(executionsDb.hasCancellationTombstone(principalKey, 'legacy-req-99'), true);
-
-    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
-    await assert.rejects(
-      () => kernel.legacyStart({
-        requestId: 'legacy-req-99',
-        provider: 'zcode',
-        model: 'glm-test',
-        cwd: env.repoDir,
-        prompt: 'should be blocked by migrated tombstone',
-      }, {
-        principalKey,
-        callerType: 'external',
-        userId: env.userId,
-        allowedRoots: [env.repoDir],
-      }),
-      (err: unknown) => err instanceof AppError && err.code === 'REQUEST_CANCELLED',
-    );
   } finally {
     teardownTestEnv(env.root, env.repoDir);
   }
@@ -671,50 +582,12 @@ test('acceptance #10: transport tokens never appear in task views, summaries, or
   }
 });
 
-test('permission boundaries enforce plan-mode prohibition and explicit elevation opt-in', () => {
-  assert.throws(
-    () => resolveCoordinatorWorkerPermission({
-      requested: 'bypassPermissions',
-      coordinatorPermissionMode: 'plan',
-      settings: {
-        enabled: true,
-        allowedProjectPaths: [],
-        allowWorktreePostCreate: false,
-        defaultPermissionMode: 'bypassPermissions',
-        maxWorkerPermissionMode: 'bypassPermissions',
-        allowPermissionElevation: true,
-        lightPoolPerProviderLimit: 4,
-        heavyPoolPerProviderLimit: 2,
-        globalConcurrencyLimit: 6,
-        taskTimeoutSec: 1800,
-        approvalTimeoutSec: 1800,
-      },
-    }),
-    (err: unknown) => err instanceof AppError && err.code === 'ORCHESTRATION_PLAN_MODE_FORBIDDEN',
-  );
-
-  assert.throws(
-    () => resolveCoordinatorWorkerPermission({
-      requested: 'bypassPermissions',
-      coordinatorPermissionMode: 'default',
-      settings: {
-        enabled: true,
-        allowedProjectPaths: [],
-        allowWorktreePostCreate: false,
-        defaultPermissionMode: 'bypassPermissions',
-        maxWorkerPermissionMode: 'bypassPermissions',
-        allowPermissionElevation: false,
-        lightPoolPerProviderLimit: 4,
-        heavyPoolPerProviderLimit: 2,
-        globalConcurrencyLimit: 6,
-        taskTimeoutSec: 1800,
-        approvalTimeoutSec: 1800,
-      },
-    }),
-    (err: unknown) => err instanceof AppError && err.code === 'ORCHESTRATION_PERMISSION_ELEVATION_BLOCKED',
-  );
+test('worker inherits permissions without elevation', () => {
+  assert.equal(resolveCoordinatorWorkerPermission({}), 'default');
+  assert.equal(resolveCoordinatorWorkerPermission({ coordinatorPermissionMode: 'acceptEdits' }), 'acceptEdits');
+  assert.throws(() => resolveCoordinatorWorkerPermission({ coordinatorPermissionMode: 'plan' }));
+  assert.throws(() => resolveCoordinatorWorkerPermission({ requested: 'bypassPermissions', coordinatorPermissionMode: 'default' }));
 });
-
 test('failed initialization preserves a reused branch', async () => {
   const env = setupTestEnv();
   try {
@@ -725,7 +598,7 @@ test('failed initialization preserves a reused branch', async () => {
       requestId: 'reuse', provider: 'codex', prompt: 'test', workspaceMode: 'worktree', branch: 'reuse',
     }, {
       principalKey: 'session:init', callerType: 'session', userId: env.userId,
-      coordinatorSessionId: 'init', projectPath: env.repoDir, depth: 0,
+      coordinatorSessionId: 'init', coordinatorPermissionMode: 'bypassPermissions', projectPath: env.repoDir, depth: 0,
     });
     await waitUntil(() => executionsDb.getTaskById(task.taskId)?.state === 'failed');
     assert.ok(executionsDb.getTaskById(task.taskId)?.worktree_cleaned_at);
@@ -735,7 +608,7 @@ test('failed initialization preserves a reused branch', async () => {
       requestId: 'switch', provider: 'codex', prompt: 'test', workspaceMode: 'worktree', branch: 'new-branch',
     }, {
       principalKey: 'session:init', callerType: 'session', userId: env.userId,
-      coordinatorSessionId: 'init', projectPath: env.repoDir, depth: 0,
+      coordinatorSessionId: 'init', coordinatorPermissionMode: 'bypassPermissions', projectPath: env.repoDir, depth: 0,
     });
     await waitUntil(() => executionsDb.getTaskById(switched.taskId)?.state === 'failed');
     assert.equal(executionsDb.getTaskById(switched.taskId)?.worktree_cleaned_at, null);
@@ -772,59 +645,6 @@ test('Git summary distinguishes missing information from a clean tree', async ()
   try {
     assert.equal((await collectGitSummary(env.repoDir)).uncommittedFilesCount, 0);
     assert.equal((await collectGitSummary(path.join(env.root, 'missing'))).uncommittedFilesCount, null);
-  } finally {
-    teardownTestEnv(env.root, env.repoDir);
-  }
-});
-
-test('legacy import orders attempts by time and blocks an ambiguous latest attempt', async () => {
-  const env = setupTestEnv();
-  try {
-    for (const [runId, sessionId, second, stopped] of [
-      ['a-latest', 'worker', 2, false], ['z-old', 'worker', 1, true],
-      ['tie1', 'tie', 3, true], ['tie2', 'tie', 3, true],
-    ] as const) {
-      const dir = path.join(env.execDir, runId);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
-        version: 1, runId, sessionId, requestId: runId, fingerprint: runId, provider: 'codex',
-        model: 'gpt-test', cwd: env.repoDir, state: stopped ? 'succeeded' : 'running',
-        stopConfirmed: stopped, response: runId, startedAt: new Date(second * 1000).toISOString(),
-      }));
-    }
-    createFakeKernel(env.execDir, env.repoDir, env.userId);
-    const task = executionsDb.getTaskByWorkerSessionId('worker')!;
-    assert.equal(task.current_run_id, 'a-latest');
-    assert.equal(task.stop_confirmed, 0);
-    assert.equal(task.state, 'interrupted');
-    assert.equal(executionsDb.getTaskByWorkerSessionId('tie')?.stop_confirmed, 0);
-  } finally {
-    teardownTestEnv(env.root, env.repoDir);
-  }
-});
-
-test('legacy start and continue retries return the original run and full response after upgrade', async () => {
-  const env = setupTestEnv();
-  try {
-    const response = JSON.stringify({ patch: 'x'.repeat(20_000) });
-    const start = { requestId: 'old1', provider: 'codex', model: 'gpt-test', cwd: realpathSync(env.repoDir), prompt: 'first', permissionMode: 'default' as const };
-    const next = { ...start, requestId: 'old2', prompt: 'second', sessionId: 'original' };
-    for (const input of [start, next]) {
-      const dir = path.join(env.execDir, input.requestId);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
-        version: 1, ...input, runId: input.requestId, sessionId: 'original',
-        fingerprint: createHash('sha256').update(JSON.stringify(input)).digest('hex'),
-        state: 'succeeded', stopConfirmed: true, response,
-        startedAt: new Date(input === start ? 1000 : 2000).toISOString(),
-      }));
-    }
-    const { kernel, externalToken } = createFakeKernel(env.execDir, env.repoDir, env.userId);
-    const caller: ExecutionCaller = { principalKey: buildExternalPrincipalKey(externalToken), callerType: 'external', userId: env.userId, allowedRoots: [env.repoDir] };
-    assert.equal((await kernel.legacyStart(start, caller)).runId, 'old1');
-    assert.equal((await kernel.legacyContinue(next, caller)).runId, 'old2');
-    assert.equal(kernel.legacyGet({ runId: 'old1' }, caller).response.length, response.length);
-    await assert.rejects(kernel.legacyContinue({ ...next, prompt: 'changed' }, caller), { code: 'REQUEST_ID_CONFLICT' });
   } finally {
     teardownTestEnv(env.root, env.repoDir);
   }
@@ -879,6 +699,184 @@ test('a blocked coordinator does not delay other coordinators or accept a second
   } finally {
     release();
     await first;
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('old settings retain limits without widening grants and reject removed fields', () => {
+  const env = setupTestEnv();
+  try {
+    const key = 'execution_orchestration_settings';
+    const old = JSON.stringify({ enabled: true, allowedProjectPaths: [env.repoDir], allowWorktreePostCreate: true,
+      defaultPermissionMode: 'bypassPermissions', taskTimeoutSec: 900, globalConcurrencyLimit: 42 });
+    appConfigDb.set(key, old);
+    assert.deepEqual(getExecutionSettings(), { enabled: false, allowWorktreePostCreate: false, globalConcurrencyLimit: 6, taskTimeoutSec: 900 });
+    assert.equal(appConfigDb.get(key), old);
+    assert.throws(() => updateExecutionSettings({ defaultPermissionMode: 'plan' }));
+    assert.throws(() => updateExecutionSettings({}));
+    assert.equal(updateExecutionSettings({ enabled: true }).enabled, true);
+    assert.equal(Object.keys(JSON.parse(appConfigDb.get(key)!)).length, 4);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('global scheduler fills available slots, skips saturated engines and preserves provider FIFO', async () => {
+  const scheduler = new ExecutionScheduler(() => 6, provider => provider === 'codex' ? 4 : null);
+  const started: number[] = [];
+  const releases: (() => void)[] = [];
+  for (let i = 0; i < 9; i++) {
+    scheduler.enqueue({
+      id: String(i), taskId: String(i), provider: i < 6 ? 'codex' : 'claude',
+      run: () => new Promise<void>(resolve => { started.push(i); releases.push(resolve); }),
+    });
+  }
+  await Promise.resolve();
+  assert.deepEqual(started, [0, 1, 2, 3, 6, 7]);
+  releases[0]();
+  await waitUntil(() => started.length === 7);
+  assert.equal(started[6], 4);
+  assert.equal(scheduler.cancelQueued('5'), true);
+  releases.forEach(resolve => resolve());
+  await waitUntil(() => started.includes(8));
+  releases.at(-1)!();
+  await waitUntil(() => scheduler.activeCount === 0);
+});
+
+test('batch preflight is atomic, persisted expected count seals and retries cannot add tasks', async () => {
+  const env = setupTestEnv();
+  try {
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
+    const caller: ExecutionCaller = { callerType: 'ui', principalKey: 'ui:' + env.userId, userId: env.userId };
+    const first = { requestId: 'a', provider: 'codex', prompt: 'first', projectPath: env.repoDir, workspaceMode: 'inplace' as const };
+    await assert.rejects(kernel.dispatchBatch({ batchId: 'bad', tasks: [first, { ...first, requestId: 'b', provider: 'missing' }] }, caller));
+    assert.equal(kernel.listTasks({}, caller).tasks.length, 0);
+    const task = await kernel.dispatchTask({ ...first, batchId: 'ok', expectedBatchCount: 2 }, caller);
+    await kernel.dispatchTask({ ...first, batchId: 'ok', requestId: 'b' }, caller);
+    assert.equal(executionsDb.getBatchById('ok')?.sealed, 1);
+    await assert.rejects(kernel.dispatchTask({ ...first, batchId: 'ok', requestId: 'c' }, caller));
+    await waitUntil(() => kernel.listTasks({}, caller).tasks.every(row => row.stopConfirmed));
+    assert.equal(kernel.getTask({ taskId: task.taskId }, caller).promptPreview, 'first');
+    updateExecutionSettings({ enabled: false });
+    await assert.rejects(kernel.dispatchTask(first, caller), { code: 'ORCHESTRATION_DISABLED' });
+    assert.equal(kernel.listTasks({ projectPath: env.repoDir }, caller).tasks.length, 2);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('subproject mappings survive sync and manual chat, reject siblings and symlinks', async () => {
+  const env = setupTestEnv();
+  try {
+    const project = path.join(env.repoDir, 'app');
+    mkdirSync(path.join(project, 'src'), { recursive: true });
+    writeFileSync(path.join(project, 'src', 'data'), 'a');
+    git(['add', 'app'], env.repoDir);
+    git(['commit', '-m', 'app'], env.repoDir);
+    projectsDb.createProjectPath(project, 'app');
+    sessionsDb.createAppSession('sub', 'zcode', project);
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
+    const owner: ExecutionCaller = { callerType: 'session', principalKey: 'session:sub', userId: env.userId,
+      coordinatorSessionId: 'sub', projectPath: project, coordinatorPermissionMode: 'default' };
+    const input = { requestId: 'sub', provider: 'codex', prompt: 'check', cwd: path.join(project, 'src') };
+    const task = await kernel.dispatchTask(input, owner);
+    await waitUntil(() => executionsDb.getTaskById(task.taskId)?.state === 'succeeded');
+    const row = kernel.getTask({ taskId: task.taskId }, owner);
+    assert.equal(row.cwd, path.join(row.worktreePath!, 'app/src'));
+    assert.equal(row.projectPath, project);
+    assert.equal(row.permissionMode, 'default');
+    assert.equal(git(['status', '--porcelain'], env.repoDir), '');
+    assert.equal(path.dirname(row.worktreePath!), path.join(realpathSync(env.repoDir), '.worktrees'));
+    sessionsDb.createSession('native-' + row.workerSessionId, 'codex', row.cwd);
+    assert.equal(sessionsDb.getSessionById(row.workerSessionId!)?.project_path, project);
+    assert.equal(projectsDb.getProjectPath(row.cwd), null);
+    const lease = await kernel.beforeInteractiveSend(row.workerSessionId!, 'again');
+    assert.equal(lease?.cwd, row.cwd);
+    await lease!.settle({ success: true, stopped: true });
+    symlinkSync(env.root, path.join(project, 'outside'));
+    for (const cwd of [row.worktreePath!, env.repoDir, path.join(project, 'outside')]) {
+      await assert.rejects(kernel.dispatchTask({ ...input, cwd, workspaceMode: 'inplace' }, owner), { code: 'ORCHESTRATION_CROSS_PROJECT_FORBIDDEN' });
+    }
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('setup waits for owner approval, preserves argv and does not expose the static credential', async () => {
+  const env = setupTestEnv();
+  const previousToken = process.env.CLOUDCLI_EXECUTION_TOKEN;
+  process.env.CLOUDCLI_EXECUTION_TOKEN = 'test-only';
+  try {
+    const config = { worktree: { postCreate: [[process.execPath, '-e',
+      "require('node:fs').writeFileSync('result', process.env.CLOUDCLI_EXECUTION_TOKEN ? 'unexpected' : process.argv[1])", 'literal $HOME']] } };
+    writeFileSync(path.join(env.repoDir, 'nexus.config.json'), JSON.stringify(config));
+    assert.deepEqual(readWorktreePostCreateCommands(env.repoDir), config.worktree.postCreate);
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
+    const caller: ExecutionCaller = { callerType: 'ui', principalKey: 'ui:' + env.userId, userId: env.userId };
+    const input = { requestId: 'setup', provider: 'codex', prompt: 'setup', projectPath: env.repoDir };
+    const task = await kernel.dispatchTask(input, caller);
+    const pending = () => kernel.listTasks({}, caller).tasks[0].approval;
+    await waitUntil(() => Boolean(pending()));
+    const id = pending()!.id;
+    assert.throws(() => kernel.decideApproval(task.taskId, id, true, { ...caller, userId: env.userId + 1 }));
+    assert.equal(existsSync(path.join(kernel.listTasks({}, caller).tasks[0].cwd, 'result')), false);
+    kernel.decideApproval(task.taskId, id, true, caller);
+    assert.throws(() => kernel.decideApproval(task.taskId, id, true, caller));
+    await waitUntil(() => executionsDb.getTaskById(task.taskId)?.state === 'succeeded');
+    const cwd = kernel.getTask({ taskId: task.taskId }, caller).cwd;
+    assert.equal(readFileSync(path.join(cwd, 'result'), 'utf8'), 'literal $HOME');
+    executionsDb.updateTask(task.taskId, { state: 'interrupted', worker_session_id: null, stop_confirmed: 0 });
+    await assert.rejects(kernel.cleanupTask({ taskId: task.taskId, force: true }, caller), { code: 'TASK_STOP_UNCONFIRMED' });
+    await assert.rejects(kernel.cancelTask({ taskId: task.taskId }, caller), { code: 'TASK_STOP_UNCONFIRMED' });
+    assert.equal((await kernel.cancelTask({ taskId: task.taskId, confirmStopped: true }, caller)).stopConfirmed, true);
+  } finally {
+    if (previousToken === undefined) delete process.env.CLOUDCLI_EXECUTION_TOKEN;
+    else process.env.CLOUDCLI_EXECUTION_TOKEN = previousToken;
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('only a live coordinator renews a generation and revocation is permanent', context => {
+  const env = setupTestEnv();
+  try {
+    const now = Date.now();
+    context.mock.timers.enable({ apis: ['Date'], now });
+    const owner = { userId: env.userId, coordinatorSessionId: 'coord-a', projectPath: env.repoDir };
+    const grant = issueCoordinatorToken(owner)!;
+    const resolve = () => resolveMcpCaller({ authorizationHeader: 'Bearer ' + grant.token, externalToken: undefined,
+      externalRoots: [], defaultUserId: () => env.userId });
+    context.mock.timers.tick(55 * 60_000);
+    renewCoordinatorTokens(id => id === owner.coordinatorSessionId);
+    context.mock.timers.tick(10 * 60_000);
+    assert.equal(resolve()?.coordinatorSessionId, owner.coordinatorSessionId);
+    revokeAllCoordinatorTokens();
+    assert.equal(resolve(), null);
+    assert.ok(issueCoordinatorToken(owner)!.generation > grant.generation);
+  } finally {
+    revokeAllCoordinatorTokens();
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('pending merge approval stays visible beyond history limit and refuses concurrent mutations', async () => {
+  const env = setupTestEnv();
+  try {
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
+    const caller: ExecutionCaller = { callerType: 'session', principalKey: 'session:coord-a', projectPath: env.repoDir,
+      coordinatorSessionId: 'coord-a', userId: env.userId, coordinatorPermissionMode: 'default' };
+    const ui: ExecutionCaller = { callerType: 'ui', principalKey: 'ui:' + env.userId, userId: env.userId };
+    const first = await kernel.dispatchTask({ requestId: 'first', provider: 'codex', prompt: 'work' }, caller);
+    await waitUntil(() => executionsDb.getTaskById(first.taskId)?.state === 'succeeded');
+    const newer = await kernel.dispatchTask({ requestId: 'later', provider: 'codex', prompt: 'next', workspaceMode: 'inplace' }, caller);
+    await waitUntil(() => executionsDb.getTaskById(newer.taskId)?.state === 'succeeded');
+    const merge = kernel.mergeTask({ taskId: first.taskId }, caller);
+    const pending = () => kernel.listTasks({ limit: 1 }, ui).tasks.find(row => row.taskId === first.taskId)?.approval;
+    await waitUntil(() => Boolean(pending()));
+    await assert.rejects(kernel.cleanupTask({ taskId: first.taskId }, ui), { code: 'TASK_APPROVAL_PENDING' });
+    kernel.decideApproval(first.taskId, pending()!.id, false, ui);
+    await assert.rejects(merge, { code: 'APPROVAL_DENIED' });
+    assert.equal(pending(), undefined);
+  } finally {
     teardownTestEnv(env.root, env.repoDir);
   }
 });

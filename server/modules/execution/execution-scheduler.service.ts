@@ -1,48 +1,22 @@
-/**
- * Tiered concurrency scheduler for execution workers.
- *
- * Separates lightweight shared-process engines (ZCode, OpenCode) from heavy
- * per-session engines (Claude, Codex, Antigravity) while also enforcing a
- * global concurrency ceiling.
- *
- * Consumers: `execution-kernel.service.ts`.
- */
-
-export type ExecutionPoolKind = 'light' | 'heavy';
-
-const LIGHT_PROVIDERS = new Set(['zcode', 'opencode']);
-
-export function resolveProviderPool(provider: string): ExecutionPoolKind {
-  return LIGHT_PROVIDERS.has(provider) ? 'light' : 'heavy';
-}
-
-export type SchedulerLimits = {
-  lightPerProvider: number;
-  heavyPerProvider: number;
-  global: number;
-};
-
 type QueuedJob = {
   id: string;
   taskId: string;
   provider: string;
-  pool: ExecutionPoolKind;
   run: () => Promise<void>;
   onStarted?: () => void;
 };
 
-/** In-memory FIFO scheduler enforcing global and per-provider tiered limits. */
+/** In-memory FIFO scheduler enforcing global and per-provider capacity limits. */
 export class ExecutionScheduler {
   private readonly queue: QueuedJob[] = [];
-  private readonly activeById = new Map<string, { taskId: string; provider: string; pool: ExecutionPoolKind }>();
+  private readonly activeById = new Map<string, { taskId: string; provider: string }>();
   private readonly activeCountByProvider = new Map<string, number>();
 
-  constructor(private readonly getLimits: () => SchedulerLimits) {}
+  constructor(private readonly globalLimit: () => number, private readonly capacity: (provider: string) => number | null) {}
 
   /** Enqueues a job and returns its 0-based queue position (0 means started immediately). */
-  enqueue(job: Omit<QueuedJob, 'pool'>): number {
-    const queued: QueuedJob = { ...job, pool: resolveProviderPool(job.provider) };
-    this.queue.push(queued);
+  enqueue(job: QueuedJob): number {
+    this.queue.push(job);
     this.drain();
     const index = this.queue.findIndex((entry) => entry.id === job.id);
     return index === -1 ? 0 : index + 1;
@@ -57,13 +31,9 @@ export class ExecutionScheduler {
   }
 
   /** Reports active and queued counts for one provider (used by `task_capabilities`). */
-  getProviderStats(provider: string): { pool: ExecutionPoolKind; maxConcurrency: number; active: number; queued: number } {
-    const limits = this.getLimits();
-    const pool = resolveProviderPool(provider);
-    const maxConcurrency = pool === 'light' ? limits.lightPerProvider : limits.heavyPerProvider;
+  getProviderStats(provider: string): { maxConcurrency: number | null; active: number; queued: number } {
     return {
-      pool,
-      maxConcurrency,
+      maxConcurrency: this.capacity(provider),
       active: this.activeCountByProvider.get(provider) ?? 0,
       queued: this.queue.filter((entry) => entry.provider === provider).length,
     };
@@ -80,13 +50,12 @@ export class ExecutionScheduler {
   }
 
   private canStart(job: QueuedJob): boolean {
-    const limits = this.getLimits();
-    if (this.activeById.size >= limits.global) return false;
-    const providerLimit = job.pool === 'light' ? limits.lightPerProvider : limits.heavyPerProvider;
+    if (this.activeById.size >= this.globalLimit()) return false;
+    const providerLimit = this.capacity(job.provider) ?? Infinity;
     return (this.activeCountByProvider.get(job.provider) ?? 0) < providerLimit;
   }
 
-  private drain(): void {
+  drain(): void {
     let idx = 0;
     while (idx < this.queue.length) {
       const job = this.queue[idx];
@@ -95,7 +64,7 @@ export class ExecutionScheduler {
         continue;
       }
       this.queue.splice(idx, 1);
-      this.activeById.set(job.id, { taskId: job.taskId, provider: job.provider, pool: job.pool });
+      this.activeById.set(job.id, { taskId: job.taskId, provider: job.provider });
       this.activeCountByProvider.set(job.provider, (this.activeCountByProvider.get(job.provider) ?? 0) + 1);
       job.onStarted?.();
       void Promise.resolve()

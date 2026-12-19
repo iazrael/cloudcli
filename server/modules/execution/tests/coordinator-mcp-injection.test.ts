@@ -14,7 +14,6 @@ import {
   userDb,
 } from '@/modules/database/index.js';
 import {
-  buildExternalPrincipalKey,
   createExecutionCallbackDispatcher,
   createExecutionKernel,
   issueCoordinatorToken,
@@ -46,6 +45,7 @@ test('stage 3 e2e: coordinator dispatches ZCode + Codex batch, receives coalesce
   const root = mkdtempSync(path.join(os.tmpdir(), 'coord-e2e-'));
   const repoDir = createTempRepo();
   process.env.DATABASE_PATH = path.join(root, 'auth.db');
+  writeFileSync(process.env.DATABASE_PATH, '', { flag: 'wx' });
   initializeDatabase();
 
   try {
@@ -54,15 +54,12 @@ test('stage 3 e2e: coordinator dispatches ZCode + Codex batch, receives coalesce
     projectsDb.createProjectPath(repoDir, 'E2E Repo');
     updateExecutionSettings({
       enabled: true,
-      allowedProjectPaths: [repoDir],
       allowWorktreePostCreate: false,
-      defaultPermissionMode: 'bypassPermissions',
-      maxWorkerPermissionMode: 'bypassPermissions',
-      allowPermissionElevation: true,
     });
 
     const coordId = 'coord-e2e-session';
     sessionsDb.createAppSession(coordId, 'zcode', repoDir, 'Coordinator');
+    sessionsDb.setSessionPermissionMode(coordId, 'bypassPermissions');
 
     setCoordinatorMcpResolver(({ sessionId, projectPath }) => {
       if (!sessionId || !projectPath) return null;
@@ -85,7 +82,6 @@ test('stage 3 e2e: coordinator dispatches ZCode + Codex batch, receives coalesce
     const kernel = createExecutionKernel({
       directory: execDir,
       externalRoots: [repoDir],
-      externalPrincipalKey: buildExternalPrincipalKey('unused-external-token-0123456789abcdef'),
       defaultUserId: () => userId,
       capabilities: async () => [
         { provider: 'zcode', installed: true, supportsTaskExecution: true, supportsCoordinator: true, models: ['glm-test'], defaultModel: 'glm-test' },

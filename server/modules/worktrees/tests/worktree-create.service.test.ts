@@ -64,7 +64,7 @@ test('createWorktree creates a new branch from the main branch by default', asyn
   assert.equal(result.createdBranch, true);
   // Slashes in the branch become dashes in the folder name.
   assert.ok(result.worktreePath.endsWith('feature-login'));
-  assert.ok(result.worktreePath.includes('repo-worktrees'));
+  assert.ok(result.worktreePath.includes('repo/.worktrees'));
 
   const addCall = calls.find((call) => call.args[0] === 'worktree' && call.args[1] === 'add');
   assert.ok(addCall, 'expected a worktree add call');

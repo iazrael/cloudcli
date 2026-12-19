@@ -9,24 +9,23 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import type { createExecutionKernel } from '../execution-kernel.service.js';
 import { createExecutionMcpRouter } from '../execution.routes.js';
 
-test('MCP requires valid transport token, rejects browser origins, exposes 9 new tools + 5 legacy aliases, and has zero credential parameters', async () => {
+test('MCP requires valid transport token, rejects browser origins, exposes only 9 task tools, and has zero credential parameters', async () => {
   let calls = 0;
   const token = 'test-token-with-at-least-32-characters';
   const kernel = {
     async getCapabilities() {
       calls += 1;
-      return [{
+      return { providers: [{
         provider: 'zcode',
         installed: true,
         supportsTaskExecution: true,
         supportsCoordinator: true,
-        pool: 'light',
         maxConcurrency: 4,
         active: 0,
         queued: 0,
         models: ['test'],
         defaultModel: 'test',
-      }];
+      }] };
     },
   } as unknown as ReturnType<typeof createExecutionKernel>;
 
@@ -63,11 +62,6 @@ test('MCP requires valid transport token, rejects browser origins, exposes 9 new
     const { tools } = await client.listTools();
     const names = tools.map((tool) => tool.name).sort();
     assert.deepEqual(names, [
-      'execution_cancel',
-      'execution_capabilities',
-      'execution_continue',
-      'execution_get',
-      'execution_start',
       'task_batch_seal',
       'task_cancel',
       'task_capabilities',

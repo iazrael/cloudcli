@@ -296,7 +296,7 @@ flowchart LR
 ## 本机执行 MCP 的会话
 
 execution 模块复用聊天运行登记和应用会话映射，外部派发的会话可在界面查看并处理审批。
-`CLIENT_RESERVED_RUNTIME_OPTIONS` 拦截客户端传入的 `cwd`、`projectPath`、`residentBetweenTurns` 与 `suppressNotifications`；`dispatchRun` 始终以服务端会话行的 `worktree_path ?? project_path` 作为工作目录，确保 worktree 绑定会话的 `cwd` 不可被客户端覆盖。
+`CLIENT_RESERVED_RUNTIME_OPTIONS` 拦截客户端传入的 `cwd`、`projectPath`、`residentBetweenTurns` 与 `suppressNotifications`；普通聊天从会话行取 `worktree_path ?? project_path`。Worker 手动续聊由执行内核返回任务的 `cwd` 和生效权限，强制原生续跑，忽略客户端的工具授权覆盖。原生会话同步保留任务主项目和工作树根。
 `runDetachedChatTurn` 支持可选 `residentBetweenTurns`（worker 传 `false` 避免挤占交互常驻池）和 `suppressNotifications`（屏蔽常规完工/失败推送，但不屏蔽 `permission_request` 推送）。
 `setExecutionSessionHook` 由 `server/index.ts` 组合根注入，用户手动进入 Worker 会话续聊时由执行内核接管为 `manual_chat` run 并持按 `taskId` 的互斥锁；任务状态变化经 `broadcastExecutionTasksChanged` 推送轻量 `execution_tasks_changed` 帧通知前端刷新（`SessionTimelineStore` 作为非时间线信号放行）；`ChatComposer` 在总控会话输入框上方挂载 `ExecutionTaskStrip`；`session_upserted` 与项目会话列表携带可选 `orchestrationParentSessionId` 以支持侧栏跨引擎子会话折叠。
 执行模块等待引擎回合结束与后台工作收尾后，才向 `chatRunRegistry` 发送最终 complete；

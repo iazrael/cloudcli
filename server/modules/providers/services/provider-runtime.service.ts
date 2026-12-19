@@ -1,3 +1,5 @@
+import { residentMaxSessions } from '@/modules/providers/list/codex/codex-session-manager.js';
+import { readMaxResidentSessions } from '@/modules/providers/list/antigravity/antigravity-acp-session-manager.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
@@ -189,18 +191,20 @@ export function createProviderRuntimeService(
     },
 
     /** execution 模块按注册表发现可派发引擎，安装探测失败时保留可追踪的诊断。 */
-    async listExecutionProviders(): Promise<{ provider: LLMProvider; installed: boolean; supportsTaskExecution: boolean; supportsCoordinator: boolean }[]> {
+    async listExecutionProviders() {
       return Promise.all(dependencies.listProviders().map(async (provider) => {
         try {
           return {
             provider: provider.id,
+            maxConcurrency: provider.id === 'codex' ? residentMaxSessions()
+              : provider.id === 'antigravity' ? readMaxResidentSessions() : null,
             installed: Boolean(provider.runtime && (await provider.auth.getStatus()).installed),
             supportsTaskExecution: provider.runtime.supportsTaskExecution === true,
             supportsCoordinator: provider.runtime.supportsCoordinator === true,
           };
         } catch (error) {
           console.warn(`[ProviderRuntime] ${provider.id} 安装探测失败`, error);
-          return { provider: provider.id, installed: false, supportsTaskExecution: false, supportsCoordinator: false };
+          return { provider: provider.id, maxConcurrency: null, installed: false, supportsTaskExecution: false, supportsCoordinator: false };
         }
       }));
     },

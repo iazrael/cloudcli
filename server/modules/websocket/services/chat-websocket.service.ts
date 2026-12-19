@@ -122,6 +122,8 @@ type ChatWebSocketDependencies = {
 };
 
 export type ExecutionSessionLease = {
+  cwd?: string;
+  permissionMode?: string;
   settle(result: { stopped: boolean; success: boolean; aborted?: boolean; error?: string }): Promise<void>;
 };
 
@@ -776,6 +778,14 @@ async function dispatchRun(
     // cannot race with an active manual correction.
     if (ws !== null && executionSessionHook) {
       executionLease = await executionSessionHook(sessionId, command);
+      if (executionLease?.cwd) runtimeOptions.cwd = executionLease.cwd;
+      if (executionLease?.permissionMode) {
+        delete runtimeOptions.toolsSettings;
+        runtimeOptions.strictResume = true;
+        runtimeOptions.residentBetweenTurns = false;
+        runtimeOptions.permissionMode = executionLease.permissionMode;
+        runtimeOptions.skipPermissions = executionLease.permissionMode === 'bypassPermissions';
+      }
     }
 
     // Runs only now that the session is reserved, because an edit rewinds the

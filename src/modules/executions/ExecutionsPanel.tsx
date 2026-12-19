@@ -1,61 +1,110 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { GitBranch, GitMerge, Play, RefreshCw, Square, Trash2 } from 'lucide-react';
 
 import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
 import { api } from '@/shared/api';
-import type { ExecutionTaskView } from '@/shared/types';
+import type { ExecutionTaskView, ExecutionProviderCapability } from '@/shared/types';
 
 type ExecutionsPanelProps = {
+  managementOnly?: boolean;
   projectPath?: string | null;
   onSelectSession?: (sessionId: string) => void;
 };
 
 /** Used by WorkspaceMain to display and control orchestration tasks for the selected project. */
-export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPanelProps) {
+export function ExecutionsPanel({ projectPath, onSelectSession, managementOnly = false }: ExecutionsPanelProps) {
   const { t } = useTranslation('common');
   const { tasks, needsReviewCallbacks, isLoading, refresh } = useExecutionTasks({
     projectPath,
-    enabled: Boolean(projectPath),
+    enabled: managementOnly || Boolean(projectPath),
+    allProjects: managementOnly,
   });
   // Controls the inline dispatch form draft for quick manual worker creation.
-  const [provider, setProvider] = useState<'zcode' | 'codex' | 'claude' | 'antigravity' | 'opencode'>('zcode');
-  // Stores the prompt text typed in the manual dispatch form.
-  const [prompt, setPrompt] = useState('');
+  const [provider, setProvider] = useState('');
+  // Only installed engines supporting worker turns may receive a task.
+  const [engines, setEngines] = useState<string[]>([]);
+  // Branch deletion requires an explicit choice per task.
+  const [deletions, setDeletions] = useState<Record<string, boolean>>({});
   // Stores the last action feedback or error message surfaced to the operator.
   const [feedback, setFeedback] = useState<string | null>(null);
+  useEffect(() => {
+    if (managementOnly) return;
+    let current = true;
+    void api.executions.capabilities().then(async response => {
+      if (!response.ok) throw new Error(String(response.status));
+      const data = await response.json() as { providers: ExecutionProviderCapability[] };
+      if (!current) return;
+      const available = data.providers.filter(item => item.installed && item.supportsTaskExecution).map(item => item.provider);
+      setEngines(available);
+      setProvider(available[0] ?? '');
+    }).catch(error => {
+      console.warn('[Execution] Could not load engines', error);
+      if (current) setFeedback('execution.loadError');
+    });
+    return () => { current = false; };
+  }, [managementOnly]);
+  // Stores the prompt text typed in the manual dispatch form.
+  const [prompt, setPrompt] = useState('');
   // Tracks which taskId is currently executing a merge/cleanup/cancel action.
+  const [busyApprovals, setBusyApprovals] = useState<string[]>([]);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
 
   const handleDispatch = async () => {
     if (!projectPath || !prompt.trim()) return;
     setFeedback(null);
-    const response = await api.executions.dispatch({
-      requestId: `ui-${Date.now()}`,
-      provider,
-      prompt: prompt.trim(),
-      projectPath,
-      workspaceMode: 'worktree',
-    });
-    if (!response.ok) {
-      const err = await response.json().catch(() => ({})) as { error?: string };
-      setFeedback(err.error ?? t('execution.dispatchFailed'));
-      return;
+    try {
+      const response = await api.executions.dispatch({
+        requestId: `ui-${Date.now()}`,
+        provider,
+        prompt: prompt.trim(),
+        projectPath,
+        workspaceMode: 'worktree',
+      });
+      if (!response.ok) {
+        const err = await response.json().catch(() => ({})) as { error?: string };
+        setFeedback(err.error ?? t('execution.dispatchFailed'));
+        return;
+      }
+      setPrompt('');
+      setFeedback(t('execution.submitted'));
+      void refresh();
+    } catch (error) {
+      console.warn('[Execution] Dispatch failed', error);
+      setFeedback(t('execution.dispatchFailed'));
     }
-    setPrompt('');
-    setFeedback(t('execution.submitted'));
-    void refresh();
   };
 
-  const runTaskAction = async (task: ExecutionTaskView, action: 'cancel' | 'merge' | 'cleanup') => {
-    setBusyTaskId(task.taskId);
+  const runTaskAction = async (task: ExecutionTaskView, action: 'cancel' | 'merge' | 'cleanup' | 'force' | 'confirm' | 'approve' | 'reject') => {
+    const deleteBranch = Boolean(deletions[task.taskId]);
+    if (action === 'confirm' && !window.confirm(t('execution.stopCheck'))) return;
+    if (action === 'force' && !window.confirm(t('execution.forceCheck'))) return;
+    if (['merge', 'cleanup', 'force'].includes(action) && deleteBranch &&
+        !window.confirm(t('execution.deleteCheck', { branch: task.worktreeBranch }))) return;
+    const approvalId = action === 'approve' || action === 'reject' ? task.approval?.id : undefined;
+    if (approvalId) setBusyApprovals(ids => [...ids, approvalId]);
+    else setBusyTaskId(task.taskId);
     setFeedback(null);
     try {
-      const response = action === 'cancel'
-        ? await api.executions.cancel(task.taskId, 'Cancelled from executions panel')
-        : action === 'merge'
-          ? await api.executions.merge(task.taskId, { removeAfterMerge: true, deleteBranch: false })
-          : await api.executions.cleanup(task.taskId, { deleteBranch: false });
+      let response: Response;
+      switch (action) {
+        case 'approve':
+        case 'reject':
+          if (!task.approval) return;
+          response = await api.executions.approve(task.taskId, task.approval.id, action === 'approve');
+          break;
+        case 'confirm':
+          response = await api.executions.confirmStopped(task.taskId);
+          break;
+        case 'cancel':
+          response = await api.executions.cancel(task.taskId, 'Cancelled from executions panel');
+          break;
+        case 'merge':
+          response = await api.executions.merge(task.taskId, { removeAfterMerge: true, deleteBranch });
+          break;
+        default:
+          response = await api.executions.cleanup(task.taskId, { deleteBranch, confirmDelete: deleteBranch, force: action === 'force' });
+      }
       const payload = await response.json().catch(() => ({})) as { error?: string; outcome?: string };
       if (!response.ok) {
         setFeedback(payload.error ?? t('execution.actionFailed'));
@@ -63,8 +112,12 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
         setFeedback(action === 'merge' && payload.outcome === 'merged_cleanup_failed' ? t('execution.cleanupFailed') : t('execution.done'));
       }
       void refresh();
+    } catch (error) {
+      console.warn('[Execution] Task action failed', error);
+      setFeedback(t('execution.actionFailed'));
     } finally {
-      setBusyTaskId(null);
+      if (approvalId) setBusyApprovals(ids => ids.filter(id => id !== approvalId));
+      else setBusyTaskId(null);
     }
   };
 
@@ -80,7 +133,7 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
         <button
           type="button"
           onClick={() => void refresh()}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-accent"
+          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-accent"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
           <span>{t('execution.refresh')}</span>
@@ -88,19 +141,16 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
+        {managementOnly ? <p className="text-xs">{t('execution.paused')}</p> : (
         <section className="rounded-xl border border-border bg-card p-3">
           <div className="mb-2 text-xs font-medium text-foreground">{t('execution.manual')}</div>
           <div className="flex flex-col gap-2 sm:flex-row">
             <select
               value={provider}
               onChange={(event) => setProvider(event.target.value as typeof provider)}
-              className="rounded-lg border border-border bg-background px-2.5 py-2 text-xs"
+              className="rounded-lg border border-border bg-background py-2 pl-2.5 pr-8 text-xs"
             >
-              <option value="zcode">{t('execution.zcode')}</option>
-              <option value="opencode">{t('execution.opencode')}</option>
-              <option value="codex">{t('execution.codex')}</option>
-              <option value="claude">{t('execution.claude')}</option>
-              <option value="antigravity">{t('execution.agy')}</option>
+              {engines.map(engine => <option key={engine} value={engine}>{t(`execution.${engine === 'antigravity' ? 'agy' : engine}`, engine)}</option>)}
             </select>
             <input
               type="text"
@@ -112,17 +162,17 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
             <button
               type="button"
               onClick={() => void handleDispatch()}
-              disabled={!projectPath || !prompt.trim()}
+              disabled={!provider || !projectPath || !prompt.trim()}
               className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground disabled:opacity-50"
             >
               <Play className="h-3.5 w-3.5" />
               <span>{t('execution.dispatch')}</span>
             </button>
           </div>
+        </section>)}
           {feedback && (
-            <p className="mt-2 text-xs text-muted-foreground">{feedback}</p>
+            <p className="mt-2 text-xs text-muted-foreground">{feedback === 'execution.loadError' ? t(feedback) : feedback}</p>
           )}
-        </section>
 
         {needsReviewCallbacks.length > 0 && (
           <section className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3">
@@ -164,12 +214,22 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
             tasks.map((task) => {
               const isBusy = busyTaskId === task.taskId;
               const isTerminal = ['succeeded', 'failed', 'cancelled', 'interrupted'].includes(task.state);
-              const canMutate = isTerminal && task.stopConfirmed && task.workspaceMode === 'worktree' && !task.worktreeCleanedAt;
+              const canMutate = !task.approval && isTerminal && task.stopConfirmed && task.worktreePath && task.workspaceMode === 'worktree' && !task.worktreeCleanedAt;
               return (
                 <div key={task.taskId} className="rounded-xl border border-border bg-card p-3 text-xs">
+                  <p className="mb-2 truncate text-sm font-medium" title={task.promptPreview}>{task.promptPreview}</p>
+                  {managementOnly && <p className="mb-2 break-all">{task.projectPath}</p>}
+                  {task.approval && (
+                    <div className="mb-2 rounded-lg bg-amber-500/10 p-3">
+                      <strong>{t('execution.waiting_approval')} · {task.approval.action}</strong>
+                      <pre className="my-2 whitespace-pre-wrap break-all">{task.approval.details}</pre>
+                      <button disabled={busyApprovals.includes(task.approval.id)} className="mr-2 rounded border px-2 py-1" onClick={() => void runTaskAction(task, 'approve')}>{t('execution.approve')}</button>
+                      <button disabled={busyApprovals.includes(task.approval.id)} className="rounded border px-2 py-1" onClick={() => void runTaskAction(task, 'reject')}>{t('execution.reject')}</button>
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase">{task.provider}</span>
+                      <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase">{task.provider} · {task.model}</span>
                       <span className="font-medium">{t(`execution.${task.state}`)}</span>
                       <span className="text-muted-foreground">
                         {task.stopConfirmed ? t('execution.confirmed') : t('execution.unconfirmed')}
@@ -202,8 +262,18 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
                           <span>{t('execution.stop')}</span>
                         </button>
                       )}
+                      {!task.approval && task.state === 'interrupted' && !task.stopConfirmed && (
+                        <button disabled={isBusy} className="rounded border px-2 py-1" onClick={() => void runTaskAction(task, 'confirm')}>{t('execution.verify')}</button>
+                      )}
                       {canMutate && (
                         <>
+                          <label className="flex w-full items-center gap-1 sm:w-auto">
+                            <input type="checkbox" checked={Boolean(deletions[task.taskId])}
+                              onChange={event => setDeletions({ ...deletions, [task.taskId]: event.target.checked })} />
+                            {t('execution.deleteBranch')}
+                          </label>
+                          <button className="rounded border px-2 py-1 text-destructive" disabled={isBusy}
+                            onClick={() => void runTaskAction(task, 'force')}>{t('execution.force')}</button>
                           <button
                             type="button"
                             disabled={isBusy}
@@ -226,7 +296,7 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
                       )}
                     </div>
                   </div>
-                  {isTerminal && task.stopConfirmed && task.workerSessionId && !task.worktreeCleanedAt && (
+                  {!task.approval && !managementOnly && isTerminal && task.stopConfirmed && task.workerSessionId && !task.worktreeCleanedAt && (
                     <form
                       className="mt-2 flex gap-2"
                       onSubmit={async (event) => {

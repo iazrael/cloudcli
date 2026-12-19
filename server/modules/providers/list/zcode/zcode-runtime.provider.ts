@@ -1400,7 +1400,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
       console.debug(`[ZCodeRuntime] Set mode for session ${sessionId}: ${permissionMode} → ${zcodeMode}`);
     } catch (error) {
       console.warn(`[ZCodeRuntime] Failed to set mode ${zcodeMode} for session ${sessionId}:`, error);
-      // Continue with default mode
+      if (options.residentBetweenTurns === false || options.strictResume === true) throw error;
     }
   }
 

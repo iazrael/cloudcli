@@ -2091,6 +2091,8 @@ export type ExecutionTaskSummary = {
 
 /** View shape returned by `/api/executions` for one orchestrated task. */
 export type ExecutionTaskView = {
+  promptPreview: string;
+  approval?: { id: string; action: 'postCreate' | 'merge' | 'cleanup'; details: string };
   taskId: string;
   requestId: string;
   callerType: 'external' | 'session' | 'ui';
@@ -2144,8 +2146,7 @@ export type ExecutionProviderCapability = {
   installed: boolean;
   supportsTaskExecution: boolean;
   supportsCoordinator: boolean;
-  pool: 'light' | 'heavy';
-  maxConcurrency: number;
+  maxConcurrency: number | null;
   active: number;
   queued: number;
   models: string[];
@@ -2155,16 +2156,9 @@ export type ExecutionProviderCapability = {
 /** Settings persisted at `/api/settings/execution`. */
 export type ExecutionSettings = {
   enabled: boolean;
-  allowedProjectPaths: string[];
   allowWorktreePostCreate: boolean;
-  defaultPermissionMode: 'plan' | 'default' | 'acceptEdits' | 'bypassPermissions';
-  maxWorkerPermissionMode: 'plan' | 'default' | 'acceptEdits' | 'bypassPermissions';
-  allowPermissionElevation: boolean;
-  lightPoolPerProviderLimit: number;
-  heavyPoolPerProviderLimit: number;
   globalConcurrencyLimit: number;
   taskTimeoutSec: number;
-  approvalTimeoutSec: number;
 };
 
 // ---------------------------

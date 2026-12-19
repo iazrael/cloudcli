@@ -43,6 +43,7 @@ export type ExecutionBatchRow = {
 };
 
 export type ExecutionTaskRow = {
+  prompt_preview?: string;
   task_id: string;
   principal_key: string;
   request_id: string;
@@ -331,7 +332,7 @@ export const executionsDb = {
 
   getTaskById(taskId: string): ExecutionTaskRow | null {
     const db = getConnection();
-    return (db.prepare('SELECT * FROM execution_tasks WHERE task_id = ?').get(taskId) as ExecutionTaskRow | undefined) ?? null;
+    return (db.prepare('SELECT t.*, substr(r.prompt, 1, 200) AS prompt_preview FROM execution_tasks t LEFT JOIN execution_runs r ON r.run_id = t.current_run_id WHERE t.task_id = ?').get(taskId) as ExecutionTaskRow | undefined) ?? null;
   },
 
   getTaskByPrincipalRequest(principalKey: string, requestId: string): ExecutionTaskRow | null {
@@ -355,6 +356,7 @@ export const executionsDb = {
     coordinatorSessionId?: string;
     batchId?: string;
     states?: ExecutionTaskState[];
+    approvalIds?: string[];
     limit?: number;
   } = {}): ExecutionTaskRow[] {
     const db = getConnection();
@@ -386,10 +388,17 @@ export const executionsDb = {
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const limit = Math.max(1, Math.min(filters.limit ?? 100, 500));
-    params.push(limit);
+    // UI history limits must never hide an active turn or an outstanding approval.
+    const pinned = filters.approvalIds;
+    const pending = pinned?.length ? ` OR task_id IN (${pinned.map(() => '?').join(',')})` : '';
+    const extra = pinned ? `UNION SELECT * FROM execution_tasks ${where || 'WHERE 1'}
+      AND (state IN ('queued','preparing','running','waiting_approval')${pending})` : '';
+    const values = pinned ? [...params, limit, ...params, ...pinned] : [...params, limit];
     return db.prepare(
-      `SELECT * FROM execution_tasks ${where} ORDER BY created_at DESC LIMIT ?`,
-    ).all(...params) as ExecutionTaskRow[];
+      `SELECT t.*, substr(r.prompt, 1, 200) AS prompt_preview
+       FROM (SELECT * FROM (SELECT * FROM execution_tasks ${where} ORDER BY created_at DESC LIMIT ?) ${extra}) t
+       LEFT JOIN execution_runs r ON r.run_id = t.current_run_id ORDER BY t.created_at DESC`,
+    ).all(...values) as ExecutionTaskRow[];
   },
 
   listChildSessionsByProject(projectPath: string): Array<{ worker_session_id: string; coordinator_session_id: string }> {

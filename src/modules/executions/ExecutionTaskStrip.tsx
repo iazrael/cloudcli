@@ -70,16 +70,27 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
     enabled: Boolean(coordinatorSessionId),
   });
   // Triggers a lightweight 1s tick while any worker is active so elapsed time stays current.
-  const [, setTick] = useState(0);
+  const [now, setTick] = useState(Date.now);
 
   const hasActive = tasks.some((task) => ACTIVE_STATES.has(task.state));
   useEffect(() => {
     if (!hasActive) return;
-    const timer = setInterval(() => setTick((prev) => prev + 1), 1000);
+    const timer = setInterval(() => setTick(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [hasActive]);
 
-  const visibleTasks = tasks.filter((task) => ACTIVE_STATES.has(task.state) || task.state === 'interrupted' || task.state === 'failed');
+  // A new task revision becomes visible without an explicit reset.
+  const [hidden, setHidden] = useState<Set<string>>(() => new Set());
+  const keyFor = (task: ExecutionTaskView) => `execution:${coordinatorSessionId}:${task.taskId}:${task.updatedAt}`;
+  const visibleTasks = tasks.filter(task => {
+    if (ACTIVE_STATES.has(task.state) || task.approval) return true;
+    if (!(task.worktreePath && !task.worktreeCleanedAt) &&
+        !(['failed', 'interrupted'].includes(task.state) && now - Date.parse(task.updatedAt) < 86400000)) return false;
+    const key = keyFor(task);
+    if (hidden.has(key)) return false;
+    try { return !localStorage.getItem(key); }
+    catch (error) { console.warn('[Execution] Local settings unavailable', error); return true; }
+  });
   if (visibleTasks.length === 0 && needsReviewCallbacks.length === 0) {
     return null;
   }
@@ -152,6 +163,14 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
                     <span className="font-mono text-[11px] text-muted-foreground">
                       {formatElapsed(task.startedAt ?? task.createdAt)}
                     </span>
+                    {!isActive && !task.approval && (
+                      <button aria-label={t('execution.dismiss')} onClick={() => {
+                        const key = keyFor(task);
+                        setHidden(previous => new Set(previous).add(key));
+                        try { localStorage.setItem(key, '1'); }
+                        catch (error) { console.warn('[Execution] Cannot persist dismissal', error); }
+                      }}><X className="h-3.5 w-3.5" /></button>
+                    )}
                     {isActive && (
                       <button
                         type="button"

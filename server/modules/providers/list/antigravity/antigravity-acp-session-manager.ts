@@ -157,7 +157,8 @@ function readIdleRecycleMs(): number {
   return Math.min(minutes * 60_000, 2_147_483_647);
 }
 
-function readMaxResidentSessions(): number {
+/** Capacity reported by provider-runtime to the execution scheduler. */
+export function readMaxResidentSessions(): number {
   const raw = Number(process.env.CLOUDCLI_ANTIGRAVITY_ACP_MAX_RESIDENT ?? '4');
   if (!Number.isFinite(raw) || raw < 1) return 4;
   return Math.floor(raw);

@@ -186,8 +186,8 @@ test('execution discovery reads registered runtimes and installation state witho
   unavailable.auth.getStatus = async () => ({ provider: 'cursor', installed: false } as Awaited<ReturnType<typeof unavailable.auth.getStatus>>);
   const service = createService([installed, unavailable]);
   assert.deepEqual(await service.listExecutionProviders(), [
-    { provider: 'zcode', installed: true, supportsTaskExecution: true, supportsCoordinator: true },
-    { provider: 'cursor', installed: false, supportsTaskExecution: false, supportsCoordinator: false },
+    { provider: 'zcode', installed: true, maxConcurrency: null, supportsTaskExecution: true, supportsCoordinator: true },
+    { provider: 'cursor', installed: false, maxConcurrency: null, supportsTaskExecution: false, supportsCoordinator: false },
   ]);
 });
 

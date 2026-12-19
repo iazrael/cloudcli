@@ -1,3 +1,4 @@
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import type {
@@ -33,10 +34,7 @@ function sanitizeBranchForDirectoryName(branch: string): string {
 }
 
 /**
- * Creates a new worktree in a sibling folder of the repository:
- * `<repoParent>/<repoName>-worktrees/<branch>`. Existing local branches are
- * checked out directly; unknown branch names are created from `baseBranch`
- * (falling back to the main worktree's branch).
+ * Creates a linked worktree under the main checkout's local .worktrees directory.
  */
 export async function createWorktree(
   input: CreateWorktreeInput,
@@ -60,10 +58,23 @@ export async function createWorktree(
     });
   }
 
-  const worktreesContainer = path.join(
-    path.dirname(repositoryRoot),
-    `${path.basename(repositoryRoot)}-worktrees`,
-  );
+  const worktreesContainer = path.join(repositoryRoot, '.worktrees');
+  if (lstatSync(worktreesContainer, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new AppError('Worktree container cannot be a symlink', { code: 'INVALID_WORKTREE_PATH', statusCode: 403 });
+  }
+  try {
+    await runGit(['check-ignore', '-q', '.worktrees/'], repositoryRoot);
+  } catch (error) {
+    if (!(error instanceof AppError) || error.code !== 'GIT_COMMAND_FAILED' || error.details) throw error;
+    const { stdout } = await runGit(['rev-parse', '--git-path', 'info/exclude'], repositoryRoot);
+    const exclude = path.resolve(repositoryRoot, stdout.trim());
+    mkdirSync(path.dirname(exclude), { recursive: true });
+    const previous = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
+    if (!previous.split(/\r?\n/).includes('/.worktrees/')) {
+      appendFileSync(exclude, (previous && !previous.endsWith('\n') ? '\n' : '') + '/.worktrees/\n');
+    }
+    await runGit(['check-ignore', '-q', '.worktrees/'], repositoryRoot);
+  }
   const worktreePath = normalizeProjectPath(
     path.join(worktreesContainer, sanitizeBranchForDirectoryName(branch)),
   );

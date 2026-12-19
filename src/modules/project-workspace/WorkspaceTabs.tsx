@@ -14,6 +14,7 @@ type WorkspaceTabsProps = {
   shouldShowBrowserTab: boolean;
   /** The Scheduled tab only exists while the feature is enabled in settings. */
   shouldShowScheduledTab: boolean;
+  shouldShowExecutionTab?: boolean;
   /** Defaults to true so callers that predate the terminal-tab preference keep the tab. */
   shouldShowShellTab?: boolean;
 };
@@ -75,6 +76,7 @@ export default function WorkspaceTabs({
   setActiveTab,
   shouldShowBrowserTab,
   shouldShowScheduledTab,
+  shouldShowExecutionTab,
   shouldShowShellTab = true,
 }: WorkspaceTabsProps) {
   const { t, i18n } = useTranslation(['common', 'settings']);
@@ -85,7 +87,7 @@ export default function WorkspaceTabs({
     ...(shouldShowShellTab ? [SHELL_TAB] : []),
     ...(shouldShowBrowserTab ? [BROWSER_TAB] : []),
     ...(shouldShowScheduledTab ? [SCHEDULED_TAB] : []),
-    EXECUTIONS_TAB,
+    ...(shouldShowExecutionTab ? [EXECUTIONS_TAB] : []),
   ];
 
   const pluginTabs: PluginTab[] = plugins

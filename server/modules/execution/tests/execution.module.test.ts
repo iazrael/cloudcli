@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { before, after, afterEach, test } from 'node:test';
@@ -11,11 +11,13 @@ import type { LLMProvider, ProviderRuntimeWriter } from '@/shared/types.js';
 
 import { buildExternalPrincipalKey } from '../execution-auth.service.js';
 import { createExecutionModule } from '../execution.module.js';
+import { updateExecutionSettings } from '../execution-settings.service.js';
 
 const directory = mkdtempSync(join(tmpdir(), 'execution-module-'));
 const previous = { ...process.env };
 const testToken = 'module-test-token-at-least-32-characters';
 process.env.DATABASE_PATH = join(directory, 'auth.db');
+writeFileSync(process.env.DATABASE_PATH, '', { flag: 'wx' });
 process.env.CLOUDCLI_EXECUTION_ROOTS = JSON.stringify([directory]);
 process.env.CLOUDCLI_EXECUTION_TOKEN = testToken;
 const providers: LLMProvider[] = ['claude', 'codex', 'cursor', 'opencode', 'zcode', 'antigravity'];
@@ -28,7 +30,7 @@ const caller = {
   allowedRoots: [directory],
 };
 
-before(async () => { await initializeDatabase(); userDb.createUser('execution-test', 'test-hash'); });
+before(async () => { await initializeDatabase(); updateExecutionSettings({ enabled: true }); userDb.createUser('execution-test', 'test-hash'); });
 afterEach(() => chatRunRegistry.clearAll());
 after(() => { closeConnection(); process.env = previous; rmSync(directory, { recursive: true, force: true }); });
 
@@ -41,6 +43,7 @@ function service(run: typeof providerRuntimeService.run, overrides: Partial<type
       ...providerRuntimeService,
       listExecutionProviders: async () => providers.map((provider) => ({
         provider,
+        maxConcurrency: null,
         installed: true,
         supportsTaskExecution: true,
         supportsCoordinator: true,
@@ -68,10 +71,17 @@ const request = (provider: LLMProvider, id: string) => ({
 });
 const tick = () => new Promise((resolve) => setTimeout(resolve, 260));
 
+async function waitForLaunch(execution: ReturnType<typeof service>, taskId: string) {
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline && execution.getTask({ taskId }, caller).state === 'queued') {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
+
 // Git summary collection may still be running when the provider finishes.
 async function waitForSettlement(execution: ReturnType<typeof service>, runId: string) {
   const deadline = Date.now() + 5000;
-  while (Date.now() < deadline && execution.legacyGet({ runId }, caller).state === 'running') {
+  while (Date.now() < deadline && ['queued', 'preparing', 'running'].includes(execution.getTask({ runId }, caller).state)) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
 }
@@ -86,13 +96,14 @@ test('every registered provider shares dispatch, model, permission and original-
     return { success: true };
   });
   for (const provider of providers) {
-    const first = await execution.legacyStart(request(provider, `${provider}-first`), caller);
-    await waitForSettlement(execution, first.runId);
-    assert.equal(execution.legacyGet({ runId: first.runId }, caller).state, 'succeeded');
-    const next = await execution.legacyContinue({ ...request(provider, `${provider}-next`), sessionId: first.sessionId }, caller);
-    await waitForSettlement(execution, next.runId);
-    assert.equal(next.sessionId, first.sessionId);
-    assert.equal(execution.legacyGet({ runId: next.runId }, caller).stopConfirmed, true);
+    const first = await execution.dispatchTask(request(provider, `${provider}-first`), caller);
+    await waitForLaunch(execution, first.taskId);
+    await waitForSettlement(execution, first.currentRunId!);
+    assert.equal(execution.getTask({ runId: first.currentRunId! }, caller).state, 'succeeded');
+    const next = await execution.continueTask({ ...request(provider, `${provider}-next`), taskId: first.taskId }, caller);
+    await waitForSettlement(execution, next.run.runId);
+    assert.equal(next.task.workerSessionId, first.workerSessionId!);
+    assert.equal(execution.getTask({ runId: next.run.runId }, caller).stopConfirmed, true);
   }
   assert.equal(seen.length, 12);
   assert.ok(seen.every((entry) => (entry as { skipPermissions: boolean }).skipPermissions === false));
@@ -100,19 +111,20 @@ test('every registered provider shares dispatch, model, permission and original-
 
 test('runtime rejection after dispatch is not proof of stop', async () => {
   const execution = service(async () => { throw new Error('response lost after session/send'); });
-  const run = await execution.legacyStart(request('zcode', 'response-lost'), caller);
-  const gatewayRun = chatRunRegistry.getRun(run.sessionId)!;
-  await waitForSettlement(execution, run.runId);
-  const state = execution.legacyGet({ runId: run.runId }, caller);
+  const run = await execution.dispatchTask(request('zcode', 'response-lost'), caller);
+  await waitForLaunch(execution, run.taskId);
+  const gatewayRun = chatRunRegistry.getRun(run.workerSessionId!)!;
+  await waitForSettlement(execution, run.currentRunId!);
+  const state = execution.getTask({ runId: run.currentRunId! }, caller);
   assert.equal(state.stopConfirmed, false);
   assert.equal(state.state, 'interrupted');
   assert.match(state.error!, /response lost/);
   // The rejection froze the task; an explicit cancel with the runtime idle
   // recovers the record instead of leaving a permanent brick.
-  const recovered = await execution.legacyCancel({ requestId: 'response-lost' }, caller);
+  const recovered = await execution.cancelTask({ requestId: 'response-lost' }, caller);
   assert.equal(recovered.state, 'cancelled');
   assert.equal(recovered.stopConfirmed, true);
-  assert.equal(chatRunRegistry.isProcessing(run.sessionId), false);
+  assert.equal(chatRunRegistry.isProcessing(run.workerSessionId!), false);
   assert.equal(gatewayRun.endReason, 'dispatch_failed');
   assert.ok(gatewayRun.events.some((event) => event.kind === 'error'));
 });
@@ -123,14 +135,15 @@ test('background work keeps both the execution and chat admission busy after tur
     writer.send({ kind: 'complete', exitCode: 0 });
     return { success: true };
   }, { hasBackgroundWork: () => background });
-  const run = await execution.legacyStart(request('zcode', 'background'), caller);
+  const run = await execution.dispatchTask(request('zcode', 'background'), caller);
+  await waitForLaunch(execution, run.taskId);
   await tick();
-  assert.equal(execution.legacyGet({ runId: run.runId }, caller).stopConfirmed, false);
-  assert.equal(chatRunRegistry.isProcessing(run.sessionId), true);
+  assert.equal(execution.getTask({ runId: run.currentRunId! }, caller).stopConfirmed, false);
+  assert.equal(chatRunRegistry.isProcessing(run.workerSessionId!), true);
   background = false;
-  await waitForSettlement(execution, run.runId);
-  assert.equal(execution.legacyGet({ runId: run.runId }, caller).stopConfirmed, true);
-  assert.equal(chatRunRegistry.isProcessing(run.sessionId), false);
+  await waitForSettlement(execution, run.currentRunId!);
+  assert.equal(execution.getTask({ runId: run.currentRunId! }, caller).stopConfirmed, true);
+  assert.equal(chatRunRegistry.isProcessing(run.workerSessionId!), false);
 });
 
 test('continuation refuses a replacement native identity and preserves the original mapping', async () => {
@@ -141,14 +154,15 @@ test('continuation refuses a replacement native identity and preserves the origi
     writer.send({ kind: 'complete', exitCode: 0 });
     return { success: true };
   }, { abort: async () => { stops++; return true; } });
-  const first = await execution.legacyStart(request('zcode', 'identity-first'), caller);
-  await waitForSettlement(execution, first.runId);
-  const original = sessionsDb.getSessionById(first.sessionId)?.provider_session_id;
+  const first = await execution.dispatchTask(request('zcode', 'identity-first'), caller);
+  await waitForLaunch(execution, first.taskId);
+  await waitForSettlement(execution, first.currentRunId!);
+  const original = sessionsDb.getSessionById(first.workerSessionId!)?.provider_session_id;
   replacement = true;
-  const next = await execution.legacyContinue({ ...request('zcode', 'identity-next'), sessionId: first.sessionId }, caller);
-  await waitForSettlement(execution, next.runId);
-  assert.equal(execution.legacyGet({ runId: next.runId }, caller).state, 'failed');
-  assert.equal(sessionsDb.getSessionById(first.sessionId)?.provider_session_id, original);
+  const next = await execution.continueTask({ ...request('zcode', 'identity-next'), taskId: first.taskId }, caller);
+  await waitForSettlement(execution, next.run.runId);
+  assert.equal(execution.getTask({ runId: next.run.runId }, caller).state, 'failed');
+  assert.equal(sessionsDb.getSessionById(first.workerSessionId!)?.provider_session_id, original);
   assert.equal(stops, 1);
 });
 
@@ -160,30 +174,31 @@ test('a chat UI abort remains a cancellation in the execution record', async () 
     await new Promise<void>((resolve) => { settle = resolve; });
     return { success: false };
   });
-  const started = await execution.legacyStart(request('zcode', 'ui-abort'), caller);
-  const run = chatRunRegistry.getRun(started.sessionId)!;
+  const started = await execution.dispatchTask(request('zcode', 'ui-abort'), caller);
+  await waitForLaunch(execution, started.taskId);
+  const run = chatRunRegistry.getRun(started.workerSessionId!)!;
   chatRunRegistry.completeRunIfCurrent(run, { exitCode: 0, aborted: true, reason: 'client_abort' });
   writer.send({ kind: 'complete', exitCode: 0 });
   settle();
-  await waitForSettlement(execution, started.runId);
-  const result = execution.legacyGet({ runId: started.runId }, caller);
+  await waitForSettlement(execution, started.currentRunId!);
+  const result = execution.getTask({ runId: started.currentRunId! }, caller);
   assert.equal(result.state, 'cancelled');
   assert.equal(result.stopConfirmed, true);
 });
 
-test('legacy get retains a complete JSON response while task summaries stay bounded', async () => {
+test('external response preview keeps the final 8192 characters', async () => {
   const response = JSON.stringify({ patch: 'a'.repeat(20_000) });
   const execution = service(async (_provider, _prompt, _options, output) => {
     output.send({ kind: 'text', role: 'assistant', content: response });
     output.send({ kind: 'complete', exitCode: 0 });
     return { success: true };
   });
-  const run = await execution.legacyStart(request('codex', 'long-result'), caller);
-  await waitForSettlement(execution, run.runId);
-  const result = execution.legacyGet({ runId: run.runId }, caller);
-  assert.equal(result.response.length, response.length);
-  assert.equal(result.response, response);
-  assert.equal(execution.getTask({ runId: run.runId }, caller).runs[0].responsePreview.length, 8192);
+  const run = await execution.dispatchTask(request('codex', 'long-result'), caller);
+  await waitForLaunch(execution, run.taskId);
+  await waitForSettlement(execution, run.currentRunId!);
+  const result = execution.getTask({ runId: run.currentRunId! }, caller);
+  assert.equal(result.runs[0].responsePreview, response.slice(-8192));
+  assert.equal(execution.getTask({ runId: run.currentRunId! }, caller).runs[0].responsePreview.length, 8192);
 });
 
 for (const accepted of [true, false]) {
@@ -195,14 +210,15 @@ for (const accepted of [true, false]) {
       if (!accepted) output.send({ kind: 'complete', exitCode: 0 });
       return { success: !accepted };
     }, { abort: async () => accepted });
-    const run = await execution.legacyStart(request('claude', 'cancel-' + accepted), caller);
-    await execution.legacyCancel({ runId: run.runId }, caller);
+    const run = await execution.dispatchTask(request('claude', 'cancel-' + accepted), caller);
+    await waitForLaunch(execution, run.taskId);
+    await execution.cancelTask({ runId: run.currentRunId! }, caller);
     finish();
-    await waitForSettlement(execution, run.runId);
-    const result = execution.legacyGet({ runId: run.runId }, caller);
+    await waitForSettlement(execution, run.currentRunId!);
+    const result = execution.getTask({ runId: run.currentRunId! }, caller);
     assert.equal(result.state, accepted ? 'cancelled' : 'succeeded');
     assert.equal(result.stopConfirmed, true);
-    assert.equal(chatRunRegistry.isProcessing(run.sessionId), false);
+    assert.equal(chatRunRegistry.isProcessing(run.workerSessionId!), false);
   });
 }
 
@@ -219,22 +235,24 @@ test('an engine-confirmed cancel settles as cancelled even while session work li
     hasSessionWork: () => true,
     hasBackgroundWork: () => true,
   });
-  const run = await execution.legacyStart(request('zcode', 'confirmed-cancel-residue'), caller);
-  await execution.legacyCancel({ runId: run.runId }, caller);
-  await waitForSettlement(execution, run.runId);
-  const result = execution.legacyGet({ runId: run.runId }, caller);
+  const run = await execution.dispatchTask(request('zcode', 'confirmed-cancel-residue'), caller);
+  await waitForLaunch(execution, run.taskId);
+  await execution.cancelTask({ runId: run.currentRunId! }, caller);
+  await waitForSettlement(execution, run.currentRunId!);
+  const result = execution.getTask({ runId: run.currentRunId! }, caller);
   assert.equal(result.state, 'cancelled');
   assert.equal(result.stopConfirmed, true);
 });
 
 test('an unconfirmed interrupted task recovers when a later cancel finds the runtime idle', async () => {
   const execution = service(async () => new Promise<never>(() => {}), { abort: async () => true });
-  const run = await execution.legacyStart(request('claude', 'interrupted-recovery'), caller);
-  await execution.legacyCancel({ runId: run.runId }, caller);
+  const run = await execution.dispatchTask(request('claude', 'interrupted-recovery'), caller);
+  await waitForLaunch(execution, run.taskId);
+  await execution.cancelTask({ runId: run.currentRunId! }, caller);
   const deadline = Date.now() + 7000;
-  while (Date.now() < deadline && execution.legacyGet({ runId: run.runId }, caller).state !== 'interrupted') await tick();
-  const task = execution.getTask({ runId: run.runId }, caller);
-  assert.equal(execution.legacyGet({ runId: run.runId }, caller).stopConfirmed, false);
+  while (Date.now() < deadline && execution.getTask({ runId: run.currentRunId! }, caller).state !== 'interrupted') await tick();
+  const task = execution.getTask({ runId: run.currentRunId! }, caller);
+  assert.equal(execution.getTask({ runId: run.currentRunId! }, caller).stopConfirmed, false);
 
   const recovered = await execution.cancelTask({ taskId: task.taskId, reason: 'probe-recovery' }, caller);
   assert.equal(recovered.state, 'cancelled');
@@ -247,30 +265,32 @@ test('task_cancel reaches the active manual correction only', async () => {
     output.send({ kind: 'complete', exitCode: 0 });
     return { success: true };
   });
-  const run = await execution.legacyStart(request('claude', 'manual-stop'), caller);
-  await waitForSettlement(execution, run.runId);
+  const run = await execution.dispatchTask(request('claude', 'manual-stop'), caller);
+  await waitForLaunch(execution, run.taskId);
+  await waitForSettlement(execution, run.currentRunId!);
   let cancels = 0;
-  const lease = await execution.beforeInteractiveSend(run.sessionId, 'correct', async () => { cancels++; return true; });
+  const lease = await execution.beforeInteractiveSend(run.workerSessionId!, 'correct', async () => { cancels++; return true; });
   assert.ok(lease);
   await execution.cancelTask({ runId: lease.runId }, caller);
   assert.equal(cancels, 1);
   await lease.settle({ stopped: true, success: false, aborted: true });
-  assert.equal(execution.legacyGet({ runId: lease.runId }, caller).state, 'cancelled');
+  assert.equal(execution.getTask({ runId: lease.runId }, caller).state, 'cancelled');
   await execution.cancelTask({ runId: lease.runId }, caller);
   assert.equal(cancels, 1);
 });
 
 test('unconfirmed cancellation frees the slot without allowing a continuation', async () => {
   const execution = service(async () => new Promise<never>(() => {}), { abort: async () => true });
-  const run = await execution.legacyStart(request('claude', 'never-settles'), caller);
-  await execution.legacyCancel({ runId: run.runId }, caller);
+  const run = await execution.dispatchTask(request('claude', 'never-settles'), caller);
+  await waitForLaunch(execution, run.taskId);
+  await execution.cancelTask({ runId: run.currentRunId! }, caller);
   const deadline = Date.now() + 7000;
-  while (Date.now() < deadline && (await execution.getCapabilities('claude'))[0].active) await tick();
-  assert.equal((await execution.getCapabilities('claude'))[0].active, 0);
-  const result = execution.legacyGet({ runId: run.runId }, caller);
+  while (Date.now() < deadline && (await execution.getCapabilities('claude')).providers[0].active) await tick();
+  assert.equal((await execution.getCapabilities('claude')).providers[0].active, 0);
+  const result = execution.getTask({ runId: run.currentRunId! }, caller);
   assert.equal(result.state, 'interrupted');
   assert.equal(result.stopConfirmed, false);
-  assert.equal(chatRunRegistry.isProcessing(run.sessionId), false);
+  assert.equal(chatRunRegistry.isProcessing(run.workerSessionId!), false);
 });
 
 test('a rejected stop keeps the slot until the real engine result arrives', async () => {
@@ -281,14 +301,15 @@ test('a rejected stop keeps the slot until the real engine result arrives', asyn
     output.send({ kind: 'complete', exitCode: 0 });
     return { success: true };
   }, { abort: async () => false });
-  const run = await execution.legacyStart(request('zcode', 'late-completion'), caller);
-  await execution.legacyCancel({ runId: run.runId }, caller);
+  const run = await execution.dispatchTask(request('zcode', 'late-completion'), caller);
+  await waitForLaunch(execution, run.taskId);
+  await execution.cancelTask({ runId: run.currentRunId! }, caller);
   await new Promise((resolve) => setTimeout(resolve, 5400));
-  const processing = chatRunRegistry.isProcessing(run.sessionId);
+  const processing = chatRunRegistry.isProcessing(run.workerSessionId!);
   finish();
-  await waitForSettlement(execution, run.runId);
+  await waitForSettlement(execution, run.currentRunId!);
   assert.equal(processing, true);
-  assert.equal(execution.legacyGet({ runId: run.runId }, caller).state, 'succeeded');
+  assert.equal(execution.getTask({ runId: run.currentRunId! }, caller).state, 'succeeded');
 });
 
 test('concurrent cancels keep the stop deadline armed while an abort is in flight', async () => {
@@ -310,22 +331,23 @@ test('concurrent cancels keep the stop deadline armed while an abort is in fligh
       return false;
     },
   });
-  const run = await execution.legacyStart(request('zcode', 'concurrent-cancel'), caller);
+  const run = await execution.dispatchTask(request('zcode', 'concurrent-cancel'), caller);
+  await waitForLaunch(execution, run.taskId);
   // The second cancel is refused while the first is still in flight; that
   // refusal must not clear the armed deadline of the first one.
   await Promise.all([
-    execution.cancelTask({ runId: run.runId }, caller),
-    execution.cancelTask({ runId: run.runId }, caller),
+    execution.cancelTask({ runId: run.currentRunId! }, caller),
+    execution.cancelTask({ runId: run.currentRunId! }, caller),
   ]);
   const deadline = Date.now() + 9000;
   let state = 'running';
   while (Date.now() < deadline) {
-    state = execution.legacyGet({ runId: run.runId }, caller).state;
+    state = execution.getTask({ runId: run.currentRunId! }, caller).state;
     if (state !== 'running' && state !== 'queued') break;
     await tick();
   }
   finish();
   assert.equal(state, 'interrupted');
-  assert.equal(execution.legacyGet({ runId: run.runId }, caller).stopConfirmed, false);
-  assert.equal((await execution.getCapabilities('zcode'))[0].active, 0);
+  assert.equal(execution.getTask({ runId: run.currentRunId! }, caller).stopConfirmed, false);
+  assert.equal((await execution.getCapabilities('zcode')).providers[0].active, 0);
 });

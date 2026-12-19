@@ -51,7 +51,7 @@ import { createAppBrandingService, createSystemModule, keepAwakeService } from '
 import {
     createExecutionModule,
     getExecutionSettings,
-    isProjectAllowedForOrchestration,
+    permissionModeSchema,
     issueCoordinatorToken,
 } from './modules/execution/index.js';
 import { createAgentModule } from './modules/agent/index.js';
@@ -114,7 +114,9 @@ setSessionWorktreeHomeResolver(resolveWorktreeHome);
 setCoordinatorMcpResolver(({ sessionId, userId, projectPath }) => {
     if (!sessionId || !projectPath) return null;
     const settings = getExecutionSettings();
-    if (!settings.enabled || !isProjectAllowedForOrchestration(projectPath, settings)) {
+    const owner = sessionsDb.getSessionById(sessionId);
+    if (!settings.enabled || !owner || owner.isArchived || !owner.project_path
+        || !permissionModeSchema.safeParse(owner.permission_mode ?? 'default').success) {
         return null;
     }
     if (executionsDb.getTaskByWorkerSessionId(sessionId)) {
@@ -126,7 +128,7 @@ setCoordinatorMcpResolver(({ sessionId, userId, projectPath }) => {
     const issued = issueCoordinatorToken({
         userId: parsedUserId,
         coordinatorSessionId: sessionId,
-        projectPath,
+        projectPath: owner.project_path,
         depth: 0,
     });
     if (!issued) return null;

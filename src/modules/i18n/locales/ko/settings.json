@@ -1,4 +1,25 @@
 {
+  "execution": {
+    "settings": "다중 에이전트 관리",
+    "enable": "다중 에이전트 사용",
+    "enableInfo": "모든 프로젝트에 적용됩니다. 업데이트 후 기능과 스크립트를 다시 켜세요.",
+    "security": "권한 및 작업 트리",
+    "permission": "Worker는 조정자의 권한을 상속합니다. 수동 및 외부 작업은 기본적으로 표준 승인을 사용합니다. 작업 트리는 OS 격리를 제공하지 않습니다.",
+    "postCreate": "초기화 스크립트 실행",
+    "postInfo": "모든 프로젝트에 postCreate를 허용합니다. 신뢰하는 저장소에서만 사용하세요.",
+    "concurrency": "동시 실행 및 시간 제한",
+    "global": "전체 동시 실행 한도",
+    "timeout": "승인 포함 제한 시간",
+    "manage": "기존 작업 관리",
+    "roles": "조정자 + Worker",
+    "slots": "실행 {{active}}/{{max}} · 대기 {{queued}}",
+    "missing": "미설치",
+    "invalid": "1~32 사이의 정수를 입력하세요",
+    "settingsError": "설정 로드 실패",
+    "loadError": "로드 실패",
+    "saveError": "저장 실패",
+    "loading": "로드 중"
+  },
   "title": "설정",
   "tabs": {
     "account": "계정",
@@ -124,6 +145,7 @@
     "paste": "붙여넣기"
   },
   "mainTabs": {
+    "executions": "에이전트",
     "label": "설정",
     "agents": "에이전트",
     "appearance": "외관",

@@ -1,4 +1,25 @@
 {
+  "execution": {
+    "settings": "マルチエージェント連携",
+    "enable": "連携を有効にする",
+    "enableInfo": "全プロジェクトに適用します。更新後は連携とスクリプトを再度有効にしてください。",
+    "security": "権限と作業ツリー",
+    "permission": "Worker は指揮側の権限を継承します。手動と外部のタスクは標準承認が既定です。OS の隔離機能はありません。",
+    "postCreate": "初期化スクリプトを実行",
+    "postInfo": "全プロジェクトの postCreate を許可します。信頼するリポジトリでのみ有効にしてください。",
+    "concurrency": "同時実行と時間制限",
+    "global": "同時実行の上限",
+    "timeout": "承認を含む制限時間",
+    "manage": "既存のタスクを管理",
+    "roles": "指揮 + Worker",
+    "slots": "実行 {{active}}/{{max}} · 待機 {{queued}}",
+    "missing": "未インストール",
+    "invalid": "1～32 の整数を入力してください",
+    "settingsError": "設定の取得に失敗",
+    "loadError": "読み込み失敗",
+    "saveError": "保存失敗",
+    "loading": "読み込み中"
+  },
   "title": "設定",
   "tabs": {
     "account": "アカウント",
@@ -109,6 +130,7 @@
     "paste": "貼り付け"
   },
   "mainTabs": {
+    "executions": "連携",
     "label": "設定",
     "agents": "エージェント",
     "appearance": "外観",

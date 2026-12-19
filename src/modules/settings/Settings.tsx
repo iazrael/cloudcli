@@ -12,7 +12,7 @@ import CredentialsSettingsTab from '@/modules/settings/tabs/api-settings/Credent
 import VoiceSettingsTab from '@/modules/settings/tabs/VoiceSettingsTab';
 import GitSettingsTab from '@/modules/settings/tabs/git-settings/GitSettingsTab';
 import BrowserUseSettingsTab from '@/modules/settings/tabs/browser-use-settings/BrowserUseSettingsTab';
-import { ExecutionSettingsTab } from '@/modules/executions';
+import { ExecutionSettingsTab } from '@/modules/settings/tabs/ExecutionSettingsTab';
 import ScheduledJobsSettingsTab from '@/modules/settings/tabs/scheduled-settings/ScheduledJobsSettingsTab';
 import NotificationsSettingsTab from '@/modules/settings/tabs/NotificationsSettingsTab';
 import { PluginSettingsTab } from '@/modules/plugins';
@@ -262,7 +262,7 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
 
               {activeTab === 'scheduled' && <ScheduledJobsSettingsTab />}
 
-              {activeTab === 'executions' && <ExecutionSettingsTab projects={projects} />}
+              {activeTab === 'executions' && <ExecutionSettingsTab />}
 
               {activeTab === 'notifications' && (
                 <NotificationsSettingsTab

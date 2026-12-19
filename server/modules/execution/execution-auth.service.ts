@@ -11,7 +11,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 import { sessionsDb } from '@/modules/database/index.js';
 
-import { getExecutionSettings, isProjectAllowedForOrchestration } from './execution-settings.service.js';
+import { getExecutionSettings, permissionModeSchema } from './execution-settings.service.js';
 import type { ExecutionCaller } from './execution-kernel.service.js';
 
 const TOKEN_LIFETIME_MS = 60 * 60 * 1000;
@@ -111,7 +111,7 @@ export function resolveMcpCaller(input: {
     const row = sessionsDb.getSessionById(entry.coordinatorSessionId);
     const settings = getExecutionSettings();
     if (!row || row.isArchived || Date.now() - entry.issuedAt >= TOKEN_LIFETIME_MS
-      || !settings.enabled || !isProjectAllowedForOrchestration(entry.projectPath, settings)) {
+      || !settings.enabled || row.project_path !== entry.projectPath || !permissionModeSchema.safeParse(row.permission_mode ?? 'default').success) {
       revokeCoordinatorToken(entry.coordinatorSessionId);
       return null;
     }
@@ -127,4 +127,26 @@ export function resolveMcpCaller(input: {
   }
 
   return null;
+}
+
+/** Settings route revokes all resident credentials when orchestration is disabled. */
+export function revokeAllCoordinatorTokens(): void {
+  sessionTokens.clear();
+  tokenBySession.clear();
+}
+
+/** Execution module renews only active, still-authorized turns, independently of tool traffic. */
+export function renewCoordinatorTokens(busy: (id: string) => boolean): void {
+  if (!sessionTokens.size) return;
+  if (!getExecutionSettings().enabled) return revokeAllCoordinatorTokens();
+  for (const entry of sessionTokens.values()) {
+    const id = entry.coordinatorSessionId;
+    const row = sessionsDb.getSessionById(id);
+    if (!row || row.isArchived || row.project_path !== entry.projectPath
+        || tokenBySession.get(id)?.generation !== entry.generation
+        || Date.now() - entry.issuedAt >= TOKEN_LIFETIME_MS
+        || !permissionModeSchema.safeParse(row.permission_mode ?? 'default').success) {
+      revokeCoordinatorToken(id);
+    } else if (busy(id)) entry.issuedAt = Date.now();
+  }
 }

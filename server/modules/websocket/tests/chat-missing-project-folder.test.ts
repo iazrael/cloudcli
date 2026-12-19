@@ -396,19 +396,25 @@ test('a session whose project folder exists still runs in it', async () => {
 test('a manual worker turn with a nonzero engine exit cannot settle successfully', async () => {
   await withSession({ pickProjectPath: async (dir) => dir }, async () => {
     const socket = createFakeSocket();
+    let workerOptions: Record<string, unknown> = {};
     let settled!: (value: boolean) => void;
     const success = new Promise<boolean>((resolve) => { settled = resolve; });
-    setExecutionSessionHook(async () => ({ settle: async (result) => settled(result.success) }));
+    setExecutionSessionHook(async () => ({ cwd: '/worker/subdir', permissionMode: 'default', settle: async (result) => settled(result.success) }));
     try {
       handleChatConnection(socket as never, { user: { id: 1 } } as never, { runtime: {
         hasRuntime: () => true, hasBackgroundWork: () => false,
         run: async (_provider: string, _command: string, _options: unknown, writer: { send(data: unknown): void }) => {
+          workerOptions = _options as Record<string, unknown>;
           writer.send({ kind: 'complete', provider: 'zcode', exitCode: 1 });
         },
       } as never });
-      socket.emit('message', JSON.stringify({ type: 'chat.send', sessionId: SESSION_ID, content: 'fix' }));
+      socket.emit('message', JSON.stringify({ type: 'chat.send', sessionId: SESSION_ID, content: 'fix', options: { toolsSettings: { skipPermissions: true } } }));
       await waitForComplete(socket);
       assert.equal(await success, false);
+      assert.equal(workerOptions.cwd, '/worker/subdir');
+      assert.equal(workerOptions.strictResume, true);
+      assert.equal(workerOptions.skipPermissions, false);
+      assert.equal(workerOptions.toolsSettings, undefined);
     } finally {
       setExecutionSessionHook(null);
     }

@@ -17,7 +17,8 @@ import {
 } from '@/modules/websocket/index.js';
 import type { LLMProvider, NormalizedMessage } from '@/shared/types.js';
 
-import { buildExternalPrincipalKey } from './execution-auth.service.js';
+import { getExecutionSettings } from './execution-settings.service.js';
+import { renewCoordinatorTokens } from './execution-auth.service.js';
 import { createExecutionCallbackDispatcher } from './execution-callback-dispatcher.service.js';
 import { createExecutionKernel } from './execution-kernel.service.js';
 import {
@@ -54,6 +55,7 @@ export function createExecutionModule(overrides: {
   const externalToken = overrides.externalToken ?? process.env.CLOUDCLI_EXECUTION_TOKEN;
   const externalRoots = () => overrides.externalRoots ?? readExternalRoots();
 
+  let renewal: NodeJS.Timeout | undefined;
   let kernelInstance: ReturnType<typeof createExecutionKernel> | undefined;
   let dispatcherInstance: ReturnType<typeof createExecutionCallbackDispatcher> | undefined;
 
@@ -66,7 +68,7 @@ export function createExecutionModule(overrides: {
   const getDispatcher = () => {
     if (dispatcherInstance) return dispatcherInstance;
     dispatcherInstance = createExecutionCallbackDispatcher({
-      isCoordinatorBusy: isSessionBusy,
+      isCoordinatorBusy: id => !getExecutionSettings().enabled || isSessionBusy(id),
       isCoordinatorArchivedOrMissing: (sessionId) => {
         const row = sessionsDb.getSessionById(sessionId);
         return !row || Boolean(row.isArchived);
@@ -90,14 +92,10 @@ export function createExecutionModule(overrides: {
     const directory = overrides.directory
       ?? process.env.CLOUDCLI_EXECUTION_DIR
       ?? path.join(os.homedir(), '.cloudcli', 'executions');
-    const externalPrincipalKey = externalToken && externalToken.length >= 32
-      ? buildExternalPrincipalKey(externalToken)
-      : 'external:unconfigured';
 
     kernelInstance = createExecutionKernel({
       directory,
       externalRoots: externalRoots(),
-      externalPrincipalKey,
       defaultUserId: () => userDb.getFirstUser()?.id ?? null,
       capabilities: async (requestedProvider) => {
         const providers = (await runtime.listExecutionProviders()).filter(
@@ -119,6 +117,7 @@ export function createExecutionModule(overrides: {
           }
           return {
             provider: entry.provider,
+            maxConcurrency: entry.maxConcurrency,
             installed: entry.installed,
             supportsTaskExecution: entry.supportsTaskExecution,
             supportsCoordinator: entry.supportsCoordinator,
@@ -128,7 +127,7 @@ export function createExecutionModule(overrides: {
         }));
       },
       createWorkerSession: (input) => {
-        projectsDb.createProjectPath(input.projectPath, null);
+        if (input.external) projectsDb.createProjectPath(input.projectPath, null);
         const sessionId = sessionsService.createAppSession(input.provider, input.projectPath, input.prompt, {
           ...(input.worktree ? { worktree: input.worktree } : {}),
         }).sessionId;
@@ -349,14 +348,20 @@ export function createExecutionModule(overrides: {
       kernel: getKernel,
     }),
     restRouter: createExecutionRestRouter({ kernel: getKernel }),
-    settingsRouter: createExecutionSettingsRouter(),
+    settingsRouter: createExecutionSettingsRouter(() => { getKernel().drain(); getDispatcher().nudge(); }),
     service: getKernel,
     kernel: getKernel,
     start() {
       getKernel().initialize();
       getDispatcher().start();
+      renewal ??= setInterval(() => {
+        try { renewCoordinatorTokens(isSessionBusy); }
+        catch (error) { console.error('[Execution] Token renewal failed', error); }
+      }, 60_000).unref();
     },
     async stop() {
+      clearInterval(renewal);
+      renewal = undefined;
       dispatcherInstance?.stop();
       await kernelInstance?.shutdown();
     },

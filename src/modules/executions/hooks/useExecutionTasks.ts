@@ -7,11 +7,12 @@ type UseExecutionTasksOptions = {
   coordinatorSessionId?: string | null;
   projectPath?: string | null;
   enabled?: boolean;
+  allProjects?: boolean;
 };
 
 /** Used by ExecutionTaskStrip and ExecutionsPanel to load and subscribe to orchestration tasks. */
 export function useExecutionTasks(options: UseExecutionTasksOptions) {
-  const { coordinatorSessionId, projectPath, enabled = true } = options;
+  const { coordinatorSessionId, projectPath, allProjects = false, enabled = true } = options;
   // Loaded orchestration tasks matching the active coordinator session or project scope.
   const [tasks, setTasks] = useState<ExecutionTaskView[]>([]);
   // Callbacks stuck in needs_review after a restart so users can retry or dismiss them explicitly.
@@ -23,7 +24,7 @@ export function useExecutionTasks(options: UseExecutionTasksOptions) {
   const generation = useRef(0);
   const refresh = useCallback(async () => {
     const request = ++generation.current;
-    if (!enabled || (!coordinatorSessionId && !projectPath)) {
+    if (!enabled || (!allProjects && !coordinatorSessionId && !projectPath)) {
       setIsLoading(false);
       setTasks([]);
       setNeedsReviewCallbacks([]);
@@ -57,7 +58,7 @@ export function useExecutionTasks(options: UseExecutionTasksOptions) {
     } finally {
       if (request === generation.current) setIsLoading(false);
     }
-  }, [coordinatorSessionId, projectPath, enabled]);
+  }, [allProjects, coordinatorSessionId, projectPath, enabled]);
 
   useEffect(() => {
     setTasks([]);

@@ -95,7 +95,8 @@ const residentIdleTimeoutMs = (): number => {
  * One app-server process group costs about 158 MB of resident memory, so the
  * ceiling is what bounds the memory the engine can hold.
  */
-const residentMaxSessions = (): number => {
+/** Capacity reported by provider-runtime to the execution scheduler. */
+export const residentMaxSessions = (): number => {
   const configured = Number(process.env.CLOUDCLI_CODEX_RESIDENT_MAX);
   return Number.isFinite(configured) && configured > 0 ? Math.floor(configured) : RESIDENT_MAX_SESSIONS;
 };

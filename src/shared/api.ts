@@ -852,6 +852,10 @@ export const api = {
     },
     get: (taskId: string) => get(`/api/executions/${encodeURIComponent(taskId)}`),
     dispatch: (body: Record<string, unknown>) => post('/api/executions', body),
+    approve: (taskId: string, approvalId: string, approved: boolean) =>
+      post(`/api/executions/${encodeURIComponent(taskId)}/approval`, { approvalId, approved }),
+    confirmStopped: (taskId: string) =>
+      post(`/api/executions/${encodeURIComponent(taskId)}/cancel`, { confirmStopped: true }),
     continueTask: (taskId: string, body: Record<string, unknown>) =>
       post(`/api/executions/${encodeURIComponent(taskId)}/continue`, body),
     cancel: (taskId: string, reason?: string) =>

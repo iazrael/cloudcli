@@ -126,3 +126,19 @@ it('ignores a late list response after switching coordinators', async () => {
   await act(async () => { resolveOld(response('stale')); });
   expect(screen.queryByText('stale')).toBeNull();
 });
+
+it('dismisses one finished revision but shows the next run', async () => {
+  const response = (updatedAt: string) => Response.json({ tasks: [{
+    taskId: 'revision', state: 'succeeded', updatedAt, provider: 'codex',
+    worktreePath: '/repo/.worktrees/exec', worktreeBranch: 'exec/revision',
+  }] });
+  vi.mocked(api.executions.list).mockResolvedValueOnce(response('first')).mockResolvedValueOnce(response('second'));
+  vi.mocked(api.executions.callbacks).mockImplementation(async () => Response.json({ callbacks: [] }));
+  const first = render(<ExecutionTaskStrip coordinatorSessionId="revision" />);
+  expect(await screen.findByText('exec/revision')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '忽略' }));
+  expect(screen.queryByText('exec/revision')).toBeNull();
+  first.unmount();
+  render(<ExecutionTaskStrip coordinatorSessionId="revision" />);
+  expect(await screen.findByText('exec/revision')).toBeTruthy();
+});

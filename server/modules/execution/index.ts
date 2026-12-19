@@ -9,7 +9,7 @@ export {
 export {
   DEFAULT_EXECUTION_SETTINGS,
   getExecutionSettings,
-  isProjectAllowedForOrchestration,
+  permissionModeSchema,
   resolveCoordinatorWorkerPermission,
   updateExecutionSettings,
 } from './execution-settings.service.js';

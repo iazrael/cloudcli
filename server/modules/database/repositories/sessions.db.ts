@@ -1,4 +1,5 @@
 import { getConnection } from '@/modules/database/connection.js';
+import { executionsDb } from '@/modules/database/repositories/executions.db.js';
 import { projectsDb } from '@/modules/database/repositories/projects.db.js';
 import type { ClearedContextSegment, SessionForkAncestor, SessionWorktreeInfo } from '@/shared/types.js';
 import { isDefaultProjectDisplayName, normalizeProjectPath } from '@/shared/utils.js';
@@ -140,12 +141,6 @@ export const sessionsDb = {
     const db = getConnection();
     const createdAtValue = normalizeTimestamp(createdAt);
     const updatedAtValue = normalizeTimestamp(updatedAt);
-    const normalizedProjectPath = normalizeProjectPathForProvider(provider, projectPath);
-
-    // First, ensure the project path is recorded in the projects table,
-    // since it's a foreign key in the sessions table.
-    projectsDb.ensureProjectPath(normalizedProjectPath);
-
     const existing = db
       .prepare(
         `SELECT session_id, project_path FROM sessions
@@ -153,6 +148,14 @@ export const sessionsDb = {
          LIMIT 1`
       )
       .get(providerSessionId, provider) as { session_id: string; project_path: string | null } | undefined;
+
+    // Native transcript paths can point at a worker subdirectory. Keep its registered owner.
+    const task = existing ? executionsDb.getTaskByWorkerSessionId(existing.session_id) : null;
+    const normalizedProjectPath = task?.project_path ?? normalizeProjectPathForProvider(provider, projectPath);
+    if (task) {
+      worktree = task.worktree_path ? { path: task.worktree_path, branch: task.worktree_branch } : null;
+    }
+    projectsDb.ensureProjectPath(normalizedProjectPath);
 
     if (existing) {
       // CASE 意图: 只有时间前进（或旧行无时间戳）的事件才解除归档，防止迟到的

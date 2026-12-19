@@ -1,8 +1,8 @@
 /**
  * Unified execution kernel: task/run state machine, principal isolation,
- * per-task mutex, interactive manual-chat takeover, tiered concurrency queue,
+ * per-task mutex, interactive manual-chat takeover, global concurrency queue,
  * process-group `postCreate` cancellation, objective Git summaries, controlled
- * merge/cleanup, legacy 5-tool projection, and restart recovery.
+ * merge/cleanup, and restart recovery.
  *
  * Consumers: `execution.module.ts`, `execution.routes.ts`, and
  * `execution-callback-dispatcher.service.ts`.
@@ -24,6 +24,8 @@ import path from 'node:path';
 
 import {
   executionsDb,
+  projectsDb,
+  sessionsDb,
   getConnection,
   isExecutionTerminalState,
   type ExecutionCallbackRow,
@@ -34,15 +36,14 @@ import {
   type ExecutionTaskState,
   type ExecutionWorkspaceMode,
 } from '@/modules/database/index.js';
+import { listWorktreePorcelainEntries, runGitCommand } from '@/modules/worktrees/index.js';
 import type { LLMProvider, NormalizedMessage } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
-import { migrateLegacyExecutionStore } from './execution-migration.service.js';
 import { ExecutionScheduler } from './execution-scheduler.service.js';
 import {
-  assertCoordinatorCanMutate,
+  permissionModeSchema,
   getExecutionSettings,
-  isProjectAllowedForOrchestration,
   resolveCoordinatorWorkerPermission,
   type WorkerPermissionMode,
 } from './execution-settings.service.js';
@@ -59,7 +60,6 @@ import {
 
 const EVENTS_PREVIEW_LIMIT = 64_000;
 const RESPONSE_EXCERPT_LIMIT = 8_192;
-const RESPONSE_MEMORY_LIMIT = 1_000_000;
 
 /** Resolved caller identity derived strictly from transport-layer credentials. */
 export type ExecutionCaller = {
@@ -102,6 +102,7 @@ export type TaskSummary = {
 };
 
 export type TaskView = {
+  promptPreview: string;
   taskId: string;
   principalKey: string;
   requestId: string;
@@ -127,6 +128,7 @@ export type TaskView = {
   state: ExecutionTaskState;
   stopConfirmed: boolean;
   currentRunId: string | null;
+  runId: string | null;
   lastHeadCommitSha: string | null;
   summary: TaskSummary | null;
   error: string | null;
@@ -160,9 +162,9 @@ export type KernelLaunchResult = {
 export type KernelDependencies = {
   directory: string;
   externalRoots: string[];
-  externalPrincipalKey: string;
   defaultUserId(): number | null;
   capabilities(provider?: string): Promise<Array<{
+    maxConcurrency?: number | null;
     provider: string;
     installed: boolean;
     supportsTaskExecution: boolean;
@@ -171,6 +173,7 @@ export type KernelDependencies = {
     defaultModel: string | null;
   }>>;
   createWorkerSession(input: {
+    external: boolean;
     provider: LLMProvider;
     projectPath: string;
     prompt: string;
@@ -179,6 +182,7 @@ export type KernelDependencies = {
     worktree?: { path: string; branch: string | null };
   }): string;
   getSession(sessionId: string): {
+    isArchived?: number | boolean;
     provider: string;
     project_path: string | null;
     worktree_path: string | null;
@@ -221,6 +225,8 @@ type ActiveExecution = {
 };
 
 export type ManualChatLease = {
+  cwd: string;
+  permissionMode: WorkerPermissionMode;
   taskId: string;
   runId: string;
   workerSessionId: string;
@@ -240,6 +246,7 @@ function parseSummary(raw: string | null): TaskSummary | null {
 function toTaskView(row: ExecutionTaskRow): TaskView {
   return {
     taskId: row.task_id,
+    promptPreview: row.prompt_preview ?? '',
     principalKey: row.principal_key,
     requestId: row.request_id,
     callerType: row.caller_type,
@@ -264,6 +271,7 @@ function toTaskView(row: ExecutionTaskRow): TaskView {
     state: row.state,
     stopConfirmed: row.stop_confirmed === 1,
     currentRunId: row.current_run_id,
+    runId: row.current_run_id,
     lastHeadCommitSha: row.last_head_commit_sha,
     summary: parseSummary(row.summary_json),
     error: row.error,
@@ -288,11 +296,6 @@ function toRunView(row: ExecutionRunRow): RunView {
     startedAt: row.started_at,
     endedAt: row.ended_at,
   };
-}
-
-function projectLegacyState(state: ExecutionTaskState): 'running' | 'waiting_approval' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted' {
-  if (state === 'queued' || state === 'preparing') return 'running';
-  return state;
 }
 
 function ensureEventsFile(eventsPath: string): void {
@@ -355,19 +358,18 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
    */
   const unconfirmedPostCreates = new Map<string, WorktreePostCreateHandle>();
   const manualCancels = new Map<string, () => Promise<boolean>>();
-  let recoveryBlocked = false;
   let initialized = false;
 
-  const scheduler = new ExecutionScheduler(() => {
-    const settings = getExecutionSettings();
-    return {
-      lightPerProvider: settings.lightPoolPerProviderLimit,
-      heavyPerProvider: settings.heavyPoolPerProviderLimit,
-      global: settings.globalConcurrencyLimit,
-    };
-  });
+  const capacities = new Map<string, number | null>();
+  const scheduler = new ExecutionScheduler(
+    () => getExecutionSettings().globalConcurrencyLimit,
+    provider => capacities.get(provider) ?? null,
+  );
 
   const withTaskLock = async <T>(taskId: string, fn: () => Promise<T>): Promise<T> => {
+    if (approvals.has(taskId)) {
+      throw new AppError('请先处理待审批操作', { code: 'TASK_APPROVAL_PENDING', statusCode: 409 });
+    }
     const previous = taskLocks.get(taskId) ?? Promise.resolve();
     let release!: () => void;
     const current = new Promise<void>((resolve) => { release = resolve; });
@@ -389,6 +391,37 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
   const notifyChanged = (task: ExecutionTaskRow | null) => {
     if (!task) return;
     dependencies.onTasksChanged?.(task.coordinator_session_id, task.task_id);
+  };
+
+  // Authorization expires with the request and is never replayed after restart.
+  const approvals = new Map<string, {
+    id: string;
+    action: 'postCreate' | 'merge' | 'cleanup';
+    details: string;
+    decide(approved: boolean): void;
+  }>();
+  const requestApproval = async (task: ExecutionTaskRow, action: 'postCreate' | 'merge' | 'cleanup', details: string, remainingMs = (task.timeout_sec ?? getExecutionSettings().taskTimeoutSec) * 1000) => {
+    const approved = await new Promise<boolean>(resolve => {
+      const timer = setTimeout(() => decide(false), remainingMs);
+      function decide(value: boolean) {
+        clearTimeout(timer);
+        approvals.delete(task.task_id);
+        notifyChanged(task);
+        resolve(value);
+      }
+      approvals.set(task.task_id, { id: randomUUID(), action, details, decide });
+      notifyChanged(task);
+    });
+    if (!approved) throw new AppError('操作被拒绝或审批超时', { code: 'APPROVAL_DENIED', statusCode: 403 });
+  };
+
+  const decideApproval = (taskId: string, id: string, approved: boolean, caller: ExecutionCaller) => {
+    assertTaskOwnership(executionsDb.getTaskById(taskId), caller);
+    const pending = approvals.get(taskId);
+    if (caller.callerType !== 'ui' || !pending || pending.id !== id) {
+      throw new AppError('审批已过期', { code: 'APPROVAL_EXPIRED', statusCode: 409 });
+    }
+    pending.decide(approved);
   };
 
   const maybeEmitBatchCallback = (principalKey: string, batchId: string | null) => {
@@ -476,18 +509,8 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     queueMicrotask(() => dependencies.onCallbackEnqueued?.(task.coordinator_session_id!));
   };
 
-  /** Runs one-shot legacy migration + restart crash recovery before accepting traffic. */
   const initialize = () => {
     if (initialized) return;
-    initialized = true;
-    const migration = migrateLegacyExecutionStore({
-      directory,
-      externalPrincipalKey: dependencies.externalPrincipalKey,
-      defaultUserId: dependencies.defaultUserId(),
-    });
-    if (migration.recoveryBlocked) {
-      recoveryBlocked = true;
-    }
     const recovery = getConnection().transaction(() => {
       const result = executionsDb.recoverAfterRestart(() => randomUUID());
       for (const batch of executionsDb.listUnsentBatches()) {
@@ -495,16 +518,8 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       }
       return result;
     })();
-    if (
-      migration.migratedRuns > 0
-      || migration.migratedTombstones > 0
-      || recovery.cancelledQueued > 0
-      || recovery.interruptedTasks > 0
-      || recovery.callbacksMarkedNeedsReview > 0
-      || recovery.callbacksRequeued > 0
-    ) {
-      console.info('[ExecutionKernel] Startup migration & recovery complete', { migration, recovery });
-    }
+    initialized = true;
+    if (recovery.interruptedTasks || recovery.cancelledQueued) console.info('[ExecutionKernel] Recovery complete', recovery);
   };
 
   const canonicalizeProjectPath = (rawPath: string, caller: ExecutionCaller): string => {
@@ -521,14 +536,6 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         .map((root) => realpathSync(root));
       if (!roots.length || !isWithinRoots(canonical, roots)) {
         throw new AppError('cwd 不在允许目录内', { code: 'PATH_NOT_ALLOWED', statusCode: 403 });
-      }
-    } else if (caller.callerType === 'session') {
-      const settings = getExecutionSettings();
-      if (!isProjectAllowedForOrchestration(canonical, settings)) {
-        throw new AppError(`项目 "${canonical}" 未加入允许编排的项目白名单`, {
-          code: 'ORCHESTRATION_PROJECT_NOT_ALLOWED',
-          statusCode: 403,
-        });
       }
     }
     return canonical;
@@ -560,16 +567,16 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     }
   };
 
-  const getCapabilities = async (providerFilter?: string) => {
+  const getCapabilities = async (providerFilter?: string, caller?: ExecutionCaller) => {
     const entries = await dependencies.capabilities(providerFilter);
-    return entries.map((entry) => {
+    const providers = entries.map((entry) => {
+      capacities.set(entry.provider, entry.maxConcurrency ?? null);
       const stats = scheduler.getProviderStats(entry.provider);
       return {
         provider: entry.provider,
         installed: entry.installed,
         supportsTaskExecution: entry.supportsTaskExecution,
         supportsCoordinator: entry.supportsCoordinator,
-        pool: stats.pool,
         maxConcurrency: stats.maxConcurrency,
         active: stats.active,
         queued: stats.queued,
@@ -577,6 +584,58 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         defaultModel: entry.defaultModel,
       };
     });
+    const mode = caller?.callerType === 'session'
+      ? resolveCoordinatorWorkerPermission({ coordinatorPermissionMode: caller.coordinatorPermissionMode }) : 'default';
+    return {
+      globalMaxConcurrency: getExecutionSettings().globalConcurrencyLimit,
+      globalActive: scheduler.activeCount,
+      globalQueued: scheduler.queuedCount,
+      defaultPermissionMode: mode,
+      maxAllowedPermissionMode: caller?.callerType === 'session' ? mode : undefined,
+      providers,
+    };
+  };
+
+  const requireEnabled = () => {
+    if (!getExecutionSettings().enabled) throw new AppError('编排已关闭', { code: 'ORCHESTRATION_DISABLED', statusCode: 409 });
+  };
+
+  const outside = () => new AppError('派发目录超出项目范围', {
+    code: 'ORCHESTRATION_CROSS_PROJECT_FORBIDDEN', statusCode: 403,
+  });
+
+  const checkDirectory = async (root: string, cwd: string, tree?: string | null) => {
+    if (realpathSync(root) !== root || realpathSync(cwd) !== cwd || !statSync(cwd).isDirectory()) throw outside();
+    if (!tree && isWithinRoots(cwd, [root]) && !path.relative(root, cwd).split(path.sep).includes('.worktrees')) return;
+    const [main, ...linked] = await listWorktreePorcelainEntries(root, runGitCommand);
+    const repo = realpathSync(main.path);
+    if (!isWithinRoots(root, [repo])) throw outside();
+    const entry = linked.find(item => (!tree || item.path === tree)
+      && path.dirname(item.path) === path.join(repo, '.worktrees') && isWithinRoots(cwd, [item.path]));
+    if (!entry) throw outside();
+    const mapped = path.join(entry.path, path.relative(repo, root));
+    if (!isWithinRoots(cwd, [mapped]) || realpathSync(mapped) !== mapped) throw outside();
+  };
+
+  const taskPermission = (task: ExecutionTaskRow, requested?: WorkerPermissionMode) => {
+    const previous = permissionModeSchema.parse(task.permission_mode);
+    if (!task.coordinator_session_id) return requested ?? previous;
+    const owner = dependencies.getSession(task.coordinator_session_id);
+    if (!owner || owner.isArchived || !owner.project_path || realpathSync(owner.project_path) !== realpathSync(task.project_path)) throw outside();
+    return resolveCoordinatorWorkerPermission({
+      coordinatorPermissionMode: owner.permission_mode,
+      requested: requested ?? previous,
+      clamp: requested === undefined,
+    });
+  };
+
+  const verifyTask = async (task: ExecutionTaskRow) => {
+    if (task.caller_type === 'external') {
+      const roots = dependencies.externalRoots.filter(root => existsSync(root)).map(root => realpathSync(root));
+      if (!isWithinRoots(realpathSync(task.cwd), roots) || realpathSync(task.cwd) !== task.cwd) throw outside();
+      if (!task.worktree_path) return;
+    }
+    await checkDirectory(realpathSync(task.project_path), task.cwd, task.worktree_path);
   };
 
   const startWorkerExecution = async (
@@ -624,7 +683,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         executionsDb.updateRun(runId, {
           state: result.state,
           stop_confirmed: result.stopConfirmed ? 1 : 0,
-          response_preview: task.caller_type === 'external' ? active.responseText : summary.responseExcerpt,
+          response_preview: summary.responseExcerpt,
           error: result.error ?? null,
           ended_at: now,
         });
@@ -645,7 +704,14 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     try {
       let task = executionsDb.getTaskById(taskId);
       if (!task) return;
+      task = executionsDb.updateTask(taskId, { permission_mode: taskPermission(task) })!;
 
+      const deadline = Date.now() + (task.timeout_sec ?? getExecutionSettings().taskTimeoutSec) * 1000;
+      const remaining = () => {
+        const ms = deadline - Date.now();
+        if (ms <= 0) throw new AppError('任务已超时', { code: 'TASK_TIMEOUT', statusCode: 409 });
+        return ms;
+      };
       // Step 1: Preparing phase (worktree creation + optional authorized postCreate)
       if (options.trigger === 'dispatch' && task.workspace_mode === 'worktree' && !task.worktree_path) {
         executionsDb.updateTask(taskId, { state: 'preparing', stop_confirmed: 0, started_at: new Date().toISOString() });
@@ -658,13 +724,17 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         }
 
         const branch = task.worktree_branch ?? `exec/${sanitizeBranchSuffix(task.request_id)}`;
+        const [main] = await listWorktreePorcelainEntries(task.project_path, runGitCommand);
+        const repositoryRoot = realpathSync(main.path);
+        if (!isWithinRoots(task.cwd, [repositoryRoot])) throw outside();
+        if (task.caller_type === 'external' && !isWithinRoots(repositoryRoot, dependencies.externalRoots.map(root => realpathSync(root)))) throw outside();
         const created = await createExecutionWorktree({
           projectPath: task.project_path,
           branch,
           baseBranch: task.base_branch,
         });
         task = executionsDb.updateTask(taskId, {
-          cwd: created.worktreePath,
+          cwd: path.join(created.worktreePath, path.relative(repositoryRoot, task.cwd)),
           worktree_path: created.worktreePath,
           worktree_branch: created.worktreeBranch,
           base_branch: created.baseBranch,
@@ -674,32 +744,65 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
 
         // Optional authorized postCreate commands run inside isolated POSIX process groups.
         const settings = getExecutionSettings();
-        const shouldRunPostCreate = !options.skipWorktreeInit
-          && settings.allowWorktreePostCreate
-          && isProjectAllowedForOrchestration(task.project_path, settings);
+        const projectPath = task.project_path;
+        const rollback = async () => {
+          const removed = await cleanupExecutionWorktree({
+            projectPath,
+            worktreePath: created.worktreePath,
+            expectedBranch: created.worktreeBranch,
+            deleteBranch: created.createdBranch,
+            force: true,
+          });
+          executionsDb.updateTask(taskId, { worktree_cleaned_at: new Date().toISOString() });
+          if (created.createdBranch && !removed.branchDeleted) {
+            throw new Error('工作树已移除，但新建分支清理失败');
+          }
+        };
+        try {
+          await verifyTask(task);
+        } catch (error) {
+          await rollback();
+          throw error;
+        }
+        const shouldRunPostCreate = !options.skipWorktreeInit && settings.allowWorktreePostCreate;
         if (shouldRunPostCreate) {
           const commands = readWorktreePostCreateCommands(task.project_path);
-          const projectPath = task.project_path;
-          const rollback = async () => {
-            const removed = await cleanupExecutionWorktree({
-              projectPath,
-              worktreePath: created.worktreePath,
-              expectedBranch: created.worktreeBranch,
-              deleteBranch: created.createdBranch,
-              force: true,
-            });
-            executionsDb.updateTask(taskId, { worktree_cleaned_at: new Date().toISOString() });
-            if (created.createdBranch && !removed.branchDeleted) {
-              throw new Error('工作树已移除，但新建分支清理失败');
+          const scriptRoot = path.join(created.worktreePath, path.relative(repositoryRoot, realpathSync(task.project_path)));
+          let scriptApproved = false;
+          if (commands.length && !active.cancelRequested && taskPermission(task) !== 'bypassPermissions') {
+            executionsDb.updateRun(runId, { state: 'waiting_approval' });
+            task = executionsDb.updateTask(taskId, { state: 'waiting_approval' })!;
+            try {
+              await requestApproval(task, 'postCreate', JSON.stringify({ cwd: scriptRoot, commands }), remaining());
+              scriptApproved = true;
+            } catch (error) {
+              await rollback();
+              await finalize({ state: active.cancelRequested ? 'cancelled' : 'failed', stopConfirmed: true, error: String(error) });
+              return;
             }
-          };
+            executionsDb.updateRun(runId, { state: 'preparing' });
+            task = executionsDb.updateTask(taskId, { state: 'preparing' })!;
+          }
           for (const command of commands) {
             if (active.cancelRequested) {
               await rollback();
               await finalize({ state: 'cancelled', stopConfirmed: true, error: '任务在 postCreate 前已取消并回滚工作树' });
               return;
             }
-            const handle = spawnPostCreateProcessGroup(command, created.worktreePath);
+            await verifyTask(task);
+            if ((!scriptApproved && taskPermission(task) !== 'bypassPermissions') || !getExecutionSettings().allowWorktreePostCreate || realpathSync(scriptRoot) !== scriptRoot ||
+              JSON.stringify(commands) !== JSON.stringify(readWorktreePostCreateCommands(projectPath))) {
+              throw new AppError('初始化授权或脚本已更改', { code: 'POST_CREATE_CHANGED', statusCode: 409 });
+            }
+            if (active.cancelRequested) {
+              await rollback();
+              await finalize({ state: 'cancelled', stopConfirmed: true });
+              return;
+            }
+            const log = eventsFileForRun(runId);
+            ensureEventsFile(log);
+            appendFileSync(log, '{"kind":"post_create_started"}\n', { flush: true });
+            const handle = spawnPostCreateProcessGroup(command, scriptRoot, { timeoutMs: Math.min(180_000, remaining()) });
             active.postCreateHandle = handle;
             const postResult = await handle.done;
             active.postCreateHandle = null;
@@ -707,6 +810,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
             // entry; remember the handle so post-hoc confirmation kills it
             // before the task can ever be settled or cleaned up.
             if (postResult.stopped) {
+              appendFileSync(log, '{"kind":"post_create_stopped"}\n', { flush: true });
               unconfirmedPostCreates.delete(taskId);
             } else {
               unconfirmedPostCreates.set(taskId, handle);
@@ -738,10 +842,16 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         return;
       }
 
-      // Ensure worker session row exists with locked worktree_path (when applicable).
+      await verifyTask(task);
+      if (active.cancelRequested) {
+        await finalize({ state: 'cancelled', stopConfirmed: true });
+        return;
+      }
+      task = executionsDb.updateTask(taskId, { permission_mode: taskPermission(task) })!;
       let workerSessionId = task.worker_session_id;
       if (!workerSessionId) {
         workerSessionId = dependencies.createWorkerSession({
+          external: task.caller_type === 'external',
           provider: task.provider as LLMProvider,
           projectPath: task.project_path,
           prompt,
@@ -751,6 +861,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         task = executionsDb.updateTask(taskId, { worker_session_id: workerSessionId })!;
       }
 
+      sessionsDb.setSessionPermissionMode(workerSessionId, task.permission_mode);
       const eventsPath = eventsFileForRun(runId);
       ensureEventsFile(eventsPath);
       const startedAt = new Date().toISOString();
@@ -782,14 +893,14 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         if (kind === 'stream_delta' && record.role !== 'user' && !record.parentToolUseId) {
           const delta = typeof record.content === 'string' ? record.content : record.text;
           if (typeof delta === 'string') {
-            active.responseText = ((active.newTextBlock ? '' : active.responseText) + delta).slice(-RESPONSE_MEMORY_LIMIT);
+            active.responseText = ((active.newTextBlock ? '' : active.responseText) + delta).slice(-RESPONSE_EXCERPT_LIMIT);
             active.newTextBlock = false;
           }
         }
         if (kind === 'text' && record.role !== 'user' && !record.parentToolUseId) {
           const text = typeof record.content === 'string' ? record.content : record.text;
           if (typeof text === 'string') {
-            active.responseText = text.slice(-RESPONSE_MEMORY_LIMIT);
+            active.responseText = text.slice(-RESPONSE_EXCERPT_LIMIT);
           }
         }
         const json = JSON.stringify(message);
@@ -804,6 +915,10 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         }
       };
 
+      if (options.trigger === 'continue' && !sessionRow?.provider_session_id) {
+        throw new AppError('PROVIDER_SESSION_LOST', { code: 'PROVIDER_SESSION_LOST', statusCode: 409 });
+      }
+      const timeoutMs = remaining();
       const launchHandle = dependencies.launchRun({
         taskId,
         runId,
@@ -815,12 +930,11 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         projectPath: task.project_path,
         prompt,
         permissionMode: task.permission_mode as WorkerPermissionMode,
-        strictResume: options.trigger === 'continue' && Boolean(sessionRow?.provider_session_id),
+        strictResume: options.trigger === 'continue',
         userId: task.user_id,
       }, onEvent);
       active.cancelRun = launchHandle.cancel;
 
-      const timeoutMs = (task.timeout_sec ?? getExecutionSettings().taskTimeoutSec) * 1000;
       if (timeoutMs > 0) {
         active.timeoutTimer = setTimeout(() => {
           void launchHandle.cancel().catch((error) => {
@@ -857,32 +971,39 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     }
   };
 
-  /** Dispatches one task (idempotent per `(principalKey, requestId)`). */
-  const dispatchTask = async (rawInput: TaskDispatchInput, caller: ExecutionCaller, options: { preallocateSession?: boolean } = {}) => {
+  // Async validation produces a synchronous admission step. Run all admissions
+  // in one transaction, then start workers only after that transaction commits.
+  const prepareDispatch = async (rawInput: TaskDispatchInput, caller: ExecutionCaller) => {
     initialize();
-    if (recoveryBlocked) {
-      throw new AppError('运行记录恢复异常，核对现场后才能派发新执行', { code: 'EXECUTION_RECOVERY_BLOCKED', statusCode: 503 });
-    }
-    if (caller.callerType === 'session' && (caller.depth ?? 0) > 0) {
+    if (caller.callerType !== 'external') requireEnabled();
+    if (caller.callerType === 'session' && (caller.depth ?? 0) !== 0) {
       throw new AppError('Worker 会话禁止递归派发子任务', { code: 'ORCHESTRATION_RECURSION_FORBIDDEN', statusCode: 403 });
     }
 
-    const rawProjectPath = rawInput.projectPath ?? rawInput.cwd ?? caller.projectPath;
+    const rawProjectPath = caller.callerType === 'session' ? caller.projectPath
+      : caller.callerType === 'ui' ? rawInput.projectPath : rawInput.projectPath ?? rawInput.cwd;
     if (!rawProjectPath) {
       throw new AppError('projectPath 或 cwd 必填', { code: 'PROJECT_PATH_REQUIRED', statusCode: 400 });
     }
     const projectPath = canonicalizeProjectPath(rawProjectPath, caller);
+    let registeredPath = projectPath;
     const workspaceMode: ExecutionWorkspaceMode = rawInput.workspaceMode ?? (caller.callerType === 'external' ? 'inplace' : 'worktree');
-    const cwd = workspaceMode === 'inplace'
-      ? canonicalizeProjectPath(rawInput.cwd ?? projectPath, caller)
-      : projectPath;
+    const cwd = canonicalizeProjectPath(rawInput.cwd ?? projectPath, caller);
+    if (caller.callerType !== 'external') {
+      const project = projectsDb.getProjectPath(rawProjectPath) ?? projectsDb.getProjectPath(projectPath);
+      if (!project || project.isArchived || (rawInput.projectPath && realpathSync(rawInput.projectPath) !== projectPath)) throw outside();
+      registeredPath = project.project_path;
+      if (workspaceMode === 'worktree' && (!isWithinRoots(cwd, [projectPath]) || path.relative(projectPath, cwd).split(path.sep).includes('.worktrees'))) throw outside();
+      if (caller.callerType === 'ui' && !isWithinRoots(cwd, [projectPath])) throw outside();
+      await checkDirectory(projectPath, cwd);
+    } else if (workspaceMode === 'worktree' && !isWithinRoots(cwd, [projectPath])) throw outside();
 
     const permissionMode: WorkerPermissionMode = caller.callerType === 'session'
       ? resolveCoordinatorWorkerPermission({
         requested: rawInput.permissionMode,
         coordinatorPermissionMode: caller.coordinatorPermissionMode,
       })
-      : (rawInput.permissionMode ?? (caller.callerType === 'ui' ? getExecutionSettings().defaultPermissionMode : 'default'));
+      : (rawInput.permissionMode ?? 'default');
 
     const notifyMode: ExecutionNotifyMode = rawInput.notifyMode ?? (
       caller.callerType === 'session'
@@ -900,7 +1021,10 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       workspaceMode,
       branch: rawInput.branch ?? null,
       baseBranch: rawInput.baseBranch ?? null,
-      permissionMode,
+      permissionMode: rawInput.permissionMode ?? null,
+      timeoutSec: rawInput.timeoutSec ?? null,
+      skipWorktreeInit: rawInput.skipWorktreeInit ?? false,
+      expectedBatchCount: rawInput.expectedBatchCount ?? null,
       batchId: rawInput.batchId ?? null,
       notifyMode,
     })).digest('hex');
@@ -910,7 +1034,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       if (existing.request_fingerprint !== fingerprint) {
         throw new AppError('requestId 已用于不同的执行请求', { code: 'REQUEST_ID_CONFLICT', statusCode: 409 });
       }
-      return toTaskView(existing);
+      return () => () => toTaskView(existing);
     }
 
     if (executionsDb.hasCancellationTombstone(caller.principalKey, rawInput.requestId)) {
@@ -918,7 +1042,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     }
 
     const caps = await getCapabilities(rawInput.provider);
-    const capability = caps.find((entry) => entry.provider === rawInput.provider);
+    const capability = caps.providers.find((entry) => entry.provider === rawInput.provider);
     if (!capability || !capability.installed || !capability.supportsTaskExecution) {
       throw new AppError(`provider "${rawInput.provider}" 不支持执行或未安装`, { code: 'PROVIDER_UNSUPPORTED', statusCode: 400 });
     }
@@ -930,147 +1054,154 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       throw new AppError('model 不在引擎模型列表中', { code: 'MODEL_UNSUPPORTED', statusCode: 400 });
     }
 
-    // Re-check idempotency and tombstones after async capability query.
-    const concurrent = executionsDb.getTaskByPrincipalRequest(caller.principalKey, rawInput.requestId);
-    if (concurrent) {
-      if (concurrent.request_fingerprint !== fingerprint) {
-        throw new AppError('requestId 已用于不同的执行请求', { code: 'REQUEST_ID_CONFLICT', statusCode: 409 });
+    return () => {
+      if (caller.callerType !== 'external') requireEnabled();
+      const concurrent = executionsDb.getTaskByPrincipalRequest(caller.principalKey, rawInput.requestId);
+      if (concurrent) {
+        if (concurrent.request_fingerprint !== fingerprint) {
+          throw new AppError('requestId 已用于不同的执行请求', { code: 'REQUEST_ID_CONFLICT', statusCode: 409 });
+        }
+        return () => toTaskView(concurrent);
       }
-      return toTaskView(concurrent);
-    }
-    if (executionsDb.hasCancellationTombstone(caller.principalKey, rawInput.requestId)) {
-      throw new AppError('执行请求已取消', { code: 'REQUEST_CANCELLED', statusCode: 409 });
-    }
+      if (executionsDb.hasCancellationTombstone(caller.principalKey, rawInput.requestId)) {
+        throw new AppError('执行请求已取消', { code: 'REQUEST_CANCELLED', statusCode: 409 });
+      }
 
-    if (rawInput.batchId) {
-      executionsDb.ensureBatch({
-        batchId: rawInput.batchId,
-        principalKey: caller.principalKey,
-        coordinatorSessionId: caller.coordinatorSessionId ?? null,
-        expectedCount: rawInput.expectedBatchCount ?? null,
+      let expectedCount: number | null = null;
+      if (rawInput.batchId) {
+        const batch = executionsDb.getBatchById(rawInput.batchId);
+        if (batch && (batch.principal_key !== caller.principalKey || batch.sealed ||
+          (batch.expected_count && rawInput.expectedBatchCount && batch.expected_count !== rawInput.expectedBatchCount))) {
+          throw new AppError('批次冲突或已封存', { code: 'REQUEST_ID_CONFLICT', statusCode: 409 });
+        }
+        expectedCount = executionsDb.ensureBatch({
+          batchId: rawInput.batchId,
+          principalKey: caller.principalKey,
+          coordinatorSessionId: caller.coordinatorSessionId ?? null,
+          expectedCount: rawInput.expectedBatchCount ?? null,
+        }).expected_count;
+      }
+
+      if (executionsDb.getRunByPrincipalRequest(caller.principalKey, rawInput.requestId)) {
+        throw new AppError('请求编号已用于续跑', { code: 'REQUEST_ID_CONFLICT', statusCode: 409 });
+      }
+      const taskId = randomUUID();
+      const runId = randomUUID();
+      const eventsPath = eventsFileForRun(runId);
+      let workerSessionId: string | null = null;
+      if (workspaceMode === 'inplace') {
+        workerSessionId = dependencies.createWorkerSession({
+          external: caller.callerType === 'external',
+          provider: rawInput.provider as LLMProvider,
+          projectPath: registeredPath,
+          prompt: rawInput.prompt,
+          permissionMode,
+        });
+      }
+
+      const now = new Date().toISOString();
+      const { task } = executionsDb.createTaskWithRun({
+        task: {
+          task_id: taskId,
+          principal_key: caller.principalKey,
+          request_id: rawInput.requestId,
+          request_fingerprint: fingerprint,
+          user_id: caller.userId ?? dependencies.defaultUserId(),
+          caller_type: caller.callerType,
+          coordinator_session_id: caller.coordinatorSessionId ?? null,
+          parent_task_id: null,
+          batch_id: rawInput.batchId ?? null,
+          depth: (caller.depth ?? 0) + (caller.callerType === 'session' ? 1 : 0),
+          project_path: registeredPath,
+          workspace_mode: workspaceMode,
+          cwd,
+          worktree_path: null,
+          worktree_branch: workspaceMode === 'worktree' ? (rawInput.branch?.trim() || `exec/${sanitizeBranchSuffix(rawInput.requestId)}`) : null,
+          base_branch: rawInput.baseBranch?.trim() ?? null,
+          base_commit_sha: null,
+          worktree_created: 0,
+          worktree_cleaned_at: null,
+          provider: rawInput.provider,
+          model,
+          effort: rawInput.effort ?? null,
+          permission_mode: permissionMode,
+          worker_session_id: workerSessionId,
+          notify_mode: notifyMode,
+          timeout_sec: rawInput.timeoutSec ?? getExecutionSettings().taskTimeoutSec,
+          state: 'queued',
+          stop_confirmed: 0,
+          current_run_id: runId,
+          last_head_commit_sha: null,
+          summary_json: null,
+          error: null,
+          started_at: null,
+          ended_at: null,
+        },
+        run: {
+          run_id: runId,
+          task_id: taskId,
+          principal_key: caller.principalKey,
+          request_id: rawInput.requestId,
+          request_fingerprint: fingerprint,
+          trigger: 'dispatch',
+          attempt_no: 1,
+          prompt: rawInput.prompt,
+          state: 'queued',
+          stop_confirmed: 0,
+          response_preview: '',
+          events_path: eventsPath,
+          error: null,
+          started_at: now,
+          ended_at: null,
+        },
       });
-    }
 
-    const taskId = randomUUID();
-    const runId = randomUUID();
-    const eventsPath = eventsFileForRun(runId);
-    ensureEventsFile(eventsPath);
+      if (rawInput.batchId && expectedCount &&
+          executionsDb.listTasksByBatch(caller.principalKey, rawInput.batchId).length >= expectedCount) {
+        executionsDb.sealBatch(caller.principalKey, rawInput.batchId);
+      }
+      return () => {
+        notifyChanged(task);
+        const queuePosition = scheduler.enqueue({
+          id: runId,
+          taskId,
+          provider: task.provider,
+          run: () => startWorkerExecution(taskId, runId, rawInput.prompt, {
+            skipWorktreeInit: rawInput.skipWorktreeInit,
+            callerType: caller.callerType,
+            trigger: 'dispatch',
+          }),
+        });
 
-    let workerSessionId: string | null = null;
-    if (options.preallocateSession || workspaceMode === 'inplace') {
-      workerSessionId = dependencies.createWorkerSession({
-        provider: rawInput.provider as LLMProvider,
-        projectPath,
-        prompt: rawInput.prompt,
-        permissionMode,
-      });
-    }
-
-    const now = new Date().toISOString();
-    const { task } = executionsDb.createTaskWithRun({
-      task: {
-        task_id: taskId,
-        principal_key: caller.principalKey,
-        request_id: rawInput.requestId,
-        request_fingerprint: fingerprint,
-        user_id: caller.userId ?? dependencies.defaultUserId(),
-        caller_type: caller.callerType,
-        coordinator_session_id: caller.coordinatorSessionId ?? null,
-        parent_task_id: null,
-        batch_id: rawInput.batchId ?? null,
-        depth: (caller.depth ?? 0) + (caller.callerType === 'session' ? 1 : 0),
-        project_path: projectPath,
-        workspace_mode: workspaceMode,
-        cwd,
-        worktree_path: null,
-        worktree_branch: workspaceMode === 'worktree' ? (rawInput.branch?.trim() || `exec/${sanitizeBranchSuffix(rawInput.requestId)}`) : null,
-        base_branch: rawInput.baseBranch?.trim() ?? null,
-        base_commit_sha: null,
-        worktree_created: 0,
-        worktree_cleaned_at: null,
-        provider: rawInput.provider,
-        model,
-        effort: rawInput.effort ?? null,
-        permission_mode: permissionMode,
-        worker_session_id: workerSessionId,
-        notify_mode: notifyMode,
-        timeout_sec: rawInput.timeoutSec ?? getExecutionSettings().taskTimeoutSec,
-        state: 'queued',
-        stop_confirmed: 0,
-        current_run_id: runId,
-        last_head_commit_sha: null,
-        summary_json: null,
-        error: null,
-        started_at: null,
-        ended_at: null,
-      },
-      run: {
-        run_id: runId,
-        task_id: taskId,
-        principal_key: caller.principalKey,
-        request_id: rawInput.requestId,
-        request_fingerprint: fingerprint,
-        trigger: 'dispatch',
-        attempt_no: 1,
-        prompt: rawInput.prompt,
-        state: 'queued',
-        stop_confirmed: 0,
-        response_preview: '',
-        events_path: eventsPath,
-        error: null,
-        started_at: now,
-        ended_at: null,
-      },
-    });
-
-    notifyChanged(task);
-    const queuePosition = scheduler.enqueue({
-      id: runId,
-      taskId,
-      provider: task.provider,
-      run: () => startWorkerExecution(taskId, runId, rawInput.prompt, {
-        skipWorktreeInit: rawInput.skipWorktreeInit,
-        callerType: caller.callerType,
-        trigger: 'dispatch',
-      }),
-    });
-
-    const latest = executionsDb.getTaskById(taskId) ?? task;
-    return { ...toTaskView(latest), queuePosition };
+        const latest = executionsDb.getTaskById(taskId) ?? task;
+        return { ...toTaskView(latest), queuePosition };
+      };
+    };
   };
 
-  const dispatchBatch = async (input: {
-    batchId: string;
-    tasks: TaskDispatchInput[];
-  }, caller: ExecutionCaller) => {
-    initialize();
-    executionsDb.ensureBatch({
-      batchId: input.batchId,
-      principalKey: caller.principalKey,
-      coordinatorSessionId: caller.coordinatorSessionId ?? null,
-      expectedCount: input.tasks.length,
-    });
-    const dispatched = [];
-    for (const item of input.tasks) {
-      dispatched.push(await dispatchTask({
-        ...item,
-        batchId: input.batchId,
-        expectedBatchCount: input.tasks.length,
-        notifyMode: item.notifyMode ?? 'batch',
-      }, caller));
+  const dispatchTask = async (input: TaskDispatchInput, caller: ExecutionCaller) => {
+    const admit = await prepareDispatch(input, caller);
+    const start = getConnection().transaction(admit)();
+    return start();
+  };
+
+  const dispatchBatch = async (input: { batchId: string; tasks: TaskDispatchInput[] }, caller: ExecutionCaller) => {
+    if (!input.tasks.length || new Set(input.tasks.map(item => item.requestId)).size !== input.tasks.length) {
+      throw new AppError('批次为空或请求重复', { code: 'REQUEST_ID_CONFLICT', statusCode: 409 });
     }
-    const sealed = executionsDb.sealBatch(caller.principalKey, input.batchId);
-    for (const task of dispatched) {
-      const row = executionsDb.getTaskById(task.taskId);
-      if (row && isExecutionTerminalState(row.state)) {
-        maybeEmitBatchCallback(caller.principalKey, input.batchId);
+    const admissions = await Promise.all(input.tasks.map(item => prepareDispatch({
+      ...item, batchId: input.batchId, expectedBatchCount: input.tasks.length,
+      notifyMode: item.notifyMode ?? 'batch',
+    }, caller)));
+    const starts = getConnection().transaction(() => {
+      const result = admissions.map(admit => admit());
+      if (executionsDb.listTasksByBatch(caller.principalKey, input.batchId).length !== input.tasks.length) {
+        throw new AppError('批次成员冲突', { code: 'REQUEST_ID_CONFLICT', statusCode: 409 });
       }
-    }
-    return {
-      batchId: input.batchId,
-      sealed: sealed?.sealed === 1,
-      tasks: dispatched,
-    };
+      executionsDb.sealBatch(caller.principalKey, input.batchId);
+      return result;
+    })();
+    return { batchId: input.batchId, sealed: true, tasks: starts.map(start => start()) };
   };
 
   const sealBatch = (batchId: string, caller: ExecutionCaller) => {
@@ -1109,6 +1240,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         model: input.model ?? null,
         effort: input.effort ?? null,
         permissionMode: input.permissionMode ?? null,
+        timeoutSec: input.timeoutSec ?? null,
       })).digest('hex');
 
       const existingRun = executionsDb.getRunByPrincipalRequest(caller.principalKey, input.requestId);
@@ -1121,9 +1253,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       if (executionsDb.hasCancellationTombstone(caller.principalKey, input.requestId)) {
         throw new AppError('续跑请求已取消', { code: 'REQUEST_CANCELLED', statusCode: 409 });
       }
-      if (recoveryBlocked) {
-        throw new AppError('运行记录恢复异常，核对现场后才能续跑', { code: 'EXECUTION_RECOVERY_BLOCKED', statusCode: 503 });
-      }
+      if (caller.callerType !== 'external') requireEnabled();
 
       assertTaskIdleForMutation(task);
       const session = task.worker_session_id ? dependencies.getSession(task.worker_session_id) : null;
@@ -1134,12 +1264,24 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         throw new AppError('原任务工作树已被清理或不存在', { code: 'TASK_WORKTREE_UNAVAILABLE', statusCode: 409 });
       }
 
-      const permissionMode = caller.callerType === 'session'
-        ? resolveCoordinatorWorkerPermission({
-          requested: input.permissionMode ?? (task.permission_mode as WorkerPermissionMode),
-          coordinatorPermissionMode: caller.coordinatorPermissionMode,
-        })
-        : (input.permissionMode ?? (task.permission_mode as WorkerPermissionMode));
+      await verifyTask(task);
+      const { providers } = await getCapabilities(task.provider);
+      const provider = providers.find(entry => entry.provider === task.provider);
+      if (!provider?.installed || !provider.supportsTaskExecution) {
+        throw new AppError('引擎不可用', { code: 'PROVIDER_UNSUPPORTED', statusCode: 400 });
+      }
+      const model = input.model ?? task.model;
+      if (!model || (provider.models.length && !provider.models.includes(model))) {
+        throw new AppError('模型不可用', { code: 'MODEL_UNSUPPORTED', statusCode: 400 });
+      }
+      if (caller.callerType !== 'external') requireEnabled();
+      if (executionsDb.hasCancellationTombstone(caller.principalKey, input.requestId)) {
+        throw new AppError('续跑请求已取消', { code: 'REQUEST_CANCELLED', statusCode: 409 });
+      }
+      if (executionsDb.getRunByPrincipalRequest(caller.principalKey, input.requestId)) {
+        throw new AppError('续跑请求编号已使用', { code: 'REQUEST_ID_CONFLICT', statusCode: 409 });
+      }
+      const permissionMode = taskPermission(task, input.permissionMode);
 
       const runId = randomUUID();
       const attemptNo = executionsDb.getNextAttemptNo(task.task_id);
@@ -1147,36 +1289,39 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       ensureEventsFile(eventsPath);
       const now = new Date().toISOString();
 
-      const run = executionsDb.insertRun({
-        run_id: runId,
-        task_id: task.task_id,
-        principal_key: caller.principalKey,
-        request_id: input.requestId,
-        request_fingerprint: fingerprint,
-        trigger: 'continue',
-        attempt_no: attemptNo,
-        prompt: input.prompt,
-        state: 'queued',
-        stop_confirmed: 0,
-        response_preview: '',
-        events_path: eventsPath,
-        error: null,
-        started_at: now,
-        ended_at: null,
-      });
+      const { run, updated } = getConnection().transaction(() => {
+        const run = executionsDb.insertRun({
+          run_id: runId,
+          task_id: task.task_id,
+          principal_key: caller.principalKey,
+          request_id: input.requestId,
+          request_fingerprint: fingerprint,
+          trigger: 'continue',
+          attempt_no: attemptNo,
+          prompt: input.prompt,
+          state: 'queued',
+          stop_confirmed: 0,
+          response_preview: '',
+          events_path: eventsPath,
+          error: null,
+          started_at: now,
+          ended_at: null,
+        });
 
-      const updated = executionsDb.updateTask(task.task_id, {
-        state: 'queued',
-        stop_confirmed: 0,
-        current_run_id: runId,
-        model: input.model ?? task.model,
-        effort: input.effort ?? task.effort,
-        permission_mode: permissionMode,
-        timeout_sec: input.timeoutSec ?? task.timeout_sec,
-        error: null,
-        ended_at: null,
-      })!;
+        const updated = executionsDb.updateTask(task.task_id, {
+          state: 'queued',
+          stop_confirmed: 0,
+          current_run_id: runId,
+          model: input.model ?? task.model,
+          effort: input.effort ?? task.effort,
+          permission_mode: permissionMode,
+          timeout_sec: input.timeoutSec ?? task.timeout_sec,
+          error: null,
+          ended_at: null,
+        })!;
 
+        return { run, updated };
+      })();
       notifyChanged(updated);
       scheduler.enqueue({
         id: runId,
@@ -1220,6 +1365,10 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
           statusCode: 409,
         });
       }
+      requireEnabled();
+      await verifyTask(task);
+      const permissionMode = taskPermission(task);
+      sessionsDb.setSessionPermissionMode(workerSessionId, permissionMode);
 
       const runId = randomUUID();
       const attemptNo = executionsDb.getNextAttemptNo(task.task_id);
@@ -1246,6 +1395,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       const updated = executionsDb.updateTask(task.task_id, {
         state: 'running',
         stop_confirmed: 0,
+        permission_mode: permissionMode,
         current_run_id: runId,
         error: null,
         ended_at: null,
@@ -1255,6 +1405,8 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
 
       return {
         taskId: task.task_id,
+        cwd: task.cwd,
+        permissionMode,
         runId,
         workerSessionId,
         settle: async (result) => withTaskLock(task.task_id, async () => {
@@ -1344,11 +1496,18 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       batchId: input.batchId,
       states: input.states,
       limit: input.limit,
+      approvalIds: caller.callerType === 'ui' ? [...approvals.keys()] : undefined,
     });
-    return { tasks: rows.map(toTaskView) };
+    return { tasks: rows.map(row => {
+      const pending = caller.callerType === 'ui' ? approvals.get(row.task_id) : undefined;
+      return {
+        ...toTaskView(row),
+        approval: pending && { id: pending.id, action: pending.action, details: pending.details },
+      };
+    }) };
   };
 
-  const cancelTask = async (input: { taskId?: string; runId?: string; requestId?: string; reason?: string }, caller: ExecutionCaller) => {
+  const cancelTask = async (input: { taskId?: string; runId?: string; requestId?: string; reason?: string; confirmStopped?: boolean }, caller: ExecutionCaller) => {
     initialize();
     const providedCount = [input.taskId, input.runId, input.requestId].filter(Boolean).length;
     if (providedCount !== 1) {
@@ -1427,6 +1586,16 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       && !activeExecutions.has(task.task_id)
       && (!task.worker_session_id || !dependencies.isSessionBusy(task.worker_session_id))) {
       const now = new Date().toISOString();
+      if (!pendingPostCreate && !task.worker_session_id && task.workspace_mode === 'worktree') {
+        if (caller.callerType !== 'ui' || !input.confirmStopped) {
+          throw new AppError('请先核查初始化进程组已退出', { code: 'TASK_STOP_UNCONFIRMED', statusCode: 409 });
+        }
+        if (task.current_run_id) {
+          const log = eventsFileForRun(task.current_run_id);
+          ensureEventsFile(log);
+          appendFileSync(log, JSON.stringify({ kind: 'stop_confirmed', userId: caller.userId, at: now }) + '\n', { flush: true });
+        }
+      }
       const reason = input.reason ?? '停止已在事后确认';
       const updated = getConnection().transaction(() => {
         if (task.current_run_id) {
@@ -1455,12 +1624,14 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     const active = activeExecutions.get(task.task_id);
     if (active && active.runId === task.current_run_id) {
       active.cancelRequested = true;
+      approvals.get(task.task_id)?.decide(false);
       if (active.postCreateHandle) {
-        const result = await active.postCreateHandle.cancel();
+        const handle = active.postCreateHandle;
+        const result = await handle.cancel();
         if (!result.stopped) {
           // The group may still be alive: register the handle so a later
           // post-hoc cancel terminates it before any cleanup can run.
-          unconfirmedPostCreates.set(task.task_id, active.postCreateHandle);
+          unconfirmedPostCreates.set(task.task_id, handle);
           const updated = executionsDb.updateTask(task.task_id, {
             state: 'interrupted',
             stop_confirmed: 0,
@@ -1480,6 +1651,38 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     return toTaskView(latest);
   };
 
+  const authorizeMutation = async (task: ExecutionTaskRow, caller: ExecutionCaller, action: 'merge' | 'cleanup', input: { deleteBranch?: boolean }) => {
+    const verifyMutationPath = async () => {
+      if (action === 'merge') return verifyTask(task);
+      const tree = task.worktree_path!;
+      const [main, ...linked] = await listWorktreePorcelainEntries(task.project_path, runGitCommand);
+      if (realpathSync(tree) !== tree || path.dirname(tree) !== path.join(realpathSync(main.path), '.worktrees') ||
+          !linked.some(entry => entry.path === tree && entry.branch === task.worktree_branch)) throw outside();
+      if (task.caller_type === 'external' && !isWithinRoots(tree, dependencies.externalRoots.map(root => realpathSync(root)))) throw outside();
+    };
+    await verifyMutationPath();
+    const target = await readGitAnchors(task.project_path);
+    const source = await readGitAnchors(task.worktree_path!);
+    if (!source.headCommitSha || !target.headCommitSha) throw outside();
+    if (caller.callerType === 'session') {
+      requireEnabled();
+      const ownerMode = taskPermission(task);
+      if (ownerMode !== 'bypassPermissions' || caller.coordinatorPermissionMode !== 'bypassPermissions') {
+        await requestApproval(task, action, JSON.stringify({ source, target, ...input }));
+        requireEnabled();
+        taskPermission(task);
+        await verifyMutationPath();
+        if ((await readGitAnchors(task.worktree_path!)).headCommitSha !== source.headCommitSha ||
+            (await readGitAnchors(task.project_path)).headCommitSha !== target.headCommitSha) {
+          throw new AppError('审批后提交已变化', { code: 'WORKTREE_HEAD_DRIFT', statusCode: 409 });
+        }
+        assertTaskIdleForMutation(task);
+        return target.headCommitSha;
+      }
+    }
+    return undefined;
+  };
+
   const mergeTask = async (input: {
     taskId: string;
     expectedHeadSha?: string;
@@ -1489,9 +1692,6 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     deleteBranch?: boolean;
   }, caller: ExecutionCaller) => {
     initialize();
-    if (caller.callerType === 'session') {
-      assertCoordinatorCanMutate(caller.coordinatorPermissionMode);
-    }
     const initial = assertTaskOwnership(executionsDb.getTaskById(input.taskId), caller);
     return withTaskLock(initial.task_id, async () => {
       const task = assertTaskOwnership(executionsDb.getTaskById(input.taskId), caller);
@@ -1499,7 +1699,9 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       if (task.workspace_mode !== 'worktree' || !task.worktree_path || task.worktree_cleaned_at) {
         throw new AppError('任务没有可合并的活动工作树', { code: 'TASK_WORKTREE_UNAVAILABLE', statusCode: 409 });
       }
+      const approvedTarget = await authorizeMutation(task, caller, 'merge', input);
       const outcome = await mergeExecutionWorktree({
+        approvedTarget,
         projectPath: task.project_path,
         worktreePath: task.worktree_path,
         expectedBaseBranch: task.base_branch,
@@ -1519,23 +1721,19 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     });
   };
 
-  const cleanupTask = async (input: { taskId: string; deleteBranch?: boolean; force?: boolean }, caller: ExecutionCaller) => {
+  const cleanupTask = async (input: { taskId: string; deleteBranch?: boolean; force?: boolean; confirmDelete?: boolean }, caller: ExecutionCaller) => {
     initialize();
-    if (caller.callerType === 'session') {
-      assertCoordinatorCanMutate(caller.coordinatorPermissionMode);
-    }
     const initial = assertTaskOwnership(executionsDb.getTaskById(input.taskId), caller);
     return withTaskLock(initial.task_id, async () => {
       const task = assertTaskOwnership(executionsDb.getTaskById(input.taskId), caller);
-      if (!input.force) {
-        assertTaskIdleForMutation(task);
-      } else if (!isExecutionTerminalState(task.state)) {
-        throw new AppError('非终态任务不能强制清理工作树', { code: 'TASK_ACTIVE_WORK', statusCode: 409 });
-      } else if (task.worker_session_id && dependencies.isSessionBusy(task.worker_session_id)) {
-        throw new AppError('Worker 会话仍有在途回合或后台工作', { code: 'TASK_ACTIVE_WORK', statusCode: 409 });
-      }
+      if (input.force && caller.callerType !== 'ui') throw new AppError('仅用户可强制清理', { code: 'TASK_FORBIDDEN', statusCode: 403 });
+      assertTaskIdleForMutation(task);
       if (!task.worktree_path || task.worktree_cleaned_at || !task.worktree_branch) {
         throw new AppError('任务没有关联的工作树', { code: 'TASK_WORKTREE_UNAVAILABLE', statusCode: 409 });
+      }
+      await authorizeMutation(task, caller, 'cleanup', input);
+      if (input.deleteBranch && !(caller.callerType === 'ui' && input.confirmDelete)) {
+        await runGitCommand(['merge-base', '--is-ancestor', task.worktree_branch, 'HEAD'], task.project_path);
       }
       const removed = await cleanupExecutionWorktree({
         expectedBranch: task.worktree_branch,
@@ -1553,43 +1751,6 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         cleanedAt,
       };
     });
-  };
-
-  // ---------------- Legacy 5-tool projection ----------------
-  const toLegacyRecord = (task: TaskView, run?: RunView | null) => ({
-    version: 1 as const,
-    runId: run?.runId ?? task.currentRunId ?? task.taskId,
-    sessionId: task.workerSessionId ?? task.taskId,
-    requestId: run?.requestId ?? task.requestId,
-    fingerprint: '',
-    provider: task.provider,
-    model: task.model,
-    cwd: task.cwd,
-    state: projectLegacyState(run?.state ?? task.state),
-    stopConfirmed: run ? run.stopConfirmed : task.stopConfirmed,
-    response: executionsDb.getRunById(run?.runId ?? task.currentRunId ?? task.taskId)?.response_preview
-      ?? run?.responsePreview ?? task.summary?.responseExcerpt ?? '',
-    ...((run?.error ?? task.error) ? { error: run?.error ?? task.error } : {}),
-    startedAt: run?.startedAt ?? task.startedAt ?? task.createdAt,
-    ...((run?.endedAt ?? task.endedAt) ? { endedAt: run?.endedAt ?? task.endedAt } : {}),
-  });
-
-  // v1 hashed the validated arguments in schema order, including the canonical cwd.
-  const replayLegacyRequest = (raw: {
-    requestId: string; provider: string; model: string; cwd: string; prompt: string;
-    permissionMode?: string; sessionId?: string;
-  }, caller: ExecutionCaller) => {
-    initialize();
-    const run = executionsDb.getRunByPrincipalRequest(caller.principalKey, raw.requestId);
-    if (!run) return null;
-    const fingerprint = createHash('sha256').update(JSON.stringify({
-      requestId: raw.requestId, provider: raw.provider, model: raw.model,
-      cwd: canonicalizeProjectPath(raw.cwd, caller), prompt: raw.prompt,
-      permissionMode: raw.permissionMode ?? 'default', sessionId: raw.sessionId,
-    })).digest('hex');
-    if (run.request_fingerprint !== fingerprint) return null;
-    const task = assertTaskOwnership(executionsDb.getTaskById(run.task_id), caller);
-    return toLegacyRecord(toTaskView(task), toRunView(run));
   };
 
   const listCallbacks = (filters: { status?: ExecutionCallbackRow['status']; coordinatorSessionId?: string; userId?: number; limit?: number }) => {
@@ -1646,70 +1807,10 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     listCallbacks,
     retryCallback,
     dismissCallback,
-    toLegacyRecord,
-    async legacyStart(raw: {
-      requestId: string;
-      provider: string;
-      model: string;
-      cwd: string;
-      prompt: string;
-      permissionMode?: 'default' | 'bypassPermissions';
-    }, caller: ExecutionCaller) {
-      const replay = replayLegacyRequest(raw, caller);
-      if (replay) return replay;
-      const task = await dispatchTask({
-        ...raw,
-        workspaceMode: 'inplace',
-        notifyMode: 'none',
-      }, caller, { preallocateSession: true });
-      return toLegacyRecord(task);
-    },
-    async legacyContinue(raw: {
-      sessionId: string;
-      requestId: string;
-      provider: string;
-      model: string;
-      cwd: string;
-      prompt: string;
-      permissionMode?: 'default' | 'bypassPermissions';
-    }, caller: ExecutionCaller) {
-      const replay = replayLegacyRequest(raw, caller);
-      if (replay) return replay;
-      const task = executionsDb.getTaskByWorkerSessionId(raw.sessionId);
-      if (!task || task.principal_key !== caller.principalKey) {
-        throw new AppError('原会话不存在或不属于该主体', { code: 'TASK_NOT_FOUND', statusCode: 404 });
-      }
-      const canonicalCwd = canonicalizeProjectPath(raw.cwd, caller);
-      if (task.provider !== raw.provider || task.cwd !== canonicalCwd) {
-        throw new AppError('原会话不存在或不属于该引擎和目录', { code: 'TASK_MISMATCH', statusCode: 409 });
-      }
-      const { task: updated, run } = await continueTask({
-        taskId: task.task_id,
-        requestId: raw.requestId,
-        prompt: raw.prompt,
-        model: raw.model,
-        permissionMode: raw.permissionMode,
-      }, caller);
-      return toLegacyRecord(updated, run);
-    },
-    legacyGet(raw: { runId: string; cursor?: number }, caller: ExecutionCaller) {
-      const result = getTask({ runId: raw.runId, cursor: raw.cursor ?? 0, includeEvents: true }, caller);
-      const run = result.runs.find((item) => item.runId === raw.runId) ?? null;
-      return {
-        ...toLegacyRecord(result, run),
-        events: result.events,
-        cursor: result.cursor,
-        hasMore: result.hasMore,
-      };
-    },
-    async legacyCancel(raw: { runId?: string; requestId?: string }, caller: ExecutionCaller) {
-      const res = await cancelTask(raw, caller);
-      if ('taskId' in res) {
-        return toLegacyRecord(res);
-      }
-      return res;
-    },
+    decideApproval,
+    drain: () => scheduler.drain(),
     async shutdown() {
+      for (const pending of approvals.values()) pending.decide(false);
       const running = [...activeExecutions.values()];
       await Promise.allSettled(running.map(async (active) => {
         active.cancelRequested = true;

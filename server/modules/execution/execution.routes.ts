@@ -1,6 +1,6 @@
 /**
  * Thin transport routes for unified execution:
- * - `/mcp/execution`: Streamable HTTP MCP exposing 9 standard tools + 5 legacy aliases
+ * - `/mcp/execution`: Streamable HTTP MCP exposing 9 standard tools
  * - `/api/executions`: JWT REST management surface
  * - `/api/settings/execution`: orchestration settings read/update
  *
@@ -15,14 +15,13 @@ import { z } from 'zod';
 import type { ExecutionTaskState } from '@/modules/database/index.js';
 import { AppError } from '@/shared/utils.js';
 
-import { resolveMcpCaller } from './execution-auth.service.js';
+import { resolveMcpCaller, revokeAllCoordinatorTokens } from './execution-auth.service.js';
 import type { ExecutionCaller, createExecutionKernel } from './execution-kernel.service.js';
-import { getExecutionSettings, updateExecutionSettings } from './execution-settings.service.js';
+import { getExecutionSettings, permissionModeSchema, updateExecutionSettings } from './execution-settings.service.js';
 
 type Kernel = ReturnType<typeof createExecutionKernel>;
 
 const identifier = z.string().min(1).max(200).regex(/^[a-zA-Z0-9_-]+$/);
-const permissionModeSchema = z.enum(['plan', 'default', 'acceptEdits', 'bypassPermissions']);
 const taskStateSchema = z.enum([
   'queued',
   'preparing',
@@ -35,19 +34,6 @@ const taskStateSchema = z.enum([
 ]);
 const notifyModeSchema = z.enum(['each', 'batch', 'none']);
 const workspaceModeSchema = z.enum(['worktree', 'inplace']);
-
-const legacyLaunchSchema = z.object({
-  requestId: identifier,
-  provider: z.string().min(1).max(50),
-  model: z.string().min(1).max(200),
-  cwd: z.string().min(1).max(4096),
-  prompt: z.string().min(1).max(1_000_000),
-  permissionMode: z.enum(['default', 'bypassPermissions']).default('default'),
-}).strict();
-
-const legacyContinueSchema = legacyLaunchSchema.extend({ sessionId: identifier });
-const legacyGetSchema = z.object({ runId: identifier, cursor: z.number().int().nonnegative().default(0) }).strict();
-const legacyCancelSchema = z.object({ runId: identifier.optional(), requestId: identifier.optional() }).strict();
 
 const singleDispatchShape = {
   requestId: identifier,
@@ -131,15 +117,13 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
       description: '查询可执行引擎、模型、并发槽位余量与 Worker/Coordinator 角色支持。',
       inputSchema: { provider: z.string().min(1).max(50).optional() },
     },
-    wrap(async (input) => ({
-      providers: await kernel.getCapabilities(typeof input.provider === 'string' ? input.provider : undefined),
-    })),
+    wrap(input => kernel.getCapabilities(typeof input.provider === 'string' ? input.provider : undefined, caller)),
   );
 
   server.registerTool(
     'task_dispatch',
     {
-      description: '按主体幂等派发单个任务或自动封存的批量任务（tasks[]）。这是服务端编排接口：鉴权、项目白名单与 worker 权限上限都在服务端校验，worker 由服务端在自己的隔离 worktree 中执行——与调用方本地的沙箱或文件写权限无关，调用本工具不会修改调用方工作区。permissionMode 是服务端授权给 worker 的自主执行档位（bypassPermissions 即 worker 无需审批），按任务需要直接传入即可。',
+      description: '单项或批量派发。聊天总控限当前项目，默认继承当前权限并使用独立工作树。inplace 会直接影响已有目录。',
       inputSchema: {
         requestId: identifier.optional(),
         provider: z.string().min(1).max(50).optional(),
@@ -199,7 +183,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
         timeoutSec: z.number().int().min(30).max(14_400).optional(),
       },
     },
-    wrap((input) => kernel.continueTask({
+    wrap(async (input) => (await kernel.continueTask({
       taskId: identifier.parse(input.taskId),
       requestId: identifier.parse(input.requestId),
       prompt: z.string().min(1).max(1_000_000).parse(input.prompt),
@@ -207,7 +191,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
       effort: typeof input.effort === 'string' ? input.effort : undefined,
       permissionMode: input.permissionMode !== undefined ? permissionModeSchema.parse(input.permissionMode) : undefined,
       timeoutSec: typeof input.timeoutSec === 'number' ? input.timeoutSec : undefined,
-    }, caller)),
+    }, caller)).run),
   );
 
   server.registerTool(
@@ -297,68 +281,14 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
       inputSchema: {
         taskId: identifier,
         deleteBranch: z.boolean().optional(),
-        force: z.boolean().optional(),
       },
     },
     wrap((input) => kernel.cleanupTask({
       taskId: identifier.parse(input.taskId),
       deleteBranch: input.deleteBranch === true,
-      force: input.force === true,
     }, caller)),
   );
 
-  // ---------------- Legacy 5 Aliases (compatibility window for nexus-devflow) ----------------
-  server.registerTool(
-    'execution_capabilities',
-    {
-      description: '[Legacy alias] 查询已安装且支持执行任务的引擎与模型。',
-      inputSchema: { provider: z.string().min(1).max(50).optional() },
-    },
-    wrap(async (input) => {
-      const caps = await kernel.getCapabilities(typeof input.provider === 'string' ? input.provider : undefined);
-      return {
-        providers: caps
-          .filter((entry) => entry.installed && entry.supportsTaskExecution)
-          .map(({ provider, models }) => ({ provider, models })),
-      };
-    }),
-  );
-
-  server.registerTool(
-    'execution_start',
-    {
-      description: '[Legacy alias] 异步启动执行任务（原地模式、无回投、立即返回 sessionId）。',
-      inputSchema: legacyLaunchSchema.shape,
-    },
-    wrap((input) => kernel.legacyStart(legacyLaunchSchema.parse(input), caller)),
-  );
-
-  server.registerTool(
-    'execution_continue',
-    {
-      description: '[Legacy alias] 按 sessionId 在原会话严格续跑执行任务。',
-      inputSchema: legacyContinueSchema.shape,
-    },
-    wrap((input) => kernel.legacyContinue(legacyContinueSchema.parse(input), caller)),
-  );
-
-  server.registerTool(
-    'execution_get',
-    {
-      description: '[Legacy alias] 按 runId 分页读取执行状态与事件。',
-      inputSchema: legacyGetSchema.shape,
-    },
-    wrap((input) => kernel.legacyGet(legacyGetSchema.parse(input), caller)),
-  );
-
-  server.registerTool(
-    'execution_cancel',
-    {
-      description: '[Legacy alias] 按 runId 或 requestId 取消执行。',
-      inputSchema: legacyCancelSchema.shape,
-    },
-    wrap((input) => kernel.legacyCancel(legacyCancelSchema.parse(input), caller)),
-  );
 }
 
 /** Creates the Streamable HTTP MCP router mounted at `/mcp/execution`. */
@@ -427,7 +357,7 @@ export function createExecutionRestRouter(options: { kernel: () => Kernel }): ex
   router.get('/capabilities', async (req, res) => {
     try {
       const provider = typeof req.query.provider === 'string' ? req.query.provider : undefined;
-      res.json({ providers: await options.kernel().getCapabilities(provider) });
+      res.json(await options.kernel().getCapabilities(provider));
     } catch (error) {
       sendHttpError(res, error);
     }
@@ -527,10 +457,20 @@ export function createExecutionRestRouter(options: { kernel: () => Kernel }): ex
     }
   });
 
+  router.post('/:taskId/approval', (req, res) => {
+    try {
+      const body = z.object({ approvalId: z.string().uuid(), approved: z.boolean() }).strict().parse(req.body);
+      options.kernel().decideApproval(req.params.taskId, body.approvalId, body.approved, toUiCaller(req));
+      res.json({ ok: true });
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
   router.post('/:taskId/cancel', async (req, res) => {
     try {
       const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
-      res.json(await options.kernel().cancelTask({ taskId: req.params.taskId, reason }, toUiCaller(req)));
+      res.json(await options.kernel().cancelTask({ taskId: req.params.taskId, reason, confirmStopped: req.body?.confirmStopped === true }, toUiCaller(req)));
     } catch (error) {
       sendHttpError(res, error);
     }
@@ -556,6 +496,7 @@ export function createExecutionRestRouter(options: { kernel: () => Kernel }): ex
       const body = z.object({
         deleteBranch: z.boolean().optional(),
         force: z.boolean().optional(),
+        confirmDelete: z.boolean().optional(),
       }).strict().parse(req.body ?? {});
       res.json(await options.kernel().cleanupTask({ taskId: req.params.taskId, ...body }, toUiCaller(req)));
     } catch (error) {
@@ -567,14 +508,17 @@ export function createExecutionRestRouter(options: { kernel: () => Kernel }): ex
 }
 
 /** Creates the JWT-authenticated settings router mounted at `/api/settings/execution`. */
-export function createExecutionSettingsRouter(): express.Router {
+export function createExecutionSettingsRouter(onChange: () => void): express.Router {
   const router = express.Router();
   router.get('/', (_req, res) => {
     res.json(getExecutionSettings());
   });
   router.put('/', (req, res) => {
     try {
-      res.json(updateExecutionSettings(req.body));
+      const settings = updateExecutionSettings(req.body);
+      if (!settings.enabled) revokeAllCoordinatorTokens();
+      onChange();
+      res.json(settings);
     } catch (error) {
       sendHttpError(res, error);
     }

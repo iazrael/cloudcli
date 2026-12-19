@@ -52,33 +52,24 @@ export type WorktreePostCreateHandle = {
 };
 
 /** Reads optional `postCreate` commands from `nexus.config.json` or `.cloudcli/worktree.json`. */
-export function readWorktreePostCreateCommands(repoRoot: string): string[] {
+export function readWorktreePostCreateCommands(repoRoot: string): (string | string[])[] {
   const candidates = [
     path.join(repoRoot, '.cloudcli', 'worktree.json'),
     path.join(repoRoot, 'nexus.config.json'),
   ];
   for (const filePath of candidates) {
     if (!existsSync(filePath)) continue;
-    try {
-      const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, unknown>;
-      const direct = parsed.postCreate;
-      if (Array.isArray(direct)) {
-        return direct.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, unknown>;
+    const config = parsed.postCreate ?? (parsed.worktree as Record<string, unknown> | undefined)?.postCreate;
+    if (config == null) continue;
+    const commands = Array.isArray(config) ? config : [config];
+    return commands.map(command => {
+      if (typeof command === 'string' && command.trim()) return command;
+      if (Array.isArray(command) && command.every(arg => typeof arg === 'string') && command[0]?.trim()) {
+        return command as string[];
       }
-      if (typeof direct === 'string' && direct.trim().length > 0) {
-        return [direct.trim()];
-      }
-      const worktreeBlock = parsed.worktree as Record<string, unknown> | undefined;
-      const nested = worktreeBlock?.postCreate;
-      if (Array.isArray(nested)) {
-        return nested.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
-      }
-      if (typeof nested === 'string' && nested.trim().length > 0) {
-        return [nested.trim()];
-      }
-    } catch (error) {
-      console.warn(`[ExecutionWorktree] Failed to read ${filePath}`, error);
-    }
+      throw new AppError('Invalid postCreate command', { code: 'INVALID_POST_CREATE', statusCode: 400 });
+    });
   }
   return [];
 }
@@ -107,7 +98,7 @@ async function waitForGroupExit(pid: number, timeoutMs: number): Promise<boolean
  * cancellation can terminate the entire tree and verify exit before rollback.
  */
 export function spawnPostCreateProcessGroup(
-  command: string,
+  command: string | string[],
   cwd: string,
   options: { timeoutMs?: number; sigtermWaitMs?: number; sigkillWaitMs?: number } = {},
 ): WorktreePostCreateHandle {
@@ -152,7 +143,11 @@ export function spawnPostCreateProcessGroup(
 
   const done = new Promise<{ ok: boolean; stopped: boolean; error?: string; outputTail?: string }>((resolve) => {
     try {
-      child = spawn('/bin/sh', ['-c', command], {
+      const [program, ...args] = Array.isArray(command) ? command : ['/bin/sh', '-c', command];
+      const env = { ...process.env };
+      delete env.CLOUDCLI_EXECUTION_TOKEN;
+      child = spawn(program, args, {
+        env,
         cwd,
         detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -373,6 +368,7 @@ export async function mergeExecutionWorktree(input: {
   baseCommitSha: string | null;
   expectedSourceBranch: string | null;
   expectedHeadSha?: string | null;
+  approvedTarget?: string;
   squash?: boolean;
   message?: string | null;
   removeAfterMerge?: boolean;
@@ -384,6 +380,9 @@ export async function mergeExecutionWorktree(input: {
       throw new AppError('缺少合并锚点', { code: 'WORKTREE_MISSING_ANCHOR', statusCode: 409 });
     }
     const mainAnchors = await readGitAnchors(repositoryRoot);
+    if (input.approvedTarget && mainAnchors.headCommitSha !== input.approvedTarget) {
+      throw new AppError('审批后目标提交已变化', { code: 'WORKTREE_HEAD_DRIFT', statusCode: 409 });
+    }
     if (input.expectedBaseBranch && mainAnchors.branch !== input.expectedBaseBranch) {
       throw new AppError(
         `Main worktree is currently on "${mainAnchors.branch ?? 'detached HEAD'}", expected "${input.expectedBaseBranch}".`,
