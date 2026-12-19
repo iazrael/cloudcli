@@ -135,6 +135,7 @@ setCoordinatorMcpResolver(({ sessionId, userId, projectPath }) => {
         name: 'cloudcli-execution',
         url: `http://127.0.0.1:${port}/mcp/execution`,
         bearerToken: issued.token,
+        generation: issued.generation,
     };
 });
 

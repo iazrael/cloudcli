@@ -136,6 +136,7 @@ type AcpAcquireOptions = {
   resumeProviderSessionId?: string | null;
   /** Spawns with `--dangerously-skip-permissions` (bypass modes). */
   skipPermissions?: boolean;
+  coordinatorGeneration?: number;
   /** Optional per-session transport-level HTTP MCP servers (model-invisible). */
   mcpServers?: Array<{
     name: string;
@@ -166,6 +167,7 @@ type ManagedSession = {
   client: AntigravityAcpClient;
   cwd: string;
   skipPermissions: boolean;
+  coordinatorGeneration?: number;
   handle?: AcpSessionHandle;
   busy: boolean;
   backgroundCommands: Set<string>;
@@ -202,7 +204,8 @@ export class AntigravityAcpSessionManager {
     const skipPermissions = options.skipPermissions === true;
     const resumeId = existing?.handle?.sessionId ?? options.resumeProviderSessionId;
     if (existing && !existing.client.isClosed()) {
-      const matching = existing.cwd === options.cwd && existing.skipPermissions === skipPermissions;
+      const matching = existing.cwd === options.cwd && existing.skipPermissions === skipPermissions
+        && existing.coordinatorGeneration === options.coordinatorGeneration;
       if (this.events.hasPendingCards?.(appSessionId)) {
         throw new Error('Antigravity is waiting for a pending card. Answer it before sending another message.');
       }
@@ -241,7 +244,7 @@ export class AntigravityAcpSessionManager {
         env: buildAntigravitySubprocessEnv(),
         onDiagnostic: (line) => console.debug(`[AntigravityAcp] ${line}`),
       });
-      const session: ManagedSession = { client, cwd: options.cwd, skipPermissions, busy: true, backgroundCommands: new Set(), lastUsedAt: Date.now() };
+      const session: ManagedSession = { client, cwd: options.cwd, skipPermissions, coordinatorGeneration: options.coordinatorGeneration, busy: true, backgroundCommands: new Set(), lastUsedAt: Date.now() };
       this.sessions.set(appSessionId, session);
       void client.whenExit().then((info) => {
         if (this.sessions.get(appSessionId) !== session) return;

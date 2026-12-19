@@ -153,6 +153,7 @@ type ResidentSession = {
   appSessionId: string;
   /** The trusted user the conversation belongs to. */
   userId: string | null;
+  coordinatorGeneration?: number;
   generation: number;
   /** A one-shot process is never reused or reclaimed before its owning turn releases it. */
   lifetime: 'session' | 'turn';
@@ -258,6 +259,7 @@ export type CodexResidentSessionOptions = {
    * session id.
    */
   userId?: string | null;
+  coordinatorGeneration?: number;
   /** The native thread to continue, or null to start a new one. */
   nativeThreadId: string | null;
   /** The working directory the rounds run in. */
@@ -990,7 +992,7 @@ export async function acquireCodexResidentSession(
       const threadChanged = Boolean(options.nativeThreadId)
         && settled.threadId !== options.nativeThreadId;
       const userChanged = Boolean(options.userId) && settled.userId !== options.userId;
-      if (!threadChanged && !userChanged) {
+      if (!threadChanged && !userChanged && settled.coordinatorGeneration === options.coordinatorGeneration) {
         if (options.reserveForRound) settled.reservedForRound = true;
         settled.lastUsedAt = Date.now();
         if (settled.idleTimer) {
@@ -1006,9 +1008,9 @@ export async function acquireCodexResidentSession(
         };
       }
       console.log(
-        `[Codex] The conversation of ${options.appSessionId} moved to another thread or user; the resident process is replaced.`,
+        `[Codex] The conversation of ${options.appSessionId} changed thread, user or coordinator credentials; the resident process is replaced.`,
       );
-      disposeResidentSession(settled, 'the thread or the user changed');
+      disposeResidentSession(settled, 'thread, user or coordinator credentials changed');
     }
   }
 
@@ -1033,6 +1035,7 @@ export async function acquireCodexResidentSession(
   const session: ResidentSession = {
     appSessionId: options.appSessionId,
     userId: options.userId ?? null,
+    coordinatorGeneration: options.coordinatorGeneration,
     generation: ++nextProcessGeneration,
     lifetime: options.lifetime ?? 'session',
     reservedForRound: options.reserveForRound ?? false,

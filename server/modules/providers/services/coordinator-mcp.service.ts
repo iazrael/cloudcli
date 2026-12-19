@@ -11,6 +11,8 @@ export type CoordinatorMcpInjection = {
   name: 'cloudcli-execution';
   url: string;
   bearerToken: string;
+  /** Non-secret process reuse key for rotating credentials. */
+  generation: number;
 };
 
 export type CoordinatorMcpResolver = (input: {

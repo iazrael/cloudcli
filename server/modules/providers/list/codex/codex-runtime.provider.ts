@@ -1671,6 +1671,7 @@ async function queryCodex(
         lifetime: toolOutputParam ? 'turn' : 'session',
         reserveForRound: true,
         userId: normalizedUserId,
+        coordinatorGeneration: coordMcp?.generation,
         nativeThreadId: providerSessionId,
         workingDirectory,
         env: (generation) => createResidentTaskMcpOptions(generation),
@@ -1685,6 +1686,7 @@ async function queryCodex(
               'shell_environment_policy.exclude': [...new Set([
                 ...excludes,
                 TASK_BRIDGE_ENV,
+                ...(coordMcp ? [EXECUTION_SESSION_TOKEN_ENV] : []),
               ])],
             } : {}),
           };

@@ -1649,6 +1649,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         projectPath: options.projectPath ?? cwd,
       });
       const handle = await manager.acquire(sessionKey, {
+        coordinatorGeneration: coordMcp?.generation,
         cwd,
         resumeProviderSessionId: providerSessionId,
         skipPermissions: permissionMode === 'bypassPermissions',

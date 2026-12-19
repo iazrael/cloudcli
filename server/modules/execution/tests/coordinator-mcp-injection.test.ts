@@ -68,7 +68,7 @@ test('stage 3 e2e: coordinator dispatches ZCode + Codex batch, receives coalesce
       if (!sessionId || !projectPath) return null;
       if (executionsDb.getTaskByWorkerSessionId(sessionId)) return null;
       const issued = issueCoordinatorToken({ userId, coordinatorSessionId: sessionId, projectPath, depth: 0 });
-      return issued ? { name: 'cloudcli-execution', url: 'http://127.0.0.1:3021/mcp/execution', bearerToken: issued.token } : null;
+      return issued ? { name: 'cloudcli-execution', url: 'http://127.0.0.1:3021/mcp/execution', bearerToken: issued.token, generation: issued.generation } : null;
     });
 
     const injected = resolveCoordinatorMcp({ sessionId: coordId, userId, projectPath: repoDir });

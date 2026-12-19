@@ -211,6 +211,17 @@ test('a later round of the same app session reuses the process and the thread', 
     assert.equal(second.generation, first.generation);
     assert.equal(server.calls.filter((call) => call.method === 'thread/start').length, 1);
     assert.equal(server.calls.filter((call) => call.method === 'thread/resume').length, 0);
+    const rotated = await acquireCodexResidentSession({
+      appSessionId: 'app-2',
+      nativeThreadId: first.threadId,
+      coordinatorGeneration: 2,
+      workingDirectory: '/tmp',
+      approvalPolicy: 'never',
+      sandbox: 'workspace-write',
+      sandboxPolicy: { type: 'workspaceWrite', networkAccess: false },
+    });
+
+    assert.notEqual(rotated.generation, first.generation);
   } finally {
     closeCodexResidentSessions();
   }
