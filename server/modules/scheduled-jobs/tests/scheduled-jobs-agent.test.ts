@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -19,6 +20,7 @@ import {
 import { scheduledJobsSettingsService } from '@/modules/scheduled-jobs/services/scheduled-jobs-settings.service.js';
 import { scheduledJobsService } from '@/modules/scheduled-jobs/services/scheduled-jobs.service.js';
 import { chatRunRegistry, connectedClients } from '@/modules/websocket/index.js';
+import { resolveStableNodeExecPath } from '@/shared/utils.js';
 
 const SESSION_ID = 'agent-caller-session';
 const SECOND_SESSION_ID = 'agent-other-session';
@@ -122,6 +124,34 @@ test('enabling registers the managed MCP with per-provider context; disabling re
     } finally {
       addMock.mock.restore();
       removeMock.mock.restore();
+    }
+  });
+});
+
+test('registerAgentMcp uses the stable Node executable path when the compiled MCP script exists', async () => {
+  await withIsolatedDatabase(async () => {
+    const addCalls: Array<{ command?: string; args?: string[] }> = [];
+    const originalExistsSync = fs.existsSync;
+    const existsMock = mock.method(fs, 'existsSync', (target: fs.PathLike) => {
+      if (String(target).endsWith(`${path.sep}scheduled-jobs-mcp.js`)) {
+        return true;
+      }
+      return originalExistsSync(target);
+    });
+    const addMock = mock.method(providerMcpService, 'addMcpServerToAllProviders', async (input: never) => {
+      addCalls.push(input);
+      return [];
+    });
+
+    try {
+      const registration = await scheduledJobsSettingsService.registerAgentMcp();
+      assert.equal(registration.command, resolveStableNodeExecPath());
+      assert.equal(addCalls.length, 1);
+      assert.equal(addCalls[0].command, resolveStableNodeExecPath());
+      assert.ok(addCalls[0].args?.[0]?.endsWith(`${path.sep}scheduled-jobs-mcp.js`));
+    } finally {
+      existsMock.mock.restore();
+      addMock.mock.restore();
     }
   });
 });

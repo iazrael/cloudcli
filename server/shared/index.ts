@@ -6,6 +6,7 @@ export {
   isClaudeConversationRecord,
   resolveCodexExecutionPolicy,
   resolveModelEffort,
+  resolveStableNodeExecPath,
   readCompactCommand,
   getCodexHome,
   AppError,
