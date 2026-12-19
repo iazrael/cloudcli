@@ -24,6 +24,7 @@ import path from 'node:path';
 
 import {
   executionsDb,
+  getConnection,
   isExecutionTerminalState,
   type ExecutionCallbackRow,
   type ExecutionCallerType,
@@ -383,45 +384,49 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     if (!batchId) return;
     const batch = executionsDb.getBatchById(batchId);
     if (!batch || batch.principal_key !== principalKey || batch.callback_emitted === 1) return;
-    if (!batch.coordinator_session_id) return;
+    const coordinatorId = batch.coordinator_session_id;
+    if (!coordinatorId) return;
     const tasks = executionsDb.listTasksByBatch(principalKey, batchId);
     if (tasks.length === 0) return;
     const isSealed = batch.sealed === 1;
     const reachedExpected = batch.expected_count !== null && tasks.length >= batch.expected_count;
     if (!isSealed && !reachedExpected) return;
     if (!tasks.every((task) => isExecutionTerminalState(task.state))) return;
-    if (!executionsDb.markBatchCallbackEmitted(batchId)) return;
+    const emitted = getConnection().transaction(() => {
+      if (!executionsDb.markBatchCallbackEmitted(batchId)) return;
 
-    executionsDb.insertCallback({
-      callback_id: randomUUID(),
-      task_id: null,
-      run_id: null,
-      batch_id: batchId,
-      coordinator_session_id: batch.coordinator_session_id,
-      payload_json: JSON.stringify({
-        type: 'batch_completed',
-        batchId,
-        totalTasks: tasks.length,
-        tasks: tasks.map((task) => ({
-          taskId: task.task_id,
-          provider: task.provider,
-          branch: task.worktree_branch,
-          state: task.state,
-          stopConfirmed: task.stop_confirmed === 1,
-          headCommitSha: task.last_head_commit_sha,
-          summary: parseSummary(task.summary_json),
-          error: task.error,
-        })),
-      }),
-      status: 'pending',
-      attempts: 0,
-      lease_owner: null,
-      lease_expires_at_ms: null,
-      coalesced_into_id: null,
-      host_run_id: null,
-      last_error: null,
-    });
-    dependencies.onCallbackEnqueued?.(batch.coordinator_session_id);
+      executionsDb.insertCallback({
+        callback_id: randomUUID(),
+        task_id: null,
+        run_id: null,
+        batch_id: batchId,
+        coordinator_session_id: coordinatorId,
+        payload_json: JSON.stringify({
+          type: 'batch_completed',
+          batchId,
+          totalTasks: tasks.length,
+          tasks: tasks.map((task) => ({
+            taskId: task.task_id,
+            provider: task.provider,
+            branch: task.worktree_branch,
+            state: task.state,
+            stopConfirmed: task.stop_confirmed === 1,
+            headCommitSha: task.last_head_commit_sha,
+            summary: parseSummary(task.summary_json),
+            error: task.error,
+          })),
+        }),
+        status: 'pending',
+        attempts: 0,
+        lease_owner: null,
+        lease_expires_at_ms: null,
+        coalesced_into_id: null,
+        host_run_id: null,
+        last_error: null,
+      });
+      return true;
+    })();
+    if (emitted) queueMicrotask(() => dependencies.onCallbackEnqueued?.(coordinatorId));
   };
 
   const maybeEmitTaskCallback = (task: ExecutionTaskRow, runId: string | null) => {
@@ -457,7 +462,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       host_run_id: null,
       last_error: null,
     });
-    dependencies.onCallbackEnqueued?.(task.coordinator_session_id);
+    queueMicrotask(() => dependencies.onCallbackEnqueued?.(task.coordinator_session_id!));
   };
 
   /** Runs one-shot legacy migration + restart crash recovery before accepting traffic. */
@@ -472,7 +477,13 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     if (migration.recoveryBlocked) {
       recoveryBlocked = true;
     }
-    const recovery = executionsDb.recoverAfterRestart(() => randomUUID());
+    const recovery = getConnection().transaction(() => {
+      const result = executionsDb.recoverAfterRestart(() => randomUUID());
+      for (const batch of executionsDb.listUnsentBatches()) {
+        maybeEmitBatchCallback(batch.principal_key, batch.batch_id);
+      }
+      return result;
+    })();
     if (
       migration.migratedRuns > 0
       || migration.migratedTombstones > 0
@@ -598,25 +609,26 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         responseExcerpt: active.responseText.slice(-RESPONSE_EXCERPT_LIMIT),
       };
       const now = new Date().toISOString();
-      executionsDb.updateRun(runId, {
-        state: result.state,
-        stop_confirmed: result.stopConfirmed ? 1 : 0,
-        response_preview: active.responseText.slice(-RESPONSE_EXCERPT_LIMIT),
-        error: result.error ?? null,
-        ended_at: now,
-      });
-      const updated = executionsDb.updateTask(taskId, {
-        state: result.state,
-        stop_confirmed: result.stopConfirmed ? 1 : 0,
-        last_head_commit_sha: gitSummary.headCommitSha ?? task.last_head_commit_sha,
-        summary_json: JSON.stringify(summary),
-        error: result.error ?? null,
-        ended_at: now,
-      });
-      if (updated) {
-        notifyChanged(updated);
-        maybeEmitTaskCallback(updated, runId);
-      }
+      const updated = getConnection().transaction(() => {
+        executionsDb.updateRun(runId, {
+          state: result.state,
+          stop_confirmed: result.stopConfirmed ? 1 : 0,
+          response_preview: active.responseText.slice(-RESPONSE_EXCERPT_LIMIT),
+          error: result.error ?? null,
+          ended_at: now,
+        });
+        const row = executionsDb.updateTask(taskId, {
+          state: result.state,
+          stop_confirmed: result.stopConfirmed ? 1 : 0,
+          last_head_commit_sha: gitSummary.headCommitSha ?? task.last_head_commit_sha,
+          summary_json: JSON.stringify(summary),
+          error: result.error ?? null,
+          ended_at: now,
+        });
+        if (row) maybeEmitTaskCallback(row, runId);
+        return row;
+      })();
+      notifyChanged(updated);
     };
 
     try {
@@ -819,6 +831,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         ...(outcome.error ? { error: outcome.error } : {}),
       });
     } catch (error) {
+      if (active.settled) throw error;
       await finalize({
         state: 'failed',
         stopConfirmed: true,
@@ -1348,22 +1361,25 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     // Case 1: still waiting in queue (never started a process or worktree).
     if (task.state === 'queued' && scheduler.cancelQueued(task.task_id)) {
       const now = new Date().toISOString();
-      if (task.current_run_id) {
-        executionsDb.updateRun(task.current_run_id, {
+      const updated = getConnection().transaction(() => {
+        if (task.current_run_id) {
+          executionsDb.updateRun(task.current_run_id, {
+            state: 'cancelled',
+            stop_confirmed: 1,
+            error: input.reason ?? '排队期间已取消',
+            ended_at: now,
+          });
+        }
+        const row = executionsDb.updateTask(task.task_id, {
           state: 'cancelled',
           stop_confirmed: 1,
           error: input.reason ?? '排队期间已取消',
           ended_at: now,
-        });
-      }
-      const updated = executionsDb.updateTask(task.task_id, {
-        state: 'cancelled',
-        stop_confirmed: 1,
-        error: input.reason ?? '排队期间已取消',
-        ended_at: now,
-      })!;
+        })!;
+        maybeEmitTaskCallback(row, task.current_run_id);
+        return row;
+      })();
       notifyChanged(updated);
-      maybeEmitTaskCallback(updated, task.current_run_id);
       return toTaskView(updated);
     }
 

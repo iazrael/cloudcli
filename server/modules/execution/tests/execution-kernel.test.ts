@@ -7,6 +7,7 @@ import test from 'node:test';
 
 import {
   closeConnection,
+  getConnection,
   executionsDb,
   initializeDatabase,
   projectsDb,
@@ -380,6 +381,11 @@ test('acceptance #7: batch notifyMode waits for explicit seal or expectedCount a
     await waitUntil(() => kernel.getTask({ taskId: t2.taskId, includeEvents: false }, caller).state === 'succeeded');
     assert.equal(executionsDb.listCallbacks({ coordinatorSessionId: 'coord-batch' }).length, 0);
 
+    const db = getConnection();
+    db.exec("CREATE TEMP TRIGGER reject_callback BEFORE INSERT ON execution_callbacks BEGIN SELECT RAISE(ABORT, 'outbox unavailable'); END");
+    assert.throws(() => kernel.sealBatch('batch-abc', caller), /outbox unavailable/);
+    assert.equal(executionsDb.getBatchById('batch-abc')?.callback_emitted, 0);
+    db.exec('DROP TRIGGER reject_callback');
     const sealed = kernel.sealBatch('batch-abc', caller);
     assert.equal(sealed.sealed, true);
     assert.equal(sealed.totalTasks, 2);

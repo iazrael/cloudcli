@@ -194,6 +194,12 @@ export const executionsDb = {
     return this.getBatchById(batchId);
   },
 
+  listUnsentBatches(): ExecutionBatchRow[] {
+    return getConnection().prepare(
+      'SELECT * FROM execution_batches WHERE callback_emitted = 0 AND (sealed = 1 OR expected_count IS NOT NULL)',
+    ).all() as ExecutionBatchRow[];
+  },
+
   markBatchCallbackEmitted(batchId: string): boolean {
     const db = getConnection();
     const result = db.prepare(
