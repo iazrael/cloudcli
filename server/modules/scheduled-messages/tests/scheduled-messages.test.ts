@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -313,8 +313,12 @@ test('due messages across multiple sessions and projects start concurrently with
   await withIsolatedDatabase(async (userId) => {
     const sessionB = 'scheduled-session-project-b';
     const sessionC = 'scheduled-session-project-c';
-    sessionsDb.createAppSession(sessionB, 'claude', '/tmp/project-b', 'Project B session');
-    sessionsDb.createAppSession(sessionC, 'claude', '/tmp/project-c', 'Project C session');
+    // The dispatch diagnoses a missing project folder before starting the
+    // runtime, so the two extra projects need real directories.
+    const projectB = await mkdtemp(path.join(tmpdir(), 'scheduled-messages-b-'));
+    const projectC = await mkdtemp(path.join(tmpdir(), 'scheduled-messages-c-'));
+    sessionsDb.createAppSession(sessionB, 'claude', projectB, 'Project B session');
+    sessionsDb.createAppSession(sessionC, 'claude', projectC, 'Project C session');
 
     scheduledMessagesService.schedule({
       userId,
@@ -376,6 +380,8 @@ test('due messages across multiple sessions and projects start concurrently with
       }
       finishFirstTurn();
       await new Promise((resolve) => setImmediate(resolve));
+      await rm(projectB, { recursive: true, force: true });
+      await rm(projectC, { recursive: true, force: true });
     }
   });
 });
@@ -383,7 +389,8 @@ test('due messages across multiple sessions and projects start concurrently with
 test('a subsequent poll pass dispatches newly due messages for other sessions while an earlier session turn is still running', async () => {
   await withIsolatedDatabase(async (userId) => {
     const sessionB = 'scheduled-session-next-poll';
-    sessionsDb.createAppSession(sessionB, 'claude', '/tmp/project-b', 'Project B session');
+    const projectB = await mkdtemp(path.join(tmpdir(), 'scheduled-messages-b-'));
+    sessionsDb.createAppSession(sessionB, 'claude', projectB, 'Project B session');
 
     scheduledMessagesService.schedule({
       userId,
@@ -430,6 +437,7 @@ test('a subsequent poll pass dispatches newly due messages for other sessions wh
     } finally {
       finishFirstTurn();
       await new Promise((resolve) => setImmediate(resolve));
+      await rm(projectB, { recursive: true, force: true });
     }
   });
 });

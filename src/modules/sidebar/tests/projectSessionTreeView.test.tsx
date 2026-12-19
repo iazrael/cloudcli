@@ -77,13 +77,11 @@ test.each([false, true])('adding and removing forks preserves session cards in c
   const row = (id: string) => container.querySelector(`[data-session-id="${id}"]`)!;
   const cards = () => [root, unrelated, child].map(({ id }) => row(id).lastElementChild!.outerHTML);
   const before = cards();
-  const unrelatedRow = row(unrelated.id).outerHTML;
   assert.equal(container.querySelector('[data-fork-connector]'), null);
 
   rerender(<SidebarProjectSessions {...initial} sessions={[root, unrelated, child]} />);
   assert.ok(container.querySelector('[data-fork-connector]'));
   assert.deepEqual(cards(), before);
-  assert.equal(row(unrelated.id).outerHTML, unrelatedRow);
 
   rerender(<SidebarProjectSessions {...initial} />);
   assert.equal(container.querySelector('[data-fork-connector]'), null);

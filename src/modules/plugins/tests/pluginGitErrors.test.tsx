@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 
-import { i18n } from '@/modules/i18n';
+import { i18n, switchLanguage } from '@/modules/i18n';
 import { PluginsProvider, usePlugins } from '@/modules/plugins/context/PluginsContext';
 import PluginSettingsTab from '@/modules/plugins/PluginSettingsTab';
 import type { Plugin } from '@/shared/types';
@@ -212,7 +212,9 @@ describe('PluginsContext reads the structured error envelope of every plugin cal
 
 it('localizes installed and recommended plugin cards in Korean', async () => {
   const previous = i18n.language;
-  await i18n.changeLanguage('ko');
+  // switchLanguage first merges the ko bundle; a bare changeLanguage would
+  // re-render with this fork's lazy loader still empty.
+  await switchLanguage('ko');
   stubPluginsApi({
     '/api/plugins': {
       status: 200,
@@ -235,11 +237,11 @@ it('localizes installed and recommended plugin cards in Korean', async () => {
     expect(screen.getByText('Private Demo')).toBeTruthy();
     expect(screen.queryByText('tab')).toBeNull();
 
-    await act(() => i18n.changeLanguage('en'));
+    await act(() => switchLanguage('en'));
     expect(screen.getByRole('checkbox', { name: 'Disable Integrated Terminal' })).toBeTruthy();
     expect(screen.getByText('Terminal manifest text')).toBeTruthy();
   } finally {
     vi.unstubAllGlobals();
-    await act(() => i18n.changeLanguage(previous));
+    await act(() => switchLanguage(previous));
   }
 });

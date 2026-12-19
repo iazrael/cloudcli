@@ -635,7 +635,7 @@
   },
   "pluginSettings": {
     "title": "플러그인",
-    "description": "커스텀 플러그인으로 인터페이스를 확장하세요. git에서 설치하거나 ~/.cloudcli/plugins/ 폴더에 직접 추가할 수 있습니다.",
+    "description": "커스텀 플러그인으로 인터페이스를 확장하세요. git에서 설치하거나 ~/.claude-code-ui/plugins/ 폴더에 직접 추가할 수 있습니다.",
     "installPlaceholder": "https://github.com/user/my-plugin",
     "installButton": "설치",
     "installing": "설치 중…",
@@ -671,7 +671,7 @@
     "terminalPlugin": {
       "name": "터미널",
       "badge": "공식",
-      "description": "인터페이스 내에서 전체 셸 접근 권한을 가진 통합 터미널입니다.",
+      "description": "CloudCLI에서 셸을 사용할 수 있는 통합 웹 터미널입니다.",
       "install": "설치"
     },
     "scheduledPromptPlugin": {

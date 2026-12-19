@@ -2,11 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
-import '@/modules/i18n';
+// This fork lazy-loads locale bundles; resolve en (and any stubbed language)
+// before the translated assertions run.
+import { initI18n } from '@/modules/i18n';
 import type * as ApiModule from '@/shared/api';
 import KeepAwakeSettingsCard from '@/modules/settings/tabs/KeepAwakeSettingsCard';
 import NotificationsSettingsTab from '@/modules/settings/tabs/NotificationsSettingsTab';
 import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
+
+await initI18n();
 
 // Issue #902: the computer running CloudCLI can be kept out of idle sleep
 // while agents work. The card reads and saves the server-side setting.

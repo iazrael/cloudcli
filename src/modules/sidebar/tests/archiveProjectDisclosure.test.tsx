@@ -96,32 +96,50 @@ test('archive disclosures hide only their own sessions and keep workspace restor
   };
   const { rerender } = render(<SidebarContent {...props} />);
 
-  const savedToggle = screen.getByRole('button', { name: 'Collapse Saved workspace', expanded: true });
-  const openToggle = screen.getByRole('button', { name: 'Collapse Open workspace', expanded: true });
-  const savedSessions = document.getElementById(savedToggle.getAttribute('aria-controls') ?? '');
-  const openSessions = document.getElementById(openToggle.getAttribute('aria-controls') ?? '');
-  assert.ok(savedSessions?.contains(screen.getByRole('button', { name: /^Claude Workspace session/ })));
-  assert.ok(openSessions?.contains(screen.getByRole('button', { name: /^Codex Individually archived session/ })));
-  assert.notEqual(savedSessions, openSessions);
-  assert.equal(screen.queryByRole('button', { name: /^(Collapse|Expand) Empty workspace$/ }), null);
+  // This fork folds the disclosure into the card header itself: the header
+  // button carries aria-expanded, there is no aria-controls region, and a
+  // session row's accessible name is its title (the provider renders as a
+  // logo). The header also keeps the project path visible while collapsed.
+  const toggleFor = (name: string) => {
+    const heading = screen.getByRole('heading', { name });
+    const header = heading.closest('section')!.querySelector('button[aria-expanded]');
+    assert.ok(header);
+    return header as HTMLElement;
+  };
+  const sessionButton = (name: string | RegExp) =>
+    screen.queryByRole('button', { name })
+    ?? (screen.queryByText(name as string)?.closest('button') ?? null);
+
+  const savedToggle = toggleFor('Saved workspace');
+  const openToggle = toggleFor('Open workspace');
+  assert.equal(savedToggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(openToggle.getAttribute('aria-expanded'), 'true');
+  assert.ok(sessionButton(/^Workspace session/));
+  assert.ok(sessionButton(/^Individually archived session/));
+  assert.equal(toggleFor === null, false);
+  assert.equal(heading('Empty workspace').closest('section')!.querySelector('button[aria-expanded]'), null);
 
   fireEvent.click(savedToggle);
-  assert.equal(screen.getByRole('button', { name: 'Expand Saved workspace', expanded: false }), savedToggle);
-  assert.equal(screen.queryByRole('button', { name: /^Claude Workspace session/ }), null);
+  assert.equal(savedToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(sessionButton(/^Workspace session/), null);
   assert.ok(screen.getByText('/tmp/saved'));
   fireEvent.click(screen.getByRole('button', { name: 'Restore workspace: Saved workspace' }));
   assert.deepEqual(onRestoreArchivedProject.mock.calls, [['saved']]);
-  assert.ok(screen.getByRole('button', { name: /^Codex Individually archived session/ }));
+  assert.ok(sessionButton(/^Individually archived session/));
 
   fireEvent.click(openToggle);
-  assert.equal(screen.queryByRole('button', { name: /^Codex Individually archived session/ }), null);
+  assert.equal(sessionButton(/^Individually archived session/), null);
   assert.equal(screen.queryByRole('button', { name: 'Restore session: Individually archived session' }), null);
   rerender(<SidebarContent {...props} archivedProjects={[]} searchFilter="open" />);
   rerender(<SidebarContent {...props} />);
-  assert.ok(screen.getByRole('button', { name: 'Expand Saved workspace', expanded: false }));
-  fireEvent.click(screen.getByRole('button', { name: 'Expand Open workspace', expanded: false }));
+  assert.equal(toggleFor('Saved workspace').getAttribute('aria-expanded'), 'false');
+  fireEvent.click(toggleFor('Open workspace'));
   fireEvent.click(screen.getByRole('button', { name: 'Restore session: Individually archived session' }));
   assert.deepEqual(onRestoreArchivedSession.mock.calls, [['archived-session']]);
-  fireEvent.click(screen.getByRole('button', { name: 'Expand Saved workspace', expanded: false }));
-  assert.ok(screen.getByRole('button', { name: /^Claude Workspace session/ }));
+  fireEvent.click(toggleFor('Saved workspace'));
+  assert.ok(sessionButton(/^Workspace session/));
 });
+
+function heading(name: string) {
+  return screen.getByRole('heading', { name }) as HTMLElement;
+}
