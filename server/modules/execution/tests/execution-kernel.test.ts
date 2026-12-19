@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -676,6 +677,112 @@ test('Git summary distinguishes missing information from a clean tree', async ()
     assert.equal((await collectGitSummary(env.repoDir)).uncommittedFilesCount, 0);
     assert.equal((await collectGitSummary(path.join(env.root, 'missing'))).uncommittedFilesCount, null);
   } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('legacy import orders attempts by time and blocks an ambiguous latest attempt', async () => {
+  const env = setupTestEnv();
+  try {
+    for (const [runId, sessionId, second, stopped] of [
+      ['a-latest', 'worker', 2, false], ['z-old', 'worker', 1, true],
+      ['tie1', 'tie', 3, true], ['tie2', 'tie', 3, true],
+    ] as const) {
+      const dir = path.join(env.execDir, runId);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
+        version: 1, runId, sessionId, requestId: runId, fingerprint: runId, provider: 'codex',
+        model: 'gpt-test', cwd: env.repoDir, state: stopped ? 'succeeded' : 'running',
+        stopConfirmed: stopped, response: runId, startedAt: new Date(second * 1000).toISOString(),
+      }));
+    }
+    createFakeKernel(env.execDir, env.repoDir, env.userId);
+    const task = executionsDb.getTaskByWorkerSessionId('worker')!;
+    assert.equal(task.current_run_id, 'a-latest');
+    assert.equal(task.stop_confirmed, 0);
+    assert.equal(task.state, 'interrupted');
+    assert.equal(executionsDb.getTaskByWorkerSessionId('tie')?.stop_confirmed, 0);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('legacy start and continue retries return the original run and full response after upgrade', async () => {
+  const env = setupTestEnv();
+  try {
+    const response = JSON.stringify({ patch: 'x'.repeat(20_000) });
+    const start = { requestId: 'old1', provider: 'codex', model: 'gpt-test', cwd: realpathSync(env.repoDir), prompt: 'first', permissionMode: 'default' as const };
+    const next = { ...start, requestId: 'old2', prompt: 'second', sessionId: 'original' };
+    for (const input of [start, next]) {
+      const dir = path.join(env.execDir, input.requestId);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
+        version: 1, ...input, runId: input.requestId, sessionId: 'original',
+        fingerprint: createHash('sha256').update(JSON.stringify(input)).digest('hex'),
+        state: 'succeeded', stopConfirmed: true, response,
+        startedAt: new Date(input === start ? 1000 : 2000).toISOString(),
+      }));
+    }
+    const { kernel, externalToken } = createFakeKernel(env.execDir, env.repoDir, env.userId);
+    const caller: ExecutionCaller = { principalKey: buildExternalPrincipalKey(externalToken), callerType: 'external', userId: env.userId, allowedRoots: [env.repoDir] };
+    assert.equal((await kernel.legacyStart(start, caller)).runId, 'old1');
+    assert.equal((await kernel.legacyContinue(next, caller)).runId, 'old2');
+    assert.equal(kernel.legacyGet({ runId: 'old1' }, caller).response.length, response.length);
+    await assert.rejects(kernel.legacyContinue({ ...next, prompt: 'changed' }, caller), { code: 'REQUEST_ID_CONFLICT' });
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('UI retries of coordinator tasks use the UI request namespace', async () => {
+  const env = setupTestEnv();
+  try {
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
+    const task = await kernel.dispatchTask({ requestId: 'start', provider: 'codex', prompt: 'test', workspaceMode: 'inplace' }, {
+      callerType: 'session', principalKey: 'session:original', userId: env.userId,
+      coordinatorSessionId: 'original', projectPath: env.repoDir,
+    });
+    await waitUntil(() => executionsDb.getTaskById(task.taskId)?.state === 'succeeded');
+    const ui: ExecutionCaller = { callerType: 'ui', principalKey: 'ui:' + env.userId, userId: env.userId };
+    const input = { taskId: task.taskId, prompt: 'again', requestId: 'ui-next' };
+    const next = await kernel.continueTask(input, ui);
+    await waitUntil(() => executionsDb.getRunById(next.run.runId)?.state === 'succeeded');
+    assert.equal((await kernel.continueTask(input, ui)).run.runId, next.run.runId);
+    await assert.rejects(kernel.continueTask({ ...input, prompt: 'changed' }, ui), { code: 'REQUEST_ID_CONFLICT' });
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('a blocked coordinator does not delay other coordinators or accept a second delivery', async () => {
+  const env = setupTestEnv();
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  const calls: string[] = [];
+  const dispatcher = createExecutionCallbackDispatcher({
+    debounceMs: 0, isCoordinatorArchivedOrMissing: () => false, isCoordinatorBusy: () => false,
+    getCoordinatorUserId: () => env.userId,
+    deliverMessage: async ({ coordinatorSessionId }) => {
+      calls.push(coordinatorSessionId);
+      if (coordinatorSessionId === 'a') await blocked;
+      return { started: true, error: null };
+    },
+  });
+  const enqueue = (id: string) => executionsDb.insertCallback({
+    callback_id: id, task_id: null, run_id: null, batch_id: null, coordinator_session_id: id[0],
+    payload_json: '{}', status: 'pending', attempts: 0, lease_owner: null, lease_expires_at_ms: null,
+    coalesced_into_id: null, host_run_id: null, last_error: null,
+  });
+  enqueue('a1');
+  const first = dispatcher.drainOnce();
+  try {
+    enqueue('a2');
+    enqueue('b1');
+    await dispatcher.drainOnce();
+    assert.deepEqual(calls, ['a', 'b']);
+  } finally {
+    release();
+    await first;
     teardownTestEnv(env.root, env.repoDir);
   }
 });

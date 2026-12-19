@@ -281,7 +281,7 @@ function toRunView(row: ExecutionRunRow): RunView {
     attemptNo: row.attempt_no,
     state: row.state,
     stopConfirmed: row.stop_confirmed === 1,
-    responsePreview: row.response_preview,
+    responsePreview: row.response_preview.slice(-RESPONSE_EXCERPT_LIMIT),
     error: row.error,
     startedAt: row.started_at,
     endedAt: row.ended_at,
@@ -614,7 +614,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         executionsDb.updateRun(runId, {
           state: result.state,
           stop_confirmed: result.stopConfirmed ? 1 : 0,
-          response_preview: active.responseText.slice(-RESPONSE_EXCERPT_LIMIT),
+          response_preview: task.caller_type === 'external' ? active.responseText : summary.responseExcerpt,
           error: result.error ?? null,
           ended_at: now,
         });
@@ -1134,7 +1134,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       const run = executionsDb.insertRun({
         run_id: runId,
         task_id: task.task_id,
-        principal_key: task.principal_key,
+        principal_key: caller.principalKey,
         request_id: input.requestId,
         request_fingerprint: fingerprint,
         trigger: 'continue',
@@ -1501,11 +1501,30 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     cwd: task.cwd,
     state: projectLegacyState(run?.state ?? task.state),
     stopConfirmed: run ? run.stopConfirmed : task.stopConfirmed,
-    response: run?.responsePreview ?? task.summary?.responseExcerpt ?? '',
+    response: executionsDb.getRunById(run?.runId ?? task.currentRunId ?? task.taskId)?.response_preview
+      ?? run?.responsePreview ?? task.summary?.responseExcerpt ?? '',
     ...((run?.error ?? task.error) ? { error: run?.error ?? task.error } : {}),
     startedAt: run?.startedAt ?? task.startedAt ?? task.createdAt,
     ...((run?.endedAt ?? task.endedAt) ? { endedAt: run?.endedAt ?? task.endedAt } : {}),
   });
+
+  // v1 hashed the validated arguments in schema order, including the canonical cwd.
+  const replayLegacyRequest = (raw: {
+    requestId: string; provider: string; model: string; cwd: string; prompt: string;
+    permissionMode?: string; sessionId?: string;
+  }, caller: ExecutionCaller) => {
+    initialize();
+    const run = executionsDb.getRunByPrincipalRequest(caller.principalKey, raw.requestId);
+    if (!run) return null;
+    const fingerprint = createHash('sha256').update(JSON.stringify({
+      requestId: raw.requestId, provider: raw.provider, model: raw.model,
+      cwd: canonicalizeProjectPath(raw.cwd, caller), prompt: raw.prompt,
+      permissionMode: raw.permissionMode ?? 'default', sessionId: raw.sessionId,
+    })).digest('hex');
+    if (run.request_fingerprint !== fingerprint) return null;
+    const task = assertTaskOwnership(executionsDb.getTaskById(run.task_id), caller);
+    return toLegacyRecord(toTaskView(task), toRunView(run));
+  };
 
   const listCallbacks = (filters: { status?: ExecutionCallbackRow['status']; coordinatorSessionId?: string; userId?: number; limit?: number }) => {
     initialize();
@@ -1570,6 +1589,8 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       prompt: string;
       permissionMode?: 'default' | 'bypassPermissions';
     }, caller: ExecutionCaller) {
+      const replay = replayLegacyRequest(raw, caller);
+      if (replay) return replay;
       const task = await dispatchTask({
         ...raw,
         workspaceMode: 'inplace',
@@ -1586,6 +1607,8 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       prompt: string;
       permissionMode?: 'default' | 'bypassPermissions';
     }, caller: ExecutionCaller) {
+      const replay = replayLegacyRequest(raw, caller);
+      if (replay) return replay;
       const task = executionsDb.getTaskByWorkerSessionId(raw.sessionId);
       if (!task || task.principal_key !== caller.principalKey) {
         throw new AppError('原会话不存在或不属于该主体', { code: 'TASK_NOT_FOUND', statusCode: 404 });

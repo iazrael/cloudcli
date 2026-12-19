@@ -57,20 +57,18 @@ export function createExecutionCallbackDispatcher(dependencies: CallbackDispatch
   const leaseMs = dependencies.leaseMs ?? DEFAULT_LEASE_MS;
   const pollIntervalMs = dependencies.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   let timer: NodeJS.Timeout | null = null;
-  let draining = false;
+  const delivering = new Set<string>();
 
   const drainOnce = async (): Promise<number> => {
-    if (draining) return 0;
-    draining = true;
+    const nowMs = Date.now();
+    const debounceCutoffIso = new Date(nowMs - debounceMs).toISOString();
+    const ready = executionsDb.listPendingCallbacksReady(nowMs, debounceCutoffIso);
+    const coordinators = [...new Set(ready.map((row) => row.coordinator_session_id))];
     let deliveredCount = 0;
-    try {
-      const nowMs = Date.now();
-      const debounceCutoffIso = new Date(nowMs - debounceMs).toISOString();
-      const ready = executionsDb.listPendingCallbacksReady(nowMs, debounceCutoffIso);
-      if (ready.length === 0) return 0;
-
-      const coordinators = [...new Set(ready.map((row) => row.coordinator_session_id))];
-      for (const coordinatorSessionId of coordinators) {
+    await Promise.all(coordinators.map(async (coordinatorSessionId) => {
+      if (delivering.has(coordinatorSessionId)) return;
+      delivering.add(coordinatorSessionId);
+      try {
         if (dependencies.isCoordinatorArchivedOrMissing(coordinatorSessionId)) {
           const staleIds = ready
             .filter((row) => row.coordinator_session_id === coordinatorSessionId)
@@ -78,17 +76,17 @@ export function createExecutionCallbackDispatcher(dependencies: CallbackDispatch
           executionsDb.updateCallbackStatus(staleIds, 'cancelled', {
             lastError: '总控会话已归档或不存在',
           });
-          continue;
+          return;
         }
         if (dependencies.isCoordinatorBusy(coordinatorSessionId)) {
-          continue;
+          return;
         }
         const claimed = executionsDb.claimPendingCallbacksForCoordinator(
           coordinatorSessionId,
           ownerId,
           Date.now() + leaseMs,
         );
-        if (claimed.length === 0) continue;
+        if (claimed.length === 0) return;
 
         const ids = claimed.map((row) => row.callback_id);
         const primaryId = ids[0];
@@ -106,7 +104,7 @@ export function createExecutionCallbackDispatcher(dependencies: CallbackDispatch
             leaseOwner: null,
             leaseExpiresAtMs: null,
           });
-          continue;
+          return;
         }
 
         executionsDb.updateCallbackStatus(ids, 'sending', {
@@ -127,7 +125,7 @@ export function createExecutionCallbackDispatcher(dependencies: CallbackDispatch
               leaseExpiresAtMs: null,
               lastError: result.error,
             });
-            continue;
+            return;
           }
           if (!result.started) {
             executionsDb.updateCallbackStatus(ids, 'needs_review', {
@@ -135,7 +133,7 @@ export function createExecutionCallbackDispatcher(dependencies: CallbackDispatch
               leaseExpiresAtMs: null,
               lastError: result.error ?? '回投未启动',
             });
-            continue;
+            return;
           }
           executionsDb.updateCallbackStatus(ids, result.error ? 'reply_failed' : 'delivered', {
             leaseOwner: null,
@@ -150,11 +148,11 @@ export function createExecutionCallbackDispatcher(dependencies: CallbackDispatch
             lastError: error instanceof Error ? error.message : String(error),
           });
         }
+      } finally {
+        delivering.delete(coordinatorSessionId);
       }
-      return deliveredCount;
-    } finally {
-      draining = false;
-    }
+    }));
+    return deliveredCount;
   };
 
   return {
