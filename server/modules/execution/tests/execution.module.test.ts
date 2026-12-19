@@ -102,7 +102,7 @@ test('runtime rejection after dispatch is not proof of stop', async () => {
   const execution = service(async () => { throw new Error('response lost after session/send'); });
   const run = await execution.legacyStart(request('zcode', 'response-lost'), caller);
   const gatewayRun = chatRunRegistry.getRun(run.sessionId)!;
-  await tick();
+  await waitForSettlement(execution, run.runId);
   const state = execution.legacyGet({ runId: run.runId }, caller);
   assert.equal(state.stopConfirmed, false);
   assert.equal(state.state, 'interrupted');
@@ -124,7 +124,7 @@ test('background work keeps both the execution and chat admission busy after tur
   assert.equal(execution.legacyGet({ runId: run.runId }, caller).stopConfirmed, false);
   assert.equal(chatRunRegistry.isProcessing(run.sessionId), true);
   background = false;
-  await tick();
+  await waitForSettlement(execution, run.runId);
   assert.equal(execution.legacyGet({ runId: run.runId }, caller).stopConfirmed, true);
   assert.equal(chatRunRegistry.isProcessing(run.sessionId), false);
 });
@@ -138,11 +138,11 @@ test('continuation refuses a replacement native identity and preserves the origi
     return { success: true };
   }, { abort: async () => { stops++; return true; } });
   const first = await execution.legacyStart(request('zcode', 'identity-first'), caller);
-  await tick();
+  await waitForSettlement(execution, first.runId);
   const original = sessionsDb.getSessionById(first.sessionId)?.provider_session_id;
   replacement = true;
   const next = await execution.legacyContinue({ ...request('zcode', 'identity-next'), sessionId: first.sessionId }, caller);
-  await tick();
+  await waitForSettlement(execution, next.runId);
   assert.equal(execution.legacyGet({ runId: next.runId }, caller).state, 'failed');
   assert.equal(sessionsDb.getSessionById(first.sessionId)?.provider_session_id, original);
   assert.equal(stops, 1);
@@ -161,7 +161,7 @@ test('a chat UI abort remains a cancellation in the execution record', async () 
   chatRunRegistry.completeRunIfCurrent(run, { exitCode: 0, aborted: true, reason: 'client_abort' });
   writer.send({ kind: 'complete', exitCode: 0 });
   settle();
-  await tick();
+  await waitForSettlement(execution, started.runId);
   const result = execution.legacyGet({ runId: started.runId }, caller);
   assert.equal(result.state, 'cancelled');
   assert.equal(result.stopConfirmed, true);
