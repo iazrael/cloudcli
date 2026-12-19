@@ -3,7 +3,7 @@ import { Check, Copy, Download, Loader2 } from 'lucide-react';
 import { useContext, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
 import { DownloadContext } from '@/modules/downloads';
-import { copyTextToClipboard, saveOrShareBlob } from '@/shared/utils';
+import { copyTextToClipboard, formatViewerDisplayPath, saveOrShareBlob } from '@/shared/utils';
 import { useSignedMedia } from '@/shared/hooks/useSignedMedia';
 import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
 import { authenticatedFetch } from '@/shared/api';
@@ -22,6 +22,7 @@ type CodeEditorMediaPreviewProps = {
   // DB projectId used to build the raw-content URL; falls back to projectPath
   // for older callers, mirroring useCodeEditorDocument.
   projectId?: string;
+  projectPath?: string;
   isSidebar: boolean;
   isFullscreen: boolean;
   onClose: () => void;
@@ -61,6 +62,7 @@ export default function CodeEditorMediaPreview({
   file,
   kind,
   projectId,
+  projectPath,
   isSidebar,
   isFullscreen,
   onClose,
@@ -223,6 +225,7 @@ export default function CodeEditorMediaPreview({
         alt={file.name}
         title={file.name}
         filePath={file.path}
+        projectPath={projectPath}
         inline={isSidebar}
         isFullscreen={isFullscreen}
         onToggleFullscreen={onToggleFullscreen}
@@ -282,6 +285,7 @@ export default function CodeEditorMediaPreview({
 
   // 路径与复制按钮放头部（与代码编辑器一致），反馈按文件路径区分，2 秒后恢复。
   const pathCopied = copiedPath === file.path;
+  const displayPath = formatViewerDisplayPath(file.path, projectPath);
 
   const renderMedia = () => {
     if (!currentUrl) return null;
@@ -468,7 +472,7 @@ export default function CodeEditorMediaPreview({
         <div className="min-w-0 shrink">
           <h3 className="truncate text-sm font-medium text-gray-900 dark:text-white">{file.name}</h3>
           <div className="flex min-w-0 items-center gap-1">
-            <p className="truncate text-xs text-gray-500 dark:text-gray-400" title={file.path}>{file.path}</p>
+            <p className="truncate text-xs text-gray-500 dark:text-gray-400" title={file.path}>{displayPath}</p>
             <button
               type="button"
               onClick={() => void handleCopyPath()}

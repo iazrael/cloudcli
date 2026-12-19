@@ -755,6 +755,92 @@ export function getLocalizedPluginText(
 
 //----------------- IMAGE VIEWER ------------
 
+const HOME_DIR_PATTERN = /^(?:~|(?:\/(?:Users|home)|[a-zA-Z]:\/[Uu]sers)\/[^/]+)(?:\/(.*))?$/;
+const WINDOWS_DRIVE_PATTERN = /^([a-zA-Z]:)(?:\/(.*))?$/;
+
+function abbreviateAnchoredSegments(anchor: string, segments: string[], foldFromLength: number): string {
+  if (segments.length === 0) {
+    if (anchor === '') return '/';
+    if (anchor === '~') return '~';
+    return anchor.endsWith(':') ? `${anchor}/` : anchor;
+  }
+  const prefix = anchor === '' ? '/' : `${anchor}/`;
+  if (segments.length < foldFromLength) {
+    return `${prefix}${segments.join('/')}`;
+  }
+  if (foldFromLength === 3) {
+    return `${anchor}/…/${segments.slice(-2).join('/')}`;
+  }
+  return `${prefix}${segments[0]}/…/${segments.slice(-2).join('/')}`;
+}
+
+/**
+ * Formats a file path or remote URL for compact viewer headers while callers
+ * retain the full original value for `title` tooltips and clipboard copy.
+ * Paths inside `projectPath` render relative to the project; external local
+ * paths collapse home prefixes to `~` and fold deep segments to
+ * `<first>/…/<last-2>`; remote URLs drop protocol/query/hash and fold deep
+ * paths to `<host>/…/<last-2>`.
+ */
+export function formatViewerDisplayPath(filePath: string, projectPath?: string | null): string {
+  const trimmed = filePath.trim();
+  if (!trimmed) return '';
+
+  if (/^(https?:\/\/|\/\/)/i.test(trimmed)) {
+    try {
+      const url = new URL(trimmed.startsWith('//') ? `https:${trimmed}` : trimmed);
+      if (url.host) {
+        const segments = url.pathname.split('/').filter(Boolean);
+        return abbreviateAnchoredSegments(url.host, segments, 3);
+      }
+    } catch {
+      // Fall through to local path formatting if the string is not a valid URL.
+    }
+  }
+
+  const normalized = trimmed.replace(/\\/g, '/').replace(/\/+/g, '/');
+  const withoutTrailing = normalized.length > 1 && !/^[a-zA-Z]:\/$/.test(normalized)
+    ? normalized.replace(/\/+$/, '')
+    : normalized;
+  const isWindowsAbs = /^[a-zA-Z]:(?:\/|$)/.test(withoutTrailing);
+  const isPosixAbs = withoutTrailing.startsWith('/');
+  const isHomeRelative = withoutTrailing === '~' || withoutTrailing.startsWith('~/');
+
+  // Relative paths already belong to the active project.
+  if (!isWindowsAbs && !isPosixAbs && !isHomeRelative) {
+    const stripped = withoutTrailing.replace(/^(?:\.\/)+/, '');
+    return stripped || '.';
+  }
+
+  // Match the active project root before home-directory folding so project files under `/Users/...` stay relative.
+  if (projectPath) {
+    const normalizedProject = projectPath.trim().replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/+$/, '');
+    if (normalizedProject) {
+      const comparablePath = isWindowsAbs ? withoutTrailing.toLowerCase() : withoutTrailing;
+      const comparableProject = isWindowsAbs ? normalizedProject.toLowerCase() : normalizedProject;
+      if (comparablePath === comparableProject) return '.';
+      if (comparablePath.startsWith(`${comparableProject}/`)) {
+        return withoutTrailing.slice(normalizedProject.length + 1);
+      }
+    }
+  }
+
+  const homeMatch = withoutTrailing.match(HOME_DIR_PATTERN);
+  if (homeMatch) {
+    const segments = (homeMatch[1] ?? '').split('/').filter(Boolean);
+    return abbreviateAnchoredSegments('~', segments, 4);
+  }
+
+  const driveMatch = withoutTrailing.match(WINDOWS_DRIVE_PATTERN);
+  if (driveMatch) {
+    const segments = (driveMatch[2] ?? '').split('/').filter(Boolean);
+    return abbreviateAnchoredSegments(driveMatch[1], segments, 4);
+  }
+
+  const segments = withoutTrailing.slice(1).split('/').filter(Boolean);
+  return abbreviateAnchoredSegments('', segments, 4);
+}
+
 /** Resolves a safe user-facing path for image viewers, hiding signed media URLs and embedded data/blob URLs. */
 export function resolveImageDisplayPath(src: string, filePath?: string): string | undefined {
   if (filePath) return filePath;

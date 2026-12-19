@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Code2, Copy, Download, Eye, Maximize2, Minimize2, Save, Settings as SettingsIcon, X } from 'lucide-react';
 
-import { copyTextToClipboard } from '@/shared/utils';
+import { copyTextToClipboard, formatViewerDisplayPath } from '@/shared/utils';
 import type { CodeEditorFile } from '@/shared/types';
 
 type CodeEditorHeaderProps = {
   file: CodeEditorFile;
+  projectPath?: string;
   isSidebar: boolean;
   isFullscreen: boolean;
   isMarkdownFile: boolean;
@@ -44,6 +45,7 @@ type CodeEditorHeaderProps = {
 /** Rendered by CodeEditor inside the code-editor module to show the open file's path and the save, preview, download and window controls. */
 export default function CodeEditorHeader({
   file,
+  projectPath,
   isSidebar,
   isFullscreen,
   isMarkdownFile,
@@ -65,6 +67,7 @@ export default function CodeEditorHeader({
   const copyResetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveTitle = saveSuccess ? labels.saved : saving ? labels.saving : labels.save;
   const pathCopied = copiedPath === file.path;
+  const displayPath = formatViewerDisplayPath(file.path, projectPath);
   // Workspace-external documents (e.g. Antigravity plan files) load through the
   // read-only endpoint; the save action is hidden so they cannot be written.
   const isReadOnlyExternal = Boolean(file.isReadOnlyExternal);
@@ -113,7 +116,7 @@ export default function CodeEditorHeader({
             )}
           </div>
           <div className="flex min-w-0 items-center gap-1">
-            <p className="truncate text-xs text-gray-500 dark:text-gray-400" title={file.path}>{file.path}</p>
+            <p className="truncate text-xs text-gray-500 dark:text-gray-400" title={file.path}>{displayPath}</p>
             <button
               type="button"
               onClick={handleCopyPath}

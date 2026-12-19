@@ -1056,6 +1056,7 @@ export type CodeEditorGotoTarget = {
  */
 export type MarkdownImageContext = {
   projectId?: string;
+  projectPath?: string;
   baseDir?: string;
   isExternal: boolean;
 };

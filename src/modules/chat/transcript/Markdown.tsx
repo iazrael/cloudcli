@@ -29,6 +29,7 @@ import {
   fileReferenceFromMarkdownHref,
   isFileUrl,
   isImageReference,
+  isWorkspaceExternalPath,
   markdownUrlTransform,
 } from '@/shared/utils';
 import { UnifiedImageViewer } from '@/shared/ui';
@@ -451,12 +452,20 @@ type ImageLoadError = 'unauthorized' | 'forbidden' | 'notFound' | 'failed' | 'de
 
 // 历史消息与流式回复共用此入口，本地文件复用鉴权接口，失败时保留引用。
 function MarkdownImage(props: MarkdownImageProps) {
-  const { projectId, worktreePath } = useContext(MarkdownWorkspaceContext);
+  const { projectId, projectPath, worktreePath } = useContext(MarkdownWorkspaceContext);
   // 引用、项目或工作树变化时销毁旧的展开及错误状态。
-  return <MarkdownImageContent key={JSON.stringify([projectId, worktreePath, props.src])} {...props} projectId={projectId} worktreePath={worktreePath ?? null} />;
+  return (
+    <MarkdownImageContent
+      key={JSON.stringify([projectId, worktreePath, props.src])}
+      {...props}
+      projectId={projectId}
+      projectPath={projectPath ?? null}
+      worktreePath={worktreePath ?? null}
+    />
+  );
 }
 
-function MarkdownImageContent({ src = '', alt, node: _node, projectId, worktreePath, ...props }: MarkdownImageProps & { projectId: string | null; worktreePath: string | null }) {
+function MarkdownImageContent({ src = '', alt, node: _node, projectId, projectPath, worktreePath, ...props }: MarkdownImageProps & { projectId: string | null; projectPath: string | null; worktreePath: string | null }) {
   const { t } = useTranslation('chat');
   const target = resolveImageTarget(src);
   const localPath = target.kind === 'absolute' ? target.path : undefined;
@@ -519,16 +528,31 @@ function MarkdownImageContent({ src = '', alt, node: _node, projectId, worktreeP
         {image}
       </button>
       {expanded === key && (
-        <UnifiedImageViewer src={imageSrc} alt={alt ?? ''} title={alt ?? ''}
-          downloadSource={signed.source} resolveSrc={signed.ensureFresh} onImageError={signed.onError} onImageLoad={signed.onLoad} filePath={localPath ?? workspaceRelative} onClose={() => setExpanded(null)} />
+        <UnifiedImageViewer
+          src={imageSrc}
+          alt={alt ?? ''}
+          title={alt ?? ''}
+          downloadSource={signed.source}
+          resolveSrc={signed.ensureFresh}
+          onImageError={signed.onError}
+          onImageLoad={signed.onLoad}
+          filePath={localPath ?? workspaceRelative}
+          projectPath={
+            localPath && worktreePath && isWorkspaceExternalPath(localPath, projectPath) && !isWorkspaceExternalPath(localPath, worktreePath)
+              ? worktreePath
+              : projectPath
+          }
+          onClose={() => setExpanded(null)}
+        />
       )}
     </>
   );
 }
 
-function ImageReferenceLink({ source, projectId, worktreePath, children }: {
+function ImageReferenceLink({ source, projectId, projectPath, worktreePath, children }: {
   source: string;
   projectId: string | null;
+  projectPath: string | null;
   worktreePath: string | null;
   children: React.ReactNode;
 }) {
@@ -575,6 +599,11 @@ function ImageReferenceLink({ source, projectId, worktreePath, children }: {
       alt={source}
       title={target.kind === 'absolute' || target.kind === 'relative' ? path.split(/[\\/]/).pop() || path : undefined}
       filePath={target.kind === 'absolute' || target.kind === 'relative' ? path : undefined}
+      projectPath={
+        target.kind === 'absolute' && worktreePath && isWorkspaceExternalPath(path, projectPath) && !isWorkspaceExternalPath(path, worktreePath)
+          ? worktreePath
+          : projectPath
+      }
       downloadSource={signed.source} resolveSrc={target.kind === 'browser' ? undefined : signed.ensureFresh}
       onImageError={target.kind === 'browser' ? () => setBrowserFailed(true) : signed.onError}
       onImageLoad={target.kind === 'browser' ? undefined : signed.onLoad}
@@ -717,7 +746,7 @@ export const MarkdownBody = memo(function MarkdownBody({ children, breaks = fals
     [breaks, hasMath],
   );
   const rehypePlugins = useMemo(() => (hasMath ? [rehypeKatex] : EMPTY_PLUGINS), [hasMath]);
-  const { projectId, worktreePath } = useContext(MarkdownWorkspaceContext);
+  const { projectId, projectPath, worktreePath } = useContext(MarkdownWorkspaceContext);
   const { t } = useTranslation('chat');
 
   const components = useMemo(
@@ -763,7 +792,17 @@ export const MarkdownBody = memo(function MarkdownBody({ children, breaks = fals
 
         const imageSource = href?.trim() || linkText.trim();
         if (isImageReference(imageSource) && !shouldProxyLocalHref(imageSource, window.location.origin)) {
-          return <ImageReferenceLink key={JSON.stringify([projectId, worktreePath, imageSource])} source={imageSource} projectId={projectId} worktreePath={worktreePath ?? null}>{linkChildren}</ImageReferenceLink>;
+          return (
+            <ImageReferenceLink
+              key={JSON.stringify([projectId, worktreePath, imageSource])}
+              source={imageSource}
+              projectId={projectId}
+              projectPath={projectPath ?? null}
+              worktreePath={worktreePath ?? null}
+            >
+              {linkChildren}
+            </ImageReferenceLink>
+          );
         }
 
         if (fileRef && !isExternalHref(pathHref)) {
@@ -804,7 +843,7 @@ export const MarkdownBody = memo(function MarkdownBody({ children, breaks = fals
         );
       },
     }),
-    [projectId, worktreePath, t, onQuoteClick],
+    [projectId, projectPath, worktreePath, t, onQuoteClick],
   );
 
   if (exceedsParseBudget) {

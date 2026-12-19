@@ -35,7 +35,7 @@ export default function MarkdownPreviewLink({ href = '', title, children, contex
   if (target.kind !== 'file') return <span title={href}>{children}</span>;
 
   return <LocalPreviewLink key={JSON.stringify([context.projectId, target.external, target.path, reference])}
-    path={target.path} external={target.external} projectId={context.projectId}
+    path={target.path} external={target.external} projectId={context.projectId} projectPath={context.projectPath}
     directory={/[/\\]$/.test(source)} title={title}>{children}</LocalPreviewLink>;
 }
 
@@ -43,11 +43,12 @@ type LocalPreviewLinkProps = {
   path: string;
   external: boolean;
   projectId?: string;
+  projectPath?: string;
   directory: boolean;
   title?: string;
   children?: ReactNode;
 };
-function LocalPreviewLink({ path, external, projectId, directory, title, children }: LocalPreviewLinkProps) {
+function LocalPreviewLink({ path, external, projectId, projectPath, directory, title, children }: LocalPreviewLinkProps) {
   const { t } = useTranslation('codeEditor');
   const { openFileInEditor, openDirectory } = usePaletteOps();
   const isImage = !directory && getPreviewKind(path) === 'image';
@@ -87,6 +88,6 @@ function LocalPreviewLink({ path, external, projectId, directory, title, childre
     </span>}
     {expanded && signed.url && <UnifiedImageViewer src={signed.url} alt={label} title={title || label}
       downloadSource={signed.source} resolveSrc={signed.ensureFresh} onImageError={signed.onError} onImageLoad={signed.onLoad}
-      filePath={path} onClose={() => setExpanded(false)} />}
+      filePath={path} projectPath={projectPath} onClose={() => setExpanded(false)} />}
   </>;
 }

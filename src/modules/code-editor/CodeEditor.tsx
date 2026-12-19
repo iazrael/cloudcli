@@ -129,10 +129,11 @@ export default function CodeEditor({
   const markdownImageContext = useMemo<MarkdownImageContext>(
     () => ({
       projectId: fileProjectId,
+      projectPath,
       baseDir: imageBaseDirFromFilePath(file.path),
       isExternal: Boolean(file.isReadOnlyExternal),
     }),
-    [file.path, file.isReadOnlyExternal, fileProjectId],
+    [file.path, file.isReadOnlyExternal, fileProjectId, projectPath],
   );
 
   const isHtmlPreviewFile = useMemo(() => {
@@ -261,6 +262,7 @@ export default function CodeEditor({
         file={file}
         kind={previewKind}
         projectId={fileProjectId}
+        projectPath={projectPath}
         isSidebar={isSidebar}
         isFullscreen={isFullscreen}
         onClose={requestClose}
@@ -321,6 +323,7 @@ export default function CodeEditor({
         <div className={innerContainerClassName}>
           <CodeEditorHeader
             file={file}
+            projectPath={projectPath}
             isSidebar={isSidebar}
             isFullscreen={isFullscreen}
             isMarkdownFile={isMarkdownFile}

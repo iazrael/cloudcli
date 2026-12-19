@@ -215,7 +215,7 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 
 上传前本地预览、导出嵌入图片以及 PDF 预览保留各自的 Blob 生命周期；编辑器里的音视频预览不走 Blob，由签名 URL 直读。媒体 URL 不持久化；注销不能清除已下载的媒体字节。
 
-全站图片预览（聊天、Markdown 预览、流程图、文件树、下载管理与代码编辑器）统一使用 `UnifiedImageViewer` 的主题化外壳（`bg-background`），支持弹窗（`createPortal`、`z-[9999]`、桌面居中/可全屏）与编辑器侧栏 `inline` 两种挂载方式。头部展示文件名、截断路径、复制按钮和统一工具栏（缩放、下载、非 SVG/非 `data:` 新标签页打开、桌面弹窗全屏、关闭）；`ImageViewerSurface` 以 `hideFooterPath` 仅在底部保留分辨率行。分辨率来自浏览器解码后的 `naturalWidth`、`naturalHeight`，按图片源隔离，缩放不改变它。入口单独传入原始路径，不把临时签名地址、`blob:` 或 `data:` 当文件路径；复制复用公共剪贴板工具，失败时在状态条中展示完整路径供手动选择。
+全站图片预览（聊天、Markdown 预览、流程图、文件树、下载管理与代码编辑器）统一使用 `UnifiedImageViewer` 的主题化外壳（`bg-background`），支持弹窗（`createPortal`、`z-[9999]`、桌面居中/可全屏）与编辑器侧栏 `inline` 两种挂载方式。头部展示文件名、精简路径、复制按钮和统一工具栏（缩放、下载、非 SVG/非 `data:` 新标签页打开、桌面弹窗全屏、关闭）；`ImageViewerSurface` 以 `hideFooterPath` 仅在底部保留分辨率行。分辨率来自浏览器解码后的 `naturalWidth`、`naturalHeight`，按图片源隔离，缩放不改变它。入口单独传入原始路径与 `projectPath`，不把临时签名地址、`blob:` 或 `data:` 当文件路径；代码编辑器、音视频/PDF 预览与图片查看器头部共用 `formatViewerDisplayPath` 精简展示（项目内显示相对路径，项目外本地路径与远程 URL 按「首段/…/末2级」折叠），悬停 `title`、复制按钮写入内容及复制失败状态条始终保持完整原始路径。
 
 聊天正文的图片地址识别共用 `isImageReference`，仅判断明确图片扩展名及可用的地址形式，不读取文件；本地权限仍由图片签名入口校验。
 

@@ -27,6 +27,8 @@ test('portals the loading overlay to document.body, closes on backdrop click and
   const dialog = screen.getByRole('dialog', { name: 'shot.png' });
   expect(container.contains(dialog)).toBe(false);
   expect(dialog.parentElement).toBe(document.body);
+  const headerPath = screen.getByText('shot.png', { selector: 'p' });
+  expect(headerPath.getAttribute('title')).toBe('/repo/shot.png');
 
   const menu = document.createElement('div');
   menu.setAttribute('role', 'menu');

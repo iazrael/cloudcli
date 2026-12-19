@@ -42,12 +42,47 @@ test('copies the original path instead of the signed URL and reports a failed co
 
 test('uses a public source URL but never presents a signed URL or embedded bytes as a file path', () => {
   const { rerender } = render(<UnifiedImageViewer src="https://example.test/image.png" onClose={vi.fn()} />);
-  expect(screen.getByText('https://example.test/image.png')).toBeTruthy();
+  const pathElement = screen.getByText('example.test/image.png');
+  expect(pathElement.getAttribute('title')).toBe('https://example.test/image.png');
   for (const src of ['data:image/png;base64,abc', 'blob:http://localhost/temporary', '/api/media/signed?ticket=secret']) {
     rerender(<UnifiedImageViewer src={src} onClose={vi.fn()} />);
     expect(screen.getByText('无文件路径')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '复制路径' })).toBeNull();
   }
+});
+
+test('displays project-relative and abbreviated external paths while keeping full title and copy value', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  const { rerender } = render(
+    <UnifiedImageViewer
+      src="/api/media/signed?ticket=secret"
+      filePath="/Users/azrael/workspaces/cloudcli/docs/screenshots/ui.png"
+      projectPath="/Users/azrael/workspaces/cloudcli"
+      onClose={vi.fn()}
+    />,
+  );
+  const projectPathEl = screen.getByText('docs/screenshots/ui.png');
+  expect(projectPathEl.getAttribute('title')).toBe('/Users/azrael/workspaces/cloudcli/docs/screenshots/ui.png');
+  fireEvent.click(screen.getByRole('button', { name: '复制路径' }));
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledWith('/Users/azrael/workspaces/cloudcli/docs/screenshots/ui.png'),
+  );
+
+  rerender(
+    <UnifiedImageViewer
+      src="/api/media/signed?ticket=ext"
+      filePath="/Users/azrael/.gemini/antigravity/brain/d0310275/shot.png"
+      projectPath="/Users/azrael/workspaces/cloudcli"
+      onClose={vi.fn()}
+    />,
+  );
+  const externalPathEl = screen.getByText('~/.gemini/…/d0310275/shot.png');
+  expect(externalPathEl.getAttribute('title')).toBe('/Users/azrael/.gemini/antigravity/brain/d0310275/shot.png');
+  fireEvent.click(screen.getByRole('button', { name: '复制路径' }));
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledWith('/Users/azrael/.gemini/antigravity/brain/d0310275/shot.png'),
+  );
 });
 
 test('hideFooterPath drops the path row but keeps decoded dimensions for header-path hosts', () => {

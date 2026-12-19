@@ -279,7 +279,7 @@ function WorkspaceMain({
           onCloseEditor={handleCloseEditor}
           onToggleEditorExpand={handleToggleEditorExpand}
           onUnsavedChangesChange={handleUnsavedChangesChange}
-          projectPath={selectedProject.path}
+          projectPath={selectedProject.path || selectedProject.fullPath}
           fillSpace={activeTab === 'files'}
         />
       </div>

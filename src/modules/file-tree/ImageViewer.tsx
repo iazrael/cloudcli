@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 
 import { useSignedMedia } from '@/shared/hooks/useSignedMedia';
 import { ImageViewerModalShell, UnifiedImageViewer } from '@/shared/ui';
+import { formatViewerDisplayPath } from '@/shared/utils';
 import type { FileTreeImageSelection } from '@/shared/types';
 
 type ImageViewerProps = {
@@ -17,6 +18,7 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
   const imageUrl = signed.url;
   const error = signed.error ? '无法加载图片' : null;
   const loading = !imageUrl && !error;
+  const displayPath = formatViewerDisplayPath(file.path, file.projectPath);
 
   if (!loading && imageUrl) {
     return (
@@ -26,6 +28,7 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
         title={file.name}
         downloadSource={signed.source} resolveSrc={signed.ensureFresh} onImageError={signed.onError} onImageLoad={signed.onLoad}
         filePath={file.path}
+        projectPath={file.projectPath}
         onClose={onClose}
       />
     );
@@ -37,7 +40,7 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
       <header className="flex flex-shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-1.5">
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-medium text-gray-900 dark:text-white">{file.name}</h2>
-          <p className="truncate font-mono text-xs text-gray-500 dark:text-gray-400" title={file.path}>{file.path}</p>
+          <p className="truncate font-mono text-xs text-gray-500 dark:text-gray-400" title={file.path}>{displayPath}</p>
         </div>
         <button
           type="button"

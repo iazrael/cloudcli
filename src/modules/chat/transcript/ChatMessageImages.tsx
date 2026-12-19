@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useSignedMedia } from '@/shared/hooks/useSignedMedia';
 import { UnifiedImageViewer } from '@/shared/ui';
 import type { ChatImage } from '@/shared/types';
+import { MarkdownWorkspaceContext } from '@/modules/chat/context/MarkdownWorkspaceContext';
 import { TranscriptRenderContext } from '@/modules/chat/context/TranscriptRenderContext';
 
 type ChatMessageImagesProps = {
@@ -39,13 +40,15 @@ function useChatImageSrc(image: ChatImage, projectId?: string | null) {
  * using the unified image viewer.
  */
 export function ImageLightbox({ src, alt, filePath, onClose }: { src: string; alt: string; filePath?: string; onClose: () => void }) {
-  return <UnifiedImageViewer src={src} alt={alt} title={alt} filePath={filePath} onClose={onClose} />;
+  const { projectPath } = useContext(MarkdownWorkspaceContext);
+  return <UnifiedImageViewer src={src} alt={alt} title={alt} filePath={filePath} projectPath={projectPath} onClose={onClose} />;
 }
 
 /** 聊天时间线用此组件显示签名附件预览并打开统一查看器。 */
 export function ChatMessageImage({ image, projectId, variant = 'attachment' }: { image: ChatImage; projectId?: string | null; variant?: ChatMessageImagesProps['variant'] }) {
   const { t } = useTranslation();
   const { isExporting } = useContext(TranscriptRenderContext);
+  const { projectPath } = useContext(MarkdownWorkspaceContext);
   const { observe, ...signed } = useChatImageSrc(image, projectId);
   const { src, failed } = signed;
   // 展开由用户点击决定，与图片加载状态分开。
@@ -90,6 +93,7 @@ export function ChatMessageImage({ image, projectId, variant = 'attachment' }: {
           downloadSource={signed.source} resolveSrc={image.data && !image.data.startsWith('/api/') ? undefined : signed.ensureFresh}
           onImageError={signed.onError} onImageLoad={signed.onLoad}
           filePath={image.path || (image.data?.startsWith('/api/assets/images/') ? image.data : undefined)}
+          projectPath={projectPath}
           onClose={() => setExpanded(false)}
         />
       )}

@@ -40,14 +40,14 @@ const mockTicketsByPath = (wtPrefix: string) => async (files: SignedMediaRequest
 }) });
 
 test.each([
-  ['`/Users/test/project/composite-2048.png`', '/Users/test/project/composite-2048.png', 'external'],
-  ['`/repo/图 像/crop.png`', '/repo/图 像/crop.png', 'external'],
-  ['`./out/crop.webp`', 'out/crop.webp', 'project'],
-  ['图在 out/海岸.png，请查看。', 'out/海岸.png', 'project'],
-  ['请看 sample.AVIF。', 'sample.AVIF', 'project'],
-  ['[原图](../out/crop.jpg)', '../out/crop.jpg', 'project'],
-  ['`file:///repo/crop.png`', '/repo/crop.png', 'external'],
-])('opens %s only when clicked', async (content, path, kind) => {
+  ['`/Users/test/project/composite-2048.png`', '/Users/test/project/composite-2048.png', '~/project/composite-2048.png', 'external'],
+  ['`/repo/图 像/crop.png`', '/repo/图 像/crop.png', '/repo/图 像/crop.png', 'external'],
+  ['`./out/crop.webp`', 'out/crop.webp', 'out/crop.webp', 'project'],
+  ['图在 out/海岸.png，请查看。', 'out/海岸.png', 'out/海岸.png', 'project'],
+  ['请看 sample.AVIF。', 'sample.AVIF', 'sample.AVIF', 'project'],
+  ['[原图](../out/crop.jpg)', '../out/crop.jpg', '../out/crop.jpg', 'project'],
+  ['`file:///repo/crop.png`', '/repo/crop.png', '/repo/crop.png', 'external'],
+])('opens %s only when clicked', async (content, path, displayedPath, kind) => {
   renderMessage(content);
   expect(screen.queryByRole('img')).toBeNull();
   // 挂载即探测存在性；确认存在后引用保持可点，点击复用已签名的地址。
@@ -55,7 +55,8 @@ test.each([
   fireEvent.click(screen.getByRole('button'));
   const dialog = await screen.findByRole('dialog');
   expect(within(dialog).getByRole('img').getAttribute('src')).toBe('/api/media/signed?ticket=reference');
-  expect(within(within(dialog).getByRole('banner')).getByText(path, { selector: 'p' })).toBeTruthy();
+  const headerPath = within(within(dialog).getByRole('banner')).getByText(displayedPath, { selector: 'p' });
+  expect(headerPath.getAttribute('title')).toBe(path);
   expect(requestSignedUrls).toHaveBeenCalledWith([expect.objectContaining({ kind, path, projectId: 'project-images' })]);
   expect(openFileInEditor).not.toHaveBeenCalled();
   expect(requestSignedUrls).toHaveBeenCalledTimes(1);

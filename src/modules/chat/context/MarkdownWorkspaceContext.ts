@@ -6,8 +6,13 @@ import { createContext, useContext } from 'react';
  * 接口；相对路径在会话工作树里命中时优先按它解析。
  * 不在聊天项目内的独立渲染入口默认没有项目身份。
  */
-export const MarkdownWorkspaceContext = createContext<{ projectId: string | null; worktreePath?: string | null }>({
+export const MarkdownWorkspaceContext = createContext<{
+  projectId: string | null;
+  projectPath?: string | null;
+  worktreePath?: string | null;
+}>({
   projectId: null,
+  projectPath: null,
   worktreePath: null,
 });
 

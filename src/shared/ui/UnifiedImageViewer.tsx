@@ -18,7 +18,7 @@ import {
 import { DownloadContext } from '@/modules/downloads';
 import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
 import type { SignedMediaSource } from '@/shared/types';
-import { copyTextToClipboard, resolveImageDisplayPath, saveOrShareBlob } from '@/shared/utils';
+import { copyTextToClipboard, formatViewerDisplayPath, resolveImageDisplayPath, saveOrShareBlob } from '@/shared/utils';
 import {
   ImageViewerSurface,
   MAX_SCALE,
@@ -47,6 +47,7 @@ type UnifiedImageViewerProps = {
   alt?: string;
   title?: string;
   filePath?: string;
+  projectPath?: string | null;
   onClose: () => void;
   /** Initial solid backing; omitted keeps transparent backing aligned with the active app theme. */
   defaultBackdrop?: 'dark' | 'light';
@@ -101,6 +102,7 @@ export function UnifiedImageViewer({
   alt = 'Image Preview',
   title,
   filePath,
+  projectPath,
   onClose,
   defaultBackdrop,
   inline = false,
@@ -148,6 +150,7 @@ export function UnifiedImageViewer({
   const canZoomOut = scale > MIN_SCALE + 0.01;
   const canZoomIn = scale < MAX_SCALE - 0.01;
   const displayPath = resolveImageDisplayPath(src, filePath);
+  const formattedPath = displayPath ? formatViewerDisplayPath(displayPath, projectPath) : undefined;
   const displayName = title || (displayPath ? displayPath.split(/[\\/]/).pop() : undefined) || alt || 'Image Preview';
   const copyKey = `${src}:${displayPath ?? ''}`;
   const activeCopyResult = copyResult?.key === copyKey ? copyResult : null;
@@ -250,7 +253,7 @@ export function UnifiedImageViewer({
                 className="truncate font-mono text-xs text-gray-500 dark:text-gray-400"
                 title={displayPath}
               >
-                {displayPath || t('imageViewer.noPath', { defaultValue: '无文件路径' })}
+                {formattedPath || t('imageViewer.noPath', { defaultValue: '无文件路径' })}
               </p>
               {displayPath && (
                 <button

@@ -159,8 +159,12 @@ function ChatMessagesPane({
   const { t } = useTranslation('chat');
   // 真实聊天入口统一提供项目身份与会话记录的运行工作树，普通消息、流式消息和工具结果都继承它们。
   const markdownWorkspace = useMemo(
-    () => ({ projectId: selectedProject.projectId, worktreePath: selectedSession?.worktreePath ?? null }),
-    [selectedProject.projectId, selectedSession?.worktreePath],
+    () => ({
+      projectId: selectedProject.projectId,
+      projectPath: selectedProject.path || selectedProject.fullPath || null,
+      worktreePath: selectedSession?.worktreePath ?? null,
+    }),
+    [selectedProject.projectId, selectedProject.path, selectedProject.fullPath, selectedSession?.worktreePath],
   );
 
   // Rows [lo, hi] retained around the last tracked reading position, fed to
