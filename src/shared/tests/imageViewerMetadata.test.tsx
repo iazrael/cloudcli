@@ -34,6 +34,8 @@ test('copies the original path instead of the signed URL and reports a failed co
   Object.defineProperty(document, 'execCommand', { configurable: true, value: vi.fn().mockReturnValue(false) });
   fireEvent.click(screen.getByRole('button', { name: '复制路径' }));
   await waitFor(() => expect(screen.getByRole('status').textContent).toContain('复制失败'));
+  // Copy failure exposes the full path in the status banner so truncated header paths stay selectable.
+  expect(screen.getByRole('status').textContent).toContain('/repo/中文 image.png');
   rerender(<UnifiedImageViewer src="/other.png" filePath="/other.png" onClose={vi.fn()} />);
   expect(screen.queryByRole('status')).toBeNull();
 });

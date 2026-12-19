@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy } from 'lucide-react';
 
-import { copyTextToClipboard } from '@/shared/utils';
+import { copyTextToClipboard, resolveImageDisplayPath } from '@/shared/utils';
 
 type Position = {
   x: number;
@@ -54,8 +54,7 @@ export function ImageViewerSurface({
   const [dimensions, setDimensions] = useState<{ src: string; width: number; height: number } | null>(null);
   // 复制反馈只属于当前图片与路径。
   const [copyResult, setCopyResult] = useState<{ key: string; copied: boolean } | null>(null);
-  const sourcePath = /^(https?:\/\/|\/\/)/i.test(src) && !new URL(src, window.location.href).pathname.startsWith('/api/media/') ? src : undefined;
-  const displayPath = filePath || sourcePath;
+  const displayPath = resolveImageDisplayPath(src, filePath);
   const copyKey = `${src}:${displayPath ?? ''}`;
   const visibleDimensions = dimensions?.src === src ? dimensions : null;
 

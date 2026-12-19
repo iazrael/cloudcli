@@ -2,9 +2,13 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import { UnifiedImageViewer } from '@/shared/ui/UnifiedImageViewer';
+import type * as sharedUtils from '@/shared/utils';
 import { saveOrShareBlob } from '@/shared/utils';
 
-vi.mock('@/shared/utils', () => ({ saveOrShareBlob: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('@/shared/utils', async (original) => ({
+  ...await original<typeof sharedUtils>(),
+  saveOrShareBlob: vi.fn().mockResolvedValue(undefined),
+}));
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -52,18 +56,45 @@ test.each([
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
-test('toggles the solid backing behind the image between black and white', () => {
+test('clears a previous download error when switching to a new image source', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')));
+  const { rerender } = render(<UnifiedImageViewer src="blob:http://localhost/first" title="first.png" onClose={vi.fn()} />);
+
+  fireEvent.click(screen.getByRole('button', { name: '下载图片' }));
+  expect(await screen.findByRole('alert')).toBeTruthy();
+
+  rerender(<UnifiedImageViewer src="blob:http://localhost/second" title="second.png" onClose={vi.fn()} />);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test('starts transparent to match the theme and toggles solid backing between dark and light', () => {
+  document.documentElement.classList.remove('dark');
   render(<UnifiedImageViewer src="blob:http://localhost/diagram" title="流程图.png" onClose={vi.fn()} />);
   const backdrop = screen.getByRole('region', { name: '流程图.png' }).firstElementChild as HTMLElement;
 
-  // Dark matches the viewer chrome by default; light rescues light-stroked diagrams.
+  // Without defaultBackdrop the image stays transparent against the theme canvas.
+  expect(backdrop.style.backgroundColor).toBe('');
+
+  fireEvent.click(screen.getByRole('button', { name: '切换图片背景颜色' }));
   expect(backdrop).toHaveProperty('style.backgroundColor', 'rgb(0, 0, 0)');
 
   fireEvent.click(screen.getByRole('button', { name: '切换图片背景颜色' }));
   expect(backdrop).toHaveProperty('style.backgroundColor', 'rgb(255, 255, 255)');
+});
 
-  fireEvent.click(screen.getByRole('button', { name: '切换图片背景颜色' }));
-  expect(backdrop).toHaveProperty('style.backgroundColor', 'rgb(0, 0, 0)');
+test('first backdrop toggle flips to white when dark mode is active', () => {
+  document.documentElement.classList.add('dark');
+  try {
+    render(<UnifiedImageViewer src="blob:http://localhost/diagram" title="暗色图.png" onClose={vi.fn()} />);
+    const backdrop = screen.getByRole('region', { name: '暗色图.png' }).firstElementChild as HTMLElement;
+    expect(backdrop.style.backgroundColor).toBe('');
+
+    fireEvent.click(screen.getByRole('button', { name: '切换图片背景颜色' }));
+    expect(backdrop).toHaveProperty('style.backgroundColor', 'rgb(255, 255, 255)');
+  } finally {
+    document.documentElement.classList.remove('dark');
+  }
 });
 
 test('seeds the backing from defaultBackdrop and keeps it togglable', () => {
@@ -91,4 +122,33 @@ test('disables duplicate downloads while the save hand-off is pending', async ()
   expect(saveOrShareBlob).toHaveBeenCalledTimes(1);
   finishSave();
   await waitFor(() => expect(screen.getByRole('button', { name: '下载图片' })).toHaveProperty('disabled', false));
+});
+
+test.each([
+  ['data:image/svg+xml;utf8,<svg/>', '流程图.svg', undefined, false],
+  ['data:image/png;base64,aGVsbG8=', '内联.png', undefined, false],
+  ['blob:http://localhost/diagram', 'diagram.svg', '/repo/diagram.svg', false],
+  ['/api/media/signed?ticket=abc', 'vector', '/repo/vector.SVG', false],
+  ['https://example.test/archive.svgz', 'archive', undefined, false],
+  ['https://example.test/photo.png', 'photo.png', undefined, true],
+  ['blob:http://localhost/photo', 'photo.png', undefined, true],
+])('controls open-in-new-tab safely for %s', (src, title, filePath, expected) => {
+  render(<UnifiedImageViewer src={src} title={title} filePath={filePath} onClose={vi.fn()} />);
+  const link = screen.queryByRole('link', { name: '在新标签页中打开' });
+  expect(Boolean(link)).toBe(expected);
+});
+
+test('supports inline rendering without a modal dialog and closes on backdrop click in modal mode', () => {
+  const onClose = vi.fn();
+  const { rerender } = render(<UnifiedImageViewer src="https://example.test/a.png" title="a.png" inline onClose={onClose} />);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByRole('button', { name: '全屏' })).toBeNull();
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(onClose).not.toHaveBeenCalled();
+
+  rerender(<UnifiedImageViewer src="https://example.test/a.png" title="a.png" onClose={onClose} />);
+  const dialog = screen.getByRole('dialog');
+  expect(screen.getByRole('button', { name: '全屏' })).toBeTruthy();
+  fireEvent.click(dialog);
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

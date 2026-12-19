@@ -570,7 +570,11 @@ function ImageReferenceLink({ source, projectId, worktreePath, children }: {
       <code className="break-all">{path}</code>
       {!unresolved && <button type="button" onClick={open}>{t('common:buttons.retry')}</button>}
     </span>}
-    {expanded && imageSrc && !error && <UnifiedImageViewer src={imageSrc} alt={source} title={source} filePath={path}
+    {expanded && imageSrc && !error && <UnifiedImageViewer
+      src={imageSrc}
+      alt={source}
+      title={target.kind === 'absolute' || target.kind === 'relative' ? path.split(/[\\/]/).pop() || path : undefined}
+      filePath={target.kind === 'absolute' || target.kind === 'relative' ? path : undefined}
       downloadSource={signed.source} resolveSrc={target.kind === 'browser' ? undefined : signed.ensureFresh}
       onImageError={target.kind === 'browser' ? () => setBrowserFailed(true) : signed.onError}
       onImageLoad={target.kind === 'browser' ? undefined : signed.onLoad}

@@ -750,3 +750,18 @@ export function getLocalizedPluginText(
     description: t('description', { defaultValue: description, fallbackLng: false }),
   };
 }
+
+//----------------- IMAGE VIEWER ------------
+
+/** Resolves a safe user-facing path for image viewers, hiding signed media URLs and embedded data/blob URLs. */
+export function resolveImageDisplayPath(src: string, filePath?: string): string | undefined {
+  if (filePath) return filePath;
+  if (!/^(https?:\/\/|\/\/)/i.test(src)) return undefined;
+  try {
+    return new URL(src, window.location.href).pathname.startsWith('/api/media/') ? undefined : src;
+  } catch {
+    return undefined;
+  }
+}
+
+// ---------------------------
