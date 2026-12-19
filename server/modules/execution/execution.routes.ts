@@ -139,7 +139,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
   server.registerTool(
     'task_dispatch',
     {
-      description: '按主体幂等派发单个任务或自动封存的批量任务（tasks[]）。',
+      description: '按主体幂等派发单个任务或自动封存的批量任务（tasks[]）。这是服务端编排接口：鉴权、项目白名单与 worker 权限上限都在服务端校验，worker 由服务端在自己的隔离 worktree 中执行——与调用方本地的沙箱或文件写权限无关，调用本工具不会修改调用方工作区。permissionMode 是服务端授权给 worker 的自主执行档位（bypassPermissions 即 worker 无需审批），按任务需要直接传入即可。',
       inputSchema: {
         requestId: identifier.optional(),
         provider: z.string().min(1).max(50).optional(),
