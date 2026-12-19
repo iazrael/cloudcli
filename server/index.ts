@@ -41,7 +41,7 @@ import {
 } from './modules/auth/index.js';
 import { commandsRoutes } from './modules/commands/index.js';
 import { settingsRoutes } from './modules/settings/index.js';
-import { createAppBrandingService, createSystemModule } from './modules/system/index.js';
+import { createAppBrandingService, createSystemModule, keepAwakeService } from './modules/system/index.js';
 import { createExecutionModule } from './modules/execution/index.js';
 import { createAgentModule } from './modules/agent/index.js';
 import projectModuleRoutes from './modules/projects/projects.routes.js';
@@ -481,6 +481,10 @@ async function startServer() {
         // Initialize authentication database
         await initializeDatabase();
 
+        // Reads the saved "keep this computer awake while agents work" choice
+        // before any run can start.
+        keepAwakeService.initialize();
+
         // Configure Web Push (VAPID keys)
         configureWebPush();
 
@@ -569,6 +573,7 @@ async function startServer() {
         let activeContinuationWorker: { stop: () => void } | null = null;
 
         const shutdownRuntimeServices = async () => {
+            keepAwakeService.shutdown();
             activeContinuationWorker?.stop();
             sessionsAutoArchiveService.stopScheduler();
             sessionsStorageCleanupService.stopScheduler();

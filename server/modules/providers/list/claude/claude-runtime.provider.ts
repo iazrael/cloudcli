@@ -1615,6 +1615,10 @@ async function runClaudeProcess(
   const runToken = Symbol('claude-run');
   // Callers pass the stable app session id; the SDK only understands the
   // provider-native id recorded on the session row.
+  // Upstream #1956 nulls this id under `resumeFromScratch`, but this fork's
+  // first-prompt-edit rebinding detects the replacement in-stream and requires
+  // the previous id to stay non-null (see the `replacesProviderSession`
+  // capture below and `repointSessionToProviderSession`).
   const providerSessionId = context.resolveProviderSessionId(sessionId);
   // Provider-native id as the SDK reports it (starts as the resume id, or is
   // captured from the stream for brand-new sessions).

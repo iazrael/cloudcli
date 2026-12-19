@@ -268,6 +268,7 @@
       "confirmDelivery": "未收到服务器确认，请刷新后同时检查排队卡片和对话记录，确认投递状态后再重试。",
       "permission": "整条排队消息使用：{{mode}}。追加消息时应用最新设置。"
     },
+    "routeSessionUnresolved": "这个对话还在加载中。请稍等一下，或从侧边栏重新打开它，然后再发送。",
     "attachmentRejected": {
       "title_one": "{{count}} 个文件无法添加为附件",
       "title_other": "{{count}} 个文件无法添加为附件",
@@ -421,6 +422,14 @@
     "editAndResend": "编辑并重新发送",
     "forkFromHere": "从此处派生",
     "answeredBy": "由 {{model}} 回答"
+  },
+  "quote": {
+    "reply": "在回复中引用",
+    "replyInNewSession": "在新会话中引用",
+    "copy": "复制",
+    "menuLabel": "所选文本操作",
+    "goToSource": "跳转到被引用的消息",
+    "untitledSource": "之前的会话"
   },
   "composer": {
     "editing": {

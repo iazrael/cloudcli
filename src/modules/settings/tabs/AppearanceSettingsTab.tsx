@@ -7,6 +7,7 @@ import SettingsCard from '@/modules/settings/SettingsCard';
 import SettingsRow from '@/modules/settings/SettingsRow';
 import SettingsSection from '@/modules/settings/SettingsSection';
 import SettingsToggle from '@/modules/settings/SettingsToggle';
+import ChatFontSettingsRow from '@/modules/settings/tabs/ChatFontSettingsRow';
 
 type AppearanceSettingsTabProps = {
   projectSortOrder: ProjectSortOrder;
@@ -96,6 +97,12 @@ export default function AppearanceSettingsTab({
               ariaLabel={t('appearanceSettings.keepProjectsExpanded.label', { defaultValue: 'Keep projects expanded' })}
             />
           </SettingsRow>
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title={t('appearanceSettings.chatFont.section', { defaultValue: 'Chat' })}>
+        <SettingsCard>
+          <ChatFontSettingsRow />
         </SettingsCard>
       </SettingsSection>
 

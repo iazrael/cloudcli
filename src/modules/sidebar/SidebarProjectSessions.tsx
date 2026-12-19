@@ -324,24 +324,27 @@ export default function SidebarProjectSessions({
                 />
               )}
               {hasForks && (
-                hasChildren ? (
-                  <button
-                    type="button"
-                    className="relative flex w-3 flex-shrink-0 items-center justify-center rounded text-foreground/70 hover:bg-accent hover:text-foreground"
-                    aria-expanded={!collapsedForks.has(session.id)}
-                    aria-label={collapsedForks.has(session.id)
-                      ? t('sessions.expandForks', { session: session.summary || t('projects.newSession') })
-                      : t('sessions.collapseForks', { session: session.summary || t('projects.newSession') })}
-                    onClick={() => setForkTreeState((previous) => {
-                      const next = new Set(previous.collapsedForks);
-                      if (next.has(session.id)) next.delete(session.id);
-                      else next.add(session.id);
-                      return { ...previous, collapsedForks: next };
-                    })}
-                  >
-                    <ChevronRight className={cn('h-3 w-3 transition-transform', !collapsedForks.has(session.id) && 'rotate-90')} strokeWidth={2.5} aria-hidden="true" />
-                  </button>
-                ) : <span className="w-3 flex-shrink-0" aria-hidden="true" />
+                // Keep the same gutter before each card when branches are added or removed.
+                <div className="w-4 flex-shrink-0">
+                  {hasChildren && (
+                    <button
+                      type="button"
+                      className="relative flex h-full w-3 items-center justify-center rounded text-foreground/70 hover:bg-accent hover:text-foreground"
+                      aria-expanded={!collapsedForks.has(session.id)}
+                      aria-label={collapsedForks.has(session.id)
+                        ? t('sessions.expandForks', { session: session.summary || t('projects.newSession') })
+                        : t('sessions.collapseForks', { session: session.summary || t('projects.newSession') })}
+                      onClick={() => setForkTreeState((previous) => {
+                        const next = new Set(previous.collapsedForks);
+                        if (next.has(session.id)) next.delete(session.id);
+                        else next.add(session.id);
+                        return { ...previous, collapsedForks: next };
+                      })}
+                    >
+                      <ChevronRight className={cn('h-3 w-3 transition-transform', !collapsedForks.has(session.id) && 'rotate-90')} strokeWidth={2.5} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
               )}
               <div className="min-w-0 flex-1">
             <SidebarSessionItem

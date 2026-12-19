@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -38,6 +39,7 @@ import type {
 } from '@/shared/types.js';
 import { createNormalizedMessage, parseIncomingJsonObject, readObjectRecord, SIDE_QUESTION_ID_PATTERN } from '@/shared/utils.js';
 import { AppError, resolveCodexExecutionPolicy } from '@/shared/index.js';
+import { notifyRunFailed } from '@/modules/notifications/index.js';
 
 /**
  * Trust boundary for client-supplied image attachments: chat.send options come
@@ -573,6 +575,40 @@ function resolveSendTarget(
  * `extraRuntimeOptions` is how an edited message asks the provider to resume
  * partway instead of continuing from the tip; a normal send passes nothing.
  */
+/**
+ * Diagnoses a run whose project folder is not on this machine (ENOENT/ENOTDIR
+ * only; anything else stays the runtime's own error to report). Returns the
+ * user-facing sentence, or null when the directory exists.
+ *
+ * Synchronous on purpose, like the Shell tab's own project-path check: the
+ * runtime still starts in the same tick as before, so nothing that races a
+ * send (an abort, a second frame) sees a new window.
+ */
+function describeMissingWorkingDirectory(workingDirectory: unknown): string | null {
+  // Without a directory the runtimes fall back to the server's own cwd. Only
+  // an empty value counts, because that is the runtimes' own truthiness test.
+  if (typeof workingDirectory !== 'string' || !workingDirectory) {
+    return null;
+  }
+
+  try {
+    if (fs.statSync(workingDirectory).isDirectory()) {
+      return null;
+    }
+  } catch (error) {
+    // Only "nothing there" is diagnosed here; anything else (e.g. EACCES) is
+    // left for the runtime to report as it always has.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      return null;
+    }
+  }
+
+  return `Project folder "${workingDirectory}" was not found on this machine. The session may have been `
+    + 'created in WSL or on another computer, or the folder was moved or deleted. Restore the folder, '
+    + 'or continue the session where the folder exists.';
+}
+
 async function dispatchRun(
   ws: WebSocket | null,
   userId: string | number | null,
@@ -683,6 +719,21 @@ async function dispatchRun(
   let taskRunToken: string | null = null;
   let revokeTaskCapability: ((token: string) => boolean) | null = null;
   try {
+    // `cwd || projectPath` is the directory Codex, Cursor and OpenCode pick.
+    const missingDirectoryError = describeMissingWorkingDirectory(runtimeOptions.cwd || runtimeOptions.projectPath);
+    if (missingDirectoryError) {
+      console.warn('[Chat] Working directory is missing; not starting the provider', { sessionId, provider });
+      emitRuntimeFailureFallback(run, { provider, sessionId, message: missingDirectoryError });
+      notifyRunFailed({
+        userId,
+        provider,
+        sessionId,
+        sessionName: readSessionSummary(data.options) ?? session.custom_name,
+        error: missingDirectoryError,
+      });
+      return { started: true, error: missingDirectoryError };
+    }
+
     // Runs only now that the session is reserved, because an edit rewinds the
     // conversation here and a rewind for a run that was never admitted cannot
     // be taken back. Inside the try so a rewind that throws still releases the

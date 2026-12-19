@@ -14,6 +14,7 @@ import { useEscapeToAbortSession } from '@/modules/chat/hooks/useEscapeToAbortSe
 import { useChatRealtimeHandlers } from '@/modules/chat/hooks/useChatRealtimeHandlers';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import { useSessionStore } from '@/modules/chat/hooks/useSessionStore';
+import { useChatFontFamily } from '@/modules/chat/hooks/useChatFontFamily';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
 import { useProviderAuthStatus } from '@/modules/provider-auth';
 
@@ -59,6 +60,9 @@ function ChatInterface({
   useEffect(() => {
     void refreshProviderAuthStatuses();
   }, [refreshProviderAuthStatuses]);
+
+  // Reflects the chosen message font as `--chat-font-family` on <html>.
+  useChatFontFamily();
 
   const sessionStore = useSessionStore();
   // When each session's `chat.subscribe` was last sent; idle acks older than

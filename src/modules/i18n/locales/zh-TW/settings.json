@@ -225,6 +225,13 @@
       }
     }
   },
+  "keepAwake": {
+    "title": "智慧代理工作時讓執行 CloudCLI 的電腦保持喚醒",
+    "description": "在智慧代理工作期間（包括等待您回覆或核准工具時），防止執行 CloudCLI 的電腦自行進入睡眠，以免長時間執行被中斷。闔上筆電上蓋仍可能使其進入睡眠。",
+    "unsupported": "執行 CloudCLI 的電腦無法使用此功能。在 Linux 上需要 systemd（systemd-inhibit）；不支援 WSL。",
+    "loadFailed": "無法載入此設定。",
+    "saveFailed": "無法儲存此設定，請再試一次。"
+  },
   "appearanceSettings": {
     "darkMode": {
       "label": "深色模式",
@@ -276,6 +283,12 @@
       "light": "淺色",
       "dark": "深色",
       "system": "跟隨系統外觀"
+    },
+    "chatFont": {
+      "section": "聊天",
+      "label": "訊息字體",
+      "description": "使用本機已安裝的字體，例如「微軟雅黑」。可用逗號加入後備字型，留空則使用預設。程式碼區塊仍維持等寬字型。",
+      "placeholder": "預設"
     }
   },
   "mcpForm": {
@@ -636,7 +649,51 @@
     "disable": "停用",
     "installAriaLabel": "外掛 git 儲存庫 URL",
     "tab": "分頁",
-    "runningStatus": "執行中"
+    "runningStatus": "執行中",
+    "terminalPlugin": {
+      "name": "終端",
+      "description": "整合終端，可直接在介面內取得完整 Shell 存取權限。"
+    },
+    "scheduledPromptPlugin": {
+      "name": "定時提示",
+      "description": "安排工作區提示、查看執行歷史並管理定期本地任務。"
+    },
+    "prismCloudCLI": {
+      "name": "PRISM CloudCLI",
+      "description": "CloudCLI 內的 Claude Code 會話智慧分析。無需離開瀏覽器即可了解會話為何消耗大量 Token。"
+    },
+    "sessionManagerPlugin": {
+      "name": "會話管理",
+      "description": "查看、管理和終止活躍的 Claude Code 會話。"
+    },
+    "tokenCostCalculatorPlugin": {
+      "name": "Token 費用計算器",
+      "description": "根據模型價格和 Token 使用量計算 API 費用，支援預設模型定價。"
+    },
+    "taskQueuePlugin": {
+      "name": "任務佇列",
+      "description": "任務佇列儀表板，用於查看、篩選和啟動 Agent 任務。"
+    },
+    "githubIssuesBoardPlugin": {
+      "name": "GitHub Issues 看板",
+      "description": "GitHub Issues 看板，支援雙向 TaskMaster 同步和 /github-task CLI 技能自動安裝"
+    },
+    "claudeUsagePlugin": {
+      "name": "Claude 用量",
+      "description": "即時查看 Claude Code 方案限額，以及近 30 天的 Token 用量和費用紀錄。"
+    },
+    "codexUsagePlugin": {
+      "name": "Codex 用量",
+      "description": "即時查看 Codex 方案限額、額度重置時間，以及近 30 天的帳戶 Token 用量。"
+    },
+    "glmUsagePlugin": {
+      "name": "GLM 用量",
+      "description": "即時查看 GLM/Zhipu 編程方案額度，以及近 30 天的 Token 用量紀錄。"
+    },
+    "agentMonitorPlugin": {
+      "name": "智慧代理監控",
+      "description": "查看並停止聊天結束後仍在背景執行的子代理和 Shell 程序。"
+    }
   },
   "diagnostics": {
     "title": "診斷",

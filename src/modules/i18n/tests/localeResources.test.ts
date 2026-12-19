@@ -13,10 +13,11 @@ test('loadLocaleResources returns the requested language plus the en fallback', 
 });
 
 test('loadLocaleResources omits namespaces a language does not translate', async () => {
-  // ja ships no git.json upstream; the missing namespace must fall back at
-  // lookup time instead of being fabricated as an empty object.
+  // Upstream #1943 added ja/git.json; it must load through the lazy glob like
+  // every other namespace on disk instead of being fabricated as an empty
+  // object.
   const resources = await loadLocaleResources('ja');
-  assert.equal(resources.ja?.git, undefined);
+  assert.ok(resources.ja?.git);
   assert.ok(resources.ja?.chat);
   assert.ok(resources.en?.git);
 });

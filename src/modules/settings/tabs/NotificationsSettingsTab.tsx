@@ -2,10 +2,11 @@ import { Bell, BellOff, BellRing, Loader2, Play, Volume2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import NotificationWebhookCard from '@/modules/settings/tabs/NotificationWebhookCard';
+import KeepAwakeSettingsCard from '@/modules/settings/tabs/KeepAwakeSettingsCard';
 import { Button } from '@/shared/ui';
 import { useSetUiPreference, useUiPreferences } from '@/shared/context/UiPreferencesContext';
 import { speakNotificationText } from '@/shared/spokenSessionNames';
-import { playChatCompletionSound } from '@/shared/utils';
+import { IS_PLATFORM, playChatCompletionSound } from '@/shared/utils';
 import type { NotificationPreferencesState } from '@/shared/types';
 
 type NotificationsSettingsTabProps = {
@@ -291,6 +292,8 @@ export default function NotificationsSettingsTab({
       </div>
 
       <NotificationWebhookCard />
+      {/* Hosted instances run in the cloud: there is no computer of the user's to keep awake. */}
+      {!IS_PLATFORM && <KeepAwakeSettingsCard />}
     </div>
   );
 }

@@ -339,3 +339,4 @@ test('a fork keeps the permission mode of the session it was branched from', asy
     assert.equal(sessionsDb.getSessionById('fork')?.permission_mode, 'plan');
   });
 });
+
