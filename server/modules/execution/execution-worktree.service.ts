@@ -27,13 +27,14 @@ export async function withRepoMergeLock<T>(repositoryRoot: string, fn: () => Pro
   const previous = repoMergeLocks.get(key) ?? Promise.resolve();
   let release!: () => void;
   const current = new Promise<void>((resolve) => { release = resolve; });
-  repoMergeLocks.set(key, previous.then(() => current));
+  const tail = previous.then(() => current);
+  repoMergeLocks.set(key, tail);
   await previous;
   try {
     return await fn();
   } finally {
     release();
-    if (repoMergeLocks.get(key) === current) {
+    if (repoMergeLocks.get(key) === tail) {
       repoMergeLocks.delete(key);
     }
   }
@@ -251,6 +252,7 @@ export async function createExecutionWorktree(input: {
 }): Promise<{
   worktreePath: string;
   worktreeBranch: string;
+  createdBranch: boolean;
   baseBranch: string | null;
   baseCommitSha: string | null;
 }> {
@@ -272,6 +274,7 @@ export async function createExecutionWorktree(input: {
   }
   return {
     worktreePath: created.worktreePath,
+    createdBranch: created.createdBranch,
     worktreeBranch: created.branch || input.branch,
     baseBranch: input.baseBranch?.trim() || baseAnchors.branch,
     baseCommitSha,
@@ -354,6 +357,7 @@ export async function mergeExecutionWorktree(input: {
   projectPath: string;
   worktreePath: string;
   expectedBaseBranch: string | null;
+  baseCommitSha: string | null;
   expectedSourceBranch: string | null;
   expectedHeadSha?: string | null;
   squash?: boolean;
@@ -361,8 +365,12 @@ export async function mergeExecutionWorktree(input: {
   removeAfterMerge?: boolean;
   deleteBranch?: boolean;
 }): Promise<ControlledMergeOutcome> {
-  return withRepoMergeLock(input.projectPath, async () => {
-    const mainAnchors = await readGitAnchors(input.projectPath);
+  const { repositoryRoot } = await worktreeServices.list({ projectPath: input.projectPath });
+  return withRepoMergeLock(repositoryRoot, async () => {
+    if (!input.expectedBaseBranch || !input.baseCommitSha || !input.expectedSourceBranch || !input.expectedHeadSha) {
+      throw new AppError('缺少合并锚点', { code: 'WORKTREE_MISSING_ANCHOR', statusCode: 409 });
+    }
+    const mainAnchors = await readGitAnchors(repositoryRoot);
     if (input.expectedBaseBranch && mainAnchors.branch !== input.expectedBaseBranch) {
       throw new AppError(
         `Main worktree is currently on "${mainAnchors.branch ?? 'detached HEAD'}", expected "${input.expectedBaseBranch}".`,
@@ -374,6 +382,16 @@ export async function mergeExecutionWorktree(input: {
       );
     }
 
+    // Sibling tasks may already have advanced the target. Both tips must retain the original base.
+    for (const directory of [repositoryRoot, input.worktreePath]) {
+      try {
+        await runGitCommand(['merge-base', '--is-ancestor', input.baseCommitSha, 'HEAD'], directory);
+      } catch (cause) {
+        throw new AppError('无法确认合并基准仍在提交历史中', {
+          code: 'WORKTREE_BASE_DRIFT', statusCode: 409, details: { directory, cause: String(cause) },
+        });
+      }
+    }
     const sourceAnchors = await readGitAnchors(input.worktreePath);
     if (input.expectedSourceBranch && sourceAnchors.branch !== input.expectedSourceBranch) {
       throw new AppError(
@@ -398,7 +416,7 @@ export async function mergeExecutionWorktree(input: {
     }
 
     const mergeResult: MergeWorktreeResult = await worktreeServices.merge({
-      projectPath: input.projectPath,
+      projectPath: repositoryRoot,
       worktreePath: input.worktreePath,
       squash: input.squash ?? false,
       message: input.message ?? null,
@@ -406,7 +424,7 @@ export async function mergeExecutionWorktree(input: {
       deleteBranch: input.deleteBranch ?? false,
     });
 
-    const afterAnchors = await readGitAnchors(input.projectPath);
+    const afterAnchors = await readGitAnchors(repositoryRoot);
     const cleanupFailed = Boolean(input.removeAfterMerge && mergeResult.cleanupError);
 
     return {

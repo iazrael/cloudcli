@@ -595,3 +595,45 @@ test('permission boundaries enforce plan-mode prohibition and explicit elevation
     (err: unknown) => err instanceof AppError && err.code === 'ORCHESTRATION_PERMISSION_ELEVATION_BLOCKED',
   );
 });
+
+test('failed initialization preserves a reused branch', async () => {
+  const env = setupTestEnv();
+  try {
+    git(['branch', 'reuse'], env.repoDir);
+    writeFileSync(path.join(env.repoDir, 'nexus.config.json'), JSON.stringify({ postCreate: 'exit 1' }));
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
+    const task = await kernel.dispatchTask({
+      requestId: 'reuse', provider: 'codex', prompt: 'test', workspaceMode: 'worktree', branch: 'reuse',
+    }, {
+      principalKey: 'session:init', callerType: 'session', userId: env.userId,
+      coordinatorSessionId: 'init', projectPath: env.repoDir, depth: 0,
+    });
+    await waitUntil(() => executionsDb.getTaskById(task.taskId)?.state === 'failed');
+    assert.ok(executionsDb.getTaskById(task.taskId)?.worktree_cleaned_at);
+    assert.equal(git(['branch', '--list', 'reuse'], env.repoDir), 'reuse');
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('cancel resolves continuation request ids and rejects stale runs', async () => {
+  const env = setupTestEnv();
+  try {
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
+    const caller: ExecutionCaller = {
+      principalKey: 'session:cancel', callerType: 'session', userId: env.userId,
+      coordinatorSessionId: 'cancel', projectPath: env.repoDir, depth: 0,
+    };
+    const task = await kernel.dispatchTask({
+      requestId: 'first', provider: 'codex', prompt: 'test', workspaceMode: 'inplace',
+    }, caller);
+    await waitUntil(() => executionsDb.getTaskById(task.taskId)?.state === 'succeeded');
+    await kernel.continueTask({ taskId: task.taskId, requestId: 'next', prompt: 'again' }, caller);
+    await assert.rejects(kernel.cancelTask({ runId: task.currentRunId! }, caller), (err: unknown) => err instanceof AppError && err.statusCode === 409);
+    const result = await kernel.cancelTask({ requestId: 'next' }, caller);
+    assert.ok('taskId' in result && result.taskId === task.taskId);
+    await waitUntil(() => Boolean(executionsDb.getTaskById(task.taskId)?.ended_at));
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});

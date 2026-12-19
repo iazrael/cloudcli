@@ -474,6 +474,11 @@ export function createOpenCodeRuntime(dependencies: RuntimeDependencies = {}): I
     await sendTokenBudget(appSessionId, providerSessionId, writer, sessionModelRef);
 
     if (activeRun.aborted) {
+      // Detached workers own their terminal frame. A timeout alone cannot prove exit.
+      if (suppressNotifications && options.residentBetweenTurns === false) {
+        if (!activeRun.terminalSeen) throw new Error('OpenCode interruption was not confirmed');
+        writer.send(createCompleteMessage({ provider: PROVIDER, sessionId: appSessionId, exitCode: 0, aborted: true }));
+      }
       // The user stopped this run: the gateway's abort handler already
       // emitted the aborted complete, and a racing terminal event must not
       // paint a second, contradictory outcome over it.

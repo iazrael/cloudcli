@@ -359,13 +359,14 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     const previous = taskLocks.get(taskId) ?? Promise.resolve();
     let release!: () => void;
     const current = new Promise<void>((resolve) => { release = resolve; });
-    taskLocks.set(taskId, previous.then(() => current));
+    const tail = previous.then(() => current);
+    taskLocks.set(taskId, tail);
     await previous;
     try {
       return await fn();
     } finally {
       release();
-      if (taskLocks.get(taskId) === current) {
+      if (taskLocks.get(taskId) === tail) {
         taskLocks.delete(taskId);
       }
     }
@@ -655,10 +656,22 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
           && isProjectAllowedForOrchestration(task.project_path, settings);
         if (shouldRunPostCreate) {
           const commands = readWorktreePostCreateCommands(task.project_path);
+          const projectPath = task.project_path;
+          const rollback = async () => {
+            const removed = await cleanupExecutionWorktree({
+              projectPath,
+              worktreePath: created.worktreePath,
+              deleteBranch: created.createdBranch,
+              force: true,
+            });
+            executionsDb.updateTask(taskId, { worktree_cleaned_at: new Date().toISOString() });
+            if (created.createdBranch && !removed.branchDeleted) {
+              throw new Error('工作树已移除，但新建分支清理失败');
+            }
+          };
           for (const command of commands) {
             if (active.cancelRequested) {
-              await cleanupExecutionWorktree({ projectPath: task.project_path, worktreePath: created.worktreePath, deleteBranch: true, force: true }).catch(() => {});
-              executionsDb.updateTask(taskId, { worktree_cleaned_at: new Date().toISOString() });
+              await rollback();
               await finalize({ state: 'cancelled', stopConfirmed: true, error: '任务在 postCreate 前已取消并回滚工作树' });
               return;
             }
@@ -676,8 +689,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
               return;
             }
             if (!postResult.ok) {
-              await cleanupExecutionWorktree({ projectPath: task.project_path, worktreePath: created.worktreePath, deleteBranch: true, force: true }).catch(() => {});
-              executionsDb.updateTask(taskId, { worktree_cleaned_at: new Date().toISOString() });
+              await rollback();
               await finalize({
                 state: active.cancelRequested ? 'cancelled' : 'failed',
                 stopConfirmed: true,
@@ -1313,11 +1325,11 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         userId: caller.userId,
         reason: input.reason ?? 'cancelled_via_request_id',
       });
-      const byReq = executionsDb.getTaskByPrincipalRequest(caller.principalKey, input.requestId);
+      const byReq = executionsDb.getRunByPrincipalRequest(caller.principalKey, input.requestId);
       if (!byReq) {
         return { requestId: input.requestId, state: 'cancelled' as const, stopConfirmed: true };
       }
-      input = { taskId: byReq.task_id, reason: input.reason };
+      input = { runId: byReq.run_id, reason: input.reason };
     }
 
     let taskRow: ExecutionTaskRow | null = null;
@@ -1328,6 +1340,10 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       taskRow = executionsDb.getTaskById(input.taskId);
     }
     const task = assertTaskOwnership(taskRow, caller);
+
+    if (input.runId && input.runId !== task.current_run_id) {
+      throw new AppError('该轮次已结束，不能取消后续轮次', { code: 'STALE_RUN', statusCode: 409 });
+    }
 
     // Case 1: still waiting in queue (never started a process or worktree).
     if (task.state === 'queued' && scheduler.cancelQueued(task.task_id)) {
@@ -1399,6 +1415,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         projectPath: task.project_path,
         worktreePath: task.worktree_path,
         expectedBaseBranch: task.base_branch,
+        baseCommitSha: task.base_commit_sha,
         expectedSourceBranch: task.worktree_branch,
         expectedHeadSha: input.expectedHeadSha ?? task.last_head_commit_sha,
         squash: input.squash,

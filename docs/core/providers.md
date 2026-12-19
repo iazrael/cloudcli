@@ -673,3 +673,5 @@ Claude、Codex 的全历史缓存按归一化结果的序列化大小、字符�
 `nexus-devflow task` 的 `cloudcli` executor 只保存令牌环境变量的名称，不保存令牌；
 `executorEnvDeny` 非空时拒绝派发，因为客户端的剔除操作不能约束服务端环境。
 任务定义、工作树、自验、审计、独立验证和验收由 nexus-kit 管理，执行成功不能代替任务验收。
+
+OpenCode 在独立 Worker 被取消时仅凭引擎终态事件确认停止，超时兜底退出按未确认处理。普通聊天仍由网关发送取消终帧。
