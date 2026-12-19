@@ -231,12 +231,6 @@ export async function readGitAnchors(directory: string): Promise<{ branch: strin
     const trimmed = branchRes.stdout.trim();
     branch = trimmed && trimmed !== 'HEAD' ? trimmed : null;
   } catch {
-      console.warn('[Execution] Could not read working tree diff');
-      console.warn('[Execution] Could not read committed diff');
-      console.warn('[Execution] Could not count commits');
-    console.warn('[Execution] Could not read working tree status');
-      console.warn('[Execution] Could not resolve base branch, using HEAD');
-    console.warn('[Execution] Could not read HEAD');
     console.warn('[Execution] Could not read current branch');
     branch = null;
   }
@@ -245,6 +239,7 @@ export async function readGitAnchors(directory: string): Promise<{ branch: strin
     const trimmed = shaRes.stdout.trim();
     headCommitSha = trimmed || null;
   } catch {
+    console.warn('[Execution] Could not read HEAD');
     headCommitSha = null;
   }
   return { branch, headCommitSha };
@@ -276,6 +271,7 @@ export async function createExecutionWorktree(input: {
       const resolved = await runGitCommand(['rev-parse', input.baseBranch.trim()], input.projectPath);
       if (resolved.stdout.trim()) baseCommitSha = resolved.stdout.trim();
     } catch {
+      console.warn('[Execution] Could not resolve base branch, using HEAD');
       // Fall back to current HEAD anchor if ref cannot be resolved independently.
     }
   }
@@ -314,6 +310,7 @@ export async function collectGitSummary(
     const statusRes = await runGitCommand(['status', '--porcelain'], directory);
     uncommittedFilesCount = statusRes.stdout.split('\n').filter((line) => line.trim().length > 0).length;
   } catch {
+    console.warn('[Execution] Could not read working tree status');
     uncommittedFilesCount = null;
   }
 
@@ -325,12 +322,14 @@ export async function collectGitSummary(
       const parsed = Number.parseInt(countRes.stdout.trim(), 10);
       commitsAhead = Number.isFinite(parsed) ? parsed : null;
     } catch {
+      console.warn('[Execution] Could not count commits');
       commitsAhead = null;
     }
     try {
       const diffRes = await runGitCommand(['diff', '--stat', `${baseCommitSha}..HEAD`], directory);
       diffStat = diffRes.stdout.slice(0, DIFF_STAT_MAX_BYTES);
     } catch {
+      console.warn('[Execution] Could not read committed diff');
       diffStat = '';
     }
   } else {
@@ -338,6 +337,7 @@ export async function collectGitSummary(
       const diffRes = await runGitCommand(['diff', '--stat'], directory);
       diffStat = diffRes.stdout.slice(0, DIFF_STAT_MAX_BYTES);
     } catch {
+      console.warn('[Execution] Could not read working tree diff');
       diffStat = '';
     }
   }

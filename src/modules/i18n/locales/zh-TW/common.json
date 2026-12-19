@@ -1,5 +1,7 @@
 {
   "execution": {
+    "continue": "繼續執行",
+    "followUp": "輸入後續指令",
     "waiting_approval": "待審批",
     "queued": "排隊中",
     "preparing": "準備中",

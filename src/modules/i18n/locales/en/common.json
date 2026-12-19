@@ -1,5 +1,7 @@
 {
   "execution": {
+    "continue": "Continue",
+    "followUp": "Follow-up instructions",
     "waiting_approval": "Awaiting approval",
     "queued": "Queued",
     "preparing": "Preparing",

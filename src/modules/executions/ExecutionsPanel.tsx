@@ -226,6 +226,49 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
                       )}
                     </div>
                   </div>
+                  {isTerminal && task.stopConfirmed && task.workerSessionId && !task.worktreeCleanedAt && (
+                    <form
+                      className="mt-2 flex gap-2"
+                      onSubmit={async (event) => {
+                        event.preventDefault();
+                        const form = event.currentTarget;
+                        const instruction = String(new FormData(form).get('prompt') ?? '').trim();
+                        if (!instruction || busyTaskId) return;
+                        setBusyTaskId(task.taskId);
+                        setFeedback(null);
+                        try {
+                          const response = await api.executions.continueTask(task.taskId, {
+                            requestId: `ui-${Date.now()}`,
+                            prompt: instruction,
+                          });
+                          if (!response.ok) {
+                            const body = await response.json() as { error?: string };
+                            setFeedback(body.error ?? t('execution.actionFailed'));
+                            return;
+                          }
+                          form.reset();
+                          setFeedback(t('execution.submitted'));
+                          void refresh();
+                        } catch (error) {
+                          console.warn('[ExecutionsPanel] Could not continue task', error);
+                          setFeedback(t('execution.actionFailed'));
+                        } finally {
+                          setBusyTaskId(null);
+                        }
+                      }}
+                    >
+                      <input
+                        name="prompt"
+                        disabled={isBusy}
+                        placeholder={t('execution.followUp')}
+                        aria-label={t('execution.followUp')}
+                        className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1"
+                      />
+                      <button type="submit" disabled={Boolean(busyTaskId)} className="rounded border border-border px-2 py-1 hover:bg-accent">
+                        {t('execution.continue')}
+                      </button>
+                    </form>
+                  )}
                   {task.summary && (
                     <div className="mt-2 space-y-1 rounded-lg bg-muted/40 p-2 font-mono text-[11px] text-muted-foreground">
                       <div>
