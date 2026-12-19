@@ -253,13 +253,20 @@ function checklistTitle(todos: TodoItem[]): string {
   }
 
   const done = todos.filter((todo) => todo?.status === 'completed').length;
+  const failed = todos.filter((todo) => todo?.status === 'failed').length;
+  const skipped = todos.filter((todo) => todo?.status === 'skipped').length;
+  const extras = [
+    failed > 0 ? `${failed} failed` : '',
+    skipped > 0 ? `${skipped} skipped` : '',
+  ].filter(Boolean);
+  const suffix = extras.length > 0 ? ` · ${extras.join(' · ')}` : '';
   const active = todos.find((todo) => todo?.status === 'in_progress');
   if (active) {
-    return `${String(active.activeForm || active.content)} — ${done}/${todos.length}`;
+    return `${String(active.activeForm || active.content)} — ${done}/${todos.length}${suffix}`;
   }
   return done === todos.length
     ? `Done — ${done}/${todos.length}`
-    : `${done}/${todos.length} done`;
+    : `${done}/${todos.length} done${suffix}`;
 }
 
 /** agy can encode the steps array as a JSON string inside the tool arguments. */
@@ -279,7 +286,14 @@ function readAgySteps(input: unknown): TodoItem[] | null {
     const { title, status } = step ?? {};
     if (
       typeof title !== 'string' || !title.trim()
-      || (status !== 'pending' && status !== 'in_progress' && status !== 'done' && status !== 'completed')
+      || (
+        status !== 'pending'
+        && status !== 'in_progress'
+        && status !== 'done'
+        && status !== 'completed'
+        && status !== 'failed'
+        && status !== 'skipped'
+      )
     ) {
       // A partial list would report misleading totals. Preserve the raw input.
       return null;

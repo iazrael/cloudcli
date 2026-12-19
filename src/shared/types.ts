@@ -471,8 +471,8 @@ export type SessionActivitySnapshot = {
 
 //----------------- SHARED UI PRIMITIVES ------------
 
-/** Progress state of a single queue row, driving the indicator the Queue primitive renders. */
-export type QueueItemStatus = 'completed' | 'in_progress' | 'pending';
+/** Progress state of a single queue row ('completed', 'in_progress', 'pending', 'failed' or 'skipped'), driving the indicator and text styling the Queue primitive renders. */
+export type QueueItemStatus = 'completed' | 'in_progress' | 'pending' | 'failed' | 'skipped';
 
 // ---------------------------
 
