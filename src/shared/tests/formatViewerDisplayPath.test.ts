@@ -3,20 +3,27 @@ import { describe, expect, it } from 'vitest';
 import { formatViewerDisplayPath } from '@/shared/utils';
 
 describe('formatViewerDisplayPath', () => {
-  it('shows paths inside the active project relative to the project root', () => {
+  it('shows paths inside the active project relative to the project root, folding deep ones to first/…/last-2', () => {
     expect(
       formatViewerDisplayPath(
         '/Users/azrael/workspaces/cloudcli/src/modules/code-editor/CodeEditorHeader.tsx',
         '/Users/azrael/workspaces/cloudcli',
       ),
-    ).toBe('src/modules/code-editor/CodeEditorHeader.tsx');
+    ).toBe('src/…/code-editor/CodeEditorHeader.tsx');
 
     expect(
       formatViewerDisplayPath(
-        '/Users/azrael/workspaces/cloudcli/README.md',
+        '/Users/azrael/workspaces/cloudcli/src/commands/run.ts',
         '/Users/azrael/workspaces/cloudcli/',
       ),
-    ).toBe('README.md');
+    ).toBe('src/commands/run.ts');
+
+    expect(
+      formatViewerDisplayPath(
+        'C:\\Users\\Alice\\Proj\\src\\modules\\editor\\deep\\app.ts',
+        'c:\\users\\alice\\proj\\',
+      ),
+    ).toBe('src/…/deep/app.ts');
 
     expect(
       formatViewerDisplayPath(
@@ -35,10 +42,14 @@ describe('formatViewerDisplayPath', () => {
     ).toBe('~/workspaces/…/a/b.ts');
   });
 
-  it('keeps already-relative paths clean without adding ellipses', () => {
+  it('keeps short already-relative paths clean and folds deep ones like absolute project paths', () => {
     expect(formatViewerDisplayPath('src/shared/utils.ts', '/repo')).toBe('src/shared/utils.ts');
     expect(formatViewerDisplayPath('./src/shared/utils.ts', '/repo')).toBe('src/shared/utils.ts');
     expect(formatViewerDisplayPath('./', '/repo')).toBe('.');
+    expect(formatViewerDisplayPath('src/modules/code-editor/CodeEditorHeader.tsx', '/repo')).toBe(
+      'src/…/code-editor/CodeEditorHeader.tsx',
+    );
+    expect(formatViewerDisplayPath('a/b/c/d/e.ts', '/repo')).toBe('a/…/d/e.ts');
   });
 
   it('collapses home prefixes to ~ and folds deep external paths to first/…/last-2', () => {

@@ -774,13 +774,24 @@ function abbreviateAnchoredSegments(anchor: string, segments: string[], foldFrom
   return `${prefix}${segments[0]}/…/${segments.slice(-2).join('/')}`;
 }
 
+/** Folds project-relative segments the way external paths fold: four or more render as `<first>/…/<last-2>`. */
+function abbreviateRelativeSegments(segments: string[]): string {
+  if (segments.length === 0) {
+    return '.';
+  }
+  if (segments.length < 4) {
+    return segments.join('/');
+  }
+  return `${segments[0]}/…/${segments.slice(-2).join('/')}`;
+}
+
 /**
  * Formats a file path or remote URL for compact viewer headers while callers
  * retain the full original value for `title` tooltips and clipboard copy.
- * Paths inside `projectPath` render relative to the project; external local
- * paths collapse home prefixes to `~` and fold deep segments to
- * `<first>/…/<last-2>`; remote URLs drop protocol/query/hash and fold deep
- * paths to `<host>/…/<last-2>`.
+ * Paths inside `projectPath` render relative to the project, folding deep
+ * relative paths to `<first>/…/<last-2>`; external local paths collapse home
+ * prefixes to `~` and fold deep segments the same way; remote URLs drop
+ * protocol/query/hash and fold deep paths to `<host>/…/<last-2>`.
  */
 export function formatViewerDisplayPath(filePath: string, projectPath?: string | null): string {
   const trimmed = filePath.trim();
@@ -809,7 +820,7 @@ export function formatViewerDisplayPath(filePath: string, projectPath?: string |
   // Relative paths already belong to the active project.
   if (!isWindowsAbs && !isPosixAbs && !isHomeRelative) {
     const stripped = withoutTrailing.replace(/^(?:\.\/)+/, '');
-    return stripped || '.';
+    return abbreviateRelativeSegments(stripped.split('/').filter(Boolean));
   }
 
   // Match the active project root before home-directory folding so project files under `/Users/...` stay relative.
@@ -820,7 +831,9 @@ export function formatViewerDisplayPath(filePath: string, projectPath?: string |
       const comparableProject = isWindowsAbs ? normalizedProject.toLowerCase() : normalizedProject;
       if (comparablePath === comparableProject) return '.';
       if (comparablePath.startsWith(`${comparableProject}/`)) {
-        return withoutTrailing.slice(normalizedProject.length + 1);
+        return abbreviateRelativeSegments(
+          withoutTrailing.slice(normalizedProject.length + 1).split('/').filter(Boolean),
+        );
       }
     }
   }

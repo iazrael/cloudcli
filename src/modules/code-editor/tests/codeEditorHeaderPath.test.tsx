@@ -59,7 +59,7 @@ it('renders relative project paths and abbreviated external paths while copying 
     />,
   );
 
-  const projectPathEl = screen.getByText('src/modules/code-editor/CodeEditorHeader.tsx');
+  const projectPathEl = screen.getByText('src/…/code-editor/CodeEditorHeader.tsx');
   expect(projectPathEl.getAttribute('title')).toBe(
     '/Users/azrael/workspaces/cloudcli/src/modules/code-editor/CodeEditorHeader.tsx',
   );
