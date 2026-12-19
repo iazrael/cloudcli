@@ -90,6 +90,16 @@ export const QueueItemIndicator = React.forwardRef<HTMLDivElement, React.HTMLAtt
             <circle cx="12" cy="12" r="9" strokeWidth={2} />
           </svg>
         )}
+        {status === 'failed' && (
+          <svg className="h-3.5 w-3.5 text-red-500 dark:text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2m7-2a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+        )}
+        {status === 'skipped' && (
+          <svg className="h-3.5 w-3.5 text-muted-foreground/70" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12H9m12 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+        )}
       </div>
     );
   },
@@ -112,6 +122,8 @@ export const QueueItemContent = React.forwardRef<HTMLDivElement, React.HTMLAttri
           status === 'completed' && 'text-muted-foreground line-through',
           status === 'in_progress' && 'font-medium text-foreground',
           status === 'pending' && 'text-foreground',
+          status === 'failed' && 'text-red-600 dark:text-red-400',
+          status === 'skipped' && 'text-muted-foreground',
           className,
         )}
         {...props}

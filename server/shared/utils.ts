@@ -3202,3 +3202,58 @@ export function debugLog(...args: unknown[]): void {
     console.log(...args);
   }
 }
+
+// ---------------------------
+//----------------- STABLE NODE EXECUTABLE PATH ------------
+const HOMEBREW_CELLAR_NODE_PATTERN = /^(.+)\/Cellar\/([^/]+)\/[^/]+\/bin\/node$/;
+const VOLTA_IMAGE_NODE_PATTERN = /^(.+)\/tools\/image\/node\/[^/]+\/bin\/node$/;
+
+/**
+ * Resolves a version-independent Node executable path suitable for persisting
+ * into external engine MCP configurations.
+ *
+ * On macOS/Linux package managers such as Homebrew, `process.execPath` expands
+ * symlinks into a versioned Cellar directory (e.g.
+ * `/opt/homebrew/Cellar/node/26.5.1/bin/node`). Writing that path to user MCP
+ * configs breaks every managed MCP server with `ENOENT` after the next
+ * `brew upgrade node`, and a long-lived server process retains the deleted
+ * `process.execPath` until restarted.
+ *
+ * When `execPath` matches a versioned Homebrew Cellar or Volta image path, this
+ * helper prefers the matching version-independent symlink if it exists on disk
+ * (`<prefix>/bin/node` or `<prefix>/opt/<formula>/bin/node` for Homebrew,
+ * `<voltaHome>/bin/node` for Volta). Versioned formulas such as `node@22` only
+ * resolve to their own `opt/<formula>` symlink so they do not drift to a
+ * different major version. All other paths (or missing candidates) fall back to
+ * `execPath` unchanged.
+ *
+ * Consumers: scheduled-jobs-settings.service, browser-use.service.
+ */
+export function resolveStableNodeExecPath(
+  execPath: string = process.execPath,
+  pathExists: (candidate: string) => boolean = fs.existsSync,
+): string {
+  const homebrewMatch = HOMEBREW_CELLAR_NODE_PATTERN.exec(execPath);
+  if (homebrewMatch) {
+    const [, prefix, formula] = homebrewMatch;
+    const candidates = formula === 'node'
+      ? [`${prefix}/bin/node`, `${prefix}/opt/node/bin/node`]
+      : [`${prefix}/opt/${formula}/bin/node`];
+    for (const candidate of candidates) {
+      if (pathExists(candidate)) {
+        return candidate;
+      }
+    }
+    return execPath;
+  }
+
+  const voltaMatch = VOLTA_IMAGE_NODE_PATTERN.exec(execPath);
+  if (voltaMatch) {
+    const candidate = `${voltaMatch[1]}/bin/node`;
+    if (pathExists(candidate)) {
+      return candidate;
+    }
+  }
+
+  return execPath;
+}

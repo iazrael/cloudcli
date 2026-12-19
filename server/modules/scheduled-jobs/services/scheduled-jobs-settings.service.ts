@@ -5,7 +5,7 @@ import path from 'node:path';
 import { appConfigDb } from '@/modules/database/index.js';
 import { providerMcpService } from '@/modules/providers/index.js';
 import type { LLMProvider } from '@/shared/types.js';
-import { getModuleDirectory } from '@/shared/utils.js';
+import { getModuleDirectory, resolveStableNodeExecPath } from '@/shared/utils.js';
 
 const __dirname = getModuleDirectory(import.meta.url);
 
@@ -87,7 +87,7 @@ function getMcpCommand(): { command: string; args: string[] } {
   const mcpScriptPath = path.join(__dirname, '..', 'scheduled-jobs-mcp.js');
   if (fs.existsSync(mcpScriptPath)) {
     return {
-      command: process.execPath,
+      command: resolveStableNodeExecPath(),
       args: [mcpScriptPath],
     };
   }

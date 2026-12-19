@@ -96,6 +96,74 @@ describe('Antigravity step checklist', () => {
     expect(screen.queryByRole('listitem')).toBeNull();
   });
 
+  it('renders failed steps as checklist rows instead of raw JSON', () => {
+    const failedSteps = [
+      { title: 'Check conventions', status: 'done' },
+      { title: 'Create worktree', status: 'done' },
+      { title: 'Implement fix', status: 'done' },
+      { title: 'Run tests', status: 'done' },
+      { title: 'Merge branch', status: 'failed' },
+    ];
+    const toolInput = JSON.stringify({ steps: JSON.stringify(failedSteps) });
+    const { container } = render(
+      <ToolRenderer toolName="update_steps" toolInput={toolInput} toolResult={receipt} mode="input" />,
+    );
+
+    expect(screen.getByText('Checklist')).toBeTruthy();
+    expect(screen.getByText('4/5 done · 1 failed')).toBeTruthy();
+    const rows = screen.getAllByRole('listitem');
+    expect(rows.map((row) => row.textContent)).toEqual(failedSteps.map((step) => step.title));
+    expect(rows.map((row) => row.getAttribute('data-status'))).toEqual([
+      'completed',
+      'completed',
+      'completed',
+      'completed',
+      'failed',
+    ]);
+    expect(container.textContent).not.toContain('"status": "failed"');
+    expect(screen.queryByText('Steps updated')).toBeNull();
+    expect(shouldHideToolResult('update_steps', receipt, toolInput)).toBe(true);
+  });
+
+  it('renders skipped and failed counts alongside an active step', () => {
+    const mixedSteps = [
+      { title: 'Audit code', status: 'done' },
+      { title: 'Run checks', status: 'in_progress' },
+      { title: 'Deploy preview', status: 'failed' },
+      { title: 'Optional cleanup', status: 'skipped' },
+      { title: 'Write summary', status: 'pending' },
+    ];
+    const toolInput = { steps: mixedSteps };
+    render(
+      <ToolRenderer toolName="update_steps" toolInput={toolInput} toolResult={receipt} mode="input" />,
+    );
+
+    expect(screen.getByText('Run checks — 1/5 · 1 failed · 1 skipped')).toBeTruthy();
+    const rows = screen.getAllByRole('listitem');
+    expect(rows.map((row) => row.getAttribute('data-status'))).toEqual([
+      'completed',
+      'in_progress',
+      'failed',
+      'skipped',
+      'pending',
+    ]);
+    expect(shouldHideToolResult('update_steps', receipt, toolInput)).toBe(true);
+  });
+
+  it('does not label skipped steps as done', () => {
+    const toolInput = {
+      steps: [
+        { title: 'Build app', status: 'done' },
+        { title: 'Lint files', status: 'done' },
+        { title: 'Skip migration', status: 'skipped' },
+      ],
+    };
+    render(<ToolRenderer toolName="update_steps" toolInput={toolInput} mode="input" />);
+
+    expect(screen.getByText('2/3 done · 1 skipped')).toBeTruthy();
+    expect(screen.queryByText('Done — 3/3')).toBeNull();
+  });
+
   it('keeps the input and result readable if a step cannot be parsed', () => {
     const toolInput = { steps: [...steps, { title: 'Unknown step', status: 'unexpected' }] };
     render(

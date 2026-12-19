@@ -1,12 +1,42 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import fs from 'node:fs';
+import path from 'node:path';
+import test, { mock } from 'node:test';
 
 import { browserUseService } from '@/modules/browser-use/browser-use.service.js';
+import { providerMcpService } from '@/modules/providers/index.js';
+import { resolveStableNodeExecPath } from '@/shared/utils.js';
 
 test('browser monitor list starts empty without agent sessions', async () => {
   const sessions = await browserUseService.listSessions();
 
   assert.deepEqual(sessions, []);
+});
+
+test('registerAgentMcp uses the stable Node executable path when the compiled MCP script exists', async () => {
+  const addCalls: Array<{ command?: string; args?: string[] }> = [];
+  const originalExistsSync = fs.existsSync;
+  const existsMock = mock.method(fs, 'existsSync', (target: fs.PathLike) => {
+    if (String(target).endsWith(`${path.sep}browser-use-mcp.js`)) {
+      return true;
+    }
+    return originalExistsSync(target);
+  });
+  const addMock = mock.method(providerMcpService, 'addMcpServerToAllProviders', async (input: never) => {
+    addCalls.push(input);
+    return [];
+  });
+
+  try {
+    const registration = await browserUseService.registerAgentMcp();
+    assert.equal(registration.command, resolveStableNodeExecPath());
+    assert.equal(addCalls.length, 1);
+    assert.equal(addCalls[0].command, resolveStableNodeExecPath());
+    assert.ok(addCalls[0].args?.[0]?.endsWith(`${path.sep}browser-use-mcp.js`));
+  } finally {
+    existsMock.mock.restore();
+    addMock.mock.restore();
+  }
 });
 
 test('syncAgentMcpIfNeeded reconciles only when enabled in settings and is idempotent', async () => {
