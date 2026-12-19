@@ -26,6 +26,8 @@ import {
   createExecutionSettingsRouter,
 } from './execution.routes.js';
 
+const STOP_CONFIRMATION_MS = 5_000;
+
 function readExternalRoots(): string[] {
   try {
     const parsed = JSON.parse(process.env.CLOUDCLI_EXECUTION_ROOTS ?? '[]') as unknown;
@@ -147,6 +149,9 @@ export function createExecutionModule(overrides: {
         let failed = false;
         let aborted = false;
         let runtimeSettled = false;
+        let stopDeadline: number | undefined;
+        let cancelAccepted = false;
+        let closed = false;
         let identityMismatch = false;
         let error: string | undefined;
 
@@ -162,6 +167,7 @@ export function createExecutionModule(overrides: {
         }
 
         const captureSessionId = (nativeId: string) => {
+          if (closed) return;
           if (row.provider_session_id && nativeId !== row.provider_session_id) {
             identityMismatch = true;
             failed = true;
@@ -179,6 +185,7 @@ export function createExecutionModule(overrides: {
           isWebSocketWriter: true,
           setSessionId: captureSessionId,
           send(data: unknown) {
+            if (closed) return;
             const message = data as NormalizedMessage;
             if (message.kind === 'session_created') {
               const nativeId = message.newSessionId ?? message.sessionId;
@@ -208,7 +215,7 @@ export function createExecutionModule(overrides: {
           console.error('[Execution] 会话广播失败', caught);
         });
 
-        const done = (async () => {
+        void (async () => {
           try {
             const result = await runtime.run(
               input.provider,
@@ -236,23 +243,36 @@ export function createExecutionModule(overrides: {
           } finally {
             runtimeSettled = true;
           }
+        })();
 
-          if (!terminal && error) {
-            emitRuntimeFailureFallback(run, { provider: input.provider, sessionId: input.workerSessionId, message: error });
-            chatRunRegistry.completeRunIfCurrent(run, { exitCode: 1, reason: 'dispatch_failed' });
-            return { success: false, stopped: false, error };
-          }
-
-          while (
-            !terminal
-            || !runtimeSettled
-            || runtime.hasBackgroundWork(input.workerSessionId)
-            || runtime.hasSessionWork(input.workerSessionId)
-          ) {
+        const done = (async () => {
+          // Claude can finish an accepted abort without a complete frame. Neither
+          // the abort acknowledgement nor the end of the stream alone proves exit.
+          let stopped = false;
+          while (true) {
+            const cancelled = aborted || run.endReason === 'client_abort';
+            const idle = runtimeSettled && !runtime.hasBackgroundWork(input.workerSessionId)
+              && !runtime.hasSessionWork(input.workerSessionId);
+            if (!terminal && error && runtimeSettled) break;
+            if (idle && (terminal || cancelled || cancelAccepted)) {
+              stopped = true;
+              aborted = cancelled || (!terminal && cancelAccepted);
+              break;
+            }
+            if (cancelled || (runtimeSettled && !terminal)) {
+              stopDeadline ??= Date.now() + STOP_CONFIRMATION_MS;
+            }
+            if (stopDeadline !== undefined && Date.now() >= stopDeadline) break;
             await new Promise((resolve) => setTimeout(resolve, 100));
           }
+          closed = true;
+          if (!stopped) {
+            const message = error ?? '执行未确认停止，已保留工作树';
+            emitRuntimeFailureFallback(run, { provider: input.provider, sessionId: input.workerSessionId, message });
+            chatRunRegistry.completeRunIfCurrent(run, { exitCode: 1, reason: 'dispatch_failed' });
+            return { success: false, stopped: false, error: message };
+          }
 
-          aborted ||= run.endReason === 'client_abort';
           chatRunRegistry.completeRunIfCurrent(run, {
             exitCode: failed ? 1 : 0,
             aborted,
@@ -270,7 +290,15 @@ export function createExecutionModule(overrides: {
 
         return {
           done,
-          cancel: () => runtime.abort(input.provider, input.workerSessionId),
+          cancel: async () => {
+            if (closed) return false;
+            stopDeadline ??= Date.now() + STOP_CONFIRMATION_MS;
+            const request = runtime.abort(input.provider, input.workerSessionId).then((accepted) => {
+              cancelAccepted ||= accepted;
+              return accepted;
+            });
+            return Promise.race([request, done.then(() => cancelAccepted)]);
+          },
         };
       },
     });
@@ -297,6 +325,16 @@ export function createExecutionModule(overrides: {
       dispatcherInstance?.stop();
       await kernelInstance?.shutdown();
     },
-    beforeInteractiveSend: (sessionId: string, prompt: string) => getKernel().beforeInteractiveSend(sessionId, prompt),
+    beforeInteractiveSend: (sessionId: string, prompt: string) => {
+      const run = chatRunRegistry.getRun(sessionId);
+      return getKernel().beforeInteractiveSend(sessionId, prompt, async () => {
+        if (!run || run.status !== 'running' || chatRunRegistry.getRun(sessionId) !== run) return false;
+        const accepted = await runtime.abort(run.provider, sessionId);
+        if (accepted) {
+          chatRunRegistry.completeRunIfCurrent(run, { exitCode: 0, aborted: true, reason: 'client_abort' });
+        }
+        return accepted;
+      });
+    },
   };
 }

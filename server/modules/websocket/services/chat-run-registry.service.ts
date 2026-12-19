@@ -105,11 +105,8 @@ type ChatRun = {
   startedAt: number;
   completedAt: number | null;
   /**
-   * Why this run is about to end, when the end was decided here rather than
-   * by the engine: the abort path, the supersede path, and the dispatch-error
-   * safety net each stamp it before the terminal `complete` goes out. Left
-   * null for a run the engine ended itself, which is then classified from its
-   * exit code.
+   * The gateway records explicit aborts and dispatch errors. Otherwise the
+   * terminal engine frame supplies the reason for manual worker settlement.
    */
   endReason: RunOutcomeReason | null;
 };
@@ -305,10 +302,11 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
     // Every run leaves through this one branch, whichever runtime produced it
     // and whoever decided it should stop, so this is the only place that can
     // record why it ended without each provider having to remember to.
+    run.endReason ??= readExitCode(message) === 0 ? 'engine_completed' : 'engine_failed';
     recordRunOutcome({
       sessionId: run.appSessionId,
       provider: run.provider,
-      reason: run.endReason ?? (readExitCode(message) === 0 ? 'engine_completed' : 'engine_failed'),
+      reason: run.endReason,
       exitCode: readExitCode(message),
       startedAt: run.startedAt,
       endedAt: run.completedAt,

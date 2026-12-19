@@ -15,7 +15,7 @@ import {
 } from '@/modules/database/index.js';
 import { registerDesktopNotificationClient, unregisterDesktopNotificationClient } from '@/modules/notifications/index.js';
 import { sessionsService } from '@/modules/providers/index.js';
-import { handleChatConnection, runDetachedChatTurn } from '@/modules/websocket/services/chat-websocket.service.js';
+import { handleChatConnection, runDetachedChatTurn, setExecutionSessionHook } from '@/modules/websocket/services/chat-websocket.service.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
 import { connectedClients } from '@/modules/websocket/services/websocket-state.service.js';
 
@@ -390,5 +390,27 @@ test('a session whose project folder exists still runs in it', async () => {
     assert.equal(runs.length, 1);
     assert.equal(runs[0].options.cwd, projectPath);
     assert.equal(error, undefined);
+  });
+});
+
+test('a manual worker turn with a nonzero engine exit cannot settle successfully', async () => {
+  await withSession({ pickProjectPath: async (dir) => dir }, async () => {
+    const socket = createFakeSocket();
+    let settled!: (value: boolean) => void;
+    const success = new Promise<boolean>((resolve) => { settled = resolve; });
+    setExecutionSessionHook(async () => ({ settle: async (result) => settled(result.success) }));
+    try {
+      handleChatConnection(socket as never, { user: { id: 1 } } as never, { runtime: {
+        hasRuntime: () => true, hasBackgroundWork: () => false,
+        run: async (_provider: string, _command: string, _options: unknown, writer: { send(data: unknown): void }) => {
+          writer.send({ kind: 'complete', provider: 'zcode', exitCode: 1 });
+        },
+      } as never });
+      socket.emit('message', JSON.stringify({ type: 'chat.send', sessionId: SESSION_ID, content: 'fix' }));
+      await waitForComplete(socket);
+      assert.equal(await success, false);
+    } finally {
+      setExecutionSessionHook(null);
+    }
   });
 });

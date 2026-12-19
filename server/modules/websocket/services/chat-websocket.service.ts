@@ -855,10 +855,13 @@ async function dispatchRun(
       executionLease = null;
       const hasRemainingWork = dependencies.runtime.hasBackgroundWork(sessionId)
         || (dependencies.runtime.hasSessionWork?.(sessionId) ?? false);
-      const aborted = run.endReason === 'client_abort';
+      const result = readObjectRecord(runtimeOutcome);
+      const aborted = run.endReason === 'client_abort' || result?.terminalStatus === 'interrupted';
+      const succeeded = run.endReason === 'engine_completed' && result?.success !== false
+        && result?.terminalStatus !== 'failed' && result?.terminalStatus !== 'unknown';
       void leaseToSettle.settle({
-        stopped: !hasRemainingWork && !failure,
-        success: !failure && !aborted,
+        stopped: !hasRemainingWork && !failure && run.endReason !== 'dispatch_failed' && result?.terminalStatus !== 'unknown',
+        success: !failure && !aborted && succeeded,
         aborted,
         ...(failure ? { error: failure } : {}),
       }).catch((caught: unknown) => {

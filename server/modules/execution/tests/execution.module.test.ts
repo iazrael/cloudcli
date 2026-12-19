@@ -68,6 +68,14 @@ const request = (provider: LLMProvider, id: string) => ({
 });
 const tick = () => new Promise((resolve) => setTimeout(resolve, 260));
 
+// Git summary collection may still be running when the provider finishes.
+async function waitForSettlement(execution: ReturnType<typeof service>, runId: string) {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && execution.legacyGet({ runId }, caller).state === 'running') {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
 test('every registered provider shares dispatch, model, permission and original-session continuation', async () => {
   const seen: unknown[] = [];
   const execution = service(async (provider, _prompt, options, writer) => {
@@ -77,19 +85,12 @@ test('every registered provider shares dispatch, model, permission and original-
     writer.send({ kind: 'complete', exitCode: 0 });
     return { success: true };
   });
-  // Git summary collection may still be running when the provider finishes.
-  const waitForSettlement = async (runId: string) => {
-    const deadline = Date.now() + 5000;
-    while (Date.now() < deadline && execution.legacyGet({ runId }, caller).state === 'running') {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-  };
   for (const provider of providers) {
     const first = await execution.legacyStart(request(provider, `${provider}-first`), caller);
-    await waitForSettlement(first.runId);
+    await waitForSettlement(execution, first.runId);
     assert.equal(execution.legacyGet({ runId: first.runId }, caller).state, 'succeeded');
     const next = await execution.legacyContinue({ ...request(provider, `${provider}-next`), sessionId: first.sessionId }, caller);
-    await waitForSettlement(next.runId);
+    await waitForSettlement(execution, next.runId);
     assert.equal(next.sessionId, first.sessionId);
     assert.equal(execution.legacyGet({ runId: next.runId }, caller).stopConfirmed, true);
   }
@@ -164,4 +165,71 @@ test('a chat UI abort remains a cancellation in the execution record', async () 
   const result = execution.legacyGet({ runId: started.runId }, caller);
   assert.equal(result.state, 'cancelled');
   assert.equal(result.stopConfirmed, true);
+});
+
+test('legacy get retains a complete JSON response while task summaries stay bounded', async () => {
+  const response = JSON.stringify({ patch: 'a'.repeat(20_000) });
+  const execution = service(async (_provider, _prompt, _options, output) => {
+    output.send({ kind: 'text', role: 'assistant', content: response });
+    output.send({ kind: 'complete', exitCode: 0 });
+    return { success: true };
+  });
+  const run = await execution.legacyStart(request('codex', 'long-result'), caller);
+  await waitForSettlement(execution, run.runId);
+  const result = execution.legacyGet({ runId: run.runId }, caller);
+  assert.equal(result.response.length, response.length);
+  assert.equal(result.response, response);
+  assert.equal(execution.getTask({ runId: run.runId }, caller).runs[0].responsePreview.length, 8192);
+});
+
+for (const accepted of [true, false]) {
+  test('cancel with accepted=' + accepted + ' settles from engine evidence', async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const execution = service(async (_provider, _prompt, _options, output) => {
+      await pending;
+      if (!accepted) output.send({ kind: 'complete', exitCode: 0 });
+      return { success: !accepted };
+    }, { abort: async () => accepted });
+    const run = await execution.legacyStart(request('claude', 'cancel-' + accepted), caller);
+    await execution.legacyCancel({ runId: run.runId }, caller);
+    finish();
+    await waitForSettlement(execution, run.runId);
+    const result = execution.legacyGet({ runId: run.runId }, caller);
+    assert.equal(result.state, accepted ? 'cancelled' : 'succeeded');
+    assert.equal(result.stopConfirmed, true);
+    assert.equal(chatRunRegistry.isProcessing(run.sessionId), false);
+  });
+}
+
+test('task_cancel reaches the active manual correction only', async () => {
+  const execution = service(async (_provider, _prompt, options, output) => {
+    output.setSessionId?.('native-' + String(options.sessionId));
+    output.send({ kind: 'complete', exitCode: 0 });
+    return { success: true };
+  });
+  const run = await execution.legacyStart(request('claude', 'manual-stop'), caller);
+  await waitForSettlement(execution, run.runId);
+  let cancels = 0;
+  const lease = await execution.beforeInteractiveSend(run.sessionId, 'correct', async () => { cancels++; return true; });
+  assert.ok(lease);
+  await execution.cancelTask({ runId: lease.runId }, caller);
+  assert.equal(cancels, 1);
+  await lease.settle({ stopped: true, success: false, aborted: true });
+  assert.equal(execution.legacyGet({ runId: lease.runId }, caller).state, 'cancelled');
+  await execution.cancelTask({ runId: lease.runId }, caller);
+  assert.equal(cancels, 1);
+});
+
+test('unconfirmed cancellation frees the slot without allowing a continuation', async () => {
+  const execution = service(async () => new Promise<never>(() => {}), { abort: async () => true });
+  const run = await execution.legacyStart(request('claude', 'never-settles'), caller);
+  await execution.legacyCancel({ runId: run.runId }, caller);
+  const deadline = Date.now() + 7000;
+  while (Date.now() < deadline && (await execution.getCapabilities('claude'))[0].active) await tick();
+  assert.equal((await execution.getCapabilities('claude'))[0].active, 0);
+  const result = execution.legacyGet({ runId: run.runId }, caller);
+  assert.equal(result.state, 'interrupted');
+  assert.equal(result.stopConfirmed, false);
+  assert.equal(chatRunRegistry.isProcessing(run.sessionId), false);
 });

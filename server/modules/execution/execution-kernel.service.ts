@@ -345,6 +345,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
 
   const taskLocks = new Map<string, Promise<void>>();
   const activeExecutions = new Map<string, ActiveExecution>();
+  const manualCancels = new Map<string, () => Promise<boolean>>();
   let recoveryBlocked = false;
   let initialized = false;
 
@@ -773,9 +774,6 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
             active.responseText = text.slice(-RESPONSE_MEMORY_LIMIT);
           }
         }
-        if (kind === 'complete' && record.aborted === true) {
-          active.cancelRequested = true;
-        }
         const json = JSON.stringify(message);
         const event = Buffer.byteLength(json) <= EVENTS_PREVIEW_LIMIT
           ? message
@@ -807,7 +805,6 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       const timeoutMs = (task.timeout_sec ?? getExecutionSettings().taskTimeoutSec) * 1000;
       if (timeoutMs > 0) {
         active.timeoutTimer = setTimeout(() => {
-          active.cancelRequested = true;
           void launchHandle.cancel().catch((error) => {
             console.error(`[ExecutionKernel] Timeout cancel failed for ${taskId}`, error);
           });
@@ -824,7 +821,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         });
         return;
       }
-      const terminalState: ExecutionTaskState = active.cancelRequested || outcome.cancelled === true
+      const terminalState: ExecutionTaskState = outcome.cancelled === true
         ? 'cancelled'
         : outcome.success ? 'succeeded' : 'failed';
       await finalize({
@@ -1177,7 +1174,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
   };
 
   /** Hook injected into `chat-websocket.service.ts` to take over manual chat turns inside worker sessions. */
-  const beforeInteractiveSend = async (workerSessionId: string, prompt: string): Promise<ManualChatLease | null> => {
+  const beforeInteractiveSend = async (workerSessionId: string, prompt: string, cancel?: () => Promise<boolean>): Promise<ManualChatLease | null> => {
     initialize();
     const initial = executionsDb.getTaskByWorkerSessionId(workerSessionId);
     if (!initial) return null;
@@ -1234,6 +1231,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         error: null,
         ended_at: null,
       })!;
+      if (cancel) manualCancels.set(runId, cancel);
       notifyChanged(updated);
 
       return {
@@ -1241,8 +1239,9 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         runId,
         workerSessionId,
         settle: async (result) => withTaskLock(task.task_id, async () => {
+          manualCancels.delete(runId);
           const current = executionsDb.getTaskById(task.task_id);
-          if (!current) return;
+          if (current?.current_run_id !== runId) return;
           const gitSummary = await collectGitSummary(current.cwd, current.base_commit_sha);
           const previousSummary = parseSummary(current.summary_json);
           const summary: TaskSummary = {
@@ -1389,8 +1388,10 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       return toTaskView(updated);
     }
 
+    const cancelManual = task.current_run_id && manualCancels.get(task.current_run_id);
+    if (cancelManual) await cancelManual();
     const active = activeExecutions.get(task.task_id);
-    if (active) {
+    if (active && active.runId === task.current_run_id) {
       active.cancelRequested = true;
       if (active.postCreateHandle) {
         const result = await active.postCreateHandle.cancel();
