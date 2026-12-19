@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { AlertTriangle, CheckCircle2, GitBranch, Loader2, RotateCcw, Square, X, XCircle } from 'lucide-react';
 
 import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
@@ -24,21 +25,21 @@ function formatElapsed(isoStart: string | null): string {
 function stateBadge(state: ExecutionTaskState): { label: string; className: string } {
   switch (state) {
     case 'waiting_approval':
-      return { label: '待审批', className: 'bg-amber-500/20 text-amber-600 dark:text-amber-300 border-amber-500/40' };
+      return { label: 'waiting_approval', className: 'bg-amber-500/20 text-amber-600 dark:text-amber-300 border-amber-500/40' };
     case 'queued':
-      return { label: '排队中', className: 'bg-muted text-muted-foreground border-border' };
+      return { label: 'queued', className: 'bg-muted text-muted-foreground border-border' };
     case 'preparing':
-      return { label: '准备中', className: 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-500/30' };
+      return { label: 'preparing', className: 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-500/30' };
     case 'running':
-      return { label: '执行中', className: 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-500/30' };
+      return { label: 'running', className: 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-500/30' };
     case 'succeeded':
-      return { label: '已完成', className: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/30' };
+      return { label: 'succeeded', className: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/30' };
     case 'failed':
-      return { label: '失败', className: 'bg-destructive/15 text-destructive border-destructive/30' };
+      return { label: 'failed', className: 'bg-destructive/15 text-destructive border-destructive/30' };
     case 'cancelled':
-      return { label: '已取消', className: 'bg-muted text-muted-foreground border-border' };
+      return { label: 'cancelled', className: 'bg-muted text-muted-foreground border-border' };
     case 'interrupted':
-      return { label: '中断', className: 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/30' };
+      return { label: 'interrupted', className: 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/30' };
   }
 }
 
@@ -63,6 +64,7 @@ function StateIcon({ state }: { state: ExecutionTaskState }) {
  * `needs_review` callbacks owned by the currently open coordinator session.
  */
 export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: ExecutionTaskStripProps) {
+  const { t } = useTranslation('common');
   const { tasks, needsReviewCallbacks, refresh } = useExecutionTasks({
     coordinatorSessionId,
     enabled: Boolean(coordinatorSessionId),
@@ -107,14 +109,14 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
         <>
           <div className="flex items-center justify-between gap-2 border-b border-sky-500/15 pb-1.5">
             <div className="flex items-center gap-2">
-              <span className="font-medium text-foreground">编排任务 ({visibleTasks.length})</span>
+              <span className="font-medium text-foreground">{t('execution.tasks')} ({visibleTasks.length})</span>
             </div>
             <button
               type="button"
               onClick={() => void refresh()}
               className="text-[11px] text-muted-foreground hover:text-foreground"
             >
-              刷新
+              {t('execution.refresh')}
             </button>
           </div>
           <div className="mt-1.5 max-h-40 space-y-1 overflow-y-auto">
@@ -143,7 +145,7 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
                       </span>
                     )}
                     <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium ${badge.className}`}>
-                      {badge.label}
+                      {t(`execution.${badge.label}`)}
                     </span>
                   </button>
                   <div className="flex shrink-0 items-center gap-2">
@@ -157,7 +159,7 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
                         className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-destructive hover:bg-destructive/10"
                       >
                         <Square className="h-2.5 w-2.5 fill-current" />
-                        <span>停止</span>
+                        <span>{t('execution.stop')}</span>
                       </button>
                     )}
                   </div>
@@ -178,7 +180,7 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
               <div className="flex min-w-0 items-center gap-1.5">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate text-[11px]">
-                  回投状态待核对（服务曾于投递中重启）
+                  {t('execution.review')}
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
@@ -188,7 +190,7 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
                   className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-background/80 px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-background"
                 >
                   <RotateCcw className="h-3 w-3" />
-                  <span>重投</span>
+                  <span>{t('execution.retry')}</span>
                 </button>
                 <button
                   type="button"
@@ -196,7 +198,7 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
                   className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-background/60 hover:text-foreground"
                 >
                   <X className="h-3 w-3" />
-                  <span>忽略</span>
+                  <span>{t('execution.dismiss')}</span>
                 </button>
               </div>
             </div>

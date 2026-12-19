@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api } from '@/shared/api';
 import type { ExecutionCallbackItem, ExecutionTaskView } from '@/shared/types';
@@ -19,8 +19,12 @@ export function useExecutionTasks(options: UseExecutionTasksOptions) {
   // Tracks in-flight refreshes so panels can show a subtle loading indicator without hiding rows.
   const [isLoading, setIsLoading] = useState(false);
 
+  // Only the newest request for the mounted session may update the list.
+  const generation = useRef(0);
   const refresh = useCallback(async () => {
+    const request = ++generation.current;
     if (!enabled || (!coordinatorSessionId && !projectPath)) {
+      setIsLoading(false);
       setTasks([]);
       setNeedsReviewCallbacks([]);
       return;
@@ -40,34 +44,46 @@ export function useExecutionTasks(options: UseExecutionTasksOptions) {
       ]);
       if (tasksRes.ok) {
         const data = await tasksRes.json() as { tasks?: ExecutionTaskView[] };
+        if (request !== generation.current) return;
         setTasks(Array.isArray(data.tasks) ? data.tasks : []);
       }
       if (callbacksRes.ok) {
         const data = await callbacksRes.json() as { callbacks?: ExecutionCallbackItem[] };
+        if (request !== generation.current) return;
         setNeedsReviewCallbacks(Array.isArray(data.callbacks) ? data.callbacks : []);
       }
-    } catch {
-      // Keep the previous snapshot on transient network hiccups.
+    } catch (error) {
+      console.warn('[ExecutionTasks] Refresh failed', error);
     } finally {
-      setIsLoading(false);
+      if (request === generation.current) setIsLoading(false);
     }
   }, [coordinatorSessionId, projectPath, enabled]);
 
   useEffect(() => {
+    setTasks([]);
+    setNeedsReviewCallbacks([]);
     void refresh();
+    return () => { generation.current += 1; };
   }, [refresh]);
 
   useEffect(() => {
     if (!enabled) return;
+    let frame: number | undefined;
     const handleChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ coordinatorSessionId?: string; sessionId?: string }>).detail;
       if (coordinatorSessionId && detail?.coordinatorSessionId && detail.coordinatorSessionId !== coordinatorSessionId) {
         return;
       }
-      void refresh();
+      frame ??= requestAnimationFrame(() => {
+        frame = undefined;
+        void refresh();
+      });
     };
     window.addEventListener('executionTasksChanged', handleChanged);
-    return () => window.removeEventListener('executionTasksChanged', handleChanged);
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      window.removeEventListener('executionTasksChanged', handleChanged);
+    };
   }, [coordinatorSessionId, enabled, refresh]);
 
   return {

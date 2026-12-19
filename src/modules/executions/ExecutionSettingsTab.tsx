@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
 import type { ExecutionSettings, SettingsProject } from '@/shared/types';
@@ -9,6 +10,7 @@ type ExecutionSettingsTabProps = {
 
 /** Used by Settings to configure unified execution orchestration boundaries and concurrency. */
 export function ExecutionSettingsTab({ projects = [] }: ExecutionSettingsTabProps) {
+  const { t } = useTranslation('common');
   // Persisted orchestration settings loaded from `/api/settings/execution`.
   const [settings, setSettings] = useState<ExecutionSettings | null>(null);
   // Status notice shown after saving or failing to load orchestration settings.
@@ -20,13 +22,13 @@ export function ExecutionSettingsTab({ projects = [] }: ExecutionSettingsTabProp
     void (async () => {
       try {
         const response = await api.executions.settings();
-        if (!response.ok) throw new Error('无法加载编排设置');
+        if (!response.ok) throw new Error(t('execution.settingsError'));
         setSettings(await response.json() as ExecutionSettings);
       } catch (error) {
-        setNotice(error instanceof Error ? error.message : '加载失败');
+        setNotice(error instanceof Error ? error.message : t('execution.loadError'));
       }
     })();
-  }, []);
+  }, [t]);
 
   const save = async (patch: Partial<ExecutionSettings>) => {
     if (!settings) return;
@@ -36,19 +38,19 @@ export function ExecutionSettingsTab({ projects = [] }: ExecutionSettingsTabProp
       const response = await api.executions.saveSettings(patch);
       if (!response.ok) {
         const err = await response.json().catch(() => ({})) as { error?: string };
-        throw new Error(err.error ?? '保存失败');
+        throw new Error(err.error ?? t('execution.saveError'));
       }
       setSettings(await response.json() as ExecutionSettings);
-      setNotice('已保存');
+      setNotice(t('execution.saved'));
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : '保存失败');
+      setNotice(error instanceof Error ? error.message : t('execution.saveError'));
     } finally {
       setIsSaving(false);
     }
   };
 
   if (!settings) {
-    return <div className="p-4 text-xs text-muted-foreground">{notice ?? '加载编排设置中...'}</div>;
+    return <div className="p-4 text-xs text-muted-foreground">{notice ?? t('execution.loading')}</div>;
   }
 
   const toggleProject = (projectPath: string) => {
@@ -62,17 +64,17 @@ export function ExecutionSettingsTab({ projects = [] }: ExecutionSettingsTabProp
   return (
     <div className="space-y-6 text-sm">
       <div>
-        <h3 className="text-base font-semibold text-foreground">多代理编排与执行内核</h3>
+        <h3 className="text-base font-semibold text-foreground">{t('execution.settings')}</h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          控制聊天内总控会话跨引擎派发 Worker 的总开关、项目白名单、权限上限与并发槽位。
+          {t('execution.info')}
         </p>
       </div>
 
       <div className="space-y-4 rounded-xl border border-border bg-card p-4">
         <label className="flex items-start justify-between gap-3">
           <div>
-            <div className="font-medium">启用聊天内多代理编排</div>
-            <div className="text-xs text-muted-foreground">开启后，白名单项目中的总控会话将通过模型不可见的传输层获得 `/mcp/execution`</div>
+            <div className="font-medium">{t('execution.enable')}</div>
+            <div className="text-xs text-muted-foreground">{t('execution.enableInfo')}</div>
           </div>
           <input
             type="checkbox"
@@ -85,8 +87,8 @@ export function ExecutionSettingsTab({ projects = [] }: ExecutionSettingsTabProp
 
         <label className="flex items-start justify-between gap-3 border-t border-border pt-4">
           <div>
-            <div className="font-medium">允许执行仓库 worktree `postCreate` 命令</div>
-            <div className="text-xs text-muted-foreground">仅对下方白名单内项目生效；取消任务时按进程组强制退出并确认</div>
+            <div className="font-medium">{t('execution.postCreate')}</div>
+            <div className="text-xs text-muted-foreground">{t('execution.postInfo')}</div>
           </div>
           <input
             type="checkbox"
@@ -98,27 +100,27 @@ export function ExecutionSettingsTab({ projects = [] }: ExecutionSettingsTabProp
         </label>
 
         <div className="border-t border-border pt-4">
-          <div className="mb-2 font-medium">Worker 默认权限模式</div>
+          <div className="mb-2 font-medium">{t('execution.permission')}</div>
           <select
             value={settings.defaultPermissionMode}
             disabled={isSaving}
             onChange={(event) => void save({ defaultPermissionMode: event.target.value as ExecutionSettings['defaultPermissionMode'] })}
             className="rounded-lg border border-border bg-background px-3 py-1.5 text-xs"
           >
-            <option value="bypassPermissions">bypassPermissions（默认无审批执行）</option>
-            <option value="acceptEdits">acceptEdits（自动同意编辑）</option>
-            <option value="default">default（标准审批）</option>
-            <option value="plan">plan（只读调研）</option>
+            <option value="bypassPermissions">{t('execution.bypass')}</option>
+            <option value="acceptEdits">{t('execution.edits')}</option>
+            <option value="default">{t('execution.standard')}</option>
+            <option value="plan">{t('execution.plan')}</option>
           </select>
         </div>
 
         <label className="flex items-start justify-between gap-3 rounded-lg border border-amber-500/35 bg-amber-500/10 p-3">
           <div>
             <div className="font-medium text-amber-900 dark:text-amber-200">
-              允许无审批执行（bypassPermissions）并可高于总控当前审批模式
+              {t('execution.elevate')}
             </div>
             <div className="mt-0.5 text-xs text-amber-800/90 dark:text-amber-200/80">
-              风险提示：无 OS 级沙箱隔离；未勾选时，Worker 权限严格不高于发起该任务的总控会话权限。
+              {t('execution.warning')}
             </div>
           </div>
           <input
@@ -132,10 +134,10 @@ export function ExecutionSettingsTab({ projects = [] }: ExecutionSettingsTabProp
       </div>
 
       <div className="space-y-3 rounded-xl border border-border bg-card p-4">
-        <div className="font-medium">轻/重池并发上限</div>
+        <div className="font-medium">{t('execution.concurrency')}</div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <label className="space-y-1 text-xs">
-            <span className="text-muted-foreground">轻池单引擎上限（ZCode / OpenCode）</span>
+            <span className="text-muted-foreground">{t('execution.light')}</span>
             <input
               type="number"
               min={1}
@@ -146,7 +148,7 @@ export function ExecutionSettingsTab({ projects = [] }: ExecutionSettingsTabProp
             />
           </label>
           <label className="space-y-1 text-xs">
-            <span className="text-muted-foreground">重池单引擎上限（Claude / Codex / Agy）</span>
+            <span className="text-muted-foreground">{t('execution.heavy')}</span>
             <input
               type="number"
               min={1}
@@ -157,7 +159,7 @@ export function ExecutionSettingsTab({ projects = [] }: ExecutionSettingsTabProp
             />
           </label>
           <label className="space-y-1 text-xs">
-            <span className="text-muted-foreground">全局并发上限</span>
+            <span className="text-muted-foreground">{t('execution.global')}</span>
             <input
               type="number"
               min={1}
@@ -171,9 +173,9 @@ export function ExecutionSettingsTab({ projects = [] }: ExecutionSettingsTabProp
       </div>
 
       <div className="space-y-3 rounded-xl border border-border bg-card p-4">
-        <div className="font-medium">允许编排的项目白名单</div>
+        <div className="font-medium">{t('execution.projects')}</div>
         {projects.length === 0 ? (
-          <p className="text-xs text-muted-foreground">当前没有可选项目</p>
+          <p className="text-xs text-muted-foreground">{t('execution.none')}</p>
         ) : (
           <div className="max-h-56 space-y-2 overflow-y-auto">
             {projects.map((project) => {

@@ -1,8 +1,13 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 import { ExecutionTaskStrip } from '@/modules/executions/ExecutionTaskStrip';
 import { api } from '@/shared/api';
+
+vi.mock('react-i18next', async () => {
+  const { execution } = await import('@/modules/i18n/locales/zh-CN/common.json');
+  return { useTranslation: () => ({ t: (key: string) => execution[key.split('.')[1] as keyof typeof execution] }) };
+});
 
 vi.mock('@/shared/api', () => ({
   api: {
@@ -104,4 +109,20 @@ describe('ExecutionTaskStrip', () => {
     fireEvent.click(screen.getByRole('button', { name: '忽略' }));
     await waitFor(() => expect(api.executions.dismissCallback).toHaveBeenCalledWith('cb-1'));
   });
+});
+
+it('ignores a late list response after switching coordinators', async () => {
+  let resolveOld!: (response: Response) => void;
+  const response = (branch: string) => Response.json({
+    tasks: [{ taskId: branch, provider: 'codex', state: 'running', worktreeBranch: branch }],
+  });
+  vi.mocked(api.executions.callbacks).mockResolvedValue(Response.json({ callbacks: [] }));
+  vi.mocked(api.executions.list)
+    .mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve; }))
+    .mockResolvedValueOnce(response('current'));
+  const { rerender } = render(<ExecutionTaskStrip coordinatorSessionId="old" />);
+  rerender(<ExecutionTaskStrip coordinatorSessionId="new" />);
+  expect(await screen.findByText('current')).toBeTruthy();
+  await act(async () => { resolveOld(response('stale')); });
+  expect(screen.queryByText('stale')).toBeNull();
 });

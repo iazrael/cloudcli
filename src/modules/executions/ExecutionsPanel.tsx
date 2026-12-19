@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { GitBranch, GitMerge, Play, RefreshCw, Square, Trash2 } from 'lucide-react';
 
 import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
@@ -12,6 +13,7 @@ type ExecutionsPanelProps = {
 
 /** Used by WorkspaceMain to display and control orchestration tasks for the selected project. */
 export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPanelProps) {
+  const { t } = useTranslation('common');
   const { tasks, needsReviewCallbacks, isLoading, refresh } = useExecutionTasks({
     projectPath,
     enabled: Boolean(projectPath),
@@ -37,11 +39,11 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
     });
     if (!response.ok) {
       const err = await response.json().catch(() => ({})) as { error?: string };
-      setFeedback(err.error ?? '派发失败');
+      setFeedback(err.error ?? t('execution.dispatchFailed'));
       return;
     }
     setPrompt('');
-    setFeedback('已提交执行任务');
+    setFeedback(t('execution.submitted'));
     void refresh();
   };
 
@@ -56,9 +58,9 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
           : await api.executions.cleanup(task.taskId, { deleteBranch: false });
       const payload = await response.json().catch(() => ({})) as { error?: string; outcome?: string };
       if (!response.ok) {
-        setFeedback(payload.error ?? `${action} 失败`);
+        setFeedback(payload.error ?? t('execution.actionFailed'));
       } else {
-        setFeedback(action === 'merge' ? `合并结果：${payload.outcome ?? 'merged'}` : `${action} 完成`);
+        setFeedback(action === 'merge' && payload.outcome === 'merged_cleanup_failed' ? t('execution.cleanupFailed') : t('execution.done'));
       }
       void refresh();
     } finally {
@@ -70,9 +72,9 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
     <div className="flex h-full flex-col overflow-hidden bg-background text-foreground">
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
         <div>
-          <h2 className="text-sm font-semibold">任务执行与编排</h2>
+          <h2 className="text-sm font-semibold">{t('execution.heading')}</h2>
           <p className="text-xs text-muted-foreground">
-            管理当前项目的跨引擎 Worker 任务、客观 Git 摘要、受控合并与待核对回投
+            {t('execution.description')}
           </p>
         </div>
         <button
@@ -81,30 +83,30 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
           className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-accent"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-          <span>刷新</span>
+          <span>{t('execution.refresh')}</span>
         </button>
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
         <section className="rounded-xl border border-border bg-card p-3">
-          <div className="mb-2 text-xs font-medium text-foreground">手动派发 Worker 任务</div>
+          <div className="mb-2 text-xs font-medium text-foreground">{t('execution.manual')}</div>
           <div className="flex flex-col gap-2 sm:flex-row">
             <select
               value={provider}
               onChange={(event) => setProvider(event.target.value as typeof provider)}
               className="rounded-lg border border-border bg-background px-2.5 py-2 text-xs"
             >
-              <option value="zcode">ZCode（轻池首选）</option>
-              <option value="opencode">OpenCode（轻池）</option>
-              <option value="codex">Codex（重池）</option>
-              <option value="claude">Claude（重池）</option>
-              <option value="antigravity">Antigravity（重池）</option>
+              <option value="zcode">{t('execution.zcode')}</option>
+              <option value="opencode">{t('execution.opencode')}</option>
+              <option value="codex">{t('execution.codex')}</option>
+              <option value="claude">{t('execution.claude')}</option>
+              <option value="antigravity">{t('execution.agy')}</option>
             </select>
             <input
               type="text"
               value={prompt}
               onChange={(event) => setPrompt(event.target.value)}
-              placeholder="输入任务指令（将在独立 worktree 中执行）"
+              placeholder={t('execution.prompt')}
               className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 text-xs"
             />
             <button
@@ -114,7 +116,7 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
               className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground disabled:opacity-50"
             >
               <Play className="h-3.5 w-3.5" />
-              <span>派发</span>
+              <span>{t('execution.dispatch')}</span>
             </button>
           </div>
           {feedback && (
@@ -125,7 +127,7 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
         {needsReviewCallbacks.length > 0 && (
           <section className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3">
             <div className="mb-2 text-xs font-medium text-amber-800 dark:text-amber-200">
-              待核对回投 ({needsReviewCallbacks.length})
+              {t('execution.pending')} ({needsReviewCallbacks.length})
             </div>
             <div className="space-y-2">
               {needsReviewCallbacks.map((cb) => (
@@ -137,14 +139,14 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
                       onClick={() => void api.executions.retryCallback(cb.callbackId).then(refresh)}
                       className="rounded border border-border px-2 py-1 text-xs hover:bg-accent"
                     >
-                      重投
+                      {t('execution.retry')}
                     </button>
                     <button
                       type="button"
                       onClick={() => void api.executions.dismissCallback(cb.callbackId).then(refresh)}
                       className="rounded px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
                     >
-                      忽略
+                      {t('execution.dismiss')}
                     </button>
                   </div>
                 </div>
@@ -156,7 +158,7 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
         <section className="space-y-2">
           {tasks.length === 0 ? (
             <div className="rounded-xl border border-dashed border-border p-8 text-center text-xs text-muted-foreground">
-              当前项目暂无执行任务记录
+              {t('execution.empty')}
             </div>
           ) : (
             tasks.map((task) => {
@@ -168,9 +170,9 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase">{task.provider}</span>
-                      <span className="font-medium">{task.state}</span>
+                      <span className="font-medium">{t(`execution.${task.state}`)}</span>
                       <span className="text-muted-foreground">
-                        {task.stopConfirmed ? '已确认停机' : '未确认停机'}
+                        {task.stopConfirmed ? t('execution.confirmed') : t('execution.unconfirmed')}
                       </span>
                       {task.worktreeBranch && (
                         <span className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
@@ -186,7 +188,7 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
                           onClick={() => onSelectSession(task.workerSessionId!)}
                           className="rounded border border-border px-2 py-1 hover:bg-accent"
                         >
-                          查看会话
+                          {t('execution.view')}
                         </button>
                       )}
                       {!isTerminal && (
@@ -197,7 +199,7 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
                           className="inline-flex items-center gap-1 rounded border border-destructive/30 px-2 py-1 text-destructive hover:bg-destructive/10 disabled:opacity-50"
                         >
                           <Square className="h-3 w-3 fill-current" />
-                          <span>停止</span>
+                          <span>{t('execution.stop')}</span>
                         </button>
                       )}
                       {canMutate && (
@@ -209,7 +211,7 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
                             className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 hover:bg-accent disabled:opacity-50"
                           >
                             <GitMerge className="h-3 w-3" />
-                            <span>合并</span>
+                            <span>{t('execution.merge')}</span>
                           </button>
                           <button
                             type="button"
@@ -218,7 +220,7 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
                             className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-muted-foreground hover:bg-accent disabled:opacity-50"
                           >
                             <Trash2 className="h-3 w-3" />
-                            <span>清理</span>
+                            <span>{t('execution.cleanup')}</span>
                           </button>
                         </>
                       )}
@@ -228,8 +230,8 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
                     <div className="mt-2 space-y-1 rounded-lg bg-muted/40 p-2 font-mono text-[11px] text-muted-foreground">
                       <div>
                         HEAD: {task.summary.headCommitSha?.slice(0, 8) ?? '-'}
-                        {' · '}提交 +{task.summary.commitsAhead ?? 0}
-                        {' · '}未提交 {task.summary.uncommittedFilesCount}
+                        {' · '}{t('execution.commits')} +{task.summary.commitsAhead ?? 0}
+                        {' · '}{t('execution.changes')} {task.summary.uncommittedFilesCount}
                       </div>
                       {task.summary.diffStat && (
                         <pre className="max-h-24 overflow-auto whitespace-pre-wrap">{task.summary.diffStat}</pre>
