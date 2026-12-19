@@ -29,7 +29,10 @@
   "imageViewer": {
     "noPath": "無檔案路徑",
     "copied": "路徑已複製。",
-    "copyFailed": "複製失敗，請選取上方路徑手動複製。"
+    "copyFailed": "複製失敗，請選取上方路徑手動複製。",
+    "toggleBackdrop": "切換圖片背景顏色",
+    "switchToDarkBackdrop": "切換為黑色背景",
+    "switchToLightBackdrop": "切換為白色背景"
   },
   "buttons": {
     "save": "儲存",

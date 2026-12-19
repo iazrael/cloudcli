@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import { UnifiedImageViewer } from '@/shared/ui/UnifiedImageViewer';
+import { initI18n, switchLanguage } from '@/modules/i18n';
 import type * as sharedUtils from '@/shared/utils';
 import { saveOrShareBlob } from '@/shared/utils';
 
@@ -151,4 +152,28 @@ test('supports inline rendering without a modal dialog and closes on backdrop cl
   expect(screen.getByRole('button', { name: '全屏' })).toBeTruthy();
   fireEvent.click(dialog);
   expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test('localizes the backdrop toggle aria-label and title when i18n is initialized in English, zh-CN, and zh-TW', async () => {
+  document.documentElement.classList.remove('dark');
+  await initI18n();
+  await switchLanguage('en');
+  const { rerender } = render(<UnifiedImageViewer src="blob:http://localhost/en" title="en.png" onClose={vi.fn()} />);
+  let button = screen.getByRole('button', { name: 'Toggle image backdrop color' });
+  expect(button.getAttribute('title')).toBe('Toggle image backdrop color');
+
+  fireEvent.click(button);
+  expect(button.getAttribute('title')).toBe('Switch to light backdrop');
+  fireEvent.click(button);
+  expect(button.getAttribute('title')).toBe('Switch to dark backdrop');
+
+  await switchLanguage('zh-TW');
+  rerender(<UnifiedImageViewer src="blob:http://localhost/tw" title="tw.png" onClose={vi.fn()} />);
+  button = screen.getByRole('button', { name: '切換圖片背景顏色' });
+  expect(button.getAttribute('title')).toBe('切換為黑色背景');
+
+  await switchLanguage('zh-CN');
+  rerender(<UnifiedImageViewer src="blob:http://localhost/cn" title="cn.png" onClose={vi.fn()} />);
+  button = screen.getByRole('button', { name: '切换图片背景颜色' });
+  expect(button.getAttribute('title')).toBe('切换为黑色背景');
 });

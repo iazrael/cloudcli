@@ -31,7 +31,10 @@
     "copied": "路径已复制。",
     "copyFailed": "复制失败，请选中上方路径手动复制。",
     "diagram": "流程图",
-    "expandDiagram": "放大查看流程图"
+    "expandDiagram": "放大查看流程图",
+    "toggleBackdrop": "切换图片背景颜色",
+    "switchToDarkBackdrop": "切换为黑色背景",
+    "switchToLightBackdrop": "切换为白色背景"
   },
   "buttons": {
     "save": "保存",

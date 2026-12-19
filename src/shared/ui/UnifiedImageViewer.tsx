@@ -251,6 +251,14 @@ export function UnifiedImageViewer({
   const copyButtonTitle = pathCopied
     ? (labels?.pathCopied ?? t('imageViewer.copied', { defaultValue: '路径已复制。' }))
     : copyButtonLabel;
+  const toggleBackdropLabel = labels?.toggleBackdrop ?? t('imageViewer.toggleBackdrop', { defaultValue: '切换图片背景颜色' });
+  const toggleBackdropTitle = labels?.toggleBackdrop ?? (
+    imageBackdrop === 'light'
+      ? t('imageViewer.switchToDarkBackdrop', { defaultValue: '切换为黑色背景' })
+      : imageBackdrop === 'dark'
+        ? t('imageViewer.switchToLightBackdrop', { defaultValue: '切换为白色背景' })
+        : toggleBackdropLabel
+  );
   const downloadLabel = isDownloading
     ? (labels?.downloading ?? '正在下载图片')
     : (labels?.download ?? '下载图片');
@@ -332,16 +340,8 @@ export function UnifiedImageViewer({
             type="button"
             onClick={toggleBackdrop}
             className={iconButtonClass}
-            title={
-              labels?.toggleBackdrop ?? (
-                imageBackdrop === 'light'
-                  ? '切换为黑色背景'
-                  : imageBackdrop === 'dark'
-                    ? '切换为白色背景'
-                    : '切换图片背景颜色'
-              )
-            }
-            aria-label={labels?.toggleBackdrop ?? '切换图片背景颜色'}
+            title={toggleBackdropTitle}
+            aria-label={toggleBackdropLabel}
           >
             <Contrast className="h-4 w-4" aria-hidden="true" />
           </button>
