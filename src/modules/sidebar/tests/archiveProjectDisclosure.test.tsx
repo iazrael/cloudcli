@@ -11,11 +11,9 @@ vi.mock('@/modules/sidebar/SidebarFooter', () => ({ default: () => null }));
 
 type SidebarProps = ComponentProps<typeof SidebarContent>;
 
-const t = ((key: string, options?: string | { project: string }) => {
-  if (key === 'archived.collapseProject' && typeof options === 'object') return `Collapse ${options.project}`;
-  if (key === 'archived.expandProject' && typeof options === 'object') return `Expand ${options.project}`;
-  return typeof options === 'string' ? options : key;
-}) as unknown as TFunction;
+const t = ((key: string, options?: string) => (
+  typeof options === 'string' ? options : key
+)) as unknown as TFunction;
 
 const noop = () => {};
 

@@ -213,8 +213,6 @@
     "emptyDescription": "アクティブな一覧から非表示にしたワークスペースとセッションがここに表示されます。",
     "title": "アーカイブ",
     "restoreHint": "必要なときに項目を復元できます",
-    "collapseProject": "{{project}}を折りたたむ",
-    "expandProject": "{{project}}を展開",
     "restoreProject": "ワークスペースを復元",
     "restoreAction": "復元",
     "restore": "セッションを復元",
