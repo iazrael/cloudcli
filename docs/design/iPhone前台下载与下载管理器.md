@@ -1,5 +1,5 @@
 # iPhone 前台下载与下载管理器
-> 状态：实施中，待 iPhone 真机验收 · 基准：1394b6ca / 2026-12-18
+> 状态：实施中，待 iPhone 真机验收 · 修复：HTTP 非安全上下文下载崩溃（2026-12-19）· 基准：1394b6ca / 2026-12-18
 
 ## 目标与取舍
 
@@ -55,6 +55,7 @@ flowchart LR
 - **服务端保持不变**：继续使用 [media-ticket.service.ts](../../server/modules/media/media-ticket.service.ts) 与 [media.routes.ts](../../server/modules/media/media.routes.ts) 的短时签名下载链接、下载与预览票据隔离、`Content-Disposition: attachment` 及权限复核。
 - **前端存储与队列**：继续使用 [prepareFile.ts](../../src/modules/downloads/prepareFile.ts) 的串行 OPFS 分块写入（含 [fileWriter.worker.ts](../../src/modules/downloads/fileWriter.worker.ts) 兼容路径）与 `navigator.locks` 遗留清理。
 - **设备分流**：在顶层 [DownloadHost.tsx](../../src/modules/downloads/DownloadHost.tsx) 统一判断运行环境（桌面浏览器走原生直连，移动端触屏 / iOS PWA 走站内下载队列），各业务入口继续只调用 `DownloadContext` 提交 `(source, name)`。
+- **非安全上下文兼容**：`http://<内网IP>` 直连时 `crypto.randomUUID` 不存在（WebKit 仅安全上下文提供），下载模块统一改用 `shared/utils` 的 `randomUuid()`（降级链 `randomUUID` → `getRandomValues` 拼装 v4 格式）；降级输出必须保持标准 UUID 格式，以满足 `cleanDownloads` 的 OPFS 临时文件名清理正则。
 
 ### 需清理的旧实现（相对 `1394b6ca`）
 - 移除插件设置中的下载管理器安装/卸载入口（`DownloadPluginSettings`、`cloudcli.downloadManager` 本地开关）及工作区独立下载 Tab（`DownloadPluginContext` 与 `WorkspaceTabs` / `WorkspaceMain` 对应分支）。
@@ -78,3 +79,4 @@ flowchart LR
 | >200 MB 大视频或下载失败 | 任务行提供「浏览器直接下载」入口，可改走同源签名直链 |
 | 取消、移除、清空已完成、重启会话 | 中断请求并及时清理 OPFS 临时文件，无残留占用 |
 | 插件设置与工作区 Tab | 不再出现下载管理器安装/卸载项与独立下载 Tab |
+| HTTP 内网 IP 直连（如 `http://192.168.x.x`，非安全上下文） | 视频 / 图片下载全流程正常入队、保存，无 `crypto.randomUUID` 报错；图片查看器下载按钮有反馈 |

@@ -160,6 +160,25 @@ it('queues immediately on mobile, survives preview unmount, shows completion toa
   expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).file.projectId).toBe('original');
 });
 
+it('queues and completes downloads on plain-HTTP contexts without crypto.randomUUID', async () => {
+  // Non-secure contexts (plain-HTTP LAN access on iOS Safari) expose no crypto.randomUUID.
+  vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
+  const share = vi.fn().mockResolvedValue(undefined);
+  stubMobileEnvironment({ share, canShare: () => true });
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(linkResponse())
+    .mockResolvedValueOnce(new Response('media-bytes', {
+      headers: { 'content-type': 'video/mp4', 'content-length': '11' },
+    }));
+
+  render(app());
+  fireEvent.click(screen.getByText('download-film.mp4'));
+  // The click is acknowledged with the queued toast instead of crashing.
+  expect(screen.getByRole('status')).toBeTruthy();
+  fireEvent.click(await screen.findByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+});
+
 it('falls back to blob download when file sharing is unsupported for the file type', async () => {
   stubMobileEnvironment({ share: vi.fn(), canShare: () => false });
   vi.spyOn(globalThis, 'fetch')

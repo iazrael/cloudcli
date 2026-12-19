@@ -24,7 +24,7 @@ import { DownloadContext } from '@/modules/downloads/context/DownloadContext';
 import { getIsPWA } from '@/shared/hooks/useDeviceSettings';
 import type { SignedMediaSource } from '@/shared/types';
 import { UnifiedImageViewer } from '@/shared/ui';
-import { downloadBlob } from '@/shared/utils';
+import { downloadBlob, randomUuid } from '@/shared/utils';
 import {
   cleanDownloads,
   LARGE_FILE_BYTES,
@@ -222,13 +222,13 @@ export function DownloadHost({ children }: { children: ReactNode }) {
         received: file.size,
         total: file.size,
       });
-      showToast({ id: crypto.randomUUID(), kind: 'ready', taskId: id, name }, 6000);
+      showToast({ id: randomUuid(), kind: 'ready', taskId: id, name }, 6000);
     }).catch(error => {
       if (controller.signal.aborted) return;
       console.warn('[Downloads] Transfer failed', error instanceof Error ? error.name : 'Error');
       const errorReason = error instanceof LargeFileOpfsError ? 'largeOpfsUnavailable' : 'failed';
       updateTask(id, controller, { status: 'failed', errorReason });
-      showToast({ id: crypto.randomUUID(), kind: 'failed', taskId: id, name }, 5000);
+      showToast({ id: randomUuid(), kind: 'failed', taskId: id, name }, 5000);
     });
   }, [showToast, updateTask]);
 
@@ -264,7 +264,7 @@ export function DownloadHost({ children }: { children: ReactNode }) {
       .catch(error => {
         if (!controller.signal.aborted) {
           console.warn('[Downloads] Direct download link failed', error instanceof Error ? error.name : 'Error');
-          showToast({ id: crypto.randomUUID(), kind: 'directError', name, source }, 6000);
+          showToast({ id: randomUuid(), kind: 'directError', name, source }, 6000);
         }
       })
       .finally(() => {
@@ -282,22 +282,22 @@ export function DownloadHost({ children }: { children: ReactNode }) {
     const existing = tasksRef.current.find(row => row.sourceKey === sourceKey);
     if (existing) {
       if (existing.status === 'queued' || existing.status === 'downloading') {
-        showToast({ id: crypto.randomUUID(), kind: 'alreadyQueued', name: existing.name }, 3500);
+        showToast({ id: randomUuid(), kind: 'alreadyQueued', name: existing.name }, 3500);
         return;
       }
       if (existing.status === 'ready') {
-        showToast({ id: crypto.randomUUID(), kind: 'ready', taskId: existing.id, name: existing.name }, 6000);
+        showToast({ id: randomUuid(), kind: 'ready', taskId: existing.id, name: existing.name }, 6000);
         return;
       }
       retryTask(existing);
-      showToast({ id: crypto.randomUUID(), kind: 'queued', name: existing.name }, 3500);
+      showToast({ id: randomUuid(), kind: 'queued', name: existing.name }, 3500);
       return;
     }
 
     const controller = new AbortController();
     controllers.current.add(controller);
     const task: DownloadTask = {
-      id: crypto.randomUUID(),
+      id: randomUuid(),
       sourceKey,
       source,
       name,
@@ -306,7 +306,7 @@ export function DownloadHost({ children }: { children: ReactNode }) {
       received: 0,
     };
     applyTasks(rows => [task, ...rows]);
-    showToast({ id: crypto.randomUUID(), kind: 'queued', name }, 3500);
+    showToast({ id: randomUuid(), kind: 'queued', name }, 3500);
     enqueueTask(task);
   }, [applyTasks, enqueueTask, retryDirectDownload, retryTask, showToast]);
 
@@ -366,7 +366,7 @@ export function DownloadHost({ children }: { children: ReactNode }) {
     } catch (error) {
       if (!controller.signal.aborted) {
         console.warn('[Downloads] Direct download fallback failed', error instanceof Error ? error.name : 'Error');
-        showToast({ id: crypto.randomUUID(), kind: 'directError', name: task.name, source: task.source, taskId: task.id }, 6000);
+        showToast({ id: randomUuid(), kind: 'directError', name: task.name, source: task.source, taskId: task.id }, 6000);
       }
     } finally {
       controllers.current.delete(controller);

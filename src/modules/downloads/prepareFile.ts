@@ -1,5 +1,6 @@
 /// <reference lib="dom.asynciterable" />
 import { fetchDownload } from '@/shared/api';
+import { randomUuid } from '@/shared/utils';
 
 const PREFIX = 'cloudcli-download-';
 /** Files above this size refuse in-memory fallback when OPFS is unavailable. */
@@ -75,7 +76,7 @@ export async function prepareFile(
     return new File(chunks, name, { type });
   }
 
-  const key = PREFIX + crypto.randomUUID();
+  const key = PREFIX + randomUuid();
   return new Promise<File>((resolve, reject) => {
     void navigator.locks.request(key, async () => {
       const root = await navigator.storage.getDirectory();
