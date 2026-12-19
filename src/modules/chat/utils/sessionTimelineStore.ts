@@ -1075,6 +1075,8 @@ const SERVER_EVENT_ROUTES: Record<string, { flushesStream: boolean; action: Serv
   queued_message_dispatched: { flushesStream: false, action: 'none' },
   // Owned by useScheduledMessages.
   scheduled_messages_changed: { flushesStream: false, action: 'none' },
+  // Owned by useExecutionTasks; a task-list signal, never a timeline row.
+  execution_tasks_changed: { flushesStream: false, action: 'none' },
 };
 
 const UNKNOWN_EVENT_ROUTE: { flushesStream: boolean; action: ServerEventAction } = {

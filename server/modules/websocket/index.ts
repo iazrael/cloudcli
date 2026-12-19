@@ -12,6 +12,7 @@ export { chatRunRegistry } from './services/chat-run-registry.service.js';
 // broadcastScheduledJobsChanged: used by the scheduled-jobs module so every
 // open composer banner and Scheduled tab refetches after any job change.
 export {
+  broadcastExecutionTasksChanged,
   broadcastQueuedMessageDispatched,
   broadcastScheduledJobsChanged,
   broadcastSessionRemoved,
@@ -19,11 +20,12 @@ export {
   broadcastSessionUpsertedBatch,
   broadcastScheduledMessagesChanged,
 } from './services/session-upsert-broadcast.service.js';
-// runDetachedChatTurn: used by the scheduled-messages and scheduled-jobs
-// modules to run a turn from a timer, with no socket to stream to or report
-// errors on.
+// runDetachedChatTurn: used by the scheduled-messages, scheduled-jobs, and
+// execution modules to run a turn from a timer or callback outbox.
 // emitRuntimeFailureFallback: used by the execution module when a dispatched
 // engine run settles without its terminal `complete`, so the chat UI still
 // sees why the turn ended.
-export { emitRuntimeFailureFallback, runDetachedChatTurn } from './services/chat-websocket.service.js';
-export type { ProviderRuntimeGateway } from './services/chat-websocket.service.js';
+// setExecutionSessionHook: injected by `server/index.ts` so manual sends inside
+// worker sessions are tracked by the execution kernel without a reverse import.
+export { emitRuntimeFailureFallback, runDetachedChatTurn, setExecutionSessionHook } from './services/chat-websocket.service.js';
+export type { ExecutionSessionLease, ProviderRuntimeGateway } from './services/chat-websocket.service.js';

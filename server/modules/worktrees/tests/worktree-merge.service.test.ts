@@ -211,3 +211,32 @@ test('mergeWorktree refuses to merge the main worktree into itself', async () =>
     (error: unknown) => error instanceof AppError && error.code === 'WORKTREE_MERGE_MAIN',
   );
 });
+
+test('mergeWorktree forwards explicit deleteBranch=false to removeWorktree', async () => {
+  const { runner } = createFakeRunner();
+  let capturedDeleteBranch: boolean | undefined;
+
+  await mergeWorktree(
+    {
+      projectPath: '/home/user/repo',
+      worktreePath: '/home/user/repo-worktrees/feature-login',
+      removeAfterMerge: true,
+      deleteBranch: false,
+    },
+    {
+      runGit: runner,
+      removeWorktree: async (input) => {
+        capturedDeleteBranch = input.deleteBranch;
+        return {
+          removedPath: input.worktreePath,
+          branch: 'feature/login',
+          branchDeleted: false,
+          archivedProjectId: null,
+          archivalError: null,
+        };
+      },
+    },
+  );
+
+  assert.equal(capturedDeleteBranch, false);
+});

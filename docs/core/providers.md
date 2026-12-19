@@ -646,8 +646,12 @@ Claude、Codex 的全历史缓存按归一化结果的序列化大小、字符�
 
 `server/modules/execution/` 提供 `/mcp/execution`，通过 Streamable HTTP 暴露异步执行工具。
 执行复用 `providerRuntimeService` 和 `chatRunRegistry`，应用会话可在聊天界面查看、处理审批。
-执行能力从 provider 注册表发现已安装且声明 `supportsTaskExecution` 的引擎及模型，不在 nexus-kit 维护第二份引擎列表。
-当前只有 ZCode 声明可靠终止契约，已完成真实派发、交付、返工续跑和取消验证。其他引擎继续使用原直连执行器。
+执行能力从 provider 注册表发现已安装且声明 `supportsTaskExecution` 的引擎及模型，同时通过 `supportsCoordinator` 声明是否支持模型不可见的传输层会话级 MCP 身份绑定，不在 nexus-kit 维护第二份引擎列表。
+当前五家核心引擎均声明 `supportsTaskExecution = true`（补齐 `strictResume`、`hasSessionWork`、`suppressNotifications` 与 worker `residentBetweenTurns: false` 释放）：
+- `zcode`（阶段 1.0 探针已核实 `session/create` / `session/resume` 支持 `mcpServers` + `isolation: 'session'` 隔离 HTTP header，零落盘泄露）：`supportsCoordinator = true`。
+- `opencode`（本机未安装 CLI 且现有 `opencode serve` HTTP API 无会话级 MCP 注入接口）：`supportsCoordinator = false`（仅作为一等低成本 Worker）。
+- `claude` / `codex` / `antigravity`（每会话独立子进程，支持隔离传输层注入）：`supportsCoordinator = true`；`AntigravityAcpSessionManager` 新增最大常驻进程上限（`CLOUDCLI_ANTIGRAVITY_ACP_MAX_RESIDENT`，默认 4）及 LRU 空闲回收。
+聊天内 Coordinator 经 `providers/services/coordinator-mcp.service.ts` 的 `setCoordinatorMcpResolver` 注入（由 `server/index.ts` 绑定 `issueCoordinatorToken`，仅针对已授权白名单项目且非 worker 会话）：Claude 走 `sdkOptions.mcpServers`、Codex 走隔离 env + `bearer_token_env_var`（加入 `shell_environment_policy.exclude`）、Antigravity 走 `session/new` & `session/load` `mcpServers`、ZCode 合并现有 user/project MCP 后追加 `isolation: 'session'` 的 HTTP server。
 聊天 complete 不自动等于引擎停止：RPC 失败或超时补出的界面终态不能作为自动任务的停止凭据。
 现有 `/api/agent` 保留原协议与鉴权，与执行 MCP 共用 provider 调度层；它在起跑前把本次 `model`/`effort` 写进会话行（新会话缺省 effort 记为 `default`），续跑未显式给 `effort` 时沿用会话已记录值，避免下一轮把引擎档位重置。
 
@@ -660,18 +664,24 @@ Claude、Codex 的全历史缓存按归一化结果的序列化大小、字符�
 入口校验专用 Bearer 令牌、本机连接和 Host，拒绝浏览器 Origin 与代理头。
 使用 PM2 时配置放在其 ecosystem 的进程环境中；更新后的启动或重启由用户执行。
 
-工具名与参数以 `execution.service.ts` 的工具定义为准。`execution_start` 使用 `requestId` 幂等派发；
-同标识不同内容会失败。`execution_continue` 复用应用会话，但每轮生成独立 `runId`；
-原生会话不存在时，严格续跑报错，不创建替代会话。`execution_get` 返回运行状态、最终回复和按字节游标分页的事件；
-事件保留有限预览，完整内容由引擎历史提供。`execution_cancel` 按 runId 或 requestId 取消；尚未启动的请求保存取消墓碑，阻止迟到启动。只有 `stopConfirmed: true`
-表示执行已停止。工具调用或连接结束均不等于执行结束。
-
-运行状态区分执行中、等待审批、成功、失败、取消和中断。回合 complete 后仍有后台工作时，
-执行继续等待，会话保持忙碌；最终收尾才向聊天网关发送 complete。审批由 CloudCLI 聊天界面处理，MCP 不自动批准。
-服务端保存执行身份、状态、输出和请求指纹，重启后保留已完成结果；未确认停止的运行标为中断，
-不自动重派，也不允许在该会话上继续执行。记录损坏时保留正常历史查询，阻断新派发并输出恢复错误。操作者须先核对引擎现场，当前接口不提供强行确认停止。
+工具名与参数以 `execution.routes.ts` 与 `execution-kernel.service.ts` 为准：对外暴露 9 个标准工具（`task_capabilities / task_dispatch / task_batch_seal / task_continue / task_get / task_list / task_cancel / task_merge / task_cleanup`，无任何凭据参数）并保留旧 5 工具别名（`execution_capabilities / start / continue / get / cancel`）平滑兼容。
+状态已迁入 SQLite 五表（`execution_batches / execution_tasks / execution_runs / execution_cancellation_tombstones / execution_callbacks`），大事件流保留在 `~/.cloudcli/executions/<runId>/events.jsonl` 支持 O(1) 字节游标分页。
+`task_dispatch` 支持轻重分层并发队列（ZCode/OpenCode 轻池默认 4、Claude/Codex/Antigravity 重池默认 2、全局默认 6）和受授权的独立进程组 `postCreate`；`task_merge` 按 `realpath(repositoryRoot)` 串行加锁，校验固化 `base_branch` / 源分支 / `expectedHeadSha` 并透传 `deleteBranch`；用户手动进入 Worker 会话续聊经 `server/index.ts` 注入的 `setExecutionSessionHook` 纳管为 `manual_chat` run，与合并/清理共享按 `taskId` 互斥锁。
+`execution_callbacks` 通过非抢断租约发件箱与显式批次封存/2s 短防抖合并后经 `runDetachedChatTurn` 回投总控。启动崩溃恢复把 `queued` 取消、`preparing/running/waiting_approval` 置 `interrupted`（保留现场）、`sending` 回调置 `needs_review` 禁盲目重发。
 
 执行使用 CloudCLI 服务端已有环境，不接收调用方的环境变量或启动命令覆盖。
 `nexus-devflow task` 的 `cloudcli` executor 只保存令牌环境变量的名称，不保存令牌；
 `executorEnvDeny` 非空时拒绝派发，因为客户端的剔除操作不能约束服务端环境。
 任务定义、工作树、自验、审计、独立验证和验收由 nexus-kit 管理，执行成功不能代替任务验收。
+
+OpenCode 在独立 Worker 被取消时仅凭引擎终态事件确认停止，超时兜底退出按未确认处理。普通聊天仍由网关发送取消终帧。
+
+执行 MCP 仅在总控会话有活动时接受会话令牌。令牌只驻留服务器内存，最长有效 1 小时，每次使用都复核编排开关、项目白名单和会话状态。工作树清理可传入预期分支，执行模块据此拒绝删除已切换分支的工作树。
+
+Codex 与 Antigravity 把总控凭据签发代次纳入常驻进程复用条件。代次改变时重新启动引擎并恢复原会话。Codex 的工具子进程环境排除执行令牌。
+
+Codex 在后台任务或审批仍占用会话时拒绝换代，保留原进程直到工作结束。
+
+执行模块按总控会话独立回投，同一总控串行。Worker 收到停止请求后最多等待 5 秒确认。引擎已接受取消、运行已返回且无残余工作时，允许没有终帧的取消完成；引擎已确认取消且 `aborted` 终帧已到时，残余工作（引擎自己后台化的命令、迟到的进程收尾）不再阻止结算为已确认取消。等待窗超时也以终帧为准：`aborted` 终帧已证明停止的按已确认取消结算，避免把确认过的取消冻成永远拒绝续跑、清理的 `interrupted`。对已经冻住的 `interrupted` 任务，运行时静止后的 `task_cancel` 可显式了结为已确认取消（工作树不动，合并/清理仍实时复核会话工作）。超时且无终帧证明则释放调度槽、保留现场并禁止续跑。旧接口响应保留原有百万字符上限，任务摘要和轮次预览仍限 8192 字符。
+
+引擎明确拒绝取消时继续等待正常结果，不提前释放槽位。ZCode 的已取消终帧与其他引擎一样携带 `aborted: true`，优先于退出码判定。ZCode 停止被受理时对本会话遗留的权限/提问卡统一拒绝并撤回（同 id 重声明按已投递的拒绝回放），引擎轮次注册表把 `turn_cancelled`（含 `turn.cancelled` 别名）计为轮次终止。Claude 的错误结果（`subtype` 非 `success` 或 `is_error`，如认证失败）以 `exitCode 1` 收尾且不触发空闲重发，编排调用方据此把该轮记为失败。编排派发的 worker 会话在建立时把任务的权限模式写入会话行，手动续聊未携带权限模式时回填会话行存储值。

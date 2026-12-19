@@ -1406,6 +1406,7 @@ test('a delivered session/stop settles the run as aborted with a complete frame'
 
   const complete = messages.find((msg) => msg.kind === 'complete');
   assert.ok(complete, 'an aborted run must still end with a complete frame');
+  assert.equal(complete.aborted, true);
   assert.equal(complete.exitCode, 0, 'an abort is not an engine failure');
   assert.equal(messages.filter((msg) => msg.kind === 'error').length, 0, 'an abort must not surface an error bubble');
 });

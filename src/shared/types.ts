@@ -196,7 +196,7 @@ export type ProviderModelActions = {
 //----------------- PROJECTS AND SESSIONS ------------
 
 /** Identifies the workspace pane the user is looking at; plugin panes are namespaced by plugin id. */
-export type AppTab = 'chat' | 'files' | 'shell' | 'git' | 'browser' | 'scheduled' | `plugin:${string}`;
+export type AppTab = 'chat' | 'files' | 'shell' | 'git' | 'browser' | 'scheduled' | 'executions' | `plugin:${string}`;
 
 /** A message queued to be sent to a session at a future time. */
 export type ScheduledMessage = {
@@ -299,6 +299,8 @@ export type ProjectSession = {
   // Ancestor context for the Projects tree only; excluded from pagination and
   // the Conversations feed (upstream #1621).
   forkAncestors?: ProjectSession[];
+  // Cross-engine coordinator session id when this session is an orchestrated worker.
+  orchestrationParentSessionId?: string | null;
   [key: string]: unknown;
 }
 
@@ -1520,7 +1522,7 @@ export type AgentContext = {
 };
 
 /** Identifier of a top-level section in the settings dialog; use it whenever a tab is stored, compared or requested so deep links, the sidebar and the command palette all agree on the same set of names. */
-export type SettingsMainTab = 'agents' | 'sessions' | 'appearance' | 'git' | 'api' | 'voice' | 'browser' | 'scheduled' | 'notifications' | 'plugins' | 'diagnostics' | 'about';
+export type SettingsMainTab = 'agents' | 'sessions' | 'appearance' | 'git' | 'api' | 'voice' | 'browser' | 'scheduled' | 'executions' | 'notifications' | 'plugins' | 'diagnostics' | 'about';
 
 /** The coding-agent CLI a settings screen is configuring, aliasing LLMProvider so agent-scoped settings read as being about an agent rather than a chat model. */
 export type AgentProvider = LLMProvider;
@@ -2062,3 +2064,107 @@ export type BrowserUseSession = {
     actor: 'agent' | 'user';
   } | null;
 };
+
+// ---------------------------
+
+//----------------- EXECUTION ORCHESTRATION ------------
+
+/** Lifecycle state of a unified execution task. */
+export type ExecutionTaskState =
+  | 'queued'
+  | 'preparing'
+  | 'running'
+  | 'waiting_approval'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted';
+
+/** Objective Git and reply summary captured when a task settles. */
+export type ExecutionTaskSummary = {
+  headCommitSha: string | null;
+  commitsAhead: number | null;
+  uncommittedFilesCount: number | null;
+  diffStat: string;
+  responseExcerpt: string;
+};
+
+/** View shape returned by `/api/executions` for one orchestrated task. */
+export type ExecutionTaskView = {
+  taskId: string;
+  requestId: string;
+  callerType: 'external' | 'session' | 'ui';
+  coordinatorSessionId: string | null;
+  batchId: string | null;
+  projectPath: string;
+  workspaceMode: 'worktree' | 'inplace';
+  cwd: string;
+  worktreePath: string | null;
+  worktreeBranch: string | null;
+  baseBranch: string | null;
+  baseCommitSha: string | null;
+  worktreeCreated: boolean;
+  worktreeCleanedAt: string | null;
+  provider: string;
+  model: string;
+  effort: string | null;
+  permissionMode: string;
+  workerSessionId: string | null;
+  notifyMode: 'each' | 'batch' | 'none';
+  state: ExecutionTaskState;
+  stopConfirmed: boolean;
+  currentRunId: string | null;
+  lastHeadCommitSha: string | null;
+  summary: ExecutionTaskSummary | null;
+  error: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  updatedAt: string;
+};
+
+/** Callback outbox entry returned by `/api/executions/callbacks`. */
+export type ExecutionCallbackItem = {
+  callbackId: string;
+  taskId: string | null;
+  runId: string | null;
+  batchId: string | null;
+  coordinatorSessionId: string;
+  payload: unknown;
+  status: string;
+  attempts: number;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** Capability row returned by `/api/executions/capabilities`. */
+export type ExecutionProviderCapability = {
+  provider: string;
+  installed: boolean;
+  supportsTaskExecution: boolean;
+  supportsCoordinator: boolean;
+  pool: 'light' | 'heavy';
+  maxConcurrency: number;
+  active: number;
+  queued: number;
+  models: string[];
+  defaultModel: string | null;
+};
+
+/** Settings persisted at `/api/settings/execution`. */
+export type ExecutionSettings = {
+  enabled: boolean;
+  allowedProjectPaths: string[];
+  allowWorktreePostCreate: boolean;
+  defaultPermissionMode: 'plan' | 'default' | 'acceptEdits' | 'bypassPermissions';
+  maxWorkerPermissionMode: 'plan' | 'default' | 'acceptEdits' | 'bypassPermissions';
+  allowPermissionElevation: boolean;
+  lightPoolPerProviderLimit: number;
+  heavyPoolPerProviderLimit: number;
+  globalConcurrencyLimit: number;
+  taskTimeoutSec: number;
+  approvalTimeoutSec: number;
+};
+
+// ---------------------------

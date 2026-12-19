@@ -1145,3 +1145,24 @@ test('/compact with instructions fails the run without touching the session', as
     assert.ok(frames.some((frame) => frame.kind === 'error' && /without instructions/.test(String(frame.content))));
   });
 });
+
+for (const confirmed of [true, false]) {
+  test(`worker abort requires terminal evidence (confirmed=${confirmed})`, async () => {
+    await withRuntime(async ({ service, runtime }) => {
+      const { writer, frames } = makeWriter();
+      const running = runtime.run('slow task', {
+        sessionId: 'app-1', projectPath: '/tmp/p', residentBetweenTurns: false, suppressNotifications: true,
+      }, writer, makeContext('ses_new'));
+      await service.waitForRequest((request) => request.path.endsWith('/prompt'));
+      runtime.abort('app-1');
+      await service.waitForRequest((request) => request.path.endsWith('/interrupt'));
+      if (confirmed) {
+        service.emit(session('session.execution.interrupted', { reason: 'user' }));
+        await running;
+        assert.ok(frames.some((frame) => frame.kind === 'complete' && frame.aborted));
+      } else {
+        await assert.rejects(running, /not confirmed/);
+      }
+    });
+  });
+}

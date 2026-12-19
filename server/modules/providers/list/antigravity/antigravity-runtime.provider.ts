@@ -43,6 +43,7 @@ import type {
   SessionBackgroundWork,
 } from '@/shared/types.js';
 import {
+  AppError,
   createCompleteMessage,
   createNormalizedMessage,
   generateMessageId,
@@ -52,6 +53,7 @@ import {
   sanitizeLeafDirectoryName,
 } from '@/shared/utils.js';
 
+import { resolveCoordinatorMcp } from '@/modules/providers/services/coordinator-mcp.service.js';
 import { getAntigravityAcpDataRoot, getAntigravityDataRoot, getAntigravityTranscriptCandidates } from './antigravity-data-root.js';
 import { createApprovalNoteTracker } from './antigravity-approval-notes.js';
 import { listAntigravityApprovalNoteStatuses } from './antigravity-approval-note-history.js';
@@ -513,9 +515,43 @@ export async function closeAntigravityAcpSessions(): Promise<void> {
 }
 
 export class AntigravityRuntimeProvider implements IProviderRuntime {
+  /** Supports strictResume (checkResumeSource), full session-work tracking, process cap, and cancel confirmation. */
+  readonly supportsTaskExecution = true;
+  /** Dedicated `agy acp` process per session supports model-invisible per-session MCP injection. */
+  readonly supportsCoordinator = true;
+
   readonly backgroundTasks = {
     list: (sessionId: string) => getAntigravityBackgroundTasksForSession(sessionId),
   };
+
+  /** Whether the session still has an active turn, ACP startup, background work, or pending cards. */
+  hasSessionWork(sessionId: string): boolean {
+    if (acpActiveTurns.has(sessionId) || activeProcesses.has(sessionId)) {
+      return true;
+    }
+    if (antigravityBackgroundWork.hasSession(sessionId)) {
+      return true;
+    }
+    if (antigravityAcpCards.listForSession(sessionId).length > 0) {
+      return true;
+    }
+    return acpManagerInstance?.hasSessionWork(sessionId) ?? false;
+  }
+
+  /** Blocks new ACP turns while the session is being reclaimed or merged. */
+  closeSessionAdmission(sessionId: string): void {
+    getAcpManager().closeSessionAdmission(sessionId);
+  }
+
+  /** Re-enables ACP turns after reclamation/merge finishes or is aborted. */
+  openSessionAdmission(sessionId: string): void {
+    getAcpManager().openSessionAdmission(sessionId);
+  }
+
+  /** Releases an idle resident ACP process for the session. */
+  releaseSession(sessionId: string): void {
+    acpManagerInstance?.releaseSession(sessionId);
+  }
 
   /**
    * The agents and backgrounded commands the Antigravity sessions still wait
@@ -799,24 +835,28 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           || error !== null
           || (code !== 0 && !streamInterruptedResult);
         if (!failed) {
-          notifyRunStopped({
-            userId: normalizedUserId,
-            provider: PROVIDER,
-            sessionId: finalSessionId,
-            sessionName: sessionSummary,
-            stopReason: 'completed',
-          });
+          if (options.suppressNotifications !== true) {
+            notifyRunStopped({
+              userId: normalizedUserId,
+              provider: PROVIDER,
+              sessionId: finalSessionId,
+              sessionName: sessionSummary,
+              stopReason: 'completed',
+            });
+          }
         } else {
-          notifyRunFailed({
-            userId: normalizedUserId,
-            provider: PROVIDER,
-            sessionId: finalSessionId,
-            sessionName: sessionSummary,
-            error: error
-              || (sawErrorResult
-                ? (errorResultMessage || 'Antigravity CLI reported an error result.')
-                : describeFailure(code)),
-          });
+          if (options.suppressNotifications !== true) {
+            notifyRunFailed({
+              userId: normalizedUserId,
+              provider: PROVIDER,
+              sessionId: finalSessionId,
+              sessionName: sessionSummary,
+              error: error
+                || (sawErrorResult
+                  ? (errorResultMessage || 'Antigravity CLI reported an error result.')
+                  : describeFailure(code)),
+            });
+          }
         }
         releaseBackgroundKeys();
       };
@@ -1386,13 +1426,15 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         const wasAborted = abortedProcessKeys.delete(processKey);
         if (wasAborted) {
           releaseBackgroundKeys();
-          notifyRunStopped({
-            userId: writer.userId != null ? String(writer.userId) : null,
-            provider: PROVIDER,
-            sessionId: sessionId || capturedSessionId || processKey,
-            sessionName: sessionSummary,
-            stopReason: 'aborted',
-          });
+          if (options.suppressNotifications !== true) {
+            notifyRunStopped({
+              userId: writer.userId != null ? String(writer.userId) : null,
+              provider: PROVIDER,
+              sessionId: sessionId || capturedSessionId || processKey,
+              sessionName: sessionSummary,
+              stopReason: 'aborted',
+            });
+          }
           settleOnce(() => resolve({ sessionId: capturedSessionId || sessionId, success: true, aborted: true }));
           return;
         }
@@ -1484,6 +1526,15 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       ?? (legacySkipPermissions ? 'bypassPermissions' : 'default');
     const sessionSummary = readOptionalString(options.sessionSummary);
     const providerSessionId = sessionId ? context.resolveProviderSessionId(sessionId) : null;
+    const strictResume = options.strictResume === true;
+    const residentBetweenTurns = options.residentBetweenTurns !== false;
+    const suppressNotifications = options.suppressNotifications === true;
+    if (strictResume && !providerSessionId) {
+      throw new AppError(`Antigravity strict resume failed: no native conversation is bound to "${sessionId ?? 'unknown'}".`, {
+        code: 'PROVIDER_SESSION_LOST',
+        statusCode: 409,
+      });
+    }
 
     const enginePath = tryResolveEnginePath();
     if (!enginePath) {
@@ -1578,24 +1629,40 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         completeSent = true;
         writer.send(createCompleteMessage({ provider: PROVIDER, sessionId: capturedSessionId, exitCode: 0, aborted: true }));
       }
-      notifyRunStopped({
-        userId: writer.userId != null ? String(writer.userId) : null,
-        provider: PROVIDER,
-        sessionId,
-        sessionName: sessionSummary,
-        stopReason: 'aborted',
-      });
+      if (!suppressNotifications) {
+        notifyRunStopped({
+          userId: writer.userId != null ? String(writer.userId) : null,
+          provider: PROVIDER,
+          sessionId,
+          sessionName: sessionSummary,
+          stopReason: 'aborted',
+        });
+      }
       settled = true;
       return { sessionId: capturedSessionId, success: true, aborted: true };
     };
 
     try {
+      const coordMcp = resolveCoordinatorMcp({
+        sessionId: sessionId ?? null,
+        userId: writer.userId,
+        projectPath: options.projectPath ?? cwd,
+      });
       const handle = await manager.acquire(sessionKey, {
+        coordinatorGeneration: coordMcp?.generation,
         cwd,
         resumeProviderSessionId: providerSessionId,
         skipPermissions: permissionMode === 'bypassPermissions',
+        ...(coordMcp ? {
+          mcpServers: [{
+            name: coordMcp.name,
+            type: 'http' as const,
+            url: coordMcp.url,
+            headers: [{ name: 'Authorization', value: `Bearer ${coordMcp.bearerToken}` }],
+          }],
+        } : {}),
       });
-      release = () => manager.release(sessionKey, handle);
+      release = () => manager.release(sessionKey, handle, { residentBetweenTurns });
       capturedSessionId = handle.sessionId;
 
       // agy's session/load replays the whole conversation history as live
@@ -2517,13 +2584,15 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           provider: PROVIDER,
           isError: true,
         }));
-        notifyRunFailed({
-          userId: writer.userId != null ? String(writer.userId) : null,
-          provider: PROVIDER,
-          sessionId,
-          sessionName: sessionSummary,
-          error: failure,
-        });
+        if (!suppressNotifications) {
+          notifyRunFailed({
+            userId: writer.userId != null ? String(writer.userId) : null,
+            provider: PROVIDER,
+            sessionId,
+            sessionName: sessionSummary,
+            error: failure,
+          });
+        }
         settled = true;
         throw new Error(failure);
       };
@@ -2807,13 +2876,15 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         writer.send(completeMsg);
       }
 
-      notifyRunStopped({
-        userId: writer.userId != null ? String(writer.userId) : null,
-        provider: PROVIDER,
-        sessionId,
-        sessionName: sessionSummary,
-        stopReason: 'completed',
-      });
+      if (!suppressNotifications) {
+        notifyRunStopped({
+          userId: writer.userId != null ? String(writer.userId) : null,
+          provider: PROVIDER,
+          sessionId,
+          sessionName: sessionSummary,
+          stopReason: 'completed',
+        });
+      }
       settled = true;
       return {
         sessionId: capturedSessionId,
@@ -2839,13 +2910,15 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         completeSent = true;
         writer.send(createCompleteMessage({ provider: PROVIDER, sessionId: sessionId ?? null, exitCode: 1 }));
       }
-      notifyRunFailed({
-        userId: writer.userId != null ? String(writer.userId) : null,
-        provider: PROVIDER,
-        sessionId,
-        sessionName: sessionSummary,
-        error: failure,
-      });
+      if (!suppressNotifications) {
+        notifyRunFailed({
+          userId: writer.userId != null ? String(writer.userId) : null,
+          provider: PROVIDER,
+          sessionId,
+          sessionName: sessionSummary,
+          error: failure,
+        });
+      }
       settled = true;
       throw error instanceof Error ? error : new Error(failure);
     } finally {

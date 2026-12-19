@@ -1258,6 +1258,8 @@ export type SessionWorktreeInfo = {
  * best-effort branch cleanup after the worktree directory is removed.
  */
 export type RemoveWorktreeInput = {
+  /** Execution cleanup must only remove the branch assigned to its task. */
+  expectedBranch?: string;
   projectPath: string;
   worktreePath: string;
   force?: boolean;
@@ -1290,6 +1292,8 @@ export type MergeWorktreeInput = {
   squash?: boolean;
   message?: string | null;
   removeAfterMerge?: boolean;
+  /** When `removeAfterMerge` is true, controls whether the merged branch is deleted (defaults to `true` for UI compatibility). */
+  deleteBranch?: boolean;
 };
 
 /**

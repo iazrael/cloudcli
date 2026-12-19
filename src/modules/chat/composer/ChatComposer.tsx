@@ -47,6 +47,7 @@ import { AsyncQuestionBar } from '@/modules/chat/composer/AsyncQuestionBar';
 import type { OpenAsyncQuestion } from '@/modules/chat/utils/asyncQuestions';
 import { ScheduleMessagePopover } from '@/modules/chat/composer/ScheduleMessagePopover';
 import { ScheduledMessageList } from '@/modules/chat/composer/ScheduledMessageList';
+import { ExecutionTaskStrip } from '@/modules/executions';
 import BackgroundTaskIndicator from '@/modules/chat/composer/BackgroundTaskIndicator';
 import BackgroundSendDialog from '@/modules/chat/composer/BackgroundSendDialog';
 import ComposerModelMenu from '@/modules/chat/composer/ComposerModelMenu';
@@ -77,6 +78,7 @@ type ChatComposerProps = {
   ) => void;
   handleGrantToolPermission: (suggestion: { entry: string; toolName: string }) => { success: boolean };
   sessionId?: string | null;
+  onNavigateToSession?: (sessionId: string) => void;
   onDismissPermissionRequest?: (requestId: string) => void;
   onInsertIntoComposer?: (text: string) => void;
   activity: SessionActivity | null;
@@ -227,6 +229,7 @@ function ChatComposer({
   handlePermissionDecision,
   handleGrantToolPermission,
   sessionId = null,
+  onNavigateToSession,
   onDismissPermissionRequest,
   onInsertIntoComposer,
   activity,
@@ -675,6 +678,10 @@ function ChatComposer({
           isReplyInFlight={isReplyInFlight}
           onAbort={backgroundTasks.every((task) => task.taskId) ? onAbortBackgroundTasks : undefined}
         />
+      )}
+
+      {!isFullscreen && sessionId && (
+        <ExecutionTaskStrip key={sessionId} coordinatorSessionId={sessionId} onSelectSession={onNavigateToSession} />
       )}
 
       {!isFullscreen && pendingSteers.map((steer) => (

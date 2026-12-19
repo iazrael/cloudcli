@@ -23,11 +23,11 @@ import { readZCodeSessionEvent } from './zcode-live-event-normalizer.js';
 
 /**
  * How long a session's turn survives without any engine event before it is
- * treated as finished anyway. A missed `turn.completed` / `turn.failed` (a
- * dropped notification) would otherwise leave the session busy for ever —
- * which, unlike the idle state this registry fixes, also holds the composer's
- * next message back. Every event for the session refreshes the clock, so a
- * turn that keeps working never expires; this bounds silence only.
+ * treated as finished anyway. A missed `turn.completed` / `turn.failed` /
+ * `turn.cancelled` (a dropped notification) would otherwise leave the session
+ * busy for ever — which, unlike the idle state this registry fixes, also holds
+ * the composer's next message back. Every event for the session refreshes the
+ * clock, so a turn that keeps working never expires; this bounds silence only.
  */
 const ENGINE_TURN_LIVENESS_MS = 2 * 60 * 60 * 1000;
 
@@ -97,7 +97,7 @@ export function observeZCodeEngineTurn(notification: AnyRecord): void {
     return;
   }
 
-  if (event.type === 'turn_complete' || event.type === 'turn.failed') {
+  if (event.type === 'turn_complete' || event.type === 'turn.failed' || event.type === 'turn_cancelled') {
     if (!existing) {
       return;
     }

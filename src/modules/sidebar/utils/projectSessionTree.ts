@@ -70,9 +70,15 @@ export function buildProjectSessionTree(sessions: SessionWithProvider[], project
   }
 
   for (const node of nodes.values()) {
-    const parent = nodes.get(node.session.forkedFromSessionId ?? '');
-    if (parent && parent !== node && parent.session.__provider === node.session.__provider) {
-      node.parentId = parent.session.id;
+    const forkParent = nodes.get(node.session.forkedFromSessionId ?? '');
+    if (forkParent && forkParent !== node && forkParent.session.__provider === node.session.__provider) {
+      node.parentId = forkParent.session.id;
+      continue;
+    }
+    // Cross-engine orchestration workers nest under their coordinator regardless of provider.
+    const orchParent = nodes.get(node.session.orchestrationParentSessionId ?? '');
+    if (orchParent && orchParent !== node) {
+      node.parentId = orchParent.session.id;
     }
   }
 
