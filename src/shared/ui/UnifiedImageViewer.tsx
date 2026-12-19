@@ -1,4 +1,5 @@
 import { useContext, useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -15,8 +16,9 @@ import {
 } from 'lucide-react';
 
 import { DownloadContext } from '@/modules/downloads';
+import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
 import type { SignedMediaSource } from '@/shared/types';
-import { copyTextToClipboard, isTopEscapeLayer, resolveImageDisplayPath, saveOrShareBlob } from '@/shared/utils';
+import { copyTextToClipboard, resolveImageDisplayPath, saveOrShareBlob } from '@/shared/utils';
 import {
   ImageViewerSurface,
   MAX_SCALE,
@@ -130,7 +132,6 @@ export function UnifiedImageViewer({
 
   /** Imperative handle to trigger zoomIn, zoomOut, and resetZoom on the inner viewer. */
   const viewerRef = useRef<ImageViewerHandle | null>(null);
-  const dialogRef = useRef<HTMLDivElement | null>(null);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const effectiveFullscreen = onToggleFullscreen ? Boolean(isFullscreen) : localFullscreen;
@@ -143,19 +144,6 @@ export function UnifiedImageViewer({
   useEffect(() => () => {
     if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
   }, []);
-
-  // Close on Escape key press in modal mode only; sidebar previews yield Escape to the host editor.
-  useEffect(() => {
-    if (inline) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isTopEscapeLayer(dialogRef.current)) {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [inline, onClose]);
 
   const canZoomOut = scale > MIN_SCALE + 0.01;
   const canZoomIn = scale < MAX_SCALE - 0.01;
@@ -425,10 +413,38 @@ export function UnifiedImageViewer({
     );
   }
 
-  const containerClassName = effectiveFullscreen
+  return (
+    <ImageViewerModalShell ariaLabel={displayName} fullscreen={effectiveFullscreen} onClose={onClose}>
+      {viewerContent}
+    </ImageViewerModalShell>
+  );
+}
+
+type ImageViewerModalShellProps = {
+  ariaLabel: string;
+  fullscreen?: boolean;
+  onClose: () => void;
+  children: ReactNode;
+};
+
+/**
+ * Portal modal shell with backdrop click and top-layer Escape dismissal.
+ * Used by UnifiedImageViewer and file-tree ImageViewer so loaded, loading, and
+ * error states share one theme-aware dialog frame.
+ */
+export function ImageViewerModalShell({
+  ariaLabel,
+  fullscreen = false,
+  onClose,
+  children,
+}: ImageViewerModalShellProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useTopEscapeLayer(dialogRef, true, onClose);
+
+  const containerClassName = fullscreen
     ? 'fixed inset-0 z-[9999] flex flex-col bg-background'
     : 'fixed inset-0 z-[9999] md:flex md:items-center md:justify-center md:bg-black/50 md:p-4';
-  const innerClassName = effectiveFullscreen
+  const innerClassName = fullscreen
     ? 'flex h-full w-full flex-col bg-background'
     : 'flex h-full w-full flex-col bg-background shadow-2xl md:h-[80vh] md:max-h-[80vh] md:w-full md:max-w-6xl md:rounded-lg';
 
@@ -437,16 +453,16 @@ export function UnifiedImageViewer({
       ref={dialogRef}
       role="dialog"
       aria-modal="true"
-      aria-label={displayName}
+      aria-label={ariaLabel}
       className={containerClassName}
       onClick={(e) => {
-        if (!effectiveFullscreen && e.target === e.currentTarget) {
+        if (!fullscreen && e.target === e.currentTarget) {
           onClose();
         }
       }}
     >
       <div className={innerClassName}>
-        {viewerContent}
+        {children}
       </div>
     </div>,
     document.body,

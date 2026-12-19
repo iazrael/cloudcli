@@ -273,6 +273,8 @@ export const SCHEDULED_JOB_ROTATE_AFTER_DAYS_OPTIONS = [0, 1, 3, 7, 14, 30];
  */
 export const ESCAPE_LAYER_SELECTOR = '[data-escape-layer], [aria-modal="true"], [role="menu"]';
 
+// ---------------------------
+
 //----------------- PLUGIN LOCALIZATION ------------
 
 /** Links installed manifest IDs to the settings resource shared by recommendation cards and tab labels. */

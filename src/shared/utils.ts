@@ -751,6 +751,8 @@ export function getLocalizedPluginText(
   };
 }
 
+// ---------------------------
+
 //----------------- IMAGE VIEWER ------------
 
 /** Resolves a safe user-facing path for image viewers, hiding signed media URLs and embedded data/blob URLs. */

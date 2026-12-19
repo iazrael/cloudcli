@@ -12,13 +12,24 @@ import { createOpenCodeRuntime } from '@/modules/providers/list/opencode/opencod
 import { BackgroundWorkRegistry } from '@/modules/providers/shared/background-work/background-work-registry.js';
 import type { NormalizedMessage, ProviderModelsDefinition, ProviderRuntimeContext } from '@/shared/types.js';
 
-// Run notifications consult the app database; give the suite a throwaway one.
+// Run notifications consult the app database, and token budget reads the model's
+// declared context window; isolate both from the host machine's local state.
 let databaseDirectory = '';
 const previousDatabasePath = process.env.DATABASE_PATH;
+const previousOpenCodeConfigContent = process.env.OPENCODE_CONFIG_CONTENT;
 before(async () => {
   databaseDirectory = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-opencode-runtime-db-'));
   closeConnection();
   process.env.DATABASE_PATH = path.join(databaseDirectory, 'auth.db');
+  process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+    provider: {
+      'opencode-go': {
+        models: {
+          'glm-5.3': { limit: { context: 1_000_000 } },
+        },
+      },
+    },
+  });
   await initializeDatabase();
 });
 after(async () => {
@@ -27,6 +38,11 @@ after(async () => {
     delete process.env.DATABASE_PATH;
   } else {
     process.env.DATABASE_PATH = previousDatabasePath;
+  }
+  if (previousOpenCodeConfigContent === undefined) {
+    delete process.env.OPENCODE_CONFIG_CONTENT;
+  } else {
+    process.env.OPENCODE_CONFIG_CONTENT = previousOpenCodeConfigContent;
   }
   await rm(databaseDirectory, { recursive: true, force: true });
 });

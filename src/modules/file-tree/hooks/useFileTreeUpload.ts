@@ -481,7 +481,6 @@ export const useFileTreeUpload = ({
     treeRef,
     uploadFiles,
     maxUploadSizeLabel: formatUploadSizeLabel(uploadLimits.maximumFileSizeMegabytes),
-    resolveUploadLimits,
     handleFileSelect,
     handleDragEnter,
     handleDragOver,

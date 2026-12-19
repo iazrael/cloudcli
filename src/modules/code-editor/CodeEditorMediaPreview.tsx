@@ -3,8 +3,9 @@ import { Check, Copy, Download, Loader2 } from 'lucide-react';
 import { useContext, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
 import { DownloadContext } from '@/modules/downloads';
-import { copyTextToClipboard, isTopEscapeLayer, saveOrShareBlob } from '@/shared/utils';
+import { copyTextToClipboard, saveOrShareBlob } from '@/shared/utils';
 import { useSignedMedia } from '@/shared/hooks/useSignedMedia';
+import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
 import { authenticatedFetch } from '@/shared/api';
 import type { CodeEditorFile, PreviewKind } from '@/shared/types';
 import { getPreviewMimeType } from '@/modules/code-editor/utils/previewableFile';
@@ -212,17 +213,7 @@ export default function CodeEditorMediaPreview({
   const delegatesToImageViewer = kind === 'image' && !currentLoading && Boolean(currentUrl);
 
   // Adding aria-modal to the modal shell makes useEditorKeyboardShortcuts yield Escape, so handle top-layer Escape here.
-  useEffect(() => {
-    if (isSidebar || delegatesToImageViewer) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && isTopEscapeLayer(dialogRef.current)) {
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [isSidebar, delegatesToImageViewer, onClose]);
+  useTopEscapeLayer(dialogRef, !isSidebar && !delegatesToImageViewer, onClose);
 
   // Delegate loaded images straight to UnifiedImageViewer so editor and global previews share one shell.
   if (delegatesToImageViewer && currentUrl) {
