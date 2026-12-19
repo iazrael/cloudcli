@@ -31,37 +31,45 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
     );
   }
 
-  // Loading or Error fallback overlay
+  // Loading or Error fallback overlay matching the theme-aware image viewer shell
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={file.name}
-      className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black/90 p-4 backdrop-blur-md"
+      className="fixed inset-0 z-[9999] md:flex md:items-center md:justify-center md:bg-black/50 md:p-4"
     >
-      <button
-        type="button"
-        onClick={onClose}
-        className="absolute right-4 top-4 flex items-center justify-center rounded-full bg-white/20 p-2 text-white shadow-lg transition-colors hover:bg-white/35 active:scale-95"
-        title="关闭"
-        aria-label="关闭"
-      >
-        <X className="h-5 w-5" />
-      </button>
+      <div className="flex h-full w-full flex-col bg-background shadow-2xl md:h-[80vh] md:max-h-[80vh] md:w-full md:max-w-6xl md:rounded-lg">
+        <header className="flex flex-shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-1.5">
+          <div className="min-w-0 flex-1">
+            <h2 className="truncate text-sm font-medium text-gray-900 dark:text-white">{file.name}</h2>
+            <p className="truncate font-mono text-xs text-gray-500 dark:text-gray-400" title={file.path}>{file.path}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex items-center justify-center rounded-md p-1.5 text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white"
+            title="关闭"
+            aria-label="关闭"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </header>
 
-      <div className="flex flex-col items-center gap-3 text-center text-white/80">
-        {loading ? (
-          <>
-            <div className="h-8 w-8 animate-spin rounded-full border-2 border-white/20 border-t-white" />
-            <p className="text-sm font-medium">正在加载图片...</p>
-          </>
-        ) : (
-          <>
-            <p className="text-sm text-red-400">{error || '无法加载图片'}</p>
-            <button type="button" onClick={signed.retry}>{t('common:buttons.retry')}</button>
-            <p className="max-w-md break-all font-mono text-xs text-white/50">{file.path}</p>
-          </>
-        )}
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-muted/30 p-4 text-center text-muted-foreground">
+          {loading ? (
+            <>
+              <div className="h-8 w-8 animate-spin rounded-full border-2 border-border border-t-foreground" />
+              <p className="text-sm font-medium">正在加载图片...</p>
+            </>
+          ) : (
+            <>
+              <p className="text-sm text-red-500 dark:text-red-400">{error || '无法加载图片'}</p>
+              <button type="button" onClick={signed.retry}>{t('common:buttons.retry')}</button>
+              <p className="max-w-md break-all font-mono text-xs text-muted-foreground">{file.path}</p>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );
