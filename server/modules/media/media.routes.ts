@@ -23,6 +23,14 @@ const batchSchema = z.object({ files: z.array(sourceSchema).min(1).max(50) }).st
 
 type ByteRange = { start: number; end: number };
 
+type SigningRequest = express.Request & { user?: { id?: string | number }; authExpiresAt?: number };
+
+/** Reads the authenticate middleware's user id and auth expiry off a signing route request. */
+function signingAuth(request: express.Request): { userId: string | null; authExpiresAt?: number } {
+  const { user, authExpiresAt } = request as SigningRequest;
+  return { userId: user?.id === undefined ? null : String(user.id), authExpiresAt };
+}
+
 /**
  * 解析单区间 `Range` 请求头（`bytes=start-end` 或后缀 `bytes=-N`），收敛到文件内的闭区间。
  * 语法不合法（含逗号多区间）或 `If-Range` 与当前 ETag 不匹配（文件已变）时忽略区间回退全量；
@@ -62,20 +70,20 @@ export function createMediaRouter(service: ReturnType<typeof createMediaTicketSe
     response.setHeader('Cache-Control', 'no-store');
     const parsed = batchSchema.safeParse(request.body);
     if (!parsed.success) { response.status(400).json({ error: 'Invalid media batch' }); return; }
-    const authenticated = request as typeof request & { user?: { id?: string | number }; authExpiresAt?: number };
-    if (authenticated.user?.id === undefined) { response.sendStatus(401); return; }
+    const { userId, authExpiresAt } = signingAuth(request);
+    if (userId === null) { response.sendStatus(401); return; }
     try {
-      response.json({ files: await service.issueBatch(String(authenticated.user.id), parsed.data.files, authenticated.authExpiresAt) });
+      response.json({ files: await service.issueBatch(userId, parsed.data.files, authExpiresAt) });
     } catch (error) { fail(error, response); }
   });
   signing.post('/download-url', authenticate, async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     const parsed = downloadSchema.safeParse(request.body);
-    if (!parsed.success) { response.sendStatus(400); return; }
-    const { user, authExpiresAt } = request as typeof request & { user?: { id?: string | number }; authExpiresAt?: number };
-    if (user?.id === undefined) { response.sendStatus(401); return; }
+    if (!parsed.success) { response.status(400).json({ error: 'Invalid download request' }); return; }
+    const { userId, authExpiresAt } = signingAuth(request);
+    if (userId === null) { response.sendStatus(401); return; }
     try {
-      const [result] = await service.issueBatch(String(user.id), [parsed.data.file], authExpiresAt, { name: parsed.data.name });
+      const [result] = await service.issueBatch(userId, [parsed.data.file], authExpiresAt, { name: parsed.data.name });
       response.status('status' in result ? result.status : 200).json(result);
     } catch (error) { fail(error, response); }
   });

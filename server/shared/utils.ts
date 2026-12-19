@@ -2320,6 +2320,19 @@ export function sanitizeLeafDirectoryName(inputName: string, label = 'directory 
 }
 
 // ---------------------------
+//----------------- SAFE FILE NAME UTILITIES ------------
+/**
+ * Collapses a user-supplied file name to the storage-safe alphabet
+ * (`A-Z a-z 0-9 . -`, every other character becomes `_`). The image assets
+ * upload storage builds stored file names with it, and the media download
+ * service uses it to decide whether a client-supplied download name matches
+ * the stored original before restoring richer characters.
+ */
+export function sanitizeStorageFileName(name: string): string {
+  return name.replace(/[^a-zA-Z0-9.-]/g, '_');
+}
+
+// ---------------------------
 //----------------- SESSION SYNCHRONIZER FILESYSTEM HELPERS ------------
 /**
  * Sums the bytes under one file or directory. Missing paths count as zero and

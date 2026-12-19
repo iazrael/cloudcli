@@ -7,7 +7,7 @@ import mime from 'mime-types';
 import type multer from 'multer';
 
 import { getGlobalImageAssetsDir, toPosixPath } from '@/shared/image-attachments.js';
-import { createByteLimitTransform } from '@/shared/utils.js';
+import { createByteLimitTransform, sanitizeStorageFileName } from '@/shared/utils.js';
 
 /**
  * Image mime types accepted for chat attachment uploads. SVG is allowed for
@@ -109,7 +109,7 @@ export function createAttachmentUploadStorage(maxBytes = Number.POSITIVE_INFINIT
       void ensureImageAssetsDir().then((destination) => {
         if (finished) return;
         if (req.aborted) { onAbort(); return; }
-        const filename = `${randomUUID()}-${file.originalname.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
+        const filename = `${randomUUID()}-${sanitizeStorageFileName(file.originalname)}`;
         filePath = path.join(destination, filename);
         // Multer only cleans up files that expose `path` before the write
         // finishes (its own disk storage sets it here too), and a client that

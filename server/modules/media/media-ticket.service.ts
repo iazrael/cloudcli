@@ -3,12 +3,15 @@ import { createHmac } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 
 import type { SignedMediaDependencies, SignedMediaRange, SignedMediaRequest, SignedMediaResult, SignedMediaSource } from '@/shared/types.js';
-import { AppError, errorStatusCode } from '@/shared/utils.js';
+import { AppError, errorStatusCode, sanitizeStorageFileName } from '@/shared/utils.js';
 
 const ISSUER = 'cloudcli-media';
 const AUDIENCE = 'media-read';
 const DOWNLOAD = 'file-download';
 const LIFETIME_SECONDS = 600;
+// Download tickets live one short window: the byte transfer starts right
+// after issuance, so unlike preview tickets they never need window reuse.
+const DOWNLOAD_LIFETIME_SECONDS = 120;
 
 /** 字节响应的私有缓存时长，与签发窗口等长；签名媒体路由响应用它设置 `Cache-Control: max-age`。 */
 export const MEDIA_CACHE_SECONDS = LIFETIME_SECONDS;
@@ -30,7 +33,7 @@ export function createMediaTicketService(dependencies: SignedMediaDependencies) 
       // 票据按签发窗口确定性计算：iat 取窗口起点、寿命到下一窗口结束（最短 LIFETIME_SECONDS），
       // 同一资源在同一窗口内两次签发得到相同 URL，浏览器 HTTP 缓存以完整 URL 为键。
       const windowStart = download ? issuedAt : Math.floor(issuedAt / LIFETIME_SECONDS) * LIFETIME_SECONDS;
-      const expiresAt = Math.min(download ? issuedAt + 120 : windowStart + LIFETIME_SECONDS * 2, authExpiresAt ?? Infinity);
+      const expiresAt = Math.min(download ? issuedAt + DOWNLOAD_LIFETIME_SECONDS : windowStart + LIFETIME_SECONDS * 2, authExpiresAt ?? Infinity);
       if (expiresAt <= issuedAt || !await dependencies.userExists(userId)) denied();
       // 顺序检查元数据，限制单批申请的磁盘并发。
       const results: SignedMediaResult[] = [];
@@ -39,7 +42,7 @@ export function createMediaTicketService(dependencies: SignedMediaDependencies) 
           const file = await dependencies.resolveMedia(source, Boolean(download));
           // 只有原名按附件上传规则清洗后与存储名一致时，才允许恢复中文等字符。
           const downloadName = file.source.kind === 'asset' && download?.name
-            && file.source.filename.endsWith('-' + download.name.replace(/[^a-zA-Z0-9.-]/g, '_'))
+            && file.source.filename.endsWith('-' + sanitizeStorageFileName(download.name))
             ? download.name : undefined;
           const ticket = jwt.sign({ v: 1, purpose: audience, ...(download ? { etag: file.etag, downloadName } : {}), source: file.source, sub: userId, iat: windowStart, exp: expiresAt }, key, {
             algorithm: 'HS256', issuer: ISSUER, audience,
