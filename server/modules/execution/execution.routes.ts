@@ -12,7 +12,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 
-import type { ExecutionCallbackStatus, ExecutionTaskState } from '@/modules/database/index.js';
+import type { ExecutionTaskState } from '@/modules/database/index.js';
 import { AppError } from '@/shared/utils.js';
 
 import { resolveMcpCaller } from './execution-auth.service.js';
@@ -77,8 +77,9 @@ function readRequestUserId(req: express.Request): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function toUiCaller(req: express.Request): ExecutionCaller {
+function toUiCaller(req: express.Request): ExecutionCaller & { userId: number } {
   const userId = readRequestUserId(req);
+  if (userId === null) throw new AppError('未登录', { code: 'UNAUTHORIZED', statusCode: 401 });
   return {
     principalKey: `ui:${userId ?? 'default'}`,
     callerType: 'ui',
@@ -433,10 +434,10 @@ export function createExecutionRestRouter(options: { kernel: () => Kernel }): ex
 
   router.get('/callbacks', (req, res) => {
     try {
-      const status = typeof req.query.status === 'string' ? req.query.status as ExecutionCallbackStatus : undefined;
+      const status = z.enum(['pending', 'claimed', 'sending', 'delivered', 'reply_failed', 'cancelled', 'needs_review']).optional().parse(req.query.status);
       const coordinatorSessionId = typeof req.query.coordinatorSessionId === 'string' ? req.query.coordinatorSessionId : undefined;
-      const limit = typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : undefined;
-      const userId = readRequestUserId(req) ?? undefined;
+      const limit = z.coerce.number().int().min(1).max(500).optional().parse(req.query.limit);
+      const userId = toUiCaller(req).userId;
       res.json({ callbacks: options.kernel().listCallbacks({ status, coordinatorSessionId, userId, limit }) });
     } catch (error) {
       sendHttpError(res, error);
@@ -445,7 +446,7 @@ export function createExecutionRestRouter(options: { kernel: () => Kernel }): ex
 
   router.post('/callbacks/:callbackId/retry', (req, res) => {
     try {
-      res.json({ callback: options.kernel().retryCallback(req.params.callbackId) });
+      res.json({ callback: options.kernel().retryCallback(req.params.callbackId, toUiCaller(req).userId) });
     } catch (error) {
       sendHttpError(res, error);
     }
@@ -453,7 +454,7 @@ export function createExecutionRestRouter(options: { kernel: () => Kernel }): ex
 
   router.post('/callbacks/:callbackId/dismiss', (req, res) => {
     try {
-      res.json({ callback: options.kernel().dismissCallback(req.params.callbackId) });
+      res.json({ callback: options.kernel().dismissCallback(req.params.callbackId, toUiCaller(req).userId) });
     } catch (error) {
       sendHttpError(res, error);
     }
@@ -462,8 +463,8 @@ export function createExecutionRestRouter(options: { kernel: () => Kernel }): ex
   router.get('/', (req, res) => {
     try {
       const stateParam = typeof req.query.state === 'string' ? req.query.state : undefined;
-      const states = stateParam ? stateParam.split(',').filter(Boolean) as ExecutionTaskState[] : undefined;
-      const limit = typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : undefined;
+      const states = stateParam ? z.array(z.enum(['queued', 'preparing', 'running', 'waiting_approval', 'succeeded', 'failed', 'cancelled', 'interrupted'])).parse(stateParam.split(',')) : undefined;
+      const limit = z.coerce.number().int().min(1).max(500).optional().parse(req.query.limit);
       res.json(options.kernel().listTasks({
         projectPath: typeof req.query.projectPath === 'string' ? req.query.projectPath : undefined,
         coordinatorSessionId: typeof req.query.coordinatorSessionId === 'string' ? req.query.coordinatorSessionId : undefined,

@@ -516,7 +516,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       throw new AppError('任务不存在', { code: 'TASK_NOT_FOUND', statusCode: 404 });
     }
     if (caller.callerType === 'ui') {
-      if (caller.userId !== null && task.user_id !== null && task.user_id !== caller.userId) {
+      if (caller.userId === null || task.user_id !== caller.userId) {
         throw new AppError('无权访问此任务', { code: 'TASK_FORBIDDEN', statusCode: 403 });
       }
       return task;
@@ -1484,19 +1484,23 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     }));
   };
 
-  const retryCallback = (callbackId: string) => {
+  const requireReviewCallback = (callbackId: string, userId: number) => {
     initialize();
-    const row = executionsDb.getCallbackById(callbackId);
+    const [row] = executionsDb.listCallbacks({ callbackId, userId });
     if (!row) throw new AppError('回调记录不存在', { code: 'CALLBACK_NOT_FOUND', statusCode: 404 });
+    if (row.status !== 'needs_review') throw new AppError('回调不在待确认状态', { code: 'CALLBACK_STATE', statusCode: 409 });
+    return row;
+  };
+
+  const retryCallback = (callbackId: string, userId: number) => {
+    const row = requireReviewCallback(callbackId, userId);
     executionsDb.updateCallbackStatus([callbackId], 'pending', { leaseOwner: null, leaseExpiresAtMs: null, lastError: null });
     dependencies.onCallbackEnqueued?.(row.coordinator_session_id);
     return executionsDb.getCallbackById(callbackId);
   };
 
-  const dismissCallback = (callbackId: string) => {
-    initialize();
-    const row = executionsDb.getCallbackById(callbackId);
-    if (!row) throw new AppError('回调记录不存在', { code: 'CALLBACK_NOT_FOUND', statusCode: 404 });
+  const dismissCallback = (callbackId: string, userId: number) => {
+    requireReviewCallback(callbackId, userId);
     executionsDb.updateCallbackStatus([callbackId], 'cancelled', { leaseOwner: null, leaseExpiresAtMs: null });
     return executionsDb.getCallbackById(callbackId);
   };

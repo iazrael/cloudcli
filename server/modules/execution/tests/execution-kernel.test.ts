@@ -17,7 +17,6 @@ import {
   buildExternalPrincipalKey,
   issueCoordinatorToken,
   resolveMcpCaller,
-  revokeCoordinatorToken,
 } from '@/modules/execution/execution-auth.service.js';
 import { createExecutionCallbackDispatcher } from '@/modules/execution/execution-callback-dispatcher.service.js';
 import { createExecutionKernel, type ExecutionCaller, type KernelLaunchResult } from '@/modules/execution/execution-kernel.service.js';
@@ -388,6 +387,14 @@ test('acceptance #7: batch notifyMode waits for explicit seal or expectedCount a
 
     const callbacks = executionsDb.listCallbacks({ coordinatorSessionId: 'coord-batch' });
     assert.equal(callbacks.length, 1);
+    assert.equal(kernel.listCallbacks({ userId: env.userId }).length, 1);
+    assert.equal(kernel.listCallbacks({ userId: env.userId + 1 }).length, 0);
+    const id = callbacks[0].callback_id;
+    assert.throws(() => kernel.dismissCallback(id, env.userId));
+    executionsDb.updateCallbackStatus([id], 'needs_review', {});
+    assert.throws(() => kernel.retryCallback(id, env.userId + 1));
+    kernel.dismissCallback(id, env.userId);
+    assert.equal(executionsDb.getCallbackById(id)?.status, 'cancelled');
     const payload = JSON.parse(callbacks[0].payload_json) as { type: string; totalTasks: number };
     assert.equal(payload.type, 'batch_completed');
     assert.equal(payload.totalTasks, 2);
@@ -399,10 +406,19 @@ test('acceptance #7: batch notifyMode waits for explicit seal or expectedCount a
 test('acceptance #8: restart recovery marks sending callbacks as needs_review without auto-resend', async () => {
   const env = setupTestEnv();
   try {
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
+    const caller: ExecutionCaller = {
+      principalKey: 'session:coord-cb', callerType: 'session', userId: env.userId,
+      coordinatorSessionId: 'coord-cb', projectPath: env.repoDir, depth: 0,
+    };
+    const task = await kernel.dispatchTask({
+      requestId: 'cb-task', provider: 'codex', prompt: 'test', workspaceMode: 'inplace', notifyMode: 'none',
+    }, caller);
+    await waitUntil(() => executionsDb.getTaskById(task.taskId)?.state === 'succeeded');
     sessionsDb.createAppSession('coord-cb', 'zcode', env.repoDir, 'Coordinator');
     executionsDb.insertCallback({
       callback_id: 'cb-sending-1',
-      task_id: null,
+      task_id: task.taskId,
       run_id: null,
       batch_id: null,
       coordinator_session_id: 'coord-cb',
@@ -434,8 +450,8 @@ test('acceptance #8: restart recovery marks sending callbacks as needs_review wi
     await dispatcher.drainOnce();
     assert.equal(delivered, 0, 'needs_review callback must never auto-resend');
 
-    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
-    kernel.retryCallback('cb-sending-1');
+    assert.throws(() => kernel.retryCallback('cb-sending-1', env.userId + 1));
+    kernel.retryCallback('cb-sending-1', env.userId);
     await dispatcher.drainOnce();
     assert.equal(delivered, 1);
     assert.equal(executionsDb.getCallbackById('cb-sending-1')?.status, 'delivered');
@@ -524,7 +540,7 @@ test('acceptance #10: transport tokens never appear in task views, summaries, or
     const eventsPath = path.join(env.execDir, view.currentRunId!, 'events.jsonl');
     assert.equal(readFileSync(eventsPath, 'utf8').includes(issued.token), false);
 
-    revokeCoordinatorToken('coord-secret');
+    updateExecutionSettings({ enabled: false });
     assert.equal(resolveMcpCaller({
       authorizationHeader: `Bearer ${issued.token}`,
       externalToken: undefined,

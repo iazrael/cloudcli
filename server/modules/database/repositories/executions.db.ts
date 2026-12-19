@@ -520,6 +520,7 @@ export const executionsDb = {
   },
 
   listCallbacks(filters: {
+    callbackId?: string;
     status?: ExecutionCallbackStatus;
     coordinatorSessionId?: string;
     userId?: number;
@@ -528,6 +529,10 @@ export const executionsDb = {
     const db = getConnection();
     const clauses: string[] = [];
     const params: unknown[] = [];
+    if (filters.callbackId) {
+      clauses.push('c.callback_id = ?');
+      params.push(filters.callbackId);
+    }
     if (filters.status) {
       clauses.push('c.status = ?');
       params.push(filters.status);
@@ -537,7 +542,15 @@ export const executionsDb = {
       params.push(filters.coordinatorSessionId);
     }
     if (filters.userId !== undefined) {
-      clauses.push('(t.user_id = ? OR s.session_id IS NOT NULL)');
+      clauses.push(`EXISTS (
+        SELECT 1 FROM execution_tasks t
+        WHERE (t.task_id = c.task_id OR (c.task_id IS NULL AND t.batch_id = c.batch_id))
+          AND t.coordinator_session_id = c.coordinator_session_id AND t.user_id = ?
+      ) AND NOT EXISTS (
+        SELECT 1 FROM execution_tasks other
+        WHERE c.task_id IS NULL AND other.batch_id = c.batch_id AND other.user_id IS NOT ?
+      )`);
+      params.push(filters.userId);
       params.push(filters.userId);
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
@@ -545,8 +558,6 @@ export const executionsDb = {
     params.push(limit);
     return db.prepare(
       `SELECT c.* FROM execution_callbacks c
-       LEFT JOIN execution_tasks t ON t.task_id = c.task_id
-       LEFT JOIN sessions s ON s.session_id = c.coordinator_session_id
        ${where}
        ORDER BY c.created_at DESC
        LIMIT ?`,

@@ -11,6 +11,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 import { sessionsDb } from '@/modules/database/index.js';
 
+import { getExecutionSettings, isProjectAllowedForOrchestration } from './execution-settings.service.js';
 import type { ExecutionCaller } from './execution-kernel.service.js';
 
 type CoordinatorTokenEntry = {
@@ -45,7 +46,9 @@ export function issueCoordinatorToken(input: {
   }
   const existing = tokenBySession.get(input.coordinatorSessionId);
   if (existing) {
-    return existing;
+    const entry = sessionTokens.get(existing.token);
+    if (entry?.userId === input.userId && entry.projectPath === input.projectPath) return existing;
+    revokeCoordinatorToken(input.coordinatorSessionId);
   }
   const token = randomBytes(32).toString('base64url');
   const generation = ++generationCounter;
@@ -104,7 +107,8 @@ export function resolveMcpCaller(input: {
   const entry = sessionTokens.get(presented);
   if (entry) {
     const row = sessionsDb.getSessionById(entry.coordinatorSessionId);
-    if (!row || row.isArchived) {
+    const settings = getExecutionSettings();
+    if (!row || row.isArchived || !settings.enabled || !isProjectAllowedForOrchestration(entry.projectPath, settings)) {
       revokeCoordinatorToken(entry.coordinatorSessionId);
       return null;
     }
