@@ -9,28 +9,64 @@ import { providerModelsService, providerRuntimeService } from '@/modules/provide
 import { chatRunRegistry } from '@/modules/websocket/index.js';
 import type { LLMProvider, ProviderRuntimeWriter } from '@/shared/types.js';
 
+import { buildExternalPrincipalKey } from '../execution-auth.service.js';
 import { createExecutionModule } from '../execution.module.js';
 
 const directory = mkdtempSync(join(tmpdir(), 'execution-module-'));
 const previous = { ...process.env };
+const testToken = 'module-test-token-at-least-32-characters';
 process.env.DATABASE_PATH = join(directory, 'auth.db');
 process.env.CLOUDCLI_EXECUTION_ROOTS = JSON.stringify([directory]);
-process.env.CLOUDCLI_EXECUTION_TOKEN = 'module-test-token-at-least-32-characters';
+process.env.CLOUDCLI_EXECUTION_TOKEN = testToken;
 const providers: LLMProvider[] = ['claude', 'codex', 'cursor', 'opencode', 'zcode', 'antigravity'];
 let serial = 0;
+
+const caller = {
+  principalKey: buildExternalPrincipalKey(testToken),
+  callerType: 'external' as const,
+  userId: null,
+  allowedRoots: [directory],
+};
+
 before(async () => { await initializeDatabase(); userDb.createUser('execution-test', 'test-hash'); });
 afterEach(() => chatRunRegistry.clearAll());
 after(() => { closeConnection(); process.env = previous; rmSync(directory, { recursive: true, force: true }); });
+
 function service(run: typeof providerRuntimeService.run, overrides: Partial<typeof providerRuntimeService> = {}) {
-  process.env.CLOUDCLI_EXECUTION_DIR = join(directory, `records-${serial++}`);
   return createExecutionModule({
-    runtime: { ...providerRuntimeService, listExecutionProviders: async () => providers.map((provider) => ({ provider, installed: true, supportsTaskExecution: true, supportsCoordinator: true })),
-      run, hasSessionWork: () => false, hasBackgroundWork: () => false, abort: async () => false, ...overrides },
-    models: { ...providerModelsService, getProviderModels: async () => ({ DEFAULT: 'test-model', OPTIONS: [{ value: 'test-model', label: 'Test' }] }) },
+    directory: join(directory, `records-${serial++}`),
+    externalToken: testToken,
+    externalRoots: [directory],
+    runtime: {
+      ...providerRuntimeService,
+      listExecutionProviders: async () => providers.map((provider) => ({
+        provider,
+        installed: true,
+        supportsTaskExecution: true,
+        supportsCoordinator: true,
+      })),
+      run,
+      hasSessionWork: () => false,
+      hasBackgroundWork: () => false,
+      abort: async () => false,
+      ...overrides,
+    },
+    models: {
+      ...providerModelsService,
+      getProviderModels: async () => ({ DEFAULT: 'test-model', OPTIONS: [{ value: 'test-model', label: 'Test' }] }),
+    },
   }).service();
 }
-const request = (provider: LLMProvider, id: string) => ({ requestId: id, provider, model: 'test-model', cwd: directory, prompt: 'test', permissionMode: 'default' });
-const tick = () => new Promise((resolve) => setTimeout(resolve, 130));
+
+const request = (provider: LLMProvider, id: string) => ({
+  requestId: id,
+  provider,
+  model: 'test-model',
+  cwd: directory,
+  prompt: 'test',
+  permissionMode: 'default' as const,
+});
+const tick = () => new Promise((resolve) => setTimeout(resolve, 260));
 
 test('every registered provider shares dispatch, model, permission and original-session continuation', async () => {
   const seen: unknown[] = [];
@@ -42,13 +78,13 @@ test('every registered provider shares dispatch, model, permission and original-
     return { success: true };
   });
   for (const provider of providers) {
-    const first = await execution.start(request(provider, `${provider}-first`));
+    const first = await execution.legacyStart(request(provider, `${provider}-first`), caller);
     await tick();
-    assert.equal(execution.get({ runId: first.runId }).state, 'succeeded');
-    const next = await execution.continue({ ...request(provider, `${provider}-next`), sessionId: first.sessionId });
+    assert.equal(execution.legacyGet({ runId: first.runId }, caller).state, 'succeeded');
+    const next = await execution.legacyContinue({ ...request(provider, `${provider}-next`), sessionId: first.sessionId }, caller);
     await tick();
     assert.equal(next.sessionId, first.sessionId);
-    assert.equal(execution.get({ runId: next.runId }).stopConfirmed, true);
+    assert.equal(execution.legacyGet({ runId: next.runId }, caller).stopConfirmed, true);
   }
   assert.equal(seen.length, 12);
   assert.ok(seen.every((entry) => (entry as { skipPermissions: boolean }).skipPermissions === false));
@@ -56,16 +92,14 @@ test('every registered provider shares dispatch, model, permission and original-
 
 test('runtime rejection after dispatch is not proof of stop', async () => {
   const execution = service(async () => { throw new Error('response lost after session/send'); });
-  const run = await execution.start(request('zcode', 'response-lost'));
+  const run = await execution.legacyStart(request('zcode', 'response-lost'), caller);
   const gatewayRun = chatRunRegistry.getRun(run.sessionId)!;
   await tick();
-  const state = execution.get({ runId: run.runId });
+  const state = execution.legacyGet({ runId: run.runId }, caller);
   assert.equal(state.stopConfirmed, false);
   assert.equal(state.state, 'interrupted');
   assert.match(state.error!, /response lost/);
-  assert.equal((await execution.cancel({ requestId: 'response-lost' })).stopConfirmed, false);
-  // 网关侧同样必须收口：运行时没发 complete 就结束时，run 不能永远占着会话，
-  // 否则 chat.send、定时消息和后续派发都被卡死，只能靠用户手点停止恢复。
+  assert.equal((await execution.legacyCancel({ requestId: 'response-lost' }, caller)).stopConfirmed, false);
   assert.equal(chatRunRegistry.isProcessing(run.sessionId), false);
   assert.equal(gatewayRun.endReason, 'dispatch_failed');
   assert.ok(gatewayRun.events.some((event) => event.kind === 'error'));
@@ -77,13 +111,13 @@ test('background work keeps both the execution and chat admission busy after tur
     writer.send({ kind: 'complete', exitCode: 0 });
     return { success: true };
   }, { hasBackgroundWork: () => background });
-  const run = await execution.start(request('zcode', 'background'));
+  const run = await execution.legacyStart(request('zcode', 'background'), caller);
   await tick();
-  assert.equal(execution.get({ runId: run.runId }).stopConfirmed, false);
+  assert.equal(execution.legacyGet({ runId: run.runId }, caller).stopConfirmed, false);
   assert.equal(chatRunRegistry.isProcessing(run.sessionId), true);
   background = false;
   await tick();
-  assert.equal(execution.get({ runId: run.runId }).stopConfirmed, true);
+  assert.equal(execution.legacyGet({ runId: run.runId }, caller).stopConfirmed, true);
   assert.equal(chatRunRegistry.isProcessing(run.sessionId), false);
 });
 
@@ -95,17 +129,16 @@ test('continuation refuses a replacement native identity and preserves the origi
     writer.send({ kind: 'complete', exitCode: 0 });
     return { success: true };
   }, { abort: async () => { stops++; return true; } });
-  const first = await execution.start(request('zcode', 'identity-first'));
+  const first = await execution.legacyStart(request('zcode', 'identity-first'), caller);
   await tick();
   const original = sessionsDb.getSessionById(first.sessionId)?.provider_session_id;
   replacement = true;
-  const next = await execution.continue({ ...request('zcode', 'identity-next'), sessionId: first.sessionId });
+  const next = await execution.legacyContinue({ ...request('zcode', 'identity-next'), sessionId: first.sessionId }, caller);
   await tick();
-  assert.equal(execution.get({ runId: next.runId }).state, 'failed');
+  assert.equal(execution.legacyGet({ runId: next.runId }, caller).state, 'failed');
   assert.equal(sessionsDb.getSessionById(first.sessionId)?.provider_session_id, original);
   assert.equal(stops, 1);
 });
-
 
 test('a chat UI abort remains a cancellation in the execution record', async () => {
   let writer!: ProviderRuntimeWriter;
@@ -115,13 +148,13 @@ test('a chat UI abort remains a cancellation in the execution record', async () 
     await new Promise<void>((resolve) => { settle = resolve; });
     return { success: false };
   });
-  const started = await execution.start(request('zcode', 'ui-abort'));
+  const started = await execution.legacyStart(request('zcode', 'ui-abort'), caller);
   const run = chatRunRegistry.getRun(started.sessionId)!;
   chatRunRegistry.completeRunIfCurrent(run, { exitCode: 0, aborted: true, reason: 'client_abort' });
   writer.send({ kind: 'complete', exitCode: 0 });
   settle();
   await tick();
-  const result = execution.get({ runId: started.runId });
+  const result = execution.legacyGet({ runId: started.runId }, caller);
   assert.equal(result.state, 'cancelled');
   assert.equal(result.stopConfirmed, true);
 });

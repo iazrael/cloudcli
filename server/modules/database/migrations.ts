@@ -3,6 +3,12 @@ import type { Database } from 'better-sqlite3';
 import {
   APP_CONFIG_TABLE_SCHEMA_SQL,
   ASYNC_TASKS_TABLE_SCHEMA_SQL,
+  EXECUTION_BATCHES_TABLE_SCHEMA_SQL,
+  EXECUTION_CALLBACKS_TABLE_SCHEMA_SQL,
+  EXECUTION_CANCELLATION_TOMBSTONES_TABLE_SCHEMA_SQL,
+  EXECUTION_INDEXES_SQL,
+  EXECUTION_RUNS_TABLE_SCHEMA_SQL,
+  EXECUTION_TASKS_TABLE_SCHEMA_SQL,
   LAST_SCANNED_AT_SQL,
   NOTIFICATION_CHANNEL_ENDPOINTS_TABLE_SCHEMA_SQL,
   PROJECTS_TABLE_SCHEMA_SQL,
@@ -745,6 +751,13 @@ export const runMigrations = (db: Database) => {
     db.exec('CREATE INDEX IF NOT EXISTS idx_continuation_events_status_lease ON task_continuation_events(status, lease_expires_at)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_continuation_events_status_lease_ms ON task_continuation_events(status, lease_expires_at_ms)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_continuation_events_session ON task_continuation_events(session_id)');
+
+    db.exec(EXECUTION_BATCHES_TABLE_SCHEMA_SQL);
+    db.exec(EXECUTION_TASKS_TABLE_SCHEMA_SQL);
+    db.exec(EXECUTION_RUNS_TABLE_SCHEMA_SQL);
+    db.exec(EXECUTION_CANCELLATION_TOMBSTONES_TABLE_SCHEMA_SQL);
+    db.exec(EXECUTION_CALLBACKS_TABLE_SCHEMA_SQL);
+    db.exec(EXECUTION_INDEXES_SQL);
 
     console.log('Database migrations completed successfully');
   } catch (error: any) {

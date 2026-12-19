@@ -25,7 +25,12 @@ import {
     closeAntigravityAcpSessions,
     shutdownZCodeRuntime,
 } from '@/modules/providers/index.js';
-import { chatRunRegistry, createWebSocketServer } from '@/modules/websocket/index.js';
+import {
+    broadcastExecutionTasksChanged,
+    chatRunRegistry,
+    createWebSocketServer,
+    setExecutionSessionHook,
+} from '@/modules/websocket/index.js';
 
 import { getConnectableHost } from '../shared/networkHosts.js';
 
@@ -274,8 +279,14 @@ app.get('/health', (req, res) => {
 // authentication.
 app.use('/api/tasks', parsePublicBody, taskBridgeRouter);
 
-// 本机执行使用显式配置的专用令牌，单独校验鉴权。
-app.use('/mcp/execution', parsePublicBody, createExecutionModule().router);
+// 本机执行使用显式配置的专用令牌或内存态会话令牌，单独校验鉴权。
+const executionModule = createExecutionModule({
+    onTasksChanged: (coordinatorSessionId, taskId) => {
+        broadcastExecutionTasksChanged(coordinatorSessionId, taskId);
+    },
+});
+setExecutionSessionHook((sessionId, prompt) => executionModule.beforeInteractiveSend(sessionId, prompt));
+app.use('/mcp/execution', parsePublicBody, executionModule.router);
 
 // 图片票据只授权单个资源；签发入口仍受 API key 和登录检查保护。
 app.use('/api/media', parsePublicBody, mediaRoutes.signed);
@@ -307,6 +318,10 @@ app.use('/api/worktrees', authenticateToken, parseAuthenticatedBody, worktreesRo
 
 // Commands API Routes (protected)
 app.use('/api/commands', authenticateToken, parseAuthenticatedBody, commandsRoutes);
+
+// Unified execution orchestration REST API & settings (protected)
+app.use('/api/executions', authenticateToken, parseAuthenticatedBody, executionModule.restRouter);
+app.use('/api/settings/execution', authenticateToken, parseAuthenticatedBody, executionModule.settingsRouter);
 
 // Settings API Routes (protected)
 app.use('/api/settings', authenticateToken, parseAuthenticatedBody, settingsRoutes);
@@ -563,6 +578,9 @@ async function startServer() {
 
             activeContinuationWorker = continuationWorker;
 
+            // Migrate legacy execution records, run restart crash recovery, and start callback outbox dispatcher.
+            executionModule.start();
+
             // Reconcile the scheduled-tasks MCP bridge when the feature is on,
             // so engines installed after the toggle still get it.
             await scheduledJobsSettingsService.syncAgentMcpIfNeeded().catch((err) => {
@@ -575,6 +593,9 @@ async function startServer() {
         const shutdownRuntimeServices = async () => {
             keepAwakeService.shutdown();
             activeContinuationWorker?.stop();
+            await executionModule.stop().catch((err) => {
+                console.error('[Execution] Error stopping execution module during shutdown:', getErrorMessage(err));
+            });
             sessionsAutoArchiveService.stopScheduler();
             sessionsStorageCleanupService.stopScheduler();
             try {

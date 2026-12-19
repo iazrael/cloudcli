@@ -1,0 +1,581 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import {
+  closeConnection,
+  executionsDb,
+  initializeDatabase,
+  projectsDb,
+  sessionsDb,
+  userDb,
+} from '@/modules/database/index.js';
+import {
+  buildExternalPrincipalKey,
+  issueCoordinatorToken,
+  resolveMcpCaller,
+  revokeCoordinatorToken,
+} from '@/modules/execution/execution-auth.service.js';
+import { createExecutionCallbackDispatcher } from '@/modules/execution/execution-callback-dispatcher.service.js';
+import { createExecutionKernel, type ExecutionCaller, type KernelLaunchResult } from '@/modules/execution/execution-kernel.service.js';
+import { migrateLegacyExecutionStore } from '@/modules/execution/execution-migration.service.js';
+import {
+  resolveCoordinatorWorkerPermission,
+  updateExecutionSettings,
+} from '@/modules/execution/execution-settings.service.js';
+import {
+  spawnPostCreateProcessGroup,
+  withRepoMergeLock,
+} from '@/modules/execution/execution-worktree.service.js';
+import { AppError } from '@/shared/utils.js';
+
+function git(args: string[], cwd: string): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+}
+
+function createTempRepo(prefix: string): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  git(['init', '-b', 'main'], dir);
+  git(['config', 'user.email', 'test@example.com'], dir);
+  git(['config', 'user.name', 'Test User'], dir);
+  writeFileSync(path.join(dir, 'README.md'), 'initial\n', 'utf8');
+  git(['add', 'README.md'], dir);
+  git(['commit', '-m', 'init'], dir);
+  return dir;
+}
+
+function setupTestEnv() {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'exec-kernel-test-'));
+  const dbPath = path.join(root, 'auth.db');
+  const execDir = path.join(root, 'executions');
+  const repoDir = createTempRepo('exec-repo-');
+  process.env.DATABASE_PATH = dbPath;
+  initializeDatabase();
+  const user = userDb.createUser('tester', 'hashed-password');
+  projectsDb.createProjectPath(repoDir, 'Test Repo');
+  updateExecutionSettings({
+    enabled: true,
+    allowedProjectPaths: [repoDir],
+    allowWorktreePostCreate: true,
+    defaultPermissionMode: 'bypassPermissions',
+    maxWorkerPermissionMode: 'bypassPermissions',
+    allowPermissionElevation: true,
+  });
+  return { root, execDir, repoDir, userId: Number(user.id) };
+}
+
+function teardownTestEnv(root: string, repoDir: string) {
+  closeConnection();
+  delete process.env.DATABASE_PATH;
+  rmSync(root, { recursive: true, force: true });
+  rmSync(repoDir, { recursive: true, force: true });
+}
+
+function createFakeKernel(
+  execDir: string,
+  repoDir: string,
+  userId: number,
+  options: {
+    launchImpl?: (
+      input: Parameters<Parameters<typeof createExecutionKernel>[0]['launchRun']>[0],
+      onEvent: (msg: unknown) => void,
+    ) => { done: Promise<KernelLaunchResult>; cancel: () => Promise<boolean> };
+    isSessionBusy?: (sessionId: string) => boolean;
+  } = {},
+) {
+  const externalToken = 'ext-test-token-0123456789abcdef0123456789abcdef';
+  const kernel = createExecutionKernel({
+    directory: execDir,
+    externalRoots: [repoDir],
+    externalPrincipalKey: buildExternalPrincipalKey(externalToken),
+    defaultUserId: () => userId,
+    capabilities: async () => [
+      {
+        provider: 'zcode',
+        installed: true,
+        supportsTaskExecution: true,
+        supportsCoordinator: true,
+        models: ['glm-test'],
+        defaultModel: 'glm-test',
+      },
+      {
+        provider: 'codex',
+        installed: true,
+        supportsTaskExecution: true,
+        supportsCoordinator: true,
+        models: ['gpt-test'],
+        defaultModel: 'gpt-test',
+      },
+    ],
+    createWorkerSession: (input) => {
+      const id = `ws-${Math.random().toString(36).slice(2, 10)}`;
+      sessionsDb.createAppSession(id, input.provider, input.projectPath, input.prompt.slice(0, 20), input.worktree);
+      return id;
+    },
+    getSession: (sessionId) => sessionsDb.getSessionById(sessionId),
+    isSessionBusy: options.isSessionBusy ?? (() => false),
+    launchRun: options.launchImpl ?? ((input, onEvent) => {
+      sessionsDb.assignProviderSessionId(input.workerSessionId, `native-${input.workerSessionId}`);
+      onEvent({ kind: 'stream_delta', role: 'assistant', content: `done:${input.prompt}` });
+      onEvent({ kind: 'complete', exitCode: 0 });
+      return {
+        done: Promise.resolve({ success: true, stopped: true }),
+        cancel: async () => true,
+      };
+    }),
+  });
+  kernel.initialize();
+  return { kernel, externalToken };
+}
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error('Timed out waiting for condition');
+}
+
+test('acceptance #1 & #2: principal isolation for requestId and cross-principal access denial', async () => {
+  const env = setupTestEnv();
+  try {
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
+    const callerA: ExecutionCaller = {
+      principalKey: 'session:coord-a',
+      callerType: 'session',
+      userId: env.userId,
+      coordinatorSessionId: 'coord-a',
+      coordinatorPermissionMode: 'bypassPermissions',
+      projectPath: env.repoDir,
+      depth: 0,
+    };
+    const callerB: ExecutionCaller = {
+      principalKey: 'session:coord-b',
+      callerType: 'session',
+      userId: env.userId,
+      coordinatorSessionId: 'coord-b',
+      coordinatorPermissionMode: 'bypassPermissions',
+      projectPath: env.repoDir,
+      depth: 0,
+    };
+
+    const taskA = await kernel.dispatchTask({
+      requestId: 'same-req-id',
+      provider: 'zcode',
+      prompt: 'task from A',
+      workspaceMode: 'inplace',
+    }, callerA);
+    const taskB = await kernel.dispatchTask({
+      requestId: 'same-req-id',
+      provider: 'zcode',
+      prompt: 'task from B',
+      workspaceMode: 'inplace',
+    }, callerB);
+
+    assert.notEqual(taskA.taskId, taskB.taskId);
+    assert.throws(() => kernel.getTask({ taskId: taskB.taskId }, callerA), (err: unknown) => err instanceof AppError && err.statusCode === 404);
+    await assert.rejects(() => kernel.cancelTask({ taskId: taskB.taskId }, callerA), (err: unknown) => err instanceof AppError && err.statusCode === 404);
+    await assert.rejects(() => kernel.continueTask({ taskId: taskB.taskId, requestId: 'c1', prompt: 'x' }, callerA), (err: unknown) => err instanceof AppError && err.statusCode === 404);
+    await assert.rejects(() => kernel.mergeTask({ taskId: taskB.taskId }, callerA), (err: unknown) => err instanceof AppError && err.statusCode === 404);
+    await assert.rejects(() => kernel.cleanupTask({ taskId: taskB.taskId }, callerA), (err: unknown) => err instanceof AppError && err.statusCode === 404);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('acceptance #3: manual chat takeover blocks concurrent cleanup and merge with 409', async () => {
+  const env = setupTestEnv();
+  try {
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
+    const caller: ExecutionCaller = {
+      principalKey: 'session:coord-manual',
+      callerType: 'session',
+      userId: env.userId,
+      coordinatorSessionId: 'coord-manual',
+      coordinatorPermissionMode: 'bypassPermissions',
+      projectPath: env.repoDir,
+      depth: 0,
+    };
+
+    const task = await kernel.dispatchTask({
+      requestId: 'manual-lock-1',
+      provider: 'zcode',
+      prompt: 'initial work',
+      workspaceMode: 'worktree',
+      skipWorktreeInit: true,
+    }, caller);
+
+    await waitUntil(() => {
+      const current = kernel.getTask({ taskId: task.taskId, includeEvents: false }, caller);
+      return current.state === 'succeeded' && current.stopConfirmed;
+    });
+    const settled = kernel.getTask({ taskId: task.taskId, includeEvents: false }, caller);
+    assert.ok(settled.workerSessionId);
+
+    const lease = await kernel.beforeInteractiveSend(settled.workerSessionId, 'manual correction');
+    assert.ok(lease);
+
+    const duringManual = kernel.getTask({ taskId: task.taskId, includeEvents: false }, caller);
+    assert.equal(duringManual.state, 'running');
+    assert.equal(duringManual.stopConfirmed, false);
+
+    await assert.rejects(
+      () => kernel.cleanupTask({ taskId: task.taskId }, caller),
+      (err: unknown) => err instanceof AppError && err.statusCode === 409 && err.code === 'TASK_STOP_UNCONFIRMED',
+    );
+    await assert.rejects(
+      () => kernel.mergeTask({ taskId: task.taskId }, caller),
+      (err: unknown) => err instanceof AppError && err.statusCode === 409 && err.code === 'TASK_STOP_UNCONFIRMED',
+    );
+
+    await lease.settle({ stopped: true, success: true });
+    const afterManual = kernel.getTask({ taskId: task.taskId, includeEvents: false }, caller);
+    assert.equal(afterManual.state, 'succeeded');
+    assert.equal(afterManual.stopConfirmed, true);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('acceptance #4 & #5: base_branch mismatch rejection and serialized same-repo merges', async () => {
+  const env = setupTestEnv();
+  try {
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId, {
+      launchImpl: (input, onEvent) => {
+        const fileName = input.prompt.includes('worker-1') ? 'a.txt' : 'b.txt';
+        writeFileSync(path.join(input.cwd, fileName), `${input.prompt}\n`, 'utf8');
+        git(['add', fileName], input.cwd);
+        git(['commit', '-m', `add ${fileName}`], input.cwd);
+        sessionsDb.assignProviderSessionId(input.workerSessionId, `native-${input.workerSessionId}`);
+        onEvent({ kind: 'complete', exitCode: 0 });
+        return { done: Promise.resolve({ success: true, stopped: true }), cancel: async () => true };
+      },
+    });
+    const caller: ExecutionCaller = {
+      principalKey: 'session:coord-merge',
+      callerType: 'session',
+      userId: env.userId,
+      coordinatorSessionId: 'coord-merge',
+      coordinatorPermissionMode: 'bypassPermissions',
+      projectPath: env.repoDir,
+      depth: 0,
+    };
+
+    const t1 = await kernel.dispatchTask({
+      requestId: 'merge-w1',
+      provider: 'zcode',
+      prompt: 'worker-1',
+      workspaceMode: 'worktree',
+      skipWorktreeInit: true,
+    }, caller);
+    const t2 = await kernel.dispatchTask({
+      requestId: 'merge-w2',
+      provider: 'codex',
+      prompt: 'worker-2',
+      workspaceMode: 'worktree',
+      skipWorktreeInit: true,
+    }, caller);
+    await waitUntil(() => {
+      const a = kernel.getTask({ taskId: t1.taskId, includeEvents: false }, caller);
+      const b = kernel.getTask({ taskId: t2.taskId, includeEvents: false }, caller);
+      return a.state === 'succeeded' && b.state === 'succeeded';
+    });
+
+    // Switch main repo branch to `release` -> must reject merge with WORKTREE_TARGET_BRANCH_MISMATCH.
+    git(['checkout', '-b', 'release'], env.repoDir);
+    await assert.rejects(
+      () => kernel.mergeTask({ taskId: t1.taskId }, caller),
+      (err: unknown) => err instanceof AppError && err.code === 'WORKTREE_TARGET_BRANCH_MISMATCH',
+    );
+    git(['checkout', 'main'], env.repoDir);
+
+    // Concurrent merges on the same repo must serialize cleanly and land both files.
+    const [r1, r2] = await Promise.all([
+      kernel.mergeTask({ taskId: t1.taskId, removeAfterMerge: true, deleteBranch: false }, caller),
+      kernel.mergeTask({ taskId: t2.taskId, removeAfterMerge: true, deleteBranch: true }, caller),
+    ]);
+    assert.equal(r1.outcome, 'merged');
+    assert.equal(r1.deletedBranch, false);
+    assert.equal(r2.outcome, 'merged');
+    assert.equal(r2.deletedBranch, true);
+    assert.ok(existsSync(path.join(env.repoDir, 'a.txt')));
+    assert.ok(existsSync(path.join(env.repoDir, 'b.txt')));
+
+    // Confirm repoMergeLock serializes order strictly.
+    const order: string[] = [];
+    await Promise.all([
+      withRepoMergeLock(env.repoDir, async () => {
+        order.push('a-start');
+        await new Promise((r) => setTimeout(r, 40));
+        order.push('a-end');
+      }),
+      withRepoMergeLock(env.repoDir, async () => {
+        order.push('b-start');
+        order.push('b-end');
+      }),
+    ]);
+    assert.deepEqual(order, ['a-start', 'a-end', 'b-start', 'b-end']);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('acceptance #6: postCreate process-group cancellation confirms child exit', async () => {
+  const cwd = mkdtempSync(path.join(os.tmpdir(), 'postcreate-test-'));
+  try {
+    const handle = spawnPostCreateProcessGroup('sleep 30 & wait', cwd, {
+      timeoutMs: 15_000,
+      sigtermWaitMs: 2_000,
+      sigkillWaitMs: 2_000,
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    const cancelRes = await handle.cancel();
+    assert.equal(cancelRes.stopped, true);
+    const doneRes = await handle.done;
+    assert.equal(doneRes.ok, false);
+    assert.equal(doneRes.stopped, true);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('acceptance #7: batch notifyMode waits for explicit seal or expectedCount and emits once', async () => {
+  const env = setupTestEnv();
+  try {
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
+    const caller: ExecutionCaller = {
+      principalKey: 'session:coord-batch',
+      callerType: 'session',
+      userId: env.userId,
+      coordinatorSessionId: 'coord-batch',
+      coordinatorPermissionMode: 'bypassPermissions',
+      projectPath: env.repoDir,
+      depth: 0,
+    };
+
+    const t1 = await kernel.dispatchTask({
+      requestId: 'batch-1',
+      provider: 'zcode',
+      prompt: 'first',
+      workspaceMode: 'inplace',
+      batchId: 'batch-abc',
+      notifyMode: 'batch',
+    }, caller);
+
+    await waitUntil(() => kernel.getTask({ taskId: t1.taskId, includeEvents: false }, caller).state === 'succeeded');
+    // Batch is not sealed and has no expectedCount yet -> zero callbacks emitted!
+    assert.equal(executionsDb.listCallbacks({ coordinatorSessionId: 'coord-batch' }).length, 0);
+
+    const t2 = await kernel.dispatchTask({
+      requestId: 'batch-2',
+      provider: 'codex',
+      prompt: 'second',
+      workspaceMode: 'inplace',
+      batchId: 'batch-abc',
+      notifyMode: 'batch',
+    }, caller);
+    await waitUntil(() => kernel.getTask({ taskId: t2.taskId, includeEvents: false }, caller).state === 'succeeded');
+    assert.equal(executionsDb.listCallbacks({ coordinatorSessionId: 'coord-batch' }).length, 0);
+
+    const sealed = kernel.sealBatch('batch-abc', caller);
+    assert.equal(sealed.sealed, true);
+    assert.equal(sealed.totalTasks, 2);
+    assert.equal(sealed.terminalTasks, 2);
+
+    const callbacks = executionsDb.listCallbacks({ coordinatorSessionId: 'coord-batch' });
+    assert.equal(callbacks.length, 1);
+    const payload = JSON.parse(callbacks[0].payload_json) as { type: string; totalTasks: number };
+    assert.equal(payload.type, 'batch_completed');
+    assert.equal(payload.totalTasks, 2);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('acceptance #8: restart recovery marks sending callbacks as needs_review without auto-resend', async () => {
+  const env = setupTestEnv();
+  try {
+    sessionsDb.createAppSession('coord-cb', 'zcode', env.repoDir, 'Coordinator');
+    executionsDb.insertCallback({
+      callback_id: 'cb-sending-1',
+      task_id: null,
+      run_id: null,
+      batch_id: null,
+      coordinator_session_id: 'coord-cb',
+      payload_json: JSON.stringify({ type: 'task_succeeded', taskId: 't-1' }),
+      status: 'sending',
+      attempts: 1,
+      lease_owner: 'dead-host',
+      lease_expires_at_ms: Date.now() + 10_000,
+      coalesced_into_id: null,
+      host_run_id: null,
+      last_error: null,
+    });
+
+    const recovery = executionsDb.recoverAfterRestart(() => 'cb-new');
+    assert.equal(recovery.callbacksMarkedNeedsReview, 1);
+    assert.equal(executionsDb.getCallbackById('cb-sending-1')?.status, 'needs_review');
+
+    let delivered = 0;
+    const dispatcher = createExecutionCallbackDispatcher({
+      isCoordinatorBusy: () => false,
+      isCoordinatorArchivedOrMissing: () => false,
+      getCoordinatorUserId: () => env.userId,
+      deliverMessage: async () => {
+        delivered += 1;
+        return { started: true, error: null };
+      },
+      debounceMs: 0,
+    });
+    await dispatcher.drainOnce();
+    assert.equal(delivered, 0, 'needs_review callback must never auto-resend');
+
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
+    kernel.retryCallback('cb-sending-1');
+    await dispatcher.drainOnce();
+    assert.equal(delivered, 1);
+    assert.equal(executionsDb.getCallbackById('cb-sending-1')?.status, 'delivered');
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('acceptance #9: legacy cancellation tombstones migrate into SQLite and keep blocking restarts', async () => {
+  const env = setupTestEnv();
+  try {
+    const cancelDir = path.join(env.execDir, '.cancellations');
+    mkdirSync(cancelDir, { recursive: true });
+    writeFileSync(path.join(cancelDir, 'legacy-req-99.json'), JSON.stringify({ requestId: 'legacy-req-99' }), 'utf8');
+
+    const externalToken = 'ext-test-token-0123456789abcdef0123456789abcdef';
+    const principalKey = buildExternalPrincipalKey(externalToken);
+    const migration = migrateLegacyExecutionStore({
+      directory: env.execDir,
+      externalPrincipalKey: principalKey,
+      defaultUserId: env.userId,
+    });
+    assert.equal(migration.migratedTombstones, 1);
+    assert.equal(migration.recoveryBlocked, false);
+    assert.equal(executionsDb.hasCancellationTombstone(principalKey, 'legacy-req-99'), true);
+
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
+    await assert.rejects(
+      () => kernel.legacyStart({
+        requestId: 'legacy-req-99',
+        provider: 'zcode',
+        model: 'glm-test',
+        cwd: env.repoDir,
+        prompt: 'should be blocked by migrated tombstone',
+      }, {
+        principalKey,
+        callerType: 'external',
+        userId: env.userId,
+        allowedRoots: [env.repoDir],
+      }),
+      (err: unknown) => err instanceof AppError && err.code === 'REQUEST_CANCELLED',
+    );
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('acceptance #10: transport tokens never appear in task views, summaries, or events.jsonl', async () => {
+  const env = setupTestEnv();
+  try {
+    sessionsDb.createAppSession('coord-secret', 'zcode', env.repoDir, 'Coordinator');
+    const issued = issueCoordinatorToken({
+      userId: env.userId,
+      coordinatorSessionId: 'coord-secret',
+      projectPath: env.repoDir,
+      depth: 0,
+    });
+    assert.ok(issued);
+    assert.equal(issueCoordinatorToken({
+      userId: env.userId,
+      coordinatorSessionId: 'worker-depth-1',
+      projectPath: env.repoDir,
+      depth: 1,
+    }), null);
+
+    const caller = resolveMcpCaller({
+      authorizationHeader: `Bearer ${issued.token}`,
+      externalToken: undefined,
+      externalRoots: [],
+      defaultUserId: () => env.userId,
+    });
+    assert.ok(caller);
+    assert.equal(caller.principalKey, 'session:coord-secret');
+
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
+    const task = await kernel.dispatchTask({
+      requestId: 'secret-audit-1',
+      provider: 'zcode',
+      prompt: 'say hello',
+      workspaceMode: 'inplace',
+    }, caller);
+    await waitUntil(() => kernel.getTask({ taskId: task.taskId, includeEvents: false }, caller).state === 'succeeded');
+    const view = kernel.getTask({ taskId: task.taskId, includeEvents: true }, caller);
+    const serialized = JSON.stringify(view);
+    assert.equal(serialized.includes(issued.token), false);
+    const eventsPath = path.join(env.execDir, view.currentRunId!, 'events.jsonl');
+    assert.equal(readFileSync(eventsPath, 'utf8').includes(issued.token), false);
+
+    revokeCoordinatorToken('coord-secret');
+    assert.equal(resolveMcpCaller({
+      authorizationHeader: `Bearer ${issued.token}`,
+      externalToken: undefined,
+      externalRoots: [],
+      defaultUserId: () => env.userId,
+    }), null);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('permission boundaries enforce plan-mode prohibition and explicit elevation opt-in', () => {
+  assert.throws(
+    () => resolveCoordinatorWorkerPermission({
+      requested: 'bypassPermissions',
+      coordinatorPermissionMode: 'plan',
+      settings: {
+        enabled: true,
+        allowedProjectPaths: [],
+        allowWorktreePostCreate: false,
+        defaultPermissionMode: 'bypassPermissions',
+        maxWorkerPermissionMode: 'bypassPermissions',
+        allowPermissionElevation: true,
+        lightPoolPerProviderLimit: 4,
+        heavyPoolPerProviderLimit: 2,
+        globalConcurrencyLimit: 6,
+        taskTimeoutSec: 1800,
+        approvalTimeoutSec: 1800,
+      },
+    }),
+    (err: unknown) => err instanceof AppError && err.code === 'ORCHESTRATION_PLAN_MODE_FORBIDDEN',
+  );
+
+  assert.throws(
+    () => resolveCoordinatorWorkerPermission({
+      requested: 'bypassPermissions',
+      coordinatorPermissionMode: 'default',
+      settings: {
+        enabled: true,
+        allowedProjectPaths: [],
+        allowWorktreePostCreate: false,
+        defaultPermissionMode: 'bypassPermissions',
+        maxWorkerPermissionMode: 'bypassPermissions',
+        allowPermissionElevation: false,
+        lightPoolPerProviderLimit: 4,
+        heavyPoolPerProviderLimit: 2,
+        globalConcurrencyLimit: 6,
+        taskTimeoutSec: 1800,
+        approvalTimeoutSec: 1800,
+      },
+    }),
+    (err: unknown) => err instanceof AppError && err.code === 'ORCHESTRATION_PERMISSION_ELEVATION_BLOCKED',
+  );
+});

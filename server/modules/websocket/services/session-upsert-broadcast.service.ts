@@ -199,5 +199,30 @@ export async function broadcastSessionUpsertedBatch(
   sendToConnectedClients(payloads);
 }
 
+/**
+ * Announces that one or more execution orchestration tasks changed state so
+ * open coordinator task strips and workspace panels refetch lightweight state.
+ */
+export function broadcastExecutionTasksChanged(coordinatorSessionId: string | null, taskId?: string): void {
+  const payload = JSON.stringify({
+    kind: 'execution_tasks_changed',
+    ...(coordinatorSessionId ? { sessionId: coordinatorSessionId, coordinatorSessionId } : {}),
+    ...(taskId ? { taskId } : {}),
+    timestamp: new Date().toISOString(),
+  });
+  connectedClients.forEach((client) => {
+    if (client.readyState !== WS_OPEN_STATE) return;
+    try {
+      client.send(payload);
+    } catch (error) {
+      console.error('[Execution] Change notification failed', {
+        coordinatorSessionId,
+        taskId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+}
+
 /** @internal Exported for the broadcast tests, which assert the payload shape directly. */
 export { buildSessionUpsertedEvent };

@@ -34,6 +34,21 @@ export type { ScheduledMessageRow, ScheduledMessageStatus } from './repositories
 export { taskContinuationDb } from '@/modules/database/repositories/task-continuation.repository.js';
 // scheduledJobsDb: used by the Scheduled Jobs module to persist recurring jobs and their run history.
 export { scheduledJobsDb } from './repositories/scheduled-jobs.db.js';
+// executionsDb: used by the Execution module to persist tasks, runs, batches, tombstones, and callback outbox rows.
+export { executionsDb, isExecutionTerminalState } from './repositories/executions.db.js';
+export type {
+  ExecutionBatchRow,
+  ExecutionCallbackRow,
+  ExecutionCallbackStatus,
+  ExecutionCallerType,
+  ExecutionCancellationTombstoneRow,
+  ExecutionNotifyMode,
+  ExecutionRunRow,
+  ExecutionRunTrigger,
+  ExecutionTaskRow,
+  ExecutionTaskState,
+  ExecutionWorkspaceMode,
+} from './repositories/executions.db.js';
 export type {
   ClaimedScheduledJob,
   ScheduledJobRow,

@@ -435,6 +435,128 @@ CREATE TABLE IF NOT EXISTS session_turn_failures (
 );
 `;
 
+export const EXECUTION_BATCHES_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS execution_batches (
+    batch_id TEXT PRIMARY KEY NOT NULL,
+    principal_key TEXT NOT NULL,
+    coordinator_session_id TEXT,
+    expected_count INTEGER,
+    sealed INTEGER NOT NULL DEFAULT 0,
+    callback_emitted INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    sealed_at TEXT,
+    UNIQUE(principal_key, batch_id)
+);
+`;
+
+export const EXECUTION_TASKS_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS execution_tasks (
+    task_id TEXT PRIMARY KEY NOT NULL,
+    principal_key TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    request_fingerprint TEXT NOT NULL,
+    user_id INTEGER,
+    caller_type TEXT NOT NULL,
+    coordinator_session_id TEXT,
+    parent_task_id TEXT,
+    batch_id TEXT,
+    depth INTEGER NOT NULL DEFAULT 0,
+    project_path TEXT NOT NULL,
+    workspace_mode TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    worktree_path TEXT,
+    worktree_branch TEXT,
+    base_branch TEXT,
+    base_commit_sha TEXT,
+    worktree_created INTEGER NOT NULL DEFAULT 0,
+    worktree_cleaned_at TEXT,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    effort TEXT,
+    permission_mode TEXT NOT NULL,
+    worker_session_id TEXT,
+    notify_mode TEXT NOT NULL DEFAULT 'none',
+    timeout_sec INTEGER,
+    state TEXT NOT NULL,
+    stop_confirmed INTEGER NOT NULL DEFAULT 0,
+    current_run_id TEXT,
+    last_head_commit_sha TEXT,
+    summary_json TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    ended_at TEXT,
+    updated_at TEXT NOT NULL,
+    UNIQUE(principal_key, request_id)
+);
+`;
+
+export const EXECUTION_RUNS_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS execution_runs (
+    run_id TEXT PRIMARY KEY NOT NULL,
+    task_id TEXT NOT NULL,
+    principal_key TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    request_fingerprint TEXT NOT NULL,
+    trigger TEXT NOT NULL,
+    attempt_no INTEGER NOT NULL,
+    prompt TEXT NOT NULL,
+    state TEXT NOT NULL,
+    stop_confirmed INTEGER NOT NULL DEFAULT 0,
+    response_preview TEXT NOT NULL DEFAULT '',
+    events_path TEXT NOT NULL,
+    error TEXT,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    UNIQUE(principal_key, request_id),
+    FOREIGN KEY (task_id) REFERENCES execution_tasks(task_id) ON DELETE CASCADE
+);
+`;
+
+export const EXECUTION_CANCELLATION_TOMBSTONES_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS execution_cancellation_tombstones (
+    principal_key TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    user_id INTEGER,
+    reason TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (principal_key, request_id)
+);
+`;
+
+export const EXECUTION_CALLBACKS_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS execution_callbacks (
+    callback_id TEXT PRIMARY KEY NOT NULL,
+    task_id TEXT,
+    run_id TEXT,
+    batch_id TEXT,
+    coordinator_session_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    lease_owner TEXT,
+    lease_expires_at_ms INTEGER,
+    coalesced_into_id TEXT,
+    host_run_id TEXT,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (task_id) REFERENCES execution_tasks(task_id) ON DELETE SET NULL,
+    FOREIGN KEY (run_id) REFERENCES execution_runs(run_id) ON DELETE SET NULL
+);
+`;
+
+export const EXECUTION_INDEXES_SQL = `
+CREATE INDEX IF NOT EXISTS idx_execution_tasks_state_created ON execution_tasks(state, created_at);
+CREATE INDEX IF NOT EXISTS idx_execution_tasks_coord_state ON execution_tasks(coordinator_session_id, state);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_execution_tasks_worker_session ON execution_tasks(worker_session_id) WHERE worker_session_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_execution_tasks_principal_batch ON execution_tasks(principal_key, batch_id);
+CREATE INDEX IF NOT EXISTS idx_execution_tasks_project_created ON execution_tasks(project_path, created_at);
+CREATE INDEX IF NOT EXISTS idx_execution_runs_task_attempt ON execution_runs(task_id, attempt_no);
+CREATE INDEX IF NOT EXISTS idx_execution_callbacks_status_lease ON execution_callbacks(status, lease_expires_at_ms);
+CREATE INDEX IF NOT EXISTS idx_execution_callbacks_coord_status ON execution_callbacks(coordinator_session_id, status);
+`;
+
 export const INIT_SCHEMA_SQL = `
 -- Initialize authentication database
 PRAGMA foreign_keys = ON;
@@ -497,4 +619,11 @@ CREATE INDEX IF NOT EXISTS idx_continuation_events_status_lease ON task_continua
 CREATE INDEX IF NOT EXISTS idx_continuation_events_session ON task_continuation_events(session_id);
 
 ${SESSION_TURN_FAILURES_TABLE_SCHEMA_SQL}
+
+${EXECUTION_BATCHES_TABLE_SCHEMA_SQL}
+${EXECUTION_TASKS_TABLE_SCHEMA_SQL}
+${EXECUTION_RUNS_TABLE_SCHEMA_SQL}
+${EXECUTION_CANCELLATION_TOMBSTONES_TABLE_SCHEMA_SQL}
+${EXECUTION_CALLBACKS_TABLE_SCHEMA_SQL}
+${EXECUTION_INDEXES_SQL}
 `;

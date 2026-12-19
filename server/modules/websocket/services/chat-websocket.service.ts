@@ -121,6 +121,23 @@ type ChatWebSocketDependencies = {
   runtime: ProviderRuntimeGateway;
 };
 
+export type ExecutionSessionLease = {
+  settle(result: { stopped: boolean; success: boolean; aborted?: boolean; error?: string }): Promise<void>;
+};
+
+let executionSessionHook: ((sessionId: string, prompt: string) => Promise<ExecutionSessionLease | null>) | null = null;
+
+/**
+ * Injected by the server composition root (`server/index.ts`) so manual
+ * interactive sends inside worker sessions are governed by the execution kernel
+ * without introducing a reverse import from websocket to execution.
+ */
+export function setExecutionSessionHook(
+  hook: ((sessionId: string, prompt: string) => Promise<ExecutionSessionLease | null>) | null,
+): void {
+  executionSessionHook = hook;
+}
+
 const CLIENT_RESERVED_RUNTIME_OPTIONS = new Set([
   'cwd',
   'projectPath',
@@ -728,6 +745,7 @@ async function dispatchRun(
   let runtimeOutcome: unknown;
   let taskRunToken: string | null = null;
   let revokeTaskCapability: ((token: string) => boolean) | null = null;
+  let executionLease: ExecutionSessionLease | null = null;
   try {
     // `cwd || projectPath` is the directory Codex, Cursor and OpenCode pick.
     const missingDirectoryError = describeMissingWorkingDirectory(runtimeOptions.cwd || runtimeOptions.projectPath);
@@ -744,6 +762,12 @@ async function dispatchRun(
         });
       }
       return { started: true, error: missingDirectoryError };
+    }
+
+    // Take over manual interactive turns inside worker sessions so merge/cleanup
+    // cannot race with an active manual correction.
+    if (ws !== null && executionSessionHook) {
+      executionLease = await executionSessionHook(sessionId, command);
     }
 
     // Runs only now that the session is reserved, because an edit rewinds the
@@ -826,6 +850,21 @@ async function dispatchRun(
     // settles, and the session-keyed completeRun would kill that new run.
     chatRunRegistry.completeRunIfCurrent(run, deferred ? { exitCode: 0, reason: 'engine_completed' } : { exitCode: 1, reason: 'dispatch_failed' });
     sessionsDb.touchSession(sessionId);
+    if (executionLease) {
+      const leaseToSettle = executionLease;
+      executionLease = null;
+      const hasRemainingWork = dependencies.runtime.hasBackgroundWork(sessionId)
+        || (dependencies.runtime.hasSessionWork?.(sessionId) ?? false);
+      const aborted = run.endReason === 'client_abort';
+      void leaseToSettle.settle({
+        stopped: !hasRemainingWork && !failure,
+        success: !failure && !aborted,
+        aborted,
+        ...(failure ? { error: failure } : {}),
+      }).catch((caught: unknown) => {
+        console.error('[Chat] Failed to settle manual worker execution lease', { sessionId, caught });
+      });
+    }
   }
 
   if (!inputAccepted) {

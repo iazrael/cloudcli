@@ -663,16 +663,10 @@ Claude、Codex 的全历史缓存按归一化结果的序列化大小、字符�
 入口校验专用 Bearer 令牌、本机连接和 Host，拒绝浏览器 Origin 与代理头。
 使用 PM2 时配置放在其 ecosystem 的进程环境中；更新后的启动或重启由用户执行。
 
-工具名与参数以 `execution.service.ts` 的工具定义为准。`execution_start` 使用 `requestId` 幂等派发；
-同标识不同内容会失败。`execution_continue` 复用应用会话，但每轮生成独立 `runId`；
-原生会话不存在时，严格续跑报错，不创建替代会话。`execution_get` 返回运行状态、最终回复和按字节游标分页的事件；
-事件保留有限预览，完整内容由引擎历史提供。`execution_cancel` 按 runId 或 requestId 取消；尚未启动的请求保存取消墓碑，阻止迟到启动。只有 `stopConfirmed: true`
-表示执行已停止。工具调用或连接结束均不等于执行结束。
-
-运行状态区分执行中、等待审批、成功、失败、取消和中断。回合 complete 后仍有后台工作时，
-执行继续等待，会话保持忙碌；最终收尾才向聊天网关发送 complete。审批由 CloudCLI 聊天界面处理，MCP 不自动批准。
-服务端保存执行身份、状态、输出和请求指纹，重启后保留已完成结果；未确认停止的运行标为中断，
-不自动重派，也不允许在该会话上继续执行。记录损坏时保留正常历史查询，阻断新派发并输出恢复错误。操作者须先核对引擎现场，当前接口不提供强行确认停止。
+工具名与参数以 `execution.routes.ts` 与 `execution-kernel.service.ts` 为准：对外暴露 9 个标准工具（`task_capabilities / task_dispatch / task_batch_seal / task_continue / task_get / task_list / task_cancel / task_merge / task_cleanup`，无任何凭据参数）并保留旧 5 工具别名（`execution_capabilities / start / continue / get / cancel`）平滑兼容。
+状态已迁入 SQLite 五表（`execution_batches / execution_tasks / execution_runs / execution_cancellation_tombstones / execution_callbacks`），大事件流保留在 `~/.cloudcli/executions/<runId>/events.jsonl` 支持 O(1) 字节游标分页。
+`task_dispatch` 支持轻重分层并发队列（ZCode/OpenCode 轻池默认 4、Claude/Codex/Antigravity 重池默认 2、全局默认 6）和受授权的独立进程组 `postCreate`；`task_merge` 按 `realpath(repositoryRoot)` 串行加锁，校验固化 `base_branch` / 源分支 / `expectedHeadSha` 并透传 `deleteBranch`；用户手动进入 Worker 会话续聊经 `server/index.ts` 注入的 `setExecutionSessionHook` 纳管为 `manual_chat` run，与合并/清理共享按 `taskId` 互斥锁。
+`execution_callbacks` 通过非抢断租约发件箱与显式批次封存/2s 短防抖合并后经 `runDetachedChatTurn` 回投总控。启动崩溃恢复把 `queued` 取消、`preparing/running/waiting_approval` 置 `interrupted`（保留现场）、`sending` 回调置 `needs_review` 禁盲目重发。
 
 执行使用 CloudCLI 服务端已有环境，不接收调用方的环境变量或启动命令覆盖。
 `nexus-devflow task` 的 `cloudcli` executor 只保存令牌环境变量的名称，不保存令牌；
