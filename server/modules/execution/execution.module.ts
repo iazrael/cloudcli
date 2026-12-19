@@ -295,6 +295,8 @@ export function createExecutionModule(overrides: {
             stopDeadline ??= Date.now() + STOP_CONFIRMATION_MS;
             const request = runtime.abort(input.provider, input.workerSessionId).then((accepted) => {
               cancelAccepted ||= accepted;
+              // A refused stop leaves the engine executing normally.
+              if (!cancelAccepted) stopDeadline = undefined;
               return accepted;
             });
             return Promise.race([request, done.then(() => cancelAccepted)]);

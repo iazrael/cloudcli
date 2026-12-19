@@ -819,3 +819,16 @@ for (const provider of ['claude', 'codex', 'antigravity', 'zcode'] as const) {
     });
   });
 }
+
+test('an engine abort frame takes precedence over a zero exit code', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('engine-abort', 'opencode', '/workspace/demo');
+    const run = chatRunRegistry.startRun({
+      appSessionId: 'engine-abort', provider: 'opencode', providerSessionId: null,
+      connection: new FakeConnection(), userId: null,
+    });
+    assert.ok(run);
+    run.writer.send({ kind: 'complete', provider: 'opencode', exitCode: 0, aborted: true });
+    assert.equal(run.endReason, 'client_abort');
+  });
+});

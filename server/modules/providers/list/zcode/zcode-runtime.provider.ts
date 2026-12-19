@@ -464,7 +464,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
           // stopped with an `aborted` reason instead of a failure, matching
           // the other runtimes. The complete frame is still emitted so the
           // client ends the turn immediately.
-          this.sendCompletionEvent(handle, writer);
+          this.sendCompletionEvent(handle, writer, true);
           this.notifyRunOutcome({
             userId: writer.userId,
             sessionId: notifySessionId,
@@ -1838,7 +1838,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
         if (settle.kind === 'aborted') {
           // User-requested abort while detached: same contract as the
           // attached abort path — complete frame + aborted notification.
-          this.sendCompletionEvent(handle, writer);
+          this.sendCompletionEvent(handle, writer, true);
           this.notifyRunOutcome({
             userId: writer.userId,
             sessionId: notifySessionId,
@@ -1880,6 +1880,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
   private sendCompletionEvent(
     handle: RunHandle,
     writer: ProviderRuntimeWriter,
+    aborted = false,
   ): void {
     const completion = runLifecycle.completionOf(handle);
 
@@ -1887,6 +1888,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
       provider: 'zcode',
       sessionId: handle.sessionId,
       exitCode: completion.failed ? 1 : 0,
+      aborted,
     });
     if (typeof completion.tokenUsage === 'number') {
       completeMessage.tokens = completion.tokenUsage;

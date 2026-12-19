@@ -302,7 +302,9 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
     // Every run leaves through this one branch, whichever runtime produced it
     // and whoever decided it should stop, so this is the only place that can
     // record why it ended without each provider having to remember to.
-    run.endReason ??= readExitCode(message) === 0 ? 'engine_completed' : 'engine_failed';
+    run.endReason ??= message.aborted === true
+      ? 'client_abort'
+      : readExitCode(message) === 0 ? 'engine_completed' : 'engine_failed';
     recordRunOutcome({
       sessionId: run.appSessionId,
       provider: run.provider,

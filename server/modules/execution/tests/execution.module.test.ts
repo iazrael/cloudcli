@@ -233,3 +233,21 @@ test('unconfirmed cancellation frees the slot without allowing a continuation', 
   assert.equal(result.stopConfirmed, false);
   assert.equal(chatRunRegistry.isProcessing(run.sessionId), false);
 });
+
+test('a rejected stop keeps the slot until the real engine result arrives', async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  const execution = service(async (_provider, _prompt, _options, output) => {
+    await pending;
+    output.send({ kind: 'complete', exitCode: 0 });
+    return { success: true };
+  }, { abort: async () => false });
+  const run = await execution.legacyStart(request('zcode', 'late-completion'), caller);
+  await execution.legacyCancel({ runId: run.runId }, caller);
+  await new Promise((resolve) => setTimeout(resolve, 5400));
+  const processing = chatRunRegistry.isProcessing(run.sessionId);
+  finish();
+  await waitForSettlement(execution, run.runId);
+  assert.equal(processing, true);
+  assert.equal(execution.legacyGet({ runId: run.runId }, caller).state, 'succeeded');
+});
