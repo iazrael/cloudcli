@@ -673,6 +673,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
             const removed = await cleanupExecutionWorktree({
               projectPath,
               worktreePath: created.worktreePath,
+              expectedBranch: created.worktreeBranch,
               deleteBranch: created.createdBranch,
               force: true,
             });
@@ -1251,20 +1252,24 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
             ? 'interrupted'
             : result.aborted ? 'cancelled' : result.success ? 'succeeded' : 'failed';
           const endedAt = new Date().toISOString();
-          executionsDb.updateRun(runId, {
-            state: nextState,
-            stop_confirmed: result.stopped ? 1 : 0,
-            error: result.error ?? null,
-            ended_at: endedAt,
-          });
-          const settledTask = executionsDb.updateTask(task.task_id, {
-            state: nextState,
-            stop_confirmed: result.stopped ? 1 : 0,
-            last_head_commit_sha: gitSummary.headCommitSha ?? current.last_head_commit_sha,
-            summary_json: JSON.stringify(summary),
-            error: result.error ?? null,
-            ended_at: endedAt,
-          });
+          const settledTask = getConnection().transaction(() => {
+            executionsDb.updateRun(runId, {
+              state: nextState,
+              stop_confirmed: result.stopped ? 1 : 0,
+              error: result.error ?? null,
+              ended_at: endedAt,
+            });
+            const row = executionsDb.updateTask(task.task_id, {
+              state: nextState,
+              stop_confirmed: result.stopped ? 1 : 0,
+              last_head_commit_sha: gitSummary.headCommitSha ?? current.last_head_commit_sha,
+              summary_json: JSON.stringify(summary),
+              error: result.error ?? null,
+              ended_at: endedAt,
+            });
+            if (row) maybeEmitTaskCallback(row, runId);
+            return row;
+          })();
           notifyChanged(settledTask);
         }),
       };
@@ -1462,10 +1467,11 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       } else if (task.worker_session_id && dependencies.isSessionBusy(task.worker_session_id)) {
         throw new AppError('Worker 会话仍有在途回合或后台工作', { code: 'TASK_ACTIVE_WORK', statusCode: 409 });
       }
-      if (!task.worktree_path) {
+      if (!task.worktree_path || task.worktree_cleaned_at || !task.worktree_branch) {
         throw new AppError('任务没有关联的工作树', { code: 'TASK_WORKTREE_UNAVAILABLE', statusCode: 409 });
       }
       const removed = await cleanupExecutionWorktree({
+        expectedBranch: task.worktree_branch,
         projectPath: task.project_path,
         worktreePath: task.worktree_path,
         deleteBranch: input.deleteBranch ?? false,

@@ -14,6 +14,8 @@ import { sessionsDb } from '@/modules/database/index.js';
 import { getExecutionSettings, isProjectAllowedForOrchestration } from './execution-settings.service.js';
 import type { ExecutionCaller } from './execution-kernel.service.js';
 
+const TOKEN_LIFETIME_MS = 60 * 60 * 1000;
+
 type CoordinatorTokenEntry = {
   userId: number | null;
   coordinatorSessionId: string;
@@ -47,7 +49,7 @@ export function issueCoordinatorToken(input: {
   const existing = tokenBySession.get(input.coordinatorSessionId);
   if (existing) {
     const entry = sessionTokens.get(existing.token);
-    if (entry?.userId === input.userId && entry.projectPath === input.projectPath) return existing;
+    if (entry?.userId === input.userId && entry.projectPath === input.projectPath && Date.now() - entry.issuedAt < TOKEN_LIFETIME_MS) return existing;
     revokeCoordinatorToken(input.coordinatorSessionId);
   }
   const token = randomBytes(32).toString('base64url');
@@ -108,7 +110,8 @@ export function resolveMcpCaller(input: {
   if (entry) {
     const row = sessionsDb.getSessionById(entry.coordinatorSessionId);
     const settings = getExecutionSettings();
-    if (!row || row.isArchived || !settings.enabled || !isProjectAllowedForOrchestration(entry.projectPath, settings)) {
+    if (!row || row.isArchived || Date.now() - entry.issuedAt >= TOKEN_LIFETIME_MS
+      || !settings.enabled || !isProjectAllowedForOrchestration(entry.projectPath, settings)) {
       revokeCoordinatorToken(entry.coordinatorSessionId);
       return null;
     }

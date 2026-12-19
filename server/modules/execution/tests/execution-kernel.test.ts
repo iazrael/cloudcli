@@ -202,7 +202,7 @@ test('acceptance #3: manual chat takeover blocks concurrent cleanup and merge wi
     };
 
     const task = await kernel.dispatchTask({
-      requestId: 'manual-lock-1',
+      requestId: 'manual-lock-1', batchId: 'manual-batch', notifyMode: 'batch',
       provider: 'zcode',
       prompt: 'initial work',
       workspaceMode: 'worktree',
@@ -232,7 +232,10 @@ test('acceptance #3: manual chat takeover blocks concurrent cleanup and merge wi
       (err: unknown) => err instanceof AppError && err.statusCode === 409 && err.code === 'TASK_STOP_UNCONFIRMED',
     );
 
+    kernel.sealBatch('manual-batch', caller);
+    assert.equal(executionsDb.listCallbacks().length, 0);
     await lease.settle({ stopped: true, success: true });
+    assert.equal(executionsDb.listCallbacks().length, 1);
     const afterManual = kernel.getTask({ taskId: task.taskId, includeEvents: false }, caller);
     assert.equal(afterManual.state, 'succeeded');
     assert.equal(afterManual.stopConfirmed, true);
@@ -546,9 +549,21 @@ test('acceptance #10: transport tokens never appear in task views, summaries, or
     const eventsPath = path.join(env.execDir, view.currentRunId!, 'events.jsonl');
     assert.equal(readFileSync(eventsPath, 'utf8').includes(issued.token), false);
 
+    const now = Date.now;
+    try {
+      Date.now = () => now() + 3_600_001;
+      assert.equal(Boolean(resolveMcpCaller({
+        authorizationHeader: `Bearer ${issued.token}`, externalToken: undefined,
+        externalRoots: [], defaultUserId: () => env.userId,
+      })), false);
+    } finally {
+      Date.now = now;
+    }
+    const renewed = issueCoordinatorToken({ userId: env.userId, coordinatorSessionId: 'coord-secret', projectPath: env.repoDir });
+    assert.ok(renewed && renewed.token !== issued.token);
     updateExecutionSettings({ enabled: false });
     assert.equal(resolveMcpCaller({
-      authorizationHeader: `Bearer ${issued.token}`,
+      authorizationHeader: `Bearer ${renewed.token}`,
       externalToken: undefined,
       externalRoots: [],
       defaultUserId: () => env.userId,
@@ -617,6 +632,16 @@ test('failed initialization preserves a reused branch', async () => {
     await waitUntil(() => executionsDb.getTaskById(task.taskId)?.state === 'failed');
     assert.ok(executionsDb.getTaskById(task.taskId)?.worktree_cleaned_at);
     assert.equal(git(['branch', '--list', 'reuse'], env.repoDir), 'reuse');
+    writeFileSync(path.join(env.repoDir, 'nexus.config.json'), JSON.stringify({ postCreate: 'git checkout reuse && exit 1' }));
+    const switched = await kernel.dispatchTask({
+      requestId: 'switch', provider: 'codex', prompt: 'test', workspaceMode: 'worktree', branch: 'new-branch',
+    }, {
+      principalKey: 'session:init', callerType: 'session', userId: env.userId,
+      coordinatorSessionId: 'init', projectPath: env.repoDir, depth: 0,
+    });
+    await waitUntil(() => executionsDb.getTaskById(switched.taskId)?.state === 'failed');
+    assert.equal(executionsDb.getTaskById(switched.taskId)?.worktree_cleaned_at, null);
+    assert.ok(git(['branch', '--list', 'reuse'], env.repoDir).includes('reuse'));
   } finally {
     teardownTestEnv(env.root, env.repoDir);
   }

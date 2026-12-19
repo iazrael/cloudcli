@@ -279,6 +279,7 @@ export function createExecutionModule(overrides: {
     router: createExecutionMcpRouter({
       externalToken,
       externalRoots,
+      isSessionBusy,
       defaultUserId: () => userDb.getFirstUser()?.id ?? null,
       kernel: getKernel,
     }),

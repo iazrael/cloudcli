@@ -33,12 +33,14 @@ test('MCP requires valid transport token, rejects browser origins, exposes 9 new
   const app = express();
   app.use(express.json());
   app.use('/mcp/execution', createExecutionMcpRouter({
+    isSessionBusy: () => false,
     externalToken: token,
     externalRoots: () => ['/tmp'],
     defaultUserId: () => 1,
     kernel: () => kernel,
   }));
   app.use('/disabled', createExecutionMcpRouter({
+    isSessionBusy: () => false,
     externalToken: undefined,
     externalRoots: () => [],
     defaultUserId: () => 1,

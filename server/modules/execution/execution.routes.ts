@@ -365,6 +365,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
 export function createExecutionMcpRouter(options: {
   externalToken: string | undefined;
   externalRoots: () => string[];
+  isSessionBusy: (sessionId: string) => boolean;
   defaultUserId: () => number | null;
   kernel: () => Kernel;
 }): express.Router {
@@ -384,7 +385,7 @@ export function createExecutionMcpRouter(options: {
       externalRoots: options.externalRoots(),
       defaultUserId: options.defaultUserId,
     });
-    if (!caller) {
+    if (!caller || (caller.callerType === 'session' && !options.isSessionBusy(caller.coordinatorSessionId!))) {
       const hasStaticConfig = Boolean(options.externalToken && options.externalToken.length >= 32);
       res.status(hasStaticConfig || req.headers.authorization ? 401 : 503).json({
         error: hasStaticConfig || req.headers.authorization ? '执行 MCP 令牌无效' : '执行 MCP 未启用',
@@ -463,7 +464,7 @@ export function createExecutionRestRouter(options: { kernel: () => Kernel }): ex
   router.get('/', (req, res) => {
     try {
       const stateParam = typeof req.query.state === 'string' ? req.query.state : undefined;
-      const states = stateParam ? z.array(z.enum(['queued', 'preparing', 'running', 'waiting_approval', 'succeeded', 'failed', 'cancelled', 'interrupted'])).parse(stateParam.split(',')) : undefined;
+      const states = stateParam ? z.array(taskStateSchema).parse(stateParam.split(',')) : undefined;
       const limit = z.coerce.number().int().min(1).max(500).optional().parse(req.query.limit);
       res.json(options.kernel().listTasks({
         projectPath: typeof req.query.projectPath === 'string' ? req.query.projectPath : undefined,

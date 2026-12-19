@@ -441,12 +441,14 @@ export async function mergeExecutionWorktree(input: {
 
 /** Removes a linked worktree and optionally its branch. */
 export async function cleanupExecutionWorktree(input: {
+  expectedBranch: string;
   projectPath: string;
   worktreePath: string;
   deleteBranch?: boolean;
   force?: boolean;
 }): Promise<RemoveWorktreeResult> {
   return worktreeServices.remove({
+    expectedBranch: input.expectedBranch,
     projectPath: input.projectPath,
     worktreePath: input.worktreePath,
     deleteBranch: input.deleteBranch ?? false,

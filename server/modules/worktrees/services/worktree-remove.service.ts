@@ -28,6 +28,10 @@ export async function removeWorktree(
   const entry = findWorktreeEntryByPath(entries, input.worktreePath);
   const repositoryRoot = entries[0].path;
 
+  if (input.expectedBranch !== undefined && input.expectedBranch !== entry.branch) {
+    throw new AppError('工作树分支已变化，已保留现场', { code: 'WORKTREE_SOURCE_BRANCH_MISMATCH', statusCode: 409 });
+  }
+
   if (entry.path === repositoryRoot) {
     throw new AppError('The main worktree cannot be removed', {
       code: 'WORKTREE_MAIN_NOT_REMOVABLE',
