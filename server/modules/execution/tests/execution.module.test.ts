@@ -107,7 +107,11 @@ test('runtime rejection after dispatch is not proof of stop', async () => {
   assert.equal(state.stopConfirmed, false);
   assert.equal(state.state, 'interrupted');
   assert.match(state.error!, /response lost/);
-  assert.equal((await execution.legacyCancel({ requestId: 'response-lost' }, caller)).stopConfirmed, false);
+  // The rejection froze the task; an explicit cancel with the runtime idle
+  // recovers the record instead of leaving a permanent brick.
+  const recovered = await execution.legacyCancel({ requestId: 'response-lost' }, caller);
+  assert.equal(recovered.state, 'cancelled');
+  assert.equal(recovered.stopConfirmed, true);
   assert.equal(chatRunRegistry.isProcessing(run.sessionId), false);
   assert.equal(gatewayRun.endReason, 'dispatch_failed');
   assert.ok(gatewayRun.events.some((event) => event.kind === 'error'));
@@ -201,6 +205,41 @@ for (const accepted of [true, false]) {
     assert.equal(chatRunRegistry.isProcessing(run.sessionId), false);
   });
 }
+
+test('an engine-confirmed cancel settles as cancelled even while session work lingers', async () => {
+  // The engine ack'd the stop and sent its aborted terminal frame, but its
+  // own leftover (a command it backgrounded mid-turn) never drains. Settling
+  // that as unconfirmed would brick the task: an interrupted task accepts no
+  // continue, cleanup, or cancel.
+  const execution = service(async (_provider, _prompt, _options, output) => {
+    output.send({ kind: 'complete', exitCode: 0, aborted: true });
+    return { success: false };
+  }, {
+    abort: async () => true,
+    hasSessionWork: () => true,
+    hasBackgroundWork: () => true,
+  });
+  const run = await execution.legacyStart(request('zcode', 'confirmed-cancel-residue'), caller);
+  await execution.legacyCancel({ runId: run.runId }, caller);
+  await waitForSettlement(execution, run.runId);
+  const result = execution.legacyGet({ runId: run.runId }, caller);
+  assert.equal(result.state, 'cancelled');
+  assert.equal(result.stopConfirmed, true);
+});
+
+test('an unconfirmed interrupted task recovers when a later cancel finds the runtime idle', async () => {
+  const execution = service(async () => new Promise<never>(() => {}), { abort: async () => true });
+  const run = await execution.legacyStart(request('claude', 'interrupted-recovery'), caller);
+  await execution.legacyCancel({ runId: run.runId }, caller);
+  const deadline = Date.now() + 7000;
+  while (Date.now() < deadline && execution.legacyGet({ runId: run.runId }, caller).state !== 'interrupted') await tick();
+  const task = execution.getTask({ runId: run.runId }, caller);
+  assert.equal(execution.legacyGet({ runId: run.runId }, caller).stopConfirmed, false);
+
+  const recovered = await execution.cancelTask({ taskId: task.taskId, reason: 'probe-recovery' }, caller);
+  assert.equal(recovered.state, 'cancelled');
+  assert.equal(recovered.stopConfirmed, true);
+});
 
 test('task_cancel reaches the active manual correction only', async () => {
   const execution = service(async (_provider, _prompt, options, output) => {

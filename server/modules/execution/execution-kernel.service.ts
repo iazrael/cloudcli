@@ -174,6 +174,8 @@ export type KernelDependencies = {
     provider: LLMProvider;
     projectPath: string;
     prompt: string;
+    /** Persisted onto the session row so manual rework turns keep the task's autonomy mode. */
+    permissionMode?: WorkerPermissionMode;
     worktree?: { path: string; branch: string | null };
   }): string;
   getSession(sessionId: string): {
@@ -728,6 +730,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
           provider: task.provider as LLMProvider,
           projectPath: task.project_path,
           prompt,
+          permissionMode: task.permission_mode as WorkerPermissionMode | undefined,
           ...(task.worktree_path ? { worktree: { path: task.worktree_path, branch: task.worktree_branch } } : {}),
         });
         task = executionsDb.updateTask(taskId, { worker_session_id: workerSessionId })!;
@@ -944,6 +947,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         provider: rawInput.provider as LLMProvider,
         projectPath,
         prompt: rawInput.prompt,
+        permissionMode,
       });
     }
 
@@ -1379,6 +1383,38 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
           state: 'cancelled',
           stop_confirmed: 1,
           error: input.reason ?? '排队期间已取消',
+          ended_at: now,
+        })!;
+        maybeEmitTaskCallback(row, task.current_run_id);
+        return row;
+      })();
+      notifyChanged(updated);
+      return toTaskView(updated);
+    }
+
+    // Recovery: an unconfirmed stop froze the task (interrupted accepts no
+    // continue, cleanup, or cancel of its own). Once the runtime is actually
+    // idle, an explicit cancel closes the record out instead of leaving a
+    // permanent brick; the worktree itself is untouched and merge/cleanup
+    // still re-check live session work before acting.
+    if (task.state === 'interrupted' && task.stop_confirmed !== 1
+      && !activeExecutions.has(task.task_id)
+      && (!task.worker_session_id || !dependencies.isSessionBusy(task.worker_session_id))) {
+      const now = new Date().toISOString();
+      const reason = input.reason ?? '停止已在事后确认';
+      const updated = getConnection().transaction(() => {
+        if (task.current_run_id) {
+          executionsDb.updateRun(task.current_run_id, {
+            state: 'cancelled',
+            stop_confirmed: 1,
+            error: reason,
+            ended_at: now,
+          });
+        }
+        const row = executionsDb.updateTask(task.task_id, {
+          state: 'cancelled',
+          stop_confirmed: 1,
+          error: reason,
           ended_at: now,
         })!;
         maybeEmitTaskCallback(row, task.current_run_id);

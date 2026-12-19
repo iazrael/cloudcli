@@ -2734,14 +2734,19 @@ async function runClaudeProcess(
         // Runs the current turn's completion. Extracted so the steer grace
         // timer can end the run with exactly what this result would have done.
         const settleTurnResult = () => {
-          pendingIdleResend = shouldResendPromptForIdleTurn({
+          // An error result ends the turn as a failure even though the CLI
+          // exits cleanly: the error text already streamed as the reply, and
+          // only the exit code tells orchestration callers the turn produced
+          // no real work (an auth failure used to settle as a successful task).
+          const resultFailed = message.subtype !== 'success' || message.is_error === true;
+          pendingIdleResend = !resultFailed && shouldResendPromptForIdleTurn({
             hasPrompt: typeof command === 'string' && command.trim().length > 0,
             sawTaskNotification: turnSawTaskNotification,
             assistantText: turnAssistantText,
             toolUseCount: turnToolUseCount
           });
           turnCompleteSent = true;
-          ws.send(createCompleteMessage({ provider: 'claude', sessionId: capturedSessionId || sessionId || null, exitCode: 0 }));
+          ws.send(createCompleteMessage({ provider: 'claude', sessionId: capturedSessionId || sessionId || null, exitCode: resultFailed ? 1 : 0 }));
           resolveTurns();
           if (!pendingIdleResend && options.suppressNotifications !== true) {
             notifyRunStopped({

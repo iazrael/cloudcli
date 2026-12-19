@@ -72,6 +72,22 @@ test('the turn disappears from the list once the engine reports its terminal eve
   assert.deepEqual(listZCodeEngineTurns(), []);
 });
 
+test('a cancelled turn closes the entry in both engine generations', () => {
+  clearZCodeEngineTurns();
+  observeZCodeEngineTurn(sessionEvent('turn.started', { turnId: 'turn_1', timestamp: minutesAgo(1) }));
+  assert.equal(listZCodeEngineTurns().length, 1);
+
+  // Legacy engine generation emits the flat `turn_cancelled` type.
+  observeZCodeEngineTurn(sessionEvent('turn_cancelled', { turnId: 'turn_1' }));
+  assert.deepEqual(listZCodeEngineTurns(), []);
+
+  // Renamed engine generation sends the dotted type through the alias table.
+  observeZCodeEngineTurn(sessionEvent('turn.started', { turnId: 'turn_2', timestamp: minutesAgo(1) }));
+  assert.equal(listZCodeEngineTurns().length, 1);
+  observeZCodeEngineTurn(sessionEvent('turn.cancelled', { turnId: 'turn_2' }));
+  assert.deepEqual(listZCodeEngineTurns(), []);
+});
+
 test('a repeated turn.started for the same turn keeps the original clock', () => {
   clearZCodeEngineTurns();
   const original = Date.now() - 10 * 60_000;

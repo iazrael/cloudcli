@@ -129,9 +129,17 @@ export function createExecutionModule(overrides: {
       },
       createWorkerSession: (input) => {
         projectsDb.createProjectPath(input.projectPath, null);
-        return sessionsService.createAppSession(input.provider, input.projectPath, input.prompt, {
+        const sessionId = sessionsService.createAppSession(input.provider, input.projectPath, input.prompt, {
           ...(input.worktree ? { worktree: input.worktree } : {}),
         }).sessionId;
+        // Persist the task's autonomy mode on the session row: the composer
+        // restores it from the server (localStorage never has worker
+        // sessions), so a manual rework turn cannot silently drop from
+        // bypassPermissions back to asking for every command.
+        if (input.permissionMode) {
+          sessionsDb.setSessionPermissionMode(sessionId, input.permissionMode);
+        }
+        return sessionId;
       },
       getSession: (sessionId) => sessionsDb.getSessionById(sessionId),
       isSessionBusy,
@@ -259,10 +267,29 @@ export function createExecutionModule(overrides: {
               aborted = cancelled || (!terminal && cancelAccepted);
               break;
             }
+            // The engine confirmed the stop and emitted its terminal frame: the
+            // stop is proven even while the session drains leftover work (a
+            // command the engine backgrounded mid-turn, a late watcher). Settling
+            // that as unconfirmed would brick the task — interrupted tasks accept
+            // no continue, cleanup, or cancel. Cleanup and merge still re-check
+            // live session work, so nothing merges while the tree is in motion.
+            if (terminal && cancelled && runtimeSettled) {
+              stopped = true;
+              aborted = true;
+              break;
+            }
             if (cancelled || (runtimeSettled && !terminal)) {
               stopDeadline ??= Date.now() + STOP_CONFIRMATION_MS;
             }
-            if (stopDeadline !== undefined && Date.now() >= stopDeadline) break;
+            if (stopDeadline !== undefined && Date.now() >= stopDeadline) {
+              // Deadline expiry means the stop itself was never proven — unless
+              // the engine already proved it with an aborted terminal frame and
+              // only the runtime promise is late unwinding. Keep that proven
+              // stop: an unconfirmed settle here is the task-brick this loop
+              // exists to avoid, and cleanup/merge re-check live work anyway.
+              stopped = terminal && cancelled;
+              break;
+            }
             await new Promise((resolve) => setTimeout(resolve, 100));
           }
           closed = true;

@@ -689,8 +689,15 @@ async function dispatchRun(
   if (typeof clientOptions.effort === 'string' && clientOptions.effort.trim()) {
     providerModelsService.setSessionEffort(provider, sessionId, clientOptions.effort);
   }
-  if (typeof clientOptions.permissionMode === 'string' && clientOptions.permissionMode.trim()) {
-    sessionsDb.setSessionPermissionMode(sessionId, clientOptions.permissionMode.trim());
+  // The composer sends the mode it shows. A worker session restored from the
+  // server row has no client-side state (localStorage never saw it), so the
+  // stored mode fills in — a manual rework turn keeps the task's autonomy
+  // instead of silently dropping back to asking for every command.
+  const permissionMode = typeof clientOptions.permissionMode === 'string' && clientOptions.permissionMode.trim()
+    ? clientOptions.permissionMode.trim()
+    : (typeof session.permission_mode === 'string' && session.permission_mode.trim() ? session.permission_mode : undefined);
+  if (permissionMode) {
+    sessionsDb.setSessionPermissionMode(sessionId, permissionMode);
   }
 
   const attachmentCandidates = [
@@ -717,6 +724,7 @@ async function dispatchRun(
     attachments: uniqueAttachments,
     images: uniqueAttachments.filter(isImageAttachmentDescriptor),
     files: uniqueAttachments.filter((descriptor) => !isImageAttachmentDescriptor(descriptor)),
+    ...(permissionMode ? { permissionMode } : {}),
     sessionId,
     // Always derive working directory from the server-owned session row so
     // clients cannot escape or override a worktree-bound session's cwd.
