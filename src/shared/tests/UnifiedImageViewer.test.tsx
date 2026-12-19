@@ -177,3 +177,35 @@ test('localizes the backdrop toggle aria-label and title when i18n is initialize
   button = screen.getByRole('button', { name: '切换图片背景颜色' });
   expect(button.getAttribute('title')).toBe('切换为黑色背景');
 });
+
+test('closes on Escape only when no higher Escape layer sits inside or after the dialog', () => {
+  const onClose = vi.fn();
+  const behind = document.createElement('div');
+  behind.setAttribute('aria-modal', 'true');
+  document.body.appendChild(behind);
+
+  try {
+    render(<UnifiedImageViewer src="https://example.test/layer.png" title="layer.png" onClose={onClose} />);
+    const dialog = screen.getByRole('dialog');
+
+    const nestedMenu = document.createElement('div');
+    nestedMenu.setAttribute('role', 'menu');
+    dialog.appendChild(nestedMenu);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+    nestedMenu.remove();
+
+    const higherModal = document.createElement('div');
+    higherModal.setAttribute('aria-modal', 'true');
+    document.body.appendChild(higherModal);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+    higherModal.remove();
+
+    // Only an earlier modal remains behind this viewer, so Escape dismisses the viewer.
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  } finally {
+    behind.remove();
+  }
+});

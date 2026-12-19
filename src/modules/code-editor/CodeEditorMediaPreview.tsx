@@ -3,7 +3,7 @@ import { Check, Copy, Download, Loader2 } from 'lucide-react';
 import { useContext, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
 import { DownloadContext } from '@/modules/downloads';
-import { copyTextToClipboard, saveOrShareBlob } from '@/shared/utils';
+import { copyTextToClipboard, isTopEscapeLayer, saveOrShareBlob } from '@/shared/utils';
 import { useSignedMedia } from '@/shared/hooks/useSignedMedia';
 import { authenticatedFetch } from '@/shared/api';
 import type { CodeEditorFile, PreviewKind } from '@/shared/types';
@@ -80,6 +80,7 @@ export default function CodeEditorMediaPreview({
 
   /** Imperative ref to jump pages on the lazy-loaded PDF viewer. */
   const pdfViewerRef = useRef<PdfViewerHandle | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   const isExternal = Boolean(file.isReadOnlyExternal);
   const sourceKey = `${isExternal ? 'external' : (projectId ?? '')}:${file.path}:${kind}`;
@@ -208,9 +209,23 @@ export default function CodeEditorMediaPreview({
   const currentUrl = usesSignedUrl ? signed.url : url && loadedKey === sourceKey ? url : null;
   const currentError = usesSignedUrl ? (signed.error || (!isExternal && !projectId) ? labels.error : null) : error;
   const currentLoading = usesSignedUrl ? !currentUrl && !currentError : loading;
+  const delegatesToImageViewer = kind === 'image' && !currentLoading && Boolean(currentUrl);
+
+  // Adding aria-modal to the modal shell makes useEditorKeyboardShortcuts yield Escape, so handle top-layer Escape here.
+  useEffect(() => {
+    if (isSidebar || delegatesToImageViewer) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && isTopEscapeLayer(dialogRef.current)) {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [isSidebar, delegatesToImageViewer, onClose]);
 
   // Delegate loaded images straight to UnifiedImageViewer so editor and global previews share one shell.
-  if (kind === 'image' && !currentLoading && currentUrl) {
+  if (delegatesToImageViewer && currentUrl) {
     return (
       <UnifiedImageViewer
         src={currentUrl}
@@ -501,7 +516,18 @@ export default function CodeEditorMediaPreview({
     : 'bg-background shadow-2xl flex flex-col w-full h-full md:rounded-lg md:shadow-2xl md:w-full md:max-w-6xl md:h-[80vh] md:max-h-[80vh]';
 
   return (
-    <div className={containerClassName}>
+    <div
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={file.name}
+      className={containerClassName}
+      onClick={(event) => {
+        if (!isFullscreen && event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+    >
       <div className={innerClassName}>
         {header}
         {previewBody}

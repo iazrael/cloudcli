@@ -138,3 +138,29 @@ it('hands the project source to the workspace host without fetching a Blob', asy
   expect(start).toHaveBeenCalledWith({ kind: 'project', projectId: 'editor-p', path: '/repo/film.mp4' }, 'film.mp4');
   expect(fetchMock).not.toHaveBeenCalled();
 });
+
+it('closes non-sidebar media modals on backdrop click and top-layer Escape', async () => {
+  const onClose = vi.fn();
+  render(<CodeEditorMediaPreview file={{ name: 'film.mp4', path: '/repo/film.mp4', projectId: 'editor-p' }}
+    kind="video" projectId="editor-p" isSidebar={false} isFullscreen={false} onClose={onClose} onToggleFullscreen={() => {}}
+    labels={labels} />);
+
+  const dialog = await screen.findByRole('dialog', { name: 'film.mp4' });
+  expect(dialog.getAttribute('aria-modal')).toBe('true');
+
+  const higherModal = document.createElement('div');
+  higherModal.setAttribute('aria-modal', 'true');
+  document.body.appendChild(higherModal);
+  try {
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+  } finally {
+    higherModal.remove();
+  }
+
+  fireEvent.click(dialog);
+  expect(onClose).toHaveBeenCalledTimes(1);
+
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(onClose).toHaveBeenCalledTimes(2);
+});

@@ -17,7 +17,7 @@ import {
 
 import { DownloadContext } from '@/modules/downloads';
 import type { SignedMediaSource } from '@/shared/types';
-import { copyTextToClipboard, resolveImageDisplayPath, saveOrShareBlob } from '@/shared/utils';
+import { copyTextToClipboard, isTopEscapeLayer, resolveImageDisplayPath, saveOrShareBlob } from '@/shared/utils';
 import {
   ImageViewerSurface,
   MAX_SCALE,
@@ -135,6 +135,7 @@ export function UnifiedImageViewer({
 
   /** Imperative handle to trigger zoomIn, zoomOut, and resetZoom on the inner viewer. */
   const viewerRef = useRef<ImageViewerHandle | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const effectiveFullscreen = onToggleFullscreen ? Boolean(isFullscreen) : localFullscreen;
@@ -152,7 +153,7 @@ export function UnifiedImageViewer({
   useEffect(() => {
     if (inline) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && isTopEscapeLayer(dialogRef.current)) {
         e.stopPropagation();
         onClose();
       }
@@ -464,6 +465,7 @@ export function UnifiedImageViewer({
 
   return createPortal(
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={displayName}
