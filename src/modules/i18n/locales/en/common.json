@@ -31,10 +31,7 @@
     "copied": "Path copied.",
     "copyFailed": "Could not copy. Select the path above to copy it manually.",
     "diagram": "Diagram",
-    "expandDiagram": "Expand diagram",
-    "toggleBackdrop": "Toggle image backdrop color",
-    "switchToDarkBackdrop": "Switch to dark backdrop",
-    "switchToLightBackdrop": "Switch to light backdrop"
+    "expandDiagram": "Expand diagram"
   },
   "buttons": {
     "save": "Save",

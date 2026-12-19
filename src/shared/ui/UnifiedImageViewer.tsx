@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Check,
-  Contrast,
   Copy,
   Download,
   ExternalLink,
@@ -29,7 +28,6 @@ type UnifiedImageViewerLabels = {
   zoomIn?: string;
   zoomOut?: string;
   resetZoom?: string;
-  toggleBackdrop?: string;
   download?: string;
   downloading?: string;
   downloadFailed?: string;
@@ -94,7 +92,7 @@ function canSafelyOpenInNewTab(src: string, candidates: Array<string | undefined
 
 /**
  * Shared theme-aware image viewer used by chat, file-tree, code-editor, and downloads
- * with header path copy, pan/zoom controls, backdrop toggle, download, and safe new-tab open.
+ * with header path copy, pan/zoom controls, download, and safe new-tab open.
  */
 export function UnifiedImageViewer({
   src,
@@ -123,9 +121,6 @@ export function UnifiedImageViewer({
 
   /** Keep download failures visible per image source without leaking across image switches. */
   const [downloadError, setDownloadError] = useState<{ src: string; message: string } | null>(null);
-
-  /** Optional solid backing behind the image; undefined stays transparent against the theme canvas. */
-  const [imageBackdrop, setImageBackdrop] = useState<'dark' | 'light' | undefined>(defaultBackdrop);
 
   /** Uncontrolled desktop modal fullscreen state when the host does not own it. */
   const [localFullscreen, setLocalFullscreen] = useState(false);
@@ -171,14 +166,6 @@ export function UnifiedImageViewer({
   const activeDownloadError = downloadError?.src === src ? downloadError.message : null;
   const pathCopied = activeCopyResult?.copied === true;
   const canOpenInNewTab = canSafelyOpenInNewTab(src, [filePath, title, alt]);
-
-  const toggleBackdrop = () => {
-    setImageBackdrop((current) => {
-      if (current) return current === 'dark' ? 'light' : 'dark';
-      // When starting transparent on the theme canvas, flip first to the opposite solid backing.
-      return document.documentElement.classList.contains('dark') ? 'light' : 'dark';
-    });
-  };
 
   const handleCopyPath = async () => {
     if (!displayPath) return;
@@ -252,14 +239,6 @@ export function UnifiedImageViewer({
   const copyButtonTitle = pathCopied
     ? (labels?.pathCopied ?? t('imageViewer.copied', { defaultValue: '路径已复制。' }))
     : copyButtonLabel;
-  const toggleBackdropLabel = labels?.toggleBackdrop ?? t('imageViewer.toggleBackdrop', { defaultValue: '切换图片背景颜色' });
-  const toggleBackdropTitle = labels?.toggleBackdrop ?? (
-    imageBackdrop === 'light'
-      ? t('imageViewer.switchToDarkBackdrop', { defaultValue: '切换为黑色背景' })
-      : imageBackdrop === 'dark'
-        ? t('imageViewer.switchToLightBackdrop', { defaultValue: '切换为白色背景' })
-        : toggleBackdropLabel
-  );
   const downloadLabel = isDownloading
     ? (labels?.downloading ?? '正在下载图片')
     : (labels?.download ?? '下载图片');
@@ -335,16 +314,6 @@ export function UnifiedImageViewer({
             aria-label={labels?.zoomIn ?? '放大'}
           >
             <ZoomIn className="h-4 w-4" aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleBackdrop}
-            className={iconButtonClass}
-            title={toggleBackdropTitle}
-            aria-label={toggleBackdropLabel}
-          >
-            <Contrast className="h-4 w-4" aria-hidden="true" />
           </button>
 
           <div className="mx-1 h-3.5 w-px bg-border/60" />
@@ -436,7 +405,7 @@ export function UnifiedImageViewer({
         <ImageViewerSurface
           src={src}
           filePath={displayPath}
-          backdrop={imageBackdrop}
+          backdrop={defaultBackdrop}
           hideFooterPath
           onError={onImageError}
           onLoad={onImageLoad}
