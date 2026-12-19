@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { DownloadHost, DownloadButton } from '@/modules/downloads';
-import { DownloadContext } from '@/shared/context/DownloadContext';
+import { DownloadContext } from '@/modules/downloads/context/DownloadContext';
 import { initI18n, switchLanguage } from '@/modules/i18n';
 
 await initI18n();
@@ -93,6 +93,22 @@ it('uses native browser download directly on desktop without opening the in-app 
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Downloads' })).toBeNull();
+});
+
+it('offers a Start download retry on the toast when the direct link request fails', async () => {
+  const fetchMock = vi.spyOn(globalThis, 'fetch')
+    .mockRejectedValueOnce(new Error('NetworkError'))
+    .mockResolvedValueOnce(linkResponse());
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+  render(app());
+  fireEvent.click(screen.getByText('download-film.mp4'));
+
+  // The failure toast carries a fresh-gesture retry instead of a dead end.
+  fireEvent.click(await screen.findByRole('button', { name: 'Start download' }));
+
+  await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
 it('queues immediately on mobile, survives preview unmount, shows completion toast, and retains completed task after saving', async () => {
@@ -252,6 +268,41 @@ it('refuses in-memory fallback for large files when OPFS is unavailable and offe
 
   fireEvent.click(within(drawer).getByRole('button', { name: 'Download via browser' }));
   await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
+});
+
+it('hints at double storage use on rows still downloading a large file', async () => {
+  // The stream stays open after the first chunk so the row keeps its
+  // downloading state with a 250 MB total while the hint is asserted.
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array([1, 2, 3]));
+    },
+  });
+  const write = vi.fn();
+  const root = {
+    keys: () => [],
+    removeEntry: vi.fn(),
+    getFileHandle: vi.fn(async () => ({
+      createWritable: async () => new WritableStream({ write }),
+      getFile: async () => new File([new Uint8Array([1, 2, 3])], 'tmp'),
+    })),
+  };
+  vi.stubGlobal('Worker', class {});
+  stubMobileEnvironment({
+    storage: { getDirectory: async () => root },
+    locks: { request: (_name: string, run: () => Promise<void>) => run() },
+  });
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(linkResponse())
+    .mockResolvedValueOnce(new Response(body, { headers: { 'content-type': 'video/mp4', 'content-length': String(250 * 1024 * 1024) } }));
+
+  render(app());
+  fireEvent.click(screen.getByText('download-film.mp4'));
+  fireEvent.click(screen.getByRole('button', { name: 'Downloads' }));
+
+  const drawer = screen.getByRole('dialog');
+  expect(await within(drawer).findByText('Large files may temporarily use double storage.')).toBeTruthy();
+  expect(within(drawer).getByRole('button', { name: 'Download via browser' })).toBeTruthy();
 });
 
 it('allows retrying a failed download in place without creating duplicates', async () => {

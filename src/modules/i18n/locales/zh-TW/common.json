@@ -14,6 +14,8 @@
     "clearCompleted": "清空已完成",
     "moreActions": "更多操作",
     "browserDirect": "瀏覽器直接下載",
+    "startDownload": "開始下載",
+    "largeFileHint": "大檔案可能暫時佔用雙倍儲存空間",
     "foregroundHint": "下載期間請保持頁面在前景",
     "summaryActive": "{{count}} 個進行中",
     "summaryUnsaved": "{{count}} 個待儲存",

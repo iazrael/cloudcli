@@ -1,7 +1,7 @@
 import { useContext, useCallback, useState } from 'react';
 import type { ReactNode } from 'react';
 
-import { DownloadContext } from '@/shared/context/DownloadContext';
+import { DownloadContext } from '@/modules/downloads';
 import { LargeFileOpenDialog } from '@/modules/file-tree';
 import { api, readExternalFileContent } from '@/shared/api';
 import { LARGE_FILE_OPEN_BYTES } from '@/shared/constants';

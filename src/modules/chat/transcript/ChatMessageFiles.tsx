@@ -1,7 +1,7 @@
 import { DownloadIcon, FileArchiveIcon, FileCodeIcon, FileIcon, FileTextIcon } from 'lucide-react';
 import { useContext, useState } from 'react';
 
-import { DownloadContext } from '@/shared/context/DownloadContext';
+import { DownloadContext } from '@/modules/downloads';
 import { api } from '@/shared/api';
 import type { ChatAttachment } from '@/shared/types';
 import { saveOrShareBlob } from '@/shared/utils';

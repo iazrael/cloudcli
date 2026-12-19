@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { DownloadContext } from '@/shared/context/DownloadContext';
+import { DownloadContext } from '@/modules/downloads';
 import type * as sharedApi from '@/shared/api';
 import type * as sharedUtils from '@/shared/utils';
 import type { SignedMediaRequest } from '@/shared/types';

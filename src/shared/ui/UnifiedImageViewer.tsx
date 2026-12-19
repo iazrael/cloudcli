@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Contrast, Download, Loader2, Minus, Plus, RotateCcw, X } from 'lucide-react';
 
-import { DownloadContext } from '@/shared/context/DownloadContext';
+import { DownloadContext } from '@/modules/downloads';
 import type { SignedMediaSource } from '@/shared/types';
 import { saveOrShareBlob } from '@/shared/utils';
 import {

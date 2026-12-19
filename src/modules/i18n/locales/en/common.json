@@ -14,6 +14,8 @@
     "clearCompleted": "Clear completed",
     "moreActions": "More actions",
     "browserDirect": "Download via browser",
+    "startDownload": "Start download",
+    "largeFileHint": "Large files may temporarily use double storage.",
     "foregroundHint": "Keep this page open while downloading.",
     "summaryActive": "{{count}} active",
     "summaryUnsaved": "{{count}} to save",

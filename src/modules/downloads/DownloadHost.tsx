@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 
 import { requestDownloadLink } from '@/shared/api';
-import { DownloadContext } from '@/shared/context/DownloadContext';
+import { DownloadContext } from '@/modules/downloads/context/DownloadContext';
 import { getIsPWA } from '@/shared/hooks/useDeviceSettings';
 import type { SignedMediaSource } from '@/shared/types';
 import { UnifiedImageViewer } from '@/shared/ui';
@@ -54,7 +54,10 @@ type DownloadToast =
   | { id: string; kind: 'alreadyQueued'; name: string }
   | { id: string; kind: 'ready'; taskId: string; name: string }
   | { id: string; kind: 'failed'; taskId: string; name: string }
-  | { id: string; kind: 'directError'; name: string };
+  // Direct-download failures carry the origin so the toast can offer a fresh
+  // "Start download" attempt: the button click is a new user gesture, which
+  // also recovers a download the browser blocked after the original expired.
+  | { id: string; kind: 'directError'; name: string; source: SignedMediaSource; taskId?: string };
 
 type ManagerValue = {
   tasks: DownloadTask[];
@@ -67,6 +70,7 @@ type ManagerValue = {
   retryTask: (task: DownloadTask) => void;
   saveTask: (task: DownloadTask) => Promise<void>;
   directDownloadTask: (task: DownloadTask) => Promise<void>;
+  retryDirectDownload: (source: SignedMediaSource, name: string) => void;
 };
 
 const Manager = createContext<ManagerValue>({
@@ -80,6 +84,7 @@ const Manager = createContext<ManagerValue>({
   retryTask: () => {},
   saveTask: async () => {},
   directDownloadTask: async () => {},
+  retryDirectDownload: () => {},
 });
 
 const VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'm4v', 'mkv', 'avi', 'ogv']);
@@ -246,23 +251,30 @@ export function DownloadHost({ children }: { children: ReactNode }) {
     enqueueTask(nextTask);
   }, [applyTasks, enqueueTask]);
 
+  // Desktop native download: sign a short-lived link and trigger it inside the
+  // current user gesture. Also reused by the error toast's "Start download"
+  // button, whose fresh gesture recovers an expired or blocked trigger.
+  const retryDirectDownload = useCallback((source: SignedMediaSource, name: string) => {
+    const controller = new AbortController();
+    controllers.current.add(controller);
+    void requestDownloadLink({ ...source, id: 'download' }, name, controller.signal)
+      .then(link => {
+        if (!controller.signal.aborted) triggerDirectUrl(link.url, name);
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) {
+          console.warn('[Downloads] Direct download link failed', error instanceof Error ? error.name : 'Error');
+          showToast({ id: crypto.randomUUID(), kind: 'directError', name, source }, 6000);
+        }
+      })
+      .finally(() => {
+        controllers.current.delete(controller);
+      });
+  }, [showToast]);
+
   const start = useCallback((source: SignedMediaSource, name: string) => {
     if (!isMobileDownloadEnvironment()) {
-      const controller = new AbortController();
-      controllers.current.add(controller);
-      void requestDownloadLink({ ...source, id: 'download' }, name, controller.signal)
-        .then(link => {
-          if (!controller.signal.aborted) triggerDirectUrl(link.url, name);
-        })
-        .catch(error => {
-          if (!controller.signal.aborted) {
-            console.warn('[Downloads] Direct download link failed', error instanceof Error ? error.name : 'Error');
-            showToast({ id: crypto.randomUUID(), kind: 'directError', name }, 4500);
-          }
-        })
-        .finally(() => {
-          controllers.current.delete(controller);
-        });
+      retryDirectDownload(source, name);
       return;
     }
 
@@ -296,7 +308,7 @@ export function DownloadHost({ children }: { children: ReactNode }) {
     applyTasks(rows => [task, ...rows]);
     showToast({ id: crypto.randomUUID(), kind: 'queued', name }, 3500);
     enqueueTask(task);
-  }, [applyTasks, enqueueTask, retryTask, showToast]);
+  }, [applyTasks, enqueueTask, retryDirectDownload, retryTask, showToast]);
 
   const cancelOrRemove = useCallback((task: DownloadTask) => {
     task.controller.abort();
@@ -354,7 +366,7 @@ export function DownloadHost({ children }: { children: ReactNode }) {
     } catch (error) {
       if (!controller.signal.aborted) {
         console.warn('[Downloads] Direct download fallback failed', error instanceof Error ? error.name : 'Error');
-        showToast({ id: crypto.randomUUID(), kind: 'directError', name: task.name }, 4500);
+        showToast({ id: crypto.randomUUID(), kind: 'directError', name: task.name, source: task.source, taskId: task.id }, 6000);
       }
     } finally {
       controllers.current.delete(controller);
@@ -388,6 +400,7 @@ export function DownloadHost({ children }: { children: ReactNode }) {
           retryTask,
           saveTask,
           directDownloadTask,
+          retryDirectDownload,
         }}
       >
         {children}
@@ -433,7 +446,7 @@ export function DownloadButton() {
 }
 
 function DownloadToastBar({ toast, dismiss }: { toast: DownloadToast; dismiss: () => void }) {
-  const { tasks, openDrawer, saveTask } = useContext(Manager);
+  const { tasks, openDrawer, saveTask, directDownloadTask, retryDirectDownload } = useContext(Manager);
   const { t } = useTranslation();
   const readyTask = toast.kind === 'ready' ? tasks.find(row => row.id === toast.taskId) : undefined;
 
@@ -469,6 +482,20 @@ function DownloadToastBar({ toast, dismiss }: { toast: DownloadToast; dismiss: (
           className="shrink-0 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
         >
           {t('downloads.save')}
+        </button>
+      )}
+      {toast.kind === 'directError' && (
+        <button
+          type="button"
+          onClick={() => {
+            dismiss();
+            const task = toast.taskId ? tasks.find(row => row.id === toast.taskId) : undefined;
+            if (task) void directDownloadTask(task);
+            else retryDirectDownload(toast.source, toast.name);
+          }}
+          className="shrink-0 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
+        >
+          {t('downloads.startDownload')}
         </button>
       )}
       {(toast.kind === 'queued' || toast.kind === 'alreadyQueued' || toast.kind === 'failed') && (
@@ -680,6 +707,9 @@ function DownloadDrawer() {
                     <div className="flex min-w-0 items-center gap-3">
                       {bodyContent}
                     </div>
+                  )}
+                  {task.status === 'downloading' && isLarge && (
+                    <p className="ml-12 text-[11px] text-muted-foreground">{t('downloads.largeFileHint')}</p>
                   )}
                   {((task.status === 'downloading' && isLarge) || task.status === 'failed') && (
                     <button

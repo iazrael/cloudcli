@@ -2,7 +2,7 @@ import { useContext, useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import JSZip from 'jszip';
 
-import { DownloadContext } from '@/shared/context/DownloadContext';
+import { DownloadContext } from '@/modules/downloads';
 import { api } from '@/shared/api';
 import type { FileTreeNode,Project } from '@/shared/types';
 import { copyTextToClipboard } from '@/shared/utils';

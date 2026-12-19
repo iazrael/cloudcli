@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { Check, Copy, Download, Loader2 } from 'lucide-react';
 import { useContext, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
-import { DownloadContext } from '@/shared/context/DownloadContext';
+import { DownloadContext } from '@/modules/downloads';
 import { copyTextToClipboard, saveOrShareBlob } from '@/shared/utils';
 import { useSignedMedia } from '@/shared/hooks/useSignedMedia';
 import { authenticatedFetch } from '@/shared/api';

@@ -1,6 +1,6 @@
 import { useContext, useState } from 'react';
 
-import { DownloadContext } from '@/shared/context/DownloadContext';
+import { DownloadContext } from '@/modules/downloads';
 import { api, readExternalFileContent } from '@/shared/api';
 import type { CodeEditorFile } from '@/shared/types';
 import { saveOrShareBlob } from '@/shared/utils';

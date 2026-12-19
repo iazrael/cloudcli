@@ -23,6 +23,7 @@ React 18 + TypeScript + Vite 7（`vite.config.js`，别名 `@` → `src/`，`@sh
 | `ProjectsStateContext` | `src/modules/project-workspace/context/ProjectsStateContext.tsx` | 项目/会话列表（消费 `session_upserted` 等侧边栏 WS 帧） |
 | `PermissionContext` | `src/modules/chat/context/PermissionContext.tsx` | 聊天权限批准 |
 | `PluginsContext` | `src/modules/plugins/context/PluginsContext.tsx` | 插件 |
+| `DownloadContext` | `src/modules/downloads/context/DownloadContext.ts` | 下载请求入口 `(source, name)`；下载模块所有，共享查看器与各业务入口经 `@/modules/downloads` barrel 消费 |
 
 聊天消息**不走 Context**：走 `SessionTimelineStore`（框架无关）+ `useSessionStore` 适配器，见 [chat.md](./chat.md) 的四层结构。
 
