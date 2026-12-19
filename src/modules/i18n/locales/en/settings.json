@@ -134,6 +134,7 @@
     "voice": "Voice",
     "browser": "Browser",
     "scheduled": "Scheduled tasks",
+    "executions": "Orchestration",
     "notifications": "Notifications",
     "plugins": "Plugins",
     "diagnostics": "Diagnostics",

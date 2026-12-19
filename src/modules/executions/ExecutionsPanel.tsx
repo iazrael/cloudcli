@@ -1,0 +1,250 @@
+import { useState } from 'react';
+import { GitBranch, GitMerge, Play, RefreshCw, Square, Trash2 } from 'lucide-react';
+
+import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
+import { api } from '@/shared/api';
+import type { ExecutionTaskView } from '@/shared/types';
+
+type ExecutionsPanelProps = {
+  projectPath?: string | null;
+  onSelectSession?: (sessionId: string) => void;
+};
+
+/** Used by WorkspaceMain to display and control orchestration tasks for the selected project. */
+export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPanelProps) {
+  const { tasks, needsReviewCallbacks, isLoading, refresh } = useExecutionTasks({
+    projectPath,
+    enabled: Boolean(projectPath),
+  });
+  // Controls the inline dispatch form draft for quick manual worker creation.
+  const [provider, setProvider] = useState<'zcode' | 'codex' | 'claude' | 'antigravity' | 'opencode'>('zcode');
+  // Stores the prompt text typed in the manual dispatch form.
+  const [prompt, setPrompt] = useState('');
+  // Stores the last action feedback or error message surfaced to the operator.
+  const [feedback, setFeedback] = useState<string | null>(null);
+  // Tracks which taskId is currently executing a merge/cleanup/cancel action.
+  const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+
+  const handleDispatch = async () => {
+    if (!projectPath || !prompt.trim()) return;
+    setFeedback(null);
+    const response = await api.executions.dispatch({
+      requestId: `ui-${Date.now()}`,
+      provider,
+      prompt: prompt.trim(),
+      projectPath,
+      workspaceMode: 'worktree',
+    });
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({})) as { error?: string };
+      setFeedback(err.error ?? '派发失败');
+      return;
+    }
+    setPrompt('');
+    setFeedback('已提交执行任务');
+    void refresh();
+  };
+
+  const runTaskAction = async (task: ExecutionTaskView, action: 'cancel' | 'merge' | 'cleanup') => {
+    setBusyTaskId(task.taskId);
+    setFeedback(null);
+    try {
+      const response = action === 'cancel'
+        ? await api.executions.cancel(task.taskId, 'Cancelled from executions panel')
+        : action === 'merge'
+          ? await api.executions.merge(task.taskId, { removeAfterMerge: true, deleteBranch: false })
+          : await api.executions.cleanup(task.taskId, { deleteBranch: false });
+      const payload = await response.json().catch(() => ({})) as { error?: string; outcome?: string };
+      if (!response.ok) {
+        setFeedback(payload.error ?? `${action} 失败`);
+      } else {
+        setFeedback(action === 'merge' ? `合并结果：${payload.outcome ?? 'merged'}` : `${action} 完成`);
+      }
+      void refresh();
+    } finally {
+      setBusyTaskId(null);
+    }
+  };
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden bg-background text-foreground">
+      <div className="flex items-center justify-between border-b border-border px-4 py-3">
+        <div>
+          <h2 className="text-sm font-semibold">任务执行与编排</h2>
+          <p className="text-xs text-muted-foreground">
+            管理当前项目的跨引擎 Worker 任务、客观 Git 摘要、受控合并与待核对回投
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void refresh()}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-accent"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+          <span>刷新</span>
+        </button>
+      </div>
+
+      <div className="flex-1 space-y-4 overflow-y-auto p-4">
+        <section className="rounded-xl border border-border bg-card p-3">
+          <div className="mb-2 text-xs font-medium text-foreground">手动派发 Worker 任务</div>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <select
+              value={provider}
+              onChange={(event) => setProvider(event.target.value as typeof provider)}
+              className="rounded-lg border border-border bg-background px-2.5 py-2 text-xs"
+            >
+              <option value="zcode">ZCode（轻池首选）</option>
+              <option value="opencode">OpenCode（轻池）</option>
+              <option value="codex">Codex（重池）</option>
+              <option value="claude">Claude（重池）</option>
+              <option value="antigravity">Antigravity（重池）</option>
+            </select>
+            <input
+              type="text"
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+              placeholder="输入任务指令（将在独立 worktree 中执行）"
+              className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 text-xs"
+            />
+            <button
+              type="button"
+              onClick={() => void handleDispatch()}
+              disabled={!projectPath || !prompt.trim()}
+              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground disabled:opacity-50"
+            >
+              <Play className="h-3.5 w-3.5" />
+              <span>派发</span>
+            </button>
+          </div>
+          {feedback && (
+            <p className="mt-2 text-xs text-muted-foreground">{feedback}</p>
+          )}
+        </section>
+
+        {needsReviewCallbacks.length > 0 && (
+          <section className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3">
+            <div className="mb-2 text-xs font-medium text-amber-800 dark:text-amber-200">
+              待核对回投 ({needsReviewCallbacks.length})
+            </div>
+            <div className="space-y-2">
+              {needsReviewCallbacks.map((cb) => (
+                <div key={cb.callbackId} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-background/70 px-3 py-2 text-xs">
+                  <span className="font-mono text-[11px]">{cb.callbackId}</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void api.executions.retryCallback(cb.callbackId).then(refresh)}
+                      className="rounded border border-border px-2 py-1 text-xs hover:bg-accent"
+                    >
+                      重投
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void api.executions.dismissCallback(cb.callbackId).then(refresh)}
+                      className="rounded px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
+                    >
+                      忽略
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <section className="space-y-2">
+          {tasks.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-border p-8 text-center text-xs text-muted-foreground">
+              当前项目暂无执行任务记录
+            </div>
+          ) : (
+            tasks.map((task) => {
+              const isBusy = busyTaskId === task.taskId;
+              const isTerminal = ['succeeded', 'failed', 'cancelled', 'interrupted'].includes(task.state);
+              const canMutate = isTerminal && task.stopConfirmed && task.workspaceMode === 'worktree' && !task.worktreeCleanedAt;
+              return (
+                <div key={task.taskId} className="rounded-xl border border-border bg-card p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase">{task.provider}</span>
+                      <span className="font-medium">{task.state}</span>
+                      <span className="text-muted-foreground">
+                        {task.stopConfirmed ? '已确认停机' : '未确认停机'}
+                      </span>
+                      {task.worktreeBranch && (
+                        <span className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
+                          <GitBranch className="h-3 w-3" />
+                          {task.worktreeBranch}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {task.workerSessionId && onSelectSession && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectSession(task.workerSessionId!)}
+                          className="rounded border border-border px-2 py-1 hover:bg-accent"
+                        >
+                          查看会话
+                        </button>
+                      )}
+                      {!isTerminal && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void runTaskAction(task, 'cancel')}
+                          className="inline-flex items-center gap-1 rounded border border-destructive/30 px-2 py-1 text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                        >
+                          <Square className="h-3 w-3 fill-current" />
+                          <span>停止</span>
+                        </button>
+                      )}
+                      {canMutate && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void runTaskAction(task, 'merge')}
+                            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 hover:bg-accent disabled:opacity-50"
+                          >
+                            <GitMerge className="h-3 w-3" />
+                            <span>合并</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void runTaskAction(task, 'cleanup')}
+                            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-muted-foreground hover:bg-accent disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>清理</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {task.summary && (
+                    <div className="mt-2 space-y-1 rounded-lg bg-muted/40 p-2 font-mono text-[11px] text-muted-foreground">
+                      <div>
+                        HEAD: {task.summary.headCommitSha?.slice(0, 8) ?? '-'}
+                        {' · '}提交 +{task.summary.commitsAhead ?? 0}
+                        {' · '}未提交 {task.summary.uncommittedFilesCount}
+                      </div>
+                      {task.summary.diffStat && (
+                        <pre className="max-h-24 overflow-auto whitespace-pre-wrap">{task.summary.diffStat}</pre>
+                      )}
+                    </div>
+                  )}
+                  {task.error && (
+                    <p className="mt-2 text-[11px] text-destructive">{task.error}</p>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

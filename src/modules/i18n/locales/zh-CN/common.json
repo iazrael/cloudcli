@@ -59,6 +59,7 @@
     "tasks": "任务",
     "browser": "浏览器",
     "scheduled": "定时任务",
+    "executions": "编排",
     "computer": "计算机",
     "views": "工作区视图"
   },

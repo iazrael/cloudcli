@@ -119,6 +119,18 @@ export type ScheduledMessagesChangedEvent = {
 };
 
 /**
+ * Lightweight signal that one or more execution orchestration tasks changed.
+ * Clients refetch `/api/executions` on demand; no large payload is broadcast.
+ */
+export type ExecutionTasksChangedEvent = {
+  kind: 'execution_tasks_changed';
+  sessionId?: string;
+  coordinatorSessionId?: string;
+  taskId?: string;
+  timestamp: string;
+};
+
+/**
  * Synthesized by the client when the socket re-opens after a drop; no server
  * sends it. It is in this union because every subscriber sees it on the same
  * channel and has to account for it.
@@ -139,6 +151,7 @@ export type ServerEvent =
   | ProtocolErrorEvent
   | QueuedMessageDispatchedEvent
   | ScheduledMessagesChangedEvent
+  | ExecutionTasksChangedEvent
   | SideQuestionEvent
   | WebsocketReconnectedEvent;
 

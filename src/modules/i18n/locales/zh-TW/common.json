@@ -57,6 +57,7 @@
     "tasks": "任務",
     "browser": "瀏覽器",
     "scheduled": "定時任務",
+    "executions": "編排",
     "computer": "電腦"
   },
   "status": {

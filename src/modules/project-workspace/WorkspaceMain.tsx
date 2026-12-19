@@ -6,6 +6,7 @@ import { StandaloneShell } from '@/modules/standalone-shell';
 import { GitPanel } from '@/modules/git-panel';
 import { PluginTabContent } from '@/modules/plugins';
 import { BrowserUsePanel, useBrowserUseEnabled } from '@/modules/browser-use';
+import { ExecutionsPanel } from '@/modules/executions';
 import { ScheduledJobsPanel, useScheduledJobsEnabled } from '@/modules/scheduled-jobs';
 import { usePaletteOpsRegister } from '@/modules/command-palette';
 import type { AppTab, DirectoryRevealRequest, Project, ProjectSession, SessionEstablishedContext, SessionNavigationOptions, SettingsMainTab } from '@/shared/types';
@@ -253,6 +254,15 @@ function WorkspaceMain({
               <ScheduledJobsPanel
                 projectPath={selectedProject.fullPath}
                 onNavigateToSession={onNavigateToSession}
+              />
+            </div>
+          )}
+
+          {activeTab === 'executions' && (
+            <div className="h-full overflow-hidden">
+              <ExecutionsPanel
+                projectPath={selectedProject.fullPath}
+                onSelectSession={(targetSessionId) => onNavigateToSession(targetSessionId)}
               />
             </div>
           )}

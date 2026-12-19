@@ -1,0 +1,107 @@
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+
+import { ExecutionTaskStrip } from '@/modules/executions/ExecutionTaskStrip';
+import { api } from '@/shared/api';
+
+vi.mock('@/shared/api', () => ({
+  api: {
+    executions: {
+      list: vi.fn(),
+      callbacks: vi.fn(),
+      cancel: vi.fn(),
+      retryCallback: vi.fn(),
+      dismissCallback: vi.fn(),
+    },
+  },
+}));
+
+describe('ExecutionTaskStrip', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('renders active workers with waiting_approval badge and handles stop + needs_review retry/dismiss', async () => {
+    vi.mocked(api.executions.list).mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        tasks: [
+          {
+            taskId: 't-1',
+            requestId: 'r-1',
+            callerType: 'session',
+            coordinatorSessionId: 'coord-1',
+            batchId: null,
+            projectPath: '/repo',
+            workspaceMode: 'worktree',
+            cwd: '/repo-wt',
+            worktreePath: '/repo-wt',
+            worktreeBranch: 'exec/r-1',
+            baseBranch: 'main',
+            baseCommitSha: 'abc123',
+            worktreeCreated: true,
+            worktreeCleanedAt: null,
+            provider: 'zcode',
+            model: 'glm-test',
+            effort: null,
+            permissionMode: 'bypassPermissions',
+            workerSessionId: 'worker-1',
+            notifyMode: 'each',
+            state: 'waiting_approval',
+            stopConfirmed: false,
+            currentRunId: 'run-1',
+            lastHeadCommitSha: null,
+            summary: null,
+            error: null,
+            createdAt: new Date().toISOString(),
+            startedAt: new Date().toISOString(),
+            endedAt: null,
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+      }),
+    } as Response);
+    vi.mocked(api.executions.callbacks).mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        callbacks: [
+          {
+            callbackId: 'cb-1',
+            taskId: 't-1',
+            runId: 'run-1',
+            batchId: null,
+            coordinatorSessionId: 'coord-1',
+            payload: {},
+            status: 'needs_review',
+            attempts: 1,
+            lastError: 'restarted mid-send',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+      }),
+    } as Response);
+    vi.mocked(api.executions.cancel).mockResolvedValue({ ok: true, json: async () => ({}) } as Response);
+    vi.mocked(api.executions.retryCallback).mockResolvedValue({ ok: true, json: async () => ({}) } as Response);
+    vi.mocked(api.executions.dismissCallback).mockResolvedValue({ ok: true, json: async () => ({}) } as Response);
+
+    const onSelectSession = vi.fn();
+    render(<ExecutionTaskStrip coordinatorSessionId="coord-1" onSelectSession={onSelectSession} />);
+
+    expect(await screen.findByText('待审批')).toBeTruthy();
+    expect(screen.getByText('exec/r-1')).toBeTruthy();
+    expect(screen.getByText('回投状态待核对（服务曾于投递中重启）')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('exec/r-1'));
+    expect(onSelectSession).toHaveBeenCalledWith('worker-1');
+
+    fireEvent.click(screen.getByRole('button', { name: '停止' }));
+    await waitFor(() => expect(api.executions.cancel).toHaveBeenCalledWith('t-1', 'Cancelled from coordinator strip'));
+
+    fireEvent.click(screen.getByRole('button', { name: '重投' }));
+    await waitFor(() => expect(api.executions.retryCallback).toHaveBeenCalledWith('cb-1'));
+
+    fireEvent.click(screen.getByRole('button', { name: '忽略' }));
+    await waitFor(() => expect(api.executions.dismissCallback).toHaveBeenCalledWith('cb-1'));
+  });
+});

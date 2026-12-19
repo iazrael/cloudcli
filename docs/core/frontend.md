@@ -220,3 +220,10 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 聊天正文的图片地址识别共用 `isImageReference`，仅判断明确图片扩展名及可用的地址形式，不读取文件；本地权限仍由图片签名入口校验。
 
 聊天 Markdown 的本地文件、目录链接由聊天模块私有的 `usePathExists` 挂载时经 file-tree 批量存在性接口探测（转录已虚拟化，挂载行即贴近视口）；明确不存在或不可读的判定渲染为不可点的普通文字，其余保持可点。探测只缓存成功结果，失败结果不缓存，账号切换使缓存失效。
+
+## 多代理编排监管（`src/modules/executions/`）
+
+- API 与类型集中放在 `src/shared/api.ts`（`api.executions.*`）和 `src/shared/types.ts`（全部使用 `type`）；`execution_tasks_changed` 轻量信号已纳入 `shared/protocol/{chatEvents,frames,frameNarrowing}.ts`，在 `SessionTimelineStore` 与 `useProjectsState` 中作为非时间线信号转发为 `executionTasksChanged` 窗口事件。
+- `ExecutionTaskStrip` 挂载在总控会话输入框上方，显示活跃/中断/失败 worker（含 `waiting_approval` 高亮、点击跳转、停止按钮）以及崩溃重启后滞留的 `needs_review` 回调（`重投 / 忽略`）。
+- 侧栏 `buildProjectSessionTree` 除同引擎 `forkedFromSessionId` 外，还按 `orchestrationParentSessionId` 将跨引擎 worker 折叠挂在总控会话下。
+- 工作区 `executions` 标签页挂载 `ExecutionsPanel`（手动派发、客观 Git 摘要、合并/清理/停止）；设置页 `executions` 标签页挂载 `ExecutionSettingsTab`（总开关、`allowWorktreePostCreate`、默认权限与提权确认、轻重池并发上限、项目白名单）。

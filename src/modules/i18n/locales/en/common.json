@@ -59,6 +59,7 @@
     "tasks": "Tasks",
     "browser": "Browser",
     "scheduled": "Scheduled",
+    "executions": "Orchestration",
     "computer": "Computer",
     "views": "Workspace views"
   },

@@ -66,6 +66,7 @@ export type GatewayEventKind =
   | 'loading_progress'
   | 'queued_message_dispatched'
   | 'scheduled_messages_changed'
+  | 'execution_tasks_changed'
   | 'side_question'
   | 'protocol_error';
 

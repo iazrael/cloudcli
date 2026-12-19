@@ -35,6 +35,10 @@ function getTabTitle(activeTab: AppTab, t: (key: string) => string, pluginDispla
     return t('tabs.scheduled');
   }
 
+  if (activeTab === 'executions') {
+    return t('tabs.executions');
+  }
+
   return t('misc.projectFallback');
 }
 

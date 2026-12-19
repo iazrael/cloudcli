@@ -47,6 +47,7 @@ import { AsyncQuestionBar } from '@/modules/chat/composer/AsyncQuestionBar';
 import type { OpenAsyncQuestion } from '@/modules/chat/utils/asyncQuestions';
 import { ScheduleMessagePopover } from '@/modules/chat/composer/ScheduleMessagePopover';
 import { ScheduledMessageList } from '@/modules/chat/composer/ScheduledMessageList';
+import { ExecutionTaskStrip } from '@/modules/executions';
 import BackgroundTaskIndicator from '@/modules/chat/composer/BackgroundTaskIndicator';
 import BackgroundSendDialog from '@/modules/chat/composer/BackgroundSendDialog';
 import ComposerModelMenu from '@/modules/chat/composer/ComposerModelMenu';
@@ -675,6 +676,10 @@ function ChatComposer({
           isReplyInFlight={isReplyInFlight}
           onAbort={backgroundTasks.every((task) => task.taskId) ? onAbortBackgroundTasks : undefined}
         />
+      )}
+
+      {!isFullscreen && sessionId && (
+        <ExecutionTaskStrip coordinatorSessionId={sessionId} />
       )}
 
       {!isFullscreen && pendingSteers.map((steer) => (

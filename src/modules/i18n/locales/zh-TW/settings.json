@@ -116,6 +116,7 @@
     "computer": "電腦使用",
     "browser": "瀏覽器",
     "scheduled": "定時任務",
+    "executions": "多代理編排",
     "notifications": "通知",
     "plugins": "外掛",
     "diagnostics": "診斷",
