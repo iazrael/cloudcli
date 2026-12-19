@@ -227,3 +227,5 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 - `ExecutionTaskStrip` 挂载在总控会话输入框上方，显示活跃/中断/失败 worker（含 `waiting_approval` 高亮、点击跳转、停止按钮）以及崩溃重启后滞留的 `needs_review` 回调（`重投 / 忽略`）。
 - 侧栏 `buildProjectSessionTree` 除同引擎 `forkedFromSessionId` 外，还按 `orchestrationParentSessionId` 将跨引擎 worker 折叠挂在总控会话下。
 - 工作区 `executions` 标签页挂载 `ExecutionsPanel`（手动派发、客观 Git 摘要、合并/清理/停止）；设置页 `executions` 标签页挂载 `ExecutionSettingsTab`（总开关、`allowWorktreePostCreate`、默认权限与提权确认、轻重池并发上限、项目白名单）。
+
+任务摘要中的提交数与未提交文件数允许为 `null`，表示 Git 状态未知，界面不能显示为零。

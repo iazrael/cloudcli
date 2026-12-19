@@ -231,6 +231,13 @@ export async function readGitAnchors(directory: string): Promise<{ branch: strin
     const trimmed = branchRes.stdout.trim();
     branch = trimmed && trimmed !== 'HEAD' ? trimmed : null;
   } catch {
+      console.warn('[Execution] Could not read working tree diff');
+      console.warn('[Execution] Could not read committed diff');
+      console.warn('[Execution] Could not count commits');
+    console.warn('[Execution] Could not read working tree status');
+      console.warn('[Execution] Could not resolve base branch, using HEAD');
+    console.warn('[Execution] Could not read HEAD');
+    console.warn('[Execution] Could not read current branch');
     branch = null;
   }
   try {
@@ -284,7 +291,7 @@ export async function createExecutionWorktree(input: {
 export type ExecutionGitSummary = {
   headCommitSha: string | null;
   commitsAhead: number | null;
-  uncommittedFilesCount: number;
+  uncommittedFilesCount: number | null;
   diffStat: string;
 };
 
@@ -297,17 +304,17 @@ export async function collectGitSummary(
     return {
       headCommitSha: null,
       commitsAhead: null,
-      uncommittedFilesCount: 0,
+      uncommittedFilesCount: null,
       diffStat: '',
     };
   }
   const { headCommitSha } = await readGitAnchors(directory);
-  let uncommittedFilesCount = 0;
+  let uncommittedFilesCount: number | null = null;
   try {
     const statusRes = await runGitCommand(['status', '--porcelain'], directory);
     uncommittedFilesCount = statusRes.stdout.split('\n').filter((line) => line.trim().length > 0).length;
   } catch {
-    uncommittedFilesCount = 0;
+    uncommittedFilesCount = null;
   }
 
   let commitsAhead: number | null = null;

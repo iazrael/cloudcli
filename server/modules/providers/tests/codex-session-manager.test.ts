@@ -1175,6 +1175,7 @@ test('a tool-result borrow leaves a reporting process alive and returns busy', a
   try {
     await acquireCodexResidentSession(options);
     notify(server, 'turn/started', { threadId: THREAD_ID, turn: { id: 'report-busy' } });
+    await assert.rejects(acquireCodexResidentSession({ ...options, coordinatorGeneration: 2 }), { code: 'CODEX_SESSION_BUSY' });
     await assert.rejects(acquireCodexResidentSession({ ...options, lifetime: 'turn' }), { code: 'CODEX_SESSION_BUSY' });
     assert.equal(server.closed, false);
     assert.equal(server.calls.filter((call) => call.method === 'thread/start' || call.method === 'thread/resume').length, 1);

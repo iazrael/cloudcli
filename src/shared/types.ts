@@ -2084,7 +2084,7 @@ export type ExecutionTaskState =
 export type ExecutionTaskSummary = {
   headCommitSha: string | null;
   commitsAhead: number | null;
-  uncommittedFilesCount: number;
+  uncommittedFilesCount: number | null;
   diffStat: string;
   responseExcerpt: string;
 };

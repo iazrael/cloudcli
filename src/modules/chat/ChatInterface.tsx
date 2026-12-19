@@ -789,6 +789,7 @@ function ChatInterface({
           )}
 
           <ChatComposer
+          onNavigateToSession={onNavigateToSession}
           pendingPermissionRequests={pendingPermissionRequests}
           handlePermissionDecision={handlePermissionDecision}
           handleGrantToolPermission={handleGrantToolPermission}

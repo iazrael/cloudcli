@@ -230,8 +230,8 @@ export function ExecutionsPanel({ projectPath, onSelectSession }: ExecutionsPane
                     <div className="mt-2 space-y-1 rounded-lg bg-muted/40 p-2 font-mono text-[11px] text-muted-foreground">
                       <div>
                         HEAD: {task.summary.headCommitSha?.slice(0, 8) ?? '-'}
-                        {' · '}{t('execution.commits')} +{task.summary.commitsAhead ?? 0}
-                        {' · '}{t('execution.changes')} {task.summary.uncommittedFilesCount}
+                        {' · '}{t('execution.commits')} {task.summary.commitsAhead == null ? '—' : `+${task.summary.commitsAhead}`}
+                        {' · '}{t('execution.changes')} {task.summary.uncommittedFilesCount ?? '—'}
                       </div>
                       {task.summary.diffStat && (
                         <pre className="max-h-24 overflow-auto whitespace-pre-wrap">{task.summary.diffStat}</pre>

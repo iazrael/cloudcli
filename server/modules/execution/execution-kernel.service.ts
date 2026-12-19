@@ -96,7 +96,7 @@ export type TaskDispatchInput = {
 export type TaskSummary = {
   headCommitSha: string | null;
   commitsAhead: number | null;
-  uncommittedFilesCount: number;
+  uncommittedFilesCount: number | null;
   diffStat: string;
   responseExcerpt: string;
 };
@@ -229,7 +229,8 @@ function parseSummary(raw: string | null): TaskSummary | null {
   if (!raw) return null;
   try {
     return JSON.parse(raw) as TaskSummary;
-  } catch {
+  } catch (error) {
+    console.warn('[Execution] Invalid stored task summary', error instanceof Error ? error.name : 'unknown');
     return null;
   }
 }

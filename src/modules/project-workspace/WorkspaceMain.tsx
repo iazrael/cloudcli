@@ -261,6 +261,7 @@ function WorkspaceMain({
           {activeTab === 'executions' && (
             <div className="h-full overflow-hidden">
               <ExecutionsPanel
+                key={selectedProject.fullPath}
                 projectPath={selectedProject.fullPath}
                 onSelectSession={(targetSessionId) => onNavigateToSession(targetSessionId)}
               />

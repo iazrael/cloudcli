@@ -950,7 +950,8 @@ export async function acquireCodexResidentSession(
   const existing = residentSessions.get(options.appSessionId);
   if (existing && !existing.disposed && (existing.lifetime === 'turn'
     || (options.reserveForRound && (existing.reservedForRound || existing.round))
-    || (options.lifetime === 'turn' && hasResidentWork(existing)))) {
+    || ((options.lifetime === 'turn' || existing.coordinatorGeneration !== options.coordinatorGeneration)
+      && hasResidentWork(existing)))) {
     throw new AppError('The Codex conversation is busy; the tool result has not been submitted.', {
       code: 'CODEX_SESSION_BUSY', statusCode: 409,
     });

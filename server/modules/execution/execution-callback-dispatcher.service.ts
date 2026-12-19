@@ -36,7 +36,8 @@ function formatCallbackDigest(rows: ExecutionCallbackRow[]): string {
   const payloads = rows.map((row) => {
     try {
       return JSON.parse(row.payload_json) as Record<string, unknown>;
-    } catch {
+    } catch (error) {
+      console.warn('[Execution] Invalid stored callback payload', error instanceof Error ? error.name : 'unknown');
       return { raw: row.payload_json };
     }
   });

@@ -74,7 +74,8 @@ function normalizeProjectPath(value: string): string {
   if (existsSync(resolved)) {
     try {
       return realpathSync(resolved);
-    } catch {
+    } catch (error) {
+      console.warn('[Execution] Could not canonicalize configured project path', error instanceof Error ? error.name : 'unknown');
       return resolved;
     }
   }

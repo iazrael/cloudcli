@@ -318,3 +318,5 @@ MCP 客户端连接断开不关闭会话。运行记录与查询游标由 execut
 `contextCleared` 标记的分隔行（前端 MessageComponent 渲染为「上下文已清空」分隔条）。同步器在**项目准入之前**
 检查 superseded 并补记转录路径（`recordSupersededTranscriptPath`），所以先清空、后被索引的文件也能回读。
 `/clear` 内建命令与 composer 橡皮擦按钮都走同一条客户端链：确认 → 调 API → 清 token 计数 → 重载历史。
+
+总控任务条通过聊天页已有会话导航打开 Worker 审批。任务条和面板分别按会话和项目重新挂载，防止上一范围内尚未完成的操作刷新当前列表。

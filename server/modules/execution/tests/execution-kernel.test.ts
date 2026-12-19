@@ -27,6 +27,7 @@ import {
   updateExecutionSettings,
 } from '@/modules/execution/execution-settings.service.js';
 import {
+  collectGitSummary,
   spawnPostCreateProcessGroup,
   withRepoMergeLock,
 } from '@/modules/execution/execution-worktree.service.js';
@@ -664,6 +665,16 @@ test('cancel resolves continuation request ids and rejects stale runs', async ()
     const result = await kernel.cancelTask({ requestId: 'next' }, caller);
     assert.ok('taskId' in result && result.taskId === task.taskId);
     await waitUntil(() => Boolean(executionsDb.getTaskById(task.taskId)?.ended_at));
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('Git summary distinguishes missing information from a clean tree', async () => {
+  const env = setupTestEnv();
+  try {
+    assert.equal((await collectGitSummary(env.repoDir)).uncommittedFilesCount, 0);
+    assert.equal((await collectGitSummary(path.join(env.root, 'missing'))).uncommittedFilesCount, null);
   } finally {
     teardownTestEnv(env.root, env.repoDir);
   }

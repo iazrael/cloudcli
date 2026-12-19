@@ -32,7 +32,8 @@ function readExternalRoots(): string[] {
     return Array.isArray(parsed)
       ? parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
       : [];
-  } catch {
+  } catch (error) {
+    console.warn('[Execution] Invalid execution roots configuration', error instanceof Error ? error.name : 'unknown');
     return [];
   }
 }
@@ -108,7 +109,8 @@ export function createExecutionModule(overrides: {
               const catalog = await models.getProviderModels(entry.provider);
               optionValues = catalog.OPTIONS.map((model) => model.value);
               defaultModel = catalog.DEFAULT ?? optionValues[0] ?? null;
-            } catch {
+            } catch (error) {
+              console.warn('[Execution] Could not load provider model catalog', error instanceof Error ? error.name : 'unknown');
               optionValues = [];
               defaultModel = null;
             }

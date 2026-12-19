@@ -78,6 +78,7 @@ type ChatComposerProps = {
   ) => void;
   handleGrantToolPermission: (suggestion: { entry: string; toolName: string }) => { success: boolean };
   sessionId?: string | null;
+  onNavigateToSession?: (sessionId: string) => void;
   onDismissPermissionRequest?: (requestId: string) => void;
   onInsertIntoComposer?: (text: string) => void;
   activity: SessionActivity | null;
@@ -228,6 +229,7 @@ function ChatComposer({
   handlePermissionDecision,
   handleGrantToolPermission,
   sessionId = null,
+  onNavigateToSession,
   onDismissPermissionRequest,
   onInsertIntoComposer,
   activity,
@@ -679,7 +681,7 @@ function ChatComposer({
       )}
 
       {!isFullscreen && sessionId && (
-        <ExecutionTaskStrip coordinatorSessionId={sessionId} />
+        <ExecutionTaskStrip key={sessionId} coordinatorSessionId={sessionId} onSelectSession={onNavigateToSession} />
       )}
 
       {!isFullscreen && pendingSteers.map((steer) => (
