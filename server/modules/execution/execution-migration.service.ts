@@ -129,8 +129,32 @@ export function migrateLegacyExecutionStore(input: {
       latest.stopConfirmed = false;
       latest.error = '旧执行记录无法确定最新轮次，请核对引擎现场';
     }
-    for (const record of group) {
+    // Import the latest attempt first: it alone projects onto the task, so a
+    // partially completed earlier migration (its run rows already present and
+    // skipped below) can never let an older confirmed record overwrite the
+    // task back into a continue-able terminal state.
+    const ordered = [...group].sort((a, b) => (a === latest ? 1 : b === latest ? -1 : 0));
+    for (const record of ordered) {
       if (executionsDb.getRunById(record.runId)) {
+        // Repair a partial migration whose task projection regressed to an
+        // older run while its latest run row was already imported.
+        if (record === latest) {
+          const regressed = executionsDb.getTaskByWorkerSessionId(record.sessionId);
+          if (regressed && regressed.current_run_id !== record.runId) {
+            const state: ExecutionTaskState = record.stopConfirmed ? record.state : 'interrupted';
+            const errorText = record.stopConfirmed
+              ? (record.error ?? null)
+              : (record.error ?? '执行服务重启，无法确认原执行已停止；请核对引擎现场');
+            executionsDb.updateTask(regressed.task_id, {
+              state,
+              stop_confirmed: record.stopConfirmed ? 1 : 0,
+              current_run_id: record.runId,
+              error: errorText,
+              ended_at: record.endedAt ?? null,
+              summary_json: JSON.stringify({ responseExcerpt: record.response.slice(-8192) }),
+            });
+          }
+        }
         continue;
       }
       const eventsPath = path.join(directory, record.runId, 'events.jsonl');
@@ -159,14 +183,19 @@ export function migrateLegacyExecutionStore(input: {
           started_at: record.startedAt,
           ended_at: record.endedAt ?? null,
         });
-        executionsDb.updateTask(existingTask.task_id, {
-          state,
-          stop_confirmed: record.stopConfirmed ? 1 : 0,
-          current_run_id: record.runId,
-          error: errorText,
-          ended_at: record.endedAt ?? null,
-          summary_json: JSON.stringify({ responseExcerpt: record.response.slice(-8192) }),
-        });
+        // Only the group's latest attempt may project onto the task; an
+        // older confirmed record must never flip it back to a continue-able
+        // terminal state.
+        if (record === latest) {
+          executionsDb.updateTask(existingTask.task_id, {
+            state,
+            stop_confirmed: record.stopConfirmed ? 1 : 0,
+            current_run_id: record.runId,
+            error: errorText,
+            ended_at: record.endedAt ?? null,
+            summary_json: JSON.stringify({ responseExcerpt: record.response.slice(-8192) }),
+          });
+        }
       } else {
         const taskId = record.runId;
         executionsDb.createTaskWithRun({

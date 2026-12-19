@@ -43,6 +43,12 @@ export async function withRepoMergeLock<T>(repositoryRoot: string, fn: () => Pro
 export type WorktreePostCreateHandle = {
   done: Promise<{ ok: boolean; stopped: boolean; skipped?: boolean; error?: string; outputTail?: string }>;
   cancel(): Promise<{ stopped: boolean }>;
+  /**
+   * Fresh termination attempt: `cancel()` memoizes its first verdict, so a
+   * later caller (post-hoc stop confirmation) must re-check the group and
+   * kill it again instead of replaying a stale `stopped: false`.
+   */
+  terminate(): Promise<{ stopped: boolean }>;
 };
 
 /** Reads optional `postCreate` commands from `nexus.config.json` or `.cloudcli/worktree.json`. */
@@ -219,7 +225,7 @@ export function spawnPostCreateProcessGroup(
     });
   });
 
-  return { done, cancel };
+  return { done, cancel, terminate: () => terminateGroup() };
 }
 
 /** Reads the current branch name (null on detached HEAD) and HEAD commit SHA. */

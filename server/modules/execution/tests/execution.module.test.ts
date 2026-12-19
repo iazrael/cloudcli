@@ -290,3 +290,42 @@ test('a rejected stop keeps the slot until the real engine result arrives', asyn
   assert.equal(processing, true);
   assert.equal(execution.legacyGet({ runId: run.runId }, caller).state, 'succeeded');
 });
+
+test('concurrent cancels keep the stop deadline armed while an abort is in flight', async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  let abortCalls = 0;
+  const execution = service(async () => {
+    // The engine accepts the stop but hangs mid-wind-down: neither terminal
+    // frame nor error ever arrives, so only the stop deadline can end the run.
+    await pending;
+    return { success: true };
+  }, {
+    abort: async () => {
+      abortCalls += 1;
+      if (abortCalls === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return true;
+      }
+      return false;
+    },
+  });
+  const run = await execution.legacyStart(request('zcode', 'concurrent-cancel'), caller);
+  // The second cancel is refused while the first is still in flight; that
+  // refusal must not clear the armed deadline of the first one.
+  await Promise.all([
+    execution.cancelTask({ runId: run.runId }, caller),
+    execution.cancelTask({ runId: run.runId }, caller),
+  ]);
+  const deadline = Date.now() + 9000;
+  let state = 'running';
+  while (Date.now() < deadline) {
+    state = execution.legacyGet({ runId: run.runId }, caller).state;
+    if (state !== 'running' && state !== 'queued') break;
+    await tick();
+  }
+  finish();
+  assert.equal(state, 'interrupted');
+  assert.equal(execution.legacyGet({ runId: run.runId }, caller).stopConfirmed, false);
+  assert.equal((await execution.getCapabilities('zcode'))[0].active, 0);
+});

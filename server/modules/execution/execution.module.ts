@@ -159,6 +159,7 @@ export function createExecutionModule(overrides: {
         let runtimeSettled = false;
         let stopDeadline: number | undefined;
         let cancelAccepted = false;
+        let abortsInFlight = 0;
         let closed = false;
         let identityMismatch = false;
         let error: string | undefined;
@@ -320,10 +321,15 @@ export function createExecutionModule(overrides: {
           cancel: async () => {
             if (closed) return false;
             stopDeadline ??= Date.now() + STOP_CONFIRMATION_MS;
-            const request = runtime.abort(input.provider, input.workerSessionId).then((accepted) => {
+            abortsInFlight += 1;
+            const request = runtime.abort(input.provider, input.workerSessionId).finally(() => {
+              abortsInFlight -= 1;
+            }).then((accepted) => {
               cancelAccepted ||= accepted;
-              // A refused stop leaves the engine executing normally.
-              if (!cancelAccepted) stopDeadline = undefined;
+              // A refused stop leaves the engine executing normally — but only
+              // once every in-flight abort has answered: a concurrent cancel's
+              // refusal must not clear the deadline an accepted abort depends on.
+              if (!cancelAccepted && abortsInFlight === 0) stopDeadline = undefined;
               return accepted;
             });
             return Promise.race([request, done.then(() => cancelAccepted)]);

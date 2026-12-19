@@ -347,6 +347,13 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
 
   const taskLocks = new Map<string, Promise<void>>();
   const activeExecutions = new Map<string, ActiveExecution>();
+  /**
+   * postCreate handles whose process-group exit was never confirmed. The
+   * group may outlive the active entry, so a post-hoc stop confirmation must
+   * kill it (and only settle the task once confirmed dead) before merge or
+   * cleanup can touch the worktree.
+   */
+  const unconfirmedPostCreates = new Map<string, WorktreePostCreateHandle>();
   const manualCancels = new Map<string, () => Promise<boolean>>();
   let recoveryBlocked = false;
   let initialized = false;
@@ -696,6 +703,14 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
             active.postCreateHandle = handle;
             const postResult = await handle.done;
             active.postCreateHandle = null;
+            // An unconfirmed exit may leave the group alive past the active
+            // entry; remember the handle so post-hoc confirmation kills it
+            // before the task can ever be settled or cleaned up.
+            if (postResult.stopped) {
+              unconfirmedPostCreates.delete(taskId);
+            } else {
+              unconfirmedPostCreates.set(taskId, handle);
+            }
             if (!postResult.stopped) {
               // Cannot confirm process-group exit: keep worktree intact for manual inspection.
               await finalize({
@@ -1396,7 +1411,18 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     // continue, cleanup, or cancel of its own). Once the runtime is actually
     // idle, an explicit cancel closes the record out instead of leaving a
     // permanent brick; the worktree itself is untouched and merge/cleanup
-    // still re-check live session work before acting.
+    // still re-check live session work before acting. A postCreate group
+    // whose exit was never confirmed is killed first — settling (and then
+    // cleaning up) while its children run would delete a live worktree.
+    const pendingPostCreate = unconfirmedPostCreates.get(task.task_id);
+    if (pendingPostCreate) {
+      const killed = await pendingPostCreate.terminate();
+      if (!killed.stopped) {
+        const latest = executionsDb.getTaskById(task.task_id) ?? task;
+        return toTaskView(latest);
+      }
+      unconfirmedPostCreates.delete(task.task_id);
+    }
     if (task.state === 'interrupted' && task.stop_confirmed !== 1
       && !activeExecutions.has(task.task_id)
       && (!task.worker_session_id || !dependencies.isSessionBusy(task.worker_session_id))) {
@@ -1432,6 +1458,9 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       if (active.postCreateHandle) {
         const result = await active.postCreateHandle.cancel();
         if (!result.stopped) {
+          // The group may still be alive: register the handle so a later
+          // post-hoc cancel terminates it before any cleanup can run.
+          unconfirmedPostCreates.set(task.task_id, active.postCreateHandle);
           const updated = executionsDb.updateTask(task.task_id, {
             state: 'interrupted',
             stop_confirmed: 0,

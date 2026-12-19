@@ -348,6 +348,102 @@ test('acceptance #6: postCreate process-group cancellation confirms child exit',
   }
 });
 
+test('recovery cancel kills surviving postCreate children before settling', async () => {
+  const env = setupTestEnv();
+  try {
+    // postCreate exits 0 but leaves a same-group grandchild alive: the run
+    // settles interrupted|0 with the process still running, and the recovery
+    // cancel must terminate it before the worktree becomes cleanable.
+    const cloudcliDir = path.join(env.repoDir, '.cloudcli');
+    mkdirSync(cloudcliDir, { recursive: true });
+    const survivor = `sleep 30.${Date.now() % 1_000_000}`;
+    // Redirect the survivor's stdio: `close` only fires once every pipe
+    // holder exits, so an inheriting child would stall the whole flow.
+    writeFileSync(path.join(cloudcliDir, 'worktree.json'), JSON.stringify({ postCreate: [`${survivor} >/dev/null 2>&1 & exit 0`] }));
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId);
+    const caller: ExecutionCaller = {
+      principalKey: 'session:coord-pc', callerType: 'session', userId: env.userId,
+      coordinatorSessionId: 'coord-pc', coordinatorPermissionMode: 'bypassPermissions',
+      projectPath: env.repoDir, depth: 0,
+    };
+    const task = await kernel.dispatchTask({
+      requestId: 'pc-survivor', provider: 'zcode', prompt: 'x', workspaceMode: 'worktree', notifyMode: 'none',
+    }, caller);
+    await waitUntil(() => {
+      const row = executionsDb.getTaskById(task.taskId);
+      return row?.state === 'interrupted' && row.stop_confirmed === 0;
+    });
+    const survivorAlive = () => {
+      try { execFileSync('pgrep', ['-f', survivor]); return true; } catch { return false; }
+    };
+    assert.ok(survivorAlive(), 'the postCreate grandchild must be alive before recovery');
+    await assert.rejects(
+      () => kernel.cleanupTask({ taskId: task.taskId }, caller),
+      (err: unknown) => err instanceof AppError && err.statusCode === 409,
+    );
+
+    const settled = await kernel.cancelTask({ taskId: task.taskId, reason: 'post-hoc confirm' }, caller);
+    assert.equal(settled.state, 'cancelled');
+    assert.equal(settled.stopConfirmed, true);
+    await waitUntil(() => !survivorAlive(), 8000);
+    await kernel.cleanupTask({ taskId: task.taskId }, caller);
+    assert.ok(executionsDb.getTaskById(task.taskId)?.worktree_cleaned_at);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('legacy migration retry never regresses a task to an older confirmed run', async () => {
+  const env = setupTestEnv();
+  try {
+    const externalToken = 'ext-test-token-0123456789abcdef0123456789abcdef';
+    const principalKey = buildExternalPrincipalKey(externalToken);
+    const writeRecord = (runId: string, record: Record<string, unknown>) => {
+      mkdirSync(path.join(env.execDir, runId), { recursive: true });
+      writeFileSync(path.join(env.execDir, runId, 'state.json'), JSON.stringify(record));
+    };
+    writeRecord('run-old-1', {
+      version: 1, runId: 'run-old-1', sessionId: 'sess-partial', requestId: 'req-old', fingerprint: 'fp-old',
+      provider: 'codex', model: 'gpt-test', cwd: env.repoDir, state: 'succeeded', stopConfirmed: true,
+      response: 'old', startedAt: new Date(1000).toISOString(), endedAt: new Date(2000).toISOString(),
+    });
+    writeRecord('run-new-2', {
+      version: 1, runId: 'run-new-2', sessionId: 'sess-partial', requestId: 'req-new', fingerprint: 'fp-new',
+      provider: 'codex', model: 'gpt-test', cwd: env.repoDir, state: 'running', stopConfirmed: false,
+      response: 'new', startedAt: new Date(60_000).toISOString(),
+    });
+    // A partial first migration landed only the latest (unconfirmed) run.
+    executionsDb.createTaskWithRun({
+      task: {
+        task_id: 'task-partial', principal_key: principalKey, request_id: 'req-new', request_fingerprint: 'fp-new',
+        user_id: env.userId, caller_type: 'external', coordinator_session_id: null, parent_task_id: null,
+        batch_id: null, depth: 0, project_path: env.repoDir, workspace_mode: 'inplace', cwd: env.repoDir,
+        worktree_path: null, worktree_branch: null, base_branch: null, base_commit_sha: null,
+        worktree_created: 0, worktree_cleaned_at: null, provider: 'codex', model: 'gpt-test', effort: null,
+        permission_mode: 'default', worker_session_id: 'sess-partial', notify_mode: 'none', timeout_sec: null,
+        state: 'interrupted', stop_confirmed: 0, current_run_id: 'run-new-2', last_head_commit_sha: null,
+        summary_json: '{}', error: '执行服务重启，无法确认原执行已停止；请核对引擎现场',
+        started_at: new Date(60_000).toISOString(), ended_at: null,
+      },
+      run: {
+        run_id: 'run-new-2', task_id: 'task-partial', principal_key: principalKey, request_id: 'req-new',
+        request_fingerprint: 'fp-new', trigger: 'dispatch', attempt_no: 1, prompt: '', state: 'interrupted',
+        stop_confirmed: 0, response_preview: 'new', events_path: path.join(env.execDir, 'run-new-2', 'events.jsonl'),
+        error: null, started_at: new Date(60_000).toISOString(), ended_at: null,
+      },
+    });
+
+    migrateLegacyExecutionStore({ directory: env.execDir, externalPrincipalKey: principalKey, defaultUserId: env.userId });
+
+    const task = executionsDb.getTaskByWorkerSessionId('sess-partial')!;
+    assert.equal(task.state, 'interrupted', 'the newest unconfirmed run must own the task');
+    assert.equal(task.stop_confirmed, 0);
+    assert.equal(task.current_run_id, 'run-new-2');
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
 test('acceptance #7: batch notifyMode waits for explicit seal or expectedCount and emits once', async () => {
   const env = setupTestEnv();
   try {
