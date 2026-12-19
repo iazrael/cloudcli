@@ -77,12 +77,19 @@ test('every registered provider shares dispatch, model, permission and original-
     writer.send({ kind: 'complete', exitCode: 0 });
     return { success: true };
   });
+  // Git summary collection may still be running when the provider finishes.
+  const waitForSettlement = async (runId: string) => {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && execution.legacyGet({ runId }, caller).state === 'running') {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  };
   for (const provider of providers) {
     const first = await execution.legacyStart(request(provider, `${provider}-first`), caller);
-    await tick();
+    await waitForSettlement(first.runId);
     assert.equal(execution.legacyGet({ runId: first.runId }, caller).state, 'succeeded');
     const next = await execution.legacyContinue({ ...request(provider, `${provider}-next`), sessionId: first.sessionId }, caller);
-    await tick();
+    await waitForSettlement(next.runId);
     assert.equal(next.sessionId, first.sessionId);
     assert.equal(execution.legacyGet({ runId: next.runId }, caller).stopConfirmed, true);
   }
