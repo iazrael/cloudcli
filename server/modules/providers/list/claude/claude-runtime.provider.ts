@@ -40,6 +40,7 @@ import {
   notifyUserIfEnabled
 } from '@/modules/notifications/index.js';
 import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
+import { resolveCoordinatorMcp } from '@/modules/providers/services/coordinator-mcp.service.js';
 import { resolveModelContextWindow } from '@/modules/providers/services/model-context-window.service.js';
 import { isOpenCodeGateway } from '@/modules/providers/list/claude/claude-gateway.js';
 import {
@@ -288,6 +289,8 @@ type ClaudeRunOptions = {
   skipHeldProcess?: boolean;
   /** The caller drives this session's later turns through this runtime (the chat gateway). */
   residentBetweenTurns?: boolean;
+  /** Canonical project path owning this session (may differ from worktree `cwd`). */
+  projectPath?: string;
   /** Refuse to start a replacement native session when strict resume cannot bind to the prior one. */
   strictResume?: boolean;
   /** Suppress routine stopped/failed notifications while keeping permission requests active. */
@@ -1445,8 +1448,22 @@ async function prepareTurnInputs(
   });
 
   const mcpServers = await loadMcpConfig(options.cwd);
-  if (mcpServers) {
-    sdkOptions.mcpServers = mcpServers;
+  const coordMcp = resolveCoordinatorMcp({
+    sessionId: options.sessionId,
+    userId: undefined,
+    projectPath: options.projectPath ?? options.cwd,
+  });
+  if (mcpServers || coordMcp) {
+    sdkOptions.mcpServers = {
+      ...(mcpServers ?? {}),
+      ...(coordMcp ? {
+        [coordMcp.name]: {
+          type: 'http' as const,
+          url: coordMcp.url,
+          headers: { Authorization: `Bearer ${coordMcp.bearerToken}` },
+        },
+      } : {}),
+    };
   }
 
   // Every turn uses streaming input so stdin stays open past the turn's

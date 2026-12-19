@@ -54,6 +54,8 @@ import {
   createTaskStatusMessage,
 } from '@/modules/providers/shared/background-work/task-status.js';
 
+import { resolveCoordinatorMcp } from '@/modules/providers/services/coordinator-mcp.service.js';
+import { ZCodeMcpProvider } from './zcode-mcp.provider.js';
 import { zcodeBackgroundWork } from './zcode-background-work.js';
 import { SESSION_LOST_METHOD } from './zcode-codec.js';
 import { listZCodeEngineTurns, observeZCodeEngineTurn } from './zcode-engine-turns.js';
@@ -1078,8 +1080,15 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
       throw new Error('原会话缺少引擎映射，拒绝创建替代会话');
     }
 
+    const mcpWorkspacePath = readOptionalString(options.projectPath)
+      ?? readOptionalString(options.workspacePath)
+      ?? readOptionalString(options.cwd);
+    const mcpServers = mcpWorkspacePath
+      ? await this.buildSessionMcpServers(appSessionId, mcpWorkspacePath, options, writer)
+      : undefined;
+
     if (existingSessionId) {
-      const resumed = await this.tryResumeSession(existingSessionId);
+      const resumed = await this.tryResumeSession(existingSessionId, mcpServers);
       if (resumed) {
         console.debug(`[ZCodeRuntime] Resumed existing session: ${existingSessionId}`);
         await this.repairSessionModelSelection(existingSessionId, resumed, options, context);
@@ -1146,6 +1155,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
             ? { model: createModelSelection.modelSelection }
             : {}),
           ...(createThoughtLevel ? { thoughtLevel: createThoughtLevel } : {}),
+          ...(mcpServers ? { mcpServers } : {}),
         }
       );
 
@@ -1193,9 +1203,70 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
    * transport errors) must propagate so the run surfaces the real cause
    * instead of silently forking a fresh session on every send.
    */
-  private async tryResumeSession(sessionId: string): Promise<AnyRecord | null> {
+  private async buildSessionMcpServers(
+    appSessionId: string | null,
+    workspacePath: string,
+    options: AnyRecord,
+    writer: ProviderRuntimeWriter,
+  ): Promise<AnyRecord[] | undefined> {
+    const coordMcp = resolveCoordinatorMcp({
+      sessionId: appSessionId,
+      userId: writer.userId,
+      projectPath: readOptionalString(options.projectPath) ?? workspacePath,
+    });
+    if (!coordMcp) {
+      return undefined;
+    }
+    // ZCode treats `params.mcpServers` as a full replacement list, so preserve
+    // any existing user/project servers before appending the session-scoped one.
+    const merged: AnyRecord[] = [];
+    const seen = new Set<string>();
     try {
-      const response = await protocolClient.sendRequest<AnyRecord>('session/resume', { sessionId });
+      const mcpProvider = new ZCodeMcpProvider();
+      const existingByScope = await mcpProvider.listServers({ workspacePath });
+      const existing = Object.values(existingByScope).flat();
+      for (const server of existing) {
+        if (server.name === coordMcp.name || seen.has(server.name)) continue;
+        seen.add(server.name);
+        if (server.transport === 'stdio' && server.command) {
+          merged.push({
+            name: server.name,
+            scope: server.scope === 'project' ? 'workspace' : 'user',
+            command: server.command,
+            ...(server.cwd ? { cwd: server.cwd } : {}),
+            args: server.args ?? [],
+            env: Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value })),
+          });
+        } else if (server.transport === 'http' && server.url) {
+          merged.push({
+            name: server.name,
+            scope: server.scope === 'project' ? 'workspace' : 'user',
+            type: 'http',
+            url: server.url,
+            headers: Object.entries(server.headers ?? {}).map(([name, value]) => ({ name, value })),
+          });
+        }
+      }
+    } catch (error) {
+      console.warn('[ZCodeRuntime] Failed to read existing MCP servers before coordinator injection:', error);
+    }
+    merged.push({
+      name: coordMcp.name,
+      type: 'http',
+      url: coordMcp.url,
+      headers: [{ name: 'Authorization', value: `Bearer ${coordMcp.bearerToken}` }],
+      isolation: 'session',
+      alwaysLoad: true,
+    });
+    return merged;
+  }
+
+  private async tryResumeSession(sessionId: string, mcpServers?: AnyRecord[]): Promise<AnyRecord | null> {
+    try {
+      const response = await protocolClient.sendRequest<AnyRecord>('session/resume', {
+        sessionId,
+        ...(mcpServers ? { mcpServers } : {}),
+      });
       return response ?? {};
     } catch (error) {
       const code = (error as AnyRecord | undefined)?.code;

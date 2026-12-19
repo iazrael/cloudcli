@@ -53,6 +53,7 @@ import {
   sanitizeLeafDirectoryName,
 } from '@/shared/utils.js';
 
+import { resolveCoordinatorMcp } from '@/modules/providers/services/coordinator-mcp.service.js';
 import { getAntigravityAcpDataRoot, getAntigravityDataRoot, getAntigravityTranscriptCandidates } from './antigravity-data-root.js';
 import { createApprovalNoteTracker } from './antigravity-approval-notes.js';
 import { listAntigravityApprovalNoteStatuses } from './antigravity-approval-note-history.js';
@@ -1642,10 +1643,23 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
     };
 
     try {
+      const coordMcp = resolveCoordinatorMcp({
+        sessionId: sessionId ?? null,
+        userId: writer.userId,
+        projectPath: options.projectPath ?? cwd,
+      });
       const handle = await manager.acquire(sessionKey, {
         cwd,
         resumeProviderSessionId: providerSessionId,
         skipPermissions: permissionMode === 'bypassPermissions',
+        ...(coordMcp ? {
+          mcpServers: [{
+            name: coordMcp.name,
+            type: 'http' as const,
+            url: coordMcp.url,
+            headers: [{ name: 'Authorization', value: `Bearer ${coordMcp.bearerToken}` }],
+          }],
+        } : {}),
       });
       release = () => manager.release(sessionKey, handle, { residentBetweenTurns });
       capturedSessionId = handle.sessionId;

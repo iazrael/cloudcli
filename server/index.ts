@@ -17,6 +17,7 @@ import {
     providerRuntimeService,
     sessionsAutoArchiveService,
     sessionsStorageCleanupService,
+    setCoordinatorMcpResolver,
     setSessionWorktreeHomeResolver,
     closeClaudeResidentSessions,
     closeCodexResidentSessions,
@@ -47,7 +48,12 @@ import {
 import { commandsRoutes } from './modules/commands/index.js';
 import { settingsRoutes } from './modules/settings/index.js';
 import { createAppBrandingService, createSystemModule, keepAwakeService } from './modules/system/index.js';
-import { createExecutionModule } from './modules/execution/index.js';
+import {
+    createExecutionModule,
+    getExecutionSettings,
+    isProjectAllowedForOrchestration,
+    issueCoordinatorToken,
+} from './modules/execution/index.js';
 import { createAgentModule } from './modules/agent/index.js';
 import projectModuleRoutes from './modules/projects/projects.routes.js';
 import notificationRoutes from './modules/notifications/notifications.routes.js';
@@ -83,7 +89,7 @@ import {
     browserUseRoutes,
     browserUseService,
 } from './modules/browser-use/index.js';
-import { initializeDatabase, sessionsDb } from './modules/database/index.js';
+import { executionsDb, initializeDatabase, sessionsDb } from './modules/database/index.js';
 import { configureWebPush } from './modules/notifications/index.js';
 import {
     createTaskBridgeCredential,
@@ -102,6 +108,35 @@ import {
 // itself lives in the Worktrees module and is injected here because a static
 // import from the placement module would close a module-initialization cycle.
 setSessionWorktreeHomeResolver(resolveWorktreeHome);
+
+// Inject ephemeral, model-invisible per-session execution MCP credentials into
+// coordinator-capable runtimes. Worker sessions never receive this injection.
+setCoordinatorMcpResolver(({ sessionId, userId, projectPath }) => {
+    if (!sessionId || !projectPath) return null;
+    const settings = getExecutionSettings();
+    if (!settings.enabled || !isProjectAllowedForOrchestration(projectPath, settings)) {
+        return null;
+    }
+    if (executionsDb.getTaskByWorkerSessionId(sessionId)) {
+        return null;
+    }
+    const parsedUserId = userId !== null && userId !== undefined && Number.isFinite(Number(userId))
+        ? Number(userId)
+        : null;
+    const issued = issueCoordinatorToken({
+        userId: parsedUserId,
+        coordinatorSessionId: sessionId,
+        projectPath,
+        depth: 0,
+    });
+    if (!issued) return null;
+    const port = process.env.SERVER_PORT || process.env.PORT || '3001';
+    return {
+        name: 'cloudcli-execution',
+        url: `http://127.0.0.1:${port}/mcp/execution`,
+        bearerToken: issued.token,
+    };
+});
 
 const __dirname = getModuleDirectory(import.meta.url);
 // The server source runs from /server, while the compiled output runs from /dist-server/server.

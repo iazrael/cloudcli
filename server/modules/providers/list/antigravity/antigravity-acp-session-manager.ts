@@ -136,6 +136,13 @@ type AcpAcquireOptions = {
   resumeProviderSessionId?: string | null;
   /** Spawns with `--dangerously-skip-permissions` (bypass modes). */
   skipPermissions?: boolean;
+  /** Optional per-session transport-level HTTP MCP servers (model-invisible). */
+  mcpServers?: Array<{
+    name: string;
+    type: 'http';
+    url: string;
+    headers: Array<{ name: string; value: string }>;
+  }>;
 };
 
 type AcpManagerEvents = {
@@ -249,7 +256,7 @@ export class AntigravityAcpSessionManager {
         protocolVersion: 1,
         clientCapabilities: { fs: { readTextFile: true, writeTextFile: true } },
       });
-      const workspace = { cwd: options.cwd, mcpServers: [] };
+      const workspace = { cwd: options.cwd, mcpServers: options.mcpServers ?? [] };
       const payload = readObjectRecord(resumeId
         ? await client.request('session/load', { ...workspace, sessionId: resumeId })
         : await client.request('session/new', workspace));

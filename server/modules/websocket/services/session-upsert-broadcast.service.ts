@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-import { projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { executionsDb, hasConnection, projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { generateDisplayName } from '@/modules/projects/index.js';
 import { connectedClients, WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
 import type { ScheduledJobsChangedEvent, SessionRemovedEvent, SessionUpsertedEvent } from '@/shared/types.js';
@@ -56,6 +56,9 @@ async function buildSessionUpsertedEvent(
       isPinned: Boolean(row.isPinned),
       forkedFromSessionId: row.forked_from_session_id ?? null,
       forkAncestors: row.forked_from_session_id ? sessionsDb.getForkAncestors(row.session_id) : [],
+      orchestrationParentSessionId: hasConnection()
+        ? (executionsDb.getTaskByWorkerSessionId(row.session_id)?.coordinator_session_id ?? null)
+        : null,
     },
     project: project
       ? {

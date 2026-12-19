@@ -73,6 +73,7 @@ import {
 import { createBackgroundTasksStatusMessage, createTaskStatusMessage } from '@/modules/providers/shared/background-work/task-status.js';
 import { codexSessionTitleService } from '@/modules/providers/services/codex-session-title.service.js';
 import { buildCodexUsageSnapshot } from '@/modules/providers/services/codex-usage.js';
+import { resolveCoordinatorMcp } from '@/modules/providers/services/coordinator-mcp.service.js';
 import { notifyRunFailed, notifyRunStopped } from '@/modules/notifications/index.js';
 import {
   appendFilesInputTag,
@@ -941,9 +942,26 @@ async function queryCodex(
   const taskRunToken = typeof taskExecutionContext?.token === 'string'
     ? taskExecutionContext.token
     : '';
+  const EXECUTION_SESSION_TOKEN_ENV = 'CLOUDCLI_EXECUTION_SESSION_TOKEN';
+  const coordMcp = resolveCoordinatorMcp({
+    sessionId: appSessionId,
+    userId: normalizedUserId,
+    projectPath: projectPath ?? workingDirectory,
+  });
+  const coordMcpConfig: Record<string, unknown> = coordMcp ? {
+    [`mcp_servers.${coordMcp.name}.url`]: coordMcp.url,
+    [`mcp_servers.${coordMcp.name}.bearer_token_env_var`]: EXECUTION_SESSION_TOKEN_ENV,
+  } : {};
+  const coordMcpEnv: NodeJS.ProcessEnv = coordMcp ? {
+    [EXECUTION_SESSION_TOKEN_ENV]: coordMcp.bearerToken,
+  } : {};
+
   const taskMcpOptions = taskRunToken
     ? getTaskMcpRuntimeOptions({ token: taskRunToken })
     : null;
+  const effectiveShortMcpEnv = (taskMcpOptions || coordMcp)
+    ? { ...(taskMcpOptions?.env ?? {}), ...coordMcpEnv }
+    : undefined;
   /**
    * The task MCP options of a resident process.
    *
@@ -956,8 +974,8 @@ async function queryCodex(
   const createResidentTaskMcpOptions = (generation: number) => {
     if (!normalizedUserId) {
       console.warn('[Codex] The conversation has no trusted user; the task tools are not available.');
-      residentTaskMcpOptions = null;
-      return null;
+      residentTaskMcpOptions = coordMcp ? { config: coordMcpConfig, env: coordMcpEnv } : null;
+      return coordMcp ? { env: coordMcpEnv, credentialToken: undefined } : null;
     }
     const bridge = context.createBridgeCredential?.({
       userId: normalizedUserId,
@@ -967,10 +985,14 @@ async function queryCodex(
     if (!bridge) {
       // Without a bridge credential the process gets no task tools at all:
       // a per-round capability would outlive the round it belongs to.
-      residentTaskMcpOptions = null;
-      return null;
+      residentTaskMcpOptions = coordMcp ? { config: coordMcpConfig, env: coordMcpEnv } : null;
+      return coordMcp ? { env: coordMcpEnv, credentialToken: undefined } : null;
     }
-    residentTaskMcpOptions = getTaskMcpRuntimeOptions({ bridgeToken: bridge.token });
+    const taskOpts = getTaskMcpRuntimeOptions({ bridgeToken: bridge.token });
+    residentTaskMcpOptions = {
+      config: { ...taskOpts.config, ...coordMcpConfig },
+      env: { ...taskOpts.env, ...coordMcpEnv },
+    };
     return { env: residentTaskMcpOptions.env, credentialToken: bridge.token };
   };
 
@@ -1740,9 +1762,9 @@ async function queryCodex(
         onExit: handleProcessExit,
         onRequest: handleRoundRequest,
         onNotification: handleRoundEvent,
-      }, taskMcpOptions ? { env: taskMcpOptions.env } : undefined);
+      }, effectiveShortMcpEnv ? { env: effectiveShortMcpEnv } : undefined);
 
-      const effectiveShellExcludes = taskMcpOptions
+      const effectiveShellExcludes = (taskMcpOptions || coordMcp)
         ? await readEffectiveShellEnvironmentExcludes(connection, workingDirectory)
         : [];
 
@@ -1754,11 +1776,12 @@ async function queryCodex(
         config: {
           'features.defer_mailbox_preemption': true,
           ...(taskMcpOptions?.config ?? {}),
-          ...(taskMcpOptions ? {
+          ...coordMcpConfig,
+          ...((taskMcpOptions || coordMcp) ? {
             'shell_environment_policy.exclude': [...new Set([
               ...effectiveShellExcludes,
-              TASK_API_KEY_ENV,
-              TASK_RUN_CONTEXT_ENV,
+              ...(taskMcpOptions ? [TASK_API_KEY_ENV, TASK_RUN_CONTEXT_ENV] : []),
+              ...(coordMcp ? [EXECUTION_SESSION_TOKEN_ENV] : []),
             ])],
           } : {}),
         },

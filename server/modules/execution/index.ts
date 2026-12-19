@@ -14,4 +14,6 @@ export {
   updateExecutionSettings,
 } from './execution-settings.service.js';
 export type { ExecutionSettings, WorkerPermissionMode } from './execution-settings.service.js';
+export { createExecutionCallbackDispatcher } from './execution-callback-dispatcher.service.js';
+export { createExecutionKernel } from './execution-kernel.service.js';
 export type { ExecutionCaller, ManualChatLease, TaskSummary, TaskView } from './execution-kernel.service.js';

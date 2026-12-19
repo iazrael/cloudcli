@@ -403,6 +403,8 @@ export type SessionUpsertedEvent = {
     forkedFromSessionId?: string | null;
     /** Active ancestors outside the current page, for the Projects tree only. */
     forkAncestors?: SessionForkAncestor[];
+    /** Cross-engine coordinator session id when this session is an orchestrated worker. */
+    orchestrationParentSessionId?: string | null;
   };
   project: SessionUpsertedProject | null;
   timestamp: string;
