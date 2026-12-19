@@ -905,6 +905,15 @@ async function queryCodex(
     ? taskContinuationTarget.providerThreadId
     : null;
   const providerSessionId = pinnedProviderThreadId ?? context.resolveProviderSessionId(sessionId);
+  const suppressNotifications = options.suppressNotifications === true;
+  const strictResume = options.strictResume === true;
+  const residentBetweenTurns = options.residentBetweenTurns !== false;
+  if (strictResume && !providerSessionId) {
+    throw new AppError(`Codex strict resume failed: no native thread is bound to "${appSessionId ?? 'unknown'}".`, {
+      code: 'PROVIDER_SESSION_LOST',
+      statusCode: 409,
+    });
+  }
   const resolvedModel = await context.resolveResumeModel(sessionId, model);
   const workingDirectory = typeof taskContinuationTarget?.workingDirectory === 'string'
     ? taskContinuationTarget.workingDirectory
@@ -1452,13 +1461,15 @@ async function queryCodex(
         if (turn?.status === 'failed') {
           const message = readCodexFailureMessage({ error: turn.error }) || terminalFailure?.message || 'Turn failed';
           surfaceFailure(message, readCodexReportedTurnId(params) ?? engineTurnId);
-          notifyRunFailed({
-            userId: normalizedUserId,
-            provider: 'codex',
-            sessionId: appSessionId || capturedSessionId || null,
-            sessionName: sessionSummary,
-            error: terminalFailure,
-          });
+          if (!suppressNotifications) {
+            notifyRunFailed({
+              userId: normalizedUserId,
+              provider: 'codex',
+              sessionId: appSessionId || capturedSessionId || null,
+              sessionName: sessionSummary,
+              error: terminalFailure,
+            });
+          }
         }
         if (turn?.status === 'interrupted' && currentSession()?.status !== 'aborted') {
           // Codex ends a usage-limit, shutdown, or engine-internal interrupt
@@ -1475,13 +1486,15 @@ async function queryCodex(
           // an abort carries no cause for a failure row to be named after — a
           // row named after it would claim a join the transcript cannot make.
           surfaceFailure(message);
-          notifyRunFailed({
-            userId: normalizedUserId,
-            provider: 'codex',
-            sessionId: appSessionId || capturedSessionId || null,
-            sessionName: sessionSummary,
-            error: terminalFailure,
-          });
+          if (!suppressNotifications) {
+            notifyRunFailed({
+              userId: normalizedUserId,
+              provider: 'codex',
+              sessionId: appSessionId || capturedSessionId || null,
+              sessionName: sessionSummary,
+              error: terminalFailure,
+            });
+          }
         }
         settle();
         return;
@@ -1850,7 +1863,7 @@ async function queryCodex(
         actualSessionId: capturedSessionId || sessionId || null,
         exitCode: terminalFailure ? 1 : 0,
       }));
-      if (!terminalFailure) {
+      if (!terminalFailure && !suppressNotifications) {
         notifyRunStopped({
           userId: normalizedUserId,
           provider: 'codex',
@@ -1894,7 +1907,7 @@ async function queryCodex(
         sessionId: capturedSessionId || sessionId || null,
         exitCode: 1,
       }));
-      if (!terminalFailure) {
+      if (!terminalFailure && !suppressNotifications) {
         notifyRunFailed({
           userId: normalizedUserId,
           provider: 'codex',
@@ -1919,7 +1932,10 @@ async function queryCodex(
       if (residentGeneration !== null && residentRoundId) {
         completeCodexResidentRound(residentKey, { generation: residentGeneration, clientUserMessageId: residentRoundId });
       }
-      if (toolOutputParam && residentGeneration !== null) {
+      if ((toolOutputParam || !residentBetweenTurns) && residentGeneration !== null) {
+        if (!residentBetweenTurns && !toolOutputParam) {
+          settleOutstandingAgents();
+        }
         releaseCodexResidentSession(residentKey, { dispose: true, generation: residentGeneration });
       } else if (!appSessionId && residentGeneration !== null) {
         // A run without an app session has no conversation to stay resident
@@ -2057,6 +2073,10 @@ async function askCodexSideQuestion(
 }
 
 export const codexRuntime = {
+  /** Supports strictResume, residentBetweenTurns=false, hasSessionWork, releaseSession, and permission bridging. */
+  supportsTaskExecution: true,
+  /** Separate app-server subprocess per session supports model-invisible per-session HTTP MCP injection. */
+  supportsCoordinator: true,
   run: queryCodex,
   abort: abortCodexSession,
   /**

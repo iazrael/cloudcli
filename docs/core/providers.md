@@ -646,8 +646,11 @@ Claude、Codex 的全历史缓存按归一化结果的序列化大小、字符�
 
 `server/modules/execution/` 提供 `/mcp/execution`，通过 Streamable HTTP 暴露异步执行工具。
 执行复用 `providerRuntimeService` 和 `chatRunRegistry`，应用会话可在聊天界面查看、处理审批。
-执行能力从 provider 注册表发现已安装且声明 `supportsTaskExecution` 的引擎及模型，不在 nexus-kit 维护第二份引擎列表。
-当前只有 ZCode 声明可靠终止契约，已完成真实派发、交付、返工续跑和取消验证。其他引擎继续使用原直连执行器。
+执行能力从 provider 注册表发现已安装且声明 `supportsTaskExecution` 的引擎及模型，同时通过 `supportsCoordinator` 声明是否支持模型不可见的传输层会话级 MCP 身份绑定，不在 nexus-kit 维护第二份引擎列表。
+当前五家核心引擎均声明 `supportsTaskExecution = true`（补齐 `strictResume`、`hasSessionWork`、`suppressNotifications` 与 worker `residentBetweenTurns: false` 释放）：
+- `zcode`（阶段 1.0 探针已核实 `session/create` / `session/resume` 支持 `mcpServers` + `isolation: 'session'` 隔离 HTTP header，零落盘泄露）：`supportsCoordinator = true`。
+- `opencode`（本机未安装 CLI 且现有 `opencode serve` HTTP API 无会话级 MCP 注入接口）：`supportsCoordinator = false`（仅作为一等低成本 Worker）。
+- `claude` / `codex` / `antigravity`（每会话独立子进程，支持隔离传输层注入）：`supportsCoordinator = true`；`AntigravityAcpSessionManager` 新增最大常驻进程上限（`CLOUDCLI_ANTIGRAVITY_ACP_MAX_RESIDENT`，默认 4）及 LRU 空闲回收。
 聊天 complete 不自动等于引擎停止：RPC 失败或超时补出的界面终态不能作为自动任务的停止凭据。
 现有 `/api/agent` 保留原协议与鉴权，与执行 MCP 共用 provider 调度层；它在起跑前把本次 `model`/`effort` 写进会话行（新会话缺省 effort 记为 `default`），续跑未显式给 `effort` 时沿用会话已记录值，避免下一轮把引擎档位重置。
 

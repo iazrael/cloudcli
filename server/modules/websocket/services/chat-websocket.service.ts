@@ -122,6 +122,10 @@ type ChatWebSocketDependencies = {
 };
 
 const CLIENT_RESERVED_RUNTIME_OPTIONS = new Set([
+  'cwd',
+  'projectPath',
+  'residentBetweenTurns',
+  'suppressNotifications',
   'toolOutput',
   'onInputAccepted',
   'onBeforeInputAccepted',
@@ -697,11 +701,17 @@ async function dispatchRun(
     images: uniqueAttachments.filter(isImageAttachmentDescriptor),
     files: uniqueAttachments.filter((descriptor) => !isImageAttachmentDescriptor(descriptor)),
     sessionId,
-    cwd: clientOptions.cwd ?? session.project_path ?? undefined,
-    projectPath: session.project_path ?? clientOptions.projectPath,
+    // Always derive working directory from the server-owned session row so
+    // clients cannot escape or override a worktree-bound session's cwd.
+    cwd: session.worktree_path ?? session.project_path ?? undefined,
+    projectPath: session.project_path ?? undefined,
     // The conversation's later turns come through here too, so a runtime may
-    // keep its engine process alive for them (Claude's idle residency).
-    residentBetweenTurns: true,
+    // keep its engine process alive for them unless an internal caller opts out
+    // (e.g. orchestrated worker runs).
+    residentBetweenTurns: typeof extraRuntimeOptions.residentBetweenTurns === 'boolean'
+      ? extraRuntimeOptions.residentBetweenTurns
+      : true,
+    ...(extraRuntimeOptions.suppressNotifications === true ? { suppressNotifications: true } : {}),
   };
 
   const onInputAccepted = extraRuntimeOptions.onInputAccepted;
@@ -724,13 +734,15 @@ async function dispatchRun(
     if (missingDirectoryError) {
       console.warn('[Chat] Working directory is missing; not starting the provider', { sessionId, provider });
       emitRuntimeFailureFallback(run, { provider, sessionId, message: missingDirectoryError });
-      notifyRunFailed({
-        userId,
-        provider,
-        sessionId,
-        sessionName: readSessionSummary(data.options) ?? session.custom_name,
-        error: missingDirectoryError,
-      });
+      if (runtimeOptions.suppressNotifications !== true) {
+        notifyRunFailed({
+          userId,
+          provider,
+          sessionId,
+          sessionName: readSessionSummary(data.options) ?? session.custom_name,
+          error: missingDirectoryError,
+        });
+      }
       return { started: true, error: missingDirectoryError };
     }
 
@@ -1214,6 +1226,10 @@ export async function runDetachedChatTurn(
     onBeforeInputAccepted?: () => boolean;
     /** 支持输入确认时在 SDK 消费后调用，否则在登记运行后调用。 */
     onRunStarted?: () => void;
+    /** Defaults to true; orchestrated workers pass false to avoid occupying idle resident pools. */
+    residentBetweenTurns?: boolean;
+    /** Suppresses routine run stopped/failed notifications while never suppressing permission requests. */
+    suppressNotifications?: boolean;
     taskContinuation?: AnyRecord;
     onEngineTurnStarted?: (engineTurnId: string) => boolean;
     taskContinuationTarget?: {
@@ -1292,6 +1308,8 @@ export async function runDetachedChatTurn(
       ...(input.onEngineTurnStarted ? {
         taskContinuationLifecycle: { onEngineTurnStarted: input.onEngineTurnStarted },
       } : {}),
+      ...(typeof input.residentBetweenTurns === 'boolean' ? { residentBetweenTurns: input.residentBetweenTurns } : {}),
+      ...(input.suppressNotifications === true ? { suppressNotifications: true } : {}),
     },
     !waitForInputAcceptance && input.onRunStarted ? () => input.onRunStarted?.() : undefined,
   );

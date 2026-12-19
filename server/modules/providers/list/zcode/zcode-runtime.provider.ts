@@ -340,6 +340,8 @@ async function sendZCodeCommand(
 export class ZCodeRuntimeProvider implements IProviderRuntime {
   /** execution 模块依赖引擎终态通知和 v4 stop 确认，RPC 失败只发送 error。 */
   readonly supportsTaskExecution = true;
+  /** Phase 1.0 probe confirmed ZCode supports session-isolated HTTP MCP headers on session/create & resume. */
+  readonly supportsCoordinator = true;
   constructor() {
     // Installed once per process: the bridge is stateless over the lifecycle
     // registries, so a single installation serves every run. (Per-run
@@ -376,6 +378,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     // Runs before the main try block below; without its own error emission a
     // session/create failure would never reach the chat stream and the page
     // would stay silent (the gateway only logs runtime rejections).
+    const suppressNotifications = options.suppressNotifications === true;
     let zcodeSessionId: string;
     try {
       const resolved = await this.resolveOrCreateSession(appSessionId, options, context, writer);
@@ -386,6 +389,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
         userId: writer.userId,
         sessionId: appSessionId,
         sessionSummary,
+        suppressNotifications,
         outcome: { failed: true, error },
       });
       throw error;
@@ -446,6 +450,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
             silenceTimeoutMs,
             notifySessionId,
             sessionSummary,
+            suppressNotifications,
           });
           return { sessionId: zcodeSessionId, success: false };
         }
@@ -462,6 +467,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
             userId: writer.userId,
             sessionId: notifySessionId,
             sessionSummary,
+            suppressNotifications,
             outcome: { failed: false, stopReason: 'aborted' },
           });
           return { sessionId: zcodeSessionId, success: false };
@@ -474,6 +480,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
             userId: writer.userId,
             sessionId: notifySessionId,
             sessionSummary,
+            suppressNotifications,
             outcome: completion.failed
               ? { failed: true, error: completion.failedMessage ?? 'ZCode run failed' }
               : { failed: false, stopReason: 'completed' },
@@ -492,6 +499,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
           userId: writer.userId,
           sessionId: notifySessionId,
           sessionSummary,
+          suppressNotifications,
           outcome: { failed: true, error },
         });
 
@@ -519,10 +527,14 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     userId: string | number | null | undefined;
     sessionId: string | null;
     sessionSummary: string | null | undefined;
+    suppressNotifications?: boolean;
     outcome:
       | { failed: false; stopReason: 'completed' | 'aborted' }
       | { failed: true; error: unknown };
   }): void {
+    if (options.suppressNotifications === true) {
+      return;
+    }
     const userId = options.userId != null ? String(options.userId) : null;
     if (options.outcome.failed) {
       notifyRunFailed({
@@ -664,6 +676,24 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
    */
   listEngineTurns(): ActiveEngineTurn[] {
     return listZCodeEngineTurns();
+  }
+
+  /**
+   * Whether the session still has an active run, tracked background work,
+   * pending permission request, or an engine-initiated turn in flight.
+   */
+  hasSessionWork(sessionId: string): boolean {
+    if (runLifecycle.handleOf(sessionId)) {
+      return true;
+    }
+    if (zcodeBackgroundWork.hasSession(sessionId)) {
+      return true;
+    }
+    if (runLifecycle.listPendingPermissions(sessionId).length > 0) {
+      return true;
+    }
+    const engineSessionId = sessionsDb.getSessionById(sessionId)?.provider_session_id ?? sessionId;
+    return listZCodeEngineTurns().some((turn) => turn.engineSessionId === engineSessionId);
   }
 
   /**
@@ -1700,10 +1730,11 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     silenceTimeoutMs: number;
     notifySessionId: string | null;
     sessionSummary: string | undefined;
+    suppressNotifications?: boolean;
   }): void {
     const {
       handle, eventListener, writer, context,
-      silenceTimeoutMs, notifySessionId, sessionSummary,
+      silenceTimeoutMs, notifySessionId, sessionSummary, suppressNotifications,
     } = options;
 
     void (async () => {
@@ -1727,6 +1758,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
             userId: writer.userId,
             sessionId: notifySessionId,
             sessionSummary,
+            suppressNotifications,
             outcome: { failed: true, error },
           });
           return;
@@ -1740,6 +1772,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
             userId: writer.userId,
             sessionId: notifySessionId,
             sessionSummary,
+            suppressNotifications,
             outcome: { failed: false, stopReason: 'aborted' },
           });
           return;
@@ -1751,6 +1784,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
           userId: writer.userId,
           sessionId: notifySessionId,
           sessionSummary,
+          suppressNotifications,
           outcome: completion.failed
             ? { failed: true, error: completion.failedMessage ?? 'ZCode run failed' }
             : { failed: false, stopReason: 'completed' },

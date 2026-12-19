@@ -288,6 +288,10 @@ type ClaudeRunOptions = {
   skipHeldProcess?: boolean;
   /** The caller drives this session's later turns through this runtime (the chat gateway). */
   residentBetweenTurns?: boolean;
+  /** Refuse to start a replacement native session when strict resume cannot bind to the prior one. */
+  strictResume?: boolean;
+  /** Suppress routine stopped/failed notifications while keeping permission requests active. */
+  suppressNotifications?: boolean;
   /** Internal: the idle-turn resend already ran once for this prompt. */
   idleResendAttempt?: boolean;
   /**
@@ -1620,6 +1624,29 @@ async function runClaudeProcess(
   // the previous id to stay non-null (see the `replacesProviderSession`
   // capture below and `repointSessionToProviderSession`).
   const providerSessionId = context.resolveProviderSessionId(sessionId);
+  if (options.strictResume === true) {
+    if (!providerSessionId) {
+      throw new AppError(`Claude strict resume failed: no native session is bound to "${sessionId ?? 'unknown'}".`, {
+        code: 'PROVIDER_SESSION_LOST',
+        statusCode: 409,
+      });
+    }
+    const transcriptPath = sessionId ? context.resolveTranscriptPath?.(sessionId) : null;
+    if (transcriptPath) {
+      let exists = false;
+      try {
+        exists = statSync(transcriptPath).isFile();
+      } catch {
+        exists = false;
+      }
+      if (!exists) {
+        throw new AppError(`Claude strict resume failed: transcript file is missing for "${providerSessionId}".`, {
+          code: 'PROVIDER_SESSION_LOST',
+          statusCode: 409,
+        });
+      }
+    }
+  }
   // Provider-native id as the SDK reports it (starts as the resume id, or is
   // captured from the stream for brand-new sessions).
   let capturedSessionId: string | null = providerSessionId;
@@ -2671,13 +2698,15 @@ async function runClaudeProcess(
           abortedInstances.delete(queryInstance);
           turnCompleteSent = true;
           resolveTurns();
-          notifyRunStopped({
-            userId: ws?.userId || null,
-            provider: 'claude',
-            sessionId: sessionId || capturedSessionId || null,
-            sessionName: sessionSummary,
-            stopReason: 'aborted'
-          });
+          if (options.suppressNotifications !== true) {
+            notifyRunStopped({
+              userId: ws?.userId || null,
+              provider: 'claude',
+              sessionId: sessionId || capturedSessionId || null,
+              sessionName: sessionSummary,
+              stopReason: 'aborted'
+            });
+          }
         }
         backgroundReplyPending = false;
         const workLapsed = backgroundWork.endTurn(loopKey);
@@ -2697,7 +2726,7 @@ async function runClaudeProcess(
           turnCompleteSent = true;
           ws.send(createCompleteMessage({ provider: 'claude', sessionId: capturedSessionId || sessionId || null, exitCode: 0 }));
           resolveTurns();
-          if (!pendingIdleResend) {
+          if (!pendingIdleResend && options.suppressNotifications !== true) {
             notifyRunStopped({
               userId: ws?.userId || null,
               provider: 'claude',
@@ -2823,13 +2852,15 @@ async function runClaudeProcess(
       if (!wasAborted) {
         ws.send(createCompleteMessage({ provider: 'claude', sessionId: capturedSessionId || sessionId || null, exitCode: 0 }));
       }
-      notifyRunStopped({
-        userId: ws?.userId || null,
-        provider: 'claude',
-        sessionId: sessionId || capturedSessionId || null,
-        sessionName: sessionSummary,
-        stopReason: wasAborted ? 'aborted' : 'completed'
-      });
+      if (options.suppressNotifications !== true) {
+        notifyRunStopped({
+          userId: ws?.userId || null,
+          provider: 'claude',
+          sessionId: sessionId || capturedSessionId || null,
+          sessionName: sessionSummary,
+          stopReason: wasAborted ? 'aborted' : 'completed'
+        });
+      }
     }
     // Complete
 
@@ -2877,13 +2908,15 @@ async function runClaudeProcess(
     if (!turnCompleteSent) {
       ws.send(createCompleteMessage({ provider: 'claude', sessionId: capturedSessionId || sessionId || null, exitCode: 1 }));
     }
-    notifyRunFailed({
-      userId: ws?.userId || null,
-      provider: 'claude',
-      sessionId: sessionId || capturedSessionId || null,
-      sessionName: sessionSummary,
-      error
-    });
+    if (options.suppressNotifications !== true) {
+      notifyRunFailed({
+        userId: ws?.userId || null,
+        provider: 'claude',
+        sessionId: sessionId || capturedSessionId || null,
+        sessionName: sessionSummary,
+        error
+      });
+    }
   } finally {
     streamLoopEnded = true;
     // Always close stdin — otherwise an aborted or failed run leaves the CLI
@@ -3334,6 +3367,10 @@ async function askSideQuestion(
 }
 
 export const claudeRuntime = {
+  /** Supports strictResume, residentBetweenTurns=false, hasSessionWork, releaseSession, and permission bridging. */
+  supportsTaskExecution: true,
+  /** Separate CLI subprocess per session supports model-invisible per-session HTTP MCP injection. */
+  supportsCoordinator: true,
   supportsInputAcceptance: true,
   /**
    * Test seam: reads one entry out of the live session map without reaching

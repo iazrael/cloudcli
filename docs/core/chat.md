@@ -296,6 +296,8 @@ flowchart LR
 ## 本机执行 MCP 的会话
 
 execution 模块复用聊天运行登记和应用会话映射，外部派发的会话可在界面查看并处理审批。
+`CLIENT_RESERVED_RUNTIME_OPTIONS` 拦截客户端传入的 `cwd`、`projectPath`、`residentBetweenTurns` 与 `suppressNotifications`；`dispatchRun` 始终以服务端会话行的 `worktree_path ?? project_path` 作为工作目录，确保 worktree 绑定会话的 `cwd` 不可被客户端覆盖。
+`runDetachedChatTurn` 支持可选 `residentBetweenTurns`（worker 传 `false` 避免挤占交互常驻池）和 `suppressNotifications`（屏蔽常规完工/失败推送，但不屏蔽 `permission_request` 推送）。
 执行模块等待引擎回合结束与后台工作收尾后，才向 `chatRunRegistry` 发送最终 complete；
 MCP 客户端连接断开不关闭会话。运行记录与查询游标由 execution 模块保存，规则见 providers.md「本机执行 MCP」。
 

@@ -657,7 +657,7 @@ export const sessionsService = {
     provider: LLMProvider,
     projectPath: string,
     initialMessage: string,
-    options: { clientRequestId?: string | null } = {},
+    options: { clientRequestId?: string | null; worktree?: { path: string; branch: string | null } } = {},
   ): CreateAppSessionResult {
     const normalizedProjectPath = projectPath.trim();
     if (!normalizedProjectPath) {
@@ -681,7 +681,7 @@ export const sessionsService = {
 
     const sessionId = randomUUID();
     const sessionName = buildCloudCliSessionName(initialMessage);
-    sessionsDb.createAppSession(sessionId, provider, normalizedProjectPath, sessionName);
+    sessionsDb.createAppSession(sessionId, provider, normalizedProjectPath, sessionName, options.worktree);
 
     const result: CreateAppSessionResult = {
       sessionId,

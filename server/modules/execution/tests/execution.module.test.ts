@@ -24,7 +24,7 @@ after(() => { closeConnection(); process.env = previous; rmSync(directory, { rec
 function service(run: typeof providerRuntimeService.run, overrides: Partial<typeof providerRuntimeService> = {}) {
   process.env.CLOUDCLI_EXECUTION_DIR = join(directory, `records-${serial++}`);
   return createExecutionModule({
-    runtime: { ...providerRuntimeService, listExecutionProviders: async () => providers.map((provider) => ({ provider, installed: true, supportsTaskExecution: true })),
+    runtime: { ...providerRuntimeService, listExecutionProviders: async () => providers.map((provider) => ({ provider, installed: true, supportsTaskExecution: true, supportsCoordinator: true })),
       run, hasSessionWork: () => false, hasBackgroundWork: () => false, abort: async () => false, ...overrides },
     models: { ...providerModelsService, getProviderModels: async () => ({ DEFAULT: 'test-model', OPTIONS: [{ value: 'test-model', label: 'Test' }] }) },
   }).service();

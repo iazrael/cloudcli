@@ -181,15 +181,25 @@ test('background work holds back the next message unless the runtime holding it 
 });
 
 test('execution discovery reads registered runtimes and installation state without a second engine list', async () => {
-  const installed = createProvider('zcode', createRuntime({ supportsTaskExecution: true }));
+  const installed = createProvider('zcode', createRuntime({ supportsTaskExecution: true, supportsCoordinator: true }));
   const unavailable = createProvider('cursor', createRuntime());
   unavailable.auth.getStatus = async () => ({ provider: 'cursor', installed: false } as Awaited<ReturnType<typeof unavailable.auth.getStatus>>);
   const service = createService([installed, unavailable]);
-  assert.deepEqual(await service.listExecutionProviders(), [{ provider: 'zcode', installed: true, supportsTaskExecution: true }, { provider: 'cursor', installed: false, supportsTaskExecution: false }]);
+  assert.deepEqual(await service.listExecutionProviders(), [
+    { provider: 'zcode', installed: true, supportsTaskExecution: true, supportsCoordinator: true },
+    { provider: 'cursor', installed: false, supportsTaskExecution: false, supportsCoordinator: false },
+  ]);
 });
 
 
-test('only ZCode currently declares reliable task execution termination semantics', async () => {
+test('five core runtimes declare task execution and expected coordinator capabilities', async () => {
   const providers = providerRegistry.listProviders();
-  assert.deepEqual(providers.filter((provider) => provider.runtime.supportsTaskExecution).map((provider) => provider.id), ['zcode']);
+  assert.deepEqual(
+    providers.filter((provider) => provider.runtime.supportsTaskExecution).map((provider) => provider.id).sort(),
+    ['antigravity', 'claude', 'codex', 'opencode', 'zcode'],
+  );
+  assert.deepEqual(
+    providers.filter((provider) => provider.runtime.supportsCoordinator).map((provider) => provider.id).sort(),
+    ['antigravity', 'claude', 'codex', 'zcode'],
+  );
 });

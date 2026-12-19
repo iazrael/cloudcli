@@ -1290,6 +1290,8 @@ export type MergeWorktreeInput = {
   squash?: boolean;
   message?: string | null;
   removeAfterMerge?: boolean;
+  /** When `removeAfterMerge` is true, controls whether the merged branch is deleted (defaults to `true` for UI compatibility). */
+  deleteBranch?: boolean;
 };
 
 /**
