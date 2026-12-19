@@ -98,6 +98,17 @@ test('tool_call_update completed flattens text and diff content blocks', () => {
   assert.equal(failed.messages[0].kind, 'tool_result');
   assert.equal(failed.messages[0].isError, true);
 
+  const failedWithDetail = translator.translate(update({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'call_3b',
+    name: 'read_file',
+    status: 'failed',
+    content: [{ type: 'content', content: { type: 'text', text: 'File not found: /repo/downloadHost.test.tsx' } }],
+  }));
+  assert.equal(failedWithDetail.messages[0].kind, 'tool_result');
+  assert.equal(failedWithDetail.messages[0].isError, true);
+  assert.match(String(failedWithDetail.messages[0].content), /File not found/);
+
   const diff = translator.translate(update({
     sessionUpdate: 'tool_call_update',
     toolCallId: 'call_4',
