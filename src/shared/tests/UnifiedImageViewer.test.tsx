@@ -68,45 +68,17 @@ test('clears a previous download error when switching to a new image source', as
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
-test('starts transparent to match the theme and toggles solid backing between dark and light', () => {
-  document.documentElement.classList.remove('dark');
-  render(<UnifiedImageViewer src="blob:http://localhost/diagram" title="流程图.png" onClose={vi.fn()} />);
-  const backdrop = screen.getByRole('region', { name: '流程图.png' }).firstElementChild as HTMLElement;
+test('keeps defaultBackdrop for diagram callers without rendering a manual toggle button', () => {
+  const { rerender } = render(<UnifiedImageViewer src="blob:http://localhost/photo" title="photo.png" onClose={vi.fn()} />);
+  expect(screen.queryByRole('button', { name: '切换图片背景颜色' })).toBeNull();
+  const photo = screen.getByRole('region', { name: 'photo.png' }).firstElementChild as HTMLElement;
+  expect(photo.style.backgroundColor).toBe('');
 
-  // Without defaultBackdrop the image stays transparent against the theme canvas.
-  expect(backdrop.style.backgroundColor).toBe('');
-
-  fireEvent.click(screen.getByRole('button', { name: '切换图片背景颜色' }));
-  expect(backdrop).toHaveProperty('style.backgroundColor', 'rgb(0, 0, 0)');
-
-  fireEvent.click(screen.getByRole('button', { name: '切换图片背景颜色' }));
-  expect(backdrop).toHaveProperty('style.backgroundColor', 'rgb(255, 255, 255)');
-});
-
-test('first backdrop toggle flips to white when dark mode is active', () => {
-  document.documentElement.classList.add('dark');
-  try {
-    render(<UnifiedImageViewer src="blob:http://localhost/diagram" title="暗色图.png" onClose={vi.fn()} />);
-    const backdrop = screen.getByRole('region', { name: '暗色图.png' }).firstElementChild as HTMLElement;
-    expect(backdrop.style.backgroundColor).toBe('');
-
-    fireEvent.click(screen.getByRole('button', { name: '切换图片背景颜色' }));
-    expect(backdrop).toHaveProperty('style.backgroundColor', 'rgb(255, 255, 255)');
-  } finally {
-    document.documentElement.classList.remove('dark');
-  }
-});
-
-test('seeds the backing from defaultBackdrop and keeps it togglable', () => {
-  // Diagram entries pass a theme-matched initial backing; other callers stay dark.
-  render(
+  rerender(
     <UnifiedImageViewer src="blob:http://localhost/diagram" title="流程图.svg" defaultBackdrop="light" onClose={vi.fn()} />,
   );
-  const backdrop = screen.getByRole('region', { name: '流程图.svg' }).firstElementChild as HTMLElement;
-  expect(backdrop).toHaveProperty('style.backgroundColor', 'rgb(255, 255, 255)');
-
-  fireEvent.click(screen.getByRole('button', { name: '切换图片背景颜色' }));
-  expect(backdrop).toHaveProperty('style.backgroundColor', 'rgb(0, 0, 0)');
+  const diagram = screen.getByRole('region', { name: '流程图.svg' }).firstElementChild as HTMLElement;
+  expect(diagram).toHaveProperty('style.backgroundColor', 'rgb(255, 255, 255)');
 });
 
 test('disables duplicate downloads while the save hand-off is pending', async () => {
@@ -151,4 +123,36 @@ test('supports inline rendering without a modal dialog and closes on backdrop cl
   expect(screen.getByRole('button', { name: '全屏' })).toBeTruthy();
   fireEvent.click(dialog);
   expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test('closes on Escape only when no higher Escape layer sits inside or after the dialog', () => {
+  const onClose = vi.fn();
+  const behind = document.createElement('div');
+  behind.setAttribute('aria-modal', 'true');
+  document.body.appendChild(behind);
+
+  try {
+    render(<UnifiedImageViewer src="https://example.test/layer.png" title="layer.png" onClose={onClose} />);
+    const dialog = screen.getByRole('dialog');
+
+    const nestedMenu = document.createElement('div');
+    nestedMenu.setAttribute('role', 'menu');
+    dialog.appendChild(nestedMenu);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+    nestedMenu.remove();
+
+    const higherModal = document.createElement('div');
+    higherModal.setAttribute('aria-modal', 'true');
+    document.body.appendChild(higherModal);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+    higherModal.remove();
+
+    // Only an earlier modal remains behind this viewer, so Escape dismisses the viewer.
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  } finally {
+    behind.remove();
+  }
 });

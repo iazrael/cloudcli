@@ -5,9 +5,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DownloadHost, DownloadButton } from '@/modules/downloads';
 import { DownloadContext } from '@/modules/downloads/context/DownloadContext';
 import { initI18n, switchLanguage } from '@/modules/i18n';
+import { resetUserPreferences } from '@/shared/userSettings';
 
 await initI18n();
 await switchLanguage('en');
+// Cancel the debounced PATCH /api/user/preferences queued by languageChanged so it cannot steal fetch mocks in tests.
+resetUserPreferences();
 
 function Preview({ name = 'film.mp4', secondName }: { name?: string; secondName?: string }) {
   const start = useContext(DownloadContext)!;

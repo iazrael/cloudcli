@@ -359,11 +359,16 @@ export class AntigravityAcpTranslator {
 
     if (status === 'completed' || status === 'failed') {
       const isError = status === 'failed';
+      // The failure reason rides the same content blocks as success output;
+      // flattening only the success path dropped it, leaving error rows blank.
+      const resultContent = isError
+        ? (readOptionalString(update.content) ?? describeToolContent(update.content))
+        : describeToolContent(update.content);
       messages.push(createNormalizedMessage({
         id: `${rowId}_result`,
         kind: 'tool_result',
         toolId: toolCallId,
-        content: isError ? (readOptionalString(update.content) ?? '') : describeToolContent(update.content),
+        content: resultContent,
         isError,
         sessionId: this.getSessionId(),
         provider: PROVIDER,

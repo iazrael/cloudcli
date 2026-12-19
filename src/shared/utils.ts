@@ -3,7 +3,7 @@ import { clsx, type ClassValue } from 'clsx';
 import { defaultUrlTransform } from 'react-markdown';
 import { twMerge } from 'tailwind-merge';
 
-import { PLUGIN_TRANSLATION_KEYS } from '@/shared/constants';
+import { ESCAPE_LAYER_SELECTOR, PLUGIN_TRANSLATION_KEYS } from '@/shared/constants';
 import type { ChatAttachment, Plugin, Project, ProjectSession, QuickSettingsTab, SlashCommand } from '@/shared/types';
 
 //----------------- DEPLOYMENT MODE ------------
@@ -762,6 +762,25 @@ export function resolveImageDisplayPath(src: string, filePath?: string): string 
   } catch {
     return undefined;
   }
+}
+
+// ---------------------------
+
+//----------------- ESCAPE LAYERS ------------
+
+/** Returns true when `element` is the topmost Escape-dismissible layer, ignoring earlier siblings so self `aria-modal` never blocks itself. */
+export function isTopEscapeLayer(element: HTMLElement | null): boolean {
+  if (!element) return false;
+  for (const layer of document.querySelectorAll(ESCAPE_LAYER_SELECTOR)) {
+    if (layer === element) continue;
+    if (
+      element.contains(layer) ||
+      Boolean(element.compareDocumentPosition(layer) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // ---------------------------

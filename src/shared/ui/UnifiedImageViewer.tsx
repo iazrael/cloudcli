@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Check,
-  Contrast,
   Copy,
   Download,
   ExternalLink,
@@ -17,7 +16,7 @@ import {
 
 import { DownloadContext } from '@/modules/downloads';
 import type { SignedMediaSource } from '@/shared/types';
-import { copyTextToClipboard, resolveImageDisplayPath, saveOrShareBlob } from '@/shared/utils';
+import { copyTextToClipboard, isTopEscapeLayer, resolveImageDisplayPath, saveOrShareBlob } from '@/shared/utils';
 import {
   ImageViewerSurface,
   MAX_SCALE,
@@ -29,7 +28,6 @@ type UnifiedImageViewerLabels = {
   zoomIn?: string;
   zoomOut?: string;
   resetZoom?: string;
-  toggleBackdrop?: string;
   download?: string;
   downloading?: string;
   downloadFailed?: string;
@@ -94,7 +92,7 @@ function canSafelyOpenInNewTab(src: string, candidates: Array<string | undefined
 
 /**
  * Shared theme-aware image viewer used by chat, file-tree, code-editor, and downloads
- * with header path copy, pan/zoom controls, backdrop toggle, download, and safe new-tab open.
+ * with header path copy, pan/zoom controls, download, and safe new-tab open.
  */
 export function UnifiedImageViewer({
   src,
@@ -124,9 +122,6 @@ export function UnifiedImageViewer({
   /** Keep download failures visible per image source without leaking across image switches. */
   const [downloadError, setDownloadError] = useState<{ src: string; message: string } | null>(null);
 
-  /** Optional solid backing behind the image; undefined stays transparent against the theme canvas. */
-  const [imageBackdrop, setImageBackdrop] = useState<'dark' | 'light' | undefined>(defaultBackdrop);
-
   /** Uncontrolled desktop modal fullscreen state when the host does not own it. */
   const [localFullscreen, setLocalFullscreen] = useState(false);
 
@@ -135,6 +130,7 @@ export function UnifiedImageViewer({
 
   /** Imperative handle to trigger zoomIn, zoomOut, and resetZoom on the inner viewer. */
   const viewerRef = useRef<ImageViewerHandle | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const effectiveFullscreen = onToggleFullscreen ? Boolean(isFullscreen) : localFullscreen;
@@ -152,7 +148,7 @@ export function UnifiedImageViewer({
   useEffect(() => {
     if (inline) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && isTopEscapeLayer(dialogRef.current)) {
         e.stopPropagation();
         onClose();
       }
@@ -170,14 +166,6 @@ export function UnifiedImageViewer({
   const activeDownloadError = downloadError?.src === src ? downloadError.message : null;
   const pathCopied = activeCopyResult?.copied === true;
   const canOpenInNewTab = canSafelyOpenInNewTab(src, [filePath, title, alt]);
-
-  const toggleBackdrop = () => {
-    setImageBackdrop((current) => {
-      if (current) return current === 'dark' ? 'light' : 'dark';
-      // When starting transparent on the theme canvas, flip first to the opposite solid backing.
-      return document.documentElement.classList.contains('dark') ? 'light' : 'dark';
-    });
-  };
 
   const handleCopyPath = async () => {
     if (!displayPath) return;
@@ -328,24 +316,6 @@ export function UnifiedImageViewer({
             <ZoomIn className="h-4 w-4" aria-hidden="true" />
           </button>
 
-          <button
-            type="button"
-            onClick={toggleBackdrop}
-            className={iconButtonClass}
-            title={
-              labels?.toggleBackdrop ?? (
-                imageBackdrop === 'light'
-                  ? '切换为黑色背景'
-                  : imageBackdrop === 'dark'
-                    ? '切换为白色背景'
-                    : '切换图片背景颜色'
-              )
-            }
-            aria-label={labels?.toggleBackdrop ?? '切换图片背景颜色'}
-          >
-            <Contrast className="h-4 w-4" aria-hidden="true" />
-          </button>
-
           <div className="mx-1 h-3.5 w-px bg-border/60" />
 
           <button
@@ -435,7 +405,7 @@ export function UnifiedImageViewer({
         <ImageViewerSurface
           src={src}
           filePath={displayPath}
-          backdrop={imageBackdrop}
+          backdrop={defaultBackdrop}
           hideFooterPath
           onError={onImageError}
           onLoad={onImageLoad}
@@ -464,6 +434,7 @@ export function UnifiedImageViewer({
 
   return createPortal(
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={displayName}

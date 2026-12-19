@@ -1,8 +1,11 @@
+import { useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 
 import { useSignedMedia } from '@/shared/hooks/useSignedMedia';
 import { UnifiedImageViewer } from '@/shared/ui';
+import { isTopEscapeLayer } from '@/shared/utils';
 import type { FileTreeImageSelection } from '@/shared/types';
 
 type ImageViewerProps = {
@@ -17,6 +20,20 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
   const imageUrl = signed.url;
   const error = signed.error ? '无法加载图片' : null;
   const loading = !imageUrl && !error;
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  // While loading or showing an error, own Escape dismissal for the fallback portal overlay.
+  useEffect(() => {
+    if (!loading && imageUrl) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isTopEscapeLayer(dialogRef.current)) {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [loading, imageUrl, onClose]);
 
   if (!loading && imageUrl) {
     return (
@@ -32,12 +49,18 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
   }
 
   // Loading or Error fallback overlay matching the theme-aware image viewer shell
-  return (
+  return createPortal(
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={file.name}
       className="fixed inset-0 z-[9999] md:flex md:items-center md:justify-center md:bg-black/50 md:p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
     >
       <div className="flex h-full w-full flex-col bg-background shadow-2xl md:h-[80vh] md:max-h-[80vh] md:w-full md:max-w-6xl md:rounded-lg">
         <header className="flex flex-shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-1.5">
@@ -71,6 +94,7 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
