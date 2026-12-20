@@ -79,7 +79,7 @@ Every code change starts in its own worktree under `.worktrees/`, so multiple te
 3. `cd` back to the main repo and run `npm run worktree:merge <branch>` on its own. It fast-forwards only, then runs `npm ci --include=dev && npm run build` in the main repo; a non-zero exit means merged but not validated, so keep fixing.
 4. After the merge succeeds, run `npm run worktree:rm <name>` from the main repo. It refuses to run while your shell sits inside that tree. It stops the tree's servers and pm2 apps, and it refuses to drop uncommitted or unrecoverable files unless you pass `-- --force`.
 
-`worktree:ls` lists trees, and `worktree:isolate` detaches a shared item. `.claude/settings.json` wires the WorktreeCreate and WorktreeRemove hooks to the same CLI, so `claude --worktree` and subagents with `isolation: "worktree"` get the same tree setup. Details: `docs/design/并行开发工作树.md`.
+`worktree:ls` lists trees, and `worktree:isolate` detaches a shared item. `.claude/settings.json` wires the WorktreeCreate and WorktreeRemove hooks to the same CLI, so `claude --worktree` and subagents with `isolation: "worktree"` get the same tree setup. Details: `docs/archive/并行开发工作树_2026-12-20.md`.
 
 ## Frontend code
 

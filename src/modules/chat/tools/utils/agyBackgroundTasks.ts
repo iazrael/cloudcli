@@ -4,7 +4,7 @@
  * followed by either a compact JSON array or one pretty-printed object per
  * running background command; an idle session answers with a plain sentence.
  * Shapes captured verbatim from local engine transcripts; see
- * docs/design/agy后台任务清单卡.md.
+ * docs/archive/agy后台任务清单卡_2026-12-20.md.
  */
 export type AgyBackgroundTask = {
   taskId?: string;

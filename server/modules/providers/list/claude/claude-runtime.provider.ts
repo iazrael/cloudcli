@@ -410,7 +410,7 @@ function bgWaitCeilingMs(): number {
 // configured one.
 const CLI_BG_WIND_DOWN_GRACE_MS = 10 * 60 * 1000;
 
-// Idle residency (docs/design/Claude会话常驻.md): a process whose turn ended
+// Idle residency (docs/archive/Claude会话常驻_2026-12-20.md): a process whose turn ended
 // with nothing outstanding stays alive for the session's next turn, which
 // then skips starting a CLI and resuming the whole transcript (measured on an
 // 18MB session: 13–26s to the first reply on a fresh process, 1.5–1.8s on the
