@@ -8,7 +8,7 @@ import type { ProviderModelOption } from '@/shared/types';
 import { DEFAULT_EFFORT_VALUE } from '@/shared/constants';
 import { useComposerMenuAnchor } from '@/shared/hooks/useComposerMenuAnchor';
 import { Badge } from '@/shared/ui/Badge';
-import { ComposerMenuHeading } from '@/shared/ui/ComposerMenuPrimitives';
+import { ComposerMenuHeading, ComposerMenuSurface } from '@/shared/ui/ComposerMenuPrimitives';
 import {
   KNOWN_DEPTH_EFFORTS,
   KNOWN_EXECUTION_MODES,
@@ -249,14 +249,11 @@ function ComposerModelMenu({
         return defaultEffortLabel;
       }
       const knownDefault = DEPTH_TIER_DEFAULTS[tierValue];
-      if (knownDefault) {
-        const i18nKey = `composer.effortTier.${tierValue}`;
-        const translated = t(i18nKey, { defaultValue: knownDefault });
-        return translated === i18nKey ? tierValue : translated;
-      }
-      return tierValue;
+      return knownDefault
+        ? translateWithFallback(`composer.effortTier.${tierValue}`, knownDefault)
+        : tierValue;
     },
-    [defaultEffortLabel, t],
+    [defaultEffortLabel, translateWithFallback],
   );
 
   const formatModeTitle = useCallback(
@@ -312,7 +309,7 @@ function ComposerModelMenu({
     if ((KNOWN_DEPTH_EFFORTS as readonly string[]).includes(activeDepthValue)) {
       return translateWithFallback(
         `composer.effortDesc.${activeDepthValue}`,
-        DEPTH_DESC_DEFAULTS[activeDepthValue] ?? matchedOption?.description ?? '',
+        matchedOption?.description ?? DEPTH_DESC_DEFAULTS[activeDepthValue] ?? '',
       );
     }
     return matchedOption?.description ?? '';
@@ -597,9 +594,9 @@ function ComposerModelMenu({
                         ? translateWithFallback('composer.hideMoreModels', 'Show fewer models')
                         : translateWithFallback(
                             'composer.showMoreModels',
-                            'More models ({{count}})',
+                            `More models (${flatModelPartition.hiddenCount})`,
                             { count: flatModelPartition.hiddenCount },
-                          ).replace('{{count}}', String(flatModelPartition.hiddenCount))}
+                          )}
                     </span>
                     <ChevronDown
                       className={cn(
@@ -734,13 +731,11 @@ function ComposerModelMenu({
         type="button"
         onClick={() => {
           updateAnchor();
-          setIsOpen((current) => {
-            if (current) {
-              setIsMoreModelsOpen(false);
-              setDragOffsetY(0);
-            }
-            return !current;
-          });
+          if (isOpen) {
+            close();
+          } else {
+            setIsOpen(true);
+          }
         }}
         className="flex h-8 max-w-40 shrink-0 items-center gap-1 rounded-lg border border-border/60 bg-muted/40 px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:max-w-56"
         aria-haspopup={isPhone ? 'dialog' : 'menu'}
@@ -816,21 +811,14 @@ function ComposerModelMenu({
             </div>
           </div>
         ) : anchor ? (
-          <div
-            ref={menuRef}
-            role="menu"
-            aria-label={ariaLabel}
-            style={{
-              right: anchor.right,
-              top: anchor.top,
-              bottom: anchor.bottom,
-              maxHeight: anchor.maxHeight,
-              maxWidth: anchor.maxWidth,
-            }}
-            className="fixed z-[100] flex w-[380px] flex-col overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-2.5 text-popover-foreground shadow-xl transition-opacity duration-150 motion-reduce:transition-none"
+          <ComposerMenuSurface
+            anchor={anchor}
+            menuRef={menuRef}
+            ariaLabel={ariaLabel}
+            className="flex w-[380px] flex-col p-2.5 transition-opacity duration-150 motion-reduce:transition-none"
           >
             {pickerContent}
-          </div>
+          </ComposerMenuSurface>
         ) : null,
         document.body,
       )}

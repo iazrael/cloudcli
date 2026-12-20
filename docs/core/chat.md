@@ -92,7 +92,7 @@ flowchart TD
 
 ### 模型选择与分组呈现（ComposerModelMenu）
 
-聊天输入框和编排派发框共用 `src/shared/ui/ComposerModelMenu.tsx`。调用方传入作用域键（`scopeKey`）、模型和推理强度选项，各自管理选择状态；组件按视口宽度（`640px`）单实例切换移动端贴底 Bottom Sheet（关闭路径统一归还触发器焦点）与桌面端 `380px` Popover（上方空间不足且下方更充裕时自动向下翻转，短空间回退为整层纵向滚动以防模型列表被压缩为 `0px`）。
+聊天输入框和编排派发框共用 `src/shared/ui/ComposerModelMenu.tsx`。调用方传入作用域键（`scopeKey`）、模型和推理强度选项，各自管理选择状态；组件按视口宽度（`640px`）单实例切换移动端贴底 Bottom Sheet（模态抽屉各关闭路径归还触发器焦点）与桌面端 `380px` Popover（点选与 `Escape` 归还焦点，点击外部不抢夺输入焦点；上方空间不足且下方更充裕时自动向下翻转，短空间回退为整层纵向滚动以防模型列表被压缩为 `0px`）。
 
 - 模型区首屏直出：当 `ProviderModelOption` 带有 `group` 字段时按 `ComposerMenuHeading` 分组渲染；无分组且超过 4 项的扁平列表首屏展示前 3 项（及当前命中的尾部项），其余折叠至“更多模型”。
 - 推理强度与执行模式动态解耦：组件将模型声明的 `effortOptions` 动态投影为单行推理深度分段条与底部执行模式开关卡片（`ultra` / `ultracode` / `persistent` / `thinking`，无模式项时隐藏），对外仍透传单一 `effort` 字符串；关闭执行模式时按 `scopeKey + model` 隔离的“当前作用域记忆深度 → 模型默认深度 → `default`”安全回退，避免跨会话或跨模型串用深度。

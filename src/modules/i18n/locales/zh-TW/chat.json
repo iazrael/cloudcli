@@ -384,7 +384,6 @@
     "showMoreModels": "更多模型 ({{count}})",
     "hideMoreModels": "收起更多模型",
     "closeModelMenu": "關閉模型選擇器",
-    "executionModes": "執行模式",
     "effortOverridden": "目前由執行模式接管，關閉後恢復原檔位",
     "effortTier": {
       "default": "預設",
@@ -417,6 +416,15 @@
       "ultracode": "高強度推理與動態工作流編排",
       "persistent": "長時持續執行",
       "thinking": "開啟顯式思考鏈"
+    },
+    "commands": {
+      "help": "顯示 Claude Code 的說明文件",
+      "models": "檢視目前提供者可用的模型",
+      "clear": "清空本次工作階段的上下文，保留歷史紀錄",
+      "cost": "顯示 token 使用情況",
+      "memory": "開啟 CLAUDE.md 記憶檔案進行編輯",
+      "config": "開啟設定與組態",
+      "status": "顯示系統狀態與版本資訊"
     }
   },
   "sideQuestion": {

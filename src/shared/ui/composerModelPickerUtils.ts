@@ -22,10 +22,10 @@ export const KNOWN_EXECUTION_MODES = [
 ] as const;
 
 /** Flat model lists longer than this threshold collapse older entries behind an expand button. */
-export const FLAT_MODEL_COLLAPSE_THRESHOLD = 4;
+const FLAT_MODEL_COLLAPSE_THRESHOLD = 4;
 
 /** Number of primary models kept visible on the first screen when a flat catalog is collapsed. */
-export const PRIMARY_VISIBLE_MODELS = 3;
+const PRIMARY_VISIBLE_MODELS = 3;
 
 const DEPTH_ORDER_INDEX = new Map<string, number>(
   KNOWN_DEPTH_EFFORTS.map((tier, index) => [tier, index]),

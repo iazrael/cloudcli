@@ -13,6 +13,22 @@ const PHONE_MIN_MENU_HEIGHT = 280;
 const DESKTOP_UPWARD_COMFORT_HEIGHT = 320;
 const MIN_POPOVER_FLOOR_HEIGHT = 160;
 
+function computeClampedAxisPlacement(
+  rawOffset: number,
+  clearance: number,
+  viewportCap: number,
+  isPhoneViewport: boolean,
+): { offset: number; maxHeight: number } {
+  const desiredMaxHeight = isPhoneViewport
+    ? Math.max(MIN_POPOVER_FLOOR_HEIGHT, Math.min(PHONE_MIN_MENU_HEIGHT, clearance))
+    : Math.max(MIN_POPOVER_FLOOR_HEIGHT, clearance);
+  const maxHeight = viewportCap > 0 ? Math.min(desiredMaxHeight, viewportCap) : desiredMaxHeight;
+  const offset = viewportCap > 0
+    ? Math.min(rawOffset, Math.max(VIEWPORT_MARGIN, window.innerHeight - VIEWPORT_MARGIN - maxHeight))
+    : rawOffset;
+  return { offset, maxHeight };
+}
+
 /**
  * Positions a composer popover relative to its trigger and right-aligned to it.
  *
@@ -62,13 +78,12 @@ export function useComposerMenuAnchor(
     if (shouldPlaceBelow) {
       const rawTop = Math.max(VIEWPORT_MARGIN, rect.bottom + MENU_GAP);
       const clearanceBelow = Math.max(0, window.innerHeight - rawTop - VIEWPORT_MARGIN);
-      const desiredMaxHeight = nextIsPhone
-        ? Math.max(MIN_POPOVER_FLOOR_HEIGHT, Math.min(PHONE_MIN_MENU_HEIGHT, clearanceBelow))
-        : Math.max(MIN_POPOVER_FLOOR_HEIGHT, clearanceBelow);
-      const maxHeight = viewportCap > 0 ? Math.min(desiredMaxHeight, viewportCap) : desiredMaxHeight;
-      const top = viewportCap > 0
-        ? Math.min(rawTop, Math.max(VIEWPORT_MARGIN, window.innerHeight - VIEWPORT_MARGIN - maxHeight))
-        : rawTop;
+      const { offset: top, maxHeight } = computeClampedAxisPlacement(
+        rawTop,
+        clearanceBelow,
+        viewportCap,
+        nextIsPhone,
+      );
       setAnchor({
         right,
         top,
@@ -92,13 +107,12 @@ export function useComposerMenuAnchor(
 
     const rawBottom = Math.max(VIEWPORT_MARGIN, window.innerHeight - rect.top + MENU_GAP);
     const clearanceAbove = Math.max(0, window.innerHeight - rawBottom - VIEWPORT_MARGIN);
-    const desiredMaxHeight = nextIsPhone
-      ? Math.max(MIN_POPOVER_FLOOR_HEIGHT, Math.min(PHONE_MIN_MENU_HEIGHT, clearanceAbove))
-      : Math.max(MIN_POPOVER_FLOOR_HEIGHT, clearanceAbove);
-    const maxHeight = viewportCap > 0 ? Math.min(desiredMaxHeight, viewportCap) : desiredMaxHeight;
-    const bottom = viewportCap > 0
-      ? Math.min(rawBottom, Math.max(VIEWPORT_MARGIN, window.innerHeight - VIEWPORT_MARGIN - maxHeight))
-      : rawBottom;
+    const { offset: bottom, maxHeight } = computeClampedAxisPlacement(
+      rawBottom,
+      clearanceAbove,
+      viewportCap,
+      nextIsPhone,
+    );
 
     setAnchor({
       right,

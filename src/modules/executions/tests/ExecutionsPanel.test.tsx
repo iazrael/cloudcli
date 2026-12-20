@@ -115,12 +115,12 @@ it('shows disabled history and filters approvals across projects without offerin
 it('dispatches the selected model and only an effort supported by that model', async () => {
   render(<ExecutionsPanel projectPath="/repo" />);
   fireEvent.click(await screen.findByLabelText('composer.modelMenu'));
-  fireEvent.click(await screen.findByText('low'));
+  fireEvent.click(await screen.findByText('Low'));
   chooseDeepModel();
   fireEvent.click(screen.getByLabelText('composer.modelMenu'));
-  expect(screen.queryByText('low')).toBeNull();
+  expect(screen.queryByText('Low')).toBeNull();
   expect(screen.getByText('composer.effortDefault').closest('button')?.getAttribute('aria-checked')).toBe('true');
-  fireEvent.click(screen.getByText('high'));
+  fireEvent.click(screen.getByText('High'));
   fireEvent.change(screen.getByPlaceholderText('execution.prompt'), { target: { value: 'check' } });
   fireEvent.click(screen.getByText('execution.dispatch'));
   expect(api.executions.dispatch).toHaveBeenCalledWith(expect.objectContaining({
@@ -133,7 +133,7 @@ it('clears overrides on engine changes and omits defaults for a model without ef
   await screen.findByLabelText('composer.modelMenu');
   chooseDeepModel();
   fireEvent.click(screen.getByLabelText('composer.modelMenu'));
-  fireEvent.click(await screen.findByText('high'));
+  fireEvent.click(await screen.findByText('High'));
   fireEvent.change(screen.getByLabelText('execution.engine'), { target: { value: 'claude' } });
   expect(screen.getByText('plain')).toBeTruthy();
   fireEvent.change(screen.getByPlaceholderText('execution.prompt'), { target: { value: 'test' } });

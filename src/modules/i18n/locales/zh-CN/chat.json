@@ -460,7 +460,6 @@
     "showMoreModels": "更多模型 ({{count}})",
     "hideMoreModels": "收起更多模型",
     "closeModelMenu": "关闭模型选择器",
-    "executionModes": "执行模式",
     "effortOverridden": "当前由执行模式接管，关闭后恢复原档位",
     "effortTier": {
       "default": "默认",

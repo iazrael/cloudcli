@@ -223,7 +223,6 @@
     "showMoreModels": "More models ({{count}})",
     "hideMoreModels": "Show fewer models",
     "closeModelMenu": "Close model selector",
-    "executionModes": "Execution mode",
     "effortOverridden": "Managed by active mode; turn off to restore depth",
     "effortTier": {
       "default": "Default",
