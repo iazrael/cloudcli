@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { authenticatedFetch } from '@/shared/api';
+import { api, authenticatedFetch } from '@/shared/api';
 import { useProviderCapabilitiesMap } from '@/shared/hooks/useProviderCapabilities';
 import type { ProviderCapabilities } from '@/shared/hooks/useProviderCapabilities';
 import type { PendingPermissionRequest, PermissionMode } from '@/shared/types';
@@ -139,7 +139,15 @@ export function useChatProviderState({
 
   const providerModelsRequestIdRef = useRef(0);
   const sessionSelectionLoadRequestIdRef = useRef(0);
-  const sessionModelMutationIdRef = useRef(0);
+  // Serialize writes per session so the database also ends on the last click.
+  const modelWrites = useRef(new Map<string, Promise<string>>());
+  // A later successful pick in another session owns the shared provider default.
+  const defaultModelVersions = useRef<Partial<Record<LLMProvider, number>>>({});
+  const modelPickId = useRef(0);
+  // Overlay the pending pick without replacing the confirmed model or effort.
+  const [pendingModels, setPendingModels] = useState<Record<string, string>>({});
+  // Limit the failure hint to the conversation whose latest save failed.
+  const [failedModelKey, setFailedModelKey] = useState<string | null>(null);
   const sessionEffortMutationIdRef = useRef(0);
   // Keeps unsent per-provider choices inside the current draft conversation;
   // once a session id exists the choice moves to the session-scoped key.
@@ -539,48 +547,65 @@ export function useChatProviderState({
     model: string,
     sessionId?: string | null,
   ) => {
-    setProviderModel(targetProvider, model);
-
-    const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
+    const pickId = ++modelPickId.current;
+    const normalizedSessionId = sessionId?.trim();
     if (!normalizedSessionId) {
+      defaultModelVersions.current[targetProvider] = pickId;
+      setProviderModel(targetProvider, model);
       return { scope: 'default' as const, model };
     }
 
-    // A pending GET represents the state before this click and must not win
-    // if it resolves after the mutation.
-    sessionSelectionLoadRequestIdRef.current += 1;
-    const mutationId = sessionModelMutationIdRef.current + 1;
-    sessionModelMutationIdRef.current = mutationId;
-    const targetSessionKey = getSessionSelectionKey(targetProvider, normalizedSessionId);
+    const key = getSessionSelectionKey(targetProvider, normalizedSessionId);
+    setFailedModelKey(null);
+    setPendingModels(current => ({ ...current, [key]: model }));
 
-    const response = await authenticatedFetch(
-      `/api/providers/${targetProvider}/sessions/${encodeURIComponent(normalizedSessionId)}/active-model`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ model }),
-      },
-    );
+    const save = async () => {
+      const response = await api.providers.setSessionActiveModel(targetProvider, normalizedSessionId, model);
+      const body = (await response.json()) as SessionSelectionApiResponse;
+      if (!response.ok || !body.success) {
+        throw new Error('Unable to change the active model for this session.');
+      }
+      const storedModel = body.data?.model?.trim() || model;
+      if (pickId > (defaultModelVersions.current[targetProvider] ?? 0)) {
+        defaultModelVersions.current[targetProvider] = pickId;
+        setProviderModel(targetProvider, storedModel);
+      }
+      if (selectedSessionKeyRef.current === key) {
+        // A read started before this save must not replace the confirmed value.
+        sessionSelectionLoadRequestIdRef.current += 1;
+        setSessionSelection(current => ({
+          provider: targetProvider,
+          sessionId: normalizedSessionId,
+          model: storedModel,
+          effort: current?.provider === targetProvider && current.sessionId === normalizedSessionId
+            ? current.effort
+            : body.data?.effort?.trim() || null,
+        }));
+      }
+      return storedModel;
+    };
 
-    const body = (await response.json()) as SessionSelectionApiResponse;
-    if (!response.ok || !body.success) {
-      throw new Error('Unable to change the active model for this session.');
+    // A failed predecessor must not cancel the next choice.
+    const previous = modelWrites.current.get(key);
+    const write = previous ? previous.then(save, save) : save();
+    modelWrites.current.set(key, write);
+    try {
+      return { scope: 'session' as const, model: await write };
+    } catch (error) {
+      if (modelWrites.current.get(key) === write && selectedSessionKeyRef.current === key) {
+        setFailedModelKey(key);
+      }
+      throw error;
+    } finally {
+      if (modelWrites.current.get(key) === write) {
+        modelWrites.current.delete(key);
+        setPendingModels(current => {
+          const next = { ...current };
+          delete next[key];
+          return next;
+        });
+      }
     }
-
-    const storedModel = body.data?.model?.trim() || model;
-    if (
-      sessionModelMutationIdRef.current === mutationId
-      && selectedSessionKeyRef.current === targetSessionKey
-    ) {
-      setSessionSelection((current) => ({
-        provider: targetProvider,
-        sessionId: normalizedSessionId,
-        model: storedModel,
-        effort: current?.provider === targetProvider && current.sessionId === normalizedSessionId
-          ? current.effort
-          : body.data?.effort?.trim() || null,
-      }));
-    }
-    return { scope: 'session' as const, model: storedModel };
   }, [setProviderModel]);
 
   /**
@@ -664,7 +689,8 @@ export function useChatProviderState({
 
   // The open session's model wins over the per-provider default, so switching
   // sessions shows (and sends) what each session actually runs with.
-  const currentProviderModel = sessionModel ?? providerModels[provider];
+  const pendingModel = selectedSessionKey ? pendingModels[selectedSessionKey] : undefined;
+  const currentProviderModel = pendingModel ?? sessionModel ?? providerModels[provider];
   const currentProviderEffortOptions = useMemo(() => {
     return getEffortOptionsForModel(provider, currentProviderModel);
   }, [currentProviderModel, getEffortOptionsForModel, provider]);
@@ -845,6 +871,7 @@ export function useChatProviderState({
     currentProviderEffort,
     currentProviderEffortOptions,
     currentProviderModel,
+    modelSaveFailed: failedModelKey !== null && failedModelKey === selectedSessionKey,
     currentProviderModelOptions,
 
     permissionMode,

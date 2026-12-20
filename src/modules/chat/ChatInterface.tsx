@@ -99,6 +99,7 @@ function ChatInterface({
     providerModelCatalog,
     providerModelsLoading,
     providerModelsError,
+    modelSaveFailed,
     providerModelsReload,
     providerModelActions,
     selectProviderModel,
@@ -821,6 +822,7 @@ function ChatInterface({
           onSelectModel={handleSelectComposerModel}
           modelsLoading={providerModelsLoading}
           modelsError={providerModelsError}
+          modelSaveFailed={modelSaveFailed}
           onReloadModels={() => void providerModelsReload()}
           tokenBudget={tokenBudget}
           onShowTokenUsage={showCostModal}

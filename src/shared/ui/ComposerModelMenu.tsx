@@ -36,6 +36,7 @@ type ComposerModelMenuProps = {
   modelsLoading: boolean;
   /** The catalog load exhausted its retries; the menu offers a manual retry row. */
   modelsError: boolean;
+  modelSaveFailed?: boolean;
   onReloadModels: () => void;
 };
 
@@ -134,6 +135,7 @@ function ComposerModelMenu({
   onSelectModel,
   modelsLoading,
   modelsError,
+  modelSaveFailed,
   onReloadModels,
 }: ComposerModelMenuProps) {
   const { t } = useTranslation('chat');
@@ -534,6 +536,11 @@ function ComposerModelMenu({
 
   const pickerContent = (
     <>
+      {modelSaveFailed && (
+        <p role="alert" className="shrink-0 px-2.5 py-2 text-sm text-destructive">
+          {t('misc.modelChangeFailed')}
+        </p>
+      )}
       {hasModelSection && (
         <div
           ref={scrollListRef}

@@ -101,6 +101,7 @@ type ChatComposerProps = {
   onSelectModel: (model: string) => void;
   modelsLoading: boolean;
   modelsError: boolean;
+  modelSaveFailed?: boolean;
   onReloadModels: () => void;
   tokenBudget: Record<string, unknown> | null;
   onShowTokenUsage: () => void;
@@ -250,6 +251,7 @@ function ChatComposer({
   onSelectModel,
   modelsLoading,
   modelsError,
+  modelSaveFailed,
   onReloadModels,
   tokenBudget,
   onClearContext,
@@ -1018,6 +1020,7 @@ function ChatComposer({
               onSelectModel={onSelectModel}
               modelsLoading={modelsLoading}
               modelsError={modelsError}
+              modelSaveFailed={modelSaveFailed}
               onReloadModels={onReloadModels}
             />
 
