@@ -65,6 +65,36 @@ function resolveRunSession(job: ScheduledJobRow): string {
 }
 
 /**
+ * One `reuse`-job session rotation, handed to the hook the composition root
+ * registered. Consumers like the Bot module follow these events to carry
+ * their own binding onto the fresh session; `scheduled-jobs` must not import
+ * those modules statically, so the server entrypoint wires the callback.
+ */
+export type ScheduledJobRotationEvent = {
+  /** The job row as claimed at dispatch time — its `session_id` still holds the old session; read the ids below instead. */
+  job: ScheduledJobRow;
+  /** The session the job just moved off; still unarchived while the hook runs. */
+  previousSessionId: string;
+  newSessionId: string;
+};
+
+type ScheduledJobRotationHook = (event: ScheduledJobRotationEvent) => void | Promise<void>;
+
+/**
+ * The rotation hook slot. A throwing or rejecting hook is logged and dropped —
+ * it must never fail the rotation or the occurrence that triggered it.
+ */
+let rotationHook: ScheduledJobRotationHook | null = null;
+
+/**
+ * Sets (or clears with `null`) the rotation callback. Registered by the server
+ * entrypoint on behalf of consumer modules; tests pass `null` to isolate.
+ */
+export function setScheduledJobRotationHook(hook: ScheduledJobRotationHook | null): void {
+  rotationHook = hook;
+}
+
+/**
  * Moves a rotating `reuse` job onto a fresh session once its bound one is
  * `rotate_after_days` old, and archives the old one.
  *
@@ -96,18 +126,43 @@ async function rotateReuseSessionIfDue(job: ScheduledJobRow, now: Date): Promise
     job.prompt,
   );
   sessionsService.renameSessionById(created.sessionId, buildRunSessionName(job, now));
-  // The outgoing session's model/effort are the only record of what this job
-  // should keep running with. Without them the fresh session falls back to
-  // the engine's current default model, which can belong to an unrelated (or
-  // unusable) provider group — the job silently changes models on rotation.
+  // The outgoing session's model/effort/permission mode are the only record of
+  // what this job should keep running with. Without them the fresh session
+  // falls back to the engine's current default model, which can belong to an
+  // unrelated (or unusable) provider group — the job silently changes models
+  // on rotation — and drops to the default permission mode.
   if (bound?.model) {
     sessionsDb.setSessionModel(created.sessionId, bound.model);
   }
   if (bound?.effort) {
     sessionsDb.setSessionEffort(created.sessionId, bound.effort);
   }
+  if (bound?.permission_mode) {
+    sessionsDb.setSessionPermissionMode(created.sessionId, bound.permission_mode);
+  }
   scheduledJobsDb.update(job.user_id, job.id, { sessionId: created.sessionId });
   broadcastScheduledJobsChanged();
+
+  // Fired after the rotation is committed (fresh session bound) but before the
+  // old one is archived, so the consumer can still read it. A consumer must
+  // never take the occurrence down with it.
+  if (rotationHook) {
+    try {
+      await rotationHook({
+        job,
+        previousSessionId: job.session_id,
+        newSessionId: created.sessionId,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn('[ScheduledJobs] Session rotation hook failed', {
+        jobId: job.id,
+        previousSessionId: job.session_id,
+        newSessionId: created.sessionId,
+        error: message,
+      });
+    }
+  }
 
   try {
     await sessionsService.deleteOrArchiveSessionById(job.session_id);

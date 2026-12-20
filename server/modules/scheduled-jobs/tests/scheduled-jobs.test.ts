@@ -11,6 +11,8 @@ import {
   sessionsDb,
   userDb,
 } from '@/modules/database/index.js';
+import { setScheduledJobRotationHook } from '@/modules/scheduled-jobs/index.js';
+import type { ScheduledJobRotationEvent } from '@/modules/scheduled-jobs/index.js';
 import {
   closeScheduledJobDispatcher,
   dispatchDueScheduledJobs,
@@ -378,6 +380,90 @@ test('a rotating job never rotates a session that is mid-run', async () => {
     assert.equal(scheduledJobsDb.getById(userId, job.id)?.session_id, SESSION_ID);
     assert.equal(sessionsDb.getSessionById(SESSION_ID)?.isArchived, 0);
     assert.equal(scheduledJobsService.listRuns(userId, job.id)[0].status, 'skipped');
+  });
+});
+
+test('a rotating job carries the permission mode onto the fresh session', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    // Empty `options`: the run must keep the outgoing session's stored
+    // selections, so the fresh session's mode can only come from inheritance.
+    const job = createReuseJob(userId, { rotateAfterDays: 7, options: {} });
+    sessionsDb.setSessionModel(SESSION_ID, 'opencode-go/deepseek-v4.1-flash');
+    sessionsDb.setSessionEffort(SESSION_ID, 'max');
+    sessionsDb.setSessionPermissionMode(SESSION_ID, 'bypassPermissions');
+
+    const runs: RunCall[] = [];
+    const now = new Date(Date.now() + 8 * 24 * 60 * 60 * 1000);
+    const { runId } = scheduledJobsService.requestManualRun(userId, job.id);
+    await executeScheduledJobRun(scheduledJobsDb.getById(userId, job.id)!, runId, createRuntime(runs), now);
+
+    const rebound = scheduledJobsDb.getById(userId, job.id)?.session_id;
+    assert.ok(rebound);
+    assert.notEqual(rebound, SESSION_ID);
+    assert.equal(runs.length, 1);
+    const fresh = sessionsDb.getSessionById(rebound as string);
+    assert.equal(fresh?.model, 'opencode-go/deepseek-v4.1-flash');
+    assert.equal(fresh?.effort, 'max');
+    assert.equal(fresh?.permission_mode, 'bypassPermissions');
+    assert.equal(sessionsDb.getSessionById(SESSION_ID)?.isArchived, 1);
+  });
+});
+
+test('a registered rotation hook observes the rotation with both session ids', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    const job = createReuseJob(userId, { rotateAfterDays: 7 });
+    const events: ScheduledJobRotationEvent[] = [];
+    setScheduledJobRotationHook(async (event) => {
+      events.push(event);
+    });
+
+    try {
+      const runs: RunCall[] = [];
+      const now = new Date(Date.now() + 8 * 24 * 60 * 60 * 1000);
+      const { runId } = scheduledJobsService.requestManualRun(userId, job.id);
+      await executeScheduledJobRun(scheduledJobsDb.getById(userId, job.id)!, runId, createRuntime(runs), now);
+
+      const rebound = scheduledJobsDb.getById(userId, job.id)?.session_id;
+      assert.equal(events.length, 1);
+      assert.equal(events[0].job.id, job.id);
+      assert.equal(events[0].previousSessionId, SESSION_ID);
+      assert.equal(events[0].newSessionId, rebound);
+    } finally {
+      setScheduledJobRotationHook(null);
+    }
+  });
+});
+
+test('a failing rotation hook neither fails the occurrence nor blocks the next work', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    const job = createReuseJob(userId, { rotateAfterDays: 7 });
+    // A rejecting (async) hook exercises the awaited-promise failure path.
+    setScheduledJobRotationHook(async () => {
+      throw new Error('hook exploded');
+    });
+    const warnings: unknown[][] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args);
+    };
+
+    try {
+      const runs: RunCall[] = [];
+      const now = new Date(Date.now() + 8 * 24 * 60 * 60 * 1000);
+      const { runId } = scheduledJobsService.requestManualRun(userId, job.id);
+      await executeScheduledJobRun(scheduledJobsDb.getById(userId, job.id)!, runId, createRuntime(runs), now);
+
+      const rebound = scheduledJobsDb.getById(userId, job.id)?.session_id;
+      assert.ok(rebound);
+      assert.notEqual(rebound, SESSION_ID);
+      assert.equal(runs.length, 1);
+      assert.equal(scheduledJobsService.listRuns(userId, job.id)[0].status, 'succeeded');
+      assert.equal(sessionsDb.getSessionById(SESSION_ID)?.isArchived, 1);
+      assert.ok(warnings.some((args) => String(args[0]).includes('rotation hook')));
+    } finally {
+      console.warn = originalWarn;
+      setScheduledJobRotationHook(null);
+    }
   });
 });
 

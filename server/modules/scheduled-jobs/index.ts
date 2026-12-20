@@ -11,6 +11,12 @@ export {
   closeScheduledJobDispatcher,
 } from './services/scheduled-job-dispatcher.service.js';
 
+// setScheduledJobRotationHook: the composition root (server entrypoint)
+// registers this so a consumer like the Bot module can follow a reuse job's
+// session rotation without this module importing that consumer back.
+export { setScheduledJobRotationHook } from './services/scheduled-job-dispatcher.service.js';
+export type { ScheduledJobRotationEvent } from './services/scheduled-job-dispatcher.service.js';
+
 // scheduledJobsSettingsService: used by the server entrypoint to reconcile the
 // managed MCP registration on startup.
 export { scheduledJobsSettingsService } from './services/scheduled-jobs-settings.service.js';
