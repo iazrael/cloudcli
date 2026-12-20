@@ -20,6 +20,9 @@ export function useExecutionTasks(options: UseExecutionTasksOptions) {
   // Tracks in-flight refreshes so panels can show a subtle loading indicator without hiding rows.
   const [isLoading, setIsLoading] = useState(false);
 
+  // A failed fetch must leave the global entry available for retry.
+  const [loadFailed, setLoadFailed] = useState(false);
+
   // Only the newest request for the mounted session may update the list.
   const generation = useRef(0);
   const refresh = useCallback(async () => {
@@ -43,6 +46,8 @@ export function useExecutionTasks(options: UseExecutionTasksOptions) {
           ...(coordinatorSessionId ? { coordinatorSessionId } : {}),
         }),
       ]);
+      if (request !== generation.current) return;
+      setLoadFailed(!tasksRes.ok || !callbacksRes.ok);
       if (tasksRes.ok) {
         const data = await tasksRes.json() as { tasks?: ExecutionTaskView[] };
         if (request !== generation.current) return;
@@ -54,6 +59,7 @@ export function useExecutionTasks(options: UseExecutionTasksOptions) {
         setNeedsReviewCallbacks(Array.isArray(data.callbacks) ? data.callbacks : []);
       }
     } catch (error) {
+      if (request === generation.current) setLoadFailed(true);
       console.warn('[ExecutionTasks] Refresh failed', error);
     } finally {
       if (request === generation.current) setIsLoading(false);
@@ -91,6 +97,7 @@ export function useExecutionTasks(options: UseExecutionTasksOptions) {
     tasks,
     needsReviewCallbacks,
     isLoading,
+    loadFailed,
     refresh,
   };
 }

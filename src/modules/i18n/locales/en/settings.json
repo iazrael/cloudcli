@@ -13,7 +13,6 @@
     "timeoutMinutes": "{{minutes}} min",
     "timeoutHours": "{{hours}} h",
     "timeoutDefault": "{{label}} (default)",
-    "manage": "Manage existing tasks",
     "roles": "Coordinator + Worker",
     "slots": "{{active}}/{{max}} active · {{queued}} queued",
     "missing": "Not installed",

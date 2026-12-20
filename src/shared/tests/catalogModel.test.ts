@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { findCatalogModelOption } from '@/modules/chat/utils/catalogModel';
+import { findCatalogModelOption } from '@/shared/utils';
 
 const options = [
   { value: 'default', label: 'Default (recommended)' },

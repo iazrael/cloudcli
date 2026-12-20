@@ -50,7 +50,7 @@ import { ScheduledMessageList } from '@/modules/chat/composer/ScheduledMessageLi
 import { ExecutionTaskStrip } from '@/modules/executions';
 import BackgroundTaskIndicator from '@/modules/chat/composer/BackgroundTaskIndicator';
 import BackgroundSendDialog from '@/modules/chat/composer/BackgroundSendDialog';
-import ComposerModelMenu from '@/modules/chat/composer/ComposerModelMenu';
+import ComposerModelMenu from '@/shared/ui/ComposerModelMenu';
 import ComposerPermissionMenu from '@/modules/chat/composer/ComposerPermissionMenu';
 import ComposerSendMenu from '@/modules/chat/composer/ComposerSendMenu';
 import type { ComposerSendMenuChoice } from '@/modules/chat/composer/ComposerSendMenu';

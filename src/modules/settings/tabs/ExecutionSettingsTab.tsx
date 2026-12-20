@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { ExecutionsPanel } from '@/modules/executions';
 import SettingsCard from '@/modules/settings/SettingsCard';
 import SettingsRow from '@/modules/settings/SettingsRow';
 import SettingsSection from '@/modules/settings/SettingsSection';
@@ -9,15 +8,13 @@ import SettingsToggle from '@/modules/settings/SettingsToggle';
 import { api } from '@/shared/api';
 import type { ExecutionSettings, ExecutionProviderCapability } from '@/shared/types';
 
-/** Settings uses this tab for global worker controls and disabled-mode management. */
+/** Settings uses this tab for global worker controls. */
 export function ExecutionSettingsTab() {
   const { t } = useTranslation('settings');
   // Keep in-progress numeric edits separate from the last server value.
   const [draft, setDraft] = useState<string | null>(null);
   // Fetch engine availability independently so a probe failure never locks settings.
   const [providers, setProviders] = useState<ExecutionProviderCapability[]>([]);
-  // Load the cross-project task list only when the user requests it.
-  const [manage, setManage] = useState(false);
   // Status notice shown after saving or failing to load orchestration settings.
   const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => {
@@ -107,12 +104,6 @@ export function ExecutionSettingsTab() {
           </div>
           {notice && <p role="alert" className="p-3 text-destructive">{notice}</p>}
         </SettingsCard>
-        {!settings.enabled && (
-          <div className="space-y-2">
-            <button className="rounded-lg border px-3 py-2" onClick={() => setManage(!manage)} aria-expanded={manage}>{t('execution.manage')}</button>
-            {manage && <div className="h-96"><ExecutionsPanel managementOnly /></div>}
-          </div>
-        )}
       </SettingsSection>
       <SettingsSection title={t('execution.security')} className={settings.enabled ? '' : 'opacity-60'}>
         <SettingsCard divided>

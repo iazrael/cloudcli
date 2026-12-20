@@ -1,25 +1,41 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { GitBranch, GitMerge, Play, RefreshCw, Square, Trash2 } from 'lucide-react';
+import { GitBranch, GitMerge, Send, X, RefreshCw, Square, Trash2 } from 'lucide-react';
 
 import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
+import ComposerModelMenu from '@/shared/ui/ComposerModelMenu';
+import { DEFAULT_EFFORT_VALUE } from '@/shared/constants';
 import { api } from '@/shared/api';
 import type { ExecutionTaskView, ExecutionProviderCapability, ProviderModelOption } from '@/shared/types';
 
 type ExecutionsPanelProps = {
-  managementOnly?: boolean;
   projectPath?: string | null;
   onSelectSession?: (sessionId: string) => void;
 };
 
 /** Used by WorkspaceMain to display and control orchestration tasks for the selected project. */
-export function ExecutionsPanel({ projectPath, onSelectSession, managementOnly = false }: ExecutionsPanelProps) {
+export function ExecutionsPanel(props: ExecutionsPanelProps) {
+  const feed = useExecutionTasks({ projectPath: props.projectPath, enabled: Boolean(props.projectPath) });
+  return <ExecutionTaskPanel {...props} feed={feed} />;
+}
+
+type TaskPanelProps = ExecutionsPanelProps & {
+  feed: ReturnType<typeof useExecutionTasks>;
+  paused?: boolean;
+  onClose?: () => void;
+};
+
+/** ExecutionHub and the project panel share task actions and rendering. */
+export function ExecutionTaskPanel({ projectPath, onSelectSession, feed, paused, onClose }: TaskPanelProps) {
   const { t } = useTranslation('common');
-  const { tasks, needsReviewCallbacks, isLoading, refresh } = useExecutionTasks({
-    projectPath,
-    enabled: managementOnly || Boolean(projectPath),
-    allProjects: managementOnly,
-  });
+  const managementOnly = Boolean(onClose);
+  const { tasks, needsReviewCallbacks, isLoading, refresh } = feed;
+  // Global filters apply to the same snapshot as the sidebar badge.
+  const [filters, setFilters] = useState({ projectPath: '', provider: '', state: '' });
+  const visibleTasks = tasks.filter(task =>
+    (!filters.projectPath || filters.projectPath === task.projectPath)
+    && (!filters.provider || filters.provider === task.provider)
+    && (!filters.state || filters.state === (task.approval ? 'waiting_approval' : task.state)));
   // The selected engine determines the model catalog for this draft.
   const [provider, setProvider] = useState('');
   // Only installed engines supporting worker turns may receive a task.
@@ -32,6 +48,8 @@ export function ExecutionsPanel({ projectPath, onSelectSession, managementOnly =
   const [catalog, setCatalog] = useState<ProviderModelOption[] | null>(null);
   const engine = engines.find(item => item.provider === provider);
   const defaultModel = engine?.defaultModel || engine?.models[0];
+  const modelOptions = engine?.models.map(value =>
+    catalog?.find(item => item.value === value) ?? { value, label: value }) ?? [];
   const levels = catalog?.find(item => item.value === (model || defaultModel))?.effort?.values ?? [];
   // Branch deletion requires an explicit choice per task.
   const [deletions, setDeletions] = useState<Record<string, boolean>>({});
@@ -159,7 +177,12 @@ export function ExecutionsPanel({ projectPath, onSelectSession, managementOnly =
     <div className="flex h-full flex-col overflow-hidden bg-background text-foreground">
       <div className="border-b border-border px-4 py-3">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="min-w-0 truncate text-sm font-semibold">{t('execution.heading')}</h2>
+          {onClose && (
+            <button type="button" className="rounded-lg p-2 hover:bg-accent" onClick={onClose} aria-label={t('buttons.close')}>
+              <X className="h-4 w-4" />
+            </button>
+          )}
+          <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{t(managementOnly ? 'execution.heading' : 'execution.manual')}</h2>
           <button
             type="button"
             onClick={() => void refresh()}
@@ -169,18 +192,44 @@ export function ExecutionsPanel({ projectPath, onSelectSession, managementOnly =
             <span>{t('execution.refresh')}</span>
           </button>
         </div>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          {t('execution.description')}
-        </p>
       </div>
 
-      <div className="flex-1 space-y-4 overflow-y-auto p-4">
-        {managementOnly ? <p className="text-xs">{t('execution.paused')}</p> : (
-        <section className="rounded-xl border border-border bg-card p-3">
-          <div className="mb-2 text-xs font-medium text-foreground">{t('execution.manual')}</div>
-          <div className="mb-2 grid grid-cols-2 gap-2 text-xs text-muted-foreground sm:grid-cols-[1fr_2fr_1fr]">
-            <label className="flex min-w-0 flex-col gap-1">
-              {t('execution.engine')}
+      <div className="flex-1 space-y-4 overflow-y-auto overscroll-contain p-4">
+        {managementOnly ? (
+          <>
+            {paused && <p className="text-xs text-muted-foreground">{t('execution.paused')}</p>}
+            <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-3">
+              {([
+                ['projectPath', 'allProjects', [...new Set(tasks.map(task => task.projectPath))]],
+                ['provider', 'allEngines', [...new Set(tasks.map(task => task.provider))]],
+                ['state', 'allStates', ['waiting_approval', 'running', 'queued', 'preparing', 'succeeded', 'failed', 'cancelled', 'interrupted']],
+              ] as const).map(([key, label, options]) => (
+                <select key={key} aria-label={t(`execution.${label}`)} value={filters[key]}
+                  className="min-w-0 truncate rounded-lg border border-border bg-background p-2 first:col-span-2 sm:first:col-span-1"
+                  onChange={event => setFilters({ ...filters, [key]: event.target.value })}>
+                  <option value="">{t(`execution.${label}`)}</option>
+                  {filters[key] && !(options as readonly string[]).includes(filters[key]) && (
+                    <option value={filters[key]}>{filters[key]}</option>
+                  )}
+                  {options.map(value => <option key={value} value={value}>
+                    {key === 'state' ? t(`execution.${value}`) : value}
+                  </option>)}
+                </select>
+              ))}
+            </div>
+            {tasks.length >= 50 && <p className="text-xs text-muted-foreground">{t('execution.recent')}</p>}
+          </>
+        ) : (
+          <section className="rounded-xl border border-border bg-card p-3 focus-within:border-primary/50">
+            <textarea
+              rows={3}
+              value={prompt}
+              onChange={event => setPrompt(event.target.value)}
+              placeholder={t('execution.prompt')}
+              aria-label={t('execution.prompt')}
+              className="w-full resize-none bg-transparent text-base outline-none md:text-sm"
+            />
+            <div className="mt-2 flex items-center gap-2">
               <select
                 aria-label={t('execution.engine')}
                 value={provider}
@@ -191,65 +240,45 @@ export function ExecutionsPanel({ projectPath, onSelectSession, managementOnly =
                   setCatalog(null);
                   setFeedback(null);
                 }}
-                className="min-w-0 rounded-lg border border-border bg-background px-2 py-2 text-foreground"
+                className="min-w-0 rounded-lg border border-border bg-background py-1.5 pl-2 pr-8 text-xs text-foreground"
               >
                 {engines.map(({ provider: name }) => (
                   <option key={name} value={name}>{t(`execution.${name === 'antigravity' ? 'agy' : name}`, name)}</option>
                 ))}
               </select>
-            </label>
-            <label className="col-span-2 row-start-2 flex min-w-0 flex-col gap-1 sm:col-span-1 sm:row-auto">
-              {t('execution.model')}
-              <select
-                aria-label={t('execution.model')}
-                value={model}
-                disabled={!engine?.models.length}
-                onChange={event => {
-                  setModel(event.target.value);
-                  setEffort('');
-                }}
-                className="min-w-0 rounded-lg border border-border bg-background px-2 py-2 text-foreground"
+              <div className="ml-auto">
+                <ComposerModelMenu
+                  key={provider}
+                  model={model || defaultModel || ''}
+                  modelOptions={modelOptions}
+                  onSelectModel={value => {
+                    setModel(value === defaultModel ? '' : value);
+                    setEffort('');
+                  }}
+                  effort={effort || DEFAULT_EFFORT_VALUE}
+                  effortOptions={levels}
+                  onSelectEffort={value => setEffort(value === DEFAULT_EFFORT_VALUE ? '' : value)}
+                  modelsLoading={false}
+                  modelsError={false}
+                  onReloadModels={() => undefined}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleDispatch()}
+                disabled={!provider || !projectPath || !prompt.trim()}
+                className="inline-flex shrink-0 items-center justify-center rounded-lg bg-primary p-2 text-primary-foreground disabled:opacity-50"
               >
-                <option value="">{t('execution.defaultOption')}{defaultModel && ` · ${defaultModel}`}</option>
-                {engine?.models.map(id => <option key={id} value={id}>{id}</option>)}
-              </select>
-            </label>
-            <label className="flex min-w-0 flex-col gap-1">
-              {t('execution.effort')}
-              <select
-                aria-label={t('execution.effort')}
-                value={effort}
-                disabled={!levels.length}
-                onChange={event => setEffort(event.target.value)}
-                className="min-w-0 rounded-lg border border-border bg-background px-2 py-2 text-foreground disabled:opacity-60"
-              >
-                <option value="">{t('execution.defaultOption')}</option>
-                {levels.map(({ value }) => <option key={value} value={value}>{value}</option>)}
-              </select>
-            </label>
-          </div>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <input
-              type="text"
-              value={prompt}
-              onChange={(event) => setPrompt(event.target.value)}
-              placeholder={t('execution.prompt')}
-              className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 text-xs"
-            />
-            <button
-              type="button"
-              onClick={() => void handleDispatch()}
-              disabled={!provider || !projectPath || !prompt.trim()}
-              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground disabled:opacity-50"
-            >
-              <Play className="h-3.5 w-3.5" />
-              <span>{t('execution.dispatch')}</span>
-            </button>
-          </div>
-        </section>)}
-          {feedback && (
-            <p className="mt-2 text-xs text-muted-foreground">{feedback === 'execution.loadError' || feedback === 'execution.catalogError' ? t(feedback) : feedback}</p>
-          )}
+                <Send className="h-4 w-4" />
+                <span className="sr-only">{t('execution.dispatch')}</span>
+              </button>
+            </div>
+          </section>
+        )}
+        {feed.loadFailed && <p role="alert" className="text-sm text-destructive">{t('execution.loadError')}</p>}
+        {feedback && (
+          <p className="mt-2 text-xs text-muted-foreground">{feedback === 'execution.loadError' || feedback === 'execution.catalogError' ? t(feedback) : feedback}</p>
+        )}
 
         {needsReviewCallbacks.length > 0 && (
           <section className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3">
@@ -283,12 +312,13 @@ export function ExecutionsPanel({ projectPath, onSelectSession, managementOnly =
         )}
 
         <section className="space-y-2">
-          {tasks.length === 0 ? (
+          {!managementOnly && <h3 className="text-sm font-medium">{t('execution.history')}</h3>}
+          {visibleTasks.length === 0 ? (
             <div className="rounded-xl border border-dashed border-border p-8 text-center text-xs text-muted-foreground">
-              {t('execution.empty')}
+              {t(managementOnly ? 'execution.noMatches' : 'execution.empty')}
             </div>
           ) : (
-            tasks.map((task) => {
+            visibleTasks.map((task) => {
               const isBusy = busyTaskId === task.taskId;
               const isTerminal = ['succeeded', 'failed', 'cancelled', 'interrupted'].includes(task.state);
               const canMutate = !task.approval && isTerminal && task.stopConfirmed && task.worktreePath && task.workspaceMode === 'worktree' && !task.worktreeCleanedAt;

@@ -1,6 +1,7 @@
 import { Settings, Sparkles, PanelLeftOpen, AlertTriangle } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
+import { ExecutionHub } from '@/modules/executions';
 type SidebarCollapsedProps = {
   onExpand: () => void;
   onShowSettings: () => void;
@@ -33,6 +34,7 @@ export default function SidebarCollapsed({
 
       <div className="nav-divider my-1 w-6" />
 
+      <ExecutionHub collapsed />
       {/* Settings */}
       <button
         onClick={onShowSettings}

@@ -226,6 +226,6 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 - API 与类型集中放在 `src/shared/api.ts`（`api.executions.*`）和 `src/shared/types.ts`（全部使用 `type`）；`execution_tasks_changed` 轻量信号已纳入 `shared/protocol/{chatEvents,frames,frameNarrowing}.ts`，在 `SessionTimelineStore` 与 `useProjectsState` 中作为非时间线信号转发为 `executionTasksChanged` 窗口事件。
 - `ExecutionTaskStrip` 挂载在总控会话输入框上方，显示活跃、近期失败或中断、工作树未清理的 Worker，终态按总控、任务和更新时间在本机收起（含 `waiting_approval` 高亮、点击跳转、停止按钮）以及崩溃重启后滞留的 `needs_review` 回调（`重投 / 忽略`）。
 - 侧栏 `buildProjectSessionTree` 除同引擎 `forkedFromSessionId` 外，还按 `orchestrationParentSessionId` 将跨引擎 worker 折叠挂在总控会话下。
-- `useExecutionEnabled` 在设置保存后刷新工作区标签页。开启时 `ExecutionsPanel` 从能力接口读取可用引擎，按项目展示任务和审批。关闭后设置页仍可管理已有任务，禁止新派发和续跑。设置仅保留总开关、初始化脚本开关、全局并发和单轮超时。
+- `useExecutionEnabled` 在设置保存后刷新工作区标签页。开启时 `ExecutionsPanel` 从能力接口读取可用引擎，按项目展示任务和审批。关闭后隐藏项目编排页。侧边栏的 `ExecutionHub` 共用一份全项目任务列表来计算待审批角标和筛选任务，复用 `ExecutionTaskPanel` 处理已有任务，始终不提供派发和续跑。设置仅保留总开关、初始化脚本开关、全局并发和单轮超时。
 
 任务摘要中的提交数与未提交文件数允许为 `null`，表示 Git 状态未知，界面不能显示为零。

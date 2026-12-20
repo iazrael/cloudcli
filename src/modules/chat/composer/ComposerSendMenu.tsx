@@ -3,14 +3,14 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { ChevronLeft, ChevronUpIcon, Clock, HourglassIcon, MessageSquarePlusIcon, MessagesSquareIcon, SendIcon, SquareIcon } from 'lucide-react';
 
-import { useComposerMenuAnchor } from '@/modules/chat/hooks/useComposerMenuAnchor';
+import { useComposerMenuAnchor } from '@/shared/hooks/useComposerMenuAnchor';
 import { Button } from '@/shared/ui/Button';
 import { cn } from '@/shared/utils';
 import {
   ComposerMenuItem,
   ComposerMenuSeparator,
   ComposerMenuSurface,
-} from '@/modules/chat/composer/ComposerMenuPrimitives';
+} from '@/shared/ui/ComposerMenuPrimitives';
 import { ScheduleMessageContent } from '@/modules/chat/composer/ScheduleMessagePopover';
 
 const isApplePlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);

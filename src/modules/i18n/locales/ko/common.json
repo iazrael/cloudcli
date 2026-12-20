@@ -1,5 +1,11 @@
 {
   "execution": {
+    "history": "작업 기록",
+    "recent": "최근 작업 50개",
+    "noMatches": "일치하는 작업 없음",
+    "allStates": "모든 상태",
+    "allEngines": "모든 엔진",
+    "allProjects": "모든 프로젝트",
     "engine": "엔진",
     "model": "모델",
     "effort": "추론 수준",
@@ -23,8 +29,7 @@
     "dismiss": "무시",
     "dispatchFailed": "전송 실패",
     "submitted": "전송됨",
-    "heading": "작업 관리",
-    "description": "Worker 작업과 작업 트리 관리",
+    "heading": "오케스트레이션 작업",
     "manual": "수동 실행",
     "zcode": "ZCode",
     "opencode": "OpenCode",

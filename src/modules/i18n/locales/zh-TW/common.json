@@ -1,5 +1,11 @@
 {
   "execution": {
+    "history": "任務記錄",
+    "recent": "最近 50 筆任務",
+    "noMatches": "沒有符合的任務",
+    "allStates": "全部狀態",
+    "allEngines": "所有引擎",
+    "allProjects": "所有專案",
     "engine": "引擎",
     "model": "模型",
     "effort": "思考等級",
@@ -23,8 +29,7 @@
     "dismiss": "忽略",
     "dispatchFailed": "派發失敗",
     "submitted": "已提交執行任務",
-    "heading": "任務執行與編排",
-    "description": "管理目前專案的跨引擎 Worker 任務、Git 摘要、合併與待核對的回傳結果",
+    "heading": "編排任務",
     "manual": "手動派發 Worker 任務",
     "zcode": "ZCode",
     "opencode": "OpenCode",

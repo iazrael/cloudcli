@@ -13,7 +13,6 @@
     "timeoutMinutes": "{{minutes}} 分钟",
     "timeoutHours": "{{hours}} 小时",
     "timeoutDefault": "{{label}}（默认）",
-    "manage": "管理已有任务",
     "roles": "总控 + Worker",
     "slots": "活跃 {{active}}/{{max}} · 排队 {{queued}}",
     "missing": "未安装",

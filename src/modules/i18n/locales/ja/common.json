@@ -1,5 +1,11 @@
 {
   "execution": {
+    "history": "タスク履歴",
+    "recent": "最新の50件",
+    "noMatches": "該当するタスクはありません",
+    "allStates": "すべての状態",
+    "allEngines": "すべてのエンジン",
+    "allProjects": "すべてのプロジェクト",
     "engine": "エンジン",
     "model": "モデル",
     "effort": "推論レベル",
@@ -23,8 +29,7 @@
     "dismiss": "無視",
     "dispatchFailed": "送信失敗",
     "submitted": "送信済み",
-    "heading": "タスク管理",
-    "description": "Worker タスクと作業ツリーを管理",
+    "heading": "連携タスク",
     "manual": "手動実行",
     "zcode": "ZCode",
     "opencode": "OpenCode",

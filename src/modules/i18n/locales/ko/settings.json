@@ -13,7 +13,6 @@
     "timeoutMinutes": "{{minutes}}분",
     "timeoutHours": "{{hours}}시간",
     "timeoutDefault": "{{label}} (기본값)",
-    "manage": "기존 작업 관리",
     "roles": "조정자 + Worker",
     "slots": "실행 {{active}}/{{max}} · 대기 {{queued}}",
     "missing": "미설치",

@@ -5,13 +5,13 @@ import { Clock } from 'lucide-react';
 
 import { cn, readLocalDateTimeInputValue, toLocalDateTimeInputValue } from '@/shared/utils';
 import { SCHEDULED_JOB_ROTATE_AFTER_DAYS_OPTIONS } from '@/shared/constants';
-import { useComposerMenuAnchor } from '@/modules/chat/hooks/useComposerMenuAnchor';
+import { useComposerMenuAnchor } from '@/shared/hooks/useComposerMenuAnchor';
 import {
   ComposerMenuHeading,
   ComposerMenuItem,
   ComposerMenuSeparator,
   ComposerMenuSurface,
-} from '@/modules/chat/composer/ComposerMenuPrimitives';
+} from '@/shared/ui/ComposerMenuPrimitives';
 import {
   buildCronExpression,
   readLocalTimezone,

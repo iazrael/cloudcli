@@ -1,6 +1,7 @@
 import { Settings, ArrowUpCircle, AlertTriangle } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
+import { ExecutionHub } from '@/modules/executions';
 import type { ReleaseInfo } from '@/shared/types';
 
 type SidebarFooterProps = {
@@ -91,6 +92,8 @@ export default function SidebarFooter({
 
       {/* Settings */}
       <div className="nav-divider" />
+
+      <ExecutionHub />
 
       {/* Desktop settings */}
       <div className="hidden px-2 py-1.5 md:block">

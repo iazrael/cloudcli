@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 
+import { ExecutionHub } from '@/modules/executions/ExecutionHub';
 import { ExecutionsPanel } from '@/modules/executions/ExecutionsPanel';
 import { api } from '@/shared/api';
 
@@ -12,6 +13,7 @@ vi.mock('@/shared/api', () => ({
       { value: 'deep', effort: { values: [{ value: 'high' }] } },
     ] } } })),
   }, executions: {
+    settings: async () => Response.json({ enabled: false }),
     dispatch: vi.fn(async () => Response.json({})),
     capabilities: async () => Response.json({ providers: [
       { provider: 'codex', installed: true, supportsTaskExecution: true, models: ['standard', 'deep'], defaultModel: 'standard' },
@@ -69,15 +71,48 @@ it.each(['{', '{}'])('rejects an invalid merge response %s', async body => {
   expect(screen.queryByText('execution.done')).toBeNull();
 });
 
+function chooseDeepModel() {
+  fireEvent.click(screen.getByLabelText('composer.modelMenu'));
+  fireEvent.click(screen.getByRole('menuitem'));
+  fireEvent.click(screen.getByText('deep'));
+}
+
+it('shows disabled history and filters approvals across projects without offering dispatch', async ({ onTestFinished }) => {
+  // jsdom does not implement the native top layer.
+  const original = HTMLDialogElement.prototype.showModal;
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  onTestFinished(() => { HTMLDialogElement.prototype.showModal = original; });
+  const snapshot = () => Promise.resolve(Response.json({ tasks: [
+    { taskId: 'a', projectPath: '/a', state: 'succeeded', provider: 'codex', promptPreview: 'merge me',
+      approval: { id: 'request', action: 'merge', details: 'review' } },
+    { taskId: 'b', projectPath: '/b', state: 'running', provider: 'claude', promptPreview: 'other task' },
+  ] }));
+  vi.spyOn(api.executions, 'list').mockImplementationOnce(snapshot).mockImplementationOnce(snapshot);
+  render(<ExecutionHub />);
+  fireEvent.click(await screen.findByTitle('execution.heading'));
+  expect(screen.getByText('execution.paused')).toBeTruthy();
+  expect(screen.queryByText('execution.dispatch')).toBeNull();
+  expect(screen.getByText('other task')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('execution.allStates'), { target: { value: 'waiting_approval' } });
+  expect(screen.queryByText('other task')).toBeNull();
+  expect(screen.getByText('merge me')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('execution.allProjects'), { target: { value: '/b' } });
+  expect(screen.getByText('execution.noMatches')).toBeTruthy();
+  vi.spyOn(api.executions, 'list').mockResolvedValueOnce(Response.json({ tasks: [] }));
+  fireEvent.click(screen.getByText('execution.refresh'));
+  await waitFor(() => expect(screen.queryByRole('option', { name: '/a' })).toBeNull());
+  expect((screen.getByLabelText('execution.allProjects') as HTMLSelectElement).value).toBe('/b');
+});
+
 it('dispatches the selected model and only an effort supported by that model', async () => {
   render(<ExecutionsPanel projectPath="/repo" />);
-  await screen.findByRole('option', { name: 'low' });
-  const effort = screen.getByLabelText('execution.effort') as HTMLSelectElement;
-  fireEvent.change(effort, { target: { value: 'low' } });
-  fireEvent.change(screen.getByLabelText('execution.model'), { target: { value: 'deep' } });
-  expect(effort.value).toBe('');
-  expect(screen.queryByRole('option', { name: 'low' })).toBeNull();
-  fireEvent.change(effort, { target: { value: 'high' } });
+  fireEvent.click(await screen.findByLabelText('composer.modelMenu'));
+  fireEvent.click(await screen.findByText('low'));
+  chooseDeepModel();
+  fireEvent.click(screen.getByLabelText('composer.modelMenu'));
+  expect(screen.queryByText('low')).toBeNull();
+  expect(screen.getByText('composer.effortDefault').closest('button')?.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(screen.getByText('high'));
   fireEvent.change(screen.getByPlaceholderText('execution.prompt'), { target: { value: 'check' } });
   fireEvent.click(screen.getByText('execution.dispatch'));
   expect(api.executions.dispatch).toHaveBeenCalledWith(expect.objectContaining({
@@ -87,12 +122,12 @@ it('dispatches the selected model and only an effort supported by that model', a
 
 it('clears overrides on engine changes and omits defaults for a model without effort', async () => {
   render(<ExecutionsPanel projectPath="/repo" />);
-  await screen.findByRole('option', { name: 'low' });
-  fireEvent.change(screen.getByLabelText('execution.model'), { target: { value: 'deep' } });
-  fireEvent.change(screen.getByLabelText('execution.effort'), { target: { value: 'high' } });
+  await screen.findByLabelText('composer.modelMenu');
+  chooseDeepModel();
+  fireEvent.click(screen.getByLabelText('composer.modelMenu'));
+  fireEvent.click(await screen.findByText('high'));
   fireEvent.change(screen.getByLabelText('execution.engine'), { target: { value: 'claude' } });
-  expect((screen.getByLabelText('execution.model') as HTMLSelectElement).value).toBe('');
-  expect((screen.getByLabelText('execution.effort') as HTMLSelectElement).disabled).toBe(true);
+  expect(screen.getByText('plain')).toBeTruthy();
   fireEvent.change(screen.getByPlaceholderText('execution.prompt'), { target: { value: 'test' } });
   fireEvent.click(screen.getByText('execution.dispatch'));
   expect(api.executions.dispatch).toHaveBeenLastCalledWith({
@@ -104,12 +139,17 @@ it('keeps model selection available when the reasoning catalog fails', async () 
   vi.mocked(api.providers.models).mockResolvedValueOnce(new Response(null, { status: 503 }));
   render(<ExecutionsPanel projectPath="/repo" />);
   await screen.findByText('execution.catalogError');
-  expect((screen.getByLabelText('execution.effort') as HTMLSelectElement).disabled).toBe(true);
-  fireEvent.change(screen.getByLabelText('execution.model'), { target: { value: 'deep' } });
+  chooseDeepModel();
   fireEvent.change(screen.getByPlaceholderText('execution.prompt'), { target: { value: 'check' } });
   fireEvent.click(screen.getByText('execution.dispatch'));
   expect(api.executions.dispatch).toHaveBeenLastCalledWith({
     provider: 'codex', model: 'deep', requestId: expect.any(String), prompt: 'check',
     projectPath: '/repo', workspaceMode: 'worktree',
   });
+});
+
+it('keeps a retry entry when orchestration is off and the list fails', async () => {
+  vi.spyOn(api.executions, 'list').mockResolvedValueOnce(new Response(null, { status: 503 }));
+  render(<ExecutionHub collapsed />);
+  expect(await screen.findByTitle('execution.heading')).toBeTruthy();
 });

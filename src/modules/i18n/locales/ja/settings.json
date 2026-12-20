@@ -13,7 +13,6 @@
     "timeoutMinutes": "{{minutes}} 分",
     "timeoutHours": "{{hours}} 時間",
     "timeoutDefault": "{{label}}（既定）",
-    "manage": "既存のタスクを管理",
     "roles": "指揮 + Worker",
     "slots": "実行 {{active}}/{{max}} · 待機 {{queued}}",
     "missing": "未インストール",

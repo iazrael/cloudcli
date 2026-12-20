@@ -5,14 +5,14 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 
 import type { ProviderModelOption } from '@/shared/types';
 import { DEFAULT_EFFORT_VALUE } from '@/shared/constants';
-import { useComposerMenuAnchor } from '@/modules/chat/hooks/useComposerMenuAnchor';
-import { findCatalogModelOption } from '@/modules/chat/utils/catalogModel';
+import { useComposerMenuAnchor } from '@/shared/hooks/useComposerMenuAnchor';
+import { findCatalogModelOption } from '@/shared/utils';
 import {
   ComposerMenuHeading,
   ComposerMenuItem,
   ComposerMenuSeparator,
   ComposerMenuSurface,
-} from '@/modules/chat/composer/ComposerMenuPrimitives';
+} from '@/shared/ui/ComposerMenuPrimitives';
 
 type EffortOption = NonNullable<ProviderModelOption['effort']>['values'][number];
 
@@ -32,7 +32,7 @@ type ComposerModelMenuProps = {
 };
 
 /**
- * Rendered by chat's ChatComposer as the popover for choosing the active
+ * Rendered by ChatComposer and the executions dispatch form as the popover for choosing the active
  * provider's model and reasoning effort for the next turn.
  */
 function ComposerModelMenu({

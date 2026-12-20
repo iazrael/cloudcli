@@ -18,7 +18,7 @@ import {
   FALLBACK_PROVIDER_EFFORT_VALUES,
   toProviderEffortOptions,
 } from '@/modules/chat/constants/providerEffort';
-import { findCatalogModelOption } from '@/modules/chat/utils/catalogModel';
+import { findCatalogModelOption } from '@/shared/utils';
 import { readProviderToolsSettings } from '@/modules/chat/utils/chatStorage';
 import { PROVIDER_FALLBACK_CATALOG, PROVIDER_FALLBACK_ORDER } from '@/shared/providerCatalogFallback';
 import { subscribeToUserPreferences } from '@/shared/userSettings';

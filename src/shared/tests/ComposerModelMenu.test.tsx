@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import ComposerModelMenu from '@/modules/chat/composer/ComposerModelMenu';
+import ComposerModelMenu from '@/shared/ui/ComposerModelMenu';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({

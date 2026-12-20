@@ -1,5 +1,11 @@
 {
   "execution": {
+    "history": "Task history",
+    "recent": "Latest 50 tasks",
+    "noMatches": "No matching tasks",
+    "allStates": "All statuses",
+    "allEngines": "All engines",
+    "allProjects": "All projects",
     "engine": "Engine",
     "model": "Model",
     "effort": "Reasoning effort",
@@ -23,8 +29,7 @@
     "dismiss": "Dismiss",
     "dispatchFailed": "Dispatch failed",
     "submitted": "Task submitted",
-    "heading": "Task orchestration",
-    "description": "Manage workers across engines, review Git changes, merge branches and verify callback delivery.",
+    "heading": "Orchestration tasks",
     "manual": "Dispatch a worker",
     "zcode": "ZCode",
     "opencode": "OpenCode",

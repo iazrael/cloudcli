@@ -39,8 +39,8 @@ it('keeps invalid drafts local and broadcasts only successful saves', async () =
     await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
     expect(api.executions.saveSettings).toHaveBeenCalledWith({ globalConcurrencyLimit: 10 });
     fireEvent.click(screen.getByRole('switch', { name: 'execution.enable' }));
-    expect(await screen.findByText('execution.manage')).toBeTruthy();
-    expect(changed).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(changed).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('execution.manage')).toBeNull();
   } finally {
     window.removeEventListener('executionSettingsChanged', changed);
   }
