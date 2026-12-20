@@ -385,6 +385,14 @@ export function createExecutionRestRouter(options: { kernel: () => Kernel }): ex
     }
   });
 
+  router.post('/records/cleanup', async (req, res) => {
+    try {
+      res.json(await options.kernel().deleteTerminalTaskRecords(toUiCaller(req)));
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
   router.get('/', (req, res) => {
     try {
       const stateParam = typeof req.query.state === 'string' ? req.query.state : undefined;
@@ -480,6 +488,14 @@ export function createExecutionRestRouter(options: { kernel: () => Kernel }): ex
         deleteBranch: z.boolean().optional(),
       }).strict().parse(req.body ?? {});
       res.json(await options.kernel().mergeTask({ taskId: req.params.taskId, ...body }, toUiCaller(req)));
+    } catch (error) {
+      sendHttpError(res, error);
+    }
+  });
+
+  router.delete('/:taskId', async (req, res) => {
+    try {
+      res.json(await options.kernel().deleteTaskRecord({ taskId: req.params.taskId }, toUiCaller(req)));
     } catch (error) {
       sendHttpError(res, error);
     }

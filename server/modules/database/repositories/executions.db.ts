@@ -317,6 +317,31 @@ export const executionsDb = {
     ).all(principalKey, batchId) as ExecutionTaskRow[];
   },
 
+  /** Callback rows still holding an undecided outcome for one task; such tasks must not have their records removed. */
+  listActiveCallbacksByTaskId(taskId: string): ExecutionCallbackRow[] {
+    const db = getConnection();
+    return db.prepare(
+      `SELECT * FROM execution_callbacks
+       WHERE task_id = ? AND status IN ('pending', 'claimed', 'sending', 'needs_review')`,
+    ).all(taskId) as ExecutionCallbackRow[];
+  },
+
+  /**
+   * Removes one task's bookkeeping rows (runs, callbacks, the task row) in one
+   * transaction. Cancellation tombstones and batch rows are kept on purpose:
+   * the tombstone preserves requestId idempotency after the record is gone.
+   * Callers must clear on-disk run directories themselves before/after.
+   */
+  deleteTaskCascade(taskId: string): void {
+    const db = getConnection();
+    const tx = db.transaction(() => {
+      db.prepare('DELETE FROM execution_runs WHERE task_id = ?').run(taskId);
+      db.prepare('DELETE FROM execution_callbacks WHERE task_id = ?').run(taskId);
+      db.prepare('DELETE FROM execution_tasks WHERE task_id = ?').run(taskId);
+    });
+    tx();
+  },
+
   updateTask(taskId: string, patch: Partial<Omit<ExecutionTaskRow, 'task_id' | 'principal_key' | 'request_id' | 'created_at'>>): ExecutionTaskRow | null {
     const db = getConnection();
     const keys = Object.keys(patch) as Array<keyof typeof patch>;

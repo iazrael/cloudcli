@@ -28,6 +28,8 @@ vi.mock('@/shared/api', () => ({
     })) }),
     callbacks: async () => Response.json({ callbacks: [] }),
     merge: vi.fn(),
+    deleteRecord: vi.fn(async () => Response.json({ removed: true })),
+    cleanupRecords: vi.fn(async () => Response.json({ removed: 1 })),
     approve: vi.fn(async () => Response.json({})),
     continueTask: vi.fn(async () => Response.json({})),
   } },
@@ -108,6 +110,36 @@ it('shows disabled history and filters approvals across projects without offerin
   fireEvent.click(screen.getByText('execution.refresh'));
   await waitFor(() => expect(screen.queryByRole('option', { name: 'Repo A' })).toBeNull());
   expect((screen.getByLabelText('execution.allProjects') as HTMLSelectElement).value).toBe('/b');
+});
+
+it('offers record removal only for finished, stop-confirmed tasks and wires the bulk sweep', async ({ onTestFinished }) => {
+  // jsdom does not implement the native top layer.
+  const original = HTMLDialogElement.prototype.showModal;
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  onTestFinished(() => { HTMLDialogElement.prototype.showModal = original; });
+  const confirmMock = vi.fn(() => true);
+  vi.stubGlobal('confirm', confirmMock);
+  const snapshot = () => Promise.resolve(Response.json({ tasks: [
+    { taskId: 'dead', state: 'succeeded', stopConfirmed: true, worktreeCleanedAt: '2026-12-20T00:00:00Z', projectPath: '/a', provider: 'codex', promptPreview: 'old work' },
+    { taskId: 'live', state: 'succeeded', stopConfirmed: true, worktreePath: '/repo/.worktrees/x', workspaceMode: 'worktree', projectPath: '/b', provider: 'codex', promptPreview: 'not yet merged' },
+  ] }));
+  vi.spyOn(api.executions, 'list').mockImplementation(snapshot);
+  render(<ExecutionHub />);
+  fireEvent.click(await screen.findByTitle('execution.heading'));
+  expect(await screen.findByText('old work')).toBeTruthy();
+
+  // Only the record without a live worktree offers removal (getByRole is
+  // unique: the live-worktree card must not render a second button).
+  expect(screen.getByText('not yet merged')).toBeTruthy();
+  expect(screen.getAllByRole('button', { name: 'execution.removeRecord' }).length).toBe(1);
+  fireEvent.click(screen.getByRole('button', { name: 'execution.removeRecord' }));
+  await waitFor(() => expect(api.executions.deleteRecord).toHaveBeenCalledWith('dead'));
+  expect(confirmMock).toHaveBeenCalled();
+
+  // Bulk sweep confirms, calls the endpoint, and reports the removed count.
+  fireEvent.click(screen.getByRole('button', { name: 'execution.cleanupRecords' }));
+  await waitFor(() => expect(api.executions.cleanupRecords).toHaveBeenCalled());
+  expect(await screen.findByText('execution.recordsCleared')).toBeTruthy();
 });
 
 it('dispatches the selected model and only an effort supported by that model', async () => {

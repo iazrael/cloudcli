@@ -60,7 +60,13 @@
     "verify": "Verify stop",
     "stopCheck": "Have you verified that the engine and setup process group have stopped using the worktree?",
     "paused": "Orchestration is off. Automatic callbacks are paused.",
-    "temporaryProject": "Temporary task"
+    "temporaryProject": "Temporary task",
+    "removeRecord": "Remove record",
+    "removeRecordCheck": "Remove this task record? Its run event files are deleted too.",
+    "cleanupRecords": "Clear finished records",
+    "cleanupRecordsCheck": "Remove all finished, stop-confirmed task records?",
+    "recordsCleared": "Removed {{count}} records",
+    "recordsClearedPartial": "Removed {{count}} records; {{failed}} skipped due to errors"
   },
   "downloads": {
     "title": "Downloads",

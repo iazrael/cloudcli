@@ -17,6 +17,7 @@ import {
   openSync,
   readSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -1747,6 +1748,92 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     });
   };
 
+  /**
+   * A terminal, stop-confirmed task whose worktree no longer holds possibly
+   * unmerged work: the tree is already cleaned, was never created, or the run
+   * was in place. Only such records may leave the bookkeeping.
+   */
+  const isTaskRecordDisposable = (task: ExecutionTaskRow): boolean =>
+    isExecutionTerminalState(task.state)
+    && task.stop_confirmed === 1
+    && (task.workspace_mode === 'inplace' || !task.worktree_path || task.worktree_created === 0 || Boolean(task.worktree_cleaned_at));
+
+  /** Undecided outbox rows make a record non-removable: deleting them would orphan the delivery. */
+  const assertNoActiveCallbacks = (taskId: string): void => {
+    if (executionsDb.listActiveCallbacksByTaskId(taskId).length > 0) {
+      throw new AppError('该任务仍有未决回投，先在待核对回投里处理', { code: 'TASK_CALLBACK_ACTIVE', statusCode: 409 });
+    }
+  };
+
+  /** Removes the run directories of one task; every path must stay inside the kernel directory. */
+  const removeRunDirectories = (taskId: string): void => {
+    const resolvedRoot = path.resolve(directory);
+    for (const run of executionsDb.listRunsByTaskId(taskId)) {
+      const runDir = path.dirname(path.resolve(run.events_path));
+      if (runDir === resolvedRoot || !isWithinRoots(runDir, [resolvedRoot])) {
+        throw new AppError('run 目录越界，拒绝删除', { code: 'EXECUTION_PATH_FORBIDDEN', statusCode: 500 });
+      }
+      rmSync(runDir, { recursive: true, force: true });
+    }
+  };
+
+  /**
+   * Removes one disposable record (rows and run directories) under the task
+   * lock, so a concurrent continue/settle cannot interleave with the deletion.
+   * When `caller` is given its ownership is asserted; the bulk sweep passes
+   * none (its row set is already principal-filtered) and tolerates failures.
+   */
+  const removeSingleTaskRecord = async (taskId: string, caller?: ExecutionCaller): Promise<void> => {
+    await withTaskLock(taskId, async () => {
+      const task = caller
+        ? assertTaskOwnership(executionsDb.getTaskById(taskId), caller)
+        : executionsDb.getTaskById(taskId);
+      if (!task || !isTaskRecordDisposable(task)) {
+        throw new AppError('只能移除已结束、已确认停机且工作树已清理的任务记录', { code: 'TASK_RECORD_NOT_DISPOSABLE', statusCode: 409 });
+      }
+      assertNoActiveCallbacks(task.task_id);
+      removeRunDirectories(task.task_id);
+      executionsDb.deleteTaskCascade(task.task_id);
+    });
+  };
+
+  /** Removes one disposable record; see §11 of the design doc. */
+  const deleteTaskRecord = async (input: { taskId: string }, caller: ExecutionCaller) => {
+    initialize();
+    await removeSingleTaskRecord(input.taskId, caller);
+    return { removed: true };
+  };
+
+  /**
+   * Removes every record of the caller that passes the same eligibility gate;
+   * used by the panel's bulk button. A row whose run directories fail to
+   * remove is skipped (and counted) instead of failing the whole sweep, so one
+   * bad `events_path` cannot wedge the cleanup forever.
+   */
+  const deleteTerminalTaskRecords = async (caller: ExecutionCaller) => {
+    initialize();
+    const rows = executionsDb.listTasks({
+      ...(caller.callerType === 'ui'
+        ? (caller.userId !== null ? { userId: caller.userId } : {})
+        : { principalKey: caller.principalKey }),
+      limit: 500,
+    });
+    let removed = 0;
+    let failed = 0;
+    for (const task of rows) {
+      if (!isTaskRecordDisposable(task)) continue;
+      if (executionsDb.listActiveCallbacksByTaskId(task.task_id).length > 0) continue;
+      try {
+        await removeSingleTaskRecord(task.task_id);
+        removed += 1;
+      } catch (error) {
+        console.warn(`[Execution] Skipped record cleanup for ${task.task_id}`, error);
+        failed += 1;
+      }
+    }
+    return { removed, failed };
+  };
+
   const listCallbacks = (filters: { status?: ExecutionCallbackRow['status']; coordinatorSessionId?: string; userId?: number; limit?: number }) => {
     initialize();
     return executionsDb.listCallbacks(filters).map((row) => ({
@@ -1797,6 +1884,8 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     cancelTask,
     mergeTask,
     cleanupTask,
+    deleteTaskRecord,
+    deleteTerminalTaskRecords,
     beforeInteractiveSend,
     listCallbacks,
     retryCallback,

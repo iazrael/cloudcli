@@ -864,6 +864,8 @@ export const api = {
       post(`/api/executions/${encodeURIComponent(taskId)}/merge`, body),
     cleanup: (taskId: string, body: Record<string, unknown> = {}) =>
       post(`/api/executions/${encodeURIComponent(taskId)}/cleanup`, body),
+    deleteRecord: (taskId: string) => del(`/api/executions/${encodeURIComponent(taskId)}`),
+    cleanupRecords: () => post('/api/executions/records/cleanup', {}),
     callbacks: (params: { status?: string; coordinatorSessionId?: string } = {}) => {
       const qs = new URLSearchParams();
       if (params.status) qs.set('status', params.status);

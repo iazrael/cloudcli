@@ -142,6 +142,8 @@ export function ExecutionTaskPanel({ projectPath, onSelectSession, feed, paused,
   const [busyApprovals, setBusyApprovals] = useState<string[]>([]);
   // Tracks which taskId is currently executing a merge/cleanup/cancel action.
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  // True while the bulk finished-record sweep is in flight; disables the button until it settles.
+  const [busyRecordSweep, setBusyRecordSweep] = useState(false);
 
   const handleDispatch = async () => {
     if (!projectPath || !prompt.trim()) return;
@@ -170,9 +172,10 @@ export function ExecutionTaskPanel({ projectPath, onSelectSession, feed, paused,
     }
   };
 
-  const runTaskAction = async (task: ExecutionTaskView, action: 'cancel' | 'merge' | 'cleanup' | 'force' | 'confirm' | 'approve' | 'reject') => {
+  const runTaskAction = async (task: ExecutionTaskView, action: 'cancel' | 'merge' | 'cleanup' | 'force' | 'confirm' | 'approve' | 'reject' | 'removeRecord') => {
     const deleteBranch = Boolean(deletions[task.taskId]);
     if (action === 'confirm' && !window.confirm(t('execution.stopCheck'))) return;
+    if (action === 'removeRecord' && !window.confirm(t('execution.removeRecordCheck'))) return;
     if (action === 'force' && !window.confirm(t('execution.forceCheck'))) return;
     if (['merge', 'cleanup', 'force'].includes(action) && deleteBranch &&
         !window.confirm(t('execution.deleteCheck', { branch: task.worktreeBranch }))) return;
@@ -190,6 +193,9 @@ export function ExecutionTaskPanel({ projectPath, onSelectSession, feed, paused,
           break;
         case 'confirm':
           response = await api.executions.confirmStopped(task.taskId);
+          break;
+        case 'removeRecord':
+          response = await api.executions.deleteRecord(task.taskId);
           break;
         case 'cancel':
           response = await api.executions.cancel(task.taskId, 'Cancelled from executions panel');
@@ -216,6 +222,29 @@ export function ExecutionTaskPanel({ projectPath, onSelectSession, feed, paused,
     } finally {
       if (approvalId) setBusyApprovals(ids => ids.filter(id => id !== approvalId));
       else setBusyTaskId(null);
+    }
+  };
+
+  const handleCleanupRecords = async () => {
+    if (!window.confirm(t('execution.cleanupRecordsCheck'))) return;
+    setBusyRecordSweep(true);
+    setFeedback(null);
+    try {
+      const response = await api.executions.cleanupRecords();
+      const payload = await response.json() as { removed?: number; failed?: number; error?: string };
+      if (!response.ok) {
+        setFeedback(payload.error ?? t('execution.actionFailed'));
+        return;
+      }
+      setFeedback(payload.failed
+        ? t('execution.recordsClearedPartial', { count: payload.removed ?? 0, failed: payload.failed })
+        : t('execution.recordsCleared', { count: payload.removed ?? 0 }));
+      void refresh();
+    } catch (error) {
+      console.warn('[Execution] Record cleanup failed', error);
+      setFeedback(t('execution.actionFailed'));
+    } finally {
+      setBusyRecordSweep(false);
     }
   };
 
@@ -362,7 +391,17 @@ export function ExecutionTaskPanel({ projectPath, onSelectSession, feed, paused,
         )}
 
         <section className="space-y-2">
-          {!managementOnly && <h3 className="text-sm font-medium">{t('execution.history')}</h3>}
+          <div className="flex items-center justify-between gap-2">
+            {!managementOnly && <h3 className="text-sm font-medium">{t('execution.history')}</h3>}
+            <button
+              type="button"
+              disabled={busyRecordSweep}
+              onClick={() => void handleCleanupRecords()}
+              className="ml-auto rounded-lg border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-accent disabled:opacity-50"
+            >
+              {t('execution.cleanupRecords')}
+            </button>
+          </div>
           {visibleTasks.length === 0 ? (
             <div className="rounded-xl border border-dashed border-border p-8 text-center text-xs text-muted-foreground">
               {t(managementOnly ? 'execution.noMatches' : 'execution.empty')}
@@ -372,6 +411,8 @@ export function ExecutionTaskPanel({ projectPath, onSelectSession, feed, paused,
               const isBusy = busyTaskId === task.taskId;
               const isTerminal = ['succeeded', 'failed', 'cancelled', 'interrupted'].includes(task.state);
               const canMutate = !task.approval && isTerminal && task.stopConfirmed && task.worktreePath && task.workspaceMode === 'worktree' && !task.worktreeCleanedAt;
+              // Server-enforced gate mirrored here: with no live worktree left, the only remaining action is removing the record.
+              const canRemoveRecord = !task.approval && isTerminal && task.stopConfirmed && !canMutate;
               return (
                 <div key={task.taskId} className="rounded-xl border border-border bg-card p-3 text-xs">
                   <p className="mb-2 truncate text-sm font-medium" title={task.promptPreview}>{task.promptPreview}</p>
@@ -450,6 +491,17 @@ export function ExecutionTaskPanel({ projectPath, onSelectSession, feed, paused,
                             <span>{t('execution.cleanup')}</span>
                           </button>
                         </>
+                      )}
+                      {canRemoveRecord && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void runTaskAction(task, 'removeRecord')}
+                          className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-muted-foreground hover:bg-accent disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          <span>{t('execution.removeRecord')}</span>
+                        </button>
                       )}
                     </div>
                   </div>
