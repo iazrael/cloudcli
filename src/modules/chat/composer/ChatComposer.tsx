@@ -961,6 +961,10 @@ function ChatComposer({
                 tooltip={{ content: t('chat:misc.showTokenUsage') }}
                 onClick={onShowTokenUsage}
                 aria-label={t('chat:misc.showTokenUsage')}
+                // The activity wave inks light and flat at the shared 16px; a
+                // heavier stroke keeps it from reading smaller than the
+                // neighboring plus and X.
+                className="[&_svg]:stroke-[2.5]"
               >
                 <ActivityIcon />
               </PromptInputButton>

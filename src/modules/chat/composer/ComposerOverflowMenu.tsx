@@ -113,7 +113,10 @@ export function ComposerOverflowMenu({
         aria-label={t('input.moreTools')}
         aria-haspopup="menu"
         aria-expanded={isOpen}
-        className="relative"
+        // lucide's Plus inks far lighter than the neighboring X (small glyph,
+        // thin strokes), so this trigger renders it bigger and heavier to
+        // read as the same size in the row.
+        className="relative [&_svg]:size-[18px] [&_svg]:stroke-[2.5]"
       >
         <PlusIcon />
       </PromptInputButton>
