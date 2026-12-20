@@ -1,5 +1,7 @@
 /** @type {import('tailwindcss').Config} */
 export default {
+  // Touch browsers can keep :hover active until the next tap.
+  future: { hoverOnlyWhenSupported: true },
   darkMode: ["class"],
   content: [
     "./index.html",
