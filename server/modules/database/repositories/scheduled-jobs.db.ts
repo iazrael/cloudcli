@@ -33,6 +33,8 @@ export type ScheduledJobRow = {
   next_run_at: string;
   last_run_at: string | null;
   last_status: ScheduledJobStatus | null;
+  /** Bound Bot id when this job drives a project Bot; NULL for plain scheduled jobs. */
+  bot_id: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -70,11 +72,12 @@ export type ScheduledJobUpdate = {
   rotateAfterDays?: number | null;
   nextRunAt?: Date;
   enabled?: boolean;
+  botId?: string | null;
 };
 
 const JOB_COLUMNS =
   'id, user_id, name, provider, project_path, session_id, session_mode, rotate_after_days, prompt, options, '
-  + 'cron_expression, timezone, run_at, enabled, next_run_at, last_run_at, last_status, created_at, updated_at';
+  + 'cron_expression, timezone, run_at, enabled, next_run_at, last_run_at, last_status, bot_id, created_at, updated_at';
 
 const RUN_COLUMNS = 'id, job_id, session_id, trigger, status, error, started_at, finished_at';
 
@@ -94,6 +97,7 @@ export const scheduledJobsDb = {
     /** Set for a one-off task; the caller has already checked it is in the future. */
     runAt: Date | null;
     nextRunAt: Date;
+    botId?: string | null;
   }): ScheduledJobRow {
     const db = getConnection();
     const id = randomUUID();
@@ -101,8 +105,8 @@ export const scheduledJobsDb = {
     db.prepare(
       `INSERT INTO scheduled_jobs
          (id, user_id, name, provider, project_path, session_id, session_mode, rotate_after_days,
-          prompt, options, cron_expression, timezone, run_at, enabled, next_run_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
+          prompt, options, cron_expression, timezone, run_at, enabled, next_run_at, bot_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
     ).run(
       id,
       input.userId,
@@ -118,13 +122,14 @@ export const scheduledJobsDb = {
       input.timezone,
       input.runAt ? input.runAt.toISOString() : null,
       input.nextRunAt.toISOString(),
+      input.botId ?? null,
     );
 
     return db.prepare(`SELECT ${JOB_COLUMNS} FROM scheduled_jobs WHERE id = ?`).get(id) as ScheduledJobRow;
   },
 
-  /** A user's jobs, soonest occurrence first; optionally scoped to one project or session. */
-  listForUser(userId: number, filter: { projectPath?: string; sessionId?: string } = {}): ScheduledJobRow[] {
+  /** A user's jobs, soonest occurrence first; optionally scoped to one project, session, or Bot. */
+  listForUser(userId: number, filter: { projectPath?: string; sessionId?: string; botId?: string } = {}): ScheduledJobRow[] {
     const conditions = ['user_id = ?'];
     const values: Array<string | number> = [userId];
 
@@ -136,6 +141,10 @@ export const scheduledJobsDb = {
       conditions.push('session_id = ?');
       values.push(filter.sessionId);
     }
+    if (filter.botId) {
+      conditions.push('bot_id = ?');
+      values.push(filter.botId);
+    }
 
     return getConnection()
       .prepare(
@@ -144,6 +153,45 @@ export const scheduledJobsDb = {
          ORDER BY next_run_at ASC`
       )
       .all(...values) as ScheduledJobRow[];
+  },
+
+  /** Looks up one job by id regardless of user ownership (for dispatcher & Bot lifecycle checks). */
+  getByIdUnsafe(id: string): ScheduledJobRow | null {
+    const row = getConnection()
+      .prepare(`SELECT ${JOB_COLUMNS} FROM scheduled_jobs WHERE id = ?`)
+      .get(id) as ScheduledJobRow | undefined;
+    return row ?? null;
+  },
+
+  /** Lists all scheduled jobs bound to a specific Bot. */
+  listByBotId(botId: string): ScheduledJobRow[] {
+    return getConnection()
+      .prepare(`SELECT ${JOB_COLUMNS} FROM scheduled_jobs WHERE bot_id = ? ORDER BY next_run_at ASC`)
+      .all(botId) as ScheduledJobRow[];
+  },
+
+  /** Disables all enabled scheduled jobs bound to one Bot. Returns how many rows changed. */
+  disableByBotId(botId: string): number {
+    const result = getConnection()
+      .prepare(
+        `UPDATE scheduled_jobs
+         SET enabled = 0, updated_at = CURRENT_TIMESTAMP
+         WHERE bot_id = ? AND enabled = 1`,
+      )
+      .run(botId);
+    return result.changes;
+  },
+
+  /** Deletes all scheduled jobs bound to a list of Bots (used on project force-delete). */
+  deleteByBotIds(botIds: string[]): number {
+    if (botIds.length === 0) {
+      return 0;
+    }
+    const placeholders = botIds.map(() => '?').join(', ');
+    const result = getConnection()
+      .prepare(`DELETE FROM scheduled_jobs WHERE bot_id IN (${placeholders})`)
+      .run(...botIds);
+    return result.changes;
   },
 
   getById(userId: number, id: string): ScheduledJobRow | null {
@@ -177,6 +225,7 @@ export const scheduledJobsDb = {
     if (patch.rotateAfterDays !== undefined) push('rotate_after_days', patch.rotateAfterDays);
     if (patch.nextRunAt !== undefined) push('next_run_at', patch.nextRunAt.toISOString());
     if (patch.enabled !== undefined) push('enabled', patch.enabled ? 1 : 0);
+    if (patch.botId !== undefined) push('bot_id', patch.botId);
 
     if (assignments.length === 0) {
       return this.getById(userId, id);

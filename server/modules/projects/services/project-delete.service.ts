@@ -5,6 +5,37 @@ import { projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { sessionsService } from '@/modules/providers/index.js';
 import { AppError } from '@/shared/utils.js';
 
+/**
+ * Lifecycle hooks invoked when a project is soft-archived or force-deleted.
+ *
+ * Injected by the server composition root so consumer modules (such as Bots)
+ * can disable scheduled jobs, abort active turns, and clean up disk storage
+ * without `projects` statically importing those modules.
+ */
+export type ProjectDeleteLifecycleHook = {
+  /** Called after `projects.isArchived` is set to 1 (`force = false`). */
+  onProjectArchived?: (projectPath: string) => void | Promise<void>;
+  /**
+   * Called before `projectsDb.deleteProjectById` removes the project row
+   * (`force = true`). May return an async cleanup callback that runs right
+   * after the database delete commits (e.g. removing disk ledgers).
+   */
+  onProjectForceDeleting?: (
+    projectPath: string,
+  ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>;
+};
+
+let projectDeleteLifecycleHook: ProjectDeleteLifecycleHook | null = null;
+
+/**
+ * Registers (or clears with `null`) the project archive/force-delete lifecycle hook.
+ *
+ * Consumed by `server/index.ts` (composition root) and integration tests.
+ */
+export function setProjectDeleteLifecycleHook(hook: ProjectDeleteLifecycleHook | null): void {
+  projectDeleteLifecycleHook = hook;
+}
+
 function uniqueJsonlPathsFromSessions(
   sessions: Array<{ jsonl_path: string | null }>,
 ): string[] {
@@ -79,13 +110,18 @@ export async function deleteOrArchiveProject(projectId: string, force: boolean):
 
   if (!force) {
     projectsDb.updateProjectIsArchivedById(projectId, true);
+    await projectDeleteLifecycleHook?.onProjectArchived?.(row.project_path);
     return;
   }
 
+  const afterForceDelete = await projectDeleteLifecycleHook?.onProjectForceDeleting?.(row.project_path);
   await deleteSessionJsonlFilesForProjectPath(row.project_path);
   await sessionsService.deleteProviderProjectStorage(row.project_path);
   sessionsDb.deleteSessionsByProjectPath(row.project_path);
   projectsDb.deleteProjectById(projectId);
+  if (typeof afterForceDelete === 'function') {
+    await afterForceDelete();
+  }
 }
 
 /**

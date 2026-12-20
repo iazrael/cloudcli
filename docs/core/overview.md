@@ -54,6 +54,7 @@ server/
     database/              better-sqlite3 连接、schema、migrations 与 repositories
     assets/                聊天上传资产（~/.cloudcli/assets）的上传与读取
     agent/                 无头 Agent API（API key / 平台模式鉴权）
+    bots/                  项目级多实例 Bot 服务（L0/L1 校验、停用级联、项目归档/强删生命周期钩子）与崩溃一致账本/FTS5 记忆内核
     execution/             统一任务执行与多代理编排内核（SQLite 五表、全局并发队列、工作树与受控合并、非抢断回调发件箱、MCP + REST API）
     notifications/         Web Push（VAPID）+ 桌面通知 WS + 出站 Webhook（用户配置 URL + 签名密钥，密钥仅创建时展示；只发 run 生命周期事件，接收方按事件 id 去重）
     plugins/               插件注册表、插件子进程、WS 代理
@@ -94,6 +95,7 @@ docs/
 | 运行结束记录 | 服务进程内存（有界，约百条） | `server/modules/diagnostics`：每个 run 为什么结束（见 [chat.md](./chat.md)）。刻意不入库——它服务于"刚刚出了什么事"，重启即弃；`GET /api/diagnostics/runs` 读出，前端诊断报告把它和浏览器侧证据合成一份文件 |
 | 回合失败最终错误（每会话一行） | `session_turn_failures` 表 | 通知编排层 `notifyRunFailed` 落库（引擎转录普遍只留逐次重试行、不留最终错误）；agy 历史读取用它把重载后时间线末尾的折叠错误行改写为用户在推送里看到的最终错误（`antigravity-sessions.provider.ts` 的 `overlayStoredTurnFailure`，仅末行为错误且记录更新时生效）；会话删除不级联清理，孤儿行无害 |
 | 执行编排索引与发件箱 | `execution_batches` / `execution_tasks` / `execution_runs` / `execution_cancellation_tombstones` / `execution_callbacks`（`auth.db`） + 事件流 `~/.cloudcli/executions/<runId>/events.jsonl` | 主体隔离幂等（`UNIQUE(principal_key, request_id)`）、显式批次封存、按 `worker_session_id` 接管手动续聊、非抢断回调租约与崩溃恢复。启动仅恢复数据库记录，脚本进程停止情况不明时保留现场 |
+| 多实例 Bot 控制面与记忆账本 | `bots` 表 + `sessions`/`scheduled_jobs` 的 `bot_id` 列（`auth.db`） + `~/.cloudcli/bots/<botId>/{ledger.jsonl,index-fts/memory.db}`（`CLOUDCLI_BOTS_DIR` 可改） | Bot 归属 `project_path`，默认审批档 `default`（`bypassPermissions` 须按 Bot 显式授权），L1 工作台 JSON 严格封顶 2048 字节；`ledger.jsonl` 是带幂等 `opId` 与单事件替换（`supersedesRecordId`）的追加原件（写后 `fsync`、崩溃截断尾行自动修复），`memory.db`（FTS5 + `applied_byte_offset` + `applied_ops` + `invalidated_tombstones`）为单 Bot 串行队列维护的可原子 `rename` 重建派生索引；Bot 停用/归档同事务停用关联定时任务并保留数据，项目软归档经 `setProjectDeleteLifecycleHook` 停用定时任务并保留账本，项目强删（`force=true`）删除定时任务、级联删 `bots` 并清理磁盘账本目录 |
 | 前端构建产物 | `dist/`（vite build） | Express 静态托管 + SPA fallback |
 | 服务端构建产物 | `dist-server/` | `tsc + tsc-alias` 先产出 `dist-server.next`，`scripts/promote-dist-server.mjs` 原子晋升（保留 `dist-server.old`；`preserver` 钩子启动前自愈） |
 

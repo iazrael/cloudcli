@@ -1,0 +1,557 @@
+import { botsDb } from '@/modules/database/index.js';
+import type { ProjectDeleteLifecycleHook } from '@/modules/projects/index.js';
+import { providerCapabilitiesService } from '@/modules/providers/index.js';
+import { broadcastScheduledJobsChanged } from '@/modules/websocket/index.js';
+import type {
+  BotCoordinatorProvider,
+  BotRecord,
+  BotRow,
+  BotStatus,
+  BotWorkingState,
+} from '@/shared/types.js';
+import { AppError, normalizeProjectPath } from '@/shared/utils.js';
+
+import type { BotMemoryManager } from './bot-memory-manager.service.js';
+import { botMemoryManager } from './bot-memory-manager.service.js';
+
+/**
+ * Strict UTF-8 serialized JSON size ceiling for a Bot's L1 `working_state_json`.
+ * Consumed by `bots.service.ts` and future MCP/REST validation & tests.
+ */
+export const BOT_WORKING_STATE_MAX_BYTES = 2048;
+
+/**
+ * Maximum character length for a Bot's L0 `soul_prompt`.
+ * Consumed by `bots.service.ts` and tests.
+ */
+export const BOT_SOUL_PROMPT_MAX_CHARS = 8192;
+
+const COORDINATOR_PROVIDERS: ReadonlySet<BotCoordinatorProvider> = new Set([
+  'zcode',
+  'claude',
+  'codex',
+  'antigravity',
+]);
+
+const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+const EMPTY_WORKING_STATE: BotWorkingState = {
+  activeGoals: [],
+  blockers: [],
+  nextWakeupNote: '',
+};
+
+/**
+ * Optional runtime hook called whenever one or more Bots transition out of `active`
+ * (pause, archive, project archive, or project force-delete) so Batch 2a runtime
+ * components can immediately revoke MCP tokens and request run aborts.
+ */
+export type BotDeactivationHook = (
+  botId: string,
+  reason: 'paused' | 'archived' | 'project_archived' | 'project_force_deleted',
+) => void | Promise<void>;
+
+let botDeactivationHook: BotDeactivationHook | null = null;
+
+/**
+ * Registers (or clears with `null`) the runtime deactivation callback invoked
+ * when a Bot is paused, archived, or affected by project archive/force-delete.
+ * Consumed by Batch 2a runtime wiring (`server/index.ts`) and tests.
+ */
+export function setBotDeactivationHook(hook: BotDeactivationHook | null): void {
+  botDeactivationHook = hook;
+}
+
+/**
+ * Input payload for `botsService.createBot`.
+ */
+export type CreateBotInput = {
+  projectPath: string;
+  slug?: string;
+  name: string;
+  avatar?: string | null;
+  defaultProvider?: BotCoordinatorProvider;
+  defaultModel?: string | null;
+  defaultEffort?: string | null;
+  permissionMode?: string;
+  /**
+   * Explicit user opt-in required when granting `bypassPermissions`, because
+   * unattended elevation also lifts the Worker ceiling in `execution-settings.service.ts`.
+   */
+  allowUnattendedElevation?: boolean;
+  soulPrompt?: string;
+  workingState?: Partial<BotWorkingState>;
+};
+
+/**
+ * Input payload for `botsService.updateBot`.
+ */
+export type UpdateBotInput = {
+  slug?: string;
+  name?: string;
+  avatar?: string | null;
+  defaultProvider?: BotCoordinatorProvider;
+  defaultModel?: string | null;
+  defaultEffort?: string | null;
+  permissionMode?: string;
+  allowUnattendedElevation?: boolean;
+  soulPrompt?: string;
+  workingState?: Partial<BotWorkingState>;
+};
+
+/**
+ * Partial patch accepted by `botsService.patchWorkingState` and future `bot_state_patch`.
+ */
+export type PatchBotWorkingStateInput = {
+  activeGoals?: string[];
+  blockers?: string[];
+  nextWakeupNote?: string;
+};
+
+function sanitizeStringArray(value: unknown, fieldName: string): string[] {
+  if (!Array.isArray(value)) {
+    throw new AppError(`${fieldName} must be an array of strings.`, {
+      code: 'INVALID_BOT_WORKING_STATE',
+      statusCode: 400,
+    });
+  }
+  const result: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') {
+      throw new AppError(`${fieldName} entries must be strings.`, {
+        code: 'INVALID_BOT_WORKING_STATE',
+        statusCode: 400,
+      });
+    }
+    const trimmed = item.trim();
+    if (trimmed) {
+      result.push(trimmed);
+    }
+  }
+  return result;
+}
+
+function serializeValidatedWorkingState(state: BotWorkingState): string {
+  const sanitized: BotWorkingState = {
+    activeGoals: sanitizeStringArray(state.activeGoals, 'activeGoals'),
+    blockers: sanitizeStringArray(state.blockers, 'blockers'),
+    nextWakeupNote: typeof state.nextWakeupNote === 'string'
+      ? state.nextWakeupNote.trim()
+      : (() => {
+        throw new AppError('nextWakeupNote must be a string.', {
+          code: 'INVALID_BOT_WORKING_STATE',
+          statusCode: 400,
+        });
+      })(),
+  };
+
+  const serialized = JSON.stringify(sanitized);
+  const byteLength = Buffer.byteLength(serialized, 'utf8');
+  if (byteLength > BOT_WORKING_STATE_MAX_BYTES) {
+    throw new AppError(
+      `Bot working_state_json exceeds ${BOT_WORKING_STATE_MAX_BYTES} bytes (${byteLength} bytes).`,
+      {
+        code: 'BOT_WORKING_STATE_TOO_LARGE',
+        statusCode: 400,
+      },
+    );
+  }
+  return serialized;
+}
+
+function parseWorkingStateJson(raw: string): BotWorkingState {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ...EMPTY_WORKING_STATE };
+    }
+    const record = parsed as Record<string, unknown>;
+    return {
+      activeGoals: Array.isArray(record.activeGoals)
+        ? record.activeGoals.filter((item): item is string => typeof item === 'string')
+        : [],
+      blockers: Array.isArray(record.blockers)
+        ? record.blockers.filter((item): item is string => typeof item === 'string')
+        : [],
+      nextWakeupNote: typeof record.nextWakeupNote === 'string' ? record.nextWakeupNote : '',
+    };
+  } catch {
+    return { ...EMPTY_WORKING_STATE };
+  }
+}
+
+function validateCoordinatorProvider(provider: string | undefined): BotCoordinatorProvider {
+  const candidate = (provider ?? 'zcode') as BotCoordinatorProvider;
+  if (!COORDINATOR_PROVIDERS.has(candidate)) {
+    throw new AppError(`Unsupported Bot coordinator provider: ${String(provider)}`, {
+      code: 'UNSUPPORTED_BOT_PROVIDER',
+      statusCode: 400,
+    });
+  }
+  return candidate;
+}
+
+function validatePermissionMode(
+  provider: BotCoordinatorProvider,
+  permissionMode: string | undefined,
+  options: { allowUnattendedElevation?: boolean; existingMode?: string } = {},
+): string {
+  const resolved = permissionMode?.trim() || 'default';
+  const capabilities = providerCapabilitiesService.getProviderCapabilities(provider);
+  if (!capabilities.permissionModes.includes(resolved)) {
+    throw new AppError(
+      `Permission mode "${resolved}" is not supported by provider "${provider}".`,
+      {
+        code: 'INVALID_BOT_PERMISSION_MODE',
+        statusCode: 400,
+      },
+    );
+  }
+
+  // Switching to or creating with bypassPermissions requires explicit per-Bot authorization.
+  if (
+    resolved === 'bypassPermissions'
+    && options.existingMode !== 'bypassPermissions'
+    && options.allowUnattendedElevation !== true
+  ) {
+    throw new AppError(
+      'Granting bypassPermissions to a Bot requires explicit per-Bot confirmation (allowUnattendedElevation: true).',
+      {
+        code: 'BOT_ELEVATED_PERMISSION_CONFIRMATION_REQUIRED',
+        statusCode: 400,
+      },
+    );
+  }
+
+  return resolved;
+}
+
+function validateSoulPrompt(soulPrompt: string | undefined): string {
+  const value = soulPrompt ?? '';
+  if (value.length > BOT_SOUL_PROMPT_MAX_CHARS) {
+    throw new AppError(`soulPrompt exceeds ${BOT_SOUL_PROMPT_MAX_CHARS} characters.`, {
+      code: 'BOT_SOUL_PROMPT_TOO_LONG',
+      statusCode: 400,
+    });
+  }
+  return value;
+}
+
+function normalizeBotSlug(rawSlug: string | undefined, fallbackName: string): string {
+  const candidate = (rawSlug?.trim() || fallbackName.trim())
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+
+  if (!candidate || !SLUG_PATTERN.test(candidate)) {
+    throw new AppError('Bot slug must contain lowercase ASCII letters, digits, hyphens, or underscores.', {
+      code: 'INVALID_BOT_SLUG',
+      statusCode: 400,
+    });
+  }
+  return candidate;
+}
+
+function mapBotRow(row: BotRow): BotRecord {
+  return {
+    botId: row.bot_id,
+    projectPath: row.project_path,
+    slug: row.slug,
+    name: row.name,
+    avatar: row.avatar,
+    status: row.status,
+    defaultProvider: row.default_provider,
+    defaultModel: row.default_model,
+    defaultEffort: row.default_effort,
+    permissionMode: row.permission_mode,
+    soulPrompt: row.soul_prompt,
+    workingState: parseWorkingStateJson(row.working_state_json),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes('UNIQUE constraint failed');
+}
+
+/**
+ * Application service managing project-scoped Bots, L1 working state validation,
+ * transactional pause/archive cascades, and project lifecycle hooks.
+ *
+ * Consumed by `server/modules/bots/index.ts`, future REST/MCP routes, and tests.
+ */
+export const botsService = {
+  createBot(input: CreateBotInput): BotRecord {
+    const projectPath = normalizeProjectPath(input.projectPath);
+    const name = input.name.trim();
+    if (!name) {
+      throw new AppError('Bot name is required.', {
+        code: 'INVALID_BOT_NAME',
+        statusCode: 400,
+      });
+    }
+
+    const slug = normalizeBotSlug(input.slug, name);
+    const defaultProvider = validateCoordinatorProvider(input.defaultProvider);
+    const permissionMode = validatePermissionMode(defaultProvider, input.permissionMode, {
+      allowUnattendedElevation: input.allowUnattendedElevation,
+    });
+    const soulPrompt = validateSoulPrompt(input.soulPrompt);
+    const workingStateJson = serializeValidatedWorkingState({
+      activeGoals: input.workingState?.activeGoals ?? [],
+      blockers: input.workingState?.blockers ?? [],
+      nextWakeupNote: input.workingState?.nextWakeupNote ?? '',
+    });
+
+    try {
+      const created = botsDb.create({
+        projectPath,
+        slug,
+        name,
+        avatar: input.avatar ?? null,
+        status: 'active',
+        defaultProvider,
+        defaultModel: input.defaultModel?.trim() || null,
+        defaultEffort: input.defaultEffort?.trim() || null,
+        permissionMode,
+        soulPrompt,
+        workingStateJson,
+      });
+      return mapBotRow(created);
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new AppError(`Bot slug "${slug}" already exists in this project.`, {
+          code: 'BOT_SLUG_CONFLICT',
+          statusCode: 409,
+        });
+      }
+      throw error;
+    }
+  },
+
+  getBotById(botId: string): BotRecord | null {
+    const row = botsDb.getById(botId);
+    return row ? mapBotRow(row) : null;
+  },
+
+  listBotsByProject(
+    projectPath: string,
+    options: { includeArchived?: boolean } = {},
+  ): BotRecord[] {
+    return botsDb.listByProjectPath(projectPath, options).map(mapBotRow);
+  },
+
+  updateBot(botId: string, patch: UpdateBotInput): BotRecord {
+    const existing = botsDb.getById(botId);
+    if (!existing) {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+
+    const nextProvider = patch.defaultProvider !== undefined
+      ? validateCoordinatorProvider(patch.defaultProvider)
+      : existing.default_provider;
+    const nextPermissionMode = (patch.permissionMode !== undefined || patch.defaultProvider !== undefined)
+      ? validatePermissionMode(
+        nextProvider,
+        patch.permissionMode ?? existing.permission_mode,
+        {
+          allowUnattendedElevation: patch.allowUnattendedElevation,
+          existingMode: existing.permission_mode,
+        },
+      )
+      : undefined;
+
+    const nextName = patch.name !== undefined ? patch.name.trim() : undefined;
+    if (nextName !== undefined && !nextName) {
+      throw new AppError('Bot name cannot be empty.', {
+        code: 'INVALID_BOT_NAME',
+        statusCode: 400,
+      });
+    }
+
+    const nextSlug = patch.slug !== undefined
+      ? normalizeBotSlug(patch.slug, nextName ?? existing.name)
+      : undefined;
+    const nextSoulPrompt = patch.soulPrompt !== undefined
+      ? validateSoulPrompt(patch.soulPrompt)
+      : undefined;
+
+    let nextWorkingStateJson: string | undefined;
+    if (patch.workingState !== undefined) {
+      const currentWorking = parseWorkingStateJson(existing.working_state_json);
+      nextWorkingStateJson = serializeValidatedWorkingState({
+        activeGoals: patch.workingState.activeGoals ?? currentWorking.activeGoals,
+        blockers: patch.workingState.blockers ?? currentWorking.blockers,
+        nextWakeupNote: patch.workingState.nextWakeupNote ?? currentWorking.nextWakeupNote,
+      });
+    }
+
+    try {
+      const updated = botsDb.update(botId, {
+        ...(nextSlug !== undefined ? { slug: nextSlug } : {}),
+        ...(nextName !== undefined ? { name: nextName } : {}),
+        ...(patch.avatar !== undefined ? { avatar: patch.avatar } : {}),
+        ...(patch.defaultProvider !== undefined ? { defaultProvider: nextProvider } : {}),
+        ...(patch.defaultModel !== undefined ? { defaultModel: patch.defaultModel?.trim() || null } : {}),
+        ...(patch.defaultEffort !== undefined ? { defaultEffort: patch.defaultEffort?.trim() || null } : {}),
+        ...(nextPermissionMode !== undefined ? { permissionMode: nextPermissionMode } : {}),
+        ...(nextSoulPrompt !== undefined ? { soulPrompt: nextSoulPrompt } : {}),
+        ...(nextWorkingStateJson !== undefined ? { workingStateJson: nextWorkingStateJson } : {}),
+      });
+      if (!updated) {
+        throw new AppError(`Bot not found: ${botId}`, {
+          code: 'BOT_NOT_FOUND',
+          statusCode: 404,
+        });
+      }
+      return mapBotRow(updated);
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new AppError(`Bot slug "${nextSlug ?? ''}" already exists in this project.`, {
+          code: 'BOT_SLUG_CONFLICT',
+          statusCode: 409,
+        });
+      }
+      throw error;
+    }
+  },
+
+  /**
+   * Merges whitelisted L1 working-state fields in place while strictly enforcing
+   * the 2048-byte serialized UTF-8 ceiling.
+   */
+  patchWorkingState(botId: string, patch: PatchBotWorkingStateInput): BotRecord {
+    const existing = botsDb.getById(botId);
+    if (!existing) {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+
+    const current = parseWorkingStateJson(existing.working_state_json);
+    const nextState: BotWorkingState = {
+      activeGoals: patch.activeGoals !== undefined ? patch.activeGoals : current.activeGoals,
+      blockers: patch.blockers !== undefined ? patch.blockers : current.blockers,
+      nextWakeupNote: patch.nextWakeupNote !== undefined ? patch.nextWakeupNote : current.nextWakeupNote,
+    };
+
+    const serialized = serializeValidatedWorkingState(nextState);
+    const updated = botsDb.updateWorkingStateJson(botId, serialized);
+    if (!updated) {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    return mapBotRow(updated);
+  },
+
+  /**
+   * Pauses or archives one Bot atomically: disables all enabled scheduled jobs
+   * bound to it, notifies the runtime deactivation hook (token revocation / run abort),
+   * and preserves all historical sessions, scheduled job rows, and disk ledgers.
+   */
+  async deactivateBot(
+    botId: string,
+    targetStatus: 'paused' | 'archived',
+  ): Promise<{ bot: BotRecord; disabledJobCount: number }> {
+    const result = botsDb.transitionStatusAndDisableScheduledJobs(botId, targetStatus);
+    if (!result) {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+
+    if (result.disabledJobCount > 0) {
+      broadcastScheduledJobsChanged();
+    }
+
+    await botDeactivationHook?.(botId, targetStatus);
+
+    return {
+      bot: mapBotRow(result.bot),
+      disabledJobCount: result.disabledJobCount,
+    };
+  },
+
+  pauseBot(botId: string): Promise<{ bot: BotRecord; disabledJobCount: number }> {
+    return this.deactivateBot(botId, 'paused');
+  },
+
+  archiveBot(botId: string): Promise<{ bot: BotRecord; disabledJobCount: number }> {
+    return this.deactivateBot(botId, 'archived');
+  },
+
+  /**
+   * Restores a `paused` or `archived` Bot back to `active`.
+   * Previously disabled scheduled jobs remain disabled until explicitly re-enabled by the user.
+   */
+  resumeBot(botId: string): BotRecord {
+    const existing = botsDb.getById(botId);
+    if (!existing) {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    const updated = botsDb.update(botId, { status: 'active' as BotStatus });
+    if (!updated) {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    return mapBotRow(updated);
+  },
+
+  /**
+   * Builds the `ProjectDeleteLifecycleHook` registered at the server composition root:
+   * - Soft archive (`force = false`): keeps Bot rows and disk ledgers, disables all bound
+   *   scheduled jobs, and invokes deactivation hooks for in-flight turns/tokens.
+   * - Force delete (`force = true`): invokes deactivation hooks, deletes bound scheduled jobs,
+   *   and removes `~/.cloudcli/bots/<botId>/` once the cascading DB delete commits.
+   */
+  createProjectDeleteLifecycleHook(
+    memoryManager: BotMemoryManager = botMemoryManager,
+  ): ProjectDeleteLifecycleHook {
+    return {
+      async onProjectArchived(projectPath: string): Promise<void> {
+        const { botIds, disabledJobCount } = botsDb.disableScheduledJobsByProjectPath(projectPath);
+        if (disabledJobCount > 0) {
+          broadcastScheduledJobsChanged();
+        }
+        for (const botId of botIds) {
+          await botDeactivationHook?.(botId, 'project_archived');
+        }
+      },
+
+      async onProjectForceDeleting(projectPath: string): Promise<() => Promise<void>> {
+        const { botIds, deletedJobCount } = botsDb.deleteScheduledJobsByProjectPath(projectPath);
+        if (deletedJobCount > 0) {
+          broadcastScheduledJobsChanged();
+        }
+        for (const botId of botIds) {
+          await botDeactivationHook?.(botId, 'project_force_deleted');
+        }
+        // Close index handles before DB delete and remove disk directories only
+        // after `projectsDb.deleteProjectById` commits the cascade.
+        for (const botId of botIds) {
+          memoryManager.close(botId);
+        }
+        return async () => {
+          for (const botId of botIds) {
+            await memoryManager.purgeBotMemory(botId);
+          }
+        };
+      },
+    };
+  },
+};

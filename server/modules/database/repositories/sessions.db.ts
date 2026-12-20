@@ -28,6 +28,8 @@ type SessionRow = {
   isArchived: number;
   /** 1 when the user pinned the session; sidebar lists order it first. */
   isPinned: number;
+  /** Bound Bot id when this session belongs to a project Bot; NULL for plain sessions. */
+  bot_id: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -38,7 +40,7 @@ type RecentSessionsPage = {
 };
 
 const SESSION_ROW_COLUMNS =
-  'session_id, provider, provider_session_id, project_path, jsonl_path, custom_name, name_locked, model, effort, permission_mode, forked_from_session_id, worktree_path, worktree_branch, isArchived, isPinned, created_at, updated_at';
+  'session_id, provider, provider_session_id, project_path, jsonl_path, custom_name, name_locked, model, effort, permission_mode, forked_from_session_id, worktree_path, worktree_branch, isArchived, isPinned, bot_id, created_at, updated_at';
 
 /**
  * Archives the project row a session just moved away from, but only when it
@@ -1149,6 +1151,33 @@ export const sessionsDb = {
          WHERE jsonl_path IS NOT NULL AND jsonl_path <> ''`
       )
       .all() as Array<{ session_id: string; jsonl_path: string }>;
+  },
+
+  /**
+   * Binds or clears a session's owning `bot_id` without altering timestamps or transcript fields.
+   * Used by the Bots module and scheduled-job atomic session initialization.
+   */
+  setSessionBotId(sessionId: string, botId: string | null): void {
+    getConnection()
+      .prepare('UPDATE sessions SET bot_id = ? WHERE session_id = ?')
+      .run(botId, sessionId);
+  },
+
+  /**
+   * Lists sessions bound to a specific Bot, ordered by most recent activity first.
+   * Used by the Bots module to locate active sessions or display Bot session history.
+   */
+  getSessionsByBotId(botId: string, options: { includeArchived?: boolean } = {}): SessionRow[] {
+    const whereArchive = options.includeArchived ? '' : 'AND isArchived = 0';
+    const rows = getConnection()
+      .prepare(
+        `SELECT ${SESSION_ROW_COLUMNS}
+         FROM sessions
+         WHERE bot_id = ? ${whereArchive}
+         ORDER BY datetime(COALESCE(updated_at, created_at)) DESC, rowid DESC`,
+      )
+      .all(botId) as SessionRow[];
+    return normalizeSessionRows(rows);
   },
 };
 

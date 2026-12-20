@@ -36,6 +36,9 @@ export { taskContinuationDb } from '@/modules/database/repositories/task-continu
 export { scheduledJobsDb } from './repositories/scheduled-jobs.db.js';
 // executionsDb: used by the Execution module to persist tasks, runs, batches, tombstones, and callback outbox rows.
 export { executionsDb, isExecutionTerminalState } from './repositories/executions.db.js';
+// botsDb: used by the Bots module to persist project-scoped Bot definitions, L1 working state, and lifecycle transitions.
+export { botsDb } from './repositories/bots.db.js';
+export type { BotDbUpdate } from './repositories/bots.db.js';
 export type {
   ClaimedScheduledJob,
   ScheduledJobRow,

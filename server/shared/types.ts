@@ -2374,3 +2374,222 @@ export type ExecutionCaller = {
 
 /** Worker access levels validated by the execution settings schema before dispatch. */
 export type WorkerPermissionMode = 'default' | 'acceptEdits' | 'bypassPermissions';
+
+// ---------------------------
+//----------------- MULTI-INSTANCE BOT & MEMORY TYPES ------------
+/**
+ * Lifecycle state of a project-scoped Bot instance.
+ *
+ * - `active`: eligible for manual turns, scheduled runs, and `/mcp/bots` tool calls.
+ * - `paused`: disabled temporarily; scheduled jobs are disabled and data is preserved.
+ * - `archived`: soft-deleted from the active UI list; history and ledger remain read-only.
+ */
+export type BotStatus = 'active' | 'paused' | 'archived';
+
+/**
+ * Provider identifiers that support acting as a Bot coordinator session
+ * (aligned with the provider runtime `supportsCoordinator` capability bit).
+ */
+export type BotCoordinatorProvider = 'claude' | 'codex' | 'zcode' | 'antigravity';
+
+/**
+ * Fixed-size short-term working memory (L1) persisted per Bot in `bots.working_state_json`.
+ *
+ * Serialized UTF-8 JSON is strictly capped at 2048 bytes by `bots.service.ts` so every
+ * wake-up or tool read stays bounded.
+ */
+export type BotWorkingState = {
+  activeGoals: string[];
+  blockers: string[];
+  nextWakeupNote: string;
+};
+
+/**
+ * Raw SQLite row shape for the `bots` control-plane table in `auth.db`.
+ *
+ * Callers outside the database layer should generally consume `BotRecord`, which parses
+ * `working_state_json` into a validated `BotWorkingState`.
+ */
+export type BotRow = {
+  bot_id: string;
+  project_path: string;
+  slug: string;
+  name: string;
+  avatar: string | null;
+  status: BotStatus;
+  default_provider: BotCoordinatorProvider;
+  default_model: string | null;
+  default_effort: string | null;
+  permission_mode: string;
+  soul_prompt: string;
+  working_state_json: string;
+  created_at: string;
+  updated_at: string;
+};
+
+/**
+ * Application-level Bot entity with parsed L1 working state and normalized timestamps.
+ *
+ * Shared across the `bots` service, REST/MCP adapters, and session/context services.
+ */
+export type BotRecord = {
+  botId: string;
+  projectPath: string;
+  slug: string;
+  name: string;
+  avatar: string | null;
+  status: BotStatus;
+  defaultProvider: BotCoordinatorProvider;
+  defaultModel: string | null;
+  defaultEffort: string | null;
+  permissionMode: string;
+  soulPrompt: string;
+  workingState: BotWorkingState;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/**
+ * Retention tier of a long-term Bot memory record in `ledger.jsonl`.
+ *
+ * - `episodic` (L2): session-scoped observations and situational progress.
+ * - `semantic` (L3): durable project rules, decisions, and user preferences.
+ */
+export type BotMemoryTier = 'episodic' | 'semantic';
+
+/**
+ * Classification tag attached to each long-term Bot memory record.
+ *
+ * Used for recall filtering and UI review; memory records provide reference context only
+ * and never grant tool or execution permissions.
+ */
+export type BotMemoryCategory =
+  | 'observation'
+  | 'experience'
+  | 'decision'
+  | 'preference';
+
+/**
+ * Append-only ledger event operation kind.
+ *
+ * - `upsert`: records a new memory entry and optionally supersedes an older entry atomically.
+ * - `invalidate`: marks an existing memory entry (`targetRecordId`) as permanently invalidated.
+ */
+export type BotMemoryLedgerOp = 'upsert' | 'invalidate';
+
+/**
+ * Single append-only JSONL event stored in `~/.cloudcli/bots/<botId>/ledger.jsonl`.
+ *
+ * `opId` acts as the idempotency key for crash/retry deduplication. Replacing an older
+ * memory uses a single `upsert` event carrying `supersedesRecordId` so creation and
+ * invalidation are atomic on disk and during replay.
+ */
+export type BotMemoryLedgerRecord = {
+  /** Idempotency key per ledger event for retry deduplication across crash/replay. */
+  opId: string;
+  recordId: string;
+  botId: string;
+  op: BotMemoryLedgerOp;
+  tier: BotMemoryTier;
+  category: BotMemoryCategory;
+  content: string;
+  importance: 1 | 2 | 3 | 4 | 5;
+  tags: string[];
+  /** Automatically stamped by server from the active session (clickable in UI for audit). */
+  sourceSessionId?: string;
+  /** Optional trigger condition / applicability note for semantic rules. */
+  whenCondition?: string;
+  /** Optional objective reference (command/test/commit note) for human review. */
+  evidenceNote?: string;
+  /** Present on `upsert` when replacing/correcting an older memory atomically. */
+  supersedesRecordId?: string;
+  /** Present on `invalidate` to identify the invalidated memory record. */
+  targetRecordId?: string;
+  recordedAtMs: number;
+};
+
+/**
+ * Query parameters for recalling active (non-invalidated) Bot memories from a memory adapter.
+ *
+ * `nowMs` is passed explicitly so time-decay scoring stays deterministic in unit tests.
+ */
+export type BotMemoryRecallInput = {
+  botId: string;
+  query: string;
+  tiers?: BotMemoryTier[];
+  categories?: BotMemoryCategory[];
+  limit?: number;
+  nowMs: number;
+};
+
+/**
+ * Ranked active memory item returned by `BotMemoryAdapter.recall`.
+ *
+ * Invalidated or superseded records must never appear in recall hits.
+ */
+export type BotMemoryRecallHit = {
+  recordId: string;
+  tier: BotMemoryTier;
+  category: BotMemoryCategory;
+  content: string;
+  importance: number;
+  score: number;
+  sourceSessionId?: string;
+  whenCondition?: string;
+  evidenceNote?: string;
+  recordedAtMs: number;
+};
+
+/**
+ * Snapshot of a Bot memory record for UI inspection and audit listings, including invalidation state.
+ */
+export type BotMemoryInspectRecord = {
+  recordId: string;
+  botId: string;
+  tier: BotMemoryTier;
+  category: BotMemoryCategory;
+  content: string;
+  importance: number;
+  tags: string[];
+  sourceSessionId?: string;
+  whenCondition?: string;
+  evidenceNote?: string;
+  supersedesRecordId?: string;
+  invalidated: boolean;
+  invalidatedAtMs?: number;
+  recordedAtMs: number;
+};
+
+/**
+ * Pluggable index and recall contract over a Bot's append-only `ledger.jsonl`.
+ *
+ * V1 ships the in-process `SqliteFtsMemoryAdapter`; future adapters (e.g. vector backends)
+ * implement the same cursor-replayed batch and full-rebuild contract.
+ */
+export type BotMemoryAdapter = {
+  readonly driver: 'sqlite-fts';
+  getAppliedOffset(botId: string): Promise<number>;
+  hasAppliedOp(botId: string, opId: string): Promise<boolean>;
+  applyCommittedBatch(
+    botId: string,
+    records: BotMemoryLedgerRecord[],
+    nextByteOffset: number,
+  ): Promise<{ appliedCount: number; skippedDuplicateCount: number }>;
+  recall(input: BotMemoryRecallInput): Promise<BotMemoryRecallHit[]>;
+  listRecords(
+    botId: string,
+    options?: {
+      includeInvalidated?: boolean;
+      tiers?: BotMemoryTier[];
+      categories?: BotMemoryCategory[];
+      limit?: number;
+      offset?: number;
+    },
+  ): Promise<{ records: BotMemoryInspectRecord[]; total: number }>;
+  rebuildFromLedger(
+    botId: string,
+    records: AsyncIterable<BotMemoryLedgerRecord>,
+    finalByteOffset: number,
+  ): Promise<{ indexedCount: number }>;
+  close?(botId?: string): void;
+};

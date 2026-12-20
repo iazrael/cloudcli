@@ -1,0 +1,323 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import {
+  botsService,
+  createBotMemoryManager,
+  setBotDeactivationHook,
+} from '@/modules/bots/index.js';
+import {
+  closeConnection,
+  initializeDatabase,
+  projectsDb,
+  scheduledJobsDb,
+  sessionsDb,
+  userDb,
+} from '@/modules/database/index.js';
+import {
+  deleteOrArchiveProject,
+  setProjectDeleteLifecycleHook,
+} from '@/modules/projects/index.js';
+
+type TestEnv = {
+  tempDir: string;
+  botsDir: string;
+  projectPath: string;
+  projectId: string;
+  userId: number;
+};
+
+async function withIsolatedBotEnv(runTest: (env: TestEnv) => void | Promise<void>): Promise<void> {
+  const previousDatabasePath = process.env.DATABASE_PATH;
+  const previousBotsDir = process.env.CLOUDCLI_BOTS_DIR;
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bots-svc-'));
+  const databasePath = path.join(tempDir, 'auth.db');
+  const botsDir = path.join(tempDir, 'bots');
+  const projectPath = path.join(tempDir, 'workspace-demo');
+
+  closeConnection();
+  process.env.DATABASE_PATH = databasePath;
+  process.env.CLOUDCLI_BOTS_DIR = botsDir;
+  await initializeDatabase();
+
+  const user = userDb.createUser('bot-tester', 'hash-placeholder');
+  const createdProject = projectsDb.createProjectPath(projectPath, 'Workspace Demo');
+  assert.ok(createdProject.project);
+
+  try {
+    await runTest({
+      tempDir,
+      botsDir,
+      projectPath: createdProject.project.project_path,
+      projectId: createdProject.project.project_id,
+      userId: Number(user.id),
+    });
+  } finally {
+    setBotDeactivationHook(null);
+    setProjectDeleteLifecycleHook(null);
+    closeConnection();
+    if (previousDatabasePath === undefined) {
+      delete process.env.DATABASE_PATH;
+    } else {
+      process.env.DATABASE_PATH = previousDatabasePath;
+    }
+    if (previousBotsDir === undefined) {
+      delete process.env.CLOUDCLI_BOTS_DIR;
+    } else {
+      process.env.CLOUDCLI_BOTS_DIR = previousBotsDir;
+    }
+    await rm(tempDir, { recursive: true, force: true });
+  }
+}
+
+test('createBot defaults to zcode + default permission mode and requires explicit confirmation for bypassPermissions', async () => {
+  await withIsolatedBotEnv(({ projectPath }) => {
+    const releaseBot = botsService.createBot({
+      projectPath,
+      slug: 'release-check',
+      name: '发布检查',
+      soulPrompt: '负责发布前回归验证与阻塞跟踪。',
+    });
+
+    assert.equal(releaseBot.defaultProvider, 'zcode');
+    assert.equal(releaseBot.permissionMode, 'default');
+    assert.equal(releaseBot.status, 'active');
+    assert.deepEqual(releaseBot.workingState, {
+      activeGoals: [],
+      blockers: [],
+      nextWakeupNote: '',
+    });
+
+    // Multiple bots in the same project directory are allowed with distinct slugs.
+    const testBot = botsService.createBot({
+      projectPath,
+      slug: 'test-patrol',
+      name: '测试巡检',
+      defaultProvider: 'claude',
+      permissionMode: 'acceptEdits',
+    });
+    assert.equal(testBot.defaultProvider, 'claude');
+    assert.equal(testBot.permissionMode, 'acceptEdits');
+    assert.equal(botsService.listBotsByProject(projectPath).length, 2);
+
+    // Duplicate slug under same project is rejected.
+    assert.throws(
+      () => botsService.createBot({ projectPath, slug: 'release-check', name: '重复' }),
+      (error: unknown) => (error as { code?: string }).code === 'BOT_SLUG_CONFLICT',
+    );
+
+    // Non-coordinator providers are rejected.
+    assert.throws(
+      () => botsService.createBot({
+        projectPath,
+        slug: 'bad-provider',
+        name: 'Bad',
+        defaultProvider: 'opencode' as never,
+      }),
+      (error: unknown) => (error as { code?: string }).code === 'UNSUPPORTED_BOT_PROVIDER',
+    );
+
+    // Unattended bypassPermissions requires explicit per-Bot opt-in.
+    assert.throws(
+      () => botsService.createBot({
+        projectPath,
+        slug: 'unconfirmed-yolo',
+        name: 'Unconfirmed',
+        permissionMode: 'bypassPermissions',
+      }),
+      (error: unknown) => (error as { code?: string }).code === 'BOT_ELEVATED_PERMISSION_CONFIRMATION_REQUIRED',
+    );
+
+    const elevatedBot = botsService.createBot({
+      projectPath,
+      slug: 'confirmed-yolo',
+      name: 'Confirmed Elevated',
+      permissionMode: 'bypassPermissions',
+      allowUnattendedElevation: true,
+    });
+    assert.equal(elevatedBot.permissionMode, 'bypassPermissions');
+
+    // Upgrading an existing default Bot to bypassPermissions also requires explicit opt-in.
+    assert.throws(
+      () => botsService.updateBot(releaseBot.botId, { permissionMode: 'bypassPermissions' }),
+      (error: unknown) => (error as { code?: string }).code === 'BOT_ELEVATED_PERMISSION_CONFIRMATION_REQUIRED',
+    );
+    const upgraded = botsService.updateBot(releaseBot.botId, {
+      permissionMode: 'bypassPermissions',
+      allowUnattendedElevation: true,
+    });
+    assert.equal(upgraded.permissionMode, 'bypassPermissions');
+  });
+});
+
+test('patchWorkingState enforces 2048-byte UTF-8 ceiling and preserves existing state on rejection', async () => {
+  await withIsolatedBotEnv(({ projectPath }) => {
+    const bot = botsService.createBot({
+      projectPath,
+      slug: 'state-bot',
+      name: '工作台测试',
+    });
+
+    const patched = botsService.patchWorkingState(bot.botId, {
+      activeGoals: ['  验证迁移脚本  ', ''],
+      blockers: ['等待 CI 结果'],
+      nextWakeupNote: '  明日 9 点复查  ',
+    });
+
+    assert.deepEqual(patched.workingState, {
+      activeGoals: ['验证迁移脚本'],
+      blockers: ['等待 CI 结果'],
+      nextWakeupNote: '明日 9 点复查',
+    });
+
+    // Multibyte UTF-8 characters (> 2048 bytes) must be rejected without mutating saved state.
+    const oversizedNote = '阻'.repeat(700); // 700 * 3 = 2100 UTF-8 bytes
+    assert.throws(
+      () => botsService.patchWorkingState(bot.botId, { nextWakeupNote: oversizedNote }),
+      (error: unknown) => (error as { code?: string }).code === 'BOT_WORKING_STATE_TOO_LARGE',
+    );
+
+    const reloaded = botsService.getBotById(bot.botId);
+    assert.deepEqual(reloaded?.workingState, patched.workingState);
+  });
+});
+
+test('pauseBot and archiveBot disable bound scheduled jobs transactionally while preserving history and ledger', async () => {
+  await withIsolatedBotEnv(async ({ projectPath, userId, botsDir }) => {
+    const memory = createBotMemoryManager({ baseDir: botsDir });
+    const bot = botsService.createBot({
+      projectPath,
+      slug: 'release-bot',
+      name: '发布助手',
+    });
+
+    sessionsDb.createAppSession('sess-bot-1', 'zcode', projectPath, 'Bot chat');
+    sessionsDb.setSessionBotId('sess-bot-1', bot.botId);
+
+    const job = scheduledJobsDb.create({
+      userId,
+      name: '每日发布巡检',
+      provider: 'zcode',
+      projectPath,
+      sessionId: 'sess-bot-1',
+      sessionMode: 'reuse',
+      rotateAfterDays: 7,
+      prompt: '检查发布阻塞项',
+      options: {},
+      cronExpression: '0 9 * * *',
+      timezone: 'Asia/Shanghai',
+      runAt: null,
+      nextRunAt: new Date(Date.now() + 60_000),
+      botId: bot.botId,
+    });
+
+    await memory.retain({
+      botId: bot.botId,
+      tier: 'semantic',
+      category: 'decision',
+      content: '发布前必须运行 database migration 集成测试',
+      sourceSessionId: 'sess-bot-1',
+    });
+
+    const deactivatedEvents: Array<{ botId: string; reason: string }> = [];
+    setBotDeactivationHook((botId, reason) => {
+      deactivatedEvents.push({ botId, reason });
+    });
+
+    const paused = await botsService.pauseBot(bot.botId);
+    assert.equal(paused.bot.status, 'paused');
+    assert.equal(paused.disabledJobCount, 1);
+    assert.deepEqual(deactivatedEvents, [{ botId: bot.botId, reason: 'paused' }]);
+
+    // Scheduled job is disabled but NOT deleted; session binding and ledger remain intact.
+    const jobAfterPause = scheduledJobsDb.getById(userId, job.id);
+    assert.ok(jobAfterPause);
+    assert.equal(jobAfterPause.enabled, 0);
+    assert.equal(sessionsDb.getSessionById('sess-bot-1')?.bot_id, bot.botId);
+    assert.equal(existsSync(path.join(botsDir, bot.botId, 'ledger.jsonl')), true);
+
+    // Resuming reactivates the Bot without auto-re-enabling disabled scheduled jobs.
+    const resumed = botsService.resumeBot(bot.botId);
+    assert.equal(resumed.status, 'active');
+    assert.equal(scheduledJobsDb.getById(userId, job.id)?.enabled, 0);
+
+    // Re-enable job then archive Bot: archives hides from active list, disables job, keeps data.
+    scheduledJobsDb.update(userId, job.id, { enabled: true });
+    const archived = await botsService.archiveBot(bot.botId);
+    assert.equal(archived.bot.status, 'archived');
+    assert.equal(archived.disabledJobCount, 1);
+    assert.equal(botsService.listBotsByProject(projectPath).length, 0);
+    assert.equal(botsService.listBotsByProject(projectPath, { includeArchived: true }).length, 1);
+    assert.equal(existsSync(path.join(botsDir, bot.botId, 'ledger.jsonl')), true);
+
+    memory.close();
+  });
+});
+
+test('project soft-archive preserves bots & ledger while disabling jobs; force-delete removes bots, jobs, and disk ledger', async () => {
+  await withIsolatedBotEnv(async ({ projectId, projectPath, userId, botsDir }) => {
+    const memory = createBotMemoryManager({ baseDir: botsDir });
+    const deactivatedEvents: Array<{ botId: string; reason: string }> = [];
+    setBotDeactivationHook((botId, reason) => {
+      deactivatedEvents.push({ botId, reason });
+    });
+    setProjectDeleteLifecycleHook(botsService.createProjectDeleteLifecycleHook(memory));
+
+    const bot = botsService.createBot({
+      projectPath,
+      slug: 'patrol-bot',
+      name: '巡检助手',
+    });
+    const job = scheduledJobsDb.create({
+      userId,
+      name: '巡检任务',
+      provider: 'zcode',
+      projectPath,
+      sessionId: null,
+      sessionMode: 'new',
+      rotateAfterDays: null,
+      prompt: '巡检测试',
+      options: {},
+      cronExpression: '0 10 * * *',
+      timezone: 'Asia/Shanghai',
+      runAt: null,
+      nextRunAt: new Date(Date.now() + 60_000),
+      botId: bot.botId,
+    });
+
+    await memory.retain({
+      botId: bot.botId,
+      tier: 'episodic',
+      category: 'observation',
+      content: '上次巡检全部通过',
+    });
+
+    const botDir = path.join(botsDir, bot.botId);
+    assert.equal(existsSync(path.join(botDir, 'ledger.jsonl')), true);
+
+    // 1) Soft archive (force = false): disables scheduled jobs, keeps bot rows and ledger.
+    await deleteOrArchiveProject(projectId, false);
+    assert.equal(projectsDb.getProjectById(projectId)?.isArchived, 1);
+    assert.ok(botsService.getBotById(bot.botId));
+    assert.equal(scheduledJobsDb.getById(userId, job.id)?.enabled, 0);
+    assert.equal(existsSync(path.join(botDir, 'ledger.jsonl')), true);
+    assert.deepEqual(deactivatedEvents, [{ botId: bot.botId, reason: 'project_archived' }]);
+
+    // 2) Force delete (force = true): removes scheduled jobs, cascades bots row, and purges disk ledger dir.
+    await deleteOrArchiveProject(projectId, true);
+    assert.equal(projectsDb.getProjectById(projectId), null);
+    assert.equal(botsService.getBotById(bot.botId), null);
+    assert.equal(scheduledJobsDb.getById(userId, job.id), null);
+    assert.equal(existsSync(botDir), false);
+    assert.deepEqual(deactivatedEvents, [
+      { botId: bot.botId, reason: 'project_archived' },
+      { botId: bot.botId, reason: 'project_force_deleted' },
+    ]);
+
+    memory.close();
+  });
+});

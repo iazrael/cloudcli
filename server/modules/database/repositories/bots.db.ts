@@ -1,0 +1,286 @@
+import { randomUUID } from 'node:crypto';
+
+import { getConnection } from '@/modules/database/connection.js';
+import { projectsDb } from '@/modules/database/repositories/projects.db.js';
+import type { BotCoordinatorProvider, BotRow, BotStatus } from '@/shared/types.js';
+import { normalizeProjectPath } from '@/shared/utils.js';
+
+const BOT_COLUMNS =
+  'bot_id, project_path, slug, name, avatar, status, default_provider, default_model, default_effort, '
+  + 'permission_mode, soul_prompt, working_state_json, created_at, updated_at';
+
+const SQLITE_UTC_TIMESTAMP_REGEX = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+
+function normalizeTimestamp(value: string): string {
+  const normalizedValue = SQLITE_UTC_TIMESTAMP_REGEX.test(value)
+    ? `${value.replace(' ', 'T')}Z`
+    : value;
+  const parsed = new Date(normalizedValue);
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toISOString();
+}
+
+function normalizeBotRow<T extends BotRow | null | undefined>(row: T): T {
+  if (!row) {
+    return row;
+  }
+  return {
+    ...row,
+    created_at: normalizeTimestamp(row.created_at),
+    updated_at: normalizeTimestamp(row.updated_at),
+  };
+}
+
+/**
+ * Partial update payload for `botsDb.update`.
+ */
+export type BotDbUpdate = {
+  slug?: string;
+  name?: string;
+  avatar?: string | null;
+  status?: BotStatus;
+  defaultProvider?: BotCoordinatorProvider;
+  defaultModel?: string | null;
+  defaultEffort?: string | null;
+  permissionMode?: string;
+  soulPrompt?: string;
+  workingStateJson?: string;
+};
+
+/**
+ * SQLite repository for project-scoped Bot control-plane definitions (`bots` table).
+ *
+ * Consumed by `server/modules/bots/` through `@/modules/database/index.js`.
+ */
+export const botsDb = {
+  create(input: {
+    botId?: string;
+    projectPath: string;
+    slug: string;
+    name: string;
+    avatar?: string | null;
+    status?: BotStatus;
+    defaultProvider?: BotCoordinatorProvider;
+    defaultModel?: string | null;
+    defaultEffort?: string | null;
+    permissionMode?: string;
+    soulPrompt?: string;
+    workingStateJson?: string;
+  }): BotRow {
+    const db = getConnection();
+    const botId = input.botId ?? randomUUID();
+    const normalizedProjectPath = normalizeProjectPath(input.projectPath);
+
+    projectsDb.ensureProjectPath(normalizedProjectPath);
+
+    db.prepare(
+      `INSERT INTO bots (
+         bot_id, project_path, slug, name, avatar, status,
+         default_provider, default_model, default_effort, permission_mode,
+         soul_prompt, working_state_json
+       )
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      botId,
+      normalizedProjectPath,
+      input.slug,
+      input.name,
+      input.avatar ?? null,
+      input.status ?? 'active',
+      input.defaultProvider ?? 'zcode',
+      input.defaultModel ?? null,
+      input.defaultEffort ?? null,
+      input.permissionMode ?? 'default',
+      input.soulPrompt ?? '',
+      input.workingStateJson ?? '{"activeGoals":[],"blockers":[],"nextWakeupNote":""}',
+    );
+
+    const created = db
+      .prepare(`SELECT ${BOT_COLUMNS} FROM bots WHERE bot_id = ?`)
+      .get(botId) as BotRow;
+    return normalizeBotRow(created);
+  },
+
+  getById(botId: string): BotRow | null {
+    const row = getConnection()
+      .prepare(`SELECT ${BOT_COLUMNS} FROM bots WHERE bot_id = ?`)
+      .get(botId) as BotRow | undefined;
+    return normalizeBotRow(row ?? null);
+  },
+
+  getByProjectSlug(projectPath: string, slug: string): BotRow | null {
+    const normalizedProjectPath = normalizeProjectPath(projectPath);
+    const row = getConnection()
+      .prepare(`SELECT ${BOT_COLUMNS} FROM bots WHERE project_path = ? AND slug = ?`)
+      .get(normalizedProjectPath, slug) as BotRow | undefined;
+    return normalizeBotRow(row ?? null);
+  },
+
+  listByProjectPath(projectPath: string, options: { includeArchived?: boolean } = {}): BotRow[] {
+    const normalizedProjectPath = normalizeProjectPath(projectPath);
+    const whereStatus = options.includeArchived ? '' : "AND status <> 'archived'";
+    const rows = getConnection()
+      .prepare(
+        `SELECT ${BOT_COLUMNS}
+         FROM bots
+         WHERE project_path = ? ${whereStatus}
+         ORDER BY created_at ASC, rowid ASC`,
+      )
+      .all(normalizedProjectPath) as BotRow[];
+    return rows.map((row) => normalizeBotRow(row));
+  },
+
+  update(botId: string, patch: BotDbUpdate): BotRow | null {
+    const db = getConnection();
+    const assignments: string[] = [];
+    const values: Array<string | null> = [];
+
+    const push = (column: string, value: string | null) => {
+      assignments.push(`${column} = ?`);
+      values.push(value);
+    };
+
+    if (patch.slug !== undefined) push('slug', patch.slug);
+    if (patch.name !== undefined) push('name', patch.name);
+    if (patch.avatar !== undefined) push('avatar', patch.avatar);
+    if (patch.status !== undefined) push('status', patch.status);
+    if (patch.defaultProvider !== undefined) push('default_provider', patch.defaultProvider);
+    if (patch.defaultModel !== undefined) push('default_model', patch.defaultModel);
+    if (patch.defaultEffort !== undefined) push('default_effort', patch.defaultEffort);
+    if (patch.permissionMode !== undefined) push('permission_mode', patch.permissionMode);
+    if (patch.soulPrompt !== undefined) push('soul_prompt', patch.soulPrompt);
+    if (patch.workingStateJson !== undefined) push('working_state_json', patch.workingStateJson);
+
+    if (assignments.length === 0) {
+      return this.getById(botId);
+    }
+
+    values.push(botId);
+    db.prepare(
+      `UPDATE bots
+       SET ${assignments.join(', ')}, updated_at = CURRENT_TIMESTAMP
+       WHERE bot_id = ?`,
+    ).run(...values);
+
+    return this.getById(botId);
+  },
+
+  updateWorkingStateJson(botId: string, workingStateJson: string): BotRow | null {
+    const db = getConnection();
+    const result = db
+      .prepare(
+        `UPDATE bots
+         SET working_state_json = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE bot_id = ?`,
+      )
+      .run(workingStateJson, botId);
+
+    if (result.changes === 0) {
+      return null;
+    }
+    return this.getById(botId);
+  },
+
+  /**
+   * Atomically transitions a Bot to `paused` or `archived` and disables all
+   * enabled `scheduled_jobs` bound to it in a single SQLite transaction.
+   * All historical sessions, scheduled job rows, and disk ledgers remain intact.
+   */
+  transitionStatusAndDisableScheduledJobs(
+    botId: string,
+    status: 'paused' | 'archived',
+  ): { bot: BotRow; disabledJobCount: number } | null {
+    const db = getConnection();
+
+    return db.transaction(() => {
+      const existing = db
+        .prepare(`SELECT ${BOT_COLUMNS} FROM bots WHERE bot_id = ?`)
+        .get(botId) as BotRow | undefined;
+      if (!existing) {
+        return null;
+      }
+
+      db.prepare(
+        `UPDATE bots
+         SET status = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE bot_id = ?`,
+      ).run(status, botId);
+
+      const disabled = db
+        .prepare(
+          `UPDATE scheduled_jobs
+           SET enabled = 0, updated_at = CURRENT_TIMESTAMP
+           WHERE bot_id = ? AND enabled = 1`,
+        )
+        .run(botId);
+
+      const updated = db
+        .prepare(`SELECT ${BOT_COLUMNS} FROM bots WHERE bot_id = ?`)
+        .get(botId) as BotRow;
+
+      return {
+        bot: normalizeBotRow(updated),
+        disabledJobCount: disabled.changes,
+      };
+    })();
+  },
+
+  /**
+   * Disables all enabled scheduled jobs bound to any Bot under `projectPath`
+   * (used when soft-archiving a project). Keeps all Bot rows and ledgers intact.
+   */
+  disableScheduledJobsByProjectPath(
+    projectPath: string,
+  ): { botIds: string[]; disabledJobCount: number } {
+    const db = getConnection();
+    const normalizedProjectPath = normalizeProjectPath(projectPath);
+
+    return db.transaction(() => {
+      const botRows = db
+        .prepare('SELECT bot_id FROM bots WHERE project_path = ?')
+        .all(normalizedProjectPath) as Array<{ bot_id: string }>;
+      const botIds = botRows.map((row) => row.bot_id);
+      if (botIds.length === 0) {
+        return { botIds: [], disabledJobCount: 0 };
+      }
+
+      const placeholders = botIds.map(() => '?').join(', ');
+      const disabled = db
+        .prepare(
+          `UPDATE scheduled_jobs
+           SET enabled = 0, updated_at = CURRENT_TIMESTAMP
+           WHERE bot_id IN (${placeholders}) AND enabled = 1`,
+        )
+        .run(...botIds);
+
+      return { botIds, disabledJobCount: disabled.changes };
+    })();
+  },
+
+  /**
+   * Lists all Bot ids for `projectPath` and deletes their associated scheduled jobs
+   * inside one transaction (used immediately before project force-delete).
+   */
+  deleteScheduledJobsByProjectPath(
+    projectPath: string,
+  ): { botIds: string[]; deletedJobCount: number } {
+    const db = getConnection();
+    const normalizedProjectPath = normalizeProjectPath(projectPath);
+
+    return db.transaction(() => {
+      const botRows = db
+        .prepare('SELECT bot_id FROM bots WHERE project_path = ?')
+        .all(normalizedProjectPath) as Array<{ bot_id: string }>;
+      const botIds = botRows.map((row) => row.bot_id);
+      if (botIds.length === 0) {
+        return { botIds: [], deletedJobCount: 0 };
+      }
+
+      const placeholders = botIds.map(() => '?').join(', ');
+      const deleted = db
+        .prepare(`DELETE FROM scheduled_jobs WHERE bot_id IN (${placeholders})`)
+        .run(...botIds);
+
+      return { botIds, deletedJobCount: deleted.changes };
+    })();
+  },
+};

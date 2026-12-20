@@ -3,6 +3,7 @@ import type { Database } from 'better-sqlite3';
 import {
   APP_CONFIG_TABLE_SCHEMA_SQL,
   ASYNC_TASKS_TABLE_SCHEMA_SQL,
+  BOTS_TABLE_SCHEMA_SQL,
   EXECUTION_BATCHES_TABLE_SCHEMA_SQL,
   EXECUTION_CALLBACKS_TABLE_SCHEMA_SQL,
   EXECUTION_CANCELLATION_TOMBSTONES_TABLE_SCHEMA_SQL,
@@ -566,6 +567,24 @@ const addScheduledJobRotateAfterDaysColumn = (db: Database): void => {
   addColumnToTableIfNotExists(db, 'scheduled_jobs', columnNames, 'rotate_after_days', 'INTEGER');
 };
 
+/**
+ * Adds the `bot_id` column binding a session to one project-scoped Bot.
+ * Existing rows stay NULL (plain non-Bot sessions).
+ */
+const addSessionBotIdColumn = (db: Database): void => {
+  const columnNames = getTableInfo(db, 'sessions').map((column) => column.name);
+  addColumnToTableIfNotExists(db, 'sessions', columnNames, 'bot_id', 'TEXT DEFAULT NULL');
+};
+
+/**
+ * Adds the `bot_id` column binding a recurring scheduled job to one Bot.
+ * Existing rows stay NULL (plain non-Bot scheduled jobs).
+ */
+const addScheduledJobBotIdColumn = (db: Database): void => {
+  const columnNames = getTableInfo(db, 'scheduled_jobs').map((column) => column.name);
+  addColumnToTableIfNotExists(db, 'scheduled_jobs', columnNames, 'bot_id', 'TEXT DEFAULT NULL');
+};
+
 const ensureProjectsForSessionPaths = (db: Database): void => {
   if (!tableExists(db, 'sessions')) {
     return;
@@ -671,12 +690,19 @@ export const runMigrations = (db: Database) => {
     addSessionWorktreeColumns(db);
     addSessionNameLockedColumn(db);
     addSessionPinnedColumn(db);
+    addSessionBotIdColumn(db);
     ensureProjectsForSessionPaths(db);
+    db.exec(BOTS_TABLE_SCHEMA_SQL);
     db.exec(SCHEDULED_MESSAGES_TABLE_SCHEMA_SQL);
     db.exec(SCHEDULED_JOBS_TABLE_SCHEMA_SQL);
     db.exec(SCHEDULED_JOB_RUNS_TABLE_SCHEMA_SQL);
     addScheduledJobRunAtColumn(db);
     addScheduledJobRotateAfterDaysColumn(db);
+    addScheduledJobBotIdColumn(db);
+
+    db.exec('CREATE INDEX IF NOT EXISTS idx_bots_project_status ON bots(project_path, status)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_bot_updated ON sessions(bot_id, updated_at) WHERE bot_id IS NOT NULL');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_scheduled_jobs_bot ON scheduled_jobs(bot_id) WHERE bot_id IS NOT NULL');
 
     db.exec('CREATE INDEX IF NOT EXISTS idx_session_ids_lookup ON sessions(session_id)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_provider_session_id ON sessions(provider_session_id)');
