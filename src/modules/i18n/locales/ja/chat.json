@@ -188,6 +188,7 @@
     },
     "clickToChangeMode": "クリックで権限モードを変更（または入力欄でTab）",
     "showAllCommands": "すべてのコマンドを表示",
+    "moreTools": "その他の操作",
     "clearInput": "入力をクリア",
     "scrollToBottom": "一番下へスクロール",
     "queue": {

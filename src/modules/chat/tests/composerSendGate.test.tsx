@@ -131,7 +131,8 @@ describe('ChatComposer send gate', () => {
     renderComposer({ onShowTokenUsage });
     // The status line is a passive reading now, so the footer icon button is
     // the phones' entry. It and the desktop chip share the aria-label; the
-    // button sits first in the footer's DOM order.
+    // button is the first of the two in the footer's DOM order (the ＋ trigger
+    // before it carries a different label).
     const [mobileEntry] = screen.getAllByLabelText('misc.showTokenUsage');
     fireEvent.click(mobileEntry);
     expect(onShowTokenUsage).toHaveBeenCalledTimes(1);

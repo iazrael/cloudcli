@@ -34,6 +34,7 @@ import {
 
 import CommandMenu from '@/modules/chat/composer/CommandMenu';
 import ActivityIndicator from '@/modules/chat/composer/ActivityIndicator';
+import ComposerOverflowMenu from '@/modules/chat/composer/ComposerOverflowMenu';
 import ComposerAttachment from '@/modules/chat/composer/ComposerAttachment';
 import AttachmentRejectionNotice from '@/modules/chat/composer/AttachmentRejectionNotice';
 import VoiceInputButton from '@/modules/chat/composer/VoiceInputButton';
@@ -916,17 +917,35 @@ function ChatComposer({
           }
         >
           <PromptInputTools className="min-w-0">
-            {/* The ＋ overflow panel is gone: its usage row lives on as the
-                footer's usage button below, and its one remaining entry
-                (commands) now sits on the row itself, matching desktop. */}
+            {/* Mobile-only ＋ panel: the low-frequency tools (attachments,
+                commands, clear-context) collect behind it so the main row
+                stays lean. The usage button stays out on purpose — the user
+                reads it constantly — and so does clear input (2026-11-23).
+                Send-related actions live in the send-options menu beside the
+                submit. */}
+            <div className="sm:hidden">
+              <ComposerOverflowMenu
+                onOpenAttachmentPicker={openAttachmentPicker}
+                slashCommandsCount={slashCommandsCount}
+                onToggleCommandMenu={onToggleCommandMenu}
+                onClearContext={onClearContext}
+                isTurnRunning={isLoading}
+              />
+            </div>
 
-            <PromptInputButton
-              tooltip={{ content: t('input.attachFiles') }}
-              onClick={openAttachmentPicker}
-              aria-label={t('input.attachFiles')}
-            >
-              <PaperclipIcon />
-            </PromptInputButton>
+            {/* Desktop-only tools hide via a wrapper div, not the button's own
+                class: the Tooltip wraps each button in a `relative inline-block`
+                shell that stays in the flex row (zero-width, but it still takes
+                two gaps) when only the button inside is hidden. */}
+            <div className="hidden sm:inline-flex">
+              <PromptInputButton
+                tooltip={{ content: t('input.attachFiles') }}
+                onClick={openAttachmentPicker}
+                aria-label={t('input.attachFiles')}
+              >
+                <PaperclipIcon />
+              </PromptInputButton>
+            </div>
 
             {onVoiceTranscript && voiceAvailable && (
               <VoiceInputButton state={voiceState} onToggle={voiceToggle} errorMsg={voiceError} />
@@ -935,7 +954,8 @@ function ChatComposer({
             {/* Usage entry, like the paperclip: phones get an always-present
                 icon button (no hover to preview anything, and the panel holds
                 session totals even before the status line has a window to
-                measure); desktop keeps the numeric chip. */}
+                measure); desktop keeps the numeric chip. Not folded into the
+                ＋ panel — it is read constantly. */}
             <div className="sm:hidden">
               <PromptInputButton
                 tooltip={{ content: t('chat:misc.showTokenUsage') }}
@@ -951,31 +971,35 @@ function ChatComposer({
             </div>
 
             {onClearContext && (
-              <PromptInputButton
-                tooltip={{ content: t('misc.clearContext') }}
-                onClick={onClearContext}
-                // A running turn is still writing to the context being cleared.
-                disabled={isLoading}
-                aria-label={t('misc.clearContext')}
-              >
-                <EraserIcon />
-              </PromptInputButton>
+              <div className="hidden sm:inline-flex">
+                <PromptInputButton
+                  tooltip={{ content: t('misc.clearContext') }}
+                  onClick={onClearContext}
+                  // A running turn is still writing to the context being cleared.
+                  disabled={isLoading}
+                  aria-label={t('misc.clearContext')}
+                >
+                  <EraserIcon />
+                </PromptInputButton>
+              </div>
             )}
 
-            <PromptInputButton
-              tooltip={{ content: t('input.showAllCommands') }}
-              onClick={onToggleCommandMenu}
-              className="relative"
-            >
-              <SquareSlashIcon />
-              {slashCommandsCount > 0 && (
-                <span
-                  className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-[10px] font-bold text-primary-foreground"
-                >
-                  {slashCommandsCount}
-                </span>
-              )}
-            </PromptInputButton>
+            <div className="hidden sm:inline-flex">
+              <PromptInputButton
+                tooltip={{ content: t('input.showAllCommands') }}
+                onClick={onToggleCommandMenu}
+                className="relative"
+              >
+                <SquareSlashIcon />
+                {slashCommandsCount > 0 && (
+                  <span
+                    className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-[10px] font-bold text-primary-foreground"
+                  >
+                    {slashCommandsCount}
+                  </span>
+                )}
+              </PromptInputButton>
+            </div>
 
             {hasInput && (
               <PromptInputButton
@@ -989,7 +1013,11 @@ function ChatComposer({
 
           </PromptInputTools>
 
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {/* min-w-0, not shrink-0: the model chip is the element that absorbs
+              a tight row (its label truncates), so trailing tool buttons never
+              overlap it on narrow screens. Permission and the send group keep
+              their own shrink-0. */}
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
             {submitHint && (
               <div className="hidden text-xs text-muted-foreground/50 transition-opacity duration-200 lg:block">
                 {submitHint}

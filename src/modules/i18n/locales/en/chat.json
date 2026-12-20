@@ -181,6 +181,7 @@
     },
     "clickToChangeMode": "Click to change permission mode (or press Tab in input)",
     "showAllCommands": "Show all commands",
+    "moreTools": "More options",
     "clearInput": "Clear input",
     "expandEditor": "Fullscreen editor",
     "collapseEditor": "Exit fullscreen",
