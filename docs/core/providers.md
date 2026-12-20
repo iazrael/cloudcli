@@ -428,7 +428,7 @@ claude 的窗口与 reset 列表由 `/api/oauth/usage?cedar_ember=1` 直连一�
 由 `provider-catalog-parity.test.ts` 跨树钉住——这正是它此前缺的：
 旧的三张散表没有守卫，Cursor 明明会写 `cwd`，表里却写着不支持，工作目录字段因此对 Cursor 用户一直不可见。
 
-**受管 MCP（CloudCLI 自带的桥）**：`providerMcpService.addMcpServerToAllProviders` 遍历 live registry 向六家写入同一条 stdio/HTTP 条目，逐 provider 收集结果、单家失败不阻塞；`envFor(provider)` 可按引擎追加 env。两个使用者：`cloudcli-browser`（浏览器自动化，见 browser-use 模块）、`cloudcli-scheduled-tasks`（定时任务，`envFor` 注入 `CLOUDCLI_SCHEDULED_JOBS_PROVIDER`，让桥知道自己来自哪个引擎）与 `cloudcli-execution`（编排，见下文「本机执行 MCP」）。两者都由 Settings 的全局开关驱动注册/注销，并在启动时 `syncAgentMcpIfNeeded()` 幂等对账。桥的 stdio 侧入口是 `scheduled-jobs-mcp.ts`，与浏览器桥共用 `server/shared/mcp-stdio.ts`。
+**受管 MCP（CloudCLI 自带的桥）**：`providerMcpService.addMcpServerToAllProviders` 遍历 live registry 向六家写入同一条 stdio/HTTP 条目，逐 provider 收集结果、单家失败不阻塞；`envFor(provider)` 可按引擎追加 env。两个使用者：`cloudcli-browser`（浏览器自动化，见 browser-use 模块）、`cloudcli-scheduled-tasks`（定时任务，`envFor` 注入 `CLOUDCLI_SCHEDULED_JOBS_PROVIDER`，让桥知道自己来自哪个引擎）与 `cloudcli-execution`（编排，见下文「本机执行 MCP」）。两者都由 Settings 的全局开关驱动注册/注销，并在启动时 `syncAgentMcpIfNeeded()` 幂等对账。启动对账只在打包安装（`installMode === 'npm'`）时执行；从 git 源码目录启动的开发服默认跳过，免得覆盖与生产实例共用的全局引擎配置（`CLOUDCLI_SYNC_MANAGED_MCP=true|1` 强制执行，`false|0` 强制跳过）。桥的 stdio 侧入口是 `scheduled-jobs-mcp.ts`，与浏览器桥共用 `server/shared/mcp-stdio.ts`。
 
 **会话压缩（`/compact`）是静态能力 `supportsCompaction`**：前端只在为真时往斜杠菜单里加 `/compact`，
 它和技能一样作为消息文本发给引擎，不走 cloudcli 内置命令。各家怎么压缩的差异收在运行时里：
@@ -662,23 +662,23 @@ Claude、Codex 的全历史缓存按归一化结果的序列化大小、字符�
 - `CLOUDCLI_EXECUTION_DIR`：可选的执行记录目录，默认 `~/.cloudcli/executions`。同一目录只由一个服务进程使用。
 
 入口校验专用 Bearer 令牌、本机连接和 Host，拒绝浏览器 Origin 与代理头。
+拒绝时记一行 `[ExecutionMCP] 拒绝请求`，桥转发失败向 stderr 记 `[ExecutionMCPBridge] 转发失败`，只含原因、状态码、JSON-RPC 方法名和会话 id 前缀，不含令牌。
 使用 PM2 时配置放在其 ecosystem 的进程环境中；更新后的启动或重启由用户执行。
 
 工具名与参数以 `execution.routes.ts` 与 `execution-kernel.service.ts` 为准：对外暴露 9 个标准工具（`task_capabilities / task_dispatch / task_batch_seal / task_continue / task_get / task_list / task_cancel / task_merge / task_cleanup`，无任何凭据参数）。
 状态已迁入 SQLite 五表（`execution_batches / execution_tasks / execution_runs / execution_cancellation_tombstones / execution_callbacks`），大事件流保留在 `~/.cloudcli/executions/<runId>/events.jsonl` 支持 O(1) 字节游标分页。
 `task_dispatch` 按全局余量和引擎常驻容量选择最早可运行的任务。批量派发整批校验、事务入库、提交后调度。Worker 继承当前总控权限，独立派发默认 `default`。执行前重新限制权限，支持 `default`、`acceptEdits` 和 `bypassPermissions`。初始化脚本及聊天发起的合并和清理需要用户批准，免审批权限除外。`task_merge` 按 `realpath(repositoryRoot)` 串行加锁，校验固化 `base_branch` / 源分支 / `expectedHeadSha` 并透传 `deleteBranch`；用户手动进入 Worker 会话续聊经 `server/index.ts` 注入的 `setExecutionSessionHook` 纳管为 `manual_chat` run，与合并/清理共享按 `taskId` 互斥锁。
 `execution_callbacks` 通过非抢断租约发件箱与显式批次封存/2s 短防抖合并后经 `runDetachedChatTurn` 回投总控。启动崩溃恢复把 `queued` 取消、`preparing/running/waiting_approval` 置 `interrupted`（保留现场）、`sending` 回调置 `needs_review` 禁盲目重发。
+任务记录清理走 `DELETE /api/executions/:taskId` 与 `POST /api/executions/records/cleanup`：只移除已终态、已确认停机、工作树不承载未合并工作的任务（原地执行、从未建树、已清理，或登记的工作树目录已不在盘上），仍有未决回调的返回 `409 TASK_CALLBACK_ACTIVE`；级联删除该任务的轮次、回调与任务行并删除 run 目录，取消墓碑与批次行保留。批量清理最多扫当前主体最近 500 条，返回 `{ removed, failed, skipped }`。
 
 执行使用 CloudCLI 服务端已有环境，不接收调用方的环境变量或启动命令覆盖。
 执行成功不能代替任务验收，审结果与验收由调用方负责。
 
 OpenCode 在独立 Worker 被取消时仅凭引擎终态事件确认停止，超时兜底退出按未确认处理。普通聊天仍由网关发送取消终帧。
 
-执行 MCP 仅在总控会话有活动时接受会话令牌。令牌只驻留服务器内存，空闲有效期 1 小时，活跃期间按会话代次续租，每次使用复核开关、项目归属和会话状态。工作树清理可传入预期分支，执行模块据此拒绝删除已切换分支的工作树。
+带会话头的调用按总控身份结算，且只在总控会话有活动时接受，每次请求复核开关、会话状态和权限档；Worker 会话即使带上会话头也在服务端拒绝。桥上线前签发的内存令牌不再新发，只等持有它的常驻进程用到过期（1 小时）。工作树清理可传入预期分支，执行模块据此拒绝删除已切换分支的工作树。
 
-Codex 与 Antigravity 把总控凭据签发代次纳入常驻进程复用条件。代次改变时重新启动引擎并恢复原会话。Codex 的工具子进程环境排除执行令牌。
-
-Codex 在后台任务或审批仍占用会话时拒绝换代，保留原进程直到工作结束。
+Codex 的 shell 命令环境排除 `CLOUDCLI_EXECUTION_SESSION` 等受管会话变量（`MANAGED_SESSION_SHELL_ENV_EXCLUDES`），引擎跑的 shell 命令拿不到总控的会话身份。
 
 执行模块按总控会话独立回投，同一总控串行。Worker 收到停止请求后最多等待 5 秒确认。引擎已接受取消、运行已返回且无残余工作时，允许没有终帧的取消完成；引擎已确认取消且 `aborted` 终帧已到时，残余工作（引擎自己后台化的命令、迟到的进程收尾）不再阻止结算为已确认取消。等待窗超时也以终帧为准：`aborted` 终帧已证明停止的按已确认取消结算，避免把确认过的取消冻成永远拒绝续跑、清理的 `interrupted`。对已经冻住的 `interrupted` 任务，运行时静止后的 `task_cancel` 可显式了结为已确认取消（工作树不动，合并/清理仍实时复核会话工作）。超时且无终帧证明则释放调度槽、保留现场并禁止续跑。任务摘要和轮次预览统一保留末尾 8192 字符。
 
