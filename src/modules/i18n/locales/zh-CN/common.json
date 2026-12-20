@@ -1,5 +1,10 @@
 {
   "execution": {
+    "engine": "引擎",
+    "model": "模型",
+    "effort": "思考等级",
+    "defaultOption": "默认",
+    "catalogError": "思考等级加载失败，将使用默认设置。",
     "continue": "续跑",
     "followUp": "输入后续指令",
     "waiting_approval": "待审批",

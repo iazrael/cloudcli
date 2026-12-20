@@ -1,5 +1,10 @@
 {
   "execution": {
+    "engine": "引擎",
+    "model": "模型",
+    "effort": "思考等級",
+    "defaultOption": "預設",
+    "catalogError": "無法載入思考等級，將使用預設設定。",
     "continue": "繼續執行",
     "followUp": "輸入後續指令",
     "waiting_approval": "待審批",

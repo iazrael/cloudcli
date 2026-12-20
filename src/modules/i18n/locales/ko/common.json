@@ -1,5 +1,10 @@
 {
   "execution": {
+    "engine": "엔진",
+    "model": "모델",
+    "effort": "추론 수준",
+    "defaultOption": "기본값",
+    "catalogError": "추론 수준을 불러올 수 없어 기본값을 사용합니다.",
     "continue": "계속",
     "followUp": "추가 지시",
     "waiting_approval": "승인 대기",

@@ -4,7 +4,7 @@ import { GitBranch, GitMerge, Play, RefreshCw, Square, Trash2 } from 'lucide-rea
 
 import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
 import { api } from '@/shared/api';
-import type { ExecutionTaskView, ExecutionProviderCapability } from '@/shared/types';
+import type { ExecutionTaskView, ExecutionProviderCapability, ProviderModelOption } from '@/shared/types';
 
 type ExecutionsPanelProps = {
   managementOnly?: boolean;
@@ -20,10 +20,19 @@ export function ExecutionsPanel({ projectPath, onSelectSession, managementOnly =
     enabled: managementOnly || Boolean(projectPath),
     allProjects: managementOnly,
   });
-  // Controls the inline dispatch form draft for quick manual worker creation.
+  // The selected engine determines the model catalog for this draft.
   const [provider, setProvider] = useState('');
   // Only installed engines supporting worker turns may receive a task.
-  const [engines, setEngines] = useState<string[]>([]);
+  const [engines, setEngines] = useState<ExecutionProviderCapability[]>([]);
+  // Empty selections delegate the model and effort defaults to the Worker runtime.
+  const [model, setModel] = useState('');
+  // An explicit effort applies only to the current model.
+  const [effort, setEffort] = useState('');
+  // Execution capabilities list model IDs only. The provider catalog supplies per-model effort levels.
+  const [catalog, setCatalog] = useState<ProviderModelOption[] | null>(null);
+  const engine = engines.find(item => item.provider === provider);
+  const defaultModel = engine?.defaultModel || engine?.models[0];
+  const levels = catalog?.find(item => item.value === (model || defaultModel))?.effort?.values ?? [];
   // Branch deletion requires an explicit choice per task.
   const [deletions, setDeletions] = useState<Record<string, boolean>>({});
   // Stores the last action feedback or error message surfaced to the operator.
@@ -35,15 +44,34 @@ export function ExecutionsPanel({ projectPath, onSelectSession, managementOnly =
       if (!response.ok) throw new Error(String(response.status));
       const data = await response.json() as { providers: ExecutionProviderCapability[] };
       if (!current) return;
-      const available = data.providers.filter(item => item.installed && item.supportsTaskExecution).map(item => item.provider);
+      const available = data.providers.filter(item => item.installed && item.supportsTaskExecution);
       setEngines(available);
-      setProvider(available[0] ?? '');
+      setProvider(available[0]?.provider ?? '');
+      setModel('');
+      setEffort('');
     }).catch(error => {
       console.warn('[Execution] Could not load engines', error);
       if (current) setFeedback('execution.loadError');
     });
     return () => { current = false; };
   }, [managementOnly]);
+  useEffect(() => {
+    if (!provider || managementOnly) return;
+    let current = true;
+    void api.providers.models(provider).then(async response => {
+      if (!response.ok) throw new Error(String(response.status));
+      const body = await response.json();
+      if (!body.success || !Array.isArray(body.data?.models?.OPTIONS)) throw new Error('Invalid model catalog');
+      if (current) setCatalog(body.data.models.OPTIONS);
+    }).catch(error => {
+      if (!current) return;
+      console.warn('[Execution] Could not load reasoning levels', error);
+      setCatalog([]);
+      setFeedback('execution.catalogError');
+    });
+    return () => { current = false; };
+  }, [provider, managementOnly]);
+
   // Stores the prompt text typed in the manual dispatch form.
   const [prompt, setPrompt] = useState('');
   // Approval ids whose approve/reject request is in flight; the matching decision buttons stay disabled until it settles.
@@ -58,6 +86,8 @@ export function ExecutionsPanel({ projectPath, onSelectSession, managementOnly =
       const response = await api.executions.dispatch({
         requestId: `ui-${Date.now()}`,
         provider,
+        ...(model && { model }),
+        ...(effort && { effort }),
         prompt: prompt.trim(),
         projectPath,
         workspaceMode: 'worktree',
@@ -148,14 +178,57 @@ export function ExecutionsPanel({ projectPath, onSelectSession, managementOnly =
         {managementOnly ? <p className="text-xs">{t('execution.paused')}</p> : (
         <section className="rounded-xl border border-border bg-card p-3">
           <div className="mb-2 text-xs font-medium text-foreground">{t('execution.manual')}</div>
+          <div className="mb-2 grid grid-cols-2 gap-2 text-xs text-muted-foreground sm:grid-cols-[1fr_2fr_1fr]">
+            <label className="flex min-w-0 flex-col gap-1">
+              {t('execution.engine')}
+              <select
+                aria-label={t('execution.engine')}
+                value={provider}
+                onChange={event => {
+                  setProvider(event.target.value);
+                  setModel('');
+                  setEffort('');
+                  setCatalog(null);
+                  setFeedback(null);
+                }}
+                className="min-w-0 rounded-lg border border-border bg-background px-2 py-2 text-foreground"
+              >
+                {engines.map(({ provider: name }) => (
+                  <option key={name} value={name}>{t(`execution.${name === 'antigravity' ? 'agy' : name}`, name)}</option>
+                ))}
+              </select>
+            </label>
+            <label className="col-span-2 row-start-2 flex min-w-0 flex-col gap-1 sm:col-span-1 sm:row-auto">
+              {t('execution.model')}
+              <select
+                aria-label={t('execution.model')}
+                value={model}
+                disabled={!engine?.models.length}
+                onChange={event => {
+                  setModel(event.target.value);
+                  setEffort('');
+                }}
+                className="min-w-0 rounded-lg border border-border bg-background px-2 py-2 text-foreground"
+              >
+                <option value="">{t('execution.defaultOption')}{defaultModel && ` · ${defaultModel}`}</option>
+                {engine?.models.map(id => <option key={id} value={id}>{id}</option>)}
+              </select>
+            </label>
+            <label className="flex min-w-0 flex-col gap-1">
+              {t('execution.effort')}
+              <select
+                aria-label={t('execution.effort')}
+                value={effort}
+                disabled={!levels.length}
+                onChange={event => setEffort(event.target.value)}
+                className="min-w-0 rounded-lg border border-border bg-background px-2 py-2 text-foreground disabled:opacity-60"
+              >
+                <option value="">{t('execution.defaultOption')}</option>
+                {levels.map(({ value }) => <option key={value} value={value}>{value}</option>)}
+              </select>
+            </label>
+          </div>
           <div className="flex flex-col gap-2 sm:flex-row">
-            <select
-              value={provider}
-              onChange={(event) => setProvider(event.target.value as typeof provider)}
-              className="rounded-lg border border-border bg-background py-2 pl-2.5 pr-8 text-xs"
-            >
-              {engines.map(engine => <option key={engine} value={engine}>{t(`execution.${engine === 'antigravity' ? 'agy' : engine}`, engine)}</option>)}
-            </select>
             <input
               type="text"
               value={prompt}
@@ -175,7 +248,7 @@ export function ExecutionsPanel({ projectPath, onSelectSession, managementOnly =
           </div>
         </section>)}
           {feedback && (
-            <p className="mt-2 text-xs text-muted-foreground">{feedback === 'execution.loadError' ? t(feedback) : feedback}</p>
+            <p className="mt-2 text-xs text-muted-foreground">{feedback === 'execution.loadError' || feedback === 'execution.catalogError' ? t(feedback) : feedback}</p>
           )}
 
         {needsReviewCallbacks.length > 0 && (

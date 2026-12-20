@@ -1,5 +1,10 @@
 {
   "execution": {
+    "engine": "エンジン",
+    "model": "モデル",
+    "effort": "推論レベル",
+    "defaultOption": "デフォルト",
+    "catalogError": "推論レベルを読み込めなかったため、デフォルトを使用します。",
     "continue": "続行",
     "followUp": "追加の指示",
     "waiting_approval": "承認待ち",

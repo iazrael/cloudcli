@@ -1,5 +1,10 @@
 {
   "execution": {
+    "engine": "Engine",
+    "model": "Model",
+    "effort": "Reasoning effort",
+    "defaultOption": "Default",
+    "catalogError": "Could not load reasoning levels. The default will be used.",
     "continue": "Continue",
     "followUp": "Follow-up instructions",
     "waiting_approval": "Awaiting approval",
