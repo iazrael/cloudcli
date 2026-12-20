@@ -127,7 +127,7 @@ describe('ComposerModelMenu', () => {
     assert.equal(screen.getByRole('button').textContent?.replace(/\s+/g, ' ').trim(), '6.3-Astra · Persist');
   });
 
-  it('renders grouped headings and custom badges directly on open, and closes on model selection', () => {
+  it('renders grouped headings and custom badges directly on open, and keeps the menu open after model selection', () => {
     const onSelectModel = vi.fn();
     render(
       <ComposerModelMenu
@@ -155,7 +155,8 @@ describe('ComposerModelMenu', () => {
     });
     fireEvent.click(activeItem);
     expect(onSelectModel).toHaveBeenCalledWith('GLM-5.3-Flash');
-    expect(screen.queryByRole('menu')).toBeNull();
+    // Selecting a model keeps the menu open so the depth bar and mode cards stay reachable.
+    expect(screen.getByRole('menu')).toBeTruthy();
   });
 
   it('folds flat catalogs > 4 items to top 3 while keeping a selected tail model visible, and handles loading/error', () => {
@@ -505,7 +506,6 @@ describe('ComposerModelMenu', () => {
     // Switch model inside Session A to Sonnet (entering Ultracode without prior Sonnet depth):
     // turning off Ultracode falls back to Sonnet's default ('medium'), not Opus's 'low'.
     fireEvent.click(screen.getByRole('menuitemradio', { name: /Claude Sonnet 4\.6/i }));
-    fireEvent.click(trigger);
     fireEvent.click(screen.getByRole('switch', { name: /Ultracode/i }));
     expect(trigger.textContent?.replace(/\s+/g, ' ').trim()).toBe('Claude Sonnet 4.6 · Med');
   });

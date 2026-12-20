@@ -149,7 +149,6 @@ it('dispatches the selected model and only an effort supported by that model', a
   fireEvent.click(await screen.findByLabelText('composer.modelMenu'));
   fireEvent.click(await screen.findByText('Low'));
   chooseDeepModel();
-  fireEvent.click(screen.getByLabelText('composer.modelMenu'));
   expect(screen.queryByText('Low')).toBeNull();
   expect(screen.getByText('composer.effortDefault').closest('button')?.getAttribute('aria-checked')).toBe('true');
   fireEvent.click(screen.getByText('High'));
@@ -164,7 +163,6 @@ it('clears overrides on engine changes and omits defaults for a model without ef
   render(<ExecutionsPanel projectPath="/repo" />);
   await screen.findByLabelText('composer.modelMenu');
   chooseDeepModel();
-  fireEvent.click(screen.getByLabelText('composer.modelMenu'));
   fireEvent.click(await screen.findByText('High'));
   fireEvent.change(screen.getByLabelText('execution.engine'), { target: { value: 'claude' } });
   expect(screen.getByText('plain')).toBeTruthy();

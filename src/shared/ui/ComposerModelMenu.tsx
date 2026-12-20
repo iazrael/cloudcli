@@ -473,7 +473,6 @@ function ComposerModelMenu({
           aria-checked={isSelected}
           onClick={() => {
             onSelectModel(option.value);
-            closeAndRestoreFocus();
           }}
           className={cn(
             'flex min-h-10 w-full items-start justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none sm:min-h-9 sm:py-1.5',
@@ -499,7 +498,7 @@ function ComposerModelMenu({
         </button>
       );
     },
-    [closeAndRestoreFocus, onSelectModel, selectedModelOption],
+    [onSelectModel, selectedModelOption],
   );
 
   const hasEffortSection = partitionedEfforts.depthOptions.length > 0 || partitionedEfforts.modeOptions.length > 0;
@@ -647,7 +646,7 @@ function ComposerModelMenu({
                       className={cn(
                         'min-h-10 flex-1 shrink-0 rounded-md px-2 text-xs font-medium capitalize transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8',
                         isSelectedDepth
-                          ? 'bg-background text-foreground shadow-sm'
+                          ? 'bg-primary text-primary-foreground font-semibold shadow-sm'
                           : isRememberedDepth
                             ? 'border border-dashed border-border bg-background/50 text-muted-foreground'
                             : 'text-muted-foreground hover:text-foreground',
