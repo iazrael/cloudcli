@@ -443,7 +443,7 @@
       "hint": "发送消息将排队，任务完成后自动发送",
       "hintShort": "发送将排队",
       "hintTurn": "发送消息将排队，本轮结束后发送",
-      "hintTurnShort": "本轮结束后发送",
+      "hintTurnShort": "现在发送将排队",
       "abort": "中止后台任务",
       "abortButton": "中止",
       "hintContinue": "可直接发送，后台任务继续运行",

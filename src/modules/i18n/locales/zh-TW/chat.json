@@ -367,7 +367,7 @@
       "hint": "傳送訊息將排隊，任務完成後自動傳送",
       "hintShort": "傳送將排隊",
       "hintTurn": "傳送訊息將排隊，本輪結束後傳送",
-      "hintTurnShort": "本輪結束後傳送",
+      "hintTurnShort": "現在傳送將排隊",
       "abort": "中止背景任務",
       "abortButton": "中止",
       "hintContinue": "可直接傳送，背景任務繼續執行",

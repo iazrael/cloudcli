@@ -269,7 +269,7 @@
       "hint": "Messages are queued and sent when the tasks finish",
       "hintShort": "Sending queues",
       "hintTurn": "Messages are queued and sent when this turn ends",
-      "hintTurnShort": "Sent after this turn",
+      "hintTurnShort": "Sending queues until turn ends",
       "abort": "Stop background tasks",
       "abortButton": "Stop",
       "hintContinue": "Send anytime; background tasks keep running",
