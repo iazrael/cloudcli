@@ -9,19 +9,8 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock('@/shared/api', () => ({
   api: { projects: async () => Response.json({ data: [
     { projectId: 'p1', displayName: 'Repo A', fullPath: '/a', path: '/a' },
-  ] }), providers: {
-    models: vi.fn(async () => Response.json({ success: true, data: { models: { OPTIONS: [
-      { value: 'standard', effort: { values: [{ value: 'low' }] } },
-      { value: 'deep', effort: { values: [{ value: 'high' }] } },
-    ] } } })),
-  }, executions: {
+  ] }), executions: {
     settings: async () => Response.json({ enabled: false }),
-    dispatch: vi.fn(async () => Response.json({})),
-    capabilities: async () => Response.json({ providers: [
-      { provider: 'codex', installed: true, supportsTaskExecution: true, models: ['standard', 'deep'], defaultModel: 'standard' },
-      { provider: 'claude', installed: true, supportsTaskExecution: true, models: ['plain'], defaultModel: 'plain' },
-      { provider: 'cursor', installed: true, supportsTaskExecution: false },
-    ] }),
     list: async () => Response.json({ tasks: [true, false].map((stopConfirmed) => ({
       taskId: stopConfirmed ? 'ready' : 'unsafe', state: 'succeeded', stopConfirmed,
       workerSessionId: 'worker', provider: 'codex', workspaceMode: 'inplace',
@@ -35,11 +24,12 @@ vi.mock('@/shared/api', () => ({
   } },
 }));
 
-it('continues only confirmed workers with nonempty instructions', async () => {
+it('renders records only, without the manual dispatch form, and continues confirmed workers', async () => {
   render(<ExecutionsPanel projectPath="/repo" />);
   const button = await screen.findByRole('button', { name: 'execution.continue' });
-  expect(await screen.findByRole('option', { name: 'execution.codex' })).toBeTruthy();
-  expect(screen.queryByRole('option', { name: 'execution.cursor' })).toBeNull();
+  // The manual dispatch form is gone: no prompt textarea and no dispatch button.
+  expect(screen.queryByPlaceholderText('execution.prompt')).toBeNull();
+  expect(screen.queryByText('execution.dispatch')).toBeNull();
   fireEvent.click(button);
   expect(api.executions.continueTask).not.toHaveBeenCalled();
   fireEvent.change(screen.getByPlaceholderText('execution.followUp'), { target: { value: '  check  ' } });
@@ -74,14 +64,6 @@ it.each(['{', '{}'])('rejects an invalid merge response %s', async body => {
   expect(await screen.findByText('execution.actionFailed')).toBeTruthy();
   expect(screen.queryByText('execution.done')).toBeNull();
 });
-
-function chooseDeepModel() {
-  const trigger = screen.getByRole('button', { name: 'composer.modelMenu' });
-  if (trigger.getAttribute('aria-expanded') !== 'true') {
-    fireEvent.click(trigger);
-  }
-  fireEvent.click(screen.getByText('deep'));
-}
 
 it('shows disabled history and filters approvals across projects without offering dispatch', async ({ onTestFinished }) => {
   // jsdom does not implement the native top layer.
@@ -144,89 +126,8 @@ it('offers record removal only for finished, stop-confirmed tasks and wires the 
   expect(await screen.findByText('execution.recordsCleared')).toBeTruthy();
 });
 
-it('dispatches the selected model and only an effort supported by that model', async () => {
-  render(<ExecutionsPanel projectPath="/repo" />);
-  fireEvent.click(await screen.findByLabelText('composer.modelMenu'));
-  fireEvent.click(await screen.findByText('Low'));
-  chooseDeepModel();
-  expect(screen.queryByText('Low')).toBeNull();
-  expect(screen.getByText('composer.effortDefault').closest('button')?.getAttribute('aria-checked')).toBe('true');
-  fireEvent.click(screen.getByText('High'));
-  fireEvent.change(screen.getByPlaceholderText('execution.prompt'), { target: { value: 'check' } });
-  fireEvent.click(screen.getByText('execution.dispatch'));
-  expect(api.executions.dispatch).toHaveBeenCalledWith(expect.objectContaining({
-    provider: 'codex', model: 'deep', effort: 'high',
-  }));
-});
-
-it('clears overrides on engine changes and omits defaults for a model without effort', async () => {
-  render(<ExecutionsPanel projectPath="/repo" />);
-  await screen.findByLabelText('composer.modelMenu');
-  chooseDeepModel();
-  fireEvent.click(await screen.findByText('High'));
-  fireEvent.change(screen.getByLabelText('execution.engine'), { target: { value: 'claude' } });
-  expect(screen.getByText('plain')).toBeTruthy();
-  fireEvent.change(screen.getByPlaceholderText('execution.prompt'), { target: { value: 'test' } });
-  fireEvent.click(screen.getByText('execution.dispatch'));
-  expect(api.executions.dispatch).toHaveBeenLastCalledWith({
-    provider: 'claude', requestId: expect.any(String), prompt: 'test', projectPath: '/repo', workspaceMode: 'worktree',
-  });
-});
-
-it('keeps model selection available when the reasoning catalog fails', async () => {
-  vi.mocked(api.providers.models).mockResolvedValueOnce(new Response(null, { status: 503 }));
-  render(<ExecutionsPanel projectPath="/repo" />);
-  await screen.findByText('execution.catalogError');
-  chooseDeepModel();
-  fireEvent.change(screen.getByPlaceholderText('execution.prompt'), { target: { value: 'check' } });
-  fireEvent.click(screen.getByText('execution.dispatch'));
-  expect(api.executions.dispatch).toHaveBeenLastCalledWith({
-    provider: 'codex', model: 'deep', requestId: expect.any(String), prompt: 'check',
-    projectPath: '/repo', workspaceMode: 'worktree',
-  });
-});
-
 it('keeps a retry entry when orchestration is off and the list fails', async () => {
   vi.spyOn(api.executions, 'list').mockResolvedValueOnce(new Response(null, { status: 503 }));
   render(<ExecutionHub collapsed />);
   expect(await screen.findByTitle('execution.heading')).toBeTruthy();
-});
-
-it('flips the desktop model picker downward and selects a non-default model when scrolled near the top', async () => {
-  const previousWidth = window.innerWidth;
-  const previousHeight = window.innerHeight;
-  try {
-    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1200 });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 768 });
-    render(<ExecutionsPanel projectPath="/repo" />);
-    const trigger = await screen.findByRole('button', { name: 'composer.modelMenu' });
-    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
-      x: 900,
-      y: 143,
-      top: 143,
-      bottom: 175,
-      left: 900,
-      right: 1040,
-      width: 140,
-      height: 32,
-      toJSON: () => ({}),
-    });
-
-    fireEvent.click(trigger);
-    const menu = screen.getByRole('menu');
-    expect(menu.style.top).toBe('183px');
-    expect(menu.style.bottom).toBe('');
-
-    fireEvent.click(screen.getByText('deep'));
-    fireEvent.change(screen.getByPlaceholderText('execution.prompt'), { target: { value: 'scroll-check' } });
-    fireEvent.click(screen.getByText('execution.dispatch'));
-    expect(api.executions.dispatch).toHaveBeenLastCalledWith(expect.objectContaining({
-      provider: 'codex',
-      model: 'deep',
-      prompt: 'scroll-check',
-    }));
-  } finally {
-    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: previousWidth });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: previousHeight });
-  }
 });

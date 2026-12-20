@@ -1,12 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { GitBranch, GitMerge, Send, X, RefreshCw, Square, Trash2 } from 'lucide-react';
+import { GitBranch, GitMerge, X, RefreshCw, Square, Trash2 } from 'lucide-react';
 
 import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
-import ComposerModelMenu from '@/shared/ui/ComposerModelMenu';
-import { DEFAULT_EFFORT_VALUE } from '@/shared/constants';
 import { api } from '@/shared/api';
-import type { ExecutionTaskView, ExecutionProviderCapability, Project, ProviderModelOption } from '@/shared/types';
+import type { ExecutionTaskView, Project } from '@/shared/types';
 
 type ExecutionsPanelProps = {
   projectPath?: string | null;
@@ -51,7 +49,7 @@ type TaskPanelProps = ExecutionsPanelProps & {
 };
 
 /** ExecutionHub and the project panel share task actions and rendering. */
-export function ExecutionTaskPanel({ projectPath, onSelectSession, feed, paused, onClose }: TaskPanelProps) {
+export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: TaskPanelProps) {
   const { t } = useTranslation('common');
   const managementOnly = Boolean(onClose);
   const { tasks, needsReviewCallbacks, isLoading, refresh } = feed;
@@ -82,95 +80,16 @@ export function ExecutionTaskPanel({ projectPath, onSelectSession, feed, paused,
     });
     return () => { current = false; };
   }, [managementOnly]);
-  // The selected engine determines the model catalog for this draft.
-  const [provider, setProvider] = useState('');
-  // Only installed engines supporting worker turns may receive a task.
-  const [engines, setEngines] = useState<ExecutionProviderCapability[]>([]);
-  // Empty selections delegate the model and effort defaults to the Worker runtime.
-  const [model, setModel] = useState('');
-  // An explicit effort applies only to the current model.
-  const [effort, setEffort] = useState('');
-  // Execution capabilities list model IDs only. The provider catalog supplies per-model effort levels.
-  const [catalog, setCatalog] = useState<ProviderModelOption[] | null>(null);
-  const engine = engines.find(item => item.provider === provider);
-  const defaultModel = engine?.defaultModel || engine?.models[0];
-  const modelOptions = engine?.models.map(value =>
-    catalog?.find(item => item.value === value) ?? { value, label: value }) ?? [];
-  const levels = catalog?.find(item => item.value === (model || defaultModel))?.effort?.values ?? [];
   // Branch deletion requires an explicit choice per task.
   const [deletions, setDeletions] = useState<Record<string, boolean>>({});
   // Stores the last action feedback or error message surfaced to the operator.
   const [feedback, setFeedback] = useState<string | null>(null);
-  useEffect(() => {
-    if (managementOnly) return;
-    let current = true;
-    void api.executions.capabilities().then(async response => {
-      if (!response.ok) throw new Error(String(response.status));
-      const data = await response.json() as { providers: ExecutionProviderCapability[] };
-      if (!current) return;
-      const available = data.providers.filter(item => item.installed && item.supportsTaskExecution);
-      setEngines(available);
-      setProvider(available[0]?.provider ?? '');
-      setModel('');
-      setEffort('');
-    }).catch(error => {
-      console.warn('[Execution] Could not load engines', error);
-      if (current) setFeedback('execution.loadError');
-    });
-    return () => { current = false; };
-  }, [managementOnly]);
-  useEffect(() => {
-    if (!provider || managementOnly) return;
-    let current = true;
-    void api.providers.models(provider).then(async response => {
-      if (!response.ok) throw new Error(String(response.status));
-      const body = await response.json();
-      if (!body.success || !Array.isArray(body.data?.models?.OPTIONS)) throw new Error('Invalid model catalog');
-      if (current) setCatalog(body.data.models.OPTIONS);
-    }).catch(error => {
-      if (!current) return;
-      console.warn('[Execution] Could not load reasoning levels', error);
-      setCatalog([]);
-      setFeedback('execution.catalogError');
-    });
-    return () => { current = false; };
-  }, [provider, managementOnly]);
-
-  // Stores the prompt text typed in the manual dispatch form.
-  const [prompt, setPrompt] = useState('');
   // Approval ids whose approve/reject request is in flight; the matching decision buttons stay disabled until it settles.
   const [busyApprovals, setBusyApprovals] = useState<string[]>([]);
   // Tracks which taskId is currently executing a merge/cleanup/cancel action.
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   // True while the bulk finished-record sweep is in flight; disables the button until it settles.
   const [busyRecordSweep, setBusyRecordSweep] = useState(false);
-
-  const handleDispatch = async () => {
-    if (!projectPath || !prompt.trim()) return;
-    setFeedback(null);
-    try {
-      const response = await api.executions.dispatch({
-        requestId: `ui-${Date.now()}`,
-        provider,
-        ...(model && { model }),
-        ...(effort && { effort }),
-        prompt: prompt.trim(),
-        projectPath,
-        workspaceMode: 'worktree',
-      });
-      if (!response.ok) {
-        const err = await response.json() as { error?: string };
-        setFeedback(err.error ?? t('execution.dispatchFailed'));
-        return;
-      }
-      setPrompt('');
-      setFeedback(t('execution.submitted'));
-      void refresh();
-    } catch (error) {
-      console.warn('[Execution] Dispatch failed', error);
-      setFeedback(t('execution.dispatchFailed'));
-    }
-  };
 
   const runTaskAction = async (task: ExecutionTaskView, action: 'cancel' | 'merge' | 'cleanup' | 'force' | 'confirm' | 'approve' | 'reject' | 'removeRecord') => {
     const deleteBranch = Boolean(deletions[task.taskId]);
@@ -257,7 +176,7 @@ export function ExecutionTaskPanel({ projectPath, onSelectSession, feed, paused,
               <X className="h-4 w-4" />
             </button>
           )}
-          <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{t(managementOnly ? 'execution.heading' : 'execution.manual')}</h2>
+          <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{t('execution.heading')}</h2>
           <button
             type="button"
             onClick={() => void refresh()}
@@ -270,7 +189,7 @@ export function ExecutionTaskPanel({ projectPath, onSelectSession, feed, paused,
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto overscroll-contain p-4">
-        {managementOnly ? (
+        {managementOnly && (
           <>
             {paused && <p className="text-xs text-muted-foreground">{t('execution.paused')}</p>}
             <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-3">
@@ -298,66 +217,10 @@ export function ExecutionTaskPanel({ projectPath, onSelectSession, feed, paused,
             </div>
             {tasks.length >= 50 && <p className="text-xs text-muted-foreground">{t('execution.recent')}</p>}
           </>
-        ) : (
-          <section className="rounded-xl border border-border bg-card p-3 focus-within:border-primary/50">
-            <textarea
-              rows={3}
-              value={prompt}
-              onChange={event => setPrompt(event.target.value)}
-              placeholder={t('execution.prompt')}
-              aria-label={t('execution.prompt')}
-              className="w-full resize-none bg-transparent text-base outline-none md:text-sm"
-            />
-            <div className="mt-2 flex items-center gap-2">
-              <select
-                aria-label={t('execution.engine')}
-                value={provider}
-                onChange={event => {
-                  setProvider(event.target.value);
-                  setModel('');
-                  setEffort('');
-                  setCatalog(null);
-                  setFeedback(null);
-                }}
-                className="min-w-0 rounded-lg border border-border bg-background py-1.5 pl-2 pr-8 text-xs text-foreground"
-              >
-                {engines.map(({ provider: name }) => (
-                  <option key={name} value={name}>{t(`execution.${name === 'antigravity' ? 'agy' : name}`, name)}</option>
-                ))}
-              </select>
-              <div className="ml-auto">
-                <ComposerModelMenu
-                  key={provider}
-                  model={model || defaultModel || ''}
-                  scopeKey={`executions:${projectPath ?? ''}:${provider}`}
-                  modelOptions={modelOptions}
-                  onSelectModel={value => {
-                    setModel(value === defaultModel ? '' : value);
-                    setEffort('');
-                  }}
-                  effort={effort || DEFAULT_EFFORT_VALUE}
-                  effortOptions={levels}
-                  onSelectEffort={value => setEffort(value === DEFAULT_EFFORT_VALUE ? '' : value)}
-                  modelsLoading={false}
-                  modelsError={false}
-                  onReloadModels={() => undefined}
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleDispatch()}
-                disabled={!provider || !projectPath || !prompt.trim()}
-                className="inline-flex shrink-0 items-center justify-center rounded-lg bg-primary p-2 text-primary-foreground disabled:opacity-50"
-              >
-                <Send className="h-4 w-4" />
-                <span className="sr-only">{t('execution.dispatch')}</span>
-              </button>
-            </div>
-          </section>
         )}
         {feed.loadFailed && <p role="alert" className="text-sm text-destructive">{t('execution.loadError')}</p>}
         {feedback && (
-          <p className="mt-2 text-xs text-muted-foreground">{feedback === 'execution.loadError' || feedback === 'execution.catalogError' ? t(feedback) : feedback}</p>
+          <p className="mt-2 text-xs text-muted-foreground">{feedback}</p>
         )}
 
         {needsReviewCallbacks.length > 0 && (
