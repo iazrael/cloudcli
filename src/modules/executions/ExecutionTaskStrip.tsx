@@ -92,6 +92,11 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
   const keyFor = (task: ExecutionTaskView) => `execution:${coordinatorSessionId}:${task.taskId}:${task.updatedAt}`;
   const visibleTasks = tasks.filter(task => {
     if (ACTIVE_STATES.has(task.state) || task.approval) return true;
+    // A succeeded worker is done — it never earns a row here (the old
+    // uncleaned-worktree exception kept finished rows stuck above the composer
+    // with only an × to clear); merging and cleanup stay in the workspace
+    // orchestration tab.
+    if (task.state === 'succeeded') return false;
     if (!(task.worktreePath && !task.worktreeCleanedAt) &&
         !(['failed', 'interrupted'].includes(task.state) && now - Date.parse(task.updatedAt) < 86400000)) return false;
     const key = keyFor(task);

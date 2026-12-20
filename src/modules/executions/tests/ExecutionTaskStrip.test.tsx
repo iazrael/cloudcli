@@ -129,10 +129,10 @@ it('ignores a late list response after switching coordinators', async () => {
 
 it('dismisses one finished revision but shows the next run', async () => {
   const response = (updatedAt: string) => Response.json({ tasks: [{
-    taskId: 'revision', state: 'succeeded', updatedAt, provider: 'codex',
+    taskId: 'revision', state: 'failed', updatedAt, provider: 'codex',
     worktreePath: '/repo/.worktrees/exec', worktreeBranch: 'exec/revision',
   }] });
-  vi.mocked(api.executions.list).mockResolvedValueOnce(response('first')).mockResolvedValueOnce(response('second'));
+  vi.mocked(api.executions.list).mockResolvedValueOnce(response('first')).mockResolvedValueOnce(response(new Date().toISOString()));
   vi.mocked(api.executions.callbacks).mockImplementation(async () => Response.json({ callbacks: [] }));
   const first = render(<ExecutionTaskStrip coordinatorSessionId="revision" />);
   expect(await screen.findByText('exec/revision')).toBeTruthy();
@@ -141,6 +141,25 @@ it('dismisses one finished revision but shows the next run', async () => {
   first.unmount();
   render(<ExecutionTaskStrip coordinatorSessionId="revision" />);
   expect(await screen.findByText('exec/revision')).toBeTruthy();
+});
+
+it('never shows succeeded tasks, even with an uncleaned worktree', async () => {
+  vi.mocked(api.executions.list).mockResolvedValue(Response.json({
+    tasks: [
+      {
+        taskId: 'done-1', provider: 'codex', state: 'succeeded', worktreeBranch: 'exec/finished',
+        worktreePath: '/repo/.worktrees/finished', worktreeCleanedAt: null,
+        startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      },
+      { taskId: 'live-1', provider: 'codex', state: 'running', worktreeBranch: 'exec/running' },
+    ],
+  }));
+  vi.mocked(api.executions.callbacks).mockResolvedValue(Response.json({ callbacks: [] }));
+  render(<ExecutionTaskStrip coordinatorSessionId="coord-1" />);
+
+  expect(await screen.findByText('exec/running')).toBeTruthy();
+  expect(screen.queryByText('exec/finished')).toBeNull();
+  expect(screen.getByText(/编排任务 \(1\)/)).toBeTruthy();
 });
 
 it('collapses the task list into the header and expands it again', async () => {
@@ -167,7 +186,7 @@ it('freezes finished tasks at their end time and shows model · effort', async (
   vi.mocked(api.executions.list).mockResolvedValue(Response.json({
     tasks: [
       {
-        taskId: 'f-1', provider: 'codex', state: 'succeeded', worktreeBranch: 'exec/done',
+        taskId: 'f-1', provider: 'codex', state: 'failed', worktreeBranch: 'exec/done',
         worktreePath: '/repo/.worktrees/done', worktreeCleanedAt: null,
         startedAt: new Date(now - 600000).toISOString(), endedAt: new Date(now - 180000).toISOString(),
         updatedAt: new Date(now - 180000).toISOString(), model: 'glm-test', effort: 'medium',
