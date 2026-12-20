@@ -161,3 +161,42 @@ it('keeps a retry entry when orchestration is off and the list fails', async () 
   render(<ExecutionHub collapsed />);
   expect(await screen.findByTitle('execution.heading')).toBeTruthy();
 });
+
+it('flips the desktop model picker downward and selects a non-default model when scrolled near the top', async () => {
+  const previousWidth = window.innerWidth;
+  const previousHeight = window.innerHeight;
+  try {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1200 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 768 });
+    render(<ExecutionsPanel projectPath="/repo" />);
+    const trigger = await screen.findByRole('button', { name: 'composer.modelMenu' });
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+      x: 900,
+      y: 143,
+      top: 143,
+      bottom: 175,
+      left: 900,
+      right: 1040,
+      width: 140,
+      height: 32,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.click(trigger);
+    const menu = screen.getByRole('menu');
+    expect(menu.style.top).toBe('183px');
+    expect(menu.style.bottom).toBe('');
+
+    fireEvent.click(screen.getByText('deep'));
+    fireEvent.change(screen.getByPlaceholderText('execution.prompt'), { target: { value: 'scroll-check' } });
+    fireEvent.click(screen.getByText('execution.dispatch'));
+    expect(api.executions.dispatch).toHaveBeenLastCalledWith(expect.objectContaining({
+      provider: 'codex',
+      model: 'deep',
+      prompt: 'scroll-check',
+    }));
+  } finally {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: previousWidth });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: previousHeight });
+  }
+});

@@ -384,4 +384,200 @@ describe('ComposerModelMenu', () => {
       window.removeEventListener('keydown', outerEscapeSpy);
     }
   });
+
+  it('restores focus to the trigger when dismissing the mobile Bottom Sheet via backdrop pointerdown or click', () => {
+    setViewportWidth(390);
+    render(
+      <ComposerModelMenu
+        effort="low"
+        effortOptions={[{ value: 'low' }, { value: 'high' }]}
+        onSelectEffort={vi.fn()}
+        model="gpt-6.3-astra"
+        modelOptions={flatNineModels}
+        onSelectModel={vi.fn()}
+        modelsLoading={false}
+        modelsError={false}
+        onReloadModels={vi.fn()}
+      />,
+    );
+
+    const trigger = screen.getByLabelText('Select model and reasoning effort');
+    fireEvent.click(trigger);
+
+    const dialog = screen.getByRole('dialog');
+    const firstItem = dialog.querySelector<HTMLElement>('[data-model-item="true"]');
+    firstItem?.focus();
+    expect(document.activeElement).toBe(firstItem);
+
+    const backdrop = document.body.querySelector<HTMLElement>('[data-sheet-backdrop="true"]');
+    assert.ok(backdrop);
+    fireEvent.pointerDown(backdrop);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('isolates remembered reasoning depth per session scopeKey and per model without cross-session leakage', () => {
+    const claudeCatalog: ProviderModelOption[] = [
+      {
+        value: 'claude-opus-4-6',
+        label: 'Claude Opus 4.6',
+        effort: {
+          default: 'medium',
+          values: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }, { value: 'ultracode' }],
+        },
+      },
+      {
+        value: 'claude-sonnet-4-6',
+        label: 'Claude Sonnet 4.6',
+        effort: {
+          default: 'medium',
+          values: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }, { value: 'ultracode' }],
+        },
+      },
+    ];
+
+    function MultiSessionHarness() {
+      // Active session key being viewed by the single persistent composer instance.
+      const [activeSession, setActiveSession] = useState<'session-a' | 'session-b'>('session-a');
+      // Per-session model and effort map mirroring useChatProviderState.
+      const [sessions, setSessions] = useState({
+        'session-a': { model: 'claude-opus-4-6', effort: 'low' },
+        'session-b': { model: 'claude-opus-4-6', effort: 'high' },
+      });
+
+      const current = sessions[activeSession];
+      const modelEntry = claudeCatalog.find((item) => item.value === current.model) ?? claudeCatalog[0];
+
+      return (
+        <div>
+          <button type="button" onClick={() => setActiveSession('session-a')}>
+            Switch A
+          </button>
+          <button type="button" onClick={() => setActiveSession('session-b')}>
+            Switch B
+          </button>
+          <ComposerModelMenu
+            scopeKey={`claude:${activeSession}`}
+            effort={current.effort}
+            effortOptions={modelEntry.effort?.values ?? []}
+            onSelectEffort={(nextEffort) => {
+              setSessions((prev) => ({
+                ...prev,
+                [activeSession]: { ...prev[activeSession], effort: nextEffort },
+              }));
+            }}
+            model={current.model}
+            modelOptions={claudeCatalog}
+            onSelectModel={(nextModel) => {
+              setSessions((prev) => ({
+                ...prev,
+                [activeSession]: { model: nextModel, effort: 'ultracode' },
+              }));
+            }}
+            modelsLoading={false}
+            modelsError={false}
+            onReloadModels={vi.fn()}
+          />
+        </div>
+      );
+    }
+
+    render(<MultiSessionHarness />);
+    const trigger = screen.getByLabelText('Select model and reasoning effort');
+
+    // Session A starts at Low -> turn on Ultracode.
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('switch', { name: /Ultracode/i }));
+    expect(trigger.textContent?.replace(/\s+/g, ' ').trim()).toBe('Claude Opus 4.6 · Ultracode');
+
+    // Switch to Session B (at High) -> turn on Ultracode.
+    fireEvent.click(screen.getByRole('button', { name: 'Switch B' }));
+    expect(trigger.textContent?.replace(/\s+/g, ' ').trim()).toBe('Claude Opus 4.6 · High');
+    fireEvent.click(screen.getByRole('switch', { name: /Ultracode/i }));
+    expect(trigger.textContent?.replace(/\s+/g, ' ').trim()).toBe('Claude Opus 4.6 · Ultracode');
+
+    // Switch back to Session A -> turn off Ultracode: must restore Session A's Low, never Session B's High.
+    fireEvent.click(screen.getByRole('button', { name: 'Switch A' }));
+    fireEvent.click(screen.getByRole('switch', { name: /Ultracode/i }));
+    expect(trigger.textContent?.replace(/\s+/g, ' ').trim()).toBe('Claude Opus 4.6 · Low');
+    expect(screen.getByRole('radio', { name: 'Low' }).getAttribute('aria-checked')).toBe('true');
+
+    // Switch model inside Session A to Sonnet (entering Ultracode without prior Sonnet depth):
+    // turning off Ultracode falls back to Sonnet's default ('medium'), not Opus's 'low'.
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Claude Sonnet 4\.6/i }));
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('switch', { name: /Ultracode/i }));
+    expect(trigger.textContent?.replace(/\s+/g, ' ').trim()).toBe('Claude Sonnet 4.6 · Med');
+  });
+
+  it('flips desktop popover downward when space above is tight and switches short popovers to unified scroll', () => {
+    const previousInnerHeight = window.innerHeight;
+    try {
+      setViewportWidth(1200);
+      Object.defineProperty(window, 'innerHeight', {
+        configurable: true,
+        writable: true,
+        value: 768,
+      });
+
+      const onSelectModel = vi.fn();
+      render(
+        <ComposerModelMenu
+          effort="high"
+          effortOptions={[{ value: 'low' }, { value: 'medium' }, { value: 'high' }, { value: 'ultracode' }]}
+          onSelectEffort={vi.fn()}
+          model="gpt-6.3-astra"
+          modelOptions={flatNineModels}
+          onSelectModel={onSelectModel}
+          modelsLoading={false}
+          modelsError={false}
+          onReloadModels={vi.fn()}
+        />,
+      );
+
+      const trigger = screen.getByLabelText('Select model and reasoning effort');
+      // Simulate scrolled ExecutionsPanel trigger near top of 1200x768 viewport (top=143, bottom=175).
+      vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+        x: 920,
+        y: 143,
+        top: 143,
+        bottom: 175,
+        left: 920,
+        right: 1080,
+        width: 160,
+        height: 32,
+        toJSON: () => ({}),
+      });
+
+      fireEvent.click(trigger);
+      const menu = screen.getByRole('menu');
+      expect(menu.style.top).toBe('183px');
+      expect(menu.style.bottom).toBe('');
+      expect(parseInt(menu.style.maxHeight, 10)).toBe(577);
+
+      // Now simulate an ultra-short desktop window (1200x260) where maxHeight drops below 360px:
+      // model list switches to shrink-0 so unified outer scroll keeps both models and mode toggles reachable.
+      Object.defineProperty(window, 'innerHeight', {
+        configurable: true,
+        writable: true,
+        value: 260,
+      });
+      fireEvent(window, new Event('resize'));
+
+      expect(menu.className).toContain('overflow-y-auto');
+      const modelRow = screen.getByRole('menuitemradio', { name: /GPT-6\.2-Sol/i });
+      const listWrapper = modelRow.parentElement?.parentElement;
+      expect(listWrapper?.className).toContain('shrink-0');
+      expect(listWrapper?.className.includes('flex-1')).toBe(false);
+
+      fireEvent.click(modelRow);
+      expect(onSelectModel).toHaveBeenCalledWith('gpt-6.2-sol');
+    } finally {
+      Object.defineProperty(window, 'innerHeight', {
+        configurable: true,
+        writable: true,
+        value: previousInnerHeight,
+      });
+    }
+  });
 });

@@ -23,6 +23,8 @@ import { cn, findCatalogModelOption } from '@/shared/utils';
 type EffortOption = NonNullable<ProviderModelOption['effort']>['values'][number];
 
 type ComposerModelMenuProps = {
+  /** Optional context key (such as `<provider>:<sessionId>`) isolating remembered depth across sessions and engines. */
+  scopeKey?: string;
   effort: string;
   /** Effort values the active provider/model actually accepts; empty hides the section. */
   effortOptions: EffortOption[];
@@ -44,6 +46,36 @@ const SWIPE_CLOSE_DISTANCE_PX = 80;
 const SWIPE_MIN_FLICK_DISTANCE_PX = 24;
 const SWIPE_CLOSE_VELOCITY_PX_PER_MS = 0.5;
 const DESKTOP_POPOVER_WIDTH = 380;
+/** Below this desktop popover height cap, the entire surface scrolls together so fixed effort controls never squeeze the model list to 0px. */
+const DESKTOP_SPLIT_SCROLL_MIN_HEIGHT = 360;
+const MAX_SCOPED_DEPTH_ENTRIES = 64;
+
+function recordScopedDepth(
+  current: Record<string, string>,
+  scopeAndModelKey: string,
+  depthValue: string,
+): Record<string, string> {
+  if (!depthValue || (KNOWN_EXECUTION_MODES as readonly string[]).includes(depthValue)) {
+    return current;
+  }
+  if (current[scopeAndModelKey] === depthValue) {
+    return current;
+  }
+  const existingKeys = Object.keys(current);
+  if (!(scopeAndModelKey in current) && existingKeys.length >= MAX_SCOPED_DEPTH_ENTRIES) {
+    const oldestKey = existingKeys[0];
+    const next = { ...current };
+    if (oldestKey !== undefined) {
+      delete next[oldestKey];
+    }
+    next[scopeAndModelKey] = depthValue;
+    return next;
+  }
+  return {
+    ...current,
+    [scopeAndModelKey]: depthValue,
+  };
+}
 
 const DEPTH_TIER_DEFAULTS: Record<string, string> = {
   default: 'Default',
@@ -93,6 +125,7 @@ const MODE_DESC_DEFAULTS: Record<string, string> = {
  * as the responsive picker for the active provider's model, reasoning depth, and execution mode.
  */
 function ComposerModelMenu({
+  scopeKey = 'default',
   effort,
   effortOptions,
   onSelectEffort,
@@ -104,18 +137,22 @@ function ComposerModelMenu({
   onReloadModels,
 }: ComposerModelMenuProps) {
   const { t } = useTranslation('chat');
+  const depthMemoryKey = `${scopeKey}::${model}`;
   // Controls whether the responsive model picker sheet or popover is currently open.
   const [isOpen, setIsOpen] = useState(false);
   // Expands older tail models in ungrouped catalogs with more than four entries; resets on close.
   const [isMoreModelsOpen, setIsMoreModelsOpen] = useState(false);
-  // Remembers the last active depth tier in memory so turning off an execution mode restores it losslessly.
-  const [lastDepthEffort, setLastDepthEffort] = useState<string | null>(() => (
-    effort && !(KNOWN_EXECUTION_MODES as readonly string[]).includes(effort) ? effort : null
+  // Remembers the last active depth tier per (scopeKey, model) so turning off an execution mode never leaks depth across sessions or models.
+  const [depthMemoryByScope, setDepthMemoryByScope] = useState<Record<string, string>>(() => (
+    effort && !(KNOWN_EXECUTION_MODES as readonly string[]).includes(effort)
+      ? { [depthMemoryKey]: effort }
+      : {}
   ));
   // Tracks downward finger offset while swiping the mobile bottom sheet toward dismissal.
   const [dragOffsetY, setDragOffsetY] = useState(0);
 
   const scrollListRef = useRef<HTMLDivElement | null>(null);
+  const restoreFocusOnOutsideCloseRef = useRef<(() => void) | null>(null);
   const touchGestureRef = useRef<{
     startY: number;
     startTime: number;
@@ -129,11 +166,20 @@ function ComposerModelMenu({
     touchGestureRef.current = null;
   }, []);
 
+  const handleAnchorClose = useCallback(() => {
+    close();
+    restoreFocusOnOutsideCloseRef.current?.();
+  }, [close]);
+
   const { triggerRef, menuRef, anchor, isPhone, updateAnchor } = useComposerMenuAnchor(
     isOpen,
-    close,
+    handleAnchorClose,
     DESKTOP_POPOVER_WIDTH,
   );
+
+  useEffect(() => {
+    restoreFocusOnOutsideCloseRef.current = isPhone ? () => triggerRef.current?.focus() : null;
+  }, [isPhone, triggerRef]);
 
   const closeAndRestoreFocus = useCallback(() => {
     close();
@@ -234,14 +280,16 @@ function ComposerModelMenu({
   const modelLabel = selectedModelOption?.label || fallbackModelLabel;
   const compactModelLabel = useMemo(() => formatCompactModelLabel(modelLabel), [modelLabel]);
 
+  const scopedLastDepthEffort = depthMemoryByScope[depthMemoryKey] ?? null;
+
   const fallbackDepthTarget = useMemo(
     () =>
       resolveFallbackDepthEffort({
-        lastDepthEffort,
+        lastDepthEffort: scopedLastDepthEffort,
         depthOptions: partitionedEfforts.depthOptions,
         modelDefaultEffort: selectedModelOption?.effort?.default,
       }),
-    [lastDepthEffort, partitionedEfforts.depthOptions, selectedModelOption],
+    [scopedLastDepthEffort, partitionedEfforts.depthOptions, selectedModelOption],
   );
 
   const isOverriddenByMode = partitionedEfforts.activeMode !== null;
@@ -297,10 +345,10 @@ function ComposerModelMenu({
 
   const handleSelectDepth = useCallback(
     (nextDepth: string) => {
-      setLastDepthEffort(nextDepth);
+      setDepthMemoryByScope((prev) => recordScopedDepth(prev, depthMemoryKey, nextDepth));
       onSelectEffort(nextDepth);
     },
-    [onSelectEffort],
+    [depthMemoryKey, onSelectEffort],
   );
 
   const handleToggleMode = useCallback(
@@ -310,11 +358,11 @@ function ComposerModelMenu({
         return;
       }
       if (partitionedEfforts.activeMode === null) {
-        setLastDepthEffort(effort);
+        setDepthMemoryByScope((prev) => recordScopedDepth(prev, depthMemoryKey, effort));
       }
       onSelectEffort(modeValue);
     },
-    [effort, fallbackDepthTarget, onSelectEffort, partitionedEfforts.activeMode],
+    [depthMemoryKey, effort, fallbackDepthTarget, onSelectEffort, partitionedEfforts.activeMode],
   );
 
   const handleDepthKeyDown = useCallback(
@@ -485,6 +533,8 @@ function ComposerModelMenu({
   });
   const modelHeadingLabel = t('composer.model', { defaultValue: 'Model' });
   const closeAriaLabel = translateWithFallback('composer.closeModelMenu', 'Close model selector');
+  const isUnifiedDesktopScroll =
+    !isPhone && Boolean(anchor && anchor.maxHeight < DESKTOP_SPLIT_SCROLL_MIN_HEIGHT);
 
   const pickerContent = (
     <>
@@ -492,7 +542,12 @@ function ComposerModelMenu({
         <div
           ref={scrollListRef}
           onKeyDown={handleModelListKeyDown}
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1 sm:px-0 sm:py-0"
+          className={cn(
+            'px-2 py-1 sm:px-0 sm:py-0',
+            isUnifiedDesktopScroll
+              ? 'shrink-0'
+              : 'min-h-0 flex-1 overflow-y-auto overscroll-contain',
+          )}
         >
           {modelOptions.length === 0 && modelsLoading && (
             <>
@@ -715,6 +770,12 @@ function ComposerModelMenu({
           <div className="fixed inset-0 z-[100]">
             <div
               aria-hidden="true"
+              data-sheet-backdrop="true"
+              onPointerDown={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                closeAndRestoreFocus();
+              }}
               onClick={closeAndRestoreFocus}
               className="fixed inset-0 animate-dialog-overlay-show bg-black/50 motion-reduce:animate-none"
             />
@@ -761,11 +822,12 @@ function ComposerModelMenu({
             aria-label={ariaLabel}
             style={{
               right: anchor.right,
+              top: anchor.top,
               bottom: anchor.bottom,
               maxHeight: anchor.maxHeight,
               maxWidth: anchor.maxWidth,
             }}
-            className="fixed z-[100] flex w-[380px] flex-col overflow-hidden rounded-xl border border-border bg-popover p-2.5 text-popover-foreground shadow-xl transition-opacity duration-150 motion-reduce:transition-none"
+            className="fixed z-[100] flex w-[380px] flex-col overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-2.5 text-popover-foreground shadow-xl transition-opacity duration-150 motion-reduce:transition-none"
           >
             {pickerContent}
           </div>

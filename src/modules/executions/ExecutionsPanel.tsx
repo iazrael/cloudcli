@@ -300,6 +300,7 @@ export function ExecutionTaskPanel({ projectPath, onSelectSession, feed, paused,
                 <ComposerModelMenu
                   key={provider}
                   model={model || defaultModel || ''}
+                  scopeKey={`executions:${projectPath ?? ''}:${provider}`}
                   modelOptions={modelOptions}
                   onSelectModel={value => {
                     setModel(value === defaultModel ? '' : value);
