@@ -646,7 +646,7 @@ Claude、Codex 的全历史缓存按归一化结果的序列化大小、字符�
 
 `server/modules/execution/` 提供 `/mcp/execution`，通过 Streamable HTTP 暴露异步执行工具。
 执行复用 `providerRuntimeService` 和 `chatRunRegistry`，应用会话可在聊天界面查看、处理审批。
-执行能力从 provider 注册表发现已安装且声明 `supportsTaskExecution` 的引擎及模型，同时通过 `supportsCoordinator` 声明是否支持模型不可见的传输层会话级 MCP 身份绑定，不在 nexus-kit 维护第二份引擎列表。
+执行能力从 provider 注册表发现已安装且声明 `supportsTaskExecution` 的引擎及模型，同时通过 `supportsCoordinator` 声明是否支持模型不可见的传输层会话级 MCP 身份绑定。
 当前五家核心引擎均声明 `supportsTaskExecution = true`（补齐 `strictResume`、`hasSessionWork`、`suppressNotifications` 与 worker `residentBetweenTurns: false` 释放）：
 - `zcode`（阶段 1.0 探针已核实 `session/create` / `session/resume` 支持 `mcpServers` + `isolation: 'session'` 隔离 HTTP header，零落盘泄露）：`supportsCoordinator = true`。
 - `opencode`（本机未安装 CLI 且现有 `opencode serve` HTTP API 无会话级 MCP 注入接口）：`supportsCoordinator = false`（仅作为一等低成本 Worker）。
@@ -670,9 +670,7 @@ Claude、Codex 的全历史缓存按归一化结果的序列化大小、字符�
 `execution_callbacks` 通过非抢断租约发件箱与显式批次封存/2s 短防抖合并后经 `runDetachedChatTurn` 回投总控。启动崩溃恢复把 `queued` 取消、`preparing/running/waiting_approval` 置 `interrupted`（保留现场）、`sending` 回调置 `needs_review` 禁盲目重发。
 
 执行使用 CloudCLI 服务端已有环境，不接收调用方的环境变量或启动命令覆盖。
-`nexus-devflow task` 的 `cloudcli` executor 只保存令牌环境变量的名称，不保存令牌；
-`executorEnvDeny` 非空时拒绝派发，因为客户端的剔除操作不能约束服务端环境。
-任务定义、工作树、自验、审计、独立验证和验收由 nexus-kit 管理，执行成功不能代替任务验收。
+执行成功不能代替任务验收，审结果与验收由调用方负责。
 
 OpenCode 在独立 Worker 被取消时仅凭引擎终态事件确认停止，超时兜底退出按未确认处理。普通聊天仍由网关发送取消终帧。
 
