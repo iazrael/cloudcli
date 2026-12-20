@@ -279,6 +279,19 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
 
 }
 
+function readJsonRpcMethod(body: unknown): string {
+  if (Array.isArray(body)) return 'batch';
+  if (typeof body === 'object' && body !== null && 'method' in body && typeof body.method === 'string' && body.method.trim()) {
+    return body.method.trim().slice(0, 80);
+  }
+  return 'unknown';
+}
+
+function formatSessionPrefix(sessionId: string | undefined): string | undefined {
+  if (!sessionId) return undefined;
+  return sessionId.slice(0, 12);
+}
+
 /** Creates the Streamable HTTP MCP router mounted at `/mcp/execution`. */
 export function createExecutionMcpRouter(options: {
   externalToken: string | undefined;
@@ -292,27 +305,56 @@ export function createExecutionMcpRouter(options: {
 }): express.Router {
   const router = express.Router();
   router.use((req, res, next) => {
+    const rpcMethod = readJsonRpcMethod(req.body);
     // Only accept direct localhost non-browser requests with no proxy headers.
     const peer = req.socket.remoteAddress;
-    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer ?? '') || req.headers.origin
+    const hasOrigin = Boolean(req.headers.origin);
+    const hasForwardedHeader = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'cf-connecting-ip']
+      .some((name) => req.headers[name] !== undefined);
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer ?? '') || hasOrigin
       || !['localhost', '127.0.0.1', '[::1]'].includes(req.hostname)
-      || ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'cf-connecting-ip'].some((name) => req.headers[name] !== undefined)) {
+      || hasForwardedHeader) {
+      console.warn('[ExecutionMCP] 拒绝请求', {
+        reason: 'origin_or_peer_forbidden',
+        status: 403,
+        method: rpcMethod,
+        peer: peer ?? 'unknown',
+        hostname: req.hostname,
+        hasOrigin,
+        hasForwardedHeader,
+      });
       res.status(403).json({ error: '执行 MCP 仅接受本机非浏览器请求' });
       return;
     }
-    const sessionHeader = req.headers['x-cloudcli-execution-session'];
+    const rawSessionHeader = req.headers['x-cloudcli-execution-session'];
+    const sessionHeader = typeof rawSessionHeader === 'string' && rawSessionHeader.trim()
+      ? rawSessionHeader.trim()
+      : undefined;
+    const managedToken = options.managedToken?.();
     const caller = resolveMcpCaller({
       authorizationHeader: req.headers.authorization,
       externalToken: options.externalToken,
-      managedToken: options.managedToken?.(),
-      sessionHeader: typeof sessionHeader === 'string' && sessionHeader.trim() ? sessionHeader.trim() : undefined,
+      managedToken,
+      sessionHeader,
       externalRoots: options.externalRoots(),
       defaultUserId: options.defaultUserId,
     });
-    if (!caller || (caller.callerType === 'session' && !options.isSessionBusy(caller.coordinatorSessionId!))) {
+    const sessionNotBusy = Boolean(caller && caller.callerType === 'session' && !options.isSessionBusy(caller.coordinatorSessionId!));
+    if (!caller || sessionNotBusy) {
       const hasStaticConfig = Boolean(options.externalToken && options.externalToken.length >= 32);
-      res.status(hasStaticConfig || req.headers.authorization ? 401 : 503).json({
-        error: hasStaticConfig || req.headers.authorization ? '执行 MCP 令牌无效' : '执行 MCP 未启用',
+      const hasAuthHeader = Boolean(req.headers.authorization);
+      const status = hasStaticConfig || hasAuthHeader ? 401 : 503;
+      console.warn('[ExecutionMCP] 拒绝请求', {
+        reason: sessionNotBusy ? 'session_not_busy' : 'caller_not_resolved',
+        status,
+        method: rpcMethod,
+        sessionPrefix: formatSessionPrefix(sessionHeader),
+        hasAuthHeader,
+        hasExternalToken: hasStaticConfig,
+        hasManagedToken: Boolean(managedToken && managedToken.length >= 32),
+      });
+      res.status(status).json({
+        error: status === 401 ? '执行 MCP 令牌无效' : '执行 MCP 未启用',
       });
       return;
     }

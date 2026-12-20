@@ -1,13 +1,25 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import express from 'express';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
+import {
+  closeConnection,
+  initializeDatabase,
+  projectsDb,
+  sessionsDb,
+  userDb,
+} from '@/modules/database/index.js';
+
 import type { createExecutionKernel } from '../execution-kernel.service.js';
 import { createExecutionMcpRouter, createExecutionRestRouter } from '../execution.routes.js';
+import { updateExecutionSettings } from '../execution-settings.service.js';
 
 test('MCP requires valid transport token, rejects browser origins, exposes only 9 task tools, and has zero credential parameters', async () => {
   let calls = 0;
@@ -185,5 +197,106 @@ test('task_dispatch keeps the server-side orchestration description sections', a
   } finally {
     await client.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('MCP router logs structured rejection reasons for 403/401/503 and session_not_busy without leaking tokens', async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'exec-routes-log-'));
+  process.env.DATABASE_PATH = path.join(root, 'auth.db');
+  writeFileSync(process.env.DATABASE_PATH, '', { flag: 'wx' });
+  initializeDatabase();
+
+  const managedToken = 'managed-secret-token-0123456789abcdef';
+  const externalToken = 'external-secret-token-0123456789abcdef';
+  const warnings: unknown[][] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args); };
+
+  const app = express();
+  app.use(express.json());
+  app.use('/mcp/execution', createExecutionMcpRouter({
+    isSessionBusy: () => false,
+    externalToken,
+    managedToken: () => managedToken,
+    externalRoots: () => ['/tmp'],
+    defaultUserId: () => 1,
+    kernel: () => ({}) as ReturnType<typeof createExecutionKernel>,
+  }));
+  app.use('/disabled', createExecutionMcpRouter({
+    isSessionBusy: () => false,
+    externalToken: undefined,
+    managedToken: () => undefined,
+    externalRoots: () => [],
+    defaultUserId: () => 1,
+    kernel: () => ({}) as ReturnType<typeof createExecutionKernel>,
+  }));
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const url = new URL(`http://127.0.0.1:${address.port}/mcp/execution`);
+
+  try {
+    const user = userDb.createUser('routes-log-tester', 'hash');
+    assert.ok(user.id);
+    const repoDir = path.join(root, 'repo');
+    projectsDb.createProjectPath(repoDir, 'Log Repo');
+    sessionsDb.createAppSession('coord-idle-session-9999', 'antigravity', repoDir, 'Idle Coord');
+    sessionsDb.setSessionPermissionMode('coord-idle-session-9999', 'bypassPermissions');
+    updateExecutionSettings({ enabled: true });
+
+    // 403 origin rejected
+    assert.equal((await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${externalToken}`, origin: 'https://evil.example' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    })).status, 403);
+
+    // 401 caller_not_resolved (bad token)
+    assert.equal((await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer wrong-token-value' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'initialize' }),
+    })).status, 401);
+
+    // 401 session_not_busy (valid managed token + valid session, but session is idle)
+    assert.equal((await fetch(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${managedToken}`,
+        'x-cloudcli-execution-session': 'coord-idle-session-9999',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call' }),
+    })).status, 401);
+
+    // 503 disabled
+    assert.equal((await fetch(new URL('/disabled', url), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list' }),
+    })).status, 503);
+
+    assert.equal(warnings.length, 4);
+    const logs = warnings.map((args) => JSON.stringify(args));
+    assert.ok(logs[0].includes('origin_or_peer_forbidden'));
+    assert.ok(logs[0].includes('tools/list'));
+    assert.ok(logs[1].includes('caller_not_resolved'));
+    assert.ok(logs[1].includes('initialize'));
+    assert.ok(logs[2].includes('session_not_busy'));
+    assert.ok(logs[2].includes('coord-idle-s'));
+    assert.ok(logs[2].includes('tools/call'));
+    assert.ok(logs[3].includes('503'));
+    for (const line of logs) {
+      assert.equal(line.includes(managedToken), false);
+      assert.equal(line.includes(externalToken), false);
+      assert.equal(line.includes('wrong-token-value'), false);
+    }
+  } finally {
+    console.warn = originalWarn;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    closeConnection();
+    delete process.env.DATABASE_PATH;
+    rmSync(root, { recursive: true, force: true });
   }
 });
