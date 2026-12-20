@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -190,4 +190,55 @@ test('CLI bootstrap selects OSS authentication and local runtime from .env', asy
     authenticatedUsername: null,
     runtime: 'local',
   });
+});
+
+async function runLoadEnvFixture(prepareEnv: (fixtureRoot: string) => Promise<void>) {
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-load-env-'));
+  const fixtureServerDirectory = path.join(fixtureRoot, 'server');
+  try {
+    await mkdir(fixtureServerDirectory, { recursive: true });
+    await writeFile(path.join(fixtureRoot, 'package.json'), '{"type":"module"}\n', 'utf8');
+    await copyFile(
+      path.join(applicationRoot, 'server', 'load-env.ts'),
+      path.join(fixtureServerDirectory, 'load-env.ts'),
+    );
+    await prepareEnv(fixtureRoot);
+
+    const childEnvironment = { ...process.env };
+    delete childEnvironment.DATABASE_PATH;
+    childEnvironment.NODE_OPTIONS = [childEnvironment.NODE_OPTIONS, '--no-deprecation'].filter(Boolean).join(' ');
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.join(applicationRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
+        '--tsconfig',
+        path.join(applicationRoot, 'server', 'tsconfig.json'),
+        path.join(fixtureServerDirectory, 'load-env.ts'),
+      ],
+      {
+        cwd: applicationRoot,
+        encoding: 'utf8',
+        env: childEnvironment,
+        timeout: 30_000,
+      },
+    );
+    assert.equal(result.status, 0, `load-env exited with ${result.status}: ${result.stderr}`);
+    return { stdout: result.stdout, stderr: result.stderr };
+  } finally {
+    await rm(fixtureRoot, { recursive: true, force: true });
+  }
+}
+
+test('load-env stays silent when .env does not exist (ENOENT)', async () => {
+  const { stdout, stderr } = await runLoadEnvFixture(async () => undefined);
+  assert.equal(stdout, '');
+  assert.equal(stderr, '');
+});
+
+test('load-env logs to stderr when .env fails to read with a non-ENOENT error', async () => {
+  const { stdout, stderr } = await runLoadEnvFixture(async (fixtureRoot) => {
+    await mkdir(path.join(fixtureRoot, '.env'));
+  });
+  assert.equal(stdout, '');
+  assert.match(stderr, /Error reading \.env file:/);
 });

@@ -34,8 +34,12 @@ try {
       }
     }
   });
-} catch (e: any) {
-  console.error('No .env file found or error reading it:', e.message);
+} catch (error: unknown) {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (code !== 'ENOENT') {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error('Error reading .env file:', message);
+  }
 }
 
 // Keep the default database in a stable user-level location so rebuilding dist-server

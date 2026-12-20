@@ -1,15 +1,15 @@
 /**
  * Minimal MCP stdio server shared by CloudCLI's managed MCP bridges
- * (`cloudcli-browser`, `cloudcli-scheduled-tasks`).
+ * (`cloudcli-browser`, `cloudcli-scheduled-tasks`, `cloudcli-execution`).
  *
  * The bridges are plain JSON-RPC over newline-delimited stdio — NOT the LSP
- * `Content-Length` framing — and they all implement the same three methods
- * (`initialize`, `tools/list`, `tools/call`) before forwarding the actual work
- * to an HTTP endpoint on the CloudCLI server. Keeping the transport here means
- * a bridge file only declares its tools and their handler.
+ * `Content-Length` framing — and either handle `initialize`/`tools/list`/
+ * `tools/call` locally or transparently forward complete JSON-RPC frames to an
+ * HTTP endpoint on the CloudCLI server.
  *
- * Consumers: server/modules/browser-use/browser-use-mcp.ts and
- * server/modules/scheduled-jobs/scheduled-jobs-mcp.ts.
+ * Consumers: `server/modules/browser-use/browser-use-mcp.ts`,
+ * `server/modules/scheduled-jobs/scheduled-jobs-mcp.ts`, and
+ * `server/modules/execution/execution-mcp.ts`.
  */
 
 export type JsonRpcRequest = {
@@ -78,8 +78,18 @@ export function serveMcpStdio(options: {
   tools?: McpToolDefinition[];
   callTool?: (name: string, args: Record<string, unknown>) => Promise<McpToolResult>;
   forward?: (message: JsonRpcRequest) => Promise<Record<string, unknown> | undefined>;
+  input?: NodeJS.ReadableStream;
+  output?: NodeJS.WritableStream;
 }): void {
-  const { serverName, serverVersion = '1.0.0', tools, callTool, forward } = options;
+  const {
+    serverName,
+    serverVersion = '1.0.0',
+    tools,
+    callTool,
+    forward,
+    input = process.stdin,
+    output = process.stdout,
+  } = options;
 
   const handleMessage = async (message: JsonRpcRequest): Promise<unknown> => {
     if (message.method === 'initialize') {
@@ -114,7 +124,7 @@ export function serveMcpStdio(options: {
   };
 
   const writeMessage = (message: Record<string, unknown>) => {
-    process.stdout.write(`${JSON.stringify(message)}\n`);
+    output.write(`${JSON.stringify(message)}\n`);
   };
 
   const sendResult = (id: string | number | null | undefined, result: unknown) => {
@@ -139,7 +149,7 @@ export function serveMcpStdio(options: {
   };
 
   let buffer = '';
-  process.stdin.on('data', (chunk) => {
+  input.on('data', (chunk) => {
     buffer += chunk.toString('utf8');
     let newlineIndex: number;
     while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
@@ -158,10 +168,15 @@ export function serveMcpStdio(options: {
           return;
         }
         try {
-          const result = forward
-            ? await forward(request)
-            : await handleMessage(request);
-          sendResult(request.id, result);
+          if (forward) {
+            const response = await forward(request);
+            if (response !== undefined && response !== null) {
+              writeMessage(response);
+            }
+          } else {
+            const result = await handleMessage(request);
+            sendResult(request.id, result);
+          }
         } catch (error) {
           sendError(request.id, error);
         }
