@@ -80,7 +80,7 @@ import {
   resolveAntigravityModelArgs,
 } from './antigravity-model-effort.js';
 import type { AntigravityAcpClient } from './antigravity-acp-client.js';
-import { AntigravityAcpSessionManager } from './antigravity-acp-session-manager.js';
+import { AntigravityAcpSessionManager, readMaxResidentSessions } from './antigravity-acp-session-manager.js';
 import { AntigravityAcpTranslator } from './antigravity-acp-translator.js';
 import { antigravityAcpCards, formatQuestionAnswers } from './antigravity-acp-bridge.js';
 import { ANTIGRAVITY_QUESTION_TOOL as QUESTION_TOOL_NAME } from './antigravity-question.js';
@@ -518,6 +518,10 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
   readonly supportsTaskExecution = true;
   /** Dedicated `agy acp` process per session supports model-invisible per-session MCP injection. */
   readonly supportsCoordinator = true;
+  /** Engine resident capacity for the execution scheduler; reread on every scheduler poll. */
+  getExecutionMaxConcurrency(): number | null {
+    return readMaxResidentSessions();
+  }
 
   readonly backgroundTasks = {
     list: (sessionId: string) => getAntigravityBackgroundTasksForSession(sessionId),

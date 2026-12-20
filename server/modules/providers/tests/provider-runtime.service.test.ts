@@ -181,12 +181,12 @@ test('background work holds back the next message unless the runtime holding it 
 });
 
 test('execution discovery reads registered runtimes and installation state without a second engine list', async () => {
-  const installed = createProvider('zcode', createRuntime({ supportsTaskExecution: true, supportsCoordinator: true }));
+  const installed = createProvider('zcode', createRuntime({ supportsTaskExecution: true, supportsCoordinator: true, getExecutionMaxConcurrency: () => 3 }));
   const unavailable = createProvider('cursor', createRuntime());
   unavailable.auth.getStatus = async () => ({ provider: 'cursor', installed: false } as Awaited<ReturnType<typeof unavailable.auth.getStatus>>);
   const service = createService([installed, unavailable]);
   assert.deepEqual(await service.listExecutionProviders(), [
-    { provider: 'zcode', installed: true, maxConcurrency: null, supportsTaskExecution: true, supportsCoordinator: true },
+    { provider: 'zcode', installed: true, maxConcurrency: 3, supportsTaskExecution: true, supportsCoordinator: true },
     { provider: 'cursor', installed: false, maxConcurrency: null, supportsTaskExecution: false, supportsCoordinator: false },
   ]);
 });
@@ -202,4 +202,9 @@ test('five core runtimes declare task execution and expected coordinator capabil
     providers.filter((provider) => provider.runtime.supportsCoordinator).map((provider) => provider.id).sort(),
     ['antigravity', 'claude', 'codex', 'zcode'],
   );
+  // Only engines with their own resident cap declare one; the scheduler clamps on it.
+  const capacity = Object.fromEntries(providers.map((provider) => [provider.id, provider.runtime.getExecutionMaxConcurrency?.() ?? null]));
+  assert.equal(typeof capacity.codex, 'number');
+  assert.equal(typeof capacity.antigravity, 'number');
+  assert.deepEqual([capacity.claude, capacity.opencode, capacity.zcode], [null, null, null]);
 });

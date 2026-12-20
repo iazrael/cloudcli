@@ -653,6 +653,7 @@ Claude、Codex 的全历史缓存按归一化结果的序列化大小、字符�
 - `zcode`（阶段 1.0 探针已核实 `session/create` / `session/resume` 支持 `mcpServers` + `isolation: 'session'` 隔离 HTTP header，零落盘泄露）：`supportsCoordinator = true`。
 - `opencode`（本机未安装 CLI 且现有 `opencode serve` HTTP API 无会话级 MCP 注入接口）：`supportsCoordinator = false`（仅作为一等低成本 Worker）。
 - `claude` / `codex` / `antigravity`（每会话独立子进程，支持隔离传输层注入）：`supportsCoordinator = true`；`AntigravityAcpSessionManager` 新增最大常驻进程上限（`CLOUDCLI_ANTIGRAVITY_ACP_MAX_RESIDENT`，默认 4）及 LRU 空闲回收。
+引擎自身的常驻容量经 `IProviderRuntime.getExecutionMaxConcurrency` 声明（每次实时读取，无上限的引擎不声明，按 null 处理），调度器据此夹值；通用服务不按引擎 id 分支，也不反向 import 引擎内部文件。
 编排工具唯一的下发通道是受管 stdio 桥 `cloudcli-execution`（见上文「受管 MCP」；注册/对账在 `execution-managed-mcp.service.ts`，开关切换与启动时同步各引擎 user 配置）。桥是透明 JSON-RPC 代理，把请求转发到 `/mcp/execution`，工具模式由 `execution.routes.ts` 单独持有。会话身份经 `CLOUDCLI_EXECUTION_SESSION` 环境变量随引擎进程传入桥、再以 `x-cloudcli-execution-session` 头到达服务端，由 `resolveManagedSessionCaller` 按既有资格校验（开关、未归档、非 Worker、权限档）结算为总控身份；无会话头的调用以受管令牌作为外部编排器主体（受 `CLOUDCLI_EXECUTION_ROOTS` 约束）。四个引擎的身份通道：Claude/Codex/Antigravity 在拉起引擎进程时注入环境变量（Claude 走 `sdkOptions.env`、Codex 走每连接 env、Antigravity 走每会话 ACP 进程 env）；ZCode 引擎是跨会话单例，改经每会话 `mcpServers` 参数把会话 ID 写进该条目 env。旧 `setCoordinatorMcpResolver` 会话级 HTTP 注入已拆除（`coordinator-mcp.service.ts` 已删除）。
 聊天 complete 不自动等于引擎停止：RPC 失败或超时补出的界面终态不能作为自动任务的停止凭据。
 现有 `/api/agent` 保留原协议与鉴权，与执行 MCP 共用 provider 调度层；它在起跑前把本次 `model`/`effort` 写进会话行（新会话缺省 effort 记为 `default`），续跑未显式给 `effort` 时沿用会话已记录值，避免下一轮把引擎档位重置。

@@ -57,6 +57,12 @@ export interface IProviderRuntime {
    */
   supportsCoordinator?: boolean;
   /**
+   * execution 调度器使用的引擎常驻容量（该引擎同时可运行的 Worker 上限）。
+   * 每次调用实时读取（容量可随环境变量变化）；引擎没有自身上限时不声明，
+   * 调度器按 null 处理。
+   */
+  getExecutionMaxConcurrency?: () => number | null;
+  /**
    * 网关可在后台任务执行时尝试提交排队消息，但运行时必须先调用可信的
    * onBeforeInputAccepted 领取消息，再在 SDK 消费输入后调用 onInputAccepted。
    * 无法安全续轮时抛出 code 为 PROVIDER_INPUT_DEFERRED 的 AppError；
