@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/modules/i18n';
@@ -178,8 +178,6 @@ describe('NotificationWebhookCard', () => {
 
   it('keeps the test button off while the form has unsaved changes, and removes the webhook after a confirm', async () => {
     state = { ...EMPTY, configured: true, enabled: true, url: 'https://hooks.example.com/x' };
-    const confirm = vi.fn(() => false);
-    vi.stubGlobal('confirm', confirm);
     render(<NotificationWebhookCard />);
     const testButton = await screen.findByRole('button', { name: 'Send test event' }) as HTMLButtonElement;
     expect(testButton.disabled).toBe(false);
@@ -191,13 +189,11 @@ describe('NotificationWebhookCard', () => {
 
     // Declining the confirmation keeps the webhook.
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-    expect(confirm).toHaveBeenCalledWith('Remove this webhook? Its URL and signing secret will be deleted.');
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
     expect(calls.some((call) => call.method === 'DELETE')).toBe(false);
 
-    confirm.mockReturnValue(true);
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-    });
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Send test event' })).toBeNull());
     expect(urlInput().value).toBe('');
     expect(calls.some((call) => call.method === 'DELETE' && call.url === '/api/notifications/webhook')).toBe(true);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
-import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { useEffect } from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { test, vi } from 'vitest';
 
 import type { CodeEditorFile, Project } from '@/shared/types';
@@ -8,8 +9,9 @@ import type { CodeEditorFile, Project } from '@/shared/types';
 /**
  * Regression guard for #870: the editor closed on Escape, the header X, or a
  * click on another file and silently threw away whatever had been typed. A
- * dirty buffer now asks first; a clean one — including right after a save —
- * still closes without a word.
+ * dirty buffer now asks first — in the shared ConfirmDialog, not
+ * `window.confirm` — and a clean one, including right after a save, still
+ * closes without a word.
  */
 
 const readFile = vi.fn(async () => ({ ok: true, json: async () => ({ content: 'hello' }) }));
@@ -69,43 +71,49 @@ const pressEscape = () => {
 // test runner down with it.
 const isDirtyDotShown = () => screen.queryByLabelText('Unsaved changes') !== null;
 
+/** Whether the shared confirm dialog is on screen, i.e. the guard is asking. */
+const isAsking = () => screen.queryByRole('dialog') !== null;
+
+// Button names are the English labels wherever i18n is initialised and the
+  // raw keys where it is not (this suite has no i18next instance); both match.
+const answerDialog = async (buttonName: 'Cancel' | 'Confirm') => {
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp(buttonName, 'i') }));
+};
+
 test('Escape with unsaved edits asks first and stays open when declined', async () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   const { onClose, editor } = await renderEditor();
 
   typeInto(editor, 'hello edited');
   pressEscape();
 
-  assert.equal(confirm.mock.calls.length, 1);
-  assert.match(String(confirm.mock.calls[0][0]), /unsaved changes/i);
+  assert.equal(isAsking(), true);
+  fireEvent.click(await screen.findByRole('button', { name: /cancel/i }));
   assert.equal(onClose.mock.calls.length, 0);
   // The edit is still there to be saved.
   assert.equal(screen.getByTestId<HTMLTextAreaElement>('editor').value, 'hello edited');
 });
 
 test('Escape with unsaved edits closes once the user accepts', async () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
   const { onClose, editor } = await renderEditor();
 
   typeInto(editor, 'hello edited');
   pressEscape();
+  assert.equal(isAsking(), true);
+  await answerDialog('Confirm');
 
-  assert.equal(confirm.mock.calls.length, 1);
-  assert.equal(onClose.mock.calls.length, 1);
+  await waitFor(() => assert.equal(onClose.mock.calls.length, 1));
 });
 
 test('Escape with a clean buffer closes without asking', async () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   const { onClose } = await renderEditor();
 
   pressEscape();
 
-  assert.equal(confirm.mock.calls.length, 0);
-  assert.equal(onClose.mock.calls.length, 1);
+  assert.equal(isAsking(), false);
+  await waitFor(() => assert.equal(onClose.mock.calls.length, 1));
 });
 
 test('an Escape already handled elsewhere in the page is left alone', async () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   // Stands in for the chat aborting a run or a composer menu closing: they also
   // listen on the document and call preventDefault(). Registered before the
   // editor mounts and in the capture phase so it runs first, as they do.
@@ -118,13 +126,14 @@ test('an Escape already handled elsewhere in the page is left alone', async () =
 
     fireEvent.keyDown(document.body, { key: 'Escape' });
 
-    assert.equal(confirm.mock.calls.length, 0);
+    assert.equal(isAsking(), false);
     assert.equal(onClose.mock.calls.length, 0);
 
     // The next Escape nobody else claims still reaches the editor.
     document.removeEventListener('keydown', handledElsewhere, true);
     fireEvent.keyDown(document.body, { key: 'Escape' });
-    assert.equal(confirm.mock.calls.length, 1);
+    assert.equal(isAsking(), true);
+    await answerDialog('Cancel');
   } finally {
     document.removeEventListener('keydown', handledElsewhere, true);
   }
@@ -138,7 +147,6 @@ const openLayer = (attributes: Record<string, string>) => {
 };
 
 test('Escape that closes Settings over a dirty editor does not ask to discard it', async () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   const { onClose, editor } = await renderEditor();
   typeInto(editor, 'hello edited');
 
@@ -158,16 +166,16 @@ test('Escape that closes Settings over a dirty editor does not ask to discard it
   }
 
   assert.equal(closeSettings.mock.calls.length, 1);
-  assert.equal(confirm.mock.calls.length, 0);
+  assert.equal(isAsking(), false);
   assert.equal(onClose.mock.calls.length, 0);
 
   // With Settings gone the next Escape is the editor's again.
   pressEscape();
-  assert.equal(confirm.mock.calls.length, 1);
+  assert.equal(isAsking(), true);
+  await answerDialog('Cancel');
 });
 
 test('Escape is left to an open menu or marked escape layer', async () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   const { onClose, editor } = await renderEditor();
   typeInto(editor, 'hello edited');
 
@@ -180,12 +188,11 @@ test('Escape is left to an open menu or marked escape layer', async () => {
     layer.remove();
   }
 
-  assert.equal(confirm.mock.calls.length, 0);
+  assert.equal(isAsking(), false);
   assert.equal(onClose.mock.calls.length, 0);
 });
 
 test('a CRLF file is not dirty just because CodeMirror reports LF', async () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   readFile.mockImplementationOnce(async () => ({ ok: true, json: async () => ({ content: 'first\r\nsecond' }) }));
 
   const onClose = vi.fn();
@@ -203,12 +210,11 @@ test('a CRLF file is not dirty just because CodeMirror reports LF', async () => 
 
   assert.equal(isDirtyDotShown(), false);
   pressEscape();
-  assert.equal(confirm.mock.calls.length, 0);
-  assert.equal(onClose.mock.calls.length, 1);
+  assert.equal(isAsking(), false);
+  await waitFor(() => assert.equal(onClose.mock.calls.length, 1));
 });
 
 test('a save still in flight when another file opens leaves that file clean', async () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   let releaseSave: (() => void) | null = null;
   saveFile.mockImplementationOnce(async () => {
     await new Promise<void>((resolve) => { releaseSave = resolve; });
@@ -239,15 +245,14 @@ test('a save still in flight when another file opens leaves that file clean', as
 
   assert.equal(isDirtyDotShown(), false);
   pressEscape();
-  assert.equal(confirm.mock.calls.length, 0);
-  assert.equal(onClose.mock.calls.length, 1);
+  assert.equal(isAsking(), false);
+  await waitFor(() => assert.equal(onClose.mock.calls.length, 1));
 });
 
 // A macrotask boundary lets a released request's whole promise chain settle.
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 test('a slow read of the previous file never replaces the one open now', async () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   let releaseFirstRead: (() => void) | null = null;
   readFile.mockImplementationOnce(async () => {
     await new Promise<void>((resolve) => { releaseFirstRead = resolve; });
@@ -270,8 +275,9 @@ test('a slow read of the previous file never replaces the one open now', async (
   assert.equal(screen.getByTestId<HTMLTextAreaElement>('editor').value, 'other file edited');
   assert.equal(isDirtyDotShown(), true);
   pressEscape();
-  assert.equal(confirm.mock.calls.length, 1);
+  assert.equal(isAsking(), true);
   assert.equal(onClose.mock.calls.length, 0);
+  await answerDialog('Cancel');
 });
 
 test('a failed save of the previous file is not reported on the one open now', async () => {
@@ -305,19 +311,18 @@ test('a failed save of the previous file is not reported on the one open now', a
 });
 
 test('the header close button is guarded the same way', async () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   const { onClose, editor } = await renderEditor();
 
   typeInto(editor, 'hello edited');
   // No i18n instance is initialised here, so labels without a default render as their key.
   fireEvent.click(screen.getByTitle('actions.close'));
 
-  assert.equal(confirm.mock.calls.length, 1);
+  assert.equal(isAsking(), true);
   assert.equal(onClose.mock.calls.length, 0);
+  await answerDialog('Cancel');
 });
 
 test('a successful save clears the dirty state', async () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   const { onClose, editor } = await renderEditor();
 
   typeInto(editor, 'hello edited');
@@ -328,8 +333,8 @@ test('a successful save clears the dirty state', async () => {
 
   pressEscape();
 
-  assert.equal(confirm.mock.calls.length, 0);
-  assert.equal(onClose.mock.calls.length, 1);
+  assert.equal(isAsking(), false);
+  await waitFor(() => assert.equal(onClose.mock.calls.length, 1));
 });
 
 test('the header shows a dirty indicator only while there are unsaved edits', async () => {
@@ -375,89 +380,102 @@ test('dirtiness is reported upward and reset when the editor unmounts', async ()
 
 const project: Project = { projectId: 'p1', displayName: 'repo', fullPath: '/repo', path: '/repo' };
 
-test('switching to another file while dirty asks first and keeps the current one when declined', () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
-  const { result } = renderHook(() => useEditorSidebar({ selectedProject: project, isMobile: false }));
+// Hosts the sidebar hook so its confirm dialog renders into the tree while the
+// test drives `handleFileOpen` through the captured hook result.
+function renderSidebarHost(initialProject: Project) {
+  const ref: { current: ReturnType<typeof useEditorSidebar> | null } = { current: null };
+  function Host({ selectedProject }: { selectedProject: Project }) {
+    const sidebar = useEditorSidebar({ selectedProject, isMobile: false });
+    // Mirrored in an effect, not during render: the lint's immutability rule
+    // (rightly) forbids writing outer refs while rendering.
+    useEffect(() => { ref.current = sidebar; });
+    return <>{sidebar.dialog}</>;
+  }
+  const view = render(<Host selectedProject={initialProject} />);
+  return {
+    sidebar: () => ref.current!,
+    rerenderProject: (selectedProject: Project) => view.rerender(<Host selectedProject={selectedProject} />),
+    unmount: view.unmount,
+  };
+}
 
-  act(() => result.current.handleFileOpen('/repo/a.txt'));
-  act(() => result.current.handleUnsavedChangesChange(true));
+test('switching to another file while dirty asks first and keeps the current one when declined', async () => {
+  const { sidebar } = renderSidebarHost(project);
+
+  await act(async () => { await sidebar().handleFileOpen('/repo/a.txt'); });
+  act(() => sidebar().handleUnsavedChangesChange(true));
   let opened: boolean | null = null;
-  act(() => { opened = result.current.handleFileOpen('/repo/b.txt'); });
+  act(() => { void sidebar().handleFileOpen('/repo/b.txt').then((value) => { opened = value; }); });
 
-  assert.equal(confirm.mock.calls.length, 1);
+  assert.equal(isAsking(), true);
+  fireEvent.click(await screen.findByRole('button', { name: /cancel/i }));
+  await waitFor(() => assert.equal(opened, false));
   // Reported so the command palette does not switch tabs for a declined open.
-  assert.equal(opened, false);
-  assert.equal(result.current.editingFile?.path, '/repo/a.txt');
+  assert.equal(sidebar().editingFile?.path, '/repo/a.txt');
 
-  confirm.mockReturnValue(true);
-  act(() => { opened = result.current.handleFileOpen('/repo/b.txt'); });
-
-  assert.equal(confirm.mock.calls.length, 2);
-  assert.equal(opened, true);
-  assert.equal(result.current.editingFile?.path, '/repo/b.txt');
+  act(() => { void sidebar().handleFileOpen('/repo/b.txt').then((value) => { opened = value; }); });
+  fireEvent.click(await screen.findByRole('button', { name: /confirm/i }));
+  await waitFor(() => assert.equal(opened, true));
+  assert.equal(sidebar().editingFile?.path, '/repo/b.txt');
 });
 
-test('re-opening the open file, or opening while clean, never asks', () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
-  const { result } = renderHook(() => useEditorSidebar({ selectedProject: project, isMobile: false }));
+test('re-opening the open file, or opening while clean, never asks', async () => {
+  const { sidebar } = renderSidebarHost(project);
 
   // Nothing open yet: the first open can have nothing to lose.
-  act(() => result.current.handleUnsavedChangesChange(true));
-  act(() => result.current.handleFileOpen('/repo/a.txt'));
-  assert.equal(confirm.mock.calls.length, 0);
+  act(() => sidebar().handleUnsavedChangesChange(true));
+  await act(async () => { await sidebar().handleFileOpen('/repo/a.txt'); });
+  assert.equal(isAsking(), false);
 
   // Same path again reuses the buffer, so there is nothing to confirm.
-  act(() => result.current.handleFileOpen('/repo/a.txt'));
-  assert.equal(confirm.mock.calls.length, 0);
-  assert.equal(result.current.editingFile?.path, '/repo/a.txt');
+  await act(async () => { await sidebar().handleFileOpen('/repo/a.txt'); });
+  assert.equal(isAsking(), false);
+  assert.equal(sidebar().editingFile?.path, '/repo/a.txt');
 
   // Clean buffer: another file opens straight away.
-  act(() => result.current.handleUnsavedChangesChange(false));
-  act(() => result.current.handleFileOpen('/repo/b.txt'));
-  assert.equal(confirm.mock.calls.length, 0);
-  assert.equal(result.current.editingFile?.path, '/repo/b.txt');
+  act(() => sidebar().handleUnsavedChangesChange(false));
+  await act(async () => { await sidebar().handleFileOpen('/repo/b.txt'); });
+  assert.equal(isAsking(), false);
+  assert.equal(sidebar().editingFile?.path, '/repo/b.txt');
 });
 
-test('re-opening the open path with a diff payload reloads the buffer, so it asks first', () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
-  const { result } = renderHook(() => useEditorSidebar({ selectedProject: project, isMobile: false }));
+test('re-opening the open path with a diff payload reloads the buffer, so it asks first', async () => {
+  const { sidebar } = renderSidebarHost(project);
 
-  act(() => result.current.handleFileOpen('/repo/a.txt'));
-  act(() => result.current.handleUnsavedChangesChange(true));
-  act(() => result.current.handleFileOpen('/repo/a.txt', { old_string: 'a', new_string: 'b' }));
+  await act(async () => { await sidebar().handleFileOpen('/repo/a.txt'); });
+  act(() => sidebar().handleUnsavedChangesChange(true));
+  let opened: boolean | null = null;
+  act(() => { void sidebar().handleFileOpen('/repo/a.txt', { old_string: 'a', new_string: 'b' }).then((value) => { opened = value; }); });
 
-  assert.equal(confirm.mock.calls.length, 1);
-  assert.equal(result.current.editingFile?.diffInfo, null);
+  assert.equal(isAsking(), true);
+  fireEvent.click(await screen.findByRole('button', { name: /cancel/i }));
+  await waitFor(() => assert.equal(opened, false));
+  assert.equal(sidebar().editingFile?.diffInfo, null);
 });
 
-test('the same path in another project is a different file, so it asks first', () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+test('the same path in another project is a different file, so it asks first', async () => {
   // Nested projects list the same absolute paths, and the editor re-reads the
   // file whenever its project changes.
   const nestedProject: Project = { projectId: 'p2', displayName: 'sub', fullPath: '/repo/sub', path: '/repo/sub' };
-  const { result, rerender } = renderHook(
-    ({ selectedProject }) => useEditorSidebar({ selectedProject, isMobile: false }),
-    { initialProps: { selectedProject: project } },
-  );
+  const { sidebar, rerenderProject } = renderSidebarHost(project);
 
-  act(() => result.current.handleFileOpen('/repo/sub/a.txt'));
-  act(() => result.current.handleUnsavedChangesChange(true));
-  rerender({ selectedProject: nestedProject });
-  act(() => result.current.handleFileOpen('/repo/sub/a.txt'));
+  await act(async () => { await sidebar().handleFileOpen('/repo/sub/a.txt'); });
+  act(() => sidebar().handleUnsavedChangesChange(true));
+  rerenderProject(nestedProject);
+  let opened: boolean | null = null;
+  act(() => { void sidebar().handleFileOpen('/repo/sub/a.txt').then((value) => { opened = value; }); });
 
-  assert.equal(confirm.mock.calls.length, 1);
-  assert.equal(result.current.editingFile?.projectId, 'p1');
-
-  confirm.mockReturnValue(true);
-  act(() => result.current.handleFileOpen('/repo/sub/a.txt'));
-  assert.equal(result.current.editingFile?.projectId, 'p2');
+  assert.equal(isAsking(), true);
+  assert.equal(sidebar().editingFile?.projectId, 'p1');
+  fireEvent.click(await screen.findByRole('button', { name: /confirm/i }));
+  await waitFor(() => assert.equal(opened, true));
+  assert.equal(sidebar().editingFile?.projectId, 'p2');
 });
 
 // A workspace-external read-only document (the `只读` badge) loads through the
 // external endpoint. Its baseline must follow the loaded content too, or the
 // freshly opened file is born dirty and every close asks to discard nothing.
 test('a read-only external file opens clean and closes without asking', async () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   const externalFile: CodeEditorFile = { name: 'README.md', path: '/Volumes/ext/repo/README.md', isReadOnlyExternal: true };
   const onClose = vi.fn();
   render(<CodeEditor file={externalFile} onClose={onClose} />);
@@ -466,14 +484,13 @@ test('a read-only external file opens clean and closes without asking', async ()
 
   assert.equal(isDirtyDotShown(), false);
   pressEscape();
-  assert.equal(confirm.mock.calls.length, 0);
-  assert.equal(onClose.mock.calls.length, 1);
+  assert.equal(isAsking(), false);
+  await waitFor(() => assert.equal(onClose.mock.calls.length, 1));
 });
 
 // Real edits in a read-only buffer are still at risk (they cannot be saved),
 // so the guard keeps asking when the user actually typed something.
 test('edits in a read-only external file still count as unsaved', async () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   const externalFile: CodeEditorFile = { name: 'README.md', path: '/Volumes/ext/repo/README.md', isReadOnlyExternal: true };
   const onClose = vi.fn();
   render(<CodeEditor file={externalFile} onClose={onClose} />);
@@ -483,6 +500,7 @@ test('edits in a read-only external file still count as unsaved', async () => {
   typeInto(editor, 'external readme edited');
   assert.equal(isDirtyDotShown(), true);
   pressEscape();
-  assert.equal(confirm.mock.calls.length, 1);
+  assert.equal(isAsking(), true);
   assert.equal(onClose.mock.calls.length, 0);
+  await answerDialog('Cancel');
 });

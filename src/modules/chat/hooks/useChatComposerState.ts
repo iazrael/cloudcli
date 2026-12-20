@@ -16,6 +16,7 @@ import { useAskSideQuestion } from '@/modules/chat/hooks/useSideQuestions';
 
 import { api, ApiRequestError, authenticatedFetch } from '@/shared/api';
 import { MAX_ATTACHMENT_COUNT } from '@/shared/constants';
+import { useConfirmDialog } from '@/shared/ui';
 import { createClientRequestId, isEnginePromptCommand, isImageAttachment } from '@/shared/utils';
 import { uploadAttachmentFiles } from '@/modules/chat/utils/attachmentUpload';
 import { createAttachmentUploadQueue } from '@/modules/chat/utils/attachmentUploadQueue';
@@ -467,6 +468,9 @@ export function useChatComposerState({
   routeSessionId = null,
 }: UseChatComposerStateArgs) {
   const { t } = useTranslation('chat');
+  // In-app confirmation for bash-carrying custom commands; the consumer
+  // renders the returned `dialog` element once.
+  const { confirm, dialog } = useConfirmDialog();
   const draftGenerationRef = useRef(getChatDraftSessionGeneration());
   const [input, setInput] = useState(() => {
     if (typeof window !== 'undefined' && selectedProject) {
@@ -662,9 +666,10 @@ export function useChatComposerState({
     const { content, hasBashCommands } = result;
 
     if (hasBashCommands) {
-      const confirmed = window.confirm(
-        'This command contains bash commands that will be executed. Do you want to proceed?',
-      );
+      const confirmed = await confirm({
+        title: 'This command contains bash commands that will be executed. Do you want to proceed?',
+        danger: true,
+      });
       if (!confirmed) {
         addMessage({
           type: 'assistant',
@@ -687,7 +692,7 @@ export function useChatComposerState({
         handleSubmitRef.current(createFakeSubmitEvent(), undefined, undefined, { skipCommandInterception: true });
       }
     }, 0);
-  }, [addMessage, updateInput]);
+  }, [addMessage, confirm, updateInput]);
 
   const executeCommand = useCallback(
     async (command: SlashCommand, rawInput?: string, options?: { preserveInput?: boolean }) => {
@@ -2215,6 +2220,7 @@ export function useChatComposerState({
 
 
   return {
+    dialog,
     input,
     setInput: updateInput,
     editingAnchorId,

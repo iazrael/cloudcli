@@ -38,6 +38,7 @@ export default function CredentialsSettingsTab() {
     cancelNewApiKeyForm,
     cancelNewGithubForm,
     toggleNewGithubTokenVisibility,
+    dialog,
   } = useCredentialsSettings({
     confirmDeleteApiKeyText: t('apiKeys.confirmDelete'),
     confirmDeleteGithubCredentialText: t('apiKeys.github.confirmDelete'),
@@ -49,6 +50,7 @@ export default function CredentialsSettingsTab() {
 
   return (
     <div className="space-y-8">
+      {dialog}
       {newlyCreatedKey && (
         <NewApiKeyAlert
           apiKey={newlyCreatedKey}

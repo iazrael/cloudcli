@@ -3,13 +3,14 @@ import { Check, Copy, KeyRound, Loader2, Send, Trash2, Webhook } from 'lucide-re
 import { useTranslation } from 'react-i18next';
 
 import { useNotificationWebhook } from '@/modules/settings/hooks/useNotificationWebhook';
-import { Button, Input } from '@/shared/ui';
+import { Button, Input, useConfirmDialog } from '@/shared/ui';
 import type { NotificationWebhookDelivery } from '@/shared/types';
 import { copyTextToClipboard } from '@/shared/utils';
 
 /** Rendered by NotificationsSettingsTab: the outbound webhook destination, its signing secret and a test event. */
 export default function NotificationWebhookCard() {
   const { t, i18n } = useTranslation('settings');
+  const { confirm, dialog } = useConfirmDialog();
   const {
     webhook,
     draft,
@@ -54,9 +55,9 @@ export default function NotificationWebhookCard() {
   };
 
   // Removing deletes the signing secret too, so the receiver would need a new one.
-  const confirmRemove = () => {
-    if (window.confirm(t('notifications.webhook.confirmRemove'))) {
-      void remove();
+  const confirmRemove = async () => {
+    if (await confirm({ title: t('notifications.webhook.confirmRemove'), danger: true })) {
+      await remove();
     }
   };
 
@@ -69,6 +70,7 @@ export default function NotificationWebhookCard() {
 
   return (
     <div className="space-y-4 rounded-lg border border-border bg-card p-4" data-testid="notification-webhook-card">
+      {dialog}
       <div className="space-y-1">
         <div className="flex items-center gap-2">
           <Webhook className="h-4 w-4 text-blue-600" />
@@ -132,7 +134,7 @@ export default function NotificationWebhookCard() {
                 {pendingAction === 'save' ? t('notifications.webhook.saving') : t('notifications.webhook.save')}
               </Button>
               {configured && (
-                <Button type="button" size="sm" variant="outline" disabled={busy} onClick={confirmRemove}>
+                <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void confirmRemove()}>
                   <Trash2 className="h-4 w-4" />
                   {t('notifications.webhook.remove')}
                 </Button>

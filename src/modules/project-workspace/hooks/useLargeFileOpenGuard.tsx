@@ -10,7 +10,7 @@ import { isWorkspaceExternalPath, saveOrShareBlob } from '@/shared/utils';
 
 // `diffInfo` is intentionally `any`, matching the editor handlers this wraps
 // and the resolver chain that feeds them.
-type OpenGuardHandler = (filePath: string, diffInfo?: any, line?: number | null) => boolean;
+type OpenGuardHandler = (filePath: string, diffInfo?: any, line?: number | null) => boolean | Promise<boolean>;
 
 type OpenGuardDecision = 'open' | 'download' | 'cancel';
 

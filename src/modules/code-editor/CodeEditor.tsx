@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 
 import { usePaletteOps } from '@/modules/command-palette';
 import { useTheme } from '@/shared/context/ThemeContext';
+import { useConfirmDialog } from '@/shared/ui';
 import { useCodeEditorDocument } from '@/modules/code-editor/hooks/useCodeEditorDocument';
 import { useCodeEditorSettings } from '@/modules/code-editor/hooks/useCodeEditorSettings';
 import { useEditorKeyboardShortcuts } from '@/modules/code-editor/hooks/useEditorKeyboardShortcuts';
@@ -47,6 +48,9 @@ export default function CodeEditor({
 }: CodeEditorProps) {
   const { t } = useTranslation('codeEditor');
   const paletteOps = usePaletteOps();
+  // In-app replacement for window.confirm when closing would drop unsaved
+  // edits; `dialog` renders at every return path of this component.
+  const { confirm, dialog } = useConfirmDialog();
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showDiff, setShowDiff] = useState(Boolean(file.diffInfo));
   const [markdownPreview, setMarkdownPreview] = useState(false);
@@ -82,15 +86,15 @@ export default function CodeEditor({
 
   // Every way of closing (Escape, the header X, the binary and media views)
   // goes through here: a dirty buffer asks first, a clean one closes at once.
-  const requestClose = useCallback(() => {
+  const requestClose = useCallback(async () => {
     if (
       hasUnsavedChanges
-      && !window.confirm(t('unsavedChanges.confirmClose', 'You have unsaved changes. Close this file and discard them?'))
+      && !(await confirm({ title: t('unsavedChanges.confirmClose', 'You have unsaved changes. Close this file and discard them?'), danger: true }))
     ) {
       return;
     }
     onClose();
-  }, [hasUnsavedChanges, onClose, t]);
+  }, [confirm, hasUnsavedChanges, onClose, t]);
 
   // Cleared on unmount so a closed editor can never block the next open.
   useEffect(() => {
@@ -243,14 +247,17 @@ export default function CodeEditor({
 
   if (loading) {
     return (
-      <CodeEditorLoadingState
-        isDarkMode={isDarkMode}
-        isSidebar={isSidebar}
-        loadingText={t('loading', { fileName: file.name })}
-        // A loading buffer has no edits to lose, so this closes straight away.
-        onCancel={requestClose}
-        cancelLabel={t('actions.cancel', 'Cancel')}
-      />
+      <>
+        {dialog}
+        <CodeEditorLoadingState
+          isDarkMode={isDarkMode}
+          isSidebar={isSidebar}
+          loadingText={t('loading', { fileName: file.name })}
+          // A loading buffer has no edits to lose, so this closes straight away.
+          onCancel={requestClose}
+          cancelLabel={t('actions.cancel', 'Cancel')}
+        />
+      </>
     );
   }
 
@@ -258,7 +265,9 @@ export default function CodeEditor({
   // instead of showing the generic "cannot be displayed" placeholder.
   if (previewKind) {
     return (
-      <CodeEditorMediaPreview
+      <>
+        {dialog}
+        <CodeEditorMediaPreview
         file={file}
         kind={previewKind}
         projectId={fileProjectId}
@@ -285,24 +294,28 @@ export default function CodeEditor({
           prevPage: t('filePreview.prevPage', 'Previous page'),
           nextPage: t('filePreview.nextPage', 'Next page'),
         }}
-      />
+        />
+      </>
     );
   }
 
   // Binary file display
   if (isBinary) {
     return (
-      <CodeEditorBinaryFile
-        file={file}
-        isSidebar={isSidebar}
-        isFullscreen={isFullscreen}
-        onClose={requestClose}
-        onToggleFullscreen={() => setIsFullscreen((previous) => !previous)}
-        title={t('binaryFile.title', 'Binary File')}
-        message={t('binaryFile.message', 'The file "{{fileName}}" cannot be displayed in the text editor because it is a binary file.', { fileName: file.name })}
-        downloadLabel={t('binaryFile.download', 'Download')}
-        downloadFailedLabel={t('binaryFile.downloadFailed', 'Download failed')}
-      />
+      <>
+        {dialog}
+        <CodeEditorBinaryFile
+          file={file}
+          isSidebar={isSidebar}
+          isFullscreen={isFullscreen}
+          onClose={requestClose}
+          onToggleFullscreen={() => setIsFullscreen((previous) => !previous)}
+          title={t('binaryFile.title', 'Binary File')}
+          message={t('binaryFile.message', 'The file "{{fileName}}" cannot be displayed in the text editor because it is a binary file.', { fileName: file.name })}
+          downloadLabel={t('binaryFile.download', 'Download')}
+          downloadFailedLabel={t('binaryFile.downloadFailed', 'Download failed')}
+        />
+      </>
     );
   }
 
@@ -318,6 +331,7 @@ export default function CodeEditor({
 
   return (
     <>
+      {dialog}
       <style>{getEditorStyles(isDarkMode)}</style>
       <div className={outerContainerClassName}>
         <div className={innerContainerClassName}>
