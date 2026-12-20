@@ -961,12 +961,12 @@ function ChatComposer({
                 tooltip={{ content: t('chat:misc.showTokenUsage') }}
                 onClick={onShowTokenUsage}
                 aria-label={t('chat:misc.showTokenUsage')}
-                // The activity wave inks light and flat at the shared 16px; a
-                // heavier stroke keeps it from reading smaller than the
-                // neighboring plus and X.
-                className="[&_svg]:stroke-[2.5]"
+                // Lucide's Activity fills 20×19.6 of its 24×24 viewBox; scale down
+                // to 14px with absoluteStrokeWidth so its optical height and 4/3px
+                // physical stroke match the neighboring Plus and X icons.
+                className="[&_svg]:size-[14px]"
               >
-                <ActivityIcon />
+                <ActivityIcon size={14} strokeWidth={4 / 3} absoluteStrokeWidth />
               </PromptInputButton>
             </div>
 
@@ -1010,8 +1010,11 @@ function ChatComposer({
                 tooltip={{ content: t('input.clearInput', { defaultValue: 'Clear input' }) }}
                 aria-label={t('input.clearInput', { defaultValue: 'Clear input' })}
                 onClick={handleClearComposerInput}
+                // Lucide's X has a 12×12 glyph inside its 24×24 viewBox; scale to
+                // 17px while keeping the same 4/3px physical stroke as standard 16px icons.
+                className="[&_svg]:size-[17px]"
               >
-                <XIcon />
+                <XIcon size={17} strokeWidth={4 / 3} absoluteStrokeWidth />
               </PromptInputButton>
             )}
 

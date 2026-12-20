@@ -113,12 +113,12 @@ export function ComposerOverflowMenu({
         aria-label={t('input.moreTools')}
         aria-haspopup="menu"
         aria-expanded={isOpen}
-        // lucide's Plus inks far lighter than the neighboring X (small glyph,
-        // thin strokes), so this trigger renders it bigger and heavier to
-        // read as the same size in the row.
-        className="relative [&_svg]:size-[18px] [&_svg]:stroke-[2.5]"
+        // Lucide's Plus has a 14×14 glyph inside its 24×24 viewBox (vs 18–20 for
+        // most icons); scale to 18px while keeping the same 4/3px physical stroke
+        // as standard 16px Lucide icons.
+        className="relative [&_svg]:size-[18px]"
       >
-        <PlusIcon />
+        <PlusIcon size={18} strokeWidth={4 / 3} absoluteStrokeWidth />
       </PromptInputButton>
 
       {isOpen && anchor && createPortal(
