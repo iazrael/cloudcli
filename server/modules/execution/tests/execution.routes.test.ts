@@ -300,3 +300,36 @@ test('MCP router logs structured rejection reasons for 403/401/503 and session_n
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('unclassified errors collapse to a generic 500 body; the raw message stays in the server log', async () => {
+  const originalError = console.error;
+  const errors: unknown[][] = [];
+  console.error = (...args: unknown[]) => { errors.push(args); };
+  const app = express();
+  app.use(express.json());
+  app.use('/api/executions', createExecutionRestRouter({
+    kernel: () => {
+      throw new Error('EACCES: permission denied, open /Users/someone/secret/state.json');
+    },
+  }));
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  try {
+    const response = await fetch(new URL(`http://127.0.0.1:${address.port}/api/executions/capabilities`));
+    assert.equal(response.status, 500);
+    const payload = await response.json() as { error?: string; code?: string };
+    assert.equal(payload.code, 'EXECUTION_INTERNAL_ERROR');
+    assert.equal(payload.error, '执行操作失败');
+    const body = JSON.stringify(payload);
+    assert.equal(body.includes('EACCES'), false);
+    assert.equal(body.includes('secret'), false);
+    // The unfiltered message still reaches the server log for diagnosis.
+    const logged = errors.map((args) => args.map((item) => item instanceof Error ? item.message : String(item)).join(' ')).join('\n');
+    assert.ok(logged.includes('EACCES'));
+  } finally {
+    console.error = originalError;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

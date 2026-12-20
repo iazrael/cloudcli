@@ -86,8 +86,11 @@ function sendHttpError(res: express.Response, error: unknown): void {
     res.status(400).json({ error: error.message, code: 'VALIDATION_ERROR', details: error.issues });
     return;
   }
-  const message = error instanceof Error ? error.message : '执行操作失败';
-  res.status(500).json({ error: message, code: 'EXECUTION_INTERNAL_ERROR' });
+  // Same contract as server/error-response.ts: an unclassified failure is a
+  // generic 500 — the raw message (fs/git text may carry paths) stays in the
+  // server log only.
+  console.error('[Execution] 未分类错误', error);
+  res.status(500).json({ error: '执行操作失败', code: 'EXECUTION_INTERNAL_ERROR' });
 }
 
 function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCaller): void {
