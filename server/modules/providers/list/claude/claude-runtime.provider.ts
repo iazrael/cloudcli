@@ -40,7 +40,6 @@ import {
   notifyUserIfEnabled
 } from '@/modules/notifications/index.js';
 import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
-import { resolveCoordinatorMcp } from '@/modules/providers/services/coordinator-mcp.service.js';
 import { resolveModelContextWindow } from '@/modules/providers/services/model-context-window.service.js';
 import { isOpenCodeGateway } from '@/modules/providers/list/claude/claude-gateway.js';
 import {
@@ -779,6 +778,11 @@ function mapCliOptionsToSDK(options: ClaudeRunOptions = {}): ClaudeSdkOptions {
   // CLAUDE_CODE_ENTRYPOINT labels SDK sessions as this UI (upstream #1677);
   // a host value still wins, same as the Artifact default above.
   sdkOptions.env = { CLAUDE_CODE_ARTIFACT: '1', CLAUDE_CODE_ENTRYPOINT: 'claudecodeui', ...process.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(CLI_BG_WIND_DOWN_GRACE_MS) };
+  // The managed execution bridge (user-scope MCP config) reads its caller's
+  // session id from the environment; stdio MCP servers inherit the CLI's env.
+  if (options.sessionId) {
+    sdkOptions.env.CLOUDCLI_EXECUTION_SESSION = options.sessionId;
+  }
 
   // Resolve the executable eagerly on Windows because the SDK uses raw child_process.spawn,
   // which does not reliably follow npm's shell wrappers like cross-spawn does.
@@ -1448,22 +1452,8 @@ async function prepareTurnInputs(
   });
 
   const mcpServers = await loadMcpConfig(options.cwd);
-  const coordMcp = resolveCoordinatorMcp({
-    sessionId: options.sessionId,
-    userId: undefined,
-    projectPath: options.projectPath ?? options.cwd,
-  });
-  if (mcpServers || coordMcp) {
-    sdkOptions.mcpServers = {
-      ...(mcpServers ?? {}),
-      ...(coordMcp ? {
-        [coordMcp.name]: {
-          type: 'http' as const,
-          url: coordMcp.url,
-          headers: { Authorization: `Bearer ${coordMcp.bearerToken}` },
-        },
-      } : {}),
-    };
+  if (mcpServers) {
+    sdkOptions.mcpServers = { ...mcpServers };
   }
 
   // Every turn uses streaming input so stdin stays open past the turn's

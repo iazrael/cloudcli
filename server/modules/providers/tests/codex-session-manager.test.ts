@@ -211,17 +211,6 @@ test('a later round of the same app session reuses the process and the thread', 
     assert.equal(second.generation, first.generation);
     assert.equal(server.calls.filter((call) => call.method === 'thread/start').length, 1);
     assert.equal(server.calls.filter((call) => call.method === 'thread/resume').length, 0);
-    const rotated = await acquireCodexResidentSession({
-      appSessionId: 'app-2',
-      nativeThreadId: first.threadId,
-      coordinatorGeneration: 2,
-      workingDirectory: '/tmp',
-      approvalPolicy: 'never',
-      sandbox: 'workspace-write',
-      sandboxPolicy: { type: 'workspaceWrite', networkAccess: false },
-    });
-
-    assert.notEqual(rotated.generation, first.generation);
   } finally {
     closeCodexResidentSessions();
   }
@@ -1175,7 +1164,6 @@ test('a tool-result borrow leaves a reporting process alive and returns busy', a
   try {
     await acquireCodexResidentSession(options);
     notify(server, 'turn/started', { threadId: THREAD_ID, turn: { id: 'report-busy' } });
-    await assert.rejects(acquireCodexResidentSession({ ...options, coordinatorGeneration: 2 }), { code: 'CODEX_SESSION_BUSY' });
     await assert.rejects(acquireCodexResidentSession({ ...options, lifetime: 'turn' }), { code: 'CODEX_SESSION_BUSY' });
     assert.equal(server.closed, false);
     assert.equal(server.calls.filter((call) => call.method === 'thread/start' || call.method === 'thread/resume').length, 1);

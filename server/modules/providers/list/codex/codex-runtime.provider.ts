@@ -73,7 +73,6 @@ import {
 import { createBackgroundTasksStatusMessage, createTaskStatusMessage } from '@/modules/providers/shared/background-work/task-status.js';
 import { codexSessionTitleService } from '@/modules/providers/services/codex-session-title.service.js';
 import { buildCodexUsageSnapshot } from '@/modules/providers/services/codex-usage.js';
-import { resolveCoordinatorMcp } from '@/modules/providers/services/coordinator-mcp.service.js';
 import { notifyRunFailed, notifyRunStopped } from '@/modules/notifications/index.js';
 import {
   appendFilesInputTag,
@@ -942,25 +941,18 @@ async function queryCodex(
   const taskRunToken = typeof taskExecutionContext?.token === 'string'
     ? taskExecutionContext.token
     : '';
-  const EXECUTION_SESSION_TOKEN_ENV = 'CLOUDCLI_EXECUTION_SESSION_TOKEN';
-  const coordMcp = resolveCoordinatorMcp({
-    sessionId: appSessionId,
-    userId: normalizedUserId,
-    projectPath: projectPath ?? workingDirectory,
-  });
-  const coordMcpConfig: Record<string, unknown> = coordMcp ? {
-    [`mcp_servers.${coordMcp.name}.url`]: coordMcp.url,
-    [`mcp_servers.${coordMcp.name}.bearer_token_env_var`]: EXECUTION_SESSION_TOKEN_ENV,
-  } : {};
-  const coordMcpEnv: NodeJS.ProcessEnv = coordMcp ? {
-    [EXECUTION_SESSION_TOKEN_ENV]: coordMcp.bearerToken,
+  // The managed execution bridge (user-scope config.toml entry) reads its
+  // caller's session id from the app-server process environment; the engine
+  // passes per-connection env through to the MCP servers it spawns.
+  const executionSessionEnv: NodeJS.ProcessEnv = appSessionId ? {
+    CLOUDCLI_EXECUTION_SESSION: appSessionId,
   } : {};
 
   const taskMcpOptions = taskRunToken
     ? getTaskMcpRuntimeOptions({ token: taskRunToken })
     : null;
-  const effectiveShortMcpEnv = (taskMcpOptions || coordMcp)
-    ? { ...(taskMcpOptions?.env ?? {}), ...coordMcpEnv }
+  const effectiveShortMcpEnv = (taskMcpOptions || appSessionId)
+    ? { ...(taskMcpOptions?.env ?? {}), ...executionSessionEnv }
     : undefined;
   /**
    * The task MCP options of a resident process.
@@ -974,8 +966,8 @@ async function queryCodex(
   const createResidentTaskMcpOptions = (generation: number) => {
     if (!normalizedUserId) {
       console.warn('[Codex] The conversation has no trusted user; the task tools are not available.');
-      residentTaskMcpOptions = coordMcp ? { config: coordMcpConfig, env: coordMcpEnv } : null;
-      return coordMcp ? { env: coordMcpEnv, credentialToken: undefined } : null;
+      residentTaskMcpOptions = appSessionId ? { config: {}, env: executionSessionEnv } : null;
+      return appSessionId ? { env: executionSessionEnv, credentialToken: undefined } : null;
     }
     const bridge = context.createBridgeCredential?.({
       userId: normalizedUserId,
@@ -985,13 +977,13 @@ async function queryCodex(
     if (!bridge) {
       // Without a bridge credential the process gets no task tools at all:
       // a per-round capability would outlive the round it belongs to.
-      residentTaskMcpOptions = coordMcp ? { config: coordMcpConfig, env: coordMcpEnv } : null;
-      return coordMcp ? { env: coordMcpEnv, credentialToken: undefined } : null;
+      residentTaskMcpOptions = appSessionId ? { config: {}, env: executionSessionEnv } : null;
+      return appSessionId ? { env: executionSessionEnv, credentialToken: undefined } : null;
     }
     const taskOpts = getTaskMcpRuntimeOptions({ bridgeToken: bridge.token });
     residentTaskMcpOptions = {
-      config: { ...taskOpts.config, ...coordMcpConfig },
-      env: { ...taskOpts.env, ...coordMcpEnv },
+      config: { ...taskOpts.config },
+      env: { ...taskOpts.env, ...executionSessionEnv },
     };
     return { env: residentTaskMcpOptions.env, credentialToken: bridge.token };
   };
@@ -1671,7 +1663,6 @@ async function queryCodex(
         lifetime: toolOutputParam ? 'turn' : 'session',
         reserveForRound: true,
         userId: normalizedUserId,
-        coordinatorGeneration: coordMcp?.generation,
         nativeThreadId: providerSessionId,
         workingDirectory,
         env: (generation) => createResidentTaskMcpOptions(generation),
@@ -1686,7 +1677,6 @@ async function queryCodex(
               'shell_environment_policy.exclude': [...new Set([
                 ...excludes,
                 TASK_BRIDGE_ENV,
-                ...(coordMcp ? [EXECUTION_SESSION_TOKEN_ENV] : []),
               ])],
             } : {}),
           };
@@ -1766,7 +1756,7 @@ async function queryCodex(
         onNotification: handleRoundEvent,
       }, effectiveShortMcpEnv ? { env: effectiveShortMcpEnv } : undefined);
 
-      const effectiveShellExcludes = (taskMcpOptions || coordMcp)
+      const effectiveShellExcludes = (taskMcpOptions || appSessionId)
         ? await readEffectiveShellEnvironmentExcludes(connection, workingDirectory)
         : [];
 
@@ -1778,12 +1768,10 @@ async function queryCodex(
         config: {
           'features.defer_mailbox_preemption': true,
           ...(taskMcpOptions?.config ?? {}),
-          ...coordMcpConfig,
-          ...((taskMcpOptions || coordMcp) ? {
+          ...((taskMcpOptions || appSessionId) ? {
             'shell_environment_policy.exclude': [...new Set([
               ...effectiveShellExcludes,
               ...(taskMcpOptions ? [TASK_API_KEY_ENV, TASK_RUN_CONTEXT_ENV] : []),
-              ...(coordMcp ? [EXECUTION_SESSION_TOKEN_ENV] : []),
             ])],
           } : {}),
         },

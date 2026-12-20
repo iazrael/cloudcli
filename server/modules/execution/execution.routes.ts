@@ -282,6 +282,9 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
 /** Creates the Streamable HTTP MCP router mounted at `/mcp/execution`. */
 export function createExecutionMcpRouter(options: {
   externalToken: string | undefined;
+  /** Reads the managed bridge token per request: it is only created at the
+   * first registration, which can happen long after this module was built. */
+  managedToken?: () => string | undefined;
   externalRoots: () => string[];
   isSessionBusy: (sessionId: string) => boolean;
   defaultUserId: () => number | null;
@@ -297,9 +300,12 @@ export function createExecutionMcpRouter(options: {
       res.status(403).json({ error: '执行 MCP 仅接受本机非浏览器请求' });
       return;
     }
+    const sessionHeader = req.headers['x-cloudcli-execution-session'];
     const caller = resolveMcpCaller({
       authorizationHeader: req.headers.authorization,
       externalToken: options.externalToken,
+      managedToken: options.managedToken?.(),
+      sessionHeader: typeof sessionHeader === 'string' && sessionHeader.trim() ? sessionHeader.trim() : undefined,
       externalRoots: options.externalRoots(),
       defaultUserId: options.defaultUserId,
     });

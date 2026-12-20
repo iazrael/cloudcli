@@ -18,9 +18,9 @@ import {
 import type { LLMProvider, NormalizedMessage } from '@/shared/types.js';
 
 import { getExecutionSettings } from './execution-settings.service.js';
-import { renewCoordinatorTokens } from './execution-auth.service.js';
 import { createExecutionCallbackDispatcher } from './execution-callback-dispatcher.service.js';
 import { createExecutionKernel } from './execution-kernel.service.js';
+import { getManagedMcpToken, syncManagedMcpRegistration } from './execution-managed-mcp.service.js';
 import {
   createExecutionMcpRouter,
   createExecutionRestRouter,
@@ -48,6 +48,8 @@ export function createExecutionModule(overrides: {
   directory?: string;
   externalToken?: string;
   externalRoots?: string[];
+  /** Injectable managed-MCP reconcile so tests never touch real engine configs. */
+  syncManagedMcp?: () => Promise<unknown>;
   onTasksChanged?: (coordinatorSessionId: string | null, taskId: string) => void;
 } = {}) {
   const runtime = overrides.runtime ?? providerRuntimeService;
@@ -55,7 +57,6 @@ export function createExecutionModule(overrides: {
   const externalToken = overrides.externalToken ?? process.env.CLOUDCLI_EXECUTION_TOKEN;
   const externalRoots = () => overrides.externalRoots ?? readExternalRoots();
 
-  let renewal: NodeJS.Timeout | undefined;
   let kernelInstance: ReturnType<typeof createExecutionKernel> | undefined;
   let dispatcherInstance: ReturnType<typeof createExecutionCallbackDispatcher> | undefined;
 
@@ -340,29 +341,34 @@ export function createExecutionModule(overrides: {
     return kernelInstance;
   };
 
+  // The managed bridge registration rewrites real engine config files, so the
+  // settings toggle and every module test can redirect it.
+  const reconcileManagedMcp = (): Promise<unknown> => (overrides.syncManagedMcp ?? syncManagedMcpRegistration)();
+
   return {
     router: createExecutionMcpRouter({
       externalToken,
+      managedToken: getManagedMcpToken,
       externalRoots,
       isSessionBusy,
       defaultUserId: () => userDb.getFirstUser()?.id ?? null,
       kernel: getKernel,
     }),
     restRouter: createExecutionRestRouter({ kernel: getKernel }),
-    settingsRouter: createExecutionSettingsRouter(() => { getKernel().drain(); getDispatcher().nudge(); }),
+    settingsRouter: createExecutionSettingsRouter(() => {
+      getKernel().drain();
+      getDispatcher().nudge();
+      void reconcileManagedMcp().catch((error) => {
+        console.error('[Execution] Managed MCP reconcile failed', error);
+      });
+    }),
     service: getKernel,
     kernel: getKernel,
     start() {
       getKernel().initialize();
       getDispatcher().start();
-      renewal ??= setInterval(() => {
-        try { renewCoordinatorTokens(isSessionBusy); }
-        catch (error) { console.error('[Execution] Token renewal failed', error); }
-      }, 60_000).unref();
     },
     async stop() {
-      clearInterval(renewal);
-      renewal = undefined;
       dispatcherInstance?.stop();
       await kernelInstance?.shutdown();
     },

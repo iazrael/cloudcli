@@ -12,7 +12,7 @@
  * server/modules/scheduled-jobs/scheduled-jobs-mcp.ts.
  */
 
-type JsonRpcRequest = {
+export type JsonRpcRequest = {
   jsonrpc: '2.0';
   id?: string | number | null;
   method: string;
@@ -65,14 +65,21 @@ export function readMcpNumber(value: unknown): number | undefined {
  * `callTool` receives validated-by-contract arguments and either returns a
  * result or throws; a thrown error becomes a JSON-RPC error response so the
  * engine can show the message to the agent instead of hanging.
+ *
+ * `forward` replaces the built-in initialize/tools handling for transparent
+ * proxy bridges: every complete JSON-RPC message is delegated verbatim and the
+ * HTTP answer frame is written back. An `undefined` return (empty HTTP 202 for
+ * notifications) stays unanswered on stdio, exactly like the built-in
+ * notification path.
  */
 export function serveMcpStdio(options: {
   serverName: string;
   serverVersion?: string;
-  tools: McpToolDefinition[];
-  callTool: (name: string, args: Record<string, unknown>) => Promise<McpToolResult>;
+  tools?: McpToolDefinition[];
+  callTool?: (name: string, args: Record<string, unknown>) => Promise<McpToolResult>;
+  forward?: (message: JsonRpcRequest) => Promise<Record<string, unknown> | undefined>;
 }): void {
-  const { serverName, serverVersion = '1.0.0', tools, callTool } = options;
+  const { serverName, serverVersion = '1.0.0', tools, callTool, forward } = options;
 
   const handleMessage = async (message: JsonRpcRequest): Promise<unknown> => {
     if (message.method === 'initialize') {
@@ -88,6 +95,9 @@ export function serveMcpStdio(options: {
     }
 
     if (message.method === 'tools/call') {
+      if (!callTool) {
+        throw new Error('This bridge declares no tools.');
+      }
       const params = message.params || {};
       const name = readMcpString(params.name, 'name');
       const args = (params.arguments && typeof params.arguments === 'object'
@@ -148,7 +158,9 @@ export function serveMcpStdio(options: {
           return;
         }
         try {
-          const result = await handleMessage(request);
+          const result = forward
+            ? await forward(request)
+            : await handleMessage(request);
           sendResult(request.id, result);
         } catch (error) {
           sendError(request.id, error);

@@ -7,20 +7,19 @@ import test from 'node:test';
 
 import {
   closeConnection,
-  executionsDb,
   initializeDatabase,
   projectsDb,
   sessionsDb,
   userDb,
 } from '@/modules/database/index.js';
-import { issueCoordinatorToken, resolveMcpCaller, revokeCoordinatorToken } from '@/modules/execution/execution-auth.service.js';
+import { resolveMcpCaller } from '@/modules/execution/execution-auth.service.js';
 import { createExecutionCallbackDispatcher } from '@/modules/execution/execution-callback-dispatcher.service.js';
 import { createExecutionKernel } from '@/modules/execution/execution-kernel.service.js';
 import { updateExecutionSettings } from '@/modules/execution/execution-settings.service.js';
-import {
-  resolveCoordinatorMcp,
-  setCoordinatorMcpResolver,
-} from '@/modules/providers/index.js';
+
+// Stand-in for the appConfigDb-stored managed bridge token; resolveMcpCaller
+// receives it as an input, so tests need no registration side effects.
+const MANAGED_TOKEN = 'e2e'.repeat(32);
 
 function git(args: string[], cwd: string): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -37,7 +36,71 @@ function createTempRepo(): string {
   return dir;
 }
 
-test('stage 3 e2e: coordinator dispatches ZCode + Codex batch, receives coalesced non-preemptive callback, merges, and leaks zero tokens', async () => {
+function bridgeCaller(input: { sessionHeader?: string; userId: number }) {
+  return resolveMcpCaller({
+    authorizationHeader: `Bearer ${MANAGED_TOKEN}`,
+    externalToken: undefined,
+    managedToken: MANAGED_TOKEN,
+    sessionHeader: input.sessionHeader,
+    externalRoots: [],
+    defaultUserId: () => input.userId,
+  });
+}
+
+test('managed bridge resolves a session caller with the same eligibility as the retired injection', async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'exec-managed-'));
+  process.env.DATABASE_PATH = path.join(root, 'auth.db');
+  writeFileSync(process.env.DATABASE_PATH, '', { flag: 'wx' });
+  initializeDatabase();
+
+  try {
+    const user = userDb.createUser('managed-tester', 'hash');
+    const userId = Number(user.id);
+    const repoDir = createTempRepo();
+    projectsDb.createProjectPath(repoDir, 'Managed Repo');
+
+    const coordId = 'coord-managed-session';
+    sessionsDb.createAppSession(coordId, 'zcode', repoDir, 'Coordinator');
+    sessionsDb.setSessionPermissionMode(coordId, 'bypassPermissions');
+
+    // Orchestration off: even a valid token with a session header resolves to
+    // nothing; without the header it still acts as an external orchestrator.
+    updateExecutionSettings({ enabled: false });
+    assert.equal(bridgeCaller({ sessionHeader: coordId, userId }), null);
+    const externalWhileDisabled = bridgeCaller({ userId });
+    assert.ok(externalWhileDisabled);
+    assert.equal(externalWhileDisabled.callerType, 'external');
+
+    updateExecutionSettings({ enabled: true });
+    const caller = bridgeCaller({ sessionHeader: coordId, userId });
+    assert.ok(caller);
+    assert.equal(caller.callerType, 'session');
+    assert.equal(caller.coordinatorSessionId, coordId);
+    assert.equal(caller.coordinatorPermissionMode, 'bypassPermissions');
+    assert.equal(caller.projectPath, repoDir);
+    assert.equal(caller.depth, 0);
+
+    // A session header alone never authenticates.
+    assert.equal(resolveMcpCaller({
+      authorizationHeader: `Bearer ${'x'.repeat(64)}`,
+      externalToken: undefined,
+      managedToken: MANAGED_TOKEN,
+      sessionHeader: coordId,
+      externalRoots: [],
+      defaultUserId: () => userId,
+    }), null);
+
+    // Archived or unknown sessions resolve to nothing.
+    sessionsDb.archiveSessionsByIds([coordId]);
+    assert.equal(bridgeCaller({ sessionHeader: coordId, userId }), null);
+  } finally {
+    closeConnection();
+    delete process.env.DATABASE_PATH;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('stage 3 e2e: coordinator dispatches ZCode + Codex batch over the managed bridge identity, receives a coalesced callback, merges, and leaks zero tokens', async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'coord-e2e-'));
   const repoDir = createTempRepo();
   process.env.DATABASE_PATH = path.join(root, 'auth.db');
@@ -57,21 +120,7 @@ test('stage 3 e2e: coordinator dispatches ZCode + Codex batch, receives coalesce
     sessionsDb.createAppSession(coordId, 'zcode', repoDir, 'Coordinator');
     sessionsDb.setSessionPermissionMode(coordId, 'bypassPermissions');
 
-    setCoordinatorMcpResolver(({ sessionId, projectPath }) => {
-      if (!sessionId || !projectPath) return null;
-      if (executionsDb.getTaskByWorkerSessionId(sessionId)) return null;
-      const issued = issueCoordinatorToken({ userId, coordinatorSessionId: sessionId, projectPath, depth: 0 });
-      return issued ? { name: 'cloudcli-execution', url: 'http://127.0.0.1:3021/mcp/execution', bearerToken: issued.token, generation: issued.generation } : null;
-    });
-
-    const injected = resolveCoordinatorMcp({ sessionId: coordId, userId, projectPath: repoDir });
-    assert.ok(injected);
-    const caller = resolveMcpCaller({
-      authorizationHeader: `Bearer ${injected.bearerToken}`,
-      externalToken: undefined,
-      externalRoots: [],
-      defaultUserId: () => userId,
-    });
+    const caller = bridgeCaller({ sessionHeader: coordId, userId });
     assert.ok(caller);
 
     const execDir = path.join(root, 'executions');
@@ -121,14 +170,15 @@ test('stage 3 e2e: coordinator dispatches ZCode + Codex batch, receives coalesce
       await new Promise((r) => setTimeout(r, 30));
     }
 
-    // Worker sessions must NEVER receive coordinator MCP injection (no recursion).
+    // Worker sessions presenting themselves over the managed bridge must
+    // resolve to nothing (no recursion), and no token may leak anywhere.
     for (const task of batch.tasks) {
       const view = kernel.getTask({ taskId: task.taskId, includeEvents: true }, caller);
       assert.equal(view.state, 'succeeded');
-      assert.equal(resolveCoordinatorMcp({ sessionId: view.workerSessionId, userId, projectPath: repoDir }), null);
-      assert.equal(JSON.stringify(view).includes(injected.bearerToken), false);
+      assert.equal(bridgeCaller({ sessionHeader: view.workerSessionId ?? undefined, userId }), null);
+      assert.equal(JSON.stringify(view).includes(MANAGED_TOKEN), false);
       const eventsPath = path.join(execDir, view.currentRunId!, 'events.jsonl');
-      assert.equal(readFileSync(eventsPath, 'utf8').includes(injected.bearerToken), false);
+      assert.equal(readFileSync(eventsPath, 'utf8').includes(MANAGED_TOKEN), false);
     }
 
     // Non-preemptive dispatcher delivers ONE coalesced batch callback when coordinator is idle.
@@ -149,7 +199,7 @@ test('stage 3 e2e: coordinator dispatches ZCode + Codex batch, receives coalesce
     assert.equal(await dispatcher.drainOnce(), 1);
     assert.equal(deliveredMessages.length, 1);
     assert.ok(deliveredMessages[0].includes('batch_completed'));
-    assert.equal(deliveredMessages[0].includes(injected.bearerToken), false);
+    assert.equal(deliveredMessages[0].includes(MANAGED_TOKEN), false);
 
     // Controlled merges land both worker commits on main.
     for (const task of batch.tasks) {
@@ -159,8 +209,6 @@ test('stage 3 e2e: coordinator dispatches ZCode + Codex batch, receives coalesce
     assert.ok(existsSync(path.join(repoDir, 'zcode.txt')));
     assert.ok(existsSync(path.join(repoDir, 'codex.txt')));
   } finally {
-    setCoordinatorMcpResolver(null);
-    revokeCoordinatorToken('coord-e2e-session');
     closeConnection();
     delete process.env.DATABASE_PATH;
     rmSync(root, { recursive: true, force: true });

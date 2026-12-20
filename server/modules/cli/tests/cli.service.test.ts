@@ -44,6 +44,7 @@ function createHarness() {
     },
     startBrowserUseMcp: async () => undefined,
     startScheduledJobsMcp: async () => undefined,
+    startExecutionMcp: async () => undefined,
   });
 
   return {

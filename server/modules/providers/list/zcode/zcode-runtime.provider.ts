@@ -54,7 +54,6 @@ import {
   createTaskStatusMessage,
 } from '@/modules/providers/shared/background-work/task-status.js';
 
-import { resolveCoordinatorMcp } from '@/modules/providers/services/coordinator-mcp.service.js';
 import { ZCodeMcpProvider } from './zcode-mcp.provider.js';
 import { zcodeBackgroundWork } from './zcode-background-work.js';
 import { SESSION_LOST_METHOD } from './zcode-codec.js';
@@ -70,6 +69,13 @@ import { readZCodeBackgroundSettlements } from './zcode-bash-settle-reader.js';
 import { buildZCodeSendModelParams } from './zcode-models.provider.js';
 import { EngineSilenceTimeoutError, ZCodeRunLifecycle, resolveSilenceTimeoutMs } from './zcode-run-lifecycle.js';
 import type { RunHandle, RunSettle } from './zcode-run-lifecycle.js';
+
+// The managed execution bridge's registered server name and session-env var,
+// owned by server/modules/execution/execution-managed-mcp.service.ts. Kept as
+// literals here because importing the execution module from providers would
+// close a module cycle.
+const EXECUTION_MCP_SERVER_NAME = 'cloudcli-execution';
+const EXECUTION_SESSION_ENV = 'CLOUDCLI_EXECUTION_SESSION';
 
 /**
  * Permission mode mapping from CloudCLI to ZCode (§5 of integration plan).
@@ -1084,7 +1090,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
       ?? readOptionalString(options.workspacePath)
       ?? readOptionalString(options.cwd);
     const mcpServers = mcpWorkspacePath
-      ? await this.buildSessionMcpServers(appSessionId, mcpWorkspacePath, options, writer)
+      ? await this.buildSessionMcpServers(appSessionId, mcpWorkspacePath)
       : undefined;
 
     if (existingSessionId) {
@@ -1206,28 +1212,26 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
   private async buildSessionMcpServers(
     appSessionId: string | null,
     workspacePath: string,
-    options: AnyRecord,
-    writer: ProviderRuntimeWriter,
   ): Promise<AnyRecord[] | undefined> {
-    const coordMcp = resolveCoordinatorMcp({
-      sessionId: appSessionId,
-      userId: writer.userId,
-      projectPath: readOptionalString(options.projectPath) ?? workspacePath,
-    });
-    if (!coordMcp) {
-      return undefined;
-    }
-    // ZCode treats `params.mcpServers` as a full replacement list, so preserve
-    // any existing user/project servers before appending the session-scoped one.
-    const merged: AnyRecord[] = [];
-    const seen = new Set<string>();
+    // The engine is a singleton shared by every ZCode session, so the managed
+    // execution bridge cannot read its caller's session id from the engine
+    // environment. ZCode treats `params.mcpServers` as a full replacement
+    // list: when the config-file bridge entry exists, resend the whole list
+    // with the session id stamped onto that entry's env.
+    let merged: AnyRecord[] | undefined;
     try {
       const mcpProvider = new ZCodeMcpProvider();
       const existingByScope = await mcpProvider.listServers({ workspacePath });
       const existing = Object.values(existingByScope).flat();
+      if (!existing.some((server) => server.name === EXECUTION_MCP_SERVER_NAME)) {
+        return undefined;
+      }
+      merged = [];
+      const seen = new Set<string>();
       for (const server of existing) {
-        if (server.name === coordMcp.name || seen.has(server.name)) continue;
+        if (seen.has(server.name)) continue;
         seen.add(server.name);
+        const envEntries = Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value }));
         if (server.transport === 'stdio' && server.command) {
           merged.push({
             name: server.name,
@@ -1235,7 +1239,11 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
             command: server.command,
             ...(server.cwd ? { cwd: server.cwd } : {}),
             args: server.args ?? [],
-            env: Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value })),
+            // The session id resolves the bridge call to this session's
+            // coordinator identity (workers are rejected server-side).
+            ...(server.name === EXECUTION_MCP_SERVER_NAME && appSessionId
+              ? { env: [...envEntries.filter((entry) => entry.name !== EXECUTION_SESSION_ENV), { name: EXECUTION_SESSION_ENV, value: appSessionId }] }
+              : { env: envEntries }),
           });
         } else if (server.transport === 'http' && server.url) {
           merged.push({
@@ -1248,16 +1256,9 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
         }
       }
     } catch (error) {
-      console.warn('[ZCodeRuntime] Failed to read existing MCP servers before coordinator injection:', error);
+      console.warn('[ZCodeRuntime] Failed to read existing MCP servers before session identity injection:', error);
+      return undefined;
     }
-    merged.push({
-      name: coordMcp.name,
-      type: 'http',
-      url: coordMcp.url,
-      headers: [{ name: 'Authorization', value: `Bearer ${coordMcp.bearerToken}` }],
-      isolation: 'session',
-      alwaysLoad: true,
-    });
     return merged;
   }
 

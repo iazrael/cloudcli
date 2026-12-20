@@ -9,7 +9,7 @@
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
-import { sessionsDb } from '@/modules/database/index.js';
+import { executionsDb, sessionsDb } from '@/modules/database/index.js';
 import type { ExecutionCaller } from '@/shared/types.js';
 
 import { getExecutionSettings, permissionModeSchema } from './execution-settings.service.js';
@@ -75,11 +75,51 @@ export function revokeCoordinatorToken(coordinatorSessionId: string): void {
   sessionTokens.delete(existing.token);
 }
 
+/**
+ * Resolves the caller of a managed-bridge call presenting a session id: the
+ * same eligibility the per-session injection enforced (switch on, session
+ * alive and not a Worker, permission mode supported), producing the identical
+ * session caller so task ownership matches across both channels.
+ */
+export function resolveManagedSessionCaller(input: {
+  sessionId: string;
+  defaultUserId: () => number | null;
+}): ExecutionCaller | null {
+  if (!getExecutionSettings().enabled) {
+    return null;
+  }
+  const row = sessionsDb.getSessionById(input.sessionId);
+  if (!row || row.isArchived || !row.project_path) {
+    return null;
+  }
+  // Worker sessions never act as coordinators, regardless of task state.
+  if (executionsDb.getTaskByWorkerSessionId(row.session_id)) {
+    return null;
+  }
+  const mode = row.permission_mode ?? 'default';
+  if (!permissionModeSchema.safeParse(mode).success) {
+    return null;
+  }
+  return {
+    principalKey: `session:${row.session_id}`,
+    callerType: 'session',
+    userId: input.defaultUserId(),
+    coordinatorSessionId: row.session_id,
+    coordinatorPermissionMode: mode,
+    projectPath: row.project_path,
+    depth: 0,
+  };
+}
+
 /** Resolves an Authorization header strictly into an unforgeable `ExecutionCaller`. */
 export function resolveMcpCaller(input: {
   authorizationHeader: string | undefined;
   externalToken: string | undefined;
   externalRoots: string[];
+  /** The install-level managed bridge token; empty until the first registration. */
+  managedToken?: string | undefined;
+  /** `x-cloudcli-execution-session` from the managed bridge; absent for terminal engines. */
+  sessionHeader?: string | undefined;
   defaultUserId: () => number | null;
 }): ExecutionCaller | null {
   const header = input.authorizationHeader ?? '';
@@ -105,7 +145,28 @@ export function resolveMcpCaller(input: {
     }
   }
 
-  // 2) Check ephemeral in-memory coordinator session token.
+  // 2) Check the managed bridge token. With a session header the call acts as
+  // that coordinator session; without one (terminal engines, CI) it is an
+  // external orchestrator bounded by the same configured roots. A session
+  // header alone never authenticates anything.
+  if (input.managedToken && input.managedToken.length >= 32) {
+    const actual = Buffer.from(presented);
+    const expected = Buffer.from(input.managedToken);
+    if (actual.length === expected.length && timingSafeEqual(actual, expected)) {
+      if (input.sessionHeader) {
+        return resolveManagedSessionCaller({ sessionId: input.sessionHeader, defaultUserId: input.defaultUserId });
+      }
+      return {
+        principalKey: buildExternalPrincipalKey(input.managedToken),
+        callerType: 'external',
+        userId: input.defaultUserId(),
+        allowedRoots: input.externalRoots,
+      };
+    }
+  }
+
+  // 3) Check ephemeral in-memory coordinator session tokens (pre-bridge
+  // coordinators still holding one; no new tokens are issued).
   const entry = sessionTokens.get(presented);
   if (entry) {
     const row = sessionsDb.getSessionById(entry.coordinatorSessionId);

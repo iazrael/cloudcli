@@ -17,7 +17,6 @@ import {
     providerRuntimeService,
     sessionsAutoArchiveService,
     sessionsStorageCleanupService,
-    setCoordinatorMcpResolver,
     setSessionWorktreeHomeResolver,
     closeClaudeResidentSessions,
     closeCodexResidentSessions,
@@ -50,9 +49,7 @@ import { settingsRoutes } from './modules/settings/index.js';
 import { createAppBrandingService, createSystemModule, keepAwakeService } from './modules/system/index.js';
 import {
     createExecutionModule,
-    getExecutionSettings,
-    permissionModeSchema,
-    issueCoordinatorToken,
+    syncManagedMcpRegistration,
 } from './modules/execution/index.js';
 import { createAgentModule } from './modules/agent/index.js';
 import projectModuleRoutes from './modules/projects/projects.routes.js';
@@ -89,7 +86,7 @@ import {
     browserUseRoutes,
     browserUseService,
 } from './modules/browser-use/index.js';
-import { executionsDb, initializeDatabase, sessionsDb } from './modules/database/index.js';
+import { initializeDatabase, sessionsDb } from './modules/database/index.js';
 import { configureWebPush } from './modules/notifications/index.js';
 import {
     createTaskBridgeCredential,
@@ -108,38 +105,6 @@ import {
 // itself lives in the Worktrees module and is injected here because a static
 // import from the placement module would close a module-initialization cycle.
 setSessionWorktreeHomeResolver(resolveWorktreeHome);
-
-// Inject ephemeral, model-invisible per-session execution MCP credentials into
-// coordinator-capable runtimes. Worker sessions never receive this injection.
-setCoordinatorMcpResolver(({ sessionId, userId, projectPath }) => {
-    if (!sessionId || !projectPath) return null;
-    const settings = getExecutionSettings();
-    const owner = sessionsDb.getSessionById(sessionId);
-    if (!settings.enabled || !owner || owner.isArchived || !owner.project_path
-        || !permissionModeSchema.safeParse(owner.permission_mode ?? 'default').success) {
-        return null;
-    }
-    if (executionsDb.getTaskByWorkerSessionId(sessionId)) {
-        return null;
-    }
-    const parsedUserId = userId !== null && userId !== undefined && Number.isFinite(Number(userId))
-        ? Number(userId)
-        : null;
-    const issued = issueCoordinatorToken({
-        userId: parsedUserId,
-        coordinatorSessionId: sessionId,
-        projectPath: owner.project_path,
-        depth: 0,
-    });
-    if (!issued) return null;
-    const port = process.env.SERVER_PORT || process.env.PORT || '3001';
-    return {
-        name: 'cloudcli-execution',
-        url: `http://127.0.0.1:${port}/mcp/execution`,
-        bearerToken: issued.token,
-        generation: issued.generation,
-    };
-});
 
 const __dirname = getModuleDirectory(import.meta.url);
 // The server source runs from /server, while the compiled output runs from /dist-server/server.
@@ -623,6 +588,12 @@ async function startServer() {
             // so engines installed after the toggle still get it.
             await scheduledJobsSettingsService.syncAgentMcpIfNeeded().catch((err) => {
                 console.warn('[ScheduledJobs] Failed to sync MCP configuration during startup:', getErrorMessage(err));
+            });
+
+            // Reconcile the managed execution MCP bridge the same way, so
+            // engines installed after the toggle still get the config entry.
+            await syncManagedMcpRegistration().catch((err) => {
+                console.warn('[Execution] Failed to sync managed MCP during startup:', getErrorMessage(err));
             });
         });
 

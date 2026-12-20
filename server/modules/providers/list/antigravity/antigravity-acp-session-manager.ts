@@ -136,14 +136,6 @@ type AcpAcquireOptions = {
   resumeProviderSessionId?: string | null;
   /** Spawns with `--dangerously-skip-permissions` (bypass modes). */
   skipPermissions?: boolean;
-  coordinatorGeneration?: number;
-  /** Optional per-session transport-level HTTP MCP servers (model-invisible). */
-  mcpServers?: Array<{
-    name: string;
-    type: 'http';
-    url: string;
-    headers: Array<{ name: string; value: string }>;
-  }>;
 };
 
 type AcpManagerEvents = {
@@ -157,6 +149,11 @@ function readIdleRecycleMs(): number {
   return Math.min(minutes * 60_000, 2_147_483_647);
 }
 
+// The managed execution bridge's session-env var, owned by
+// server/modules/execution/execution-managed-mcp.service.ts. A literal here
+// because importing the execution module from providers closes a cycle.
+const EXECUTION_SESSION_ENV = 'CLOUDCLI_EXECUTION_SESSION';
+
 /** Capacity reported by provider-runtime to the execution scheduler. */
 export function readMaxResidentSessions(): number {
   const raw = Number(process.env.CLOUDCLI_ANTIGRAVITY_ACP_MAX_RESIDENT ?? '4');
@@ -168,7 +165,6 @@ type ManagedSession = {
   client: AntigravityAcpClient;
   cwd: string;
   skipPermissions: boolean;
-  coordinatorGeneration?: number;
   handle?: AcpSessionHandle;
   busy: boolean;
   backgroundCommands: Set<string>;
@@ -205,8 +201,8 @@ export class AntigravityAcpSessionManager {
     const skipPermissions = options.skipPermissions === true;
     const resumeId = existing?.handle?.sessionId ?? options.resumeProviderSessionId;
     if (existing && !existing.client.isClosed()) {
-      const matching = existing.cwd === options.cwd && existing.skipPermissions === skipPermissions
-        && existing.coordinatorGeneration === options.coordinatorGeneration;
+      const matching = existing.cwd === options.cwd && existing.skipPermissions === skipPermissions;
+
       if (this.events.hasPendingCards?.(appSessionId)) {
         throw new Error('Antigravity is waiting for a pending card. Answer it before sending another message.');
       }
@@ -242,10 +238,12 @@ export class AntigravityAcpSessionManager {
         enginePath: this.enginePath,
         args: spawnArgs,
         cwd: options.cwd,
-        env: buildAntigravitySubprocessEnv(),
+        // One process per app session: the managed execution bridge spawned
+        // from agy's own config reads its caller's session id from here.
+        env: { ...buildAntigravitySubprocessEnv(), [EXECUTION_SESSION_ENV]: appSessionId },
         onDiagnostic: (line) => console.debug(`[AntigravityAcp] ${line}`),
       });
-      const session: ManagedSession = { client, cwd: options.cwd, skipPermissions, coordinatorGeneration: options.coordinatorGeneration, busy: true, backgroundCommands: new Set(), lastUsedAt: Date.now() };
+      const session: ManagedSession = { client, cwd: options.cwd, skipPermissions, busy: true, backgroundCommands: new Set(), lastUsedAt: Date.now() };
       this.sessions.set(appSessionId, session);
       void client.whenExit().then((info) => {
         if (this.sessions.get(appSessionId) !== session) return;
@@ -260,7 +258,7 @@ export class AntigravityAcpSessionManager {
         protocolVersion: 1,
         clientCapabilities: { fs: { readTextFile: true, writeTextFile: true } },
       });
-      const workspace = { cwd: options.cwd, mcpServers: options.mcpServers ?? [] };
+      const workspace = { cwd: options.cwd, mcpServers: [] };
       const payload = readObjectRecord(resumeId
         ? await client.request('session/load', { ...workspace, sessionId: resumeId })
         : await client.request('session/new', workspace));

@@ -428,7 +428,7 @@ claude 的窗口与 reset 列表由 `/api/oauth/usage?cedar_ember=1` 直连一�
 由 `provider-catalog-parity.test.ts` 跨树钉住——这正是它此前缺的：
 旧的三张散表没有守卫，Cursor 明明会写 `cwd`，表里却写着不支持，工作目录字段因此对 Cursor 用户一直不可见。
 
-**受管 MCP（CloudCLI 自带的桥）**：`providerMcpService.addMcpServerToAllProviders` 遍历 live registry 向六家写入同一条 stdio/HTTP 条目，逐 provider 收集结果、单家失败不阻塞；`envFor(provider)` 可按引擎追加 env。两个使用者：`cloudcli-browser`（浏览器自动化，见 browser-use 模块）与 `cloudcli-scheduled-tasks`（定时任务，`envFor` 注入 `CLOUDCLI_SCHEDULED_JOBS_PROVIDER`，让桥知道自己来自哪个引擎）。两者都由 Settings 的全局开关驱动注册/注销，并在启动时 `syncAgentMcpIfNeeded()` 幂等对账。桥的 stdio 侧入口是 `scheduled-jobs-mcp.ts`，与浏览器桥共用 `server/shared/mcp-stdio.ts`。
+**受管 MCP（CloudCLI 自带的桥）**：`providerMcpService.addMcpServerToAllProviders` 遍历 live registry 向六家写入同一条 stdio/HTTP 条目，逐 provider 收集结果、单家失败不阻塞；`envFor(provider)` 可按引擎追加 env。两个使用者：`cloudcli-browser`（浏览器自动化，见 browser-use 模块）、`cloudcli-scheduled-tasks`（定时任务，`envFor` 注入 `CLOUDCLI_SCHEDULED_JOBS_PROVIDER`，让桥知道自己来自哪个引擎）与 `cloudcli-execution`（编排，见下文「本机执行 MCP」）。两者都由 Settings 的全局开关驱动注册/注销，并在启动时 `syncAgentMcpIfNeeded()` 幂等对账。桥的 stdio 侧入口是 `scheduled-jobs-mcp.ts`，与浏览器桥共用 `server/shared/mcp-stdio.ts`。
 
 **会话压缩（`/compact`）是静态能力 `supportsCompaction`**：前端只在为真时往斜杠菜单里加 `/compact`，
 它和技能一样作为消息文本发给引擎，不走 cloudcli 内置命令。各家怎么压缩的差异收在运行时里：
@@ -651,7 +651,7 @@ Claude、Codex 的全历史缓存按归一化结果的序列化大小、字符�
 - `zcode`（阶段 1.0 探针已核实 `session/create` / `session/resume` 支持 `mcpServers` + `isolation: 'session'` 隔离 HTTP header，零落盘泄露）：`supportsCoordinator = true`。
 - `opencode`（本机未安装 CLI 且现有 `opencode serve` HTTP API 无会话级 MCP 注入接口）：`supportsCoordinator = false`（仅作为一等低成本 Worker）。
 - `claude` / `codex` / `antigravity`（每会话独立子进程，支持隔离传输层注入）：`supportsCoordinator = true`；`AntigravityAcpSessionManager` 新增最大常驻进程上限（`CLOUDCLI_ANTIGRAVITY_ACP_MAX_RESIDENT`，默认 4）及 LRU 空闲回收。
-聊天内 Coordinator 经 `providers/services/coordinator-mcp.service.ts` 的 `setCoordinatorMcpResolver` 注入（由 `server/index.ts` 绑定 `issueCoordinatorToken`，仅对已开启编排、未归档且权限受支持的非 Worker 会话）：Claude 走 `sdkOptions.mcpServers`、Codex 走隔离 env + `bearer_token_env_var`（加入 `shell_environment_policy.exclude`）、Antigravity 走 `session/new` & `session/load` `mcpServers`、ZCode 合并现有 user/project MCP 后追加 `isolation: 'session'` 的 HTTP server。
+编排工具唯一的下发通道是受管 stdio 桥 `cloudcli-execution`（见上文「受管 MCP」；注册/对账在 `execution-managed-mcp.service.ts`，开关切换与启动时同步各引擎 user 配置）。桥是透明 JSON-RPC 代理，把请求转发到 `/mcp/execution`，工具模式由 `execution.routes.ts` 单独持有。会话身份经 `CLOUDCLI_EXECUTION_SESSION` 环境变量随引擎进程传入桥、再以 `x-cloudcli-execution-session` 头到达服务端，由 `resolveManagedSessionCaller` 按既有资格校验（开关、未归档、非 Worker、权限档）结算为总控身份；无会话头的调用以受管令牌作为外部编排器主体（受 `CLOUDCLI_EXECUTION_ROOTS` 约束）。四个引擎的身份通道：Claude/Codex/Antigravity 在拉起引擎进程时注入环境变量（Claude 走 `sdkOptions.env`、Codex 走每连接 env、Antigravity 走每会话 ACP 进程 env）；ZCode 引擎是跨会话单例，改经每会话 `mcpServers` 参数把会话 ID 写进该条目 env。旧 `setCoordinatorMcpResolver` 会话级 HTTP 注入已拆除（`coordinator-mcp.service.ts` 已删除）。
 聊天 complete 不自动等于引擎停止：RPC 失败或超时补出的界面终态不能作为自动任务的停止凭据。
 现有 `/api/agent` 保留原协议与鉴权，与执行 MCP 共用 provider 调度层；它在起跑前把本次 `model`/`effort` 写进会话行（新会话缺省 effort 记为 `default`），续跑未显式给 `effort` 时沿用会话已记录值，避免下一轮把引擎档位重置。
 

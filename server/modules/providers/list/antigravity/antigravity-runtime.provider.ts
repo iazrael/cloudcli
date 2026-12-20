@@ -53,7 +53,6 @@ import {
   sanitizeLeafDirectoryName,
 } from '@/shared/utils.js';
 
-import { resolveCoordinatorMcp } from '@/modules/providers/services/coordinator-mcp.service.js';
 import { getAntigravityAcpDataRoot, getAntigravityDataRoot, getAntigravityTranscriptCandidates } from './antigravity-data-root.js';
 import { createApprovalNoteTracker } from './antigravity-approval-notes.js';
 import { listAntigravityApprovalNoteStatuses } from './antigravity-approval-note-history.js';
@@ -1643,24 +1642,13 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
     };
 
     try {
-      const coordMcp = resolveCoordinatorMcp({
-        sessionId: sessionId ?? null,
-        userId: writer.userId,
-        projectPath: options.projectPath ?? cwd,
-      });
+      // The managed execution bridge spawns from the engine's own config with
+      // this session's id in the process environment (see the ACP session
+      // manager), so no per-session MCP injection is needed here.
       const handle = await manager.acquire(sessionKey, {
-        coordinatorGeneration: coordMcp?.generation,
         cwd,
         resumeProviderSessionId: providerSessionId,
         skipPermissions: permissionMode === 'bypassPermissions',
-        ...(coordMcp ? {
-          mcpServers: [{
-            name: coordMcp.name,
-            type: 'http' as const,
-            url: coordMcp.url,
-            headers: [{ name: 'Authorization', value: `Bearer ${coordMcp.bearerToken}` }],
-          }],
-        } : {}),
       });
       release = () => manager.release(sessionKey, handle, { residentBetweenTurns });
       capturedSessionId = handle.sessionId;

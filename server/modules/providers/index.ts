@@ -80,11 +80,6 @@ export { getZcodeExternalReadOnlyRoots } from './list/zcode/index.js';
 // (injected rather than statically imported to keep the module graph acyclic).
 export { setSessionWorktreeHomeResolver } from './shared/sessions/session-worktree-placement.js';
 
-// setCoordinatorMcpResolver: used by `server/index.ts` to inject ephemeral
-// per-session execution MCP credentials into coordinator runtimes.
-export { resolveCoordinatorMcp, setCoordinatorMcpResolver } from './services/coordinator-mcp.service.js';
-export type { CoordinatorMcpInjection, CoordinatorMcpResolver } from './services/coordinator-mcp.service.js';
-
 export type {
   AntigravityQuotaData,
   AntigravityQuotaGroup,

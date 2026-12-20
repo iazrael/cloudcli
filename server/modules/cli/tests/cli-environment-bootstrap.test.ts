@@ -86,6 +86,7 @@ export function createCliApplication() {
     startServer: async () => undefined,
     startBrowserUseMcp: async () => undefined,
     startScheduledJobsMcp: async () => undefined,
+    startExecutionMcp: async () => undefined,
   });
 
   return {
