@@ -874,7 +874,10 @@
     },
     "managed": {
       "badge": "已托管",
-      "hint": "由 CloudCLI 管理。"
+      "hint": "由 CloudCLI 管理。",
+      "executionDescription": "编排任务工具：由 CloudCLI 注入，供总控会话派发、跟踪与合并 Worker 任务（Worker 会话不获得此组工具）。",
+      "scheduledTasksDescription": "定时任务工具：由 CloudCLI 注入，供智能体创建与管理定时任务。",
+      "toolsList": "包含工具：{{tools}}"
     },
     "help": {
       "title": "关于 Codex MCP",

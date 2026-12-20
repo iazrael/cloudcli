@@ -42,7 +42,7 @@ export function ComposerMenuSurface({
 /** Used by chat's ComposerModelMenu and ComposerPermissionMenu to label a section of the popover. */
 export function ComposerMenuHeading({ children }: { children: ReactNode }) {
   return (
-    <p className="px-2.5 pb-1 pt-1.5 text-[11px] font-medium text-muted-foreground">{children}</p>
+    <p className="px-2.5 pb-1 pt-1.5 text-xs font-medium text-muted-foreground sm:text-[11px]">{children}</p>
   );
 }
 
@@ -89,8 +89,10 @@ export function ComposerMenuItem({
       disabled={disabled}
       aria-disabled={disabled || undefined}
       onClick={disabled ? undefined : onSelect}
+      // Larger rows and type on phones: the model/effort menu is a primary
+      // touch surface there, and the taller panel was the point of the change.
       className={cn(
-        'flex w-full items-start gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors',
+        'flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-base transition-colors sm:py-1.5 sm:text-sm',
         disabled
           ? 'cursor-not-allowed opacity-50'
           : 'hover:bg-accent focus-visible:bg-accent focus-visible:outline-none',

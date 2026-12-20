@@ -62,6 +62,23 @@ const getServerKey = (server: ProviderMcpServer): string => (
 // shown read-only so users don't edit/delete them out of sync with the feature.
 const isManagedServer = (server: ProviderMcpServer): boolean => server.name.startsWith('cloudcli-');
 
+/**
+ * Plain-language copy for the known managed bridges, so the settings list says
+ * what each one is for and which tools it provides. Tool lists mirror the
+ * server-side bridges (`execution.routes.ts`, `scheduled-jobs-mcp.ts`); an
+ * unknown managed entry falls back to the generic "managed by CloudCLI" hint.
+ */
+const MANAGED_SERVER_INFO: Record<string, { descriptionKey: string; tools: readonly string[] }> = {
+  'cloudcli-execution': {
+    descriptionKey: 'mcpServers.managed.executionDescription',
+    tools: ['task_batch_seal', 'task_cancel', 'task_capabilities', 'task_cleanup', 'task_continue', 'task_dispatch', 'task_get', 'task_list', 'task_merge'],
+  },
+  'cloudcli-scheduled-tasks': {
+    descriptionKey: 'mcpServers.managed.scheduledTasksDescription',
+    tools: ['create_scheduled_task', 'delete_scheduled_task', 'get_scheduled_task_runs', 'list_scheduled_tasks', 'run_scheduled_task_now', 'update_scheduled_task'],
+  },
+};
+
 function ConfigLine({ label, children }: { label: string; children: string }) {
   if (!children) {
     return null;
@@ -242,13 +259,26 @@ export default function McpServers({ selectedProvider, currentProjects }: McpSer
                         )}
                       </>
                     )}
-                    {managed && (
-                      <div className="text-xs text-muted-foreground">
-                        {t('mcpServers.managed.hint', {
-                          defaultValue: 'Managed by CloudCLI.',
-                        })}
-                      </div>
-                    )}
+                    {managed && (() => {
+                      const managedInfo = MANAGED_SERVER_INFO[server.name];
+                      return (
+                        <div className="space-y-1 text-xs text-muted-foreground">
+                          <p>
+                            {managedInfo
+                              ? t(managedInfo.descriptionKey, { defaultValue: 'Managed by CloudCLI.' })
+                              : t('mcpServers.managed.hint', { defaultValue: 'Managed by CloudCLI.' })}
+                          </p>
+                          {managedInfo && managedInfo.tools.length > 0 && (
+                            <p>
+                              {t('mcpServers.managed.toolsList', {
+                                tools: managedInfo.tools.join(', '),
+                                defaultValue: '包含工具：{{tools}}',
+                              })}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 

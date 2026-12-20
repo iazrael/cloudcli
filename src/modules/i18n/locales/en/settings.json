@@ -848,7 +848,10 @@
     },
     "managed": {
       "badge": "Managed",
-      "hint": "Managed by CloudCLI."
+      "hint": "Managed by CloudCLI.",
+      "executionDescription": "Orchestration tools: injected by CloudCLI so a coordinator session can dispatch, track and merge worker tasks (worker sessions do not receive them).",
+      "scheduledTasksDescription": "Scheduled-task tools: injected by CloudCLI so agents can create and manage scheduled tasks.",
+      "toolsList": "Tools: {{tools}}"
     },
     "help": {
       "title": "About Codex MCP",
