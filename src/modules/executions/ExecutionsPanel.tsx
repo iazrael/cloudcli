@@ -169,24 +169,26 @@ export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: T
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-background text-foreground">
-      <div className="border-b border-border px-4 py-3">
-        <div className="flex items-center justify-between gap-3">
-          {onClose && (
-            <button type="button" className="rounded-lg p-2 hover:bg-accent" onClick={onClose} aria-label={t('buttons.close')}>
-              <X className="h-4 w-4" />
+      {managementOnly && (
+        <div className="border-b border-border px-4 py-3">
+          <div className="flex items-center justify-between gap-3">
+            {onClose && (
+              <button type="button" className="rounded-lg p-2 hover:bg-accent" onClick={onClose} aria-label={t('buttons.close')}>
+                <X className="h-4 w-4" />
+              </button>
+            )}
+            <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{t('execution.heading')}</h2>
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-accent"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+              <span>{t('execution.refresh')}</span>
             </button>
-          )}
-          <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{t('execution.heading')}</h2>
-          <button
-            type="button"
-            onClick={() => void refresh()}
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-accent"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-            <span>{t('execution.refresh')}</span>
-          </button>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="flex-1 space-y-4 overflow-y-auto overscroll-contain p-4">
         {managementOnly && (
@@ -257,14 +259,26 @@ export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: T
         <section className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             {!managementOnly && <h3 className="text-sm font-medium">{t('execution.history')}</h3>}
-            <button
-              type="button"
-              disabled={busyRecordSweep}
-              onClick={() => void handleCleanupRecords()}
-              className="ml-auto rounded-lg border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-accent disabled:opacity-50"
-            >
-              {t('execution.cleanupRecords')}
-            </button>
+            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              {!managementOnly && (
+                <button
+                  type="button"
+                  onClick={() => void refresh()}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-border px-2 py-1 text-xs hover:bg-accent"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+                  <span>{t('execution.refresh')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={busyRecordSweep}
+                onClick={() => void handleCleanupRecords()}
+                className="rounded-lg border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-accent disabled:opacity-50"
+              >
+                {t('execution.cleanupRecords')}
+              </button>
+            </div>
           </div>
           {visibleTasks.length === 0 ? (
             <div className="rounded-xl border border-dashed border-border p-8 text-center text-xs text-muted-foreground">
