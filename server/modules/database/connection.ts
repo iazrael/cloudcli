@@ -116,6 +116,20 @@ export function getConnection(): Database.Database {
 
   instance = new Database(dbPath);
 
+  // WAL lets multi-session and managed-MCP writers overlap instead of
+  // serializing on the rollback journal; busy_timeout waits out transient
+  // write locks (5s) rather than surfacing SQLITE_BUSY to callers.
+  if (dbPath !== ':memory:') {
+    try {
+      instance.pragma('journal_mode = WAL');
+    } catch (err: any) {
+      // WAL can fail on read-only or WAL-hostile filesystems — keep the
+      // connection usable in rollback-journal mode instead of dying here.
+      console.warn('Could not enable WAL journal mode', { path: dbPath, error: err.message });
+    }
+  }
+  instance.pragma('busy_timeout = 5000');
+
   // app_config must exist immediately — the auth middleware reads
   // the JWT secret at module-load time, before initializeDatabase() runs.
   instance.exec(APP_CONFIG_TABLE_SCHEMA_SQL);
