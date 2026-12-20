@@ -74,8 +74,10 @@ it.each(['{', '{}'])('rejects an invalid merge response %s', async body => {
 });
 
 function chooseDeepModel() {
-  fireEvent.click(screen.getByLabelText('composer.modelMenu'));
-  fireEvent.click(screen.getByRole('menuitem'));
+  const trigger = screen.getByRole('button', { name: 'composer.modelMenu' });
+  if (trigger.getAttribute('aria-expanded') !== 'true') {
+    fireEvent.click(trigger);
+  }
   fireEvent.click(screen.getByText('deep'));
 }
 

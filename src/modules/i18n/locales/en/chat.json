@@ -218,7 +218,45 @@
     "model": "Model",
     "effortDefault": "Default",
     "loadingModels": "Loading models…",
+    "loadModelsFailed": "Failed to load models — click to retry",
     "modelMenu": "Select model and reasoning effort",
+    "showMoreModels": "More models ({{count}})",
+    "hideMoreModels": "Show fewer models",
+    "closeModelMenu": "Close model selector",
+    "executionModes": "Execution mode",
+    "effortOverridden": "Managed by active mode; turn off to restore depth",
+    "effortTier": {
+      "default": "Default",
+      "none": "Off",
+      "minimal": "Min",
+      "low": "Low",
+      "medium": "Med",
+      "high": "High",
+      "xhigh": "Xhigh",
+      "max": "Max"
+    },
+    "effortDesc": {
+      "default": "Use model default reasoning",
+      "none": "Respond directly without extra reasoning",
+      "minimal": "Minimal thinking for lowest latency",
+      "low": "Fastest responses for simple edits",
+      "medium": "Balanced speed and depth for daily coding",
+      "high": "Deeper analysis for multi-file debugging",
+      "xhigh": "Extended reasoning for complex architecture",
+      "max": "Maximum thinking budget, highest latency"
+    },
+    "modeTitle": {
+      "ultra": "Ultra",
+      "ultracode": "Ultracode",
+      "persistent": "Persistent",
+      "thinking": "Thinking"
+    },
+    "modeDesc": {
+      "ultra": "Auto task delegation",
+      "ultracode": "High effort with workflow orchestration",
+      "persistent": "Long-running execution",
+      "thinking": "Enable explicit thinking"
+    },
     "permissionHeading": "How should {{provider}} actions be approved?",
     "editing": {
       "title": "Replacing an earlier message",

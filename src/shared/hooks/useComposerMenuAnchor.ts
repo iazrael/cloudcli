@@ -26,15 +26,21 @@ export function useComposerMenuAnchor(
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [anchor, setAnchor] = useState<ComposerMenuAnchor | null>(null);
+  // Tracks whether the viewport is below the phone breakpoint so callers can switch to a bottom sheet without a second resize listener.
+  const [isPhone, setIsPhone] = useState(() => (
+    typeof window !== 'undefined' ? window.innerWidth < PHONE_MAX_WIDTH : false
+  ));
 
   const updateAnchor = useCallback(() => {
+    const nextIsPhone = window.innerWidth < PHONE_MAX_WIDTH;
+    setIsPhone(nextIsPhone);
+
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect) {
       return;
     }
 
-    const isPhone = window.innerWidth < PHONE_MAX_WIDTH;
-    const right = isPhone
+    const right = nextIsPhone
       ? VIEWPORT_MARGIN
       : Math.max(VIEWPORT_MARGIN, window.innerWidth - rect.right);
     const availableHeight = rect.top - MENU_GAP - VIEWPORT_MARGIN;
@@ -43,10 +49,10 @@ export function useComposerMenuAnchor(
     setAnchor({
       right,
       bottom: window.innerHeight - rect.top + MENU_GAP,
-      maxHeight: isPhone
+      maxHeight: nextIsPhone
         ? Math.max(160, Math.min(PHONE_MIN_MENU_HEIGHT, availableHeight))
         : Math.max(160, availableHeight),
-      maxWidth: isPhone
+      maxWidth: nextIsPhone
         ? window.innerWidth - VIEWPORT_MARGIN * 2
         : Math.max(200, Math.min(preferredWidth, window.innerWidth - right - VIEWPORT_MARGIN)),
     });
@@ -88,5 +94,5 @@ export function useComposerMenuAnchor(
     };
   }, [isOpen, onClose, updateAnchor]);
 
-  return { triggerRef, menuRef, anchor, updateAnchor };
+  return { triggerRef, menuRef, anchor, isPhone, updateAnchor };
 }

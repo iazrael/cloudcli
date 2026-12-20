@@ -92,10 +92,11 @@ flowchart TD
 
 ### 模型选择与分组呈现（ComposerModelMenu）
 
-聊天输入框和编排派发框共用 `src/shared/ui/ComposerModelMenu.tsx`。调用方传入模型和推理强度选项，各自管理选择状态。
+聊天输入框和编排派发框共用 `src/shared/ui/ComposerModelMenu.tsx`。调用方传入模型和推理强度选项，各自管理选择状态；组件按视口宽度（`640px`）单实例切换移动端贴底 Bottom Sheet 与桌面端 `380px` Popover。
 
-- 输入框底部的模型菜单按 `ProviderModelOption` 呈现；当选项带有 `group` 字段时，前端以 `ComposerMenuHeading` 划分展示区块（如个人套餐与自定义 provider 分组），消除同名模型混淆。
-- 选项标识与展示解耦：底层 `value` 允许包含 Provider 前缀（例如 `account:bigmodel-individual-coding-plan/GLM-5.3-Flash`）以保障后端唯一路由；触发器与折叠标题通过友好前缀截断与 `label` 解析，保证用户可见区域始终展示人类可读的友好名称，绝不泄露底层内部原始 ID。
+- 模型区首屏直出：当 `ProviderModelOption` 带有 `group` 字段时按 `ComposerMenuHeading` 分组渲染；无分组且超过 4 项的扁平列表首屏展示前 3 项（及当前命中的尾部项），其余折叠至“更多模型”。
+- 推理强度与执行模式动态解耦：组件将模型声明的 `effortOptions` 动态投影为单行推理深度分段条与底部执行模式开关卡片（`ultra` / `ultracode` / `persistent` / `thinking`，无模式项时隐藏），对外仍透传单一 `effort` 字符串，并在关闭执行模式时按“会话记忆深度 → 模型默认深度 → `default`”安全回退。
+- 选项标识与展示解耦：底层 `value` 允许包含 Provider 前缀（例如 `account:bigmodel-individual-coding-plan/GLM-5.3-Flash`）以保障后端唯一路由；触发器与列表项通过前缀剥离与简称缩写，确保用户可见区域始终展示友好名称，绝不泄露内部原始 ID。
 
 ### 子 agent 卡片只认 `Agent`
 
