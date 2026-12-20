@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, CheckCircle2, GitBranch, Loader2, RotateCcw, Square, X, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, GitBranch, Loader2, RotateCcw, Square, X, XCircle } from 'lucide-react';
 
 import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
 import { api } from '@/shared/api';
@@ -79,6 +79,11 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
     return () => clearInterval(timer);
   }, [hasActive]);
 
+  // Folds the task list and review callbacks into just the header row: on a
+  // phone the expanded strip squeezes the transcript above the keyboard, so
+  // the user hides it while composing. Session-scoped, defaults to expanded.
+  const [collapsed, setCollapsed] = useState(false);
+
   // A new task revision becomes visible without an explicit reset.
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
   const keyFor = (task: ExecutionTaskView) => `execution:${coordinatorSessionId}:${task.taskId}:${task.updatedAt}`;
@@ -119,18 +124,26 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
       {visibleTasks.length > 0 && (
         <>
           <div className="flex items-center justify-between gap-2 border-b border-sky-500/15 pb-1.5">
-            <div className="flex items-center gap-2">
-              <span className="font-medium text-foreground">{t('execution.tasks')} ({visibleTasks.length})</span>
-            </div>
+            <button
+              type="button"
+              onClick={() => setCollapsed(value => !value)}
+              aria-expanded={!collapsed}
+              className="flex min-w-0 items-center gap-1 text-left font-medium text-foreground"
+            >
+              {collapsed
+                ? <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                : <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
+              <span className="truncate">{t('execution.tasks')} ({visibleTasks.length})</span>
+            </button>
             <button
               type="button"
               onClick={() => void refresh()}
-              className="text-[11px] text-muted-foreground hover:text-foreground"
+              className="shrink-0 text-[11px] text-muted-foreground hover:text-foreground"
             >
               {t('execution.refresh')}
             </button>
           </div>
-          <div className="mt-1.5 max-h-40 space-y-1 overflow-y-auto">
+          {!collapsed && <div className="mt-1.5 max-h-40 space-y-1 overflow-y-auto">
             {visibleTasks.map((task) => {
               const badge = stateBadge(task.state);
               const isActive = ACTIVE_STATES.has(task.state);
@@ -185,11 +198,11 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
                 </div>
               );
             })}
-          </div>
+          </div>}
         </>
       )}
 
-      {needsReviewCallbacks.length > 0 && (
+      {needsReviewCallbacks.length > 0 && (!collapsed || visibleTasks.length === 0) && (
         <div className={`${visibleTasks.length > 0 ? 'mt-2 border-t border-amber-500/20 pt-2' : ''} space-y-1.5`}>
           {needsReviewCallbacks.map((cb) => (
             <div

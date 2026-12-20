@@ -142,3 +142,47 @@ it('dismisses one finished revision but shows the next run', async () => {
   render(<ExecutionTaskStrip coordinatorSessionId="revision" />);
   expect(await screen.findByText('exec/revision')).toBeTruthy();
 });
+
+it('collapses the task list into the header and expands it again', async () => {
+  vi.mocked(api.executions.list).mockResolvedValue(Response.json({
+    tasks: [{ taskId: 'c-1', provider: 'codex', state: 'running', worktreeBranch: 'exec/collapse' }],
+  }));
+  vi.mocked(api.executions.callbacks).mockResolvedValue(Response.json({ callbacks: [] }));
+  render(<ExecutionTaskStrip coordinatorSessionId="coord-1" />);
+  expect(await screen.findByText('exec/collapse')).toBeTruthy();
+
+  const toggle = screen.getByRole('button', { name: /编排任务/ });
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  fireEvent.click(toggle);
+  expect(screen.queryByText('exec/collapse')).toBeNull();
+  expect(screen.getByText(/编排任务/)).toBeTruthy();
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+  fireEvent.click(toggle);
+  expect(screen.getByText('exec/collapse')).toBeTruthy();
+});
+
+it('keeps needs_review callbacks reachable after collapsed tasks disappear', async () => {
+  vi.mocked(api.executions.list)
+    .mockResolvedValueOnce(Response.json({
+      tasks: [{ taskId: 'c-2', provider: 'codex', state: 'running', worktreeBranch: 'exec/vanish' }],
+    }))
+    .mockResolvedValue(Response.json({ tasks: [] }));
+  vi.mocked(api.executions.callbacks).mockImplementation(async () => Response.json({
+    callbacks: [{ callbackId: 'cb-9' }],
+  }));
+  render(<ExecutionTaskStrip coordinatorSessionId="coord-1" />);
+  expect(await screen.findByText('exec/vanish')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: /编排任务/ }));
+  expect(screen.queryByText('回投状态待核对（服务曾于投递中重启）')).toBeNull();
+
+  // The WS change event refetches; with no task row left, the collapsed strip
+  // must reveal the callbacks again — the header is gone, so nothing could
+  // otherwise re-expand it.
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('executionTasksChanged', { detail: { coordinatorSessionId: 'coord-1' } }));
+  });
+  expect(await screen.findByText('回投状态待核对（服务曾于投递中重启）')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /编排任务/ })).toBeNull();
+});
