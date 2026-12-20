@@ -93,6 +93,7 @@ export function isZCodeCancelledEngineError(value: unknown): boolean {
 const EVENT_TYPE_ALIASES: Record<string, string> = {
   'model.streaming': 'model_streaming',
   'turn.completed': 'turn_complete',
+  'turn.cancelled': 'turn_cancelled',
   'tool.updated': 'tool_call_scheduled',
   'permission.requested': 'permission_request',
   'message.upserted': 'message_upserted',

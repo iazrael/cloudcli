@@ -1258,6 +1258,8 @@ export type SessionWorktreeInfo = {
  * best-effort branch cleanup after the worktree directory is removed.
  */
 export type RemoveWorktreeInput = {
+  /** Execution cleanup must only remove the branch assigned to its task. */
+  expectedBranch?: string;
   projectPath: string;
   worktreePath: string;
   force?: boolean;
@@ -1290,6 +1292,8 @@ export type MergeWorktreeInput = {
   squash?: boolean;
   message?: string | null;
   removeAfterMerge?: boolean;
+  /** When `removeAfterMerge` is true, controls whether the merged branch is deleted (defaults to `true` for UI compatibility). */
+  deleteBranch?: boolean;
 };
 
 /**
@@ -2219,3 +2223,154 @@ export type InMemorySideQuestionsStore = {
   /** Deletes one question of one session. Reports whether anything went. */
   delete(sessionId: string, id: string): boolean;
 };
+
+// ---------------------------
+//----------------- UNIFIED TASK EXECUTION ------------
+
+/** Lifecycle shared by tasks and attempts. Terminal state alone does not prove the Worker stopped. */
+export type ExecutionTaskState =
+  | 'queued'
+  | 'preparing'
+  | 'running'
+  | 'waiting_approval'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted';
+
+/** Transport identity used to scope execution requests and their idempotency keys. */
+export type ExecutionCallerType = 'external' | 'session' | 'ui';
+
+/** Selects an isolated Git worktree or the caller’s existing directory. */
+export type ExecutionWorkspaceMode = 'worktree' | 'inplace';
+
+/** Controls per-run, aggregated batch or disabled coordinator notifications. */
+export type ExecutionNotifyMode = 'each' | 'batch' | 'none';
+
+/** Identifies how an attempt began. Manual chat uses the existing Worker session. */
+export type ExecutionRunTrigger = 'dispatch' | 'continue' | 'manual_chat';
+
+/** Outbox delivery state. Uncertain delivery requires review before retry. */
+export type ExecutionCallbackStatus =
+  | 'pending'
+  | 'claimed'
+  | 'sending'
+  | 'delivered'
+  | 'reply_failed'
+  | 'cancelled'
+  | 'needs_review';
+
+/** Persisted task and latest attempt pointer. Keep SQLite flags numeric and check principal ownership before exposing it. */
+export type ExecutionTaskRow = {
+  prompt_preview?: string;
+  task_id: string;
+  principal_key: string;
+  request_id: string;
+  request_fingerprint: string;
+  user_id: number | null;
+  caller_type: ExecutionCallerType;
+  coordinator_session_id: string | null;
+  parent_task_id: string | null;
+  batch_id: string | null;
+  depth: number;
+  project_path: string;
+  workspace_mode: ExecutionWorkspaceMode;
+  cwd: string;
+  worktree_path: string | null;
+  worktree_branch: string | null;
+  base_branch: string | null;
+  base_commit_sha: string | null;
+  worktree_created: number;
+  worktree_cleaned_at: string | null;
+  provider: string;
+  model: string;
+  effort: string | null;
+  permission_mode: string;
+  worker_session_id: string | null;
+  notify_mode: ExecutionNotifyMode;
+  timeout_sec: number | null;
+  state: ExecutionTaskState;
+  stop_confirmed: number;
+  current_run_id: string | null;
+  last_head_commit_sha: string | null;
+  summary_json: string | null;
+  error: string | null;
+  created_at: string;
+  started_at: string | null;
+  ended_at: string | null;
+  updated_at: string;
+};
+
+/** One attempt with a unique request fingerprint, event file and settlement fields. */
+export type ExecutionRunRow = {
+  run_id: string;
+  task_id: string;
+  principal_key: string;
+  request_id: string;
+  request_fingerprint: string;
+  trigger: ExecutionRunTrigger;
+  attempt_no: number;
+  prompt: string;
+  state: ExecutionTaskState;
+  stop_confirmed: number;
+  response_preview: string;
+  events_path: string;
+  error: string | null;
+  started_at: string;
+  ended_at: string | null;
+};
+
+/** Coordinator outbox entry. Nullable task and run identifiers allow batch summaries. */
+export type ExecutionCallbackRow = {
+  callback_id: string;
+  task_id: string | null;
+  run_id: string | null;
+  batch_id: string | null;
+  coordinator_session_id: string;
+  payload_json: string;
+  status: ExecutionCallbackStatus;
+  attempts: number;
+  lease_owner: string | null;
+  lease_expires_at_ms: number | null;
+  coalesced_into_id: string | null;
+  host_run_id: string | null;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** Provider outcome. Failed turns may have a confirmed stop, so check stopped separately. */
+export type KernelLaunchResult = {
+  success: boolean;
+  stopped: boolean;
+  cancelled?: boolean;
+  error?: string;
+};
+
+/** Process-group controls retained until worktree initialization has definitely stopped. */
+export type WorktreePostCreateHandle = {
+  done: Promise<{ ok: boolean; stopped: boolean; skipped?: boolean; error?: string; outputTail?: string }>;
+  cancel(): Promise<{ stopped: boolean }>;
+  /**
+   * Fresh termination attempt: `cancel()` memoizes its first verdict, so a
+   * later caller (post-hoc stop confirmation) must re-check the group and
+   * kill it again instead of replaying a stale `stopped: false`.
+   */
+  terminate(): Promise<{ stopped: boolean }>;
+};
+
+/** Resolved caller identity derived strictly from transport credentials. Never accept it from task parameters. */
+export type ExecutionCaller = {
+  principalKey: string;
+  callerType: ExecutionCallerType;
+  userId: number | null;
+  coordinatorSessionId?: string | null;
+  coordinatorPermissionMode?: string | null;
+  projectPath?: string | null;
+  depth?: number;
+  /** Optional root directory whitelist (used for external Bearer callers). */
+  allowedRoots?: string[];
+};
+
+/** Worker access levels validated by the execution settings schema before dispatch. */
+export type WorkerPermissionMode = 'default' | 'acceptEdits' | 'bypassPermissions';

@@ -147,6 +147,34 @@ test('the run asks the CLI to echo what it reads from stdin', async () => {
   });
 });
 
+test('a successful result completes the turn with exitCode 0', async () => {
+  await withRun(async ({ script, sent }) => {
+    script.emit(init());
+    script.emit(result());
+    await waitFor(() => sent.some((message) => message.kind === 'complete'));
+    assert.equal(sent.find((message) => message.kind === 'complete')?.exitCode, 0);
+  });
+});
+
+test('an error result completes the turn with exitCode 1 even though the CLI exits cleanly', async () => {
+  // An auth failure streams the error text as the reply and then reports a
+  // clean error *result*; only the exit code tells orchestration callers the
+  // turn produced no real work — it used to settle as a successful task.
+  await withRun(async ({ script, sent }) => {
+    script.emit(init());
+    script.emit({
+      type: 'assistant', session_id: NATIVE_ID, parent_tool_use_id: null,
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Failed to authenticate. API Error: 401 Invalid credential' }] },
+    });
+    script.emit({
+      type: 'result', subtype: 'error_during_execution', is_error: true, session_id: NATIVE_ID,
+      result: 'Failed to authenticate. API Error: 401 Invalid credential', duration_ms: 1, num_turns: 1,
+    });
+    await waitFor(() => sent.some((message) => message.kind === 'complete'));
+    assert.equal(sent.find((message) => message.kind === 'complete')?.exitCode, 1);
+  });
+});
+
 test('a steered message is written into the running turn and shown when Claude reads it', async () => {
   await withRun(async ({ script, sent }) => {
     script.emit(init());

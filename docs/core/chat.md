@@ -132,7 +132,7 @@ flowchart TD
 
 - 引擎运行时发 `permission_request` 帧 → 前端 `src/modules/chat/context/PermissionContext.tsx` → 用户应答 `chat.permission-response` → `chat-websocket.service.ts` `handlePermissionResponse` → `providerRuntimeService.resolveToolApproval` 广播到各引擎的 `permissions` 网关（`server/shared/types.ts` `ProviderRuntimePermissionGateway`）。
 - `chat.subscribe` 应答（`chat_subscribed`）携带处理中状态与挂起权限，多标签/重连后权限卡不丢（历史教训：挂起列表裸字符串契约破裂产生"僵尸权限卡"，已由形状校验 + `toolCallId` 缓存键收口）；已应答或撤回的请求通过 `permission_resolved` / `permission_cancelled` 实时及重放撤销，防止旧卡片死灰复燃。
-- 引擎侧：claude 走 SDK 的 `canUseTool` 回调；zcode 走引擎权限桥 + 四档权限模式映射（`chat.send` 的 `options.permissionMode` → 引擎 set_mode）；codex 走 app-server 的反向 JSON-RPC 请求（`item/{commandExecution,fileChange,permissions}/requestApproval`），该请求在被应答前整个 turn 都是阻塞的，因此**必须**应答——run 结束时仍挂着的一律发 `permission_cancelled` 并按拒绝收尾。能力有无由矩阵的 `supportsPermissionRequests` 表达。
+- 引擎侧：claude 走 SDK 的 `canUseTool` 回调；zcode 走引擎权限桥 + 四档权限模式映射（`chat.send` 的 `options.permissionMode` → 引擎 set_mode；客户端未携带时服务端回填会话行存储的 `permission_mode`——编排派发的 worker 会话在 `createAppSession` 时由执行内核写入，手动续聊因此不回落默认档）；codex 走 app-server 的反向 JSON-RPC 请求（`item/{commandExecution,fileChange,permissions}/requestApproval`），该请求在被应答前整个 turn 都是阻塞的，因此**必须**应答——run 结束时仍挂着的一律发 `permission_cancelled` 并按拒绝收尾。能力有无由矩阵的 `supportsPermissionRequests` 表达。
 - 批准记忆（`rememberEntry`）各引擎语义不同：claude 往 `allowedTools` 追加一条规则，codex 改答 `acceptForSession`（由引擎自己记住本会话）。
 - **谁来复核由引擎配置决定，适配器不覆盖**：codex 的 `approvals_reviewer`（`user` / `auto_review` / `guardian_subagent`）决定请求是否在到达客户端前就被自动裁决；在 `thread/start` 里写死这个值等于悄悄推翻用户自己的设置。
 
@@ -296,6 +296,9 @@ flowchart LR
 ## 本机执行 MCP 的会话
 
 execution 模块复用聊天运行登记和应用会话映射，外部派发的会话可在界面查看并处理审批。
+`CLIENT_RESERVED_RUNTIME_OPTIONS` 拦截客户端传入的 `cwd`、`projectPath`、`residentBetweenTurns` 与 `suppressNotifications`；普通聊天从会话行取 `worktree_path ?? project_path`。Worker 手动续聊由执行内核返回任务的 `cwd` 和生效权限，强制原生续跑，忽略客户端的工具授权覆盖。原生会话同步保留任务主项目和工作树根。
+`runDetachedChatTurn` 支持可选 `residentBetweenTurns`（worker 传 `false` 避免挤占交互常驻池）和 `suppressNotifications`（屏蔽常规完工/失败推送，但不屏蔽 `permission_request` 推送）。
+`setExecutionSessionHook` 由 `server/index.ts` 组合根注入，用户手动进入 Worker 会话续聊时由执行内核接管为 `manual_chat` run 并持按 `taskId` 的互斥锁；任务状态变化经 `broadcastExecutionTasksChanged` 推送轻量 `execution_tasks_changed` 帧通知前端刷新（`SessionTimelineStore` 作为非时间线信号放行）；`ChatComposer` 在总控会话输入框上方挂载 `ExecutionTaskStrip`；`session_upserted` 与项目会话列表携带可选 `orchestrationParentSessionId` 以支持侧栏跨引擎子会话折叠。
 执行模块等待引擎回合结束与后台工作收尾后，才向 `chatRunRegistry` 发送最终 complete；
 MCP 客户端连接断开不关闭会话。运行记录与查询游标由 execution 模块保存，规则见 providers.md「本机执行 MCP」。
 
@@ -315,3 +318,8 @@ MCP 客户端连接断开不关闭会话。运行记录与查询游标由 execut
 `contextCleared` 标记的分隔行（前端 MessageComponent 渲染为「上下文已清空」分隔条）。同步器在**项目准入之前**
 检查 superseded 并补记转录路径（`recordSupersededTranscriptPath`），所以先清空、后被索引的文件也能回读。
 `/clear` 内建命令与 composer 橡皮擦按钮都走同一条客户端链：确认 → 调 API → 清 token 计数 → 重载历史。
+
+总控任务条通过聊天页已有会话导航打开 Worker 审批。任务条和面板分别按会话和项目重新挂载，防止上一范围内尚未完成的操作刷新当前列表。
+
+手动 Worker 续聊绑定当前聊天轮次，`task_cancel` 只向该轮次发出停止请求。网关保留引擎终帧的退出结果，手动续聊的结算同时检查运行结果和后台活动。
+终帧同时携带 `aborted: true` 和零退出码时，网关将该回合记为取消。

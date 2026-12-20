@@ -313,7 +313,7 @@ const projectFromRegistration = (project: Project): Project => ({
   sessionMeta: project.sessionMeta ?? { hasMore: false, total: countLoadedProjectSessions(project) },
 });
 
-const VALID_TABS: Set<string> = new Set(['chat', 'files', 'shell', 'git', 'browser', 'scheduled']);
+const VALID_TABS: Set<string> = new Set(['chat', 'files', 'shell', 'git', 'browser', 'scheduled', 'executions']);
 
 const isValidTab = (tab: string): tab is AppTab => {
   return VALID_TABS.has(tab) || tab.startsWith('plugin:');
@@ -748,6 +748,12 @@ export function useProjectsState({
         return;
       }
 
+      // Orchestration task updates are fetched by useExecutionTasks directly.
+      if (event.kind === 'execution_tasks_changed') {
+        window.dispatchEvent(new CustomEvent('executionTasksChanged', { detail: event }));
+        return;
+      }
+
       const eventSessionId = typeof event.sessionId === 'string' && event.sessionId
         ? event.sessionId
         : null;
@@ -1097,7 +1103,7 @@ export function useProjectsState({
       clearSessionAttention(session.id);
       setSelectedSession(session);
 
-      if (activeTab === 'browser' || activeTab === 'scheduled') {
+      if (activeTab === 'browser' || activeTab === 'scheduled' || activeTab === 'executions') {
         setActiveTab('chat');
       }
 

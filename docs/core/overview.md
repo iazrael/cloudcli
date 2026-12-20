@@ -54,7 +54,7 @@ server/
     database/              better-sqlite3 连接、schema、migrations 与 repositories
     assets/                聊天上传资产（~/.cloudcli/assets）的上传与读取
     agent/                 无头 Agent API（API key / 平台模式鉴权）
-    execution/             本机执行 MCP（显式授权、持久化运行、异步查询与取消）
+    execution/             统一任务执行与多代理编排内核（SQLite 五表、全局并发队列、工作树与受控合并、非抢断回调发件箱、MCP + REST API）
     notifications/         Web Push（VAPID）+ 桌面通知 WS + 出站 Webhook（用户配置 URL + 签名密钥，密钥仅创建时展示；只发 run 生命周期事件，接收方按事件 id 去重）
     plugins/               插件注册表、插件子进程、WS 代理
     scheduled-messages/    定时消息与排队消息（调度器 → 无附着 chat turn）
@@ -93,6 +93,7 @@ docs/
 | 各引擎会话原件 | `~/.claude` / `~/.codex` / `~/.cursor` / `~/.local/share/opencode` / `~/.zcode` / `~/.gemini/antigravity*` | 云 CLI 不复制、不改写；同步器只读解析后把元数据 upsert进 SQLite（`sessions` 表含 `jsonl_path`）；会话名跟随引擎标题，用户在应用内改过名的行带 `name_locked=1` 永不被引擎覆盖；用户置顶的行带 `isPinned=1`，项目内会话分页和跨项目「对话」流都由服务端按「置顶优先、再按活跃时间倒序」分页，前端排序必须与之一致，否则翻页会错位。fork 出的会话带祖先链上下文（`getForkAncestors` 递归 CTE 沿 `forked_from_session_id` 同项目同 provider 上溯，止于归档、缺失、跨项目或跨 provider 的祖先，UNION 去重防环）；项目会话接口与 WS 摘要携带该上下文，侧栏把 fork 会话缩进挂到祖先树下，祖先不占分页位；祖先被删除、改名或行 upsert 时上下文实时保活 |
 | 运行结束记录 | 服务进程内存（有界，约百条） | `server/modules/diagnostics`：每个 run 为什么结束（见 [chat.md](./chat.md)）。刻意不入库——它服务于"刚刚出了什么事"，重启即弃；`GET /api/diagnostics/runs` 读出，前端诊断报告把它和浏览器侧证据合成一份文件 |
 | 回合失败最终错误（每会话一行） | `session_turn_failures` 表 | 通知编排层 `notifyRunFailed` 落库（引擎转录普遍只留逐次重试行、不留最终错误）；agy 历史读取用它把重载后时间线末尾的折叠错误行改写为用户在推送里看到的最终错误（`antigravity-sessions.provider.ts` 的 `overlayStoredTurnFailure`，仅末行为错误且记录更新时生效）；会话删除不级联清理，孤儿行无害 |
+| 执行编排索引与发件箱 | `execution_batches` / `execution_tasks` / `execution_runs` / `execution_cancellation_tombstones` / `execution_callbacks`（`auth.db`） + 事件流 `~/.cloudcli/executions/<runId>/events.jsonl` | 主体隔离幂等（`UNIQUE(principal_key, request_id)`）、显式批次封存、按 `worker_session_id` 接管手动续聊、非抢断回调租约与崩溃恢复。启动仅恢复数据库记录，脚本进程停止情况不明时保留现场 |
 | 前端构建产物 | `dist/`（vite build） | Express 静态托管 + SPA fallback |
 | 服务端构建产物 | `dist-server/` | `tsc + tsc-alias` 先产出 `dist-server.next`，`scripts/promote-dist-server.mjs` 原子晋升（保留 `dist-server.old`；`preserver` 钩子启动前自愈） |
 
@@ -102,7 +103,8 @@ docs/
 ## 认证与安全边界
 
 - **JWT**：`server/modules/auth/auth.middleware.ts`。密钥取 env `JWT_SECRET`，否则自动生成入库（`app_config.jwt_secret`）。token 7 天有效，半衰期自动刷新（响应头 `X-Refreshed-Token`）。`/api/*` 一律 `Cache-Control: no-store` 且关闭 ETag——304 会让浏览器把缓存里旧 200 的过期刷新 token 交回前端；前端对响应头 token 也只接受未过期且不早于当前 token 的（`storeRefreshedAuthToken`）。WS 走 query string 或 Authorization 头鉴权（`websocket-auth.service.ts`）。
-- **执行 MCP**：`/mcp/execution` 在通用 `/api` 鉴权之外单独挂载，默认关闭。专用令牌、本机连接、Host 和代理头校验由 execution 模块负责；执行目录、记录及生命周期见 providers.md「本机执行 MCP」。
+- **执行 MCP 与 REST**：`/mcp/execution` 在通用 `/api` 鉴权之外单独挂载，仅接受本机非浏览器请求并校验传输层凭据（外部静态 `CLOUDCLI_EXECUTION_TOKEN` 或由 `server/index.ts` 经 `setCoordinatorMcpResolver` 签发的内存态短期会话令牌，无工具参数令牌，worker 会话绝不注入）；`/api/executions` 与 `/api/settings/execution` 挂在 `authenticateToken` + `parseAuthenticatedBody` 之后。聊天编排由全局设置控制，关闭即时撤销会话令牌。外部静态凭据独立。详情见 providers.md「本机执行 MCP」。
+- Git 面板和编排统一在主仓 `.worktrees/` 创建链接工作树，必要时写入 Git 本地 `info/exclude`。子目录项目保留仓库相对路径。
 - **可选 API key**：普通 `/api` 请求受 `validateApiKey` 保护；任务桥接和签名媒体读取入口在此前挂载并使用各自专用凭据；agent 模块另走 API key / 平台双模鉴权。
 - **请求体在鉴权后解析**（上游 #1805）：`express.json/urlencoded` 不再全局挂载，而是按挂载点跟在鉴权中间件之后（`parseAuthenticatedBody`，50MB）；自鉴权的入口（任务桥、执行 MCP、签名媒体、登录、agent API 的 key 鉴权）用 1MB 的 `parsePublicBody`，未认证客户端无法让服务器缓冲大载荷。
 - **凭据比较恒定时间**（上游 #1804）：`secretsMatch`（`server/shared/utils.ts`）用于 `x-api-key` 与 Browser MCP 令牌比较，杜绝时序侧信道。
@@ -144,3 +146,5 @@ npm run typecheck    # 前后端双 tsconfig --noEmit
 下载单独通过 `POST /api/media/download-url` 鉴权签发，票据绑定文件版本与下载用途，只能通过 `GET /api/media/download` 获取附件。下载保留原读取权限和 Range 支持，允许非预览类型，禁止缓存及中间层压缩。文件打开并复核版本后才写附件头。
 
 签发和读取都经文件服务校验项目、外部白名单和 realpath；签名读取还校验用户存在、预览时的媒体类型（图片白名单 + 音频/视频前缀，`.mp4` 查表得的 `application/mp4` 在签发前归一为 `video/mp4`，无扩展名的 octet-stream 仍 415）及打开文件的身份。`304` 前也完成授权检查。字节响应允许与票据窗口等长的私有 `max-age` 缓存，到期后浏览器用 ETag 再验证，因此被编辑的文件最迟一个窗口内刷新，且不刷新登录令牌；音视频响应支持 Range 单区间请求（可满足 206 + `Content-Range`，首字节越界 416，语法不合法或 `If-Range` 与当前 ETag 不符时回退 200 全量），并声明 `Accept-Ranges: bytes`，浏览器据此边下边播、拖动进度；SVG 以 sandbox CSP 和 `nosniff` 限制主动内容。持有者在有效期内可访问对应文件，退出登录不主动撤销已签发票据，已传输字节不能收回。路径与文件仍保存在现有位置，不迁移数据。
+
+执行 MCP 的会话凭据由组合根注入。常驻引擎可用非敏感的签发代次判断进程启动配置是否仍有效。

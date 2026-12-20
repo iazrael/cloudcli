@@ -837,6 +837,48 @@ export const api = {
     createTicket: (url: string) => post('/api/local-proxy/tickets', { url }),
   },
 
+  executions: {
+    capabilities: (provider?: string) =>
+      get(`/api/executions/capabilities${provider ? `?provider=${encodeURIComponent(provider)}` : ''}`),
+    list: (params: { projectPath?: string; coordinatorSessionId?: string; batchId?: string; state?: string; limit?: number } = {}) => {
+      const qs = new URLSearchParams();
+      if (params.projectPath) qs.set('projectPath', params.projectPath);
+      if (params.coordinatorSessionId) qs.set('coordinatorSessionId', params.coordinatorSessionId);
+      if (params.batchId) qs.set('batchId', params.batchId);
+      if (params.state) qs.set('state', params.state);
+      if (params.limit) qs.set('limit', String(params.limit));
+      const suffix = qs.toString();
+      return get(`/api/executions${suffix ? `?${suffix}` : ''}`);
+    },
+    get: (taskId: string) => get(`/api/executions/${encodeURIComponent(taskId)}`),
+    dispatch: (body: Record<string, unknown>) => post('/api/executions', body),
+    approve: (taskId: string, approvalId: string, approved: boolean) =>
+      post(`/api/executions/${encodeURIComponent(taskId)}/approval`, { approvalId, approved }),
+    confirmStopped: (taskId: string) =>
+      post(`/api/executions/${encodeURIComponent(taskId)}/cancel`, { confirmStopped: true }),
+    continueTask: (taskId: string, body: Record<string, unknown>) =>
+      post(`/api/executions/${encodeURIComponent(taskId)}/continue`, body),
+    cancel: (taskId: string, reason?: string) =>
+      post(`/api/executions/${encodeURIComponent(taskId)}/cancel`, reason ? { reason } : {}),
+    merge: (taskId: string, body: Record<string, unknown> = {}) =>
+      post(`/api/executions/${encodeURIComponent(taskId)}/merge`, body),
+    cleanup: (taskId: string, body: Record<string, unknown> = {}) =>
+      post(`/api/executions/${encodeURIComponent(taskId)}/cleanup`, body),
+    callbacks: (params: { status?: string; coordinatorSessionId?: string } = {}) => {
+      const qs = new URLSearchParams();
+      if (params.status) qs.set('status', params.status);
+      if (params.coordinatorSessionId) qs.set('coordinatorSessionId', params.coordinatorSessionId);
+      const suffix = qs.toString();
+      return get(`/api/executions/callbacks${suffix ? `?${suffix}` : ''}`);
+    },
+    retryCallback: (callbackId: string) =>
+      post(`/api/executions/callbacks/${encodeURIComponent(callbackId)}/retry`, {}),
+    dismissCallback: (callbackId: string) =>
+      post(`/api/executions/callbacks/${encodeURIComponent(callbackId)}/dismiss`, {}),
+    settings: () => get('/api/settings/execution'),
+    saveSettings: (patch: Record<string, unknown>) => put('/api/settings/execution', patch),
+  },
+
   voice: {
     health: () => get('/api/voice/health'),
     transcribe: (formData: FormData, headers: Record<string, string> = {}) =>

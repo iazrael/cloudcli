@@ -192,6 +192,27 @@ test('one decision satisfies every stacked permission announcement', async () =>
   lifecycle.dispose(handle);
 });
 
+test('a delivered abort denies and retracts the session\'s pending permissions', async () => {
+  const lifecycle = new ZCodeRunLifecycle();
+  const { messages, writer } = createWriter();
+  const handle = lifecycle.startRun({ abortKey: 'app-abort-perm', sessionId: 'sess_engine_1', appSessionId: 'app-abort-perm', writer });
+
+  const parked = lifecycle.handleServerRequest(permissionRequest(1, {}));
+  assert.equal(lifecycle.listPendingPermissions('app-abort-perm').length, 1);
+
+  lifecycle.requestAbort(handle);
+
+  assert.deepEqual(await parked, { result: { decision: 'deny', reason: 'The run was stopped before a decision was made' } });
+  assert.deepEqual(lifecycle.listPendingPermissions('app-abort-perm'), []);
+  assert.deepEqual(lifecycle.listPendingPermissions('sess_engine_1'), []);
+  assert.ok(
+    messages.some((msg) => msg.kind === 'permission_cancelled' && msg.requestId === 'perm_req_1'),
+    'the abort must retract the card from connected clients'
+  );
+
+  lifecycle.dispose(handle);
+});
+
 test('a late re-announcement after the decision is served from the record; a reused id with new content is fresh', async () => {
   const lifecycle = new ZCodeRunLifecycle();
   const { messages, writer } = createWriter();

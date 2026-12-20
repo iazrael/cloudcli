@@ -1,2 +1,4 @@
-// 服务入口通过此模块挂载本机执行 MCP。
+// server/index.ts mounts execution services and injects coordinator credentials into chat turns.
 export { createExecutionModule } from './execution.module.js';
+export { issueCoordinatorToken } from './execution-auth.service.js';
+export { getExecutionSettings, permissionModeSchema } from './execution-settings.service.js';

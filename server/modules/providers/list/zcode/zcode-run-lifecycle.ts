@@ -408,6 +408,34 @@ export class ZCodeRunLifecycle {
    */
   requestAbort(handle: RunHandle): void {
     handle.abortRequested = true;
+    // A delivered stop ends the turn with the engine's approval and question
+    // interactions still parked. Nothing will ever announce them again, so
+    // they would hold `hasSessionWork` (and the session's worker-task stop
+    // confirmation) until the pending TTL lapses while the cards themselves
+    // are dead. Answer them deny — the same settle the engine's own sweep
+    // uses — and retract the cards like a user decision does.
+    this.denyPendingPermissionsFor(handle.sessionId, handle.appSessionId);
+  }
+
+  /**
+   * Denies and retracts every pending interaction filed on one session. The
+   * engine id and the app-facing id are both matched because the permission
+   * bridge keys its writer by the engine id while the gateway tracks cards by
+   * the app session id. Called when a run's stop was delivered. A late
+   * re-announcement of the same requestId replays the recorded deny from the
+   * answered cache, so an engine that asks again after the stop gets the same
+   * consistent answer instead of a second card; a genuinely new attempt
+   * carries a fresh requestId and surfaces as its own card.
+   */
+  private denyPendingPermissionsFor(engineSessionId: string, appSessionId: string | null | undefined): void {
+    this.sweepExpiredPermissions();
+    for (const [requestId, details] of [...this.pendingPermissionDetails]) {
+      if (details.sessionId !== engineSessionId && details.appSessionId !== appSessionId) {
+        continue;
+      }
+      this.answerPendingPermission(requestId, { result: { decision: 'deny', reason: 'The run was stopped before a decision was made' } });
+      this.retractPendingPermission(requestId, details);
+    }
   }
 
   /**

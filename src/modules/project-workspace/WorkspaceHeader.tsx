@@ -17,6 +17,7 @@ type WorkspaceHeaderProps = {
   selectedSession: ProjectSession | null;
   shouldShowBrowserTab: boolean;
   shouldShowScheduledTab: boolean;
+  shouldShowExecutionTab?: boolean;
   shouldShowShellTab: boolean;
   isMobile: boolean;
   onMenuClick: () => void;
@@ -32,6 +33,7 @@ export default function WorkspaceHeader({
   selectedSession,
   shouldShowBrowserTab,
   shouldShowScheduledTab,
+  shouldShowExecutionTab,
   shouldShowShellTab,
   isMobile,
   onMenuClick,
@@ -130,6 +132,7 @@ export default function WorkspaceHeader({
                 activeTab={activeTab}
                 setActiveTab={setActiveTab}
                 shouldShowBrowserTab={shouldShowBrowserTab}
+                shouldShowExecutionTab={shouldShowExecutionTab}
                 shouldShowScheduledTab={shouldShowScheduledTab}
                 shouldShowShellTab={shouldShowShellTab}
               />

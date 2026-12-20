@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import { createWorktree } from '@/modules/worktrees/services/worktree-create.service.js';
+import { runGitCommand } from '@/modules/worktrees/services/worktree-git.service.js';
 import type { GitCommandResult } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
@@ -64,7 +69,7 @@ test('createWorktree creates a new branch from the main branch by default', asyn
   assert.equal(result.createdBranch, true);
   // Slashes in the branch become dashes in the folder name.
   assert.ok(result.worktreePath.endsWith('feature-login'));
-  assert.ok(result.worktreePath.includes('repo-worktrees'));
+  assert.ok(result.worktreePath.includes('repo/.worktrees'));
 
   const addCall = calls.find((call) => call.args[0] === 'worktree' && call.args[1] === 'add');
   assert.ok(addCall, 'expected a worktree add call');
@@ -139,4 +144,90 @@ test('createWorktree rejects an occupied destination without running a mutating 
   );
 
   assert.equal(calls.some((call) => call.args[0] === 'worktree' && call.args[1] === 'add'), false);
+});
+
+// ---------------- acceptance #1 (execution): /.worktrees/ local-exclude handling ----------------
+
+/** Creates a real git repository under a temp dir and returns its path plus a git helper. */
+function createRealRepo(prefix: string, gitignoreContent: string): { repoDir: string; git: (args: string[]) => string } {
+  const repoDir = mkdtempSync(path.join(tmpdir(), prefix));
+  const git = (args: string[]) => execFileSync('git', args, { cwd: repoDir, encoding: 'utf8' }).trim();
+  git(['init', '-b', 'main']);
+  git(['config', 'user.email', 'test@example.com']);
+  git(['config', 'user.name', 'Test User']);
+  writeFileSync(path.join(repoDir, '.gitignore'), gitignoreContent, 'utf8');
+  writeFileSync(path.join(repoDir, 'README.md'), 'initial\n', 'utf8');
+  git(['add', '.']);
+  git(['commit', '-m', 'init']);
+  return { repoDir, git };
+}
+
+const realFsDependencies = {
+  runGit: runGitCommand,
+  fileSystem: { pathExists: async (candidatePath: string) => existsSync(candidatePath) },
+};
+
+test('acceptance #1: unignored repo gets exactly one idempotent /.worktrees/ line in git info/exclude, .gitignore untouched', async () => {
+  const { repoDir, git } = createRealRepo('worktree-create-exclude-', 'node_modules\n');
+  try {
+    const first = await createWorktree({ projectPath: repoDir, branch: 'feat/a' }, realFsDependencies);
+    // The worktree lands under the repository root's .worktrees directory.
+    assert.equal(path.dirname(first.worktreePath), path.join(realpathSync(repoDir), '.worktrees'));
+
+    const excludePath = path.join(repoDir, '.git', 'info', 'exclude');
+    assert.ok(existsSync(excludePath), 'git info/exclude must be created');
+    const afterFirst = readFileSync(excludePath, 'utf8');
+    assert.equal(
+      afterFirst.split(/\r?\n/).filter((line) => line === '/.worktrees/').length,
+      1,
+      'exactly one /.worktrees/ line after the first worktree',
+    );
+
+    // A second worktree must not append the line again.
+    await createWorktree({ projectPath: repoDir, branch: 'feat/b' }, realFsDependencies);
+    const afterSecond = readFileSync(excludePath, 'utf8');
+    assert.equal(
+      afterSecond.split(/\r?\n/).filter((line) => line === '/.worktrees/').length,
+      1,
+      'the /.worktrees/ line stays unique after the second worktree',
+    );
+
+    // The controlled .gitignore is never modified.
+    assert.equal(readFileSync(path.join(repoDir, '.gitignore'), 'utf8'), 'node_modules\n');
+    // The main repository stays clean.
+    assert.equal(git(['status', '--porcelain']), '');
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('acceptance #1: a repo whose .gitignore already ignores .worktrees leaves info/exclude untouched', async () => {
+  const { repoDir } = createRealRepo('worktree-create-gi-', 'node_modules\n/.worktrees/\n');
+  try {
+    const excludePath = path.join(repoDir, '.git', 'info', 'exclude');
+    const before = existsSync(excludePath) ? readFileSync(excludePath, 'utf8') : null;
+
+    await createWorktree({ projectPath: repoDir, branch: 'feat/a' }, realFsDependencies);
+
+    const after = existsSync(excludePath) ? readFileSync(excludePath, 'utf8') : null;
+    assert.equal(after, before, 'info/exclude must not be written when .gitignore already ignores .worktrees/');
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('acceptance #1: a pre-existing info/exclude ignore rule is kept byte-identical', async () => {
+  const { repoDir } = createRealRepo('worktree-create-pre-', 'node_modules\n');
+  try {
+    const excludePath = path.join(repoDir, '.git', 'info', 'exclude');
+    mkdirSync(path.dirname(excludePath), { recursive: true });
+    const seeded = 'my-local-only-file\n/.worktrees/\n';
+    writeFileSync(excludePath, seeded, 'utf8');
+
+    await createWorktree({ projectPath: repoDir, branch: 'feat/a' }, realFsDependencies);
+
+    assert.equal(readFileSync(excludePath, 'utf8'), seeded, 'an existing exclude rule must not be rewritten');
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+  }
 });

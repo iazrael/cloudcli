@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-import { projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { executionsDb, hasConnection, projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { generateDisplayName } from '@/modules/projects/index.js';
 import { connectedClients, WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
 import type { ScheduledJobsChangedEvent, SessionRemovedEvent, SessionUpsertedEvent } from '@/shared/types.js';
@@ -56,6 +56,9 @@ async function buildSessionUpsertedEvent(
       isPinned: Boolean(row.isPinned),
       forkedFromSessionId: row.forked_from_session_id ?? null,
       forkAncestors: row.forked_from_session_id ? sessionsDb.getForkAncestors(row.session_id) : [],
+      orchestrationParentSessionId: hasConnection()
+        ? (executionsDb.getTaskByWorkerSessionId(row.session_id)?.coordinator_session_id ?? null)
+        : null,
     },
     project: project
       ? {
@@ -197,6 +200,31 @@ export async function broadcastSessionUpsertedBatch(
   }
 
   sendToConnectedClients(payloads);
+}
+
+/**
+ * Announces that one or more execution orchestration tasks changed state so
+ * open coordinator task strips and workspace panels refetch lightweight state.
+ */
+export function broadcastExecutionTasksChanged(coordinatorSessionId: string | null, taskId?: string): void {
+  const payload = JSON.stringify({
+    kind: 'execution_tasks_changed',
+    ...(coordinatorSessionId ? { sessionId: coordinatorSessionId, coordinatorSessionId } : {}),
+    ...(taskId ? { taskId } : {}),
+    timestamp: new Date().toISOString(),
+  });
+  connectedClients.forEach((client) => {
+    if (client.readyState !== WS_OPEN_STATE) return;
+    try {
+      client.send(payload);
+    } catch (error) {
+      console.error('[Execution] Change notification failed', {
+        coordinatorSessionId,
+        taskId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
 }
 
 /** @internal Exported for the broadcast tests, which assert the payload shape directly. */

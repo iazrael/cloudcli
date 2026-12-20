@@ -15,7 +15,7 @@ import {
 } from '@/modules/database/index.js';
 import { registerDesktopNotificationClient, unregisterDesktopNotificationClient } from '@/modules/notifications/index.js';
 import { sessionsService } from '@/modules/providers/index.js';
-import { handleChatConnection, runDetachedChatTurn } from '@/modules/websocket/services/chat-websocket.service.js';
+import { handleChatConnection, runDetachedChatTurn, setExecutionSessionHook } from '@/modules/websocket/services/chat-websocket.service.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
 import { connectedClients } from '@/modules/websocket/services/websocket-state.service.js';
 
@@ -297,10 +297,10 @@ const directoryCases: Array<{
     blocked: true,
   },
   {
-    name: 'a missing options.cwd is reported even when the project folder exists',
+    name: 'a missing options.cwd cannot override the session project path',
     pickProjectPath: async (tempDirectory) => tempDirectory,
     options: (tempDirectory) => ({ cwd: path.join(tempDirectory, 'gone') }),
-    blocked: true,
+    blocked: false,
   },
   {
     name: 'an empty options.cwd falls back to the project path, as the runtimes do',
@@ -312,10 +312,10 @@ const directoryCases: Array<{
   {
     // The runtimes test truthiness, not trimmed text, so they would spawn in
     // this path and fail with ENOENT. It is checked like any other path.
-    name: 'a whitespace-only options.cwd is checked as a path, as the runtimes use it',
+    name: 'a whitespace-only options.cwd cannot override the session project path',
     pickProjectPath: async (tempDirectory) => tempDirectory,
     options: () => ({ cwd: '  ' }),
-    blocked: true,
+    blocked: false,
   },
   {
     // A link is followed, like spawn follows it: a project folder that is a
@@ -364,7 +364,7 @@ for (const directoryCase of directoryCases) {
         return directoryCase.pickProjectPath(directory);
       },
       provider: directoryCase.provider,
-    }, async () => {
+    }, async ({ projectPath }) => {
       try {
         const { runs, error } = await send(directoryCase.options?.(tempDirectory));
         if (directoryCase.blocked) {
@@ -372,6 +372,7 @@ for (const directoryCase of directoryCases) {
           assert.match(String(error?.content), /was not found on this machine/);
         } else {
           assert.equal(runs.length, 1);
+          if (directoryCase.options) assert.equal(runs[0].options.cwd, projectPath ?? undefined);
           assert.equal(error, undefined);
         }
       } finally {
@@ -389,5 +390,33 @@ test('a session whose project folder exists still runs in it', async () => {
     assert.equal(runs.length, 1);
     assert.equal(runs[0].options.cwd, projectPath);
     assert.equal(error, undefined);
+  });
+});
+
+test('a manual worker turn with a nonzero engine exit cannot settle successfully', async () => {
+  await withSession({ pickProjectPath: async (dir) => dir }, async () => {
+    const socket = createFakeSocket();
+    let workerOptions: Record<string, unknown> = {};
+    let settled!: (value: boolean) => void;
+    const success = new Promise<boolean>((resolve) => { settled = resolve; });
+    setExecutionSessionHook(async () => ({ cwd: '/worker/subdir', permissionMode: 'default', settle: async (result) => settled(result.success) }));
+    try {
+      handleChatConnection(socket as never, { user: { id: 1 } } as never, { runtime: {
+        hasRuntime: () => true, hasBackgroundWork: () => false,
+        run: async (_provider: string, _command: string, _options: unknown, writer: { send(data: unknown): void }) => {
+          workerOptions = _options as Record<string, unknown>;
+          writer.send({ kind: 'complete', provider: 'zcode', exitCode: 1 });
+        },
+      } as never });
+      socket.emit('message', JSON.stringify({ type: 'chat.send', sessionId: SESSION_ID, content: 'fix', options: { toolsSettings: { skipPermissions: true } } }));
+      await waitForComplete(socket);
+      assert.equal(await success, false);
+      assert.equal(workerOptions.cwd, '/worker/subdir');
+      assert.equal(workerOptions.strictResume, true);
+      assert.equal(workerOptions.skipPermissions, false);
+      assert.equal(workerOptions.toolsSettings, undefined);
+    } finally {
+      setExecutionSessionHook(null);
+    }
   });
 });

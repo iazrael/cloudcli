@@ -6,6 +6,7 @@ import { StandaloneShell } from '@/modules/standalone-shell';
 import { GitPanel } from '@/modules/git-panel';
 import { PluginTabContent } from '@/modules/plugins';
 import { BrowserUsePanel, useBrowserUseEnabled } from '@/modules/browser-use';
+import { ExecutionsPanel, useExecutionEnabled } from '@/modules/executions';
 import { ScheduledJobsPanel, useScheduledJobsEnabled } from '@/modules/scheduled-jobs';
 import { usePaletteOpsRegister } from '@/modules/command-palette';
 import type { AppTab, DirectoryRevealRequest, Project, ProjectSession, SessionEstablishedContext, SessionNavigationOptions, SettingsMainTab } from '@/shared/types';
@@ -80,6 +81,7 @@ function WorkspaceMain({
   const { markSessionProcessing, markSessionIdle } = useSessionProtectionActions();
 
   const browserUseEnabled = useBrowserUseEnabled();
+  const executionEnabled = useExecutionEnabled();
   const scheduledJobsEnabled = useScheduledJobsEnabled();
   const { showTerminalTab } = useUiPreferences();
 
@@ -128,6 +130,10 @@ function WorkspaceMain({
   }, [shouldShowShellTab, activeTab, setActiveTab]);
 
   useEffect(() => {
+    if (!executionEnabled && activeTab === 'executions') setActiveTab('chat');
+  }, [executionEnabled, activeTab, setActiveTab]);
+
+  useEffect(() => {
     if (!scheduledJobsEnabled && activeTab === 'scheduled') {
       setActiveTab('chat');
     }
@@ -173,6 +179,7 @@ function WorkspaceMain({
         selectedProject={selectedProject}
         selectedSession={selectedSession}
         shouldShowBrowserTab={shouldShowBrowserTab}
+        shouldShowExecutionTab={executionEnabled}
         shouldShowScheduledTab={scheduledJobsEnabled}
         shouldShowShellTab={shouldShowShellTab}
         isMobile={isMobile}
@@ -253,6 +260,16 @@ function WorkspaceMain({
               <ScheduledJobsPanel
                 projectPath={selectedProject.fullPath}
                 onNavigateToSession={onNavigateToSession}
+              />
+            </div>
+          )}
+
+          {executionEnabled && activeTab === 'executions' && (
+            <div className="h-full overflow-hidden">
+              <ExecutionsPanel
+                key={selectedProject.fullPath}
+                projectPath={selectedProject.fullPath}
+                onSelectSession={(targetSessionId) => onNavigateToSession(targetSessionId)}
               />
             </div>
           )}

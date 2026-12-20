@@ -1,4 +1,4 @@
-import { MessageSquare, Terminal, Folder, GitBranch, Clock, MonitorPlay, type LucideIcon } from 'lucide-react';
+import { MessageSquare, Terminal, Folder, GitBranch, Clock, MonitorPlay, Workflow, type LucideIcon } from 'lucide-react';
 import { Fragment } from 'react';
 import type { Dispatch, KeyboardEvent, SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -14,6 +14,7 @@ type WorkspaceTabsProps = {
   shouldShowBrowserTab: boolean;
   /** The Scheduled tab only exists while the feature is enabled in settings. */
   shouldShowScheduledTab: boolean;
+  shouldShowExecutionTab?: boolean;
   /** Defaults to true so callers that predate the terminal-tab preference keep the tab. */
   shouldShowShellTab?: boolean;
 };
@@ -62,12 +63,20 @@ const SCHEDULED_TAB: BuiltInTab = {
   icon: Clock,
 };
 
+const EXECUTIONS_TAB: BuiltInTab = {
+  kind: 'builtin',
+  id: 'executions',
+  labelKey: 'tabs.executions',
+  icon: Workflow,
+};
+
 /** Rendered by WorkspaceHeader to show the built-in workspace tabs plus any enabled plugin tabs. */
 export default function WorkspaceTabs({
   activeTab,
   setActiveTab,
   shouldShowBrowserTab,
   shouldShowScheduledTab,
+  shouldShowExecutionTab,
   shouldShowShellTab = true,
 }: WorkspaceTabsProps) {
   const { t, i18n } = useTranslation(['common', 'settings']);
@@ -78,6 +87,7 @@ export default function WorkspaceTabs({
     ...(shouldShowShellTab ? [SHELL_TAB] : []),
     ...(shouldShowBrowserTab ? [BROWSER_TAB] : []),
     ...(shouldShowScheduledTab ? [SCHEDULED_TAB] : []),
+    ...(shouldShowExecutionTab ? [EXECUTIONS_TAB] : []),
   ];
 
   const pluginTabs: PluginTab[] = plugins

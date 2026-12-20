@@ -154,6 +154,10 @@ test('resume rides session/load and a failure preserves the original mapping', a
     const next = await ok.acquire('app-resume', { cwd: stubDir, resumeProviderSessionId: 'conv-42' });
     assert.equal(next, resumed);
     assert.equal(next.continuity, 'reused');
+    ok.release('app-resume', next);
+    const rotated = await ok.acquire('app-resume', { cwd: stubDir, resumeProviderSessionId: 'conv-42', coordinatorGeneration: 2 });
+    assert.notEqual(rotated, next);
+    assert.equal(rotated.sessionId, 'conv-42');
   } finally {
     await ok.destroyAll();
   }

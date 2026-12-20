@@ -17,6 +17,7 @@ import {
     providerRuntimeService,
     sessionsAutoArchiveService,
     sessionsStorageCleanupService,
+    setCoordinatorMcpResolver,
     setSessionWorktreeHomeResolver,
     closeClaudeResidentSessions,
     closeCodexResidentSessions,
@@ -25,7 +26,12 @@ import {
     closeAntigravityAcpSessions,
     shutdownZCodeRuntime,
 } from '@/modules/providers/index.js';
-import { chatRunRegistry, createWebSocketServer } from '@/modules/websocket/index.js';
+import {
+    broadcastExecutionTasksChanged,
+    chatRunRegistry,
+    createWebSocketServer,
+    setExecutionSessionHook,
+} from '@/modules/websocket/index.js';
 
 import { getConnectableHost } from '../shared/networkHosts.js';
 
@@ -42,7 +48,12 @@ import {
 import { commandsRoutes } from './modules/commands/index.js';
 import { settingsRoutes } from './modules/settings/index.js';
 import { createAppBrandingService, createSystemModule, keepAwakeService } from './modules/system/index.js';
-import { createExecutionModule } from './modules/execution/index.js';
+import {
+    createExecutionModule,
+    getExecutionSettings,
+    permissionModeSchema,
+    issueCoordinatorToken,
+} from './modules/execution/index.js';
 import { createAgentModule } from './modules/agent/index.js';
 import projectModuleRoutes from './modules/projects/projects.routes.js';
 import notificationRoutes from './modules/notifications/notifications.routes.js';
@@ -78,7 +89,7 @@ import {
     browserUseRoutes,
     browserUseService,
 } from './modules/browser-use/index.js';
-import { initializeDatabase, sessionsDb } from './modules/database/index.js';
+import { executionsDb, initializeDatabase, sessionsDb } from './modules/database/index.js';
 import { configureWebPush } from './modules/notifications/index.js';
 import {
     createTaskBridgeCredential,
@@ -97,6 +108,38 @@ import {
 // itself lives in the Worktrees module and is injected here because a static
 // import from the placement module would close a module-initialization cycle.
 setSessionWorktreeHomeResolver(resolveWorktreeHome);
+
+// Inject ephemeral, model-invisible per-session execution MCP credentials into
+// coordinator-capable runtimes. Worker sessions never receive this injection.
+setCoordinatorMcpResolver(({ sessionId, userId, projectPath }) => {
+    if (!sessionId || !projectPath) return null;
+    const settings = getExecutionSettings();
+    const owner = sessionsDb.getSessionById(sessionId);
+    if (!settings.enabled || !owner || owner.isArchived || !owner.project_path
+        || !permissionModeSchema.safeParse(owner.permission_mode ?? 'default').success) {
+        return null;
+    }
+    if (executionsDb.getTaskByWorkerSessionId(sessionId)) {
+        return null;
+    }
+    const parsedUserId = userId !== null && userId !== undefined && Number.isFinite(Number(userId))
+        ? Number(userId)
+        : null;
+    const issued = issueCoordinatorToken({
+        userId: parsedUserId,
+        coordinatorSessionId: sessionId,
+        projectPath: owner.project_path,
+        depth: 0,
+    });
+    if (!issued) return null;
+    const port = process.env.SERVER_PORT || process.env.PORT || '3001';
+    return {
+        name: 'cloudcli-execution',
+        url: `http://127.0.0.1:${port}/mcp/execution`,
+        bearerToken: issued.token,
+        generation: issued.generation,
+    };
+});
 
 const __dirname = getModuleDirectory(import.meta.url);
 // The server source runs from /server, while the compiled output runs from /dist-server/server.
@@ -274,8 +317,14 @@ app.get('/health', (req, res) => {
 // authentication.
 app.use('/api/tasks', parsePublicBody, taskBridgeRouter);
 
-// 本机执行使用显式配置的专用令牌，单独校验鉴权。
-app.use('/mcp/execution', parsePublicBody, createExecutionModule().router);
+// 本机执行使用显式配置的专用令牌或内存态会话令牌，单独校验鉴权。
+const executionModule = createExecutionModule({
+    onTasksChanged: (coordinatorSessionId, taskId) => {
+        broadcastExecutionTasksChanged(coordinatorSessionId, taskId);
+    },
+});
+setExecutionSessionHook((sessionId, prompt) => executionModule.beforeInteractiveSend(sessionId, prompt));
+app.use('/mcp/execution', parsePublicBody, executionModule.router);
 
 // 图片票据只授权单个资源；签发入口仍受 API key 和登录检查保护。
 app.use('/api/media', parsePublicBody, mediaRoutes.signed);
@@ -307,6 +356,10 @@ app.use('/api/worktrees', authenticateToken, parseAuthenticatedBody, worktreesRo
 
 // Commands API Routes (protected)
 app.use('/api/commands', authenticateToken, parseAuthenticatedBody, commandsRoutes);
+
+// Unified execution orchestration REST API & settings (protected)
+app.use('/api/executions', authenticateToken, parseAuthenticatedBody, executionModule.restRouter);
+app.use('/api/settings/execution', authenticateToken, parseAuthenticatedBody, executionModule.settingsRouter);
 
 // Settings API Routes (protected)
 app.use('/api/settings', authenticateToken, parseAuthenticatedBody, settingsRoutes);
@@ -563,6 +616,9 @@ async function startServer() {
 
             activeContinuationWorker = continuationWorker;
 
+            // Migrate legacy execution records, run restart crash recovery, and start callback outbox dispatcher.
+            executionModule.start();
+
             // Reconcile the scheduled-tasks MCP bridge when the feature is on,
             // so engines installed after the toggle still get it.
             await scheduledJobsSettingsService.syncAgentMcpIfNeeded().catch((err) => {
@@ -575,6 +631,9 @@ async function startServer() {
         const shutdownRuntimeServices = async () => {
             keepAwakeService.shutdown();
             activeContinuationWorker?.stop();
+            await executionModule.stop().catch((err) => {
+                console.error('[Execution] Error stopping execution module during shutdown:', getErrorMessage(err));
+            });
             sessionsAutoArchiveService.stopScheduler();
             sessionsStorageCleanupService.stopScheduler();
             try {

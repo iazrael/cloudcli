@@ -139,7 +139,7 @@ export async function mergeWorktree(
           projectPath: repositoryRoot,
           worktreePath: entry.path,
           force: false,
-          deleteBranch: true,
+          deleteBranch: input.deleteBranch ?? true,
         },
       );
     } catch (error) {
