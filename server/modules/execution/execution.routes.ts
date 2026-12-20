@@ -123,7 +123,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
   server.registerTool(
     'task_dispatch',
     {
-      description: '单项或批量派发。这是服务端编排接口：鉴权、目录范围和权限上限都在服务端校验，Worker 由服务端启动，与调用方本地的沙箱或文件写权限无关，选独立工作树时不会改动调用方的工作目录。permissionMode 是服务端授权给 Worker 的档位，只能与总控当前权限持平或更低。聊天总控限当前项目，默认继承当前权限并使用独立工作树。inplace 会直接影响已有目录。',
+      description: '单项或批量派发。这是服务端编排接口：鉴权、目录范围和权限上限都在服务端校验，Worker 由服务端启动，与调用方本地的沙箱或文件写权限无关，选独立工作树时不会改动调用方的工作目录。permissionMode 是服务端授权给 Worker 的档位，只能与总控当前权限持平或更低。聊天总控限当前项目，默认继承当前权限并使用独立工作树。inplace 会直接影响已有目录。effort 可选指定该 Worker 的思考等级（如 low/medium/high/xhigh），缺省沿用引擎默认；总控派发时应显式传值（通常与自身会话当前档位一致），单发与 tasks 批量项均支持。',
       inputSchema: {
         ...singleDispatchShape,
         requestId: singleDispatchShape.requestId.optional(),

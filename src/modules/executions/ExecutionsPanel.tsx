@@ -4,6 +4,7 @@ import { GitBranch, GitMerge, X, RefreshCw, Square, Trash2 } from 'lucide-react'
 
 import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
 import { api } from '@/shared/api';
+import { DEPTH_TIER_DEFAULTS } from '@/shared/constants';
 import type { ExecutionTaskView, Project } from '@/shared/types';
 
 type ExecutionsPanelProps = {
@@ -305,7 +306,9 @@ export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: T
                   )}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase">{task.provider} · {task.model}</span>
+                      <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase" title={task.model}>
+                        {task.provider} · {task.model}{task.effort ? ` · ${DEPTH_TIER_DEFAULTS[task.effort] ?? task.effort}` : ''}
+                      </span>
                       <span className="font-medium">{t(`execution.${task.state}`)}</span>
                       <span className="text-muted-foreground">
                         {task.stopConfirmed ? t('execution.confirmed') : t('execution.unconfirmed')}

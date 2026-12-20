@@ -24,6 +24,17 @@ vi.mock('@/shared/api', () => ({
   } },
 }));
 
+it('renders the effort short label in the provider · model chip when dispatched with effort', async () => {
+  vi.spyOn(api.executions, 'list').mockResolvedValueOnce(Response.json({ tasks: [
+    { taskId: 'eff', state: 'running', provider: 'zcode', model: 'GLM-5.3-Flash', effort: 'medium', promptPreview: 'with effort' },
+    { taskId: 'plain', state: 'running', provider: 'zcode', model: 'GLM-5.3-Flash', promptPreview: 'no effort' },
+  ] }));
+  render(<ExecutionsPanel projectPath="/repo" />);
+  expect(await screen.findByText('zcode · GLM-5.3-Flash · Med')).toBeTruthy();
+  // Dispatched without effort: the chip stays provider · model only.
+  expect(screen.getByText('zcode · GLM-5.3-Flash')).toBeTruthy();
+});
+
 it('renders records only, without the manual dispatch form, and continues confirmed workers', async () => {
   render(<ExecutionsPanel projectPath="/repo" />);
   const button = await screen.findByRole('button', { name: 'execution.continue' });
