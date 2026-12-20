@@ -7,7 +7,9 @@ import { api } from '@/shared/api';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/shared/api', () => ({
-  api: { providers: {
+  api: { projects: async () => Response.json({ data: [
+    { projectId: 'p1', displayName: 'Repo A', fullPath: '/a', path: '/a' },
+  ] }), providers: {
     models: vi.fn(async () => Response.json({ success: true, data: { models: { OPTIONS: [
       { value: 'standard', effort: { values: [{ value: 'low' }] } },
       { value: 'deep', effort: { values: [{ value: 'high' }] } },
@@ -96,11 +98,15 @@ it('shows disabled history and filters approvals across projects without offerin
   fireEvent.change(screen.getByLabelText('execution.allStates'), { target: { value: 'waiting_approval' } });
   expect(screen.queryByText('other task')).toBeNull();
   expect(screen.getByText('merge me')).toBeTruthy();
+  // Labels use the sidebar's project display names: /a is registered, /b
+  // falls back to its basename.
+  expect(await screen.findByRole('option', { name: 'Repo A' })).toBeTruthy();
+  expect(screen.getByRole('option', { name: 'b' })).toBeTruthy();
   fireEvent.change(screen.getByLabelText('execution.allProjects'), { target: { value: '/b' } });
   expect(screen.getByText('execution.noMatches')).toBeTruthy();
   vi.spyOn(api.executions, 'list').mockResolvedValueOnce(Response.json({ tasks: [] }));
   fireEvent.click(screen.getByText('execution.refresh'));
-  await waitFor(() => expect(screen.queryByRole('option', { name: '/a' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('option', { name: 'Repo A' })).toBeNull());
   expect((screen.getByLabelText('execution.allProjects') as HTMLSelectElement).value).toBe('/b');
 });
 

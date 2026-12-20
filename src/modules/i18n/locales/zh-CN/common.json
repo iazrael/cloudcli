@@ -59,7 +59,8 @@
     "forceCheck": "强制清理会丢弃工作树中未提交的文件，继续吗？",
     "verify": "核实停止",
     "stopCheck": "已检查引擎和初始化进程组，确认没有进程仍在使用工作树？",
-    "paused": "编排已关闭，自动回投暂停。"
+    "paused": "编排已关闭，自动回投暂停。",
+    "temporaryProject": "临时任务"
   },
   "downloads": {
     "title": "下载",

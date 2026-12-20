@@ -59,7 +59,8 @@
     "forceCheck": "Discard uncommitted worktree files?",
     "verify": "Verify stop",
     "stopCheck": "Have you verified that the engine and setup process group have stopped using the worktree?",
-    "paused": "Orchestration is off. Automatic callbacks are paused."
+    "paused": "Orchestration is off. Automatic callbacks are paused.",
+    "temporaryProject": "Temporary task"
   },
   "downloads": {
     "title": "Downloads",

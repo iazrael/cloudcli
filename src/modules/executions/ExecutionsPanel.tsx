@@ -6,7 +6,7 @@ import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks'
 import ComposerModelMenu from '@/shared/ui/ComposerModelMenu';
 import { DEFAULT_EFFORT_VALUE } from '@/shared/constants';
 import { api } from '@/shared/api';
-import type { ExecutionTaskView, ExecutionProviderCapability, ProviderModelOption } from '@/shared/types';
+import type { ExecutionTaskView, ExecutionProviderCapability, Project, ProviderModelOption } from '@/shared/types';
 
 type ExecutionsPanelProps = {
   projectPath?: string | null;
@@ -17,6 +17,31 @@ type ExecutionsPanelProps = {
 export function ExecutionsPanel(props: ExecutionsPanelProps) {
   const feed = useExecutionTasks({ projectPath: props.projectPath, enabled: Boolean(props.projectPath) });
   return <ExecutionTaskPanel {...props} feed={feed} />;
+}
+
+/**
+ * Labels a task's project path the way the sidebar names projects: the
+ * registered display name, a `.worktrees/` path folded onto its repository's
+ * name, or the bare basename. System temp paths (execution probes) read as
+ * temporary tasks instead of `/private/var/...` noise.
+ */
+function formatProjectLabel(
+  projectPath: string,
+  projectNames: Record<string, string>,
+  t: (key: string) => string,
+): string {
+  const direct = projectNames[projectPath];
+  if (direct) return direct;
+  const marker = '/.worktrees/';
+  const worktreeIndex = projectPath.indexOf(marker);
+  if (worktreeIndex > 0) {
+    const repoName = projectNames[projectPath.slice(0, worktreeIndex)];
+    if (repoName) return `${repoName} · ${projectPath.slice(worktreeIndex + marker.length)}`;
+  }
+  const basename = projectPath.split('/').filter(Boolean).pop() ?? projectPath;
+  return /^\/(private\/)?var\/folders\/.+\/T\//.test(projectPath)
+    ? t('execution.temporaryProject')
+    : basename;
 }
 
 type TaskPanelProps = ExecutionsPanelProps & {
@@ -32,10 +57,31 @@ export function ExecutionTaskPanel({ projectPath, onSelectSession, feed, paused,
   const { tasks, needsReviewCallbacks, isLoading, refresh } = feed;
   // Global filters apply to the same snapshot as the sidebar badge.
   const [filters, setFilters] = useState({ projectPath: '', provider: '', state: '' });
+  // The cross-project hub labels tasks and filter options with the sidebar's
+  // project display names; raw absolute paths are unreadable on a phone.
+  const [projectNames, setProjectNames] = useState<Record<string, string>>({});
   const visibleTasks = tasks.filter(task =>
     (!filters.projectPath || filters.projectPath === task.projectPath)
     && (!filters.provider || filters.provider === task.provider)
     && (!filters.state || filters.state === (task.approval ? 'waiting_approval' : task.state)));
+  useEffect(() => {
+    if (!managementOnly) return;
+    let current = true;
+    void api.projects().then(async (response) => {
+      if (!response.ok) return;
+      const body = await response.json() as { data?: Project[] };
+      if (!current || !Array.isArray(body.data)) return;
+      const names: Record<string, string> = {};
+      for (const project of body.data) {
+        const key = project.fullPath || project.path;
+        if (key) names[key] = project.displayName;
+      }
+      setProjectNames(names);
+    }).catch((error) => {
+      console.warn('[Execution] Could not load project display names', error);
+    });
+    return () => { current = false; };
+  }, [managementOnly]);
   // The selected engine determines the model catalog for this draft.
   const [provider, setProvider] = useState('');
   // Only installed engines supporting worker turns may receive a task.
@@ -209,10 +255,14 @@ export function ExecutionTaskPanel({ projectPath, onSelectSession, feed, paused,
                   onChange={event => setFilters({ ...filters, [key]: event.target.value })}>
                   <option value="">{t(`execution.${label}`)}</option>
                   {filters[key] && !(options as readonly string[]).includes(filters[key]) && (
-                    <option value={filters[key]}>{filters[key]}</option>
+                    <option value={filters[key]}>
+                      {key === 'projectPath' ? formatProjectLabel(filters[key], projectNames, t) : filters[key]}
+                    </option>
                   )}
                   {options.map(value => <option key={value} value={value}>
-                    {key === 'state' ? t(`execution.${value}`) : value}
+                    {key === 'state' ? t(`execution.${value}`)
+                      : key === 'projectPath' ? formatProjectLabel(value, projectNames, t)
+                        : value}
                   </option>)}
                 </select>
               ))}
@@ -325,7 +375,7 @@ export function ExecutionTaskPanel({ projectPath, onSelectSession, feed, paused,
               return (
                 <div key={task.taskId} className="rounded-xl border border-border bg-card p-3 text-xs">
                   <p className="mb-2 truncate text-sm font-medium" title={task.promptPreview}>{task.promptPreview}</p>
-                  {managementOnly && <p className="mb-2 break-all">{task.projectPath}</p>}
+                  {managementOnly && <p className="mb-2 break-all" title={task.projectPath}>{formatProjectLabel(task.projectPath, projectNames, t)}</p>}
                   {task.approval && (
                     <div className="mb-2 rounded-lg bg-amber-500/10 p-3">
                       <strong>{t('execution.waiting_approval')} · {task.approval.action}</strong>
