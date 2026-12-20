@@ -271,3 +271,40 @@ test('record cleanup removes only disposable tasks and refuses live worktrees, u
     teardownTestEnv(env.root, env.repoDir);
   }
 });
+
+test('a worktree directory that vanished from disk no longer blocks record removal', async () => {
+  const env = setupTestEnv();
+  const ui: ExecutionCaller = { callerType: 'ui', principalKey: `ui:${env.userId}`, userId: env.userId };
+  try {
+    const kernel = createKernel(env.execDir, env.repoDir, env.userId);
+    const staleId = await dispatchSucceededTask(kernel, ui, env.repoDir, 'rec-stale');
+    const row = executionsDb.getTaskById(staleId)!;
+    const worktreePath = row.worktree_path!;
+    assert.ok(worktreePath, 'worktree task must record its path');
+    assert.equal(existsSync(worktreePath), true);
+    const runDir = path.join(env.execDir, row.current_run_id!);
+    writeFileSync(path.join(runDir, 'events.jsonl'), '{}\n', 'utf8');
+
+    // Still on disk: refused exactly as before.
+    await assert.rejects(
+      async () => kernel.deleteTaskRecord({ taskId: staleId }, ui),
+      (error: { code?: string }) => error.code === 'TASK_RECORD_NOT_DISPOSABLE',
+    );
+
+    // Removed out of band (manual `git worktree remove`) without updating the
+    // row: the gate re-checks the disk and lets the record go.
+    rmSync(worktreePath, { recursive: true, force: true });
+    assert.equal((await kernel.deleteTaskRecord({ taskId: staleId }, ui)).removed, true);
+    assert.equal(executionsDb.getTaskById(staleId), null);
+
+    // The bulk sweep reports gate-kept rows as `skipped` so the panel can
+    // explain a zero-removal sweep.
+    await dispatchSucceededTask(kernel, ui, env.repoDir, 'rec-blocked');
+    const bulk = await kernel.deleteTerminalTaskRecords(ui);
+    assert.equal(bulk.removed, 0);
+    assert.equal(bulk.failed, 0);
+    assert.equal(bulk.skipped, 1);
+  } finally {
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});

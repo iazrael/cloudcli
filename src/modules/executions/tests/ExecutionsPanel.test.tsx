@@ -112,8 +112,6 @@ it('offers record removal only for finished, stop-confirmed tasks and wires the 
   const original = HTMLDialogElement.prototype.showModal;
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   onTestFinished(() => { HTMLDialogElement.prototype.showModal = original; });
-  const confirmMock = vi.fn(() => true);
-  vi.stubGlobal('confirm', confirmMock);
   const snapshot = () => Promise.resolve(Response.json({ tasks: [
     { taskId: 'dead', state: 'succeeded', stopConfirmed: true, worktreeCleanedAt: '2026-12-20T00:00:00Z', projectPath: '/a', provider: 'codex', promptPreview: 'old work' },
     { taskId: 'live', state: 'succeeded', stopConfirmed: true, worktreePath: '/repo/.worktrees/x', workspaceMode: 'worktree', projectPath: '/b', provider: 'codex', promptPreview: 'not yet merged' },
@@ -128,13 +126,27 @@ it('offers record removal only for finished, stop-confirmed tasks and wires the 
   expect(screen.getByText('not yet merged')).toBeTruthy();
   expect(screen.getAllByRole('button', { name: 'execution.removeRecord' }).length).toBe(1);
   fireEvent.click(screen.getByRole('button', { name: 'execution.removeRecord' }));
+  // The in-app confirm dialog gates the request until confirmed.
+  fireEvent.click(await screen.findByRole('button', { name: 'buttons.confirm' }));
   await waitFor(() => expect(api.executions.deleteRecord).toHaveBeenCalledWith('dead'));
-  expect(confirmMock).toHaveBeenCalled();
 
   // Bulk sweep confirms, calls the endpoint, and reports the removed count.
   fireEvent.click(screen.getByRole('button', { name: 'execution.cleanupRecords' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'buttons.confirm' }));
   await waitFor(() => expect(api.executions.cleanupRecords).toHaveBeenCalled());
   expect(await screen.findByText('execution.recordsCleared')).toBeTruthy();
+});
+
+it('explains a zero-removal sweep blocked by the eligibility gate', async ({ onTestFinished }) => {
+  // jsdom does not implement the native top layer.
+  const original = HTMLDialogElement.prototype.showModal;
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  onTestFinished(() => { HTMLDialogElement.prototype.showModal = original; });
+  vi.spyOn(api.executions, 'cleanupRecords').mockResolvedValueOnce(Response.json({ removed: 0, failed: 0, skipped: 2 }));
+  render(<ExecutionsPanel projectPath="/repo" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'execution.cleanupRecords' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'buttons.confirm' }));
+  expect(await screen.findByText('execution.recordsBlocked')).toBeTruthy();
 });
 
 it('keeps a retry entry when orchestration is off and the list fails', async () => {

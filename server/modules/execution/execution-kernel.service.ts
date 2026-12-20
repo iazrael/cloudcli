@@ -1783,13 +1783,19 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
 
   /**
    * A terminal, stop-confirmed task whose worktree no longer holds possibly
-   * unmerged work: the tree is already cleaned, was never created, or the run
-   * was in place. Only such records may leave the bookkeeping.
+   * unmerged work: the tree is already cleaned, was never created, the run was
+   * in place, or the recorded directory has vanished from disk (removed out of
+   * band, e.g. a manual `git worktree remove` that never updated the row —
+   * without this clause such records could never be swept). Only such records
+   * may leave the bookkeeping.
    */
-  const isTaskRecordDisposable = (task: ExecutionTaskRow): boolean =>
-    isExecutionTerminalState(task.state)
-    && task.stop_confirmed === 1
-    && (task.workspace_mode === 'inplace' || !task.worktree_path || task.worktree_created === 0 || Boolean(task.worktree_cleaned_at));
+  const isTaskRecordDisposable = (task: ExecutionTaskRow): boolean => {
+    if (!isExecutionTerminalState(task.state) || task.stop_confirmed !== 1) return false;
+    if (task.workspace_mode === 'inplace' || !task.worktree_path || task.worktree_created === 0 || Boolean(task.worktree_cleaned_at)) {
+      return true;
+    }
+    return !existsSync(task.worktree_path);
+  };
 
   /** Undecided outbox rows make a record non-removable: deleting them would orphan the delivery. */
   const assertNoActiveCallbacks = (taskId: string): void => {
@@ -1841,7 +1847,9 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
    * Removes every record of the caller that passes the same eligibility gate;
    * used by the panel's bulk button. A row whose run directories fail to
    * remove is skipped (and counted) instead of failing the whole sweep, so one
-   * bad `events_path` cannot wedge the cleanup forever.
+   * bad `events_path` cannot wedge the cleanup forever. `skipped` counts the
+   * rows the gate kept (live worktree or undecided callback) so the panel can
+   * explain a zero-removal sweep instead of just reporting "0 removed".
    */
   const deleteTerminalTaskRecords = async (caller: ExecutionCaller) => {
     initialize();
@@ -1853,9 +1861,12 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     });
     let removed = 0;
     let failed = 0;
+    let skipped = 0;
     for (const task of rows) {
-      if (!isTaskRecordDisposable(task)) continue;
-      if (executionsDb.listActiveCallbacksByTaskId(task.task_id).length > 0) continue;
+      if (!isTaskRecordDisposable(task) || executionsDb.listActiveCallbacksByTaskId(task.task_id).length > 0) {
+        skipped += 1;
+        continue;
+      }
       try {
         await removeSingleTaskRecord(task.task_id);
         removed += 1;
@@ -1864,7 +1875,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         failed += 1;
       }
     }
-    return { removed, failed };
+    return { removed, failed, skipped };
   };
 
   const listCallbacks = (filters: { status?: ExecutionCallbackRow['status']; coordinatorSessionId?: string; userId?: number; limit?: number }) => {

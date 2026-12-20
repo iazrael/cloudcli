@@ -5,6 +5,7 @@ import { GitBranch, GitMerge, X, RefreshCw, Square, Trash2 } from 'lucide-react'
 import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
 import { api } from '@/shared/api';
 import { DEPTH_TIER_DEFAULTS } from '@/shared/constants';
+import { useConfirmDialog } from '@/shared/ui';
 import type { ExecutionTaskView, Project } from '@/shared/types';
 
 type ExecutionsPanelProps = {
@@ -54,6 +55,9 @@ export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: T
   const { t } = useTranslation('common');
   const managementOnly = Boolean(onClose);
   const { tasks, needsReviewCallbacks, isLoading, refresh } = feed;
+  // In-app replacement for window.confirm: every destructive action in this
+  // panel awaits `confirm(...)` and renders the returned `dialog` element.
+  const { confirm, dialog } = useConfirmDialog();
   // Global filters apply to the same snapshot as the sidebar badge.
   const [filters, setFilters] = useState({ projectPath: '', provider: '', state: '' });
   // The cross-project hub labels tasks and filter options with the sidebar's
@@ -94,11 +98,11 @@ export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: T
 
   const runTaskAction = async (task: ExecutionTaskView, action: 'cancel' | 'merge' | 'cleanup' | 'force' | 'confirm' | 'approve' | 'reject' | 'removeRecord') => {
     const deleteBranch = Boolean(deletions[task.taskId]);
-    if (action === 'confirm' && !window.confirm(t('execution.stopCheck'))) return;
-    if (action === 'removeRecord' && !window.confirm(t('execution.removeRecordCheck'))) return;
-    if (action === 'force' && !window.confirm(t('execution.forceCheck'))) return;
+    if (action === 'confirm' && !(await confirm({ title: t('execution.stopCheck'), danger: true }))) return;
+    if (action === 'removeRecord' && !(await confirm({ title: t('execution.removeRecordCheck'), danger: true }))) return;
+    if (action === 'force' && !(await confirm({ title: t('execution.forceCheck'), danger: true }))) return;
     if (['merge', 'cleanup', 'force'].includes(action) && deleteBranch &&
-        !window.confirm(t('execution.deleteCheck', { branch: task.worktreeBranch }))) return;
+        !(await confirm({ title: t('execution.deleteCheck', { branch: task.worktreeBranch }), danger: true }))) return;
     const approvalId = action === 'approve' || action === 'reject' ? task.approval?.id : undefined;
     if (approvalId) setBusyApprovals(ids => [...ids, approvalId]);
     else setBusyTaskId(task.taskId);
@@ -146,19 +150,28 @@ export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: T
   };
 
   const handleCleanupRecords = async () => {
-    if (!window.confirm(t('execution.cleanupRecordsCheck'))) return;
+    if (!(await confirm({ title: t('execution.cleanupRecordsCheck'), danger: true }))) return;
     setBusyRecordSweep(true);
     setFeedback(null);
     try {
       const response = await api.executions.cleanupRecords();
-      const payload = await response.json() as { removed?: number; failed?: number; error?: string };
+      const payload = await response.json() as { removed?: number; failed?: number; skipped?: number; error?: string };
       if (!response.ok) {
         setFeedback(payload.error ?? t('execution.actionFailed'));
         return;
       }
-      setFeedback(payload.failed
-        ? t('execution.recordsClearedPartial', { count: payload.removed ?? 0, failed: payload.failed })
-        : t('execution.recordsCleared', { count: payload.removed ?? 0 }));
+      const removed = payload.removed ?? 0;
+      const failed = payload.failed ?? 0;
+      const skipped = payload.skipped ?? 0;
+      if (failed > 0) {
+        setFeedback(t('execution.recordsClearedPartial', { count: removed, failed }));
+      } else if (removed === 0 && skipped > 0) {
+        setFeedback(t('execution.recordsBlocked', { count: skipped }));
+      } else if (skipped > 0) {
+        setFeedback(t('execution.recordsClearedSkipped', { count: removed, skipped }));
+      } else {
+        setFeedback(t('execution.recordsCleared', { count: removed }));
+      }
       void refresh();
     } catch (error) {
       console.warn('[Execution] Record cleanup failed', error);
@@ -170,6 +183,7 @@ export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: T
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-background text-foreground">
+      {dialog}
       {managementOnly && (
         <div className="border-b border-border px-4 py-3">
           <div className="flex items-center justify-between gap-3">
