@@ -51,7 +51,7 @@ composer 的定时卡片同样不走 Context，也不是实时状态：`useSched
 
 - **能力/目录的唯一来源是后端**：`useProviderCapabilities`（`GET /api/providers/capabilities`）+ `useChatProviderState`（`GET /api/providers/<p>/models` 拉统一模型目录，合成 `providerModelCatalog`）。
 - **回退镜像**：`src/shared/providerCatalogFallback.ts` 只用于首屏与请求失败兜底，由 parity 测试钉住与后端一致；**其 key 顺序是全应用引擎规范顺序**（一处改动不要在别处另排顺序）。
-- 本地选择持久化为 `<provider>-model` / `<provider>-effort`（`useChatProviderState` 直接读写 localStorage，设备本地，不经 preference store）。
+- 本地选择持久化为 `<provider>-model` / `<provider>-effort`（`useChatProviderState` 直接读写 localStorage，设备本地，不经 preference store）；共享选择器 `src/shared/ui/ComposerModelMenu.tsx` 完全按当前模型目录的 `effortOptions` 动态投影推理深度分段条与执行模式卡片，不按引擎名写分支，并按 `scopeKey + model` 隔离执行模式回退深度，配合 `useComposerMenuAnchor` 在桌面短上沿空间自动向下翻转及整层滚动兜底。
 - 引擎外观：`src/shared/providerDisplay.ts`（显示名）、`src/shared/ui/LLMProviderLogo.tsx`（Logo）。
 
 ### 会话标签只有一个字段

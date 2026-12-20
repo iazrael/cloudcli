@@ -374,7 +374,58 @@
     },
     "permissionHeading": "如何核准 {{provider}} 的操作？",
     "permissionCycleHint": "在輸入框中按 Tab 切換模式",
-    "permissionTriggerLabel": "{{mode}}：{{heading}}"
+    "permissionTriggerLabel": "{{mode}}：{{heading}}",
+    "reasoning": "推理強度",
+    "model": "模型",
+    "effortDefault": "預設",
+    "loadingModels": "正在載入模型…",
+    "loadModelsFailed": "載入模型失敗 — 點擊重試",
+    "modelMenu": "選擇模型與推理強度",
+    "showMoreModels": "更多模型 ({{count}})",
+    "hideMoreModels": "收起更多模型",
+    "closeModelMenu": "關閉模型選擇器",
+    "effortOverridden": "目前由執行模式接管，關閉後恢復原檔位",
+    "effortTier": {
+      "default": "預設",
+      "none": "關閉",
+      "minimal": "極簡",
+      "low": "Low",
+      "medium": "Med",
+      "high": "High",
+      "xhigh": "Xhigh",
+      "max": "Max"
+    },
+    "effortDesc": {
+      "default": "使用模型預設推理設定",
+      "none": "不進行額外推理，直接輸出結果",
+      "minimal": "極簡思考開銷，優先保證低延遲",
+      "low": "回應最快，適合簡單問答與微調",
+      "medium": "平衡速度與推理深度，適合日常開發任務",
+      "high": "更深入分析，適合跨檔案重構與排障",
+      "xhigh": "高強度推理，適合複雜架構與棘手問題",
+      "max": "最大思考預算，耗時與開銷顯著上升"
+    },
+    "modeTitle": {
+      "ultra": "Ultra",
+      "ultracode": "Ultracode",
+      "persistent": "Persistent",
+      "thinking": "Thinking"
+    },
+    "modeDesc": {
+      "ultra": "自動任務委派",
+      "ultracode": "高強度推理與動態工作流編排",
+      "persistent": "長時持續執行",
+      "thinking": "開啟顯式思考鏈"
+    },
+    "commands": {
+      "help": "顯示 Claude Code 的說明文件",
+      "models": "檢視目前提供者可用的模型",
+      "clear": "清空本次工作階段的上下文，保留歷史紀錄",
+      "cost": "顯示 token 使用情況",
+      "memory": "開啟 CLAUDE.md 記憶檔案進行編輯",
+      "config": "開啟設定與組態",
+      "status": "顯示系統狀態與版本資訊"
+    }
   },
   "sideQuestion": {
     "label": "旁路提問 · 不進入工作階段",

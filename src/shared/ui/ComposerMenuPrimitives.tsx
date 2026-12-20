@@ -14,11 +14,13 @@ export function ComposerMenuSurface({
   anchor,
   menuRef,
   ariaLabel,
+  className,
   children,
 }: {
   anchor: ComposerMenuAnchor;
   menuRef: Ref<HTMLDivElement>;
   ariaLabel: string;
+  className?: string;
   children: ReactNode;
 }) {
   return (
@@ -26,9 +28,13 @@ export function ComposerMenuSurface({
       ref={menuRef}
       role="menu"
       aria-label={ariaLabel}
-      className="fixed z-[100] min-w-48 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-xl"
+      className={cn(
+        'fixed z-[100] min-w-48 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-xl',
+        className,
+      )}
       style={{
         right: anchor.right,
+        top: anchor.top,
         bottom: anchor.bottom,
         maxHeight: anchor.maxHeight,
         maxWidth: anchor.maxWidth,

@@ -455,7 +455,44 @@
     "model": "模型",
     "effortDefault": "默认",
     "loadingModels": "正在加载模型…",
+    "loadModelsFailed": "加载模型失败 — 点击重试",
     "modelMenu": "选择模型和推理强度",
+    "showMoreModels": "更多模型 ({{count}})",
+    "hideMoreModels": "收起更多模型",
+    "closeModelMenu": "关闭模型选择器",
+    "effortOverridden": "当前由执行模式接管，关闭后恢复原档位",
+    "effortTier": {
+      "default": "默认",
+      "none": "关闭",
+      "minimal": "极简",
+      "low": "Low",
+      "medium": "Med",
+      "high": "High",
+      "xhigh": "Xhigh",
+      "max": "Max"
+    },
+    "effortDesc": {
+      "default": "使用模型默认推理配置",
+      "none": "不进行额外推理，直接输出结果",
+      "minimal": "极简思考开销，优先保证低延迟",
+      "low": "响应最快，适合简单问答与微调",
+      "medium": "平衡速度与推理深度，适合日常开发任务",
+      "high": "更深入分析，适合跨文件重构与排障",
+      "xhigh": "高强度推理，适合复杂架构与棘手问题",
+      "max": "最大思考预算，耗时与开销显著上升"
+    },
+    "modeTitle": {
+      "ultra": "Ultra",
+      "ultracode": "Ultracode",
+      "persistent": "Persistent",
+      "thinking": "Thinking"
+    },
+    "modeDesc": {
+      "ultra": "自动任务委派",
+      "ultracode": "高强度推理与动态工作流编排",
+      "persistent": "长时持续运行",
+      "thinking": "开启显式思考链"
+    },
     "commands": {
       "help": "显示 Claude Code 的帮助文档",
       "models": "查看当前服务商可用的模型",

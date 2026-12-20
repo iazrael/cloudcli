@@ -1009,6 +1009,7 @@ function ChatComposer({
             )}
 
             <ComposerModelMenu
+              scopeKey={`${provider}:${sessionId?.trim() || 'new'}`}
               effort={effort}
               effortOptions={availableEffortOptions}
               onSelectEffort={onSelectEffort}

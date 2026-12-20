@@ -76,8 +76,10 @@ it.each(['{', '{}'])('rejects an invalid merge response %s', async body => {
 });
 
 function chooseDeepModel() {
-  fireEvent.click(screen.getByLabelText('composer.modelMenu'));
-  fireEvent.click(screen.getByRole('menuitem'));
+  const trigger = screen.getByRole('button', { name: 'composer.modelMenu' });
+  if (trigger.getAttribute('aria-expanded') !== 'true') {
+    fireEvent.click(trigger);
+  }
   fireEvent.click(screen.getByText('deep'));
 }
 
@@ -145,12 +147,12 @@ it('offers record removal only for finished, stop-confirmed tasks and wires the 
 it('dispatches the selected model and only an effort supported by that model', async () => {
   render(<ExecutionsPanel projectPath="/repo" />);
   fireEvent.click(await screen.findByLabelText('composer.modelMenu'));
-  fireEvent.click(await screen.findByText('low'));
+  fireEvent.click(await screen.findByText('Low'));
   chooseDeepModel();
   fireEvent.click(screen.getByLabelText('composer.modelMenu'));
-  expect(screen.queryByText('low')).toBeNull();
+  expect(screen.queryByText('Low')).toBeNull();
   expect(screen.getByText('composer.effortDefault').closest('button')?.getAttribute('aria-checked')).toBe('true');
-  fireEvent.click(screen.getByText('high'));
+  fireEvent.click(screen.getByText('High'));
   fireEvent.change(screen.getByPlaceholderText('execution.prompt'), { target: { value: 'check' } });
   fireEvent.click(screen.getByText('execution.dispatch'));
   expect(api.executions.dispatch).toHaveBeenCalledWith(expect.objectContaining({
@@ -163,7 +165,7 @@ it('clears overrides on engine changes and omits defaults for a model without ef
   await screen.findByLabelText('composer.modelMenu');
   chooseDeepModel();
   fireEvent.click(screen.getByLabelText('composer.modelMenu'));
-  fireEvent.click(await screen.findByText('high'));
+  fireEvent.click(await screen.findByText('High'));
   fireEvent.change(screen.getByLabelText('execution.engine'), { target: { value: 'claude' } });
   expect(screen.getByText('plain')).toBeTruthy();
   fireEvent.change(screen.getByPlaceholderText('execution.prompt'), { target: { value: 'test' } });
@@ -190,4 +192,43 @@ it('keeps a retry entry when orchestration is off and the list fails', async () 
   vi.spyOn(api.executions, 'list').mockResolvedValueOnce(new Response(null, { status: 503 }));
   render(<ExecutionHub collapsed />);
   expect(await screen.findByTitle('execution.heading')).toBeTruthy();
+});
+
+it('flips the desktop model picker downward and selects a non-default model when scrolled near the top', async () => {
+  const previousWidth = window.innerWidth;
+  const previousHeight = window.innerHeight;
+  try {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1200 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 768 });
+    render(<ExecutionsPanel projectPath="/repo" />);
+    const trigger = await screen.findByRole('button', { name: 'composer.modelMenu' });
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+      x: 900,
+      y: 143,
+      top: 143,
+      bottom: 175,
+      left: 900,
+      right: 1040,
+      width: 140,
+      height: 32,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.click(trigger);
+    const menu = screen.getByRole('menu');
+    expect(menu.style.top).toBe('183px');
+    expect(menu.style.bottom).toBe('');
+
+    fireEvent.click(screen.getByText('deep'));
+    fireEvent.change(screen.getByPlaceholderText('execution.prompt'), { target: { value: 'scroll-check' } });
+    fireEvent.click(screen.getByText('execution.dispatch'));
+    expect(api.executions.dispatch).toHaveBeenLastCalledWith(expect.objectContaining({
+      provider: 'codex',
+      model: 'deep',
+      prompt: 'scroll-check',
+    }));
+  } finally {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: previousWidth });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: previousHeight });
+  }
 });

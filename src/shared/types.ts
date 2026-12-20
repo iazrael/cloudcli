@@ -918,10 +918,11 @@ export type PendingSteer = {
  */
 export type SteerOutcome = 'accepted' | 'refused' | 'delivered';
 
-/** Viewport-relative placement box (right/bottom offsets plus max height and width) computed for a composer popover so the model and permission menus stay inside the window. */
+/** Viewport-relative placement box (right offset, vertical bottom or top offset, plus max height and width) computed for a composer popover so menus stay inside the window and flip downward when space above is tight. */
 export type ComposerMenuAnchor = {
   right: number;
-  bottom: number;
+  bottom?: number;
+  top?: number;
   maxHeight: number;
   maxWidth: number;
 };
