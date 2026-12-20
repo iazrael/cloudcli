@@ -43,6 +43,8 @@ type FakeServer = {
   openOptions?: { env?: NodeJS.ProcessEnv; inheritEnv?: boolean };
   /** Whether the run closed the connection, which kills the real app-server process. */
   closed?: boolean;
+  /** The shell excludes the fake engine reports for `config/read`. */
+  configReadExcludes?: string[];
   /** The inputs the fake engine holds in its queue, keyed by client message id. */
   queue: Map<string, { id: string; clientUserMessageId: string }>;
   /** Set when the engine is busy and keeps the input queued. */
@@ -87,7 +89,7 @@ function installFakeAppServer(
           return {};
         }
         if (method === 'config/read') {
-          return { config: { shell_environment_policy: { exclude: ['TEST_EXISTING_EXCLUDE'] } } };
+          return { config: { shell_environment_policy: { exclude: server.configReadExcludes ?? ['TEST_EXISTING_EXCLUDE'] } } };
         }
         if (method === 'command/exec') {
           return { exitCode: 0, stdout: 'sandbox output', stderr: '' };
@@ -1280,6 +1282,7 @@ test('resumed Codex turns pass a task capability only to stdio MCP and exclude i
     assert.ok(resume.params.config['shell_environment_policy.exclude'].includes('TEST_EXISTING_EXCLUDE'));
     assert.ok(resume.params.config['shell_environment_policy.exclude'].includes('CLOUDCLI_TASK_API_KEY'));
     assert.ok(resume.params.config['shell_environment_policy.exclude'].includes('CLOUDCLI_TASK_RUN_CONTEXT'));
+    assert.ok(resume.params.config['shell_environment_policy.exclude'].includes('CLOUDCLI_EXECUTION_SESSION'));
     const configRead = server.calls.find((call) => call.method === 'config/read');
     assert.deepEqual(configRead?.params, { includeLayers: false, cwd: process.cwd() });
     assert.equal(server.openOptions?.env?.CLOUDCLI_TASK_RUN_CONTEXT, rawToken);
@@ -1287,6 +1290,48 @@ test('resumed Codex turns pass a task capability only to stdio MCP and exclude i
   } finally {
     if (previousApiKey === undefined) delete process.env.API_KEY;
     else process.env.API_KEY = previousApiKey;
+  }
+});
+
+test('a short connection without task tools still hides the managed session env from shell commands', async (t) => {
+  const server = installFakeAppServer(t);
+  // The user's own config already names the managed env, so the merge must
+  // deduplicate it and keep the unrelated entry.
+  server.configReadExcludes = ['TEST_EXISTING_EXCLUDE', 'CLOUDCLI_EXECUTION_SESSION'];
+  await codexRuntime.run('hey there', {
+    sessionId: 'app-session-shell-env',
+    cwd: process.cwd(),
+  }, { isWebSocketWriter: true, send: () => {} }, runtimeContext(true));
+
+  const resume = server.calls.find((call) => call.method === 'thread/resume');
+  assert.ok(resume, 'thread/resume was called');
+  const excludes: string[] = resume.params.config['shell_environment_policy.exclude'];
+  assert.ok(excludes.includes('TEST_EXISTING_EXCLUDE'), 'the user config excludes survive the merge');
+  assert.equal(excludes.filter((entry) => entry === 'CLOUDCLI_EXECUTION_SESSION').length, 1);
+  assert.equal(excludes.includes('CLOUDCLI_TASK_API_KEY'), false);
+  assert.equal(excludes.includes('CLOUDCLI_TASK_RUN_CONTEXT'), false);
+});
+
+test('a resident conversation without task tools still hides the managed session env from shell commands', async (t) => {
+  const server = installFakeAppServer(t);
+  server.configReadExcludes = ['TEST_EXISTING_EXCLUDE', 'CLOUDCLI_EXECUTION_SESSION'];
+  process.env.CLOUDCLI_CODEX_RESIDENT = '1';
+  try {
+    await codexRuntime.run('hey there', {
+      sessionId: 'resident-shell-env-session',
+      cwd: process.cwd(),
+    }, { isWebSocketWriter: true, send: () => {} }, runtimeContext(false));
+
+    const start = server.calls.find((call) => call.method === 'thread/start');
+    assert.ok(start, 'the resident manager started the thread');
+    const excludes: string[] = start.params.config['shell_environment_policy.exclude'];
+    assert.ok(excludes.includes('TEST_EXISTING_EXCLUDE'), 'the user config excludes survive the merge');
+    assert.equal(excludes.filter((entry) => entry === 'CLOUDCLI_EXECUTION_SESSION').length, 1);
+    assert.equal(excludes.includes('CLOUDCLI_TASK_API_KEY'), false);
+    assert.equal(excludes.includes('CLOUDCLI_TASK_RUN_CONTEXT'), false);
+  } finally {
+    process.env.CLOUDCLI_CODEX_RESIDENT = '0';
+    closeCodexResidentSessions();
   }
 });
 

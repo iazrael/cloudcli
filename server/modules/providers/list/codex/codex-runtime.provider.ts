@@ -101,6 +101,18 @@ const TASK_API_URL_ENV = 'CLOUDCLI_TASK_API_URL';
 const TASK_API_KEY_ENV = 'CLOUDCLI_TASK_API_KEY';
 const TASK_RUN_CONTEXT_ENV = 'CLOUDCLI_TASK_RUN_CONTEXT';
 const TASK_BRIDGE_ENV = 'CLOUDCLI_TASK_BRIDGE';
+const EXECUTION_SESSION_ENV = 'CLOUDCLI_EXECUTION_SESSION';
+
+/**
+ * Managed session names a shell command must not inherit.
+ *
+ * The engine passes the app-server's per-connection env through to the MCP
+ * servers it spawns, and their shell commands inherit that environment, so
+ * managed session names are stripped from every shell the engine runs.
+ * Append further managed names here as they appear (the next planned one is
+ * `CLOUDCLI_BOT_SESSION`).
+ */
+const MANAGED_SESSION_SHELL_ENV_EXCLUDES = [EXECUTION_SESSION_ENV];
 
 function getTaskMcpCommand(): { command: string; args: string[] } {
   const moduleDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -945,7 +957,7 @@ async function queryCodex(
   // caller's session id from the app-server process environment; the engine
   // passes per-connection env through to the MCP servers it spawns.
   const executionSessionEnv: NodeJS.ProcessEnv = appSessionId ? {
-    CLOUDCLI_EXECUTION_SESSION: appSessionId,
+    [EXECUTION_SESSION_ENV]: appSessionId,
   } : {};
 
   const taskMcpOptions = taskRunToken
@@ -1667,16 +1679,17 @@ async function queryCodex(
         workingDirectory,
         env: (generation) => createResidentTaskMcpOptions(generation),
         config: async (openConnection) => {
-          const excludes = residentTaskMcpOptions
+          const excludes = (residentTaskMcpOptions || appSessionId)
             ? await readEffectiveShellEnvironmentExcludes(openConnection, workingDirectory)
             : [];
           return {
             'features.defer_mailbox_preemption': true,
             ...(residentTaskMcpOptions?.config ?? {}),
-            ...(residentTaskMcpOptions ? {
+            ...((residentTaskMcpOptions || appSessionId) ? {
               'shell_environment_policy.exclude': [...new Set([
                 ...excludes,
-                TASK_BRIDGE_ENV,
+                ...(residentTaskMcpOptions ? [TASK_BRIDGE_ENV] : []),
+                ...(appSessionId ? MANAGED_SESSION_SHELL_ENV_EXCLUDES : []),
               ])],
             } : {}),
           };
@@ -1772,6 +1785,7 @@ async function queryCodex(
             'shell_environment_policy.exclude': [...new Set([
               ...effectiveShellExcludes,
               ...(taskMcpOptions ? [TASK_API_KEY_ENV, TASK_RUN_CONTEXT_ENV] : []),
+              ...(appSessionId ? MANAGED_SESSION_SHELL_ENV_EXCLUDES : []),
             ])],
           } : {}),
         },
