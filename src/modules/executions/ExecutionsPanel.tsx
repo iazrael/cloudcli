@@ -96,6 +96,18 @@ export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: T
   // True while the bulk finished-record sweep is in flight; disables the button until it settles.
   const [busyRecordSweep, setBusyRecordSweep] = useState(false);
 
+  // The pending-callback retry/dismiss buttons are fire-and-forget; a failed
+  // request reaches the operator through the same feedback line as task actions.
+  const runCallbackAction = async (callbackId: string, action: (id: string) => Promise<Response>) => {
+    try {
+      await action(callbackId);
+      void refresh();
+    } catch (error) {
+      console.warn('[Execution] Callback action failed', error);
+      setFeedback(t('execution.actionFailed'));
+    }
+  };
+
   const runTaskAction = async (task: ExecutionTaskView, action: 'cancel' | 'merge' | 'cleanup' | 'force' | 'confirm' | 'approve' | 'reject' | 'removeRecord') => {
     const deleteBranch = Boolean(deletions[task.taskId]);
     if (action === 'confirm' && !(await confirm({ title: t('execution.stopCheck'), danger: true }))) return;
@@ -252,14 +264,14 @@ export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: T
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => void api.executions.retryCallback(cb.callbackId).then(refresh)}
+                      onClick={() => void runCallbackAction(cb.callbackId, api.executions.retryCallback)}
                       className="rounded border border-border px-2 py-1 text-xs hover:bg-accent"
                     >
                       {t('execution.retry')}
                     </button>
                     <button
                       type="button"
-                      onClick={() => void api.executions.dismissCallback(cb.callbackId).then(refresh)}
+                      onClick={() => void runCallbackAction(cb.callbackId, api.executions.dismissCallback)}
                       className="rounded px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
                     >
                       {t('execution.dismiss')}

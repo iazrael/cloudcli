@@ -26,8 +26,8 @@ type PendingConfirm = ConfirmOptions & {
  * Promise-based confirmation dialog for imperative call sites (`if (!(await
  * confirm(...))) return;`), replacing native `window.confirm` with the app's
  * Dialog shell. Consumers render the returned `dialog` element once; it draws
- * nothing while no confirmation is pending. Used by the executions module's
- * orchestration panel.
+ * nothing while no confirmation is pending. Used by chat, settings,
+ * code-editor, and the executions orchestration panel.
  */
 export function useConfirmDialog() {
   const { t } = useTranslation('common');

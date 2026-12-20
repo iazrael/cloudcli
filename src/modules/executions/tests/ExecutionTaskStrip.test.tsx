@@ -127,6 +127,17 @@ it('ignores a late list response after switching coordinators', async () => {
   expect(screen.queryByText('stale')).toBeNull();
 });
 
+it('surfaces a failure notice when a strip action request rejects', async () => {
+  vi.mocked(api.executions.list).mockResolvedValue(Response.json({
+    tasks: [{ taskId: 'run-1', provider: 'codex', state: 'running', worktreeBranch: 'exec/run-1' }],
+  }));
+  vi.mocked(api.executions.callbacks).mockResolvedValue(Response.json({ callbacks: [] }));
+  vi.mocked(api.executions.cancel).mockRejectedValueOnce(new Error('network down'));
+  render(<ExecutionTaskStrip coordinatorSessionId="coord-1" />);
+  fireEvent.click(await screen.findByRole('button', { name: '停止' }));
+  expect(await screen.findByText('操作失败')).toBeTruthy();
+});
+
 it('dismisses one finished revision but shows the next run', async () => {
   const response = (updatedAt: string) => Response.json({ tasks: [{
     taskId: 'revision', state: 'failed', updatedAt, provider: 'codex',

@@ -89,6 +89,9 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
 
   // A new task revision becomes visible without an explicit reset.
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
+  // One-line failure notice for stop/retry/dismiss requests; keeps a rejected
+  // call from looking like a silent no-op.
+  const [actionError, setActionError] = useState<string | null>(null);
   const keyFor = (task: ExecutionTaskView) => `execution:${coordinatorSessionId}:${task.taskId}:${task.updatedAt}`;
   const visibleTasks = tasks.filter(task => {
     if (ACTIVE_STATES.has(task.state) || task.approval) return true;
@@ -104,24 +107,24 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
     try { return !localStorage.getItem(key); }
     catch (error) { console.warn('[Execution] Local settings unavailable', error); return true; }
   });
-  if (visibleTasks.length === 0 && needsReviewCallbacks.length === 0) {
+  if (visibleTasks.length === 0 && needsReviewCallbacks.length === 0 && !actionError) {
     return null;
   }
 
-  const handleCancel = async (task: ExecutionTaskView) => {
-    await api.executions.cancel(task.taskId, 'Cancelled from coordinator strip');
-    void refresh();
+  const runStripAction = async (action: () => Promise<unknown>) => {
+    setActionError(null);
+    try {
+      await action();
+      void refresh();
+    } catch (error) {
+      console.warn('[Execution] Strip action failed', error);
+      setActionError(t('execution.actionFailed'));
+    }
   };
 
-  const handleRetryCallback = async (callbackId: string) => {
-    await api.executions.retryCallback(callbackId);
-    void refresh();
-  };
-
-  const handleDismissCallback = async (callbackId: string) => {
-    await api.executions.dismissCallback(callbackId);
-    void refresh();
-  };
+  const handleCancel = (task: ExecutionTaskView) => runStripAction(() => api.executions.cancel(task.taskId, 'Cancelled from coordinator strip'));
+  const handleRetryCallback = (callbackId: string) => runStripAction(() => api.executions.retryCallback(callbackId));
+  const handleDismissCallback = (callbackId: string) => runStripAction(() => api.executions.dismissCallback(callbackId));
 
   return (
     <div
@@ -248,6 +251,8 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
           ))}
         </div>
       )}
+
+      {actionError && <p className="mt-1.5 text-[11px] text-destructive" role="alert">{actionError}</p>}
     </div>
   );
 }

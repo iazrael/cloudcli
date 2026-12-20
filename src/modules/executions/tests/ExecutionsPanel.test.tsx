@@ -21,6 +21,8 @@ vi.mock('@/shared/api', () => ({
     cleanupRecords: vi.fn(async () => Response.json({ removed: 1 })),
     approve: vi.fn(async () => Response.json({})),
     continueTask: vi.fn(async () => Response.json({})),
+    retryCallback: vi.fn(async () => Response.json({})),
+    dismissCallback: vi.fn(async () => Response.json({})),
   } },
 }));
 
@@ -153,4 +155,22 @@ it('keeps a retry entry when orchestration is off and the list fails', async () 
   vi.spyOn(api.executions, 'list').mockResolvedValueOnce(new Response(null, { status: 503 }));
   render(<ExecutionHub collapsed />);
   expect(await screen.findByTitle('execution.heading')).toBeTruthy();
+});
+
+it('surfaces callback retry failures through the shared feedback line', async ({ onTestFinished }) => {
+  // jsdom does not implement the native top layer.
+  const original = HTMLDialogElement.prototype.showModal;
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  onTestFinished(() => { HTMLDialogElement.prototype.showModal = original; });
+  // The pending-callback section renders in the cross-project hub; keep the
+  // task list empty so only the callback row is on screen.
+  vi.spyOn(api.executions, 'list').mockResolvedValue(Response.json({ tasks: [] }));
+  vi.spyOn(api.executions, 'callbacks').mockResolvedValueOnce(Response.json({ callbacks: [
+    { callbackId: 'cb-1', status: 'needs_review' },
+  ] }));
+  vi.mocked(api.executions.retryCallback).mockRejectedValueOnce(new Error('network down'));
+  render(<ExecutionHub />);
+  fireEvent.click(await screen.findByTitle('execution.heading'));
+  fireEvent.click(await screen.findByText('execution.retry'));
+  expect(await screen.findByText('execution.actionFailed')).toBeTruthy();
 });
