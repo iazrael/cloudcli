@@ -162,6 +162,35 @@ it('collapses the task list into the header and expands it again', async () => {
   expect(screen.getByText('exec/collapse')).toBeTruthy();
 });
 
+it('freezes finished tasks at their end time and shows model · effort', async () => {
+  const now = Date.now();
+  vi.mocked(api.executions.list).mockResolvedValue(Response.json({
+    tasks: [
+      {
+        taskId: 'f-1', provider: 'codex', state: 'succeeded', worktreeBranch: 'exec/done',
+        worktreePath: '/repo/.worktrees/done', worktreeCleanedAt: null,
+        startedAt: new Date(now - 600000).toISOString(), endedAt: new Date(now - 180000).toISOString(),
+        updatedAt: new Date(now - 180000).toISOString(), model: 'glm-test', effort: 'medium',
+      },
+      {
+        taskId: 'f-2', provider: 'zcode', state: 'running', worktreeBranch: 'exec/live',
+        startedAt: new Date(now - 45000).toISOString(), endedAt: null,
+        updatedAt: new Date(now).toISOString(), model: 'glm-test', effort: null,
+      },
+    ],
+  }));
+  vi.mocked(api.executions.callbacks).mockResolvedValue(Response.json({ callbacks: [] }));
+  render(<ExecutionTaskStrip coordinatorSessionId="coord-1" />);
+  expect(await screen.findByText('exec/done')).toBeTruthy();
+  expect(screen.getByText('7m 0s')).toBeTruthy();
+  expect(screen.getByText('glm-test · Med')).toBeTruthy();
+  expect(screen.getByText('glm-test')).toBeTruthy();
+
+  // The running row keeps the 1s ticker alive; the finished row must stay pinned to endedAt.
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  expect(screen.getByText('7m 0s')).toBeTruthy();
+});
+
 it('keeps needs_review callbacks reachable after collapsed tasks disappear', async () => {
   vi.mocked(api.executions.list)
     .mockResolvedValueOnce(Response.json({

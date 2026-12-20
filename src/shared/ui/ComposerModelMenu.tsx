@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Check, ChevronDown, X } from 'lucide-react';
 
 import type { ProviderModelOption } from '@/shared/types';
-import { DEFAULT_EFFORT_VALUE } from '@/shared/constants';
+import { DEFAULT_EFFORT_VALUE, DEPTH_TIER_DEFAULTS } from '@/shared/constants';
 import { useComposerMenuAnchor } from '@/shared/hooks/useComposerMenuAnchor';
 import { Badge } from '@/shared/ui/Badge';
 import { ComposerMenuHeading, ComposerMenuSurface } from '@/shared/ui/ComposerMenuPrimitives';
@@ -77,17 +77,6 @@ function recordScopedDepth(
     [scopeAndModelKey]: depthValue,
   };
 }
-
-const DEPTH_TIER_DEFAULTS: Record<string, string> = {
-  default: 'Default',
-  none: 'Off',
-  minimal: 'Min',
-  low: 'Low',
-  medium: 'Med',
-  high: 'High',
-  xhigh: 'Xhigh',
-  max: 'Max',
-};
 
 const DEPTH_DESC_DEFAULTS: Record<string, string> = {
   default: 'Use model default reasoning',

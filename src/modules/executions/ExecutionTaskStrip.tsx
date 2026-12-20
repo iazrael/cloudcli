@@ -4,6 +4,7 @@ import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, GitBranch, Load
 
 import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
 import { api } from '@/shared/api';
+import { DEPTH_TIER_DEFAULTS } from '@/shared/constants';
 import type { ExecutionTaskState, ExecutionTaskView } from '@/shared/types';
 
 type ExecutionTaskStripProps = {
@@ -13,11 +14,13 @@ type ExecutionTaskStripProps = {
 
 const ACTIVE_STATES = new Set<ExecutionTaskState>(['queued', 'preparing', 'running', 'waiting_approval']);
 
-function formatElapsed(isoStart: string | null): string {
+function formatElapsed(isoStart: string | null, isoEnd?: string | null): string {
   if (!isoStart) return '0s';
   const startedMs = Date.parse(isoStart);
   if (!Number.isFinite(startedMs)) return '0s';
-  const seconds = Math.max(0, Math.floor((Date.now() - startedMs) / 1000));
+  // Finished tasks freeze at their recorded end instead of ticking with the clock.
+  const endMs = isoEnd ? Date.parse(isoEnd) : Date.now();
+  const seconds = Math.max(0, Math.floor((endMs - startedMs) / 1000));
   if (seconds < 60) return `${seconds}s`;
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
@@ -162,6 +165,9 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
                     <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase text-foreground">
                       {task.provider}
                     </span>
+                    <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground" title={task.model}>
+                      {task.effort ? `${task.model} · ${DEPTH_TIER_DEFAULTS[task.effort] ?? task.effort}` : task.model}
+                    </span>
                     {task.worktreeBranch && (
                       <span className="inline-flex min-w-0 items-center gap-1 truncate font-mono text-[11px] text-muted-foreground">
                         <GitBranch className="h-3 w-3 shrink-0" />
@@ -174,7 +180,7 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
                   </button>
                   <div className="flex shrink-0 items-center gap-2">
                     <span className="font-mono text-[11px] text-muted-foreground">
-                      {formatElapsed(task.startedAt ?? task.createdAt)}
+                      {formatElapsed(task.startedAt ?? task.createdAt, isActive ? null : (task.endedAt ?? task.updatedAt))}
                     </span>
                     {!isActive && !task.approval && (
                       <button aria-label={t('execution.dismiss')} onClick={() => {
