@@ -157,6 +157,15 @@ type KernelDependencies = {
     models: string[];
     defaultModel: string | null;
   }>>;
+  /**
+   * Per-model reasoning effort tiers declared by the provider's model catalog
+   * (same source the composer's model menu offers). Drives dispatch-time effort
+   * normalization: an effort the target model does not declare falls back to the
+   * engine default instead of being recorded as if it applied. Providers whose
+   * catalog is unavailable map to an empty record, which passes efforts through
+   * unchanged.
+   */
+  modelEfforts?(provider: string): Promise<Record<string, string[]>>;
   createWorkerSession(input: {
     external: boolean;
     provider: LLMProvider;
@@ -586,6 +595,24 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
 
   const requireEnabled = () => {
     if (!getExecutionSettings().enabled) throw new AppError('编排已关闭', { code: 'ORCHESTRATION_DISABLED', statusCode: 409 });
+  };
+
+  /**
+   * Normalizes a caller-supplied effort against the target model's catalog
+   * tiers: `default`/empty collapse to null (engine default), an undeclared
+   * model or tier-less catalog passes the value through to the engine adapters,
+   * and anything else the model does not declare falls back to null. The stored
+   * value is always what the engine will actually run with.
+   */
+  const resolveWorkerEffort = async (provider: string, model: string, effort?: string): Promise<string | null> => {
+    if (!effort || effort === 'default') return null;
+    if (!dependencies.modelEfforts) return effort;
+    const efforts = await dependencies.modelEfforts(provider).catch((error: unknown): Record<string, string[]> => {
+      console.warn('[Execution] Could not load effort tiers', error instanceof Error ? error.name : 'unknown');
+      return {};
+    });
+    const allowed = efforts[model];
+    return !allowed || allowed.length === 0 || allowed.includes(effort) ? effort : null;
   };
 
   const outside = () => new AppError('派发目录超出项目范围', {
@@ -1066,6 +1093,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     if (capability.models.length > 0 && rawInput.model && !capability.models.includes(rawInput.model)) {
       throw new AppError('model 不在引擎模型列表中', { code: 'MODEL_UNSUPPORTED', statusCode: 400 });
     }
+    const effort = await resolveWorkerEffort(rawInput.provider, model, rawInput.effort);
 
     return () => {
       if (caller.callerType !== 'external') requireEnabled();
@@ -1136,7 +1164,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
           worktree_cleaned_at: null,
           provider: rawInput.provider,
           model,
-          effort: rawInput.effort ?? null,
+          effort,
           permission_mode: permissionMode,
           worker_session_id: workerSessionId,
           notify_mode: notifyMode,
@@ -1288,6 +1316,11 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       if (!model || (provider.models.length && !provider.models.includes(model))) {
         throw new AppError('模型不可用', { code: 'MODEL_UNSUPPORTED', statusCode: 400 });
       }
+      // Only an explicitly passed effort is normalized; the task's stored value
+      // was already normalized at dispatch and must not be rewritten here.
+      const effort = input.effort !== undefined
+        ? await resolveWorkerEffort(task.provider, model, input.effort)
+        : task.effort;
       if (caller.callerType !== 'external') requireEnabled();
       if (executionsDb.hasCancellationTombstone(caller.principalKey, input.requestId)) {
         throw new AppError('续跑请求已取消', { code: 'REQUEST_CANCELLED', statusCode: 409 });
@@ -1330,7 +1363,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
           notify_mode: task.notify_mode === 'batch' && task.batch_id && executionsDb.getBatchById(task.batch_id)?.callback_emitted
             ? 'each' : task.notify_mode,
           model: input.model ?? task.model,
-          effort: input.effort ?? task.effort,
+          effort,
           permission_mode: permissionMode,
           timeout_sec: input.timeoutSec ?? task.timeout_sec,
           error: null,

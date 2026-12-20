@@ -128,6 +128,18 @@ export function createExecutionModule(overrides: {
           };
         }));
       },
+      modelEfforts: async (provider) => {
+        try {
+          const catalog = await models.getProviderModels(provider as LLMProvider);
+          return Object.fromEntries(catalog.OPTIONS.map((option) => [
+            option.value,
+            option.effort?.values?.map((entry) => entry.value) ?? [],
+          ]));
+        } catch (error) {
+          console.warn('[Execution] Could not load effort tiers', error instanceof Error ? error.name : 'unknown');
+          return {};
+        }
+      },
       createWorkerSession: (input) => {
         if (input.external) projectsDb.createProjectPath(input.projectPath, null);
         const sessionId = sessionsService.createAppSession(input.provider, input.projectPath, input.prompt, {
