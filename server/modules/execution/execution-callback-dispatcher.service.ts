@@ -12,13 +12,14 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { executionsDb, type ExecutionCallbackRow } from '@/modules/database/index.js';
+import { executionsDb } from '@/modules/database/index.js';
+import type { ExecutionCallbackRow } from '@/shared/types.js';
 
 const DEFAULT_DEBOUNCE_MS = 2_000;
 const DEFAULT_LEASE_MS = 30_000;
 const DEFAULT_POLL_INTERVAL_MS = 1_500;
 
-export type CallbackDispatcherDependencies = {
+type CallbackDispatcherDependencies = {
   isCoordinatorBusy(sessionId: string): boolean;
   isCoordinatorArchivedOrMissing(sessionId: string): boolean;
   deliverMessage(input: {

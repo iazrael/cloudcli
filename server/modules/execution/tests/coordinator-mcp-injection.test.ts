@@ -13,14 +13,10 @@ import {
   sessionsDb,
   userDb,
 } from '@/modules/database/index.js';
-import {
-  createExecutionCallbackDispatcher,
-  createExecutionKernel,
-  issueCoordinatorToken,
-  resolveMcpCaller,
-  revokeCoordinatorToken,
-  updateExecutionSettings,
-} from '@/modules/execution/index.js';
+import { issueCoordinatorToken, resolveMcpCaller, revokeCoordinatorToken } from '@/modules/execution/execution-auth.service.js';
+import { createExecutionCallbackDispatcher } from '@/modules/execution/execution-callback-dispatcher.service.js';
+import { createExecutionKernel } from '@/modules/execution/execution-kernel.service.js';
+import { updateExecutionSettings } from '@/modules/execution/execution-settings.service.js';
 import {
   resolveCoordinatorMcp,
   setCoordinatorMcpResolver,

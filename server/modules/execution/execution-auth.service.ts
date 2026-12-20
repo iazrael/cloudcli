@@ -10,9 +10,9 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 import { sessionsDb } from '@/modules/database/index.js';
+import type { ExecutionCaller } from '@/shared/types.js';
 
 import { getExecutionSettings, permissionModeSchema } from './execution-settings.service.js';
-import type { ExecutionCaller } from './execution-kernel.service.js';
 
 const TOKEN_LIFETIME_MS = 60 * 60 * 1000;
 

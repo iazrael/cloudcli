@@ -28,16 +28,23 @@ import {
   sessionsDb,
   getConnection,
   isExecutionTerminalState,
-  type ExecutionCallbackRow,
-  type ExecutionCallerType,
-  type ExecutionNotifyMode,
-  type ExecutionRunRow,
-  type ExecutionTaskRow,
-  type ExecutionTaskState,
-  type ExecutionWorkspaceMode,
 } from '@/modules/database/index.js';
 import { listWorktreePorcelainEntries, runGitCommand } from '@/modules/worktrees/index.js';
-import type { LLMProvider, NormalizedMessage } from '@/shared/types.js';
+import type {
+  ExecutionCallbackRow,
+  ExecutionCaller,
+  ExecutionCallerType,
+  ExecutionNotifyMode,
+  ExecutionRunRow,
+  ExecutionTaskRow,
+  ExecutionTaskState,
+  ExecutionWorkspaceMode,
+  KernelLaunchResult,
+  LLMProvider,
+  NormalizedMessage,
+  WorkerPermissionMode,
+  WorktreePostCreateHandle,
+} from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
 import { ExecutionScheduler } from './execution-scheduler.service.js';
@@ -45,7 +52,6 @@ import {
   permissionModeSchema,
   getExecutionSettings,
   resolveCoordinatorWorkerPermission,
-  type WorkerPermissionMode,
 } from './execution-settings.service.js';
 import {
   cleanupExecutionWorktree,
@@ -55,26 +61,12 @@ import {
   readGitAnchors,
   readWorktreePostCreateCommands,
   spawnPostCreateProcessGroup,
-  type WorktreePostCreateHandle,
 } from './execution-worktree.service.js';
 
 const EVENTS_PREVIEW_LIMIT = 64_000;
 const RESPONSE_EXCERPT_LIMIT = 8_192;
 
-/** Resolved caller identity derived strictly from transport-layer credentials. */
-export type ExecutionCaller = {
-  principalKey: string;
-  callerType: ExecutionCallerType;
-  userId: number | null;
-  coordinatorSessionId?: string | null;
-  coordinatorPermissionMode?: string | null;
-  projectPath?: string | null;
-  depth?: number;
-  /** Optional root directory whitelist (used for external Bearer callers). */
-  allowedRoots?: string[];
-};
-
-export type TaskDispatchInput = {
+type TaskDispatchInput = {
   requestId: string;
   provider: string;
   prompt: string;
@@ -93,7 +85,7 @@ export type TaskDispatchInput = {
   skipWorktreeInit?: boolean;
 };
 
-export type TaskSummary = {
+type TaskSummary = {
   headCommitSha: string | null;
   commitsAhead: number | null;
   uncommittedFilesCount: number | null;
@@ -101,7 +93,7 @@ export type TaskSummary = {
   responseExcerpt: string;
 };
 
-export type TaskView = {
+type TaskView = {
   promptPreview: string;
   taskId: string;
   principalKey: string;
@@ -128,7 +120,6 @@ export type TaskView = {
   state: ExecutionTaskState;
   stopConfirmed: boolean;
   currentRunId: string | null;
-  runId: string | null;
   lastHeadCommitSha: string | null;
   summary: TaskSummary | null;
   error: string | null;
@@ -138,7 +129,7 @@ export type TaskView = {
   updatedAt: string;
 };
 
-export type RunView = {
+type RunView = {
   runId: string;
   taskId: string;
   requestId: string;
@@ -152,14 +143,7 @@ export type RunView = {
   endedAt: string | null;
 };
 
-export type KernelLaunchResult = {
-  success: boolean;
-  stopped: boolean;
-  cancelled?: boolean;
-  error?: string;
-};
-
-export type KernelDependencies = {
+type KernelDependencies = {
   directory: string;
   externalRoots: string[];
   defaultUserId(): number | null;
@@ -189,7 +173,7 @@ export type KernelDependencies = {
     provider_session_id: string | null;
     permission_mode: string | null;
   } | null;
-  isSessionBusy(sessionId: string): boolean;
+  isSessionBusy(sessionId: string, manualTurn?: boolean): boolean;
   launchRun(input: {
     taskId: string;
     runId: string;
@@ -224,7 +208,7 @@ type ActiveExecution = {
   timeoutTimer: NodeJS.Timeout | null;
 };
 
-export type ManualChatLease = {
+type ManualChatLease = {
   cwd: string;
   permissionMode: WorkerPermissionMode;
   taskId: string;
@@ -271,7 +255,6 @@ function toTaskView(row: ExecutionTaskRow): TaskView {
     state: row.state,
     stopConfirmed: row.stop_confirmed === 1,
     currentRunId: row.current_run_id,
-    runId: row.current_run_id,
     lastHeadCommitSha: row.last_head_commit_sha,
     summary: parseSummary(row.summary_json),
     error: row.error,
@@ -365,6 +348,11 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     () => getExecutionSettings().globalConcurrencyLimit,
     provider => capacities.get(provider) ?? null,
   );
+  // Admission records a provider's capacity right before it enqueues work for that
+  // provider, so the scheduler never depends on a capabilities query having run first.
+  const rememberCapacity = (provider: string, maxConcurrency: number | null | undefined) => {
+    capacities.set(provider, maxConcurrency ?? null);
+  };
 
   const withTaskLock = async <T>(taskId: string, fn: () => Promise<T>): Promise<T> => {
     if (approvals.has(taskId)) {
@@ -558,11 +546,11 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     return task;
   };
 
-  const assertTaskIdleForMutation = (task: ExecutionTaskRow) => {
+  const assertTaskIdleForMutation = (task: ExecutionTaskRow, manualTurn = false) => {
     if (!isExecutionTerminalState(task.state) || task.stop_confirmed !== 1) {
       throw new AppError('任务仍在运行或尚未确认停止', { code: 'TASK_STOP_UNCONFIRMED', statusCode: 409 });
     }
-    if (task.worker_session_id && dependencies.isSessionBusy(task.worker_session_id)) {
+    if (task.worker_session_id && dependencies.isSessionBusy(task.worker_session_id, manualTurn)) {
       throw new AppError('Worker 会话仍有在途回合或后台工作', { code: 'TASK_ACTIVE_WORK', statusCode: 409 });
     }
   };
@@ -570,14 +558,13 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
   const getCapabilities = async (providerFilter?: string, caller?: ExecutionCaller) => {
     const entries = await dependencies.capabilities(providerFilter);
     const providers = entries.map((entry) => {
-      capacities.set(entry.provider, entry.maxConcurrency ?? null);
       const stats = scheduler.getProviderStats(entry.provider);
       return {
         provider: entry.provider,
         installed: entry.installed,
         supportsTaskExecution: entry.supportsTaskExecution,
         supportsCoordinator: entry.supportsCoordinator,
-        maxConcurrency: stats.maxConcurrency,
+        maxConcurrency: entry.maxConcurrency ?? null,
         active: stats.active,
         queued: stats.queued,
         models: entry.models,
@@ -617,13 +604,23 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     if (!isWithinRoots(cwd, [mapped]) || realpathSync(mapped) !== mapped) throw outside();
   };
 
+  const coordinatorPermission = (task: ExecutionTaskRow) => {
+    const owner = task.coordinator_session_id && dependencies.getSession(task.coordinator_session_id);
+    if (!owner || owner.isArchived || !owner.project_path) {
+      throw new AppError('总控会话已归档或不存在，无法核对当前权限', {
+        code: 'ORCHESTRATION_COORDINATOR_UNAVAILABLE',
+        statusCode: 403,
+      });
+    }
+    if (realpathSync(owner.project_path) !== realpathSync(task.project_path)) throw outside();
+    return resolveCoordinatorWorkerPermission({ coordinatorPermissionMode: owner.permission_mode });
+  };
+
   const taskPermission = (task: ExecutionTaskRow, requested?: WorkerPermissionMode) => {
     const previous = permissionModeSchema.parse(task.permission_mode);
     if (!task.coordinator_session_id) return requested ?? previous;
-    const owner = dependencies.getSession(task.coordinator_session_id);
-    if (!owner || owner.isArchived || !owner.project_path || realpathSync(owner.project_path) !== realpathSync(task.project_path)) throw outside();
     return resolveCoordinatorWorkerPermission({
-      coordinatorPermissionMode: owner.permission_mode,
+      coordinatorPermissionMode: coordinatorPermission(task),
       requested: requested ?? previous,
       clamp: requested === undefined,
     });
@@ -636,6 +633,34 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       if (!task.worktree_path) return;
     }
     await checkDirectory(realpathSync(task.project_path), task.cwd, task.worktree_path);
+  };
+
+  // Commit the run, task and outbox together. Manual turns retain the prior summary without
+  // attributing its response to the new run.
+  const commitSettlement = (
+    task: ExecutionTaskRow,
+    runId: string,
+    result: { state: ExecutionTaskState; stopConfirmed: boolean; error?: string },
+    summary: TaskSummary,
+    responsePreview?: string,
+  ) => {
+    const terminal = {
+      state: result.state,
+      stop_confirmed: result.stopConfirmed ? 1 : 0,
+      error: result.error ?? null,
+      ended_at: new Date().toISOString(),
+    };
+    const updated = getConnection().transaction(() => {
+      executionsDb.updateRun(runId, responsePreview === undefined ? terminal : { ...terminal, response_preview: responsePreview });
+      const row = executionsDb.updateTask(task.task_id, {
+        ...terminal,
+        last_head_commit_sha: summary.headCommitSha ?? task.last_head_commit_sha,
+        summary_json: JSON.stringify(summary),
+      });
+      if (row) maybeEmitTaskCallback(row, runId);
+      return row;
+    })();
+    notifyChanged(updated);
   };
 
   const startWorkerExecution = async (
@@ -678,27 +703,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         ...gitSummary,
         responseExcerpt: active.responseText.slice(-RESPONSE_EXCERPT_LIMIT),
       };
-      const now = new Date().toISOString();
-      const updated = getConnection().transaction(() => {
-        executionsDb.updateRun(runId, {
-          state: result.state,
-          stop_confirmed: result.stopConfirmed ? 1 : 0,
-          response_preview: summary.responseExcerpt,
-          error: result.error ?? null,
-          ended_at: now,
-        });
-        const row = executionsDb.updateTask(taskId, {
-          state: result.state,
-          stop_confirmed: result.stopConfirmed ? 1 : 0,
-          last_head_commit_sha: gitSummary.headCommitSha ?? task.last_head_commit_sha,
-          summary_json: JSON.stringify(summary),
-          error: result.error ?? null,
-          ended_at: now,
-        });
-        if (row) maybeEmitTaskCallback(row, runId);
-        return row;
-      })();
-      notifyChanged(updated);
+      commitSettlement(task, runId, result, summary, summary.responseExcerpt);
     };
 
     try {
@@ -980,6 +985,12 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       throw new AppError('Worker 会话禁止递归派发子任务', { code: 'ORCHESTRATION_RECURSION_FORBIDDEN', statusCode: 403 });
     }
 
+    // A coordinator may only name its own main project; anything else is out of scope.
+    if (caller.callerType === 'session' && rawInput.projectPath !== undefined) {
+      const supplied = existsSync(rawInput.projectPath) ? realpathSync(rawInput.projectPath) : null;
+      const own = caller.projectPath && existsSync(caller.projectPath) ? realpathSync(caller.projectPath) : null;
+      if (supplied === null || supplied !== own) throw outside();
+    }
     const rawProjectPath = caller.callerType === 'session' ? caller.projectPath
       : caller.callerType === 'ui' ? rawInput.projectPath : rawInput.projectPath ?? rawInput.cwd;
     if (!rawProjectPath) {
@@ -1046,6 +1057,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     if (!capability || !capability.installed || !capability.supportsTaskExecution) {
       throw new AppError(`provider "${rawInput.provider}" 不支持执行或未安装`, { code: 'PROVIDER_UNSUPPORTED', statusCode: 400 });
     }
+    rememberCapacity(capability.provider, capability.maxConcurrency);
     const model = rawInput.model?.trim() || capability.defaultModel || capability.models[0];
     if (!model) {
       throw new AppError(`provider "${rawInput.provider}" 无可用模型`, { code: 'MODEL_UNAVAILABLE', statusCode: 400 });
@@ -1270,6 +1282,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       if (!provider?.installed || !provider.supportsTaskExecution) {
         throw new AppError('引擎不可用', { code: 'PROVIDER_UNSUPPORTED', statusCode: 400 });
       }
+      rememberCapacity(provider.provider, provider.maxConcurrency);
       const model = input.model ?? task.model;
       if (!model || (provider.models.length && !provider.models.includes(model))) {
         throw new AppError('模型不可用', { code: 'MODEL_UNSUPPORTED', statusCode: 400 });
@@ -1312,6 +1325,9 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
           state: 'queued',
           stop_confirmed: 0,
           current_run_id: runId,
+          // A sealed batch already reported its result. Persist per-run delivery for rework and recovery.
+          notify_mode: task.notify_mode === 'batch' && task.batch_id && executionsDb.getBatchById(task.batch_id)?.callback_emitted
+            ? 'each' : task.notify_mode,
           model: input.model ?? task.model,
           effort: input.effort ?? task.effort,
           permission_mode: permissionMode,
@@ -1346,12 +1362,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     return withTaskLock(initial.task_id, async () => {
       const task = executionsDb.getTaskById(initial.task_id);
       if (!task) return null;
-      if (!isExecutionTerminalState(task.state) || task.stop_confirmed !== 1) {
-        throw new AppError('该 Worker 任务仍在运行或未确认停止，暂不能手动续聊', {
-          code: 'TASK_STOP_UNCONFIRMED',
-          statusCode: 409,
-        });
-      }
+      assertTaskIdleForMutation(task, true);
       if (task.workspace_mode === 'worktree' && (task.worktree_cleaned_at || !task.worktree_path || !existsSync(task.worktree_path))) {
         throw new AppError('该 Worker 任务的工作树已被清理或不存在', {
           code: 'TASK_WORKTREE_UNAVAILABLE',
@@ -1422,26 +1433,9 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
           const nextState: ExecutionTaskState = !result.stopped
             ? 'interrupted'
             : result.aborted ? 'cancelled' : result.success ? 'succeeded' : 'failed';
-          const endedAt = new Date().toISOString();
-          const settledTask = getConnection().transaction(() => {
-            executionsDb.updateRun(runId, {
-              state: nextState,
-              stop_confirmed: result.stopped ? 1 : 0,
-              error: result.error ?? null,
-              ended_at: endedAt,
-            });
-            const row = executionsDb.updateTask(task.task_id, {
-              state: nextState,
-              stop_confirmed: result.stopped ? 1 : 0,
-              last_head_commit_sha: gitSummary.headCommitSha ?? current.last_head_commit_sha,
-              summary_json: JSON.stringify(summary),
-              error: result.error ?? null,
-              ended_at: endedAt,
-            });
-            if (row) maybeEmitTaskCallback(row, runId);
-            return row;
-          })();
-          notifyChanged(settledTask);
+          commitSettlement(current, runId, {
+            state: nextState, stopConfirmed: result.stopped, error: result.error,
+          }, summary);
         }),
       };
     });
@@ -1666,11 +1660,11 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     if (!source.headCommitSha || !target.headCommitSha) throw outside();
     if (caller.callerType === 'session') {
       requireEnabled();
-      const ownerMode = taskPermission(task);
+      const ownerMode = coordinatorPermission(task);
       if (ownerMode !== 'bypassPermissions' || caller.coordinatorPermissionMode !== 'bypassPermissions') {
         await requestApproval(task, action, JSON.stringify({ source, target, ...input }));
         requireEnabled();
-        taskPermission(task);
+        coordinatorPermission(task);
         await verifyMutationPath();
         if ((await readGitAnchors(task.worktree_path!)).headCommitSha !== source.headCommitSha ||
             (await readGitAnchors(task.project_path)).headCommitSha !== target.headCommitSha) {

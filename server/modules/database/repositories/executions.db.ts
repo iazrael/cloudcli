@@ -7,31 +7,15 @@
  */
 
 import { getConnection } from '@/modules/database/connection.js';
+import type {
+  ExecutionCallbackRow,
+  ExecutionCallbackStatus,
+  ExecutionRunRow,
+  ExecutionTaskRow,
+  ExecutionTaskState,
+} from '@/shared/types.js';
 
-export type ExecutionTaskState =
-  | 'queued'
-  | 'preparing'
-  | 'running'
-  | 'waiting_approval'
-  | 'succeeded'
-  | 'failed'
-  | 'cancelled'
-  | 'interrupted';
-
-export type ExecutionCallerType = 'external' | 'session' | 'ui';
-export type ExecutionWorkspaceMode = 'worktree' | 'inplace';
-export type ExecutionNotifyMode = 'each' | 'batch' | 'none';
-export type ExecutionRunTrigger = 'dispatch' | 'continue' | 'manual_chat';
-export type ExecutionCallbackStatus =
-  | 'pending'
-  | 'claimed'
-  | 'sending'
-  | 'delivered'
-  | 'reply_failed'
-  | 'cancelled'
-  | 'needs_review';
-
-export type ExecutionBatchRow = {
+type ExecutionBatchRow = {
   batch_id: string;
   principal_key: string;
   coordinator_session_id: string | null;
@@ -40,90 +24,6 @@ export type ExecutionBatchRow = {
   callback_emitted: number;
   created_at: string;
   sealed_at: string | null;
-};
-
-export type ExecutionTaskRow = {
-  prompt_preview?: string;
-  task_id: string;
-  principal_key: string;
-  request_id: string;
-  request_fingerprint: string;
-  user_id: number | null;
-  caller_type: ExecutionCallerType;
-  coordinator_session_id: string | null;
-  parent_task_id: string | null;
-  batch_id: string | null;
-  depth: number;
-  project_path: string;
-  workspace_mode: ExecutionWorkspaceMode;
-  cwd: string;
-  worktree_path: string | null;
-  worktree_branch: string | null;
-  base_branch: string | null;
-  base_commit_sha: string | null;
-  worktree_created: number;
-  worktree_cleaned_at: string | null;
-  provider: string;
-  model: string;
-  effort: string | null;
-  permission_mode: string;
-  worker_session_id: string | null;
-  notify_mode: ExecutionNotifyMode;
-  timeout_sec: number | null;
-  state: ExecutionTaskState;
-  stop_confirmed: number;
-  current_run_id: string | null;
-  last_head_commit_sha: string | null;
-  summary_json: string | null;
-  error: string | null;
-  created_at: string;
-  started_at: string | null;
-  ended_at: string | null;
-  updated_at: string;
-};
-
-export type ExecutionRunRow = {
-  run_id: string;
-  task_id: string;
-  principal_key: string;
-  request_id: string;
-  request_fingerprint: string;
-  trigger: ExecutionRunTrigger;
-  attempt_no: number;
-  prompt: string;
-  state: ExecutionTaskState;
-  stop_confirmed: number;
-  response_preview: string;
-  events_path: string;
-  error: string | null;
-  started_at: string;
-  ended_at: string | null;
-};
-
-export type ExecutionCancellationTombstoneRow = {
-  principal_key: string;
-  request_id: string;
-  user_id: number | null;
-  reason: string | null;
-  created_at: string;
-};
-
-export type ExecutionCallbackRow = {
-  callback_id: string;
-  task_id: string | null;
-  run_id: string | null;
-  batch_id: string | null;
-  coordinator_session_id: string;
-  payload_json: string;
-  status: ExecutionCallbackStatus;
-  attempts: number;
-  lease_owner: string | null;
-  lease_expires_at_ms: number | null;
-  coalesced_into_id: string | null;
-  host_run_id: string | null;
-  last_error: string | null;
-  created_at: string;
-  updated_at: string;
 };
 
 const TERMINAL_STATES = new Set<ExecutionTaskState>(['succeeded', 'failed', 'cancelled', 'interrupted']);

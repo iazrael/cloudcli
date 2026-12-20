@@ -53,13 +53,14 @@ export function ExecutionSettingsTab() {
     try {
       const response = await api.executions.saveSettings(patch);
       if (!response.ok) {
-        const err = await response.json().catch(() => ({})) as { error?: string };
+        const err = await response.json() as { error?: string };
         throw new Error(err.error ?? t('execution.saveError'));
       }
       setSettings(await response.json() as ExecutionSettings);
       window.dispatchEvent(new Event('executionSettingsChanged'));
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : t('execution.saveError'));
+      console.warn('[Execution] Settings save failed', error);
+      setNotice(error instanceof Error && !(error instanceof SyntaxError) ? error.message : t('execution.saveError'));
     } finally {
       setIsSaving(false);
     }
@@ -78,6 +79,15 @@ export function ExecutionSettingsTab() {
     } else if (limit !== settings.globalConcurrencyLimit) {
       void save({ globalConcurrencyLimit: limit });
     }
+  };
+  // Whole hours read better from two hours up; the default option is called out so it stays recognisable in any locale.
+  const timeoutLabel = (seconds: number): string => {
+    const minutes = seconds / 60;
+    const hours = minutes / 60;
+    const label = hours >= 2 && Number.isInteger(hours)
+      ? t('execution.timeoutHours', { hours })
+      : t('execution.timeoutMinutes', { minutes });
+    return seconds === 1800 ? t('execution.timeoutDefault', { label }) : label;
   };
   return (
     <div className="space-y-6 text-sm">
@@ -132,7 +142,7 @@ export function ExecutionSettingsTab() {
             <select aria-label={t('execution.timeout')} className="rounded-lg border bg-background py-1 pl-2 pr-8"
               disabled={isSaving} value={settings.taskTimeoutSec} onChange={event => void save({ taskTimeoutSec: Number(event.target.value) })}>
               {Array.from(new Set([900, 1800, 3600, 7200, 14400, settings.taskTimeoutSec])).map(value => (
-                <option key={value} value={value}>{value / 60} min</option>
+                <option key={value} value={value}>{timeoutLabel(value)}</option>
               ))}
             </select>
           </SettingsRow>

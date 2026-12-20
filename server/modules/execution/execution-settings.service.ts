@@ -8,13 +8,13 @@
 import { z } from 'zod';
 
 import { appConfigDb } from '@/modules/database/index.js';
+import type { WorkerPermissionMode } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
 const SETTINGS_KEY = 'execution_orchestration_settings';
 
 // Used by execution routes and the kernel. Inheritance is resolved server-side.
-export const permissionModeSchema = z.enum(['default', 'acceptEdits', 'bypassPermissions']);
-export type WorkerPermissionMode = z.infer<typeof permissionModeSchema>;
+export const permissionModeSchema = z.enum(['default', 'acceptEdits', 'bypassPermissions']) satisfies z.ZodType<WorkerPermissionMode>;
 const fields = z.object({
   enabled: z.boolean(),
   allowWorktreePostCreate: z.boolean(),
@@ -22,8 +22,8 @@ const fields = z.object({
   taskTimeoutSec: z.number().int().min(30).max(14_400),
 });
 const patchSchema = fields.partial().strict().refine(value => Object.keys(value).length > 0);
-export type ExecutionSettings = z.infer<typeof fields>;
-export const DEFAULT_EXECUTION_SETTINGS: ExecutionSettings = {
+type ExecutionSettings = z.infer<typeof fields>;
+const DEFAULT_EXECUTION_SETTINGS: ExecutionSettings = {
   enabled: false,
   allowWorktreePostCreate: false,
   globalConcurrencyLimit: 6,

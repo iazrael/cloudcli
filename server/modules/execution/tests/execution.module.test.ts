@@ -260,14 +260,20 @@ test('an unconfirmed interrupted task recovers when a later cancel finds the run
 });
 
 test('task_cancel reaches the active manual correction only', async () => {
+  let background = false;
   const execution = service(async (_provider, _prompt, options, output) => {
     output.setSessionId?.('native-' + String(options.sessionId));
     output.send({ kind: 'complete', exitCode: 0 });
     return { success: true };
-  });
+  }, { hasBackgroundWork: () => background });
   const run = await execution.dispatchTask(request('claude', 'manual-stop'), caller);
   await waitForLaunch(execution, run.taskId);
   await waitForSettlement(execution, run.currentRunId!);
+  background = true;
+  await assert.rejects(execution.beforeInteractiveSend(run.workerSessionId!, 'blocked'), {
+    code: 'TASK_ACTIVE_WORK', statusCode: 409,
+  });
+  background = false;
   let cancels = 0;
   const lease = await execution.beforeInteractiveSend(run.workerSessionId!, 'correct', async () => { cancels++; return true; });
   assert.ok(lease);

@@ -46,8 +46,9 @@ export function ExecutionsPanel({ projectPath, onSelectSession, managementOnly =
   }, [managementOnly]);
   // Stores the prompt text typed in the manual dispatch form.
   const [prompt, setPrompt] = useState('');
-  // Tracks which taskId is currently executing a merge/cleanup/cancel action.
+  // Approval ids whose approve/reject request is in flight; the matching decision buttons stay disabled until it settles.
   const [busyApprovals, setBusyApprovals] = useState<string[]>([]);
+  // Tracks which taskId is currently executing a merge/cleanup/cancel action.
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
 
   const handleDispatch = async () => {
@@ -62,7 +63,7 @@ export function ExecutionsPanel({ projectPath, onSelectSession, managementOnly =
         workspaceMode: 'worktree',
       });
       if (!response.ok) {
-        const err = await response.json().catch(() => ({})) as { error?: string };
+        const err = await response.json() as { error?: string };
         setFeedback(err.error ?? t('execution.dispatchFailed'));
         return;
       }
@@ -105,7 +106,10 @@ export function ExecutionsPanel({ projectPath, onSelectSession, managementOnly =
         default:
           response = await api.executions.cleanup(task.taskId, { deleteBranch, confirmDelete: deleteBranch, force: action === 'force' });
       }
-      const payload = await response.json().catch(() => ({})) as { error?: string; outcome?: string };
+      const payload = await response.json() as { error?: string; outcome?: string };
+      if (response.ok && action === 'merge' && payload.outcome !== 'merged' && payload.outcome !== 'merged_cleanup_failed') {
+        throw new Error('Missing or unknown merge outcome');
+      }
       if (!response.ok) {
         setFeedback(payload.error ?? t('execution.actionFailed'));
       } else {
@@ -123,21 +127,21 @@ export function ExecutionsPanel({ projectPath, onSelectSession, managementOnly =
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-background text-foreground">
-      <div className="flex items-center justify-between border-b border-border px-4 py-3">
-        <div>
-          <h2 className="text-sm font-semibold">{t('execution.heading')}</h2>
-          <p className="text-xs text-muted-foreground">
-            {t('execution.description')}
-          </p>
+      <div className="border-b border-border px-4 py-3">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="min-w-0 truncate text-sm font-semibold">{t('execution.heading')}</h2>
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-accent"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+            <span>{t('execution.refresh')}</span>
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => void refresh()}
-          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-accent"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-          <span>{t('execution.refresh')}</span>
-        </button>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          {t('execution.description')}
+        </p>
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto p-4">

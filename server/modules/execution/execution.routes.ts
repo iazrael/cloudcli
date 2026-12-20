@@ -12,11 +12,11 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 
-import type { ExecutionTaskState } from '@/modules/database/index.js';
+import type { ExecutionCaller, ExecutionTaskState } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
 import { resolveMcpCaller, revokeAllCoordinatorTokens } from './execution-auth.service.js';
-import type { ExecutionCaller, createExecutionKernel } from './execution-kernel.service.js';
+import type { createExecutionKernel } from './execution-kernel.service.js';
 import { getExecutionSettings, permissionModeSchema, updateExecutionSettings } from './execution-settings.service.js';
 
 type Kernel = ReturnType<typeof createExecutionKernel>;
@@ -123,24 +123,12 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
   server.registerTool(
     'task_dispatch',
     {
-      description: '单项或批量派发。聊天总控限当前项目，默认继承当前权限并使用独立工作树。inplace 会直接影响已有目录。',
+      description: '单项或批量派发。这是服务端编排接口：鉴权、目录范围和权限上限都在服务端校验，Worker 由服务端启动，与调用方本地的沙箱或文件写权限无关，选独立工作树时不会改动调用方的工作目录。permissionMode 是服务端授权给 Worker 的档位，只能与总控当前权限持平或更低。聊天总控限当前项目，默认继承当前权限并使用独立工作树。inplace 会直接影响已有目录。',
       inputSchema: {
-        requestId: identifier.optional(),
-        provider: z.string().min(1).max(50).optional(),
-        prompt: z.string().min(1).max(1_000_000).optional(),
-        model: z.string().min(1).max(200).optional(),
-        effort: z.string().min(1).max(64).optional(),
-        projectPath: z.string().min(1).max(4096).optional(),
-        cwd: z.string().min(1).max(4096).optional(),
-        workspaceMode: workspaceModeSchema.optional(),
-        branch: z.string().min(1).max(200).optional(),
-        baseBranch: z.string().min(1).max(200).optional(),
-        permissionMode: permissionModeSchema.optional(),
-        batchId: identifier.optional(),
-        expectedBatchCount: z.number().int().min(1).max(100).optional(),
-        notifyMode: notifyModeSchema.optional(),
-        timeoutSec: z.number().int().min(30).max(14_400).optional(),
-        skipWorktreeInit: z.boolean().optional(),
+        ...singleDispatchShape,
+        requestId: singleDispatchShape.requestId.optional(),
+        provider: singleDispatchShape.provider.optional(),
+        prompt: singleDispatchShape.prompt.optional(),
         tasks: z.array(batchItemSchema).min(1).max(20).optional(),
       },
     },
@@ -469,8 +457,8 @@ export function createExecutionRestRouter(options: { kernel: () => Kernel }): ex
 
   router.post('/:taskId/cancel', async (req, res) => {
     try {
-      const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
-      res.json(await options.kernel().cancelTask({ taskId: req.params.taskId, reason, confirmStopped: req.body?.confirmStopped === true }, toUiCaller(req)));
+      const body = z.object({ reason: z.string().max(500).optional(), confirmStopped: z.boolean().optional() }).strict().parse(req.body ?? {});
+      res.json(await options.kernel().cancelTask({ taskId: req.params.taskId, ...body }, toUiCaller(req)));
     } catch (error) {
       sendHttpError(res, error);
     }

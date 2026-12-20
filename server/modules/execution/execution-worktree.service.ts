@@ -10,7 +10,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 import { runGitCommand, worktreeServices } from '@/modules/worktrees/index.js';
-import type { MergeWorktreeResult, RemoveWorktreeResult } from '@/shared/types.js';
+import type { MergeWorktreeResult, RemoveWorktreeResult, WorktreePostCreateHandle } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
 const POST_CREATE_TIMEOUT_MS = 180_000;
@@ -39,17 +39,6 @@ export async function withRepoMergeLock<T>(repositoryRoot: string, fn: () => Pro
     }
   }
 }
-
-export type WorktreePostCreateHandle = {
-  done: Promise<{ ok: boolean; stopped: boolean; skipped?: boolean; error?: string; outputTail?: string }>;
-  cancel(): Promise<{ stopped: boolean }>;
-  /**
-   * Fresh termination attempt: `cancel()` memoizes its first verdict, so a
-   * later caller (post-hoc stop confirmation) must re-check the group and
-   * kill it again instead of replaying a stale `stopped: false`.
-   */
-  terminate(): Promise<{ stopped: boolean }>;
-};
 
 /** Reads optional `postCreate` commands from `nexus.config.json` or `.cloudcli/worktree.json`. */
 export function readWorktreePostCreateCommands(repoRoot: string): (string | string[])[] {
@@ -285,7 +274,7 @@ export async function createExecutionWorktree(input: {
   };
 }
 
-export type ExecutionGitSummary = {
+type ExecutionGitSummary = {
   headCommitSha: string | null;
   commitsAhead: number | null;
   uncommittedFilesCount: number | null;
@@ -346,7 +335,7 @@ export async function collectGitSummary(
   return { headCommitSha, commitsAhead, uncommittedFilesCount, diffStat };
 }
 
-export type ControlledMergeOutcome = {
+type ControlledMergeOutcome = {
   outcome: 'merged' | 'merged_cleanup_failed';
   mergeCommitSha: string | null;
   targetBranch: string;

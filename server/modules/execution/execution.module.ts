@@ -59,8 +59,9 @@ export function createExecutionModule(overrides: {
   let kernelInstance: ReturnType<typeof createExecutionKernel> | undefined;
   let dispatcherInstance: ReturnType<typeof createExecutionCallbackDispatcher> | undefined;
 
-  const isSessionBusy = (sessionId: string) => (
-    chatRunRegistry.isProcessing(sessionId)
+  // Interactive admission runs after the websocket has registered this turn, before provider launch.
+  const isSessionBusy = (sessionId: string, manualTurn = false) => (
+    (!manualTurn && chatRunRegistry.isProcessing(sessionId))
     || runtime.hasSessionWork(sessionId)
     || runtime.hasBackgroundWork(sessionId)
   );

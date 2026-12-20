@@ -16,6 +16,7 @@ vi.mock('@/shared/api', () => ({
       workerSessionId: 'worker', provider: 'codex', workspaceMode: 'inplace',
     })) }),
     callbacks: async () => Response.json({ callbacks: [] }),
+    merge: vi.fn(),
     approve: vi.fn(async () => Response.json({})),
     continueTask: vi.fn(async () => Response.json({})),
   } },
@@ -47,4 +48,16 @@ it('allows an approval to unblock a pending task action', async () => {
   fireEvent.click(screen.getByText('execution.refresh'));
   fireEvent.click(await screen.findByText('execution.reject'));
   expect(api.executions.approve).toHaveBeenCalledWith('ready', 'request', false);
+});
+
+it.each(['{', '{}'])('rejects an invalid merge response %s', async body => {
+  vi.spyOn(api.executions, 'list').mockResolvedValueOnce(Response.json({ tasks: [{
+    taskId: 'ready', state: 'succeeded', provider: 'codex', stopConfirmed: true,
+    workspaceMode: 'worktree', worktreePath: '/repo/tree',
+  }] }));
+  vi.mocked(api.executions.merge).mockResolvedValueOnce(new Response(body));
+  render(<ExecutionsPanel projectPath="/repo" />);
+  fireEvent.click(await screen.findByText('execution.merge'));
+  expect(await screen.findByText('execution.actionFailed')).toBeTruthy();
+  expect(screen.queryByText('execution.done')).toBeNull();
 });
