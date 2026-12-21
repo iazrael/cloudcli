@@ -1,5 +1,5 @@
 # 多实例 Bot 工作流与可插拔记忆
-> 状态：主批次 1 + 2a + 2b + 3a 已完成，主批次 3b 前端实施中（PR #86） · 基准：de557dfc / 2026-12-21
+> 状态：V1 全批次（主批次 1 + 2a + 2b + 3a + 3b 及复审收口）已完成，全量门禁通过（PR #86） · 基准：3b9a0b69 / 2026-12-21
 
 ## 1. 目标与 V1 最小闭环边界
 
@@ -374,22 +374,22 @@ export type BotMemoryAdapter = {
 ### 实施顺序（先 ZCode 单引擎垂直闭环，后多引擎补齐）
 
 1. **前置批次（P1–P5，已完成并合并 `main`）**：见第 2 节表格。
-2. **主批次 1 — 数据层、账本与崩溃一致 FTS5 检索内核**：
-   - `schema.ts` + `migrations.ts` + `bots.db.ts`（`permission_mode` 默认 `'default'`）；`bots.service.ts`（含停用级联停定时任务、项目归档/强删钩子与 2KB 工作台校验）。
+2. **主批次 1 — 数据层、账本与崩溃一致 FTS5 检索内核（已完成）**：
+   - `schema.ts` + `migrations.ts` + `bots.db.ts`（`permission_mode` 默认 `'default'`）；`bots.service.ts`（含归档级联停定时任务、项目归档/强删钩子与 2KB 工作台校验）。
    - `ledger.jsonl` 单事件原子追加读写器（含 `opId` + `supersedesRecordId` + `fsync`）+ 单 Bot 串行队列 + `sqlite-fts-memory.adapter.ts`（含 `applied_byte_offset`、`applied_ops`、持久化 `invalidated` 与 `memory.db.tmp` 原子 `rename` 重建）+ `bot-memory-manager.service.ts`。
-   - 单测覆盖：`ledger` 追加/替换/失效过滤、`opId` 重试去重、截断尾行恢复、删库重建一致性、2KB 校验、停用级联停定时任务且保留数据、项目软归档 vs 强删清理。
-3. **主批次 2a — ZCode 单引擎垂直闭环（首批交付与端到端验证）**：
+   - 单测覆盖：`ledger` 追加/替换/失效过滤、`opId` 重试去重、截断尾行恢复、删库重建一致性、2KB 校验、归档级联停定时任务且只读保留数据、项目软归档 vs 强删清理。
+3. **主批次 2a — ZCode 单引擎垂直闭环（已完成）**：
    - 实现 `bot-run-registry`（单 Bot 互斥单飞锁）+ `bot-auth.service`（`(botId, sessionId, generation)` 令牌签发/吊销 + `isSessionBusy` 校验）。
    - 实现 `/mcp/bots`（4 工具）+ `cloudcli bots-mcp` stdio 桥 + **ZCode** 会话级动态 MCP 注入（复用 P5）与 L0 首轮信封剥离。
    - 改造 `scheduled-jobs` 定时轮转与新建会话路径为原子/故障安全初始化（失败即标 `failed`，绝不降级为普通会话），并补齐领取后起跑前二次停用校验；组合根 `server/index.ts` 接入 `websocket`、`scheduled-jobs`、`projects`。
    - **单引擎端到端闭环验证**：同一项目内创建「发布检查」与「测试巡检」两个 ZCode Bot，验证「发布检查」Bot 定时轮转后仅恢复自己的阻塞项，不读取也无法访问「测试巡检」Bot 的工作台与账本，并全部通过下方 5 项核心验收用例。
-4. **主批次 2b — 多引擎补齐与高级检索调优（当前推进）**：
+4. **主批次 2b — 多引擎补齐与高级检索调优（已完成）**：
    - `agy 1.6.1` 真机探针已确认 ACP `session/new` / `session/load` `mcpServers` stdio/http 格式及与全局配置共存。
    - 补齐 **Claude / Codex / Antigravity** 三家引擎的会话级动态 MCP 注入、L0 系统级快照透传（`botSystemPrompt` 经 `CLIENT_RESERVED_RUNTIME_OPTIONS` 保护，Claude 走 `systemPrompt.append`、Codex 走 `developerInstructions`、Antigravity 交互首轮沿用信封并补标题剥离）与常驻复用键/指纹适配。
    - 升级 `SqliteFtsMemoryAdapter` 至 schema v3：CJK 2-gram + 3-gram 组合索引、BM25 列加权（`tags`/`content`/`when_condition`/`evidence_note`/`search_tokens`）+ 查询词项覆盖率调制 + `semantic`/`episodic` 差异化时间衰减与重要度权重，旧 schema 打开时经 `needsRebuild` 自动从 `ledger.jsonl` 原子重建。
-5. **主批次 3 — REST API、前端 Bot 面板与核心文档同步**：
-   - `/api/bots` 路由 + `src/modules/bots/`（Bot 列表、创建/编辑弹窗、权限显式授权提示、会话头徽章、工作台与账本双栏抽屉、三语 i18n）。
-   - 同步更新 `docs/core/{overview,providers,chat,frontend}.md` 与 `docs/README.md`，并在主批次完成后运行 `npm test`、`npm run test:client`、`npm run typecheck`、`npm run lint`、`npm run build`。
+5. **主批次 3 — REST API、前端 Bot 面板、复审收口与核心文档同步（已完成）**：
+   - `/api/bots` 路由 + `src/modules/bots/`（Bot 列表、创建/编辑弹窗、权限显式授权提示、会话头徽章、工作台与账本双栏抽屉、三语 i18n）；收敛 Bot 生命周期为 `active | archived`（暂停日程而非暂停 Agent），补齐归档态只读守卫、归档 Bot 日程校验与记忆分页筛选修复。
+   - 同步更新 `docs/core/{overview,providers,chat,frontend}.md`，全量运行 `npm run typecheck`、`npm run lint`、`npm test`、`npm run test:client` 与 `npm run build` 均已通过。
 
 ### V1 核心验收用例（必过门禁）
 
