@@ -41,6 +41,7 @@ import type {
   ProviderRuntimeContext,
   ProviderRuntimeWriter,
   SessionBackgroundWork,
+  SessionDynamicMcpServer,
 } from '@/shared/types.js';
 import {
   AppError,
@@ -1532,6 +1533,9 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
     const strictResume = options.strictResume === true;
     const residentBetweenTurns = options.residentBetweenTurns !== false;
     const suppressNotifications = options.suppressNotifications === true;
+    const sessionMcpServers = Array.isArray(options.sessionMcpServers)
+      ? (options.sessionMcpServers as SessionDynamicMcpServer[])
+      : undefined;
     if (strictResume && !providerSessionId) {
       throw new AppError(`Antigravity strict resume failed: no native conversation is bound to "${sessionId ?? 'unknown'}".`, {
         code: 'PROVIDER_SESSION_LOST',
@@ -1646,13 +1650,14 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
     };
 
     try {
-      // The managed execution bridge spawns from the engine's own config with
-      // this session's id in the process environment (see the ACP session
-      // manager), so no per-session MCP injection is needed here.
+      // Managed execution still uses the engine's global config + process env;
+      // per-session dynamic servers (e.g. `cloudcli-bot`) travel via ACP `mcpServers`
+      // without touching `~/.gemini/config/mcp_config.json`.
       const handle = await manager.acquire(sessionKey, {
         cwd,
         resumeProviderSessionId: providerSessionId,
         skipPermissions: permissionMode === 'bypassPermissions',
+        ...(sessionMcpServers && sessionMcpServers.length > 0 ? { sessionMcpServers } : {}),
       });
       release = () => manager.release(sessionKey, handle, { residentBetweenTurns });
       capturedSessionId = handle.sessionId;

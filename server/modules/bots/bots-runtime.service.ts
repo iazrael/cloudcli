@@ -45,6 +45,7 @@ import type { BotAuthService } from './bot-auth.service.js';
 import { botAuthService } from './bot-auth.service.js';
 import {
     buildDetachedWakeupPrompt,
+    buildInteractiveBotContextBody,
     buildInteractiveFirstTurnPrompt,
 } from './bot-context.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
@@ -64,6 +65,11 @@ const PERMISSION_MODE_RANK: Readonly<Record<string, number>> = {
 const ENVELOPE_INTERACTIVE_PROVIDERS: ReadonlySet<LLMProvider> = new Set([
     'zcode',
     'antigravity',
+]);
+
+const NATIVE_SYSTEM_PROMPT_PROVIDERS: ReadonlySet<LLMProvider> = new Set([
+    'claude',
+    'codex',
 ]);
 
 function readJobOptionsObject(raw: string): Record<string, unknown> {
@@ -258,6 +264,12 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             }
 
             let command = input.command;
+            // Claude (`systemPrompt.append`) and Codex (`developerInstructions`) carry the
+            // L0-only fixed snapshot natively across turns so resident compatibility keys stay stable.
+            const botSystemPrompt = NATIVE_SYSTEM_PROMPT_PROVIDERS.has(input.provider)
+                ? buildInteractiveBotContextBody(bot)
+                : undefined;
+
             if (input.source === 'scheduled' || input.source === 'callback') {
                 command = await buildDetachedWakeupPrompt(bot, input.command, memoryManager);
                 // Re-verify Bot/project status after async wakeup memory assembly so a
@@ -289,6 +301,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             return {
                 allowed: true,
                 command,
+                ...(botSystemPrompt ? { botSystemPrompt } : {}),
                 sessionMcpServers,
                 permissionMode: effectivePermissionMode,
                 release() {

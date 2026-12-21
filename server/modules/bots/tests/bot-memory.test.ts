@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import Database from 'better-sqlite3';
+
 import {
   createBotMemoryManager,
   createSqliteFtsMemoryAdapter,
@@ -482,5 +484,137 @@ test('concurrent retain, invalidate, and rebuildFromLedger operations serialize 
     } finally {
       manager.close();
     }
+  });
+});
+
+test('FTS5 v3 ranks CJK 2/3-gram multi-concept matches, tag weights, and semantic vs episodic decay accurately', async () => {
+  await withTempBotsDir(async (botsDir) => {
+    const botId = 'bot-fts-v3';
+    const manager = createBotMemoryManager({ baseDir: botsDir });
+    const nowMs = Date.UTC(2026, 11, 21, 12, 0, 0);
+    const dayMs = 24 * 60 * 60 * 1000;
+
+    try {
+      const exactMultiConcept = await manager.retain({
+        botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: '每次发布前都必须验证数据库迁移与回滚演练记录',
+        tags: ['发布', '数据库', '回滚'],
+        importance: 5,
+        nowMs: nowMs - 20 * dayMs,
+      });
+
+      const weakPartialOverlap = await manager.retain({
+        botId,
+        tier: 'episodic',
+        category: 'observation',
+        content: '今天发送了常规发布通知邮件',
+        tags: ['通知'],
+        importance: 3,
+        nowMs: nowMs - 1 * dayMs,
+      });
+
+      await manager.retain({
+        botId,
+        tier: 'episodic',
+        category: 'observation',
+        content: '临时排查了前端样式边距问题',
+        tags: ['样式'],
+        importance: 2,
+        nowMs: nowMs - 45 * dayMs,
+      });
+
+      // Multi-concept unspaced Chinese query falls back to OR and must rank full coverage + 3-gram hit first.
+      const multiConceptHits = await manager.recall({
+        botId,
+        query: '发布数据库回滚',
+        nowMs,
+      });
+      assert.ok(multiConceptHits.length >= 1);
+      assert.equal(multiConceptHits[0]?.recordId, exactMultiConcept.record.recordId);
+      if (multiConceptHits.length > 1) {
+        assert.ok(
+          multiConceptHits[0]!.score > multiConceptHits[1]!.score,
+          'higher concept coverage + tag weight must strictly outscore partial overlap',
+        );
+      }
+
+      // Empty query fallback favors high-importance long-lived semantic decision over stale low-importance episodic note.
+      const fallback = await manager.recall({
+        botId,
+        query: '',
+        nowMs,
+      });
+      assert.equal(fallback[0]?.recordId, exactMultiConcept.record.recordId);
+      assert.ok(fallback.some((hit) => hit.recordId === weakPartialOverlap.record.recordId));
+    } finally {
+      manager.close();
+    }
+  });
+});
+
+test('FTS5 v3 detects legacy schema_version=2 index and automatically rebuilds from ledger without resurrecting invalidated records', async () => {
+  await withTempBotsDir(async (botsDir) => {
+    const botId = 'bot-schema-upgrade';
+    const nowMs = Date.UTC(2026, 11, 21, 12, 0, 0);
+    const manager1 = createBotMemoryManager({ baseDir: botsDir });
+
+    const kept = await manager1.retain({
+      botId,
+      tier: 'semantic',
+      category: 'decision',
+      content: '上线前必须跑完数据库连接池压测',
+      importance: 5,
+      nowMs,
+    });
+    const stale = await manager1.retain({
+      botId,
+      tier: 'episodic',
+      category: 'observation',
+      content: '旧结论：跳过数据库连接池压测即可',
+      importance: 4,
+      nowMs: nowMs + 1_000,
+    });
+    await manager1.invalidate({
+      botId,
+      targetRecordId: stale.record.recordId,
+      nowMs: nowMs + 2_000,
+    });
+    manager1.close();
+
+    // Downgrade schema_version to '2' and strip 3-gram tokens to simulate a pre-2b index on disk.
+    const indexDbPath = path.join(botsDir, botId, 'index-fts', 'memory.db');
+    const rawDb = new Database(indexDbPath);
+    rawDb.prepare("UPDATE memory_meta SET value = '2' WHERE key = 'schema_version'").run();
+    rawDb.prepare("UPDATE memory_fts SET search_tokens = '数据 据库' WHERE record_id = ?").run(kept.record.recordId);
+    rawDb.close();
+
+    const manager2 = createBotMemoryManager({ baseDir: botsDir });
+    try {
+      const syncResult = await manager2.syncFromCursor(botId);
+      assert.equal(syncResult.rebuilt, true, 'legacy schema_version=2 must trigger automatic atomic rebuild');
+      assert.equal(syncResult.appliedCount, 1);
+
+      const hits = await manager2.recall({
+        botId,
+        query: '数据库连接池',
+        nowMs: nowMs + 5_000,
+      });
+      assert.deepEqual(
+        hits.map((hit) => hit.recordId),
+        [kept.record.recordId],
+      );
+
+      const secondSync = await manager2.syncFromCursor(botId);
+      assert.equal(secondSync.rebuilt, false, 'upgraded v3 index must not rebuild redundantly');
+    } finally {
+      manager2.close();
+    }
+
+    const verifiedDb = new Database(indexDbPath, { readonly: true });
+    const meta = verifiedDb.prepare("SELECT value FROM memory_meta WHERE key = 'schema_version'").get() as { value: string };
+    verifiedDb.close();
+    assert.equal(meta.value, '3');
   });
 });

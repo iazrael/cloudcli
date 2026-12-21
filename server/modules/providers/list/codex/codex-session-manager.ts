@@ -164,6 +164,10 @@ type ResidentSession = {
   threadId: string;
   /** Explicit native name; never the first-message preview. */
   nativeName: string | null;
+  /** Hashed fingerprint of per-session dynamic MCP servers; mismatch triggers process replacement. */
+  dynamicMcpFingerprint: string;
+  /** Fixed L0 developer instructions bound when this resident thread started/resumed. */
+  developerInstructions: string | null;
   auxiliaryOwner: string | null;
   auxiliaryTargetThreadId: string | null;
   /** The round in flight, if any. */
@@ -263,6 +267,10 @@ export type CodexResidentSessionOptions = {
   nativeThreadId: string | null;
   /** The working directory the rounds run in. */
   workingDirectory: string;
+  /** Hashed fingerprint of per-session dynamic MCP servers (empty string when none). */
+  dynamicMcpFingerprint?: string;
+  /** Fixed L0 developer instructions applied on `thread/start` and `thread/resume`. */
+  developerInstructions?: string | null;
   /**
    * The environment the child process starts with, and the credential that
    * environment carries.
@@ -991,7 +999,11 @@ export async function acquireCodexResidentSession(
       const threadChanged = Boolean(options.nativeThreadId)
         && settled.threadId !== options.nativeThreadId;
       const userChanged = Boolean(options.userId) && settled.userId !== options.userId;
-      if (!threadChanged && !userChanged) {
+      const mcpChanged = options.dynamicMcpFingerprint !== undefined
+        && settled.dynamicMcpFingerprint !== options.dynamicMcpFingerprint;
+      const instructionsChanged = options.developerInstructions !== undefined
+        && settled.developerInstructions !== (options.developerInstructions?.trim() || null);
+      if (!threadChanged && !userChanged && !mcpChanged && !instructionsChanged) {
         if (options.reserveForRound) settled.reservedForRound = true;
         settled.lastUsedAt = Date.now();
         if (settled.idleTimer) {
@@ -1007,9 +1019,9 @@ export async function acquireCodexResidentSession(
         };
       }
       console.log(
-        `[Codex] The conversation of ${options.appSessionId} changed thread, user or coordinator credentials; the resident process is replaced.`,
+        `[Codex] The conversation of ${options.appSessionId} changed thread, user, dynamic MCP, or instructions; the resident process is replaced.`,
       );
-      disposeResidentSession(settled, 'thread, user or coordinator credentials changed');
+      disposeResidentSession(settled, 'thread, user, dynamic MCP, or instructions changed');
     }
   }
 
@@ -1040,6 +1052,8 @@ export async function acquireCodexResidentSession(
     connection: undefined as unknown as CodexAppServerConnection,
     threadId: '',
     nativeName: null,
+    dynamicMcpFingerprint: options.dynamicMcpFingerprint ?? '',
+    developerInstructions: options.developerInstructions?.trim() || null,
     auxiliaryOwner: options.auxiliaryWorker?.ownerAppSessionId ?? null,
     auxiliaryTargetThreadId: options.auxiliaryWorker?.nativeThreadId ?? null,
     round: null,
@@ -1092,6 +1106,9 @@ export async function acquireCodexResidentSession(
         approvalPolicy: options.approvalPolicy,
         sandbox: options.auxiliaryWorker ? 'read-only' : options.sandbox,
         config: threadConfig,
+        ...(!options.auxiliaryWorker && session.developerInstructions
+          ? { developerInstructions: session.developerInstructions }
+          : {}),
         ...(options.auxiliaryWorker ? { ephemeral: true, threadSource: 'cloudcli_title_worker', dynamicTools: [], environments: [], runtimeWorkspaceRoots: [], selectedCapabilityRoots: [] } : {}),
       },
     ) as { thread?: { id?: unknown; name?: unknown } } | undefined;

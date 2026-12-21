@@ -4,6 +4,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 
 import { sessionsDb } from '@/modules/database/index.js';
+import { stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
 import type {
   ProviderSessionFileSynchronizationDelta,
   ProviderSessionWatchTarget,
@@ -172,7 +173,9 @@ export class AntigravitySessionSynchronizer extends SqliteSessionSynchronizer<An
   }
 
   protected deriveSessionName(_db: Database.Database, row: AntigravitySummaryRow) {
-    const title = readOptionalString(row.title) ?? null;
+    const rawTitle = readOptionalString(row.title) ?? null;
+    const stripped = rawTitle ? stripBotContextEnvelopeText(rawTitle).trim() : '';
+    const title = stripped || null;
     // Antigravity maintains the summary title itself; it is engine naming.
     return { name: title, generated: title !== null };
   }

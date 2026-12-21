@@ -145,6 +145,8 @@ export type BotSessionTurnPreparation =
   | {
       allowed: true;
       command: string;
+      /** Optional L0-only fixed system prompt injected via native engine channels (Claude/Codex). */
+      botSystemPrompt?: string;
       sessionMcpServers: SessionDynamicMcpServer[];
       permissionMode?: string;
       release(): void;
@@ -197,6 +199,7 @@ const CLIENT_RESERVED_RUNTIME_OPTIONS = new Set([
   'taskContinuationLifecycle',
   'taskContinuationTarget',
   'sessionMcpServers',
+  'botSystemPrompt',
   'botRunSource',
   'botRunToken',
   'onBeforeEngineLaunch',
@@ -712,6 +715,7 @@ async function dispatchRun(
     : (typeof session.permission_mode === 'string' && session.permission_mode.trim() ? session.permission_mode : undefined);
 
   let effectiveCommand = rawCommand;
+  let botSystemPrompt: string | undefined;
   let botSessionMcpServers: SessionDynamicMcpServer[] = [];
   let botPermissionModeOverride: string | undefined;
   let releaseBotTurn: (() => void) | null = null;
@@ -747,6 +751,7 @@ async function dispatchRun(
     }
 
     effectiveCommand = prepared.command;
+    botSystemPrompt = prepared.botSystemPrompt;
     botSessionMcpServers = prepared.sessionMcpServers;
     botPermissionModeOverride = prepared.permissionMode;
     releaseBotTurn = prepared.release;
@@ -847,6 +852,7 @@ async function dispatchRun(
         ? { skipPermissions: botPermissionModeOverride === 'bypassPermissions' }
         : {}),
       ...(mergedSessionMcpServers.length > 0 ? { sessionMcpServers: mergedSessionMcpServers } : {}),
+      ...(botSystemPrompt ? { botSystemPrompt } : {}),
       sessionId,
       // Always derive working directory from the server-owned session row so
       // clients cannot escape or override a worktree-bound session's cwd.

@@ -1492,3 +1492,133 @@ test('project force-delete failure during disk cleanup releases barrier, preserv
         botsRuntime.shutdown();
     });
 });
+
+test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPrompt without prompt envelope while Antigravity uses first-turn envelope, and token stays stable across turns', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+        const botsRuntime = wireBotsRuntime(botsDir);
+
+        const claudeBot = botsService.createBot({
+            projectPath,
+            slug: 'claude-bot',
+            name: 'Claude 助手',
+            defaultProvider: 'claude',
+            soulPrompt: 'CLAUDE_L0_SOUL: 负责架构评审。',
+            workingState: {
+                activeGoals: ['MUTABLE_L1_GOAL_SHOULD_NOT_BE_IN_L0'],
+                blockers: [],
+                nextWakeupNote: '',
+            },
+        });
+        const codexBot = botsService.createBot({
+            projectPath,
+            slug: 'codex-bot',
+            name: 'Codex 助手',
+            defaultProvider: 'codex',
+            soulPrompt: 'CODEX_L0_SOUL: 负责单测与重构。',
+        });
+        const agyBot = botsService.createBot({
+            projectPath,
+            slug: 'agy-bot',
+            name: 'Antigravity 助手',
+            defaultProvider: 'antigravity',
+            soulPrompt: 'AGY_L0_SOUL: 负责端到端巡检。',
+        });
+
+        await botsRuntime.memoryManager.retain({
+            botId: claudeBot.botId,
+            tier: 'semantic',
+            category: 'decision',
+            content: 'CLAUDE_MEMORY_FACT: 发布前必须通过 lint',
+            importance: 5,
+        });
+
+        const claudeSession = 'sess-bot-claude';
+        const codexSession = 'sess-bot-codex';
+        const agySession = 'sess-bot-agy';
+        const plainClaudeSession = 'sess-plain-claude';
+
+        sessionsDb.createAppSession(claudeSession, 'claude', projectPath, 'Claude Bot Chat');
+        sessionsDb.setSessionBotId(claudeSession, claudeBot.botId);
+        sessionsDb.createAppSession(codexSession, 'codex', projectPath, 'Codex Bot Chat');
+        sessionsDb.setSessionBotId(codexSession, codexBot.botId);
+        sessionsDb.createAppSession(agySession, 'antigravity', projectPath, 'AGY Bot Chat');
+        sessionsDb.setSessionBotId(agySession, agyBot.botId);
+        sessionsDb.createAppSession(plainClaudeSession, 'claude', projectPath, 'Plain Claude Chat');
+
+        const runs: RecordedRun[] = [];
+        const fakeRuntime = createFakeRuntime(runs);
+
+        // 1) Claude interactive turns 1 & 2: raw command (no envelope), native L0 botSystemPrompt (no mutable L1/L2), stable MCP token.
+        await runDetachedChatTurn(
+            { sessionId: claudeSession, userId, content: '请评审模块边界' },
+            { runtime: fakeRuntime },
+        );
+        await runDetachedChatTurn(
+            { sessionId: claudeSession, userId, content: '补充看下依赖方向' },
+            { runtime: fakeRuntime },
+        );
+
+        assert.equal(runs[0].command, '请评审模块边界');
+        assert.match(String(runs[0].options.botSystemPrompt ?? ''), /CLAUDE_L0_SOUL/);
+        assert.equal(String(runs[0].options.botSystemPrompt ?? '').includes('MUTABLE_L1_GOAL_SHOULD_NOT_BE_IN_L0'), false);
+        assert.equal(String(runs[0].options.botSystemPrompt ?? '').includes('CLAUDE_MEMORY_FACT'), false);
+        assert.equal(runs[1].command, '补充看下依赖方向');
+        assert.equal(runs[1].options.botSystemPrompt, runs[0].options.botSystemPrompt);
+        const claudeMcp1 = runs[0].options.sessionMcpServers as SessionDynamicMcpServer[];
+        const claudeMcp2 = runs[1].options.sessionMcpServers as SessionDynamicMcpServer[];
+        assert.equal(claudeMcp1.length, 1);
+        assert.equal(claudeMcp1[0].type, 'stdio');
+        assert.equal(claudeMcp2[0].type, 'stdio');
+        if (claudeMcp1[0].type === 'stdio' && claudeMcp2[0].type === 'stdio') {
+            assert.equal(
+                claudeMcp1[0].env?.CLOUDCLI_BOT_MCP_TOKEN,
+                claudeMcp2[0].env?.CLOUDCLI_BOT_MCP_TOKEN,
+                'same active session must keep the exact same token generation for resident reuse',
+            );
+        }
+
+        // 2) Claude detached wakeup keeps L0 botSystemPrompt stable while command carries dynamic wakeup L1/L2 context.
+        await runDetachedChatTurn(
+            { sessionId: claudeSession, userId, content: '定时复查发布 lint 门禁', botRunSource: 'scheduled' },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(runs[2].options.botSystemPrompt, runs[0].options.botSystemPrompt);
+        assert.match(runs[2].command, /mode=wakeup\]/);
+        assert.match(runs[2].command, /MUTABLE_L1_GOAL_SHOULD_NOT_BE_IN_L0/);
+        assert.match(runs[2].command, /CLAUDE_MEMORY_FACT/);
+
+        // 3) Codex interactive turn uses native botSystemPrompt & clean command + cloudcli-bot MCP.
+        await runDetachedChatTurn(
+            { sessionId: codexSession, userId, content: '整理测试覆盖率' },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(runs[3].command, '整理测试覆盖率');
+        assert.match(String(runs[3].options.botSystemPrompt ?? ''), /CODEX_L0_SOUL/);
+        assert.equal((runs[3].options.sessionMcpServers as SessionDynamicMcpServer[]).length, 1);
+
+        // 4) Antigravity interactive first turn uses [CloudCLI Bot Context] L0 envelope without botSystemPrompt + cloudcli-bot MCP.
+        await runDetachedChatTurn(
+            { sessionId: agySession, userId, content: '开始端到端巡检' },
+            { runtime: fakeRuntime },
+        );
+        assert.match(runs[4].command, /\[CloudCLI Bot Context /);
+        assert.match(runs[4].command, /AGY_L0_SOUL/);
+        assert.equal(runs[4].options.botSystemPrompt, undefined);
+        assert.equal((runs[4].options.sessionMcpServers as SessionDynamicMcpServer[]).length, 1);
+
+        // 5) Plain session strips any client-supplied botSystemPrompt via CLIENT_RESERVED_RUNTIME_OPTIONS.
+        await runDetachedChatTurn(
+            {
+                sessionId: plainClaudeSession,
+                userId,
+                content: '普通对话',
+                options: { botSystemPrompt: 'INJECTED_MALICIOUS_PROMPT' },
+            },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(runs[5].options.botSystemPrompt, undefined);
+        assert.equal(runs[5].options.sessionMcpServers, undefined);
+
+        botsRuntime.shutdown();
+    });
+});

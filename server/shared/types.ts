@@ -2582,6 +2582,8 @@ export type BotStorageCleanupRow = {
  */
 export type BotMemoryAdapter = {
   readonly driver: 'sqlite-fts';
+  /** Returns true when an existing derived index uses an older schema and must be rebuilt from the ledger. */
+  needsRebuild?(botId: string): Promise<boolean>;
   getAppliedOffset(botId: string): Promise<number>;
   /** Returns the first committed ledger event for `opId`, or `null` if not yet applied. */
   getAppliedOp(botId: string, opId: string): Promise<BotMemoryLedgerRecord | null>;
@@ -2612,7 +2614,7 @@ export type BotMemoryAdapter = {
 /**
  * A server-injected, per-session dynamic MCP server descriptor handed to a
  * provider runtime without mutating any engine's global user MCP configuration.
- * Consumed by `bots`, `websocket`, and `providers` (starting with ZCode in Batch 2a).
+ * Consumed by `bots`, `websocket`, and Coordinator `providers` (ZCode, Claude, Codex, Antigravity).
  */
 export type SessionDynamicMcpServer =
   | {

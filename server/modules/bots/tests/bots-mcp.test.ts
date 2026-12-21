@@ -550,3 +550,32 @@ test('stdio bridge forwarder sends only opaque Bearer token and surfaces server 
         );
     });
 });
+
+test('/mcp/bots returns fast JSON-RPC -32601 for agy server/discover probe instead of timing out', async () => {
+    await withBotMcpServer(async (ctx) => {
+        ctx.busySessions.add(ctx.sessionA);
+        const tokenA = ctx.authService.issueSessionToken(ctx.botA.botId, ctx.sessionA);
+        const forward = createBotMcpForward({
+            apiUrl: ctx.url.origin,
+            token: tokenA.token,
+            timeoutMs: 2_000,
+        });
+
+        const startedAt = Date.now();
+        const response = await forward({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'server/discover',
+            params: {
+                _meta: {
+                    'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                },
+            },
+        });
+        const elapsedMs = Date.now() - startedAt;
+
+        assert.ok(elapsedMs < 1_000, `server/discover must fail fast, took ${elapsedMs}ms`);
+        const errorObj = (response as { error?: { code?: number } } | undefined)?.error;
+        assert.equal(errorObj?.code, -32601);
+    });
+});

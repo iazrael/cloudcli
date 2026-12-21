@@ -17,7 +17,7 @@ import type {
 import { getBotFtsDbPath, getBotFtsIndexDirPath } from './bot-storage-paths.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION = '2';
+const SCHEMA_VERSION = '3';
 
 const INDEX_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS memory_meta (
@@ -97,7 +97,8 @@ const LATIN_OR_DIGIT_PATTERN = /[A-Za-z0-9_]+/g;
 
 /**
  * Extracts normalized search tokens combining ASCII/numeric terms with CJK character
- * bigrams so SQLite FTS5 `unicode61` accurately recalls unspaced Chinese/Japanese phrases.
+ * bigrams and trigrams so SQLite FTS5 `unicode61` accurately recalls both short 2-char
+ * Chinese words and unspaced multi-character phrases with higher BM25 specificity.
  */
 function extractSearchTokens(text: string): string[] {
   const tokens: string[] = [];
@@ -122,6 +123,9 @@ function extractSearchTokens(text: string): string[] {
     for (let index = 0; index < chars.length - 1; index += 1) {
       add(`${chars[index]}${chars[index + 1]}`);
     }
+    for (let index = 0; index < chars.length - 2; index += 1) {
+      add(`${chars[index]}${chars[index + 1]}${chars[index + 2]}`);
+    }
   }
 
   return tokens;
@@ -141,8 +145,7 @@ function escapeFtsPhrase(token: string): string {
   return `"${token.replace(/"/g, '""')}"`;
 }
 
-function buildFtsQuery(rawQuery: string, operator: 'AND' | 'OR'): string | null {
-  const tokens = extractSearchTokens(rawQuery);
+function buildFtsQuery(tokens: readonly string[], operator: 'AND' | 'OR'): string | null {
   if (tokens.length === 0) {
     return null;
   }
@@ -162,8 +165,28 @@ function parseTagsJson(raw: string): string[] {
 
 function computeRecencyScore(recordedAtMs: number, nowMs: number, tier: BotMemoryTier): number {
   const ageDays = Math.max(0, (nowMs - recordedAtMs) / DAY_MS);
-  const halfLifeDays = tier === 'semantic' ? 90 : 14;
+  const halfLifeDays = tier === 'semantic' ? 120 : 14;
   return Math.exp(-ageDays / halfLifeDays);
+}
+
+function computeTokenCoverage(queryTokens: readonly string[], row: StoredRecordRow): number {
+  if (queryTokens.length === 0) {
+    return 1;
+  }
+  const combined = [
+    row.content,
+    parseTagsJson(row.tags_json).join(' '),
+    row.when_condition ?? '',
+    row.evidence_note ?? '',
+  ].join(' ');
+  const docTokens = new Set(extractSearchTokens(combined));
+  let matched = 0;
+  for (const token of queryTokens) {
+    if (docTokens.has(token)) {
+      matched += 1;
+    }
+  }
+  return matched / queryTokens.length;
 }
 
 function openIndexDatabase(dbPath: string, options: { wal?: boolean } = {}): Database.Database {
@@ -184,9 +207,11 @@ function openIndexDatabase(dbPath: string, options: { wal?: boolean } = {}): Dat
   if (!appliedOpsCols.some((col) => col.name === 'record_json')) {
     db.exec('ALTER TABLE applied_ops ADD COLUMN record_json TEXT');
   }
+  // Preserve any existing older `schema_version` so `needsRebuild` triggers a
+  // clean atomic rebuild from `ledger.jsonl` (fresh DBs receive `SCHEMA_VERSION`).
   db.prepare(
     `INSERT INTO memory_meta (key, value) VALUES ('schema_version', ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+     ON CONFLICT(key) DO NOTHING`,
   ).run(SCHEMA_VERSION);
   db.prepare(
     `INSERT INTO memory_meta (key, value) VALUES ('applied_byte_offset', '0')
@@ -368,6 +393,18 @@ export function createSqliteFtsMemoryAdapter(options: { baseDir?: string } = {})
   return {
     driver: 'sqlite-fts',
 
+    async needsRebuild(botId: string): Promise<boolean> {
+      const dbPath = getBotFtsDbPath(botId, options.baseDir);
+      if (!fs.existsSync(dbPath)) {
+        return false;
+      }
+      const db = getDb(botId);
+      const row = db
+        .prepare("SELECT value FROM memory_meta WHERE key = 'schema_version'")
+        .get() as { value: string } | undefined;
+      return row?.value !== SCHEMA_VERSION;
+    },
+
     async getAppliedOffset(botId: string): Promise<number> {
       const db = getDb(botId);
       const row = db
@@ -492,7 +529,9 @@ export function createSqliteFtsMemoryAdapter(options: { baseDir?: string } = {})
           .map((row) => {
             const importanceScore = row.importance / 5;
             const recencyScore = computeRecencyScore(row.recorded_at_ms, input.nowMs, row.tier);
-            const score = Number((importanceScore * 0.6 + recencyScore * 0.4).toFixed(4));
+            const score = row.tier === 'semantic'
+              ? Number((importanceScore * 0.68 + recencyScore * 0.32).toFixed(4))
+              : Number((importanceScore * 0.45 + recencyScore * 0.55).toFixed(4));
             return {
               recordId: row.record_id,
               tier: row.tier,
@@ -510,25 +549,29 @@ export function createSqliteFtsMemoryAdapter(options: { baseDir?: string } = {})
           .slice(0, limit);
       }
 
+      // Column weights match memory_fts: record_id(0), content(2.0), tags(2.5),
+      // when_condition(1.5), evidence_note(1.0), search_tokens(1.5).
       const runFtsSearch = (matchQuery: string): FtsMatchRow[] => db
         .prepare(
-          `SELECT r.*, bm25(memory_fts) AS bm25_rank
+          `SELECT r.*, bm25(memory_fts, 0.0, 2.0, 2.5, 1.5, 1.0, 1.5) AS bm25_rank
            FROM memory_fts
            JOIN memory_records AS r ON r.record_id = memory_fts.record_id
            WHERE memory_fts MATCH ?
              AND ${filters.join(' AND ')}
+           ORDER BY bm25_rank ASC
            LIMIT ?`,
         )
         .all(matchQuery, ...filterValues, Math.max(limit * 5, 50)) as FtsMatchRow[];
 
-      const strictQuery = buildFtsQuery(trimmedQuery, 'AND');
+      const queryTokens = extractSearchTokens(trimmedQuery);
+      const strictQuery = buildFtsQuery(queryTokens, 'AND');
       if (!strictQuery) {
         return [];
       }
 
       let matchedRows = runFtsSearch(strictQuery);
       if (matchedRows.length === 0) {
-        const relaxedQuery = buildFtsQuery(trimmedQuery, 'OR');
+        const relaxedQuery = buildFtsQuery(queryTokens, 'OR');
         if (relaxedQuery && relaxedQuery !== strictQuery) {
           matchedRows = runFtsSearch(relaxedQuery);
         }
@@ -538,10 +581,14 @@ export function createSqliteFtsMemoryAdapter(options: { baseDir?: string } = {})
         .map((row) => {
           // SQLite FTS5 bm25() returns negative scores (more negative = stronger relevance).
           const rawRelevance = Math.max(0, -row.bm25_rank);
-          const textScore = rawRelevance > 0 ? rawRelevance / (1 + rawRelevance) : 0.5;
+          const bm25Score = rawRelevance > 0 ? rawRelevance / (1 + rawRelevance) : 0.35;
+          const coverageScore = computeTokenCoverage(queryTokens, row);
+          const textScore = bm25Score * 0.55 + coverageScore * 0.45;
           const importanceScore = row.importance / 5;
           const recencyScore = computeRecencyScore(row.recorded_at_ms, input.nowMs, row.tier);
-          const score = Number((textScore * 0.6 + importanceScore * 0.25 + recencyScore * 0.15).toFixed(4));
+          const score = row.tier === 'semantic'
+            ? Number((textScore * 0.60 + importanceScore * 0.28 + recencyScore * 0.12).toFixed(4))
+            : Number((textScore * 0.58 + importanceScore * 0.18 + recencyScore * 0.24).toFixed(4));
           return {
             recordId: row.record_id,
             tier: row.tier,

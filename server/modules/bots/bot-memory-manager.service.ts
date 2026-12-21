@@ -265,6 +265,16 @@ export function createBotMemoryManager(options: {
     appliedOffset: number;
     rebuilt: boolean;
   }> => {
+    if (await adapter.needsRebuild?.(botId)) {
+      const rebuilt = await rebuildFromLedgerUnlocked(botId);
+      return {
+        appliedCount: rebuilt.indexedCount,
+        skippedDuplicateCount: 0,
+        appliedOffset: rebuilt.appliedOffset,
+        rebuilt: true,
+      };
+    }
+
     const appliedOffset = await adapter.getAppliedOffset(botId);
     const ledgerSize = await getLedgerSize(botId, { baseDir: options.baseDir });
 

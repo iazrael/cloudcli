@@ -1,5 +1,5 @@
 # 多实例 Bot 工作流与可插拔记忆
-> 状态：评审修订（PR #86 补齐契约） · 基准：985483d3 / 2026-12-20
+> 状态：主批次 1 + 2a 已完成，主批次 2b 实施中（PR #86） · 基准：b981aa48 / 2026-12-21
 
 ## 1. 目标与 V1 最小闭环边界
 
@@ -38,7 +38,7 @@
 | **P4** | `feat/scheduled-jobs-bot-hooks` | **已完成（`f169ea33`）**：`rotateReuseSessionIfDue` 补齐 `permission_mode` 继承，并导出组合根钩子 `setScheduledJobRotationHook` / `ScheduledJobRotationEvent`（注：主批次 2a 将升级为轮转前原子初始化，失败即中止而不降级为普通会话，见 §6.2） | `server/modules/scheduled-jobs/services/scheduled-job-dispatcher.service.ts`、`index.ts` + `scheduled-jobs.test.ts` | 已合入 `main` |
 | **P5** | `feat/zcode-session-mcp-extensible` | **已完成（`194be2d7`）**：抽出纯函数 `buildZCodeSessionMcpPayload`，支持按会话追加 `ZCodeSessionExtraMcpServer`（stdio/http）并保留原有用户 MCP 与 `cloudcli-execution` 身份盖戳 | `server/modules/providers/list/zcode/zcode-runtime.provider.ts` + `zcode-session-mcp.test.ts` | 已合入 `main` |
 
-> **多引擎扩展前探针**：进入主批次 2b（补齐多引擎）前，对本机 `agy acp` 跑一次 `session/new` / `session/load` 传入 `mcpServers` 的真机探针，确认 stdio 条目字段格式及与 `~/.gemini/antigravity/mcp_config.json` 是合并还是覆盖（或确认统一采用已验证过的 `type: 'http'` 直连本机 `/mcp/bots`）。
+> **多引擎扩展前探针（已完成，`agy 1.6.1`）**：已核实本机 `agy 1.6.1` 在 `session/new` 与 `session/load` 支持 ACP 数组格式 `mcpServers`（`{ name, command, args, env: [{ name, value }] }` 与 `{ type: 'http', name, url, headers: [{ name, value }] }`），直接拉起会话级子进程并与 `~/.gemini/config/mcp_config.json` 共存不覆盖；连接 MCP Server 时 `agy` 先发 `server/discover`，服务端快速返回 `-32601` 即可毫秒级回退 `initialize` → `tools/list`。
 
 ---
 
@@ -103,9 +103,9 @@ Bot 主控会话对齐现有 `supportsCoordinator` 能力位（`claude`、`codex
 | 引擎 | 批次 | 会话级动态 MCP 注入通道（已核实） | 常驻进程复用处理 |
 | --- | --- | --- | --- |
 | **ZCode** | **2a（首批）** | 经前置 P5 扩展后的 `buildSessionMcpServers` 在保留用户现有 MCP 的基础上追加 `cloudcli-bot` 条目（`isolation: 'session'`），随 `session/create` 与 `session/resume` 下发 | 单例引擎按会话隔离连接 |
-| **Claude** | 2b | `claude-runtime.provider.ts` `prepareTurnInputs` 在 `sdkOptions.mcpServers` 副本上动态合并 `cloudcli-bot` 条目（不改 `~/.claude.json`） | `mcpServers` 参与 `heldProcessCompatibilityKey`，同会话代次令牌不变则正常复用常驻进程 |
-| **Codex** | 2b | 复用现有 `cloudcli_task_run` 的连接级 `config['mcp_servers.cloudcli-bot']` + 每连接子进程 `env` + `shell_environment_policy.exclude`（不改 `~/.codex/config.toml`） | `codex-session-manager.ts` 复用判定纳入会话动态 MCP 指纹，换代时重建 |
-| **Antigravity** | 2b | `antigravity-acp-session-manager.ts` 在 `session/new` 与 `session/load` 的 `mcpServers` 参数中传入动态条目（经 2b 前置探针定型 stdio 或本机 HTTP） | `acquire()` 复用条件补充动态 MCP 指纹比对 |
+| **Claude** | 2b | `claude-runtime.provider.ts` `prepareTurnInputs` 在 `sdkOptions.mcpServers` 副本上动态合并 `cloudcli-bot` 条目（含 `alwaysLoad: true`，不改 `~/.claude.json`） | `mcpServers` 与 `systemPrompt` 参与 `heldProcessCompatibilityKey`，同会话代次令牌不变则正常复用常驻进程，换代自动重建 |
+| **Codex** | 2b | 复用 `cloudcli_task_run` 同型连接级 `config['mcp_servers.cloudcli-bot']` + 每连接子进程 `env`（通过 `env_vars` 透传），并将动态 MCP 凭据环境变量名并入 `shell_environment_policy.exclude`（常驻与短连接双路径共用，不改 `~/.codex/config.toml`） | `codex-session-manager.ts` 复用判定纳入 `dynamicMcpFingerprint` 比对，同代次复用、换代重建 |
+| **Antigravity** | 2b | `antigravity-acp-session-manager.ts` 在 `session/new` 与 `session/load` 的 `mcpServers` 参数中传入 ACP 格式动态条目（与全局 `mcp_config.json` 共存不覆盖）；`AntigravitySessionSynchronizer` 标题提取同步剥离 `[CloudCLI Bot Context]` 信封 | `acquire()` 复用条件补充 `dynamicMcpFingerprint` 比对（同代次复用、换代重建；后台命令在跑时仍保护不强拆） |
 
 > **鉴权、运行态绑定与权限隔离契约**：
 > 1. **网络边界**：`/mcp/bots` 挂在通用 `/api` 中间件之前，使用 `parsePublicBody`（1MB），仅接受本机直连非浏览器请求（`127.0.0.1` / `::1`，无 `Origin` 及代理转发头）。
@@ -380,10 +380,10 @@ export type BotMemoryAdapter = {
    - 实现 `/mcp/bots`（4 工具）+ `cloudcli bots-mcp` stdio 桥 + **ZCode** 会话级动态 MCP 注入（复用 P5）与 L0 首轮信封剥离。
    - 改造 `scheduled-jobs` 定时轮转与新建会话路径为原子/故障安全初始化（失败即标 `failed`，绝不降级为普通会话），并补齐领取后起跑前二次停用校验；组合根 `server/index.ts` 接入 `websocket`、`scheduled-jobs`、`projects`。
    - **单引擎端到端闭环验证**：同一项目内创建「发布检查」与「测试巡检」两个 ZCode Bot，验证「发布检查」Bot 定时轮转后仅恢复自己的阻塞项，不读取也无法访问「测试巡检」Bot 的工作台与账本，并全部通过下方 5 项核心验收用例。
-4. **主批次 2b — 多引擎补齐与高级检索调优（2a 稳定后推进）**：
-   - 先跑 1 次 `agy acp` `mcpServers` 真机探针定型 Antigravity 动态注入格式。
-   - 补齐 **Claude / Codex / Antigravity** 三家引擎的会话级动态 MCP 注入、L0 系统级快照透传与常驻复用键适配（确保同代次令牌不击穿 `heldProcessCompatibilityKey`）。
-   - 完善 `SqliteFtsMemoryAdapter` 中文 `trigram` / 2-gram 分词与时间/重要度融合打分调优。
+4. **主批次 2b — 多引擎补齐与高级检索调优（当前推进）**：
+   - `agy 1.6.1` 真机探针已确认 ACP `session/new` / `session/load` `mcpServers` stdio/http 格式及与全局配置共存。
+   - 补齐 **Claude / Codex / Antigravity** 三家引擎的会话级动态 MCP 注入、L0 系统级快照透传（`botSystemPrompt` 经 `CLIENT_RESERVED_RUNTIME_OPTIONS` 保护，Claude 走 `systemPrompt.append`、Codex 走 `developerInstructions`、Antigravity 交互首轮沿用信封并补标题剥离）与常驻复用键/指纹适配。
+   - 升级 `SqliteFtsMemoryAdapter` 至 schema v3：CJK 2-gram + 3-gram 组合索引、BM25 列加权（`tags`/`content`/`when_condition`/`evidence_note`/`search_tokens`）+ 查询词项覆盖率调制 + `semantic`/`episodic` 差异化时间衰减与重要度权重，旧 schema 打开时经 `needsRebuild` 自动从 `ledger.jsonl` 原子重建。
 5. **主批次 3 — REST API、前端 Bot 面板与核心文档同步**：
    - `/api/bots` 路由 + `src/modules/bots/`（Bot 列表、创建/编辑弹窗、权限显式授权提示、会话头徽章、工作台与账本双栏抽屉、三语 i18n）。
    - 同步更新 `docs/core/{overview,providers,chat,frontend}.md` 与 `docs/README.md`，并在主批次完成后运行 `npm test`、`npm run test:client`、`npm run typecheck`、`npm run lint`、`npm run build`。

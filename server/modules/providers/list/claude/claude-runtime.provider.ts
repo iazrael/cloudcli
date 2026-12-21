@@ -54,6 +54,7 @@ import type {
   ProviderRuntimeContext,
   ProviderRuntimeWriter,
   SessionBackgroundWork,
+  SessionDynamicMcpServer,
   SideQuestionOutcome,
   SideQuestionRequest,
   SideQuestionSink
@@ -303,6 +304,10 @@ type ClaudeRunOptions = {
    * come. Chat turns leave it unset and show the forms.
    */
   unattended?: boolean;
+  /** Per-session dynamic MCP servers injected by the server (e.g. `cloudcli-bot`) without mutating `~/.claude.json`. */
+  sessionMcpServers?: SessionDynamicMcpServer[];
+  /** Fixed L0-only system prompt appended to the `claude_code` preset for Bot sessions. */
+  botSystemPrompt?: string;
 };
 
 /** The stdin wrapper that keeps a CLI process alive between and across turns. */
@@ -838,10 +843,19 @@ function mapCliOptionsToSDK(options: ClaudeRunOptions = {}): ClaudeSdkOptions {
     options.effortModels || CLAUDE_PREDEFINED_MODELS,
   ));
 
-  sdkOptions.systemPrompt = {
-    type: 'preset',
-    preset: 'claude_code'
-  };
+  const botSystemPrompt = typeof options.botSystemPrompt === 'string' && options.botSystemPrompt.trim()
+    ? options.botSystemPrompt.trim()
+    : undefined;
+  sdkOptions.systemPrompt = botSystemPrompt
+    ? {
+        type: 'preset',
+        preset: 'claude_code',
+        append: botSystemPrompt,
+      }
+    : {
+        type: 'preset',
+        preset: 'claude_code',
+      };
 
   sdkOptions.settingSources = ['project', 'user', 'local'];
 
@@ -1425,6 +1439,46 @@ function createHeldPromptStream(messages: SDKUserMessage[], onConsumed?: () => v
   };
 }
 
+type ClaudeMcpServerMap = Record<string, NonNullable<Options['mcpServers']>[string]>;
+
+/**
+ * Merges server-injected per-session dynamic MCP servers (e.g. `cloudcli-bot`)
+ * onto a shallow copy of `~/.claude.json`'s configured servers without mutating
+ * disk config. Later dynamic entries override same-named user entries.
+ *
+ * Consumed by `prepareTurnInputs` and Claude session-MCP unit tests.
+ */
+export function mergeClaudeSessionMcpServers(
+  configuredServers: ClaudeMcpServerMap | null | undefined,
+  extraServers: readonly SessionDynamicMcpServer[] | undefined,
+): ClaudeMcpServerMap | undefined {
+  const merged: ClaudeMcpServerMap = configuredServers ? { ...configuredServers } : {};
+  if (Array.isArray(extraServers)) {
+    for (const extra of extraServers) {
+      if (!extra?.name?.trim()) {
+        continue;
+      }
+      if (extra.type === 'stdio') {
+        merged[extra.name] = {
+          type: 'stdio',
+          command: extra.command,
+          args: [...extra.args],
+          ...(extra.env ? { env: { ...extra.env } } : {}),
+          ...(typeof extra.alwaysLoad === 'boolean' ? { alwaysLoad: extra.alwaysLoad } : {}),
+        };
+      } else if (extra.type === 'http') {
+        merged[extra.name] = {
+          type: 'http',
+          url: extra.url,
+          ...(extra.headers ? { headers: { ...extra.headers } } : {}),
+          ...(typeof extra.alwaysLoad === 'boolean' ? { alwaysLoad: extra.alwaysLoad } : {}),
+        };
+      }
+    }
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
 /**
  * The SDK options and stdin messages for one turn, as the run would start a
  * process with them. Shared by a fresh run and by the check whether a held
@@ -1452,8 +1506,9 @@ async function prepareTurnInputs(
   });
 
   const mcpServers = await loadMcpConfig(options.cwd);
-  if (mcpServers) {
-    sdkOptions.mcpServers = { ...mcpServers };
+  const mergedMcpServers = mergeClaudeSessionMcpServers(mcpServers, options.sessionMcpServers);
+  if (mergedMcpServers) {
+    sdkOptions.mcpServers = mergedMcpServers;
   }
 
   // Every turn uses streaming input so stdin stays open past the turn's
