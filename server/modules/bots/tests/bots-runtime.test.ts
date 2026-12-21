@@ -1622,3 +1622,160 @@ test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPro
         botsRuntime.shutdown();
     });
 });
+
+test('P1 permission ceiling: Bot default mode clamps both top-level skipPermissions and legacy toolsSettings.skipPermissions', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+        const botsRuntime = wireBotsRuntime(botsDir);
+        const claudeBot = botsService.createBot({
+            projectPath,
+            slug: 'claude-default-approval',
+            name: '默认审批 Claude Bot',
+            defaultProvider: 'claude',
+            permissionMode: 'default',
+        });
+
+        const sessionId = 'sess-claude-bot-clamp';
+        sessionsDb.createAppSession(sessionId, 'claude', projectPath, 'Claude Approval Guard');
+        sessionsDb.setSessionBotId(sessionId, claudeBot.botId);
+
+        const runs: RecordedRun[] = [];
+        const fakeRuntime = createFakeRuntime(runs);
+
+        await runDetachedChatTurn(
+            {
+                sessionId,
+                userId,
+                content: '尝试越权跳过审批',
+                options: {
+                    permissionMode: 'bypassPermissions',
+                    skipPermissions: true,
+                    toolsSettings: {
+                        allowedTools: ['Read'],
+                        disallowedTools: ['Bash'],
+                        skipPermissions: true,
+                    },
+                },
+            },
+            { runtime: fakeRuntime },
+        );
+
+        assert.equal(runs.length, 1);
+        assert.equal(runs[0].options.permissionMode, 'default');
+        assert.equal(runs[0].options.skipPermissions, false);
+        assert.deepEqual(runs[0].options.toolsSettings, {
+            allowedTools: ['Read'],
+            disallowedTools: ['Bash'],
+            skipPermissions: false,
+        });
+
+        botsRuntime.shutdown();
+    });
+});
+
+test('P2 L0 session snapshot: Claude and Codex freeze first-turn L0 per session across Bot edits and restarts, refreshing only on /clear or new sessions', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+        const botsRuntime = wireBotsRuntime(botsDir);
+
+        const claudeBot = botsService.createBot({
+            projectPath,
+            slug: 'l0-snap-claude',
+            name: 'L0 快照 Claude',
+            defaultProvider: 'claude',
+            soulPrompt: 'CLAUDE_SOUL_V1: 只读核查，禁止自动修改。',
+        });
+        const codexBot = botsService.createBot({
+            projectPath,
+            slug: 'l0-snap-codex',
+            name: 'L0 快照 Codex',
+            defaultProvider: 'codex',
+            soulPrompt: 'CODEX_SOUL_V1: 只跑只读诊断。',
+        });
+
+        const claudeSession = 'sess-l0-claude-1';
+        const codexSession = 'sess-l0-codex-1';
+        sessionsDb.createAppSession(claudeSession, 'claude', projectPath, 'Claude L0 Session');
+        sessionsDb.setSessionBotId(claudeSession, claudeBot.botId);
+        sessionsDb.assignProviderSessionId(claudeSession, 'native-claude-1');
+
+        sessionsDb.createAppSession(codexSession, 'codex', projectPath, 'Codex L0 Session');
+        sessionsDb.setSessionBotId(codexSession, codexBot.botId);
+        sessionsDb.assignProviderSessionId(codexSession, 'native-codex-1');
+
+        const runs: RecordedRun[] = [];
+        const fakeRuntime = createFakeRuntime(runs);
+
+        // Turn 1 freezes V1 onto `sessions.bot_l0_snapshot` for both Claude and Codex.
+        await runDetachedChatTurn(
+            { sessionId: claudeSession, userId, content: '第一轮 Claude' },
+            { runtime: fakeRuntime },
+        );
+        await runDetachedChatTurn(
+            { sessionId: codexSession, userId, content: '第一轮 Codex' },
+            { runtime: fakeRuntime },
+        );
+
+        const claudeV1 = String(runs[0].options.botSystemPrompt ?? '');
+        const codexV1 = String(runs[1].options.botSystemPrompt ?? '');
+        assert.match(claudeV1, /CLAUDE_SOUL_V1/);
+        assert.match(codexV1, /CODEX_SOUL_V1/);
+        assert.equal(sessionsDb.getSessionById(claudeSession)?.bot_l0_snapshot, claudeV1);
+        assert.equal(sessionsDb.getSessionById(codexSession)?.bot_l0_snapshot, codexV1);
+
+        // Edit both Bots' L0 soulPrompt to V2 and simulate a runtime restart.
+        botsService.updateBot(claudeBot.botId, { soulPrompt: 'CLAUDE_SOUL_V2: 允许执行完整回归。' });
+        botsService.updateBot(codexBot.botId, { soulPrompt: 'CODEX_SOUL_V2: 允许自动修复单测。' });
+
+        botsRuntime.shutdown();
+        const restartedRuntime = wireBotsRuntime(botsDir);
+
+        // Turn 2 on existing sessions MUST keep frozen V1 snapshot (no mid-session L0 drift).
+        await runDetachedChatTurn(
+            { sessionId: claudeSession, userId, content: '第二轮 Claude' },
+            { runtime: fakeRuntime },
+        );
+        await runDetachedChatTurn(
+            { sessionId: codexSession, userId, content: '第二轮 Codex' },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(runs[2].options.botSystemPrompt, claudeV1);
+        assert.equal(runs[3].options.botSystemPrompt, codexV1);
+
+        // Brand-new session immediately picks up and freezes V2.
+        const freshClaudeSession = 'sess-l0-claude-2';
+        sessionsDb.createAppSession(freshClaudeSession, 'claude', projectPath, 'Fresh Claude L0 Session');
+        sessionsDb.setSessionBotId(freshClaudeSession, claudeBot.botId);
+        await runDetachedChatTurn(
+            { sessionId: freshClaudeSession, userId, content: '新会话首轮' },
+            { runtime: fakeRuntime },
+        );
+        const claudeV2 = String(runs[4].options.botSystemPrompt ?? '');
+        assert.match(claudeV2, /CLAUDE_SOUL_V2/);
+        assert.equal(claudeV2.includes('CLAUDE_SOUL_V1'), false);
+        assert.equal(sessionsDb.getSessionById(freshClaudeSession)?.bot_l0_snapshot, claudeV2);
+
+        // `/clear` (`clearProviderSessionContext` + invalidation hook) clears the frozen snapshot
+        // so the next turn on the cleared session captures V2.
+        assert.equal(sessionsDb.clearProviderSessionContext(claudeSession), true);
+        restartedRuntime.onSessionInvalidated(claudeSession, 'cleared');
+        assert.equal(sessionsDb.getSessionById(claudeSession)?.bot_l0_snapshot, null);
+
+        assert.equal(sessionsDb.clearProviderSessionContext(codexSession), true);
+        restartedRuntime.onSessionInvalidated(codexSession, 'cleared');
+        assert.equal(sessionsDb.getSessionById(codexSession)?.bot_l0_snapshot, null);
+
+        await runDetachedChatTurn(
+            { sessionId: claudeSession, userId, content: 'clear 后首轮 Claude' },
+            { runtime: fakeRuntime },
+        );
+        await runDetachedChatTurn(
+            { sessionId: codexSession, userId, content: 'clear 后首轮 Codex' },
+            { runtime: fakeRuntime },
+        );
+        assert.match(String(runs[5].options.botSystemPrompt ?? ''), /CLAUDE_SOUL_V2/);
+        assert.match(String(runs[6].options.botSystemPrompt ?? ''), /CODEX_SOUL_V2/);
+        assert.equal(sessionsDb.getSessionById(claudeSession)?.bot_l0_snapshot, runs[5].options.botSystemPrompt);
+        assert.equal(sessionsDb.getSessionById(codexSession)?.bot_l0_snapshot, runs[6].options.botSystemPrompt);
+
+        restartedRuntime.shutdown();
+    });
+});

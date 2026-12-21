@@ -34,6 +34,34 @@ test('a non-default mode is forwarded unchanged', async () => {
   assert.equal(captured.permissionMode, 'plan');
 });
 
+test('explicit permissionMode overrides legacy toolsSettings.skipPermissions so server policy cannot be bypassed', async () => {
+  const defaultCaptured = await runAndCapture({
+    permissionMode: 'default',
+    skipPermissions: true,
+    toolsSettings: { allowedTools: ['Read'], disallowedTools: [], skipPermissions: true },
+  });
+  assert.equal(defaultCaptured.permissionMode, 'default');
+  assert.deepEqual(defaultCaptured.allowedTools, ['Read']);
+
+  const acceptEditsCaptured = await runAndCapture({
+    permissionMode: 'acceptEdits',
+    toolsSettings: { allowedTools: [], disallowedTools: [], skipPermissions: true },
+  });
+  assert.equal(acceptEditsCaptured.permissionMode, 'acceptEdits');
+
+  const forcedFalseCaptured = await runAndCapture({
+    skipPermissions: false,
+    toolsSettings: { allowedTools: [], disallowedTools: [], skipPermissions: true },
+  });
+  assert.equal(forcedFalseCaptured.permissionMode, 'default');
+
+  // Backward compatibility: legacy callers without an explicit permissionMode can still opt in.
+  const legacyBypassCaptured = await runAndCapture({
+    toolsSettings: { allowedTools: [], disallowedTools: [], skipPermissions: true },
+  });
+  assert.equal(legacyBypassCaptured.permissionMode, 'bypassPermissions');
+});
+
 /** Drives one scripted run and returns the options the runtime handed the SDK. */
 async function runAndCapture(turnOptions: Record<string, unknown>): Promise<Record<string, unknown>> {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'claude-permission-mode-'));

@@ -264,11 +264,22 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             }
 
             let command = input.command;
-            // Claude (`systemPrompt.append`) and Codex (`developerInstructions`) carry the
-            // L0-only fixed snapshot natively across turns so resident compatibility keys stay stable.
-            const botSystemPrompt = NATIVE_SYSTEM_PROMPT_PROVIDERS.has(input.provider)
-                ? buildInteractiveBotContextBody(bot)
-                : undefined;
+            // Claude (`systemPrompt.append`) and Codex (`developerInstructions`) carry a
+            // session-frozen L0 snapshot stored on `sessions.bot_l0_snapshot` on first use
+            // so later Bot L0 edits only take effect on new sessions or after `/clear`
+            // (preserving resident compatibility keys and the §4.2 snapshot contract).
+            let botSystemPrompt: string | undefined;
+            let shouldFreezeL0Snapshot = false;
+            if (NATIVE_SYSTEM_PROMPT_PROVIDERS.has(input.provider)) {
+                const sessionRow = sessionsDb.getSessionById(input.sessionId);
+                const frozenSnapshot = sessionRow?.bot_l0_snapshot?.trim() || null;
+                if (frozenSnapshot) {
+                    botSystemPrompt = frozenSnapshot;
+                } else {
+                    botSystemPrompt = buildInteractiveBotContextBody(bot);
+                    shouldFreezeL0Snapshot = true;
+                }
+            }
 
             if (input.source === 'scheduled' || input.source === 'callback') {
                 command = await buildDetachedWakeupPrompt(bot, input.command, memoryManager);
@@ -290,6 +301,10 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 && ENVELOPE_INTERACTIVE_PROVIDERS.has(input.provider)
             ) {
                 command = buildInteractiveFirstTurnPrompt(bot, input.command);
+            }
+
+            if (shouldFreezeL0Snapshot && botSystemPrompt) {
+                sessionsDb.setSessionBotL0Snapshot(input.sessionId, botSystemPrompt);
             }
 
             const effectivePermissionMode = clampPermissionModeToBotCeiling(
@@ -458,9 +473,12 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
 
     const onSessionInvalidated = (
         sessionId: string,
-        _reason: 'cleared' | 'archived' | 'deleted',
+        reason: 'cleared' | 'archived' | 'deleted',
     ): void => {
         authService.revokeSessionToken(sessionId);
+        if (reason === 'cleared') {
+            sessionsDb.setSessionBotL0Snapshot(sessionId, null);
+        }
     };
 
     const isSessionBotBusy = (sessionId: string): boolean => {

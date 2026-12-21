@@ -578,6 +578,16 @@ const addSessionBotIdColumn = (db: Database): void => {
 };
 
 /**
+ * Adds the `bot_l0_snapshot` column freezing the first-turn L0 Bot system prompt
+ * per session for native-instruction engines (Claude/Codex). Cleared on `/clear`
+ * or first-prompt detach so edits to a Bot's L0 only affect new or cleared sessions.
+ */
+const addSessionBotL0SnapshotColumn = (db: Database): void => {
+  const columnNames = getTableInfo(db, 'sessions').map((column) => column.name);
+  addColumnToTableIfNotExists(db, 'sessions', columnNames, 'bot_l0_snapshot', 'TEXT DEFAULT NULL');
+};
+
+/**
  * Adds the `bot_id` column binding a recurring scheduled job to one Bot.
  * Existing rows stay NULL (plain non-Bot scheduled jobs).
  */
@@ -701,6 +711,7 @@ export const runMigrations = (db: Database) => {
     addSessionNameLockedColumn(db);
     addSessionPinnedColumn(db);
     addSessionBotIdColumn(db);
+    addSessionBotL0SnapshotColumn(db);
     ensureProjectsForSessionPaths(db);
     db.exec(BOTS_TABLE_SCHEMA_SQL);
     db.exec(BOT_STORAGE_CLEANUP_QUEUE_TABLE_SCHEMA_SQL);

@@ -837,6 +837,20 @@ async function dispatchRun(
       ? (extraRuntimeOptions.sessionMcpServers as SessionDynamicMcpServer[])
       : [];
     const mergedSessionMcpServers = [...existingExtraMcpServers, ...botSessionMcpServers];
+    const clientToolsSettings = readObjectRecord(clientOptions.toolsSettings);
+    const extraToolsSettings = readObjectRecord(extraRuntimeOptions.toolsSettings);
+    const mergedToolsSettings = (clientToolsSettings || extraToolsSettings)
+      ? {
+          ...(clientToolsSettings ?? {}),
+          ...(extraToolsSettings ?? {}),
+        }
+      : undefined;
+    const clampedBotToolsSettings = botPermissionModeOverride !== undefined && mergedToolsSettings
+      ? {
+          ...mergedToolsSettings,
+          skipPermissions: botPermissionModeOverride === 'bypassPermissions',
+        }
+      : undefined;
 
     const runtimeOptions: AnyRecord = {
       ...clientOptions,
@@ -847,9 +861,13 @@ async function dispatchRun(
       images: uniqueAttachments.filter(isImageAttachmentDescriptor),
       files: uniqueAttachments.filter((descriptor) => !isImageAttachmentDescriptor(descriptor)),
       ...(permissionMode ? { permissionMode } : {}),
-      // Enforce the Bot's permission ceiling so a client cannot bypass it via `skipPermissions: true`.
+      // Enforce the Bot's permission ceiling so a client cannot bypass it via
+      // top-level `skipPermissions: true` or legacy `toolsSettings.skipPermissions: true`.
       ...(botPermissionModeOverride !== undefined
-        ? { skipPermissions: botPermissionModeOverride === 'bypassPermissions' }
+        ? {
+            skipPermissions: botPermissionModeOverride === 'bypassPermissions',
+            ...(clampedBotToolsSettings ? { toolsSettings: clampedBotToolsSettings } : {}),
+          }
         : {}),
       ...(mergedSessionMcpServers.length > 0 ? { sessionMcpServers: mergedSessionMcpServers } : {}),
       ...(botSystemPrompt ? { botSystemPrompt } : {}),

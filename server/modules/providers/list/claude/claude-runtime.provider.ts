@@ -274,6 +274,8 @@ type ClaudeRunOptions = {
     disallowedTools?: string[];
     skipPermissions?: boolean;
   };
+  /** Explicit boolean override when server policy clamps bypass permissions. */
+  skipPermissions?: boolean;
   permissionMode?: PermissionMode;
   images?: unknown;
   files?: unknown;
@@ -802,23 +804,27 @@ function mapCliOptionsToSDK(options: ClaudeRunOptions = {}): ClaudeSdkOptions {
     sdkOptions.cwd = cwd;
   }
 
-  // Pinned explicitly: since SDK 0.3.286 an omitted permissionMode defers to the
-  // CLI settings' defaultMode, which can start sessions in an auto-approving mode.
-  sdkOptions.permissionMode = permissionMode && permissionMode !== 'default' ? permissionMode : 'default';
-
   const settings = toolsSettings || {
     allowedTools: [],
     disallowedTools: [],
     skipPermissions: false
   };
 
-  if (settings.skipPermissions && permissionMode !== 'plan') {
-    sdkOptions.permissionMode = 'bypassPermissions';
-  }
+  // Explicit `permissionMode` is authoritative (and pinned to `'default'` when
+  // omitted because SDK 0.3.286+ otherwise defers to CLI settings' `defaultMode`).
+  // Legacy `toolsSettings.skipPermissions` may only elevate when no explicit
+  // `permissionMode` was supplied and `options.skipPermissions` was not forced false.
+  const explicitPermissionMode = typeof permissionMode === 'string' && permissionMode.trim()
+    ? (permissionMode.trim() as PermissionMode)
+    : undefined;
+  const legacySkipPermissions = options.skipPermissions === true
+    || (options.skipPermissions !== false && settings.skipPermissions === true);
+  sdkOptions.permissionMode = explicitPermissionMode
+    ?? (legacySkipPermissions ? 'bypassPermissions' : 'default');
 
   let allowedTools = [...(settings.allowedTools || [])];
 
-  if (permissionMode === 'plan') {
+  if (sdkOptions.permissionMode === 'plan') {
     for (const tool of PLAN_MODE_TOOLS) {
       if (!allowedTools.includes(tool)) {
         allowedTools.push(tool);

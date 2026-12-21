@@ -30,6 +30,8 @@ type SessionRow = {
   isPinned: number;
   /** Bound Bot id when this session belongs to a project Bot; NULL for plain sessions. */
   bot_id: string | null;
+  /** Session-frozen L0 Bot system prompt snapshot for Claude/Codex; cleared on `/clear`. */
+  bot_l0_snapshot: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -40,7 +42,7 @@ type RecentSessionsPage = {
 };
 
 const SESSION_ROW_COLUMNS =
-  'session_id, provider, provider_session_id, project_path, jsonl_path, custom_name, name_locked, model, effort, permission_mode, forked_from_session_id, worktree_path, worktree_branch, isArchived, isPinned, bot_id, created_at, updated_at';
+  'session_id, provider, provider_session_id, project_path, jsonl_path, custom_name, name_locked, model, effort, permission_mode, forked_from_session_id, worktree_path, worktree_branch, isArchived, isPinned, bot_id, bot_l0_snapshot, created_at, updated_at';
 
 /**
  * Archives the project row a session just moved away from, but only when it
@@ -472,6 +474,7 @@ export const sessionsDb = {
       `UPDATE sessions SET
          provider_session_id = NULL,
          jsonl_path = NULL,
+         bot_l0_snapshot = NULL,
          updated_at = CURRENT_TIMESTAMP
        WHERE session_id = ?`
     ).run(sessionId);
@@ -1155,12 +1158,29 @@ export const sessionsDb = {
 
   /**
    * Binds or clears a session's owning `bot_id` without altering timestamps or transcript fields.
+   * Clears any frozen `bot_l0_snapshot` when the owning Bot changes.
    * Used by the Bots module and scheduled-job atomic session initialization.
    */
   setSessionBotId(sessionId: string, botId: string | null): void {
     getConnection()
-      .prepare('UPDATE sessions SET bot_id = ? WHERE session_id = ?')
-      .run(botId, sessionId);
+      .prepare(
+        `UPDATE sessions
+         SET bot_id = ?,
+             bot_l0_snapshot = CASE WHEN bot_id IS ? THEN bot_l0_snapshot ELSE NULL END
+         WHERE session_id = ?`,
+      )
+      .run(botId, botId, sessionId);
+  },
+
+  /**
+   * Persists or clears the session-frozen L0 Bot system prompt snapshot (used by
+   * Claude/Codex native system-instruction injection so Bot L0 edits only affect
+   * new sessions or sessions after `/clear`).
+   */
+  setSessionBotL0Snapshot(sessionId: string, snapshot: string | null): void {
+    getConnection()
+      .prepare('UPDATE sessions SET bot_l0_snapshot = ? WHERE session_id = ?')
+      .run(snapshot, sessionId);
   },
 
   /**
