@@ -497,6 +497,12 @@ export const chatRunRegistry = {
     sessionName?: string | null;
     /** Last persisted row id before this turn started, when supplied by the sender. */
     baseRowId?: string | null;
+    /** Optional lifecycle observer for permission requests/cancellations emitted on this run. */
+    onPermissionLifecycle?: (event: {
+      kind: 'requested' | 'cancelled';
+      requestId: string;
+      toolName?: string;
+    }) => void;
   }): ChatRun | null {
     const existing = runs.get(input.appSessionId);
     if (existing && existing.status === 'running') {
@@ -554,6 +560,7 @@ export const chatRunRegistry = {
         recordProviderSessionId(run, providerSessionId, replacement);
       },
       decorateOutboundEvent: (message) => decorateAndRecordEvent(run, message),
+      ...(input.onPermissionLifecycle ? { onPermissionLifecycle: input.onPermissionLifecycle } : {}),
       // Once the round is over, an engine still holding the session's
       // background work reports through this writer: those reports reach every
       // tab watching the session now, including one that reconnected after a

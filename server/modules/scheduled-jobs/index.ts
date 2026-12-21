@@ -27,6 +27,7 @@ export {
     setScheduledJobRotationHook,
 } from './services/scheduled-job-dispatcher.service.js';
 export type {
+    InitializeScheduledJobDispatcherOptions,
     ScheduledJobBotAuthorizationResult,
     ScheduledJobBotHook,
     ScheduledJobBotRunLease,

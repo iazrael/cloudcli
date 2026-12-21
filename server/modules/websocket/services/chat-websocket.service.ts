@@ -759,6 +759,57 @@ async function dispatchRun(
 
   const baseRowId = readOptionalTurnBaseRowId(data.turnBaseRowId);
 
+  const rawUnattendedApprovalTimeoutMs = extraRuntimeOptions.unattendedApprovalTimeoutMs;
+  const unattendedApprovalTimeoutMs = typeof rawUnattendedApprovalTimeoutMs === 'number'
+    && Number.isFinite(rawUnattendedApprovalTimeoutMs)
+    && rawUnattendedApprovalTimeoutMs > 0
+    ? rawUnattendedApprovalTimeoutMs
+    : null;
+  const pendingApprovalTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const clearPendingApprovalTimers = () => {
+    for (const timer of pendingApprovalTimers.values()) {
+      clearTimeout(timer);
+    }
+    pendingApprovalTimers.clear();
+  };
+  const onPermissionLifecycle = unattendedApprovalTimeoutMs !== null
+    ? (event: { kind: 'requested' | 'cancelled'; requestId: string; toolName?: string }) => {
+        if (event.kind === 'cancelled') {
+          const timer = pendingApprovalTimers.get(event.requestId);
+          if (timer) {
+            clearTimeout(timer);
+            pendingApprovalTimers.delete(event.requestId);
+          }
+          return;
+        }
+        // Keep the initial deadline for each requestId so periodic engine
+        // re-announcements (such as ZCode reminders) cannot extend wait time forever.
+        if (pendingApprovalTimers.has(event.requestId)) {
+          return;
+        }
+        const timer = setTimeout(() => {
+          pendingApprovalTimers.delete(event.requestId);
+          const seconds = Math.max(1, Math.round(unattendedApprovalTimeoutMs / 1000));
+          const toolLabel = event.toolName ? ` (${event.toolName})` : '';
+          console.warn('[Chat] Unattended approval timed out; denying permission request', {
+            sessionId,
+            provider,
+            requestId: event.requestId,
+            toolName: event.toolName,
+            timeoutMs: unattendedApprovalTimeoutMs,
+          });
+          if (typeof dependencies.runtime.resolveToolApproval === 'function') {
+            dependencies.runtime.resolveToolApproval(event.requestId, {
+              allow: false,
+              message: `Unattended scheduled run timed out waiting for approval${toolLabel} after ${seconds}s.`,
+            });
+          }
+        }, unattendedApprovalTimeoutMs);
+        timer.unref?.();
+        pendingApprovalTimers.set(event.requestId, timer);
+      }
+    : undefined;
+
   const run = chatRunRegistry.startRun({
     appSessionId: sessionId,
     provider,
@@ -768,6 +819,7 @@ async function dispatchRun(
     // The composer sends the title it shows; a stored name is the fallback.
     sessionName: readSessionSummary(data.options) ?? session.custom_name,
     ...(baseRowId !== undefined ? { baseRowId } : {}),
+    ...(onPermissionLifecycle ? { onPermissionLifecycle } : {}),
   });
 
   if (!run) {
@@ -887,6 +939,7 @@ async function dispatchRun(
     delete runtimeOptions.botRunSource;
     delete runtimeOptions.botRunToken;
     delete runtimeOptions.onBeforeEngineLaunch;
+    delete runtimeOptions.unattendedApprovalTimeoutMs;
 
     if (typeof onInputAccepted === 'function') {
       runtimeOptions.onInputAccepted = () => {
@@ -1015,6 +1068,7 @@ async function dispatchRun(
       emitRuntimeFailureFallback(run, { provider, sessionId, message: failure });
     }
   } finally {
+    clearPendingApprovalTimers();
     releaseBotTurn?.();
     if (taskRunToken && revokeTaskCapability) {
       revokeTaskCapability(taskRunToken);
@@ -1457,6 +1511,12 @@ export async function runDetachedChatTurn(
     botRunToken?: string;
     /** Synchronous last-chance permit check executed immediately before `runtime.run`. */
     onBeforeEngineLaunch?: () => { allowed: true } | { allowed: false; reason?: string };
+    /**
+     * Optional deadline (ms) for unanswered permission/question cards raised
+     * during an unattended turn. When exceeded, the gateway auto-denies via
+     * `resolveToolApproval` so the turn settles and releases session/Bot locks.
+     */
+    unattendedApprovalTimeoutMs?: number;
     taskContinuation?: AnyRecord;
     onEngineTurnStarted?: (engineTurnId: string) => boolean;
     taskContinuationTarget?: {
@@ -1540,6 +1600,9 @@ export async function runDetachedChatTurn(
       ...(input.botRunSource ? { botRunSource: input.botRunSource } : {}),
       ...(input.botRunToken ? { botRunToken: input.botRunToken } : {}),
       ...(input.onBeforeEngineLaunch ? { onBeforeEngineLaunch: input.onBeforeEngineLaunch } : {}),
+      ...(typeof input.unattendedApprovalTimeoutMs === 'number'
+        ? { unattendedApprovalTimeoutMs: input.unattendedApprovalTimeoutMs }
+        : {}),
     },
     !waitForInputAcceptance && input.onRunStarted ? () => input.onRunStarted?.() : undefined,
   );

@@ -68,12 +68,33 @@ export function setScheduledJobBotHook(hook: ScheduledJobBotHook | null): void {
  */
 const POLL_INTERVAL_MS = 30_000;
 
+/**
+ * Default deadline (ms) for an unanswered tool approval card raised during a
+ * scheduled (unattended) run. Overridable via `CLOUDCLI_SCHEDULED_APPROVAL_TIMEOUT_MS`.
+ */
+const DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MS = 2 * 60 * 1000;
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
-let dispatchInFlight = false;
+let claimInFlight = false;
+/** Active background scheduled runs launched by the timer or manual trigger. */
+const activeRunPromises = new Set<Promise<void>>();
 /** Set by the server entrypoint; manual runs from the API use the same gateway. */
 let runtimeGateway: ProviderRuntimeGateway | null = null;
+
+function resolveUnattendedApprovalTimeoutMs(): number {
+  const raw = Number(process.env.CLOUDCLI_SCHEDULED_APPROVAL_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_UNATTENDED_APPROVAL_TIMEOUT_MS;
+}
+
+/**
+ * Options for `initializeScheduledJobDispatcher`.
+ */
+export type InitializeScheduledJobDispatcherOptions = {
+  /** Override the default 30s polling interval (ms), primarily for deterministic tests. */
+  pollIntervalMs?: number;
+};
 
 function readOptions(raw: string): Record<string, unknown> {
   try {
@@ -652,6 +673,7 @@ export async function executeScheduledJobRun(
         options: readOptions(runJob.options),
         ...(runJob.bot_id ? { botRunSource: 'scheduled' as const } : {}),
         ...(botLease ? { botRunToken: botLease.runToken } : {}),
+        unattendedApprovalTimeoutMs: resolveUnattendedApprovalTimeoutMs(),
         // Atomically consume the revocable launch permit right before engine takeover
         // (after async wakeup memory loading and any other pre-run awaits complete).
         onBeforeEngineLaunch: () => scheduledJobsDb.consumeLaunchPermit(
@@ -700,33 +722,77 @@ export async function executeScheduledJobRun(
 }
 
 /**
- * Runs every occurrence whose time has come.
+ * Launches one claimed or manual scheduled run in the background, tracking it
+ * in `activeRunPromises` and broadcasting updated job status the moment it
+ * settles (without waiting for slower sibling runs).
+ */
+function launchTrackedScheduledRun(
+  job: ScheduledJobRow,
+  runId: string,
+  runtime: ProviderRuntimeGateway,
+  startedAt: Date = new Date(),
+  logContext: string = 'Scheduled run',
+): Promise<void> {
+  const runPromise = executeScheduledJobRun(job, runId, runtime, startedAt)
+    .catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`[ScheduledJobs] ${logContext} failed`, { jobId: job.id, runId, error: message });
+    })
+    .finally(() => {
+      activeRunPromises.delete(runPromise);
+      // Record-level outcome (last status) is now persisted; notify clients immediately.
+      broadcastScheduledJobsChanged();
+    });
+  activeRunPromises.add(runPromise);
+  return runPromise;
+}
+
+/**
+ * Synchronously claims all due occurrences and kicks off each non-missed run
+ * independently in the background so one slow or approval-parked occurrence
+ * never starves subsequent polling ticks.
+ */
+function claimAndLaunchDueScheduledJobs(
+  runtime: ProviderRuntimeGateway,
+  now: Date = new Date(),
+): { claimedCount: number; runPromises: Promise<void>[] } {
+  const claimed = scheduledJobsService.claimDue(now);
+  if (claimed.length === 0) {
+    return { claimedCount: 0, runPromises: [] };
+  }
+  // Claiming advanced each job's next run (and disabled fired one-offs).
+  broadcastScheduledJobsChanged();
+
+  // Concurrently & detached from the poll loop: a long-running or approval-parked
+  // job must not block later jobs from being claimed before their missed-grace
+  // window expires. Two jobs landing on the same session or Bot still cannot race
+  // a run into it — the session/Bot registries turn the loser into `skipped`.
+  const runPromises: Promise<void>[] = [];
+  for (const entry of claimed) {
+    if (entry.missed) {
+      continue;
+    }
+    runPromises.push(launchTrackedScheduledRun(entry.job, entry.runId, runtime, now));
+  }
+  return { claimedCount: claimed.length, runPromises };
+}
+
+/**
+ * Runs every occurrence whose time has come and waits for those claimed runs
+ * to settle.
  *
- * Exported so a test can drive one pass without waiting on the timer.
+ * Exported so tests can drive one pass deterministically without waiting on
+ * the polling timer.
  */
 export async function dispatchDueScheduledJobs(
   runtime: ProviderRuntimeGateway,
   now: Date = new Date(),
 ): Promise<number> {
-  const claimed = scheduledJobsService.claimDue(now);
-  if (claimed.length === 0) {
-    return 0;
+  const { claimedCount, runPromises } = claimAndLaunchDueScheduledJobs(runtime, now);
+  if (runPromises.length > 0) {
+    await Promise.all(runPromises);
   }
-  // Claiming advanced each job's next run (and disabled fired one-offs).
-  broadcastScheduledJobsChanged();
-
-  // Concurrently: a long-running job must not push every later job past its
-  // missed-grace window. Two jobs landing on the same session still cannot
-  // race a run into it — the registry turns the loser into `skipped`.
-  await Promise.all(claimed.map((entry) => (
-    entry.missed
-      ? Promise.resolve()
-      : executeScheduledJobRun(entry.job, entry.runId, runtime, now)
-  )));
-  // The runs recorded their outcomes (last status) on the jobs.
-  broadcastScheduledJobsChanged();
-
-  return claimed.length;
+  return claimedCount;
 }
 
 /**
@@ -736,7 +802,10 @@ export async function dispatchDueScheduledJobs(
  * that came due while the server was down are either run late (inside the
  * grace window) or recorded as missed, then the job continues on its cadence.
  */
-export function initializeScheduledJobDispatcher(runtime: ProviderRuntimeGateway): void {
+export function initializeScheduledJobDispatcher(
+  runtime: ProviderRuntimeGateway,
+  options: InitializeScheduledJobDispatcherOptions = {},
+): void {
   if (pollTimer) {
     return;
   }
@@ -753,23 +822,30 @@ export function initializeScheduledJobDispatcher(runtime: ProviderRuntimeGateway
     if (!scheduledJobsSettingsService.isEnabled()) {
       return;
     }
-    // A pass that overruns the interval must not be started again underneath
-    // itself; the claim is transactional but the runs are not.
-    if (dispatchInFlight) {
+    // Guard only the synchronous claim-and-launch phase against re-entrancy;
+    // launched runs execute independently in the background so one slow or
+    // approval-parked turn never freezes the scheduler for other due jobs.
+    if (claimInFlight) {
       return;
     }
-    dispatchInFlight = true;
-    void dispatchDueScheduledJobs(runtime)
-      .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        console.error('[ScheduledJobs] Dispatch pass failed', { error: message });
-      })
-      .finally(() => {
-        dispatchInFlight = false;
-      });
+    claimInFlight = true;
+    try {
+      claimAndLaunchDueScheduledJobs(runtime);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('[ScheduledJobs] Dispatch pass failed', { error: message });
+    } finally {
+      claimInFlight = false;
+    }
   };
 
-  pollTimer = setInterval(poll, POLL_INTERVAL_MS);
+  const intervalMs = typeof options.pollIntervalMs === 'number'
+    && Number.isFinite(options.pollIntervalMs)
+    && options.pollIntervalMs > 0
+    ? options.pollIntervalMs
+    : POLL_INTERVAL_MS;
+
+  pollTimer = setInterval(poll, intervalMs);
   // Never keep the process alive just to poll for scheduled jobs.
   pollTimer.unref?.();
 
@@ -790,10 +866,7 @@ export async function runScheduledJobNow(userId: number, id: string): Promise<{ 
     throw new Error('The scheduled-jobs dispatcher is not initialized.');
   }
 
-  void executeScheduledJobRun(job, runId, runtimeGateway).catch((error: unknown) => {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error('[ScheduledJobs] Manual run failed', { jobId: id, error: message });
-  });
+  void launchTrackedScheduledRun(job, runId, runtimeGateway, new Date(), 'Manual run');
 
   return { runId };
 }
@@ -803,5 +876,6 @@ export function closeScheduledJobDispatcher(): void {
     clearInterval(pollTimer);
     pollTimer = null;
   }
+  claimInFlight = false;
   runtimeGateway = null;
 }

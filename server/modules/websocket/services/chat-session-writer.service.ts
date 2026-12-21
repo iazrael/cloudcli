@@ -86,6 +86,16 @@ type ChatSessionWriterOptions = {
     requestId: string;
     sessionName?: string | null;
   }) => void;
+  /**
+   * Optional lifecycle observer for approval/question frames emitted on this
+   * run (used by unattended scheduled runs to bound approval wait time across
+   * all providers without modifying engine-specific bridges).
+   */
+  onPermissionLifecycle?: (event: {
+    kind: 'requested' | 'cancelled';
+    requestId: string;
+    toolName?: string;
+  }) => void;
 };
 
 /**
@@ -237,6 +247,16 @@ export class ChatSessionWriter {
           toolName: outbound.toolName,
           requestId: outbound.requestId,
           sessionName: this.options.sessionName ?? null,
+        });
+        this.options.onPermissionLifecycle?.({
+          kind: 'requested',
+          requestId: outbound.requestId,
+          toolName: outbound.toolName,
+        });
+      } else if (outbound.kind === 'permission_cancelled' && outbound.requestId) {
+        this.options.onPermissionLifecycle?.({
+          kind: 'cancelled',
+          requestId: outbound.requestId,
         });
       }
     }

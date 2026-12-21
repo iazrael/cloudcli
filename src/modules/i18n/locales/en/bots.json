@@ -62,7 +62,7 @@
     "effortLabel": "Reasoning effort (optional)",
     "effortPlaceholder": "Use engine default",
     "permissionLabel": "Permission ceiling",
-    "permissionDefaultHint": "Recommended: asks for approval on sensitive actions and caps any spawned workers.",
+    "permissionDefaultHint": "Recommended for interactive use: asks for approval on sensitive actions and caps spawned workers. Unattended scheduled tasks will auto-deny unanswered approvals after timeout — switch to bypass if this Bot runs unattended schedules.",
     "elevationWarningTitle": "Unattended bypass permission warning",
     "elevationWarningBody": "Enabling unattended bypass permissions allows this Bot to execute actions without interactive approval and raises the permission ceiling propagated to any orchestrated Workers it spawns.",
     "elevationConfirmLabel": "I understand this Bot and its delegated Workers may run without approval prompts",

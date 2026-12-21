@@ -21,6 +21,7 @@ import {
   runScheduledJobNow,
 } from '@/modules/scheduled-jobs/services/scheduled-job-dispatcher.service.js';
 import { scheduledJobsService } from '@/modules/scheduled-jobs/services/scheduled-jobs.service.js';
+import { scheduledJobsSettingsService } from '@/modules/scheduled-jobs/services/scheduled-jobs-settings.service.js';
 import { chatRunRegistry } from '@/modules/websocket/index.js';
 
 const SESSION_ID = 'scheduled-job-session';
@@ -792,5 +793,244 @@ test('editing the schedule recomputes the next run', async () => {
     assert.equal(updated.timezone, 'Europe/Stockholm');
     assert.notEqual(updated.nextRunAt, before);
     assert.ok(new Date(updated.nextRunAt).getTime() > Date.now());
+  });
+});
+
+test('a hung scheduled run does not starve later polling ticks from claiming and running other due jobs', async (t) => {
+  t.mock.method(scheduledJobsSettingsService, 'isEnabled', () => true);
+
+  await withIsolatedDatabase(async (userId, projectPath) => {
+    const jobA = scheduledJobsService.create({
+      userId,
+      name: 'Hung job A',
+      provider: 'claude',
+      projectPath,
+      sessionId: undefined,
+      sessionMode: 'new',
+      prompt: 'HANG_JOB_A',
+      options: { permissionMode: 'default' },
+      cronExpression: undefined,
+      runAt: new Date(Date.now() + 60_000).toISOString(),
+      timezone: TIMEZONE,
+    });
+    // Backdate Job A so the initial poll tick claims it immediately.
+    scheduledJobsDb.update(userId, jobA.id, {
+      nextRunAt: new Date(Date.now() - 1_000),
+      runAt: new Date(Date.now() - 1_000),
+    });
+
+    let releaseJobA!: () => void;
+    let jobAStarted!: () => void;
+    const jobAStartedPromise = new Promise<void>((resolve) => {
+      jobAStarted = resolve;
+    });
+    const jobAGate = new Promise<void>((resolve) => {
+      releaseJobA = resolve;
+    });
+
+    const completedPrompts: string[] = [];
+    const runtime = {
+      hasRuntime: () => true,
+      run: async (_provider: string, command: string) => {
+        if (command === 'HANG_JOB_A') {
+          jobAStarted();
+          await jobAGate;
+        }
+        completedPrompts.push(command);
+      },
+      abort: async () => true,
+      resolveToolApproval: () => undefined,
+    } as never;
+
+    initializeScheduledJobDispatcher(runtime, { pollIntervalMs: 25 });
+    try {
+      await jobAStartedPromise;
+      assert.equal(scheduledJobsService.listRuns(userId, jobA.id)[0]?.status, 'running');
+
+      // While Job A is still parked, schedule Job B due now; the next poll tick must claim and run it.
+      const jobB = scheduledJobsService.create({
+        userId,
+        name: 'Fast job B',
+        provider: 'claude',
+        projectPath,
+        sessionId: undefined,
+        sessionMode: 'new',
+        prompt: 'FAST_JOB_B',
+        options: { permissionMode: 'bypassPermissions' },
+        cronExpression: undefined,
+        runAt: new Date(Date.now() + 60_000).toISOString(),
+        timezone: TIMEZONE,
+      });
+      scheduledJobsDb.update(userId, jobB.id, {
+        nextRunAt: new Date(Date.now() - 500),
+        runAt: new Date(Date.now() - 500),
+      });
+
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        if (scheduledJobsService.listRuns(userId, jobB.id)[0]?.status === 'succeeded') {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+
+      assert.equal(scheduledJobsService.listRuns(userId, jobB.id)[0]?.status, 'succeeded');
+      assert.equal(scheduledJobsDb.getById(userId, jobB.id)?.last_status, 'succeeded');
+      // Job A is still running when Job B has already completed.
+      assert.equal(scheduledJobsService.listRuns(userId, jobA.id)[0]?.status, 'running');
+      assert.deepEqual(completedPrompts, ['FAST_JOB_B']);
+
+      // Now release Job A and confirm it also settles cleanly.
+      releaseJobA();
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        if (scheduledJobsService.listRuns(userId, jobA.id)[0]?.status === 'succeeded') {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      assert.equal(scheduledJobsService.listRuns(userId, jobA.id)[0]?.status, 'succeeded');
+      assert.deepEqual(completedPrompts, ['FAST_JOB_B', 'HANG_JOB_A']);
+    } finally {
+      releaseJobA();
+      closeScheduledJobDispatcher();
+    }
+  });
+});
+
+test('unattended scheduled runs auto-deny unanswered approval requests after timeout even when re-announced', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    const previousTimeout = process.env.CLOUDCLI_SCHEDULED_APPROVAL_TIMEOUT_MS;
+    process.env.CLOUDCLI_SCHEDULED_APPROVAL_TIMEOUT_MS = '80';
+
+    try {
+      const job = createReuseJob(userId, {
+        options: { model: 'claude-opus-5', permissionMode: 'default' },
+      });
+
+      const decisions: Array<{ requestId: string; decision: { allow: boolean; message?: string } }> = [];
+      let resolveApprovalWait!: () => void;
+      const approvalWait = new Promise<void>((resolve) => {
+        resolveApprovalWait = resolve;
+      });
+
+      const runtime = {
+        hasRuntime: () => true,
+        run: async (
+          provider: string,
+          _command: string,
+          options: Record<string, unknown>,
+          writer: { send: (payload: unknown) => void },
+        ) => {
+          const sessionId = String(options.sessionId ?? SESSION_ID);
+          writer.send({
+            id: 'perm-1',
+            kind: 'permission_request',
+            requestId: 'req-unattended-1',
+            toolName: 'mcp__cloudcli-bot__bot_memory_retain',
+            input: {},
+            sessionId,
+            provider,
+            timestamp: new Date().toISOString(),
+          });
+          // Simulate an engine (such as ZCode) re-announcing the same requestId;
+          // this must NOT reset the unattended timeout deadline.
+          setTimeout(() => {
+            writer.send({
+              id: 'perm-1-reannounce',
+              kind: 'permission_request',
+              requestId: 'req-unattended-1',
+              toolName: 'mcp__cloudcli-bot__bot_memory_retain',
+              input: {},
+              sessionId,
+              provider,
+              timestamp: new Date().toISOString(),
+            });
+          }, 40);
+          await approvalWait;
+        },
+        abort: async () => true,
+        resolveToolApproval: (requestId: string, decision: { allow: boolean; message?: string }) => {
+          decisions.push({ requestId, decision });
+          resolveApprovalWait();
+        },
+      } as never;
+
+      const startedAt = Date.now();
+      await dispatchDueScheduledJobs(runtime, new Date(Date.now() + 120_000));
+      const elapsedMs = Date.now() - startedAt;
+
+      assert.equal(decisions.length, 1);
+      assert.equal(decisions[0]?.requestId, 'req-unattended-1');
+      assert.equal(decisions[0]?.decision.allow, false);
+      assert.match(decisions[0]?.decision.message ?? '', /timed out waiting for approval/i);
+      assert.match(decisions[0]?.decision.message ?? '', /bot_memory_retain/);
+      assert.ok(elapsedMs < 1_000, `expected unattended timeout to settle quickly, took ${elapsedMs}ms`);
+      assert.equal(scheduledJobsService.listRuns(userId, job.id)[0]?.status, 'succeeded');
+    } finally {
+      if (previousTimeout === undefined) {
+        delete process.env.CLOUDCLI_SCHEDULED_APPROVAL_TIMEOUT_MS;
+      } else {
+        process.env.CLOUDCLI_SCHEDULED_APPROVAL_TIMEOUT_MS = previousTimeout;
+      }
+    }
+  });
+});
+
+test('cancelling an approval before the unattended deadline prevents spurious auto-denial', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    const previousTimeout = process.env.CLOUDCLI_SCHEDULED_APPROVAL_TIMEOUT_MS;
+    process.env.CLOUDCLI_SCHEDULED_APPROVAL_TIMEOUT_MS = '60';
+
+    try {
+      createReuseJob(userId, {
+        options: { model: 'claude-opus-5', permissionMode: 'default' },
+      });
+
+      const decisions: Array<{ requestId: string; decision: { allow: boolean } }> = [];
+      const runtime = {
+        hasRuntime: () => true,
+        run: async (
+          provider: string,
+          _command: string,
+          options: Record<string, unknown>,
+          writer: { send: (payload: unknown) => void },
+        ) => {
+          const sessionId = String(options.sessionId ?? SESSION_ID);
+          writer.send({
+            id: 'perm-cancel-1',
+            kind: 'permission_request',
+            requestId: 'req-cancelled-early',
+            toolName: 'Bash',
+            input: {},
+            sessionId,
+            provider,
+            timestamp: new Date().toISOString(),
+          });
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          writer.send({
+            id: 'perm-cancel-2',
+            kind: 'permission_cancelled',
+            requestId: 'req-cancelled-early',
+            sessionId,
+            provider,
+            timestamp: new Date().toISOString(),
+          });
+          // Stay in the turn past the 60ms timeout to verify the cancelled timer never fires.
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        },
+        abort: async () => true,
+        resolveToolApproval: (requestId: string, decision: { allow: boolean }) => {
+          decisions.push({ requestId, decision });
+        },
+      } as never;
+
+      await dispatchDueScheduledJobs(runtime, new Date(Date.now() + 120_000));
+      assert.deepEqual(decisions, []);
+    } finally {
+      if (previousTimeout === undefined) {
+        delete process.env.CLOUDCLI_SCHEDULED_APPROVAL_TIMEOUT_MS;
+      } else {
+        process.env.CLOUDCLI_SCHEDULED_APPROVAL_TIMEOUT_MS = previousTimeout;
+      }
+    }
   });
 });
