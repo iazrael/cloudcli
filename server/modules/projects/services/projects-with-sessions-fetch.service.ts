@@ -25,6 +25,8 @@ type SessionSummary = {
   forkAncestors: SessionForkAncestor[];
   /** Cross-engine coordinator session id when this session is an orchestrated worker. */
   orchestrationParentSessionId: string | null;
+  /** Owning project Bot id when this session belongs to a Bot; null for plain sessions. */
+  botId: string | null;
 };
 
 type SessionRepositoryRow = {
@@ -37,6 +39,7 @@ type SessionRepositoryRow = {
   worktree_branch?: string | null;
   isPinned?: number;
   forked_from_session_id?: string | null;
+  bot_id?: string | null;
 };
 
 type ProjectRepositoryRow = {
@@ -159,6 +162,7 @@ function mapSessionRowToSummary(row: SessionRepositoryRow): SessionSummary {
     orchestrationParentSessionId: hasConnection()
       ? (executionsDb.getTaskByWorkerSessionId(row.session_id)?.coordinator_session_id ?? null)
       : null,
+    botId: row.bot_id ?? null,
   };
 }
 

@@ -1,0 +1,484 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import express from 'express';
+import type { NextFunction, Request, Response } from 'express';
+
+import {
+  createBotMemoryManager,
+  createBotsRouter,
+  setBotDeactivationHook,
+} from '@/modules/bots/index.js';
+import type { BotMemoryManager } from '@/modules/bots/index.js';
+import {
+  closeConnection,
+  initializeDatabase,
+  projectsDb,
+  scheduledJobsDb,
+  sessionsDb,
+  userDb,
+} from '@/modules/database/index.js';
+import { AppError } from '@/shared/utils.js';
+
+type ApiEnvelope = {
+  success?: boolean;
+  data?: Record<string, unknown>;
+  error?: {
+    code?: string;
+    message?: string;
+    details?: unknown;
+  };
+};
+
+type RoutesTestContext = {
+  projectPath: string;
+  userId: number;
+  memoryManager: BotMemoryManager;
+  deactivatedEvents: Array<{ botId: string; reason: string }>;
+  request: (method: string, url: string, body?: unknown) => Promise<{ status: number; body: ApiEnvelope }>;
+};
+
+const LOOPBACK_HOST = '127.0.0.1';
+
+function readData(body: ApiEnvelope): Record<string, unknown> {
+  assert.ok(body.data, `Expected response data in ${JSON.stringify(body)}`);
+  return body.data;
+}
+
+function readBot(body: ApiEnvelope): Record<string, unknown> {
+  const bot = readData(body).bot as Record<string, unknown> | undefined;
+  assert.ok(bot, `Expected data.bot in ${JSON.stringify(body)}`);
+  return bot;
+}
+
+async function withBotsRoutes(runTest: (ctx: RoutesTestContext) => Promise<void>): Promise<void> {
+  const previousDatabasePath = process.env.DATABASE_PATH;
+  const previousBotsDir = process.env.CLOUDCLI_BOTS_DIR;
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bots-routes-'));
+  const databasePath = path.join(tempDir, 'auth.db');
+  const botsDir = path.join(tempDir, 'bots');
+  const projectPath = path.join(tempDir, 'workspace-routes');
+
+  closeConnection();
+  process.env.DATABASE_PATH = databasePath;
+  process.env.CLOUDCLI_BOTS_DIR = botsDir;
+  await initializeDatabase();
+
+  const user = userDb.createUser('bots-route-tester', 'hash-placeholder');
+  const createdProject = projectsDb.createProjectPath(projectPath, 'Bots Route Workspace');
+  assert.ok(createdProject.project);
+
+  const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  const deactivatedEvents: Array<{ botId: string; reason: string }> = [];
+  setBotDeactivationHook((botId, reason) => {
+    deactivatedEvents.push({ botId, reason });
+  });
+
+  const app = express()
+    .use(express.json())
+    .use((req: Request, _res: Response, next: NextFunction) => {
+      (req as Request & { user?: { id: number } }).user = { id: Number(user.id) };
+      next();
+    })
+    .use('/api/bots', createBotsRouter({ memoryManager }))
+    .use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+      if (err instanceof AppError) {
+        res.status(err.statusCode).json({
+          success: false,
+          error: { code: err.code, message: err.message, details: err.details },
+        });
+        return;
+      }
+      res.status(500).json({
+        success: false,
+        error: { code: 'INTERNAL_ERROR', message: 'Internal server error' },
+      });
+    });
+
+  const server = app.listen(0, LOOPBACK_HOST);
+  await once(server, 'listening');
+
+  try {
+    const { port } = server.address() as AddressInfo;
+    const baseUrl = `http://${LOOPBACK_HOST}:${port}`;
+    const request = async (method: string, url: string, body?: unknown) => {
+      const response = await fetch(`${baseUrl}${url}`, {
+        method,
+        headers: body === undefined ? {} : { 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const text = await response.text();
+      let parsed: ApiEnvelope = {};
+      try {
+        parsed = JSON.parse(text) as ApiEnvelope;
+      } catch {
+        parsed = {};
+      }
+      return { status: response.status, body: parsed };
+    };
+
+    await runTest({
+      projectPath: createdProject.project.project_path,
+      userId: Number(user.id),
+      memoryManager,
+      deactivatedEvents,
+      request,
+    });
+  } finally {
+    setBotDeactivationHook(null);
+    memoryManager.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    closeConnection();
+    if (previousDatabasePath === undefined) {
+      delete process.env.DATABASE_PATH;
+    } else {
+      process.env.DATABASE_PATH = previousDatabasePath;
+    }
+    if (previousBotsDir === undefined) {
+      delete process.env.CLOUDCLI_BOTS_DIR;
+    } else {
+      process.env.CLOUDCLI_BOTS_DIR = previousBotsDir;
+    }
+    await rm(tempDir, { recursive: true, force: true });
+  }
+}
+
+test('/api/bots covers CRUD, cross-project listing, permission elevation guard, working-state patch, and archive/resume lifecycle', async () => {
+  await withBotsRoutes(async ({ projectPath, userId, memoryManager, deactivatedEvents, request }) => {
+    // Omitting projectPath lists Bots across all non-archived projects (initially empty).
+    const initialAll = await request('GET', '/api/bots');
+    assert.equal(initialAll.status, 200);
+    assert.deepEqual(readData(initialAll.body).bots, []);
+
+    // Unconfirmed bypassPermissions is refused with 400.
+    const unconfirmedBypass = await request('POST', '/api/bots', {
+      projectPath,
+      name: '危险助手',
+      slug: 'unsafe-bot',
+      permissionMode: 'bypassPermissions',
+    });
+    assert.equal(unconfirmedBypass.status, 400);
+    assert.equal(unconfirmedBypass.body.error?.code, 'BOT_ELEVATED_PERMISSION_CONFIRMATION_REQUIRED');
+
+    // Create Bot with default approval mode.
+    const created = await request('POST', '/api/bots', {
+      projectPath,
+      name: '发布检查',
+      slug: 'release-check',
+      defaultProvider: 'claude',
+      defaultModel: 'claude-sonnet-4',
+      defaultEffort: 'high',
+      soulPrompt: '负责发布前回归验证。',
+      workingState: {
+        activeGoals: ['核对发版清单'],
+        blockers: [],
+        nextWakeupNote: '明日 9 点巡检',
+      },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const bot = readBot(created.body);
+    const botId = bot.botId as string;
+    assert.ok(botId);
+    assert.equal(bot.permissionMode, 'default');
+    assert.equal(bot.defaultProvider, 'claude');
+    assert.equal(bot.scheduledJobCount, 0);
+    assert.equal(bot.activeSessionCount, 0);
+
+    // Attach one enabled scheduled job so list/detail counts and pause cascade can be verified.
+    const job = scheduledJobsDb.create({
+      userId,
+      name: '发布巡检任务',
+      provider: 'claude',
+      projectPath,
+      sessionId: null,
+      sessionMode: 'new',
+      rotateAfterDays: null,
+      prompt: '检查阻断项',
+      options: {},
+      cronExpression: '0 9 * * *',
+      timezone: 'Asia/Shanghai',
+      runAt: null,
+      nextRunAt: new Date(Date.now() + 60_000),
+      botId,
+    });
+
+    const listed = await request('GET', `/api/bots?projectPath=${encodeURIComponent(projectPath)}`);
+    assert.equal(listed.status, 200);
+    const listedBots = readData(listed.body).bots as Array<Record<string, unknown>>;
+    assert.equal(listedBots.length, 1);
+    assert.equal(listedBots[0].botId, botId);
+    assert.equal(listedBots[0].scheduledJobCount, 1);
+    assert.equal(listedBots[0].enabledScheduledJobCount, 1);
+
+    // Omitting projectPath returns Bots across active projects, excluding archived projects.
+    const archivedProjectPath = `${projectPath}-archived`;
+    projectsDb.createProjectPath(archivedProjectPath, 'Archived Workspace');
+    await request('POST', '/api/bots', {
+      projectPath: archivedProjectPath,
+      name: '归档项目 Bot',
+      slug: 'archived-proj-bot',
+    });
+    projectsDb.updateProjectIsArchived(archivedProjectPath, true);
+
+    const globalListed = await request('GET', '/api/bots');
+    assert.equal(globalListed.status, 200);
+    const globalBots = readData(globalListed.body).bots as Array<Record<string, unknown>>;
+    assert.equal(globalBots.length, 1);
+    assert.equal(globalBots[0].botId, botId);
+
+    // Update Bot with explicit elevation confirmation.
+    const updated = await request('PUT', `/api/bots/${botId}`, {
+      name: '发布检查官',
+      permissionMode: 'bypassPermissions',
+      allowUnattendedElevation: true,
+      soulPrompt: '负责发布门禁与自动化回归。',
+    });
+    assert.equal(updated.status, 200);
+    assert.equal(readBot(updated.body).name, '发布检查官');
+    assert.equal(readBot(updated.body).permissionMode, 'bypassPermissions');
+
+    // Patch L1 working state directly and enforce 2048-byte limit.
+    const patchedState = await request('PATCH', `/api/bots/${botId}/working-state`, {
+      blockers: ['等待 CI 镜像'],
+    });
+    assert.equal(patchedState.status, 200);
+    assert.deepEqual(readBot(patchedState.body).workingState, {
+      activeGoals: ['核对发版清单'],
+      blockers: ['等待 CI 镜像'],
+      nextWakeupNote: '明日 9 点巡检',
+    });
+
+    const oversized = await request('PATCH', `/api/bots/${botId}/working-state`, {
+      nextWakeupNote: '阻'.repeat(700),
+    });
+    assert.equal(oversized.status, 400);
+    assert.equal(oversized.body.error?.code, 'BOT_WORKING_STATE_TOO_LARGE');
+
+    // Retain one memory record so archived read-only guarantees can be checked end-to-end.
+    const retained = await memoryManager.retain({
+      botId,
+      tier: 'semantic',
+      category: 'decision',
+      content: '发布前必须核对增量迁移脚本',
+    });
+
+    // User-facing `/pause` endpoint is removed (schedules control automation, not Bot pause).
+    const pauseRoute = await request('POST', `/api/bots/${botId}/pause`);
+    assert.equal(pauseRoute.status, 404);
+
+    // Archive Bot -> disables scheduled job, triggers deactivation hook, hides from default list,
+    // and enforces read-only workbench & memory writes.
+    const archived = await request('POST', `/api/bots/${botId}/archive`);
+    assert.equal(archived.status, 200);
+    assert.equal(readBot(archived.body).status, 'archived');
+    assert.equal(readData(archived.body).disabledJobCount, 1);
+    assert.equal(scheduledJobsDb.getById(userId, job.id)?.enabled, 0);
+    assert.deepEqual(deactivatedEvents, [{ botId, reason: 'archived' }]);
+
+    const activeList = await request('GET', `/api/bots?projectPath=${encodeURIComponent(projectPath)}`);
+    assert.equal((readData(activeList.body).bots as unknown[]).length, 0);
+
+    const allList = await request(
+      'GET',
+      `/api/bots?projectPath=${encodeURIComponent(projectPath)}&includeArchived=true`,
+    );
+    assert.equal((readData(allList.body).bots as unknown[]).length, 1);
+
+    // Archived Bot rejects working-state patch and memory invalidation with 409 BOT_INACTIVE,
+    // while keeping memory history readable.
+    const archivedMemoryRead = await request('GET', `/api/bots/${botId}/memory`);
+    assert.equal(archivedMemoryRead.status, 200);
+    assert.equal(readData(archivedMemoryRead.body).total, 1);
+
+    const blockedWorkbenchWrite = await request('PATCH', `/api/bots/${botId}/working-state`, {
+      blockers: ['归档期拒绝写入'],
+    });
+    assert.equal(blockedWorkbenchWrite.status, 409);
+    assert.equal(blockedWorkbenchWrite.body.error?.code, 'BOT_INACTIVE');
+
+    const blockedMemoryInvalidate = await request(
+      'POST',
+      `/api/bots/${botId}/memory/${encodeURIComponent(retained.record.recordId)}/invalidate`,
+      {},
+    );
+    assert.equal(blockedMemoryInvalidate.status, 409);
+    assert.equal(blockedMemoryInvalidate.body.error?.code, 'BOT_INACTIVE');
+
+    // Resume Bot -> active again, previously disabled scheduled job stays disabled, writes re-enabled.
+    const resumed = await request('POST', `/api/bots/${botId}/resume`);
+    assert.equal(resumed.status, 200);
+    assert.equal(readBot(resumed.body).status, 'active');
+    assert.equal(readBot(resumed.body).enabledScheduledJobCount, 0);
+
+    const allowedWorkbenchWrite = await request('PATCH', `/api/bots/${botId}/working-state`, {
+      nextWakeupNote: '恢复后继续巡检',
+    });
+    assert.equal(allowedWorkbenchWrite.status, 200);
+
+    const allowedMemoryInvalidate = await request(
+      'POST',
+      `/api/bots/${botId}/memory/${encodeURIComponent(retained.record.recordId)}/invalidate`,
+      {},
+    );
+    assert.equal(allowedMemoryInvalidate.status, 200);
+
+    // Unknown botId returns 404.
+    const missing = await request('GET', '/api/bots/nonexistent-bot');
+    assert.equal(missing.status, 404);
+    assert.equal(missing.body.error?.code, 'BOT_NOT_FOUND');
+  });
+});
+
+test('/api/bots/:botId/sessions opens or reuses a Bot-bound session and blocks inactive Bots', async () => {
+  await withBotsRoutes(async ({ projectPath, request }) => {
+    const created = await request('POST', '/api/bots', {
+      projectPath,
+      name: '巡检助手',
+      slug: 'patrol-bot',
+      defaultProvider: 'codex',
+      defaultModel: 'gpt-5',
+      defaultEffort: 'medium',
+      permissionMode: 'acceptEdits',
+    });
+    assert.equal(created.status, 201);
+    const botId = readBot(created.body).botId as string;
+
+    // First call creates a fresh bound session (201) carrying Bot defaults.
+    const first = await request('POST', `/api/bots/${botId}/sessions`, {
+      initialMessage: '开始今日巡检',
+    });
+    assert.equal(first.status, 201, JSON.stringify(first.body));
+    const firstSessionId = readData(first.body).sessionId as string;
+    assert.ok(firstSessionId);
+    assert.equal(readData(first.body).reused, false);
+    assert.equal(readData(first.body).botId, botId);
+    assert.equal(readData(first.body).provider, 'codex');
+
+    const storedFirst = sessionsDb.getSessionById(firstSessionId);
+    assert.equal(storedFirst?.bot_id, botId);
+    assert.equal(storedFirst?.model, 'gpt-5');
+    assert.equal(storedFirst?.effort, 'medium');
+    assert.equal(storedFirst?.permission_mode, 'acceptEdits');
+
+    // Second call with default reuseLatest reuses the existing active session (200).
+    const reused = await request('POST', `/api/bots/${botId}/sessions`, {});
+    assert.equal(reused.status, 200);
+    assert.equal(readData(reused.body).sessionId, firstSessionId);
+    assert.equal(readData(reused.body).reused, true);
+
+    // Calling with reuseLatest: false opens a distinct fresh bound session (201).
+    const fresh = await request('POST', `/api/bots/${botId}/sessions`, { reuseLatest: false });
+    assert.equal(fresh.status, 201);
+    assert.notEqual(readData(fresh.body).sessionId, firstSessionId);
+    assert.equal(readData(fresh.body).reused, false);
+
+    // Summary reflects both active sessions.
+    const detail = await request('GET', `/api/bots/${botId}`);
+    assert.equal(detail.status, 200);
+    assert.equal(readBot(detail.body).activeSessionCount, 2);
+
+    // Archived Bot cannot open new sessions (409 BOT_INACTIVE).
+    await request('POST', `/api/bots/${botId}/archive`);
+    const blocked = await request('POST', `/api/bots/${botId}/sessions`, {});
+    assert.equal(blocked.status, 409);
+    assert.equal(blocked.body.error?.code, 'BOT_INACTIVE');
+  });
+});
+
+test('/api/bots/:botId/memory supports query/filter pagination, manual invalidation, and atomic index rebuild', async () => {
+  await withBotsRoutes(async ({ projectPath, memoryManager, request }) => {
+    const created = await request('POST', '/api/bots', {
+      projectPath,
+      name: '记忆助手',
+      slug: 'memory-bot',
+    });
+    const botId = readBot(created.body).botId as string;
+
+    const r1 = await memoryManager.retain({
+      botId,
+      tier: 'semantic',
+      category: 'decision',
+      content: '发版前必须验证数据库迁移回滚脚本',
+      tags: ['release', 'migration'],
+      importance: 5,
+      sourceSessionId: 'sess-src-1',
+      whenCondition: '变更 schema 时',
+      evidenceNote: 'PR #86',
+    });
+    const r2 = await memoryManager.retain({
+      botId,
+      tier: 'episodic',
+      category: 'observation',
+      content: '今天构建缓存命中率下降到 40%',
+      tags: ['build'],
+      importance: 3,
+      sourceSessionId: 'sess-src-2',
+    });
+
+    // Unfiltered list returns both active records with pagination metadata.
+    const all = await request('GET', `/api/bots/${botId}/memory?limit=1&offset=0`);
+    assert.equal(all.status, 200);
+    assert.equal(readData(all.body).total, 2);
+    assert.equal(readData(all.body).hasMore, true);
+    assert.equal((readData(all.body).records as unknown[]).length, 1);
+
+    // Query + tier filter finds the matching semantic decision.
+    const queried = await request(
+      'GET',
+      `/api/bots/${botId}/memory?query=${encodeURIComponent('数据库迁移')}&tier=semantic`,
+    );
+    assert.equal(queried.status, 200);
+    const queriedRecords = readData(queried.body).records as Array<Record<string, unknown>>;
+    assert.equal(queriedRecords.length, 1);
+    assert.equal(queriedRecords[0].recordId, r1.record.recordId);
+    assert.equal(queriedRecords[0].sourceSessionId, 'sess-src-1');
+
+    // Invalid filter value returns 400 INVALID_QUERY_PARAMETER.
+    const badTier = await request('GET', `/api/bots/${botId}/memory?tier=unknown`);
+    assert.equal(badTier.status, 400);
+    assert.equal(badTier.body.error?.code, 'INVALID_QUERY_PARAMETER');
+
+    // Invalidate r2 via REST with opId idempotency.
+    const invalidated = await request('POST', `/api/bots/${botId}/memory/${r2.record.recordId}/invalidate`, {
+      opId: 'ui-inv-1',
+    });
+    assert.equal(invalidated.status, 200);
+    assert.equal(readData(invalidated.body).targetRecordId, r2.record.recordId);
+    assert.equal(readData(invalidated.body).deduplicated, false);
+
+    const retryInvalidated = await request('POST', `/api/bots/${botId}/memory/${r2.record.recordId}/invalidate`, {
+      opId: 'ui-inv-1',
+    });
+    assert.equal(retryInvalidated.status, 200);
+    assert.equal(readData(retryInvalidated.body).deduplicated, true);
+
+    // Active listing excludes r2; includeInvalidated=true includes r2 (even under keyword search).
+    const activeOnly = await request('GET', `/api/bots/${botId}/memory`);
+    assert.equal(readData(activeOnly.body).total, 1);
+    const withInvalidated = await request(
+      'GET',
+      `/api/bots/${botId}/memory?includeInvalidated=true&query=${encodeURIComponent('构建缓存')}`,
+    );
+    assert.equal(withInvalidated.status, 200);
+    const auditRecords = readData(withInvalidated.body).records as Array<Record<string, unknown>>;
+    assert.equal(auditRecords.length, 1);
+    assert.equal(auditRecords[0].recordId, r2.record.recordId);
+    assert.equal(auditRecords[0].invalidated, true);
+
+    // Rebuild index from ledger keeps active count = 1 and never resurrects r2.
+    const rebuilt = await request('POST', `/api/bots/${botId}/memory/rebuild`);
+    assert.equal(rebuilt.status, 200);
+    assert.equal(readData(rebuilt.body).indexedCount, 1);
+    assert.ok((readData(rebuilt.body).appliedOffset as number) > 0);
+
+    // Unknown botId returns 404 without creating storage directories.
+    const missingBotMem = await request('GET', '/api/bots/unknown-bot-id/memory');
+    assert.equal(missingBotMem.status, 404);
+    assert.equal(missingBotMem.body.error?.code, 'BOT_NOT_FOUND');
+  });
+});

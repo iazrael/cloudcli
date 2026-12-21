@@ -1,6 +1,6 @@
 import { Cron } from 'croner';
 
-import { scheduledJobsDb, sessionsDb } from '@/modules/database/index.js';
+import { botsDb, projectsDb, scheduledJobsDb, sessionsDb } from '@/modules/database/index.js';
 import type {
   ClaimedScheduledJob,
   ScheduledJobRow,
@@ -11,10 +11,11 @@ import type {
   ScheduledJobStatus,
   ScheduledJobUpdate,
 } from '@/modules/database/index.js';
+import { isProjectForceDeleting } from '@/modules/projects/index.js';
 import { providerRuntimeService } from '@/modules/providers/index.js';
 import { broadcastScheduledJobsChanged } from '@/modules/websocket/index.js';
-import type { LLMProvider } from '@/shared/types.js';
-import { AppError } from '@/shared/utils.js';
+import type { BotRow, LLMProvider } from '@/shared/types.js';
+import { AppError, normalizeProjectPath } from '@/shared/utils.js';
 
 /** How long a missed occurrence may still be run before it is recorded as missed. */
 export const SCHEDULED_JOB_MISSED_GRACE_MS = 10 * 60 * 1000;
@@ -46,6 +47,8 @@ export type ScheduledJob = {
   nextRunAt: string;
   lastRunAt: string | null;
   lastStatus: ScheduledJobStatus | null;
+  /** Owning project Bot id when bound to a Bot; null for plain scheduled jobs. */
+  botId: string | null;
   createdAt: string;
 };
 
@@ -262,6 +265,7 @@ export function toScheduledJob(row: ScheduledJobRow): ScheduledJob {
     nextRunAt: row.next_run_at,
     lastRunAt: row.last_run_at,
     lastStatus: row.last_status,
+    botId: row.bot_id ?? null,
     createdAt: row.created_at,
   };
 }
@@ -284,7 +288,11 @@ export function toScheduledJobRun(row: ScheduledJobRunRow): ScheduledJobRun {
  * project from it, so a job can never disagree with its conversation about
  * which workspace it runs in.
  */
-function resolveReuseSession(sessionId: string): { provider: LLMProvider; projectPath: string } {
+function resolveReuseSession(sessionId: string): {
+  provider: LLMProvider;
+  projectPath: string;
+  botId: string | null;
+} {
   const session = sessionsDb.getSessionById(sessionId);
   if (!session) {
     throw new AppError(`Session "${sessionId}" was not found.`, {
@@ -301,7 +309,36 @@ function resolveReuseSession(sessionId: string): { provider: LLMProvider; projec
   return {
     provider: assertKnownProvider(session.provider),
     projectPath: session.project_path,
+    botId: session.bot_id ?? null,
   };
+}
+
+/**
+ * Validates that a target Bot exists, is active (not archived), and belongs to
+ * an active project before enabling or creating an active scheduled job for it.
+ */
+function assertBotAcceptsEnabledScheduledJob(botId: string): BotRow {
+  const bot = botsDb.getById(botId);
+  if (!bot) {
+    throw new AppError(`Bot not found: ${botId}`, {
+      code: 'BOT_NOT_FOUND',
+      statusCode: 404,
+    });
+  }
+  if (bot.status !== 'active') {
+    throw new AppError(`Bot "${bot.name}" is ${bot.status} and cannot accept enabled scheduled jobs.`, {
+      code: 'BOT_INACTIVE',
+      statusCode: 409,
+    });
+  }
+  const project = projectsDb.getProjectPath(bot.project_path);
+  if (project?.isArchived) {
+    throw new AppError(`Project for Bot "${bot.name}" is archived and cannot accept enabled scheduled jobs.`, {
+      code: 'BOT_PROJECT_INACTIVE',
+      statusCode: 409,
+    });
+  }
+  return bot;
 }
 
 export const scheduledJobsService = {
@@ -328,10 +365,16 @@ export const scheduledJobsService = {
     /** ISO instant for a one-off task; omit for a recurring job. */
     runAt?: unknown;
     timezone: unknown;
+    /** Optional owning project Bot id (`new` jobs bind directly; `reuse` jobs validate against the bound session). */
+    botId?: unknown;
   }): ScheduledJob {
     const name = readRequiredText(input.name, 'name', MAX_NAME_LENGTH);
     const prompt = readRequiredText(input.prompt, 'prompt', MAX_PROMPT_LENGTH);
     const timezone = readRequiredText(input.timezone, 'timezone', 100);
+    let requestedBotId: string | null = null;
+    if (input.botId !== undefined && input.botId !== null && input.botId !== '') {
+      requestedBotId = readRequiredText(input.botId, 'botId', 200);
+    }
 
     const runAt = input.runAt === undefined ? null : readRunAt(input.runAt);
     let cronExpression: string;
@@ -352,13 +395,24 @@ export const scheduledJobsService = {
     let provider: LLMProvider;
     let projectPath: string;
     let sessionId: string | null = null;
+    let botId: string | null = null;
     let rotateAfterDays: number | null = null;
 
     if (sessionMode === 'reuse') {
       sessionId = readRequiredText(input.sessionId, 'sessionId', 200);
       const bound = resolveReuseSession(sessionId);
+      if (requestedBotId && bound.botId !== requestedBotId) {
+        throw new AppError('The specified botId does not match the bound session.', {
+          code: 'INVALID_SCHEDULED_JOB',
+          statusCode: 400,
+        });
+      }
+      if (bound.botId) {
+        assertBotAcceptsEnabledScheduledJob(bound.botId);
+      }
       provider = bound.provider;
       projectPath = bound.projectPath;
+      botId = bound.botId;
       rotateAfterDays = input.rotateAfterDays === undefined ? null : readRotateAfterDays(input.rotateAfterDays);
     } else {
       if (input.rotateAfterDays !== undefined && input.rotateAfterDays !== null) {
@@ -367,8 +421,34 @@ export const scheduledJobsService = {
           statusCode: 400,
         });
       }
-      provider = assertKnownProvider(readRequiredText(input.provider, 'provider', 40));
-      projectPath = readRequiredText(input.projectPath, 'projectPath', 2000);
+      if (requestedBotId) {
+        const bot = assertBotAcceptsEnabledScheduledJob(requestedBotId);
+        const rawProvider = typeof input.provider === 'string' && input.provider.trim()
+          ? input.provider.trim()
+          : bot.default_provider;
+        provider = assertKnownProvider(rawProvider);
+        const rawProjectPath = typeof input.projectPath === 'string' && input.projectPath.trim()
+          ? normalizeProjectPath(input.projectPath.trim())
+          : bot.project_path;
+        if (rawProjectPath !== bot.project_path) {
+          throw new AppError('Scheduled job projectPath must match the target Bot project.', {
+            code: 'INVALID_SCHEDULED_JOB',
+            statusCode: 400,
+          });
+        }
+        projectPath = bot.project_path;
+        botId = bot.bot_id;
+      } else {
+        provider = assertKnownProvider(readRequiredText(input.provider, 'provider', 40));
+        projectPath = readRequiredText(input.projectPath, 'projectPath', 2000);
+      }
+    }
+
+    if (isProjectForceDeleting(projectPath)) {
+      throw new AppError('This project is currently being permanently deleted.', {
+        code: 'PROJECT_FORCE_DELETING',
+        statusCode: 409,
+      });
     }
 
     const created = toScheduledJob(scheduledJobsDb.create({
@@ -385,12 +465,13 @@ export const scheduledJobsService = {
       timezone,
       runAt,
       nextRunAt: runAt ?? computeScheduledJobNextRun(cronExpression, timezone),
+      botId,
     }));
     broadcastScheduledJobsChanged();
     return created;
   },
 
-  list(userId: number, filter: { projectPath?: string; sessionId?: string } = {}): ScheduledJob[] {
+  list(userId: number, filter: { projectPath?: string; sessionId?: string; botId?: string } = {}): ScheduledJob[] {
     return scheduledJobsDb.listForUser(userId, filter).map(toScheduledJob);
   },
 
@@ -474,12 +555,13 @@ export const scheduledJobsService = {
       update.timezone = timezone;
     }
 
-    // Provider and workspace follow a bound session, exactly like at creation.
+    // Provider, workspace, and Bot binding follow a bound session, exactly like at creation.
     const rebind = (sessionId: string) => {
       const bound = resolveReuseSession(sessionId);
       update.sessionId = sessionId;
       update.provider = bound.provider;
       update.projectPath = bound.projectPath;
+      update.botId = bound.botId;
     };
 
     if (patch.sessionMode !== undefined) {
@@ -544,12 +626,27 @@ export const scheduledJobsService = {
       }
     }
 
+    // Enforce final Bot eligibility whenever the resulting job is enabled
+    // (including explicit `enabled: true`, re-arming a one-off via `runAt`, or
+    // rebinding an already-enabled job). Editing a job that stays disabled is allowed.
+    const finalBotId = update.botId !== undefined ? update.botId : existing.bot_id;
+    const finalEnabled = update.enabled !== undefined ? update.enabled : existing.enabled === 1;
+    if (finalEnabled && finalBotId) {
+      assertBotAcceptsEnabledScheduledJob(finalBotId);
+    }
+
     const updated = scheduledJobsDb.update(userId, id, update);
     if (!updated) {
       throw new AppError(`Scheduled job "${id}" was not found.`, {
         code: 'SCHEDULED_JOB_NOT_FOUND',
         statusCode: 404,
       });
+    }
+    if (patch.enabled === false) {
+      scheduledJobsDb.cancelRunningRunsByJobId(
+        id,
+        'Scheduled job was disabled before execution started.',
+      );
     }
     broadcastScheduledJobsChanged();
     return toScheduledJob(updated);
@@ -589,6 +686,12 @@ export const scheduledJobsService = {
         statusCode: 404,
       });
     }
+    if (isProjectForceDeleting(job.project_path)) {
+      throw new AppError('This project is currently being permanently deleted.', {
+        code: 'PROJECT_FORCE_DELETING',
+        statusCode: 409,
+      });
+    }
     const run = scheduledJobsDb.insertRun({
       jobId: id,
       sessionId: job.session_mode === 'reuse' ? job.session_id : null,
@@ -603,6 +706,22 @@ export const scheduledJobsService = {
     return scheduledJobsDb.claimDue(now, {
       graceMs: SCHEDULED_JOB_MISSED_GRACE_MS,
       nextRunAtFor: (job) => computeScheduledJobNextRun(job.cron_expression, job.timezone, now),
+      shouldSkipJob: (job) => {
+        if (isProjectForceDeleting(job.project_path)) {
+          return true;
+        }
+        if (job.bot_id) {
+          const bot = botsDb.getById(job.bot_id);
+          if (!bot || bot.status !== 'active') {
+            return true;
+          }
+          const project = projectsDb.getProjectPath(bot.project_path);
+          if (!project || project.isArchived) {
+            return true;
+          }
+        }
+        return false;
+      },
     });
   },
 };

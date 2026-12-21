@@ -28,6 +28,39 @@ import {
   removePathIfExists,
   sliceTailPage,
 } from '@/shared/utils.js';
+import { stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
+
+/**
+ * Optional composition-root hook notified when a session's active context is
+ * cleared (`/clear`) or the session is archived/deleted, so consumer modules
+ * (such as Bots) can revoke per-session MCP credentials and bump generation
+ * without reverse imports into `providers`.
+ */
+export type SessionInvalidationHook = (
+  sessionId: string,
+  reason: 'cleared' | 'archived' | 'deleted',
+) => void;
+
+let sessionInvalidationHook: SessionInvalidationHook | null = null;
+
+/**
+ * Registers (or clears with `null`) the session invalidation hook.
+ * Consumed by `server/index.ts` and tests.
+ */
+export function setSessionInvalidationHook(hook: SessionInvalidationHook | null): void {
+  sessionInvalidationHook = hook;
+}
+
+/**
+ * Notifies the registered composition-root invalidation hook.
+ * Consumed internally by `sessions.service.ts` and `sessions-auto-archive.service.ts`.
+ */
+export function notifySessionInvalidated(
+  sessionId: string,
+  reason: 'cleared' | 'archived' | 'deleted',
+): void {
+  sessionInvalidationHook?.(sessionId, reason);
+}
 
 /**
  * One session the running-sessions poll reports as busy.
@@ -82,11 +115,13 @@ type ArchivedSessionListItem = {
   updatedAt: string | null;
   lastActivity: string | null;
   isProjectArchived: boolean;
+  /** Owning project Bot id when this session belongs to a Bot; null for plain sessions. */
+  botId: string | null;
 };
 
 type RecentSessionListItem = Pick<
   ArchivedSessionListItem,
-  'sessionId' | 'provider' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'lastActivity'
+  'sessionId' | 'provider' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'lastActivity' | 'botId'
 > & {
   /** True when the user pinned the session; the feed already lists pinned rows first. */
   isPinned: boolean;
@@ -107,6 +142,8 @@ type SessionDetails = {
   updatedAt: string | null;
   lastActivity: string | null;
   isArchived: boolean;
+  /** Owning project Bot id when this session belongs to a Bot; null for plain sessions. */
+  botId: string | null;
   project: {
     projectId: string;
     path: string;
@@ -179,7 +216,8 @@ function rememberIdempotentSession(clientRequestId: string, result: CreateAppSes
  * turned a whole message into the title.
  */
 function buildCloudCliSessionName(initialMessage: string): string {
-  const firstLine = initialMessage
+  const cleaned = stripBotContextEnvelopeText(initialMessage);
+  const firstLine = cleaned
     .split(/\r?\n/)
     .map((line) => line.trim())
     .find(Boolean) ?? '';
@@ -594,6 +632,7 @@ export const sessionsService = {
         sessionTitle: session.custom_name?.trim() || session.session_id,
         lastActivity: session.updated_at ?? session.created_at ?? null,
         isPinned: Boolean(session.isPinned),
+        botId: session.bot_id ?? null,
       };
     });
 
@@ -940,6 +979,7 @@ export const sessionsService = {
 
     const cleared = sessionsDb.clearProviderSessionContext(sessionId);
     if (cleared) {
+      sessionInvalidationHook?.(sessionId, 'cleared');
       // The cached transcript is the one the session just left.
       sessionHistoryCache.invalidate(sessionId);
       await broadcastSessionUpserted(sessionId);
@@ -1056,6 +1096,7 @@ export const sessionsService = {
       updatedAt: session.updated_at ?? null,
       lastActivity: session.updated_at ?? session.created_at ?? null,
       isArchived: Boolean(session.isArchived),
+      botId: session.bot_id ?? null,
       project: project && projectPath
         ? {
             projectId: project.project_id,
@@ -1099,6 +1140,7 @@ export const sessionsService = {
         updatedAt: session.updated_at ?? null,
         lastActivity: session.updated_at ?? session.created_at ?? null,
         isProjectArchived: Boolean(project?.isArchived),
+        botId: session.bot_id ?? null,
       };
     });
   },
@@ -1148,6 +1190,7 @@ export const sessionsService = {
       providerRuntimeService.releaseSession(resolvedSessionId);
 
       const result = await archiveOrDeleteResolvedSession(session, resolvedSessionId, options);
+      sessionInvalidationHook?.(resolvedSessionId, result.action);
       // A deleted conversation is gone for good; an archived one opens again
       // when it is restored.
       keepAdmissionClosed = result.action === 'deleted';

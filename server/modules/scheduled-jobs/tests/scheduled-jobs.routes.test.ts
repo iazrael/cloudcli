@@ -18,12 +18,13 @@ import test from 'node:test';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 
-import { closeConnection, initializeDatabase, sessionsDb, userDb } from '@/modules/database/index.js';
+import { botsDb, closeConnection, initializeDatabase, scheduledJobsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import scheduledJobsRoutes from '@/modules/scheduled-jobs/scheduled-jobs.routes.js';
 import {
   closeScheduledJobDispatcher,
   initializeScheduledJobDispatcher,
 } from '@/modules/scheduled-jobs/services/scheduled-job-dispatcher.service.js';
+import { scheduledJobsService } from '@/modules/scheduled-jobs/services/scheduled-jobs.service.js';
 import { chatRunRegistry } from '@/modules/websocket/index.js';
 
 const SESSION_ID = 'route-session';
@@ -172,5 +173,156 @@ test('run now answers 202 with the opened run', async () => {
     const started = await request('POST', `/api/scheduled-jobs/${jobId}/run`);
     assert.equal(started.status, 202);
     assert.ok(started.body.data?.runId);
+  });
+});
+
+test('scheduled-jobs routes create and filter Bot-bound new-mode jobs and expose botId', async () => {
+  await withRoutes(async (request) => {
+    const session = sessionsDb.getSessionById(SESSION_ID);
+    assert.ok(session?.project_path);
+
+    const bot = botsDb.create({
+      projectPath: session.project_path,
+      slug: 'sched-route-bot',
+      name: '定时路由 Bot',
+      defaultProvider: 'claude',
+    });
+
+    // Create a new-mode scheduled job bound directly to botId (inherits provider & projectPath from Bot).
+    const createdBotJob = await request('POST', '/api/scheduled-jobs', {
+      name: 'Bot daily check',
+      prompt: '核对阻塞项',
+      sessionMode: 'new',
+      botId: bot.bot_id,
+      cronExpression: '0 10 * * *',
+      timezone: TIMEZONE,
+    });
+    assert.equal(createdBotJob.status, 201, JSON.stringify(createdBotJob.body));
+    assert.equal(createdBotJob.body.data?.botId, bot.bot_id);
+    assert.equal(createdBotJob.body.data?.provider, 'claude');
+
+    // Also create a plain job with no Bot.
+    const plainJob = await request('POST', '/api/scheduled-jobs', JOB_BODY);
+    assert.equal(plainJob.status, 201);
+    assert.equal(plainJob.body.data?.botId, null);
+
+    // Filter by botId returns only the Bot-bound job.
+    const filtered = await request('GET', `/api/scheduled-jobs?botId=${encodeURIComponent(bot.bot_id)}`);
+    assert.equal(filtered.status, 200);
+    const items = filtered.body.data as unknown as Array<Record<string, unknown>>;
+    assert.equal(items.length, 1);
+    assert.equal(items[0].botId, bot.bot_id);
+
+    // Mismatched botId on a reuse job is rejected with 400.
+    const mismatch = await request('POST', '/api/scheduled-jobs', {
+      ...JOB_BODY,
+      botId: bot.bot_id,
+    });
+    assert.equal(mismatch.status, 400);
+    assert.equal((mismatch.body.error as { code?: string }).code, 'INVALID_SCHEDULED_JOB');
+  });
+});
+
+test('archived Bot rejects creating/enabling reuse & new jobs (including one-off re-arm), allows editing disabled jobs, and claimDue never consumes unrunnable one-offs', async () => {
+  await withRoutes(async (request, userId) => {
+    const session = sessionsDb.getSessionById(SESSION_ID);
+    assert.ok(session?.project_path);
+
+    const bot = botsDb.create({
+      projectPath: session.project_path,
+      slug: 'release-check-archived',
+      name: '发布检查',
+      defaultProvider: 'claude',
+    });
+
+    const botSessionId = 'bot-reuse-session';
+    sessionsDb.createAppSession(botSessionId, 'claude', session.project_path, 'Bot Reuse Session');
+    sessionsDb.setSessionBotId(botSessionId, bot.bot_id);
+
+    const futureRunAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    const laterRunAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+
+    // Create one recurring reuse job and one one-off reuse job while the Bot is active.
+    const createdRecurring = await request('POST', '/api/scheduled-jobs', {
+      name: '发布巡检',
+      prompt: '检查发布阻塞项',
+      sessionMode: 'reuse',
+      sessionId: botSessionId,
+      cronExpression: '0 9 * * *',
+      timezone: TIMEZONE,
+    });
+    assert.equal(createdRecurring.status, 201);
+    const recurringId = createdRecurring.body.data?.id as string;
+
+    const createdOnce = await request('POST', '/api/scheduled-jobs', {
+      name: '单次发版检查',
+      prompt: '确认迁移脚本',
+      sessionMode: 'reuse',
+      sessionId: botSessionId,
+      runAt: futureRunAt,
+      timezone: TIMEZONE,
+    });
+    assert.equal(createdOnce.status, 201);
+    const onceId = createdOnce.body.data?.id as string;
+
+    // Archive the Bot (atomically disables bound jobs).
+    botsDb.transitionStatusAndDisableScheduledJobs(bot.bot_id, 'archived');
+    assert.equal(scheduledJobsDb.getById(userId, recurringId)?.enabled, 0);
+    assert.equal(scheduledJobsDb.getById(userId, onceId)?.enabled, 0);
+
+    // 1. Creating new-mode OR reuse-mode jobs (recurring or one-off) for archived Bot -> 409 BOT_INACTIVE.
+    const createNewRejected = await request('POST', '/api/scheduled-jobs', {
+      name: '归档 Bot 新建任务',
+      prompt: '不应创建',
+      sessionMode: 'new',
+      botId: bot.bot_id,
+      runAt: futureRunAt,
+      timezone: TIMEZONE,
+    });
+    assert.equal(createNewRejected.status, 409);
+    assert.equal((createNewRejected.body.error as { code?: string }).code, 'BOT_INACTIVE');
+
+    const createReuseRejected = await request('POST', '/api/scheduled-jobs', {
+      name: '归档 Bot 复用一次性任务',
+      prompt: '不应创建',
+      sessionMode: 'reuse',
+      sessionId: botSessionId,
+      runAt: futureRunAt,
+      timezone: TIMEZONE,
+    });
+    assert.equal(createReuseRejected.status, 409);
+    assert.equal((createReuseRejected.body.error as { code?: string }).code, 'BOT_INACTIVE');
+
+    // 2. Enabling or re-arming a disabled job via new `runAt` for archived Bot -> 409 BOT_INACTIVE.
+    const enableRejected = await request('PATCH', `/api/scheduled-jobs/${recurringId}`, {
+      enabled: true,
+    });
+    assert.equal(enableRejected.status, 409);
+    assert.equal((enableRejected.body.error as { code?: string }).code, 'BOT_INACTIVE');
+
+    const rearmOnceRejected = await request('PATCH', `/api/scheduled-jobs/${onceId}`, {
+      runAt: laterRunAt,
+    });
+    assert.equal(rearmOnceRejected.status, 409);
+    assert.equal((rearmOnceRejected.body.error as { code?: string }).code, 'BOT_INACTIVE');
+
+    // 3. Editing a disabled job while keeping it disabled succeeds.
+    const editDisabled = await request('PATCH', `/api/scheduled-jobs/${onceId}`, {
+      name: '单次发版检查（待恢复后开启）',
+      runAt: laterRunAt,
+      enabled: false,
+    });
+    assert.equal(editDisabled.status, 200, JSON.stringify(editDisabled.body));
+    assert.equal(editDisabled.body.data?.name, '单次发版检查（待恢复后开启）');
+    assert.equal(editDisabled.body.data?.enabled, false);
+
+    // 4. Even if a due one-off job row for an archived Bot is somehow enabled in DB,
+    //    `claimDue` skips it without consuming it (`enabled` stays 1, 0 runs created).
+    const dueInstant = new Date(Date.now() - 5_000);
+    scheduledJobsDb.update(userId, onceId, { enabled: true, runAt: dueInstant, nextRunAt: dueInstant });
+    const claimed = scheduledJobsService.claimDue(new Date());
+    assert.equal(claimed.length, 0);
+    assert.equal(scheduledJobsDb.getById(userId, onceId)?.enabled, 1);
+    assert.equal(scheduledJobsService.listRuns(userId, onceId).length, 0);
   });
 });

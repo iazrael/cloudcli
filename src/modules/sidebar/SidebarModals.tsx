@@ -7,6 +7,7 @@ import { Button } from '@/shared/ui';
 import { VersionUpgradeModal } from '@/modules/version-upgrade';
 import type { InstallMode, PendingSidebarDeletion, Project, ReleaseInfo } from '@/shared/types';
 import { normalizeProjectForSettings } from '@/modules/sidebar/utils/sidebarProjectFormatting';
+import { ProjectDeleteBotsWarning } from '@/modules/bots';
 import { ProjectCreationWizard } from '@/modules/project-creation-wizard';
 
 type SidebarModalsProps = {
@@ -123,6 +124,10 @@ export default function SidebarModals({
                         {t('deleteConfirmation.archivedProjectNotice', 'This project is archived. Deleting permanently removes the project and all of its sessions, including chat history. This cannot be undone.')}
                       </p>
                     )}
+                    <ProjectDeleteBotsWarning
+                      projectPath={pendingDeletion.project.fullPath}
+                      isArchived={pendingDeletion.isArchived}
+                    />
                   </div>
                 </div>
               </div>

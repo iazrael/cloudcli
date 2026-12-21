@@ -80,6 +80,7 @@ router.get(
       scheduledJobsService.list(readUserId(req), {
         projectPath: typeof req.query.projectPath === 'string' ? req.query.projectPath : undefined,
         sessionId: typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined,
+        botId: typeof req.query.botId === 'string' ? req.query.botId : undefined,
       }),
     ));
   }),
@@ -102,6 +103,7 @@ router.post(
       cronExpression: body.cronExpression,
       runAt: body.runAt,
       timezone: body.timezone,
+      botId: body.botId,
     });
     res.status(201).json(createApiSuccessResponse(result));
   }),

@@ -33,6 +33,8 @@ export type ScheduledJobRow = {
   next_run_at: string;
   last_run_at: string | null;
   last_status: ScheduledJobStatus | null;
+  /** Bound Bot id when this job drives a project Bot; NULL for plain scheduled jobs. */
+  bot_id: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -45,6 +47,7 @@ export type ScheduledJobRunRow = {
   status: ScheduledJobRunStatus;
   error: string | null;
   started_at: string;
+  launched_at: string | null;
   finished_at: string | null;
 };
 
@@ -70,13 +73,14 @@ export type ScheduledJobUpdate = {
   rotateAfterDays?: number | null;
   nextRunAt?: Date;
   enabled?: boolean;
+  botId?: string | null;
 };
 
 const JOB_COLUMNS =
   'id, user_id, name, provider, project_path, session_id, session_mode, rotate_after_days, prompt, options, '
-  + 'cron_expression, timezone, run_at, enabled, next_run_at, last_run_at, last_status, created_at, updated_at';
+  + 'cron_expression, timezone, run_at, enabled, next_run_at, last_run_at, last_status, bot_id, created_at, updated_at';
 
-const RUN_COLUMNS = 'id, job_id, session_id, trigger, status, error, started_at, finished_at';
+const RUN_COLUMNS = 'id, job_id, session_id, trigger, status, error, started_at, launched_at, finished_at';
 
 export const scheduledJobsDb = {
   create(input: {
@@ -94,6 +98,7 @@ export const scheduledJobsDb = {
     /** Set for a one-off task; the caller has already checked it is in the future. */
     runAt: Date | null;
     nextRunAt: Date;
+    botId?: string | null;
   }): ScheduledJobRow {
     const db = getConnection();
     const id = randomUUID();
@@ -101,8 +106,8 @@ export const scheduledJobsDb = {
     db.prepare(
       `INSERT INTO scheduled_jobs
          (id, user_id, name, provider, project_path, session_id, session_mode, rotate_after_days,
-          prompt, options, cron_expression, timezone, run_at, enabled, next_run_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
+          prompt, options, cron_expression, timezone, run_at, enabled, next_run_at, bot_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
     ).run(
       id,
       input.userId,
@@ -118,13 +123,14 @@ export const scheduledJobsDb = {
       input.timezone,
       input.runAt ? input.runAt.toISOString() : null,
       input.nextRunAt.toISOString(),
+      input.botId ?? null,
     );
 
     return db.prepare(`SELECT ${JOB_COLUMNS} FROM scheduled_jobs WHERE id = ?`).get(id) as ScheduledJobRow;
   },
 
-  /** A user's jobs, soonest occurrence first; optionally scoped to one project or session. */
-  listForUser(userId: number, filter: { projectPath?: string; sessionId?: string } = {}): ScheduledJobRow[] {
+  /** A user's jobs, soonest occurrence first; optionally scoped to one project, session, or Bot. */
+  listForUser(userId: number, filter: { projectPath?: string; sessionId?: string; botId?: string } = {}): ScheduledJobRow[] {
     const conditions = ['user_id = ?'];
     const values: Array<string | number> = [userId];
 
@@ -136,6 +142,10 @@ export const scheduledJobsDb = {
       conditions.push('session_id = ?');
       values.push(filter.sessionId);
     }
+    if (filter.botId) {
+      conditions.push('bot_id = ?');
+      values.push(filter.botId);
+    }
 
     return getConnection()
       .prepare(
@@ -144,6 +154,45 @@ export const scheduledJobsDb = {
          ORDER BY next_run_at ASC`
       )
       .all(...values) as ScheduledJobRow[];
+  },
+
+  /** Looks up one job by id regardless of user ownership (for dispatcher & Bot lifecycle checks). */
+  getByIdUnsafe(id: string): ScheduledJobRow | null {
+    const row = getConnection()
+      .prepare(`SELECT ${JOB_COLUMNS} FROM scheduled_jobs WHERE id = ?`)
+      .get(id) as ScheduledJobRow | undefined;
+    return row ?? null;
+  },
+
+  /** Lists all scheduled jobs bound to a specific Bot. */
+  listByBotId(botId: string): ScheduledJobRow[] {
+    return getConnection()
+      .prepare(`SELECT ${JOB_COLUMNS} FROM scheduled_jobs WHERE bot_id = ? ORDER BY next_run_at ASC`)
+      .all(botId) as ScheduledJobRow[];
+  },
+
+  /** Disables all enabled scheduled jobs bound to one Bot. Returns how many rows changed. */
+  disableByBotId(botId: string): number {
+    const result = getConnection()
+      .prepare(
+        `UPDATE scheduled_jobs
+         SET enabled = 0, updated_at = CURRENT_TIMESTAMP
+         WHERE bot_id = ? AND enabled = 1`,
+      )
+      .run(botId);
+    return result.changes;
+  },
+
+  /** Deletes all scheduled jobs bound to a list of Bots (used on project force-delete). */
+  deleteByBotIds(botIds: string[]): number {
+    if (botIds.length === 0) {
+      return 0;
+    }
+    const placeholders = botIds.map(() => '?').join(', ');
+    const result = getConnection()
+      .prepare(`DELETE FROM scheduled_jobs WHERE bot_id IN (${placeholders})`)
+      .run(...botIds);
+    return result.changes;
   },
 
   getById(userId: number, id: string): ScheduledJobRow | null {
@@ -177,6 +226,7 @@ export const scheduledJobsDb = {
     if (patch.rotateAfterDays !== undefined) push('rotate_after_days', patch.rotateAfterDays);
     if (patch.nextRunAt !== undefined) push('next_run_at', patch.nextRunAt.toISOString());
     if (patch.enabled !== undefined) push('enabled', patch.enabled ? 1 : 0);
+    if (patch.botId !== undefined) push('bot_id', patch.botId);
 
     if (assignments.length === 0) {
       return this.getById(userId, id);
@@ -219,6 +269,12 @@ export const scheduledJobsDb = {
     options: {
       graceMs: number;
       nextRunAtFor: (job: ScheduledJobRow) => Date;
+      /**
+       * Optional predicate to defer claiming a job without advancing `next_run_at`,
+       * disabling one-off `run_at` jobs, or inserting a run row (e.g. while the
+       * owning project is undergoing force-delete).
+       */
+      shouldSkipJob?: (job: ScheduledJobRow) => boolean;
     },
   ): ClaimedScheduledJob[] {
     const db = getConnection();
@@ -236,6 +292,9 @@ export const scheduledJobsDb = {
       const claimed: ClaimedScheduledJob[] = [];
 
       for (const job of due) {
+        if (options.shouldSkipJob?.(job)) {
+          continue;
+        }
         const missed = now.getTime() - new Date(job.next_run_at).getTime() > options.graceMs;
         // A one-off has no next occurrence: claiming it consumes the only one,
         // so the job is disabled here whatever the run's outcome, and it can
@@ -301,6 +360,151 @@ export const scheduledJobsDb = {
     return db.prepare(`SELECT ${RUN_COLUMNS} FROM scheduled_job_runs WHERE id = ?`).get(id) as ScheduledJobRunRow;
   },
 
+  /** Looks up one run row by id so the dispatcher can verify pre-run authorization (AC-3). */
+  getRunById(runId: string): ScheduledJobRunRow | null {
+    const row = getConnection()
+      .prepare(`SELECT ${RUN_COLUMNS} FROM scheduled_job_runs WHERE id = ?`)
+      .get(runId) as ScheduledJobRunRow | undefined;
+    return row ?? null;
+  },
+
+  /**
+   * Marks any claimed-but-unstarted (`status = 'running' AND launched_at IS NULL`)
+   * run rows for `jobId` as `skipped` inside a single transaction (e.g. when a
+   * one-off or recurring job is manually disabled after `claimDue` but before its
+   * provider engine launch).
+   */
+  cancelRunningRunsByJobId(jobId: string, reason: string): number {
+    const db = getConnection();
+    const nowIso = new Date().toISOString();
+    const clippedReason = reason.slice(0, 500);
+
+    return db.transaction(() => {
+      const updated = db
+        .prepare(
+          `UPDATE scheduled_job_runs
+           SET status = 'skipped', error = ?, finished_at = ?
+           WHERE job_id = ? AND status = 'running' AND launched_at IS NULL`,
+        )
+        .run(clippedReason, nowIso, jobId);
+
+      if (updated.changes > 0) {
+        db.prepare(
+          `UPDATE scheduled_jobs
+           SET last_run_at = ?, last_status = 'skipped', updated_at = CURRENT_TIMESTAMP
+           WHERE id = ?`,
+        ).run(nowIso, jobId);
+      }
+
+      return updated.changes;
+    })();
+  },
+
+  /**
+   * Atomically consumes the revocable launch permit for a claimed-but-unstarted run
+   * right before the provider engine takes over.
+   *
+   * Rejects (and settles as `skipped` if still `running`) when the job was removed,
+   * a recurring scheduled job was disabled, or `verifyAuthorized` rejects (e.g. Bot
+   * paused/archived or project archived). Once `launched_at` is stamped, subsequent
+   * pre-launch cancellations cannot retroactively flip this run to `skipped`.
+   */
+  consumeLaunchPermit(
+    runId: string,
+    verifyAuthorized?: (
+      job: ScheduledJobRow,
+      run: ScheduledJobRunRow,
+    ) => { allowed: true } | { allowed: false; reason: string },
+  ): { allowed: true } | { allowed: false; alreadySettled: boolean; reason: string } {
+    const db = getConnection();
+    const nowIso = new Date().toISOString();
+
+    return db.transaction(() => {
+      const runRow = db
+        .prepare(`SELECT ${RUN_COLUMNS} FROM scheduled_job_runs WHERE id = ?`)
+        .get(runId) as ScheduledJobRunRow | undefined;
+      if (!runRow) {
+        return {
+          allowed: false as const,
+          alreadySettled: false,
+          reason: 'Scheduled job run record no longer exists.',
+        };
+      }
+      if (runRow.status !== 'running') {
+        return {
+          allowed: false as const,
+          alreadySettled: true,
+          reason: runRow.error ?? 'Scheduled job run was cancelled before execution started.',
+        };
+      }
+      if (runRow.launched_at !== null) {
+        return {
+          allowed: false as const,
+          alreadySettled: false,
+          reason: 'Scheduled job run launch permit was already consumed.',
+        };
+      }
+
+      const settleSkipped = (jobId: string | null, reason: string) => {
+        const clippedReason = reason.slice(0, 500);
+        const updated = db
+          .prepare(
+            `UPDATE scheduled_job_runs
+             SET status = 'skipped', error = ?, finished_at = ?
+             WHERE id = ? AND status = 'running' AND launched_at IS NULL`,
+          )
+          .run(clippedReason, nowIso, runId);
+        if (updated.changes > 0 && jobId) {
+          db.prepare(
+            `UPDATE scheduled_jobs
+             SET last_run_at = ?, last_status = 'skipped', updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`,
+          ).run(nowIso, jobId);
+        }
+      };
+
+      const latestJob = db
+        .prepare(`SELECT ${JOB_COLUMNS} FROM scheduled_jobs WHERE id = ?`)
+        .get(runRow.job_id) as ScheduledJobRow | undefined;
+      if (!latestJob) {
+        const reason = 'Scheduled job no longer exists.';
+        settleSkipped(null, reason);
+        return { allowed: false as const, alreadySettled: true, reason };
+      }
+
+      if (runRow.trigger === 'schedule' && latestJob.run_at === null && latestJob.enabled !== 1) {
+        const reason = 'Scheduled job was disabled before execution started.';
+        settleSkipped(latestJob.id, reason);
+        return { allowed: false as const, alreadySettled: true, reason };
+      }
+
+      if (verifyAuthorized) {
+        const auth = verifyAuthorized(latestJob, runRow);
+        if (!auth.allowed) {
+          settleSkipped(latestJob.id, auth.reason);
+          return { allowed: false as const, alreadySettled: true, reason: auth.reason };
+        }
+      }
+
+      const consumed = db
+        .prepare(
+          `UPDATE scheduled_job_runs
+           SET launched_at = ?
+           WHERE id = ? AND status = 'running' AND launched_at IS NULL`,
+        )
+        .run(nowIso, runId);
+      if (consumed.changes === 0) {
+        return {
+          allowed: false as const,
+          alreadySettled: true,
+          reason: 'Scheduled job run was cancelled before execution started.',
+        };
+      }
+
+      return { allowed: true as const };
+    })();
+  },
+
   /** Fills in the session a run actually happened in (created late for `new` jobs). */
   setRunSession(runId: string, sessionId: string): void {
     getConnection()
@@ -316,6 +520,44 @@ export const scheduledJobsDb = {
          WHERE id = ?`
       )
       .run(status, error ? error.slice(0, 500) : null, runId);
+  },
+
+  /**
+   * Atomically settles a run and mirrors its terminal outcome onto `scheduled_jobs`
+   * ONLY while the run is still in `running` state. Returns `false` if the run was
+   * already settled (e.g. marked `skipped` before launch), preventing overwrites.
+   */
+  finishRunIfRunning(
+    runId: string,
+    jobId: string,
+    status: ScheduledJobStatus,
+    error: string | null,
+    finishedAt: Date = new Date(),
+  ): boolean {
+    const db = getConnection();
+    const nowIso = finishedAt.toISOString();
+
+    return db.transaction(() => {
+      const updated = db
+        .prepare(
+          `UPDATE scheduled_job_runs
+           SET status = ?, error = ?, finished_at = ?
+           WHERE id = ? AND status = 'running'`,
+        )
+        .run(status, error ? error.slice(0, 500) : null, nowIso, runId);
+
+      if (updated.changes === 0) {
+        return false;
+      }
+
+      db.prepare(
+        `UPDATE scheduled_jobs
+         SET last_run_at = ?, last_status = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`,
+      ).run(nowIso, status, jobId);
+
+      return true;
+    })();
   },
 
   /** Mirrors a finished run onto the job so the list can show it without a join. */

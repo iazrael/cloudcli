@@ -1,4 +1,5 @@
 import type { AnyRecord, NormalizedMessage } from '@/shared/types.js';
+import { stripBotContextEnvelope } from '@/shared/bot-context-envelope.js';
 import { readObjectRecord } from '@/shared/utils.js';
 
 import { isToolResultMessage, isToolUseMessage } from '../../shared/protocol/messageNarrowing.js';
@@ -392,6 +393,15 @@ export function prepareTranscriptMessages(messages: NormalizedMessage[]): Normal
   const checklist = new ChecklistState();
 
   for (const message of messages) {
+    if (message.kind === 'text' && message.role === 'user' && typeof message.content === 'string') {
+      const stripped = stripBotContextEnvelope(message.content);
+      if (stripped) {
+        message.content = stripped.strippedText;
+        message.botContextBadge = stripped.badge;
+      }
+      continue;
+    }
+
     if (message.kind !== 'tool_use' || !message.toolName) {
       continue;
     }

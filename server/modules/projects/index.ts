@@ -6,6 +6,17 @@ export { updateProjectDisplayName } from './services/project-management.service.
 // createProject: used by the worktrees module to register a worktree directory as a switchable project.
 export { createProject } from './services/project-management.service.js';
 // deleteOrArchiveProject: used by Projects routes and Worktrees cleanup to hide or permanently remove a project.
-export { deleteOrArchiveProject, deleteSessionJsonlFilesForProjectPath } from './services/project-delete.service.js';
+// isProjectForceDeleting: used by Bots, Scheduled Jobs, and WebSocket modules to block new launches while a project force-delete is in flight.
+// setProjectDeleteLifecycleHook: used by the server composition root so consumer modules (e.g. Bots) react to project archive/force-delete without reverse imports.
+export {
+  deleteOrArchiveProject,
+  deleteSessionJsonlFilesForProjectPath,
+  isProjectForceDeleting,
+  setProjectDeleteLifecycleHook,
+} from './services/project-delete.service.js';
+export type {
+  ProjectDeleteLifecycleHook,
+  ProjectForceDeleteCallbacks,
+} from './services/project-delete.service.js';
 // restoreArchivedProject: used by the worktrees module to re-activate an archived project when its worktree is reopened.
 export { restoreArchivedProject } from './services/project-delete.service.js';

@@ -155,8 +155,10 @@
   },
   "search": {
     "modeProjects": "Projects",
+    "modeBots": "Bots",
     "modeConversations": "Conversations",
     "modeMore": "More",
+    "botsPlaceholder": "Search bots...",
     "conversationsPlaceholder": "Search in conversations...",
     "searching": "Searching...",
     "sessionTitles": "Session",

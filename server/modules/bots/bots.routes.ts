@@ -1,0 +1,351 @@
+/**
+ * Thin JWT-protected REST router for project-scoped Bots mounted at `/api/bots`
+ * (behind `authenticateToken` + `parseAuthenticatedBody`).
+ *
+ * Exposes Bot CRUD, L1 working-state patch, archive/resume lifecycle
+ * transitions, opening/creating Bot-bound sessions, and inspecting/invalidating/
+ * rebuilding per-Bot memory ledgers.
+ *
+ * Consumers: `server/index.ts`, `server/modules/bots/index.ts`, and `tests/bots.routes.test.ts`.
+ */
+
+import express from 'express';
+import type { Request, Response } from 'express';
+import { z } from 'zod';
+
+import type {
+  BotCoordinatorProvider,
+  BotMemoryCategory,
+  BotMemoryTier,
+} from '@/shared/types.js';
+import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
+
+import type { BotMemoryManager } from './bot-memory-manager.service.js';
+import { botMemoryManager } from './bot-memory-manager.service.js';
+import { botsService } from './bots.service.js';
+
+const VALID_TIERS: ReadonlySet<BotMemoryTier> = new Set(['episodic', 'semantic']);
+const VALID_CATEGORIES: ReadonlySet<BotMemoryCategory> = new Set([
+  'observation',
+  'experience',
+  'decision',
+  'preference',
+]);
+
+const workingStatePatchSchema = z.object({
+  activeGoals: z.array(z.string()).optional(),
+  blockers: z.array(z.string()).optional(),
+  nextWakeupNote: z.string().optional(),
+}).strict();
+
+const createBotBodySchema = z.object({
+  projectPath: z.string().min(1),
+  slug: z.string().optional(),
+  name: z.string().min(1),
+  avatar: z.string().max(256).nullable().optional(),
+  defaultProvider: z.string().min(1).max(64).optional(),
+  defaultModel: z.string().max(200).nullable().optional(),
+  defaultEffort: z.string().max(64).nullable().optional(),
+  permissionMode: z.string().min(1).max(64).optional(),
+  allowUnattendedElevation: z.boolean().optional(),
+  soulPrompt: z.string().optional(),
+  workingState: workingStatePatchSchema.optional(),
+}).strict();
+
+const updateBotBodySchema = z.object({
+  slug: z.string().optional(),
+  name: z.string().optional(),
+  avatar: z.string().max(256).nullable().optional(),
+  defaultProvider: z.string().min(1).max(64).optional(),
+  defaultModel: z.string().max(200).nullable().optional(),
+  defaultEffort: z.string().max(64).nullable().optional(),
+  permissionMode: z.string().min(1).max(64).optional(),
+  allowUnattendedElevation: z.boolean().optional(),
+  soulPrompt: z.string().optional(),
+  workingState: workingStatePatchSchema.optional(),
+}).strict();
+
+const openSessionBodySchema = z.object({
+  reuseLatest: z.boolean().optional(),
+  initialMessage: z.string().max(4000).optional(),
+}).strict();
+
+const invalidateMemoryBodySchema = z.object({
+  opId: z.string().min(1).max(200).optional(),
+}).strict();
+
+function parseBody<T>(schema: z.ZodType<T>, rawBody: unknown): T {
+  const result = schema.safeParse(rawBody ?? {});
+  if (!result.success) {
+    const firstIssue = result.error.issues[0];
+    const message = firstIssue
+      ? `${firstIssue.path.join('.') || 'body'}: ${firstIssue.message}`
+      : 'Invalid request body.';
+    throw new AppError(message, {
+      code: 'INVALID_BOT_REQUEST',
+      statusCode: 400,
+      details: result.error.issues,
+    });
+  }
+  return result.data;
+}
+
+function readRequiredParam(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new AppError(`${field} is required.`, {
+      code: 'INVALID_BOT_REQUEST',
+      statusCode: 400,
+    });
+  }
+  return value.trim();
+}
+
+function readQueryString(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (Array.isArray(value) && typeof value[0] === 'string') {
+    return value[0];
+  }
+  return '';
+}
+
+function parseBooleanQuery(value: unknown, field: string): boolean {
+  const raw = readQueryString(value).trim().toLowerCase();
+  if (!raw || raw === '0' || raw === 'false') {
+    return false;
+  }
+  if (raw === '1' || raw === 'true') {
+    return true;
+  }
+  throw new AppError(`${field} must be a boolean (true/false/1/0).`, {
+    code: 'INVALID_QUERY_PARAMETER',
+    statusCode: 400,
+  });
+}
+
+function parseOptionalIntQuery(
+  value: unknown,
+  field: string,
+  bounds: { min: number; max: number },
+): number | undefined {
+  const raw = readQueryString(value).trim();
+  if (!raw) {
+    return undefined;
+  }
+  if (!/^-?\d+$/.test(raw)) {
+    throw new AppError(`${field} must be an integer.`, {
+      code: 'INVALID_QUERY_PARAMETER',
+      statusCode: 400,
+    });
+  }
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isInteger(parsed) || parsed < bounds.min || parsed > bounds.max) {
+    throw new AppError(`${field} must be between ${bounds.min} and ${bounds.max}.`, {
+      code: 'INVALID_QUERY_PARAMETER',
+      statusCode: 400,
+    });
+  }
+  return parsed;
+}
+
+function parseEnumListQuery<T extends string>(
+  rawSingle: unknown,
+  rawPlural: unknown,
+  allowed: ReadonlySet<T>,
+  field: string,
+): T[] | undefined {
+  const collect = (input: unknown): string[] => {
+    if (typeof input === 'string') {
+      return input.split(',').map((entry) => entry.trim()).filter(Boolean);
+    }
+    if (Array.isArray(input)) {
+      return input.flatMap((item) => collect(item));
+    }
+    return [];
+  };
+
+  const rawValues = [...collect(rawSingle), ...collect(rawPlural)];
+  if (rawValues.length === 0) {
+    return undefined;
+  }
+
+  const resolved: T[] = [];
+  const seen = new Set<string>();
+  for (const candidate of rawValues) {
+    if (!allowed.has(candidate as T)) {
+      throw new AppError(`Unsupported ${field} filter value: "${candidate}".`, {
+        code: 'INVALID_QUERY_PARAMETER',
+        statusCode: 400,
+      });
+    }
+    if (!seen.has(candidate)) {
+      seen.add(candidate);
+      resolved.push(candidate as T);
+    }
+  }
+  return resolved;
+}
+
+/**
+ * Builds the `/api/bots` REST router. Accepts an optional `memoryManager` override
+ * so route tests run against isolated temporary Bot storage directories.
+ */
+export function createBotsRouter(options: {
+  memoryManager?: BotMemoryManager;
+} = {}): express.Router {
+  const memoryManager = options.memoryManager ?? botMemoryManager;
+  const router = express.Router();
+
+  router.get(
+    '/',
+    asyncHandler(async (req: Request, res: Response) => {
+      const rawProjectPath = readQueryString(req.query.projectPath).trim();
+      const includeArchived = parseBooleanQuery(req.query.includeArchived, 'includeArchived');
+      const bots = botsService.listBotsByProjectWithSummary(
+        rawProjectPath || undefined,
+        { includeArchived },
+      );
+      res.json(createApiSuccessResponse({ bots }));
+    }),
+  );
+
+  router.post(
+    '/',
+    asyncHandler(async (req: Request, res: Response) => {
+      const body = parseBody(createBotBodySchema, req.body);
+      const created = botsService.createBot({
+        ...body,
+        defaultProvider: body.defaultProvider as BotCoordinatorProvider | undefined,
+      });
+      const bot = botsService.getBotSummaryById(created.botId);
+      res.status(201).json(createApiSuccessResponse({ bot }));
+    }),
+  );
+
+  router.get(
+    '/:botId',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const bot = botsService.getBotSummaryById(botId);
+      res.json(createApiSuccessResponse({ bot }));
+    }),
+  );
+
+  router.put(
+    '/:botId',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const body = parseBody(updateBotBodySchema, req.body);
+      botsService.updateBot(botId, {
+        ...body,
+        defaultProvider: body.defaultProvider as BotCoordinatorProvider | undefined,
+      });
+      const bot = botsService.getBotSummaryById(botId);
+      res.json(createApiSuccessResponse({ bot }));
+    }),
+  );
+
+  router.patch(
+    '/:botId/working-state',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const body = parseBody(workingStatePatchSchema, req.body);
+      botsService.patchWorkingState(botId, body);
+      const bot = botsService.getBotSummaryById(botId);
+      res.json(createApiSuccessResponse({ bot }));
+    }),
+  );
+
+  router.post(
+    '/:botId/resume',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      botsService.resumeBot(botId);
+      const bot = botsService.getBotSummaryById(botId);
+      res.json(createApiSuccessResponse({ bot }));
+    }),
+  );
+
+  router.post(
+    '/:botId/archive',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const { disabledJobCount } = await botsService.archiveBot(botId);
+      const bot = botsService.getBotSummaryById(botId);
+      res.json(createApiSuccessResponse({ bot, disabledJobCount }));
+    }),
+  );
+
+  router.post(
+    '/:botId/sessions',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const body = parseBody(openSessionBodySchema, req.body);
+      const session = await botsService.openOrCreateBotSession(botId, body);
+      res.status(session.reused ? 200 : 201).json(createApiSuccessResponse(session));
+    }),
+  );
+
+  router.get(
+    '/:botId/memory',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const query = readQueryString(req.query.query).trim() || undefined;
+      const includeInvalidated = parseBooleanQuery(req.query.includeInvalidated, 'includeInvalidated');
+      const tiers = parseEnumListQuery(req.query.tier, req.query.tiers, VALID_TIERS, 'tier');
+      const categories = parseEnumListQuery(
+        req.query.category,
+        req.query.categories,
+        VALID_CATEGORIES,
+        'category',
+      );
+      const limit = parseOptionalIntQuery(req.query.limit, 'limit', { min: 1, max: 200 });
+      const offset = parseOptionalIntQuery(req.query.offset, 'offset', { min: 0, max: 1_000_000 });
+
+      const result = await botsService.listBotMemory(
+        botId,
+        {
+          query,
+          includeInvalidated,
+          tiers,
+          categories,
+          limit,
+          offset,
+        },
+        memoryManager,
+      );
+      res.json(createApiSuccessResponse(result));
+    }),
+  );
+
+  router.post(
+    '/:botId/memory/rebuild',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const result = await botsService.rebuildBotMemoryIndex(botId, memoryManager);
+      res.json(createApiSuccessResponse(result));
+    }),
+  );
+
+  router.post(
+    '/:botId/memory/:recordId/invalidate',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const recordId = readRequiredParam(req.params.recordId, 'recordId');
+      const body = parseBody(invalidateMemoryBodySchema, req.body);
+      const result = await botsService.invalidateBotMemory(
+        botId,
+        recordId,
+        { opId: body.opId },
+        memoryManager,
+      );
+      res.json(createApiSuccessResponse(result));
+    }),
+  );
+
+  return router;
+}
+
+/** Default `/api/bots` router mounted by `server/index.ts`. */
+export const botsRoutes = createBotsRouter();

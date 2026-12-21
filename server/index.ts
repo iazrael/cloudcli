@@ -17,6 +17,7 @@ import {
     providerRuntimeService,
     sessionsAutoArchiveService,
     sessionsStorageCleanupService,
+    setSessionInvalidationHook,
     setSessionWorktreeHomeResolver,
     closeClaudeResidentSessions,
     closeCodexResidentSessions,
@@ -29,6 +30,7 @@ import {
     broadcastExecutionTasksChanged,
     chatRunRegistry,
     createWebSocketServer,
+    setBotSessionTurnHook,
     setExecutionSessionHook,
 } from '@/modules/websocket/index.js';
 
@@ -52,7 +54,14 @@ import {
     syncManagedMcpRegistration,
 } from './modules/execution/index.js';
 import { createAgentModule } from './modules/agent/index.js';
+import {
+    botsRoutes,
+    botsService,
+    createBotsRuntime,
+    setBotDeactivationHook,
+} from './modules/bots/index.js';
 import projectModuleRoutes from './modules/projects/projects.routes.js';
+import { setProjectDeleteLifecycleHook } from './modules/projects/index.js';
 import notificationRoutes from './modules/notifications/notifications.routes.js';
 import { userRoutes } from './modules/user/index.js';
 import {
@@ -74,6 +83,7 @@ import {
     scheduledJobsMcpRoutes,
     scheduledJobsRoutes,
     scheduledJobsSettingsService,
+    setScheduledJobBotHook,
 } from './modules/scheduled-jobs/index.js';
 import { assetsRoutes } from './modules/assets/index.js';
 import { mediaRoutes } from './modules/media/index.js';
@@ -282,8 +292,25 @@ app.get('/health', (req, res) => {
 // authentication.
 app.use('/api/tasks', parsePublicBody, taskBridgeRouter);
 
+// 多实例 Bot 运行态：按会话签发内存态不透明 Bearer 令牌、单 Bot 互斥与 `/mcp/bots` 工具面。
+const botsRuntime = createBotsRuntime({
+    isSessionBusy: (sessionId) => (
+        chatRunRegistry.isProcessing(sessionId)
+        || providerRuntimeService.hasSessionWork(sessionId)
+        || providerRuntimeService.hasBackgroundWork(sessionId)
+    ),
+    abortSessionRun: (provider, sessionId) => providerRuntimeService.abort(provider, sessionId),
+});
+setBotDeactivationHook((botId, reason) => botsRuntime.onBotDeactivated(botId, reason));
+setProjectDeleteLifecycleHook(botsService.createProjectDeleteLifecycleHook());
+setSessionInvalidationHook((sessionId, reason) => botsRuntime.onSessionInvalidated(sessionId, reason));
+setBotSessionTurnHook((input) => botsRuntime.prepareSessionTurn(input));
+setScheduledJobBotHook(botsRuntime.scheduledJobBotHook);
+app.use('/mcp/bots', parsePublicBody, botsRuntime.mcpRouter);
+
 // 本机执行使用显式配置的专用令牌或内存态会话令牌，单独校验鉴权。
 const executionModule = createExecutionModule({
+    isBotBusy: (sessionId) => botsRuntime.isSessionBotBusy(sessionId),
     onTasksChanged: (coordinatorSessionId, taskId) => {
         broadcastExecutionTasksChanged(coordinatorSessionId, taskId);
     },
@@ -309,6 +336,9 @@ app.use('/api/diagnostics', authenticateToken, parseAuthenticatedBody, diagnosti
 
 // Projects API Routes (protected)
 app.use('/api/projects', authenticateToken, parseAuthenticatedBody, projectModuleRoutes);
+
+// Multi-instance Bots REST API Routes (protected)
+app.use('/api/bots', authenticateToken, parseAuthenticatedBody, botsRoutes);
 
 // Chat attachment upload/serving (global ~/.cloudcli/assets store, protected)
 app.use('/api/assets', authenticateToken, parseAuthenticatedBody, assetsRoutes);
@@ -499,6 +529,12 @@ async function startServer() {
         // Initialize authentication database
         await initializeDatabase();
 
+        // Drain any persisted Bot disk storage cleanups left over from an earlier
+        // project force-delete I/O failure before schedulers or sessions resume.
+        await botsRuntime.startup().catch((err) => {
+            console.warn('[Bots] Failed to drain pending Bot storage cleanups during startup:', getErrorMessage(err));
+        });
+
         // Reads the saved "keep this computer awake while agents work" choice
         // before any run can start.
         keepAwakeService.initialize();
@@ -620,6 +656,11 @@ async function startServer() {
             await executionModule.stop().catch((err) => {
                 console.error('[Execution] Error stopping execution module during shutdown:', getErrorMessage(err));
             });
+            try {
+                botsRuntime.shutdown();
+            } catch (err) {
+                console.error('[Bots] Error shutting down Bot runtime during shutdown:', getErrorMessage(err));
+            }
             sessionsAutoArchiveService.stopScheduler();
             sessionsStorageCleanupService.stopScheduler();
             try {

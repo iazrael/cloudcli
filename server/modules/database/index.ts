@@ -1,5 +1,11 @@
 export { initializeDatabase } from '@/modules/database/init-db.js';
-export { closeConnection, getConnection, getDatabasePath } from '@/modules/database/connection.js';
+export {
+  closeConnection,
+  getConnection,
+  getDatabasePath,
+  isInMemoryDatabasePath,
+  onConnectionClosed,
+} from '@/modules/database/connection.js';
 // hasConnection: lets read paths that run before/without DB init (provider history tests, pre-startup calls) skip their DB lookups instead of spinning up a connection as a side effect.
 export { hasConnection } from '@/modules/database/connection.js';
 export { apiKeysDb } from '@/modules/database/repositories/api-keys.js';
@@ -36,6 +42,9 @@ export { taskContinuationDb } from '@/modules/database/repositories/task-continu
 export { scheduledJobsDb } from './repositories/scheduled-jobs.db.js';
 // executionsDb: used by the Execution module to persist tasks, runs, batches, tombstones, and callback outbox rows.
 export { executionsDb, isExecutionTerminalState } from './repositories/executions.db.js';
+// botsDb: used by the Bots module to persist project-scoped Bot definitions, L1 working state, and lifecycle transitions.
+export { botsDb } from './repositories/bots.db.js';
+export type { BotDbUpdate } from './repositories/bots.db.js';
 export type {
   ClaimedScheduledJob,
   ScheduledJobRow,

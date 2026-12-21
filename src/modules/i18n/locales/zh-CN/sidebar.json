@@ -157,7 +157,9 @@
   },
   "search": {
     "modeProjects": "项目",
+    "modeBots": "Bots",
     "modeConversations": "对话",
+    "botsPlaceholder": "搜索 Bot...",
     "conversationsPlaceholder": "搜索对话内容...",
     "searching": "搜索中...",
     "sessionTitles": "会话标题",

@@ -87,6 +87,11 @@ test('archiving or deleting a parent keeps independent children and stops ancest
     const project = projectsDb.getProjectPath(PROJECT_PATH)!;
     const page = await getProjectSessionsPage(project.project_id);
     assert.deepEqual(page.sessions.map((session) => session.id).sort(), ['leaf', 'root']);
+    assert.equal(page.sessions.find((session) => session.id === 'root')?.botId, null);
+
+    sessionsDb.setSessionBotId('root', 'bot-project-page-1');
+    const pageWithBot = await getProjectSessionsPage(project.project_id);
+    assert.equal(pageWithBot.sessions.find((session) => session.id === 'root')?.botId, 'bot-project-page-1');
   });
 });
 

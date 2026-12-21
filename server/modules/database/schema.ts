@@ -190,6 +190,8 @@ CREATE TABLE IF NOT EXISTS scheduled_job_runs (
     status TEXT NOT NULL,
     error TEXT,
     started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    -- NULL while claimed/preparing; stamped atomically when the provider engine takes over.
+    launched_at DATETIME,
     finished_at DATETIME,
     FOREIGN KEY (job_id) REFERENCES scheduled_jobs(id) ON DELETE CASCADE
 );
@@ -555,6 +557,56 @@ CREATE INDEX IF NOT EXISTS idx_execution_tasks_project_created ON execution_task
 CREATE INDEX IF NOT EXISTS idx_execution_runs_task_attempt ON execution_runs(task_id, attempt_no);
 CREATE INDEX IF NOT EXISTS idx_execution_callbacks_status_lease ON execution_callbacks(status, lease_expires_at_ms);
 CREATE INDEX IF NOT EXISTS idx_execution_callbacks_coord_status ON execution_callbacks(coordinator_session_id, status);
+`;
+
+/**
+ * Project-scoped multi-instance Bot control-plane definitions and L0/L1 state.
+ *
+ * Scoped to `project_path` (like `sessions`) rather than `user_id` so credential resets
+ * never cascade-delete project Bots. `permission_mode` defaults to `'default'` to keep
+ * approvals enabled unless explicitly elevated per Bot.
+ */
+export const BOTS_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS bots (
+    bot_id TEXT PRIMARY KEY NOT NULL,
+    project_path TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    avatar TEXT,
+    -- active | archived
+    status TEXT NOT NULL DEFAULT 'active',
+    default_provider TEXT NOT NULL DEFAULT 'zcode',
+    default_model TEXT,
+    default_effort TEXT,
+    -- Default preserves approval ('default'); unattended elevated permission modes must be
+    -- explicitly granted per Bot and validated against ProviderCapabilities.permissionModes.
+    permission_mode TEXT NOT NULL DEFAULT 'default',
+    -- L0: core persona, boundaries, and SOP (max 8192 characters)
+    soul_prompt TEXT NOT NULL DEFAULT '',
+    -- L1: fixed-size short-term working state JSON (strictly capped at 2048 UTF-8 bytes)
+    working_state_json TEXT NOT NULL DEFAULT '{"activeGoals":[],"blockers":[],"nextWakeupNote":""}',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(project_path, slug),
+    FOREIGN KEY (project_path) REFERENCES projects(project_path) ON DELETE CASCADE ON UPDATE CASCADE
+);
+`;
+
+/**
+ * Durable manifest of Bot disk directories pending physical cleanup after a project force-delete.
+ *
+ * Written before the project and cascading `bots` rows are removed so disk I/O failures or
+ * crashes never strand unrecoverable orphan ledgers; `botsService.drainPendingStorageCleanups()`
+ * retries every remaining entry idempotently.
+ */
+export const BOT_STORAGE_CLEANUP_QUEUE_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS bot_storage_cleanup_queue (
+    bot_id TEXT PRIMARY KEY NOT NULL,
+    project_path TEXT NOT NULL,
+    last_error TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
 `;
 
 export const INIT_SCHEMA_SQL = `

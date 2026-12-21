@@ -43,6 +43,7 @@ test('getSessionDetailsById resolves the owning project for a disk-indexed sessi
     assert.equal(details.provider, 'claude');
     assert.equal(details.summary, 'My session');
     assert.equal(details.isArchived, false);
+    assert.equal(details.botId, null);
     assert.ok(details.project, 'project should be resolved');
     assert.equal(details.project?.projectId, projectRow?.project_id);
     // Paths are normalized to platform separators when stored.
@@ -59,7 +60,11 @@ test('getSessionDetailsById falls back to the provider-native id and returns the
     const details = sessionsService.getSessionDetailsById('provider-native-1');
 
     assert.equal(details.sessionId, appSessionId);
+    assert.equal(details.botId, null);
     assert.equal(details.project?.fullPath, normalizeProjectPath(projectPath));
+
+    sessionsDb.setSessionBotId(appSessionId, 'bot-details-1');
+    assert.equal(sessionsService.getSessionDetailsById(appSessionId).botId, 'bot-details-1');
   });
 });
 

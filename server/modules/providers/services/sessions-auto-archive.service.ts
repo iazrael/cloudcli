@@ -1,5 +1,6 @@
 import { appConfigDb, sessionsDb } from '@/modules/database/index.js';
 import { providerRuntimeService } from '@/modules/providers/services/provider-runtime.service.js';
+import { notifySessionInvalidated } from '@/modules/providers/services/sessions.service.js';
 import { broadcastSessionRemoved } from '@/modules/websocket/index.js';
 
 /**
@@ -106,7 +107,11 @@ export const sessionsAutoArchiveService = {
           }
           // An idle resident process is closed with the conversation.
           providerRuntimeService.releaseSession(sessionId);
-          archivedSessionIds.push(...sessionsDb.archiveSessionsByIds([sessionId]));
+          const newlyArchived = sessionsDb.archiveSessionsByIds([sessionId]);
+          for (const archivedId of newlyArchived) {
+            notifySessionInvalidated(archivedId, 'archived');
+          }
+          archivedSessionIds.push(...newlyArchived);
         } finally {
           // An archived conversation can be restored, so its admission opens
           // again.

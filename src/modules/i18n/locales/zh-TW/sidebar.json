@@ -152,7 +152,9 @@
   },
   "search": {
     "modeProjects": "專案",
+    "modeBots": "Bots",
     "modeConversations": "對話",
+    "botsPlaceholder": "搜尋 Bot...",
     "conversationsPlaceholder": "搜尋對話內容...",
     "searching": "搜尋中...",
     "sessionTitles": "工作階段標題",
