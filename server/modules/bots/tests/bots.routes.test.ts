@@ -142,12 +142,12 @@ async function withBotsRoutes(runTest: (ctx: RoutesTestContext) => Promise<void>
   }
 }
 
-test('/api/bots covers CRUD, permission elevation guard, working-state patch, and pause/resume/archive lifecycle', async () => {
+test('/api/bots covers CRUD, cross-project listing, permission elevation guard, working-state patch, and pause/resume/archive lifecycle', async () => {
   await withBotsRoutes(async ({ projectPath, userId, deactivatedEvents, request }) => {
-    // Missing projectPath query param is rejected with 400.
-    const missingProject = await request('GET', '/api/bots');
-    assert.equal(missingProject.status, 400);
-    assert.equal(missingProject.body.error?.code, 'INVALID_PROJECT_PATH');
+    // Omitting projectPath lists Bots across all non-archived projects (initially empty).
+    const initialAll = await request('GET', '/api/bots');
+    assert.equal(initialAll.status, 200);
+    assert.deepEqual(readData(initialAll.body).bots, []);
 
     // Unconfirmed bypassPermissions is refused with 400.
     const unconfirmedBypass = await request('POST', '/api/bots', {
@@ -208,6 +208,22 @@ test('/api/bots covers CRUD, permission elevation guard, working-state patch, an
     assert.equal(listedBots[0].botId, botId);
     assert.equal(listedBots[0].scheduledJobCount, 1);
     assert.equal(listedBots[0].enabledScheduledJobCount, 1);
+
+    // Omitting projectPath returns Bots across active projects, excluding archived projects.
+    const archivedProjectPath = `${projectPath}-archived`;
+    projectsDb.createProjectPath(archivedProjectPath, 'Archived Workspace');
+    await request('POST', '/api/bots', {
+      projectPath: archivedProjectPath,
+      name: '归档项目 Bot',
+      slug: 'archived-proj-bot',
+    });
+    projectsDb.updateProjectIsArchived(archivedProjectPath, true);
+
+    const globalListed = await request('GET', '/api/bots');
+    assert.equal(globalListed.status, 200);
+    const globalBots = readData(globalListed.body).bots as Array<Record<string, unknown>>;
+    assert.equal(globalBots.length, 1);
+    assert.equal(globalBots[0].botId, botId);
 
     // Update Bot with explicit elevation confirmation.
     const updated = await request('PUT', `/api/bots/${botId}`, {

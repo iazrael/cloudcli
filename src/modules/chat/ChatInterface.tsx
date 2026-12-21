@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowDownIcon } from 'lucide-react';
 
+import { BotMemoryPanel, BotSessionBar } from '@/modules/bots';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
 import PermissionContext from '@/modules/chat/context/PermissionContext';
 import type { ChatInterfaceProps, PermissionMode } from '@/shared/types';
@@ -57,6 +58,11 @@ function ChatInterface({
   const { subscribe, isConnected } = useWebSocket();
   const { t } = useTranslation('chat');
   const { providerAuthStatus, refreshProviderAuthStatuses } = useProviderAuthStatus();
+  // Tracks which Bot's docked Workbench & Memory panel is open; automatically closes when switching sessions.
+  const [memoryPanelBotId, setMemoryPanelBotId] = useState<string | null>(null);
+
+  const activeBotId = selectedSession?.botId ?? null;
+  const isBotMemoryPanelOpen = Boolean(activeBotId && memoryPanelBotId === activeBotId);
 
   useEffect(() => {
     void refreshProviderAuthStatuses();
@@ -725,7 +731,16 @@ function ChatInterface({
 
   return (
     <PermissionContext.Provider value={permissionContextValue}>
-      <div className="flex h-full min-h-0 flex-col">
+      <div className="flex h-full min-h-0 flex-1 overflow-hidden">
+      <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+        {activeBotId && (
+          <BotSessionBar
+            botId={activeBotId}
+            selectedProject={selectedProject}
+            isMemoryPanelOpen={isBotMemoryPanelOpen}
+            onToggleMemoryPanel={() => setMemoryPanelBotId((current) => (current === activeBotId ? null : activeBotId))}
+          />
+        )}
         {chatMessages.length === 0 ? (
           (isLoadingSessionMessages || isProcessing) ? (
             <div className="flex min-h-0 flex-1 items-center justify-center">
@@ -906,6 +921,15 @@ function ChatInterface({
           sideQuestionSessionId={currentSessionId}
         />
         </div>
+      </div>
+
+      {activeBotId && isBotMemoryPanelOpen && (
+        <BotMemoryPanel
+          botId={activeBotId}
+          onClose={() => setMemoryPanelBotId(null)}
+          onNavigateToSession={onNavigateToSession}
+        />
+      )}
       </div>
 
       <CommandResultModal

@@ -200,9 +200,12 @@ export function createBotsRouter(options: {
   router.get(
     '/',
     asyncHandler(async (req: Request, res: Response) => {
-      const projectPath = readQueryString(req.query.projectPath);
+      const rawProjectPath = readQueryString(req.query.projectPath).trim();
       const includeArchived = parseBooleanQuery(req.query.includeArchived, 'includeArchived');
-      const bots = botsService.listBotsByProjectWithSummary(projectPath, { includeArchived });
+      const bots = botsService.listBotsByProjectWithSummary(
+        rawProjectPath || undefined,
+        { includeArchived },
+      );
       res.json(createApiSuccessResponse({ bots }));
     }),
   );

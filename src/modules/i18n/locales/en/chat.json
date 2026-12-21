@@ -720,5 +720,9 @@
     "send": "Answer",
     "skip": "Skip",
     "answered": "Answered"
+  },
+  "botContextBadge": {
+    "interactive": "Bot context · {{name}}",
+    "wakeup": "Bot wakeup · {{name}}"
   }
 }

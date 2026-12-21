@@ -69,6 +69,7 @@ type SessionDetailsApiPayload = {
     summary?: string;
     createdAt?: string | null;
     lastActivity?: string | null;
+    botId?: string | null;
     project?: {
       projectId?: string;
       path?: string;
@@ -1075,6 +1076,7 @@ export function useProjectsState({
             ? (details.provider as LLMProvider)
             : readSelectedProvider(),
         __projectId: resolvedProjectId,
+        botId: details.botId ?? null,
       };
 
       setSelectedSession((previousSession) =>

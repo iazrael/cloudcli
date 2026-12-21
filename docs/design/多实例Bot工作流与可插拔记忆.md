@@ -1,5 +1,5 @@
 # 多实例 Bot 工作流与可插拔记忆
-> 状态：主批次 1 + 2a + 2b 已完成，主批次 3a 实施中（PR #86） · 基准：927945b8 / 2026-12-21
+> 状态：主批次 1 + 2a + 2b + 3a 已完成，主批次 3b 前端实施中（PR #86） · 基准：de557dfc / 2026-12-21
 
 ## 1. 目标与 V1 最小闭环边界
 
@@ -349,7 +349,7 @@ export type BotMemoryAdapter = {
 
 ### 7.1 REST 路由（`/api/bots`，挂在 `authenticateToken` + `parseAuthenticatedBody` 之后）
 
-- `GET /api/bots?projectPath=&includeArchived=`：列出项目下的 Bot（含状态、L1 主线目标摘要、关联定时任务总数/启用数、活跃会话数与最近活跃会话 ID）。
+- `GET /api/bots?projectPath=&includeArchived=`：列出 Bot（含状态、L1 主线目标摘要、关联定时任务总数/启用数、活跃会话数与最近活跃会话 ID）；传 `projectPath` 时按项目过滤，不传 `projectPath` 时返回所有非归档项目下的 Bot，支撑左侧全局 Bots 导航列表。
 - `GET /api/bots/:botId`、`POST /api/bots`、`PUT /api/bots/:botId`：查询、创建与更新 Bot（名称、slug、avatar、默认引擎/模型/推理强度/权限、L0 `soul_prompt`、L1 `working_state`）；其中权限档位默认为 `default`，切至 `bypassPermissions` 需显式提交确认字段 `allowUnattendedElevation: true`。
 - `PATCH /api/bots/:botId/working-state`：原地合并更新 L1 工作台（严格校验 2048 Bytes UTF-8 上限）。
 - `POST /api/bots/:botId/pause`、`POST /api/bots/:botId/resume`、`POST /api/bots/:botId/archive`：状态流转；`pause` 与 `archive` 同事务停用关联 `scheduled_jobs`、吊销活跃 MCP 令牌、请求中止在跑回合，并保留全部数据。
@@ -357,14 +357,14 @@ export type BotMemoryAdapter = {
 - `GET /api/bots/:botId/memory`（支持 `query`、`tier`/`tiers`、`category`/`categories`、`includeInvalidated`、`limit`、`offset` 分页检索与浏览）、`POST /api/bots/:botId/memory/:recordId/invalidate`（人工一键失效，走单事件追加 + 串行同步）、`POST /api/bots/:botId/memory/rebuild`（从 `ledger.jsonl` 原子重建 FTS5 索引）。
 - **既有接口 `botId` 透传**：项目会话列表（`getProjectsWithSessions` / `getProjectSessionsPage` / `getArchivedProjectsWithSessions`）、跨项目会话流（`listRecentSessions` / `listArchivedSessions` / `getSessionDetailsById`）、WebSocket `session_upserted` 以及 `scheduled-jobs`（`ScheduledJob.botId` 返回、按 `botId` 筛选及 `new` 模式显式绑定 `botId` 创建）均透传 `botId`。
 
-### 7.2 前端体验（最小侵入）
+### 7.2 前端体验（左侧独立 Bots 列表 + 右侧直连聊天与停靠工作台）
 
-- **项目工作区入口**：在项目工作区增加「Bots」标签页或侧栏折叠组，展示当前项目的 Bot 卡片（名称、状态徽章、当前主线目标一句话、快捷「对话」「停用/启用」「配置」按钮）。
-- **权限显式授权与生效提示**：Bot 创建/编辑弹窗默认选中「默认审批（`default`）」；用户按 Bot 显式开启无人值守免审批（`bypassPermissions`）时明确提示该授权会同步放开其派发 Worker 的权限上限；保存 L0 修改或标失效重大记忆后，提示已有会话需 `/clear` 或新开会话以彻底清除旧上下文。
-- **对话无缝融合**：打开 Bot 会话复用现有 `ChatInterface`，仅在会话头部展示所属 Bot 徽章与「工作台与记忆」抽屉按钮；已归档/停用 Bot 的历史会话照常可读，并明确提示当前 Bot 已停用；项目强制删除确认弹窗明确列出将被一并删除的 Bot 及记忆账本。
-- **双栏管理抽屉**：
-  - 「工作台（L1）」：直接查看与手动编辑 `activeGoals`、`blockers`、`nextWakeupNote`（实时展示 2KB 占用进度条）。
-  - 「记忆账本（L2/L3）」：支持按关键词/层级筛选，展示来源会话可点击跳转链接、`whenCondition` / `evidenceNote`，支持一键标记“失效”与“重建索引”。
+- **左侧侧边栏独立 `Bots` 导航模式**：在左侧 `SidebarModeTabs` 中新增一等模式 `Bots`（`[ 项目 | Bots | 对话 | 运行中 | 归档 ]`，保持右侧顶栏 5 个工作区 Tab 干净不膨胀）。切入 `Bots` 模式后展示专属列表：顶部提供搜索框、`+ 新建 Bot` 主按钮、项目筛选胶囊（`全部项目` / 当前项目）与「显示已归档」开关；列表按项目分组展示 Bot 卡片（名称、状态点、默认引擎、L1 阻塞/主线一句话摘要与任务计数），点击 Bot 卡片直接展开其专属会话列表（含 `+ 新建对话`）并无缝切入该 Bot 最近活跃会话，`...` 菜单提供配置/停用/启用/归档。普通「项目」列表中的 Bot 会话行带轻量 Bot 徽章便于识别。
+- **权限显式授权与生效提示**：Bot 创建/编辑弹窗默认选中「默认审批（`default`）」；用户按 Bot 显式开启无人值守免审批（`bypassPermissions`）时明确提示该授权会同步放开其派发 Worker 的权限上限，并要求勾选确认；保存 L0 修改或标失效重大记忆后，提示已有会话需 `/clear` 或新开会话以彻底清除旧上下文。
+- **对话无缝融合与右侧停靠「工作台与记忆」面板**：打开 Bot 会话复用现有 `ChatInterface`，在聊天气泡上方展示紧凑 `BotSessionBar`（所属 Bot 徽章、状态、默认引擎与权限档位，以及右侧「工作台与记忆」「配置」直达按钮）；已归档/停用 Bot 的历史会话照常可读，顶部转为琥珀色只读提示条并提供一键恢复入口；用户消息气泡消费 `NormalizedMessage.botContextBadge` 渲染紧凑来源胶囊；项目强制删除确认弹窗明确列出将被一并删除的 Bot 及记忆账本。
+- **右侧可停靠「工作台与记忆」面板**（宽屏与对话区并排停靠，窄屏切为遮罩抽屉）：
+  - 「工作台（L1）」：直接查看与手动编辑 `activeGoals`、`blockers`、`nextWakeupNote`（实时展示 2KB UTF-8 占用进度条）。
+  - 「记忆账本（L2/L3）」：支持按关键词/层级/分类筛选与「包含已失效」审计开关，展示来源会话可点击跳转链接、`whenCondition` / `evidenceNote`，支持一键标记“失效”与“重建索引”。
 
 ---
 

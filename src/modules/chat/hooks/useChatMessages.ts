@@ -459,6 +459,7 @@ function convertRow(
               images,
               files,
               answeredQuestions: msg.answeredQuestions,
+              botContextBadge: msg.botContextBadge,
               ...sharedMetadata,
             });
           }

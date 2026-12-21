@@ -134,6 +134,27 @@ export const botsDb = {
     return rows.map((row) => normalizeBotRow(row));
   },
 
+  /**
+   * Lists Bots across all non-archived projects for the global sidebar Bots view.
+   */
+  listAll(options: { includeArchived?: boolean } = {}): BotRow[] {
+    const whereStatus = options.includeArchived ? '' : "AND b.status <> 'archived'";
+    const qualifiedColumns = BOT_COLUMNS
+      .split(',')
+      .map((column) => `b.${column.trim()}`)
+      .join(', ');
+    const rows = getConnection()
+      .prepare(
+        `SELECT ${qualifiedColumns}
+         FROM bots AS b
+         JOIN projects AS p ON p.project_path = b.project_path
+         WHERE p.isArchived = 0 ${whereStatus}
+         ORDER BY b.project_path ASC, b.created_at ASC, b.rowid ASC`,
+      )
+      .all() as BotRow[];
+    return rows.map((row) => normalizeBotRow(row));
+  },
+
   update(botId: string, patch: BotDbUpdate): BotRow | null {
     const db = getConnection();
     const assignments: string[] = [];

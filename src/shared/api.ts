@@ -395,13 +395,14 @@ export const api = {
   // cron expression, or a one-off at runAt — into a bound session or a fresh
   // one per run.
   scheduledJobs: {
-    list: (filter: { projectPath?: string; sessionId?: string } = {}) =>
-      get(`/api/scheduled-jobs${query({ projectPath: filter.projectPath, sessionId: filter.sessionId })}`),
+    list: (filter: { projectPath?: string; sessionId?: string; botId?: string } = {}) =>
+      get(`/api/scheduled-jobs${query({ projectPath: filter.projectPath, sessionId: filter.sessionId, botId: filter.botId })}`),
     create: (body: {
       name: string;
       prompt: string;
       sessionMode: 'reuse' | 'new';
       sessionId?: string;
+      botId?: string;
       /** Reuse jobs only; omitted or null never rotates. */
       rotateAfterDays?: number | null;
       provider?: string;
@@ -435,6 +436,64 @@ export const api = {
     saveSettings: (settings: unknown) => put('/api/scheduled-jobs/settings', settings),
     status: () => get('/api/scheduled-jobs/status'),
     syncMcp: () => post('/api/scheduled-jobs/mcp/sync'),
+  },
+
+  // Multi-instance Bots control plane & per-Bot memory ledger (`/api/bots`)
+  bots: {
+    list: (filter: { projectPath?: string; includeArchived?: boolean } = {}, options: ApiRequestOptions = {}) =>
+      get(
+        `/api/bots${query({
+          projectPath: filter.projectPath,
+          includeArchived: filter.includeArchived ? 'true' : undefined,
+        })}`,
+        options,
+      ),
+    get: (botId: string, options: ApiRequestOptions = {}) =>
+      get(`/api/bots/${encodeURIComponent(botId)}`, options),
+    create: (body: Record<string, unknown>) =>
+      post('/api/bots', body),
+    update: (botId: string, body: Record<string, unknown>) =>
+      put(`/api/bots/${encodeURIComponent(botId)}`, body),
+    patchWorkingState: (botId: string, body: Record<string, unknown>) =>
+      patch(`/api/bots/${encodeURIComponent(botId)}/working-state`, body),
+    pause: (botId: string) =>
+      post(`/api/bots/${encodeURIComponent(botId)}/pause`),
+    resume: (botId: string) =>
+      post(`/api/bots/${encodeURIComponent(botId)}/resume`),
+    archive: (botId: string) =>
+      post(`/api/bots/${encodeURIComponent(botId)}/archive`),
+    openSession: (botId: string, body: { reuseLatest?: boolean; initialMessage?: string } = {}) =>
+      post(`/api/bots/${encodeURIComponent(botId)}/sessions`, body),
+    listMemory: (
+      botId: string,
+      filter: {
+        query?: string;
+        tier?: string;
+        category?: string;
+        includeInvalidated?: boolean;
+        limit?: number;
+        offset?: number;
+      } = {},
+      options: ApiRequestOptions = {},
+    ) =>
+      get(
+        `/api/bots/${encodeURIComponent(botId)}/memory${query({
+          query: filter.query,
+          tier: filter.tier,
+          category: filter.category,
+          includeInvalidated: filter.includeInvalidated ? 'true' : undefined,
+          limit: filter.limit,
+          offset: filter.offset,
+        })}`,
+        options,
+      ),
+    invalidateMemory: (botId: string, recordId: string, opId?: string) =>
+      post(
+        `/api/bots/${encodeURIComponent(botId)}/memory/${encodeURIComponent(recordId)}/invalidate`,
+        opId ? { opId } : {},
+      ),
+    rebuildMemory: (botId: string) =>
+      post(`/api/bots/${encodeURIComponent(botId)}/memory/rebuild`),
   },
 
   // Workspace file tree

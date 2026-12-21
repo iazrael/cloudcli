@@ -386,21 +386,19 @@ export const botsService = {
   },
 
   /**
-   * Lists project Bots enriched with bound scheduled-job and active-session summaries
-   * for `GET /api/bots`.
+   * Lists Bots enriched with bound scheduled-job and active-session summaries
+   * for `GET /api/bots`. When `projectPath` is omitted, lists Bots across all
+   * active (non-archived) projects for the sidebar Bots list.
    */
   listBotsByProjectWithSummary(
-    projectPath: string,
+    projectPath?: string,
     options: { includeArchived?: boolean } = {},
   ): BotListSummary[] {
-    const trimmedPath = projectPath.trim();
-    if (!trimmedPath) {
-      throw new AppError('projectPath query parameter is required.', {
-        code: 'INVALID_PROJECT_PATH',
-        statusCode: 400,
-      });
-    }
-    return botsDb.listByProjectPath(trimmedPath, options).map((row) => {
+    const trimmedPath = typeof projectPath === 'string' ? projectPath.trim() : '';
+    const rows = trimmedPath
+      ? botsDb.listByProjectPath(trimmedPath, options)
+      : botsDb.listAll(options);
+    return rows.map((row) => {
       const record = mapBotRow(row);
       const jobs = scheduledJobsDb.listByBotId(record.botId);
       const sessions = sessionsDb.getSessionsByBotId(record.botId, { includeArchived: false });

@@ -230,3 +230,10 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 - `useExecutionEnabled` 在设置保存后刷新工作区标签页。开启时 `ExecutionsPanel` 按项目展示任务和审批；面板没有手动派发表单，派发由总控模型或外部编排器经 MCP / REST 完成，面板只在已结束、已确认停止且工作树还在的任务卡上提供续跑输入（能力接口只由设置页的引擎徽章使用）。关闭后隐藏项目编排页。侧边栏的 `ExecutionHub` 共用一份全项目任务列表来计算待审批角标和筛选任务，复用 `ExecutionTaskPanel` 处理已有任务，始终不提供派发和续跑。设置仅保留总开关、初始化脚本开关、全局并发和单轮超时。任务卡提供「移除记录」，面板提供批量「清除已结束记录」，可否移除由服务端判定（见 [providers.md](./providers.md)「本机执行 MCP」）。
 
 任务摘要中的提交数与未提交文件数允许为 `null`，表示 Git 状态未知，界面不能显示为零。
+
+## 多实例 Bot 前端体验（`src/modules/bots/`）
+
+- **集中契约与 API**：全部 Bot 类型与常量位于 `src/shared/types.ts`（`BotSummary`、`BotWorkingState`、`BotMemoryInspectRecord`、`BotContextBadge` 等）和 `src/shared/constants.ts`（`BOT_WORKING_STATE_MAX_BYTES`、`BOT_SOUL_PROMPT_MAX_CHARS`、`BOT_COORDINATOR_PROVIDERS`、`BOTS_CHANGED_EVENT`），API 客户端集中于 `src/shared/api.ts`（`api.bots.*` 与 `api.scheduledJobs` 的 `botId` 参数）；三语命名空间 `bots` 在 `src/modules/i18n/config.ts` 与 `locales/{en,zh-CN,zh-TW}/bots.json` 同步登记。
+- **左侧独立导航列表（`SidebarBotsList`）**：`SidebarModeTabs` 扩展 `SidebarSearchMode` 新增一等模式 `bots`（`[ 项目 | Bots | 对话 | 运行中 | 归档 ]`，右侧工作区顶栏 5 个 Tab 保持不变）。列表支持跨项目或按当前项目筛选、包含已归档开关、搜索过滤、按项目分组展示 Bot 卡片（状态、默认引擎、L1 阻塞/主线摘要与定时任务数）、展开其绑定会话树并一键打开/新建绑定会话；普通「项目」列表中的 Bot 会话行亦展示轻量 Bot 图标徽章。
+- **聊天融合与右侧停靠工作台（`BotSessionBar` + `BotMemoryPanel`）**：`useProjectsState` 在深链与实时 `session_upserted` 合并中保留 `botId`；`ChatInterface` 在 Bot 会话顶部挂载 `BotSessionBar`（身份徽章、权限上限、停用/归档只读提示与一键恢复、配置弹窗与工作台切换），右侧并排停靠 `BotMemoryPanel`（窄屏自动切为遮罩抽屉），提供 L1 工作台编辑（`TextEncoder` 精确计算 2048 Bytes 进度条）与 L2/L3 记忆账本检索/层级与分类筛选/含已失效审计/来源会话跳转/标失效与原子重建索引；`useChatMessages` 与 `MessageComponent` 消费后端剥离的 `NormalizedMessage.botContextBadge`。
+- **安全护栏**：`BotFormModal` 默认审批档 `default`，开启 `bypassPermissions` 需显式勾选确认（说明 Worker 权限传导风险），修改 L0 角色说明或标失效记忆后明确提示已有会话需 `/clear` 或新开会话生效；`ProjectDeleteBotsWarning` 在 `SidebarModals` 的项目删除确认框中列出将被永久删除的 Bot 与记忆账本。

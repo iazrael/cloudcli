@@ -291,7 +291,7 @@ function Sidebar({
             searchMode={searchMode}
             onSearchModeChange={(mode) => {
               setSearchMode(mode);
-              if (mode === 'projects') clearConversationResults();
+              if (mode === 'projects' || mode === 'bots') clearConversationResults();
             }}
             conversationResults={conversationResults}
             isSearching={isSearching}
@@ -335,6 +335,10 @@ function Sidebar({
               } else {
                 handleSessionClick(sessionObj, projectId ?? '');
               }
+            }}
+            onOpenBotSession={(targetProject, targetSession) => {
+              handleProjectSelect(targetProject);
+              handleSessionClick(targetSession, targetProject.projectId);
             }}
             onRefresh={() => {
               void refreshProjects();
