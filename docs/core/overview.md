@@ -1,6 +1,6 @@
 # 系统全景（Overview）
 
-> 基准：2.9.0 / 2026-10-17
+> 基准：2.35.0 / 2026-12-20
 
 > **核心文档**：本文描述整个系统的进程拓扑、目录地图、数据分布与部署方式。
 > 改动 `server/index.ts`、数据库 schema、构建产物结构或部署方式时**必须同步更新本文**。
@@ -53,7 +53,7 @@ server/
     auth/                  JWT 注册/登录/刷新 + authenticateToken 中间件
     database/              better-sqlite3 连接、schema、migrations 与 repositories
     assets/                聊天上传资产（~/.cloudcli/assets）的上传与读取
-    agent/                 无头 Agent API（API key / 平台模式鉴权）
+    agent/                 无头 Agent API（API key / 平台模式鉴权）；回合生命周期端点：abort、状态查询、按 `sessionId` 单独续聊、`wait:false` 异步提交与结果查询（`agent.routes.ts`）
     bots/                  项目级多实例 Bot 服务（L0/L1 校验、停用级联、项目归档/强删生命周期钩子）与崩溃一致账本/FTS5 记忆内核
     execution/             统一任务执行与多代理编排内核（SQLite 五表、全局并发队列、工作树与受控合并、非抢断回调发件箱、MCP + REST API）
     notifications/         Web Push（VAPID）+ 桌面通知 WS + 出站 Webhook（用户配置 URL + 签名密钥，密钥仅创建时展示；只发 run 生命周期事件，接收方按事件 id 去重）
@@ -90,7 +90,7 @@ docs/
 | SQLite（账号/会话元数据/配置/任务） | `~/.cloudcli/auth.db`（`DATABASE_PATH` 可改） | 连接单例 `server/modules/database/connection.ts`，表定义 `schema.ts`，迁移 `migrations.ts` |
 | 异步任务目录与产物 | `~/.cloudcli/tasks/<taskId>` | 后台命令日志 `output.log` 与原子结果 `result.json`，支持宿主断电/崩溃重启后自动扫描补录入库 |
 | 聊天上传资产 | `~/.cloudcli/assets` | 存储清理开启时，`inline-*`、`zcode-*` 按时间清理（读历史时重新生成），上传文件只在选中“同时删除对话”且无人引用时清理。`server/modules/assets`；聊天发送只信任该目录**直接子文件**（`chat-websocket.service.ts` 过滤） |
-| 插件本体与启用状态 | `~/.cloudcli/plugins` + `~/.cloudcli/plugins.json` | `server/modules/plugins`（注册表扫描 + 子进程管理）；首次访问时从旧 `~/.claude-code-ui` 一次性自动迁移（`migrateLegacyPluginPaths`） |
+| 插件本体与启用状态 | `~/.cloudcli/plugins` + `~/.cloudcli/plugins.json` | `server/modules/plugins`（注册表扫描 + 子进程管理）；首次访问时从旧 `~/.claude-code-ui` 一次性自动迁移（`migrateLegacyPluginPaths`）；生产安装用 `npm install --ignore-scripts --include=dev` 补齐构建依赖，装完对 `node-pty` 等原生模块 `npm rebuild`（`plugin-registry.service.ts`） |
 | 各引擎会话原件 | `~/.claude` / `~/.codex` / `~/.cursor` / `~/.local/share/opencode` / `~/.zcode` / `~/.gemini/antigravity*` | 云 CLI 不复制、不改写；同步器只读解析后把元数据 upsert进 SQLite（`sessions` 表含 `jsonl_path`）；会话名跟随引擎标题，用户在应用内改过名的行带 `name_locked=1` 永不被引擎覆盖；用户置顶的行带 `isPinned=1`，项目内会话分页和跨项目「对话」流都由服务端按「置顶优先、再按活跃时间倒序」分页，前端排序必须与之一致，否则翻页会错位。fork 出的会话带祖先链上下文（`getForkAncestors` 递归 CTE 沿 `forked_from_session_id` 同项目同 provider 上溯，止于归档、缺失、跨项目或跨 provider 的祖先，UNION 去重防环）；项目会话接口与 WS 摘要携带该上下文，侧栏把 fork 会话缩进挂到祖先树下，祖先不占分页位；祖先被删除、改名或行 upsert 时上下文实时保活 |
 | 运行结束记录 | 服务进程内存（有界，约百条） | `server/modules/diagnostics`：每个 run 为什么结束（见 [chat.md](./chat.md)）。刻意不入库——它服务于"刚刚出了什么事"，重启即弃；`GET /api/diagnostics/runs` 读出，前端诊断报告把它和浏览器侧证据合成一份文件 |
 | 回合失败最终错误（每会话一行） | `session_turn_failures` 表 | 通知编排层 `notifyRunFailed` 落库（引擎转录普遍只留逐次重试行、不留最终错误）；agy 历史读取用它把重载后时间线末尾的折叠错误行改写为用户在推送里看到的最终错误（`antigravity-sessions.provider.ts` 的 `overlayStoredTurnFailure`，仅末行为错误且记录更新时生效）；会话删除不级联清理，孤儿行无害 |
@@ -105,7 +105,7 @@ docs/
 ## 认证与安全边界
 
 - **JWT**：`server/modules/auth/auth.middleware.ts`。密钥取 env `JWT_SECRET`，否则自动生成入库（`app_config.jwt_secret`）。token 7 天有效，半衰期自动刷新（响应头 `X-Refreshed-Token`）。`/api/*` 一律 `Cache-Control: no-store` 且关闭 ETag——304 会让浏览器把缓存里旧 200 的过期刷新 token 交回前端；前端对响应头 token 也只接受未过期且不早于当前 token 的（`storeRefreshedAuthToken`）。WS 走 query string 或 Authorization 头鉴权（`websocket-auth.service.ts`）。
-- **执行 MCP 与 REST**：`/mcp/execution` 在通用 `/api` 鉴权之外单独挂载，仅接受本机非浏览器请求并校验传输层凭据（外部静态 `CLOUDCLI_EXECUTION_TOKEN` 或由 `server/index.ts` 经 `setCoordinatorMcpResolver` 签发的内存态短期会话令牌，无工具参数令牌，worker 会话绝不注入）；`/api/executions` 与 `/api/settings/execution` 挂在 `authenticateToken` + `parseAuthenticatedBody` 之后。聊天编排由全局设置控制，关闭即时撤销会话令牌。外部静态凭据独立。详情见 providers.md「本机执行 MCP」。
+- **执行 MCP 与 REST**：`/mcp/execution` 在通用 `/api` 鉴权之外单独挂载，仅接受本机非浏览器请求并校验传输层凭据（外部静态 `CLOUDCLI_EXECUTION_TOKEN`，或受管 stdio 桥 `cloudcli-execution` 携带的受管令牌：带会话头时按总控身份结算，不带时等同外部编排器；无工具参数令牌，Worker 会话带会话头也在服务端拒绝）；`/api/executions` 与 `/api/settings/execution` 挂在 `authenticateToken` + `parseAuthenticatedBody` 之后。聊天编排由全局设置控制，关闭后带会话头的调用立即失去总控身份。外部静态凭据独立。详情见 providers.md「本机执行 MCP」。
 - **Bot 记忆 MCP 与运行态接线**：`/mcp/bots` 在通用 `/api` 鉴权之外单独挂载（`parsePublicBody` 1MB），仅接受本机非浏览器直连请求，并通过绑定 `(botId, sessionId, generation)` 的内存态不透明 Bearer 令牌与三合一忙态校验防越权（工具入参严格模式，不接受 `botId` 或令牌，暴露 `bot_state_get`、`bot_state_patch`、`bot_memory_recall`、`bot_memory_retain` 4 个工具并透传 `opId` 幂等与 `409 BOT_MEMORY_OP_CONFLICT`）；仅在活跃 Bot 会话按会话动态注入 `cloudcli-bot`（首批 ZCode，经 `cloudcli bots-mcp` stdio 桥转发），组合根在启动时调用 `botsService.drainPendingStorageCleanups()` 续清强删残留账本，并经 `setBotSessionTurnHook`、`setScheduledJobBotHook`、`setBotDeactivationHook`、`setSessionInvalidationHook`、`setProjectDeleteLifecycleHook` 完成单 Bot 互斥、AC-3 起跑前二次校验与 AC-4 原子会话初始化。
 - Git 面板和编排统一在主仓 `.worktrees/` 创建链接工作树，必要时写入 Git 本地 `info/exclude`。子目录项目保留仓库相对路径。
 - **可选 API key**：普通 `/api` 请求受 `validateApiKey` 保护；任务桥接和签名媒体读取入口在此前挂载并使用各自专用凭据；agent 模块另走 API key / 平台双模鉴权。
@@ -114,7 +114,7 @@ docs/
 - **模型目录的 API key 读取**：`/api/providers` 整体要求 JWT，只有 `GET /:provider/models` 经 `authenticateTokenOrApiKeyWhen` 同时接受用户 API key（`X-API-Key` 或 `Authorization: Bearer ck_…`，不读查询串），供调 `/api/agent` 的自动化查可用模型；该挂载下的写操作与 MCP 配置仍只认 JWT。
 - **上传白名单**：`chat.send` 的附件只放行 `~/.cloudcli/assets` 直接子文件，防止任意路径读。
 - **`file:` 链接白名单**：会话里引擎产出的本地文件链接走只读端点，目录白名单含工作区根（`WORKSPACES_ROOT`，默认用户主目录）、`~/Downloads`、各引擎数据根与系统临时目录（`server/modules/file-tree` 的 `externalReadOnlyRoots` 与 `resolveReadablePath`），以及运维通过 `CLOUDCLI_EXTRA_READ_ROOTS`（按 `path.delimiter` 分隔的绝对路径，Windows 为 `;`）追加的只读根，只应列具体目录、勿放开整个 home，防止越权读盘；全部只读，realpath 前缀比对防符号链接逃逸，写路径仍只锁项目根。
-- **本机服务代理**（`server/modules/local-proxy`）：聊天里出现的 `http://localhost:<port>/…` 只在服务器那台机器上可达，远程浏览器打不开。前端（`src/modules/chat/utils/localProxyLink.ts`）在"链接指向本机、而页面自身不是本机地址"时改走代理：先用 JWT 换一张 60 秒一次性票据，首个文档请求用票据换 `HttpOnly` 会话 cookie（`Path=/api/local-proxy`，8 小时）并 302 把票据从地址栏抹掉，之后页面的子资源靠该 cookie 放行——浏览器不会给它们带 Authorization 头。转发 GET/HEAD 与 POST/PUT/PATCH/DELETE：写请求只认会话 cookie（不兑换票据），并须同源（`Sec-Fetch-Site: same-origin`，缺省时比较 `Origin` 与 Host），请求体原样流式透传，`Origin`/`Referer` 改写成本地服务自身地址，见 [local-proxy写请求转发](../design/local-proxy写请求转发.md)；目标 host 固定 `127.0.0.1`，禁服务自身端口；请求侧丢掉 `cookie`/`authorization`，响应侧剥掉 `set-cookie`/CSP/HSTS 并把 `Location` 改写回代理前缀。页面里写死的根绝对路径请求（静态资源与它自己的 `/api/...` 调用）由 `localProxyAbsolutePathFallback` 按 `Referer` 送回对应端口（读 302、写 307 以保留方法和请求体），只放过 `/api/local-proxy` 自身；该中间件必须排在所有路由（含 `/api`）之前。只有代理前缀下的文档会发出这种 Referer，cloudcli 自己的页面不受影响；非浏览器客户端伪造 Referer 只会把自己的请求送进代理，仍需代理会话 cookie。
+- **本机服务代理**（`server/modules/local-proxy`）：聊天里出现的 `http://localhost:<port>/…` 只在服务器那台机器上可达，远程浏览器打不开。前端（`src/modules/chat/utils/localProxyLink.ts`）在"链接指向本机、而页面自身不是本机地址"时改走代理：先用 JWT 换一张 60 秒一次性票据，首个文档请求用票据换 `HttpOnly` 会话 cookie（`Path=/api/local-proxy`，8 小时）并 302 把票据从地址栏抹掉，之后页面的子资源靠该 cookie 放行——浏览器不会给它们带 Authorization 头。转发 GET/HEAD 与 POST/PUT/PATCH/DELETE：写请求只认会话 cookie（不兑换票据），并须同源（`Sec-Fetch-Site: same-origin`，缺省时比较 `Origin` 与 Host），请求体原样流式透传，`Origin`/`Referer` 改写成本地服务自身地址，见 [local-proxy写请求转发](../archive/local-proxy写请求转发_2026-12-20.md)；目标 host 固定 `127.0.0.1`，禁服务自身端口；请求侧丢掉 `cookie`/`authorization`，响应侧剥掉 `set-cookie`/CSP/HSTS 并把 `Location` 改写回代理前缀。页面里写死的根绝对路径请求（静态资源与它自己的 `/api/...` 调用）由 `localProxyAbsolutePathFallback` 按 `Referer` 送回对应端口（读 302、写 307 以保留方法和请求体），只放过 `/api/local-proxy` 自身；该中间件必须排在所有路由（含 `/api`）之前。只有代理前缀下的文档会发出这种 Referer，cloudcli 自己的页面不受影响；非浏览器客户端伪造 Referer 只会把自己的请求送进代理，仍需代理会话 cookie。
 - **代理的固有代价**：任何已登录用户都能读写服务器本机任意端口的 HTTP 服务；被代理页面运行在 cloudcli 同源下，其脚本能访问本源的 `localStorage`。代理的对象是用户自己机器上的本地服务，以此为前提接受这两点。
 
 ## 构建与部署
@@ -149,5 +149,3 @@ npm run typecheck    # 前后端双 tsconfig --noEmit
 下载单独通过 `POST /api/media/download-url` 鉴权签发，票据绑定文件版本与下载用途，只能通过 `GET /api/media/download` 获取附件。下载保留原读取权限和 Range 支持，允许非预览类型，禁止缓存及中间层压缩。文件打开并复核版本后才写附件头。
 
 签发和读取都经文件服务校验项目、外部白名单和 realpath；签名读取还校验用户存在、预览时的媒体类型（图片白名单 + 音频/视频前缀，`.mp4` 查表得的 `application/mp4` 在签发前归一为 `video/mp4`，无扩展名的 octet-stream 仍 415）及打开文件的身份。`304` 前也完成授权检查。字节响应允许与票据窗口等长的私有 `max-age` 缓存，到期后浏览器用 ETag 再验证，因此被编辑的文件最迟一个窗口内刷新，且不刷新登录令牌；音视频响应支持 Range 单区间请求（可满足 206 + `Content-Range`，首字节越界 416，语法不合法或 `If-Range` 与当前 ETag 不符时回退 200 全量），并声明 `Accept-Ranges: bytes`，浏览器据此边下边播、拖动进度；SVG 以 sandbox CSP 和 `nosniff` 限制主动内容。持有者在有效期内可访问对应文件，退出登录不主动撤销已签发票据，已传输字节不能收回。路径与文件仍保存在现有位置，不迁移数据。
-
-执行 MCP 的会话凭据由组合根注入。常驻引擎可用非敏感的签发代次判断进程启动配置是否仍有效。

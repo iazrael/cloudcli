@@ -48,7 +48,16 @@
     "forceCheck": "強制清理將丟棄未提交的檔案，繼續嗎？",
     "verify": "確認停止",
     "stopCheck": "已檢查引擎與初始化程序群組，確定沒有程序使用工作樹？",
-    "paused": "編排已關閉，暫停自動回報。"
+    "paused": "編排已關閉，暫停自動回報。",
+    "temporaryProject": "暫時任務",
+    "removeRecord": "移除記錄",
+    "removeRecordCheck": "確定移除這條任務記錄？對應的執行事件檔案將一併刪除。",
+    "cleanupRecords": "清除已結束記錄",
+    "cleanupRecordsCheck": "確定移除全部已結束且已確認停止的任務記錄？",
+    "recordsCleared": "已移除 {{count}} 筆記錄",
+    "recordsClearedPartial": "已移除 {{count}} 筆記錄，{{failed}} 筆因錯誤跳過",
+    "recordsClearedSkipped": "已移除 {{count}} 筆記錄，{{skipped}} 筆因工作樹未清理跳過",
+    "recordsBlocked": "{{count}} 筆未能移除：工作樹還在（可能未合併），先合併或清理"
   },
   "downloads": {
     "title": "下載",
@@ -108,7 +117,7 @@
     "tasks": "任務",
     "browser": "瀏覽器",
     "scheduled": "定時任務",
-    "executions": "編排",
+    "executions": "編排任務",
     "computer": "電腦"
   },
   "status": {

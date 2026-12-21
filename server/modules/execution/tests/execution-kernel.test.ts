@@ -108,12 +108,14 @@ function createFakeKernel(
       defaultModel: string | null;
       maxConcurrency?: number | null;
     }>;
+    modelEfforts?: (provider: string) => Promise<Record<string, string[]>>;
   } = {},
 ) {
   const kernel = createExecutionKernel({
     directory: execDir,
     externalRoots: [repoDir],
     defaultUserId: () => userId,
+    modelEfforts: options.modelEfforts,
     capabilities: async () => options.capabilities ?? [
       {
         provider: 'zcode',
@@ -1778,6 +1780,71 @@ test('acceptance #21: a token renewed while its turn is still running stays usab
     assert.equal(resolve(), null);
   } finally {
     revokeAllCoordinatorTokens();
+    teardownTestEnv(env.root, env.repoDir);
+  }
+});
+
+test('normalizes dispatch and continue effort against the target model catalog', async () => {
+  const env = setupTestEnv();
+  try {
+    const { kernel } = createFakeKernel(env.execDir, env.repoDir, env.userId, {
+      modelEfforts: async (provider): Promise<Record<string, string[]>> => provider === 'zcode'
+        ? { 'glm-test': ['low', 'medium', 'high', 'xhigh', 'max'] }
+        : {},
+    });
+    const caller: ExecutionCaller = {
+      principalKey: 'session:coord-effort',
+      callerType: 'session',
+      userId: env.userId,
+      coordinatorSessionId: 'coord-a',
+      coordinatorPermissionMode: 'bypassPermissions',
+      projectPath: env.repoDir,
+      depth: 0,
+    };
+    const waitSucceeded = async (taskId: string) => {
+      await waitUntil(() => executionsDb.getTaskById(taskId)?.state === 'succeeded');
+    };
+
+    const valid = await kernel.dispatchTask({
+      requestId: 'eff-valid', provider: 'zcode', prompt: 'p1', workspaceMode: 'inplace', effort: 'xhigh',
+    }, caller);
+    assert.equal(valid.effort, 'xhigh');
+    await waitSucceeded(valid.taskId);
+
+    const invalid = await kernel.dispatchTask({
+      requestId: 'eff-invalid', provider: 'zcode', prompt: 'p2', workspaceMode: 'inplace', effort: 'ultra',
+    }, caller);
+    // Not in the model's tier table: falls back to the engine default (null).
+    assert.equal(invalid.effort, null);
+    await waitSucceeded(invalid.taskId);
+
+    const sentinel = await kernel.dispatchTask({
+      requestId: 'eff-default', provider: 'zcode', prompt: 'p3', workspaceMode: 'inplace', effort: 'default',
+    }, caller);
+    assert.equal(sentinel.effort, null);
+    await waitSucceeded(sentinel.taskId);
+
+    // No tier table for the model (codex maps to an empty record): passes through unchanged.
+    const passthrough = await kernel.dispatchTask({
+      requestId: 'eff-passthrough', provider: 'codex', prompt: 'p4', workspaceMode: 'inplace', effort: 'whatever',
+    }, caller);
+    assert.equal(passthrough.effort, 'whatever');
+    await waitSucceeded(passthrough.taskId);
+
+    // Continue with an explicit effort normalizes; omitted keeps the stored value.
+    const reworked = await kernel.continueTask({
+      taskId: invalid.taskId, requestId: 'eff-cont-valid', prompt: 'rework', effort: 'high',
+    }, caller);
+    assert.equal(reworked.task.effort, 'high');
+    await waitSucceeded(invalid.taskId);
+
+    await kernel.continueTask({
+      taskId: invalid.taskId, requestId: 'eff-cont-invalid', prompt: 'rework again', effort: 'mega',
+    }, caller);
+    const after = kernel.getTask({ taskId: invalid.taskId }, caller);
+    assert.equal(after.effort, null);
+    await waitSucceeded(invalid.taskId);
+  } finally {
     teardownTestEnv(env.root, env.repoDir);
   }
 });

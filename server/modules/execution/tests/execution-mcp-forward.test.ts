@@ -53,24 +53,50 @@ test('a 202 notification answer maps to no response frame', async () => {
   assert.equal(await forward({ jsonrpc: '2.0', method: 'notifications/initialized' }), undefined);
 });
 
-test('non-2xx answers surface the endpoint error message without the bearer token', async () => {
-  const forward = createExecutionForward({
-    apiUrl: 'http://127.0.0.1:3999',
-    token: 'secret-token-value-secret-token-value',
-    timeoutMs: 1000,
-  }, jsonResponder(401, { error: '执行 MCP 令牌无效' }) as typeof fetch);
-  await assert.rejects(forward(REQUEST), (error: Error) => {
-    assert.equal(error.message, '执行 MCP 令牌无效');
-    assert.equal(error.message.includes('secret-token-value'), false);
-    return true;
-  });
+test('non-2xx answers surface the endpoint error message and log to stderr without the bearer token', async () => {
+  const logged: unknown[][] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => { logged.push(args); };
+  try {
+    const secretToken = 'secret-token-value-secret-token-value';
+    const forward = createExecutionForward({
+      apiUrl: 'http://127.0.0.1:3999',
+      token: secretToken,
+      sessionId: 'coord-session-1234567890',
+      timeoutMs: 1000,
+    }, jsonResponder(401, { error: '执行 MCP 令牌无效' }) as typeof fetch);
+    await assert.rejects(forward(REQUEST), (error: Error) => {
+      assert.equal(error.message, '执行 MCP 令牌无效');
+      assert.equal(error.message.includes('secret-token-value'), false);
+      return true;
+    });
+    assert.equal(logged.length, 1);
+    const serialized = JSON.stringify(logged[0]);
+    assert.ok(serialized.includes('tools/list'));
+    assert.ok(serialized.includes('401'));
+    assert.ok(serialized.includes('coord-sessio'));
+    assert.equal(serialized.includes(secretToken), false);
 
-  const nonJson = createExecutionForward({
-    apiUrl: 'http://127.0.0.1:3999',
-    token: 't'.repeat(32),
-    timeoutMs: 1000,
-  }, jsonResponder(503, '<html>down</html>') as typeof fetch);
-  await assert.rejects(nonJson(REQUEST), /Execution MCP request failed \(503\)/);
+    const nonJson = createExecutionForward({
+      apiUrl: 'http://127.0.0.1:3999',
+      token: 't'.repeat(32),
+      timeoutMs: 1000,
+    }, jsonResponder(503, '<html>down</html>') as typeof fetch);
+    await assert.rejects(nonJson(REQUEST), /Execution MCP request failed \(503\)/);
+    assert.equal(logged.length, 2);
+
+    const networkFail = createExecutionForward({
+      apiUrl: 'http://127.0.0.1:3999',
+      token: secretToken,
+      timeoutMs: 1000,
+    }, (async () => { throw new Error('ECONNREFUSED'); }) as typeof fetch);
+    await assert.rejects(networkFail(REQUEST), /ECONNREFUSED/);
+    assert.equal(logged.length, 3);
+    assert.ok(JSON.stringify(logged[2]).includes('ECONNREFUSED'));
+    assert.equal(JSON.stringify(logged[2]).includes(secretToken), false);
+  } finally {
+    console.error = originalError;
+  }
 });
 
 test('a missing token fails fast with the env-var name', async () => {

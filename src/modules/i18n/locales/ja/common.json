@@ -48,7 +48,16 @@
     "forceCheck": "未コミットのファイルを破棄しますか？",
     "verify": "停止を確認",
     "stopCheck": "エンジンと初期化プロセスが作業ツリーを使用していないことを確認しましたか？",
-    "paused": "連携が無効のため自動通知は停止中です。"
+    "paused": "連携が無効のため自動通知は停止中です。",
+    "temporaryProject": "一時タスク",
+    "removeRecord": "記録を削除",
+    "removeRecordCheck": "このタスク記録を削除しますか？対応する実行イベントファイルも削除されます。",
+    "cleanupRecords": "終了した記録を削除",
+    "cleanupRecordsCheck": "終了し停止確認済みのタスク記録をすべて削除しますか？",
+    "recordsCleared": "{{count}} 件の記録を削除しました",
+    "recordsClearedPartial": "{{count}} 件の記録を削除しました（{{failed}} 件はエラーのためスキップ）",
+    "recordsClearedSkipped": "{{count}} 件の記録を削除しました（{{skipped}} 件は作業ツリーが残っているためスキップ）",
+    "recordsBlocked": "{{count}} 件を削除できませんでした：作業ツリーが残っています（未マージの可能性）。先にマージか削除してください"
   },
   "buttons": {
     "save": "保存",

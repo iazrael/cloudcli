@@ -1,6 +1,6 @@
 # Claude 账号显示
 
-> 基准：2.10.0 / 2026-10-19
+> 基准：5ec8cf66 / 2026-12-20
 
 设置中的 Claude 账号页在检测到订阅登录时显示「登录为」和账号邮箱。例如，凭证文件没有邮箱、`~/.claude.json` 的 `oauthAccount.emailAddress` 为 `reader@example.com` 时，账号页显示「登录为 reader@example.com」。凭证文件已有邮箱时优先使用凭证文件的邮箱。
 

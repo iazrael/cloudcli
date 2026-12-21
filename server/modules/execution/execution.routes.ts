@@ -86,8 +86,11 @@ function sendHttpError(res: express.Response, error: unknown): void {
     res.status(400).json({ error: error.message, code: 'VALIDATION_ERROR', details: error.issues });
     return;
   }
-  const message = error instanceof Error ? error.message : '执行操作失败';
-  res.status(500).json({ error: message, code: 'EXECUTION_INTERNAL_ERROR' });
+  // Same contract as server/error-response.ts: an unclassified failure is a
+  // generic 500 — the raw message (fs/git text may carry paths) stays in the
+  // server log only.
+  console.error('[Execution] 未分类错误', error);
+  res.status(500).json({ error: '执行操作失败', code: 'EXECUTION_INTERNAL_ERROR' });
 }
 
 function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCaller): void {
@@ -123,7 +126,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
   server.registerTool(
     'task_dispatch',
     {
-      description: '单项或批量派发。这是服务端编排接口：鉴权、目录范围和权限上限都在服务端校验，Worker 由服务端启动，与调用方本地的沙箱或文件写权限无关，选独立工作树时不会改动调用方的工作目录。permissionMode 是服务端授权给 Worker 的档位，只能与总控当前权限持平或更低。聊天总控限当前项目，默认继承当前权限并使用独立工作树。inplace 会直接影响已有目录。',
+      description: '单项或批量派发。这是服务端编排接口：鉴权、目录范围和权限上限都在服务端校验，Worker 由服务端启动，与调用方本地的沙箱或文件写权限无关，选独立工作树时不会改动调用方的工作目录。permissionMode 是服务端授权给 Worker 的档位，只能与总控当前权限持平或更低。聊天总控限当前项目，默认继承当前权限并使用独立工作树。inplace 会直接影响已有目录。effort 可选指定该 Worker 的思考等级，取值以目标模型声明的档位为准（各家词表不同，如 GLM 含 xhigh/max、Codex 为 minimal..high）；不在档位表内的值回落引擎默认，返回里的 effort 是实际生效值。总控应显式传值（通常与自身会话当前档位一致），单发与 tasks 批量项均支持。',
       inputSchema: {
         ...singleDispatchShape,
         requestId: singleDispatchShape.requestId.optional(),
@@ -160,7 +163,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
   server.registerTool(
     'task_continue',
     {
-      description: '在原 worker 会话与原工作树上严格续跑返工。',
+      description: '在原 worker 会话与原工作树上严格续跑返工。effort 取值以目标模型声明的档位为准，无效值回落引擎默认；未传沿用任务既有值。',
       inputSchema: {
         taskId: identifier,
         requestId: identifier,
@@ -279,6 +282,19 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
 
 }
 
+function readJsonRpcMethod(body: unknown): string {
+  if (Array.isArray(body)) return 'batch';
+  if (typeof body === 'object' && body !== null && 'method' in body && typeof body.method === 'string' && body.method.trim()) {
+    return body.method.trim().slice(0, 80);
+  }
+  return 'unknown';
+}
+
+function formatSessionPrefix(sessionId: string | undefined): string | undefined {
+  if (!sessionId) return undefined;
+  return sessionId.slice(0, 12);
+}
+
 /** Creates the Streamable HTTP MCP router mounted at `/mcp/execution`. */
 export function createExecutionMcpRouter(options: {
   externalToken: string | undefined;
@@ -292,27 +308,56 @@ export function createExecutionMcpRouter(options: {
 }): express.Router {
   const router = express.Router();
   router.use((req, res, next) => {
+    const rpcMethod = readJsonRpcMethod(req.body);
     // Only accept direct localhost non-browser requests with no proxy headers.
     const peer = req.socket.remoteAddress;
-    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer ?? '') || req.headers.origin
+    const hasOrigin = Boolean(req.headers.origin);
+    const hasForwardedHeader = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'cf-connecting-ip']
+      .some((name) => req.headers[name] !== undefined);
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer ?? '') || hasOrigin
       || !['localhost', '127.0.0.1', '[::1]'].includes(req.hostname)
-      || ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'cf-connecting-ip'].some((name) => req.headers[name] !== undefined)) {
+      || hasForwardedHeader) {
+      console.warn('[ExecutionMCP] 拒绝请求', {
+        reason: 'origin_or_peer_forbidden',
+        status: 403,
+        method: rpcMethod,
+        peer: peer ?? 'unknown',
+        hostname: req.hostname,
+        hasOrigin,
+        hasForwardedHeader,
+      });
       res.status(403).json({ error: '执行 MCP 仅接受本机非浏览器请求' });
       return;
     }
-    const sessionHeader = req.headers['x-cloudcli-execution-session'];
+    const rawSessionHeader = req.headers['x-cloudcli-execution-session'];
+    const sessionHeader = typeof rawSessionHeader === 'string' && rawSessionHeader.trim()
+      ? rawSessionHeader.trim()
+      : undefined;
+    const managedToken = options.managedToken?.();
     const caller = resolveMcpCaller({
       authorizationHeader: req.headers.authorization,
       externalToken: options.externalToken,
-      managedToken: options.managedToken?.(),
-      sessionHeader: typeof sessionHeader === 'string' && sessionHeader.trim() ? sessionHeader.trim() : undefined,
+      managedToken,
+      sessionHeader,
       externalRoots: options.externalRoots(),
       defaultUserId: options.defaultUserId,
     });
-    if (!caller || (caller.callerType === 'session' && !options.isSessionBusy(caller.coordinatorSessionId!))) {
+    const sessionNotBusy = Boolean(caller && caller.callerType === 'session' && !options.isSessionBusy(caller.coordinatorSessionId!));
+    if (!caller || sessionNotBusy) {
       const hasStaticConfig = Boolean(options.externalToken && options.externalToken.length >= 32);
-      res.status(hasStaticConfig || req.headers.authorization ? 401 : 503).json({
-        error: hasStaticConfig || req.headers.authorization ? '执行 MCP 令牌无效' : '执行 MCP 未启用',
+      const hasAuthHeader = Boolean(req.headers.authorization);
+      const status = hasStaticConfig || hasAuthHeader ? 401 : 503;
+      console.warn('[ExecutionMCP] 拒绝请求', {
+        reason: sessionNotBusy ? 'session_not_busy' : 'caller_not_resolved',
+        status,
+        method: rpcMethod,
+        sessionPrefix: formatSessionPrefix(sessionHeader),
+        hasAuthHeader,
+        hasExternalToken: hasStaticConfig,
+        hasManagedToken: Boolean(managedToken && managedToken.length >= 32),
+      });
+      res.status(status).json({
+        error: status === 401 ? '执行 MCP 令牌无效' : '执行 MCP 未启用',
       });
       return;
     }

@@ -46,6 +46,7 @@ import {
   isCodexResidentSessionBusy,
   listCodexReportingOnlySessions,
   readCodexResidentSessionActivity,
+  residentMaxSessions,
   openCodexResidentSessionAdmission,
   releaseCodexResidentSession,
   releaseCodexResidentSessionResources,
@@ -2104,6 +2105,8 @@ export const codexRuntime = {
   supportsTaskExecution: true,
   /** Separate app-server subprocess per session supports model-invisible per-session HTTP MCP injection. */
   supportsCoordinator: true,
+  /** Engine resident capacity for the execution scheduler; reread on every scheduler poll. */
+  getExecutionMaxConcurrency: () => residentMaxSessions(),
   run: queryCodex,
   abort: abortCodexSession,
   /**

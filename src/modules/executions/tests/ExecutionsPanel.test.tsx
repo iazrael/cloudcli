@@ -21,8 +21,21 @@ vi.mock('@/shared/api', () => ({
     cleanupRecords: vi.fn(async () => Response.json({ removed: 1 })),
     approve: vi.fn(async () => Response.json({})),
     continueTask: vi.fn(async () => Response.json({})),
+    retryCallback: vi.fn(async () => Response.json({})),
+    dismissCallback: vi.fn(async () => Response.json({})),
   } },
 }));
+
+it('renders the effort short label in the provider · model chip when dispatched with effort', async () => {
+  vi.spyOn(api.executions, 'list').mockResolvedValueOnce(Response.json({ tasks: [
+    { taskId: 'eff', state: 'running', provider: 'zcode', model: 'GLM-5.3-Flash', effort: 'medium', promptPreview: 'with effort' },
+    { taskId: 'plain', state: 'running', provider: 'zcode', model: 'GLM-5.3-Flash', promptPreview: 'no effort' },
+  ] }));
+  render(<ExecutionsPanel projectPath="/repo" />);
+  expect(await screen.findByText('zcode · GLM-5.3-Flash · Med')).toBeTruthy();
+  // Dispatched without effort: the chip stays provider · model only.
+  expect(screen.getByText('zcode · GLM-5.3-Flash')).toBeTruthy();
+});
 
 it('renders records only, without the manual dispatch form, and continues confirmed workers', async () => {
   render(<ExecutionsPanel projectPath="/repo" />);
@@ -101,8 +114,6 @@ it('offers record removal only for finished, stop-confirmed tasks and wires the 
   const original = HTMLDialogElement.prototype.showModal;
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   onTestFinished(() => { HTMLDialogElement.prototype.showModal = original; });
-  const confirmMock = vi.fn(() => true);
-  vi.stubGlobal('confirm', confirmMock);
   const snapshot = () => Promise.resolve(Response.json({ tasks: [
     { taskId: 'dead', state: 'succeeded', stopConfirmed: true, worktreeCleanedAt: '2026-12-20T00:00:00Z', projectPath: '/a', provider: 'codex', promptPreview: 'old work' },
     { taskId: 'live', state: 'succeeded', stopConfirmed: true, worktreePath: '/repo/.worktrees/x', workspaceMode: 'worktree', projectPath: '/b', provider: 'codex', promptPreview: 'not yet merged' },
@@ -117,17 +128,49 @@ it('offers record removal only for finished, stop-confirmed tasks and wires the 
   expect(screen.getByText('not yet merged')).toBeTruthy();
   expect(screen.getAllByRole('button', { name: 'execution.removeRecord' }).length).toBe(1);
   fireEvent.click(screen.getByRole('button', { name: 'execution.removeRecord' }));
+  // The in-app confirm dialog gates the request until confirmed.
+  fireEvent.click(await screen.findByRole('button', { name: 'buttons.confirm' }));
   await waitFor(() => expect(api.executions.deleteRecord).toHaveBeenCalledWith('dead'));
-  expect(confirmMock).toHaveBeenCalled();
 
   // Bulk sweep confirms, calls the endpoint, and reports the removed count.
   fireEvent.click(screen.getByRole('button', { name: 'execution.cleanupRecords' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'buttons.confirm' }));
   await waitFor(() => expect(api.executions.cleanupRecords).toHaveBeenCalled());
   expect(await screen.findByText('execution.recordsCleared')).toBeTruthy();
+});
+
+it('explains a zero-removal sweep blocked by the eligibility gate', async ({ onTestFinished }) => {
+  // jsdom does not implement the native top layer.
+  const original = HTMLDialogElement.prototype.showModal;
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  onTestFinished(() => { HTMLDialogElement.prototype.showModal = original; });
+  vi.spyOn(api.executions, 'cleanupRecords').mockResolvedValueOnce(Response.json({ removed: 0, failed: 0, skipped: 2 }));
+  render(<ExecutionsPanel projectPath="/repo" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'execution.cleanupRecords' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'buttons.confirm' }));
+  expect(await screen.findByText('execution.recordsBlocked')).toBeTruthy();
 });
 
 it('keeps a retry entry when orchestration is off and the list fails', async () => {
   vi.spyOn(api.executions, 'list').mockResolvedValueOnce(new Response(null, { status: 503 }));
   render(<ExecutionHub collapsed />);
   expect(await screen.findByTitle('execution.heading')).toBeTruthy();
+});
+
+it('surfaces callback retry failures through the shared feedback line', async ({ onTestFinished }) => {
+  // jsdom does not implement the native top layer.
+  const original = HTMLDialogElement.prototype.showModal;
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  onTestFinished(() => { HTMLDialogElement.prototype.showModal = original; });
+  // The pending-callback section renders in the cross-project hub; keep the
+  // task list empty so only the callback row is on screen.
+  vi.spyOn(api.executions, 'list').mockResolvedValue(Response.json({ tasks: [] }));
+  vi.spyOn(api.executions, 'callbacks').mockResolvedValueOnce(Response.json({ callbacks: [
+    { callbackId: 'cb-1', status: 'needs_review' },
+  ] }));
+  vi.mocked(api.executions.retryCallback).mockRejectedValueOnce(new Error('network down'));
+  render(<ExecutionHub />);
+  fireEvent.click(await screen.findByTitle('execution.heading'));
+  fireEvent.click(await screen.findByText('execution.retry'));
+  expect(await screen.findByText('execution.actionFailed')).toBeTruthy();
 });

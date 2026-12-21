@@ -601,10 +601,23 @@ async function startServer() {
                 console.error('[Plugins] Error during startup:', err.message);
             });
 
-            // Ensure managed MCP servers (like browser-use) are synced to all configured providers if enabled
-            await browserUseService.syncAgentMcpIfNeeded().catch((err) => {
-                console.warn('[Browser] Failed to sync agent MCP configuration during startup:', getErrorMessage(err));
-            });
+            const rawSyncFlag = process.env.CLOUDCLI_SYNC_MANAGED_MCP?.trim().toLowerCase();
+            // Worktree/git dev servers share the user's global engine MCP configs with the
+            // production instance, so skip startup reconciliation in git mode unless opted in.
+            const shouldSyncManagedMcp = rawSyncFlag === 'true' || rawSyncFlag === '1'
+                ? true
+                : rawSyncFlag === 'false' || rawSyncFlag === '0'
+                    ? false
+                    : installMode === 'npm';
+
+            if (shouldSyncManagedMcp) {
+                // Ensure managed MCP servers (like browser-use) are synced to all configured providers if enabled
+                await browserUseService.syncAgentMcpIfNeeded().catch((err) => {
+                    console.warn('[Browser] Failed to sync agent MCP configuration during startup:', getErrorMessage(err));
+                });
+            } else {
+                console.info(`[MCP] 跳过启动对账（installMode=${installMode}，端口 ${SERVER_PORT}）；如需同步全局配置请设 CLOUDCLI_SYNC_MANAGED_MCP=true`);
+            }
 
             // Recover results, verify accepted Codex turns, and start the async task worker.
             const continuationWorker = await startTaskContinuationRuntime({
@@ -616,17 +629,19 @@ async function startServer() {
             // Migrate legacy execution records, run restart crash recovery, and start callback outbox dispatcher.
             executionModule.start();
 
-            // Reconcile the scheduled-tasks MCP bridge when the feature is on,
-            // so engines installed after the toggle still get it.
-            await scheduledJobsSettingsService.syncAgentMcpIfNeeded().catch((err) => {
-                console.warn('[ScheduledJobs] Failed to sync MCP configuration during startup:', getErrorMessage(err));
-            });
+            if (shouldSyncManagedMcp) {
+                // Reconcile the scheduled-tasks MCP bridge when the feature is on,
+                // so engines installed after the toggle still get it.
+                await scheduledJobsSettingsService.syncAgentMcpIfNeeded().catch((err) => {
+                    console.warn('[ScheduledJobs] Failed to sync MCP configuration during startup:', getErrorMessage(err));
+                });
 
-            // Reconcile the managed execution MCP bridge the same way, so
-            // engines installed after the toggle still get the config entry.
-            await syncManagedMcpRegistration().catch((err) => {
-                console.warn('[Execution] Failed to sync managed MCP during startup:', getErrorMessage(err));
-            });
+                // Reconcile the managed execution MCP bridge the same way, so
+                // engines installed after the toggle still get the config entry.
+                await syncManagedMcpRegistration().catch((err) => {
+                    console.warn('[Execution] Failed to sync managed MCP during startup:', getErrorMessage(err));
+                });
+            }
         });
 
         let activeContinuationWorker: { stop: () => void } | null = null;

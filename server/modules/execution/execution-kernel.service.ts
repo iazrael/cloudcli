@@ -157,6 +157,15 @@ type KernelDependencies = {
     models: string[];
     defaultModel: string | null;
   }>>;
+  /**
+   * Per-model reasoning effort tiers declared by the provider's model catalog
+   * (same source the composer's model menu offers). Drives dispatch-time effort
+   * normalization: an effort the target model does not declare falls back to the
+   * engine default instead of being recorded as if it applied. Providers whose
+   * catalog is unavailable map to an empty record, which passes efforts through
+   * unchanged.
+   */
+  modelEfforts?(provider: string): Promise<Record<string, string[]>>;
   createWorkerSession(input: {
     external: boolean;
     provider: LLMProvider;
@@ -586,6 +595,24 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
 
   const requireEnabled = () => {
     if (!getExecutionSettings().enabled) throw new AppError('编排已关闭', { code: 'ORCHESTRATION_DISABLED', statusCode: 409 });
+  };
+
+  /**
+   * Normalizes a caller-supplied effort against the target model's catalog
+   * tiers: `default`/empty collapse to null (engine default), an undeclared
+   * model or tier-less catalog passes the value through to the engine adapters,
+   * and anything else the model does not declare falls back to null. The stored
+   * value is always what the engine will actually run with.
+   */
+  const resolveWorkerEffort = async (provider: string, model: string, effort?: string): Promise<string | null> => {
+    if (!effort || effort === 'default') return null;
+    if (!dependencies.modelEfforts) return effort;
+    const efforts = await dependencies.modelEfforts(provider).catch((error: unknown): Record<string, string[]> => {
+      console.warn('[Execution] Could not load effort tiers', error instanceof Error ? error.name : 'unknown');
+      return {};
+    });
+    const allowed = efforts[model];
+    return !allowed || allowed.length === 0 || allowed.includes(effort) ? effort : null;
   };
 
   const outside = () => new AppError('派发目录超出项目范围', {
@@ -1066,6 +1093,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     if (capability.models.length > 0 && rawInput.model && !capability.models.includes(rawInput.model)) {
       throw new AppError('model 不在引擎模型列表中', { code: 'MODEL_UNSUPPORTED', statusCode: 400 });
     }
+    const effort = await resolveWorkerEffort(rawInput.provider, model, rawInput.effort);
 
     return () => {
       if (caller.callerType !== 'external') requireEnabled();
@@ -1136,7 +1164,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
           worktree_cleaned_at: null,
           provider: rawInput.provider,
           model,
-          effort: rawInput.effort ?? null,
+          effort,
           permission_mode: permissionMode,
           worker_session_id: workerSessionId,
           notify_mode: notifyMode,
@@ -1288,6 +1316,11 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       if (!model || (provider.models.length && !provider.models.includes(model))) {
         throw new AppError('模型不可用', { code: 'MODEL_UNSUPPORTED', statusCode: 400 });
       }
+      // Only an explicitly passed effort is normalized; the task's stored value
+      // was already normalized at dispatch and must not be rewritten here.
+      const effort = input.effort !== undefined
+        ? await resolveWorkerEffort(task.provider, model, input.effort)
+        : task.effort;
       if (caller.callerType !== 'external') requireEnabled();
       if (executionsDb.hasCancellationTombstone(caller.principalKey, input.requestId)) {
         throw new AppError('续跑请求已取消', { code: 'REQUEST_CANCELLED', statusCode: 409 });
@@ -1330,7 +1363,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
           notify_mode: task.notify_mode === 'batch' && task.batch_id && executionsDb.getBatchById(task.batch_id)?.callback_emitted
             ? 'each' : task.notify_mode,
           model: input.model ?? task.model,
-          effort: input.effort ?? task.effort,
+          effort,
           permission_mode: permissionMode,
           timeout_sec: input.timeoutSec ?? task.timeout_sec,
           error: null,
@@ -1750,13 +1783,19 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
 
   /**
    * A terminal, stop-confirmed task whose worktree no longer holds possibly
-   * unmerged work: the tree is already cleaned, was never created, or the run
-   * was in place. Only such records may leave the bookkeeping.
+   * unmerged work: the tree is already cleaned, was never created, the run was
+   * in place, or the recorded directory has vanished from disk (removed out of
+   * band, e.g. a manual `git worktree remove` that never updated the row —
+   * without this clause such records could never be swept). Only such records
+   * may leave the bookkeeping.
    */
-  const isTaskRecordDisposable = (task: ExecutionTaskRow): boolean =>
-    isExecutionTerminalState(task.state)
-    && task.stop_confirmed === 1
-    && (task.workspace_mode === 'inplace' || !task.worktree_path || task.worktree_created === 0 || Boolean(task.worktree_cleaned_at));
+  const isTaskRecordDisposable = (task: ExecutionTaskRow): boolean => {
+    if (!isExecutionTerminalState(task.state) || task.stop_confirmed !== 1) return false;
+    if (task.workspace_mode === 'inplace' || !task.worktree_path || task.worktree_created === 0 || Boolean(task.worktree_cleaned_at)) {
+      return true;
+    }
+    return !existsSync(task.worktree_path);
+  };
 
   /** Undecided outbox rows make a record non-removable: deleting them would orphan the delivery. */
   const assertNoActiveCallbacks = (taskId: string): void => {
@@ -1808,7 +1847,9 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
    * Removes every record of the caller that passes the same eligibility gate;
    * used by the panel's bulk button. A row whose run directories fail to
    * remove is skipped (and counted) instead of failing the whole sweep, so one
-   * bad `events_path` cannot wedge the cleanup forever.
+   * bad `events_path` cannot wedge the cleanup forever. `skipped` counts the
+   * rows the gate kept (live worktree or undecided callback) so the panel can
+   * explain a zero-removal sweep instead of just reporting "0 removed".
    */
   const deleteTerminalTaskRecords = async (caller: ExecutionCaller) => {
     initialize();
@@ -1820,9 +1861,12 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
     });
     let removed = 0;
     let failed = 0;
+    let skipped = 0;
     for (const task of rows) {
-      if (!isTaskRecordDisposable(task)) continue;
-      if (executionsDb.listActiveCallbacksByTaskId(task.task_id).length > 0) continue;
+      if (!isTaskRecordDisposable(task) || executionsDb.listActiveCallbacksByTaskId(task.task_id).length > 0) {
+        skipped += 1;
+        continue;
+      }
       try {
         await removeSingleTaskRecord(task.task_id);
         removed += 1;
@@ -1831,7 +1875,7 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
         failed += 1;
       }
     }
-    return { removed, failed };
+    return { removed, failed, skipped };
   };
 
   const listCallbacks = (filters: { status?: ExecutionCallbackRow['status']; coordinatorSessionId?: string; userId?: number; limit?: number }) => {

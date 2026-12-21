@@ -1,5 +1,3 @@
-import { residentMaxSessions } from '@/modules/providers/list/codex/codex-session-manager.js';
-import { readMaxResidentSessions } from '@/modules/providers/list/antigravity/antigravity-acp-session-manager.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
@@ -196,8 +194,9 @@ export function createProviderRuntimeService(
         try {
           return {
             provider: provider.id,
-            maxConcurrency: provider.id === 'codex' ? residentMaxSessions()
-              : provider.id === 'antigravity' ? readMaxResidentSessions() : null,
+            // Capacity comes from the engine's own declaration (interface
+            // contract); no engine-id branching in the generic service.
+            maxConcurrency: provider.runtime.getExecutionMaxConcurrency?.() ?? null,
             installed: Boolean(provider.runtime && (await provider.auth.getStatus()).installed),
             supportsTaskExecution: provider.runtime.supportsTaskExecution === true,
             supportsCoordinator: provider.runtime.supportsCoordinator === true,

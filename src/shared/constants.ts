@@ -101,6 +101,22 @@ export const SETTINGS_MAIN_TABS: SettingsMainTabMeta[] = [
  */
 export const DEFAULT_EFFORT_VALUE = 'default';
 
+/**
+ * Short display labels for the known reasoning-effort tiers, shown where space is tight:
+ * the composer's model menu and the executions module's coordinator task strip. Unknown
+ * effort strings fall back to their raw value at the call site.
+ */
+export const DEPTH_TIER_DEFAULTS: Record<string, string> = {
+  default: 'Default',
+  none: 'Off',
+  minimal: 'Min',
+  low: 'Low',
+  medium: 'Med',
+  high: 'High',
+  xhigh: 'Xhigh',
+  max: 'Max',
+};
+
 // ---------------------------
 
 //----------------- LARGE FILE OPEN LIMITS ------------

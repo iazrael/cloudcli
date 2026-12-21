@@ -127,12 +127,23 @@ it('ignores a late list response after switching coordinators', async () => {
   expect(screen.queryByText('stale')).toBeNull();
 });
 
+it('surfaces a failure notice when a strip action request rejects', async () => {
+  vi.mocked(api.executions.list).mockResolvedValue(Response.json({
+    tasks: [{ taskId: 'run-1', provider: 'codex', state: 'running', worktreeBranch: 'exec/run-1' }],
+  }));
+  vi.mocked(api.executions.callbacks).mockResolvedValue(Response.json({ callbacks: [] }));
+  vi.mocked(api.executions.cancel).mockRejectedValueOnce(new Error('network down'));
+  render(<ExecutionTaskStrip coordinatorSessionId="coord-1" />);
+  fireEvent.click(await screen.findByRole('button', { name: '停止' }));
+  expect(await screen.findByText('操作失败')).toBeTruthy();
+});
+
 it('dismisses one finished revision but shows the next run', async () => {
   const response = (updatedAt: string) => Response.json({ tasks: [{
-    taskId: 'revision', state: 'succeeded', updatedAt, provider: 'codex',
+    taskId: 'revision', state: 'failed', updatedAt, provider: 'codex',
     worktreePath: '/repo/.worktrees/exec', worktreeBranch: 'exec/revision',
   }] });
-  vi.mocked(api.executions.list).mockResolvedValueOnce(response('first')).mockResolvedValueOnce(response('second'));
+  vi.mocked(api.executions.list).mockResolvedValueOnce(response('first')).mockResolvedValueOnce(response(new Date().toISOString()));
   vi.mocked(api.executions.callbacks).mockImplementation(async () => Response.json({ callbacks: [] }));
   const first = render(<ExecutionTaskStrip coordinatorSessionId="revision" />);
   expect(await screen.findByText('exec/revision')).toBeTruthy();
@@ -141,4 +152,96 @@ it('dismisses one finished revision but shows the next run', async () => {
   first.unmount();
   render(<ExecutionTaskStrip coordinatorSessionId="revision" />);
   expect(await screen.findByText('exec/revision')).toBeTruthy();
+});
+
+it('never shows succeeded tasks, even with an uncleaned worktree', async () => {
+  vi.mocked(api.executions.list).mockResolvedValue(Response.json({
+    tasks: [
+      {
+        taskId: 'done-1', provider: 'codex', state: 'succeeded', worktreeBranch: 'exec/finished',
+        worktreePath: '/repo/.worktrees/finished', worktreeCleanedAt: null,
+        startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      },
+      { taskId: 'live-1', provider: 'codex', state: 'running', worktreeBranch: 'exec/running' },
+    ],
+  }));
+  vi.mocked(api.executions.callbacks).mockResolvedValue(Response.json({ callbacks: [] }));
+  render(<ExecutionTaskStrip coordinatorSessionId="coord-1" />);
+
+  expect(await screen.findByText('exec/running')).toBeTruthy();
+  expect(screen.queryByText('exec/finished')).toBeNull();
+  expect(screen.getByText(/编排任务 \(1\)/)).toBeTruthy();
+});
+
+it('collapses the task list into the header and expands it again', async () => {
+  vi.mocked(api.executions.list).mockResolvedValue(Response.json({
+    tasks: [{ taskId: 'c-1', provider: 'codex', state: 'running', worktreeBranch: 'exec/collapse' }],
+  }));
+  vi.mocked(api.executions.callbacks).mockResolvedValue(Response.json({ callbacks: [] }));
+  render(<ExecutionTaskStrip coordinatorSessionId="coord-1" />);
+  expect(await screen.findByText('exec/collapse')).toBeTruthy();
+
+  const toggle = screen.getByRole('button', { name: /编排任务/ });
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  fireEvent.click(toggle);
+  expect(screen.queryByText('exec/collapse')).toBeNull();
+  expect(screen.getByText(/编排任务/)).toBeTruthy();
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+  fireEvent.click(toggle);
+  expect(screen.getByText('exec/collapse')).toBeTruthy();
+});
+
+it('freezes finished tasks at their end time and shows model · effort', async () => {
+  const now = Date.now();
+  vi.mocked(api.executions.list).mockResolvedValue(Response.json({
+    tasks: [
+      {
+        taskId: 'f-1', provider: 'codex', state: 'failed', worktreeBranch: 'exec/done',
+        worktreePath: '/repo/.worktrees/done', worktreeCleanedAt: null,
+        startedAt: new Date(now - 600000).toISOString(), endedAt: new Date(now - 180000).toISOString(),
+        updatedAt: new Date(now - 180000).toISOString(), model: 'glm-test', effort: 'medium',
+      },
+      {
+        taskId: 'f-2', provider: 'zcode', state: 'running', worktreeBranch: 'exec/live',
+        startedAt: new Date(now - 45000).toISOString(), endedAt: null,
+        updatedAt: new Date(now).toISOString(), model: 'glm-test', effort: null,
+      },
+    ],
+  }));
+  vi.mocked(api.executions.callbacks).mockResolvedValue(Response.json({ callbacks: [] }));
+  render(<ExecutionTaskStrip coordinatorSessionId="coord-1" />);
+  expect(await screen.findByText('exec/done')).toBeTruthy();
+  expect(screen.getByText('7m 0s')).toBeTruthy();
+  expect(screen.getByText('glm-test · Med')).toBeTruthy();
+  expect(screen.getByText('glm-test')).toBeTruthy();
+
+  // The running row keeps the 1s ticker alive; the finished row must stay pinned to endedAt.
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  expect(screen.getByText('7m 0s')).toBeTruthy();
+});
+
+it('keeps needs_review callbacks reachable after collapsed tasks disappear', async () => {
+  vi.mocked(api.executions.list)
+    .mockResolvedValueOnce(Response.json({
+      tasks: [{ taskId: 'c-2', provider: 'codex', state: 'running', worktreeBranch: 'exec/vanish' }],
+    }))
+    .mockResolvedValue(Response.json({ tasks: [] }));
+  vi.mocked(api.executions.callbacks).mockImplementation(async () => Response.json({
+    callbacks: [{ callbackId: 'cb-9' }],
+  }));
+  render(<ExecutionTaskStrip coordinatorSessionId="coord-1" />);
+  expect(await screen.findByText('exec/vanish')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: /编排任务/ }));
+  expect(screen.queryByText('回投状态待核对（服务曾于投递中重启）')).toBeNull();
+
+  // The WS change event refetches; with no task row left, the collapsed strip
+  // must reveal the callbacks again — the header is gone, so nothing could
+  // otherwise re-expand it.
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('executionTasksChanged', { detail: { coordinatorSessionId: 'coord-1' } }));
+  });
+  expect(await screen.findByText('回投状态待核对（服务曾于投递中重启）')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /编排任务/ })).toBeNull();
 });

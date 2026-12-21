@@ -55,7 +55,9 @@
     "cleanupRecords": "清除已结束记录",
     "cleanupRecordsCheck": "确定移除全部已结束且已确认停机的任务记录？",
     "recordsCleared": "已移除 {{count}} 条记录",
-    "recordsClearedPartial": "已移除 {{count}} 条记录，{{failed}} 条因错误跳过"
+    "recordsClearedPartial": "已移除 {{count}} 条记录，{{failed}} 条因错误跳过",
+    "recordsClearedSkipped": "已移除 {{count}} 条记录，{{skipped}} 条因工作树未清理跳过",
+    "recordsBlocked": "{{count}} 条未能移除：工作树还在（可能未合并），先合并或清理"
   },
   "downloads": {
     "title": "下载",
@@ -117,7 +119,7 @@
     "tasks": "任务",
     "browser": "浏览器",
     "scheduled": "定时任务",
-    "executions": "编排",
+    "executions": "编排任务",
     "computer": "计算机",
     "views": "工作区视图"
   },

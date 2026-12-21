@@ -1,6 +1,6 @@
 # 前端架构（Frontend）
 
-> 基准：2.11.0 / 2026-10-24（i18n 节 2026-10-29 核对，性能守则第 12 条 2026-11-08 核对，第 13 条 2026-11-09 核对）
+> 基准：2.35.0 / 2026-12-20
 > **核心文档**：改动 `src/shared/**` 或聊天渲染/性能相关代码时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -227,6 +227,6 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 - API 与类型集中放在 `src/shared/api.ts`（`api.executions.*`）和 `src/shared/types.ts`（全部使用 `type`）；`execution_tasks_changed` 轻量信号已纳入 `shared/protocol/{chatEvents,frames,frameNarrowing}.ts`，在 `SessionTimelineStore` 与 `useProjectsState` 中作为非时间线信号转发为 `executionTasksChanged` 窗口事件。
 - `ExecutionTaskStrip` 挂载在总控会话输入框上方，显示活跃、近期失败或中断、工作树未清理的 Worker，终态按总控、任务和更新时间在本机收起（含 `waiting_approval` 高亮、点击跳转、停止按钮）以及崩溃重启后滞留的 `needs_review` 回调（`重投 / 忽略`）。
 - 侧栏 `buildProjectSessionTree` 除同引擎 `forkedFromSessionId` 外，还按 `orchestrationParentSessionId` 将跨引擎 worker 折叠挂在总控会话下。
-- `useExecutionEnabled` 在设置保存后刷新工作区标签页。开启时 `ExecutionsPanel` 从能力接口读取可用引擎，按项目展示任务和审批。关闭后隐藏项目编排页。侧边栏的 `ExecutionHub` 共用一份全项目任务列表来计算待审批角标和筛选任务，复用 `ExecutionTaskPanel` 处理已有任务，始终不提供派发和续跑。设置仅保留总开关、初始化脚本开关、全局并发和单轮超时。
+- `useExecutionEnabled` 在设置保存后刷新工作区标签页。开启时 `ExecutionsPanel` 按项目展示任务和审批；面板没有手动派发表单，派发由总控模型或外部编排器经 MCP / REST 完成，面板只在已结束、已确认停止且工作树还在的任务卡上提供续跑输入（能力接口只由设置页的引擎徽章使用）。关闭后隐藏项目编排页。侧边栏的 `ExecutionHub` 共用一份全项目任务列表来计算待审批角标和筛选任务，复用 `ExecutionTaskPanel` 处理已有任务，始终不提供派发和续跑。设置仅保留总开关、初始化脚本开关、全局并发和单轮超时。任务卡提供「移除记录」，面板提供批量「清除已结束记录」，可否移除由服务端判定（见 [providers.md](./providers.md)「本机执行 MCP」）。
 
 任务摘要中的提交数与未提交文件数允许为 `null`，表示 Git 状态未知，界面不能显示为零。

@@ -252,7 +252,7 @@ fs.writeFileSync(
 // ② 官方源走代理——显式指到 registry.npmjs.org 并继承代理环境，兜默认源不可
 //    用（镜像抽风/TUN 故障）时的底。
 // 每次安装都对 900+ 包全量解析元数据，曾把部署卡死在安装阶段。
-// 不做 staging 锁持久化 + frozen 安装的原因见 docs/design/部署registry源回退.md。
+// 不做 staging 锁持久化 + frozen 安装的原因见 docs/archive/部署registry源回退_2026-12-20.md。
 const OFFICIAL_REGISTRY = 'https://registry.npmjs.org';
 const PROXY_ENV_KEYS = [
   'http_proxy', 'https_proxy', 'all_proxy',

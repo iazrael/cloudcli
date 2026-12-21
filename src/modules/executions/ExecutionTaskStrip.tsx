@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, CheckCircle2, GitBranch, Loader2, RotateCcw, Square, X, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, GitBranch, Loader2, RotateCcw, Square, X, XCircle } from 'lucide-react';
 
 import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
 import { api } from '@/shared/api';
+import { DEPTH_TIER_DEFAULTS } from '@/shared/constants';
 import type { ExecutionTaskState, ExecutionTaskView } from '@/shared/types';
 
 type ExecutionTaskStripProps = {
@@ -13,11 +14,13 @@ type ExecutionTaskStripProps = {
 
 const ACTIVE_STATES = new Set<ExecutionTaskState>(['queued', 'preparing', 'running', 'waiting_approval']);
 
-function formatElapsed(isoStart: string | null): string {
+function formatElapsed(isoStart: string | null, isoEnd?: string | null): string {
   if (!isoStart) return '0s';
   const startedMs = Date.parse(isoStart);
   if (!Number.isFinite(startedMs)) return '0s';
-  const seconds = Math.max(0, Math.floor((Date.now() - startedMs) / 1000));
+  // Finished tasks freeze at their recorded end instead of ticking with the clock.
+  const endMs = isoEnd ? Date.parse(isoEnd) : Date.now();
+  const seconds = Math.max(0, Math.floor((endMs - startedMs) / 1000));
   if (seconds < 60) return `${seconds}s`;
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
@@ -79,11 +82,24 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
     return () => clearInterval(timer);
   }, [hasActive]);
 
+  // Folds the task list and review callbacks into just the header row: on a
+  // phone the expanded strip squeezes the transcript above the keyboard, so
+  // the user hides it while composing. Session-scoped, defaults to expanded.
+  const [collapsed, setCollapsed] = useState(false);
+
   // A new task revision becomes visible without an explicit reset.
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
+  // One-line failure notice for stop/retry/dismiss requests; keeps a rejected
+  // call from looking like a silent no-op.
+  const [actionError, setActionError] = useState<string | null>(null);
   const keyFor = (task: ExecutionTaskView) => `execution:${coordinatorSessionId}:${task.taskId}:${task.updatedAt}`;
   const visibleTasks = tasks.filter(task => {
     if (ACTIVE_STATES.has(task.state) || task.approval) return true;
+    // A succeeded worker is done — it never earns a row here (the old
+    // uncleaned-worktree exception kept finished rows stuck above the composer
+    // with only an × to clear); merging and cleanup stay in the workspace
+    // orchestration tab.
+    if (task.state === 'succeeded') return false;
     if (!(task.worktreePath && !task.worktreeCleanedAt) &&
         !(['failed', 'interrupted'].includes(task.state) && now - Date.parse(task.updatedAt) < 86400000)) return false;
     const key = keyFor(task);
@@ -91,24 +107,24 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
     try { return !localStorage.getItem(key); }
     catch (error) { console.warn('[Execution] Local settings unavailable', error); return true; }
   });
-  if (visibleTasks.length === 0 && needsReviewCallbacks.length === 0) {
+  if (visibleTasks.length === 0 && needsReviewCallbacks.length === 0 && !actionError) {
     return null;
   }
 
-  const handleCancel = async (task: ExecutionTaskView) => {
-    await api.executions.cancel(task.taskId, 'Cancelled from coordinator strip');
-    void refresh();
+  const runStripAction = async (action: () => Promise<unknown>) => {
+    setActionError(null);
+    try {
+      await action();
+      void refresh();
+    } catch (error) {
+      console.warn('[Execution] Strip action failed', error);
+      setActionError(t('execution.actionFailed'));
+    }
   };
 
-  const handleRetryCallback = async (callbackId: string) => {
-    await api.executions.retryCallback(callbackId);
-    void refresh();
-  };
-
-  const handleDismissCallback = async (callbackId: string) => {
-    await api.executions.dismissCallback(callbackId);
-    void refresh();
-  };
+  const handleCancel = (task: ExecutionTaskView) => runStripAction(() => api.executions.cancel(task.taskId, 'Cancelled from coordinator strip'));
+  const handleRetryCallback = (callbackId: string) => runStripAction(() => api.executions.retryCallback(callbackId));
+  const handleDismissCallback = (callbackId: string) => runStripAction(() => api.executions.dismissCallback(callbackId));
 
   return (
     <div
@@ -119,18 +135,26 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
       {visibleTasks.length > 0 && (
         <>
           <div className="flex items-center justify-between gap-2 border-b border-sky-500/15 pb-1.5">
-            <div className="flex items-center gap-2">
-              <span className="font-medium text-foreground">{t('execution.tasks')} ({visibleTasks.length})</span>
-            </div>
+            <button
+              type="button"
+              onClick={() => setCollapsed(value => !value)}
+              aria-expanded={!collapsed}
+              className="flex min-w-0 items-center gap-1 text-left font-medium text-foreground"
+            >
+              {collapsed
+                ? <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                : <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
+              <span className="truncate">{t('execution.tasks')} ({visibleTasks.length})</span>
+            </button>
             <button
               type="button"
               onClick={() => void refresh()}
-              className="text-[11px] text-muted-foreground hover:text-foreground"
+              className="shrink-0 text-[11px] text-muted-foreground hover:text-foreground"
             >
               {t('execution.refresh')}
             </button>
           </div>
-          <div className="mt-1.5 max-h-40 space-y-1 overflow-y-auto">
+          {!collapsed && <div className="mt-1.5 max-h-40 space-y-1 overflow-y-auto">
             {visibleTasks.map((task) => {
               const badge = stateBadge(task.state);
               const isActive = ACTIVE_STATES.has(task.state);
@@ -149,6 +173,9 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
                     <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase text-foreground">
                       {task.provider}
                     </span>
+                    <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground" title={task.model}>
+                      {task.effort ? `${task.model} · ${DEPTH_TIER_DEFAULTS[task.effort] ?? task.effort}` : task.model}
+                    </span>
                     {task.worktreeBranch && (
                       <span className="inline-flex min-w-0 items-center gap-1 truncate font-mono text-[11px] text-muted-foreground">
                         <GitBranch className="h-3 w-3 shrink-0" />
@@ -161,7 +188,7 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
                   </button>
                   <div className="flex shrink-0 items-center gap-2">
                     <span className="font-mono text-[11px] text-muted-foreground">
-                      {formatElapsed(task.startedAt ?? task.createdAt)}
+                      {formatElapsed(task.startedAt ?? task.createdAt, isActive ? null : (task.endedAt ?? task.updatedAt))}
                     </span>
                     {!isActive && !task.approval && (
                       <button aria-label={t('execution.dismiss')} onClick={() => {
@@ -185,11 +212,11 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
                 </div>
               );
             })}
-          </div>
+          </div>}
         </>
       )}
 
-      {needsReviewCallbacks.length > 0 && (
+      {needsReviewCallbacks.length > 0 && (!collapsed || visibleTasks.length === 0) && (
         <div className={`${visibleTasks.length > 0 ? 'mt-2 border-t border-amber-500/20 pt-2' : ''} space-y-1.5`}>
           {needsReviewCallbacks.map((cb) => (
             <div
@@ -224,6 +251,8 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
           ))}
         </div>
       )}
+
+      {actionError && <p className="mt-1.5 text-[11px] text-destructive" role="alert">{actionError}</p>}
     </div>
   );
 }

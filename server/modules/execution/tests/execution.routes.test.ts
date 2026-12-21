@@ -1,13 +1,25 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import express from 'express';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
+import {
+  closeConnection,
+  initializeDatabase,
+  projectsDb,
+  sessionsDb,
+  userDb,
+} from '@/modules/database/index.js';
+
 import type { createExecutionKernel } from '../execution-kernel.service.js';
 import { createExecutionMcpRouter, createExecutionRestRouter } from '../execution.routes.js';
+import { updateExecutionSettings } from '../execution-settings.service.js';
 
 test('MCP requires valid transport token, rejects browser origins, exposes only 9 task tools, and has zero credential parameters', async () => {
   let calls = 0;
@@ -184,6 +196,140 @@ test('task_dispatch keeps the server-side orchestration description sections', a
     assert.ok(dispatch.description?.includes('与调用方本地的沙箱或文件写权限无关'), 'must keep the caller-sandbox disclaimer');
   } finally {
     await client.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('MCP router logs structured rejection reasons for 403/401/503 and session_not_busy without leaking tokens', async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'exec-routes-log-'));
+  process.env.DATABASE_PATH = path.join(root, 'auth.db');
+  writeFileSync(process.env.DATABASE_PATH, '', { flag: 'wx' });
+  initializeDatabase();
+
+  const managedToken = 'managed-secret-token-0123456789abcdef';
+  const externalToken = 'external-secret-token-0123456789abcdef';
+  const warnings: unknown[][] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args); };
+
+  const app = express();
+  app.use(express.json());
+  app.use('/mcp/execution', createExecutionMcpRouter({
+    isSessionBusy: () => false,
+    externalToken,
+    managedToken: () => managedToken,
+    externalRoots: () => ['/tmp'],
+    defaultUserId: () => 1,
+    kernel: () => ({}) as ReturnType<typeof createExecutionKernel>,
+  }));
+  app.use('/disabled', createExecutionMcpRouter({
+    isSessionBusy: () => false,
+    externalToken: undefined,
+    managedToken: () => undefined,
+    externalRoots: () => [],
+    defaultUserId: () => 1,
+    kernel: () => ({}) as ReturnType<typeof createExecutionKernel>,
+  }));
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const url = new URL(`http://127.0.0.1:${address.port}/mcp/execution`);
+
+  try {
+    const user = userDb.createUser('routes-log-tester', 'hash');
+    assert.ok(user.id);
+    const repoDir = path.join(root, 'repo');
+    projectsDb.createProjectPath(repoDir, 'Log Repo');
+    sessionsDb.createAppSession('coord-idle-session-9999', 'antigravity', repoDir, 'Idle Coord');
+    sessionsDb.setSessionPermissionMode('coord-idle-session-9999', 'bypassPermissions');
+    updateExecutionSettings({ enabled: true });
+
+    // 403 origin rejected
+    assert.equal((await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${externalToken}`, origin: 'https://evil.example' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    })).status, 403);
+
+    // 401 caller_not_resolved (bad token)
+    assert.equal((await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer wrong-token-value' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'initialize' }),
+    })).status, 401);
+
+    // 401 session_not_busy (valid managed token + valid session, but session is idle)
+    assert.equal((await fetch(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${managedToken}`,
+        'x-cloudcli-execution-session': 'coord-idle-session-9999',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call' }),
+    })).status, 401);
+
+    // 503 disabled
+    assert.equal((await fetch(new URL('/disabled', url), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list' }),
+    })).status, 503);
+
+    assert.equal(warnings.length, 4);
+    const logs = warnings.map((args) => JSON.stringify(args));
+    assert.ok(logs[0].includes('origin_or_peer_forbidden'));
+    assert.ok(logs[0].includes('tools/list'));
+    assert.ok(logs[1].includes('caller_not_resolved'));
+    assert.ok(logs[1].includes('initialize'));
+    assert.ok(logs[2].includes('session_not_busy'));
+    assert.ok(logs[2].includes('coord-idle-s'));
+    assert.ok(logs[2].includes('tools/call'));
+    assert.ok(logs[3].includes('503'));
+    for (const line of logs) {
+      assert.equal(line.includes(managedToken), false);
+      assert.equal(line.includes(externalToken), false);
+      assert.equal(line.includes('wrong-token-value'), false);
+    }
+  } finally {
+    console.warn = originalWarn;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    closeConnection();
+    delete process.env.DATABASE_PATH;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('unclassified errors collapse to a generic 500 body; the raw message stays in the server log', async () => {
+  const originalError = console.error;
+  const errors: unknown[][] = [];
+  console.error = (...args: unknown[]) => { errors.push(args); };
+  const app = express();
+  app.use(express.json());
+  app.use('/api/executions', createExecutionRestRouter({
+    kernel: () => {
+      throw new Error('EACCES: permission denied, open /Users/someone/secret/state.json');
+    },
+  }));
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  try {
+    const response = await fetch(new URL(`http://127.0.0.1:${address.port}/api/executions/capabilities`));
+    assert.equal(response.status, 500);
+    const payload = await response.json() as { error?: string; code?: string };
+    assert.equal(payload.code, 'EXECUTION_INTERNAL_ERROR');
+    assert.equal(payload.error, '执行操作失败');
+    const body = JSON.stringify(payload);
+    assert.equal(body.includes('EACCES'), false);
+    assert.equal(body.includes('secret'), false);
+    // The unfiltered message still reaches the server log for diagnosis.
+    const logged = errors.map((args) => args.map((item) => item instanceof Error ? item.message : String(item)).join(' ')).join('\n');
+    assert.ok(logged.includes('EACCES'));
+  } finally {
+    console.error = originalError;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

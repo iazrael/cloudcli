@@ -70,7 +70,7 @@ export default function BackgroundTaskIndicator({ tasks, onAbort, queuesInput = 
             </span>
             <span className="sm:hidden">
               {isReplyInFlight
-                ? t('composer.backgroundTasks.hintTurnShort', { defaultValue: 'Sent after this turn' })
+                ? t('composer.backgroundTasks.hintTurnShort', { defaultValue: 'Sending queues until turn ends' })
                 : queuesInput
                   ? t('composer.backgroundTasks.hintShort', { defaultValue: 'Sending queues' })
                   : t('composer.backgroundTasks.hintContinueShort', { defaultValue: 'Send anytime' })}

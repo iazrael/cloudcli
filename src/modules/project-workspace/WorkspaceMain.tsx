@@ -92,6 +92,8 @@ function WorkspaceMain({
   const shouldShowBrowserTab = browserUseEnabled;
   const shouldShowShellTab = showTerminalTab;
 
+  // The editor hook owns its own discard-unsaved-changes dialog; render it
+  // next to the large-file guard dialog below.
   const {
     editingFile,
     editorWidth,
@@ -103,6 +105,7 @@ function WorkspaceMain({
     handleToggleEditorExpand,
     handleResizeStart,
     handleUnsavedChangesChange,
+    dialog: sidebarDialog,
   } = useEditorSidebar({
     selectedProject,
     isMobile,
@@ -302,6 +305,7 @@ function WorkspaceMain({
       </div>
 
       {guardDialog}
+      {sidebarDialog}
     </div>
   );
 }

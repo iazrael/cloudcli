@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { useConfirmDialog } from '@/shared/ui';
 import { isWorkspaceExternalPath } from '@/shared/utils';
 import type { Project,CodeEditorDiffInfo,CodeEditorFile } from '@/shared/types';
 
@@ -17,6 +18,9 @@ export const useEditorSidebar = ({
   initialWidth = 600,
 }: UseEditorSidebarOptions) => {
   const { t } = useTranslation('codeEditor');
+  // In-app replacement for window.confirm when opening another file would drop
+  // unsaved edits; the consumer renders the returned `dialog` element once.
+  const { confirm, dialog } = useConfirmDialog();
   const [editingFile, setEditingFile] = useState<CodeEditorFile | null>(null);
   const [editorWidth, setEditorWidth] = useState(initialWidth);
   const [editorExpanded, setEditorExpanded] = useState(false);
@@ -43,7 +47,7 @@ export const useEditorSidebar = ({
   // Returns whether the file was opened, i.e. false when the user kept the
   // unsaved buffer, so callers can skip follow-ups such as switching tabs.
   const handleFileOpen = useCallback(
-    (filePath: string, diffInfo: CodeEditorDiffInfo | null = null, line: number | null = null): boolean => {
+    async (filePath: string, diffInfo: CodeEditorDiffInfo | null = null, line: number | null = null): Promise<boolean> => {
       // Only the open file of the same project (nested projects share absolute
       // paths) without a diff payload reuses the buffer; any other open reloads
       // it and would lose unsaved edits, so it asks like closing does.
@@ -59,7 +63,7 @@ export const useEditorSidebar = ({
         && hasUnsavedChangesRef.current
         // No inline fallback here on purpose: CodeEditor's `requestClose` owns
         // the one for this key, and two copies would eventually disagree.
-        && !window.confirm(t('unsavedChanges.confirmClose'))
+        && !(await confirm({ title: t('unsavedChanges.confirmClose'), danger: true }))
       ) {
         return false;
       }
@@ -82,7 +86,7 @@ export const useEditorSidebar = ({
       });
       return true;
     },
-    [selectedProject?.projectId, selectedProject?.path, selectedProject?.fullPath, t],
+    [confirm, selectedProject?.projectId, selectedProject?.path, selectedProject?.fullPath, t],
   );
 
   const handleCloseEditor = useCallback(() => {
@@ -195,5 +199,6 @@ export const useEditorSidebar = ({
     handleToggleEditorExpand,
     handleResizeStart,
     handleUnsavedChangesChange,
+    dialog,
   };
 };

@@ -55,7 +55,9 @@
     "cleanupRecords": "Clear finished records",
     "cleanupRecordsCheck": "Remove all finished, stop-confirmed task records?",
     "recordsCleared": "Removed {{count}} records",
-    "recordsClearedPartial": "Removed {{count}} records; {{failed}} skipped due to errors"
+    "recordsClearedPartial": "Removed {{count}} records; {{failed}} skipped due to errors",
+    "recordsClearedSkipped": "Removed {{count}} records; {{skipped}} skipped (their worktrees are still present)",
+    "recordsBlocked": "{{count}} records not removed: their worktrees still exist (possibly unmerged work). Merge or clean them up first"
   },
   "downloads": {
     "title": "Downloads",

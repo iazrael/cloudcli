@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { api } from '@/shared/api';
+import { useConfirmDialog } from '@/shared/ui';
 import type { ApiKeyItem, CreatedApiKey, GithubCredentialItem } from '@/shared/types';
 import { copyTextToClipboard } from '@/shared/utils';
 
@@ -30,6 +31,9 @@ export function useCredentialsSettings({
   confirmDeleteApiKeyText,
   confirmDeleteGithubCredentialText,
 }: UseCredentialsSettingsArgs) {
+  // In-app confirmation for the two destructive deletes; the consumer renders
+  // the returned `dialog` element once.
+  const { confirm, dialog } = useConfirmDialog();
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
   const [githubCredentials, setGithubCredentials] = useState<GithubCredentialItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -95,7 +99,7 @@ export function useCredentialsSettings({
   }, [fetchData, newKeyName]);
 
   const deleteApiKey = useCallback(async (keyId: string) => {
-    if (!window.confirm(confirmDeleteApiKeyText)) {
+    if (!(await confirm({ title: confirmDeleteApiKeyText, danger: true }))) {
       return;
     }
 
@@ -112,7 +116,7 @@ export function useCredentialsSettings({
     } catch (error) {
       console.error('Error deleting API key:', error);
     }
-  }, [confirmDeleteApiKeyText, fetchData]);
+  }, [confirm, confirmDeleteApiKeyText, fetchData]);
 
   const toggleApiKey = useCallback(async (keyId: string, isActive: boolean) => {
     try {
@@ -161,7 +165,7 @@ export function useCredentialsSettings({
   }, [fetchData, newGithubDescription, newGithubName, newGithubToken]);
 
   const deleteGithubCredential = useCallback(async (credentialId: string) => {
-    if (!window.confirm(confirmDeleteGithubCredentialText)) {
+    if (!(await confirm({ title: confirmDeleteGithubCredentialText, danger: true }))) {
       return;
     }
 
@@ -178,7 +182,7 @@ export function useCredentialsSettings({
     } catch (error) {
       console.error('Error deleting GitHub credential:', error);
     }
-  }, [confirmDeleteGithubCredentialText, fetchData]);
+  }, [confirm, confirmDeleteGithubCredentialText, fetchData]);
 
   const toggleGithubCredential = useCallback(async (credentialId: string, isActive: boolean) => {
     try {
@@ -232,6 +236,7 @@ export function useCredentialsSettings({
   }, [fetchData]);
 
   return {
+    dialog,
     apiKeys,
     githubCredentials,
     loading,
