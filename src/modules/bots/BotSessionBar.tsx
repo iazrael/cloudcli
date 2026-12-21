@@ -14,18 +14,21 @@ import { dispatchBotsChanged, readBotApiErrorMessage } from '@/modules/bots/util
 type BotSessionBarProps = {
   botId: string;
   selectedProject: Project;
+  /** Live permission mode selected in the chat composer so the header reflects interactive turns accurately. */
+  currentPermissionMode?: string;
   isMemoryPanelOpen: boolean;
   onToggleMemoryPanel: () => void;
 };
 
 /**
  * Used by ChatInterface at the top of a Bot-bound conversation to display the
- * owning Bot badge, status, permission ceiling, docked Workbench & Memory toggle,
+ * owning Bot badge, status, effective session permission mode, docked Workbench & Memory toggle,
  * configuration trigger, and read-only archive notice.
  */
 export function BotSessionBar({
   botId,
   selectedProject,
+  currentPermissionMode,
   isMemoryPanelOpen,
   onToggleMemoryPanel,
 }: BotSessionBarProps) {
@@ -64,7 +67,16 @@ export function BotSessionBar({
   }
 
   const isInactive = bot.status !== 'active';
-  const permissionLabel = t(`permissions.${bot.permissionMode}`, { defaultValue: bot.permissionMode });
+  const effectivePermissionMode = currentPermissionMode?.trim() || bot.permissionMode;
+  const permissionLabel = t(`permissions.${effectivePermissionMode}`, { defaultValue: effectivePermissionMode });
+  const unattendedCeilingLabel = t(`permissions.${bot.permissionMode}`, { defaultValue: bot.permissionMode });
+  const permissionTitle = effectivePermissionMode !== bot.permissionMode
+    ? t('sessionBar.permissionTooltip', {
+        current: permissionLabel,
+        unattended: unattendedCeilingLabel,
+        defaultValue: 'Current chat: {{current}} · Unattended schedules limit: {{unattended}}',
+      })
+    : undefined;
   const providerLabel = getProviderDisplayName(bot.defaultProvider);
 
   return (
@@ -93,7 +105,10 @@ export function BotSessionBar({
             />
             {t(`status.${bot.status}`)}
           </span>
-          <span className="hidden rounded-md border border-border/60 bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground sm:inline-flex">
+          <span
+            title={permissionTitle}
+            className="hidden rounded-md border border-border/60 bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground sm:inline-flex"
+          >
             {providerLabel} · {permissionLabel}
           </span>
         </div>

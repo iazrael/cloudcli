@@ -598,5 +598,172 @@
   "botContextBadge": {
     "interactive": "Bot 角色上下文 · {{name}}",
     "wakeup": "Bot 自動喚醒 · {{name}}"
+  },
+  "permissionCard": {
+    "title": "需要確認操作",
+    "toolLabel": "工具：",
+    "allowRuleLabel": "放行規則：",
+    "viewToolInput": "查看參數詳情",
+    "rawToolId": "底層工具 ID：",
+    "deny": "拒絕",
+    "allowOnce": "允許一次",
+    "allowAndRemember": "允許並記住",
+    "allowSaved": "允許（已儲存）"
+  },
+  "managedMcp": {
+    "servers": {
+      "bot": "Bot 記憶",
+      "execution": "任務編排",
+      "scheduledTasks": "排程任務",
+      "browser": "遙控瀏覽器"
+    },
+    "memoryCategories": {
+      "decision": "決策",
+      "experience": "經驗",
+      "preference": "偏好",
+      "observation": "觀察"
+    },
+    "summaries": {
+      "readBotState": "讀取目前角色與工作台",
+      "goalsCount": "{{count}} 項主線目標",
+      "blockersCount": "{{count}} 項阻塞項目",
+      "recentMemories": "拉取最近記憶",
+      "batchTasks": "批次派發 {{count}} 個任務",
+      "formFieldsCount": "填寫 {{count}} 個欄位"
+    },
+    "tools": {
+      "bot_state_get": {
+        "title": "讀取工作台與狀態",
+        "description": "讀取目前 Bot 的角色設定、工作台進展與近期有效記憶。"
+      },
+      "bot_state_patch": {
+        "title": "更新工作台狀態",
+        "description": "更新目前 Bot 的主線目標、阻塞項目或下次喚醒備忘。"
+      },
+      "bot_memory_recall": {
+        "title": "檢索 Bot 記憶",
+        "description": "檢索目前 Bot 儲存的經驗、決策與使用者偏好。"
+      },
+      "bot_memory_retain": {
+        "title": "寫入 Bot 記憶",
+        "description": "向目前 Bot 的長期記憶帳本記錄一筆經驗、決策、觀察或偏好。"
+      },
+      "task_capabilities": {
+        "title": "查詢編排能力",
+        "description": "查詢目前可用的執行引擎、模型及 Worker 並發餘量。"
+      },
+      "task_dispatch": {
+        "title": "派發編排任務",
+        "description": "按目前對話權限上限派發一個或多個獨立背景 Worker 任務。"
+      },
+      "task_batch_seal": {
+        "title": "封存任務批次",
+        "description": "封存任務批次，待全部子任務結束後統一彙總回報。"
+      },
+      "task_continue": {
+        "title": "續跑返工任務",
+        "description": "在原有 Worker 工作階段與工作樹上追加返工指令。"
+      },
+      "task_get": {
+        "title": "查詢任務詳情",
+        "description": "查看編排任務的執行狀態、Git 變更摘要與最新回覆。"
+      },
+      "task_list": {
+        "title": "列出編排任務",
+        "description": "列出目前工作階段名下的編排任務清單。"
+      },
+      "task_cancel": {
+        "title": "取消編排任務",
+        "description": "中止執行中或排隊中的編排任務。"
+      },
+      "task_merge": {
+        "title": "合併任務分支",
+        "description": "將已完成任務的工作樹分支受控合併回目標分支。"
+      },
+      "task_cleanup": {
+        "title": "清理任務工作樹",
+        "description": "刪除已完成任務的暫時工作樹及可選分支。"
+      },
+      "create_scheduled_task": {
+        "title": "建立排程任務",
+        "description": "建立週期性或一次性排程執行的對話任務。"
+      },
+      "list_scheduled_tasks": {
+        "title": "查看排程任務",
+        "description": "查看已設定的排程任務、下次執行時間與最近狀態。"
+      },
+      "update_scheduled_task": {
+        "title": "更新排程任務",
+        "description": "修改排程任務的提示詞、執行排程或啟停狀態。"
+      },
+      "delete_scheduled_task": {
+        "title": "刪除排程任務",
+        "description": "永久刪除指定排程任務及其歷史執行記錄。"
+      },
+      "run_scheduled_task_now": {
+        "title": "立即執行排程任務",
+        "description": "立即觸發一次排程任務執行，不改變原有排程。"
+      },
+      "get_scheduled_task_runs": {
+        "title": "查看任務執行記錄",
+        "description": "查看排程任務最近的執行狀態、耗時與結果。"
+      },
+      "browser_create_session": {
+        "title": "建立瀏覽器工作階段",
+        "description": "啟動一個由 AI 控制的遠端瀏覽器工作階段。"
+      },
+      "browser_list_sessions": {
+        "title": "查看瀏覽器工作階段",
+        "description": "列出目前活躍的遠端瀏覽器工作階段。"
+      },
+      "browser_snapshot": {
+        "title": "取得頁面快照",
+        "description": "取得目前分頁的頁面資訊、可見文字與截圖。"
+      },
+      "browser_take_screenshot": {
+        "title": "擷取頁面截圖",
+        "description": "擷取目前瀏覽器分頁的最新畫面。"
+      },
+      "browser_navigate": {
+        "title": "開啟網頁",
+        "description": "在受控瀏覽器中造訪指定的 HTTP/HTTPS 網址。"
+      },
+      "browser_click": {
+        "title": "點擊頁面元素",
+        "description": "依文字、CSS 選擇器或座標點擊網頁元素。"
+      },
+      "browser_type": {
+        "title": "輸入文字",
+        "description": "向目前焦點或指定輸入框鍵入文字內容。"
+      },
+      "browser_fill_form": {
+        "title": "填寫表單",
+        "description": "依選擇器批次填寫網頁表單中的多個欄位。"
+      },
+      "browser_press_key": {
+        "title": "按下鍵盤按鍵",
+        "description": "向瀏覽器傳送按鍵或快速鍵（如 Enter、Ctrl+A）。"
+      },
+      "browser_select_option": {
+        "title": "選擇下拉選項",
+        "description": "在網頁下拉選單中選取指定選項。"
+      },
+      "browser_upload_file": {
+        "title": "上傳本機檔案",
+        "description": "將主機上的本機檔案附加到網頁上傳控制項。"
+      },
+      "browser_wait_for": {
+        "title": "等待頁面狀態",
+        "description": "等待網頁出現指定文字、跳轉目標 URL 或短暫延遲。"
+      },
+      "browser_tabs": {
+        "title": "管理瀏覽器分頁",
+        "description": "列出、新建、切換或關閉瀏覽器分頁。"
+      },
+      "browser_close_session": {
+        "title": "關閉瀏覽器工作階段",
+        "description": "關閉由 AI 控制的遠端瀏覽器工作階段。"
+      }
+    }
   }
 }

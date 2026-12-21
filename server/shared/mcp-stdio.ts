@@ -19,11 +19,22 @@ export type JsonRpcRequest = {
   params?: Record<string, unknown>;
 };
 
+/** Optional MCP tool behavior hints and human-readable title reported by `tools/list`. */
+export type McpToolAnnotations = {
+  title?: string;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+};
+
 /** One tool as `tools/list` reports it. */
 export type McpToolDefinition = {
   name: string;
+  title?: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  annotations?: McpToolAnnotations;
 };
 
 /** The `tools/call` result shape both bridges return. */

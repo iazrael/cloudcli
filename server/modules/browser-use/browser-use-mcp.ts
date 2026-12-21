@@ -48,7 +48,9 @@ const sessionIdSchema = {
 const tools: McpToolDefinition[] = [
   {
     name: 'browser_create_session',
+    title: '创建浏览器会话',
     description: 'Create a temporary Browser session that the agent can control. Optionally provide a background profileName to reuse cookies and storage.',
+    annotations: { title: '创建浏览器会话', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: 'object',
       properties: {
@@ -58,22 +60,30 @@ const tools: McpToolDefinition[] = [
   },
   {
     name: 'browser_list_sessions',
+    title: '查看浏览器会话',
     description: 'List Browser sessions currently available to agents.',
+    annotations: { title: '查看浏览器会话', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'browser_snapshot',
+    title: '获取页面快照',
     description: 'Capture current page metadata, screenshot data URL, and visible body text for a Browser session.',
+    annotations: { title: '获取页面快照', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: sessionIdSchema,
   },
   {
     name: 'browser_take_screenshot',
+    title: '截取页面截图',
     description: 'Capture the latest screenshot for a Browser session.',
+    annotations: { title: '截取页面截图', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: sessionIdSchema,
   },
   {
     name: 'browser_navigate',
+    title: '打开网页',
     description: 'Navigate a Browser session to an HTTP or HTTPS URL.',
+    annotations: { title: '打开网页', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: 'object',
       properties: {
@@ -85,7 +95,9 @@ const tools: McpToolDefinition[] = [
   },
   {
     name: 'browser_click',
+    title: '点击页面元素',
     description: 'Click an element by CSS selector, visible text, or x/y coordinates.',
+    annotations: { title: '点击页面元素', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: 'object',
       properties: {
@@ -100,7 +112,9 @@ const tools: McpToolDefinition[] = [
   },
   {
     name: 'browser_type',
+    title: '输入文本',
     description: 'Type text into the focused page or fill a CSS selector. Set submit to press Enter after typing.',
+    annotations: { title: '输入文本', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: 'object',
       properties: {
@@ -114,7 +128,9 @@ const tools: McpToolDefinition[] = [
   },
   {
     name: 'browser_fill_form',
+    title: '填写表单',
     description: 'Fill multiple form fields using CSS selectors.',
+    annotations: { title: '填写表单', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: 'object',
       properties: {
@@ -136,7 +152,9 @@ const tools: McpToolDefinition[] = [
   },
   {
     name: 'browser_press_key',
+    title: '按下键盘按键',
     description: 'Press a keyboard key, for example Enter, Escape, Tab, or Control+A.',
+    annotations: { title: '按下键盘按键', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: 'object',
       properties: {
@@ -148,7 +166,9 @@ const tools: McpToolDefinition[] = [
   },
   {
     name: 'browser_select_option',
+    title: '选择下拉选项',
     description: 'Select option values in a select element found by CSS selector.',
+    annotations: { title: '选择下拉选项', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: 'object',
       properties: {
@@ -161,7 +181,9 @@ const tools: McpToolDefinition[] = [
   },
   {
     name: 'browser_upload_file',
+    title: '上传本地文件',
     description: 'Attach local files to a file input (defaults to the first input[type=file]). Paths must be absolute files on the CloudCLI host, up to 10 files of 25 MB each.',
+    annotations: { title: '上传本地文件', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: 'object',
       properties: {
@@ -174,7 +196,9 @@ const tools: McpToolDefinition[] = [
   },
   {
     name: 'browser_wait_for',
+    title: '等待页面状态',
     description: 'Wait for visible text, a URL pattern, or a short timeout.',
+    annotations: { title: '等待页面状态', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: {
       type: 'object',
       properties: {
@@ -188,7 +212,9 @@ const tools: McpToolDefinition[] = [
   },
   {
     name: 'browser_tabs',
+    title: '管理浏览器标签页',
     description: 'List, open, select, or close tabs in a Browser session.',
+    annotations: { title: '管理浏览器标签页', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: 'object',
       properties: {
@@ -202,7 +228,9 @@ const tools: McpToolDefinition[] = [
   },
   {
     name: 'browser_close_session',
+    title: '关闭浏览器会话',
     description: 'Stop a Browser session controlled by agents.',
+    annotations: { title: '关闭浏览器会话', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: sessionIdSchema,
   },
 ];

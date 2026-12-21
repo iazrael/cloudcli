@@ -737,6 +737,7 @@ function ChatInterface({
           <BotSessionBar
             botId={activeBotId}
             selectedProject={selectedProject}
+            currentPermissionMode={permissionMode}
             isMemoryPanelOpen={isBotMemoryPanelOpen}
             onToggleMemoryPanel={() => setMemoryPanelBotId((current) => (current === activeBotId ? null : activeBotId))}
           />

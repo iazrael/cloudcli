@@ -1,0 +1,132 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+
+import { i18n, initI18n, switchLanguage } from '@/modules/i18n';
+import type { PendingPermissionRequest } from '@/shared/types';
+import PermissionRequestsBanner from '@/modules/chat/composer/PermissionRequestsBanner';
+import {
+  resolveMcpToolPresentation,
+  summarizeManagedMcpToolInput,
+} from '@/modules/chat/tools/configs/managedMcpTools';
+import { formatToolDisplayName } from '@/modules/chat/tools/configs/toolConfigs';
+import { ToolRenderer } from '@/modules/chat/tools/ToolRenderer';
+
+await initI18n();
+
+afterEach(async () => {
+  await switchLanguage('en');
+});
+
+describe('managedMcpTools presentation & PermissionRequestsBanner', () => {
+  it('maps managed MCP tools across all 4 servers to localized readable titles, descriptions, and semantic summaries', async () => {
+    await switchLanguage('zh-CN');
+    const t = i18n.t.bind(i18n);
+
+    const botRetain = resolveMcpToolPresentation(
+      'mcp__cloudcli-bot__bot_memory_retain',
+      { tier: 'semantic', category: 'preference', content: '移动端优先通过对话生成配置' },
+      t,
+    );
+    expect(botRetain.isManaged).toBe(true);
+    expect(botRetain.serverLabel).toBe('Bot 记忆');
+    expect(botRetain.title).toBe('写入 Bot 记忆');
+    expect(botRetain.description).toContain('长期记忆账本');
+    expect(botRetain.inputSummary).toBe('[偏好] 移动端优先通过对话生成配置');
+
+    expect(formatToolDisplayName('mcp__cloudcli-execution__task_dispatch', t)).toBe('派发编排任务');
+    expect(formatToolDisplayName('mcp__cloudcli-scheduled-tasks__create_scheduled_task', t)).toBe('创建定时任务');
+    expect(formatToolDisplayName('mcp__cloudcli-browser__browser_navigate', t)).toBe('打开网页');
+
+    // Unknown third-party MCP tools keep their tool segment in formatToolDisplayName
+    // while resolveMcpToolPresentation humanizes them cleanly for permission cards.
+    expect(formatToolDisplayName('mcp__github__create_issue', t)).toBe('create_issue');
+    const thirdParty = resolveMcpToolPresentation('mcp__github__create_issue', { title: 'Bug' }, t);
+    expect(thirdParty.isMcp).toBe(true);
+    expect(thirdParty.isManaged).toBe(false);
+    expect(thirdParty.serverLabel).toBe('github');
+    expect(thirdParty.title).toBe('Create issue');
+  });
+
+  it('summarizes bot workbench, batch dispatch, schedule, and browser inputs without falling back to raw key names', () => {
+    expect(
+      summarizeManagedMcpToolInput('mcp__cloudcli-bot__bot_state_patch', {
+        activeGoals: ['A', 'B'],
+        blockers: ['CI'],
+      }),
+    ).toBe('2 goals · 1 blockers');
+
+    expect(
+      summarizeManagedMcpToolInput('mcp__cloudcli-execution__task_dispatch', {
+        tasks: [{ prompt: 'one' }, { prompt: 'two' }],
+      }),
+    ).toBe('2 tasks in batch');
+
+    expect(
+      summarizeManagedMcpToolInput('mcp__cloudcli-scheduled-tasks__create_scheduled_task', {
+        name: 'Morning check',
+        cron: '0 9 * * *',
+      }),
+    ).toBe('Morning check · 0 9 * * *');
+
+    expect(
+      summarizeManagedMcpToolInput('mcp__cloudcli-browser__browser_navigate', {
+        url: 'https://example.com/docs',
+      }),
+    ).toBe('https://example.com/docs');
+  });
+
+  it('renders readable title, description, and input summary on PermissionRequestsBanner in Chinese locale', async () => {
+    await switchLanguage('zh-CN');
+
+    const request: PendingPermissionRequest = {
+      requestId: 'perm-bot-1',
+      toolName: 'mcp__cloudcli-bot__bot_memory_retain',
+      input: {
+        tier: 'semantic',
+        category: 'decision',
+        content: '交互式回合权限跟随输入框档位',
+      },
+      context: {},
+      sessionId: 'sess-1',
+      receivedAt: new Date('2026-12-22T00:00:00Z'),
+    };
+
+    render(
+      <PermissionRequestsBanner
+        provider="zcode"
+        providerLabel="ZCode"
+        pendingPermissionRequests={[request]}
+        handlePermissionDecision={vi.fn()}
+        handleGrantToolPermission={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('需要确认操作')).toBeTruthy();
+    expect(screen.getByText('写入 Bot 记忆')).toBeTruthy();
+    expect(screen.getByText('Bot 记忆')).toBeTruthy();
+    expect(screen.getByText('[决策] 交互式回合权限跟随输入框档位')).toBeTruthy();
+    expect(screen.getByText('允许一次')).toBeTruthy();
+    expect(screen.getByText('拒绝')).toBeTruthy();
+    // Raw tool id stays inside expandable details for diagnostics.
+    expect(screen.getByText('mcp__cloudcli-bot__bot_memory_retain')).toBeTruthy();
+  });
+
+  it('renders managed MCP tool title and semantic summary inside ToolRenderer', async () => {
+    await switchLanguage('zh-CN');
+
+    render(
+      <ToolRenderer
+        toolName="mcp__cloudcli-bot__bot_memory_retain"
+        toolInput={{
+          tier: 'episodic',
+          category: 'observation',
+          content: '测试通过后记录结论',
+        }}
+        mode="input"
+      />,
+    );
+
+    expect(screen.getByText('写入 Bot 记忆')).toBeTruthy();
+    expect(screen.getByText('[观察] 测试通过后记录结论')).toBeTruthy();
+  });
+});

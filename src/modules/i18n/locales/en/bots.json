@@ -61,8 +61,8 @@
     "modelPlaceholder": "Use engine default",
     "effortLabel": "Reasoning effort (optional)",
     "effortPlaceholder": "Use engine default",
-    "permissionLabel": "Permission ceiling",
-    "permissionDefaultHint": "Recommended for interactive use: asks for approval on sensitive actions and caps spawned workers. Unattended scheduled tasks will auto-deny unanswered approvals after timeout — switch to bypass if this Bot runs unattended schedules.",
+    "permissionLabel": "Default & unattended permission",
+    "permissionDefaultHint": "New chats start with this mode (you can switch freely in the composer); scheduled tasks and wakeups never exceed this level, and unanswered unattended approvals auto-deny after timeout.",
     "elevationWarningTitle": "Unattended bypass permission warning",
     "elevationWarningBody": "Enabling unattended bypass permissions allows this Bot to execute actions without interactive approval and raises the permission ceiling propagated to any orchestrated Workers it spawns.",
     "elevationConfirmLabel": "I understand this Bot and its delegated Workers may run without approval prompts",
@@ -82,7 +82,8 @@
   "sessionBar": {
     "archivedNotice": "This Bot is archived. History, workbench, and memory stay read-only; restoring it will not auto-enable scheduled tasks.",
     "resumeNow": "Restore Bot",
-    "resumeFailed": "Could not restore Bot."
+    "resumeFailed": "Could not restore Bot.",
+    "permissionTooltip": "Current chat: {{current}} · Unattended schedules limit: {{unattended}}"
   },
   "drawer": {
     "title": "Workbench & Memory",

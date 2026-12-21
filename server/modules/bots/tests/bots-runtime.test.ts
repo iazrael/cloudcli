@@ -724,7 +724,8 @@ test('E2E vertical loop: two ZCode Bots stay isolated across interactive first t
         assert.equal(runs[0].command, '普通会话你好');
         assert.equal(runs[0].options.sessionMcpServers, undefined);
 
-        // 2. Interactive first turn on ZCode Bot injects L0-only envelope (no mutable L1/L2) + cloudcli-bot MCP + clamps permission & skipPermissions.
+        // 2. Interactive first turn on ZCode Bot injects L0-only envelope (no mutable L1/L2) + cloudcli-bot MCP
+        // and honours the user's live composer permission choice (e.g. bypassPermissions).
         await runDetachedChatTurn(
             {
                 sessionId: releaseSession,
@@ -736,8 +737,8 @@ test('E2E vertical loop: two ZCode Bots stay isolated across interactive first t
         );
         assert.equal(runs.length, 2);
         const firstBotRun = runs[1];
-        assert.equal(firstBotRun.options.permissionMode, 'default', 'must clamp requested bypassPermissions to Bot ceiling');
-        assert.equal(firstBotRun.options.skipPermissions, false, 'must clamp skipPermissions to match effective Bot permission ceiling');
+        assert.equal(firstBotRun.options.permissionMode, 'bypassPermissions', 'interactive turn must honour user composer permissionMode');
+        assert.equal(firstBotRun.options.skipPermissions, true, 'interactive turn must align skipPermissions with composer permissionMode');
         const injectedMcp = firstBotRun.options.sessionMcpServers as SessionDynamicMcpServer[] | undefined;
         assert.ok(Array.isArray(injectedMcp) && injectedMcp.length === 1);
         assert.equal(injectedMcp[0].name, BOT_MCP_SERVER_NAME);
@@ -848,6 +849,8 @@ test('E2E vertical loop: two ZCode Bots stay isolated across interactive first t
 
         assert.equal(runs.length, 3);
         const wakeupRun = runs[2];
+        assert.equal(wakeupRun.options.permissionMode, 'default', 'scheduled wakeup must remain clamped to Bot ceiling');
+        assert.equal(wakeupRun.options.skipPermissions, false, 'scheduled wakeup must clamp skipPermissions to Bot ceiling');
         assert.match(wakeupRun.command, /mode=wakeup\]/);
         assert.match(wakeupRun.command, /RELEASE_BLOCKER_ONLY/);
         assert.match(wakeupRun.command, /RELEASE_MEMORY_FACT/);
@@ -1623,7 +1626,7 @@ test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPro
     });
 });
 
-test('P1 permission ceiling: Bot default mode clamps both top-level skipPermissions and legacy toolsSettings.skipPermissions', async () => {
+test('P1 permission contract: unattended runs clamp skipPermissions & toolsSettings while interactive runs honour composer mode', async () => {
     await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
         const botsRuntime = wireBotsRuntime(botsDir);
         const claudeBot = botsService.createBot({
@@ -1641,11 +1644,13 @@ test('P1 permission ceiling: Bot default mode clamps both top-level skipPermissi
         const runs: RecordedRun[] = [];
         const fakeRuntime = createFakeRuntime(runs);
 
+        // 1. Unattended callback must clamp both top-level skipPermissions and legacy toolsSettings.skipPermissions.
         await runDetachedChatTurn(
             {
                 sessionId,
                 userId,
-                content: '尝试越权跳过审批',
+                content: '回调尝试越权跳过审批',
+                botRunSource: 'callback',
                 options: {
                     permissionMode: 'bypassPermissions',
                     skipPermissions: true,
@@ -1666,6 +1671,34 @@ test('P1 permission ceiling: Bot default mode clamps both top-level skipPermissi
             allowedTools: ['Read'],
             disallowedTools: ['Bash'],
             skipPermissions: false,
+        });
+
+        // 2. Interactive human turn honours composer bypassPermissions without silent downgrade.
+        await runDetachedChatTurn(
+            {
+                sessionId,
+                userId,
+                content: '人工在输入框切换放行所有',
+                options: {
+                    permissionMode: 'bypassPermissions',
+                    skipPermissions: true,
+                    toolsSettings: {
+                        allowedTools: ['Read'],
+                        disallowedTools: ['Bash'],
+                        skipPermissions: true,
+                    },
+                },
+            },
+            { runtime: fakeRuntime },
+        );
+
+        assert.equal(runs.length, 2);
+        assert.equal(runs[1].options.permissionMode, 'bypassPermissions');
+        assert.equal(runs[1].options.skipPermissions, true);
+        assert.deepEqual(runs[1].options.toolsSettings, {
+            allowedTools: ['Read'],
+            disallowedTools: ['Bash'],
+            skipPermissions: true,
         });
 
         botsRuntime.shutdown();

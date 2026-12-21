@@ -14,6 +14,8 @@ import {
 } from '@/modules/chat/utils/approvalNoteStatusStore';
 import { getClaudeSettings } from '@/modules/chat/utils/chatStorage';
 import { getPermissionPanel, registerPermissionPanel } from '@/modules/chat/tools/configs/permissionPanelRegistry';
+import { resolveMcpToolPresentation } from '@/modules/chat/tools/configs/managedMcpTools';
+import { formatToolDisplayName } from '@/modules/chat/tools/configs/toolConfigs';
 import { AskUserQuestionPanel } from '@/modules/chat/tools/InteractiveRenderers/AskUserQuestionPanel';
 import { McpElicitationPanel } from '@/modules/chat/tools/InteractiveRenderers/McpElicitationPanel';
 import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
@@ -205,12 +207,18 @@ export default function PermissionRequestsBanner({
         }
 
         const rawInput = formatToolInputForDisplay(request.input);
+        const mcpPresentation = resolveMcpToolPresentation(request.toolName, request.input, t);
+        const toolTitle = mcpPresentation.isMcp
+          ? mcpPresentation.title
+          : formatToolDisplayName(request.toolName, t);
         const permissionEntry = supportsPersistentRules
           ? buildClaudeToolPermissionEntry(request.toolName, rawInput)
           : null;
         const settings = supportsPersistentRules ? getClaudeSettings() : null;
         const alreadyAllowed = permissionEntry && settings ? settings.allowedTools.includes(permissionEntry) : false;
-        const rememberLabel = alreadyAllowed ? 'Allow (saved)' : 'Allow & remember';
+        const rememberLabel = alreadyAllowed
+          ? t('chat:permissionCard.allowSaved', { defaultValue: 'Allow (saved)' })
+          : t('chat:permissionCard.allowAndRemember', { defaultValue: 'Allow & remember' });
         const matchingRequestIds = permissionEntry
           ? pendingPermissionRequests
               .filter(
@@ -226,28 +234,63 @@ export default function PermissionRequestsBanner({
             <ConfirmationTitle className="flex items-start gap-3">
               <ShieldAlertIcon className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
               <ConfirmationRequest>
-                <div>
-                  <span className="font-medium text-foreground">Permission required</span>
-                  <span className="ml-2 text-muted-foreground">
-                    Tool: <code className="rounded bg-muted px-1.5 py-0.5 text-xs">{request.toolName}</code>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="font-medium text-foreground">
+                    {t('chat:permissionCard.title', { defaultValue: 'Permission required' })}
                   </span>
+                  {mcpPresentation.isMcp ? (
+                    <>
+                      <span className="font-medium text-foreground">{toolTitle}</span>
+                      {mcpPresentation.serverLabel && (
+                        <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                          {mcpPresentation.serverLabel}
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="text-muted-foreground">
+                      {t('chat:permissionCard.toolLabel', { defaultValue: 'Tool:' })}{' '}
+                      <code className="rounded bg-muted px-1.5 py-0.5 text-xs">{toolTitle}</code>
+                    </span>
+                  )}
                 </div>
+                {mcpPresentation.description && (
+                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                    {mcpPresentation.description}
+                  </p>
+                )}
+                {mcpPresentation.inputSummary && (
+                  <div className="mt-1.5 rounded-md border border-border/60 bg-muted/40 px-2 py-1 text-xs text-foreground">
+                    {mcpPresentation.inputSummary}
+                  </div>
+                )}
                 {permissionEntry && (
                   <div className="mt-1 text-xs text-muted-foreground">
-                    Allow rule: <code className="rounded bg-muted px-1 py-0.5 text-xs">{permissionEntry}</code>
+                    {t('chat:permissionCard.allowRuleLabel', { defaultValue: 'Allow rule:' })}{' '}
+                    <code className="rounded bg-muted px-1 py-0.5 text-xs">{permissionEntry}</code>
                   </div>
                 )}
               </ConfirmationRequest>
             </ConfirmationTitle>
 
-            {rawInput && (
+            {(rawInput || mcpPresentation.isMcp) && (
               <details className="mt-2">
                 <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
-                  View tool input
+                  {t('chat:permissionCard.viewToolInput', { defaultValue: 'View tool input' })}
                 </summary>
-                <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/50 p-2 text-xs text-muted-foreground">
-                  {rawInput}
-                </pre>
+                <div className="mt-2 space-y-1.5">
+                  {mcpPresentation.isMcp && (
+                    <div className="text-[11px] text-muted-foreground">
+                      {t('chat:permissionCard.rawToolId', { defaultValue: 'Tool ID:' })}{' '}
+                      <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">{request.toolName}</code>
+                    </div>
+                  )}
+                  {rawInput && (
+                    <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/50 p-2 text-xs text-muted-foreground">
+                      {rawInput}
+                    </pre>
+                  )}
+                </div>
               </details>
             )}
 
@@ -272,7 +315,7 @@ export default function PermissionRequestsBanner({
                 disabled={busyRequestIds.has(request.requestId)}
                 onClick={() => handlePermissionDecision(request.requestId, { allow: false, message: t('chat:misc.userDeniedTool') })}
               >
-                Deny
+                {t('chat:permissionCard.deny', { defaultValue: 'Deny' })}
               </ConfirmationAction>
               {supportsPersistentRules && (
                 <ConfirmationAction
@@ -293,7 +336,7 @@ export default function PermissionRequestsBanner({
                 disabled={busyRequestIds.has(request.requestId)}
                 onClick={() => handlePermissionDecision(request.requestId, { allow: true })}
               >
-                Allow once
+                {t('chat:permissionCard.allowOnce', { defaultValue: 'Allow once' })}
               </ConfirmationAction>
             </ConfirmationActions>
           </Confirmation>

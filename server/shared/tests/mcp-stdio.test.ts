@@ -74,10 +74,16 @@ test('forward mode writes JSON-RPC response frames verbatim without double-wrapp
   });
 });
 
-test('built-in tool mode still wraps initialize and tools/call results', async () => {
+test('built-in tool mode still wraps initialize, tools/list metadata, and tools/call results', async () => {
   const harness = createStdioHarness({
     serverName: 'cloudcli-test',
-    tools: [{ name: 'ping', description: 'Ping', inputSchema: { type: 'object' } }],
+    tools: [{
+      name: 'ping',
+      title: 'Ping Tool',
+      description: 'Ping',
+      inputSchema: { type: 'object' },
+      annotations: { title: 'Ping Tool', readOnlyHint: true },
+    }],
     callTool: async (name) => mcpText(`pong:${name}`),
   });
 
@@ -92,10 +98,25 @@ test('built-in tool mode still wraps initialize and tools/call results', async (
     },
   });
 
-  await harness.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'ping', arguments: {} } });
+  await harness.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   assert.deepEqual(JSON.parse(harness.lines[1]), {
     jsonrpc: '2.0',
     id: 2,
+    result: {
+      tools: [{
+        name: 'ping',
+        title: 'Ping Tool',
+        description: 'Ping',
+        inputSchema: { type: 'object' },
+        annotations: { title: 'Ping Tool', readOnlyHint: true },
+      }],
+    },
+  });
+
+  await harness.send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'ping', arguments: {} } });
+  assert.deepEqual(JSON.parse(harness.lines[2]), {
+    jsonrpc: '2.0',
+    id: 3,
     result: { content: [{ type: 'text', text: 'pong:ping' }] },
   });
 });

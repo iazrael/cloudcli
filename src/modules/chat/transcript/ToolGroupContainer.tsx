@@ -1,10 +1,12 @@
 import { memo, useMemo, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 
 import type { ChatMessage, DiffLine, Project, Provider } from '@/shared/types';
 import type { ToolGroupItem } from '@/modules/chat/utils/toolGrouping';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
 import { canonicalToolName, getToolConfig, isCommandTool, isFilePreviewTool, pickCommandField, pickEditSides, pickWriteContent, unwrapNestedCommand } from '@/modules/chat/tools';
+import { summarizeManagedMcpToolInput } from '@/modules/chat/tools/configs/managedMcpTools';
 import { formatToolDisplayName, getMcpExecHint } from '@/modules/chat/tools/configs/toolConfigs';
 import LLMProviderLogo from '@/shared/ui/LLMProviderLogo';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
@@ -40,7 +42,10 @@ function cleanCommandPreview(cmd: string): string {
   return firstLine.trim();
 }
 
-function getToolInputPreview(message: ChatMessage): string {
+function getToolInputPreview(
+  message: ChatMessage,
+  translate: (key: string, options?: Record<string, unknown>) => string,
+): string {
   const toolName = message.toolName || 'UnknownTool';
   const parsedInput = parseToolInput(message.toolInput) as any;
 
@@ -53,6 +58,11 @@ function getToolInputPreview(message: ChatMessage): string {
     if (firstLine) {
       return `${execHint} ${firstLine}`;
     }
+  }
+
+  const managedSummary = summarizeManagedMcpToolInput(toolName, parsedInput, translate);
+  if (managedSummary) {
+    return managedSummary;
   }
 
   const config = getToolConfig(toolName).input;
@@ -134,6 +144,7 @@ export default memo(function ToolGroupContainer({
   selectedProject,
   provider,
 }: ToolGroupContainerProps) {
+  const { t } = useTranslation();
   const hasError = useMemo(() => {
     return group.messages.some((m) => Boolean(m.toolResult?.isError));
   }, [group.messages]);
@@ -168,7 +179,7 @@ export default memo(function ToolGroupContainer({
   // for failures, which are usually exactly what the reader is hunting for.
   const isExporting = useIsExportingTranscript();
   const config = getToolConfig(group.toolName).input;
-  const label = config.label || formatToolDisplayName(group.toolName);
+  const label = config.label || formatToolDisplayName(group.toolName, t);
   const borderClass = hasError
     ? 'border-destructive'
     : config.colorScheme?.border || 'border-border';
@@ -180,7 +191,7 @@ export default memo(function ToolGroupContainer({
   const preview = useMemo(() => {
     const visiblePreviews = group.messages
       .slice(0, 2)
-      .map(getToolInputPreview)
+      .map((message) => getToolInputPreview(message, t))
       .filter(Boolean);
 
     const extraCount = group.messages.length - visiblePreviews.length;
@@ -191,7 +202,7 @@ export default memo(function ToolGroupContainer({
     }
 
     return extraCount > 0 ? `${previewText}, +${extraCount} more` : previewText;
-  }, [group.messages]);
+  }, [group.messages, t]);
 
   const firstMessage = group.messages[0];
   const isGrouped = Boolean(

@@ -117,8 +117,10 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
   server.registerTool(
     'task_capabilities',
     {
+      title: '查询编排能力',
       description: '查询可执行引擎、模型、并发槽位余量与 Worker/Coordinator 角色支持。',
       inputSchema: { provider: z.string().min(1).max(50).optional() },
+      annotations: { title: '查询编排能力', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     wrap(input => kernel.getCapabilities(typeof input.provider === 'string' ? input.provider : undefined, caller)),
   );
@@ -126,6 +128,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
   server.registerTool(
     'task_dispatch',
     {
+      title: '派发编排任务',
       description: '单项或批量派发。这是服务端编排接口：鉴权、目录范围和权限上限都在服务端校验，Worker 由服务端启动，与调用方本地的沙箱或文件写权限无关，选独立工作树时不会改动调用方的工作目录。permissionMode 是服务端授权给 Worker 的档位，只能与总控当前权限持平或更低。聊天总控限当前项目，默认继承当前权限并使用独立工作树。inplace 会直接影响已有目录。effort 可选指定该 Worker 的思考等级，取值以目标模型声明的档位为准（各家词表不同，如 GLM 含 xhigh/max、Codex 为 minimal..high）；不在档位表内的值回落引擎默认，返回里的 effort 是实际生效值。总控应显式传值（通常与自身会话当前档位一致），单发与 tasks 批量项均支持。',
       inputSchema: {
         ...singleDispatchShape,
@@ -134,6 +137,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
         prompt: singleDispatchShape.prompt.optional(),
         tasks: z.array(batchItemSchema).min(1).max(20).optional(),
       },
+      annotations: { title: '派发编排任务', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     wrap(async (input) => {
       if (Array.isArray(input.tasks)) {
@@ -154,8 +158,10 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
   server.registerTool(
     'task_batch_seal',
     {
+      title: '封存任务批次',
       description: '显式封存批次，允许全部任务终态后一次性合并回投。',
       inputSchema: { batchId: identifier },
+      annotations: { title: '封存任务批次', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     wrap((input) => kernel.sealBatch(identifier.parse(input.batchId), caller)),
   );
@@ -163,6 +169,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
   server.registerTool(
     'task_continue',
     {
+      title: '续跑返工任务',
       description: '在原 worker 会话与原工作树上严格续跑返工。effort 取值以目标模型声明的档位为准，无效值回落引擎默认；未传沿用任务既有值。',
       inputSchema: {
         taskId: identifier,
@@ -173,6 +180,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
         permissionMode: permissionModeSchema.optional(),
         timeoutSec: z.number().int().min(30).max(14_400).optional(),
       },
+      annotations: { title: '续跑返工任务', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     wrap(async (input) => (await kernel.continueTask({
       taskId: identifier.parse(input.taskId),
@@ -188,6 +196,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
   server.registerTool(
     'task_get',
     {
+      title: '查询任务详情',
       description: '查询任务详情、客观 Git 摘要、最新回复与字节游标分页事件。',
       inputSchema: {
         taskId: identifier.optional(),
@@ -195,6 +204,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
         cursor: z.number().int().nonnegative().optional(),
         includeEvents: z.boolean().optional(),
       },
+      annotations: { title: '查询任务详情', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     wrap((input) => kernel.getTask({
       taskId: typeof input.taskId === 'string' ? input.taskId : undefined,
@@ -207,6 +217,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
   server.registerTool(
     'task_list',
     {
+      title: '列出编排任务',
       description: '列出当前主体名下的任务。',
       inputSchema: {
         projectPath: z.string().min(1).max(4096).optional(),
@@ -214,6 +225,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
         states: z.array(taskStateSchema).optional(),
         limit: z.number().int().min(1).max(200).optional(),
       },
+      annotations: { title: '列出编排任务', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     wrap((input) => kernel.listTasks({
       projectPath: typeof input.projectPath === 'string' ? input.projectPath : undefined,
@@ -226,6 +238,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
   server.registerTool(
     'task_cancel',
     {
+      title: '取消编排任务',
       description: '取消任务或尚未启动的 requestId（按主体落取消墓碑）。',
       inputSchema: {
         taskId: identifier.optional(),
@@ -233,6 +246,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
         requestId: identifier.optional(),
         reason: z.string().max(500).optional(),
       },
+      annotations: { title: '取消编排任务', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     wrap((input) => kernel.cancelTask({
       taskId: typeof input.taskId === 'string' ? input.taskId : undefined,
@@ -245,6 +259,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
   server.registerTool(
     'task_merge',
     {
+      title: '合并任务分支',
       description: '受控合并终态任务的 worktree 分支回固化目标分支（同仓串行锁，遇冲突自动回滚）。',
       inputSchema: {
         taskId: identifier,
@@ -254,6 +269,7 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
         removeAfterMerge: z.boolean().optional(),
         deleteBranch: z.boolean().optional(),
       },
+      annotations: { title: '合并任务分支', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
     wrap((input) => kernel.mergeTask({
       taskId: identifier.parse(input.taskId),
@@ -268,11 +284,13 @@ function registerMcpTools(server: McpServer, kernel: Kernel, caller: ExecutionCa
   server.registerTool(
     'task_cleanup',
     {
+      title: '清理任务工作树',
       description: '清理终态任务的 worktree 与可选分支。',
       inputSchema: {
         taskId: identifier,
         deleteBranch: z.boolean().optional(),
       },
+      annotations: { title: '清理任务工作树', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
     wrap((input) => kernel.cleanupTask({
       taskId: identifier.parse(input.taskId),

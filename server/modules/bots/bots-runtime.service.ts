@@ -84,8 +84,29 @@ function readJobOptionsObject(raw: string): Record<string, unknown> {
 }
 
 /**
+ * Resolves the effective permission mode for an interactive (human-in-the-loop) turn:
+ * honours the composer's requested mode whenever the provider supports it, falling back
+ * to the Bot's configured default only when no valid mode was requested.
+ */
+function resolveInteractivePermissionMode(
+    provider: LLMProvider,
+    candidate: string | null | undefined,
+    fallbackMode: string,
+): string {
+    const capabilities = providerCapabilitiesService.getProviderCapabilities(provider);
+    const trimmed = candidate?.trim();
+    if (trimmed && capabilities.permissionModes.includes(trimmed)) {
+        return trimmed;
+    }
+    return capabilities.permissionModes.includes(fallbackMode)
+        ? fallbackMode
+        : 'default';
+}
+
+/**
  * Clamps a candidate permission mode against the Bot's configured ceiling so
- * scheduled rotations or turns can never implicitly elevate to `bypassPermissions`.
+ * unattended runs (scheduled jobs, execution callbacks, and automatic rotations)
+ * can never implicitly elevate to `bypassPermissions`.
  */
 function clampPermissionModeToBotCeiling(
     provider: LLMProvider,
@@ -307,11 +328,16 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 sessionsDb.setSessionBotL0Snapshot(input.sessionId, botSystemPrompt);
             }
 
-            const effectivePermissionMode = clampPermissionModeToBotCeiling(
-                input.provider,
-                input.permissionMode,
-                bot.permissionMode,
-            );
+            // Interactive turns honour the user's live composer selection directly so switching
+            // to bypassPermissions in the UI takes effect immediately; unattended wakeups
+            // (scheduled jobs & execution callbacks) stay clamped to the Bot's configured ceiling.
+            const effectivePermissionMode = input.source === 'interactive'
+                ? resolveInteractivePermissionMode(input.provider, input.permissionMode, bot.permissionMode)
+                : clampPermissionModeToBotCeiling(
+                    input.provider,
+                    input.permissionMode,
+                    bot.permissionMode,
+                );
 
             return {
                 allowed: true,

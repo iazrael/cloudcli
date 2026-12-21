@@ -122,7 +122,7 @@ describe('BotFormModal', () => {
       />,
     );
 
-    const permissionSelect = screen.getByLabelText('Permission ceiling') as HTMLSelectElement;
+    const permissionSelect = screen.getByLabelText('Default & unattended permission') as HTMLSelectElement;
     expect(permissionSelect.value).toBe('default');
 
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Nightly Guard' } });
@@ -384,6 +384,24 @@ describe('BotSessionBar & SidebarBotsList & ProjectDeleteBotsWarning', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Restore Bot' }));
     await waitFor(() => expect(resumeSpy).toHaveBeenCalledWith('bot-release'));
+  });
+
+  test('BotSessionBar reflects live composer permissionMode with tooltip when overriding Bot unattended ceiling', async () => {
+    vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }));
+
+    render(
+      <BotSessionBar
+        botId={SAMPLE_BOT.botId}
+        selectedProject={SAMPLE_PROJECT}
+        currentPermissionMode="bypassPermissions"
+        isMemoryPanelOpen={false}
+        onToggleMemoryPanel={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText('发布检查')).toBeTruthy());
+    const badge = screen.getByText(/Claude ·/);
+    expect(badge.getAttribute('title')).toContain('Unattended schedules limit: Default approval');
   });
 
   test('SidebarBotsList renders grouped Bots with enabled/total schedule ratio and opens/reuses Bot session on click', async () => {

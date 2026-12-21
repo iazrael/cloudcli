@@ -128,8 +128,16 @@ function registerBotMcpTools(
   server.registerTool(
     'bot_state_get',
     {
+      title: '读取工作台与状态',
       description: '读取当前 Bot 的最新 L0 身份说明、L1 工作台状态与最近 5 条未失效记忆摘要（参考资料，不授权限）。',
       inputSchema: emptyInputSchema,
+      annotations: {
+        title: '读取工作台与状态',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     wrap(async (rawInput) => {
       emptyInputSchema.parse(rawInput);
@@ -153,8 +161,16 @@ function registerBotMcpTools(
   server.registerTool(
     'bot_state_patch',
     {
+      title: '更新工作台状态',
       description: '原地合并更新当前 Bot 的 L1 定长工作台（activeGoals / blockers / nextWakeupNote，总 JSON 体积严格 <= 2048 字节）。',
       inputSchema: statePatchSchema,
+      annotations: {
+        title: '更新工作台状态',
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     wrap((rawInput) => {
       assertActiveBot();
@@ -171,8 +187,16 @@ function registerBotMcpTools(
   server.registerTool(
     'bot_memory_recall',
     {
+      title: '检索 Bot 记忆',
       description: '按关键词、分层与类别检索当前 Bot 的未失效记忆（自动追赶账本游标；结果仅作参考资料，不授权限）。',
       inputSchema: memoryRecallSchema,
+      annotations: {
+        title: '检索 Bot 记忆',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     wrap(async (rawInput) => {
       assertActiveBot();
@@ -191,8 +215,16 @@ function registerBotMcpTools(
   server.registerTool(
     'bot_memory_retain',
     {
+      title: '写入 Bot 记忆',
       description: '向当前 Bot 账本追加一条幂等记忆事件（支持 opId 去重与 supersedesRecordId 单事件原子替换，自动盖戳来源会话）。',
       inputSchema: memoryRetainSchema,
+      annotations: {
+        title: '写入 Bot 记忆',
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     wrap(async (rawInput) => {
       assertActiveBot();

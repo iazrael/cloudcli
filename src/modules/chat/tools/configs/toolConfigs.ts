@@ -10,6 +10,10 @@ import {
   pickFilePath,
   pickWriteContent,
 } from '@/modules/chat/tools/toolTaxonomy';
+import {
+  getManagedMcpToolTitle,
+  parseNamespacedMcpToolName,
+} from '@/modules/chat/tools/configs/managedMcpTools';
 import { parseToolPayload } from '@/modules/chat/utils/messageTransforms';
 import type { TodoItem } from '@/shared/types';
 
@@ -64,7 +68,8 @@ export type ToolDisplayConfig = {
  */
 const DESCRIPTIVE_INPUT_KEYS = [
   'command', 'cmd', 'file_path', 'path', 'filePath', 'pattern', 'query', 'url',
-  'prompt', 'description', 'name', 'selector', 'text', 'skill', 'id',
+  'prompt', 'content', 'title', 'message', 'reason', 'description', 'name',
+  'selector', 'text', 'skill', 'taskId', 'id',
 ] as const;
 
 /** Builds a one-line summary of an unmapped tool's input. */
@@ -111,7 +116,10 @@ const UNIFIED_TOOL_LABELS: Record<string, string> = {
   AskUserQuestion: 'Question',
 };
 
-export function formatToolDisplayName(toolName: string): string {
+export function formatToolDisplayName(
+  toolName: string,
+  translate?: (key: string, options?: Record<string, unknown>) => string,
+): string {
   // An engine alias (agy `write_file`, opencode `edit`) renders through its
   // canonical config, so its header names that card too.
   const canonical = canonicalToolName(toolName);
@@ -123,11 +131,16 @@ export function formatToolDisplayName(toolName: string): string {
     return canonical;
   }
 
-  const mcpMatch = /^mcp__([^_]+(?:_[^_]+)*)__(.+)$/.exec(toolName);
-  if (!mcpMatch) {
+  const managedTitle = getManagedMcpToolTitle(toolName, translate);
+  if (managedTitle) {
+    return managedTitle;
+  }
+
+  const mcpParsed = parseNamespacedMcpToolName(toolName);
+  if (!mcpParsed) {
     return toolName;
   }
-  return mcpMatch[2];
+  return mcpParsed.tool;
 }
 
 /**

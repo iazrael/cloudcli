@@ -61,8 +61,8 @@
     "modelPlaceholder": "跟隨引擎預設",
     "effortLabel": "預設推理深度（選填）",
     "effortPlaceholder": "跟隨引擎預設",
-    "permissionLabel": "權限上限",
-    "permissionDefaultHint": "互動場景推薦：敏感操作按預設審批卡確認，並作為該 Bot 派發 Worker 的權限上限。無人值守排程任務無人審批時將逾時自動拒絕，如需自動呼叫工具請按需切換為免審批。",
+    "permissionLabel": "預設與無人值守權限",
+    "permissionDefaultHint": "新對話預設採用此權限（互動時可在輸入框隨時切換）；排程任務與自動喚醒不會超過此權限，無人審批時將逾時自動拒絕。",
     "elevationWarningTitle": "無人值守免審批安全提示",
     "elevationWarningBody": "開啟無人值守免審批後，該 Bot 執行操作將跳過人工審批，且該授權會同步放開其派發編排 Worker 的權限上限。",
     "elevationConfirmLabel": "我已知悉風險，授權該 Bot 及其派發的 Worker 在免審批上限下執行",
@@ -82,7 +82,8 @@
   "sessionBar": {
     "archivedNotice": "目前 Bot 已封存：歷史對話、工作台與記憶均為唯讀，恢復後可繼續使用（停用的排程任務不會自動開啟）。",
     "resumeNow": "恢復 Bot",
-    "resumeFailed": "恢復 Bot 失敗。"
+    "resumeFailed": "恢復 Bot 失敗。",
+    "permissionTooltip": "目前對話：{{current}} · 排程任務上限：{{unattended}}"
   },
   "drawer": {
     "title": "工作台與記憶",

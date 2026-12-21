@@ -78,6 +78,7 @@ const rotateAfterDaysDescription =
 const tools: McpToolDefinition[] = [
   {
     name: 'create_scheduled_task',
+    title: '创建定时任务',
     description:
       'Create a scheduled task that sends a prompt: a recurring task on a cron schedule, or a one-off at '
       + 'a specific instant (runAt) that fires once and then completes. Pass exactly one of cron or runAt. '
@@ -85,6 +86,7 @@ const tools: McpToolDefinition[] = [
       + "'reuse' sends every run into one existing session, 'new' creates a fresh session "
       + 'per occurrence. Tasks default to reusing the session that called this tool; a conflicting occurrence '
       + 'is skipped while that session is busy, never interrupting a run in progress.',
+    annotations: { title: '创建定时任务', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: {
@@ -113,9 +115,11 @@ const tools: McpToolDefinition[] = [
   },
   {
     name: 'list_scheduled_tasks',
+    title: '查看定时任务',
     description:
       'List scheduled tasks with their schedule, next run, last status, and where each run goes. Scoped to '
       + 'the calling workspace when it can be inferred; pass projectPath to look at another workspace.',
+    annotations: { title: '查看定时任务', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: {
@@ -126,12 +130,14 @@ const tools: McpToolDefinition[] = [
   },
   {
     name: 'update_scheduled_task',
+    title: '更新定时任务',
     description:
       'Update a scheduled task: name, prompt, schedule (cron for recurring, or runAt for a one-off; pass '
       + 'one at a time), timezone, permission mode, or enabled state (set enabled=false to pause it, true to '
       + 'resume), or session rotation (rotateAfterDays, reused sessions only). The session binding (reuse vs '
       + 'new, sessionId) cannot be changed here; delete the task and '
       + 'create a new one to switch it.',
+    annotations: { title: '更新定时任务', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: {
@@ -150,7 +156,9 @@ const tools: McpToolDefinition[] = [
   },
   {
     name: 'delete_scheduled_task',
+    title: '删除定时任务',
     description: 'Delete a scheduled task and its run history.',
+    annotations: { title: '删除定时任务', readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: { id: { type: 'string', description: 'Task id from list_scheduled_tasks.' } },
@@ -159,9 +167,11 @@ const tools: McpToolDefinition[] = [
   },
   {
     name: 'run_scheduled_task_now',
+    title: '立即运行定时任务',
     description:
       'Start a task immediately without changing its schedule. Returns the run id; the run continues in '
       + 'the background, and its outcome appears in get_scheduled_task_runs.',
+    annotations: { title: '立即运行定时任务', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: { id: { type: 'string', description: 'Task id from list_scheduled_tasks.' } },
@@ -170,9 +180,11 @@ const tools: McpToolDefinition[] = [
   },
   {
     name: 'get_scheduled_task_runs',
+    title: '查看任务运行记录',
     description:
       'Show recent runs of a task: status (running/succeeded/failed/skipped/missed), error, session, and '
       + 'timestamps. Useful for checking whether a task has been succeeding.',
+    annotations: { title: '查看任务运行记录', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
       properties: {

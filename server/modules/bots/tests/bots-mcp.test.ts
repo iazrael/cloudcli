@@ -330,9 +330,20 @@ test('AC-1 & MCP contract: exposes 4 strict tools without botId/token params, is
             'bot_state_patch',
         ]);
 
-        // No tool input schema may expose botId, sessionId, sourceSessionId, or credentials.
+        // No tool input schema may expose botId, sessionId, sourceSessionId, or credentials,
+        // and every managed Bot MCP tool must publish human-readable title and annotations.
         const forbiddenParamPattern = /botid|sessionid|token|auth|bearer/i;
         for (const tool of tools) {
+            assert.equal(
+                typeof tool.title === 'string' && tool.title.trim().length > 0,
+                true,
+                `Tool ${tool.name} must expose a non-empty human-readable title`,
+            );
+            assert.equal(
+                typeof tool.annotations?.readOnlyHint,
+                'boolean',
+                `Tool ${tool.name} must declare annotations.readOnlyHint`,
+            );
             const schema = tool.inputSchema as {
                 properties?: Record<string, unknown>;
                 additionalProperties?: boolean;

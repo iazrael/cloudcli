@@ -1,8 +1,10 @@
 import React, { memo, useMemo, useCallback } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import { PluginToolRenderer, findToolRendererPlugin, useOptionalPlugins } from '@/modules/plugins';
 
 import type { DiffLine, Project,ToolStatus } from '@/shared/types';
+import { resolveMcpToolPresentation } from '@/modules/chat/tools/configs/managedMcpTools';
 import { extractToolResultText, formatToolDisplayName, getMcpExecHint, getToolConfig, shouldHideToolResult } from '@/modules/chat/tools/configs/toolConfigs';
 import { OneLineDisplay } from '@/modules/chat/tools/OneLineDisplay';
 import { BashCommandDisplay } from '@/modules/chat/tools/BashCommandDisplay';
@@ -87,6 +89,7 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
 }) => {
   // Ported from upstream #1862: a plugin whose manifest lists this tool in
   // `toolRenderers` draws one row covering both the call and its result.
+  const { t } = useTranslation();
   const plugins = useOptionalPlugins();
   const rendererPlugin = useMemo(
     () => (disablePluginRenderer ? null : findToolRendererPlugin(plugins, toolName)),
@@ -98,14 +101,22 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
   // renders must not change which hooks this component calls.
   const config = getToolConfig(toolName);
   const displayConfig: any = mode === 'input' ? config.input : config.result;
-  // Namespaced MCP ids are unreadable as-is; every renderer gets the friendly
-  // form while lookups keep using the provider's real tool name.
-  const displayName = formatToolDisplayName(toolName);
 
   const parsedData = useMemo(
     () => parseToolPayload(mode === 'input' ? toolInput : toolResult),
     [mode, toolInput, toolResult],
   );
+
+  const mcpPresentation = useMemo(
+    () => resolveMcpToolPresentation(toolName, mode === 'input' ? parsedData : undefined, t),
+    [toolName, mode, parsedData, t],
+  );
+
+  // Namespaced MCP ids are unreadable as-is; managed CloudCLI MCP tools resolve
+  // to localized human-readable titles while lookups keep using the real tool id.
+  const displayName = mcpPresentation.isManaged
+    ? mcpPresentation.title
+    : formatToolDisplayName(toolName, t);
 
   // The engine states the user's AskUserQuestion picks in the result's
   // acknowledgement prose; the structured answers only land when the transcript
@@ -258,9 +269,11 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
     const execHint = getMcpExecHint(toolName);
     // The question card's title and content both read the answers, which the
     // fold above derives from the live result.
-    let title = typeof displayConfig.title === 'function'
-      ? displayConfig.title(questionInput)
-      : displayConfig.title || 'Details';
+    let title = mode === 'input' && mcpPresentation.isManaged && mcpPresentation.inputSummary
+      ? mcpPresentation.inputSummary
+      : typeof displayConfig.title === 'function'
+        ? displayConfig.title(questionInput)
+        : displayConfig.title || 'Details';
 
     // An MCP script runner leads with the code it is about to execute — the
     // same mental model as a Bash row's `$ command` — instead of a list of
@@ -417,9 +430,12 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
       ? extractToolResultText(toolResult, toolName)
       : undefined;
 
-    const mcpIcon = toolName.startsWith('mcp__')
+    const mcpIcon = mcpPresentation.isMcp
       ? (
-        <span className="flex h-4 w-4 flex-shrink-0 items-center justify-center rounded bg-muted text-[9px] font-semibold text-muted-foreground">
+        <span
+          title={mcpPresentation.serverLabel ? `${mcpPresentation.serverLabel} (${toolName})` : toolName}
+          className="flex h-4 w-4 flex-shrink-0 items-center justify-center rounded bg-muted text-[9px] font-semibold text-muted-foreground"
+        >
           M
         </span>
       )

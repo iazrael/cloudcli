@@ -724,5 +724,172 @@
   "botContextBadge": {
     "interactive": "Bot context · {{name}}",
     "wakeup": "Bot wakeup · {{name}}"
+  },
+  "permissionCard": {
+    "title": "Permission required",
+    "toolLabel": "Tool:",
+    "allowRuleLabel": "Allow rule:",
+    "viewToolInput": "View tool input",
+    "rawToolId": "Tool ID:",
+    "deny": "Deny",
+    "allowOnce": "Allow once",
+    "allowAndRemember": "Allow & remember",
+    "allowSaved": "Allow (saved)"
+  },
+  "managedMcp": {
+    "servers": {
+      "bot": "Bot Memory",
+      "execution": "Orchestration",
+      "scheduledTasks": "Schedules",
+      "browser": "Browser"
+    },
+    "memoryCategories": {
+      "decision": "Decision",
+      "experience": "Experience",
+      "preference": "Preference",
+      "observation": "Observation"
+    },
+    "summaries": {
+      "readBotState": "Current profile & workbench",
+      "goalsCount": "{{count}} goals",
+      "blockersCount": "{{count}} blockers",
+      "recentMemories": "Recent memories",
+      "batchTasks": "{{count}} tasks in batch",
+      "formFieldsCount": "{{count}} fields"
+    },
+    "tools": {
+      "bot_state_get": {
+        "title": "Read Bot Workbench",
+        "description": "Read this Bot’s role profile, current workbench goals/blockers, and recent active memories."
+      },
+      "bot_state_patch": {
+        "title": "Update Bot Workbench",
+        "description": "Update this Bot’s active goals, blockers, or next wakeup note."
+      },
+      "bot_memory_recall": {
+        "title": "Search Bot Memory",
+        "description": "Search this Bot’s saved experiences, decisions, and preferences."
+      },
+      "bot_memory_retain": {
+        "title": "Save Bot Memory",
+        "description": "Save a durable experience, decision, observation, or preference to this Bot’s memory ledger."
+      },
+      "task_capabilities": {
+        "title": "Check Orchestration Capacity",
+        "description": "Inspect available engines, models, and worker concurrency slots."
+      },
+      "task_dispatch": {
+        "title": "Dispatch Worker Task",
+        "description": "Dispatch one or more isolated background worker tasks under the session permission limit."
+      },
+      "task_batch_seal": {
+        "title": "Seal Task Batch",
+        "description": "Seal a batch so all finished worker tasks report back together."
+      },
+      "task_continue": {
+        "title": "Continue Worker Task",
+        "description": "Send follow-up rework instructions to an existing worker session and worktree."
+      },
+      "task_get": {
+        "title": "Inspect Worker Task",
+        "description": "Check a worker task’s status, Git diff summary, and latest reply."
+      },
+      "task_list": {
+        "title": "List Worker Tasks",
+        "description": "List orchestrated worker tasks belonging to this session."
+      },
+      "task_cancel": {
+        "title": "Cancel Worker Task",
+        "description": "Cancel a running or queued worker task."
+      },
+      "task_merge": {
+        "title": "Merge Task Branch",
+        "description": "Merge a completed worker task’s worktree branch back into the target branch."
+      },
+      "task_cleanup": {
+        "title": "Clean Up Task Worktree",
+        "description": "Remove a finished worker task’s temporary worktree and optional branch."
+      },
+      "create_scheduled_task": {
+        "title": "Create Scheduled Task",
+        "description": "Create a recurring cron schedule or one-off scheduled prompt run."
+      },
+      "list_scheduled_tasks": {
+        "title": "List Scheduled Tasks",
+        "description": "List scheduled tasks, their next run time, and latest status."
+      },
+      "update_scheduled_task": {
+        "title": "Update Scheduled Task",
+        "description": "Modify a scheduled task’s prompt, timing, or enabled state."
+      },
+      "delete_scheduled_task": {
+        "title": "Delete Scheduled Task",
+        "description": "Permanently delete a scheduled task and its run history."
+      },
+      "run_scheduled_task_now": {
+        "title": "Run Scheduled Task Now",
+        "description": "Trigger a scheduled task immediately without altering its schedule."
+      },
+      "get_scheduled_task_runs": {
+        "title": "Inspect Task Runs",
+        "description": "Read recent execution records and outcomes for a scheduled task."
+      },
+      "browser_create_session": {
+        "title": "Start Browser Session",
+        "description": "Launch an agent-controlled browser session."
+      },
+      "browser_list_sessions": {
+        "title": "List Browser Sessions",
+        "description": "List active remote browser sessions."
+      },
+      "browser_snapshot": {
+        "title": "Capture Page Snapshot",
+        "description": "Capture page metadata, visible text, and screenshot of the current tab."
+      },
+      "browser_take_screenshot": {
+        "title": "Take Screenshot",
+        "description": "Capture a fresh screenshot of the current browser tab."
+      },
+      "browser_navigate": {
+        "title": "Open Web Page",
+        "description": "Navigate the controlled browser session to an HTTP or HTTPS URL."
+      },
+      "browser_click": {
+        "title": "Click Element",
+        "description": "Click a page element by text, CSS selector, or coordinates."
+      },
+      "browser_type": {
+        "title": "Type in Browser",
+        "description": "Type text into the focused field or matching CSS selector."
+      },
+      "browser_fill_form": {
+        "title": "Fill Web Form",
+        "description": "Fill multiple web form inputs by CSS selector."
+      },
+      "browser_press_key": {
+        "title": "Press Key",
+        "description": "Send a keyboard shortcut or key press to the browser."
+      },
+      "browser_select_option": {
+        "title": "Select Dropdown Option",
+        "description": "Select one or more option values in a page dropdown."
+      },
+      "browser_upload_file": {
+        "title": "Upload Local File",
+        "description": "Attach local host files to a web page file input."
+      },
+      "browser_wait_for": {
+        "title": "Wait for Page",
+        "description": "Wait for visible text, a URL match, or a short delay."
+      },
+      "browser_tabs": {
+        "title": "Manage Browser Tabs",
+        "description": "List, open, switch, or close tabs in the browser session."
+      },
+      "browser_close_session": {
+        "title": "Close Browser Session",
+        "description": "Close an agent-controlled browser session."
+      }
+    }
   }
 }

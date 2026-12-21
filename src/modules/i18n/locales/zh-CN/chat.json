@@ -743,5 +743,172 @@
   "botContextBadge": {
     "interactive": "Bot 角色上下文 · {{name}}",
     "wakeup": "Bot 自动唤醒 · {{name}}"
+  },
+  "permissionCard": {
+    "title": "需要确认操作",
+    "toolLabel": "工具：",
+    "allowRuleLabel": "放行规则：",
+    "viewToolInput": "查看参数详情",
+    "rawToolId": "底层工具 ID：",
+    "deny": "拒绝",
+    "allowOnce": "允许一次",
+    "allowAndRemember": "允许并记住",
+    "allowSaved": "允许（已保存）"
+  },
+  "managedMcp": {
+    "servers": {
+      "bot": "Bot 记忆",
+      "execution": "任务编排",
+      "scheduledTasks": "定时任务",
+      "browser": "遥控浏览器"
+    },
+    "memoryCategories": {
+      "decision": "决策",
+      "experience": "经验",
+      "preference": "偏好",
+      "observation": "观察"
+    },
+    "summaries": {
+      "readBotState": "读取当前角色与工作台",
+      "goalsCount": "{{count}} 条主线目标",
+      "blockersCount": "{{count}} 条阻塞项",
+      "recentMemories": "拉取最近记忆",
+      "batchTasks": "批量派发 {{count}} 个任务",
+      "formFieldsCount": "填写 {{count}} 个字段"
+    },
+    "tools": {
+      "bot_state_get": {
+        "title": "读取工作台与状态",
+        "description": "读取当前 Bot 的角色设定、工作台进展与近期有效记忆。"
+      },
+      "bot_state_patch": {
+        "title": "更新工作台状态",
+        "description": "更新当前 Bot 的主线目标、阻塞项或下次唤醒备忘。"
+      },
+      "bot_memory_recall": {
+        "title": "检索 Bot 记忆",
+        "description": "检索当前 Bot 保存的经验、决策与用户偏好。"
+      },
+      "bot_memory_retain": {
+        "title": "写入 Bot 记忆",
+        "description": "向当前 Bot 的长期记忆账本记录一条经验、决策、观察或偏好。"
+      },
+      "task_capabilities": {
+        "title": "查询编排能力",
+        "description": "查询当前可用的执行引擎、模型及 Worker 并发余量。"
+      },
+      "task_dispatch": {
+        "title": "派发编排任务",
+        "description": "按当前会话权限上限派发一个或多个独立后台 Worker 任务。"
+      },
+      "task_batch_seal": {
+        "title": "封存任务批次",
+        "description": "封存任务批次，待全部子任务结束后统一汇总回投。"
+      },
+      "task_continue": {
+        "title": "续跑返工任务",
+        "description": "在原有 Worker 会话和工作树上追加返工指令。"
+      },
+      "task_get": {
+        "title": "查询任务详情",
+        "description": "查看编排任务的执行状态、Git 改动摘要与最新回复。"
+      },
+      "task_list": {
+        "title": "列出编排任务",
+        "description": "列出当前会话名下的编排任务清单。"
+      },
+      "task_cancel": {
+        "title": "取消编排任务",
+        "description": "中止运行中或排队中的编排任务。"
+      },
+      "task_merge": {
+        "title": "合并任务分支",
+        "description": "将已完成任务的工作树分支受控合并回目标分支。"
+      },
+      "task_cleanup": {
+        "title": "清理任务工作树",
+        "description": "删除已完成任务的临时工作树及可选分支。"
+      },
+      "create_scheduled_task": {
+        "title": "创建定时任务",
+        "description": "创建周期性或一次性定时执行的对话任务。"
+      },
+      "list_scheduled_tasks": {
+        "title": "查看定时任务",
+        "description": "查看已配置的定时任务、下次执行时间与最近状态。"
+      },
+      "update_scheduled_task": {
+        "title": "更新定时任务",
+        "description": "修改定时任务的提示词、执行计划或启停状态。"
+      },
+      "delete_scheduled_task": {
+        "title": "删除定时任务",
+        "description": "永久删除指定定时任务及其历史运行记录。"
+      },
+      "run_scheduled_task_now": {
+        "title": "立即运行定时任务",
+        "description": "立即触发一次定时任务执行，不改变原有排期。"
+      },
+      "get_scheduled_task_runs": {
+        "title": "查看任务运行记录",
+        "description": "查看定时任务最近的运行状态、耗时与结果。"
+      },
+      "browser_create_session": {
+        "title": "创建浏览器会话",
+        "description": "启动一个由 AI 控制的远程浏览器会话。"
+      },
+      "browser_list_sessions": {
+        "title": "查看浏览器会话",
+        "description": "列出当前活跃的远程浏览器会话。"
+      },
+      "browser_snapshot": {
+        "title": "获取页面快照",
+        "description": "获取当前标签页的页面信息、可见文本与截图。"
+      },
+      "browser_take_screenshot": {
+        "title": "截取页面截图",
+        "description": "截取当前浏览器标签页的最新画面。"
+      },
+      "browser_navigate": {
+        "title": "打开网页",
+        "description": "在受控浏览器中访问指定的 HTTP/HTTPS 网址。"
+      },
+      "browser_click": {
+        "title": "点击页面元素",
+        "description": "按文字、CSS 选择器或坐标点击网页元素。"
+      },
+      "browser_type": {
+        "title": "输入文本",
+        "description": "向当前焦点或指定输入框键入文本内容。"
+      },
+      "browser_fill_form": {
+        "title": "填写表单",
+        "description": "按选择器批量填写网页表单中的多个字段。"
+      },
+      "browser_press_key": {
+        "title": "按下键盘按键",
+        "description": "向浏览器发送按键或快捷键（如 Enter、Ctrl+A）。"
+      },
+      "browser_select_option": {
+        "title": "选择下拉选项",
+        "description": "在网页下拉框中选中指定选项。"
+      },
+      "browser_upload_file": {
+        "title": "上传本地文件",
+        "description": "将宿主机上的本地文件附加到网页上传控件。"
+      },
+      "browser_wait_for": {
+        "title": "等待页面状态",
+        "description": "等待网页出现指定文本、跳转目标 URL 或短暂延时。"
+      },
+      "browser_tabs": {
+        "title": "管理浏览器标签页",
+        "description": "列出、新建、切换或关闭浏览器标签页。"
+      },
+      "browser_close_session": {
+        "title": "关闭浏览器会话",
+        "description": "关闭由 AI 控制的远程浏览器会话。"
+      }
+    }
   }
 }

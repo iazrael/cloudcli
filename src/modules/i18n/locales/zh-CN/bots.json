@@ -61,8 +61,8 @@
     "modelPlaceholder": "跟随引擎默认",
     "effortLabel": "默认推理深度（可选）",
     "effortPlaceholder": "跟随引擎默认",
-    "permissionLabel": "权限上限",
-    "permissionDefaultHint": "交互场景推荐：敏感操作按默认审批卡确认，并作为该 Bot 派发 Worker 的权限上限。无人值守定时任务无人审批时将超时自动拒绝，如需自动调用工具请按需切换为免审批。",
+    "permissionLabel": "默认与无人值守权限",
+    "permissionDefaultHint": "新对话默认采用此权限（交互时可在输入框随时切换）；定时任务与自动唤醒不会超过此权限，无人审批时将超时自动拒绝。",
     "elevationWarningTitle": "无人值守免审批安全提示",
     "elevationWarningBody": "开启无人值守免审批后，该 Bot 执行操作将跳过人工审批，且该授权会同步放开其派发编排 Worker 的权限上限。",
     "elevationConfirmLabel": "我已知晓风险，授权该 Bot 及其派发的 Worker 在免审批上限下运行",
@@ -82,7 +82,8 @@
   "sessionBar": {
     "archivedNotice": "当前 Bot 已归档：历史对话、工作台与记忆均为只读，恢复后可继续使用（停用的定时任务不会自动开启）。",
     "resumeNow": "恢复 Bot",
-    "resumeFailed": "恢复 Bot 失败。"
+    "resumeFailed": "恢复 Bot 失败。",
+    "permissionTooltip": "当前对话：{{current}} · 定时任务上限：{{unattended}}"
   },
   "drawer": {
     "title": "工作台与记忆",
