@@ -55,7 +55,7 @@ test('appends extras while keeping the configured servers when the bridge is abs
     stdioServer({ scope: 'project' }),
   ];
   const extras: ZCodeSessionExtraMcpServer[] = [
-    { type: 'stdio', name: 'cloudcli-bot', command: 'node', args: ['bot.js'], cwd: '/w', env: { TOKEN: 't' } },
+    { type: 'stdio', name: 'cloudcli-bot', command: 'node', args: ['bot.js'], cwd: '/w', env: { TOKEN: 't' }, alwaysLoad: true },
     { type: 'http', name: 'search', url: 'https://search.invalid/mcp' },
   ];
 
@@ -82,27 +82,29 @@ test('appends extras while keeping the configured servers when the bridge is abs
     env: [{ name: 'FOO', value: 'bar' }],
   });
 
-  // The stdio extra carries no type field, required args/env arrays, and the
-  // session isolation default.
+  // The stdio extra carries no type field, `scope: 'user'` (so ZCode does not
+  // quarantine host-injected servers as untrusted workspace MCPs), required
+  // args/env arrays, the session isolation default, and optional alwaysLoad.
   const bot = payload.find((entry) => entry.name === 'cloudcli-bot');
   assert.ok(bot, 'the stdio extra must be appended');
   assert.equal('type' in bot, false, 'stdio entries must not carry a type field');
   assert.deepEqual(bot, {
     name: 'cloudcli-bot',
-    scope: 'workspace',
+    scope: 'user',
     command: 'node',
     args: ['bot.js'],
     cwd: '/w',
     env: [{ name: 'TOKEN', value: 't' }],
     isolation: 'session',
+    alwaysLoad: true,
   });
 
-  // The http extra keeps type: 'http' and defaults an omitted headers record
-  // to the required (empty) array.
+  // The http extra keeps type: 'http', scope: 'user', and defaults an omitted
+  // headers record to the required (empty) array.
   const search = payload.find((entry) => entry.name === 'search');
   assert.deepEqual(search, {
     name: 'search',
-    scope: 'workspace',
+    scope: 'user',
     type: 'http',
     url: 'https://search.invalid/mcp',
     headers: [],
@@ -134,7 +136,7 @@ test('keeps the bridge and the extras together and lets same-name extras overrid
   const shared = payload.find((entry) => entry.name === 'shared');
   assert.deepEqual(shared, {
     name: 'shared',
-    scope: 'workspace',
+    scope: 'user',
     command: 'new-cmd',
     args: ['b'],
     env: [],

@@ -229,7 +229,7 @@ export const botsDb = {
           `SELECT DISTINCT r.job_id
            FROM scheduled_job_runs r
            JOIN scheduled_jobs j ON j.id = r.job_id
-           WHERE j.bot_id = ? AND r.status = 'running'`,
+           WHERE j.bot_id = ? AND r.status = 'running' AND r.launched_at IS NULL`,
         )
         .all(botId) as Array<{ job_id: string }>;
 
@@ -238,6 +238,7 @@ export const botsDb = {
           `UPDATE scheduled_job_runs
            SET status = 'skipped', error = ?, finished_at = ?
            WHERE status = 'running'
+             AND launched_at IS NULL
              AND job_id IN (SELECT id FROM scheduled_jobs WHERE bot_id = ?)`,
         ).run(cancelReason, nowIso, botId);
 
@@ -294,7 +295,7 @@ export const botsDb = {
           `SELECT DISTINCT r.job_id
            FROM scheduled_job_runs r
            JOIN scheduled_jobs j ON j.id = r.job_id
-           WHERE j.bot_id IN (${placeholders}) AND r.status = 'running'`,
+           WHERE j.bot_id IN (${placeholders}) AND r.status = 'running' AND r.launched_at IS NULL`,
         )
         .all(...botIds) as Array<{ job_id: string }>;
 
@@ -303,6 +304,7 @@ export const botsDb = {
           `UPDATE scheduled_job_runs
            SET status = 'skipped', error = ?, finished_at = ?
            WHERE status = 'running'
+             AND launched_at IS NULL
              AND job_id IN (SELECT id FROM scheduled_jobs WHERE bot_id IN (${placeholders}))`,
         ).run('Project was archived before the scheduled run started.', nowIso, ...botIds);
 

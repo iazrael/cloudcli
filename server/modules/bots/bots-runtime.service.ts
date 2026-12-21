@@ -256,6 +256,19 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             let command = input.command;
             if (input.source === 'scheduled' || input.source === 'callback') {
                 command = await buildDetachedWakeupPrompt(bot, input.command, memoryManager);
+                // Re-verify Bot/project status after async wakeup memory assembly so a
+                // pause/archive during recall aborts cleanly before engine takeover.
+                const postWakeupVerification = verifyBotActiveForRun(input.botId);
+                if (!postWakeupVerification.allowed) {
+                    authService.revokeSessionToken(input.sessionId);
+                    ownedLease?.release();
+                    return {
+                        allowed: false,
+                        busy: false,
+                        code: 'BOT_INACTIVE',
+                        error: postWakeupVerification.reason,
+                    };
+                }
             } else if (
                 !input.providerSessionId
                 && ENVELOPE_INTERACTIVE_PROVIDERS.has(input.provider)

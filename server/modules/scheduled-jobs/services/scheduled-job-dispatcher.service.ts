@@ -103,6 +103,26 @@ function buildRunSessionName(job: ScheduledJobRow, startedAt: Date): string {
  *   `running` status plus active Bot/project status so legitimate active-Bot
  *   one-off jobs are never falsely skipped.
  */
+function verifyBotAuthorizedForJob(
+  job: ScheduledJobRow,
+): { allowed: true } | { allowed: false; reason: string } {
+  if (!job.bot_id) {
+    return { allowed: true };
+  }
+  if (scheduledJobBotHook) {
+    return scheduledJobBotHook.verifyBotRunAllowed(job.bot_id);
+  }
+  const bot = botsDb.getById(job.bot_id);
+  if (!bot || bot.status !== 'active') {
+    return { allowed: false, reason: 'Target Bot is inactive or missing.' };
+  }
+  const project = projectsDb.getProjectPath(bot.project_path);
+  if (!project || project.isArchived) {
+    return { allowed: false, reason: 'Project for target Bot is archived or missing.' };
+  }
+  return { allowed: true };
+}
+
 function verifyScheduledRunAuthorized(
   job: ScheduledJobRow,
   runId: string,
@@ -144,34 +164,13 @@ function verifyScheduledRunAuthorized(
     };
   }
 
-  if (latestJob.bot_id) {
-    if (scheduledJobBotHook) {
-      const botCheck = scheduledJobBotHook.verifyBotRunAllowed(latestJob.bot_id);
-      if (!botCheck.allowed) {
-        return {
-          allowed: false,
-          alreadySettled: false,
-          reason: botCheck.reason,
-        };
-      }
-    } else {
-      const bot = botsDb.getById(latestJob.bot_id);
-      if (!bot || bot.status !== 'active') {
-        return {
-          allowed: false,
-          alreadySettled: false,
-          reason: 'Target Bot is inactive or missing.',
-        };
-      }
-      const project = projectsDb.getProjectPath(bot.project_path);
-      if (!project || project.isArchived) {
-        return {
-          allowed: false,
-          alreadySettled: false,
-          reason: 'Project for target Bot is archived or missing.',
-        };
-      }
-    }
+  const botAuth = verifyBotAuthorizedForJob(latestJob);
+  if (!botAuth.allowed) {
+    return {
+      allowed: false,
+      alreadySettled: false,
+      reason: botAuth.reason,
+    };
   }
 
   return { allowed: true, latestJob };
@@ -569,8 +568,7 @@ export async function executeScheduledJobRun(
     const initialAuth = verifyScheduledRunAuthorized(job, runId);
     if (!initialAuth.allowed) {
       if (!initialAuth.alreadySettled) {
-        scheduledJobsDb.finishRun(runId, 'skipped', initialAuth.reason);
-        scheduledJobsDb.recordJobOutcome(job.id, 'skipped');
+        scheduledJobsDb.finishRunIfRunning(runId, job.id, 'skipped', initialAuth.reason);
       }
       return;
     }
@@ -579,8 +577,12 @@ export async function executeScheduledJobRun(
     if (currentJob.bot_id && scheduledJobBotHook) {
       botLease = scheduledJobBotHook.tryAcquireBotRun(currentJob.bot_id, currentJob.session_id ?? '');
       if (!botLease) {
-        scheduledJobsDb.finishRun(runId, 'skipped', 'Another run is already in progress for this bot.');
-        scheduledJobsDb.recordJobOutcome(job.id, 'skipped');
+        scheduledJobsDb.finishRunIfRunning(
+          runId,
+          job.id,
+          'skipped',
+          'Another run is already in progress for this bot.',
+        );
         return;
       }
 
@@ -588,8 +590,7 @@ export async function executeScheduledJobRun(
       const lockedAuth = verifyScheduledRunAuthorized(currentJob, runId);
       if (!lockedAuth.allowed) {
         if (!lockedAuth.alreadySettled) {
-          scheduledJobsDb.finishRun(runId, 'skipped', lockedAuth.reason);
-          scheduledJobsDb.recordJobOutcome(job.id, 'skipped');
+          scheduledJobsDb.finishRunIfRunning(runId, job.id, 'skipped', lockedAuth.reason);
         }
         return;
       }
@@ -605,8 +606,12 @@ export async function executeScheduledJobRun(
     }
 
     if (runJob.session_mode === 'reuse' && chatRunRegistry.isProcessing(sessionId)) {
-      scheduledJobsDb.finishRun(runId, 'skipped', 'A run was already in progress for this session.');
-      scheduledJobsDb.recordJobOutcome(job.id, 'skipped');
+      scheduledJobsDb.finishRunIfRunning(
+        runId,
+        job.id,
+        'skipped',
+        'A run was already in progress for this session.',
+      );
       return;
     }
 
@@ -615,12 +620,11 @@ export async function executeScheduledJobRun(
     // engine's default.
     await ensureRunSessionModel(runJob, sessionId);
 
-    // Pre-check #3 (AC-3): right before handing control to the provider runtime.
+    // Pre-check #3 (AC-3): before handing off to `runDetachedChatTurn`.
     const preLaunchAuth = verifyScheduledRunAuthorized(runJob, runId);
     if (!preLaunchAuth.allowed) {
       if (!preLaunchAuth.alreadySettled) {
-        scheduledJobsDb.finishRun(runId, 'skipped', preLaunchAuth.reason);
-        scheduledJobsDb.recordJobOutcome(job.id, 'skipped');
+        scheduledJobsDb.finishRunIfRunning(runId, job.id, 'skipped', preLaunchAuth.reason);
       }
       return;
     }
@@ -633,18 +637,23 @@ export async function executeScheduledJobRun(
         options: readOptions(runJob.options),
         ...(runJob.bot_id ? { botRunSource: 'scheduled' as const } : {}),
         ...(botLease ? { botRunToken: botLease.runToken } : {}),
+        // Atomically consume the revocable launch permit right before engine takeover
+        // (after async wakeup memory loading and any other pre-run awaits complete).
+        onBeforeEngineLaunch: () => scheduledJobsDb.consumeLaunchPermit(
+          runId,
+          (latestJob) => verifyBotAuthorizedForJob(latestJob),
+        ),
       },
       { runtime },
     );
 
     if (!result.started) {
       // The pre-check above already ruled out a busy session, so a failure to
-      // start now is either the race it cannot cover or a session/provider
-      // that is gone.
+      // start now is either a revoked launch permit, a race, or a session/provider
+      // that is gone. `finishRunIfRunning` preserves any pre-launch `skipped` state.
       const sessionGone = !sessionsDb.getSessionById(sessionId);
       const status = sessionGone ? 'failed' : 'skipped';
-      scheduledJobsDb.finishRun(runId, status, result.error ?? 'The run did not start.');
-      scheduledJobsDb.recordJobOutcome(job.id, status);
+      scheduledJobsDb.finishRunIfRunning(runId, job.id, status, result.error ?? 'The run did not start.');
       return;
     }
 
@@ -660,12 +669,10 @@ export async function executeScheduledJobRun(
         : result.terminalStatus === 'interrupted'
           ? 'The turn was interrupted.'
           : null);
-    scheduledJobsDb.finishRun(runId, status, detail);
-    scheduledJobsDb.recordJobOutcome(job.id, status);
+    scheduledJobsDb.finishRunIfRunning(runId, job.id, status, detail);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    scheduledJobsDb.finishRun(runId, 'failed', message);
-    scheduledJobsDb.recordJobOutcome(job.id, 'failed');
+    scheduledJobsDb.finishRunIfRunning(runId, job.id, 'failed', message);
   } finally {
     botLease?.release();
     scheduledJobsDb.pruneRuns(job.id, SCHEDULED_JOB_RUN_HISTORY_LIMIT);

@@ -150,24 +150,30 @@ export const buildZCodeSessionMcpPayload = (
   // Extra servers merge by name AFTER the configured list: a name the user's
   // config already defines is replaced by the session-dynamic definition, so
   // the caller's entry always wins over possibly stale user config.
+  //
+  // Server-injected dynamic servers use `scope: 'user'` (never `'workspace'`):
+  // ZCode flags `scope: 'workspace'` entries as untrusted project MCP servers
+  // and refuses to connect without an interactive trust prompt.
   for (const extra of extraServers) {
     const entry: AnyRecord = extra.type === 'stdio'
       ? {
           name: extra.name,
-          scope: 'workspace',
+          scope: 'user',
           command: extra.command,
           args: extra.args,
           ...(extra.cwd ? { cwd: extra.cwd } : {}),
           env: Object.entries(extra.env ?? {}).map(([name, value]) => ({ name, value })),
           isolation: extra.isolation ?? 'session',
+          ...(typeof extra.alwaysLoad === 'boolean' ? { alwaysLoad: extra.alwaysLoad } : {}),
         }
       : {
           name: extra.name,
-          scope: 'workspace',
+          scope: 'user',
           type: 'http',
           url: extra.url,
           headers: Object.entries(extra.headers ?? {}).map(([name, value]) => ({ name, value })),
           isolation: extra.isolation ?? 'session',
+          ...(typeof extra.alwaysLoad === 'boolean' ? { alwaysLoad: extra.alwaysLoad } : {}),
         };
     const overriddenIndex = merged.findIndex((item) => item.name === extra.name);
     if (overriddenIndex >= 0) {

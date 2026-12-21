@@ -2623,6 +2623,7 @@ export type SessionDynamicMcpServer =
       cwd?: string;
       env?: Record<string, string>;
       isolation?: string;
+      alwaysLoad?: boolean;
     }
   | {
       type: 'http';
@@ -2630,6 +2631,7 @@ export type SessionDynamicMcpServer =
       url: string;
       headers?: Record<string, string>;
       isolation?: string;
+      alwaysLoad?: boolean;
     };
 
 /** Entry channel driving one Bot turn, tracked by `botRunRegistry`. */

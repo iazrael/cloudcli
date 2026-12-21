@@ -1,9 +1,22 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
-import { projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { getConnection, projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { sessionsService } from '@/modules/providers/index.js';
 import { AppError } from '@/shared/utils.js';
+
+/**
+ * Callbacks returned by `onProjectForceDeleting`:
+ * - A plain function runs after the project delete commits.
+ * - An object splits transactional DB work (`inTransaction`, committed atomically
+ *   with deleting sessions and the project row) from post-commit disk cleanup (`afterCommit`).
+ */
+export type ProjectForceDeleteCallbacks =
+  | (() => void | Promise<void>)
+  | {
+      inTransaction?: () => void;
+      afterCommit?: () => void | Promise<void>;
+    };
 
 /**
  * Lifecycle hooks invoked when a project is soft-archived or force-deleted.
@@ -17,12 +30,13 @@ export type ProjectDeleteLifecycleHook = {
   onProjectArchived?: (projectPath: string) => void | Promise<void>;
   /**
    * Called before `projectsDb.deleteProjectById` removes the project row
-   * (`force = true`). May return an async cleanup callback that runs right
-   * after the database delete commits (e.g. removing disk ledgers).
+   * (`force = true`). May return an `afterCommit` callback or `{ inTransaction, afterCommit }`
+   * so durable cleanup manifests commit atomically with the project deletion and roll
+   * back if the project delete fails.
    */
   onProjectForceDeleting?: (
     projectPath: string,
-  ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>;
+  ) => void | ProjectForceDeleteCallbacks | Promise<void | ProjectForceDeleteCallbacks>;
 };
 
 let projectDeleteLifecycleHook: ProjectDeleteLifecycleHook | null = null;
@@ -114,13 +128,25 @@ export async function deleteOrArchiveProject(projectId: string, force: boolean):
     return;
   }
 
-  const afterForceDelete = await projectDeleteLifecycleHook?.onProjectForceDeleting?.(row.project_path);
+  const forceDeleteHookResult = await projectDeleteLifecycleHook?.onProjectForceDeleting?.(row.project_path);
+  const inTransaction = typeof forceDeleteHookResult === 'object' && forceDeleteHookResult !== null
+    ? forceDeleteHookResult.inTransaction
+    : undefined;
+  const afterCommit = typeof forceDeleteHookResult === 'function'
+    ? forceDeleteHookResult
+    : forceDeleteHookResult?.afterCommit;
+
   await deleteSessionJsonlFilesForProjectPath(row.project_path);
   await sessionsService.deleteProviderProjectStorage(row.project_path);
-  sessionsDb.deleteSessionsByProjectPath(row.project_path);
-  projectsDb.deleteProjectById(projectId);
-  if (typeof afterForceDelete === 'function') {
-    await afterForceDelete();
+
+  getConnection().transaction(() => {
+    inTransaction?.();
+    sessionsDb.deleteSessionsByProjectPath(row.project_path);
+    projectsDb.deleteProjectById(projectId);
+  })();
+
+  if (typeof afterCommit === 'function') {
+    await afterCommit();
   }
 }
 

@@ -198,6 +198,7 @@ const CLIENT_RESERVED_RUNTIME_OPTIONS = new Set([
   'sessionMcpServers',
   'botRunSource',
   'botRunToken',
+  'onBeforeEngineLaunch',
 ]);
 
 
@@ -771,6 +772,7 @@ async function dispatchRun(
   const onInputAccepted = extraRuntimeOptions.onInputAccepted;
   let inputAccepted = typeof onInputAccepted !== 'function';
   let deferred = false;
+  let launchRevoked = false;
   let failure: string | null = null;
   let runtimeOutcome: unknown;
   let taskRunToken: string | null = null;
@@ -851,6 +853,7 @@ async function dispatchRun(
     };
     delete runtimeOptions.botRunSource;
     delete runtimeOptions.botRunToken;
+    delete runtimeOptions.onBeforeEngineLaunch;
 
     if (typeof onInputAccepted === 'function') {
       runtimeOptions.onInputAccepted = () => {
@@ -932,6 +935,19 @@ async function dispatchRun(
       }
     }
 
+    // Synchronous last-chance launch permit check right before engine takeover
+    // (zero awaits between this check and `dependencies.runtime.run`).
+    if (typeof extraRuntimeOptions.onBeforeEngineLaunch === 'function') {
+      const launchCheck = (
+        extraRuntimeOptions.onBeforeEngineLaunch as () => { allowed: true } | { allowed: false; reason?: string }
+      )();
+      if (!launchCheck.allowed) {
+        launchRevoked = true;
+        const reason = launchCheck.reason ?? 'The run was revoked before engine launch.';
+        return { started: false, error: reason };
+      }
+    }
+
     runtimeOutcome = await dependencies.runtime.run(provider, command, runtimeOptions, run.writer);
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
@@ -970,7 +986,10 @@ async function dispatchRun(
     // "processing" forever on every connected client. Scoped to THIS run —
     // a queued message can start the session's next run before this promise
     // settles, and the session-keyed completeRun would kill that new run.
-    chatRunRegistry.completeRunIfCurrent(run, deferred ? { exitCode: 0, reason: 'engine_completed' } : { exitCode: 1, reason: 'dispatch_failed' });
+    chatRunRegistry.completeRunIfCurrent(
+      run,
+      deferred || launchRevoked ? { exitCode: 0, reason: 'engine_completed' } : { exitCode: 1, reason: 'dispatch_failed' },
+    );
     sessionsDb.touchSession(sessionId);
     if (executionLease) {
       const leaseToSettle = executionLease;
@@ -1398,6 +1417,8 @@ export async function runDetachedChatTurn(
     botRunSource?: BotRunSource;
     /** Pre-acquired per-Bot single-flight token when the caller (e.g. scheduled dispatcher) owns the lease. */
     botRunToken?: string;
+    /** Synchronous last-chance permit check executed immediately before `runtime.run`. */
+    onBeforeEngineLaunch?: () => { allowed: true } | { allowed: false; reason?: string };
     taskContinuation?: AnyRecord;
     onEngineTurnStarted?: (engineTurnId: string) => boolean;
     taskContinuationTarget?: {
@@ -1480,6 +1501,7 @@ export async function runDetachedChatTurn(
       ...(input.suppressNotifications === true ? { suppressNotifications: true } : {}),
       ...(input.botRunSource ? { botRunSource: input.botRunSource } : {}),
       ...(input.botRunToken ? { botRunToken: input.botRunToken } : {}),
+      ...(input.onBeforeEngineLaunch ? { onBeforeEngineLaunch: input.onBeforeEngineLaunch } : {}),
     },
     !waitForInputAcceptance && input.onRunStarted ? () => input.onRunStarted?.() : undefined,
   );

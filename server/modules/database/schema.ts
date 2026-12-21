@@ -190,6 +190,8 @@ CREATE TABLE IF NOT EXISTS scheduled_job_runs (
     status TEXT NOT NULL,
     error TEXT,
     started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    -- NULL while claimed/preparing; stamped atomically when the provider engine takes over.
+    launched_at DATETIME,
     finished_at DATETIME,
     FOREIGN KEY (job_id) REFERENCES scheduled_jobs(id) ON DELETE CASCADE
 );

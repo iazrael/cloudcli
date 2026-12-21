@@ -933,3 +933,184 @@ test('edge cases: manual run on disabled job, archived reuse session recovery, a
         botsRuntime.shutdown();
     });
 });
+
+test('AC-3 async barrier: pausing Bot during wakeup memory recall invokes engine 0 times and preserves skipped status', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+        const baseMemory = createBotMemoryManager({ baseDir: botsDir });
+        const recallEntered = createDeferred();
+        const releaseRecall = createDeferred();
+        let blockedOnce = false;
+        const gatedMemory = {
+            ...baseMemory,
+            async recall(input: Parameters<typeof baseMemory.recall>[0]) {
+                if (!blockedOnce) {
+                    blockedOnce = true;
+                    recallEntered.resolve();
+                    await releaseRecall.promise;
+                }
+                return baseMemory.recall(input);
+            },
+        };
+
+        const botsRuntime = wireBotsRuntime(botsDir, { memoryManager: gatedMemory });
+        const bot = botsService.createBot({
+            projectPath,
+            slug: 'barrier-pause-bot',
+            name: '异步屏障暂停 Bot',
+        });
+
+        const now = new Date();
+        const dueAt = new Date(now.getTime() - 10_000);
+        const job = scheduledJobsDb.create({
+            userId,
+            name: 'Barrier pause recurring job',
+            provider: 'zcode',
+            projectPath,
+            sessionId: null,
+            sessionMode: 'new',
+            rotateAfterDays: null,
+            prompt: '执行异步屏障测试（暂停 Bot）',
+            options: {},
+            cronExpression: '* * * * *',
+            timezone: 'Asia/Shanghai',
+            runAt: null,
+            nextRunAt: dueAt,
+            botId: bot.botId,
+        });
+
+        const claimed = scheduledJobsService.claimDue(now);
+        assert.equal(claimed.length, 1);
+        const { runId } = claimed[0];
+
+        const runs: RecordedRun[] = [];
+        const fakeRuntime = createFakeRuntime(runs);
+        const executionPromise = executeScheduledJobRun(claimed[0].job, runId, fakeRuntime, now);
+
+        // Wait until dispatcher has passed pre-checks and is awaiting wakeup memory recall.
+        await recallEntered.promise;
+        assert.equal(scheduledJobsDb.getRunById(runId)?.launched_at, null);
+
+        // Pause the Bot while recall is in flight.
+        await botsService.pauseBot(bot.botId);
+        assert.equal(scheduledJobsDb.getRunById(runId)?.status, 'skipped');
+        assert.equal(scheduledJobsDb.getById(userId, job.id)?.last_status, 'skipped');
+        assert.equal(runs.length, 0);
+
+        // Unblock recall and wait for executeScheduledJobRun to settle.
+        releaseRecall.resolve();
+        await executionPromise;
+
+        assert.equal(runs.length, 0, 'engine must never be invoked after Bot pause during memory recall');
+        const settledRun = scheduledJobsDb.getRunById(runId);
+        assert.equal(settledRun?.status, 'skipped');
+        assert.equal(settledRun?.launched_at, null);
+        assert.equal(scheduledJobsDb.getById(userId, job.id)?.last_status, 'skipped');
+
+        botsRuntime.shutdown();
+    });
+});
+
+test('AC-3 async barrier: manually disabling scheduled job during wakeup memory recall invokes engine 0 times and preserves skipped status (while already-launched runs finish normally)', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+        const baseMemory = createBotMemoryManager({ baseDir: botsDir });
+        const recallEntered = createDeferred();
+        const releaseRecall = createDeferred();
+        let gateRecall = true;
+        const gatedMemory = {
+            ...baseMemory,
+            async recall(input: Parameters<typeof baseMemory.recall>[0]) {
+                if (gateRecall) {
+                    gateRecall = false;
+                    recallEntered.resolve();
+                    await releaseRecall.promise;
+                }
+                return baseMemory.recall(input);
+            },
+        };
+
+        const botsRuntime = wireBotsRuntime(botsDir, { memoryManager: gatedMemory });
+        const bot = botsService.createBot({
+            projectPath,
+            slug: 'barrier-disable-bot',
+            name: '异步屏障停用任务 Bot',
+        });
+
+        const now = new Date();
+        const dueAt = new Date(now.getTime() - 10_000);
+        const job = scheduledJobsDb.create({
+            userId,
+            name: 'Barrier disable recurring job',
+            provider: 'zcode',
+            projectPath,
+            sessionId: null,
+            sessionMode: 'new',
+            rotateAfterDays: null,
+            prompt: '执行异步屏障测试（停用定时任务）',
+            options: {},
+            cronExpression: '* * * * *',
+            timezone: 'Asia/Shanghai',
+            runAt: null,
+            nextRunAt: dueAt,
+            botId: bot.botId,
+        });
+
+        const claimed = scheduledJobsService.claimDue(now);
+        assert.equal(claimed.length, 1);
+        const { runId } = claimed[0];
+
+        const runs: RecordedRun[] = [];
+        const fakeRuntime = createFakeRuntime(runs);
+        const executionPromise = executeScheduledJobRun(claimed[0].job, runId, fakeRuntime, now);
+
+        // Wait until wakeup memory recall is in flight (Bot stays active).
+        await recallEntered.promise;
+        assert.equal(scheduledJobsDb.getRunById(runId)?.launched_at, null);
+
+        // Manually disable the scheduled job while recall is in flight.
+        scheduledJobsService.update(userId, job.id, { enabled: false });
+        assert.equal(scheduledJobsDb.getRunById(runId)?.status, 'skipped');
+        assert.equal(scheduledJobsDb.getById(userId, job.id)?.last_status, 'skipped');
+        assert.equal(runs.length, 0);
+
+        // Unblock recall: engine launch permit must reject and preserve `skipped`.
+        releaseRecall.resolve();
+        await executionPromise;
+
+        assert.equal(runs.length, 0, 'engine must never be invoked after job disable during memory recall');
+        const settledRun = scheduledJobsDb.getRunById(runId);
+        assert.equal(settledRun?.status, 'skipped');
+        assert.equal(settledRun?.launched_at, null);
+        assert.equal(scheduledJobsDb.getById(userId, job.id)?.last_status, 'skipped');
+
+        // Verify distinction between claimed vs launched: once the engine takes over (`launched_at` set),
+        // disabling the job mid-turn does not retroactively overwrite the active run as `skipped`.
+        scheduledJobsService.update(userId, job.id, { enabled: true });
+        const engineEntered = createDeferred();
+        const releaseEngine = createDeferred();
+        const launchedRuntime = createFakeRuntime(runs, {
+            onRun: async () => {
+                engineEntered.resolve();
+                await releaseEngine.promise;
+                return { terminalStatus: 'completed' };
+            },
+        });
+        const manual = scheduledJobsService.requestManualRun(userId, job.id);
+        const launchedPromise = executeScheduledJobRun(manual.job, manual.runId, launchedRuntime, new Date());
+
+        await engineEntered.promise;
+        const inFlightRun = scheduledJobsDb.getRunById(manual.runId);
+        assert.equal(inFlightRun?.status, 'running');
+        assert.ok(inFlightRun?.launched_at, 'launched_at must be stamped once engine takes over');
+
+        scheduledJobsService.update(userId, job.id, { enabled: false });
+        assert.equal(scheduledJobsDb.getRunById(manual.runId)?.status, 'running');
+
+        releaseEngine.resolve();
+        await launchedPromise;
+        assert.equal(runs.length, 1);
+        assert.equal(scheduledJobsDb.getRunById(manual.runId)?.status, 'succeeded');
+        assert.equal(scheduledJobsDb.getById(userId, job.id)?.last_status, 'succeeded');
+
+        botsRuntime.shutdown();
+    });
+});

@@ -540,6 +540,12 @@ export const botsService = {
     const failed: Array<{ botId: string; error: string }> = [];
 
     for (const entry of pending) {
+      // Never purge disk memory for a Bot whose identity row still exists in SQLite
+      // (e.g. a previous project force-delete failed before the project row was deleted).
+      if (botsDb.getById(entry.bot_id)) {
+        botsDb.markStorageCleanupCompleted(entry.bot_id);
+        continue;
+      }
       try {
         await memoryManager.purgeBotMemory(entry.bot_id);
         botsDb.markStorageCleanupCompleted(entry.bot_id);
@@ -578,36 +584,51 @@ export const botsService = {
         }
       },
 
-      async onProjectForceDeleting(projectPath: string): Promise<() => Promise<void>> {
-        const { botIds, deletedJobCount } = botsDb.prepareProjectForceDelete(projectPath);
-        if (deletedJobCount > 0) {
-          broadcastScheduledJobsChanged();
+      async onProjectForceDeleting(projectPath: string) {
+        const preDeleteBots = botsDb.listByProjectPath(projectPath, { includeArchived: true });
+        for (const bot of preDeleteBots) {
+          await botDeactivationHook?.(bot.bot_id, 'project_force_deleted');
         }
-        for (const botId of botIds) {
-          await botDeactivationHook?.(botId, 'project_force_deleted');
+        // Close index handles before DB delete so file descriptors do not block disk purge.
+        for (const bot of preDeleteBots) {
+          memoryManager.close(bot.bot_id);
         }
-        // Close index handles before DB delete and drain disk directories only
-        // after `projectsDb.deleteProjectById` commits the cascade.
-        for (const botId of botIds) {
-          memoryManager.close(botId);
-        }
-        return async () => {
-          if (botIds.length === 0) {
-            return;
-          }
-          const result = await botsService.drainPendingStorageCleanups(memoryManager, { botIds });
-          if (result.failed.length > 0) {
-            const summary = result.failed
-              .map((item) => `${item.botId}: ${item.error}`)
-              .join('; ');
-            throw new AppError(
-              `Failed to purge Bot storage directories (queued for retry): ${summary}`,
-              {
-                code: 'BOT_STORAGE_CLEANUP_PENDING',
-                statusCode: 500,
-              },
-            );
-          }
+
+        let committedBotIds: string[] = [];
+        let committedDeletedJobCount = 0;
+
+        return {
+          inTransaction() {
+            const prepared = botsDb.prepareProjectForceDelete(projectPath);
+            committedBotIds = prepared.botIds;
+            committedDeletedJobCount = prepared.deletedJobCount;
+          },
+          async afterCommit() {
+            if (committedDeletedJobCount > 0) {
+              broadcastScheduledJobsChanged();
+            }
+            if (committedBotIds.length === 0) {
+              return;
+            }
+            for (const botId of committedBotIds) {
+              memoryManager.close(botId);
+            }
+            const result = await botsService.drainPendingStorageCleanups(memoryManager, {
+              botIds: committedBotIds,
+            });
+            if (result.failed.length > 0) {
+              const summary = result.failed
+                .map((item) => `${item.botId}: ${item.error}`)
+                .join('; ');
+              throw new AppError(
+                `Failed to purge Bot storage directories (queued for retry): ${summary}`,
+                {
+                  code: 'BOT_STORAGE_CLEANUP_PENDING',
+                  statusCode: 500,
+                },
+              );
+            }
+          },
         };
       },
     };

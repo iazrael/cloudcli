@@ -82,6 +82,7 @@ export function buildBotSessionMcpServer(input: {
       CLOUDCLI_BOT_API_URL: (input.apiUrl || getDefaultBotMcpApiUrl()).replace(/\/$/, ''),
     },
     isolation: 'session',
+    alwaysLoad: true,
   };
 }
 

@@ -586,6 +586,15 @@ const addScheduledJobBotIdColumn = (db: Database): void => {
   addColumnToTableIfNotExists(db, 'scheduled_jobs', columnNames, 'bot_id', 'TEXT DEFAULT NULL');
 };
 
+/**
+ * Adds the `launched_at` column distinguishing claimed-but-unstarted runs (`NULL`)
+ * from runs already handed off to a provider engine (non-NULL).
+ */
+const addScheduledJobRunLaunchedAtColumn = (db: Database): void => {
+  const columnNames = getTableInfo(db, 'scheduled_job_runs').map((column) => column.name);
+  addColumnToTableIfNotExists(db, 'scheduled_job_runs', columnNames, 'launched_at', 'DATETIME');
+};
+
 const ensureProjectsForSessionPaths = (db: Database): void => {
   if (!tableExists(db, 'sessions')) {
     return;
@@ -698,6 +707,7 @@ export const runMigrations = (db: Database) => {
     db.exec(SCHEDULED_MESSAGES_TABLE_SCHEMA_SQL);
     db.exec(SCHEDULED_JOBS_TABLE_SCHEMA_SQL);
     db.exec(SCHEDULED_JOB_RUNS_TABLE_SCHEMA_SQL);
+    addScheduledJobRunLaunchedAtColumn(db);
     addScheduledJobRunAtColumn(db);
     addScheduledJobRotateAfterDaysColumn(db);
     addScheduledJobBotIdColumn(db);

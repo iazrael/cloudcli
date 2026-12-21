@@ -12,6 +12,7 @@ import {
 } from '@/modules/bots/index.js';
 import {
   closeConnection,
+  getConnection,
   initializeDatabase,
   projectsDb,
   scheduledJobsDb,
@@ -394,5 +395,93 @@ test('project force-delete persists cleanup manifest on disk I/O failure and res
     assert.deepEqual(secondDrain, { cleanedBotIds: [], failed: [] });
 
     healthyMemory.close();
+  });
+});
+
+test('project force-delete failure before DB commit rolls back cleanup queue and startup recovery preserves surviving Bot memory', async () => {
+  await withIsolatedBotEnv(async ({ projectId, projectPath, userId, botsDir }) => {
+    const memory = createBotMemoryManager({ baseDir: botsDir });
+    setProjectDeleteLifecycleHook(botsService.createProjectDeleteLifecycleHook(memory));
+
+    const bot = botsService.createBot({
+      projectPath,
+      slug: 'surviving-bot',
+      name: '存活回归 Bot',
+    });
+    const job = scheduledJobsDb.create({
+      userId,
+      name: '存活定时任务',
+      provider: 'zcode',
+      projectPath,
+      sessionId: null,
+      sessionMode: 'new',
+      rotateAfterDays: null,
+      prompt: '检查状态',
+      options: {},
+      cronExpression: '0 10 * * *',
+      timezone: 'Asia/Shanghai',
+      runAt: null,
+      nextRunAt: new Date(Date.now() + 60_000),
+      botId: bot.botId,
+    });
+
+    await memory.retain({
+      botId: bot.botId,
+      tier: 'semantic',
+      category: 'decision',
+      content: 'SURVIVING_MEMORY_FACT: 项目删除失败后不得清空存活 Bot 记忆',
+      importance: 5,
+    });
+
+    // Inject a SQLite failure right before deleting the project row.
+    getConnection().exec(`
+      CREATE TRIGGER fail_project_delete_for_test
+      BEFORE DELETE ON projects
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated project row delete failure');
+      END;
+    `);
+
+    await assert.rejects(
+      () => deleteOrArchiveProject(projectId, true),
+      /simulated project row delete failure/,
+    );
+
+    // The entire DB transaction rolled back: project, Bot, job still exist and cleanup queue is empty.
+    assert.ok(projectsDb.getProjectById(projectId));
+    assert.ok(botsService.getBotById(bot.botId));
+    assert.ok(scheduledJobsDb.getById(userId, job.id));
+    assert.deepEqual(botsService.listPendingStorageCleanups(), []);
+
+    const botDir = path.join(botsDir, bot.botId);
+    assert.equal(existsSync(path.join(botDir, 'ledger.jsonl')), true);
+
+    // Simulate restart + defense-in-depth: even if a stale queue entry existed for a surviving Bot,
+    // startup drain must never purge disk memory for a Bot whose identity row still exists.
+    getConnection()
+      .prepare('INSERT INTO bot_storage_cleanup_queue (bot_id, project_path, last_error) VALUES (?, ?, NULL)')
+      .run(bot.botId, projectPath);
+
+    closeConnection();
+    await initializeDatabase();
+    const restartedMemory = createBotMemoryManager({ baseDir: botsDir });
+
+    const drained = await botsService.drainPendingStorageCleanups(restartedMemory);
+    assert.deepEqual(drained, { cleanedBotIds: [], failed: [] });
+    assert.deepEqual(botsService.listPendingStorageCleanups(), []);
+    assert.ok(projectsDb.getProjectById(projectId));
+    assert.ok(botsService.getBotById(bot.botId));
+    assert.equal(existsSync(path.join(botDir, 'ledger.jsonl')), true);
+
+    const recalled = await restartedMemory.recall({
+      botId: bot.botId,
+      query: 'SURVIVING_MEMORY_FACT',
+    });
+    assert.equal(recalled.length, 1);
+    assert.match(recalled[0]?.content ?? '', /SURVIVING_MEMORY_FACT/);
+
+    getConnection().exec('DROP TRIGGER IF EXISTS fail_project_delete_for_test');
+    restartedMemory.close();
+    memory.close();
   });
 });

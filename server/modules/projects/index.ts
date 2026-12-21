@@ -12,6 +12,9 @@ export {
   deleteSessionJsonlFilesForProjectPath,
   setProjectDeleteLifecycleHook,
 } from './services/project-delete.service.js';
-export type { ProjectDeleteLifecycleHook } from './services/project-delete.service.js';
+export type {
+  ProjectDeleteLifecycleHook,
+  ProjectForceDeleteCallbacks,
+} from './services/project-delete.service.js';
 // restoreArchivedProject: used by the worktrees module to re-activate an archived project when its worktree is reopened.
 export { restoreArchivedProject } from './services/project-delete.service.js';

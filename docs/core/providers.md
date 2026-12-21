@@ -471,7 +471,7 @@ antigravity 的 `-p` 模式会先让模型回一轮，再生成压缩检查点�
   归一化成 `memoryCitations`，前端统一渲染成回复下方的折叠脚注。新引擎在这个模块里加一条模式，
   不要在自己的适配器里另写一份。注意两种形态的处理方式相反：codex 是整块切掉，claude 是脱壳保留内容。
 
-- **Bot 上下文信封与会话级动态 MCP**：多实例 Bot 首轮交互（ZCode）与定时/回调唤醒在提示词前附带 `[CloudCLI Bot Context]` 信封；`server/shared/bot-context-envelope.ts` 提供统一构造与剥离（历史归一化 `prepareTranscriptMessages`、实时 `ChatSessionWriter.send` 与标题提取 `sessions.service.ts` / `ZCodeSessionSynchronizer` 均在边界剥离为 `NormalizedMessage.botContextBadge` 并保留纯净用户输入，前端零引擎分支）。会话级动态 MCP 通过 `SessionDynamicMcpServer`（`server/shared/types.ts`）经 `options.sessionMcpServers` 传入 `ZCodeRuntimeProvider.buildSessionMcpServers`（不写全局用户配置）；`sessions.service.ts` 暴露组合根钩子 `setSessionInvalidationHook`，在 `/clear`、归档或删除时通知消费模块即时吊销会话级凭据。
+- **Bot 上下文信封与会话级动态 MCP**：多实例 Bot 首轮交互（ZCode）与定时/回调唤醒在提示词前附带 `[CloudCLI Bot Context]` 信封；`server/shared/bot-context-envelope.ts` 提供统一构造与剥离（历史归一化 `prepareTranscriptMessages`、实时 `ChatSessionWriter.send` 与标题提取 `sessions.service.ts` / `ZCodeSessionSynchronizer` 均在边界剥离为 `NormalizedMessage.botContextBadge` 并保留纯净用户输入，前端零引擎分支）。会话级动态 MCP 通过 `SessionDynamicMcpServer`（`server/shared/types.ts`，支持 `isolation` 与 `alwaysLoad`）经 `options.sessionMcpServers` 传入 `ZCodeRuntimeProvider.buildSessionMcpServers`（不写全局用户配置；服务端动态注入项一律以 `scope: 'user'` 下发，避免被 ZCode 划入 `untrustedProjectMcpServers` 拦截建连）；`sessions.service.ts` 暴露组合根钩子 `setSessionInvalidationHook`，在 `/clear`、归档或删除时通知消费模块即时吊销会话级凭据。
 
 判断标准很简单：如果一段共用代码需要知道「这是哪家引擎」才能正确工作，那它就放错了地方。
 

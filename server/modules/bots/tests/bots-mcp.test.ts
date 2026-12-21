@@ -506,6 +506,7 @@ test('stdio bridge forwarder sends only opaque Bearer token and surfaces server 
         assert.equal(mcpDescriptor.type, 'stdio');
         assert.equal(mcpDescriptor.name, BOT_MCP_SERVER_NAME);
         assert.equal(mcpDescriptor.isolation, 'session');
+        assert.equal(mcpDescriptor.alwaysLoad, true);
         assert.equal(mcpDescriptor.env?.CLOUDCLI_BOT_MCP_TOKEN, tokenA.token);
         assert.equal(mcpDescriptor.env?.CLOUDCLI_BOT_API_URL, ctx.url.origin);
 

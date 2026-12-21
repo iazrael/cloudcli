@@ -47,6 +47,7 @@ export type ScheduledJobRunRow = {
   status: ScheduledJobRunStatus;
   error: string | null;
   started_at: string;
+  launched_at: string | null;
   finished_at: string | null;
 };
 
@@ -79,7 +80,7 @@ const JOB_COLUMNS =
   'id, user_id, name, provider, project_path, session_id, session_mode, rotate_after_days, prompt, options, '
   + 'cron_expression, timezone, run_at, enabled, next_run_at, last_run_at, last_status, bot_id, created_at, updated_at';
 
-const RUN_COLUMNS = 'id, job_id, session_id, trigger, status, error, started_at, finished_at';
+const RUN_COLUMNS = 'id, job_id, session_id, trigger, status, error, started_at, launched_at, finished_at';
 
 export const scheduledJobsDb = {
   create(input: {
@@ -359,9 +360,10 @@ export const scheduledJobsDb = {
   },
 
   /**
-   * Marks any `running` run rows for `jobId` as `skipped` inside a single transaction
-   * (e.g. when a one-off or recurring job is manually disabled after `claimDue`
-   * but before its execution starts).
+   * Marks any claimed-but-unstarted (`status = 'running' AND launched_at IS NULL`)
+   * run rows for `jobId` as `skipped` inside a single transaction (e.g. when a
+   * one-off or recurring job is manually disabled after `claimDue` but before its
+   * provider engine launch).
    */
   cancelRunningRunsByJobId(jobId: string, reason: string): number {
     const db = getConnection();
@@ -373,7 +375,7 @@ export const scheduledJobsDb = {
         .prepare(
           `UPDATE scheduled_job_runs
            SET status = 'skipped', error = ?, finished_at = ?
-           WHERE job_id = ? AND status = 'running'`,
+           WHERE job_id = ? AND status = 'running' AND launched_at IS NULL`,
         )
         .run(clippedReason, nowIso, jobId);
 
@@ -386,6 +388,111 @@ export const scheduledJobsDb = {
       }
 
       return updated.changes;
+    })();
+  },
+
+  /**
+   * Atomically consumes the revocable launch permit for a claimed-but-unstarted run
+   * right before the provider engine takes over.
+   *
+   * Rejects (and settles as `skipped` if still `running`) when the job was removed,
+   * a recurring scheduled job was disabled, or `verifyAuthorized` rejects (e.g. Bot
+   * paused/archived or project archived). Once `launched_at` is stamped, subsequent
+   * pre-launch cancellations cannot retroactively flip this run to `skipped`.
+   */
+  consumeLaunchPermit(
+    runId: string,
+    verifyAuthorized?: (
+      job: ScheduledJobRow,
+      run: ScheduledJobRunRow,
+    ) => { allowed: true } | { allowed: false; reason: string },
+  ): { allowed: true } | { allowed: false; alreadySettled: boolean; reason: string } {
+    const db = getConnection();
+    const nowIso = new Date().toISOString();
+
+    return db.transaction(() => {
+      const runRow = db
+        .prepare(`SELECT ${RUN_COLUMNS} FROM scheduled_job_runs WHERE id = ?`)
+        .get(runId) as ScheduledJobRunRow | undefined;
+      if (!runRow) {
+        return {
+          allowed: false as const,
+          alreadySettled: false,
+          reason: 'Scheduled job run record no longer exists.',
+        };
+      }
+      if (runRow.status !== 'running') {
+        return {
+          allowed: false as const,
+          alreadySettled: true,
+          reason: runRow.error ?? 'Scheduled job run was cancelled before execution started.',
+        };
+      }
+      if (runRow.launched_at !== null) {
+        return {
+          allowed: false as const,
+          alreadySettled: false,
+          reason: 'Scheduled job run launch permit was already consumed.',
+        };
+      }
+
+      const settleSkipped = (jobId: string | null, reason: string) => {
+        const clippedReason = reason.slice(0, 500);
+        const updated = db
+          .prepare(
+            `UPDATE scheduled_job_runs
+             SET status = 'skipped', error = ?, finished_at = ?
+             WHERE id = ? AND status = 'running' AND launched_at IS NULL`,
+          )
+          .run(clippedReason, nowIso, runId);
+        if (updated.changes > 0 && jobId) {
+          db.prepare(
+            `UPDATE scheduled_jobs
+             SET last_run_at = ?, last_status = 'skipped', updated_at = CURRENT_TIMESTAMP
+             WHERE id = ?`,
+          ).run(nowIso, jobId);
+        }
+      };
+
+      const latestJob = db
+        .prepare(`SELECT ${JOB_COLUMNS} FROM scheduled_jobs WHERE id = ?`)
+        .get(runRow.job_id) as ScheduledJobRow | undefined;
+      if (!latestJob) {
+        const reason = 'Scheduled job no longer exists.';
+        settleSkipped(null, reason);
+        return { allowed: false as const, alreadySettled: true, reason };
+      }
+
+      if (runRow.trigger === 'schedule' && latestJob.run_at === null && latestJob.enabled !== 1) {
+        const reason = 'Scheduled job was disabled before execution started.';
+        settleSkipped(latestJob.id, reason);
+        return { allowed: false as const, alreadySettled: true, reason };
+      }
+
+      if (verifyAuthorized) {
+        const auth = verifyAuthorized(latestJob, runRow);
+        if (!auth.allowed) {
+          settleSkipped(latestJob.id, auth.reason);
+          return { allowed: false as const, alreadySettled: true, reason: auth.reason };
+        }
+      }
+
+      const consumed = db
+        .prepare(
+          `UPDATE scheduled_job_runs
+           SET launched_at = ?
+           WHERE id = ? AND status = 'running' AND launched_at IS NULL`,
+        )
+        .run(nowIso, runId);
+      if (consumed.changes === 0) {
+        return {
+          allowed: false as const,
+          alreadySettled: true,
+          reason: 'Scheduled job run was cancelled before execution started.',
+        };
+      }
+
+      return { allowed: true as const };
     })();
   },
 
@@ -404,6 +511,44 @@ export const scheduledJobsDb = {
          WHERE id = ?`
       )
       .run(status, error ? error.slice(0, 500) : null, runId);
+  },
+
+  /**
+   * Atomically settles a run and mirrors its terminal outcome onto `scheduled_jobs`
+   * ONLY while the run is still in `running` state. Returns `false` if the run was
+   * already settled (e.g. marked `skipped` before launch), preventing overwrites.
+   */
+  finishRunIfRunning(
+    runId: string,
+    jobId: string,
+    status: ScheduledJobStatus,
+    error: string | null,
+    finishedAt: Date = new Date(),
+  ): boolean {
+    const db = getConnection();
+    const nowIso = finishedAt.toISOString();
+
+    return db.transaction(() => {
+      const updated = db
+        .prepare(
+          `UPDATE scheduled_job_runs
+           SET status = ?, error = ?, finished_at = ?
+           WHERE id = ? AND status = 'running'`,
+        )
+        .run(status, error ? error.slice(0, 500) : null, nowIso, runId);
+
+      if (updated.changes === 0) {
+        return false;
+      }
+
+      db.prepare(
+        `UPDATE scheduled_jobs
+         SET last_run_at = ?, last_status = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`,
+      ).run(nowIso, status, jobId);
+
+      return true;
+    })();
   },
 
   /** Mirrors a finished run onto the job so the list can show it without a join. */
