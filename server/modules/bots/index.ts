@@ -16,6 +16,7 @@ export type {
 
 // botMemoryManager & createBotMemoryManager: used by `/mcp/bots`, future `/api/bots` routes, project force-delete cleanup, and tests.
 export { botMemoryManager, createBotMemoryManager } from './bot-memory-manager.service.js';
+export { resolveBotsRootDir } from './bot-storage-paths.js';
 export type {
     BotMemoryManager,
     InvalidateBotMemoryInput,

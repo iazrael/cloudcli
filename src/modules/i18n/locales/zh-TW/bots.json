@@ -71,6 +71,7 @@
     "soulPromptHint": "按工作階段首輪凍結快照；修改 L0 僅對新工作階段或 /clear 後的工作階段生效。",
     "charCount": "{{count}} / {{max}} 字",
     "l0EditBanner": "偵測到 L0 角色說明變更：儲存後現有工作階段仍沿用舊快照，需執行 /clear 或開啟新對話生效。",
+    "archivedReadOnlyNotice": "目前 Bot 已封存，設定為唯讀狀態。請先恢復 Bot 再修改設定。",
     "errors": {
       "projectRequired": "請選擇所屬專案。",
       "nameRequired": "請輸入 Bot 名稱。",
@@ -80,7 +81,8 @@
   },
   "sessionBar": {
     "archivedNotice": "目前 Bot 已封存：歷史對話、工作台與記憶均為唯讀，恢復後可繼續使用（停用的排程任務不會自動開啟）。",
-    "resumeNow": "恢復 Bot"
+    "resumeNow": "恢復 Bot",
+    "resumeFailed": "恢復 Bot 失敗。"
   },
   "drawer": {
     "title": "工作台與記憶",
@@ -123,6 +125,8 @@
   },
   "projectDelete": {
     "loading": "正在檢查專案下的 Bot...",
+    "loadErrorTitle": "無法檢查該專案下的 Bot",
+    "loadErrorBody": "永久刪除仍會一併清除該專案下的所有 Bot 及其記憶帳本，建議先重試檢查後再決定是否永久刪除。",
     "warningTitle_one": "永久刪除還將一併清除以下 {{count}} 個 Bot 及其記憶帳本：",
     "warningTitle_other": "永久刪除還將一併清除以下 {{count}} 個 Bot 及其記憶帳本：",
     "archiveKeepNotice": "僅封存專案會保留所有 Bot 與記憶帳本（關聯排程任務會自動停用）。"

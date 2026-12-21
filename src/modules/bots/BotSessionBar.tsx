@@ -9,7 +9,7 @@ import { cn } from '@/shared/utils';
 import type { Project } from '@/shared/types';
 import { BotFormModal } from '@/modules/bots/BotFormModal';
 import { useBotDetail } from '@/modules/bots/hooks/useBotDetail';
-import { dispatchBotsChanged } from '@/modules/bots/utils/workingStateBytes';
+import { dispatchBotsChanged, readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 
 type BotSessionBarProps = {
   botId: string;
@@ -36,21 +36,28 @@ export function BotSessionBar({
   const [isConfigOpen, setIsConfigOpen] = useState(false);
   // True while restoring an archived Bot directly from the banner.
   const [resuming, setResuming] = useState(false);
+  // Visible error banner when restoring an archived Bot fails.
+  const [resumeError, setResumeError] = useState<string | null>(null);
   // Informational notice after saving L0 edits so the user knows `/clear` is required.
   const [l0Notice, setL0Notice] = useState<string | null>(null);
 
   const handleResume = useCallback(async () => {
     setResuming(true);
+    setResumeError(null);
     try {
       const response = await api.bots.resume(botId);
-      if (response.ok) {
-        dispatchBotsChanged(botId);
-        await reload();
+      if (!response.ok) {
+        setResumeError(await readBotApiErrorMessage(response, t('sessionBar.resumeFailed')));
+        return;
       }
+      dispatchBotsChanged(botId);
+      await reload();
+    } catch (err) {
+      setResumeError(err instanceof Error ? err.message : t('sessionBar.resumeFailed'));
     } finally {
       setResuming(false);
     }
-  }, [botId, reload]);
+  }, [botId, reload, t]);
 
   if (!bot) {
     return null;
@@ -137,6 +144,26 @@ export function BotSessionBar({
             <Play className="h-3 w-3" />
             <span>{t('sessionBar.resumeNow')}</span>
           </Button>
+        </div>
+      )}
+
+      {resumeError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 border-t border-red-200/80 bg-red-50/85 px-3 py-1.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 sm:px-4"
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" />
+            <span className="truncate">{resumeError}</span>
+          </div>
+          <button
+            type="button"
+            aria-label={t('actions.close')}
+            onClick={() => setResumeError(null)}
+            className="flex-shrink-0 text-red-600/70 hover:text-red-800 dark:text-red-300"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 

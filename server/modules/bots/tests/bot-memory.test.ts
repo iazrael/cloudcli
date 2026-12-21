@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { appendFile, mkdtemp, open, readFile, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { appendFile, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -9,7 +10,9 @@ import Database from 'better-sqlite3';
 import {
   createBotMemoryManager,
   createSqliteFtsMemoryAdapter,
+  resolveBotsRootDir,
 } from '@/modules/bots/index.js';
+import { closeConnection } from '@/modules/database/index.js';
 import type { BotMemoryAdapter } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
@@ -617,4 +620,107 @@ test('FTS5 v3 detects legacy schema_version=2 index and automatically rebuilds f
     verifiedDb.close();
     assert.equal(meta.value, '3');
   });
+});
+
+test('corrupted complete ledger lines fail-stop with BOT_LEDGER_CORRUPTED without advancing cursor or resurrecting invalidated records', async () => {
+  await withTempBotsDir(async (botsDir) => {
+    const botId = 'bot-corrupt-line';
+    const ledgerPath = path.join(botsDir, botId, 'ledger.jsonl');
+    const indexDbPath = path.join(botsDir, botId, 'index-fts', 'memory.db');
+    const manager = createBotMemoryManager({ baseDir: botsDir });
+
+    try {
+      const retained = await manager.retain({
+        botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: '被失效后绝不可因账本损坏而复活的规则',
+      });
+      await manager.invalidate({
+        botId,
+        targetRecordId: retained.record.recordId,
+      });
+
+      const dbBefore = new Database(indexDbPath, { readonly: true });
+      const offsetBefore = (
+        dbBefore.prepare("SELECT value FROM memory_meta WHERE key = 'applied_byte_offset'").get() as { value: string }
+      ).value;
+      dbBefore.close();
+
+      // 1) Appending a complete newline-terminated malformed JSON line must fail-stop on sync/recall.
+      await appendFile(ledgerPath, '{not-valid-json\n', 'utf8');
+      await assert.rejects(
+        () => manager.recall({ botId, query: '复活' }),
+        (error: unknown) => error instanceof AppError && error.code === 'BOT_LEDGER_CORRUPTED' && error.statusCode === 500,
+      );
+
+      // Cursor must NOT advance past the corrupted line.
+      const dbAfter = new Database(indexDbPath, { readonly: true });
+      const offsetAfter = (
+        dbAfter.prepare("SELECT value FROM memory_meta WHERE key = 'applied_byte_offset'").get() as { value: string }
+      ).value;
+      dbAfter.close();
+      assert.equal(offsetAfter, offsetBefore);
+
+      // 2) Corrupting the invalidate line in the middle of the ledger must fail-stop rebuildFromLedger
+      //    instead of silently skipping it and resurrecting the invalidated record.
+      const originalLines = (await readFile(ledgerPath, 'utf8')).trim().split('\n');
+      await writeFile(ledgerPath, `${originalLines[0]}\n{"opId":"broken-shape"}\n`, 'utf8');
+      await assert.rejects(
+        () => manager.rebuildFromLedger(botId),
+        (error: unknown) => error instanceof AppError && error.code === 'BOT_LEDGER_CORRUPTED' && error.statusCode === 500,
+      );
+    } finally {
+      manager.close();
+    }
+  });
+});
+
+test('resolveBotsRootDir isolates alongside file-backed DATABASE_PATH and uses a self-cleaning sandbox for :memory: DB', async () => {
+  const prevBotsDir = process.env.CLOUDCLI_BOTS_DIR;
+  const prevDbPath = process.env.DATABASE_PATH;
+  const scratchRoot = await mkdtemp(path.join(tmpdir(), 'cloudcli-db-isolation-'));
+
+  try {
+    delete process.env.CLOUDCLI_BOTS_DIR;
+    process.env.DATABASE_PATH = path.join(scratchRoot, 'auth.db');
+
+    // Co-locates bots next to file-backed DATABASE_PATH.
+    assert.equal(resolveBotsRootDir(), path.join(scratchRoot, 'bots'));
+
+    // Explicit CLOUDCLI_BOTS_DIR overrides DATABASE_PATH, and explicit baseDir overrides both.
+    const customDir = path.join(scratchRoot, 'custom-bots');
+    process.env.CLOUDCLI_BOTS_DIR = customDir;
+    assert.equal(resolveBotsRootDir(), customDir);
+    assert.equal(resolveBotsRootDir(path.join(scratchRoot, 'explicit-bots')), path.join(scratchRoot, 'explicit-bots'));
+
+    // In-memory DATABASE_PATH allocates an ephemeral sandbox under os.tmpdir() and cleans it on closeConnection().
+    delete process.env.CLOUDCLI_BOTS_DIR;
+    process.env.DATABASE_PATH = ':memory:';
+    const sandbox1 = resolveBotsRootDir();
+    assert.ok(sandbox1.startsWith(path.resolve(tmpdir())));
+    assert.equal(existsSync(sandbox1), true);
+    assert.equal(resolveBotsRootDir(), sandbox1);
+
+    closeConnection();
+    assert.equal(existsSync(sandbox1), false);
+
+    const sandbox2 = resolveBotsRootDir();
+    assert.notEqual(sandbox2, sandbox1);
+    assert.equal(existsSync(sandbox2), true);
+    closeConnection();
+    assert.equal(existsSync(sandbox2), false);
+  } finally {
+    if (prevBotsDir === undefined) {
+      delete process.env.CLOUDCLI_BOTS_DIR;
+    } else {
+      process.env.CLOUDCLI_BOTS_DIR = prevBotsDir;
+    }
+    if (prevDbPath === undefined) {
+      delete process.env.DATABASE_PATH;
+    } else {
+      process.env.DATABASE_PATH = prevDbPath;
+    }
+    await rm(scratchRoot, { recursive: true, force: true });
+  }
 });

@@ -17,7 +17,7 @@ import {
   removeBotStorageDir,
 } from './bot-ledger.store.js';
 import type { LedgerAppendFileHandle } from './bot-ledger.store.js';
-import { assertSafeBotId } from './bot-storage-paths.js';
+import { assertSafeBotId, setBeforeInMemorySandboxCleanupHook } from './bot-storage-paths.js';
 import { createSqliteFtsMemoryAdapter } from './sqlite-fts-memory.adapter.js';
 
 const MAX_MEMORY_CONTENT_CHARS = 4096;
@@ -550,3 +550,7 @@ export function createBotMemoryManager(options: {
  * Consumed by `bots.service.ts` and `server/modules/bots/index.ts`.
  */
 export const botMemoryManager: BotMemoryManager = createBotMemoryManager();
+
+setBeforeInMemorySandboxCleanupHook(() => {
+  botMemoryManager.close();
+});

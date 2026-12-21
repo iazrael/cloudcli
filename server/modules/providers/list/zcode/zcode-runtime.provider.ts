@@ -80,6 +80,14 @@ const EXECUTION_MCP_SERVER_NAME = 'cloudcli-execution';
 const EXECUTION_SESSION_ENV = 'CLOUDCLI_EXECUTION_SESSION';
 
 /**
+ * Upper bound (ms) to wait for session-scoped dynamic MCP servers (e.g.
+ * `cloudcli-bot`) to finish connecting via `v4/conversation/contextComposition`
+ * before sending the turn prompt. Prevents slow or unreachable user MCPs from
+ * wedging a turn indefinitely while giving local stdio bridges ample time.
+ */
+const SESSION_MCP_READY_TIMEOUT_MS = 10_000;
+
+/**
  * A session-dynamic MCP server definition a caller hands to the runtime so an
  * engine session sees it on top of the servers the user already configured.
  * Alias over the shared `SessionDynamicMcpServer` contract.
@@ -510,9 +518,11 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     // would stay silent (the gateway only logs runtime rejections).
     const suppressNotifications = options.suppressNotifications === true;
     let zcodeSessionId: string;
+    let dynamicMcpInjected = false;
     try {
       const resolved = await this.resolveOrCreateSession(appSessionId, options, context, writer);
       zcodeSessionId = resolved.sessionId;
+      dynamicMcpInjected = resolved.dynamicMcpInjected;
     } catch (error) {
       this.sendRuntimeError(writer, appSessionId, error);
       this.notifyRunOutcome({
@@ -548,6 +558,9 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
         await this.subscribeToSessionEvents(zcodeSessionId);
         await this.configureSessionMode(zcodeSessionId, options);
         modelParams = await this.resolveSendModelParams(options, context);
+        if (dynamicMcpInjected && !handle.abortRequested) {
+          await this.waitForSessionMcpReady(zcodeSessionId, modelParams);
+        }
       } catch (error) {
         this.releaseSessionListener(handle, eventListener, writer, context);
         throw error;
@@ -1199,7 +1212,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     options: AnyRecord,
     context: ProviderRuntimeContext,
     writer: ProviderRuntimeWriter,
-  ): Promise<{ sessionId: string; resumed: boolean }> {
+  ): Promise<{ sessionId: string; resumed: boolean; dynamicMcpInjected: boolean }> {
     const existingSessionId = appSessionId
       ? context.resolveProviderSessionId(appSessionId)
       : null;
@@ -1217,13 +1230,14 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     const mcpServers = mcpWorkspacePath
       ? await this.buildSessionMcpServers(appSessionId, mcpWorkspacePath, extraMcpServers)
       : undefined;
+    const dynamicMcpInjected = extraMcpServers.length > 0 && Boolean(mcpServers);
 
     if (existingSessionId) {
       const resumed = await this.tryResumeSession(existingSessionId, mcpServers);
       if (resumed) {
         console.debug(`[ZCodeRuntime] Resumed existing session: ${existingSessionId}`);
         await this.repairSessionModelSelection(existingSessionId, resumed, options, context);
-        return { sessionId: existingSessionId, resumed: true };
+        return { sessionId: existingSessionId, resumed: true, dynamicMcpInjected };
       }
       if (options.strictResume === true) {
         throw new Error('原会话已丢失，拒绝创建替代会话');
@@ -1311,7 +1325,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
       writer.send(sessionCreatedEvent);
 
       console.info(`[ZCodeRuntime] Created new session: ${newSessionId}`);
-      return { sessionId: newSessionId, resumed: false };
+      return { sessionId: newSessionId, resumed: false, dynamicMcpInjected };
     } catch (error) {
       console.error('[ZCodeRuntime] Failed to create session:', error);
       throw new Error(`Failed to create ZCode session: ${error instanceof Error ? error.message : 'Unknown error'}`);
@@ -1504,6 +1518,45 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     } catch (error) {
       console.warn(`[ZCodeRuntime] Failed to set mode ${zcodeMode} for session ${sessionId}:`, error);
       if (options.residentBetweenTurns === false || options.strictResume === true) throw error;
+    }
+  }
+
+  /**
+   * Waits for ZCode's background session MCP startup to finish before sending
+   * the turn prompt when this run injected session-dynamic MCP servers (such as
+   * `cloudcli-bot`).
+   *
+   * ZCode app-server runs with `mcpStartupPolicy: 'background'`, so a freshly
+   * created (or cold-resumed) session launches `isolation: 'session'` stdio
+   * bridges asynchronously and the first `session/send` can race ahead before
+   * `mcp__cloudcli-bot__*` tools are registered.
+   *
+   * Calling the read-only `v4/conversation/contextComposition` query drives
+   * `previewContextComposition` -> `runtime.initializeMcp()` (blocking mode,
+   * awaiting `mcpSession.startup`) on a cold session without mutating history,
+   * and returns immediately from the recorded composition cache on later turns.
+   * Best-effort: older engines (-32601) or timeouts log a warning and continue
+   * so a degraded MCP server never blocks the turn indefinitely.
+   */
+  private async waitForSessionMcpReady(
+    sessionId: string,
+    modelParams: ReturnType<typeof buildZCodeSendModelParams>,
+  ): Promise<void> {
+    const modelSelection = modelParams?.modelSelection;
+    try {
+      await protocolClient.sendRequest(
+        'v4/conversation/contextComposition',
+        {
+          sessionId,
+          ...(modelSelection ? { modelSelection } : {}),
+        },
+        SESSION_MCP_READY_TIMEOUT_MS,
+      );
+    } catch (error) {
+      console.warn(
+        `[ZCodeRuntime] Waiting for session MCP readiness via v4/conversation/contextComposition failed for ${sessionId}; continuing turn:`,
+        error,
+      );
     }
   }
 

@@ -1,5 +1,5 @@
 # 多实例 Bot 工作流与可插拔记忆
-> 状态：V1 全批次（主批次 1 + 2a + 2b + 3a + 3b 及复审收口）已完成，全量门禁通过（PR #86） · 基准：3b9a0b69 / 2026-12-21
+> 状态：V1 全批次（主批次 1–3、复审收口、Memory 路径隔离/损坏 Fail-Stop 与 ZCode 首轮 MCP 就绪屏障）已落地，同步最新 `main` 复跑全量门禁中（PR #86） · 基准：f27739c8 / 2026-12-21
 
 ## 1. 目标与 V1 最小闭环边界
 
@@ -278,20 +278,53 @@ export type BotMemoryRecallHit = {
   recordedAtMs: number;
 };
 
+export type BotMemoryInspectRecord = {
+  recordId: string;
+  botId: string;
+  tier: BotMemoryTier;
+  category: BotMemoryCategory;
+  content: string;
+  importance: number;
+  tags: string[];
+  sourceSessionId?: string;
+  whenCondition?: string;
+  evidenceNote?: string;
+  supersedesRecordId?: string;
+  invalidated: boolean;
+  invalidatedAtMs?: number;
+  recordedAtMs: number;
+};
+
 export type BotMemoryAdapter = {
   readonly driver: 'sqlite-fts';
+  /** Returns true when an existing derived index uses an older schema and must be rebuilt from the ledger. */
+  needsRebuild?(botId: string): Promise<boolean>;
   getAppliedOffset(botId: string): Promise<number>;
+  /** Returns the first committed ledger event for `opId`, or `null` if not yet applied. */
+  getAppliedOp(botId: string, opId: string): Promise<BotMemoryLedgerRecord | null>;
   applyCommittedBatch(
     botId: string,
     records: BotMemoryLedgerRecord[],
     nextByteOffset: number,
   ): Promise<{ appliedCount: number; skippedDuplicateCount: number }>;
   recall(input: BotMemoryRecallInput): Promise<BotMemoryRecallHit[]>;
+  listRecords(
+    botId: string,
+    options?: {
+      query?: string;
+      includeInvalidated?: boolean;
+      tiers?: BotMemoryTier[];
+      categories?: BotMemoryCategory[];
+      limit?: number;
+      offset?: number;
+    },
+  ): Promise<{ records: BotMemoryInspectRecord[]; total: number }>;
   rebuildFromLedger(
     botId: string,
     records: AsyncIterable<BotMemoryLedgerRecord>,
     finalByteOffset: number,
   ): Promise<{ indexedCount: number }>;
+  close?(botId?: string): void;
 };
 ```
 
@@ -310,10 +343,11 @@ export type BotMemoryAdapter = {
 
 #### 账本与索引故障一致性契约
 
+- **存储目录联动隔离**：`resolveBotsRootDir` 按 `显式 baseDir` → `CLOUDCLI_BOTS_DIR` → 跟随 `DATABASE_PATH` 同目录（文件型库落 `<dirname(DATABASE_PATH)>/bots`，内存库 `:memory:` 自动分配 `os.tmpdir()` 临时沙盒并在 `closeConnection()` / 进程退出时清理）→ `~/.cloudcli/bots` 解析，避免隔离实例或测试污染宿主机数据目录。
 - **单 Bot 串行异步队列**：同一 `botId` 下的 `retain`、`invalidate`、游标追赶同步（`syncFromCursor`）与 `rebuildFromLedger` 全部经按 `botId` 分桶的串行异步队列执行，彻底消除重建与追加并发写穿。
 - **单事件原子替换、全量写满与 `fsync`**：带 `supersedesRecordId` 的替换不拆写两条 JSONL 记录，而是作为单条 `op = 'upsert'`（携带 `opId` 与 `supersedesRecordId`）记录一次性追加；写入器循环检查 `bytesWritten`，仅当全部字节写满后才执行 `fsync`，任何零进度或短写立即截断回原偏移并报错；人工失效同理追加单条 `op = 'invalidate'`（携带 `opId` 与 `targetRecordId`）记录。
-- **游标重放、真实结果幂等返回与冲突检测**：
-  1. 写操作追加落盘后统一执行 `syncFromCursor(botId)`：从 `memory.db` 记录的 `applied_byte_offset` 顺序扫描完整换行 JSONL 行（若进程崩溃导致文件末尾出现不完整截断行，忽略并截断到最后一个完整换行处）；
+- **游标重放、损坏行 Fail-Stop、真实结果幂等返回与冲突检测**：
+  1. 写操作追加落盘后统一执行 `syncFromCursor(botId)`：从 `memory.db` 记录的 `applied_byte_offset` 顺序扫描完整换行 JSONL 行（若进程崩溃导致文件末尾出现不完整截断行，忽略并截断到最后一个完整换行处）；**若遇到已换行但 JSON 或 schema 损坏、或 `botId` 不匹配的完整行，直接 Fail-Stop 抛出 `500 BOT_LEDGER_CORRUPTED`，不跳过也不推进游标**，杜绝介质损坏导致失效标记丢失与记忆复活；
   2. 在**单个 SQLite 事务**内按 `applied_ops(op_id)` 去重并持久化首次提交的完整 `record_json`：对未应用事件更新记录表与 FTS5 索引（凡遇到 `op = 'invalidate'` 或 `supersedesRecordId`，立即从 FTS5 删除旧条并在记录表中持久化 `invalidated = 1`），最后原子推进 `applied_byte_offset`；
   3. 写操作必须验证目标 `opId` 已真实进入索引后才返回成功（否则报 `BOT_MEMORY_COMMIT_UNVERIFIED`），绝不静默丢提交。
 - **追加成功但索引失败 / 请求重试**：若 `ledger.jsonl` 追加 `fsync` 成功但 SQLite 索引事务失败，当次调用向调用方返回明确错误；

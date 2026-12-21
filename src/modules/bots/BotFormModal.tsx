@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import ReactDOM from 'react-dom';
 import { AlertTriangle, Bot, Info, X } from 'lucide-react';
@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
 import { BOT_COORDINATOR_PROVIDERS, BOT_SOUL_PROMPT_MAX_CHARS } from '@/shared/constants';
+import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
 import { Button, Input } from '@/shared/ui';
 import type {
@@ -84,23 +85,20 @@ function BotFormModalContent({
   // Validation or API error shown at the bottom of the modal.
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !saving) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose, saving]);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useTopEscapeLayer(dialogRef, !saving, onClose);
 
   const availableProviders = BOT_COORDINATOR_PROVIDERS;
 
   const isEditing = Boolean(bot);
+  const isReadOnly = Boolean(bot && bot.status !== 'active');
   const isBypassMode = permissionMode === 'bypassPermissions';
-  const l0Changed = Boolean(bot && soulPrompt.trim() !== bot.soulPrompt.trim());
+  const l0Changed = Boolean(bot && !isReadOnly && soulPrompt.trim() !== bot.soulPrompt.trim());
 
   const handlePermissionChange = (nextMode: string) => {
+    if (isReadOnly) {
+      return;
+    }
     setPermissionMode(nextMode);
     if (nextMode !== 'bypassPermissions') {
       setElevationConfirmed(false);
@@ -111,6 +109,9 @@ function BotFormModalContent({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (isReadOnly) {
+      return;
+    }
     setError(null);
 
     if (!isEditing && !projectPath.trim()) {
@@ -177,6 +178,7 @@ function BotFormModalContent({
 
   const modalContent = (
     <div
+      ref={dialogRef}
       data-escape-layer="true"
       aria-modal="true"
       role="dialog"
@@ -211,6 +213,13 @@ function BotFormModalContent({
 
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
           <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+            {isReadOnly && (
+              <div className="flex items-start gap-2 rounded-md border border-amber-200/80 bg-amber-50/80 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
+                <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>{t('form.archivedReadOnlyNotice')}</span>
+              </div>
+            )}
+
             {!isEditing && (
               <div className="space-y-1.5">
                 <label htmlFor="bot-form-project" className="block text-xs font-medium text-foreground">
@@ -239,6 +248,7 @@ function BotFormModalContent({
                 <Input
                   id="bot-form-name"
                   value={name}
+                  disabled={isReadOnly}
                   onChange={(event) => setName(event.target.value)}
                   placeholder={t('form.namePlaceholder')}
                   maxLength={80}
@@ -253,6 +263,7 @@ function BotFormModalContent({
                 <Input
                   id="bot-form-slug"
                   value={slug}
+                  disabled={isReadOnly}
                   onChange={(event) => setSlug(event.target.value)}
                   placeholder={t('form.slugPlaceholder')}
                   maxLength={64}
@@ -268,8 +279,9 @@ function BotFormModalContent({
                 <select
                   id="bot-form-provider"
                   value={defaultProvider}
+                  disabled={isReadOnly}
                   onChange={(event) => setDefaultProvider(event.target.value as BotCoordinatorProvider)}
-                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground focus:border-primary focus:outline-none"
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
                 >
                   {availableProviders.map((providerId) => (
                     <option key={providerId} value={providerId}>
@@ -286,8 +298,9 @@ function BotFormModalContent({
                 <select
                   id="bot-form-permission"
                   value={permissionMode}
+                  disabled={isReadOnly}
                   onChange={(event) => handlePermissionChange(event.target.value)}
-                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground focus:border-primary focus:outline-none"
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
                 >
                   {PERMISSION_OPTIONS.map((option) => (
                     <option key={option.value} value={option.value}>
@@ -313,8 +326,9 @@ function BotFormModalContent({
                       <input
                         type="checkbox"
                         checked={elevationConfirmed}
+                        disabled={isReadOnly}
                         onChange={(event) => setElevationConfirmed(event.target.checked)}
-                        className="mt-0.5 h-3.5 w-3.5 rounded border-amber-500 accent-amber-600"
+                        className="mt-0.5 h-3.5 w-3.5 rounded border-amber-500 accent-amber-600 disabled:cursor-not-allowed disabled:opacity-70"
                       />
                       <span>{t('form.elevationConfirmLabel')}</span>
                     </label>
@@ -331,6 +345,7 @@ function BotFormModalContent({
                 <Input
                   id="bot-form-model"
                   value={defaultModel}
+                  disabled={isReadOnly}
                   onChange={(event) => setDefaultModel(event.target.value)}
                   placeholder={t('form.modelPlaceholder')}
                   maxLength={200}
@@ -344,6 +359,7 @@ function BotFormModalContent({
                 <Input
                   id="bot-form-effort"
                   value={defaultEffort}
+                  disabled={isReadOnly}
                   onChange={(event) => setDefaultEffort(event.target.value)}
                   placeholder={t('form.effortPlaceholder')}
                   maxLength={64}
@@ -363,11 +379,12 @@ function BotFormModalContent({
               <textarea
                 id="bot-form-soul"
                 value={soulPrompt}
+                disabled={isReadOnly}
                 onChange={(event) => setSoulPrompt(event.target.value)}
                 placeholder={t('form.soulPromptPlaceholder')}
                 maxLength={BOT_SOUL_PROMPT_MAX_CHARS}
                 rows={5}
-                className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
               />
               <p className="text-[11px] text-muted-foreground">{t('form.soulPromptHint')}</p>
               {l0Changed && (
@@ -387,11 +404,13 @@ function BotFormModalContent({
 
           <div className="flex items-center justify-end gap-2 border-t border-border bg-muted/30 px-5 py-3">
             <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
-              {t('actions.cancel')}
+              {isReadOnly ? t('actions.close') : t('actions.cancel')}
             </Button>
-            <Button type="submit" disabled={saving || (isBypassMode && !elevationConfirmed)}>
-              {saving ? t('actions.saving') : isEditing ? t('actions.save') : t('actions.create')}
-            </Button>
+            {!isReadOnly && (
+              <Button type="submit" disabled={saving || (isBypassMode && !elevationConfirmed)}>
+                {saving ? t('actions.saving') : isEditing ? t('actions.save') : t('actions.create')}
+              </Button>
+            )}
           </div>
         </form>
       </div>

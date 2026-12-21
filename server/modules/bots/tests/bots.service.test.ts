@@ -23,6 +23,11 @@ import {
   deleteOrArchiveProject,
   setProjectDeleteLifecycleHook,
 } from '@/modules/projects/index.js';
+import {
+  stripBotContextEnvelope,
+  stripBotContextEnvelopeText,
+  wrapWithBotContextEnvelope,
+} from '@/shared/bot-context-envelope.js';
 
 type TestEnv = {
   tempDir: string;
@@ -249,6 +254,13 @@ test('archiveBot disables bound scheduled jobs, enforces read-only workbench & m
 
     assert.throws(
       () => botsService.patchWorkingState(bot.botId, { blockers: ['归档期不应可写'] }),
+      (error: unknown) => {
+        const err = error as { code?: string; statusCode?: number };
+        return err.code === 'BOT_INACTIVE' && err.statusCode === 409;
+      },
+    );
+    assert.throws(
+      () => botsService.updateBot(bot.botId, { name: '归档期不应改名' }),
       (error: unknown) => {
         const err = error as { code?: string; statusCode?: number };
         return err.code === 'BOT_INACTIVE' && err.statusCode === 409;
@@ -519,4 +531,32 @@ test('project force-delete failure before DB commit rolls back cleanup queue and
     restartedMemory.close();
     memory.close();
   });
+});
+
+test('bot context envelope stripping requires botId/botName/mode attributes and never strips user-typed [CloudCLI Bot Context] text', () => {
+  const wrapped = wrapWithBotContextEnvelope({
+    botId: 'bot-release',
+    botName: '发布检查',
+    mode: 'interactive',
+    contextBody: 'L0 instructions here',
+    userPrompt: '请核对迁移脚本',
+  });
+  const parsed = stripBotContextEnvelope(wrapped);
+  assert.ok(parsed);
+  assert.equal(parsed.strippedText, '请核对迁移脚本');
+  assert.deepEqual(parsed.badge, {
+    botId: 'bot-release',
+    botName: '发布检查',
+    mode: 'interactive',
+  });
+  assert.equal(stripBotContextEnvelopeText(wrapped), '请核对迁移脚本');
+
+  // Plain user message starting with `[CloudCLI Bot Context]` without structured attributes must stay untouched.
+  const userTypedBlock = '[CloudCLI Bot Context]\n这是用户手打的笔记\n[/CloudCLI Bot Context]\n\n请帮我总结';
+  assert.equal(stripBotContextEnvelope(userTypedBlock), null);
+  assert.equal(stripBotContextEnvelopeText(userTypedBlock), userTypedBlock);
+
+  const userTypedPrefix = '[CloudCLI Bot Context] 为什么这里有个标签？';
+  assert.equal(stripBotContextEnvelope(userTypedPrefix), null);
+  assert.equal(stripBotContextEnvelopeText(userTypedPrefix), userTypedPrefix);
 });

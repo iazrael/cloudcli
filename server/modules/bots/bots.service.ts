@@ -645,6 +645,12 @@ export const botsService = {
         statusCode: 404,
       });
     }
+    if (existing.status !== 'active') {
+      throw new AppError(`Bot "${existing.name}" is ${existing.status} and configuration is read-only.`, {
+        code: 'BOT_INACTIVE',
+        statusCode: 409,
+      });
+    }
 
     const nextProvider = patch.defaultProvider !== undefined
       ? validateCoordinatorProvider(patch.defaultProvider)

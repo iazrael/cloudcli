@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   Ban,
@@ -15,6 +15,7 @@ import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
 import { BOT_WORKING_STATE_MAX_BYTES } from '@/shared/constants';
+import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
 import { Button, Input } from '@/shared/ui';
 import { cn } from '@/shared/utils';
 import type {
@@ -122,15 +123,8 @@ export function BotMemoryPanel({
     });
   };
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  const panelRef = useRef<HTMLElement | null>(null);
+  useTopEscapeLayer(panelRef, true, onClose);
 
   const draftWorkingState = useMemo(() => ({
     activeGoals: parseMultilineList(goalsText),
@@ -221,6 +215,7 @@ export function BotMemoryPanel({
 
   return (
     <aside
+      ref={panelRef}
       data-escape-layer="true"
       aria-label={t('drawer.title')}
       className="fixed inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l border-border bg-background shadow-2xl lg:static lg:z-auto lg:w-[360px] lg:max-w-[360px] lg:flex-shrink-0 lg:shadow-none xl:w-[400px] xl:max-w-[400px]"

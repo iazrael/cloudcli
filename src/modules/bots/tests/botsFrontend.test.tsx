@@ -173,6 +173,26 @@ describe('BotFormModal', () => {
     await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
     expect(onSaved).toHaveBeenCalledWith(expect.anything(), { l0Changed: true });
   });
+
+  test('renders archived Bot configuration as read-only and blocks submission', () => {
+    const archivedBot: BotSummary = { ...SAMPLE_BOT, status: 'archived' };
+    const updateSpy = vi.spyOn(api.bots, 'update');
+
+    render(
+      <BotFormModal
+        isOpen
+        bot={archivedBot}
+        projects={[SAMPLE_PROJECT]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/This Bot is archived and read-only/)).toBeTruthy();
+    expect((screen.getByLabelText('Name') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Role & persona instructions (L0)') as HTMLTextAreaElement).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe('BotMemoryPanel', () => {
@@ -422,5 +442,85 @@ describe('BotSessionBar & SidebarBotsList & ProjectDeleteBotsWarning', () => {
     await waitFor(() => expect(screen.getByText('发布检查')).toBeTruthy());
     expect(screen.getByText(/Permanent deletion will also remove 1 Bot/)).toBeTruthy();
     expect(screen.getByText(/Archiving keeps all Bots and memory ledgers intact/)).toBeTruthy();
+  });
+
+  test('ProjectDeleteBotsWarning surfaces fetch failure with warning alert and retry instead of hiding silently', async () => {
+    const listSpy = vi
+      .spyOn(api.bots, 'list')
+      .mockResolvedValueOnce(
+        jsonResponse({ success: false, error: { message: 'Database temporarily locked' } }, 503),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ success: true, data: { bots: [SAMPLE_BOT] } }),
+      );
+
+    render(
+      <ProjectDeleteBotsWarning
+        projectPath={SAMPLE_PROJECT.fullPath}
+        isArchived={false}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.getByText('Could not verify Bots in this project')).toBeTruthy();
+    expect(screen.getByText('Database temporarily locked')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.getByText('发布检查')).toBeTruthy());
+    expect(listSpy).toHaveBeenCalledTimes(2);
+  });
+
+  test('BotSessionBar surfaces restore failure instead of swallowing errors silently', async () => {
+    const archivedBot: BotSummary = { ...SAMPLE_BOT, status: 'archived' };
+    vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: archivedBot } }));
+    vi.spyOn(api.bots, 'resume').mockResolvedValue(
+      jsonResponse({ success: false, error: { message: 'Project is archived' } }, 409),
+    );
+
+    render(
+      <BotSessionBar
+        botId={archivedBot.botId}
+        selectedProject={SAMPLE_PROJECT}
+        isMemoryPanelOpen={false}
+        onToggleMemoryPanel={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Restore Bot' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Restore Bot' }));
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Project is archived'));
+  });
+
+  test('Escape closes only the topmost layer (BotFormModal) without also closing BotMemoryPanel', async () => {
+    vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }));
+    vi.spyOn(api.bots, 'listMemory').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: { records: [], total: 0, limit: 20, offset: 0, hasMore: false },
+      }),
+    );
+    const onClosePanel = vi.fn();
+    const onCloseModal = vi.fn();
+
+    render(
+      <>
+        <BotMemoryPanel
+          botId={SAMPLE_BOT.botId}
+          initialBot={SAMPLE_BOT}
+          onClose={onClosePanel}
+        />
+        <BotFormModal
+          isOpen
+          bot={SAMPLE_BOT}
+          projects={[SAMPLE_PROJECT]}
+          onClose={onCloseModal}
+        />
+      </>,
+    );
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onCloseModal).toHaveBeenCalledTimes(1);
+    expect(onClosePanel).not.toHaveBeenCalled();
   });
 });

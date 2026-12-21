@@ -1,5 +1,11 @@
 export { initializeDatabase } from '@/modules/database/init-db.js';
-export { closeConnection, getConnection, getDatabasePath } from '@/modules/database/connection.js';
+export {
+  closeConnection,
+  getConnection,
+  getDatabasePath,
+  isInMemoryDatabasePath,
+  onConnectionClosed,
+} from '@/modules/database/connection.js';
 // hasConnection: lets read paths that run before/without DB init (provider history tests, pre-startup calls) skip their DB lookups instead of spinning up a connection as a side effect.
 export { hasConnection } from '@/modules/database/connection.js';
 export { apiKeysDb } from '@/modules/database/repositories/api-keys.js';

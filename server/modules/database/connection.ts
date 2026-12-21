@@ -26,6 +26,25 @@ const __dirname = path.dirname(__filename);
 // ---------------------------------------------------------------------------
 
 /**
+ * Returns true when `dbPath` refers to an in-memory SQLite database
+ * (`:memory:`, empty string, or `file:` URI with `mode=memory`).
+ *
+ * In-memory paths must skip filesystem directory creation, legacy DB file
+ * migration (which would otherwise copy `auth.db` to a literal `:memory:` file
+ * in the current working directory), and WAL journal mode.
+ */
+export function isInMemoryDatabasePath(dbPath: string): boolean {
+  const trimmed = dbPath.trim();
+  if (!trimmed || trimmed === ':memory:') {
+    return true;
+  }
+  return (
+    trimmed.startsWith('file::memory:')
+    || (trimmed.startsWith('file:') && /[?&]mode=memory(?:&|$)/i.test(trimmed))
+  );
+}
+
+/**
  * Resolves the database file path from environment or falls back
  * to the legacy location inside the server/database/ folder.
  *
@@ -94,14 +113,26 @@ function migrateLegacyDatabase(targetPath: string): void {
 // ---------------------------------------------------------------------------
 
 let instance: Database.Database | null = null;
+const connectionCloseListeners = new Set<() => void>();
+
+/**
+ * Registers a cleanup callback invoked whenever `closeConnection()` runs
+ * (used by ephemeral in-memory companion sandboxes such as Bot memory).
+ */
+export function onConnectionClosed(listener: () => void): () => void {
+  connectionCloseListeners.add(listener);
+  return () => {
+    connectionCloseListeners.delete(listener);
+  };
+}
 
 /**
  * Returns the shared database connection, creating it on first call.
  *
  * The first invocation:
  *   1. Resolves the target database path
- *   2. Ensures the parent directory exists
- *   3. Migrates from the legacy install-directory path if needed
+ *   2. Ensures the parent directory exists (file-backed paths only)
+ *   3. Migrates from the legacy install-directory path if needed (file-backed paths only)
  *   4. Opens the SQLite connection
  *   5. Eagerly creates the app_config table (auth reads JWT secret at import time)
  *   6. Logs the database location
@@ -110,16 +141,19 @@ export function getConnection(): Database.Database {
   if (instance) return instance;
 
   const dbPath = resolveDatabasePath();
+  const inMemory = isInMemoryDatabasePath(dbPath);
 
-  ensureDatabaseDirectory(dbPath);
-  migrateLegacyDatabase(dbPath);
+  if (!inMemory) {
+    ensureDatabaseDirectory(dbPath);
+    migrateLegacyDatabase(dbPath);
+  }
 
   instance = new Database(dbPath);
 
   // WAL lets multi-session and managed-MCP writers overlap instead of
   // serializing on the rollback journal; busy_timeout waits out transient
   // write locks (5s) rather than surfacing SQLITE_BUSY to callers.
-  if (dbPath !== ':memory:') {
+  if (!inMemory) {
     try {
       instance.pragma('journal_mode = WAL');
     } catch (err: any) {
@@ -165,5 +199,12 @@ export function closeConnection(): void {
     instance.close();
     instance = null;
     console.log('Database connection closed');
+  }
+  for (const listener of connectionCloseListeners) {
+    try {
+      listener();
+    } catch (error) {
+      console.warn('Database connection close listener failed:', error);
+    }
   }
 }

@@ -14,10 +14,10 @@
 
 import type { BotContextBadge } from '@/shared/types.js';
 
-const ENVELOPE_START_PREFIX = '[CloudCLI Bot Context';
+const ENVELOPE_START_PREFIX = '[CloudCLI Bot Context botId=';
 const ENVELOPE_END_MARKER = '[/CloudCLI Bot Context]';
 
-const ENVELOPE_REGEX = /^\[CloudCLI Bot Context(?:\s+botId=([^\s\]]+)\s+botName=([^\s\]]+)\s+mode=(interactive|wakeup))?\]\r?\n[\s\S]*?\r?\n\[\/CloudCLI Bot Context\](?:\r?\n)*/;
+const ENVELOPE_REGEX = /^\[CloudCLI Bot Context\s+botId=([^\s\]]+)\s+botName=([^\s\]]+)\s+mode=(interactive|wakeup)\]\r?\n[\s\S]*?\r?\n\[\/CloudCLI Bot Context\](?:\r?\n)*/;
 
 function decodeSafeUriComponent(value: string): string {
   try {

@@ -12,9 +12,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { AnyRecord, ProviderMcpServer } from '@/shared/types.js';
+import type {
+  AnyRecord,
+  NormalizedMessage,
+  ProviderMcpServer,
+  ProviderRuntimeContext,
+  ProviderRuntimeWriter,
+} from '@/shared/types.js';
 
 import { ZCodeMcpProvider } from '../list/zcode/zcode-mcp.provider.js';
+import {
+  protocolClient,
+  type SessionEventListener,
+} from '../list/zcode/zcode-protocol.client.js';
 import {
   buildZCodeSessionMcpPayload,
   ZCodeRuntimeProvider,
@@ -185,4 +195,251 @@ test('degrades to undefined when reading the configured MCP list fails', async (
     ]),
     undefined,
   );
+});
+
+function createRuntimeHarness(options: {
+  sessionId: string;
+  onContextComposition?: (
+    params: Record<string, unknown>,
+    timeout: number | undefined,
+  ) => Promise<unknown>;
+}) {
+  const calls: Array<{ method: string; params: Record<string, unknown>; timeout: number | undefined }> = [];
+  const listeners = new Map<string, Set<SessionEventListener>>();
+
+  const addListener = (sessionId: string, listener: SessionEventListener) => {
+    const bucket = listeners.get(sessionId) ?? new Set<SessionEventListener>();
+    bucket.add(listener);
+    listeners.set(sessionId, bucket);
+  };
+  const removeListener = (sessionId: string, listener: SessionEventListener) => {
+    listeners.get(sessionId)?.delete(listener);
+  };
+
+  const sendRequest = async (
+    method: string,
+    params: Record<string, unknown> = {},
+    timeout?: number,
+  ): Promise<unknown> => {
+    calls.push({ method, params, timeout });
+    if (method === 'session/create') {
+      return { sessionId: options.sessionId };
+    }
+    if (method === 'v4/conversation/contextComposition' && options.onContextComposition) {
+      return options.onContextComposition(params, timeout);
+    }
+    if (method === 'session/send') {
+      setImmediate(() => {
+        for (const listener of listeners.get(options.sessionId) ?? []) {
+          listener({
+            method: 'session/event',
+            params: {
+              sessionId: options.sessionId,
+              type: 'turn_complete',
+              payload: { usage: { inputTokens: 2, outputTokens: 3 } },
+            },
+          });
+        }
+      });
+      return {};
+    }
+    return {};
+  };
+
+  const messages: NormalizedMessage[] = [];
+  const writer: ProviderRuntimeWriter = {
+    userId: null,
+    send: (data: unknown) => messages.push(data as NormalizedMessage),
+    setSessionId: () => undefined,
+  };
+
+  const context: ProviderRuntimeContext = {
+    resolveProviderSessionId: () => null,
+    resolveResumeModel: async () => undefined,
+    getProviderModels: async () => ({ OPTIONS: [], DEFAULT: '' }),
+    normalizeMessage: (raw, sessionId) => {
+      const record = raw as { type?: string };
+      if (record.type === 'turn_complete') {
+        return [{
+          id: 'msg-complete',
+          sessionId: sessionId ?? options.sessionId,
+          provider: 'zcode',
+          kind: 'complete',
+          content: '',
+          timestamp: new Date().toISOString(),
+        }];
+      }
+      return [];
+    },
+    isProviderInstalled: async () => true,
+  };
+
+  return { calls, addListener, removeListener, sendRequest, writer, context };
+}
+
+test('waits for v4/conversation/contextComposition between session/create and session/send when sessionMcpServers is injected', async (t) => {
+  t.mock.method(ZCodeMcpProvider.prototype, 'listServers', async () => ({
+    user: [],
+    project: [],
+  }));
+
+  let resolveComposition!: () => void;
+  let compositionEntered = false;
+  const compositionGate = new Promise<void>((resolve) => {
+    resolveComposition = resolve;
+  });
+
+  const harness = createRuntimeHarness({
+    sessionId: 'zcode-bot-mcp-ready',
+    onContextComposition: async () => {
+      compositionEntered = true;
+      await compositionGate;
+      return { composition: null };
+    },
+  });
+
+  t.mock.method(protocolClient, 'addSessionListener', harness.addListener);
+  t.mock.method(protocolClient, 'removeSessionListener', harness.removeListener);
+  t.mock.method(protocolClient, 'sendRequest', harness.sendRequest as typeof protocolClient.sendRequest);
+
+  const runtime = new ZCodeRuntimeProvider();
+  const runPromise = runtime.run(
+    'check bot memory tools',
+    {
+      sessionId: 'app-bot-mcp-1',
+      cwd: '/tmp/bot-workspace',
+      projectPath: '/tmp/bot-workspace',
+      suppressNotifications: true,
+      sessionMcpServers: [
+        {
+          type: 'stdio',
+          name: 'cloudcli-bot',
+          command: 'node',
+          args: ['bots-mcp.js'],
+          env: { CLOUDCLI_BOT_MCP_TOKEN: 'tok-1' },
+          isolation: 'session',
+          alwaysLoad: true,
+        },
+      ],
+    },
+    harness.writer,
+    harness.context,
+  );
+
+  // Give the event loop a tick so setup reaches v4/conversation/contextComposition.
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(compositionEntered, true, 'must call v4/conversation/contextComposition before first prompt');
+  assert.equal(
+    harness.calls.some((call) => call.method === 'session/send'),
+    false,
+    'session/send must wait until v4/conversation/contextComposition resolves',
+  );
+
+  resolveComposition();
+  const outcome = await runPromise as { sessionId: string; success: boolean };
+  assert.deepEqual(outcome, { sessionId: 'zcode-bot-mcp-ready', success: true });
+
+  const methods = harness.calls.map((call) => call.method);
+  const createIdx = methods.indexOf('session/create');
+  const compositionIdx = methods.indexOf('v4/conversation/contextComposition');
+  const sendIdx = methods.indexOf('session/send');
+  assert.ok(createIdx >= 0 && compositionIdx > createIdx && sendIdx > compositionIdx, `unexpected RPC order: ${methods.join(' -> ')}`);
+
+  const compositionCall = harness.calls[compositionIdx]!;
+  assert.equal(compositionCall.params.sessionId, 'zcode-bot-mcp-ready');
+  assert.equal(compositionCall.timeout, 10_000);
+});
+
+test('plain sessions without sessionMcpServers do not issue v4/conversation/contextComposition', async (t) => {
+  t.mock.method(ZCodeMcpProvider.prototype, 'listServers', async () => ({
+    user: [],
+    project: [],
+  }));
+
+  const harness = createRuntimeHarness({ sessionId: 'zcode-plain-session' });
+  t.mock.method(protocolClient, 'addSessionListener', harness.addListener);
+  t.mock.method(protocolClient, 'removeSessionListener', harness.removeListener);
+  t.mock.method(protocolClient, 'sendRequest', harness.sendRequest as typeof protocolClient.sendRequest);
+
+  const runtime = new ZCodeRuntimeProvider();
+  const outcome = await runtime.run(
+    'plain prompt',
+    {
+      sessionId: 'app-plain-1',
+      cwd: '/tmp/plain-workspace',
+      projectPath: '/tmp/plain-workspace',
+      suppressNotifications: true,
+    },
+    harness.writer,
+    harness.context,
+  ) as { sessionId: string; success: boolean };
+
+  assert.deepEqual(outcome, { sessionId: 'zcode-plain-session', success: true });
+  assert.equal(
+    harness.calls.some((call) => call.method === 'v4/conversation/contextComposition'),
+    false,
+  );
+  assert.equal(
+    harness.calls.some((call) => call.method === 'session/send'),
+    true,
+  );
+});
+
+test('degrades cleanly and still sends session/send when v4/conversation/contextComposition returns -32601 or times out', async (t) => {
+  t.mock.method(ZCodeMcpProvider.prototype, 'listServers', async () => ({
+    user: [],
+    project: [],
+  }));
+
+  for (const failure of [
+    Object.assign(new Error('Method not found: v4/conversation/contextComposition'), { code: -32601 }),
+    new Error('Request timed out after 10000ms'),
+  ]) {
+    const sessionId = failure.message.includes('Method not found')
+      ? 'zcode-bot-legacy-engine'
+      : 'zcode-bot-slow-mcp';
+    const harness = createRuntimeHarness({
+      sessionId,
+      onContextComposition: async () => {
+        throw failure;
+      },
+    });
+    t.mock.method(protocolClient, 'addSessionListener', harness.addListener);
+    t.mock.method(protocolClient, 'removeSessionListener', harness.removeListener);
+    t.mock.method(protocolClient, 'sendRequest', harness.sendRequest as typeof protocolClient.sendRequest);
+
+    const runtime = new ZCodeRuntimeProvider();
+    const outcome = await runtime.run(
+      'run despite readiness failure',
+      {
+        sessionId: `app-${sessionId}`,
+        cwd: '/tmp/bot-workspace',
+        projectPath: '/tmp/bot-workspace',
+        suppressNotifications: true,
+        sessionMcpServers: [
+          {
+            type: 'stdio',
+            name: 'cloudcli-bot',
+            command: 'node',
+            args: ['bots-mcp.js'],
+            env: { CLOUDCLI_BOT_MCP_TOKEN: 'tok-fallback' },
+            isolation: 'session',
+            alwaysLoad: true,
+          },
+        ],
+      },
+      harness.writer,
+      harness.context,
+    ) as { sessionId: string; success: boolean };
+
+    assert.deepEqual(outcome, { sessionId, success: true });
+    assert.equal(
+      harness.calls.some((call) => call.method === 'v4/conversation/contextComposition'),
+      true,
+    );
+    assert.equal(
+      harness.calls.some((call) => call.method === 'session/send'),
+      true,
+    );
+  }
 });

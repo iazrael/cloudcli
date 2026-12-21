@@ -224,26 +224,60 @@ export async function readCommittedLedgerFromOffset(
       }
     }
 
-    const text = slice.subarray(0, completeEnd).toString('utf8');
     const records: BotMemoryLedgerRecord[] = [];
-    for (const rawLine of text.split('\n')) {
+    let cursor = 0;
+    let entryIndex = 0;
+    while (cursor < completeEnd) {
+      const newlineIdx = slice.indexOf(0x0a, cursor);
+      const lineEnd = newlineIdx === -1 || newlineIdx >= completeEnd ? completeEnd : newlineIdx;
+      const lineByteOffset = safeOffset + cursor;
+      entryIndex += 1;
+      const rawLine = slice.subarray(cursor, lineEnd).toString('utf8');
+      cursor = lineEnd + 1;
+
       const line = rawLine.trim();
       if (!line) {
         continue;
       }
+
+      let parsed: unknown;
       try {
-        const parsed: unknown = JSON.parse(line);
-        if (isValidLedgerRecord(parsed)) {
-          records.push(parsed);
-        } else {
-          console.warn('[BotLedger] Skipping ledger line with unexpected shape', { botId });
-        }
+        parsed = JSON.parse(line);
       } catch (error) {
-        console.warn('[BotLedger] Skipping malformed JSONL line', {
-          botId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        throw new AppError(
+          `Corrupted Bot memory ledger line for "${botId}" at byte offset ${lineByteOffset} (entry #${entryIndex}): invalid JSON.`,
+          {
+            code: 'BOT_LEDGER_CORRUPTED',
+            statusCode: 500,
+            details: {
+              botId,
+              byteOffset: lineByteOffset,
+              entryIndex,
+              reason: error instanceof Error ? error.message : String(error),
+              excerpt: line.slice(0, 120),
+            },
+          },
+        );
       }
+
+      if (!isValidLedgerRecord(parsed) || parsed.botId !== botId) {
+        throw new AppError(
+          `Corrupted Bot memory ledger line for "${botId}" at byte offset ${lineByteOffset} (entry #${entryIndex}): invalid record shape.`,
+          {
+            code: 'BOT_LEDGER_CORRUPTED',
+            statusCode: 500,
+            details: {
+              botId,
+              byteOffset: lineByteOffset,
+              entryIndex,
+              reason: 'Invalid BotMemoryLedgerRecord schema or mismatched botId',
+              excerpt: line.slice(0, 120),
+            },
+          },
+        );
+      }
+
+      records.push(parsed);
     }
 
     return {

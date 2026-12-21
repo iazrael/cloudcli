@@ -71,6 +71,7 @@
     "soulPromptHint": "按会话首轮冻结快照；修改 L0 仅对新会话或 /clear 后的会话生效。",
     "charCount": "{{count}} / {{max}} 字",
     "l0EditBanner": "检测到 L0 角色说明变更：保存后已有会话仍沿用旧快照，需执行 /clear 或新开对话生效。",
+    "archivedReadOnlyNotice": "当前 Bot 已归档，配置为只读状态。请先恢复 Bot 再修改配置。",
     "errors": {
       "projectRequired": "请选择所属项目。",
       "nameRequired": "请输入 Bot 名称。",
@@ -80,7 +81,8 @@
   },
   "sessionBar": {
     "archivedNotice": "当前 Bot 已归档：历史对话、工作台与记忆均为只读，恢复后可继续使用（停用的定时任务不会自动开启）。",
-    "resumeNow": "恢复 Bot"
+    "resumeNow": "恢复 Bot",
+    "resumeFailed": "恢复 Bot 失败。"
   },
   "drawer": {
     "title": "工作台与记忆",
@@ -123,6 +125,8 @@
   },
   "projectDelete": {
     "loading": "正在检查项目下的 Bot...",
+    "loadErrorTitle": "无法检查该项目下的 Bot",
+    "loadErrorBody": "永久删除仍会一并清除该项目下的所有 Bot 及其记忆账本，建议先重试检查后再决定是否永久删除。",
     "warningTitle_one": "永久删除还将一并清除以下 {{count}} 个 Bot 及其记忆账本：",
     "warningTitle_other": "永久删除还将一并清除以下 {{count}} 个 Bot 及其记忆账本：",
     "archiveKeepNotice": "仅归档项目会保留所有 Bot 与记忆账本（关联定时任务会自动停用）。"

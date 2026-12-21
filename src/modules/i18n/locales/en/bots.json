@@ -71,6 +71,7 @@
     "soulPromptHint": "Frozen per session on first turn. Editing L0 only applies to new sessions or after /clear.",
     "charCount": "{{count}} / {{max}} chars",
     "l0EditBanner": "Editing L0 instructions will not change ongoing sessions until /clear or a new conversation.",
+    "archivedReadOnlyNotice": "This Bot is archived and read-only. Restore it before editing configuration.",
     "errors": {
       "projectRequired": "Please select a project.",
       "nameRequired": "Please enter a Bot name.",
@@ -80,7 +81,8 @@
   },
   "sessionBar": {
     "archivedNotice": "This Bot is archived. History, workbench, and memory stay read-only; restoring it will not auto-enable scheduled tasks.",
-    "resumeNow": "Restore Bot"
+    "resumeNow": "Restore Bot",
+    "resumeFailed": "Could not restore Bot."
   },
   "drawer": {
     "title": "Workbench & Memory",
@@ -123,6 +125,8 @@
   },
   "projectDelete": {
     "loading": "Checking project Bots...",
+    "loadErrorTitle": "Could not verify Bots in this project",
+    "loadErrorBody": "Permanent deletion will still remove any Bots and their memory ledgers under this project. Retry checking before deleting.",
     "warningTitle_one": "Permanent deletion will also remove {{count}} Bot and its memory ledger:",
     "warningTitle_other": "Permanent deletion will also remove {{count}} Bots and their memory ledgers:",
     "archiveKeepNotice": "Archiving keeps all Bots and memory ledgers intact (bound scheduled tasks will be paused)."
