@@ -192,7 +192,7 @@ test('runtime resumes an existing provider session without creating a new one', 
   const resumeAttempts = fsSync.readFileSync(logFilePath, 'utf8')
     .split('\n')
     .filter((line) => line.trim())
-    .map((line) => JSON.parse(line) as { name: string; value: { runtimeModel?: unknown } })
+    .map((line) => JSON.parse(line) as { name: string; value: Record<string, unknown> })
     .filter((entry) => entry.name === 'session_resume_attempt');
   assert.equal(resumeAttempts.length, 1);
   // `mcpServers` mirrors the real user config (managed execution bridge) and
