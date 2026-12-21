@@ -21,7 +21,7 @@ type BotSessionBarProps = {
 /**
  * Used by ChatInterface at the top of a Bot-bound conversation to display the
  * owning Bot badge, status, permission ceiling, docked Workbench & Memory toggle,
- * configuration trigger, and read-only pause/archive notice.
+ * configuration trigger, and read-only archive notice.
  */
 export function BotSessionBar({
   botId,
@@ -34,7 +34,7 @@ export function BotSessionBar({
 
   // Controls visibility of the inline Bot configuration modal.
   const [isConfigOpen, setIsConfigOpen] = useState(false);
-  // True while resuming a paused or archived Bot directly from the banner.
+  // True while restoring an archived Bot directly from the banner.
   const [resuming, setResuming] = useState(false);
   // Informational notice after saving L0 edits so the user knows `/clear` is required.
   const [l0Notice, setL0Notice] = useState<string | null>(null);
@@ -73,9 +73,7 @@ export function BotSessionBar({
               'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
               bot.status === 'active'
                 ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                : bot.status === 'paused'
-                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                  : 'bg-muted text-muted-foreground',
+                : 'bg-muted text-muted-foreground',
             )}
           >
             <span
@@ -83,9 +81,7 @@ export function BotSessionBar({
                 'h-1.5 w-1.5 rounded-full',
                 bot.status === 'active'
                   ? 'bg-emerald-500'
-                  : bot.status === 'paused'
-                    ? 'bg-amber-500'
-                    : 'bg-muted-foreground',
+                  : 'bg-muted-foreground',
               )}
             />
             {t(`status.${bot.status}`)}
@@ -127,7 +123,7 @@ export function BotSessionBar({
           <div className="flex min-w-0 items-center gap-2">
             <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0 text-amber-600 dark:text-amber-400" />
             <span>
-              {bot.status === 'paused' ? t('sessionBar.pausedNotice') : t('sessionBar.archivedNotice')}
+              {t('sessionBar.archivedNotice')}
             </span>
           </div>
           <Button

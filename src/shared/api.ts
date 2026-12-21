@@ -456,8 +456,6 @@ export const api = {
       put(`/api/bots/${encodeURIComponent(botId)}`, body),
     patchWorkingState: (botId: string, body: Record<string, unknown>) =>
       patch(`/api/bots/${encodeURIComponent(botId)}/working-state`, body),
-    pause: (botId: string) =>
-      post(`/api/bots/${encodeURIComponent(botId)}/pause`),
     resume: (botId: string) =>
       post(`/api/bots/${encodeURIComponent(botId)}/resume`),
     archive: (botId: string) =>

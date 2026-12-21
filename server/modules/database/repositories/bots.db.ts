@@ -207,13 +207,13 @@ export const botsDb = {
   },
 
   /**
-   * Atomically transitions a Bot to `paused` or `archived` and disables all
-   * enabled `scheduled_jobs` bound to it in a single SQLite transaction.
-   * All historical sessions, scheduled job rows, and disk ledgers remain intact.
+   * Atomically transitions a Bot to `archived` and disables all enabled
+   * `scheduled_jobs` bound to it in a single SQLite transaction.
+   * All historical sessions, scheduled job rows, and disk ledgers remain intact (read-only).
    */
   transitionStatusAndDisableScheduledJobs(
     botId: string,
-    status: 'paused' | 'archived',
+    status: 'archived' = 'archived',
   ): { bot: BotRow; disabledJobCount: number } | null {
     const db = getConnection();
 
@@ -242,9 +242,7 @@ export const botsDb = {
       // Revoke any claimed-but-unstarted `running` runs (covering both recurring
       // and one-off jobs whose `enabled` was already flipped to 0 by `claimDue`).
       const nowIso = new Date().toISOString();
-      const cancelReason = status === 'archived'
-        ? 'Bot was archived before the scheduled run started.'
-        : 'Bot was paused before the scheduled run started.';
+      const cancelReason = 'Bot was archived before the scheduled run started.';
       const pendingJobRows = db
         .prepare(
           `SELECT DISTINCT r.job_id

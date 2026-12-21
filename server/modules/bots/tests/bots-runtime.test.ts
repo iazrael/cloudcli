@@ -451,7 +451,7 @@ test('AC-2: manual turn and new-mode scheduled job on the same Bot execute singl
     });
 });
 
-test('AC-3 dual paths: paused Bot blocks claimed recurring and one-off jobs (and aborts active runs), while active Bot one-off job runs after claimDue disables it', async () => {
+test('AC-3 dual paths: archived Bot blocks claimed recurring and one-off jobs (and aborts active runs), while active Bot one-off job runs after claimDue disables it', async () => {
     await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
         const abortedSessions: Array<{ provider: LLMProvider; sessionId: string }> = [];
         const botsRuntime = wireBotsRuntime(botsDir, {
@@ -461,10 +461,10 @@ test('AC-3 dual paths: paused Bot blocks claimed recurring and one-off jobs (and
             },
         });
 
-        const botPaused = botsService.createBot({
+        const botArchived = botsService.createBot({
             projectPath,
-            slug: 'paused-bot',
-            name: '将被停用的 Bot',
+            slug: 'archived-bot',
+            name: '将被归档的 Bot',
         });
         const botActive = botsService.createBot({
             projectPath,
@@ -472,13 +472,13 @@ test('AC-3 dual paths: paused Bot blocks claimed recurring and one-off jobs (and
             name: '活跃一次性任务 Bot',
         });
 
-        const activeSession = 'sess-paused-inflight';
+        const activeSession = 'sess-archived-inflight';
         sessionsDb.createAppSession(activeSession, 'zcode', projectPath, 'In-flight Bot Session');
-        sessionsDb.setSessionBotId(activeSession, botPaused.botId);
+        sessionsDb.setSessionBotId(activeSession, botArchived.botId);
 
-        // Simulate an in-flight turn + issued MCP token on botPaused to verify pauseBot revokes & aborts.
-        const issuedToken = botsRuntime.authService.issueSessionToken(botPaused.botId, activeSession);
-        const inflightLease = botsRuntime.runRegistry.tryAcquire(botPaused.botId, {
+        // Simulate an in-flight turn + issued MCP token on botArchived to verify archiveBot revokes & aborts.
+        const issuedToken = botsRuntime.authService.issueSessionToken(botArchived.botId, activeSession);
+        const inflightLease = botsRuntime.runRegistry.tryAcquire(botArchived.botId, {
             sessionId: activeSession,
             source: 'interactive',
         });
@@ -501,24 +501,24 @@ test('AC-3 dual paths: paused Bot blocks claimed recurring and one-off jobs (and
             timezone: 'Asia/Shanghai',
             runAt: null,
             nextRunAt: dueAt,
-            botId: botPaused.botId,
+            botId: botArchived.botId,
         });
 
-        const pausedOnceJob = scheduledJobsDb.create({
+        const archivedOnceJob = scheduledJobsDb.create({
             userId,
-            name: 'Paused Bot one-off job',
+            name: 'Archived Bot one-off job',
             provider: 'zcode',
             projectPath,
             sessionId: null,
             sessionMode: 'new',
             rotateAfterDays: null,
-            prompt: '停用 Bot 的一次性任务',
+            prompt: '归档 Bot 的一次性任务',
             options: {},
             cronExpression: '0 9 1 1 *',
             timezone: 'Asia/Shanghai',
             runAt: dueAt,
             nextRunAt: dueAt,
-            botId: botPaused.botId,
+            botId: botArchived.botId,
         });
 
         const activeOnceJob = scheduledJobsDb.create({
@@ -541,11 +541,11 @@ test('AC-3 dual paths: paused Bot blocks claimed recurring and one-off jobs (and
         // Step 1: claimDue claims all 3 jobs; both one-off jobs now have enabled = 0 in DB.
         const claimed = scheduledJobsService.claimDue(now);
         assert.equal(claimed.length, 3);
-        assert.equal(scheduledJobsDb.getById(userId, pausedOnceJob.id)?.enabled, 0);
+        assert.equal(scheduledJobsDb.getById(userId, archivedOnceJob.id)?.enabled, 0);
         assert.equal(scheduledJobsDb.getById(userId, activeOnceJob.id)?.enabled, 0);
 
-        // Step 2: Pause botPaused AFTER claimDue and BEFORE executeScheduledJobRun.
-        await botsService.pauseBot(botPaused.botId);
+        // Step 2: Archive botArchived AFTER claimDue and BEFORE executeScheduledJobRun.
+        await botsService.archiveBot(botArchived.botId);
 
         // In-flight MCP token was revoked and abort was requested on active session.
         assert.equal(botsRuntime.authService.resolveToken(`Bearer ${issuedToken.token}`), null);
@@ -559,9 +559,9 @@ test('AC-3 dual paths: paused Bot blocks claimed recurring and one-off jobs (and
             await executeScheduledJobRun(entry.job, entry.runId, fakeRuntime, now);
         }
 
-        // Recurring job & one-off job for paused Bot must both be skipped with zero engine starts.
+        // Recurring job & one-off job for archived Bot must both be skipped with zero engine starts.
         assert.equal(scheduledJobsService.listRuns(userId, recurringJob.id)[0]?.status, 'skipped');
-        assert.equal(scheduledJobsService.listRuns(userId, pausedOnceJob.id)[0]?.status, 'skipped');
+        assert.equal(scheduledJobsService.listRuns(userId, archivedOnceJob.id)[0]?.status, 'skipped');
 
         // Active Bot's one-off job MUST run and succeed despite enabled = 0 after claimDue.
         const activeOnceRuns = scheduledJobsService.listRuns(userId, activeOnceJob.id);
@@ -925,10 +925,10 @@ test('edge cases: manual run on disabled job, archived reuse session recovery, a
         assert.equal(scheduledJobsService.listRuns(userId, pausedJob.id)[0]?.status, 'succeeded');
         assert.equal(runs.length, 1);
 
-        // 3. Pausing the Bot still blocks even a manual run.
-        await botsService.pauseBot(bot.botId);
-        const manualAfterPause = scheduledJobsService.requestManualRun(userId, pausedJob.id);
-        await executeScheduledJobRun(manualAfterPause.job, manualAfterPause.runId, fakeRuntime, new Date());
+        // 3. Archiving the Bot still blocks even a manual run.
+        await botsService.archiveBot(bot.botId);
+        const manualAfterArchive = scheduledJobsService.requestManualRun(userId, pausedJob.id);
+        await executeScheduledJobRun(manualAfterArchive.job, manualAfterArchive.runId, fakeRuntime, new Date());
         assert.equal(scheduledJobsService.listRuns(userId, pausedJob.id)[0]?.status, 'skipped');
         assert.equal(runs.length, 1);
 
@@ -936,7 +936,7 @@ test('edge cases: manual run on disabled job, archived reuse session recovery, a
     });
 });
 
-test('AC-3 async barrier: pausing Bot during wakeup memory recall invokes engine 0 times and preserves skipped status', async () => {
+test('AC-3 async barrier: archiving Bot during wakeup memory recall invokes engine 0 times and preserves skipped status', async () => {
     await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
         const baseMemory = createBotMemoryManager({ baseDir: botsDir });
         const recallEntered = createDeferred();
@@ -957,21 +957,21 @@ test('AC-3 async barrier: pausing Bot during wakeup memory recall invokes engine
         const botsRuntime = wireBotsRuntime(botsDir, { memoryManager: gatedMemory });
         const bot = botsService.createBot({
             projectPath,
-            slug: 'barrier-pause-bot',
-            name: '异步屏障暂停 Bot',
+            slug: 'barrier-archive-bot',
+            name: '异步屏障归档 Bot',
         });
 
         const now = new Date();
         const dueAt = new Date(now.getTime() - 10_000);
         const job = scheduledJobsDb.create({
             userId,
-            name: 'Barrier pause recurring job',
+            name: 'Barrier archive recurring job',
             provider: 'zcode',
             projectPath,
             sessionId: null,
             sessionMode: 'new',
             rotateAfterDays: null,
-            prompt: '执行异步屏障测试（暂停 Bot）',
+            prompt: '执行异步屏障测试（归档 Bot）',
             options: {},
             cronExpression: '* * * * *',
             timezone: 'Asia/Shanghai',
@@ -992,8 +992,8 @@ test('AC-3 async barrier: pausing Bot during wakeup memory recall invokes engine
         await recallEntered.promise;
         assert.equal(scheduledJobsDb.getRunById(runId)?.launched_at, null);
 
-        // Pause the Bot while recall is in flight.
-        await botsService.pauseBot(bot.botId);
+        // Archive the Bot while recall is in flight.
+        await botsService.archiveBot(bot.botId);
         assert.equal(scheduledJobsDb.getRunById(runId)?.status, 'skipped');
         assert.equal(scheduledJobsDb.getById(userId, job.id)?.last_status, 'skipped');
         assert.equal(runs.length, 0);
@@ -1002,7 +1002,7 @@ test('AC-3 async barrier: pausing Bot during wakeup memory recall invokes engine
         releaseRecall.resolve();
         await executionPromise;
 
-        assert.equal(runs.length, 0, 'engine must never be invoked after Bot pause during memory recall');
+        assert.equal(runs.length, 0, 'engine must never be invoked after Bot archive during memory recall');
         const settledRun = scheduledJobsDb.getRunById(runId);
         assert.equal(settledRun?.status, 'skipped');
         assert.equal(settledRun?.launched_at, null);
@@ -1777,5 +1777,79 @@ test('P2 L0 session snapshot: Claude and Codex freeze first-turn L0 per session 
         assert.equal(sessionsDb.getSessionById(codexSession)?.bot_l0_snapshot, runs[6].options.botSystemPrompt);
 
         restartedRuntime.shutdown();
+    });
+});
+
+test('Agent lifecycle acceptance (发布检查): disabling schedule keeps manual chat active, archive makes read-only, restore re-enables chat with schedule still off', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+        const botsRuntime = wireBotsRuntime(botsDir);
+        const bot = botsService.createBot({
+            projectPath,
+            slug: 'release-check-acceptance',
+            name: '发布检查',
+            defaultProvider: 'zcode',
+        });
+
+        const chatSessionId = 'sess-release-check-manual';
+        sessionsDb.createAppSession(chatSessionId, 'zcode', projectPath, '发布检查手动会话');
+        sessionsDb.setSessionBotId(chatSessionId, bot.botId);
+
+        const dueAt = new Date(Date.now() - 10_000);
+        const job = scheduledJobsDb.create({
+            userId,
+            name: '每日发布前检查',
+            provider: 'zcode',
+            projectPath,
+            sessionId: chatSessionId,
+            sessionMode: 'reuse',
+            rotateAfterDays: null,
+            prompt: '自动检查阻塞项',
+            options: {},
+            cronExpression: '* * * * *',
+            timezone: 'Asia/Shanghai',
+            runAt: null,
+            nextRunAt: dueAt,
+            botId: bot.botId,
+        });
+
+        // 1. Disable the schedule only: due time does not launch, while manual chat still works.
+        scheduledJobsService.update(userId, job.id, { enabled: false });
+        assert.equal(scheduledJobsService.claimDue(new Date()).length, 0);
+
+        const runs: RecordedRun[] = [];
+        const fakeRuntime = createFakeRuntime(runs);
+        const manualTurn1 = await runDetachedChatTurn(
+            { sessionId: chatSessionId, userId, content: '手动检查一次发布清单' },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(manualTurn1.started, true);
+        assert.equal(runs.length, 1);
+
+        // 2. Archive the Agent: manual chat and workbench writes are blocked (read-only).
+        await botsService.archiveBot(bot.botId);
+        const manualWhileArchived = await runDetachedChatTurn(
+            { sessionId: chatSessionId, userId, content: '归档期间不应执行' },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(manualWhileArchived.started, false);
+        assert.equal(runs.length, 1);
+        assert.throws(
+            () => botsService.patchWorkingState(bot.botId, { nextWakeupNote: '只读拦截' }),
+            (error: unknown) => (error as { code?: string }).code === 'BOT_INACTIVE',
+        );
+
+        // 3. Restore the Agent: manual chat and writes work again, and the schedule remains disabled.
+        botsService.resumeBot(bot.botId);
+        assert.equal(scheduledJobsDb.getById(userId, job.id)?.enabled, 0);
+        assert.equal(scheduledJobsService.claimDue(new Date()).length, 0);
+
+        const manualAfterRestore = await runDetachedChatTurn(
+            { sessionId: chatSessionId, userId, content: '恢复后继续手动检查' },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(manualAfterRestore.started, true);
+        assert.equal(runs.length, 2);
+
+        botsRuntime.shutdown();
     });
 });

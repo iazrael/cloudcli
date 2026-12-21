@@ -13,7 +13,7 @@
    - 底层定义 `BotMemoryAdapter` 契约，**V1 只实现进程内 `SqliteFtsMemoryAdapter`**（复用仓库现有 `better-sqlite3` + SQLite 原生 `FTS5` 索引 + 已提交字节游标重放），零新原生依赖、零本地小模型前置要求，所有环境开箱即用。
    - **写入与纠偏方式**：V1 不引入后台小模型自动提炼，由 Bot 主模型在回合内通过 4 个精简 MCP 工具主动读写工作台和记忆；用户可在 UI 审阅账本、按来源 `sessionId` 回溯上下文并一键标失效。**记忆只提供参考资料，不授予任何工具或执行权限**；已失效记忆在崩溃、重启与索引重建后永不复活。
 3. **仅 Bot 会话动态注入 MCP，凭据强绑定运行态**：不向 6 家引擎的全局 `user` MCP 配置写入 `cloudcli-bot`，只在绑定了 `bot_id` 且处于 `active` 的会话按会话动态注入；`/mcp/bots` 使用绑定 `(botId, sessionId, generation)` 的内存态会话令牌并校验会话忙态；普通无 `bot_id` 会话和终端直接启动的 CLI 完全不受影响。
-4. **生命周期边界清晰**：Bot 停用或归档时同事务停用关联 `scheduled_jobs`、吊销活跃会话 MCP 令牌并请求中止在跑回合，同时完整保留历史记录与账本原件；项目软归档与强制删除的级联行为在 §5.3 单独约定，不留孤儿账本。
+4. **生命周期边界清晰（暂停日程，不暂停 Agent）**：Bot 是带角色、工作台与记忆的 Agent 而非后台常驻进程，不设独立的“暂停 Bot”状态；停止当前回合走聊天 Stop，停用自动运行直接开关对应 `scheduled_jobs`，暂不再使用时归档（`archived`）Bot，同事务停用关联 `scheduled_jobs`、吊销活跃会话 MCP 令牌并请求中止在跑回合，历史对话、工作台与账本原件以只读完整保留；项目软归档与强制删除的级联行为在 §5.3 单独约定，不留孤儿账本。
 5. **分期交付策略（先单引擎垂直闭环，后多引擎补齐）**：首批（主批次 2a）先用 **ZCode**（已具备前置 P5 会话级 MCP 扩展）跑通单引擎闭环——在同一项目建「发布检查」和「测试巡检」两个 Bot，验证身份隔离、单 Bot 互斥、工作台、可纠偏账本与定时原子轮转；四引擎适配与高级中文检索调优放在主批次 2b。
 
 ### V1 明确不做（延后至 V2+ 按需演进）
@@ -47,12 +47,12 @@
 ```mermaid
 flowchart TB
   subgraph UI["前端: src/modules/bots/ & sidebar / chat"]
-    BOT_LIST["项目下 Bot 列表 / 创建与编辑弹窗（Soul、引擎、权限、启停）"]
+    BOT_LIST["项目下 Bot 列表 / 创建与编辑弹窗（Soul、引擎、权限、归档/恢复）"]
     BOT_DRAWER["会话头 Bot 徽章 + 工作台（L1）与记忆账本（L2/L3）双栏抽屉"]
   end
 
   subgraph Core["新增后端模块: server/modules/bots/（仅经 index.ts 暴露）"]
-    SVC["bots.service<br/>Bot CRUD / 停用级联停定时任务与中止在跑回合 / L1 工作台 2KB 原子补丁"]
+    SVC["bots.service<br/>Bot CRUD / 归档级联停定时任务与中止在跑回合 / L1 工作台 2KB 原子补丁"]
     RUN["bot-run-registry & bot-auth.service<br/>单 Bot 互斥单飞锁 + (botId, sessionId, generation) 令牌签发与吊销"]
     CTX["bot-context.service<br/>L0 系统级固定快照 + 脱离唤醒轮按次 L1/L2/L3 拼装"]
     MGR["bot-memory-manager.service<br/>单 Bot 串行队列 / ledger.jsonl 原子追加 / 游标重放与原子重建"]
@@ -111,7 +111,7 @@ Bot 主控会话对齐现有 `supportsCoordinator` 能力位（`claude`、`codex
 > 1. **网络边界**：`/mcp/bots` 挂在通用 `/api` 中间件之前，使用 `parsePublicBody`（1MB），仅接受本机直连非浏览器请求（`127.0.0.1` / `::1`，无 `Origin` 及代理转发头）。
 > 2. **三元组凭据绑定**：不采用“共享受管令牌 + 会话头”决定身份。服务端在内存中为每个活跃 Bot 会话签发随机不透明 Bearer 令牌，严格绑定 **`(botId, sessionId, generation)`**；请求进入时以令牌查表反解不可伪造的 `botId` 与 `sessionId`，任何跨 Bot 或伪造会话头均直接返回 `401`。
 > 3. **运行态忙态校验（对齐 `execution.routes.ts`）**：校验会话未归档、非 Worker、数据库 `sessions.bot_id === token.botId`、目标 Bot 状态为 `active`，**且必须通过 `isSessionBusy(sessionId)` 校验**（复用 `execution.module.ts` 的 `chatRunRegistry.isProcessing(sessionId) || runtime.hasSessionWork(sessionId) || runtime.hasBackgroundWork(sessionId)` 三合一忙态判定，既拒绝空闲会话越权调用，也避免流式收尾与工具边界误拒）。
-> 4. **代次与常驻兼容**：令牌 `generation` 绑定**会话活跃期**而非单轮回合（避免每轮刷新令牌导致 `mcpServers` 变化击穿 Claude/Codex/Antigravity 常驻复用）；当 Bot 停用/归档、会话归档、执行 `/clear` 或手动吊销时立即注销当前令牌并递增 `generation`，旧凭据瞬间失效。
+> 4. **代次与常驻兼容**：令牌 `generation` 绑定**会话活跃期**而非单轮回合（避免每轮刷新令牌导致 `mcpServers` 变化击穿 Claude/Codex/Antigravity 常驻复用）；当 Bot 归档、会话归档、执行 `/clear` 或手动吊销时立即注销当前令牌并递增 `generation`，旧凭据瞬间失效。
 > 5. **权限最小化原则**：工具入参不出现 `botId` 或任何 token；**记忆只提供参考资料，不授予任何工具调用或执行权限**。
 
 ### 4.2 上下文注入策略（固定快照仅放 L0，L1/L2/L3 按次读取）
@@ -160,7 +160,7 @@ CREATE TABLE IF NOT EXISTS bots (
     slug TEXT NOT NULL,
     name TEXT NOT NULL,
     avatar TEXT,
-    -- active | paused | archived
+    -- active | archived
     status TEXT NOT NULL DEFAULT 'active',
     default_provider TEXT NOT NULL DEFAULT 'zcode',
     default_model TEXT,
@@ -191,19 +191,20 @@ CREATE INDEX IF NOT EXISTS idx_sessions_bot_updated ON sessions(bot_id, updated_
 CREATE INDEX IF NOT EXISTS idx_scheduled_jobs_bot ON scheduled_jobs(bot_id) WHERE bot_id IS NOT NULL;
 ```
 
-### 5.3 停用 / 归档与项目删除生命周期契约
+### 5.3 归档与项目删除生命周期契约
 
-明确区分 **Bot 停用/归档**、**项目软归档** 与 **项目强制删除** 三条路径，避免定时任务继续偷跑或在强删项目后留下不可寻址的孤儿账本：
+明确区分 **日程停用（不暂停 Agent）**、**Bot 归档**、**项目软归档** 与 **项目强制删除**，避免把 Agent 可用状态与自动日程混为一谈，也避免定时任务继续偷跑或在强删项目后留下不可寻址的孤儿账本：
 
-1. **Bot 停用（`status = 'paused'`）或归档（`status = 'archived'`，前端“删除/归档”走此路径）**：
-   - 在同一事务中把 `bots.status` 更新为 `paused` 或 `archived`，并将所有 `scheduled_jobs.bot_id = ? AND enabled = 1` 的定时任务置为 `enabled = 0`（广播 `scheduled_jobs_changed`）；
+1. **停用自动运行（日程层）**：仅停用对应 `scheduled_jobs`（`enabled = 0`）；Agent 仍保持 `active` 可随时手动对话，其他日程不受影响；停止正在运行的回合走聊天区 Stop。
+2. **Bot 归档（`status = 'archived'`，前端“归档”走此路径）**：
+   - 在同一事务中把 `bots.status` 更新为 `archived`，并将所有 `scheduled_jobs.bot_id = ? AND enabled = 1` 的定时任务置为 `enabled = 0`（广播 `scheduled_jobs_changed`）；
    - **在跑回合收尾**：立即吊销该 Bot 当前活跃会话的 MCP 令牌（阻断后续任何 `bot_*` 写入或 `task_dispatch` 派发）并调用 `runtime.abort` 请求中止正在运行的回合；若底层引擎未即时响应中止，待其自然结束，但服务端已切断该 Bot 的工作台与账本写入口；
-   - **已领取但未起跑的任务**：由 §6.2 二次校验拦截，直接记 `skipped`，绝不起跑；
-   - **数据全量保留**：不清空 `sessions.bot_id`、不删除 `scheduled_jobs` 记录、不物理删除 `~/.cloudcli/bots/<botId>/`；历史对话与账本保持只读可查，重新启用后可恢复使用（停用的定时任务由用户按需手动重开）。
-2. **项目软归档（`DELETE /api/projects/:projectId`，`force = false`）**：
+   - **已领取但未起跑的任务**：由 §6.2 二次校验拦截，直接记 `skipped`，绝不起跑；同时禁止为已归档 Bot 创建或启用新日程（仅允许编辑仍保持停用的日程），`claimDue` 也不消费不可运行的一次性任务；
+   - **数据只读保留**：不清空 `sessions.bot_id`、不删除 `scheduled_jobs` 记录、不物理删除 `~/.cloudcli/bots/<botId>/`；历史对话、L1 工作台与记忆账本保持只读可查（前后端均禁止写入或标失效），恢复（`resume`）回 `active` 后才允许继续对话与写入，且此前停用的定时任务保持关闭、不自动重开。存量库中若存在旧 `paused` 记录，迁移时转为 `active` 且不重开已停用日程。
+3. **项目软归档（`DELETE /api/projects/:projectId`，`force = false`）**：
    - 仅将 `projects.isArchived` 置为 `1`，**完整保留** `bots` 控制记录与 `~/.cloudcli/bots/<botId>/` 账本原件；
    - 组合根钩子自动对该项目下全部 `active` Bot 停用关联 `scheduled_jobs`（`enabled = 0`），并按停用策略吊销在跑 MCP 令牌、请求中止在跑回合；恢复项目后由用户按需重开定时任务。
-3. **项目强制删除（`DELETE /api/projects/:projectId?force=true`）**：
+4. **项目强制删除（`DELETE /api/projects/:projectId?force=true`）**：
    - 与现有 `project-delete.service.ts` 强删“彻底销毁项目会话记录与磁盘文件”的语义保持一致：强删入口**最先同步置位项目级发射围栏**（`isProjectForceDeleting(projectPath)`，引用计数 + `try/finally` 自动释放），在发出中止请求与等待异步磁盘清理的整个窗口内立即封锁该项目的新定时任务认领（`claimDue` 跳过且不推进 `next_run_at` / 不消耗一次性 `runAt`）、手动触发（`requestManualRun` 报 409）、待发车校验（`verifyScheduledRunAuthorized` / `consumeLaunchPermit` / `verifyBotActiveForRun` / `dispatchRun`）及新建 Bot；
    - 若磁盘清理或数据库事务任一步失败，事务整体回滚且 `finally` 释放围栏，项目、Bot、定时任务与账本无损恢复可继续运行；
    - 仅当所有磁盘前置清理完成后，在**同一 SQLite 事务**内将该项目下全部 `bot_id` 持久化写入 `bot_storage_cleanup_queue`、删除关联 `scheduled_jobs` 并删除会话与 `projects` 行（级联移除 `bots`），事务提交后再经 `afterCommit` 逐项幂等清理 `~/.cloudcli/bots/<botId>/` 目录（成功则从队列移除，I/O 失败则记录 `last_error` 并保留待续清）；
@@ -334,7 +335,7 @@ export type BotMemoryAdapter = {
   - `dispatchDueScheduledJobs` 批量 `claimDue` 后，在 `executeScheduledJobRun` 进入轮转/新建会话前、以及获取 `botRunRegistry` 互斥占位正式起跑前，**两次复查当前 `runId` 实例是否仍获准起跑**：
     1. 关联 `bot.status === 'active'`（且所属项目未归档）；
     2. `scheduled_job_runs` 中当前 `runId` 仍为 `running`（未被 Bot 停用或人工取消改写）；
-    3. 仅对循环任务（`job.run_at === null`）额外校验 `job.enabled === 1`；对一次性任务（`job.run_at !== null`），领取后 `enabled = 0` 属于正常消费，若领取后发生 Bot `pause`/`archive`、任务人工停用或删除，则在对应事务中同步标记未起跑的 `running` run 失效，使起跑前复查准确记 `skipped` 退出，同时放行合法活跃 Bot 的一次性任务。
+    3. 仅对循环任务（`job.run_at === null`）额外校验 `job.enabled === 1`；对一次性任务（`job.run_at !== null`），领取后 `enabled = 0` 属于正常消费，若领取后发生 Bot `archive`、任务人工停用或删除，则在对应事务中同步标记未起跑的 `running` run 失效，使起跑前复查准确记 `skipped` 退出，同时放行合法活跃 Bot 的一次性任务。
 - **原子化 Bot 绑定与轮转初始化（禁止降级为普通会话）**：
   - 鉴于现有 `rotateReuseSessionIfDue` 先提交 `scheduledJobsDb.update`、事后 `rotationHook` 异常仅打 warn 后继续执行，不能仅靠事后钩子保证 `bot_id` 继承。
   - 为 `job.bot_id` 非空的定时任务补齐**原子/故障安全初始化契约**（覆盖 `reuse` 满龄轮转、`new` 每次新建、以及原绑定会话被手动删除后的回退新建）：
@@ -352,16 +353,16 @@ export type BotMemoryAdapter = {
 - `GET /api/bots?projectPath=&includeArchived=`：列出 Bot（含状态、L1 主线目标摘要、关联定时任务总数/启用数、活跃会话数与最近活跃会话 ID）；传 `projectPath` 时按项目过滤，不传 `projectPath` 时返回所有非归档项目下的 Bot，支撑左侧全局 Bots 导航列表。
 - `GET /api/bots/:botId`、`POST /api/bots`、`PUT /api/bots/:botId`：查询、创建与更新 Bot（名称、slug、avatar、默认引擎/模型/推理强度/权限、L0 `soul_prompt`、L1 `working_state`）；其中权限档位默认为 `default`，切至 `bypassPermissions` 需显式提交确认字段 `allowUnattendedElevation: true`。
 - `PATCH /api/bots/:botId/working-state`：原地合并更新 L1 工作台（严格校验 2048 Bytes UTF-8 上限）。
-- `POST /api/bots/:botId/pause`、`POST /api/bots/:botId/resume`、`POST /api/bots/:botId/archive`：状态流转；`pause` 与 `archive` 同事务停用关联 `scheduled_jobs`、吊销活跃 MCP 令牌、请求中止在跑回合，并保留全部数据。
+- `POST /api/bots/:botId/archive`、`POST /api/bots/:botId/resume`：归档与恢复流转；`archive` 同事务停用关联 `scheduled_jobs`、吊销活跃 MCP 令牌、请求中止在跑回合，并以只读保留全部历史、工作台与记忆账本；`resume` 恢复为 `active` 但不自动重开已停用日程。
 - `POST /api/bots/:botId/sessions`：按该 Bot 默认引擎、模型、推理强度与权限档位创建绑定会话（默认 `reuseLatest !== false` 时优先返回最近活跃的未归档绑定会话，并广播 `session_upserted`）。
 - `GET /api/bots/:botId/memory`（支持 `query`、`tier`/`tiers`、`category`/`categories`、`includeInvalidated`、`limit`、`offset` 分页检索与浏览）、`POST /api/bots/:botId/memory/:recordId/invalidate`（人工一键失效，走单事件追加 + 串行同步）、`POST /api/bots/:botId/memory/rebuild`（从 `ledger.jsonl` 原子重建 FTS5 索引）。
 - **既有接口 `botId` 透传**：项目会话列表（`getProjectsWithSessions` / `getProjectSessionsPage` / `getArchivedProjectsWithSessions`）、跨项目会话流（`listRecentSessions` / `listArchivedSessions` / `getSessionDetailsById`）、WebSocket `session_upserted` 以及 `scheduled-jobs`（`ScheduledJob.botId` 返回、按 `botId` 筛选及 `new` 模式显式绑定 `botId` 创建）均透传 `botId`。
 
 ### 7.2 前端体验（左侧独立 Bots 列表 + 右侧直连聊天与停靠工作台）
 
-- **左侧侧边栏独立 `Bots` 导航模式**：在左侧 `SidebarModeTabs` 中新增一等模式 `Bots`（`[ 项目 | Bots | 对话 | 运行中 | 归档 ]`，保持右侧顶栏 5 个工作区 Tab 干净不膨胀）。切入 `Bots` 模式后展示专属列表：顶部提供搜索框、`+ 新建 Bot` 主按钮、项目筛选胶囊（`全部项目` / 当前项目）与「显示已归档」开关；列表按项目分组展示 Bot 卡片（名称、状态点、默认引擎、L1 阻塞/主线一句话摘要与任务计数），点击 Bot 卡片直接展开其专属会话列表（含 `+ 新建对话`）并无缝切入该 Bot 最近活跃会话，`...` 菜单提供配置/停用/启用/归档。普通「项目」列表中的 Bot 会话行带轻量 Bot 徽章便于识别。
+- **左侧侧边栏独立 `Bots` 导航模式**：在左侧 `SidebarModeTabs` 中新增一等模式 `Bots`（`[ 项目 | Bots | 对话 | 运行中 | 归档 ]`，保持右侧顶栏 5 个工作区 Tab 干净不膨胀）。切入 `Bots` 模式后展示专属列表：顶部提供搜索框、`+ 新建 Bot` 主按钮、项目筛选胶囊（`全部项目` / 当前项目）与「显示已归档」开关；列表按项目分组展示 Bot 卡片（名称、状态点、默认引擎、L1 阻塞/主线一句话摘要与「已启用 / 总数」日程计数），点击 Bot 卡片直接展开其专属会话列表（含 `+ 新建对话`）并无缝切入该 Bot 最近活跃会话，`...` 菜单提供配置与归档/恢复（不设“暂停 Bot”）。普通「项目」列表中的 Bot 会话行带轻量 Bot 徽章便于识别。
 - **权限显式授权与生效提示**：Bot 创建/编辑弹窗默认选中「默认审批（`default`）」；用户按 Bot 显式开启无人值守免审批（`bypassPermissions`）时明确提示该授权会同步放开其派发 Worker 的权限上限，并要求勾选确认；保存 L0 修改或标失效重大记忆后，提示已有会话需 `/clear` 或新开会话以彻底清除旧上下文。
-- **对话无缝融合与右侧停靠「工作台与记忆」面板**：打开 Bot 会话复用现有 `ChatInterface`，在聊天气泡上方展示紧凑 `BotSessionBar`（所属 Bot 徽章、状态、默认引擎与权限档位，以及右侧「工作台与记忆」「配置」直达按钮）；已归档/停用 Bot 的历史会话照常可读，顶部转为琥珀色只读提示条并提供一键恢复入口；用户消息气泡消费 `NormalizedMessage.botContextBadge` 渲染紧凑来源胶囊；项目强制删除确认弹窗明确列出将被一并删除的 Bot 及记忆账本。
+- **对话无缝融合与右侧停靠「工作台与记忆」面板**：打开 Bot 会话复用现有 `ChatInterface`，在聊天气泡上方展示紧凑 `BotSessionBar`（所属 Bot 徽章、状态、默认引擎与权限档位，以及右侧「工作台与记忆」「配置」直达按钮）；已归档 Bot 的历史会话、工作台与记忆均为只读可查，顶部转为琥珀色只读提示条并提供一键恢复入口；用户消息气泡消费 `NormalizedMessage.botContextBadge` 渲染紧凑来源胶囊；项目强制删除确认弹窗明确列出将被一并删除的 Bot 及记忆账本。
 - **右侧可停靠「工作台与记忆」面板**（宽屏与对话区并排停靠，窄屏切为遮罩抽屉）：
   - 「工作台（L1）」：直接查看与手动编辑 `activeGoals`、`blockers`、`nextWakeupNote`（实时展示 2KB UTF-8 占用进度条）。
   - 「记忆账本（L2/L3）」：支持按关键词/层级/分类筛选与「包含已失效」审计开关，展示来源会话可点击跳转链接、`whenCondition` / `evidenceNote`，支持一键标记“失效”与“重建索引”。
@@ -396,7 +397,7 @@ export type BotMemoryAdapter = {
 | --- | --- | --- |
 | **AC-1** | **跨 Bot 读写拒绝** | 同项目下 Bot A 会话（以及伪造/吊销/非忙/普通/Worker 会话）调用 `/mcp/bots` 读写 Bot B 工作台或记忆全部返回拒绝（`401`/`403`）；跨 Bot 检索结果严格为空，普通会话零注入 |
 | **AC-2** | **手动与定时同刻只启动一次** | 同一 Bot 在手动对话与定时任务（含 `new` 模式不同会话）同刻触发时，`botRunRegistry` 仅放行一轮；另一路手动报错拒绝或定时记 `skipped`，L1 工作台无并发覆写 |
-| **AC-3** | **停用后已领取任务不再起跑（且不误杀合法一次性任务）** | ① 循环任务与一次性任务在 `claimDue` 领取后、正式起跑前执行 Bot `pause` / `archive`（或人工取消），起跑前二次校验命中未获准起跑直接记 `skipped`，不触发引擎启动；若已有在跑回合，令牌立即吊销且请求 `abort`；② 活跃 Bot 的一次性任务（`run_at !== null`，领取时 `enabled` 已被置 `0`）起跑前校验正常放行执行，不被误判为停用跳过 |
+| **AC-3** | **停用/归档后已领取任务不再起跑（且不误杀合法一次性任务）** | ① 循环任务与一次性任务在 `claimDue` 领取后、正式起跑前执行 Bot `archive` 或日程人工停用，起跑前二次校验命中未获准起跑直接记 `skipped`，不触发引擎启动；若已有在跑回合，令牌立即吊销且请求 `abort`；② 活跃 Bot 的一次性任务（`run_at !== null`，领取时 `enabled` 已被置 `0`）起跑前校验正常放行执行，不被误判为停用跳过 |
 | **AC-4** | **轮转初始化失败，不以普通会话继续执行** | 模拟定时任务轮转或新建会话阶段 `bot_id` 绑定/参数初始化失败，`scheduled_jobs.session_id` 不误切换、清理残余会话、本次 run 记为 `failed`，绝不降级为无 `bot_id` 普通会话继续执行 |
 | **AC-5** | **账本落盘后进程退出，恢复时不复活已失效记忆** | 执行写入、带 `supersedesRecordId` 替换与人工 `invalidate` 后，模拟账本 `fsync` 落盘即进程退出（含索引未落盘、尾行截断、删库全量重建场景），重启恢复并重建索引后，所有已失效与被替换记忆均不会被重新召回 |
 

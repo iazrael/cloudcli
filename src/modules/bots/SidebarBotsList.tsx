@@ -9,7 +9,6 @@ import {
   Loader2,
   MessageSquare,
   MoreHorizontal,
-  Pause,
   Play,
   Plus,
   RefreshCw,
@@ -218,15 +217,13 @@ export function SidebarBotsList({
     }
   }, [expandBot, onOpenBotSession, onProjectsRefresh, projectByPath]);
 
-  const handleLifecycleAction = useCallback(async (bot: BotSummary, action: 'pause' | 'resume' | 'archive') => {
+  const handleLifecycleAction = useCallback(async (bot: BotSummary, action: 'resume' | 'archive') => {
     setActionError(null);
     setBusyBotId(bot.botId);
     try {
-      const response = action === 'pause'
-        ? await api.bots.pause(bot.botId)
-        : action === 'resume'
-          ? await api.bots.resume(bot.botId)
-          : await api.bots.archive(bot.botId);
+      const response = action === 'resume'
+        ? await api.bots.resume(bot.botId)
+        : await api.bots.archive(bot.botId);
       if (!response.ok) {
         setActionError(await readBotApiErrorMessage(response, `HTTP ${response.status}`));
         return;
@@ -235,9 +232,7 @@ export function SidebarBotsList({
         data?: { disabledJobCount?: number };
       };
       const disabledCount = Number(payload.data?.disabledJobCount ?? 0);
-      if (action === 'pause' && disabledCount > 0) {
-        setNotice(t('notices.pausedWithJobs', { count: disabledCount }));
-      } else if (action === 'archive' && disabledCount > 0) {
+      if (action === 'archive' && disabledCount > 0) {
         setNotice(t('notices.archivedWithJobs', { count: disabledCount }));
       }
       dispatchBotsChanged(bot.botId);
@@ -427,9 +422,7 @@ export function SidebarBotsList({
                                 'inline-flex items-center gap-1 rounded-full px-1.5 py-0.2 text-[10px] font-medium',
                                 bot.status === 'active'
                                   ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                                  : bot.status === 'paused'
-                                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                                    : 'bg-muted text-muted-foreground',
+                                  : 'bg-muted text-muted-foreground',
                               )}
                             >
                               <span
@@ -437,9 +430,7 @@ export function SidebarBotsList({
                                   'h-1.5 w-1.5 rounded-full',
                                   bot.status === 'active'
                                     ? 'bg-emerald-500'
-                                    : bot.status === 'paused'
-                                      ? 'bg-amber-500'
-                                      : 'bg-muted-foreground',
+                                    : 'bg-muted-foreground',
                                 )}
                               />
                               {t(`status.${bot.status}`)}
@@ -461,9 +452,19 @@ export function SidebarBotsList({
                               {getProviderDisplayName(bot.defaultProvider)}
                             </span>
                             {bot.scheduledJobCount > 0 && (
-                              <span className="inline-flex items-center gap-0.5 rounded bg-muted/70 px-1.5 py-0.5">
+                              <span
+                                className={cn(
+                                  'inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 tabular-nums',
+                                  bot.enabledScheduledJobCount > 0
+                                    ? 'bg-primary/10 text-primary'
+                                    : 'bg-muted/70 text-muted-foreground',
+                                )}
+                              >
                                 <Clock className="h-2.5 w-2.5" />
-                                {t('sidebar.jobsCount', { count: bot.scheduledJobCount })}
+                                {t('sidebar.jobsActiveRatio', {
+                                  enabled: bot.enabledScheduledJobCount,
+                                  total: bot.scheduledJobCount,
+                                })}
                               </span>
                             )}
                           </div>
@@ -502,20 +503,7 @@ export function SidebarBotsList({
                               icon: Settings2,
                               onSelect: () => setFormState({ open: true, bot }),
                             },
-                            bot.status === 'active'
-                              ? {
-                                  key: 'pause',
-                                  label: t('actions.pause'),
-                                  icon: Pause,
-                                  onSelect: () => void handleLifecycleAction(bot, 'pause'),
-                                }
-                              : {
-                                  key: 'resume',
-                                  label: t('actions.resume'),
-                                  icon: Play,
-                                  onSelect: () => void handleLifecycleAction(bot, 'resume'),
-                                },
-                            ...(bot.status !== 'archived'
+                            ...(bot.status === 'active'
                               ? [
                                   {
                                     key: 'archive',
@@ -524,7 +512,14 @@ export function SidebarBotsList({
                                     onSelect: () => void handleLifecycleAction(bot, 'archive'),
                                   },
                                 ]
-                              : []),
+                              : [
+                                  {
+                                    key: 'resume',
+                                    label: t('actions.resume'),
+                                    icon: Play,
+                                    onSelect: () => void handleLifecycleAction(bot, 'resume'),
+                                  },
+                                ]),
                           ]}
                         />
                       </div>

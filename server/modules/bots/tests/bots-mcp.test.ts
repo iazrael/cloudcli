@@ -251,14 +251,14 @@ test('AC-1: /mcp/bots enforces localhost non-browser origin, opaque token bindin
         assert.equal(workerRes.status, 403);
         assert.equal(((await workerRes.json()) as { code?: string }).code, 'BOT_WORKER_FORBIDDEN');
 
-        // Paused Bot -> 403 BOT_INACTIVE (even before token revocation)
-        await botsService.pauseBot(ctx.botA.botId);
-        const pausedRes = await fetch(ctx.url, {
+        // Archived Bot -> 403 BOT_INACTIVE (even before token revocation)
+        await botsService.archiveBot(ctx.botA.botId);
+        const archivedRes = await fetch(ctx.url, {
             method: 'POST',
             headers: { authorization: `Bearer ${tokenA.token}` },
         });
-        assert.equal(pausedRes.status, 403);
-        assert.equal(((await pausedRes.json()) as { code?: string }).code, 'BOT_INACTIVE');
+        assert.equal(archivedRes.status, 403);
+        assert.equal(((await archivedRes.json()) as { code?: string }).code, 'BOT_INACTIVE');
 
         // Resume Bot, then archive project -> 403 BOT_PROJECT_INACTIVE
         botsService.resumeBot(ctx.botA.botId);

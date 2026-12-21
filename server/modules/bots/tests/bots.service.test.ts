@@ -187,7 +187,7 @@ test('patchWorkingState enforces 2048-byte UTF-8 ceiling and preserves existing 
   });
 });
 
-test('pauseBot and archiveBot disable bound scheduled jobs transactionally while preserving history and ledger', async () => {
+test('archiveBot disables bound scheduled jobs, enforces read-only workbench & memory, and resumeBot restores without re-enabling schedules', async () => {
   await withIsolatedBotEnv(async ({ projectPath, userId, botsDir }) => {
     const memory = createBotMemoryManager({ baseDir: botsDir });
     const bot = botsService.createBot({
@@ -216,7 +216,7 @@ test('pauseBot and archiveBot disable bound scheduled jobs transactionally while
       botId: bot.botId,
     });
 
-    await memory.retain({
+    const retained = await memory.retain({
       botId: bot.botId,
       tier: 'semantic',
       category: 'decision',
@@ -229,31 +229,66 @@ test('pauseBot and archiveBot disable bound scheduled jobs transactionally while
       deactivatedEvents.push({ botId, reason });
     });
 
-    const paused = await botsService.pauseBot(bot.botId);
-    assert.equal(paused.bot.status, 'paused');
-    assert.equal(paused.disabledJobCount, 1);
-    assert.deepEqual(deactivatedEvents, [{ botId: bot.botId, reason: 'paused' }]);
-
-    // Scheduled job is disabled but NOT deleted; session binding and ledger remain intact.
-    const jobAfterPause = scheduledJobsDb.getById(userId, job.id);
-    assert.ok(jobAfterPause);
-    assert.equal(jobAfterPause.enabled, 0);
-    assert.equal(sessionsDb.getSessionById('sess-bot-1')?.bot_id, bot.botId);
-    assert.equal(existsSync(path.join(botsDir, bot.botId, 'ledger.jsonl')), true);
-
-    // Resuming reactivates the Bot without auto-re-enabling disabled scheduled jobs.
-    const resumed = botsService.resumeBot(bot.botId);
-    assert.equal(resumed.status, 'active');
-    assert.equal(scheduledJobsDb.getById(userId, job.id)?.enabled, 0);
-
-    // Re-enable job then archive Bot: archives hides from active list, disables job, keeps data.
-    scheduledJobsDb.update(userId, job.id, { enabled: true });
     const archived = await botsService.archiveBot(bot.botId);
     assert.equal(archived.bot.status, 'archived');
     assert.equal(archived.disabledJobCount, 1);
+    assert.deepEqual(deactivatedEvents, [{ botId: bot.botId, reason: 'archived' }]);
     assert.equal(botsService.listBotsByProject(projectPath).length, 0);
     assert.equal(botsService.listBotsByProject(projectPath, { includeArchived: true }).length, 1);
+
+    // Scheduled job is disabled but NOT deleted; session binding and ledger remain intact.
+    const jobAfterArchive = scheduledJobsDb.getById(userId, job.id);
+    assert.ok(jobAfterArchive);
+    assert.equal(jobAfterArchive.enabled, 0);
+    assert.equal(sessionsDb.getSessionById('sess-bot-1')?.bot_id, bot.botId);
     assert.equal(existsSync(path.join(botsDir, bot.botId, 'ledger.jsonl')), true);
+
+    // Archived Bot stays readable, but working state & memory writes are strictly rejected (409 BOT_INACTIVE).
+    const historyWhileArchived = await botsService.listBotMemory(bot.botId, {}, memory);
+    assert.equal(historyWhileArchived.total, 1);
+
+    assert.throws(
+      () => botsService.patchWorkingState(bot.botId, { blockers: ['归档期不应可写'] }),
+      (error: unknown) => {
+        const err = error as { code?: string; statusCode?: number };
+        return err.code === 'BOT_INACTIVE' && err.statusCode === 409;
+      },
+    );
+    assert.throws(
+      () => botsService.updateBot(bot.botId, { workingState: { activeGoals: ['归档期不应可写'] } }),
+      (error: unknown) => {
+        const err = error as { code?: string; statusCode?: number };
+        return err.code === 'BOT_INACTIVE' && err.statusCode === 409;
+      },
+    );
+    await assert.rejects(
+      () => botsService.invalidateBotMemory(bot.botId, retained.record.recordId, {}, memory),
+      (error: unknown) => {
+        const err = error as { code?: string; statusCode?: number };
+        return err.code === 'BOT_INACTIVE' && err.statusCode === 409;
+      },
+    );
+
+    // Restoring reactivates the Bot without auto-re-enabling disabled scheduled jobs, and re-enables writes.
+    const resumed = botsService.resumeBot(bot.botId);
+    assert.equal(resumed.status, 'active');
+    assert.equal(scheduledJobsDb.getById(userId, job.id)?.enabled, 0);
+    const patchedAfterRestore = botsService.patchWorkingState(bot.botId, { nextWakeupNote: '恢复后可写' });
+    assert.equal(patchedAfterRestore.workingState.nextWakeupNote, '恢复后可写');
+    const invalidatedAfterRestore = await botsService.invalidateBotMemory(
+      bot.botId,
+      retained.record.recordId,
+      {},
+      memory,
+    );
+    assert.equal(invalidatedAfterRestore.targetRecordId, retained.record.recordId);
+
+    // Legacy `paused` rows in SQLite migrate back to `active` on restart without re-enabling disabled jobs.
+    getConnection().prepare("UPDATE bots SET status = 'paused' WHERE bot_id = ?").run(bot.botId);
+    closeConnection();
+    await initializeDatabase();
+    assert.equal(botsService.getBotById(bot.botId)?.status, 'active');
+    assert.equal(scheduledJobsDb.getById(userId, job.id)?.enabled, 0);
 
     memory.close();
   });

@@ -229,12 +229,119 @@ describe('BotMemoryPanel', () => {
     await waitFor(() => expect(rebuildSpy).toHaveBeenCalledTimes(1));
     expect(screen.getByText('Index rebuilt from ledger (1 active records).')).toBeTruthy();
   });
+  test('keeps workbench and memory read-only for archived Bot while preserving inspection and source jump', async () => {
+    const archivedBot: BotSummary = { ...SAMPLE_BOT, status: 'archived' };
+    vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: archivedBot } }));
+    const patchSpy = vi.spyOn(api.bots, 'patchWorkingState');
+    const invalidateSpy = vi.spyOn(api.bots, 'invalidateMemory');
+    vi.spyOn(api.bots, 'listMemory').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: { records: [SAMPLE_MEMORY], total: 1, limit: 20, offset: 0, hasMore: false },
+      }),
+    );
+    const onNavigateToSession = vi.fn();
+
+    render(
+      <BotMemoryPanel
+        botId={archivedBot.botId}
+        initialBot={archivedBot}
+        onClose={vi.fn()}
+        onNavigateToSession={onNavigateToSession}
+      />,
+    );
+
+    expect(screen.getByText(/Archived Bot: workbench and memory ledger are read-only/)).toBeTruthy();
+    expect((screen.getByLabelText('Active goals (one per line)') as HTMLTextAreaElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Current blockers (one per line)') as HTMLTextAreaElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Next wakeup note') as HTMLTextAreaElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Save workbench' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Switch to Memory Ledger tab: records & source jump stay readable, Invalidate button is hidden.
+    fireEvent.click(screen.getByRole('tab', { name: /Memory Ledger/ }));
+    await waitFor(() => expect(screen.getByText('优先校验数据库增量迁移回滚')).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'Invalidate' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Source session' }));
+    expect(onNavigateToSession).toHaveBeenCalledWith('sess-bot-1');
+    expect(patchSpy).not.toHaveBeenCalled();
+    expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+
+  test('switching filter during a delayed loadMore request does not lock pagination on the new filtered list', async () => {
+    vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }));
+
+    let resolveDelayedPage2!: (response: Response) => void;
+    const delayedPage2Promise = new Promise<Response>((resolve) => {
+      resolveDelayedPage2 = resolve;
+    });
+
+    const page1All: BotMemoryInspectRecord = { ...SAMPLE_MEMORY, recordId: 'mem-all-1', content: '全部第 1 页' };
+    const page2All: BotMemoryInspectRecord = { ...SAMPLE_MEMORY, recordId: 'mem-all-2', content: '全部第 2 页' };
+    const page1Semantic: BotMemoryInspectRecord = { ...SAMPLE_MEMORY, recordId: 'mem-sem-1', content: '语义第 1 页' };
+    const page2Semantic: BotMemoryInspectRecord = { ...SAMPLE_MEMORY, recordId: 'mem-sem-2', content: '语义第 2 页' };
+
+    const listSpy = vi.spyOn(api.bots, 'listMemory').mockImplementation((_botId, filter = {}) => {
+      if (!filter.tier && (filter.offset ?? 0) === 0) {
+        return Promise.resolve(jsonResponse({
+          success: true,
+          data: { records: [page1All], total: 2, limit: 20, offset: 0, hasMore: true },
+        }));
+      }
+      if (!filter.tier && (filter.offset ?? 0) > 0) {
+        return delayedPage2Promise;
+      }
+      if (filter.tier === 'semantic' && (filter.offset ?? 0) === 0) {
+        return Promise.resolve(jsonResponse({
+          success: true,
+          data: { records: [page1Semantic], total: 2, limit: 20, offset: 0, hasMore: true },
+        }));
+      }
+      return Promise.resolve(jsonResponse({
+        success: true,
+        data: { records: [page2Semantic], total: 2, limit: 20, offset: 1, hasMore: false },
+      }));
+    });
+
+    render(
+      <BotMemoryPanel
+        botId={SAMPLE_BOT.botId}
+        initialBot={SAMPLE_BOT}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: /Memory Ledger/ }));
+    await waitFor(() => expect(screen.getByText('全部第 1 页')).toBeTruthy());
+
+    // Start delayed loadMore on unfiltered list.
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(2));
+
+    // Switch filter while page 2 is still in flight.
+    fireEvent.click(screen.getByRole('button', { name: 'L3 Semantic' }));
+    await waitFor(() => expect(screen.getByText('语义第 1 页')).toBeTruthy());
+
+    // Now finish the stale delayed page 2 request from the previous filter.
+    resolveDelayedPage2(jsonResponse({
+      success: true,
+      data: { records: [page2All], total: 2, limit: 20, offset: 1, hasMore: false },
+    }));
+
+    // Load more button on the new filtered list must remain clickable and fetch page 2 of semantic records.
+    const loadMoreBtn = screen.getByRole('button', { name: 'Load more' }) as HTMLButtonElement;
+    expect(loadMoreBtn.disabled).toBe(false);
+
+    fireEvent.click(loadMoreBtn);
+    await waitFor(() => expect(screen.getByText('语义第 2 页')).toBeTruthy());
+    expect(listSpy).toHaveBeenCalledTimes(4);
+  });
 });
 
 describe('BotSessionBar & SidebarBotsList & ProjectDeleteBotsWarning', () => {
-  test('BotSessionBar shows read-only notice for paused Bot and allows one-click resume', async () => {
-    const pausedBot: BotSummary = { ...SAMPLE_BOT, status: 'paused' };
-    vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: pausedBot } }));
+  test('BotSessionBar shows read-only notice for archived Bot and allows one-click restore', async () => {
+    const archivedBot: BotSummary = { ...SAMPLE_BOT, status: 'archived' };
+    vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: archivedBot } }));
     const resumeSpy = vi.spyOn(api.bots, 'resume').mockResolvedValue(
       jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }),
     );
@@ -242,7 +349,7 @@ describe('BotSessionBar & SidebarBotsList & ProjectDeleteBotsWarning', () => {
 
     render(
       <BotSessionBar
-        botId={pausedBot.botId}
+        botId={archivedBot.botId}
         selectedProject={SAMPLE_PROJECT}
         isMemoryPanelOpen={false}
         onToggleMemoryPanel={onToggleMemoryPanel}
@@ -250,16 +357,16 @@ describe('BotSessionBar & SidebarBotsList & ProjectDeleteBotsWarning', () => {
     );
 
     await waitFor(() => expect(screen.getByText('发布检查')).toBeTruthy());
-    expect(screen.getByText(/This Bot is paused/)).toBeTruthy();
+    expect(screen.getByText(/This Bot is archived/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Workbench & Memory' }));
     expect(onToggleMemoryPanel).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Resume Bot' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Restore Bot' }));
     await waitFor(() => expect(resumeSpy).toHaveBeenCalledWith('bot-release'));
   });
 
-  test('SidebarBotsList renders grouped Bots and opens/reuses Bot session on click', async () => {
+  test('SidebarBotsList renders grouped Bots with enabled/total schedule ratio and opens/reuses Bot session on click', async () => {
     vi.spyOn(api.bots, 'list').mockResolvedValue(
       jsonResponse({ success: true, data: { bots: [SAMPLE_BOT] } }),
     );
@@ -291,6 +398,7 @@ describe('BotSessionBar & SidebarBotsList & ProjectDeleteBotsWarning', () => {
     );
 
     await waitFor(() => expect(screen.getByText('发布检查')).toBeTruthy());
+    expect(screen.getByText('1/2 schedules')).toBeTruthy();
     fireEvent.click(screen.getByText('发布检查'));
     await waitFor(() => expect(openSpy).toHaveBeenCalledWith('bot-release', { reuseLatest: true }));
     expect(onOpenBotSession).toHaveBeenCalledWith(

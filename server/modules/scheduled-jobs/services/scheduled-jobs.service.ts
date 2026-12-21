@@ -1,6 +1,6 @@
 import { Cron } from 'croner';
 
-import { botsDb, scheduledJobsDb, sessionsDb } from '@/modules/database/index.js';
+import { botsDb, projectsDb, scheduledJobsDb, sessionsDb } from '@/modules/database/index.js';
 import type {
   ClaimedScheduledJob,
   ScheduledJobRow,
@@ -14,7 +14,7 @@ import type {
 import { isProjectForceDeleting } from '@/modules/projects/index.js';
 import { providerRuntimeService } from '@/modules/providers/index.js';
 import { broadcastScheduledJobsChanged } from '@/modules/websocket/index.js';
-import type { LLMProvider } from '@/shared/types.js';
+import type { BotRow, LLMProvider } from '@/shared/types.js';
 import { AppError, normalizeProjectPath } from '@/shared/utils.js';
 
 /** How long a missed occurrence may still be run before it is recorded as missed. */
@@ -313,6 +313,34 @@ function resolveReuseSession(sessionId: string): {
   };
 }
 
+/**
+ * Validates that a target Bot exists, is active (not archived), and belongs to
+ * an active project before enabling or creating an active scheduled job for it.
+ */
+function assertBotAcceptsEnabledScheduledJob(botId: string): BotRow {
+  const bot = botsDb.getById(botId);
+  if (!bot) {
+    throw new AppError(`Bot not found: ${botId}`, {
+      code: 'BOT_NOT_FOUND',
+      statusCode: 404,
+    });
+  }
+  if (bot.status !== 'active') {
+    throw new AppError(`Bot "${bot.name}" is ${bot.status} and cannot accept enabled scheduled jobs.`, {
+      code: 'BOT_INACTIVE',
+      statusCode: 409,
+    });
+  }
+  const project = projectsDb.getProjectPath(bot.project_path);
+  if (project?.isArchived) {
+    throw new AppError(`Project for Bot "${bot.name}" is archived and cannot accept enabled scheduled jobs.`, {
+      code: 'BOT_PROJECT_INACTIVE',
+      statusCode: 409,
+    });
+  }
+  return bot;
+}
+
 export const scheduledJobsService = {
   /**
    * Creates a scheduled job: recurring from a cron expression, or a one-off
@@ -379,6 +407,9 @@ export const scheduledJobsService = {
           statusCode: 400,
         });
       }
+      if (bound.botId) {
+        assertBotAcceptsEnabledScheduledJob(bound.botId);
+      }
       provider = bound.provider;
       projectPath = bound.projectPath;
       botId = bound.botId;
@@ -391,19 +422,7 @@ export const scheduledJobsService = {
         });
       }
       if (requestedBotId) {
-        const bot = botsDb.getById(requestedBotId);
-        if (!bot) {
-          throw new AppError(`Bot not found: ${requestedBotId}`, {
-            code: 'BOT_NOT_FOUND',
-            statusCode: 404,
-          });
-        }
-        if (bot.status !== 'active') {
-          throw new AppError(`Bot "${bot.name}" is ${bot.status} and cannot accept new scheduled jobs.`, {
-            code: 'BOT_INACTIVE',
-            statusCode: 409,
-          });
-        }
+        const bot = assertBotAcceptsEnabledScheduledJob(requestedBotId);
         const rawProvider = typeof input.provider === 'string' && input.provider.trim()
           ? input.provider.trim()
           : bot.default_provider;
@@ -607,6 +626,15 @@ export const scheduledJobsService = {
       }
     }
 
+    // Enforce final Bot eligibility whenever the resulting job is enabled
+    // (including explicit `enabled: true`, re-arming a one-off via `runAt`, or
+    // rebinding an already-enabled job). Editing a job that stays disabled is allowed.
+    const finalBotId = update.botId !== undefined ? update.botId : existing.bot_id;
+    const finalEnabled = update.enabled !== undefined ? update.enabled : existing.enabled === 1;
+    if (finalEnabled && finalBotId) {
+      assertBotAcceptsEnabledScheduledJob(finalBotId);
+    }
+
     const updated = scheduledJobsDb.update(userId, id, update);
     if (!updated) {
       throw new AppError(`Scheduled job "${id}" was not found.`, {
@@ -678,7 +706,22 @@ export const scheduledJobsService = {
     return scheduledJobsDb.claimDue(now, {
       graceMs: SCHEDULED_JOB_MISSED_GRACE_MS,
       nextRunAtFor: (job) => computeScheduledJobNextRun(job.cron_expression, job.timezone, now),
-      shouldSkipJob: (job) => isProjectForceDeleting(job.project_path),
+      shouldSkipJob: (job) => {
+        if (isProjectForceDeleting(job.project_path)) {
+          return true;
+        }
+        if (job.bot_id) {
+          const bot = botsDb.getById(job.bot_id);
+          if (!bot || bot.status !== 'active') {
+            return true;
+          }
+          const project = projectsDb.getProjectPath(bot.project_path);
+          if (!project || project.isArchived) {
+            return true;
+          }
+        }
+        return false;
+      },
     });
   },
 };

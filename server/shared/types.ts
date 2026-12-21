@@ -2380,13 +2380,13 @@ export type WorkerPermissionMode = 'default' | 'acceptEdits' | 'bypassPermission
 // ---------------------------
 //----------------- MULTI-INSTANCE BOT & MEMORY TYPES ------------
 /**
- * Lifecycle state of a project-scoped Bot instance.
+ * Lifecycle state of a project-scoped Bot instance (an Agent with persona, workbench, and memory).
  *
- * - `active`: eligible for manual turns, scheduled runs, and `/mcp/bots` tool calls.
- * - `paused`: disabled temporarily; scheduled jobs are disabled and data is preserved.
- * - `archived`: soft-deleted from the active UI list; history and ledger remain read-only.
+ * - `active`: available for manual turns, enabled scheduled runs, and `/mcp/bots` tool calls.
+ * - `archived`: soft-deleted from the active UI list; scheduled jobs are disabled and history,
+ *   workbench, and memory ledger remain read-only until restored.
  */
-export type BotStatus = 'active' | 'paused' | 'archived';
+export type BotStatus = 'active' | 'archived';
 
 /**
  * Provider identifiers that support acting as a Bot coordinator session

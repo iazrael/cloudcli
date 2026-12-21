@@ -2,7 +2,7 @@
  * Thin JWT-protected REST router for project-scoped Bots mounted at `/api/bots`
  * (behind `authenticateToken` + `parseAuthenticatedBody`).
  *
- * Exposes Bot CRUD, L1 working-state patch, pause/resume/archive lifecycle
+ * Exposes Bot CRUD, L1 working-state patch, archive/resume lifecycle
  * transitions, opening/creating Bot-bound sessions, and inspecting/invalidating/
  * rebuilding per-Bot memory ledgers.
  *
@@ -254,16 +254,6 @@ export function createBotsRouter(options: {
       botsService.patchWorkingState(botId, body);
       const bot = botsService.getBotSummaryById(botId);
       res.json(createApiSuccessResponse({ bot }));
-    }),
-  );
-
-  router.post(
-    '/:botId/pause',
-    asyncHandler(async (req: Request, res: Response) => {
-      const botId = readRequiredParam(req.params.botId, 'botId');
-      const { disabledJobCount } = await botsService.pauseBot(botId);
-      const bot = botsService.getBotSummaryById(botId);
-      res.json(createApiSuccessResponse({ bot, disabledJobCount }));
     }),
   );
 

@@ -2176,8 +2176,8 @@ export type ExecutionSettings = {
 
 //----------------- MULTI-INSTANCE BOTS ------------
 
-/** Lifecycle state of a project-scoped Bot. */
-export type BotStatus = 'active' | 'paused' | 'archived';
+/** Lifecycle state of a project-scoped Bot (`active` or read-only `archived`). */
+export type BotStatus = 'active' | 'archived';
 
 /** Coordinator providers eligible to back a project-scoped Bot. */
 export type BotCoordinatorProvider = 'zcode' | 'claude' | 'codex' | 'antigravity';

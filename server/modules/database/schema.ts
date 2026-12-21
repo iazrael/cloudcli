@@ -573,7 +573,7 @@ CREATE TABLE IF NOT EXISTS bots (
     slug TEXT NOT NULL,
     name TEXT NOT NULL,
     avatar TEXT,
-    -- active | paused | archived
+    -- active | archived
     status TEXT NOT NULL DEFAULT 'active',
     default_provider TEXT NOT NULL DEFAULT 'zcode',
     default_model TEXT,

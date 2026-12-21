@@ -5,7 +5,7 @@
  * to `(botId, sessionId, generation)`. Tokens are scoped to the session's active
  * lifetime (not rotated on every turn) so resident provider sessions keep reusing
  * their engine processes cleanly, and are immediately invalidated with a monotonic
- * `generation` bump when the Bot pauses/archives, the session archives, `/clear`
+ * `generation` bump when the Bot archives, the session archives, `/clear`
  * detaches the provider session, or an explicit revocation occurs.
  *
  * Consumers: `bots-mcp.routes.ts`, `bots-runtime.service.ts`, and Batch 2a tests.

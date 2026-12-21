@@ -112,7 +112,13 @@ async function withBotsRoutes(runTest: (ctx: RoutesTestContext) => Promise<void>
         headers: body === undefined ? {} : { 'content-type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
-      const parsed = (await response.json()) as ApiEnvelope;
+      const text = await response.text();
+      let parsed: ApiEnvelope = {};
+      try {
+        parsed = JSON.parse(text) as ApiEnvelope;
+      } catch {
+        parsed = {};
+      }
       return { status: response.status, body: parsed };
     };
 
@@ -142,8 +148,8 @@ async function withBotsRoutes(runTest: (ctx: RoutesTestContext) => Promise<void>
   }
 }
 
-test('/api/bots covers CRUD, cross-project listing, permission elevation guard, working-state patch, and pause/resume/archive lifecycle', async () => {
-  await withBotsRoutes(async ({ projectPath, userId, deactivatedEvents, request }) => {
+test('/api/bots covers CRUD, cross-project listing, permission elevation guard, working-state patch, and archive/resume lifecycle', async () => {
+  await withBotsRoutes(async ({ projectPath, userId, memoryManager, deactivatedEvents, request }) => {
     // Omitting projectPath lists Bots across all non-archived projects (initially empty).
     const initialAll = await request('GET', '/api/bots');
     assert.equal(initialAll.status, 200);
@@ -253,24 +259,26 @@ test('/api/bots covers CRUD, cross-project listing, permission elevation guard, 
     assert.equal(oversized.status, 400);
     assert.equal(oversized.body.error?.code, 'BOT_WORKING_STATE_TOO_LARGE');
 
-    // Pause Bot -> disables scheduled job and triggers deactivation hook.
-    const paused = await request('POST', `/api/bots/${botId}/pause`);
-    assert.equal(paused.status, 200);
-    assert.equal(readBot(paused.body).status, 'paused');
-    assert.equal(readData(paused.body).disabledJobCount, 1);
-    assert.equal(scheduledJobsDb.getById(userId, job.id)?.enabled, 0);
-    assert.deepEqual(deactivatedEvents, [{ botId, reason: 'paused' }]);
+    // Retain one memory record so archived read-only guarantees can be checked end-to-end.
+    const retained = await memoryManager.retain({
+      botId,
+      tier: 'semantic',
+      category: 'decision',
+      content: '发布前必须核对增量迁移脚本',
+    });
 
-    // Resume Bot -> active again, previously disabled scheduled job stays disabled.
-    const resumed = await request('POST', `/api/bots/${botId}/resume`);
-    assert.equal(resumed.status, 200);
-    assert.equal(readBot(resumed.body).status, 'active');
-    assert.equal(readBot(resumed.body).enabledScheduledJobCount, 0);
+    // User-facing `/pause` endpoint is removed (schedules control automation, not Bot pause).
+    const pauseRoute = await request('POST', `/api/bots/${botId}/pause`);
+    assert.equal(pauseRoute.status, 404);
 
-    // Archive Bot -> hidden from default list, visible with includeArchived=true.
+    // Archive Bot -> disables scheduled job, triggers deactivation hook, hides from default list,
+    // and enforces read-only workbench & memory writes.
     const archived = await request('POST', `/api/bots/${botId}/archive`);
     assert.equal(archived.status, 200);
     assert.equal(readBot(archived.body).status, 'archived');
+    assert.equal(readData(archived.body).disabledJobCount, 1);
+    assert.equal(scheduledJobsDb.getById(userId, job.id)?.enabled, 0);
+    assert.deepEqual(deactivatedEvents, [{ botId, reason: 'archived' }]);
 
     const activeList = await request('GET', `/api/bots?projectPath=${encodeURIComponent(projectPath)}`);
     assert.equal((readData(activeList.body).bots as unknown[]).length, 0);
@@ -280,6 +288,44 @@ test('/api/bots covers CRUD, cross-project listing, permission elevation guard, 
       `/api/bots?projectPath=${encodeURIComponent(projectPath)}&includeArchived=true`,
     );
     assert.equal((readData(allList.body).bots as unknown[]).length, 1);
+
+    // Archived Bot rejects working-state patch and memory invalidation with 409 BOT_INACTIVE,
+    // while keeping memory history readable.
+    const archivedMemoryRead = await request('GET', `/api/bots/${botId}/memory`);
+    assert.equal(archivedMemoryRead.status, 200);
+    assert.equal(readData(archivedMemoryRead.body).total, 1);
+
+    const blockedWorkbenchWrite = await request('PATCH', `/api/bots/${botId}/working-state`, {
+      blockers: ['归档期拒绝写入'],
+    });
+    assert.equal(blockedWorkbenchWrite.status, 409);
+    assert.equal(blockedWorkbenchWrite.body.error?.code, 'BOT_INACTIVE');
+
+    const blockedMemoryInvalidate = await request(
+      'POST',
+      `/api/bots/${botId}/memory/${encodeURIComponent(retained.record.recordId)}/invalidate`,
+      {},
+    );
+    assert.equal(blockedMemoryInvalidate.status, 409);
+    assert.equal(blockedMemoryInvalidate.body.error?.code, 'BOT_INACTIVE');
+
+    // Resume Bot -> active again, previously disabled scheduled job stays disabled, writes re-enabled.
+    const resumed = await request('POST', `/api/bots/${botId}/resume`);
+    assert.equal(resumed.status, 200);
+    assert.equal(readBot(resumed.body).status, 'active');
+    assert.equal(readBot(resumed.body).enabledScheduledJobCount, 0);
+
+    const allowedWorkbenchWrite = await request('PATCH', `/api/bots/${botId}/working-state`, {
+      nextWakeupNote: '恢复后继续巡检',
+    });
+    assert.equal(allowedWorkbenchWrite.status, 200);
+
+    const allowedMemoryInvalidate = await request(
+      'POST',
+      `/api/bots/${botId}/memory/${encodeURIComponent(retained.record.recordId)}/invalidate`,
+      {},
+    );
+    assert.equal(allowedMemoryInvalidate.status, 200);
 
     // Unknown botId returns 404.
     const missing = await request('GET', '/api/bots/nonexistent-bot');
@@ -336,8 +382,8 @@ test('/api/bots/:botId/sessions opens or reuses a Bot-bound session and blocks i
     assert.equal(detail.status, 200);
     assert.equal(readBot(detail.body).activeSessionCount, 2);
 
-    // Paused Bot cannot open new sessions (409 BOT_INACTIVE).
-    await request('POST', `/api/bots/${botId}/pause`);
+    // Archived Bot cannot open new sessions (409 BOT_INACTIVE).
+    await request('POST', `/api/bots/${botId}/archive`);
     const blocked = await request('POST', `/api/bots/${botId}/sessions`, {});
     assert.equal(blocked.status, 409);
     assert.equal(blocked.body.error?.code, 'BOT_INACTIVE');

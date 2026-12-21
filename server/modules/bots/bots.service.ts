@@ -48,20 +48,20 @@ const EMPTY_WORKING_STATE: BotWorkingState = {
 
 /**
  * Optional runtime hook called whenever one or more Bots transition out of `active`
- * (pause, archive, project archive, or project force-delete) so Batch 2a runtime
- * components can immediately revoke MCP tokens and request run aborts.
+ * (archive, project archive, or project force-delete) so runtime components can
+ * immediately revoke MCP tokens and request run aborts.
  */
 export type BotDeactivationHook = (
   botId: string,
-  reason: 'paused' | 'archived' | 'project_archived' | 'project_force_deleted',
+  reason: 'archived' | 'project_archived' | 'project_force_deleted',
 ) => void | Promise<void>;
 
 let botDeactivationHook: BotDeactivationHook | null = null;
 
 /**
  * Registers (or clears with `null`) the runtime deactivation callback invoked
- * when a Bot is paused, archived, or affected by project archive/force-delete.
- * Consumed by Batch 2a runtime wiring (`server/index.ts`) and tests.
+ * when a Bot is archived or affected by project archive/force-delete.
+ * Consumed by runtime wiring (`server/index.ts`) and tests.
  */
 export function setBotDeactivationHook(hook: BotDeactivationHook | null): void {
   botDeactivationHook = hook;
@@ -593,10 +593,17 @@ export const botsService = {
     options: { opId?: string } = {},
     memoryManager: BotMemoryManager = botMemoryManager,
   ): Promise<{ opId: string; targetRecordId: string; deduplicated: boolean }> {
-    if (!botsDb.getById(botId)) {
+    const existing = botsDb.getById(botId);
+    if (!existing) {
       throw new AppError(`Bot not found: ${botId}`, {
         code: 'BOT_NOT_FOUND',
         statusCode: 404,
+      });
+    }
+    if (existing.status !== 'active') {
+      throw new AppError(`Bot "${existing.name}" is ${existing.status} and memory records are read-only.`, {
+        code: 'BOT_INACTIVE',
+        statusCode: 409,
       });
     }
     const trimmedRecordId = targetRecordId.trim();
@@ -670,6 +677,12 @@ export const botsService = {
 
     let nextWorkingStateJson: string | undefined;
     if (patch.workingState !== undefined) {
+      if (existing.status !== 'active') {
+        throw new AppError(`Bot "${existing.name}" is ${existing.status} and working state is read-only.`, {
+          code: 'BOT_INACTIVE',
+          statusCode: 409,
+        });
+      }
       const currentWorking = parseWorkingStateJson(existing.working_state_json);
       nextWorkingStateJson = serializeValidatedWorkingState({
         activeGoals: patch.workingState.activeGoals ?? currentWorking.activeGoals,
@@ -720,6 +733,12 @@ export const botsService = {
         statusCode: 404,
       });
     }
+    if (existing.status !== 'active') {
+      throw new AppError(`Bot "${existing.name}" is ${existing.status} and working state is read-only.`, {
+        code: 'BOT_INACTIVE',
+        statusCode: 409,
+      });
+    }
 
     const current = parseWorkingStateJson(existing.working_state_json);
     const nextState: BotWorkingState = {
@@ -740,13 +759,13 @@ export const botsService = {
   },
 
   /**
-   * Pauses or archives one Bot atomically: disables all enabled scheduled jobs
-   * bound to it, notifies the runtime deactivation hook (token revocation / run abort),
-   * and preserves all historical sessions, scheduled job rows, and disk ledgers.
+   * Archives one Bot atomically: disables all enabled scheduled jobs bound to it,
+   * notifies the runtime deactivation hook (token revocation / run abort), and
+   * preserves all historical sessions, scheduled job rows, and disk ledgers as read-only.
    */
   async deactivateBot(
     botId: string,
-    targetStatus: 'paused' | 'archived',
+    targetStatus: 'archived' = 'archived',
   ): Promise<{ bot: BotRecord; disabledJobCount: number }> {
     const result = botsDb.transitionStatusAndDisableScheduledJobs(botId, targetStatus);
     if (!result) {
@@ -768,16 +787,12 @@ export const botsService = {
     };
   },
 
-  pauseBot(botId: string): Promise<{ bot: BotRecord; disabledJobCount: number }> {
-    return this.deactivateBot(botId, 'paused');
-  },
-
   archiveBot(botId: string): Promise<{ bot: BotRecord; disabledJobCount: number }> {
     return this.deactivateBot(botId, 'archived');
   },
 
   /**
-   * Restores a `paused` or `archived` Bot back to `active`.
+   * Restores an `archived` Bot back to `active`.
    * Previously disabled scheduled jobs remain disabled until explicitly re-enabled by the user.
    */
   resumeBot(botId: string): BotRecord {

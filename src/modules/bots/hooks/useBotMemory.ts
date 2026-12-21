@@ -55,10 +55,10 @@ export function useBotMemory({
   const [hasMore, setHasMore] = useState(false);
   // Key of the last settled query criteria so initial/filter-change loading is derived without setState in effects.
   const [settledFilterKey, setSettledFilterKey] = useState<string | null>(null);
-  // True during explicit manual reloads.
-  const [manualLoading, setManualLoading] = useState(false);
-  // True while appending the next page so existing rows stay visible.
-  const [loadingMore, setLoadingMore] = useState(false);
+  // Active request sequence for explicit manual reloads (cleared on completion or newer filter settle).
+  const [manualLoadingSeq, setManualLoadingSeq] = useState<number | null>(null);
+  // Active pagination request token keyed by filter criteria so switching filters never locks `loadingMore`.
+  const [loadingMoreToken, setLoadingMoreToken] = useState<{ seq: number; filterKey: string } | null>(null);
   // Latest API error surfaced inside the memory ledger tab.
   const [error, setError] = useState<string | null>(null);
   // Record id currently being marked invalidated so its button can disable cleanly.
@@ -76,9 +76,10 @@ export function useBotMemory({
     }
     const seq = ++requestSeqRef.current;
     if (append) {
-      setLoadingMore(true);
+      setLoadingMoreToken({ seq, filterKey });
     } else {
-      setManualLoading(true);
+      setManualLoadingSeq(seq);
+      setLoadingMoreToken(null);
     }
     setError(null);
     try {
@@ -124,10 +125,8 @@ export function useBotMemory({
         setSettledFilterKey(filterKey);
       }
     } finally {
-      if (seq === requestSeqRef.current) {
-        setManualLoading(false);
-        setLoadingMore(false);
-      }
+      setManualLoadingSeq((prev) => (prev === seq ? null : prev));
+      setLoadingMoreToken((prev) => (prev?.seq === seq ? null : prev));
     }
   }, [botId, category, enabled, filterKey, includeInvalidated, query, tier]);
 
@@ -136,7 +135,12 @@ export function useBotMemory({
     await fetchPage(0, false);
   }, [fetchPage]);
 
-  const loading = enabled && Boolean(botId) && (manualLoading || settledFilterKey !== filterKey);
+  const loading = enabled && Boolean(botId) && (manualLoadingSeq !== null || settledFilterKey !== filterKey);
+  const loadingMore = enabled
+    && Boolean(botId)
+    && loadingMoreToken !== null
+    && loadingMoreToken.filterKey === filterKey
+    && settledFilterKey === filterKey;
 
   const loadMore = useCallback(async () => {
     if (loading || loadingMore || !hasMore) {
@@ -170,6 +174,8 @@ export function useBotMemory({
           if (!cancelled && seq === requestSeqRef.current) {
             setError(message);
             setSettledFilterKey(filterKey);
+            setManualLoadingSeq((prev) => (prev !== null && prev < seq ? null : prev));
+            setLoadingMoreToken((prev) => (prev && prev.seq < seq ? null : prev));
           }
           return;
         }
@@ -187,10 +193,14 @@ export function useBotMemory({
         setTotal(Number(payload.data?.total ?? nextRecords.length));
         setHasMore(Boolean(payload.data?.hasMore));
         setSettledFilterKey(filterKey);
+        setManualLoadingSeq((prev) => (prev !== null && prev < seq ? null : prev));
+        setLoadingMoreToken((prev) => (prev && prev.seq < seq ? null : prev));
       } catch (err) {
         if (!cancelled && seq === requestSeqRef.current) {
           setError(err instanceof Error ? err.message : 'Failed to load memory records.');
           setSettledFilterKey(filterKey);
+          setManualLoadingSeq((prev) => (prev !== null && prev < seq ? null : prev));
+          setLoadingMoreToken((prev) => (prev && prev.seq < seq ? null : prev));
         }
       }
     })();

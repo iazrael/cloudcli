@@ -15,13 +15,11 @@
     "goalPrefix": "主线：",
     "blockerPrefix": "阻塞：",
     "noGoal": "暂无主线目标",
-    "jobsCount_one": "{{count}} 个定时",
-    "jobsCount_other": "{{count}} 个定时",
+    "jobsActiveRatio": "日程 {{enabled}}/{{total}}",
     "moreActions": "Bot 操作"
   },
   "status": {
-    "active": "运行中",
-    "paused": "已停用",
+    "active": "可用",
     "archived": "已归档"
   },
   "permissions": {
@@ -35,8 +33,7 @@
     "newChat": "新开对话",
     "workspaceAndMemory": "工作台与记忆",
     "configure": "配置",
-    "pause": "停用",
-    "resume": "启用",
+    "resume": "恢复",
     "archive": "归档",
     "save": "保存",
     "saving": "保存中...",
@@ -45,10 +42,8 @@
     "create": "创建 Bot"
   },
   "notices": {
-    "pausedWithJobs_one": "已停用 Bot（已同步停用 {{count}} 个定时任务，数据与账本已保留）。",
-    "pausedWithJobs_other": "已停用 Bot（已同步停用 {{count}} 个定时任务，数据与账本已保留）。",
-    "archivedWithJobs_one": "已归档 Bot（已同步停用 {{count}} 个定时任务，历史与账本已保留）。",
-    "archivedWithJobs_other": "已归档 Bot（已同步停用 {{count}} 个定时任务，历史与账本已保留）。",
+    "archivedWithJobs_one": "已归档 Bot（已同步停用 {{count}} 个定时任务，历史与记忆账本以只读保留）。",
+    "archivedWithJobs_other": "已归档 Bot（已同步停用 {{count}} 个定时任务，历史与记忆账本以只读保留）。",
     "l0SavedHint": "角色说明（L0）已保存。已有会话保持首轮冻结快照，需执行 /clear 或新开对话后生效。",
     "memoryInvalidatedHint": "已标记该条记忆失效。若当前会话已引用过该记忆，建议执行 /clear 或新开对话以彻底清除旧上下文。",
     "indexRebuilt": "已从账本重建检索索引（共 {{count}} 条有效记忆）。"
@@ -84,12 +79,12 @@
     }
   },
   "sessionBar": {
-    "pausedNotice": "当前 Bot 已停用：历史对话照常可读，但无法继续发起新回合，启用后可恢复。",
-    "archivedNotice": "当前 Bot 已归档：历史对话照常可读，但无法继续发起新回合，恢复后可继续使用。",
-    "resumeNow": "重新启用"
+    "archivedNotice": "当前 Bot 已归档：历史对话、工作台与记忆均为只读，恢复后可继续使用（停用的定时任务不会自动开启）。",
+    "resumeNow": "恢复 Bot"
   },
   "drawer": {
     "title": "工作台与记忆",
+    "archivedReadOnlyNotice": "当前 Bot 已归档：工作台与记忆账本均为只读，恢复后可继续编辑或标失效。",
     "tabWorkbench": "工作台 (L1)",
     "tabMemory": "记忆账本 (L2/L3)",
     "byteUsage": "{{used}} / {{max}} Bytes",

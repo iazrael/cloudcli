@@ -15,13 +15,11 @@
     "goalPrefix": "主線：",
     "blockerPrefix": "阻塞：",
     "noGoal": "尚無主線目標",
-    "jobsCount_one": "{{count}} 個排程",
-    "jobsCount_other": "{{count}} 個排程",
+    "jobsActiveRatio": "排程 {{enabled}}/{{total}}",
     "moreActions": "Bot 操作"
   },
   "status": {
-    "active": "執行中",
-    "paused": "已停用",
+    "active": "可用",
     "archived": "已封存"
   },
   "permissions": {
@@ -35,8 +33,7 @@
     "newChat": "開啟新對話",
     "workspaceAndMemory": "工作台與記憶",
     "configure": "設定",
-    "pause": "停用",
-    "resume": "啟用",
+    "resume": "恢復",
     "archive": "封存",
     "save": "儲存",
     "saving": "儲存中...",
@@ -45,10 +42,8 @@
     "create": "建立 Bot"
   },
   "notices": {
-    "pausedWithJobs_one": "已停用 Bot（已同步停用 {{count}} 個排程任務，資料與帳本已保留）。",
-    "pausedWithJobs_other": "已停用 Bot（已同步停用 {{count}} 個排程任務，資料與帳本已保留）。",
-    "archivedWithJobs_one": "已封存 Bot（已同步停用 {{count}} 個排程任務，歷史與帳本已保留）。",
-    "archivedWithJobs_other": "已封存 Bot（已同步停用 {{count}} 個排程任務，歷史與帳本已保留）。",
+    "archivedWithJobs_one": "已封存 Bot（已同步停用 {{count}} 個排程任務，歷史與記憶帳本以唯讀保留）。",
+    "archivedWithJobs_other": "已封存 Bot（已同步停用 {{count}} 個排程任務，歷史與記憶帳本以唯讀保留）。",
     "l0SavedHint": "角色說明（L0）已儲存。現有工作階段保留首輪凍結快照，需執行 /clear 或開啟新對話後生效。",
     "memoryInvalidatedHint": "已標記該筆記憶失效。若目前工作階段已引用過該記憶，建議執行 /clear 或開啟新對話以徹底清除舊上下文。",
     "indexRebuilt": "已從帳本重建檢索索引（共 {{count}} 筆有效記憶）。"
@@ -84,12 +79,12 @@
     }
   },
   "sessionBar": {
-    "pausedNotice": "目前 Bot 已停用：歷史對話照常可讀，但無法繼續發起新回合，啟用後可恢復。",
-    "archivedNotice": "目前 Bot 已封存：歷史對話照常可讀，但無法繼續發起新回合，恢復後可繼續使用。",
-    "resumeNow": "重新啟用"
+    "archivedNotice": "目前 Bot 已封存：歷史對話、工作台與記憶均為唯讀，恢復後可繼續使用（停用的排程任務不會自動開啟）。",
+    "resumeNow": "恢復 Bot"
   },
   "drawer": {
     "title": "工作台與記憶",
+    "archivedReadOnlyNotice": "目前 Bot 已封存：工作台與記憶帳本均為唯讀，恢復後可繼續編輯或標失效。",
     "tabWorkbench": "工作台 (L1)",
     "tabMemory": "記憶帳本 (L2/L3)",
     "byteUsage": "{{used}} / {{max}} Bytes",

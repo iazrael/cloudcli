@@ -15,13 +15,11 @@
     "goalPrefix": "Goal:",
     "blockerPrefix": "Blocker:",
     "noGoal": "No active goal yet",
-    "jobsCount_one": "{{count}} task",
-    "jobsCount_other": "{{count}} tasks",
+    "jobsActiveRatio": "{{enabled}}/{{total}} schedules",
     "moreActions": "Bot actions"
   },
   "status": {
     "active": "Active",
-    "paused": "Paused",
     "archived": "Archived"
   },
   "permissions": {
@@ -35,8 +33,7 @@
     "newChat": "New chat",
     "workspaceAndMemory": "Workbench & Memory",
     "configure": "Configure",
-    "pause": "Pause",
-    "resume": "Resume",
+    "resume": "Restore",
     "archive": "Archive",
     "save": "Save",
     "saving": "Saving...",
@@ -45,10 +42,8 @@
     "create": "Create Bot"
   },
   "notices": {
-    "pausedWithJobs_one": "Bot paused ({{count}} scheduled task disabled; data preserved).",
-    "pausedWithJobs_other": "Bot paused ({{count}} scheduled tasks disabled; data preserved).",
-    "archivedWithJobs_one": "Bot archived ({{count}} scheduled task disabled; data preserved).",
-    "archivedWithJobs_other": "Bot archived ({{count}} scheduled tasks disabled; data preserved).",
+    "archivedWithJobs_one": "Bot archived ({{count}} scheduled task disabled; history and memory kept read-only).",
+    "archivedWithJobs_other": "Bot archived ({{count}} scheduled tasks disabled; history and memory kept read-only).",
     "l0SavedHint": "Role prompt updated. Existing sessions keep their frozen snapshot until you run /clear or start a new chat.",
     "memoryInvalidatedHint": "Memory marked invalidated. If it was already referenced in this session, run /clear or start a new chat to drop stale context.",
     "indexRebuilt": "Index rebuilt from ledger ({{count}} active records)."
@@ -84,12 +79,12 @@
     }
   },
   "sessionBar": {
-    "pausedNotice": "This Bot is paused. History stays readable, but new turns are blocked until you resume it.",
-    "archivedNotice": "This Bot is archived. History stays readable, but new turns are blocked until you restore it.",
-    "resumeNow": "Resume Bot"
+    "archivedNotice": "This Bot is archived. History, workbench, and memory stay read-only; restoring it will not auto-enable scheduled tasks.",
+    "resumeNow": "Restore Bot"
   },
   "drawer": {
     "title": "Workbench & Memory",
+    "archivedReadOnlyNotice": "Archived Bot: workbench and memory ledger are read-only. Restore this Bot to make changes.",
     "tabWorkbench": "Workbench (L1)",
     "tabMemory": "Memory Ledger (L2/L3)",
     "byteUsage": "{{used}} / {{max}} Bytes",

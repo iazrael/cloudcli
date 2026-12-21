@@ -165,7 +165,7 @@ export type BotsRuntime = {
     scheduledJobBotHook: ScheduledJobBotHook;
     onBotDeactivated(
         botId: string,
-        reason: 'paused' | 'archived' | 'project_archived' | 'project_force_deleted',
+        reason: 'archived' | 'project_archived' | 'project_force_deleted',
     ): Promise<void>;
     onSessionInvalidated(
         sessionId: string,
@@ -283,8 +283,8 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
 
             if (input.source === 'scheduled' || input.source === 'callback') {
                 command = await buildDetachedWakeupPrompt(bot, input.command, memoryManager);
-                // Re-verify Bot/project status after async wakeup memory assembly so a
-                // pause/archive during recall aborts cleanly before engine takeover.
+                // Re-verify Bot/project status after async wakeup memory assembly so an
+                // archive or project deletion during recall aborts cleanly before engine takeover.
                 const postWakeupVerification = verifyBotActiveForRun(input.botId);
                 if (!postWakeupVerification.allowed) {
                     authService.revokeSessionToken(input.sessionId);
@@ -439,7 +439,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
 
     const onBotDeactivated = async (
         botId: string,
-        _reason: 'paused' | 'archived' | 'project_archived' | 'project_force_deleted',
+        _reason: 'archived' | 'project_archived' | 'project_force_deleted',
     ): Promise<void> => {
         authService.revokeBotTokens(botId);
 

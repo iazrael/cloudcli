@@ -99,6 +99,7 @@ export function BotMemoryPanel({
   // Informational notice after invalidating a memory or rebuilding the FTS5 index.
   const [memoryNotice, setMemoryNotice] = useState<string | null>(null);
 
+  const isReadOnly = Boolean(bot && bot.status !== 'active');
   const serverDraftKey = bot ? `${bot.botId}:${bot.updatedAt}` : '';
   const baseGoalsText = bot ? formatMultilineList(bot.workingState.activeGoals) : '';
   const baseBlockersText = bot ? formatMultilineList(bot.workingState.blockers) : '';
@@ -109,6 +110,9 @@ export function BotMemoryPanel({
   const wakeupNote = activeDraft ? activeDraft.wakeupNote : baseWakeupNote;
 
   const updateWorkbenchField = (patch: Partial<{ goalsText: string; blockersText: string; wakeupNote: string }>) => {
+    if (isReadOnly) {
+      return;
+    }
     setWorkbenchError(null);
     setWorkbenchDraft({
       key: serverDraftKey,
@@ -165,7 +169,7 @@ export function BotMemoryPanel({
 
   const handleSaveWorkbench = useCallback(async (event: FormEvent) => {
     event.preventDefault();
-    if (isOverByteLimit) {
+    if (isReadOnly || isOverByteLimit) {
       return;
     }
     setSavingWorkbench(true);
@@ -187,7 +191,7 @@ export function BotMemoryPanel({
     } finally {
       setSavingWorkbench(false);
     }
-  }, [botId, draftWorkingState, isOverByteLimit, reloadBot]);
+  }, [botId, draftWorkingState, isOverByteLimit, isReadOnly, reloadBot]);
 
   const handleSearchSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -195,6 +199,9 @@ export function BotMemoryPanel({
   };
 
   const handleInvalidate = async (recordId: string) => {
+    if (isReadOnly) {
+      return;
+    }
     const ok = await invalidateRecord(recordId);
     if (ok) {
       setMemoryNotice(t('notices.memoryInvalidatedHint'));
@@ -280,6 +287,13 @@ export function BotMemoryPanel({
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto px-4 py-3">
+        {isReadOnly && (
+          <div className="mb-3 flex items-start gap-2 rounded-md border border-amber-200/80 bg-amber-50/80 px-2.5 py-2 text-[11px] text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
+            <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>{t('drawer.archivedReadOnlyNotice')}</span>
+          </div>
+        )}
+
         {activeTab === 'workbench' ? (
           <form onSubmit={handleSaveWorkbench} className="space-y-4">
             {/* 2048-byte budget bar */}
@@ -332,10 +346,11 @@ export function BotMemoryPanel({
               <textarea
                 id="bot-l1-goals"
                 value={goalsText}
+                disabled={isReadOnly}
                 onChange={(event) => updateWorkbenchField({ goalsText: event.target.value })}
                 placeholder={t('drawer.activeGoalsPlaceholder')}
                 rows={4}
-                className="w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                className="w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
               />
             </div>
 
@@ -346,10 +361,11 @@ export function BotMemoryPanel({
               <textarea
                 id="bot-l1-blockers"
                 value={blockersText}
+                disabled={isReadOnly}
                 onChange={(event) => updateWorkbenchField({ blockersText: event.target.value })}
                 placeholder={t('drawer.blockersPlaceholder')}
                 rows={3}
-                className="w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                className="w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
               />
             </div>
 
@@ -360,10 +376,11 @@ export function BotMemoryPanel({
               <textarea
                 id="bot-l1-wakeup"
                 value={wakeupNote}
+                disabled={isReadOnly}
                 onChange={(event) => updateWorkbenchField({ wakeupNote: event.target.value })}
                 placeholder={t('drawer.nextWakeupNotePlaceholder')}
                 rows={3}
-                className="w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                className="w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
               />
             </div>
 
@@ -385,7 +402,7 @@ export function BotMemoryPanel({
               <Button
                 type="submit"
                 size="sm"
-                disabled={savingWorkbench || isOverByteLimit}
+                disabled={isReadOnly || savingWorkbench || isOverByteLimit}
               >
                 {savingWorkbench ? t('actions.saving') : t('drawer.saveWorkbench')}
               </Button>
@@ -593,7 +610,7 @@ export function BotMemoryPanel({
                           <span />
                         )}
 
-                        {!record.invalidated && (
+                        {!record.invalidated && !isReadOnly && (
                           <button
                             type="button"
                             disabled={isInvalidating}

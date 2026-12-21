@@ -322,5 +322,5 @@ export const BOT_SOUL_PROMPT_MAX_CHARS = 8000;
 /** Ordered list of Coordinator providers supported for project-scoped Bots. */
 export const BOT_COORDINATOR_PROVIDERS = ['zcode', 'claude', 'codex', 'antigravity'] as const;
 
-/** Custom browser event dispatched whenever a Bot is created, updated, paused, resumed, archived, or its L1 state changes. */
+/** Custom browser event dispatched whenever a Bot is created, updated, archived, restored, or its L1 state changes. */
 export const BOTS_CHANGED_EVENT = 'cloudcli:bots-changed';
