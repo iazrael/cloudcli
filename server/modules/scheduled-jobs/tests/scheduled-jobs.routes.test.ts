@@ -18,7 +18,7 @@ import test from 'node:test';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 
-import { closeConnection, initializeDatabase, sessionsDb, userDb } from '@/modules/database/index.js';
+import { botsDb, closeConnection, initializeDatabase, sessionsDb, userDb } from '@/modules/database/index.js';
 import scheduledJobsRoutes from '@/modules/scheduled-jobs/scheduled-jobs.routes.js';
 import {
   closeScheduledJobDispatcher,
@@ -172,5 +172,52 @@ test('run now answers 202 with the opened run', async () => {
     const started = await request('POST', `/api/scheduled-jobs/${jobId}/run`);
     assert.equal(started.status, 202);
     assert.ok(started.body.data?.runId);
+  });
+});
+
+test('scheduled-jobs routes create and filter Bot-bound new-mode jobs and expose botId', async () => {
+  await withRoutes(async (request) => {
+    const session = sessionsDb.getSessionById(SESSION_ID);
+    assert.ok(session?.project_path);
+
+    const bot = botsDb.create({
+      projectPath: session.project_path,
+      slug: 'sched-route-bot',
+      name: '定时路由 Bot',
+      defaultProvider: 'claude',
+    });
+
+    // Create a new-mode scheduled job bound directly to botId (inherits provider & projectPath from Bot).
+    const createdBotJob = await request('POST', '/api/scheduled-jobs', {
+      name: 'Bot daily check',
+      prompt: '核对阻塞项',
+      sessionMode: 'new',
+      botId: bot.bot_id,
+      cronExpression: '0 10 * * *',
+      timezone: TIMEZONE,
+    });
+    assert.equal(createdBotJob.status, 201, JSON.stringify(createdBotJob.body));
+    assert.equal(createdBotJob.body.data?.botId, bot.bot_id);
+    assert.equal(createdBotJob.body.data?.provider, 'claude');
+
+    // Also create a plain job with no Bot.
+    const plainJob = await request('POST', '/api/scheduled-jobs', JOB_BODY);
+    assert.equal(plainJob.status, 201);
+    assert.equal(plainJob.body.data?.botId, null);
+
+    // Filter by botId returns only the Bot-bound job.
+    const filtered = await request('GET', `/api/scheduled-jobs?botId=${encodeURIComponent(bot.bot_id)}`);
+    assert.equal(filtered.status, 200);
+    const items = filtered.body.data as unknown as Array<Record<string, unknown>>;
+    assert.equal(items.length, 1);
+    assert.equal(items[0].botId, bot.bot_id);
+
+    // Mismatched botId on a reuse job is rejected with 400.
+    const mismatch = await request('POST', '/api/scheduled-jobs', {
+      ...JOB_BODY,
+      botId: bot.bot_id,
+    });
+    assert.equal(mismatch.status, 400);
+    assert.equal((mismatch.body.error as { code?: string }).code, 'INVALID_SCHEDULED_JOB');
   });
 });

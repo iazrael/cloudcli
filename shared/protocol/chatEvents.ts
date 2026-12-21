@@ -420,6 +420,8 @@ export type SessionUpsertedEvent = {
     forkAncestors?: SessionForkAncestor[];
     /** Cross-engine coordinator session id when this session is an orchestrated worker. */
     orchestrationParentSessionId?: string | null;
+    /** Owning project Bot id when this session belongs to a Bot; null for plain sessions. */
+    botId?: string | null;
   };
   project: SessionUpsertedProject | null;
   timestamp: string;

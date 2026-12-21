@@ -1,5 +1,5 @@
 # 多实例 Bot 工作流与可插拔记忆
-> 状态：主批次 1 + 2a 已完成，主批次 2b 实施中（PR #86） · 基准：b981aa48 / 2026-12-21
+> 状态：主批次 1 + 2a + 2b 已完成，主批次 3a 实施中（PR #86） · 基准：927945b8 / 2026-12-21
 
 ## 1. 目标与 V1 最小闭环边界
 
@@ -349,11 +349,13 @@ export type BotMemoryAdapter = {
 
 ### 7.1 REST 路由（`/api/bots`，挂在 `authenticateToken` + `parseAuthenticatedBody` 之后）
 
-- `GET /api/bots?projectPath=&includeArchived=`：列出项目下的 Bot（含状态、L1 主线目标摘要、关联定时任务数）。
-- `POST /api/bots`、`PUT /api/bots/:botId`：创建与更新 Bot（名称、slug、avatar、默认引擎/模型/推理强度/权限、L0 `soul_prompt`、L1 `working_state`）；其中权限档位默认为 `default`，切至 `bypassPermissions` 需显式提交确认字段。
+- `GET /api/bots?projectPath=&includeArchived=`：列出项目下的 Bot（含状态、L1 主线目标摘要、关联定时任务总数/启用数、活跃会话数与最近活跃会话 ID）。
+- `GET /api/bots/:botId`、`POST /api/bots`、`PUT /api/bots/:botId`：查询、创建与更新 Bot（名称、slug、avatar、默认引擎/模型/推理强度/权限、L0 `soul_prompt`、L1 `working_state`）；其中权限档位默认为 `default`，切至 `bypassPermissions` 需显式提交确认字段 `allowUnattendedElevation: true`。
+- `PATCH /api/bots/:botId/working-state`：原地合并更新 L1 工作台（严格校验 2048 Bytes UTF-8 上限）。
 - `POST /api/bots/:botId/pause`、`POST /api/bots/:botId/resume`、`POST /api/bots/:botId/archive`：状态流转；`pause` 与 `archive` 同事务停用关联 `scheduled_jobs`、吊销活跃 MCP 令牌、请求中止在跑回合，并保留全部数据。
-- `POST /api/bots/:botId/sessions`：按该 Bot 默认引擎、模型、推理强度与权限档位创建绑定会话（或返回最近活跃的未归档绑定会话）。
-- `GET /api/bots/:botId/memory`、`POST /api/bots/:botId/memory/:recordId/invalidate`、`POST /api/bots/:botId/memory/rebuild`：分页查看账本记录、人工一键失效（走单事件追加 + 串行同步）、从 `ledger.jsonl` 原子重建 FTS5 索引。
+- `POST /api/bots/:botId/sessions`：按该 Bot 默认引擎、模型、推理强度与权限档位创建绑定会话（默认 `reuseLatest !== false` 时优先返回最近活跃的未归档绑定会话，并广播 `session_upserted`）。
+- `GET /api/bots/:botId/memory`（支持 `query`、`tier`/`tiers`、`category`/`categories`、`includeInvalidated`、`limit`、`offset` 分页检索与浏览）、`POST /api/bots/:botId/memory/:recordId/invalidate`（人工一键失效，走单事件追加 + 串行同步）、`POST /api/bots/:botId/memory/rebuild`（从 `ledger.jsonl` 原子重建 FTS5 索引）。
+- **既有接口 `botId` 透传**：项目会话列表（`getProjectsWithSessions` / `getProjectSessionsPage` / `getArchivedProjectsWithSessions`）、跨项目会话流（`listRecentSessions` / `listArchivedSessions` / `getSessionDetailsById`）、WebSocket `session_upserted` 以及 `scheduled-jobs`（`ScheduledJob.botId` 返回、按 `botId` 筛选及 `new` 模式显式绑定 `botId` 创建）均透传 `botId`。
 
 ### 7.2 前端体验（最小侵入）
 

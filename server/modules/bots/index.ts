@@ -1,4 +1,4 @@
-// botsService: used by server composition root (project lifecycle hook & startup cleanup drain), `/mcp/bots`, future `/api/bots` routes, and tests.
+// botsService: used by server composition root (project lifecycle hook & startup cleanup drain), `/mcp/bots`, `/api/bots` routes, and tests.
 export {
     BOT_SOUL_PROMPT_MAX_CHARS,
     BOT_WORKING_STATE_MAX_BYTES,
@@ -7,7 +7,9 @@ export {
 } from './bots.service.js';
 export type {
     BotDeactivationHook,
+    BotListSummary,
     CreateBotInput,
+    OpenBotSessionResult,
     PatchBotWorkingStateInput,
     UpdateBotInput,
 } from './bots.service.js';
@@ -41,6 +43,8 @@ export {
 
 // MCP router & forwarder helpers: used by bots-runtime, CLI bridge, and Batch 2a tests.
 export { createBotMcpRouter } from './bots-mcp.routes.js';
+// REST router: mounted at `/api/bots` in `server/index.ts` and tested by `tests/bots.routes.test.ts`.
+export { botsRoutes, createBotsRouter } from './bots.routes.js';
 export {
     BOT_MCP_SERVER_NAME,
     buildBotSessionMcpServer,

@@ -55,6 +55,7 @@ import {
 } from './modules/execution/index.js';
 import { createAgentModule } from './modules/agent/index.js';
 import {
+    botsRoutes,
     botsService,
     createBotsRuntime,
     setBotDeactivationHook,
@@ -335,6 +336,9 @@ app.use('/api/diagnostics', authenticateToken, parseAuthenticatedBody, diagnosti
 
 // Projects API Routes (protected)
 app.use('/api/projects', authenticateToken, parseAuthenticatedBody, projectModuleRoutes);
+
+// Multi-instance Bots REST API Routes (protected)
+app.use('/api/bots', authenticateToken, parseAuthenticatedBody, botsRoutes);
 
 // Chat attachment upload/serving (global ~/.cloudcli/assets store, protected)
 app.use('/api/assets', authenticateToken, parseAuthenticatedBody, assetsRoutes);

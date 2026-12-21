@@ -147,6 +147,7 @@ export type BotMemoryManager = {
   listRecords(
     botId: string,
     options?: {
+      query?: string;
       includeInvalidated?: boolean;
       tiers?: BotMemoryTier[];
       categories?: BotMemoryCategory[];

@@ -1,10 +1,13 @@
-import { botsDb } from '@/modules/database/index.js';
+import { botsDb, projectsDb, scheduledJobsDb, sessionsDb } from '@/modules/database/index.js';
 import { isProjectForceDeleting } from '@/modules/projects/index.js';
 import type { ProjectDeleteLifecycleHook } from '@/modules/projects/index.js';
-import { providerCapabilitiesService } from '@/modules/providers/index.js';
-import { broadcastScheduledJobsChanged } from '@/modules/websocket/index.js';
+import { providerCapabilitiesService, sessionsService } from '@/modules/providers/index.js';
+import { broadcastScheduledJobsChanged, broadcastSessionUpserted } from '@/modules/websocket/index.js';
 import type {
   BotCoordinatorProvider,
+  BotMemoryCategory,
+  BotMemoryInspectRecord,
+  BotMemoryTier,
   BotRecord,
   BotRow,
   BotStatus,
@@ -102,12 +105,35 @@ export type UpdateBotInput = {
 };
 
 /**
- * Partial patch accepted by `botsService.patchWorkingState` and future `bot_state_patch`.
+ * Partial patch accepted by `botsService.patchWorkingState` and `bot_state_patch` / REST.
  */
 export type PatchBotWorkingStateInput = {
   activeGoals?: string[];
   blockers?: string[];
   nextWakeupNote?: string;
+};
+
+/**
+ * Enriched Bot view served by `/api/bots` list and detail endpoints, pairing
+ * L0/L1 state with live scheduled-job and session counts.
+ */
+export type BotListSummary = BotRecord & {
+  scheduledJobCount: number;
+  enabledScheduledJobCount: number;
+  activeSessionCount: number;
+  latestSessionId: string | null;
+};
+
+/**
+ * Result returned by `botsService.openOrCreateBotSession` (`POST /api/bots/:botId/sessions`).
+ */
+export type OpenBotSessionResult = {
+  sessionId: string;
+  provider: BotCoordinatorProvider;
+  projectPath: string;
+  sessionName: string;
+  botId: string;
+  reused: boolean;
 };
 
 function sanitizeStringArray(value: unknown, fieldName: string): string[] {
@@ -287,7 +313,14 @@ function isUniqueConstraintError(error: unknown): boolean {
  */
 export const botsService = {
   createBot(input: CreateBotInput): BotRecord {
-    const projectPath = normalizeProjectPath(input.projectPath);
+    const rawProjectPath = typeof input.projectPath === 'string' ? input.projectPath.trim() : '';
+    if (!rawProjectPath) {
+      throw new AppError('projectPath is required.', {
+        code: 'INVALID_PROJECT_PATH',
+        statusCode: 400,
+      });
+    }
+    const projectPath = normalizeProjectPath(rawProjectPath);
     if (isProjectForceDeleting(projectPath)) {
       throw new AppError('Cannot create a Bot while its project is being permanently deleted.', {
         code: 'PROJECT_FORCE_DELETING',
@@ -350,6 +383,253 @@ export const botsService = {
     options: { includeArchived?: boolean } = {},
   ): BotRecord[] {
     return botsDb.listByProjectPath(projectPath, options).map(mapBotRow);
+  },
+
+  /**
+   * Lists project Bots enriched with bound scheduled-job and active-session summaries
+   * for `GET /api/bots`.
+   */
+  listBotsByProjectWithSummary(
+    projectPath: string,
+    options: { includeArchived?: boolean } = {},
+  ): BotListSummary[] {
+    const trimmedPath = projectPath.trim();
+    if (!trimmedPath) {
+      throw new AppError('projectPath query parameter is required.', {
+        code: 'INVALID_PROJECT_PATH',
+        statusCode: 400,
+      });
+    }
+    return botsDb.listByProjectPath(trimmedPath, options).map((row) => {
+      const record = mapBotRow(row);
+      const jobs = scheduledJobsDb.listByBotId(record.botId);
+      const sessions = sessionsDb.getSessionsByBotId(record.botId, { includeArchived: false });
+      return {
+        ...record,
+        scheduledJobCount: jobs.length,
+        enabledScheduledJobCount: jobs.filter((job) => job.enabled === 1).length,
+        activeSessionCount: sessions.length,
+        latestSessionId: sessions[0]?.session_id ?? null,
+      };
+    });
+  },
+
+  /**
+   * Loads one Bot with live scheduled-job and session counts, throwing 404 when absent.
+   */
+  getBotSummaryById(botId: string): BotListSummary {
+    const row = botsDb.getById(botId);
+    if (!row) {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    const record = mapBotRow(row);
+    const jobs = scheduledJobsDb.listByBotId(record.botId);
+    const sessions = sessionsDb.getSessionsByBotId(record.botId, { includeArchived: false });
+    return {
+      ...record,
+      scheduledJobCount: jobs.length,
+      enabledScheduledJobCount: jobs.filter((job) => job.enabled === 1).length,
+      activeSessionCount: sessions.length,
+      latestSessionId: sessions[0]?.session_id ?? null,
+    };
+  },
+
+  /**
+   * Opens the latest active unarchived session for a Bot (when `reuseLatest !== false`)
+   * or creates and atomically binds a fresh session configured with the Bot's default
+   * coordinator provider, model, effort, and permission ceiling.
+   */
+  async openOrCreateBotSession(
+    botId: string,
+    options: { reuseLatest?: boolean; initialMessage?: string } = {},
+  ): Promise<OpenBotSessionResult> {
+    const row = botsDb.getById(botId);
+    if (!row) {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    const bot = mapBotRow(row);
+    if (bot.status !== 'active') {
+      throw new AppError(`Bot "${bot.name}" is ${bot.status} and cannot open new sessions.`, {
+        code: 'BOT_INACTIVE',
+        statusCode: 409,
+      });
+    }
+    const project = projectsDb.getProjectPath(bot.projectPath);
+    if (!project || project.isArchived) {
+      throw new AppError(`Project for Bot "${bot.name}" is archived or missing.`, {
+        code: 'BOT_PROJECT_INACTIVE',
+        statusCode: 409,
+      });
+    }
+    if (isProjectForceDeleting(bot.projectPath)) {
+      throw new AppError(`Project for Bot "${bot.name}" is being permanently deleted.`, {
+        code: 'PROJECT_FORCE_DELETING',
+        statusCode: 409,
+      });
+    }
+
+    if (options.reuseLatest !== false) {
+      const existing = sessionsDb.getSessionsByBotId(bot.botId, { includeArchived: false })[0];
+      if (existing) {
+        return {
+          sessionId: existing.session_id,
+          provider: existing.provider as BotCoordinatorProvider,
+          projectPath: existing.project_path ?? bot.projectPath,
+          sessionName: existing.custom_name?.trim() || bot.name,
+          botId: bot.botId,
+          reused: true,
+        };
+      }
+    }
+
+    const initialMessage = options.initialMessage?.trim() || bot.name;
+    let createdSessionId: string | null = null;
+    try {
+      const created = sessionsService.createAppSession(
+        bot.defaultProvider,
+        bot.projectPath,
+        initialMessage,
+      );
+      createdSessionId = created.sessionId;
+      sessionsDb.setSessionBotId(createdSessionId, bot.botId);
+      if (bot.defaultModel) {
+        sessionsDb.setSessionModel(createdSessionId, bot.defaultModel);
+      }
+      if (bot.defaultEffort) {
+        sessionsDb.setSessionEffort(createdSessionId, bot.defaultEffort);
+      }
+      sessionsDb.setSessionPermissionMode(createdSessionId, bot.permissionMode);
+
+      const verified = sessionsDb.getSessionById(createdSessionId);
+      if (!verified || verified.bot_id !== bot.botId) {
+        throw new AppError(`Failed to bind session "${createdSessionId}" to Bot "${bot.botId}".`, {
+          code: 'BOT_SESSION_INIT_FAILED',
+          statusCode: 500,
+        });
+      }
+
+      await broadcastSessionUpserted(createdSessionId).catch((error: unknown) => {
+        console.warn('[Bots] Failed to broadcast new Bot session upsert:', error);
+      });
+
+      return {
+        sessionId: createdSessionId,
+        provider: bot.defaultProvider,
+        projectPath: bot.projectPath,
+        sessionName: created.sessionName,
+        botId: bot.botId,
+        reused: false,
+      };
+    } catch (error) {
+      if (createdSessionId) {
+        try {
+          sessionsDb.deleteSessionById(createdSessionId);
+        } catch (cleanupError) {
+          console.warn('[Bots] Failed to clean up residual Bot session after creation failure:', cleanupError);
+        }
+      }
+      throw error;
+    }
+  },
+
+  /**
+   * Lists or searches one Bot's persisted memory ledger records for the UI drawer (`GET /api/bots/:botId/memory`).
+   * Rejects unknown `botId` before touching disk storage so bogus ids never create orphan directories.
+   */
+  async listBotMemory(
+    botId: string,
+    options: {
+      query?: string;
+      includeInvalidated?: boolean;
+      tiers?: BotMemoryTier[];
+      categories?: BotMemoryCategory[];
+      limit?: number;
+      offset?: number;
+    } = {},
+    memoryManager: BotMemoryManager = botMemoryManager,
+  ): Promise<{
+    records: BotMemoryInspectRecord[];
+    total: number;
+    limit: number;
+    offset: number;
+    hasMore: boolean;
+  }> {
+    if (!botsDb.getById(botId)) {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)));
+    const offset = Math.max(0, Math.floor(options.offset ?? 0));
+    const result = await memoryManager.listRecords(botId, {
+      query: options.query,
+      includeInvalidated: options.includeInvalidated,
+      tiers: options.tiers,
+      categories: options.categories,
+      limit,
+      offset,
+    });
+    return {
+      records: result.records,
+      total: result.total,
+      limit,
+      offset,
+      hasMore: offset + result.records.length < result.total,
+    };
+  },
+
+  /**
+   * Marks one memory record invalidated via an idempotent single-event ledger append
+   * (`POST /api/bots/:botId/memory/:recordId/invalidate`).
+   */
+  async invalidateBotMemory(
+    botId: string,
+    targetRecordId: string,
+    options: { opId?: string } = {},
+    memoryManager: BotMemoryManager = botMemoryManager,
+  ): Promise<{ opId: string; targetRecordId: string; deduplicated: boolean }> {
+    if (!botsDb.getById(botId)) {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    const trimmedRecordId = targetRecordId.trim();
+    if (!trimmedRecordId) {
+      throw new AppError('recordId is required.', {
+        code: 'INVALID_BOT_MEMORY_INPUT',
+        statusCode: 400,
+      });
+    }
+    return memoryManager.invalidate({
+      botId,
+      targetRecordId: trimmedRecordId,
+      opId: options.opId,
+    });
+  },
+
+  /**
+   * Atomically rebuilds one Bot's derived FTS5 index from its append-only `ledger.jsonl`
+   * (`POST /api/bots/:botId/memory/rebuild`).
+   */
+  async rebuildBotMemoryIndex(
+    botId: string,
+    memoryManager: BotMemoryManager = botMemoryManager,
+  ): Promise<{ indexedCount: number; appliedOffset: number }> {
+    if (!botsDb.getById(botId)) {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    return memoryManager.rebuildFromLedger(botId);
   },
 
   updateBot(botId: string, patch: UpdateBotInput): BotRecord {

@@ -59,6 +59,7 @@ async function buildSessionUpsertedEvent(
       orchestrationParentSessionId: hasConnection()
         ? (executionsDb.getTaskByWorkerSessionId(row.session_id)?.coordinator_session_id ?? null)
         : null,
+      botId: row.bot_id ?? null,
     },
     project: project
       ? {

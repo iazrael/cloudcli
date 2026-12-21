@@ -609,6 +609,7 @@ export function createSqliteFtsMemoryAdapter(options: { baseDir?: string } = {})
     async listRecords(
       botId: string,
       listOptions: {
+        query?: string;
         includeInvalidated?: boolean;
         tiers?: BotMemoryTier[];
         categories?: BotMemoryCategory[];
@@ -617,38 +618,114 @@ export function createSqliteFtsMemoryAdapter(options: { baseDir?: string } = {})
       } = {},
     ): Promise<{ records: BotMemoryInspectRecord[]; total: number }> {
       const db = getDb(botId);
-      const conditions: string[] = [];
-      const values: Array<string | number> = [];
-
-      if (!listOptions.includeInvalidated) {
-        conditions.push('invalidated = 0');
-      }
-      if (listOptions.tiers && listOptions.tiers.length > 0) {
-        conditions.push(`tier IN (${listOptions.tiers.map(() => '?').join(', ')})`);
-        values.push(...listOptions.tiers);
-      }
-      if (listOptions.categories && listOptions.categories.length > 0) {
-        conditions.push(`category IN (${listOptions.categories.map(() => '?').join(', ')})`);
-        values.push(...listOptions.categories);
-      }
-
-      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-      const totalRow = db
-        .prepare(`SELECT COUNT(*) AS count FROM memory_records ${whereClause}`)
-        .get(...values) as { count: number };
-
       const limit = Math.max(1, Math.min(200, Math.floor(listOptions.limit ?? 50)));
       const offset = Math.max(0, Math.floor(listOptions.offset ?? 0));
+      const trimmedQuery = listOptions.query?.trim() ?? '';
+
+      const baseConditions: string[] = [];
+      const baseValues: Array<string | number> = [];
+
+      if (!listOptions.includeInvalidated) {
+        baseConditions.push('r.invalidated = 0');
+      }
+      if (listOptions.tiers && listOptions.tiers.length > 0) {
+        baseConditions.push(`r.tier IN (${listOptions.tiers.map(() => '?').join(', ')})`);
+        baseValues.push(...listOptions.tiers);
+      }
+      if (listOptions.categories && listOptions.categories.length > 0) {
+        baseConditions.push(`r.category IN (${listOptions.categories.map(() => '?').join(', ')})`);
+        baseValues.push(...listOptions.categories);
+      }
+
+      if (trimmedQuery) {
+        // Active-only queries leverage FTS5 BM25 + coverage ordering when tokens are available;
+        // queries including invalidated records (or punctuation-only input) use escaped LIKE
+        // against memory_records so invalidated rows stay searchable for human audit.
+        const queryTokens = extractSearchTokens(trimmedQuery);
+        if (!listOptions.includeInvalidated && queryTokens.length > 0) {
+          const runFtsList = (matchQuery: string): FtsMatchRow[] => db
+            .prepare(
+              `SELECT r.*, bm25(memory_fts, 0.0, 2.0, 2.5, 1.5, 1.0, 1.5) AS bm25_rank
+               FROM memory_fts
+               JOIN memory_records AS r ON r.record_id = memory_fts.record_id
+               WHERE memory_fts MATCH ?
+                 AND ${baseConditions.join(' AND ')}
+               ORDER BY bm25_rank ASC`,
+            )
+            .all(matchQuery, ...baseValues) as FtsMatchRow[];
+
+          const strictQuery = buildFtsQuery(queryTokens, 'AND');
+          let matchedRows = strictQuery ? runFtsList(strictQuery) : [];
+          if (matchedRows.length === 0) {
+            const relaxedQuery = buildFtsQuery(queryTokens, 'OR');
+            if (relaxedQuery && relaxedQuery !== strictQuery) {
+              matchedRows = runFtsList(relaxedQuery);
+            }
+          }
+
+          const nowMs = Date.now();
+          const ranked = matchedRows
+            .map((row) => {
+              const rawRelevance = Math.max(0, -row.bm25_rank);
+              const bm25Score = rawRelevance > 0 ? rawRelevance / (1 + rawRelevance) : 0.35;
+              const coverageScore = computeTokenCoverage(queryTokens, row);
+              const textScore = bm25Score * 0.55 + coverageScore * 0.45;
+              const importanceScore = row.importance / 5;
+              const recencyScore = computeRecencyScore(row.recorded_at_ms, nowMs, row.tier);
+              const score = row.tier === 'semantic'
+                ? textScore * 0.60 + importanceScore * 0.28 + recencyScore * 0.12
+                : textScore * 0.58 + importanceScore * 0.18 + recencyScore * 0.24;
+              return { row, score };
+            })
+            .sort((left, right) => right.score - left.score || right.row.recorded_at_ms - left.row.recorded_at_ms);
+
+          return {
+            records: ranked.slice(offset, offset + limit).map((item) => mapInspectRow(item.row)),
+            total: ranked.length,
+          };
+        }
+
+        const escapedLike = trimmedQuery.replace(/[\\%_]/g, '\\$&').toLowerCase();
+        const likePattern = `%${escapedLike}%`;
+        const likeConditions = [
+          ...baseConditions,
+          `(lower(r.content) LIKE ? ESCAPE '\\' OR lower(r.tags_json) LIKE ? ESCAPE '\\' OR lower(COALESCE(r.when_condition, '')) LIKE ? ESCAPE '\\' OR lower(COALESCE(r.evidence_note, '')) LIKE ? ESCAPE '\\')`,
+        ];
+        const likeValues = [...baseValues, likePattern, likePattern, likePattern, likePattern];
+        const whereClause = `WHERE ${likeConditions.join(' AND ')}`;
+        const totalRow = db
+          .prepare(`SELECT COUNT(*) AS count FROM memory_records AS r ${whereClause}`)
+          .get(...likeValues) as { count: number };
+        const rows = db
+          .prepare(
+            `SELECT r.*
+             FROM memory_records AS r
+             ${whereClause}
+             ORDER BY r.recorded_at_ms DESC, r.rowid DESC
+             LIMIT ? OFFSET ?`,
+          )
+          .all(...likeValues, limit, offset) as StoredRecordRow[];
+
+        return {
+          records: rows.map(mapInspectRow),
+          total: totalRow.count,
+        };
+      }
+
+      const whereClause = baseConditions.length > 0 ? `WHERE ${baseConditions.join(' AND ')}` : '';
+      const totalRow = db
+        .prepare(`SELECT COUNT(*) AS count FROM memory_records AS r ${whereClause}`)
+        .get(...baseValues) as { count: number };
 
       const rows = db
         .prepare(
-          `SELECT *
-           FROM memory_records
+          `SELECT r.*
+           FROM memory_records AS r
            ${whereClause}
-           ORDER BY recorded_at_ms DESC, rowid DESC
+           ORDER BY r.recorded_at_ms DESC, r.rowid DESC
            LIMIT ? OFFSET ?`,
         )
-        .all(...values, limit, offset) as StoredRecordRow[];
+        .all(...baseValues, limit, offset) as StoredRecordRow[];
 
       return {
         records: rows.map(mapInspectRow),

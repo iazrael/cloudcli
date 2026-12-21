@@ -115,11 +115,13 @@ type ArchivedSessionListItem = {
   updatedAt: string | null;
   lastActivity: string | null;
   isProjectArchived: boolean;
+  /** Owning project Bot id when this session belongs to a Bot; null for plain sessions. */
+  botId: string | null;
 };
 
 type RecentSessionListItem = Pick<
   ArchivedSessionListItem,
-  'sessionId' | 'provider' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'lastActivity'
+  'sessionId' | 'provider' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'lastActivity' | 'botId'
 > & {
   /** True when the user pinned the session; the feed already lists pinned rows first. */
   isPinned: boolean;
@@ -140,6 +142,8 @@ type SessionDetails = {
   updatedAt: string | null;
   lastActivity: string | null;
   isArchived: boolean;
+  /** Owning project Bot id when this session belongs to a Bot; null for plain sessions. */
+  botId: string | null;
   project: {
     projectId: string;
     path: string;
@@ -628,6 +632,7 @@ export const sessionsService = {
         sessionTitle: session.custom_name?.trim() || session.session_id,
         lastActivity: session.updated_at ?? session.created_at ?? null,
         isPinned: Boolean(session.isPinned),
+        botId: session.bot_id ?? null,
       };
     });
 
@@ -1091,6 +1096,7 @@ export const sessionsService = {
       updatedAt: session.updated_at ?? null,
       lastActivity: session.updated_at ?? session.created_at ?? null,
       isArchived: Boolean(session.isArchived),
+      botId: session.bot_id ?? null,
       project: project && projectPath
         ? {
             projectId: project.project_id,
@@ -1134,6 +1140,7 @@ export const sessionsService = {
         updatedAt: session.updated_at ?? null,
         lastActivity: session.updated_at ?? session.created_at ?? null,
         isProjectArchived: Boolean(project?.isArchived),
+        botId: session.bot_id ?? null,
       };
     });
   },
