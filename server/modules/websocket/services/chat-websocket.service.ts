@@ -27,10 +27,12 @@ import type {
   AnyRecord,
   ApprovalNoteStatus,
   AuthenticatedWebSocketRequest,
+  BotRunSource,
   LLMProvider,
   NormalizedMessage,
   ProviderPermissionDecision,
   ProviderRuntimeWriter,
+  SessionDynamicMcpServer,
   SideQuestion,
   SideQuestionEvent,
   SideQuestionOutcome,
@@ -127,7 +129,38 @@ export type ExecutionSessionLease = {
   settle(result: { stopped: boolean; success: boolean; aborted?: boolean; error?: string }): Promise<void>;
 };
 
+export type BotSessionTurnInput = {
+  sessionId: string;
+  provider: LLMProvider;
+  botId: string;
+  providerSessionId: string | null;
+  command: string;
+  source: BotRunSource;
+  existingBotRunToken?: string;
+  permissionMode?: string;
+};
+
+export type BotSessionTurnPreparation =
+  | {
+      allowed: true;
+      command: string;
+      sessionMcpServers: SessionDynamicMcpServer[];
+      permissionMode?: string;
+      release(): void;
+    }
+  | {
+      allowed: false;
+      busy: boolean;
+      code: string;
+      error: string;
+    };
+
+export type BotSessionTurnHook = (
+  input: BotSessionTurnInput,
+) => Promise<BotSessionTurnPreparation>;
+
 let executionSessionHook: ((sessionId: string, prompt: string) => Promise<ExecutionSessionLease | null>) | null = null;
+let botSessionTurnHook: BotSessionTurnHook | null = null;
 
 /**
  * Injected by the server composition root (`server/index.ts`) so manual
@@ -138,6 +171,15 @@ export function setExecutionSessionHook(
   hook: ((sessionId: string, prompt: string) => Promise<ExecutionSessionLease | null>) | null,
 ): void {
   executionSessionHook = hook;
+}
+
+/**
+ * Injected by the server composition root (`server/index.ts`) so Bot sessions
+ * enforce per-`botId` single-flight locking, assemble L0/wakeup context, and
+ * attach session-scoped `cloudcli-bot` MCP without reverse imports into `bots`.
+ */
+export function setBotSessionTurnHook(hook: BotSessionTurnHook | null): void {
+  botSessionTurnHook = hook;
 }
 
 const CLIENT_RESERVED_RUNTIME_OPTIONS = new Set([
@@ -153,6 +195,9 @@ const CLIENT_RESERVED_RUNTIME_OPTIONS = new Set([
   'taskContinuationContext',
   'taskContinuationLifecycle',
   'taskContinuationTarget',
+  'sessionMcpServers',
+  'botRunSource',
+  'botRunToken',
 ]);
 
 
@@ -650,6 +695,53 @@ async function dispatchRun(
 }> {
   const provider = session.provider as LLMProvider;
 
+  const clientOptions = readClientRuntimeOptions(data.options);
+  const rawCommand = typeof data.content === 'string' ? data.content : '';
+  const initialPermissionMode = typeof clientOptions.permissionMode === 'string' && clientOptions.permissionMode.trim()
+    ? clientOptions.permissionMode.trim()
+    : (typeof session.permission_mode === 'string' && session.permission_mode.trim() ? session.permission_mode : undefined);
+
+  let effectiveCommand = rawCommand;
+  let botSessionMcpServers: SessionDynamicMcpServer[] = [];
+  let botPermissionModeOverride: string | undefined;
+  let releaseBotTurn: (() => void) | null = null;
+
+  if (session.bot_id && botSessionTurnHook) {
+    const rawSource = extraRuntimeOptions.botRunSource;
+    const source: BotRunSource = rawSource === 'scheduled' || rawSource === 'callback'
+      ? rawSource
+      : 'interactive';
+    const existingBotRunToken = typeof extraRuntimeOptions.botRunToken === 'string'
+      ? extraRuntimeOptions.botRunToken
+      : undefined;
+
+    const prepared = await botSessionTurnHook({
+      sessionId,
+      provider,
+      botId: session.bot_id,
+      providerSessionId: session.provider_session_id,
+      command: rawCommand,
+      source,
+      existingBotRunToken,
+      permissionMode: initialPermissionMode,
+    });
+    if (!prepared.allowed) {
+      if (ws) {
+        sendProtocolError(ws, prepared.code, prepared.error, sessionId);
+      }
+      return {
+        started: false,
+        ...(prepared.busy ? { busy: true } : {}),
+        error: prepared.error,
+      };
+    }
+
+    effectiveCommand = prepared.command;
+    botSessionMcpServers = prepared.sessionMcpServers;
+    botPermissionModeOverride = prepared.permissionMode;
+    releaseBotTurn = prepared.release;
+  }
+
   const baseRowId = readOptionalTurnBaseRowId(data.turnBaseRowId);
 
   const run = chatRunRegistry.startRun({
@@ -664,6 +756,7 @@ async function dispatchRun(
   });
 
   if (!run) {
+    releaseBotTurn?.();
     if (ws) {
       sendProtocolError(
         ws,
@@ -675,81 +768,8 @@ async function dispatchRun(
     return { started: false, busy: true, error: 'A run is already in progress for this session.' };
   }
 
-  sessionsDb.touchSession(sessionId);
-
-  const clientOptions = readClientRuntimeOptions(data.options);
-  const command = typeof data.content === 'string' ? data.content : '';
-
-  // Record what this turn runs with so reopening the session later restores the
-  // same model and reasoning effort, and so the resume path has a
-  // session-scoped model answer to use. The permission mode joins them
-  // (ported from upstream v1.37.11 #1850 server half): reopening the session
-  // restores the mode the conversation actually ran with.
-  if (typeof clientOptions.model === 'string' && clientOptions.model.trim()) {
-    providerModelsService.setSessionModel(provider, sessionId, clientOptions.model);
-  }
-  if (typeof clientOptions.effort === 'string' && clientOptions.effort.trim()) {
-    providerModelsService.setSessionEffort(provider, sessionId, clientOptions.effort);
-  }
-  // The composer sends the mode it shows. A worker session restored from the
-  // server row has no client-side state (localStorage never saw it), so the
-  // stored mode fills in — a manual rework turn keeps the task's autonomy
-  // instead of silently dropping back to asking for every command.
-  const permissionMode = typeof clientOptions.permissionMode === 'string' && clientOptions.permissionMode.trim()
-    ? clientOptions.permissionMode.trim()
-    : (typeof session.permission_mode === 'string' && session.permission_mode.trim() ? session.permission_mode : undefined);
-  if (permissionMode) {
-    sessionsDb.setSessionPermissionMode(sessionId, permissionMode);
-  }
-
-  const attachmentCandidates = [
-    ...normalizeAttachmentDescriptors(clientOptions.images),
-    ...normalizeAttachmentDescriptors(clientOptions.files),
-    ...normalizeAttachmentDescriptors(clientOptions.attachments),
-  ];
-  const verifiedAttachments = filterAttachmentsToUploadStore(attachmentCandidates);
-  const uniqueAttachments = verifiedAttachments.filter(
-    (descriptor, index, all) => all.findIndex((candidate) => candidate.path === descriptor.path) === index,
-  );
-
-  // The provider runtimes receive the stable app session id. When their
-  // CLI/SDK needs the provider-native id for resume, they resolve it from the
-  // session row themselves (sessionsService.resolveProviderSessionId).
-  // Brand-new sessions have no provider id yet, so the runtime starts fresh
-  // and announces one, which the gateway writer captures and maps back to the
-  // app session id.
-  const runtimeOptions: AnyRecord = {
-    ...clientOptions,
-    ...extraRuntimeOptions,
-    // Attachments are re-validated server-side: only direct children of the
-    // global upload store may reach provider runtimes or their file tools.
-    attachments: uniqueAttachments,
-    images: uniqueAttachments.filter(isImageAttachmentDescriptor),
-    files: uniqueAttachments.filter((descriptor) => !isImageAttachmentDescriptor(descriptor)),
-    ...(permissionMode ? { permissionMode } : {}),
-    sessionId,
-    // Always derive working directory from the server-owned session row so
-    // clients cannot escape or override a worktree-bound session's cwd.
-    cwd: session.worktree_path ?? session.project_path ?? undefined,
-    projectPath: session.project_path ?? undefined,
-    // The conversation's later turns come through here too, so a runtime may
-    // keep its engine process alive for them unless an internal caller opts out
-    // (e.g. orchestrated worker runs).
-    residentBetweenTurns: typeof extraRuntimeOptions.residentBetweenTurns === 'boolean'
-      ? extraRuntimeOptions.residentBetweenTurns
-      : true,
-    ...(extraRuntimeOptions.suppressNotifications === true ? { suppressNotifications: true } : {}),
-  };
-
   const onInputAccepted = extraRuntimeOptions.onInputAccepted;
   let inputAccepted = typeof onInputAccepted !== 'function';
-  if (typeof onInputAccepted === 'function') {
-    runtimeOptions.onInputAccepted = () => {
-      if (inputAccepted) return;
-      inputAccepted = true;
-      onInputAccepted();
-    };
-  }
   let deferred = false;
   let failure: string | null = null;
   let runtimeOutcome: unknown;
@@ -757,6 +777,89 @@ async function dispatchRun(
   let revokeTaskCapability: ((token: string) => boolean) | null = null;
   let executionLease: ExecutionSessionLease | null = null;
   try {
+    sessionsDb.touchSession(sessionId);
+
+    const command = effectiveCommand;
+
+    // Record what this turn runs with so reopening the session later restores the
+    // same model and reasoning effort, and so the resume path has a
+    // session-scoped model answer to use. The permission mode joins them
+    // (ported from upstream v1.37.11 #1850 server half): reopening the session
+    // restores the mode the conversation actually ran with.
+    if (typeof clientOptions.model === 'string' && clientOptions.model.trim()) {
+      providerModelsService.setSessionModel(provider, sessionId, clientOptions.model);
+    }
+    if (typeof clientOptions.effort === 'string' && clientOptions.effort.trim()) {
+      providerModelsService.setSessionEffort(provider, sessionId, clientOptions.effort);
+    }
+    // The composer sends the mode it shows. A worker session restored from the
+    // server row has no client-side state (localStorage never saw it), so the
+    // stored mode fills in — a manual rework turn keeps the task's autonomy
+    // instead of silently dropping back to asking for every command.
+    const permissionMode = botPermissionModeOverride ?? initialPermissionMode;
+    if (permissionMode) {
+      sessionsDb.setSessionPermissionMode(sessionId, permissionMode);
+    }
+
+    const attachmentCandidates = [
+      ...normalizeAttachmentDescriptors(clientOptions.images),
+      ...normalizeAttachmentDescriptors(clientOptions.files),
+      ...normalizeAttachmentDescriptors(clientOptions.attachments),
+    ];
+    const verifiedAttachments = filterAttachmentsToUploadStore(attachmentCandidates);
+    const uniqueAttachments = verifiedAttachments.filter(
+      (descriptor, index, all) => all.findIndex((candidate) => candidate.path === descriptor.path) === index,
+    );
+
+    // The provider runtimes receive the stable app session id. When their
+    // CLI/SDK needs the provider-native id for resume, they resolve it from the
+    // session row themselves (sessionsService.resolveProviderSessionId).
+    // Brand-new sessions have no provider id yet, so the runtime starts fresh
+    // and announces one, which the gateway writer captures and maps back to the
+    // app session id.
+    const existingExtraMcpServers = Array.isArray(extraRuntimeOptions.sessionMcpServers)
+      ? (extraRuntimeOptions.sessionMcpServers as SessionDynamicMcpServer[])
+      : [];
+    const mergedSessionMcpServers = [...existingExtraMcpServers, ...botSessionMcpServers];
+
+    const runtimeOptions: AnyRecord = {
+      ...clientOptions,
+      ...extraRuntimeOptions,
+      // Attachments are re-validated server-side: only direct children of the
+      // global upload store may reach provider runtimes or their file tools.
+      attachments: uniqueAttachments,
+      images: uniqueAttachments.filter(isImageAttachmentDescriptor),
+      files: uniqueAttachments.filter((descriptor) => !isImageAttachmentDescriptor(descriptor)),
+      ...(permissionMode ? { permissionMode } : {}),
+      // Enforce the Bot's permission ceiling so a client cannot bypass it via `skipPermissions: true`.
+      ...(botPermissionModeOverride !== undefined
+        ? { skipPermissions: botPermissionModeOverride === 'bypassPermissions' }
+        : {}),
+      ...(mergedSessionMcpServers.length > 0 ? { sessionMcpServers: mergedSessionMcpServers } : {}),
+      sessionId,
+      // Always derive working directory from the server-owned session row so
+      // clients cannot escape or override a worktree-bound session's cwd.
+      cwd: session.worktree_path ?? session.project_path ?? undefined,
+      projectPath: session.project_path ?? undefined,
+      // The conversation's later turns come through here too, so a runtime may
+      // keep its engine process alive for them unless an internal caller opts out
+      // (e.g. orchestrated worker runs).
+      residentBetweenTurns: typeof extraRuntimeOptions.residentBetweenTurns === 'boolean'
+        ? extraRuntimeOptions.residentBetweenTurns
+        : true,
+      ...(extraRuntimeOptions.suppressNotifications === true ? { suppressNotifications: true } : {}),
+    };
+    delete runtimeOptions.botRunSource;
+    delete runtimeOptions.botRunToken;
+
+    if (typeof onInputAccepted === 'function') {
+      runtimeOptions.onInputAccepted = () => {
+        if (inputAccepted) return;
+        inputAccepted = true;
+        onInputAccepted();
+      };
+    }
+
     // `cwd || projectPath` is the directory Codex, Cursor and OpenCode pick.
     const missingDirectoryError = describeMissingWorkingDirectory(runtimeOptions.cwd || runtimeOptions.projectPath);
     if (missingDirectoryError) {
@@ -858,6 +961,7 @@ async function dispatchRun(
       emitRuntimeFailureFallback(run, { provider, sessionId, message: failure });
     }
   } finally {
+    releaseBotTurn?.();
     if (taskRunToken && revokeTaskCapability) {
       revokeTaskCapability(taskRunToken);
     }
@@ -1290,6 +1394,10 @@ export async function runDetachedChatTurn(
     residentBetweenTurns?: boolean;
     /** Suppresses routine run stopped/failed notifications while never suppressing permission requests. */
     suppressNotifications?: boolean;
+    /** Entry channel for Bot single-flight tracking and wakeup context assembly. */
+    botRunSource?: BotRunSource;
+    /** Pre-acquired per-Bot single-flight token when the caller (e.g. scheduled dispatcher) owns the lease. */
+    botRunToken?: string;
     taskContinuation?: AnyRecord;
     onEngineTurnStarted?: (engineTurnId: string) => boolean;
     taskContinuationTarget?: {
@@ -1370,6 +1478,8 @@ export async function runDetachedChatTurn(
       } : {}),
       ...(typeof input.residentBetweenTurns === 'boolean' ? { residentBetweenTurns: input.residentBetweenTurns } : {}),
       ...(input.suppressNotifications === true ? { suppressNotifications: true } : {}),
+      ...(input.botRunSource ? { botRunSource: input.botRunSource } : {}),
+      ...(input.botRunToken ? { botRunToken: input.botRunToken } : {}),
     },
     !waitForInputAcceptance && input.onRunStarted ? () => input.onRunStarted?.() : undefined,
   );

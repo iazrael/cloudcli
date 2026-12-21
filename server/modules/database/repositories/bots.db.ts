@@ -218,6 +218,37 @@ export const botsDb = {
         )
         .run(botId);
 
+      // Revoke any claimed-but-unstarted `running` runs (covering both recurring
+      // and one-off jobs whose `enabled` was already flipped to 0 by `claimDue`).
+      const nowIso = new Date().toISOString();
+      const cancelReason = status === 'archived'
+        ? 'Bot was archived before the scheduled run started.'
+        : 'Bot was paused before the scheduled run started.';
+      const pendingJobRows = db
+        .prepare(
+          `SELECT DISTINCT r.job_id
+           FROM scheduled_job_runs r
+           JOIN scheduled_jobs j ON j.id = r.job_id
+           WHERE j.bot_id = ? AND r.status = 'running'`,
+        )
+        .all(botId) as Array<{ job_id: string }>;
+
+      if (pendingJobRows.length > 0) {
+        db.prepare(
+          `UPDATE scheduled_job_runs
+           SET status = 'skipped', error = ?, finished_at = ?
+           WHERE status = 'running'
+             AND job_id IN (SELECT id FROM scheduled_jobs WHERE bot_id = ?)`,
+        ).run(cancelReason, nowIso, botId);
+
+        const jobPlaceholders = pendingJobRows.map(() => '?').join(', ');
+        db.prepare(
+          `UPDATE scheduled_jobs
+           SET last_run_at = ?, last_status = 'skipped', updated_at = CURRENT_TIMESTAMP
+           WHERE id IN (${jobPlaceholders})`,
+        ).run(nowIso, ...pendingJobRows.map((row) => row.job_id));
+      }
+
       const updated = db
         .prepare(`SELECT ${BOT_COLUMNS} FROM bots WHERE bot_id = ?`)
         .get(botId) as BotRow;
@@ -256,6 +287,32 @@ export const botsDb = {
            WHERE bot_id IN (${placeholders}) AND enabled = 1`,
         )
         .run(...botIds);
+
+      const nowIso = new Date().toISOString();
+      const pendingJobRows = db
+        .prepare(
+          `SELECT DISTINCT r.job_id
+           FROM scheduled_job_runs r
+           JOIN scheduled_jobs j ON j.id = r.job_id
+           WHERE j.bot_id IN (${placeholders}) AND r.status = 'running'`,
+        )
+        .all(...botIds) as Array<{ job_id: string }>;
+
+      if (pendingJobRows.length > 0) {
+        db.prepare(
+          `UPDATE scheduled_job_runs
+           SET status = 'skipped', error = ?, finished_at = ?
+           WHERE status = 'running'
+             AND job_id IN (SELECT id FROM scheduled_jobs WHERE bot_id IN (${placeholders}))`,
+        ).run('Project was archived before the scheduled run started.', nowIso, ...botIds);
+
+        const jobPlaceholders = pendingJobRows.map(() => '?').join(', ');
+        db.prepare(
+          `UPDATE scheduled_jobs
+           SET last_run_at = ?, last_status = 'skipped', updated_at = CURRENT_TIMESTAMP
+           WHERE id IN (${jobPlaceholders})`,
+        ).run(nowIso, ...pendingJobRows.map((row) => row.job_id));
+      }
 
       return { botIds, disabledJobCount: disabled.changes };
     })();

@@ -28,6 +28,39 @@ import {
   removePathIfExists,
   sliceTailPage,
 } from '@/shared/utils.js';
+import { stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
+
+/**
+ * Optional composition-root hook notified when a session's active context is
+ * cleared (`/clear`) or the session is archived/deleted, so consumer modules
+ * (such as Bots) can revoke per-session MCP credentials and bump generation
+ * without reverse imports into `providers`.
+ */
+export type SessionInvalidationHook = (
+  sessionId: string,
+  reason: 'cleared' | 'archived' | 'deleted',
+) => void;
+
+let sessionInvalidationHook: SessionInvalidationHook | null = null;
+
+/**
+ * Registers (or clears with `null`) the session invalidation hook.
+ * Consumed by `server/index.ts` and tests.
+ */
+export function setSessionInvalidationHook(hook: SessionInvalidationHook | null): void {
+  sessionInvalidationHook = hook;
+}
+
+/**
+ * Notifies the registered composition-root invalidation hook.
+ * Consumed internally by `sessions.service.ts` and `sessions-auto-archive.service.ts`.
+ */
+export function notifySessionInvalidated(
+  sessionId: string,
+  reason: 'cleared' | 'archived' | 'deleted',
+): void {
+  sessionInvalidationHook?.(sessionId, reason);
+}
 
 /**
  * One session the running-sessions poll reports as busy.
@@ -179,7 +212,8 @@ function rememberIdempotentSession(clientRequestId: string, result: CreateAppSes
  * turned a whole message into the title.
  */
 function buildCloudCliSessionName(initialMessage: string): string {
-  const firstLine = initialMessage
+  const cleaned = stripBotContextEnvelopeText(initialMessage);
+  const firstLine = cleaned
     .split(/\r?\n/)
     .map((line) => line.trim())
     .find(Boolean) ?? '';
@@ -940,6 +974,7 @@ export const sessionsService = {
 
     const cleared = sessionsDb.clearProviderSessionContext(sessionId);
     if (cleared) {
+      sessionInvalidationHook?.(sessionId, 'cleared');
       // The cached transcript is the one the session just left.
       sessionHistoryCache.invalidate(sessionId);
       await broadcastSessionUpserted(sessionId);
@@ -1148,6 +1183,7 @@ export const sessionsService = {
       providerRuntimeService.releaseSession(resolvedSessionId);
 
       const result = await archiveOrDeleteResolvedSession(session, resolvedSessionId, options);
+      sessionInvalidationHook?.(resolvedSessionId, result.action);
       // A deleted conversation is gone for good; an archived one opens again
       // when it is restored.
       keepAdmissionClosed = result.action === 'deleted';

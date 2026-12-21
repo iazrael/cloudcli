@@ -1,25 +1,62 @@
-// botsService: used by server composition root (project lifecycle hook), future `/api/bots` and `/mcp/bots` routes, and tests.
+// botsService: used by server composition root (project lifecycle hook & startup cleanup drain), `/mcp/bots`, future `/api/bots` routes, and tests.
 export {
-  BOT_SOUL_PROMPT_MAX_CHARS,
-  BOT_WORKING_STATE_MAX_BYTES,
-  botsService,
-  setBotDeactivationHook,
+    BOT_SOUL_PROMPT_MAX_CHARS,
+    BOT_WORKING_STATE_MAX_BYTES,
+    botsService,
+    setBotDeactivationHook,
 } from './bots.service.js';
 export type {
-  BotDeactivationHook,
-  CreateBotInput,
-  PatchBotWorkingStateInput,
-  UpdateBotInput,
+    BotDeactivationHook,
+    CreateBotInput,
+    PatchBotWorkingStateInput,
+    UpdateBotInput,
 } from './bots.service.js';
 
-// botMemoryManager & createBotMemoryManager: used by future `/mcp/bots` & `/api/bots` routes, project force-delete cleanup, and tests.
+// botMemoryManager & createBotMemoryManager: used by `/mcp/bots`, future `/api/bots` routes, project force-delete cleanup, and tests.
 export { botMemoryManager, createBotMemoryManager } from './bot-memory-manager.service.js';
 export type {
-  BotMemoryManager,
-  InvalidateBotMemoryInput,
-  RecallBotMemoryInput,
-  RetainBotMemoryInput,
+    BotMemoryManager,
+    InvalidateBotMemoryInput,
+    RecallBotMemoryInput,
+    RetainBotMemoryInput,
 } from './bot-memory-manager.service.js';
 
 // createSqliteFtsMemoryAdapter: used by bot-memory-manager and tests to instantiate isolated FTS5 memory indexes.
 export { createSqliteFtsMemoryAdapter } from './sqlite-fts-memory.adapter.js';
+
+// botAuthService & createBotAuthService: per-session opaque Bearer token issuer/revoker for `/mcp/bots` and tests.
+export { botAuthService, createBotAuthService } from './bot-auth.service.js';
+export type { BotAuthService, IssuedBotSessionToken } from './bot-auth.service.js';
+
+// botRunRegistry & createBotRunRegistry: per-`botId` single-flight lock & FIFO execution queue for runtime wiring and tests.
+export { botRunRegistry, createBotRunRegistry } from './bot-run-registry.service.js';
+export type { ActiveBotRun, BotRunLease, BotRunRegistry } from './bot-run-registry.service.js';
+
+// Context prompt builders for interactive first turns and detached wakeups (used by bots-runtime and tests).
+export {
+    buildDetachedWakeupPrompt,
+    buildInteractiveBotContextBody,
+    buildInteractiveFirstTurnPrompt,
+} from './bot-context.service.js';
+
+// MCP router & forwarder helpers: used by bots-runtime, CLI bridge, and Batch 2a tests.
+export { createBotMcpRouter } from './bots-mcp.routes.js';
+export {
+    BOT_MCP_SERVER_NAME,
+    buildBotSessionMcpServer,
+    createBotMcpForward,
+    readBotBridgeEnv,
+} from './bots-mcp-forward.js';
+export type { BotBridgeEnv } from './bots-mcp-forward.js';
+
+// createBotsRuntime: composition root facade wired in `server/index.ts` and integration tests.
+export { createBotsRuntime } from './bots-runtime.service.js';
+export type { BotsRuntime, BotsRuntimeDependencies } from './bots-runtime.service.js';
+
+/**
+ * Lazily starts the per-session Bot MCP stdio bridge (`cloudcli bots-mcp`).
+ * Used by `server/modules/cli/cli.module.ts`.
+ */
+export async function startBotsMcp(): Promise<void> {
+    await import('./bots-mcp.js');
+}

@@ -113,6 +113,20 @@ export type AsyncQuestion = {
 };
 
 /**
+ * Metadata extracted from a stripped `[CloudCLI Bot Context]` envelope on a user turn.
+ *
+ * Provider adapters and transcript unification strip the server-injected Bot
+ * context header so the visible user bubble, title extraction, and copy/edit
+ * actions operate strictly on the user's real input while the UI can still
+ * display a compact badge showing which Bot context was active.
+ */
+export type BotContextBadge = {
+  botId: string;
+  botName: string;
+  mode: 'interactive' | 'wakeup';
+};
+
+/**
  * One question a user turn answers, read off the engine's reply envelope, which
  * never reaches the client as text: `content` carries the answers themselves.
  */
@@ -630,6 +644,11 @@ export type NormalizedMessage = {
    * provider when it reads the engine's reply envelope off the user's text.
    */
   answeredQuestions?: AnsweredQuestion[];
+  /**
+   * User `text` rows only: metadata from a stripped `[CloudCLI Bot Context]`
+   * envelope injected on a Bot's first interactive turn or detached wakeup.
+   */
+  botContextBadge?: BotContextBadge;
   /**
    * User `text` rows only: the client-generated message id the turn was sent
    * with, when the engine echoes it back (Codex's `clientId`). The echo's own

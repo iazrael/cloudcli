@@ -27,5 +27,18 @@ export {
 // sees why the turn ended.
 // setExecutionSessionHook: injected by `server/index.ts` so manual sends inside
 // worker sessions are tracked by the execution kernel without a reverse import.
-export { emitRuntimeFailureFallback, runDetachedChatTurn, setExecutionSessionHook } from './services/chat-websocket.service.js';
-export type { ExecutionSessionLease, ProviderRuntimeGateway } from './services/chat-websocket.service.js';
+// setBotSessionTurnHook: injected by `server/index.ts` so Bot turns acquire
+// per-`botId` single-flight locks, build context, and inject session MCP.
+export {
+  emitRuntimeFailureFallback,
+  runDetachedChatTurn,
+  setBotSessionTurnHook,
+  setExecutionSessionHook,
+} from './services/chat-websocket.service.js';
+export type {
+  BotSessionTurnHook,
+  BotSessionTurnInput,
+  BotSessionTurnPreparation,
+  ExecutionSessionLease,
+  ProviderRuntimeGateway,
+} from './services/chat-websocket.service.js';

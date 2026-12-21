@@ -350,6 +350,45 @@ export const scheduledJobsDb = {
     return db.prepare(`SELECT ${RUN_COLUMNS} FROM scheduled_job_runs WHERE id = ?`).get(id) as ScheduledJobRunRow;
   },
 
+  /** Looks up one run row by id so the dispatcher can verify pre-run authorization (AC-3). */
+  getRunById(runId: string): ScheduledJobRunRow | null {
+    const row = getConnection()
+      .prepare(`SELECT ${RUN_COLUMNS} FROM scheduled_job_runs WHERE id = ?`)
+      .get(runId) as ScheduledJobRunRow | undefined;
+    return row ?? null;
+  },
+
+  /**
+   * Marks any `running` run rows for `jobId` as `skipped` inside a single transaction
+   * (e.g. when a one-off or recurring job is manually disabled after `claimDue`
+   * but before its execution starts).
+   */
+  cancelRunningRunsByJobId(jobId: string, reason: string): number {
+    const db = getConnection();
+    const nowIso = new Date().toISOString();
+    const clippedReason = reason.slice(0, 500);
+
+    return db.transaction(() => {
+      const updated = db
+        .prepare(
+          `UPDATE scheduled_job_runs
+           SET status = 'skipped', error = ?, finished_at = ?
+           WHERE job_id = ? AND status = 'running'`,
+        )
+        .run(clippedReason, nowIso, jobId);
+
+      if (updated.changes > 0) {
+        db.prepare(
+          `UPDATE scheduled_jobs
+           SET last_run_at = ?, last_status = 'skipped', updated_at = CURRENT_TIMESTAMP
+           WHERE id = ?`,
+        ).run(nowIso, jobId);
+      }
+
+      return updated.changes;
+    })();
+  },
+
   /** Fills in the session a run actually happened in (created late for `new` jobs). */
   setRunSession(runId: string, sessionId: string): void {
     getConnection()

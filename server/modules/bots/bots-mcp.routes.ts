@@ -1,0 +1,307 @@
+/**
+ * Streamable HTTP MCP router mounted at `/mcp/bots` (before `/api` middleware).
+ *
+ * Security invariants:
+ * - Localhost-only, non-browser, no proxy forwarding headers (403 otherwise).
+ * - Authenticates strictly via the in-memory opaque Bearer token bound to
+ *   `(botId, sessionId, generation)`; tool inputs never accept `botId` or tokens.
+ * - Verifies session exists, is unarchived, is not a worker session, matches
+ *   `sessions.bot_id === claims.botId`, the Bot is `active`, its project is
+ *   unarchived, and `isSessionBusy(sessionId)` is true (401/403 otherwise).
+ * - Exposes exactly 4 minimal tools: `bot_state_get`, `bot_state_patch`,
+ *   `bot_memory_recall`, and `bot_memory_retain`.
+ *
+ * Consumers: `bots-runtime.service.ts` and Batch 2a tests.
+ */
+
+import express from 'express';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { z } from 'zod';
+
+import { executionsDb, projectsDb, sessionsDb } from '@/modules/database/index.js';
+import type { BotSessionTokenClaims } from '@/shared/types.js';
+import { AppError } from '@/shared/utils.js';
+
+import type { BotAuthService } from './bot-auth.service.js';
+import { botAuthService } from './bot-auth.service.js';
+import type { BotMemoryManager } from './bot-memory-manager.service.js';
+import { botMemoryManager } from './bot-memory-manager.service.js';
+import { botsService } from './bots.service.js';
+
+const tierSchema = z.enum(['episodic', 'semantic']);
+const categorySchema = z.enum(['observation', 'experience', 'decision', 'preference']);
+
+const emptyInputSchema = z.object({}).strict();
+
+const statePatchSchema = z.object({
+  activeGoals: z.array(z.string()).optional(),
+  blockers: z.array(z.string()).optional(),
+  nextWakeupNote: z.string().optional(),
+}).strict();
+
+const memoryRecallSchema = z.object({
+  query: z.string().max(1000).default(''),
+  tiers: z.array(tierSchema).optional(),
+  categories: z.array(categorySchema).optional(),
+  limit: z.number().int().min(1).max(50).optional(),
+}).strict();
+
+const memoryRetainSchema = z.object({
+  opId: z.string().min(1).max(200).optional(),
+  tier: tierSchema,
+  category: categorySchema,
+  content: z.string().min(1).max(4096),
+  importance: z.number().int().min(1).max(5).optional(),
+  tags: z.array(z.string().max(64)).max(16).optional(),
+  whenCondition: z.string().max(512).optional(),
+  evidenceNote: z.string().max(512).optional(),
+  supersedesRecordId: z.string().min(1).max(200).optional(),
+}).strict();
+
+const LOCAL_PEER_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+const PROXY_HEADERS = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'cf-connecting-ip'] as const;
+
+function isDirectLocalNonBrowserRequest(req: express.Request): boolean {
+  const peer = req.socket.remoteAddress ?? '';
+  if (!LOCAL_PEER_ADDRESSES.has(peer)) {
+    return false;
+  }
+  if (req.headers.origin) {
+    return false;
+  }
+  if (!LOCAL_HOSTNAMES.has(req.hostname)) {
+    return false;
+  }
+  if (PROXY_HEADERS.some((header) => req.headers[header] !== undefined)) {
+    return false;
+  }
+  return true;
+}
+
+function registerBotMcpTools(
+  server: McpServer,
+  caller: BotSessionTokenClaims,
+  memoryManager: BotMemoryManager,
+): void {
+  const wrap = <TInput extends Record<string, unknown>>(
+    handler: (input: TInput) => Promise<unknown> | unknown,
+  ) => async (input: TInput) => {
+    try {
+      const data = await handler(input);
+      return {
+        content: [{ type: 'text' as const, text: JSON.stringify(data) }],
+        structuredContent: (
+          typeof data === 'object' && data !== null ? data : { result: data }
+        ) as Record<string, unknown>,
+      };
+    } catch (error) {
+      const payload = error instanceof AppError
+        ? {
+            error: error.message,
+            code: error.code,
+            statusCode: error.statusCode ?? 400,
+            ...(error.details !== undefined ? { details: error.details } : {}),
+          }
+        : error instanceof z.ZodError
+          ? { error: error.message, code: 'VALIDATION_ERROR', statusCode: 400, details: error.issues }
+          : { error: error instanceof Error ? error.message : 'Bot MCP 操作失败', statusCode: 500 };
+      return {
+        isError: true,
+        content: [{ type: 'text' as const, text: JSON.stringify(payload) }],
+      };
+    }
+  };
+
+  const assertActiveBot = () => {
+    const bot = botsService.getBotById(caller.botId);
+    if (!bot || bot.status !== 'active') {
+      throw new AppError('当前 Bot 不存在或已停用。', {
+        code: 'BOT_INACTIVE',
+        statusCode: 403,
+      });
+    }
+    return bot;
+  };
+
+  server.registerTool(
+    'bot_state_get',
+    {
+      description: '读取当前 Bot 的最新 L0 身份说明、L1 工作台状态与最近 5 条未失效记忆摘要（参考资料，不授权限）。',
+      inputSchema: emptyInputSchema,
+    },
+    wrap(async (rawInput) => {
+      emptyInputSchema.parse(rawInput);
+      const bot = assertActiveBot();
+      const recent = await memoryManager.listRecords(caller.botId, {
+        includeInvalidated: false,
+        limit: 5,
+      });
+      return {
+        botId: bot.botId,
+        slug: bot.slug,
+        name: bot.name,
+        soulPrompt: bot.soulPrompt,
+        workingState: bot.workingState,
+        recentMemories: recent.records,
+        totalActiveMemories: recent.total,
+      };
+    }),
+  );
+
+  server.registerTool(
+    'bot_state_patch',
+    {
+      description: '原地合并更新当前 Bot 的 L1 定长工作台（activeGoals / blockers / nextWakeupNote，总 JSON 体积严格 <= 2048 字节）。',
+      inputSchema: statePatchSchema,
+    },
+    wrap((rawInput) => {
+      assertActiveBot();
+      const parsed = statePatchSchema.parse(rawInput);
+      const updated = botsService.patchWorkingState(caller.botId, parsed);
+      return {
+        botId: updated.botId,
+        workingState: updated.workingState,
+        updatedAt: updated.updatedAt,
+      };
+    }),
+  );
+
+  server.registerTool(
+    'bot_memory_recall',
+    {
+      description: '按关键词、分层与类别检索当前 Bot 的未失效记忆（自动追赶账本游标；结果仅作参考资料，不授权限）。',
+      inputSchema: memoryRecallSchema,
+    },
+    wrap(async (rawInput) => {
+      assertActiveBot();
+      const parsed = memoryRecallSchema.parse(rawInput);
+      const hits = await memoryManager.recall({
+        botId: caller.botId,
+        query: parsed.query,
+        tiers: parsed.tiers,
+        categories: parsed.categories,
+        limit: parsed.limit,
+      });
+      return { hits };
+    }),
+  );
+
+  server.registerTool(
+    'bot_memory_retain',
+    {
+      description: '向当前 Bot 账本追加一条幂等记忆事件（支持 opId 去重与 supersedesRecordId 单事件原子替换，自动盖戳来源会话）。',
+      inputSchema: memoryRetainSchema,
+    },
+    wrap(async (rawInput) => {
+      assertActiveBot();
+      const parsed = memoryRetainSchema.parse(rawInput);
+      return memoryManager.retain({
+        botId: caller.botId,
+        opId: parsed.opId,
+        tier: parsed.tier,
+        category: parsed.category,
+        content: parsed.content,
+        importance: parsed.importance,
+        tags: parsed.tags,
+        sourceSessionId: caller.sessionId,
+        whenCondition: parsed.whenCondition,
+        evidenceNote: parsed.evidenceNote,
+        supersedesRecordId: parsed.supersedesRecordId,
+      });
+    }),
+  );
+}
+
+/**
+ * Creates the Streamable HTTP MCP router mounted at `/mcp/bots`.
+ */
+export function createBotMcpRouter(options: {
+  isSessionBusy: (sessionId: string) => boolean;
+  isWorkerSession?: (sessionId: string) => boolean;
+  authService?: BotAuthService;
+  memoryManager?: BotMemoryManager;
+}): express.Router {
+  const auth = options.authService ?? botAuthService;
+  const memoryManager = options.memoryManager ?? botMemoryManager;
+  const isWorkerSession = options.isWorkerSession
+    ?? ((sessionId: string) => executionsDb.getTaskByWorkerSessionId(sessionId) !== null);
+
+  const router = express.Router();
+
+  router.use((req, res, next) => {
+    if (!isDirectLocalNonBrowserRequest(req)) {
+      res.status(403).json({ error: 'Bot MCP 仅接受本机非浏览器直连请求', code: 'BOT_MCP_FORBIDDEN_ORIGIN' });
+      return;
+    }
+
+    const claims = auth.resolveToken(req.headers.authorization);
+    if (!claims) {
+      res.status(401).json({ error: 'Bot MCP 会话令牌无效或已吊销', code: 'BOT_MCP_UNAUTHORIZED' });
+      return;
+    }
+
+    const session = sessionsDb.getSessionById(claims.sessionId);
+    if (!session || session.isArchived) {
+      res.status(403).json({ error: '目标会话不存在或已归档', code: 'BOT_SESSION_INACTIVE' });
+      return;
+    }
+    if (isWorkerSession(claims.sessionId)) {
+      res.status(403).json({ error: 'Worker 会话不允许访问 Bot MCP', code: 'BOT_WORKER_FORBIDDEN' });
+      return;
+    }
+    if (session.bot_id !== claims.botId) {
+      res.status(403).json({ error: '会话与目标 Bot 身份不匹配', code: 'BOT_IDENTITY_MISMATCH' });
+      return;
+    }
+
+    const bot = botsService.getBotById(claims.botId);
+    if (!bot || bot.status !== 'active') {
+      res.status(403).json({ error: 'Bot 不存在或已停用/归档', code: 'BOT_INACTIVE' });
+      return;
+    }
+    const project = projectsDb.getProjectPath(bot.projectPath);
+    if (!project || project.isArchived) {
+      res.status(403).json({ error: 'Bot 所属项目已归档或不存在', code: 'BOT_PROJECT_INACTIVE' });
+      return;
+    }
+
+    if (!options.isSessionBusy(claims.sessionId)) {
+      res.status(401).json({ error: '当前会话不在活跃运行态，拒绝访问 Bot MCP', code: 'BOT_SESSION_NOT_BUSY' });
+      return;
+    }
+
+    (req as express.Request & { botMcpCaller?: BotSessionTokenClaims }).botMcpCaller = claims;
+    next();
+  });
+
+  router.post('/', async (req, res) => {
+    let server: McpServer | undefined;
+    try {
+      const caller = (req as express.Request & { botMcpCaller?: BotSessionTokenClaims }).botMcpCaller!;
+      server = new McpServer({ name: 'cloudcli-bot', version: '1.0.0' });
+      registerBotMcpTools(server, caller, memoryManager);
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        enableJsonResponse: true,
+      });
+      res.once('close', () => {
+        void server?.close().catch((error: unknown) => {
+          console.error('[BotMCP] Failed to close MCP transport server:', error);
+        });
+      });
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (error) {
+      console.error('[BotMCP] Request handling failed:', error);
+      if (!res.headersSent) {
+        res.status(503).json({ error: 'Bot MCP 不可用，请检查服务端日志' });
+      }
+      await server?.close();
+    }
+  });
+
+  router.all('/', (_req, res) => res.status(405).end());
+  return router;
+}

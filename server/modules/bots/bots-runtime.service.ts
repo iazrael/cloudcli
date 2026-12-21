@@ -1,0 +1,477 @@
+/**
+ * Runtime coordinator for project-scoped Bots (Batch 2a):
+ * - Owns the `/mcp/bots` Express router, per-session Bearer token lifecycle,
+ *   per-`botId` single-flight mutual exclusion, and ZCode dynamic session MCP wiring.
+ * - Provides composition-root hooks injected into `websocket`, `scheduled-jobs`,
+ *   `providers`, `execution`, and `bots` deactivation without introducing reverse
+ *   static imports from those modules into `server/modules/bots/`.
+ * - Runs idempotent startup cleanup (`botsService.drainPendingStorageCleanups`)
+ *   and orderly shutdown cleanup.
+ *
+ * Consumers: `server/index.ts`, `server/modules/bots/index.ts`, and Batch 2a tests.
+ */
+
+import type express from 'express';
+
+import {
+    executionsDb,
+    projectsDb,
+    scheduledJobsDb,
+    sessionsDb,
+} from '@/modules/database/index.js';
+import type { ScheduledJobRow } from '@/modules/database/index.js';
+import {
+    providerCapabilitiesService,
+    sessionsService,
+} from '@/modules/providers/index.js';
+import type {
+    ScheduledJobBotAuthorizationResult,
+    ScheduledJobBotHook,
+} from '@/modules/scheduled-jobs/index.js';
+import type {
+    BotSessionTurnHook,
+    BotSessionTurnInput,
+    BotSessionTurnPreparation,
+} from '@/modules/websocket/index.js';
+import type {
+    BotRecord,
+    LLMProvider,
+    SessionDynamicMcpServer,
+} from '@/shared/types.js';
+import { AppError, readOptionalString } from '@/shared/utils.js';
+
+import type { BotAuthService } from './bot-auth.service.js';
+import { botAuthService } from './bot-auth.service.js';
+import {
+    buildDetachedWakeupPrompt,
+    buildInteractiveFirstTurnPrompt,
+} from './bot-context.service.js';
+import type { BotMemoryManager } from './bot-memory-manager.service.js';
+import { botMemoryManager } from './bot-memory-manager.service.js';
+import type { BotRunLease, BotRunRegistry } from './bot-run-registry.service.js';
+import { botRunRegistry } from './bot-run-registry.service.js';
+import { buildBotSessionMcpServer } from './bots-mcp-forward.js';
+import { createBotMcpRouter } from './bots-mcp.routes.js';
+import { botsService } from './bots.service.js';
+
+const PERMISSION_MODE_RANK: Readonly<Record<string, number>> = {
+    default: 0,
+    acceptEdits: 1,
+    bypassPermissions: 2,
+};
+
+const ENVELOPE_INTERACTIVE_PROVIDERS: ReadonlySet<LLMProvider> = new Set([
+    'zcode',
+    'antigravity',
+]);
+
+function readJobOptionsObject(raw: string): Record<string, unknown> {
+    try {
+        const parsed: unknown = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : {};
+    } catch {
+        return {};
+    }
+}
+
+/**
+ * Clamps a candidate permission mode against the Bot's configured ceiling so
+ * scheduled rotations or turns can never implicitly elevate to `bypassPermissions`.
+ */
+function clampPermissionModeToBotCeiling(
+    provider: LLMProvider,
+    candidate: string | null | undefined,
+    botCeiling: string,
+): string {
+    const capabilities = providerCapabilitiesService.getProviderCapabilities(provider);
+    const normalizedCeiling = capabilities.permissionModes.includes(botCeiling)
+        ? botCeiling
+        : 'default';
+    const trimmed = candidate?.trim();
+    if (!trimmed || !capabilities.permissionModes.includes(trimmed)) {
+        return normalizedCeiling;
+    }
+
+    const candidateRank = PERMISSION_MODE_RANK[trimmed];
+    const ceilingRank = PERMISSION_MODE_RANK[normalizedCeiling];
+    if (candidateRank !== undefined && ceilingRank !== undefined) {
+        return candidateRank > ceilingRank ? normalizedCeiling : trimmed;
+    }
+
+    if (trimmed === 'bypassPermissions' && normalizedCeiling !== 'bypassPermissions') {
+        return normalizedCeiling;
+    }
+    return trimmed;
+}
+
+function verifyBotActiveForRun(botId: string): { allowed: true; bot: BotRecord } | { allowed: false; reason: string } {
+    const bot = botsService.getBotById(botId);
+    if (!bot) {
+        return { allowed: false, reason: 'Target Bot no longer exists.' };
+    }
+    if (bot.status !== 'active') {
+        return { allowed: false, reason: `Bot "${bot.name}" is ${bot.status} and cannot start new runs.` };
+    }
+    const project = projectsDb.getProjectPath(bot.projectPath);
+    if (!project || project.isArchived) {
+        return { allowed: false, reason: `Project for Bot "${bot.name}" is archived or missing.` };
+    }
+    return { allowed: true, bot };
+}
+
+export type BotsRuntimeDependencies = {
+    isSessionBusy: (sessionId: string) => boolean;
+    abortSessionRun: (provider: LLMProvider, sessionId: string) => Promise<boolean>;
+    isWorkerSession?: (sessionId: string) => boolean;
+    authService?: BotAuthService;
+    runRegistry?: BotRunRegistry;
+    memoryManager?: BotMemoryManager;
+    apiUrl?: string;
+    /** Injectable session creator for fail-closed AC-4 regression tests. */
+    createAppSession?: (
+        provider: LLMProvider,
+        projectPath: string,
+        initialPrompt: string,
+    ) => { sessionId: string };
+    /** Injectable post-create binder override for fail-closed AC-4 regression tests. */
+    bindCreatedBotSession?: (input: {
+        sessionId: string;
+        botId: string;
+        sessionName: string;
+        model: string | null;
+        effort: string | null;
+        permissionMode: string;
+    }) => void;
+};
+
+export type BotsRuntime = {
+    mcpRouter: express.Router;
+    authService: BotAuthService;
+    runRegistry: BotRunRegistry;
+    memoryManager: BotMemoryManager;
+    prepareSessionTurn: BotSessionTurnHook;
+    scheduledJobBotHook: ScheduledJobBotHook;
+    onBotDeactivated(
+        botId: string,
+        reason: 'paused' | 'archived' | 'project_archived' | 'project_force_deleted',
+    ): Promise<void>;
+    onSessionInvalidated(
+        sessionId: string,
+        reason: 'cleared' | 'archived' | 'deleted',
+    ): void;
+    isSessionBotBusy(sessionId: string): boolean;
+    startup(): Promise<{ cleanedBotIds: string[]; failed: Array<{ botId: string; error: string }> }>;
+    shutdown(): void;
+};
+
+/**
+ * Creates the Bot runtime facade wired at the server composition root (`server/index.ts`).
+ */
+export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRuntime {
+    const authService = dependencies.authService ?? botAuthService;
+    const runRegistry = dependencies.runRegistry ?? botRunRegistry;
+    const memoryManager = dependencies.memoryManager ?? botMemoryManager;
+    const isWorkerSession = dependencies.isWorkerSession
+        ?? ((sessionId: string) => executionsDb.getTaskByWorkerSessionId(sessionId) !== null);
+    const createAppSession = dependencies.createAppSession
+        ?? ((provider: LLMProvider, projectPath: string, initialPrompt: string) => (
+            sessionsService.createAppSession(provider, projectPath, initialPrompt)
+        ));
+    const bindCreatedBotSession = dependencies.bindCreatedBotSession
+        ?? ((input) => {
+            sessionsService.renameSessionById(input.sessionId, input.sessionName);
+            sessionsDb.setSessionBotId(input.sessionId, input.botId);
+            if (input.model) {
+                sessionsDb.setSessionModel(input.sessionId, input.model);
+            }
+            if (input.effort) {
+                sessionsDb.setSessionEffort(input.sessionId, input.effort);
+            }
+            sessionsDb.setSessionPermissionMode(input.sessionId, input.permissionMode);
+        });
+
+    const mcpRouter = createBotMcpRouter({
+        isSessionBusy: dependencies.isSessionBusy,
+        isWorkerSession,
+        authService,
+        memoryManager,
+    });
+
+    const prepareSessionTurn: BotSessionTurnHook = async (
+        input: BotSessionTurnInput,
+    ): Promise<BotSessionTurnPreparation> => {
+        const verification = verifyBotActiveForRun(input.botId);
+        if (!verification.allowed) {
+            return {
+                allowed: false,
+                busy: false,
+                code: 'BOT_INACTIVE',
+                error: verification.reason,
+            };
+        }
+
+        const { bot } = verification;
+        let ownedLease: BotRunLease | null = null;
+        if (input.existingBotRunToken) {
+            const activeRun = runRegistry.getActiveRun(bot.botId);
+            if (
+                !activeRun
+                || activeRun.runToken !== input.existingBotRunToken
+                || (activeRun.sessionId && activeRun.sessionId !== input.sessionId)
+            ) {
+                return {
+                    allowed: false,
+                    busy: true,
+                    code: 'BOT_RUN_IN_PROGRESS',
+                    error: '该 Bot 正在另一会话运行，请等待当前回合结束。',
+                };
+            }
+        } else {
+            ownedLease = runRegistry.tryAcquire(bot.botId, {
+                sessionId: input.sessionId,
+                source: input.source,
+            });
+            if (!ownedLease) {
+                return {
+                    allowed: false,
+                    busy: true,
+                    code: 'BOT_RUN_IN_PROGRESS',
+                    error: '该 Bot 正在另一会话运行，请等待当前回合结束。',
+                };
+            }
+        }
+
+        try {
+            const sessionMcpServers: SessionDynamicMcpServer[] = [];
+            if (!isWorkerSession(input.sessionId)) {
+                const issued = authService.issueSessionToken(bot.botId, input.sessionId);
+                sessionMcpServers.push(buildBotSessionMcpServer({
+                    token: issued.token,
+                    apiUrl: dependencies.apiUrl,
+                }));
+            }
+
+            let command = input.command;
+            if (input.source === 'scheduled' || input.source === 'callback') {
+                command = await buildDetachedWakeupPrompt(bot, input.command, memoryManager);
+            } else if (
+                !input.providerSessionId
+                && ENVELOPE_INTERACTIVE_PROVIDERS.has(input.provider)
+            ) {
+                command = buildInteractiveFirstTurnPrompt(bot, input.command);
+            }
+
+            const effectivePermissionMode = clampPermissionModeToBotCeiling(
+                input.provider,
+                input.permissionMode,
+                bot.permissionMode,
+            );
+
+            return {
+                allowed: true,
+                command,
+                sessionMcpServers,
+                permissionMode: effectivePermissionMode,
+                release() {
+                    ownedLease?.release();
+                },
+            };
+        } catch (error) {
+            ownedLease?.release();
+            throw error;
+        }
+    };
+
+    const scheduledJobBotHook: ScheduledJobBotHook = {
+        verifyBotRunAllowed(botId: string): ScheduledJobBotAuthorizationResult {
+            const verification = verifyBotActiveForRun(botId);
+            if (!verification.allowed) {
+                return { allowed: false, reason: verification.reason };
+            }
+            return { allowed: true };
+        },
+
+        tryAcquireBotRun(botId: string, sessionId: string) {
+            return runRegistry.tryAcquire(botId, {
+                sessionId,
+                source: 'scheduled',
+            });
+        },
+
+        createBoundBotSession(input: {
+            botId: string;
+            job: ScheduledJobRow;
+            previousSessionId: string | null;
+            sessionName: string;
+        }): { sessionId: string } {
+            const verification = verifyBotActiveForRun(input.botId);
+            if (!verification.allowed) {
+                throw new AppError(verification.reason, {
+                    code: 'BOT_INACTIVE',
+                    statusCode: 403,
+                });
+            }
+
+            const { bot } = verification;
+            const provider = input.job.provider as LLMProvider;
+            const jobOptions = readJobOptionsObject(input.job.options);
+
+            const previousSession = input.previousSessionId
+                ? sessionsDb.getSessionById(input.previousSessionId)
+                : null;
+            let lastRunSession: ReturnType<typeof sessionsDb.getSessionById> = null;
+            if (!previousSession) {
+                for (const previousRun of scheduledJobsDb.listRuns(input.job.id, 10)) {
+                    if (!previousRun.session_id) {
+                        continue;
+                    }
+                    const candidate = sessionsDb.getSessionById(previousRun.session_id);
+                    if (candidate && candidate.provider === input.job.provider) {
+                        lastRunSession = candidate;
+                        break;
+                    }
+                }
+            }
+
+            const inheritedSession = previousSession ?? lastRunSession;
+            const resolvedModel = readOptionalString(jobOptions.model)?.trim()
+                || inheritedSession?.model
+                || bot.defaultModel
+                || null;
+            const resolvedEffort = readOptionalString(jobOptions.effort)?.trim()
+                || inheritedSession?.effort
+                || bot.defaultEffort
+                || null;
+            const requestedPermissionMode = readOptionalString(jobOptions.permissionMode)?.trim()
+                || inheritedSession?.permission_mode
+                || bot.permissionMode;
+            const resolvedPermissionMode = clampPermissionModeToBotCeiling(
+                provider,
+                requestedPermissionMode,
+                bot.permissionMode,
+            );
+
+            let createdSessionId: string | null = null;
+            try {
+                const created = createAppSession(provider, input.job.project_path, input.job.prompt);
+                createdSessionId = created.sessionId;
+
+                bindCreatedBotSession({
+                    sessionId: createdSessionId,
+                    botId: bot.botId,
+                    sessionName: input.sessionName,
+                    model: resolvedModel,
+                    effort: resolvedEffort,
+                    permissionMode: resolvedPermissionMode,
+                });
+
+                const verified = sessionsDb.getSessionById(createdSessionId);
+                if (!verified || verified.bot_id !== bot.botId) {
+                    throw new AppError(
+                        `Bot session initialization failed: session "${createdSessionId}" is not bound to Bot "${bot.botId}".`,
+                        {
+                            code: 'BOT_SESSION_INIT_FAILED',
+                            statusCode: 500,
+                        },
+                    );
+                }
+
+                return { sessionId: createdSessionId };
+            } catch (error) {
+                if (createdSessionId) {
+                    try {
+                        sessionsDb.deleteSessionById(createdSessionId);
+                    } catch (cleanupError) {
+                        console.warn('[BotsRuntime] Failed to clean up residual Bot session after init failure:', cleanupError);
+                    }
+                }
+                throw error;
+            }
+        },
+    };
+
+    const onBotDeactivated = async (
+        botId: string,
+        _reason: 'paused' | 'archived' | 'project_archived' | 'project_force_deleted',
+    ): Promise<void> => {
+        authService.revokeBotTokens(botId);
+
+        const sessionsToAbort = new Map<string, LLMProvider>();
+        const activeRun = runRegistry.getActiveRun(botId);
+        if (activeRun?.sessionId) {
+            const activeSession = sessionsDb.getSessionById(activeRun.sessionId);
+            if (activeSession) {
+                sessionsToAbort.set(activeSession.session_id, activeSession.provider as LLMProvider);
+            }
+        }
+
+        for (const session of sessionsDb.getSessionsByBotId(botId, { includeArchived: true })) {
+            if (dependencies.isSessionBusy(session.session_id)) {
+                sessionsToAbort.set(session.session_id, session.provider as LLMProvider);
+            }
+        }
+
+        for (const [sessionId, provider] of sessionsToAbort) {
+            try {
+                await dependencies.abortSessionRun(provider, sessionId);
+            } catch (error) {
+                console.warn('[BotsRuntime] Failed to abort active Bot session during deactivation:', {
+                    botId,
+                    sessionId,
+                    error: error instanceof Error ? error.message : String(error),
+                });
+            }
+        }
+    };
+
+    const onSessionInvalidated = (
+        sessionId: string,
+        _reason: 'cleared' | 'archived' | 'deleted',
+    ): void => {
+        authService.revokeSessionToken(sessionId);
+    };
+
+    const isSessionBotBusy = (sessionId: string): boolean => {
+        const session = sessionsDb.getSessionById(sessionId);
+        if (!session?.bot_id) {
+            return false;
+        }
+        return runRegistry.isBotRunning(session.bot_id);
+    };
+
+    const startup = async (): Promise<{
+        cleanedBotIds: string[];
+        failed: Array<{ botId: string; error: string }>;
+    }> => {
+        const result = await botsService.drainPendingStorageCleanups(memoryManager);
+        if (result.cleanedBotIds.length > 0) {
+            console.info(`[Bots] Drained ${result.cleanedBotIds.length} pending Bot storage cleanup(s) on startup.`);
+        }
+        if (result.failed.length > 0) {
+            console.warn('[Bots] Some pending Bot storage cleanups failed on startup and remain queued:', result.failed);
+        }
+        return result;
+    };
+
+    const shutdown = (): void => {
+        authService.clearAll();
+        runRegistry.clearAll();
+        memoryManager.close();
+    };
+
+    return {
+        mcpRouter,
+        authService,
+        runRegistry,
+        memoryManager,
+        prepareSessionTurn,
+        scheduledJobBotHook,
+        onBotDeactivated,
+        onSessionInvalidated,
+        isSessionBotBusy,
+        startup,
+        shutdown,
+    };
+}

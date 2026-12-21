@@ -50,6 +50,8 @@ export function createExecutionModule(overrides: {
   externalRoots?: string[];
   /** Injectable managed-MCP reconcile so tests never touch real engine configs. */
   syncManagedMcp?: () => Promise<unknown>;
+  /** Optional Bot-level busy predicate injected by `server/index.ts` so callbacks never preempt an active Bot turn. */
+  isBotBusy?: (sessionId: string) => boolean;
   onTasksChanged?: (coordinatorSessionId: string | null, taskId: string) => void;
 } = {}) {
   const runtime = overrides.runtime ?? providerRuntimeService;
@@ -70,7 +72,7 @@ export function createExecutionModule(overrides: {
   const getDispatcher = () => {
     if (dispatcherInstance) return dispatcherInstance;
     dispatcherInstance = createExecutionCallbackDispatcher({
-      isCoordinatorBusy: id => !getExecutionSettings().enabled || isSessionBusy(id),
+      isCoordinatorBusy: id => !getExecutionSettings().enabled || isSessionBusy(id) || (overrides.isBotBusy?.(id) ?? false),
       isCoordinatorArchivedOrMissing: (sessionId) => {
         const row = sessionsDb.getSessionById(sessionId);
         return !row || Boolean(row.isArchived);
@@ -82,6 +84,7 @@ export function createExecutionModule(overrides: {
           userId: input.userId,
           content: input.content,
           interruptActiveRun: false,
+          botRunSource: 'callback',
         },
         { runtime },
       ),

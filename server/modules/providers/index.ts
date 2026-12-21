@@ -1,7 +1,8 @@
 export { sessionSynchronizerService } from './services/session-synchronizer.service.js';
 // sessionsService: used by Projects (to clean up provider storage during project force-delete)
 // and Routes/Websocket to manage session state.
-export { sessionsService } from './services/sessions.service.js';
+export { sessionsService, setSessionInvalidationHook } from './services/sessions.service.js';
+export type { SessionInvalidationHook } from './services/sessions.service.js';
 export { providerSkillsService } from './services/skills.service.js';
 export { providerMcpService } from './services/mcp.service.js';
 export { providerRuntimeService } from './services/provider-runtime.service.js';

@@ -284,7 +284,11 @@ export function toScheduledJobRun(row: ScheduledJobRunRow): ScheduledJobRun {
  * project from it, so a job can never disagree with its conversation about
  * which workspace it runs in.
  */
-function resolveReuseSession(sessionId: string): { provider: LLMProvider; projectPath: string } {
+function resolveReuseSession(sessionId: string): {
+  provider: LLMProvider;
+  projectPath: string;
+  botId: string | null;
+} {
   const session = sessionsDb.getSessionById(sessionId);
   if (!session) {
     throw new AppError(`Session "${sessionId}" was not found.`, {
@@ -301,6 +305,7 @@ function resolveReuseSession(sessionId: string): { provider: LLMProvider; projec
   return {
     provider: assertKnownProvider(session.provider),
     projectPath: session.project_path,
+    botId: session.bot_id ?? null,
   };
 }
 
@@ -352,6 +357,7 @@ export const scheduledJobsService = {
     let provider: LLMProvider;
     let projectPath: string;
     let sessionId: string | null = null;
+    let botId: string | null = null;
     let rotateAfterDays: number | null = null;
 
     if (sessionMode === 'reuse') {
@@ -359,6 +365,7 @@ export const scheduledJobsService = {
       const bound = resolveReuseSession(sessionId);
       provider = bound.provider;
       projectPath = bound.projectPath;
+      botId = bound.botId;
       rotateAfterDays = input.rotateAfterDays === undefined ? null : readRotateAfterDays(input.rotateAfterDays);
     } else {
       if (input.rotateAfterDays !== undefined && input.rotateAfterDays !== null) {
@@ -385,6 +392,7 @@ export const scheduledJobsService = {
       timezone,
       runAt,
       nextRunAt: runAt ?? computeScheduledJobNextRun(cronExpression, timezone),
+      botId,
     }));
     broadcastScheduledJobsChanged();
     return created;
@@ -474,12 +482,13 @@ export const scheduledJobsService = {
       update.timezone = timezone;
     }
 
-    // Provider and workspace follow a bound session, exactly like at creation.
+    // Provider, workspace, and Bot binding follow a bound session, exactly like at creation.
     const rebind = (sessionId: string) => {
       const bound = resolveReuseSession(sessionId);
       update.sessionId = sessionId;
       update.provider = bound.provider;
       update.projectPath = bound.projectPath;
+      update.botId = bound.botId;
     };
 
     if (patch.sessionMode !== undefined) {
@@ -550,6 +559,12 @@ export const scheduledJobsService = {
         code: 'SCHEDULED_JOB_NOT_FOUND',
         statusCode: 404,
       });
+    }
+    if (patch.enabled === false) {
+      scheduledJobsDb.cancelRunningRunsByJobId(
+        id,
+        'Scheduled job was disabled before execution started.',
+      );
     }
     broadcastScheduledJobsChanged();
     return toScheduledJob(updated);

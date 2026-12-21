@@ -1,0 +1,551 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import express from 'express';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+
+import {
+    BOT_MCP_SERVER_NAME,
+    botsService,
+    buildBotSessionMcpServer,
+    createBotAuthService,
+    createBotMcpForward,
+    createBotMcpRouter,
+    createBotMemoryManager,
+    createBotsRuntime,
+    setBotDeactivationHook,
+} from '@/modules/bots/index.js';
+import type { BotAuthService, BotMemoryManager } from '@/modules/bots/index.js';
+import {
+    closeConnection,
+    initializeDatabase,
+    projectsDb,
+    sessionsDb,
+} from '@/modules/database/index.js';
+import { sessionsService, setSessionInvalidationHook } from '@/modules/providers/index.js';
+import type { BotRecord } from '@/shared/types.js';
+
+type McpTestContext = {
+    url: URL;
+    projectPath: string;
+    projectId: string;
+    botA: BotRecord;
+    botB: BotRecord;
+    sessionA: string;
+    sessionB: string;
+    plainSession: string;
+    workerSession: string;
+    authService: BotAuthService;
+    memoryManager: BotMemoryManager;
+    busySessions: Set<string>;
+    workerSessions: Set<string>;
+    connectClient(token: string): Promise<Client>;
+};
+
+function parseToolText(result: unknown): Record<string, unknown> {
+    const content = typeof result === 'object' && result !== null && 'content' in result
+        ? (result as { content?: unknown }).content
+        : undefined;
+    const entries = Array.isArray(content)
+        ? (content as Array<{ type?: string; text?: string }>)
+        : [];
+    const textEntry = entries.find((item) => item.type === 'text' && typeof item.text === 'string');
+    assert.ok(textEntry?.text, 'expected JSON text content in MCP tool result');
+    return JSON.parse(textEntry.text) as Record<string, unknown>;
+}
+
+async function withBotMcpServer(
+    runTest: (ctx: McpTestContext) => Promise<void>,
+): Promise<void> {
+    const previousDatabasePath = process.env.DATABASE_PATH;
+    const previousBotsDir = process.env.CLOUDCLI_BOTS_DIR;
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bots-mcp-'));
+    const databasePath = path.join(tempDir, 'auth.db');
+    const botsDir = path.join(tempDir, 'bots');
+    const projectPath = path.join(tempDir, 'workspace');
+
+    closeConnection();
+    process.env.DATABASE_PATH = databasePath;
+    process.env.CLOUDCLI_BOTS_DIR = botsDir;
+    await initializeDatabase();
+
+    const createdProject = projectsDb.createProjectPath(projectPath, 'Bot MCP Workspace');
+    assert.ok(createdProject.project);
+
+    const authService = createBotAuthService();
+    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+    const busySessions = new Set<string>();
+    const workerSessions = new Set<string>();
+
+    const botA = botsService.createBot({
+        projectPath: createdProject.project.project_path,
+        slug: 'release-check',
+        name: '发布检查',
+        soulPrompt: '只负责发布前回归检查与阻塞记录。',
+    });
+    const botB = botsService.createBot({
+        projectPath: createdProject.project.project_path,
+        slug: 'test-patrol',
+        name: '测试巡检',
+        soulPrompt: '只负责自动化测试巡检。',
+    });
+
+    const sessionA = 'sess-bot-a';
+    const sessionB = 'sess-bot-b';
+    const plainSession = 'sess-plain';
+    const workerSession = 'sess-worker';
+
+    sessionsDb.createAppSession(sessionA, 'zcode', createdProject.project.project_path, 'Bot A chat');
+    sessionsDb.setSessionBotId(sessionA, botA.botId);
+    sessionsDb.createAppSession(sessionB, 'zcode', createdProject.project.project_path, 'Bot B chat');
+    sessionsDb.setSessionBotId(sessionB, botB.botId);
+    sessionsDb.createAppSession(plainSession, 'zcode', createdProject.project.project_path, 'Plain chat');
+    sessionsDb.createAppSession(workerSession, 'zcode', createdProject.project.project_path, 'Worker chat');
+    sessionsDb.setSessionBotId(workerSession, botA.botId);
+    workerSessions.add(workerSession);
+
+    const app = express();
+    app.use(express.json({ limit: '1mb' }));
+    app.use('/mcp/bots', createBotMcpRouter({
+        isSessionBusy: (sessionId) => busySessions.has(sessionId),
+        isWorkerSession: (sessionId) => workerSessions.has(sessionId),
+        authService,
+        memoryManager,
+    }));
+
+    const server = createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const url = new URL(`http://127.0.0.1:${address.port}/mcp/bots`);
+
+    const openClients: Client[] = [];
+    const connectClient = async (token: string): Promise<Client> => {
+        const client = new Client({ name: 'bots-mcp-test', version: '1.0.0' });
+        await client.connect(
+            new StreamableHTTPClientTransport(url, {
+                requestInit: {
+                    headers: {
+                        Authorization: `Bearer ${token}`,
+                    },
+                },
+            }),
+        );
+        openClients.push(client);
+        return client;
+    };
+
+    try {
+        await runTest({
+            url,
+            projectPath: createdProject.project.project_path,
+            projectId: createdProject.project.project_id,
+            botA,
+            botB,
+            sessionA,
+            sessionB,
+            plainSession,
+            workerSession,
+            authService,
+            memoryManager,
+            busySessions,
+            workerSessions,
+            connectClient,
+        });
+    } finally {
+        for (const client of openClients) {
+            await client.close().catch(() => undefined);
+        }
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        setBotDeactivationHook(null);
+        setSessionInvalidationHook(null);
+        memoryManager.close();
+        authService.clearAll();
+        closeConnection();
+        if (previousDatabasePath === undefined) {
+            delete process.env.DATABASE_PATH;
+        } else {
+            process.env.DATABASE_PATH = previousDatabasePath;
+        }
+        if (previousBotsDir === undefined) {
+            delete process.env.CLOUDCLI_BOTS_DIR;
+        } else {
+            process.env.CLOUDCLI_BOTS_DIR = previousBotsDir;
+        }
+        await rm(tempDir, { recursive: true, force: true });
+    }
+}
+
+test('AC-1: /mcp/bots enforces localhost non-browser origin, opaque token binding, busy state, and session/bot lifecycle', async () => {
+    await withBotMcpServer(async (ctx) => {
+        const tokenA = ctx.authService.issueSessionToken(ctx.botA.botId, ctx.sessionA);
+        const tokenPlain = ctx.authService.issueSessionToken(ctx.botA.botId, ctx.plainSession);
+        const tokenWorker = ctx.authService.issueSessionToken(ctx.botA.botId, ctx.workerSession);
+
+        // Missing / malformed / unknown token -> 401
+        assert.equal((await fetch(ctx.url, { method: 'POST' })).status, 401);
+        assert.equal(
+            (await fetch(ctx.url, {
+                method: 'POST',
+                headers: { authorization: 'Bearer forged-token' },
+            })).status,
+            401,
+        );
+
+        // Idle session (not busy) -> 401 BOT_SESSION_NOT_BUSY
+        const idleRes = await fetch(ctx.url, {
+            method: 'POST',
+            headers: {
+                authorization: `Bearer ${tokenA.token}`,
+                'content-type': 'application/json',
+            },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+        });
+        assert.equal(idleRes.status, 401);
+        assert.equal(((await idleRes.json()) as { code?: string }).code, 'BOT_SESSION_NOT_BUSY');
+
+        ctx.busySessions.add(ctx.sessionA);
+        ctx.busySessions.add(ctx.plainSession);
+        ctx.busySessions.add(ctx.workerSession);
+
+        // Browser Origin and proxy headers -> 403
+        assert.equal(
+            (await fetch(ctx.url, {
+                method: 'POST',
+                headers: {
+                    authorization: `Bearer ${tokenA.token}`,
+                    origin: 'https://evil.example',
+                },
+            })).status,
+            403,
+        );
+        assert.equal(
+            (await fetch(ctx.url, {
+                method: 'POST',
+                headers: {
+                    authorization: `Bearer ${tokenA.token}`,
+                    'x-forwarded-for': '203.0.113.10',
+                },
+            })).status,
+            403,
+        );
+
+        // Plain session (sessions.bot_id IS NULL) -> 403 BOT_IDENTITY_MISMATCH
+        const plainRes = await fetch(ctx.url, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${tokenPlain.token}` },
+        });
+        assert.equal(plainRes.status, 403);
+        assert.equal(((await plainRes.json()) as { code?: string }).code, 'BOT_IDENTITY_MISMATCH');
+
+        // Worker session -> 403 BOT_WORKER_FORBIDDEN
+        const workerRes = await fetch(ctx.url, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${tokenWorker.token}` },
+        });
+        assert.equal(workerRes.status, 403);
+        assert.equal(((await workerRes.json()) as { code?: string }).code, 'BOT_WORKER_FORBIDDEN');
+
+        // Paused Bot -> 403 BOT_INACTIVE (even before token revocation)
+        await botsService.pauseBot(ctx.botA.botId);
+        const pausedRes = await fetch(ctx.url, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${tokenA.token}` },
+        });
+        assert.equal(pausedRes.status, 403);
+        assert.equal(((await pausedRes.json()) as { code?: string }).code, 'BOT_INACTIVE');
+
+        // Resume Bot, then archive project -> 403 BOT_PROJECT_INACTIVE
+        botsService.resumeBot(ctx.botA.botId);
+        projectsDb.updateProjectIsArchivedById(ctx.projectId, true);
+        const archivedProjectRes = await fetch(ctx.url, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${tokenA.token}` },
+        });
+        assert.equal(archivedProjectRes.status, 403);
+        assert.equal(((await archivedProjectRes.json()) as { code?: string }).code, 'BOT_PROJECT_INACTIVE');
+
+        // Restore project, then verify token revocation & generation bump on both `/clear` (claude) and session archive (zcode).
+        projectsDb.updateProjectIsArchivedById(ctx.projectId, false);
+        const runtime = createBotsRuntime({
+            isSessionBusy: (sessionId) => ctx.busySessions.has(sessionId),
+            abortSessionRun: async () => true,
+            authService: ctx.authService,
+            memoryManager: ctx.memoryManager,
+        });
+        setSessionInvalidationHook((sessionId, reason) => runtime.onSessionInvalidated(sessionId, reason));
+
+        const claudeSession = 'sess-bot-a-claude';
+        sessionsDb.createAppSession(claudeSession, 'claude', ctx.projectPath, 'Claude Bot A');
+        sessionsDb.setSessionBotId(claudeSession, ctx.botA.botId);
+        sessionsDb.assignProviderSessionId(claudeSession, 'claude-native-1');
+        ctx.busySessions.add(claudeSession);
+        const tokenClaude = ctx.authService.issueSessionToken(ctx.botA.botId, claudeSession);
+        const genBeforeClear = ctx.authService.getSessionGeneration(claudeSession);
+        await sessionsService.clearSessionContext(claudeSession);
+        assert.ok(ctx.authService.getSessionGeneration(claudeSession) > genBeforeClear);
+
+        const revokedAfterClear = await fetch(ctx.url, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${tokenClaude.token}` },
+        });
+        assert.equal(revokedAfterClear.status, 401);
+        assert.equal(((await revokedAfterClear.json()) as { code?: string }).code, 'BOT_MCP_UNAUTHORIZED');
+
+        const genBeforeArchive = ctx.authService.getSessionGeneration(ctx.sessionA);
+        await sessionsService.deleteOrArchiveSessionById(ctx.sessionA);
+        assert.ok(ctx.authService.getSessionGeneration(ctx.sessionA) > genBeforeArchive);
+
+        const revokedRes = await fetch(ctx.url, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${tokenA.token}` },
+        });
+        assert.equal(revokedRes.status, 401);
+        assert.equal(((await revokedRes.json()) as { code?: string }).code, 'BOT_MCP_UNAUTHORIZED');
+    });
+});
+
+test('AC-1 & MCP contract: exposes 4 strict tools without botId/token params, isolates bots, and preserves opId idempotency + 409 BOT_MEMORY_OP_CONFLICT', async () => {
+    await withBotMcpServer(async (ctx) => {
+        ctx.busySessions.add(ctx.sessionA);
+        ctx.busySessions.add(ctx.sessionB);
+
+        const tokenA = ctx.authService.issueSessionToken(ctx.botA.botId, ctx.sessionA);
+        const tokenB = ctx.authService.issueSessionToken(ctx.botB.botId, ctx.sessionB);
+
+        const clientA = await ctx.connectClient(tokenA.token);
+        const clientB = await ctx.connectClient(tokenB.token);
+
+        const { tools } = await clientA.listTools();
+        const names = tools.map((tool) => tool.name).sort();
+        assert.deepEqual(names, [
+            'bot_memory_recall',
+            'bot_memory_retain',
+            'bot_state_get',
+            'bot_state_patch',
+        ]);
+
+        // No tool input schema may expose botId, sessionId, sourceSessionId, or credentials.
+        const forbiddenParamPattern = /botid|sessionid|token|auth|bearer/i;
+        for (const tool of tools) {
+            const schema = tool.inputSchema as {
+                properties?: Record<string, unknown>;
+                additionalProperties?: boolean;
+            };
+            const keys = Object.keys(schema.properties ?? {});
+            assert.equal(
+                keys.some((key) => forbiddenParamPattern.test(key)),
+                false,
+                `Tool ${tool.name} must not expose identity/credential params`,
+            );
+            assert.equal(
+                schema.additionalProperties,
+                false,
+                `Tool ${tool.name} must enforce strict object schema (additionalProperties: false)`,
+            );
+        }
+
+        // Forged botId argument must be rejected and never write to Bot B.
+        const forgedPatch = await clientA.callTool({
+            name: 'bot_state_patch',
+            arguments: {
+                botId: ctx.botB.botId,
+                blockers: ['injected-into-b'],
+            },
+        });
+        assert.equal(forgedPatch.isError, true);
+        assert.deepEqual(botsService.getBotById(ctx.botB.botId)?.workingState.blockers, []);
+
+        const forgedRetain = await clientA.callTool({
+            name: 'bot_memory_retain',
+            arguments: {
+                botId: ctx.botB.botId,
+                tier: 'semantic',
+                category: 'decision',
+                content: 'should never land in bot B',
+            },
+        });
+        assert.equal(forgedRetain.isError, true);
+
+        // Legitimate Bot A state patch & memory retain with explicit opId.
+        const patchResult = await clientA.callTool({
+            name: 'bot_state_patch',
+            arguments: {
+                activeGoals: ['完成 v2.36 发布核对'],
+                blockers: ['等待 iOS 签名票据'],
+                nextWakeupNote: '复查构建产物哈希',
+            },
+        });
+        assert.equal(patchResult.isError, undefined);
+        const patchedBody = parseToolText(patchResult);
+        assert.equal(patchedBody.botId, ctx.botA.botId);
+
+        const retainFirst = await clientA.callTool({
+            name: 'bot_memory_retain',
+            arguments: {
+                opId: 'op-release-001',
+                tier: 'semantic',
+                category: 'decision',
+                content: '发布前必须核对 dist-server 原子晋升日志',
+                importance: 5,
+                tags: ['release', 'checklist'],
+                whenCondition: '每次生产发布前',
+                evidenceNote: 'PR #86 评审记录',
+            },
+        });
+        assert.equal(retainFirst.isError, undefined);
+        const firstBody = parseToolText(retainFirst) as {
+            deduplicated: boolean;
+            record: { recordId: string; botId: string; sourceSessionId?: string; opId: string };
+        };
+        assert.equal(firstBody.deduplicated, false);
+        assert.equal(firstBody.record.botId, ctx.botA.botId);
+        assert.equal(firstBody.record.sourceSessionId, ctx.sessionA);
+        assert.equal(firstBody.record.opId, 'op-release-001');
+
+        // Same opId + same payload -> idempotent replay returning original recordId.
+        const retainRetry = await clientA.callTool({
+            name: 'bot_memory_retain',
+            arguments: {
+                opId: 'op-release-001',
+                tier: 'semantic',
+                category: 'decision',
+                content: '发布前必须核对 dist-server 原子晋升日志',
+                importance: 5,
+                tags: ['release', 'checklist'],
+                whenCondition: '每次生产发布前',
+                evidenceNote: 'PR #86 评审记录',
+            },
+        });
+        assert.equal(retainRetry.isError, undefined);
+        const retryBody = parseToolText(retainRetry) as {
+            deduplicated: boolean;
+            record: { recordId: string };
+        };
+        assert.equal(retryBody.deduplicated, true);
+        assert.equal(retryBody.record.recordId, firstBody.record.recordId);
+
+        // Same opId + conflicting payload -> 409 BOT_MEMORY_OP_CONFLICT.
+        const retainConflict = await clientA.callTool({
+            name: 'bot_memory_retain',
+            arguments: {
+                opId: 'op-release-001',
+                tier: 'semantic',
+                category: 'decision',
+                content: '篡改后的冲突载荷',
+                importance: 5,
+            },
+        });
+        assert.equal(retainConflict.isError, true);
+        const conflictBody = parseToolText(retainConflict) as { code?: string; statusCode?: number };
+        assert.equal(conflictBody.code, 'BOT_MEMORY_OP_CONFLICT');
+        assert.equal(conflictBody.statusCode, 409);
+
+        // Supersede record atomically in a single ledger event.
+        const supersedeRes = await clientA.callTool({
+            name: 'bot_memory_retain',
+            arguments: {
+                opId: 'op-release-002',
+                tier: 'semantic',
+                category: 'decision',
+                content: '发布前必须同时核对 dist-server 与 dist 前端构建产物',
+                importance: 5,
+                supersedesRecordId: firstBody.record.recordId,
+            },
+        });
+        assert.equal(supersedeRes.isError, undefined);
+        const supersededBody = parseToolText(supersedeRes) as { record: { recordId: string } };
+
+        // Bot A recalls only the new active record (superseded record is excluded).
+        const recallA = await clientA.callTool({
+            name: 'bot_memory_recall',
+            arguments: { query: 'dist-server' },
+        });
+        assert.equal(recallA.isError, undefined);
+        const recallABody = parseToolText(recallA) as { hits: Array<{ recordId: string }> };
+        assert.deepEqual(
+            recallABody.hits.map((hit) => hit.recordId),
+            [supersededBody.record.recordId],
+        );
+
+        // Bot B sees strictly empty state and zero recall hits from Bot A.
+        const stateB = await clientB.callTool({ name: 'bot_state_get', arguments: {} });
+        assert.equal(stateB.isError, undefined);
+        const stateBBody = parseToolText(stateB) as {
+            botId: string;
+            workingState: { blockers: string[] };
+            totalActiveMemories: number;
+        };
+        assert.equal(stateBBody.botId, ctx.botB.botId);
+        assert.deepEqual(stateBBody.workingState.blockers, []);
+        assert.equal(stateBBody.totalActiveMemories, 0);
+
+        const recallB = await clientB.callTool({
+            name: 'bot_memory_recall',
+            arguments: { query: 'dist-server' },
+        });
+        assert.equal(recallB.isError, undefined);
+        const recallBBody = parseToolText(recallB) as { hits: unknown[] };
+        assert.equal(recallBBody.hits.length, 0);
+    });
+});
+
+test('stdio bridge forwarder sends only opaque Bearer token and surfaces server errors', async () => {
+    await withBotMcpServer(async (ctx) => {
+        ctx.busySessions.add(ctx.sessionA);
+        const tokenA = ctx.authService.issueSessionToken(ctx.botA.botId, ctx.sessionA);
+        const mcpDescriptor = buildBotSessionMcpServer({
+            token: tokenA.token,
+            apiUrl: ctx.url.origin,
+        });
+        assert.equal(mcpDescriptor.type, 'stdio');
+        assert.equal(mcpDescriptor.name, BOT_MCP_SERVER_NAME);
+        assert.equal(mcpDescriptor.isolation, 'session');
+        assert.equal(mcpDescriptor.env?.CLOUDCLI_BOT_MCP_TOKEN, tokenA.token);
+        assert.equal(mcpDescriptor.env?.CLOUDCLI_BOT_API_URL, ctx.url.origin);
+
+        const observedHeaders: Array<Record<string, string>> = [];
+        const forward = createBotMcpForward(
+            {
+                apiUrl: ctx.url.origin,
+                token: tokenA.token,
+                timeoutMs: 5_000,
+            },
+            async (input, init) => {
+                const headers = (init?.headers ?? {}) as Record<string, string>;
+                observedHeaders.push(headers);
+                return fetch(input, init);
+            },
+        );
+
+        const response = await forward({
+            jsonrpc: '2.0',
+            id: 7,
+            method: 'tools/list',
+        });
+        assert.ok(response);
+        const tools = ((response.result as { tools?: Array<{ name: string }> })?.tools ?? []).map((t) => t.name).sort();
+        assert.deepEqual(tools, [
+            'bot_memory_recall',
+            'bot_memory_retain',
+            'bot_state_get',
+            'bot_state_patch',
+        ]);
+        assert.equal(observedHeaders.length, 1);
+        assert.equal(observedHeaders[0].authorization, `Bearer ${tokenA.token}`);
+        assert.equal('x-cloudcli-bot-id' in observedHeaders[0], false);
+        assert.equal('x-cloudcli-session-id' in observedHeaders[0], false);
+
+        // Revoked token surfaces clear error from /mcp/bots.
+        ctx.authService.revokeSessionToken(ctx.sessionA);
+        await assert.rejects(
+            () => forward({ jsonrpc: '2.0', id: 8, method: 'tools/list' }),
+            /令牌无效或已吊销/,
+        );
+    });
+});

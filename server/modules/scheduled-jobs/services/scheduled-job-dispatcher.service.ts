@@ -1,4 +1,4 @@
-import { scheduledJobsDb, sessionsDb } from '@/modules/database/index.js';
+import { botsDb, projectsDb, scheduledJobsDb, sessionsDb } from '@/modules/database/index.js';
 import type { ScheduledJobRow } from '@/modules/database/index.js';
 import { providerModelsService, sessionsService } from '@/modules/providers/index.js';
 import { readOptionalString } from '@/shared/utils.js';
@@ -10,6 +10,54 @@ import {
   SCHEDULED_JOB_RUN_HISTORY_LIMIT,
 } from '@/modules/scheduled-jobs/services/scheduled-jobs.service.js';
 import { scheduledJobsSettingsService } from '@/modules/scheduled-jobs/services/scheduled-jobs-settings.service.js';
+
+/**
+ * Authorization outcome returned by the Bot lifecycle pre-run check (AC-3).
+ */
+export type ScheduledJobBotAuthorizationResult =
+  | { allowed: true }
+  | { allowed: false; reason: string };
+
+/**
+ * Single-flight lease held for one Bot while its scheduled occurrence rotates
+ * and executes (AC-2 / AC-4).
+ */
+export type ScheduledJobBotRunLease = {
+  readonly botId: string;
+  readonly sessionId: string;
+  readonly runToken: string;
+  updateSessionId(sessionId: string): void;
+  release(): void;
+};
+
+/**
+ * Composition-root hook connecting `scheduled-jobs` with the Bots runtime
+ * without static reverse imports:
+ * - `verifyBotRunAllowed`: confirms the Bot and its project are still active (AC-3).
+ * - `tryAcquireBotRun`: enforces per-`botId` single-flight locking (AC-2).
+ * - `createBoundBotSession`: atomically initializes a fresh Bot-bound session and
+ *   throws on any failure so a Bot job never degrades into a plain session (AC-4).
+ */
+export type ScheduledJobBotHook = {
+  verifyBotRunAllowed(botId: string): ScheduledJobBotAuthorizationResult;
+  tryAcquireBotRun(botId: string, sessionId: string): ScheduledJobBotRunLease | null;
+  createBoundBotSession(input: {
+    botId: string;
+    job: ScheduledJobRow;
+    previousSessionId: string | null;
+    sessionName: string;
+  }): { sessionId: string };
+};
+
+let scheduledJobBotHook: ScheduledJobBotHook | null = null;
+
+/**
+ * Registers (or clears with `null`) the Bot lifecycle & single-flight hook.
+ * Wired by `server/index.ts` and isolated in unit tests.
+ */
+export function setScheduledJobBotHook(hook: ScheduledJobBotHook | null): void {
+  scheduledJobBotHook = hook;
+}
 
 /**
  * How often due occurrences are looked for.
@@ -44,13 +92,233 @@ function buildRunSessionName(job: ScheduledJobRow, startedAt: Date): string {
 }
 
 /**
+ * Pre-run authorization check executed before session rotation/creation and
+ * again right before launching the provider runtime (AC-3):
+ * - Confirms the job still exists and this specific `runId` is still `running`
+ *   (not already marked `skipped` by Bot pause/archive, project archive, or
+ *   manual disable).
+ * - For recurring jobs (`run_at === null`), requires `job.enabled === 1`.
+ * - For one-off jobs (`run_at !== null`), `claimDue` intentionally flipped
+ *   `enabled = 0` upon claiming; authorization therefore follows `runId`'s
+ *   `running` status plus active Bot/project status so legitimate active-Bot
+ *   one-off jobs are never falsely skipped.
+ */
+function verifyScheduledRunAuthorized(
+  job: ScheduledJobRow,
+  runId: string,
+): { allowed: true; latestJob: ScheduledJobRow } | { allowed: false; alreadySettled: boolean; reason: string } {
+  const latestJob = scheduledJobsDb.getByIdUnsafe(job.id);
+  if (!latestJob) {
+    return {
+      allowed: false,
+      alreadySettled: false,
+      reason: 'Scheduled job no longer exists.',
+    };
+  }
+
+  const runRow = scheduledJobsDb.getRunById(runId);
+  if (!runRow) {
+    return {
+      allowed: false,
+      alreadySettled: false,
+      reason: 'Scheduled job run record no longer exists.',
+    };
+  }
+  if (runRow.status !== 'running') {
+    return {
+      allowed: false,
+      alreadySettled: true,
+      reason: runRow.error ?? 'Scheduled job run was cancelled before execution started.',
+    };
+  }
+
+  // Scheduled recurring jobs must still be enabled; one-off jobs (`run_at !== null`)
+  // are legitimately disabled by `claimDue` and rely on `runRow.status === 'running'`
+  // plus Bot/project active checks below. Manual runs ("Run now") on a paused
+  // recurring job stay allowed unless cancelled before launch or blocked by Bot status.
+  if (runRow.trigger === 'schedule' && latestJob.run_at === null && latestJob.enabled !== 1) {
+    return {
+      allowed: false,
+      alreadySettled: false,
+      reason: 'Scheduled job was disabled before execution started.',
+    };
+  }
+
+  if (latestJob.bot_id) {
+    if (scheduledJobBotHook) {
+      const botCheck = scheduledJobBotHook.verifyBotRunAllowed(latestJob.bot_id);
+      if (!botCheck.allowed) {
+        return {
+          allowed: false,
+          alreadySettled: false,
+          reason: botCheck.reason,
+        };
+      }
+    } else {
+      const bot = botsDb.getById(latestJob.bot_id);
+      if (!bot || bot.status !== 'active') {
+        return {
+          allowed: false,
+          alreadySettled: false,
+          reason: 'Target Bot is inactive or missing.',
+        };
+      }
+      const project = projectsDb.getProjectPath(bot.project_path);
+      if (!project || project.isArchived) {
+        return {
+          allowed: false,
+          alreadySettled: false,
+          reason: 'Project for target Bot is archived or missing.',
+        };
+      }
+    }
+  }
+
+  return { allowed: true, latestJob };
+}
+
+/**
+ * Fail-closed atomic session initializer for Bot-bound scheduled jobs (AC-4).
+ * Never returns a plain session without `sessions.bot_id === job.bot_id`.
+ */
+function createBoundBotSessionFailClosed(
+  job: ScheduledJobRow,
+  previousSessionId: string | null,
+  startedAt: Date,
+): string {
+  if (!job.bot_id) {
+    throw new Error('createBoundBotSessionFailClosed requires job.bot_id.');
+  }
+
+  const sessionName = buildRunSessionName(job, startedAt);
+  if (scheduledJobBotHook) {
+    const created = scheduledJobBotHook.createBoundBotSession({
+      botId: job.bot_id,
+      job,
+      previousSessionId,
+      sessionName,
+    });
+    const verified = sessionsDb.getSessionById(created.sessionId);
+    if (!verified || verified.bot_id !== job.bot_id) {
+      sessionsDb.deleteSessionById(created.sessionId);
+      throw new Error(`Bot session initialization failed: session "${created.sessionId}" is not bound to Bot "${job.bot_id}".`);
+    }
+    return created.sessionId;
+  }
+
+  // Fallback when invoked without composition-root hook: enforce the same
+  // active-Bot check, atomic binding, permission ceiling, and residual cleanup.
+  const bot = botsDb.getById(job.bot_id);
+  if (!bot || bot.status !== 'active') {
+    throw new Error('Target Bot is inactive or missing.');
+  }
+  const project = projectsDb.getProjectPath(bot.project_path);
+  if (!project || project.isArchived) {
+    throw new Error('Project for target Bot is archived or missing.');
+  }
+
+  const previousSession = previousSessionId ? sessionsDb.getSessionById(previousSessionId) : null;
+  const options = readOptions(job.options);
+  const resolvedModel = readOptionalString(options.model)?.trim()
+    || previousSession?.model
+    || bot.default_model
+    || null;
+  const resolvedEffort = readOptionalString(options.effort)?.trim()
+    || previousSession?.effort
+    || bot.default_effort
+    || null;
+  const requestedPermission = readOptionalString(options.permissionMode)?.trim()
+    || previousSession?.permission_mode
+    || bot.permission_mode;
+  const resolvedPermission = (
+    requestedPermission === 'bypassPermissions' && bot.permission_mode !== 'bypassPermissions'
+  )
+    ? bot.permission_mode
+    : requestedPermission;
+
+  let createdSessionId: string | null = null;
+  try {
+    const created = sessionsService.createAppSession(
+      job.provider as LLMProvider,
+      job.project_path,
+      job.prompt,
+    );
+    createdSessionId = created.sessionId;
+    sessionsService.renameSessionById(createdSessionId, sessionName);
+    sessionsDb.setSessionBotId(createdSessionId, job.bot_id);
+    if (resolvedModel) {
+      sessionsDb.setSessionModel(createdSessionId, resolvedModel);
+    }
+    if (resolvedEffort) {
+      sessionsDb.setSessionEffort(createdSessionId, resolvedEffort);
+    }
+    sessionsDb.setSessionPermissionMode(createdSessionId, resolvedPermission);
+
+    const verified = sessionsDb.getSessionById(createdSessionId);
+    if (!verified || verified.bot_id !== job.bot_id) {
+      throw new Error(`Bot session initialization failed: session "${createdSessionId}" is not bound to Bot "${job.bot_id}".`);
+    }
+    return createdSessionId;
+  } catch (error) {
+    if (createdSessionId) {
+      sessionsDb.deleteSessionById(createdSessionId);
+    }
+    throw error;
+  }
+}
+
+/**
  * Resolves the session an occurrence runs in.
  *
  * `reuse` jobs run in their bound conversation; `new` jobs get a session per
  * occurrence so a daily job's context never accumulates and each run reads as
- * its own conversation in the sidebar.
+ * its own conversation in the sidebar. Bot-bound jobs always initialize and
+ * verify `sessions.bot_id === job.bot_id` fail-closed (AC-4).
  */
-function resolveRunSession(job: ScheduledJobRow): string {
+function resolveRunSession(job: ScheduledJobRow, startedAt: Date = new Date()): string {
+  if (job.bot_id) {
+    if (job.session_mode === 'reuse' && job.session_id) {
+      const bound = sessionsDb.getSessionById(job.session_id);
+      if (bound && !bound.isArchived) {
+        if (bound.bot_id !== job.bot_id) {
+          throw new Error(
+            `Scheduled Bot job "${job.id}" points to session "${job.session_id}" with mismatched bot_id.`,
+          );
+        }
+        return job.session_id;
+      }
+      if (bound && bound.bot_id !== job.bot_id) {
+        throw new Error(
+          `Scheduled Bot job "${job.id}" points to session "${job.session_id}" with mismatched bot_id.`,
+        );
+      }
+      // Original bound session was deleted or archived: atomically create and rebind a fresh active Bot session.
+      const replacementSessionId = createBoundBotSessionFailClosed(
+        job,
+        bound ? bound.session_id : null,
+        startedAt,
+      );
+      const rebound = scheduledJobsDb.update(job.user_id, job.id, { sessionId: replacementSessionId });
+      if (!rebound) {
+        sessionsDb.deleteSessionById(replacementSessionId);
+        throw new Error(`Failed to bind replacement Bot session "${replacementSessionId}" to job "${job.id}".`);
+      }
+      broadcastScheduledJobsChanged();
+      return replacementSessionId;
+    }
+
+    const freshSessionId = createBoundBotSessionFailClosed(job, null, startedAt);
+    if (job.session_mode === 'reuse') {
+      const rebound = scheduledJobsDb.update(job.user_id, job.id, { sessionId: freshSessionId });
+      if (!rebound) {
+        sessionsDb.deleteSessionById(freshSessionId);
+        throw new Error(`Failed to bind Bot session "${freshSessionId}" to job "${job.id}".`);
+      }
+      broadcastScheduledJobsChanged();
+    }
+    return freshSessionId;
+  }
+
   if (job.session_mode === 'reuse' && job.session_id) {
     return job.session_id;
   }
@@ -60,7 +328,7 @@ function resolveRunSession(job: ScheduledJobRow): string {
     job.project_path,
     job.prompt,
   );
-  sessionsService.renameSessionById(created.sessionId, buildRunSessionName(job, new Date()));
+  sessionsService.renameSessionById(created.sessionId, buildRunSessionName(job, startedAt));
   return created.sessionId;
 }
 
@@ -120,28 +388,43 @@ async function rotateReuseSessionIfDue(job: ScheduledJobRow, now: Date): Promise
     return job;
   }
 
-  const created = sessionsService.createAppSession(
-    job.provider as LLMProvider,
-    job.project_path,
-    job.prompt,
-  );
-  sessionsService.renameSessionById(created.sessionId, buildRunSessionName(job, now));
-  // The outgoing session's model/effort/permission mode are the only record of
-  // what this job should keep running with. Without them the fresh session
-  // falls back to the engine's current default model, which can belong to an
-  // unrelated (or unusable) provider group — the job silently changes models
-  // on rotation — and drops to the default permission mode.
-  if (bound?.model) {
-    sessionsDb.setSessionModel(created.sessionId, bound.model);
+  let newSessionId: string;
+  if (job.bot_id) {
+    // Atomic fail-closed Bot rotation (AC-4): initialize and verify `sessions.bot_id`
+    // and clamped execution options BEFORE switching `scheduled_jobs.session_id`.
+    // Any failure throws and fails the run without ever running a plain session.
+    newSessionId = createBoundBotSessionFailClosed(job, job.session_id, now);
+    const updatedJob = scheduledJobsDb.update(job.user_id, job.id, { sessionId: newSessionId });
+    if (!updatedJob) {
+      sessionsDb.deleteSessionById(newSessionId);
+      throw new Error(`Failed to rebind scheduled Bot job "${job.id}" to rotated session "${newSessionId}".`);
+    }
+    broadcastScheduledJobsChanged();
+  } else {
+    const created = sessionsService.createAppSession(
+      job.provider as LLMProvider,
+      job.project_path,
+      job.prompt,
+    );
+    newSessionId = created.sessionId;
+    sessionsService.renameSessionById(newSessionId, buildRunSessionName(job, now));
+    // The outgoing session's model/effort/permission mode are the only record of
+    // what this job should keep running with. Without them the fresh session
+    // falls back to the engine's current default model, which can belong to an
+    // unrelated (or unusable) provider group — the job silently changes models
+    // on rotation — and drops to the default permission mode.
+    if (bound?.model) {
+      sessionsDb.setSessionModel(newSessionId, bound.model);
+    }
+    if (bound?.effort) {
+      sessionsDb.setSessionEffort(newSessionId, bound.effort);
+    }
+    if (bound?.permission_mode) {
+      sessionsDb.setSessionPermissionMode(newSessionId, bound.permission_mode);
+    }
+    scheduledJobsDb.update(job.user_id, job.id, { sessionId: newSessionId });
+    broadcastScheduledJobsChanged();
   }
-  if (bound?.effort) {
-    sessionsDb.setSessionEffort(created.sessionId, bound.effort);
-  }
-  if (bound?.permission_mode) {
-    sessionsDb.setSessionPermissionMode(created.sessionId, bound.permission_mode);
-  }
-  scheduledJobsDb.update(job.user_id, job.id, { sessionId: created.sessionId });
-  broadcastScheduledJobsChanged();
 
   // Fired after the rotation is committed (fresh session bound) but before the
   // old one is archived, so the consumer can still read it. A consumer must
@@ -151,14 +434,14 @@ async function rotateReuseSessionIfDue(job: ScheduledJobRow, now: Date): Promise
       await rotationHook({
         job,
         previousSessionId: job.session_id,
-        newSessionId: created.sessionId,
+        newSessionId,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.warn('[ScheduledJobs] Session rotation hook failed', {
         jobId: job.id,
         previousSessionId: job.session_id,
-        newSessionId: created.sessionId,
+        newSessionId,
         error: message,
       });
     }
@@ -176,7 +459,7 @@ async function rotateReuseSessionIfDue(job: ScheduledJobRow, now: Date): Promise
     });
   }
 
-  return { ...job, session_id: created.sessionId };
+  return { ...job, session_id: newSessionId };
 }
 
 /**
@@ -280,15 +563,48 @@ export async function executeScheduledJobRun(
   runtime: ProviderRuntimeGateway,
   now: Date = new Date(),
 ): Promise<void> {
+  let botLease: ScheduledJobBotRunLease | null = null;
   try {
-    const runJob = await rotateReuseSessionIfDue(job, now);
-    const sessionId = resolveRunSession(runJob);
+    // Pre-check #1 (AC-3): before acquiring Bot lock or rotating/creating any session.
+    const initialAuth = verifyScheduledRunAuthorized(job, runId);
+    if (!initialAuth.allowed) {
+      if (!initialAuth.alreadySettled) {
+        scheduledJobsDb.finishRun(runId, 'skipped', initialAuth.reason);
+        scheduledJobsDb.recordJobOutcome(job.id, 'skipped');
+      }
+      return;
+    }
+
+    let currentJob = initialAuth.latestJob;
+    if (currentJob.bot_id && scheduledJobBotHook) {
+      botLease = scheduledJobBotHook.tryAcquireBotRun(currentJob.bot_id, currentJob.session_id ?? '');
+      if (!botLease) {
+        scheduledJobsDb.finishRun(runId, 'skipped', 'Another run is already in progress for this bot.');
+        scheduledJobsDb.recordJobOutcome(job.id, 'skipped');
+        return;
+      }
+
+      // Pre-check #2 (AC-3): close any pause/archive race before acquiring the Bot lock.
+      const lockedAuth = verifyScheduledRunAuthorized(currentJob, runId);
+      if (!lockedAuth.allowed) {
+        if (!lockedAuth.alreadySettled) {
+          scheduledJobsDb.finishRun(runId, 'skipped', lockedAuth.reason);
+          scheduledJobsDb.recordJobOutcome(job.id, 'skipped');
+        }
+        return;
+      }
+      currentJob = lockedAuth.latestJob;
+    }
+
+    const runJob = await rotateReuseSessionIfDue(currentJob, now);
+    const sessionId = resolveRunSession(runJob, now);
+    botLease?.updateSessionId(sessionId);
     // The run row was opened with the bound session (or none, for `new`).
     if (sessionId !== job.session_id) {
       scheduledJobsDb.setRunSession(runId, sessionId);
     }
 
-    if (job.session_mode === 'reuse' && chatRunRegistry.isProcessing(sessionId)) {
+    if (runJob.session_mode === 'reuse' && chatRunRegistry.isProcessing(sessionId)) {
       scheduledJobsDb.finishRun(runId, 'skipped', 'A run was already in progress for this session.');
       scheduledJobsDb.recordJobOutcome(job.id, 'skipped');
       return;
@@ -299,12 +615,24 @@ export async function executeScheduledJobRun(
     // engine's default.
     await ensureRunSessionModel(runJob, sessionId);
 
+    // Pre-check #3 (AC-3): right before handing control to the provider runtime.
+    const preLaunchAuth = verifyScheduledRunAuthorized(runJob, runId);
+    if (!preLaunchAuth.allowed) {
+      if (!preLaunchAuth.alreadySettled) {
+        scheduledJobsDb.finishRun(runId, 'skipped', preLaunchAuth.reason);
+        scheduledJobsDb.recordJobOutcome(job.id, 'skipped');
+      }
+      return;
+    }
+
     const result = await runDetachedChatTurn(
       {
         sessionId,
-        userId: job.user_id,
-        content: job.prompt,
-        options: readOptions(job.options),
+        userId: runJob.user_id,
+        content: runJob.prompt,
+        options: readOptions(runJob.options),
+        ...(runJob.bot_id ? { botRunSource: 'scheduled' as const } : {}),
+        ...(botLease ? { botRunToken: botLease.runToken } : {}),
       },
       { runtime },
     );
@@ -339,6 +667,7 @@ export async function executeScheduledJobRun(
     scheduledJobsDb.finishRun(runId, 'failed', message);
     scheduledJobsDb.recordJobOutcome(job.id, 'failed');
   } finally {
+    botLease?.release();
     scheduledJobsDb.pruneRuns(job.id, SCHEDULED_JOB_RUN_HISTORY_LIMIT);
   }
 }

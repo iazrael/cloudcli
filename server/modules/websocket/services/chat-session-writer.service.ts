@@ -10,6 +10,7 @@ import {
   notifyPermissionRequired,
   rememberSessionReplyPreview,
 } from '@/modules/notifications/index.js';
+import { stripBotContextEnvelope } from '@/shared/bot-context-envelope.js';
 import { enforceNormalizedMessageContract } from '@/shared/normalized-message-contract.js';
 import {
   createCompleteMessage,
@@ -179,6 +180,17 @@ export class ChatSessionWriter {
     }
 
     const message = checked.message;
+
+    // Strip server-injected `[CloudCLI Bot Context]` envelopes from live echoed
+    // user prompts here so realtime frames match REST history (`prepareTranscriptMessages`)
+    // uniformly across all engines without per-provider frontend branches.
+    if (message.kind === 'text' && message.role === 'user' && typeof message.content === 'string') {
+      const stripped = stripBotContextEnvelope(message.content);
+      if (stripped) {
+        message.content = stripped.strippedText;
+        message.botContextBadge = stripped.badge;
+      }
+    }
 
     if (message.kind === 'session_created') {
       const announcedId =

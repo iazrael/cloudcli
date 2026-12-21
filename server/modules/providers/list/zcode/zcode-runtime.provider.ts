@@ -39,6 +39,7 @@ import type {
   ActiveEngineTurn,
   AnyRecord,
   SessionBackgroundWork,
+  SessionDynamicMcpServer,
   NormalizedMessage,
   ProviderPermissionDecision,
   ProviderMcpServer,
@@ -81,30 +82,9 @@ const EXECUTION_SESSION_ENV = 'CLOUDCLI_EXECUTION_SESSION';
 /**
  * A session-dynamic MCP server definition a caller hands to the runtime so an
  * engine session sees it on top of the servers the user already configured.
- * ZCodeRuntimeProvider.buildSessionMcpServers merges these into the session's
- * `params.mcpServers` payload; the input contract exists for upcoming managed
- * per-session callers (e.g. the planned cloudcli-bot bridge), and
- * zcode-session-mcp.test.ts builds it directly.
+ * Alias over the shared `SessionDynamicMcpServer` contract.
  */
-export type ZCodeSessionExtraMcpServer =
-  | {
-      /** stdio server: the engine spawns `command` with `args`. */
-      type: 'stdio';
-      name: string;
-      command: string;
-      args: string[];
-      cwd?: string;
-      env?: Record<string, string>;
-      isolation?: string;
-    }
-  | {
-      /** http server: the engine connects to `url` with `headers`. */
-      type: 'http';
-      name: string;
-      url: string;
-      headers?: Record<string, string>;
-      isolation?: string;
-    };
+export type ZCodeSessionExtraMcpServer = SessionDynamicMcpServer;
 
 /**
  * Pure builder for the ZCode session `mcpServers` payload.
@@ -1225,8 +1205,11 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     const mcpWorkspacePath = readOptionalString(options.projectPath)
       ?? readOptionalString(options.workspacePath)
       ?? readOptionalString(options.cwd);
+    const extraMcpServers = Array.isArray(options.sessionMcpServers)
+      ? (options.sessionMcpServers as ZCodeSessionExtraMcpServer[])
+      : [];
     const mcpServers = mcpWorkspacePath
-      ? await this.buildSessionMcpServers(appSessionId, mcpWorkspacePath)
+      ? await this.buildSessionMcpServers(appSessionId, mcpWorkspacePath, extraMcpServers)
       : undefined;
 
     if (existingSessionId) {

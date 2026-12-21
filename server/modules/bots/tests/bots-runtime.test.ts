@@ -1,0 +1,935 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import {
+    BOT_MCP_SERVER_NAME,
+    botsService,
+    createBotAuthService,
+    createBotMemoryManager,
+    createBotRunRegistry,
+    createBotsRuntime,
+    setBotDeactivationHook,
+} from '@/modules/bots/index.js';
+import type { BotsRuntime } from '@/modules/bots/index.js';
+import {
+    closeConnection,
+    getConnection,
+    initializeDatabase,
+    projectsDb,
+    scheduledJobsDb,
+    sessionsDb,
+    userDb,
+} from '@/modules/database/index.js';
+import {
+    deleteOrArchiveProject,
+    setProjectDeleteLifecycleHook,
+} from '@/modules/projects/index.js';
+import {
+    sessionsAutoArchiveService,
+    setSessionInvalidationHook,
+} from '@/modules/providers/index.js';
+import {
+    dispatchDueScheduledJobs,
+    executeScheduledJobRun,
+    scheduledJobsService,
+    setScheduledJobBotHook,
+    setScheduledJobRotationHook,
+} from '@/modules/scheduled-jobs/index.js';
+import {
+    chatRunRegistry,
+    runDetachedChatTurn,
+    setBotSessionTurnHook,
+} from '@/modules/websocket/index.js';
+import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
+import { prepareTranscriptMessages } from '@/shared/message-unification.js';
+import type { AnyRecord, LLMProvider, NormalizedMessage, SessionDynamicMcpServer } from '@/shared/types.js';
+
+type RecordedRun = {
+    provider: LLMProvider;
+    command: string;
+    options: AnyRecord;
+};
+
+type RuntimeTestEnv = {
+    tempDir: string;
+    botsDir: string;
+    projectPath: string;
+    projectId: string;
+    userId: number;
+};
+
+function createDeferred<T = void>(): {
+    promise: Promise<T>;
+    resolve: (value: T | PromiseLike<T>) => void;
+    reject: (reason?: unknown) => void;
+} {
+    let resolve!: (value: T | PromiseLike<T>) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+}
+
+function createFakeRuntime(
+    runs: RecordedRun[],
+    options: {
+        onRun?: (provider: LLMProvider, command: string, runtimeOptions: AnyRecord) => Promise<unknown>;
+        onAbort?: (provider: LLMProvider, sessionId: string) => Promise<boolean>;
+    } = {},
+): ProviderRuntimeGateway {
+    return {
+        hasRuntime: () => true,
+        run: async (provider, command, runtimeOptions) => {
+            runs.push({ provider, command, options: runtimeOptions });
+            if (options.onRun) {
+                return options.onRun(provider, command, runtimeOptions);
+            }
+            return { terminalStatus: 'completed' };
+        },
+        abort: async (provider, sessionId) => (
+            options.onAbort ? options.onAbort(provider, sessionId) : true
+        ),
+        stopBackgroundTask: async () => false,
+        steer: async () => false,
+        askSideQuestion: async () => ({ status: 'error', error: 'unused', answer: '' }),
+        hasBackgroundWork: () => false,
+        hasSessionWork: () => false,
+        isBackgroundWorkPending: () => false,
+        resolveToolApproval: () => undefined,
+        getPendingApprovalsForSession: () => [],
+    };
+}
+
+async function withIsolatedRuntimeEnv(
+    runTest: (env: RuntimeTestEnv) => Promise<void>,
+): Promise<void> {
+    const previousDatabasePath = process.env.DATABASE_PATH;
+    const previousBotsDir = process.env.CLOUDCLI_BOTS_DIR;
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bots-rt-'));
+    const databasePath = path.join(tempDir, 'auth.db');
+    const botsDir = path.join(tempDir, 'bots');
+    const projectPath = path.join(tempDir, 'workspace');
+    await mkdir(projectPath, { recursive: true });
+
+    closeConnection();
+    process.env.DATABASE_PATH = databasePath;
+    process.env.CLOUDCLI_BOTS_DIR = botsDir;
+    await initializeDatabase();
+
+    const user = userDb.createUser('bot-runtime-tester', 'hash-placeholder');
+    const createdProject = projectsDb.createProjectPath(projectPath, 'Bot Runtime Workspace');
+    assert.ok(createdProject.project);
+
+    try {
+        await runTest({
+            tempDir,
+            botsDir,
+            projectPath: createdProject.project.project_path,
+            projectId: createdProject.project.project_id,
+            userId: Number(user.id),
+        });
+    } finally {
+        setBotDeactivationHook(null);
+        setProjectDeleteLifecycleHook(null);
+        setSessionInvalidationHook(null);
+        setBotSessionTurnHook(null);
+        setScheduledJobBotHook(null);
+        setScheduledJobRotationHook(null);
+        chatRunRegistry.clearAll();
+        closeConnection();
+        if (previousDatabasePath === undefined) {
+            delete process.env.DATABASE_PATH;
+        } else {
+            process.env.DATABASE_PATH = previousDatabasePath;
+        }
+        if (previousBotsDir === undefined) {
+            delete process.env.CLOUDCLI_BOTS_DIR;
+        } else {
+            process.env.CLOUDCLI_BOTS_DIR = previousBotsDir;
+        }
+        await rm(tempDir, { recursive: true, force: true });
+    }
+}
+
+function wireBotsRuntime(
+    botsDir: string,
+    overrides: Partial<Parameters<typeof createBotsRuntime>[0]> = {},
+): BotsRuntime {
+    const memoryManager = overrides.memoryManager ?? createBotMemoryManager({ baseDir: botsDir });
+    const runtime = createBotsRuntime({
+        isSessionBusy: (sessionId) => chatRunRegistry.isProcessing(sessionId),
+        abortSessionRun: async () => true,
+        authService: createBotAuthService(),
+        runRegistry: createBotRunRegistry(),
+        memoryManager,
+        ...overrides,
+    });
+    setBotDeactivationHook((botId, reason) => runtime.onBotDeactivated(botId, reason));
+    setSessionInvalidationHook((sessionId, reason) => runtime.onSessionInvalidated(sessionId, reason));
+    setBotSessionTurnHook((input) => runtime.prepareSessionTurn(input));
+    setScheduledJobBotHook(runtime.scheduledJobBotHook);
+    setProjectDeleteLifecycleHook(botsService.createProjectDeleteLifecycleHook(memoryManager));
+    return runtime;
+}
+
+test('startup drains persisted bot_storage_cleanup_queue after an earlier force-delete I/O failure', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, projectId, botsDir }) => {
+        const memory = createBotMemoryManager({ baseDir: botsDir });
+        const bot = botsService.createBot({
+            projectPath,
+            slug: 'cleanup-bot',
+            name: '清理回归 Bot',
+        });
+
+        await memory.retain({
+            botId: bot.botId,
+            tier: 'episodic',
+            category: 'observation',
+            content: 'ledger on disk before force delete',
+        });
+        const botDir = path.join(botsDir, bot.botId);
+        assert.equal(existsSync(botDir), true);
+
+        // Simulate transient disk I/O failure during force delete.
+        const failingMemory = {
+            ...memory,
+            purgeBotMemory: async () => {
+                throw new Error('EBUSY: simulated disk lock');
+            },
+        };
+        setProjectDeleteLifecycleHook(botsService.createProjectDeleteLifecycleHook(failingMemory));
+
+        await assert.rejects(
+            () => deleteOrArchiveProject(projectId, true),
+            (error: unknown) => (error as { code?: string }).code === 'BOT_STORAGE_CLEANUP_PENDING',
+        );
+
+        assert.equal(botsService.getBotById(bot.botId), null);
+        assert.equal(existsSync(botDir), true);
+        const pendingBefore = botsService.listPendingStorageCleanups();
+        assert.equal(pendingBefore.length, 1);
+        assert.equal(pendingBefore[0].bot_id, bot.botId);
+        assert.match(pendingBefore[0].last_error ?? '', /EBUSY/);
+
+        // On next server startup, `botsRuntime.startup()` drains the queue idempotently.
+        const botsRuntime = createBotsRuntime({
+            isSessionBusy: () => false,
+            abortSessionRun: async () => true,
+            memoryManager: memory,
+        });
+        const firstDrain = await botsRuntime.startup();
+        assert.deepEqual(firstDrain.cleanedBotIds, [bot.botId]);
+        assert.deepEqual(firstDrain.failed, []);
+        assert.equal(existsSync(botDir), false);
+        assert.equal(botsService.listPendingStorageCleanups().length, 0);
+
+        const secondDrain = await botsRuntime.startup();
+        assert.deepEqual(secondDrain.cleanedBotIds, []);
+        assert.deepEqual(secondDrain.failed, []);
+        botsRuntime.shutdown();
+    });
+});
+
+test('botRunRegistry serializes same-botId runs in FIFO order while allowing distinct botIds to run concurrently', async () => {
+    const registry = createBotRunRegistry();
+
+    // 1. Same botId: 3 concurrent runExclusive calls execute strictly serially in FIFO order.
+    const order: string[] = [];
+    let sameBotActive = 0;
+    let sameBotMaxActive = 0;
+    const gate1 = createDeferred();
+    const gate2 = createDeferred();
+
+    const p1 = registry.runExclusive('bot-alpha', { sessionId: 's1', source: 'interactive' }, async (lease) => {
+        sameBotActive += 1;
+        sameBotMaxActive = Math.max(sameBotMaxActive, sameBotActive);
+        order.push(`start:1:${lease.sessionId}`);
+        await gate1.promise;
+        order.push('end:1');
+        sameBotActive -= 1;
+        return 'r1';
+    });
+
+    const p2 = registry.runExclusive('bot-alpha', { sessionId: 's2', source: 'scheduled' }, async () => {
+        sameBotActive += 1;
+        sameBotMaxActive = Math.max(sameBotMaxActive, sameBotActive);
+        order.push('start:2');
+        await gate2.promise;
+        order.push('end:2');
+        sameBotActive -= 1;
+        return 'r2';
+    });
+
+    const p3 = registry.runExclusive('bot-alpha', { sessionId: 's3', source: 'callback' }, async () => {
+        sameBotActive += 1;
+        sameBotMaxActive = Math.max(sameBotMaxActive, sameBotActive);
+        order.push('start:3');
+        order.push('end:3');
+        sameBotActive -= 1;
+        return 'r3';
+    });
+
+    assert.equal(registry.isBotRunning('bot-alpha'), true);
+    assert.equal(registry.getQueueDepth('bot-alpha'), 2);
+    // Non-blocking tryAcquire must not cut ahead of active or queued runs.
+    assert.equal(registry.tryAcquire('bot-alpha', { sessionId: 's4', source: 'interactive' }), null);
+
+    gate1.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(registry.getQueueDepth('bot-alpha'), 1);
+    gate2.resolve();
+
+    const results = await Promise.all([p1, p2, p3]);
+    assert.deepEqual(results, ['r1', 'r2', 'r3']);
+    assert.equal(sameBotMaxActive, 1);
+    assert.deepEqual(order, ['start:1:s1', 'end:1', 'start:2', 'end:2', 'start:3', 'end:3']);
+    assert.equal(registry.isBotRunning('bot-alpha'), false);
+    assert.equal(registry.getQueueDepth('bot-alpha'), 0);
+
+    // 2. Distinct botIds: run in parallel with real overlap.
+    const bothEntered = createDeferred();
+    const releaseBoth = createDeferred();
+    let concurrentBots = 0;
+    let maxConcurrentBots = 0;
+
+    const runOne = (botId: string) => registry.runExclusive(botId, { sessionId: `sess-${botId}`, source: 'scheduled' }, async () => {
+        concurrentBots += 1;
+        maxConcurrentBots = Math.max(maxConcurrentBots, concurrentBots);
+        if (concurrentBots === 2) {
+            bothEntered.resolve();
+        }
+        await releaseBoth.promise;
+        concurrentBots -= 1;
+    });
+
+    const crossA = runOne('bot-a');
+    const crossB = runOne('bot-b');
+    await bothEntered.promise;
+    assert.equal(maxConcurrentBots, 2);
+    releaseBoth.resolve();
+    await Promise.all([crossA, crossB]);
+
+    // 3. Direct synchronous handoff: `tryAcquire` immediately after `lease.release()`
+    // cannot cut ahead of a queued `runExclusive` waiter.
+    const holder = registry.tryAcquire('bot-handoff', { sessionId: 'h1', source: 'interactive' });
+    assert.ok(holder);
+    let waiterEntered = false;
+    const waiterDone = registry.runExclusive('bot-handoff', { sessionId: 'h2', source: 'scheduled' }, () => {
+        waiterEntered = true;
+    });
+    holder.release();
+    assert.equal(registry.tryAcquire('bot-handoff', { sessionId: 'h3', source: 'interactive' }), null);
+    assert.equal(registry.getActiveRun('bot-handoff')?.sessionId, 'h2');
+    await waiterDone;
+    assert.equal(waiterEntered, true);
+    assert.equal(registry.isBotRunning('bot-handoff'), false);
+});
+
+test('AC-2: manual turn and new-mode scheduled job on the same Bot execute single-flight while another Bot runs concurrently', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+        const botsRuntime = wireBotsRuntime(botsDir);
+        const botA = botsService.createBot({
+            projectPath,
+            slug: 'release-check',
+            name: '发布检查',
+        });
+        const botB = botsService.createBot({
+            projectPath,
+            slug: 'test-patrol',
+            name: '测试巡检',
+        });
+
+        const manualSessionA = 'sess-manual-a';
+        const secondSessionA = 'sess-second-a';
+        sessionsDb.createAppSession(manualSessionA, 'zcode', projectPath, 'Manual A');
+        sessionsDb.setSessionBotId(manualSessionA, botA.botId);
+        sessionsDb.createAppSession(secondSessionA, 'zcode', projectPath, 'Second A');
+        sessionsDb.setSessionBotId(secondSessionA, botA.botId);
+
+        const scheduledJobA = scheduledJobsDb.create({
+            userId,
+            name: 'Bot A new-mode check',
+            provider: 'zcode',
+            projectPath,
+            sessionId: null,
+            sessionMode: 'new',
+            rotateAfterDays: null,
+            prompt: '检查发布状态',
+            options: {},
+            cronExpression: '* * * * *',
+            timezone: 'Asia/Shanghai',
+            runAt: null,
+            nextRunAt: new Date(Date.now() - 10_000),
+            botId: botA.botId,
+        });
+
+        const scheduledJobB = scheduledJobsDb.create({
+            userId,
+            name: 'Bot B patrol',
+            provider: 'zcode',
+            projectPath,
+            sessionId: null,
+            sessionMode: 'new',
+            rotateAfterDays: null,
+            prompt: '执行测试巡检',
+            options: {},
+            cronExpression: '* * * * *',
+            timezone: 'Asia/Shanghai',
+            runAt: null,
+            nextRunAt: new Date(Date.now() - 10_000),
+            botId: botB.botId,
+        });
+
+        const manualStarted = createDeferred();
+        const finishManual = createDeferred();
+        const runs: RecordedRun[] = [];
+        const fakeRuntime = createFakeRuntime(runs, {
+            onRun: async (_provider, _command, runtimeOptions) => {
+                if (runtimeOptions.sessionId === manualSessionA) {
+                    manualStarted.resolve();
+                    await finishManual.promise;
+                }
+                return { terminalStatus: 'completed' };
+            },
+        });
+
+        // Start manual turn on Bot A and hold it open.
+        const manualTurnPromise = runDetachedChatTurn(
+            {
+                sessionId: manualSessionA,
+                userId,
+                content: '手动核查发版说明',
+            },
+            { runtime: fakeRuntime },
+        );
+        await manualStarted.promise;
+
+        // Callback busy guard reports busy for ANY session of Bot A, but not Bot B.
+        assert.equal(botsRuntime.isSessionBotBusy(secondSessionA), true);
+
+        // Concurrent manual turn on a different session of Bot A is rejected with busy=true.
+        const competingManual = await runDetachedChatTurn(
+            {
+                sessionId: secondSessionA,
+                userId,
+                content: '另一会话手动发送',
+            },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(competingManual.started, false);
+        assert.equal(competingManual.busy, true);
+        assert.match(competingManual.error ?? '', /正在另一会话运行/);
+
+        // Dispatch both due scheduled jobs while Bot A is busy:
+        // Bot A's new-mode job must be skipped; Bot B's job must succeed concurrently.
+        await dispatchDueScheduledJobs(fakeRuntime, new Date());
+
+        const runsA = scheduledJobsService.listRuns(userId, scheduledJobA.id);
+        assert.equal(runsA.length, 1);
+        assert.equal(runsA[0].status, 'skipped');
+        assert.match(runsA[0].error ?? '', /Another run is already in progress for this bot/);
+
+        const runsB = scheduledJobsService.listRuns(userId, scheduledJobB.id);
+        assert.equal(runsB.length, 1);
+        assert.equal(runsB[0].status, 'succeeded');
+        assert.ok(runsB[0].sessionId);
+        assert.equal(sessionsDb.getSessionById(runsB[0].sessionId as string)?.bot_id, botB.botId);
+
+        finishManual.resolve();
+        const manualResult = await manualTurnPromise;
+        assert.equal(manualResult.started, true);
+        assert.equal(botsRuntime.isSessionBotBusy(secondSessionA), false);
+        botsRuntime.shutdown();
+    });
+});
+
+test('AC-3 dual paths: paused Bot blocks claimed recurring and one-off jobs (and aborts active runs), while active Bot one-off job runs after claimDue disables it', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+        const abortedSessions: Array<{ provider: LLMProvider; sessionId: string }> = [];
+        const botsRuntime = wireBotsRuntime(botsDir, {
+            abortSessionRun: async (provider, sessionId) => {
+                abortedSessions.push({ provider, sessionId });
+                return true;
+            },
+        });
+
+        const botPaused = botsService.createBot({
+            projectPath,
+            slug: 'paused-bot',
+            name: '将被停用的 Bot',
+        });
+        const botActive = botsService.createBot({
+            projectPath,
+            slug: 'active-once-bot',
+            name: '活跃一次性任务 Bot',
+        });
+
+        const activeSession = 'sess-paused-inflight';
+        sessionsDb.createAppSession(activeSession, 'zcode', projectPath, 'In-flight Bot Session');
+        sessionsDb.setSessionBotId(activeSession, botPaused.botId);
+
+        // Simulate an in-flight turn + issued MCP token on botPaused to verify pauseBot revokes & aborts.
+        const issuedToken = botsRuntime.authService.issueSessionToken(botPaused.botId, activeSession);
+        const inflightLease = botsRuntime.runRegistry.tryAcquire(botPaused.botId, {
+            sessionId: activeSession,
+            source: 'interactive',
+        });
+        assert.ok(inflightLease);
+
+        const now = new Date();
+        const dueAt = new Date(now.getTime() - 10_000);
+
+        const recurringJob = scheduledJobsDb.create({
+            userId,
+            name: 'Bot recurring job',
+            provider: 'zcode',
+            projectPath,
+            sessionId: null,
+            sessionMode: 'new',
+            rotateAfterDays: null,
+            prompt: '循环巡检',
+            options: {},
+            cronExpression: '* * * * *',
+            timezone: 'Asia/Shanghai',
+            runAt: null,
+            nextRunAt: dueAt,
+            botId: botPaused.botId,
+        });
+
+        const pausedOnceJob = scheduledJobsDb.create({
+            userId,
+            name: 'Paused Bot one-off job',
+            provider: 'zcode',
+            projectPath,
+            sessionId: null,
+            sessionMode: 'new',
+            rotateAfterDays: null,
+            prompt: '停用 Bot 的一次性任务',
+            options: {},
+            cronExpression: '0 9 1 1 *',
+            timezone: 'Asia/Shanghai',
+            runAt: dueAt,
+            nextRunAt: dueAt,
+            botId: botPaused.botId,
+        });
+
+        const activeOnceJob = scheduledJobsDb.create({
+            userId,
+            name: 'Active Bot one-off job',
+            provider: 'zcode',
+            projectPath,
+            sessionId: null,
+            sessionMode: 'new',
+            rotateAfterDays: null,
+            prompt: '活跃 Bot 的一次性任务',
+            options: {},
+            cronExpression: '0 9 1 1 *',
+            timezone: 'Asia/Shanghai',
+            runAt: dueAt,
+            nextRunAt: dueAt,
+            botId: botActive.botId,
+        });
+
+        // Step 1: claimDue claims all 3 jobs; both one-off jobs now have enabled = 0 in DB.
+        const claimed = scheduledJobsService.claimDue(now);
+        assert.equal(claimed.length, 3);
+        assert.equal(scheduledJobsDb.getById(userId, pausedOnceJob.id)?.enabled, 0);
+        assert.equal(scheduledJobsDb.getById(userId, activeOnceJob.id)?.enabled, 0);
+
+        // Step 2: Pause botPaused AFTER claimDue and BEFORE executeScheduledJobRun.
+        await botsService.pauseBot(botPaused.botId);
+
+        // In-flight MCP token was revoked and abort was requested on active session.
+        assert.equal(botsRuntime.authService.resolveToken(`Bearer ${issuedToken.token}`), null);
+        assert.deepEqual(abortedSessions, [{ provider: 'zcode', sessionId: activeSession }]);
+        inflightLease.release();
+
+        // Step 3: Execute all 3 claimed runs.
+        const runs: RecordedRun[] = [];
+        const fakeRuntime = createFakeRuntime(runs);
+        for (const entry of claimed) {
+            await executeScheduledJobRun(entry.job, entry.runId, fakeRuntime, now);
+        }
+
+        // Recurring job & one-off job for paused Bot must both be skipped with zero engine starts.
+        assert.equal(scheduledJobsService.listRuns(userId, recurringJob.id)[0]?.status, 'skipped');
+        assert.equal(scheduledJobsService.listRuns(userId, pausedOnceJob.id)[0]?.status, 'skipped');
+
+        // Active Bot's one-off job MUST run and succeed despite enabled = 0 after claimDue.
+        const activeOnceRuns = scheduledJobsService.listRuns(userId, activeOnceJob.id);
+        assert.equal(activeOnceRuns.length, 1);
+        assert.equal(activeOnceRuns[0].status, 'succeeded');
+        assert.equal(runs.length, 1);
+        assert.match(runs[0].command, /活跃 Bot 的一次性任务/);
+
+        botsRuntime.shutdown();
+    });
+});
+
+test('AC-4: rotation or new-session initialization failure cleans up residual session, marks run failed, and never degrades to plain session', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+        const createdIds: string[] = [];
+        const botsRuntime = wireBotsRuntime(botsDir, {
+            createAppSession: (provider, targetProjectPath, initialPrompt) => {
+                const sessionId = `residual-bot-session-${createdIds.length + 1}`;
+                createdIds.push(sessionId);
+                sessionsDb.createAppSession(sessionId, provider, targetProjectPath, initialPrompt);
+                return { sessionId };
+            },
+            bindCreatedBotSession: () => {
+                throw new Error('simulated bot_id persistence failure');
+            },
+        });
+
+        const bot = botsService.createBot({
+            projectPath,
+            slug: 'fail-closed-bot',
+            name: '故障闭环 Bot',
+        });
+
+        const originalSessionId = 'sess-original-reuse';
+        sessionsDb.createAppSession(originalSessionId, 'zcode', projectPath, 'Original Bot session');
+        sessionsDb.setSessionBotId(originalSessionId, bot.botId);
+
+        const rotatingJob = scheduledJobsDb.create({
+            userId,
+            name: 'Rotating Bot job',
+            provider: 'zcode',
+            projectPath,
+            sessionId: originalSessionId,
+            sessionMode: 'reuse',
+            rotateAfterDays: 7,
+            prompt: '轮转执行',
+            options: {},
+            cronExpression: '* * * * *',
+            timezone: 'Asia/Shanghai',
+            runAt: null,
+            nextRunAt: new Date(Date.now() - 10_000),
+            botId: bot.botId,
+        });
+
+        const newModeJob = scheduledJobsDb.create({
+            userId,
+            name: 'New-mode Bot job',
+            provider: 'zcode',
+            projectPath,
+            sessionId: null,
+            sessionMode: 'new',
+            rotateAfterDays: null,
+            prompt: '新建执行',
+            options: {},
+            cronExpression: '* * * * *',
+            timezone: 'Asia/Shanghai',
+            runAt: null,
+            nextRunAt: new Date(Date.now() - 10_000),
+            botId: bot.botId,
+        });
+
+        const runs: RecordedRun[] = [];
+        const fakeRuntime = createFakeRuntime(runs);
+        const futureRotationNow = new Date(Date.now() + 8 * 24 * 60 * 60 * 1000);
+
+        const manualRotate = scheduledJobsService.requestManualRun(userId, rotatingJob.id);
+        await executeScheduledJobRun(manualRotate.job, manualRotate.runId, fakeRuntime, futureRotationNow);
+
+        // Rotation failed closed: original binding intact, residual session cleaned up, zero engine starts.
+        assert.equal(scheduledJobsDb.getById(userId, rotatingJob.id)?.session_id, originalSessionId);
+        assert.equal(sessionsDb.getSessionById(originalSessionId)?.isArchived, 0);
+        assert.equal(sessionsDb.getSessionById(createdIds[0]), null);
+        assert.equal(scheduledJobsService.listRuns(userId, rotatingJob.id)[0]?.status, 'failed');
+        assert.equal(runs.length, 0);
+
+        const manualNew = scheduledJobsService.requestManualRun(userId, newModeJob.id);
+        await executeScheduledJobRun(manualNew.job, manualNew.runId, fakeRuntime, new Date());
+
+        assert.equal(sessionsDb.getSessionById(createdIds[1]), null);
+        assert.equal(scheduledJobsService.listRuns(userId, newModeJob.id)[0]?.status, 'failed');
+        assert.equal(runs.length, 0);
+
+        botsRuntime.shutdown();
+    });
+});
+
+test('E2E vertical loop: two ZCode Bots stay isolated across interactive first turn, envelope stripping, permission clamping, and scheduled rotation', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+        const botsRuntime = wireBotsRuntime(botsDir);
+
+        const releaseBot = botsService.createBot({
+            projectPath,
+            slug: 'release-check',
+            name: '发布检查',
+            defaultProvider: 'zcode',
+            defaultModel: 'zcode-pro',
+            defaultEffort: 'high',
+            permissionMode: 'default',
+            soulPrompt: '你是发布检查 Bot，只关心发布门禁与阻塞项。',
+            workingState: {
+                activeGoals: ['完成 2a 回归验证'],
+                blockers: ['RELEASE_BLOCKER_ONLY'],
+                nextWakeupNote: '确认构建通过',
+            },
+        });
+        const patrolBot = botsService.createBot({
+            projectPath,
+            slug: 'test-patrol',
+            name: '测试巡检',
+            defaultProvider: 'zcode',
+            permissionMode: 'default',
+            soulPrompt: '你是测试巡检 Bot，只关心单测稳定性。',
+            workingState: {
+                activeGoals: ['排查 flaky 用例'],
+                blockers: ['PATROL_SECRET_BLOCKER'],
+                nextWakeupNote: '重跑失败用例',
+            },
+        });
+
+        await botsRuntime.memoryManager.retain({
+            botId: releaseBot.botId,
+            tier: 'semantic',
+            category: 'decision',
+            content: 'RELEASE_MEMORY_FACT: 发布前必须运行 build:server',
+            importance: 5,
+        });
+        await botsRuntime.memoryManager.retain({
+            botId: patrolBot.botId,
+            tier: 'semantic',
+            category: 'decision',
+            content: 'PATROL_MEMORY_FACT: 仅属于测试巡检的私密记录',
+            importance: 5,
+        });
+
+        const releaseSession = 'sess-zcode-release';
+        const plainSession = 'sess-zcode-plain';
+        sessionsDb.createAppSession(releaseSession, 'zcode', projectPath, 'Release Chat');
+        sessionsDb.setSessionBotId(releaseSession, releaseBot.botId);
+        sessionsDb.createAppSession(plainSession, 'zcode', projectPath, 'Plain Chat');
+
+        const runs: RecordedRun[] = [];
+        const fakeRuntime = createFakeRuntime(runs);
+
+        // 1. Plain session receives zero dynamic Bot MCP servers and raw prompt.
+        await runDetachedChatTurn(
+            { sessionId: plainSession, userId, content: '普通会话你好' },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(runs.length, 1);
+        assert.equal(runs[0].command, '普通会话你好');
+        assert.equal(runs[0].options.sessionMcpServers, undefined);
+
+        // 2. Interactive first turn on ZCode Bot injects L0-only envelope (no mutable L1/L2) + cloudcli-bot MCP + clamps permission & skipPermissions.
+        await runDetachedChatTurn(
+            {
+                sessionId: releaseSession,
+                userId,
+                content: '请开始核对本次发布',
+                options: { permissionMode: 'bypassPermissions', skipPermissions: true },
+            },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(runs.length, 2);
+        const firstBotRun = runs[1];
+        assert.equal(firstBotRun.options.permissionMode, 'default', 'must clamp requested bypassPermissions to Bot ceiling');
+        assert.equal(firstBotRun.options.skipPermissions, false, 'must clamp skipPermissions to match effective Bot permission ceiling');
+        const injectedMcp = firstBotRun.options.sessionMcpServers as SessionDynamicMcpServer[] | undefined;
+        assert.ok(Array.isArray(injectedMcp) && injectedMcp.length === 1);
+        assert.equal(injectedMcp[0].name, BOT_MCP_SERVER_NAME);
+        assert.match(firstBotRun.command, /\[CloudCLI Bot Context /);
+        assert.match(firstBotRun.command, /你是发布检查 Bot/);
+        assert.equal(firstBotRun.command.includes('RELEASE_BLOCKER_ONLY'), false, 'interactive first turn must not bake mutable L1');
+        assert.equal(firstBotRun.command.includes('RELEASE_MEMORY_FACT'), false, 'interactive first turn must not bake mutable L2/L3');
+
+        // Transcript unification strips envelope into structured badge, preserving clean user text.
+        const unifiedMessages: NormalizedMessage[] = [
+            {
+                id: 'user-msg-1',
+                provider: 'zcode',
+                sessionId: releaseSession,
+                kind: 'text',
+                role: 'user',
+                content: firstBotRun.command,
+                timestamp: new Date().toISOString(),
+            },
+        ];
+        prepareTranscriptMessages(unifiedMessages);
+        assert.equal(unifiedMessages[0].content, '请开始核对本次发布');
+        assert.deepEqual(unifiedMessages[0].botContextBadge, {
+            botId: releaseBot.botId,
+            botName: '发布检查',
+            mode: 'interactive',
+        });
+
+        // Live echoed user message through ChatSessionWriter also strips envelope uniformly.
+        const liveCaptured: NormalizedMessage[] = [];
+        const liveRun = chatRunRegistry.startRun({
+            appSessionId: releaseSession,
+            provider: 'zcode',
+            providerSessionId: null,
+            connection: {
+                readyState: 1,
+                send(payload: string) {
+                    liveCaptured.push(JSON.parse(payload) as NormalizedMessage);
+                },
+            },
+            userId,
+        });
+        assert.ok(liveRun);
+        liveRun.writer.send({
+            id: 'live-user-msg-1',
+            provider: 'zcode',
+            sessionId: releaseSession,
+            kind: 'text',
+            role: 'user',
+            content: firstBotRun.command,
+            timestamp: new Date().toISOString(),
+        });
+        chatRunRegistry.completeRunIfCurrent(liveRun, { exitCode: 0, reason: 'engine_completed' });
+        const liveEcho = liveCaptured.find((frame) => frame.id === 'live-user-msg-1');
+        assert.equal(liveEcho?.content, '请开始核对本次发布');
+        assert.deepEqual(liveEcho?.botContextBadge, {
+            botId: releaseBot.botId,
+            botName: '发布检查',
+            mode: 'interactive',
+        });
+
+        // Creating a reuse scheduled job via scheduledJobsService inherits session.bot_id.
+        const serviceCreatedJob = scheduledJobsService.create({
+            userId,
+            name: '服务层创建的复用 Bot 任务',
+            sessionId: releaseSession,
+            sessionMode: 'reuse',
+            rotateAfterDays: 7,
+            prompt: '复查发布阻塞项',
+            options: {},
+            cronExpression: '* * * * *',
+            timezone: 'Asia/Shanghai',
+        });
+        assert.equal(scheduledJobsDb.getById(userId, serviceCreatedJob.id)?.bot_id, releaseBot.botId);
+        scheduledJobsService.remove(userId, serviceCreatedJob.id);
+
+        // 3. Scheduled rotation on releaseBot atomically creates a fresh Bot-bound session,
+        // carries model/effort/clamped permission, archives old session, and injects isolated wakeup context.
+        const job = scheduledJobsDb.create({
+            userId,
+            name: '发布检查定时轮转',
+            provider: 'zcode',
+            projectPath,
+            sessionId: releaseSession,
+            sessionMode: 'reuse',
+            rotateAfterDays: 7,
+            prompt: '核对 build:server 与当前阻塞项',
+            options: { permissionMode: 'bypassPermissions' },
+            cronExpression: '* * * * *',
+            timezone: 'Asia/Shanghai',
+            runAt: null,
+            nextRunAt: new Date(Date.now() - 10_000),
+            botId: releaseBot.botId,
+        });
+
+        const manualRotate = scheduledJobsService.requestManualRun(userId, job.id);
+        const rotatedNow = new Date(Date.now() + 8 * 24 * 60 * 60 * 1000);
+        await executeScheduledJobRun(manualRotate.job, manualRotate.runId, fakeRuntime, rotatedNow);
+
+        const rotatedSessionId = scheduledJobsDb.getById(userId, job.id)?.session_id;
+        assert.ok(rotatedSessionId && rotatedSessionId !== releaseSession);
+        const rotatedSession = sessionsDb.getSessionById(rotatedSessionId);
+        assert.equal(rotatedSession?.bot_id, releaseBot.botId);
+        assert.equal(rotatedSession?.model, 'zcode-pro');
+        assert.equal(rotatedSession?.effort, 'high');
+        assert.equal(rotatedSession?.permission_mode, 'default');
+        assert.equal(sessionsDb.getSessionById(releaseSession)?.isArchived, 1);
+
+        assert.equal(runs.length, 3);
+        const wakeupRun = runs[2];
+        assert.match(wakeupRun.command, /mode=wakeup\]/);
+        assert.match(wakeupRun.command, /RELEASE_BLOCKER_ONLY/);
+        assert.match(wakeupRun.command, /RELEASE_MEMORY_FACT/);
+        assert.equal(wakeupRun.command.includes('PATROL_SECRET_BLOCKER'), false);
+        assert.equal(wakeupRun.command.includes('PATROL_MEMORY_FACT'), false);
+
+        botsRuntime.shutdown();
+    });
+});
+
+test('edge cases: manual run on disabled job, archived reuse session recovery, and auto-archive token revocation', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+        const botsRuntime = wireBotsRuntime(botsDir);
+        const bot = botsService.createBot({
+            projectPath,
+            slug: 'edge-bot',
+            name: '边界回归 Bot',
+            defaultProvider: 'zcode',
+            defaultModel: 'zcode-pro',
+            defaultEffort: 'medium',
+            permissionMode: 'default',
+        });
+
+        const boundSessionId = 'sess-edge-bound';
+        sessionsDb.createAppSession(boundSessionId, 'zcode', projectPath, 'Bound session');
+        sessionsDb.setSessionBotId(boundSessionId, bot.botId);
+        sessionsDb.setSessionModel(boundSessionId, 'zcode-pro');
+        sessionsDb.setSessionEffort(boundSessionId, 'high');
+
+        const issued = botsRuntime.authService.issueSessionToken(bot.botId, boundSessionId);
+        assert.ok(botsRuntime.authService.resolveToken(`Bearer ${issued.token}`));
+
+        // 1. Auto-archive must revoke the archived Bot session's MCP token.
+        getConnection()
+            .prepare("UPDATE sessions SET updated_at = '2020-01-01T00:00:00.000Z' WHERE session_id = ?")
+            .run(boundSessionId);
+        const archived = await sessionsAutoArchiveService.runAutoArchive(1);
+        assert.equal(archived.archivedCount, 1);
+        assert.equal(sessionsDb.getSessionById(boundSessionId)?.isArchived, 1);
+        assert.equal(botsRuntime.authService.resolveToken(`Bearer ${issued.token}`), null);
+
+        // 2. Manual run on a disabled recurring Bot job stays allowed when the Bot is active,
+        // and because its bound reuse session is now archived, it atomically creates & rebinds a fresh active Bot session.
+        const pausedJob = scheduledJobsDb.create({
+            userId,
+            name: 'Manually triggered paused job',
+            provider: 'zcode',
+            projectPath,
+            sessionId: boundSessionId,
+            sessionMode: 'reuse',
+            rotateAfterDays: null,
+            prompt: '执行手动复查',
+            options: { permissionMode: 'bypassPermissions' },
+            cronExpression: '* * * * *',
+            timezone: 'Asia/Shanghai',
+            runAt: null,
+            nextRunAt: new Date(Date.now() + 60_000),
+            botId: bot.botId,
+        });
+        scheduledJobsService.update(userId, pausedJob.id, { enabled: false });
+
+        const runs: RecordedRun[] = [];
+        const fakeRuntime = createFakeRuntime(runs);
+        const manual = scheduledJobsService.requestManualRun(userId, pausedJob.id);
+        await executeScheduledJobRun(manual.job, manual.runId, fakeRuntime, new Date());
+
+        const reboundSessionId = scheduledJobsDb.getById(userId, pausedJob.id)?.session_id;
+        assert.ok(reboundSessionId && reboundSessionId !== boundSessionId);
+        const freshSession = sessionsDb.getSessionById(reboundSessionId);
+        assert.equal(freshSession?.bot_id, bot.botId);
+        assert.equal(freshSession?.isArchived, 0);
+        assert.equal(freshSession?.model, 'zcode-pro');
+        assert.equal(freshSession?.effort, 'high');
+        assert.equal(freshSession?.permission_mode, 'default');
+        assert.equal(scheduledJobsService.listRuns(userId, pausedJob.id)[0]?.status, 'succeeded');
+        assert.equal(runs.length, 1);
+
+        // 3. Pausing the Bot still blocks even a manual run.
+        await botsService.pauseBot(bot.botId);
+        const manualAfterPause = scheduledJobsService.requestManualRun(userId, pausedJob.id);
+        await executeScheduledJobRun(manualAfterPause.job, manualAfterPause.runId, fakeRuntime, new Date());
+        assert.equal(scheduledJobsService.listRuns(userId, pausedJob.id)[0]?.status, 'skipped');
+        assert.equal(runs.length, 1);
+
+        botsRuntime.shutdown();
+    });
+});

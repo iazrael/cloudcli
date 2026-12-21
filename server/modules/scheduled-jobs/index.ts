@@ -6,16 +6,32 @@ export { default as scheduledJobsRoutes } from './scheduled-jobs.routes.js';
 export { default as scheduledJobsMcpRoutes } from './scheduled-jobs-mcp.routes.js';
 
 // The timer that fires them, started and stopped with the server.
+// dispatchDueScheduledJobs & executeScheduledJobRun: also consumed by cross-module
+// Bot runtime integration tests through this barrel.
 export {
-  initializeScheduledJobDispatcher,
-  closeScheduledJobDispatcher,
+    closeScheduledJobDispatcher,
+    dispatchDueScheduledJobs,
+    executeScheduledJobRun,
+    initializeScheduledJobDispatcher,
 } from './services/scheduled-job-dispatcher.service.js';
 
-// setScheduledJobRotationHook: the composition root (server entrypoint)
-// registers this so a consumer like the Bot module can follow a reuse job's
-// session rotation without this module importing that consumer back.
-export { setScheduledJobRotationHook } from './services/scheduled-job-dispatcher.service.js';
-export type { ScheduledJobRotationEvent } from './services/scheduled-job-dispatcher.service.js';
+// scheduledJobsService: used by scheduled-jobs routes and cross-module Bot runtime tests.
+export { scheduledJobsService } from './services/scheduled-jobs.service.js';
+
+// setScheduledJobRotationHook / setScheduledJobBotHook: the composition root
+// registers these so a consumer like the Bot module can enforce single-flight
+// locking, pre-run Bot checks (AC-3), and fail-closed atomic session binding (AC-4)
+// without this module importing that consumer back.
+export {
+    setScheduledJobBotHook,
+    setScheduledJobRotationHook,
+} from './services/scheduled-job-dispatcher.service.js';
+export type {
+    ScheduledJobBotAuthorizationResult,
+    ScheduledJobBotHook,
+    ScheduledJobBotRunLease,
+    ScheduledJobRotationEvent,
+} from './services/scheduled-job-dispatcher.service.js';
 
 // scheduledJobsSettingsService: used by the server entrypoint to reconcile the
 // managed MCP registration on startup.

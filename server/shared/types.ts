@@ -79,6 +79,7 @@ import type {
   ApprovalNoteStatus,
   AsyncQuestion,
   BackgroundTaskSummary,
+  BotContextBadge,
   CompactionInfo,
   GatewayEventKind,
   LLMProvider,
@@ -111,6 +112,7 @@ export type {
   ApprovalNoteStatus,
   AsyncQuestion,
   BackgroundTaskSummary,
+  BotContextBadge,
   CompactionInfo,
   GatewayEventKind,
   LLMProvider,
@@ -2605,4 +2607,37 @@ export type BotMemoryAdapter = {
     finalByteOffset: number,
   ): Promise<{ indexedCount: number }>;
   close?(botId?: string): void;
+};
+
+/**
+ * A server-injected, per-session dynamic MCP server descriptor handed to a
+ * provider runtime without mutating any engine's global user MCP configuration.
+ * Consumed by `bots`, `websocket`, and `providers` (starting with ZCode in Batch 2a).
+ */
+export type SessionDynamicMcpServer =
+  | {
+      type: 'stdio';
+      name: string;
+      command: string;
+      args: string[];
+      cwd?: string;
+      env?: Record<string, string>;
+      isolation?: string;
+    }
+  | {
+      type: 'http';
+      name: string;
+      url: string;
+      headers?: Record<string, string>;
+      isolation?: string;
+    };
+
+/** Entry channel driving one Bot turn, tracked by `botRunRegistry`. */
+export type BotRunSource = 'interactive' | 'scheduled' | 'callback';
+
+/** Verified identity resolved from a per-session Bot MCP opaque Bearer token. */
+export type BotSessionTokenClaims = {
+  botId: string;
+  sessionId: string;
+  generation: number;
 };
