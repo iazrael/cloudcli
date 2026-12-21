@@ -74,7 +74,10 @@ rl.on('line', (line) => {
   if (msg.method === 'session/resume') {
     log('session_resume_attempt', msg.params);
     for (const key of Object.keys(msg.params ?? {})) {
-      if (key !== 'sessionId') {
+      // Real engines accept session-level mcpServers on resume too; the
+      // managed execution bridge makes the runtime include it whenever the
+      // user's zcode config carries the cloudcli-execution entry.
+      if (key !== 'sessionId' && key !== 'mcpServers') {
         send({ id: msg.id, error: { code: -32602, message: 'Invalid params — (root): Unrecognized key: "' + key + '"' } });
         return;
       }
@@ -192,7 +195,11 @@ test('runtime resumes an existing provider session without creating a new one', 
     .map((line) => JSON.parse(line) as { name: string; value: { runtimeModel?: unknown } })
     .filter((entry) => entry.name === 'session_resume_attempt');
   assert.equal(resumeAttempts.length, 1);
-  assert.deepEqual(resumeAttempts[0]?.value, { sessionId: 'sess_existing_1' });
+  // `mcpServers` mirrors the real user config (managed execution bridge) and
+  // is stripped so the wire shape stays assertable without that dependency.
+  const { mcpServers: _ignored, ...resumeParams } = resumeAttempts[0]?.value ?? {};
+  void _ignored;
+  assert.deepEqual(resumeParams, { sessionId: 'sess_existing_1' });
 });
 
 test('runtime falls back to a replacement session when resume fails', async () => {
@@ -233,14 +240,23 @@ test('strict task resume refuses a missing native mapping', async () => {
   assert.equal(messages.some((message) => message.kind === 'session_created'), false);
 });
 
-/** Last `session_create_attempt` entry the stub recorded, if any. */
+/**
+ * Last `session_create_attempt` entry the stub recorded, if any. The managed
+ * execution bridge adds `mcpServers` from the real user config, which tests
+ * must not depend on (the payload builder itself is covered by
+ * zcode-session-mcp.test.ts), so it is stripped here.
+ */
 function readLastCreateAttempt(): Record<string, unknown> | undefined {
-  return fsSync.readFileSync(logFilePath, 'utf8')
+  const value = fsSync.readFileSync(logFilePath, 'utf8')
     .split('\n')
     .filter((line) => line.trim())
     .map((line) => JSON.parse(line) as { name: string; value: Record<string, unknown> })
     .filter((entry) => entry.name === 'session_create_attempt')
     .at(-1)?.value;
+  if (value === undefined) return undefined;
+  const { mcpServers: _ignored, ...params } = value;
+  void _ignored;
+  return params;
 }
 
 test('a fresh create seeds the session-level model selection for the engine title call', async () => {

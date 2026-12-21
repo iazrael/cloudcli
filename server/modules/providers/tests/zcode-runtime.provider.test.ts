@@ -251,7 +251,11 @@ rl.on('line', (line) => {
     // boundary aligned with the real engine so a provider upgrade cannot
     // silently reintroduce the breakage.
     for (const key of Object.keys(msg.params ?? {})) {
-      if (key !== 'workspace' && key !== 'model' && key !== 'thoughtLevel') {
+      // Real engines accept session-level mcpServers (4.2.0 probe), and the
+      // managed execution bridge makes the runtime include it whenever the
+      // user's zcode config carries the cloudcli-execution entry, so the
+      // boundary must not reject it.
+      if (key !== 'workspace' && key !== 'model' && key !== 'thoughtLevel' && key !== 'mcpServers') {
         send({ id: msg.id, error: { code: -32602, message: 'Invalid params — (root): Unrecognized key: "' + key + '"' } });
         return;
       }
@@ -861,7 +865,12 @@ test('runtime configures model and reasoning effort variant', async () => {
   assert.equal(setModelEntry, undefined, '0.16.9 selects the model on session/send, not session/setModel');
 
   const createEntry = readStubLog().filter((entry) => entry.name === 'session_create').at(-1);
-  assert.deepEqual(createEntry?.value, {
+  // The managed execution bridge adds `mcpServers` from the real user config,
+  // which tests must not depend on; the payload builder itself is covered by
+  // zcode-session-mcp.test.ts, so strip it before comparing the wire shape.
+  const createParams = { ...(createEntry?.value as Record<string, unknown>) };
+  delete createParams.mcpServers;
+  assert.deepEqual(createParams, {
     workspace: {
       workspacePath: stubDir,
       workspaceKey: stubDir,
