@@ -146,7 +146,7 @@ export default function ScheduledJobsPanel({ projectPath, onNavigateToSession }:
       <div className="mx-auto max-w-3xl space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h3 className="flex items-center gap-2 text-base font-semibold text-foreground">
+            <h3 className="flex items-center gap-2 text-sm font-medium text-foreground">
               <Clock className="h-4 w-4 text-muted-foreground" />
               {t('panel.title')}
             </h3>

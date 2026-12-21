@@ -62,4 +62,22 @@ describe('ComposerUsageStatusLine', () => {
     );
     expect(findFill(container, '100%')).toBeTruthy();
   });
+
+  it('rounds the count up into the next unit at the formatting thresholds', () => {
+    // Carried over from the removed desktop chip's format test: thresholds sit
+    // where rounding would carry into the next unit.
+    const cases: Array<[number, string]> = [
+      [9_949, '9.9K'],
+      [9_960, '10K'],
+      [376_000, '376K'],
+      [999_499, '999K'],
+      [999_600, '1.0M'],
+      [9_960_000, '10M'],
+    ];
+    for (const [used, formatted] of cases) {
+      const { unmount } = render(<ComposerUsageStatusLine tokenBudget={{ used, total: used }} />);
+      expect(screen.getByText(`${formatted} / ${formatted}`)).toBeTruthy();
+      unmount();
+    }
+  });
 });

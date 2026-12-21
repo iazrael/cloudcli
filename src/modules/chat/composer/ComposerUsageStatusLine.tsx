@@ -12,8 +12,9 @@ type ComposerUsageStatusLineProps = {
 };
 
 /**
- * Rendered by chat's ChatComposer as the mobile composer's persistent
- * context-usage status line: "198K / 1.0M" right-aligned above a full-width
+ * Rendered by chat's ChatComposer as the composer's persistent context-usage
+ * status line on every breakpoint (2026-12-21: the desktop numeric chip folded
+ * into this one shared line): "198K / 1.0M" right-aligned above a full-width
  * usage bar that doubles as the divider between the textarea and the footer
  * tools (ChatComposer drops the footer's border-t while this renders, so the
  * reading never adds a second rule). A passive reading: the full-width bar

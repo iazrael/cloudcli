@@ -466,6 +466,24 @@ async function sendZCodeCommand(
 }
 
 /**
+ * Extracts the finished `toolCallId` from a live engine event carrying a tool
+ * result or error, so the global session-event observer can retract zombie
+ * question/approval cards even during engine-initiated turns with no active run.
+ */
+function readFinishedToolCallId(
+  event: NonNullable<ReturnType<typeof readZCodeSessionEvent>>,
+): string | undefined {
+  const kind = readOptionalString(event.payload.kind);
+  if (event.type === 'tool_call_scheduled' && (kind === 'result' || kind === 'error')) {
+    return readOptionalString(event.payload.toolCallId);
+  }
+  if (event.type === 'model_streaming' && (kind === 'tool_result' || kind === 'tool_error')) {
+    return readOptionalString(event.payload.toolCallId);
+  }
+  return undefined;
+}
+
+/**
  * ZCode Runtime Provider Implementation
  *
  * Manages ZCode session execution using the app-server protocol, handling:
@@ -489,7 +507,10 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     // Installed once per process, like the request handler above: the registry
     // is module state, and one observer covers every session's events — not
     // only those a run still listens to.
-    protocolClient.setSessionEventObserver((notification) => observeZCodeEngineTurn(notification));
+    protocolClient.setSessionEventObserver((notification) => {
+      observeZCodeEngineTurn(notification);
+      this.observeSessionPermissions(notification);
+    });
   }
 
   /**
@@ -533,6 +554,22 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
         outcome: { failed: true, error },
       });
       throw error;
+    }
+
+    // Register the session's persistent event-channel target for interactive
+    // conversations so interactions raised outside an active run (background
+    // agents, engine-initiated report turns after background work settles)
+    // reach subscribed clients and the replay buffer instead of failing with
+    // "No active chat stream for this session".
+    if (appSessionId && context.publishSessionEvent && options.residentBetweenTurns !== false) {
+      const publishSessionEvent = context.publishSessionEvent;
+      runLifecycle.registerSessionTarget(zcodeSessionId, {
+        appSessionId,
+        writer: {
+          userId: writer.userId,
+          send: (data: unknown) => publishSessionEvent(appSessionId, data as NormalizedMessage),
+        },
+      });
     }
 
     // Abort is requested with the app-facing id; fall back to the ZCode id
@@ -1177,6 +1214,56 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     subagentWatchers.delete(zcodeSessionId);
     protocolClient.removeSessionListener(zcodeSessionId, watcher);
     runLifecycle.releaseIdleTarget(zcodeSessionId);
+  }
+
+  /**
+   * Keeps pending interaction cards clean even when no run listener is
+   * attached to the session (engine-initiated turns after background work
+   * completes, or engine death/session close): retracts timed-out tool calls,
+   * stopped subagents, and closed/lost sessions before releasing the session's
+   * channel target.
+   */
+  private observeSessionPermissions(notification: AnyRecord): void {
+    if (notification.method === SESSION_LOST_METHOD) {
+      const params = notification.params as Record<string, unknown> | undefined;
+      const sessionId = readOptionalString(params?.sessionId);
+      if (!sessionId) {
+        runLifecycle.retractAllPermissions('ZCode engine connection was lost');
+        runLifecycle.releaseSessionTarget();
+        return;
+      }
+      runLifecycle.retractSessionPermissions(sessionId, 'ZCode engine connection was lost');
+      runLifecycle.releaseSessionTarget(sessionId);
+      return;
+    }
+
+    const event = readZCodeSessionEvent(notification.params ?? notification, null);
+    if (!event?.sessionId) {
+      return;
+    }
+
+    if (event.type === 'session.closed') {
+      runLifecycle.retractSessionPermissions(event.sessionId, 'The session has closed');
+      runLifecycle.releaseSessionTarget(event.sessionId);
+      return;
+    }
+
+    if (!runLifecycle.hasPendingPermissionsForSession(event.sessionId)) {
+      return;
+    }
+
+    if (event.type === 'subagent_stopped') {
+      const agentId = readOptionalString(event.payload.agentId);
+      if (agentId) {
+        runLifecycle.retractSubagentPermissions(event.sessionId, agentId);
+      }
+      return;
+    }
+
+    const finishedToolCallId = readFinishedToolCallId(event);
+    if (finishedToolCallId) {
+      runLifecycle.retractPermissionByToolId(event.sessionId, finishedToolCallId);
+    }
   }
 
   /**

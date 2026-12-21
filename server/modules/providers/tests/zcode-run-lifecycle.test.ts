@@ -545,3 +545,81 @@ test('requestProviderRuntimeHeaders returns the native individual-plan key', asy
     await rm(tempDir, { recursive: true, force: true });
   }
 });
+
+test('a registered session target bridges AskUserQuestion and permissions after the run is disposed', async () => {
+  const lifecycle = new ZCodeRunLifecycle();
+  const runStream = createWriter();
+  const sessionChannel = createWriter();
+
+  lifecycle.registerSessionTarget('sess_engine_1', { appSessionId: 'app-session-chan', writer: sessionChannel.writer });
+  const handle = lifecycle.startRun({ abortKey: 'app-session-chan', sessionId: 'sess_engine_1', appSessionId: 'app-session-chan', writer: runStream.writer });
+
+  // While a run is active, its writer wins over the session channel target.
+  const inRun = lifecycle.handleServerRequest(permissionRequest(1, { requestId: 'perm_in_run' }));
+  assert.equal(runStream.messages.filter((msg) => msg.kind === 'permission_request').length, 1);
+  assert.equal(sessionChannel.messages.length, 0);
+  lifecycle.resolvePermission('perm_in_run', { allow: true });
+  assert.deepEqual(await inRun, { result: { decision: 'allow', reason: undefined } });
+
+  // Once the run ends, out-of-run requests (e.g. engine-initiated follow-up turns)
+  // route through the persistent session channel target instead of cancelling.
+  lifecycle.dispose(handle);
+
+  const afterRunQuestion = lifecycle.handleServerRequest(userInputRequest(2, { requestId: 'perm_after_run_q', toolCallId: 'call_q' }));
+  assert.equal(sessionChannel.messages.filter((msg) => msg.kind === 'permission_request').length, 1);
+  assert.equal(lifecycle.listPendingPermissions('app-session-chan').length, 1);
+  assert.equal(lifecycle.hasPendingPermissionsForSession('sess_engine_1'), true);
+
+  lifecycle.resolvePermission('perm_after_run_q', {
+    allow: true,
+    updatedInput: { answers: { 'Which scope?': 'All 19' } },
+  });
+  assert.deepEqual(await afterRunQuestion, { result: { action: 'accept', content: { answers: { 'Which scope?': 'All 19' } } } });
+  assert.equal(lifecycle.hasPendingPermissionsForSession('sess_engine_1'), false);
+  assert.ok(
+    sessionChannel.messages.some((msg) => msg.kind === 'permission_cancelled' && msg.requestId === 'perm_after_run_q'),
+    'retiring the card must publish permission_cancelled on the session channel',
+  );
+});
+
+test('retractSessionPermissions and releaseSessionTarget drop pending cards and reject later requests', async () => {
+  const lifecycle = new ZCodeRunLifecycle();
+  const sessionChannel = createWriter();
+
+  lifecycle.registerSessionTarget('sess_engine_close', { appSessionId: 'app-close', writer: sessionChannel.writer });
+  const parked = lifecycle.handleServerRequest(userInputRequest(1, { requestId: 'perm_close_1', sessionId: 'sess_engine_close', toolCallId: 'call_close' }));
+  assert.equal(lifecycle.listPendingPermissions('app-close').length, 1);
+
+  lifecycle.retractSessionPermissions('sess_engine_close', 'The session has closed');
+  lifecycle.releaseSessionTarget('sess_engine_close');
+
+  assert.deepEqual(await parked, { result: { action: 'decline', reason: 'The session has closed' } });
+  assert.deepEqual(lifecycle.listPendingPermissions('app-close'), []);
+  assert.ok(
+    sessionChannel.messages.some((msg) => msg.kind === 'permission_cancelled' && msg.requestId === 'perm_close_1'),
+    'retraction must fire before the target is dropped',
+  );
+
+  // After the target is released, a fresh request has no stream to deliver to.
+  const orphan = await lifecycle.handleServerRequest(userInputRequest(2, { requestId: 'perm_close_2', sessionId: 'sess_engine_close', toolCallId: 'call_close_2' }));
+  assert.deepEqual(orphan, { result: { action: 'cancel', reason: 'No active chat stream for this session' } });
+});
+
+test('retractAllPermissions and releaseSessionTarget() clear every session on engine loss', async () => {
+  const lifecycle = new ZCodeRunLifecycle();
+  const ch1 = createWriter();
+  const ch2 = createWriter();
+
+  lifecycle.registerSessionTarget('sess_lost_1', { appSessionId: 'app-lost-1', writer: ch1.writer });
+  lifecycle.registerSessionTarget('sess_lost_2', { appSessionId: 'app-lost-2', writer: ch2.writer });
+  const p1 = lifecycle.handleServerRequest(permissionRequest(1, { requestId: 'perm_lost_1', sessionId: 'sess_lost_1' }));
+  const p2 = lifecycle.handleServerRequest(userInputRequest(2, { requestId: 'perm_lost_2', sessionId: 'sess_lost_2' }));
+
+  lifecycle.retractAllPermissions('ZCode engine connection was lost');
+  lifecycle.releaseSessionTarget();
+
+  assert.deepEqual(await p1, { result: { decision: 'deny', reason: 'ZCode engine connection was lost' } });
+  assert.deepEqual(await p2, { result: { action: 'decline', reason: 'ZCode engine connection was lost' } });
+  assert.ok(ch1.messages.some((msg) => msg.kind === 'permission_cancelled' && msg.requestId === 'perm_lost_1'));
+  assert.ok(ch2.messages.some((msg) => msg.kind === 'permission_cancelled' && msg.requestId === 'perm_lost_2'));
+});
