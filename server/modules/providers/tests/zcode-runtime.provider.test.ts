@@ -186,6 +186,13 @@ rl.on('line', (line) => {
       log('perm_answer', msg);
       send({ method: 'session/event', params: { sessionId, type: 'subagent_stopped', payload: { agentId: 'agent_bg_1', agentType: 'general-purpose', background: true, childSessionId: 'sess_subagent_agent_bg_1', parentToolCallId: 'call_agent_bg', status: 'completed', totalDurationMs: 10, totalToolUseCount: 1, totalTokens: 5 } } });
     }
+    if (msg.id === 'server-ask-engine-turn' || msg.id === 'server-ask-engine-turn-timeout' || msg.id === 'server-ask-engine-turn-detached') {
+      log('perm_answer', msg);
+      send({ method: 'session/event', params: { sessionId, type: 'turn.completed', turnId: 'turn_engine_followup', payload: { usage: { inputTokens: 2, outputTokens: 2 } } } });
+      if (msg.id === 'server-ask-engine-turn') {
+        send({ method: 'session/event', params: { sessionId, type: 'session.closed', payload: {} } });
+      }
+    }
     if (msg.id === 'server-perm-e2e') {
       log('perm_answer', msg);
       // Late re-announcement of the SAME business requestId under a fresh
@@ -238,7 +245,7 @@ rl.on('line', (line) => {
   if (msg.method === 'session/create') {
     // A create always starts a fresh engine session: reset the event session
     // id a previous resume-driven test may have changed.
-    sessionId = 'sess_stub_1';
+    sessionId = readMode() === 'engine-turn-question-detached' ? 'sess_stub_detached' : 'sess_stub_1';
     createdSessions.add(sessionId);
     writtenSessions.delete(sessionId);
     // ZCode 0.16.9 validates create params strictly and no longer accepts the
@@ -483,6 +490,59 @@ rl.on('line', (line) => {
         }
         ev('subagent_stopped', { ...agent, status: 'completed', totalDurationMs: 1500, totalToolUseCount: 2, totalTokens: 300 });
       }, 400);
+      return;
+    }
+    if (readMode() === 'engine-turn-question' || readMode() === 'engine-turn-question-timeout' || readMode() === 'engine-turn-question-detached') {
+      // Mirrors the production failure: Turn 1 launches a background subagent
+      // and completes; the subagent finishes (standing down the subagent
+      // watcher), and the engine wakes an engine-initiated follow-up turn that
+      // calls AskUserQuestion.
+      const mode = readMode();
+      const ev = (type, payload, extra = {}) => send({ method: 'session/event', params: { sessionId, type, payload, ...extra } });
+      const agent = { agentId: 'agent_bg_followup', agentType: 'general-purpose', background: true, childSessionId: 'sess_subagent_agent_bg_followup', parentToolCallId: 'call_agent_followup' };
+      ev('model_streaming', { kind: 'tool_call', toolCallId: 'call_agent_followup', toolName: 'Agent', input: { description: 'Verify diff', prompt: 'check', run_in_background: true, subagent_type: 'general-purpose' } });
+      ev('subagent_spawned', { ...agent, description: 'Verify diff', prompt: 'check', status: 'running' });
+      ev('model_streaming', { kind: 'tool_result', toolCallId: 'call_agent_followup', result: { success: true, content: 'Async agent launched successfully.\\nagentId: agent_bg_followup' } });
+      ev('turn_complete', { usage: { inputTokens: 3, outputTokens: 4 } });
+      pendingAgentStop = setTimeout(() => {
+        pendingAgentStop = null;
+        // Engine wakes a follow-up turn and settles the subagent (standing down
+        // subagentWatcher before the question arrives).
+        ev('turn.started', { turnNumber: 2 }, { turnId: 'turn_engine_followup' });
+        ev('subagent_stopped', { ...agent, status: 'completed', totalDurationMs: 500, totalToolUseCount: 1, totalTokens: 50 });
+        setTimeout(() => {
+          const isTimeout = mode === 'engine-turn-question-timeout';
+          const isDetached = mode === 'engine-turn-question-detached';
+          const requestId = isTimeout ? 'perm_engine_turn_timeout' : isDetached ? 'perm_engine_turn_detached' : 'perm_engine_turn_q';
+          const toolCallId = isTimeout ? 'call_engine_turn_timeout' : isDetached ? 'call_engine_turn_detached' : 'call_engine_turn_q';
+          const protoId = isTimeout ? 'server-ask-engine-turn-timeout' : isDetached ? 'server-ask-engine-turn-detached' : 'server-ask-engine-turn';
+          send({
+            id: protoId,
+            method: 'interaction/requestUserInput',
+            params: {
+              requestId,
+              sessionId,
+              toolCallId,
+              toolName: 'AskUserQuestion',
+              prompt: 'Tool AskUserQuestion requires approval',
+              input: {
+                questions: [{
+                  question: '误推内容要撤下来吗？',
+                  header: '误推处理',
+                  multiSelect: false,
+                  options: [{ label: '保留' }, { label: '撤回' }],
+                }],
+              },
+            },
+          });
+          if (isTimeout) {
+            setTimeout(() => {
+              ev('tool.updated', { kind: 'result', toolCallId, result: { success: true, content: 'User skipped question' } }, { turnId: 'turn_engine_followup' });
+              ev('turn.completed', { usage: { inputTokens: 1, outputTokens: 1 } }, { turnId: 'turn_engine_followup' });
+            }, 150);
+          }
+        }, 100);
+      }, 250);
       return;
     }
     if (readMode() === 'perm-bridge') {
@@ -2004,4 +2064,121 @@ test('an engine crash settles the background command and the agent by their own 
     ['local_bash', 'call_bg_1', 'stopped'],
   ]);
   assert.deepEqual(runtime.listBackgroundWork(), []);
+});
+
+test('AskUserQuestion in an engine-initiated turn after background subagents settle reaches the session channel and returns the answer', async () => {
+  fsSync.writeFileSync(modeFilePath, 'engine-turn-question\n');
+  const runtime = new ZCodeRuntimeProvider();
+  const { writer } = createWriter();
+  const published: Array<{ appSessionId: string; message: NormalizedMessage }> = [];
+  const contextWithChannel: ProviderRuntimeContext = {
+    ...context,
+    publishSessionEvent: (appSessionId, message) => {
+      published.push({ appSessionId, message });
+    },
+  };
+
+  await runtime.run('check it', { sessionId: 'app-sess-engine-turn-q', cwd: stubDir }, writer, contextWithChannel);
+
+  const deadline = Date.now() + 4000;
+  while (!published.some((entry) => entry.message.kind === 'permission_request') && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  // The background subagent has already finished and stood down its watcher,
+  // yet the follow-up turn's AskUserQuestion still lands on the session channel.
+  assert.deepEqual(runtime.listBackgroundWork(), []);
+  const cardEntry = published.find((entry) => entry.message.kind === 'permission_request');
+  assert.ok(cardEntry, 'the question card must reach the session channel after the run and watcher ended');
+  assert.equal(cardEntry.appSessionId, 'app-sess-engine-turn-q');
+  assert.equal(cardEntry.message.requestId, 'perm_engine_turn_q');
+  assert.equal(cardEntry.message.toolName, 'AskUserQuestion');
+  assert.deepEqual(
+    (zcodeRuntimePermissions.listPending('app-sess-engine-turn-q') as Array<{ requestId: string }>).map((entry) => entry.requestId),
+    ['perm_engine_turn_q'],
+  );
+
+  zcodeRuntimePermissions.resolve('perm_engine_turn_q', {
+    allow: true,
+    updatedInput: { answers: { '误推内容要撤下来吗？': '保留' } },
+  });
+
+  const answerDeadline = Date.now() + 3000;
+  let answer: Array<{ name: string; value: unknown }> = [];
+  while (Date.now() < answerDeadline) {
+    answer = readStubLog().filter((entry) => entry.name === 'perm_answer' && (entry.value as { id?: string }).id === 'server-ask-engine-turn');
+    if (answer.length > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(answer.length, 1);
+  assert.deepEqual((answer[0].value as { result: unknown }).result, {
+    action: 'accept',
+    content: { answers: { '误推内容要撤下来吗？': '保留' } },
+  });
+  assert.ok(
+    published.some((entry) => entry.message.kind === 'permission_cancelled' && entry.message.requestId === 'perm_engine_turn_q'),
+    'resolving the card must retract it on the session channel',
+  );
+  assert.deepEqual(zcodeRuntimePermissions.listPending('app-sess-engine-turn-q'), []);
+});
+
+test('a timed-out AskUserQuestion in an engine-initiated turn is retracted by the session-event observer', async () => {
+  fsSync.writeFileSync(modeFilePath, 'engine-turn-question-timeout\n');
+  const runtime = new ZCodeRuntimeProvider();
+  const { writer } = createWriter();
+  const published: NormalizedMessage[] = [];
+  const contextWithChannel: ProviderRuntimeContext = {
+    ...context,
+    publishSessionEvent: (_appSessionId, message) => {
+      published.push(message);
+    },
+  };
+
+  await runtime.run('check timeout', { sessionId: 'app-sess-engine-turn-timeout', cwd: stubDir }, writer, contextWithChannel);
+
+  const deadline = Date.now() + 4000;
+  while (!published.some((msg) => msg.kind === 'permission_cancelled' && msg.requestId === 'perm_engine_turn_timeout') && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  assert.ok(published.some((msg) => msg.kind === 'permission_request' && msg.requestId === 'perm_engine_turn_timeout'));
+  assert.ok(published.some((msg) => msg.kind === 'permission_cancelled' && msg.requestId === 'perm_engine_turn_timeout'));
+  assert.deepEqual(zcodeRuntimePermissions.listPending('app-sess-engine-turn-timeout'), []);
+});
+
+test('a non-resident worker run does not register a persistent session channel target', async () => {
+  fsSync.writeFileSync(modeFilePath, 'engine-turn-question-detached\n');
+  const runtime = new ZCodeRuntimeProvider();
+  const { writer } = createWriter();
+  const published: NormalizedMessage[] = [];
+  const contextWithChannel: ProviderRuntimeContext = {
+    ...context,
+    publishSessionEvent: (_appSessionId, message) => {
+      published.push(message);
+    },
+  };
+
+  // Emit session.closed from the previous test's session before starting, or
+  // ensure a clean target slot: session/create here reuses sess_stub_1 only
+  // after we reset its prior target via the detached run's distinct sessionId.
+  await runtime.run(
+    'worker check',
+    { sessionId: 'app-sess-engine-turn-detached', cwd: stubDir, residentBetweenTurns: false },
+    writer,
+    contextWithChannel,
+  );
+
+  const deadline = Date.now() + 4000;
+  let answer: Array<{ name: string; value: unknown }> = [];
+  while (Date.now() < deadline) {
+    answer = readStubLog().filter((entry) => entry.name === 'perm_answer' && (entry.value as { id?: string }).id === 'server-ask-engine-turn-detached');
+    if (answer.length > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(answer.length, 1);
+  assert.deepEqual((answer[0].value as { result: unknown }).result, {
+    action: 'cancel',
+    reason: 'No active chat stream for this session',
+  });
+  assert.equal(published.filter((msg) => msg.kind === 'permission_request').length, 0);
 });
