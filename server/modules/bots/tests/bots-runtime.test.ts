@@ -26,10 +26,12 @@ import {
 } from '@/modules/database/index.js';
 import {
     deleteOrArchiveProject,
+    isProjectForceDeleting,
     setProjectDeleteLifecycleHook,
 } from '@/modules/projects/index.js';
 import {
     sessionsAutoArchiveService,
+    sessionsService,
     setSessionInvalidationHook,
 } from '@/modules/providers/index.js';
 import {
@@ -1110,6 +1112,382 @@ test('AC-3 async barrier: manually disabling scheduled job during wakeup memory 
         assert.equal(runs.length, 1);
         assert.equal(scheduledJobsDb.getRunById(manual.runId)?.status, 'succeeded');
         assert.equal(scheduledJobsDb.getById(userId, job.id)?.last_status, 'succeeded');
+
+        botsRuntime.shutdown();
+    });
+});
+
+test('project force-delete barrier blocks scheduled claims, in-flight pre-launch runs, manual runs, bot creation, and turns during async disk cleanup, then purges ledger after commit', async () => {
+    await withIsolatedRuntimeEnv(async ({ tempDir, projectId, projectPath, userId, botsDir }) => {
+        const baseMemory = createBotMemoryManager({ baseDir: botsDir });
+        const recallEntered = createDeferred();
+        const releaseRecall = createDeferred();
+        let gateRecall = true;
+        const gatedMemory = {
+            ...baseMemory,
+            async recall(input: Parameters<typeof baseMemory.recall>[0]) {
+                if (gateRecall) {
+                    gateRecall = false;
+                    recallEntered.resolve();
+                    await releaseRecall.promise;
+                }
+                return baseMemory.recall(input);
+            },
+        };
+
+        const abortedSessions: Array<{ provider: LLMProvider; sessionId: string }> = [];
+        const botsRuntime = wireBotsRuntime(botsDir, {
+            memoryManager: gatedMemory,
+            abortSessionRun: async (provider, sessionId) => {
+                abortedSessions.push({ provider, sessionId });
+                return true;
+            },
+        });
+
+        // Create a second unrelated project to confirm the force-delete barrier is strictly project-scoped.
+        const otherProjectDir = path.join(tempDir, 'other-workspace');
+        await mkdir(otherProjectDir, { recursive: true });
+        const otherProject = projectsDb.createProjectPath(otherProjectDir, 'Other Workspace');
+        assert.ok(otherProject.project);
+        const otherProjectPath = otherProject.project.project_path;
+
+        const targetBot = botsService.createBot({
+            projectPath,
+            slug: 'force-del-bot',
+            name: '强删屏障 Bot',
+        });
+        const otherBot = botsService.createBot({
+            projectPath: otherProjectPath,
+            slug: 'other-bot',
+            name: '无关项目 Bot',
+        });
+
+        await baseMemory.retain({
+            botId: targetBot.botId,
+            tier: 'semantic',
+            category: 'decision',
+            content: 'FORCE_DELETE_LEDGER_FACT: 提交后必须清理磁盘账本',
+            importance: 5,
+        });
+        const targetBotDir = path.join(botsDir, targetBot.botId);
+        assert.equal(existsSync(path.join(targetBotDir, 'ledger.jsonl')), true);
+
+        // Simulate an already-running session on targetBot before force-delete begins.
+        const preExistingSessionId = 'sess-force-del-inflight';
+        sessionsDb.createAppSession(preExistingSessionId, 'zcode', projectPath, 'Pre-existing Bot Session');
+        sessionsDb.setSessionBotId(preExistingSessionId, targetBot.botId);
+        const issuedToken = botsRuntime.authService.issueSessionToken(targetBot.botId, preExistingSessionId);
+        const preExistingLease = botsRuntime.runRegistry.tryAcquire(targetBot.botId, {
+            sessionId: preExistingSessionId,
+            source: 'interactive',
+        });
+        assert.ok(preExistingLease);
+
+        // Plain session in the target project to verify non-Bot turns are also blocked during force-delete.
+        const plainSessionId = 'sess-force-del-plain';
+        sessionsDb.createAppSession(plainSessionId, 'zcode', projectPath, 'Plain Session');
+
+        // 1) A Bot job claimed BEFORE force-delete begins and paused in wakeup memory recall.
+        const preClaimedBot = botsService.createBot({
+            projectPath,
+            slug: 'pre-claimed-bot',
+            name: '提前领取 Bot',
+        });
+        const now = new Date();
+        const dueAt = new Date(now.getTime() - 10_000);
+        const preClaimedJob = scheduledJobsDb.create({
+            userId,
+            name: 'Pre-claimed Bot job',
+            provider: 'zcode',
+            projectPath,
+            sessionId: null,
+            sessionMode: 'new',
+            rotateAfterDays: null,
+            prompt: '强删前已领取但尚未进入引擎',
+            options: {},
+            cronExpression: '* * * * *',
+            timezone: 'Asia/Shanghai',
+            runAt: null,
+            nextRunAt: dueAt,
+            botId: preClaimedBot.botId,
+        });
+
+        const preClaimed = scheduledJobsService.claimDue(now);
+        assert.equal(preClaimed.length, 1);
+        const preClaimedRunId = preClaimed[0].runId;
+
+        const runs: RecordedRun[] = [];
+        const fakeRuntime = createFakeRuntime(runs);
+        const preClaimedExecPromise = executeScheduledJobRun(preClaimed[0].job, preClaimedRunId, fakeRuntime, now);
+        await recallEntered.promise;
+
+        // 2) Additional due jobs that become due during the force-delete disk-cleanup window.
+        const dueBotRecurringJob = scheduledJobsDb.create({
+            userId,
+            name: 'Mid-delete Bot recurring job',
+            provider: 'zcode',
+            projectPath,
+            sessionId: null,
+            sessionMode: 'new',
+            rotateAfterDays: null,
+            prompt: '强删磁盘清理窗口内的周期任务',
+            options: {},
+            cronExpression: '* * * * *',
+            timezone: 'Asia/Shanghai',
+            runAt: null,
+            nextRunAt: dueAt,
+            botId: targetBot.botId,
+        });
+        const dueBotOnceJob = scheduledJobsDb.create({
+            userId,
+            name: 'Mid-delete Bot one-off job',
+            provider: 'zcode',
+            projectPath,
+            sessionId: null,
+            sessionMode: 'new',
+            rotateAfterDays: null,
+            prompt: '强删磁盘清理窗口内的一次性任务',
+            options: {},
+            cronExpression: '0 9 1 1 *',
+            timezone: 'Asia/Shanghai',
+            runAt: dueAt,
+            nextRunAt: dueAt,
+            botId: targetBot.botId,
+        });
+        const duePlainJob = scheduledJobsDb.create({
+            userId,
+            name: 'Mid-delete plain project job',
+            provider: 'zcode',
+            projectPath,
+            sessionId: null,
+            sessionMode: 'new',
+            rotateAfterDays: null,
+            prompt: '强删磁盘清理窗口内的普通任务',
+            options: {},
+            cronExpression: '* * * * *',
+            timezone: 'Asia/Shanghai',
+            runAt: null,
+            nextRunAt: dueAt,
+            botId: null,
+        });
+        const unrelatedOtherJob = scheduledJobsDb.create({
+            userId,
+            name: 'Unrelated project Bot job',
+            provider: 'zcode',
+            projectPath: otherProjectPath,
+            sessionId: null,
+            sessionMode: 'new',
+            rotateAfterDays: null,
+            prompt: '无关项目的定时任务应正常执行',
+            options: {},
+            cronExpression: '* * * * *',
+            timezone: 'Asia/Shanghai',
+            runAt: null,
+            nextRunAt: dueAt,
+            botId: otherBot.botId,
+        });
+
+        // Hold force-delete in the async disk-cleanup stage (after abort was sent, before DB commit).
+        const cleanupEntered = createDeferred();
+        const releaseCleanup = createDeferred();
+        const originalDeleteProviderProjectStorage = sessionsService.deleteProviderProjectStorage;
+        sessionsService.deleteProviderProjectStorage = async (targetPath: string) => {
+            if (targetPath === projectPath) {
+                cleanupEntered.resolve();
+                await releaseCleanup.promise;
+            }
+            await originalDeleteProviderProjectStorage.call(sessionsService, targetPath);
+        };
+
+        try {
+            const deletePromise = deleteOrArchiveProject(projectId, true);
+            await cleanupEntered.promise;
+
+            // Barrier is active for target project only; abort was issued; disk ledger not purged yet.
+            assert.equal(isProjectForceDeleting(projectPath), true);
+            assert.equal(isProjectForceDeleting(otherProjectPath), false);
+            assert.equal(botsRuntime.authService.resolveToken(`Bearer ${issuedToken.token}`), null);
+            const preClaimedSessionId = scheduledJobsDb.getRunById(preClaimedRunId)?.session_id;
+            assert.ok(preClaimedSessionId);
+            assert.deepEqual(abortedSessions, [
+                { provider: 'zcode', sessionId: preExistingSessionId },
+                { provider: 'zcode', sessionId: preClaimedSessionId },
+            ]);
+            assert.equal(existsSync(path.join(targetBotDir, 'ledger.jsonl')), true);
+            preExistingLease.release();
+
+            // Unblock the pre-claimed job while force-delete is still waiting on disk cleanup:
+            // it must be blocked before engine takeover with 0 engine invocations.
+            releaseRecall.resolve();
+            await preClaimedExecPromise;
+            assert.equal(runs.length, 0, 'pre-claimed job must not invoke engine while project is force-deleting');
+            const settledPreClaimedRun = scheduledJobsDb.getRunById(preClaimedRunId);
+            assert.equal(settledPreClaimedRun?.status, 'skipped');
+            assert.equal(settledPreClaimedRun?.launched_at, null);
+
+            // Scheduler poll during disk cleanup must skip all target-project jobs and run only the unrelated project's job.
+            const claimedCount = await dispatchDueScheduledJobs(fakeRuntime, now);
+            assert.equal(claimedCount, 1);
+            assert.equal(runs.length, 1);
+            assert.match(runs[0].command, /无关项目的定时任务应正常执行/);
+            assert.equal(scheduledJobsService.listRuns(userId, dueBotRecurringJob.id).length, 0);
+            assert.equal(scheduledJobsService.listRuns(userId, dueBotOnceJob.id).length, 0);
+            assert.equal(scheduledJobsService.listRuns(userId, duePlainJob.id).length, 0);
+            assert.equal(scheduledJobsService.listRuns(userId, unrelatedOtherJob.id)[0]?.status, 'succeeded');
+
+            // Manual run, Bot creation, and plain chat turn in the force-deleting project are all rejected.
+            assert.throws(
+                () => scheduledJobsService.requestManualRun(userId, dueBotRecurringJob.id),
+                (error: unknown) => (error as { code?: string }).code === 'PROJECT_FORCE_DELETING',
+            );
+            assert.throws(
+                () => botsService.createBot({ projectPath, slug: 'mid-delete-bot', name: 'Mid Delete' }),
+                (error: unknown) => (error as { code?: string }).code === 'PROJECT_FORCE_DELETING',
+            );
+            const blockedTurn = await runDetachedChatTurn(
+                { sessionId: plainSessionId, userId, content: '强删期间普通对话' },
+                { runtime: fakeRuntime },
+            );
+            assert.equal(blockedTurn.started, false);
+            assert.equal(runs.length, 1);
+
+            // Finish disk cleanup -> DB transaction commits -> Bot ledger purged after commit.
+            releaseCleanup.resolve();
+            await deletePromise;
+        } finally {
+            sessionsService.deleteProviderProjectStorage = originalDeleteProviderProjectStorage;
+        }
+
+        assert.equal(isProjectForceDeleting(projectPath), false);
+        assert.equal(projectsDb.getProjectById(projectId), null);
+        assert.equal(botsService.getBotById(targetBot.botId), null);
+        assert.equal(botsService.getBotById(preClaimedBot.botId), null);
+        assert.equal(scheduledJobsDb.getById(userId, preClaimedJob.id), null);
+        assert.equal(scheduledJobsDb.getById(userId, dueBotRecurringJob.id), null);
+        assert.equal(scheduledJobsDb.getById(userId, dueBotOnceJob.id), null);
+        assert.equal(existsSync(targetBotDir), false);
+        assert.deepEqual(botsService.listPendingStorageCleanups(), []);
+        assert.equal(runs.length, 1, 'deleted project must have zero engine invocations throughout force-delete');
+
+        botsRuntime.shutdown();
+    });
+});
+
+test('project force-delete failure during disk cleanup releases barrier, preserves Bot ledger, and restores recurring & one-off scheduled jobs', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectId, projectPath, userId, botsDir }) => {
+        const memory = createBotMemoryManager({ baseDir: botsDir });
+        const botsRuntime = wireBotsRuntime(botsDir, { memoryManager: memory });
+
+        const bot = botsService.createBot({
+            projectPath,
+            slug: 'recover-bot',
+            name: '强删失败恢复 Bot',
+        });
+        const oneOffBot = botsService.createBot({
+            projectPath,
+            slug: 'recover-once-bot',
+            name: '强删失败恢复一次性 Bot',
+        });
+        await memory.retain({
+            botId: bot.botId,
+            tier: 'semantic',
+            category: 'decision',
+            content: 'RECOVER_AFTER_FAILED_DELETE: 强删失败后账本与任务必须恢复',
+            importance: 5,
+        });
+
+        const now = new Date();
+        const dueAt = new Date(now.getTime() - 10_000);
+        const recurringJob = scheduledJobsDb.create({
+            userId,
+            name: 'Recoverable recurring job',
+            provider: 'zcode',
+            projectPath,
+            sessionId: null,
+            sessionMode: 'new',
+            rotateAfterDays: null,
+            prompt: '恢复后的周期任务',
+            options: {},
+            cronExpression: '* * * * *',
+            timezone: 'Asia/Shanghai',
+            runAt: null,
+            nextRunAt: dueAt,
+            botId: bot.botId,
+        });
+        const oneOffJob = scheduledJobsDb.create({
+            userId,
+            name: 'Recoverable one-off job',
+            provider: 'zcode',
+            projectPath,
+            sessionId: null,
+            sessionMode: 'new',
+            rotateAfterDays: null,
+            prompt: '恢复后的一次性任务',
+            options: {},
+            cronExpression: '0 9 1 1 *',
+            timezone: 'Asia/Shanghai',
+            runAt: dueAt,
+            nextRunAt: dueAt,
+            botId: oneOffBot.botId,
+        });
+
+        const cleanupEntered = createDeferred();
+        const releaseCleanup = createDeferred();
+        const originalDeleteProviderProjectStorage = sessionsService.deleteProviderProjectStorage;
+        sessionsService.deleteProviderProjectStorage = async (targetPath: string) => {
+            if (targetPath === projectPath) {
+                cleanupEntered.resolve();
+                await releaseCleanup.promise;
+                throw new Error('EIO: simulated provider storage cleanup failure');
+            }
+            await originalDeleteProviderProjectStorage.call(sessionsService, targetPath);
+        };
+
+        const runs: RecordedRun[] = [];
+        const fakeRuntime = createFakeRuntime(runs);
+
+        try {
+            const deletePromise = deleteOrArchiveProject(projectId, true);
+            await cleanupEntered.promise;
+
+            assert.equal(isProjectForceDeleting(projectPath), true);
+
+            // While force-delete is in flight, due jobs are skipped WITHOUT advancing next_run_at
+            // or consuming one-off enabled=1.
+            const midDeleteClaimed = await dispatchDueScheduledJobs(fakeRuntime, now);
+            assert.equal(midDeleteClaimed, 0);
+            assert.equal(runs.length, 0);
+            assert.equal(scheduledJobsDb.getById(userId, recurringJob.id)?.next_run_at, dueAt.toISOString());
+            assert.equal(scheduledJobsDb.getById(userId, oneOffJob.id)?.enabled, 1);
+
+            releaseCleanup.resolve();
+            await assert.rejects(
+                () => deletePromise,
+                /EIO: simulated provider storage cleanup failure/,
+            );
+        } finally {
+            sessionsService.deleteProviderProjectStorage = originalDeleteProviderProjectStorage;
+        }
+
+        // After failure: barrier is cleared, project/Bot/jobs/ledger are intact, and scheduling resumes cleanly.
+        assert.equal(isProjectForceDeleting(projectPath), false);
+        assert.ok(projectsDb.getProjectById(projectId));
+        assert.ok(botsService.getBotById(bot.botId));
+        assert.equal(existsSync(path.join(botsDir, bot.botId, 'ledger.jsonl')), true);
+        assert.deepEqual(botsService.listPendingStorageCleanups(), []);
+
+        const recalled = await memory.recall({
+            botId: bot.botId,
+            query: 'RECOVER_AFTER_FAILED_DELETE',
+        });
+        assert.equal(recalled.length, 1);
+        assert.match(recalled[0]?.content ?? '', /RECOVER_AFTER_FAILED_DELETE/);
+
+        const recoveredClaimed = await dispatchDueScheduledJobs(fakeRuntime, now);
+        assert.equal(recoveredClaimed, 2);
+        assert.equal(runs.length, 2);
+        assert.equal(scheduledJobsService.listRuns(userId, recurringJob.id)[0]?.status, 'succeeded');
+        assert.equal(scheduledJobsService.listRuns(userId, oneOffJob.id)[0]?.status, 'succeeded');
 
         botsRuntime.shutdown();
     });

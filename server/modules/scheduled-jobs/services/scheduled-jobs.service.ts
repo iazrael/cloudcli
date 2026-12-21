@@ -11,6 +11,7 @@ import type {
   ScheduledJobStatus,
   ScheduledJobUpdate,
 } from '@/modules/database/index.js';
+import { isProjectForceDeleting } from '@/modules/projects/index.js';
 import { providerRuntimeService } from '@/modules/providers/index.js';
 import { broadcastScheduledJobsChanged } from '@/modules/websocket/index.js';
 import type { LLMProvider } from '@/shared/types.js';
@@ -378,6 +379,13 @@ export const scheduledJobsService = {
       projectPath = readRequiredText(input.projectPath, 'projectPath', 2000);
     }
 
+    if (isProjectForceDeleting(projectPath)) {
+      throw new AppError('This project is currently being permanently deleted.', {
+        code: 'PROJECT_FORCE_DELETING',
+        statusCode: 409,
+      });
+    }
+
     const created = toScheduledJob(scheduledJobsDb.create({
       userId: input.userId,
       name,
@@ -604,6 +612,12 @@ export const scheduledJobsService = {
         statusCode: 404,
       });
     }
+    if (isProjectForceDeleting(job.project_path)) {
+      throw new AppError('This project is currently being permanently deleted.', {
+        code: 'PROJECT_FORCE_DELETING',
+        statusCode: 409,
+      });
+    }
     const run = scheduledJobsDb.insertRun({
       jobId: id,
       sessionId: job.session_mode === 'reuse' ? job.session_id : null,
@@ -618,6 +632,7 @@ export const scheduledJobsService = {
     return scheduledJobsDb.claimDue(now, {
       graceMs: SCHEDULED_JOB_MISSED_GRACE_MS,
       nextRunAtFor: (job) => computeScheduledJobNextRun(job.cron_expression, job.timezone, now),
+      shouldSkipJob: (job) => isProjectForceDeleting(job.project_path),
     });
   },
 };

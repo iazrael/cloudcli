@@ -269,6 +269,12 @@ export const scheduledJobsDb = {
     options: {
       graceMs: number;
       nextRunAtFor: (job: ScheduledJobRow) => Date;
+      /**
+       * Optional predicate to defer claiming a job without advancing `next_run_at`,
+       * disabling one-off `run_at` jobs, or inserting a run row (e.g. while the
+       * owning project is undergoing force-delete).
+       */
+      shouldSkipJob?: (job: ScheduledJobRow) => boolean;
     },
   ): ClaimedScheduledJob[] {
     const db = getConnection();
@@ -286,6 +292,9 @@ export const scheduledJobsDb = {
       const claimed: ClaimedScheduledJob[] = [];
 
       for (const job of due) {
+        if (options.shouldSkipJob?.(job)) {
+          continue;
+        }
         const missed = now.getTime() - new Date(job.next_run_at).getTime() > options.graceMs;
         // A one-off has no next occurrence: claiming it consumes the only one,
         // so the job is disabled here whatever the run's outcome, and it can

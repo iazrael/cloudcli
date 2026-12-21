@@ -1,4 +1,5 @@
 import { botsDb } from '@/modules/database/index.js';
+import { isProjectForceDeleting } from '@/modules/projects/index.js';
 import type { ProjectDeleteLifecycleHook } from '@/modules/projects/index.js';
 import { providerCapabilitiesService } from '@/modules/providers/index.js';
 import { broadcastScheduledJobsChanged } from '@/modules/websocket/index.js';
@@ -287,6 +288,12 @@ function isUniqueConstraintError(error: unknown): boolean {
 export const botsService = {
   createBot(input: CreateBotInput): BotRecord {
     const projectPath = normalizeProjectPath(input.projectPath);
+    if (isProjectForceDeleting(projectPath)) {
+      throw new AppError('Cannot create a Bot while its project is being permanently deleted.', {
+        code: 'PROJECT_FORCE_DELETING',
+        statusCode: 409,
+      });
+    }
     const name = input.name.trim();
     if (!name) {
       throw new AppError('Bot name is required.', {

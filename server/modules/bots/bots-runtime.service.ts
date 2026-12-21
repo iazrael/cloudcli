@@ -20,6 +20,7 @@ import {
     sessionsDb,
 } from '@/modules/database/index.js';
 import type { ScheduledJobRow } from '@/modules/database/index.js';
+import { isProjectForceDeleting } from '@/modules/projects/index.js';
 import {
     providerCapabilitiesService,
     sessionsService,
@@ -117,6 +118,9 @@ function verifyBotActiveForRun(botId: string): { allowed: true; bot: BotRecord }
     const project = projectsDb.getProjectPath(bot.projectPath);
     if (!project || project.isArchived) {
         return { allowed: false, reason: `Project for Bot "${bot.name}" is archived or missing.` };
+    }
+    if (isProjectForceDeleting(bot.projectPath)) {
+        return { allowed: false, reason: `Project for Bot "${bot.name}" is being permanently deleted.` };
     }
     return { allowed: true, bot };
 }

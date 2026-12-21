@@ -7,6 +7,7 @@ import type { WebSocket } from 'ws';
 import { isValidReplaySeq, isValidStreamEpoch } from '../../../../shared/protocol/frameNarrowing.js';
 
 import { sessionsDb } from '@/modules/database/index.js';
+import { isProjectForceDeleting } from '@/modules/projects/index.js';
 import {
   MAX_CONCURRENT_SIDE_QUESTIONS_PER_SESSION,
   providerCapabilitiesService,
@@ -696,6 +697,14 @@ async function dispatchRun(
 }> {
   const provider = session.provider as LLMProvider;
 
+  if (session.project_path && isProjectForceDeleting(session.project_path)) {
+    const message = 'The project is being permanently deleted.';
+    if (ws) {
+      sendProtocolError(ws, 'PROJECT_FORCE_DELETING', message, sessionId);
+    }
+    return { started: false, error: message };
+  }
+
   const clientOptions = readClientRuntimeOptions(data.options);
   const rawCommand = typeof data.content === 'string' ? data.content : '';
   const initialPermissionMode = typeof clientOptions.permissionMode === 'string' && clientOptions.permissionMode.trim()
@@ -946,6 +955,11 @@ async function dispatchRun(
         const reason = launchCheck.reason ?? 'The run was revoked before engine launch.';
         return { started: false, error: reason };
       }
+    }
+
+    if (session.project_path && isProjectForceDeleting(session.project_path)) {
+      launchRevoked = true;
+      return { started: false, error: 'The project is being permanently deleted.' };
     }
 
     runtimeOutcome = await dependencies.runtime.run(provider, command, runtimeOptions, run.writer);

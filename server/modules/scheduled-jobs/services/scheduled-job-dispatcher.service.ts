@@ -1,5 +1,6 @@
 import { botsDb, projectsDb, scheduledJobsDb, sessionsDb } from '@/modules/database/index.js';
 import type { ScheduledJobRow } from '@/modules/database/index.js';
+import { isProjectForceDeleting } from '@/modules/projects/index.js';
 import { providerModelsService, sessionsService } from '@/modules/providers/index.js';
 import { readOptionalString } from '@/shared/utils.js';
 import type { LLMProvider } from '@/shared/types.js';
@@ -120,6 +121,9 @@ function verifyBotAuthorizedForJob(
   if (!project || project.isArchived) {
     return { allowed: false, reason: 'Project for target Bot is archived or missing.' };
   }
+  if (isProjectForceDeleting(bot.project_path)) {
+    return { allowed: false, reason: 'Project for target Bot is being permanently deleted.' };
+  }
   return { allowed: true };
 }
 
@@ -149,6 +153,14 @@ function verifyScheduledRunAuthorized(
       allowed: false,
       alreadySettled: true,
       reason: runRow.error ?? 'Scheduled job run was cancelled before execution started.',
+    };
+  }
+
+  if (isProjectForceDeleting(latestJob.project_path)) {
+    return {
+      allowed: false,
+      alreadySettled: false,
+      reason: 'Project is being permanently deleted.',
     };
   }
 
@@ -214,6 +226,9 @@ function createBoundBotSessionFailClosed(
   const project = projectsDb.getProjectPath(bot.project_path);
   if (!project || project.isArchived) {
     throw new Error('Project for target Bot is archived or missing.');
+  }
+  if (isProjectForceDeleting(bot.project_path)) {
+    throw new Error('Project for target Bot is being permanently deleted.');
   }
 
   const previousSession = previousSessionId ? sessionsDb.getSessionById(previousSessionId) : null;
@@ -641,7 +656,12 @@ export async function executeScheduledJobRun(
         // (after async wakeup memory loading and any other pre-run awaits complete).
         onBeforeEngineLaunch: () => scheduledJobsDb.consumeLaunchPermit(
           runId,
-          (latestJob) => verifyBotAuthorizedForJob(latestJob),
+          (latestJob) => {
+            if (isProjectForceDeleting(latestJob.project_path)) {
+              return { allowed: false, reason: 'Project is being permanently deleted.' };
+            }
+            return verifyBotAuthorizedForJob(latestJob);
+          },
         ),
       },
       { runtime },

@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import { getConnection, projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { sessionsService } from '@/modules/providers/index.js';
-import { AppError } from '@/shared/utils.js';
+import { AppError, normalizeProjectPath } from '@/shared/utils.js';
 
 /**
  * Callbacks returned by `onProjectForceDeleting`:
@@ -40,6 +40,52 @@ export type ProjectDeleteLifecycleHook = {
 };
 
 let projectDeleteLifecycleHook: ProjectDeleteLifecycleHook | null = null;
+
+/**
+ * Reference-counted set of normalized `project_path` keys currently executing a
+ * force-delete (`force = true`). Checked synchronously by callers across modules
+ * to close the async window between issuing aborts, cleaning disk storage, and
+ * committing the SQLite project deletion.
+ */
+const forceDeletingProjectCounts = new Map<string, number>();
+
+/**
+ * Returns true while `deleteOrArchiveProject(projectId, true)` is actively in
+ * flight for `projectPath`.
+ *
+ * Consumed by `bots`, `scheduled-jobs`, and `websocket` modules to prevent new
+ * scheduled job claims/launches, Bot creation, and chat turns from starting
+ * during async disk cleanup.
+ */
+export function isProjectForceDeleting(projectPath: string): boolean {
+  const trimmed = projectPath.trim();
+  if (!trimmed) {
+    return false;
+  }
+  const normalized = normalizeProjectPath(trimmed);
+  return (forceDeletingProjectCounts.get(normalized) ?? 0) > 0;
+}
+
+function enterProjectForceDeleteGuard(projectPath: string): () => void {
+  const normalized = normalizeProjectPath(projectPath);
+  forceDeletingProjectCounts.set(
+    normalized,
+    (forceDeletingProjectCounts.get(normalized) ?? 0) + 1,
+  );
+  let released = false;
+  return () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    const remaining = (forceDeletingProjectCounts.get(normalized) ?? 0) - 1;
+    if (remaining <= 0) {
+      forceDeletingProjectCounts.delete(normalized);
+    } else {
+      forceDeletingProjectCounts.set(normalized, remaining);
+    }
+  };
+}
 
 /**
  * Registers (or clears with `null`) the project archive/force-delete lifecycle hook.
@@ -128,25 +174,34 @@ export async function deleteOrArchiveProject(projectId: string, force: boolean):
     return;
   }
 
-  const forceDeleteHookResult = await projectDeleteLifecycleHook?.onProjectForceDeleting?.(row.project_path);
-  const inTransaction = typeof forceDeleteHookResult === 'object' && forceDeleteHookResult !== null
-    ? forceDeleteHookResult.inTransaction
-    : undefined;
-  const afterCommit = typeof forceDeleteHookResult === 'function'
-    ? forceDeleteHookResult
-    : forceDeleteHookResult?.afterCommit;
+  // Synchronously erect the project force-delete launch barrier BEFORE awaiting
+  // aborts or disk cleanup so no new scheduled job, Bot, or turn can start
+  // during the async cleanup window. Always released in `finally` so a failed
+  // force-delete restores normal scheduling without mutating DB state.
+  const releaseForceDeleteGuard = enterProjectForceDeleteGuard(row.project_path);
+  try {
+    const forceDeleteHookResult = await projectDeleteLifecycleHook?.onProjectForceDeleting?.(row.project_path);
+    const inTransaction = typeof forceDeleteHookResult === 'object' && forceDeleteHookResult !== null
+      ? forceDeleteHookResult.inTransaction
+      : undefined;
+    const afterCommit = typeof forceDeleteHookResult === 'function'
+      ? forceDeleteHookResult
+      : forceDeleteHookResult?.afterCommit;
 
-  await deleteSessionJsonlFilesForProjectPath(row.project_path);
-  await sessionsService.deleteProviderProjectStorage(row.project_path);
+    await deleteSessionJsonlFilesForProjectPath(row.project_path);
+    await sessionsService.deleteProviderProjectStorage(row.project_path);
 
-  getConnection().transaction(() => {
-    inTransaction?.();
-    sessionsDb.deleteSessionsByProjectPath(row.project_path);
-    projectsDb.deleteProjectById(projectId);
-  })();
+    getConnection().transaction(() => {
+      inTransaction?.();
+      sessionsDb.deleteSessionsByProjectPath(row.project_path);
+      projectsDb.deleteProjectById(projectId);
+    })();
 
-  if (typeof afterCommit === 'function') {
-    await afterCommit();
+    if (typeof afterCommit === 'function') {
+      await afterCommit();
+    }
+  } finally {
+    releaseForceDeleteGuard();
   }
 }
 

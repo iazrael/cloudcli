@@ -204,9 +204,10 @@ CREATE INDEX IF NOT EXISTS idx_scheduled_jobs_bot ON scheduled_jobs(bot_id) WHER
    - 仅将 `projects.isArchived` 置为 `1`，**完整保留** `bots` 控制记录与 `~/.cloudcli/bots/<botId>/` 账本原件；
    - 组合根钩子自动对该项目下全部 `active` Bot 停用关联 `scheduled_jobs`（`enabled = 0`），并按停用策略吊销在跑 MCP 令牌、请求中止在跑回合；恢复项目后由用户按需重开定时任务。
 3. **项目强制删除（`DELETE /api/projects/:projectId?force=true`）**：
-   - 与现有 `project-delete.service.ts` 强删“彻底销毁项目会话记录与磁盘文件”的语义保持一致：删除 `projects` 行**之前**，组合根钩子先在同一 SQLite 事务内把该项目下全部 `bot_id` 持久化写入 `bot_storage_cleanup_queue` 清单并删除关联 `scheduled_jobs`，同时中止在跑回合、吊销 MCP 令牌；
-   - 删除 `projects` 行经 `ON DELETE CASCADE` 移除 `bots` 控制记录后，逐项幂等清理 `~/.cloudcli/bots/<botId>/` 目录（成功则从队列移除，I/O 失败则记录 `last_error` 并保留待续清）；
-   - 提供幂等续清入口 `botsService.drainPendingStorageCleanups()`（服务启动与补偿重试均可调用），即使首次强删遇到磁盘 I/O 失败也不会留下无法找回的孤儿账本；前端强删确认框明确提示将一并清除该项目下的 Bot 及记忆账本。
+   - 与现有 `project-delete.service.ts` 强删“彻底销毁项目会话记录与磁盘文件”的语义保持一致：强删入口**最先同步置位项目级发射围栏**（`isProjectForceDeleting(projectPath)`，引用计数 + `try/finally` 自动释放），在发出中止请求与等待异步磁盘清理的整个窗口内立即封锁该项目的新定时任务认领（`claimDue` 跳过且不推进 `next_run_at` / 不消耗一次性 `runAt`）、手动触发（`requestManualRun` 报 409）、待发车校验（`verifyScheduledRunAuthorized` / `consumeLaunchPermit` / `verifyBotActiveForRun` / `dispatchRun`）及新建 Bot；
+   - 若磁盘清理或数据库事务任一步失败，事务整体回滚且 `finally` 释放围栏，项目、Bot、定时任务与账本无损恢复可继续运行；
+   - 仅当所有磁盘前置清理完成后，在**同一 SQLite 事务**内将该项目下全部 `bot_id` 持久化写入 `bot_storage_cleanup_queue`、删除关联 `scheduled_jobs` 并删除会话与 `projects` 行（级联移除 `bots`），事务提交后再经 `afterCommit` 逐项幂等清理 `~/.cloudcli/bots/<botId>/` 目录（成功则从队列移除，I/O 失败则记录 `last_error` 并保留待续清）；
+   - 提供幂等续清入口 `botsService.drainPendingStorageCleanups()`（服务启动与补偿重试均可调用，且跳过仍有存活 `bots` 身份行的记录以防误删），即使首次强删遇到磁盘 I/O 失败也不会留下无法找回的孤儿账本；前端强删确认框明确提示将一并清除该项目下的 Bot 及记忆账本。
 
 ### 5.4 核心类型与 `BotMemoryAdapter` 可插拔契约
 
