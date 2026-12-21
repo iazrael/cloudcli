@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { appendFile, mkdtemp, open, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -9,6 +9,7 @@ import {
   createSqliteFtsMemoryAdapter,
 } from '@/modules/bots/index.js';
 import type { BotMemoryAdapter } from '@/shared/types.js';
+import { AppError } from '@/shared/utils.js';
 
 async function withTempBotsDir(runTest: (botsDir: string) => void | Promise<void>): Promise<void> {
   const botsDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-memory-'));
@@ -265,7 +266,7 @@ test('ledger append success followed by index failure deduplicates cleanly on re
         /Simulated SQLite index write failure/,
       );
 
-      // Retry with the same opId catches up the committed ledger and deduplicates without re-appending.
+      // Retry with the same opId catches up the committed ledger and returns the original real recordId.
       const retryResult = await manager.retain({
         botId,
         opId: 'op-idempotent-1',
@@ -277,11 +278,163 @@ test('ledger append success followed by index failure deduplicates cleanly on re
 
       const rawLines = (await readFile(ledgerPath, 'utf8')).trim().split('\n');
       assert.equal(rawLines.length, 1);
+      const persisted = JSON.parse(rawLines[0]!) as { recordId: string };
+      assert.equal(retryResult.record.recordId, persisted.recordId);
 
-      const hits = await manager.recall({ botId, query: 'TypeScript' });
-      assert.equal(hits.length, 1);
+      // Reusing the same opId with a different payload must fail with 409 conflict.
+      await assert.rejects(
+        () => manager.retain({
+          botId,
+          opId: 'op-idempotent-1',
+          tier: 'semantic',
+          category: 'preference',
+          content: '篡改后的新内容',
+        }),
+        (error: unknown) => error instanceof AppError && error.code === 'BOT_MEMORY_OP_CONFLICT' && error.statusCode === 409,
+      );
+
+      // Reusing the same opId for a different op (invalidate) must also fail with 409 conflict.
+      await assert.rejects(
+        () => manager.invalidate({
+          botId,
+          opId: 'op-idempotent-1',
+          targetRecordId: retryResult.record.recordId,
+        }),
+        (error: unknown) => error instanceof AppError && error.code === 'BOT_MEMORY_OP_CONFLICT' && error.statusCode === 409,
+      );
+
+      const hitsBeforeInvalidate = await manager.recall({ botId, query: 'TypeScript' });
+      assert.equal(hitsBeforeInvalidate.length, 1);
+      assert.equal(hitsBeforeInvalidate[0]?.recordId, retryResult.record.recordId);
+
+      // Invalidating using the recordId returned by the idempotent retry must actually hide the memory.
+      await manager.invalidate({
+        botId,
+        opId: 'op-invalidate-1',
+        targetRecordId: retryResult.record.recordId,
+      });
+      const retryInvalidate = await manager.invalidate({
+        botId,
+        opId: 'op-invalidate-1',
+        targetRecordId: retryResult.record.recordId,
+      });
+      assert.equal(retryInvalidate.deduplicated, true);
+      assert.equal(retryInvalidate.targetRecordId, retryResult.record.recordId);
+
+      const hitsAfterInvalidate = await manager.recall({ botId, query: 'TypeScript' });
+      assert.deepEqual(hitsAfterInvalidate, []);
     } finally {
       manager.close();
+    }
+  });
+});
+
+test('short write / zero-progress ledger append fails explicitly without silently losing commits, while multi-chunk writes succeed', async () => {
+  await withTempBotsDir(async (botsDir) => {
+    const botId = 'bot-short-write';
+    const ledgerPath = path.join(botsDir, botId, 'ledger.jsonl');
+
+    // 1) Fault-inject a short write: first write call lands half the buffer, second returns 0 bytesWritten.
+    const shortWriteManager = createBotMemoryManager({
+      baseDir: botsDir,
+      openAppendFile: async (filePath) => {
+        const real = await open(filePath, 'a+');
+        let calls = 0;
+        return {
+          stat: () => real.stat(),
+          async write(buffer, offset = 0, length = buffer.length, position = null) {
+            calls += 1;
+            if (calls === 1) {
+              const half = Math.max(1, Math.floor(length / 2));
+              return real.write(buffer, offset, half, position);
+            }
+            return { bytesWritten: 0 };
+          },
+          truncate: (len) => real.truncate(len),
+          sync: () => real.sync(),
+          close: () => real.close(),
+        };
+      },
+    });
+
+    try {
+      await assert.rejects(
+        () => shortWriteManager.retain({
+          botId,
+          opId: 'op-short-1',
+          tier: 'episodic',
+          category: 'observation',
+          content: '短写测试内容不应该静默成功',
+        }),
+        (error: unknown) => error instanceof AppError && error.code === 'BOT_LEDGER_SHORT_WRITE',
+      );
+
+      // Ledger was truncated back cleanly and nothing was falsely committed.
+      assert.equal(await readFile(ledgerPath, 'utf8'), '');
+      assert.deepEqual(await shortWriteManager.recall({ botId, query: '短写' }), []);
+    } finally {
+      shortWriteManager.close();
+    }
+
+    // 2) Multi-chunk partial writes that make steady progress must loop until complete and commit cleanly.
+    const chunkedManager = createBotMemoryManager({
+      baseDir: botsDir,
+      openAppendFile: async (filePath) => {
+        const real = await open(filePath, 'a+');
+        return {
+          stat: () => real.stat(),
+          write(buffer, offset = 0, length = buffer.length, position = null) {
+            const chunk = Math.min(length, 16);
+            return real.write(buffer, offset, chunk, position);
+          },
+          truncate: (len) => real.truncate(len),
+          sync: () => real.sync(),
+          close: () => real.close(),
+        };
+      },
+    });
+
+    try {
+      const committed = await chunkedManager.retain({
+        botId,
+        opId: 'op-chunked-1',
+        tier: 'semantic',
+        category: 'decision',
+        content: '分片写满后必须完整落盘并可被召回',
+      });
+      assert.equal(committed.deduplicated, false);
+      const hits = await chunkedManager.recall({ botId, query: '分片写满' });
+      assert.equal(hits.length, 1);
+      assert.equal(hits[0]?.recordId, committed.record.recordId);
+    } finally {
+      chunkedManager.close();
+    }
+
+    // 3) If an adapter fails to apply the op without throwing, retain rejects as unverified.
+    const baseAdapter = createSqliteFtsMemoryAdapter({ baseDir: botsDir });
+    const silentDropAdapter: BotMemoryAdapter = {
+      ...baseAdapter,
+      async applyCommittedBatch(_id, _records, _nextOffset) {
+        return { appliedCount: 0, skippedDuplicateCount: 0 };
+      },
+    };
+    const unverifiedManager = createBotMemoryManager({
+      baseDir: botsDir,
+      adapter: silentDropAdapter,
+    });
+    try {
+      await assert.rejects(
+        () => unverifiedManager.retain({
+          botId,
+          opId: 'op-unverified-1',
+          tier: 'episodic',
+          category: 'observation',
+          content: '索引静默丢弃时不得返回成功',
+        }),
+        (error: unknown) => error instanceof AppError && error.code === 'BOT_MEMORY_COMMIT_UNVERIFIED',
+      );
+    } finally {
+      unverifiedManager.close();
     }
   });
 });

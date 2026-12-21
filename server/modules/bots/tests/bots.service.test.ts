@@ -313,11 +313,86 @@ test('project soft-archive preserves bots & ledger while disabling jobs; force-d
     assert.equal(botsService.getBotById(bot.botId), null);
     assert.equal(scheduledJobsDb.getById(userId, job.id), null);
     assert.equal(existsSync(botDir), false);
+    assert.deepEqual(botsService.listPendingStorageCleanups(), []);
     assert.deepEqual(deactivatedEvents, [
       { botId: bot.botId, reason: 'project_archived' },
       { botId: bot.botId, reason: 'project_force_deleted' },
     ]);
 
     memory.close();
+  });
+});
+
+test('project force-delete persists cleanup manifest on disk I/O failure and resumes idempotently via drainPendingStorageCleanups', async () => {
+  await withIsolatedBotEnv(async ({ projectId, projectPath, botsDir }) => {
+    const healthyMemory = createBotMemoryManager({ baseDir: botsDir });
+    const botA = botsService.createBot({
+      projectPath,
+      slug: 'bot-a',
+      name: 'Bot A',
+    });
+    const botB = botsService.createBot({
+      projectPath,
+      slug: 'bot-b',
+      name: 'Bot B',
+    });
+
+    await healthyMemory.retain({
+      botId: botA.botId,
+      tier: 'semantic',
+      category: 'decision',
+      content: 'Bot A ledger payload',
+    });
+    await healthyMemory.retain({
+      botId: botB.botId,
+      tier: 'semantic',
+      category: 'decision',
+      content: 'Bot B ledger payload',
+    });
+
+    const botADir = path.join(botsDir, botA.botId);
+    const botBDir = path.join(botsDir, botB.botId);
+    assert.equal(existsSync(path.join(botADir, 'ledger.jsonl')), true);
+    assert.equal(existsSync(path.join(botBDir, 'ledger.jsonl')), true);
+
+    // Inject a transient I/O error only for botA during force-delete; botB should still purge cleanly.
+    const flakyMemory = {
+      ...healthyMemory,
+      async purgeBotMemory(targetBotId: string): Promise<void> {
+        if (targetBotId === botA.botId) {
+          throw new Error('EACCES: simulated disk purge failure');
+        }
+        await healthyMemory.purgeBotMemory(targetBotId);
+      },
+    };
+    setProjectDeleteLifecycleHook(botsService.createProjectDeleteLifecycleHook(flakyMemory));
+
+    await assert.rejects(
+      () => deleteOrArchiveProject(projectId, true),
+      (error: unknown) => (error as { code?: string }).code === 'BOT_STORAGE_CLEANUP_PENDING',
+    );
+
+    // Project and Bot DB rows are gone, botB directory is purged, while botA remains queued with last_error.
+    assert.equal(projectsDb.getProjectById(projectId), null);
+    assert.equal(botsService.getBotById(botA.botId), null);
+    assert.equal(existsSync(botBDir), false);
+    assert.equal(existsSync(botADir), true);
+
+    const pendingBeforeRetry = botsService.listPendingStorageCleanups();
+    assert.equal(pendingBeforeRetry.length, 1);
+    assert.equal(pendingBeforeRetry[0]?.bot_id, botA.botId);
+    assert.match(pendingBeforeRetry[0]?.last_error ?? '', /simulated disk purge failure/);
+
+    // Subsequent drain (e.g., on retry or server restart) completes cleanup idempotently without needing the project row.
+    const drained = await botsService.drainPendingStorageCleanups(healthyMemory);
+    assert.deepEqual(drained, { cleanedBotIds: [botA.botId], failed: [] });
+    assert.equal(existsSync(botADir), false);
+    assert.deepEqual(botsService.listPendingStorageCleanups(), []);
+
+    // Running drain again is a safe no-op.
+    const secondDrain = await botsService.drainPendingStorageCleanups(healthyMemory);
+    assert.deepEqual(secondDrain, { cleanedBotIds: [], failed: [] });
+
+    healthyMemory.close();
   });
 });

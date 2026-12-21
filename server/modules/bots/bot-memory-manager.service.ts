@@ -16,6 +16,7 @@ import {
   readCommittedLedgerFromOffset,
   removeBotStorageDir,
 } from './bot-ledger.store.js';
+import type { LedgerAppendFileHandle } from './bot-ledger.store.js';
 import { assertSafeBotId } from './bot-storage-paths.js';
 import { createSqliteFtsMemoryAdapter } from './sqlite-fts-memory.adapter.js';
 
@@ -167,6 +168,48 @@ export type BotMemoryManager = {
   close(botId?: string): void;
 };
 
+function tagsEqual(left: string[], right: string[]): boolean {
+  if (left.length !== right.length) {
+    return false;
+  }
+  return left.every((tag, index) => tag === right[index]);
+}
+
+function retainPayloadMatchesExisting(
+  existing: BotMemoryLedgerRecord,
+  candidate: {
+    botId: string;
+    tier: BotMemoryTier;
+    category: BotMemoryCategory;
+    content: string;
+    importance: 1 | 2 | 3 | 4 | 5;
+    tags: string[];
+    sourceSessionId?: string;
+    whenCondition?: string;
+    evidenceNote?: string;
+    supersedesRecordId?: string;
+    explicitRecordId?: string;
+  },
+): boolean {
+  if (existing.op !== 'upsert' || existing.botId !== candidate.botId) {
+    return false;
+  }
+  if (candidate.explicitRecordId && existing.recordId !== candidate.explicitRecordId) {
+    return false;
+  }
+  return (
+    existing.tier === candidate.tier
+    && existing.category === candidate.category
+    && existing.content === candidate.content
+    && existing.importance === candidate.importance
+    && tagsEqual(existing.tags, candidate.tags)
+    && (existing.sourceSessionId ?? undefined) === candidate.sourceSessionId
+    && (existing.whenCondition ?? undefined) === candidate.whenCondition
+    && (existing.evidenceNote ?? undefined) === candidate.evidenceNote
+    && (existing.supersedesRecordId ?? undefined) === candidate.supersedesRecordId
+  );
+}
+
 /**
  * Creates the Bot memory manager coordinating `ledger.jsonl` and a pluggable `BotMemoryAdapter`.
  *
@@ -177,6 +220,7 @@ export type BotMemoryManager = {
 export function createBotMemoryManager(options: {
   baseDir?: string;
   adapter?: BotMemoryAdapter;
+  openAppendFile?: (filePath: string) => Promise<LedgerAppendFileHandle>;
 } = {}): BotMemoryManager {
   const adapter = options.adapter ?? createSqliteFtsMemoryAdapter({ baseDir: options.baseDir });
   const queues = new Map<string, Promise<void>>();
@@ -291,8 +335,46 @@ export function createBotMemoryManager(options: {
         }
 
         const opId = input.opId?.trim() || randomUUID();
-        const recordId = input.recordId?.trim() || randomUUID();
+        const explicitRecordId = input.recordId?.trim() || undefined;
         const supersedesRecordId = input.supersedesRecordId?.trim() || undefined;
+        const importance = normalizeImportance(input.importance);
+        const tags = normalizeTags(input.tags);
+        const sourceSessionId = input.sourceSessionId?.trim() || undefined;
+        const whenCondition = normalizeOptionalNote(input.whenCondition);
+        const evidenceNote = normalizeOptionalNote(input.evidenceNote);
+
+        // Catch up any previously appended-but-unindexed ledger events first so
+        // idempotent retries return the original committed record (including its real recordId)
+        // and reject mismatched payloads for the same opId with 409 conflict.
+        await syncFromCursorUnlocked(botId);
+        const existingOp = await adapter.getAppliedOp(botId, opId);
+        if (existingOp) {
+          const matches = retainPayloadMatchesExisting(existingOp, {
+            botId,
+            tier: input.tier,
+            category: input.category,
+            content,
+            importance,
+            tags,
+            sourceSessionId,
+            whenCondition,
+            evidenceNote,
+            supersedesRecordId,
+            explicitRecordId,
+          });
+          if (!matches) {
+            throw new AppError(
+              `Conflicting payload for already-committed memory opId "${opId}".`,
+              {
+                code: 'BOT_MEMORY_OP_CONFLICT',
+                statusCode: 409,
+              },
+            );
+          }
+          return { record: existingOp, deduplicated: true };
+        }
+
+        const recordId = explicitRecordId || randomUUID();
         if (supersedesRecordId && supersedesRecordId === recordId) {
           throw new AppError('supersedesRecordId cannot equal recordId.', {
             code: 'INVALID_BOT_MEMORY_INPUT',
@@ -308,29 +390,32 @@ export function createBotMemoryManager(options: {
           tier: input.tier,
           category: input.category,
           content,
-          importance: normalizeImportance(input.importance),
-          tags: normalizeTags(input.tags),
-          ...(input.sourceSessionId?.trim() ? { sourceSessionId: input.sourceSessionId.trim() } : {}),
-          ...(normalizeOptionalNote(input.whenCondition)
-            ? { whenCondition: normalizeOptionalNote(input.whenCondition) }
-            : {}),
-          ...(normalizeOptionalNote(input.evidenceNote)
-            ? { evidenceNote: normalizeOptionalNote(input.evidenceNote) }
-            : {}),
+          importance,
+          tags,
+          ...(sourceSessionId ? { sourceSessionId } : {}),
+          ...(whenCondition ? { whenCondition } : {}),
+          ...(evidenceNote ? { evidenceNote } : {}),
           ...(supersedesRecordId ? { supersedesRecordId } : {}),
           recordedAtMs: input.nowMs ?? Date.now(),
         };
 
-        // Catch up any previously appended-but-unindexed ledger events first so
-        // idempotent retries with the same opId are recognized without re-appending.
+        await appendLedgerRecord(botId, record, {
+          baseDir: options.baseDir,
+          openAppendFile: options.openAppendFile,
+        });
         await syncFromCursorUnlocked(botId);
-        if (await adapter.hasAppliedOp(botId, opId)) {
-          return { record, deduplicated: true };
-        }
 
-        await appendLedgerRecord(botId, record, { baseDir: options.baseDir });
-        await syncFromCursorUnlocked(botId);
-        return { record, deduplicated: false };
+        const committed = await adapter.getAppliedOp(botId, opId);
+        if (!committed) {
+          throw new AppError(
+            `Memory retain opId "${opId}" could not be verified in the index after append.`,
+            {
+              code: 'BOT_MEMORY_COMMIT_UNVERIFIED',
+              statusCode: 500,
+            },
+          );
+        }
+        return { record: committed, deduplicated: false };
       });
     },
 
@@ -346,10 +431,27 @@ export function createBotMemoryManager(options: {
         }
 
         const opId = input.opId?.trim() || randomUUID();
+        const sourceSessionId = input.sourceSessionId?.trim() || undefined;
 
         await syncFromCursorUnlocked(botId);
-        if (await adapter.hasAppliedOp(botId, opId)) {
-          return { opId, targetRecordId, deduplicated: true };
+        const existingOp = await adapter.getAppliedOp(botId, opId);
+        if (existingOp) {
+          const existingTarget = existingOp.targetRecordId ?? existingOp.recordId;
+          if (
+            existingOp.op !== 'invalidate'
+            || existingOp.botId !== botId
+            || existingTarget !== targetRecordId
+            || (existingOp.sourceSessionId ?? undefined) !== sourceSessionId
+          ) {
+            throw new AppError(
+              `Conflicting payload for already-committed memory opId "${opId}".`,
+              {
+                code: 'BOT_MEMORY_OP_CONFLICT',
+                statusCode: 409,
+              },
+            );
+          }
+          return { opId: existingOp.opId, targetRecordId: existingTarget, deduplicated: true };
         }
 
         const record: BotMemoryLedgerRecord = {
@@ -362,13 +464,27 @@ export function createBotMemoryManager(options: {
           content: '',
           importance: 1,
           tags: [],
-          ...(input.sourceSessionId?.trim() ? { sourceSessionId: input.sourceSessionId.trim() } : {}),
+          ...(sourceSessionId ? { sourceSessionId } : {}),
           targetRecordId,
           recordedAtMs: input.nowMs ?? Date.now(),
         };
 
-        await appendLedgerRecord(botId, record, { baseDir: options.baseDir });
+        await appendLedgerRecord(botId, record, {
+          baseDir: options.baseDir,
+          openAppendFile: options.openAppendFile,
+        });
         await syncFromCursorUnlocked(botId);
+
+        const committed = await adapter.getAppliedOp(botId, opId);
+        if (!committed) {
+          throw new AppError(
+            `Memory invalidate opId "${opId}" could not be verified in the index after append.`,
+            {
+              code: 'BOT_MEMORY_COMMIT_UNVERIFIED',
+              statusCode: 500,
+            },
+          );
+        }
         return { opId, targetRecordId, deduplicated: false };
       });
     },

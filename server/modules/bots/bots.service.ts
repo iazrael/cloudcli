@@ -7,6 +7,7 @@ import type {
   BotRecord,
   BotRow,
   BotStatus,
+  BotStorageCleanupRow,
   BotWorkingState,
 } from '@/shared/types.js';
 import { AppError, normalizeProjectPath } from '@/shared/utils.js';
@@ -513,11 +514,55 @@ export const botsService = {
   },
 
   /**
+   * Lists Bot disk directories still queued for cleanup (e.g. after an earlier force-delete I/O failure).
+   */
+  listPendingStorageCleanups(): BotStorageCleanupRow[] {
+    return botsDb.listPendingStorageCleanups();
+  },
+
+  /**
+   * Idempotently drains persisted Bot disk cleanup entries one by one.
+   *
+   * Each entry is removed from `bot_storage_cleanup_queue` only after `purgeBotMemory`
+   * succeeds; failures record `last_error` and leave the entry queued for the next retry
+   * or startup sweep.
+   */
+  async drainPendingStorageCleanups(
+    memoryManager: BotMemoryManager = botMemoryManager,
+    options: { botIds?: string[] } = {},
+  ): Promise<{ cleanedBotIds: string[]; failed: Array<{ botId: string; error: string }> }> {
+    const allowed = options.botIds ? new Set(options.botIds) : null;
+    const pending = botsDb
+      .listPendingStorageCleanups()
+      .filter((entry) => !allowed || allowed.has(entry.bot_id));
+
+    const cleanedBotIds: string[] = [];
+    const failed: Array<{ botId: string; error: string }> = [];
+
+    for (const entry of pending) {
+      try {
+        await memoryManager.purgeBotMemory(entry.bot_id);
+        botsDb.markStorageCleanupCompleted(entry.bot_id);
+        cleanedBotIds.push(entry.bot_id);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        botsDb.recordStorageCleanupFailure(entry.bot_id, message);
+        failed.push({ botId: entry.bot_id, error: message });
+      }
+    }
+
+    return { cleanedBotIds, failed };
+  },
+
+  /**
    * Builds the `ProjectDeleteLifecycleHook` registered at the server composition root:
    * - Soft archive (`force = false`): keeps Bot rows and disk ledgers, disables all bound
    *   scheduled jobs, and invokes deactivation hooks for in-flight turns/tokens.
-   * - Force delete (`force = true`): invokes deactivation hooks, deletes bound scheduled jobs,
-   *   and removes `~/.cloudcli/bots/<botId>/` once the cascading DB delete commits.
+   * - Force delete (`force = true`): persists all affected Bot ids into
+   *   `bot_storage_cleanup_queue` and deletes bound scheduled jobs BEFORE the project row
+   *   is removed, invokes deactivation hooks, and drains the cleanup queue after the DB
+   *   cascade commits. Any I/O failure leaves the failed Bot id(s) persisted so
+   *   `drainPendingStorageCleanups` can resume cleanly after failure or restart.
    */
   createProjectDeleteLifecycleHook(
     memoryManager: BotMemoryManager = botMemoryManager,
@@ -534,21 +579,34 @@ export const botsService = {
       },
 
       async onProjectForceDeleting(projectPath: string): Promise<() => Promise<void>> {
-        const { botIds, deletedJobCount } = botsDb.deleteScheduledJobsByProjectPath(projectPath);
+        const { botIds, deletedJobCount } = botsDb.prepareProjectForceDelete(projectPath);
         if (deletedJobCount > 0) {
           broadcastScheduledJobsChanged();
         }
         for (const botId of botIds) {
           await botDeactivationHook?.(botId, 'project_force_deleted');
         }
-        // Close index handles before DB delete and remove disk directories only
+        // Close index handles before DB delete and drain disk directories only
         // after `projectsDb.deleteProjectById` commits the cascade.
         for (const botId of botIds) {
           memoryManager.close(botId);
         }
         return async () => {
-          for (const botId of botIds) {
-            await memoryManager.purgeBotMemory(botId);
+          if (botIds.length === 0) {
+            return;
+          }
+          const result = await botsService.drainPendingStorageCleanups(memoryManager, { botIds });
+          if (result.failed.length > 0) {
+            const summary = result.failed
+              .map((item) => `${item.botId}: ${item.error}`)
+              .join('; ');
+            throw new AppError(
+              `Failed to purge Bot storage directories (queued for retry): ${summary}`,
+              {
+                code: 'BOT_STORAGE_CLEANUP_PENDING',
+                statusCode: 500,
+              },
+            );
           }
         };
       },

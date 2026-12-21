@@ -2561,6 +2561,18 @@ export type BotMemoryInspectRecord = {
 };
 
 /**
+ * Persisted cleanup queue row recording a Bot whose disk directory (`~/.cloudcli/bots/<botId>`)
+ * must be purged after project force-delete, enabling idempotent retries across I/O failures or restarts.
+ */
+export type BotStorageCleanupRow = {
+  bot_id: string;
+  project_path: string;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/**
  * Pluggable index and recall contract over a Bot's append-only `ledger.jsonl`.
  *
  * V1 ships the in-process `SqliteFtsMemoryAdapter`; future adapters (e.g. vector backends)
@@ -2569,7 +2581,8 @@ export type BotMemoryInspectRecord = {
 export type BotMemoryAdapter = {
   readonly driver: 'sqlite-fts';
   getAppliedOffset(botId: string): Promise<number>;
-  hasAppliedOp(botId: string, opId: string): Promise<boolean>;
+  /** Returns the first committed ledger event for `opId`, or `null` if not yet applied. */
+  getAppliedOp(botId: string, opId: string): Promise<BotMemoryLedgerRecord | null>;
   applyCommittedBatch(
     botId: string,
     records: BotMemoryLedgerRecord[],

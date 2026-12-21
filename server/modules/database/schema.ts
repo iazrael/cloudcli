@@ -590,6 +590,23 @@ CREATE TABLE IF NOT EXISTS bots (
 );
 `;
 
+/**
+ * Durable manifest of Bot disk directories pending physical cleanup after a project force-delete.
+ *
+ * Written before the project and cascading `bots` rows are removed so disk I/O failures or
+ * crashes never strand unrecoverable orphan ledgers; `botsService.drainPendingStorageCleanups()`
+ * retries every remaining entry idempotently.
+ */
+export const BOT_STORAGE_CLEANUP_QUEUE_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS bot_storage_cleanup_queue (
+    bot_id TEXT PRIMARY KEY NOT NULL,
+    project_path TEXT NOT NULL,
+    last_error TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+`;
+
 export const INIT_SCHEMA_SQL = `
 -- Initialize authentication database
 PRAGMA foreign_keys = ON;

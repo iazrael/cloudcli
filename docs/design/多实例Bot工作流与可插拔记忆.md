@@ -204,8 +204,9 @@ CREATE INDEX IF NOT EXISTS idx_scheduled_jobs_bot ON scheduled_jobs(bot_id) WHER
    - 仅将 `projects.isArchived` 置为 `1`，**完整保留** `bots` 控制记录与 `~/.cloudcli/bots/<botId>/` 账本原件；
    - 组合根钩子自动对该项目下全部 `active` Bot 停用关联 `scheduled_jobs`（`enabled = 0`），并按停用策略吊销在跑 MCP 令牌、请求中止在跑回合；恢复项目后由用户按需重开定时任务。
 3. **项目强制删除（`DELETE /api/projects/:projectId?force=true`）**：
-   - 与现有 `project-delete.service.ts` 强删“彻底销毁项目会话记录与磁盘文件”的语义保持一致：删除前先经组合根钩子中止该项目下所有 Bot 的在跑回合、吊销 MCP 令牌并删除关联 `scheduled_jobs`；
-   - 在删除 `projects` 行经 `ON DELETE CASCADE` 移除 `bots` 控制记录的同时，**同步物理删除对应 `~/.cloudcli/bots/<botId>/` 目录**（不留无法找回的孤儿账本），并在前端强删确认框中明确提示将一并清除该项目下的 Bot 及记忆账本。
+   - 与现有 `project-delete.service.ts` 强删“彻底销毁项目会话记录与磁盘文件”的语义保持一致：删除 `projects` 行**之前**，组合根钩子先在同一 SQLite 事务内把该项目下全部 `bot_id` 持久化写入 `bot_storage_cleanup_queue` 清单并删除关联 `scheduled_jobs`，同时中止在跑回合、吊销 MCP 令牌；
+   - 删除 `projects` 行经 `ON DELETE CASCADE` 移除 `bots` 控制记录后，逐项幂等清理 `~/.cloudcli/bots/<botId>/` 目录（成功则从队列移除，I/O 失败则记录 `last_error` 并保留待续清）；
+   - 提供幂等续清入口 `botsService.drainPendingStorageCleanups()`（服务启动与补偿重试均可调用），即使首次强删遇到磁盘 I/O 失败也不会留下无法找回的孤儿账本；前端强删确认框明确提示将一并清除该项目下的 Bot 及记忆账本。
 
 ### 5.4 核心类型与 `BotMemoryAdapter` 可插拔契约
 
@@ -308,12 +309,13 @@ export type BotMemoryAdapter = {
 #### 账本与索引故障一致性契约
 
 - **单 Bot 串行异步队列**：同一 `botId` 下的 `retain`、`invalidate`、游标追赶同步（`syncFromCursor`）与 `rebuildFromLedger` 全部经按 `botId` 分桶的串行异步队列执行，彻底消除重建与追加并发写穿。
-- **单事件原子替换 + `fsync`**：带 `supersedesRecordId` 的替换不拆写两条 JSONL 记录，而是作为单条 `op = 'upsert'`（携带 `opId` 与 `supersedesRecordId`）记录一次性追加并 `fsync` 落盘；人工失效则追加单条 `op = 'invalidate'`（携带 `opId` 与 `targetRecordId`）记录并 `fsync`。
-- **游标重放与幂等去重**：
+- **单事件原子替换、全量写满与 `fsync`**：带 `supersedesRecordId` 的替换不拆写两条 JSONL 记录，而是作为单条 `op = 'upsert'`（携带 `opId` 与 `supersedesRecordId`）记录一次性追加；写入器循环检查 `bytesWritten`，仅当全部字节写满后才执行 `fsync`，任何零进度或短写立即截断回原偏移并报错；人工失效同理追加单条 `op = 'invalidate'`（携带 `opId` 与 `targetRecordId`）记录。
+- **游标重放、真实结果幂等返回与冲突检测**：
   1. 写操作追加落盘后统一执行 `syncFromCursor(botId)`：从 `memory.db` 记录的 `applied_byte_offset` 顺序扫描完整换行 JSONL 行（若进程崩溃导致文件末尾出现不完整截断行，忽略并截断到最后一个完整换行处）；
-  2. 在**单个 SQLite 事务**内按 `applied_ops(op_id)` 去重：对未应用事件更新记录表与 FTS5 索引（凡遇到 `op = 'invalidate'` 或 `supersedesRecordId`，立即从 FTS5 删除旧条并在记录表中持久化 `invalidated = 1`），最后原子推进 `applied_byte_offset`。
+  2. 在**单个 SQLite 事务**内按 `applied_ops(op_id)` 去重并持久化首次提交的完整 `record_json`：对未应用事件更新记录表与 FTS5 索引（凡遇到 `op = 'invalidate'` 或 `supersedesRecordId`，立即从 FTS5 删除旧条并在记录表中持久化 `invalidated = 1`），最后原子推进 `applied_byte_offset`；
+  3. 写操作必须验证目标 `opId` 已真实进入索引后才返回成功（否则报 `BOT_MEMORY_COMMIT_UNVERIFIED`），绝不静默丢提交。
 - **追加成功但索引失败 / 请求重试**：若 `ledger.jsonl` 追加 `fsync` 成功但 SQLite 索引事务失败，当次调用向调用方返回明确错误；
-  - 若调用方携带相同 `opId` 重试，服务端通过 `applied_ops` 与账本尾段扫描去重，不重复写入重复记忆；
+  - 若调用方携带相同 `opId` 重试：服务端先追赶游标，查回首次提交的真实记录；载荷语义一致时**原样返回首次真实 `record`（含真实 `recordId`）**，载荷或操作类型不一致时明确报 `409 BOT_MEMORY_OP_CONFLICT`；
   - 后续任何 `recall` / `retain` 或进程重启启动时，检测到 `ledgerFileSize > applied_byte_offset` 自动触发 `syncFromCursor(botId)` 追赶重放。
 - **原子全量重建**：`rebuildFromLedger` 在单 Bot 串行锁内读取完整 `ledger.jsonl`，先写入临时库 `memory.db.tmp` 重放所有事件并记录精确 `finalByteOffset`，提交校验后原子 `rename` 替换正式 `memory.db`。
 - **核心不变量**：**任何已失效（或已被 `supersedesRecordId` 替换）的记忆，在进程崩溃、重启与索引全量重建后，绝不被重新召回。**
@@ -326,8 +328,12 @@ export type BotMemoryAdapter = {
     - 手动发送命中已占位 Bot：立即拒绝并返回明确提示（「该 Bot 正在另一会话运行」），不并发抢写；
     - 定时任务命中已占位 Bot：直接记 `skipped`（`Another run is already in progress for this bot.`）；
     - 编排回调命中已占位 Bot：保持 `pending` 延后投递，永不抢断在跑回合。
-- **已领取但未起跑任务的停用拦截**：
-  - `dispatchDueScheduledJobs` 批量 `claimDue` 后，在 `executeScheduledJobRun` 进入轮转/新建会话前、以及获取 `botRunRegistry` 互斥占位正式起跑前，**两次复查数据库**确认 `bot.status === 'active'` 且 `job.enabled === 1`；若 Bot 已停用或归档，立即记 `skipped` 退出，绝不启动引擎。
+- **已领取但未起跑任务的停用拦截（区分一次性任务正常消费与人工停用）**：
+  - 鉴于现有 `scheduledJobsDb.claimDue` 会在领取事务内将一次性任务（`run_at !== null`）的 `enabled` 置为 `0`，**不能直接以 `job.enabled === 1` 判定是否允许起跑**，否则会误杀合法的一次性任务。
+  - `dispatchDueScheduledJobs` 批量 `claimDue` 后，在 `executeScheduledJobRun` 进入轮转/新建会话前、以及获取 `botRunRegistry` 互斥占位正式起跑前，**两次复查当前 `runId` 实例是否仍获准起跑**：
+    1. 关联 `bot.status === 'active'`（且所属项目未归档）；
+    2. `scheduled_job_runs` 中当前 `runId` 仍为 `running`（未被 Bot 停用或人工取消改写）；
+    3. 仅对循环任务（`job.run_at === null`）额外校验 `job.enabled === 1`；对一次性任务（`job.run_at !== null`），领取后 `enabled = 0` 属于正常消费，若领取后发生 Bot `pause`/`archive`、任务人工停用或删除，则在对应事务中同步标记未起跑的 `running` run 失效，使起跑前复查准确记 `skipped` 退出，同时放行合法活跃 Bot 的一次性任务。
 - **原子化 Bot 绑定与轮转初始化（禁止降级为普通会话）**：
   - 鉴于现有 `rotateReuseSessionIfDue` 先提交 `scheduledJobsDb.update`、事后 `rotationHook` 异常仅打 warn 后继续执行，不能仅靠事后钩子保证 `bot_id` 继承。
   - 为 `job.bot_id` 非空的定时任务补齐**原子/故障安全初始化契约**（覆盖 `reuse` 满龄轮转、`new` 每次新建、以及原绑定会话被手动删除后的回退新建）：
@@ -387,7 +393,7 @@ export type BotMemoryAdapter = {
 | --- | --- | --- |
 | **AC-1** | **跨 Bot 读写拒绝** | 同项目下 Bot A 会话（以及伪造/吊销/非忙/普通/Worker 会话）调用 `/mcp/bots` 读写 Bot B 工作台或记忆全部返回拒绝（`401`/`403`）；跨 Bot 检索结果严格为空，普通会话零注入 |
 | **AC-2** | **手动与定时同刻只启动一次** | 同一 Bot 在手动对话与定时任务（含 `new` 模式不同会话）同刻触发时，`botRunRegistry` 仅放行一轮；另一路手动报错拒绝或定时记 `skipped`，L1 工作台无并发覆写 |
-| **AC-3** | **停用后已领取任务不再起跑** | 定时任务在 `claimDue` 领取后、正式起跑前执行 Bot `pause` / `archive`，起跑前二次校验命中非 `active` 直接记 `skipped`，不触发引擎启动；若已有在跑回合，令牌立即吊销且请求 `abort` |
+| **AC-3** | **停用后已领取任务不再起跑（且不误杀合法一次性任务）** | ① 循环任务与一次性任务在 `claimDue` 领取后、正式起跑前执行 Bot `pause` / `archive`（或人工取消），起跑前二次校验命中未获准起跑直接记 `skipped`，不触发引擎启动；若已有在跑回合，令牌立即吊销且请求 `abort`；② 活跃 Bot 的一次性任务（`run_at !== null`，领取时 `enabled` 已被置 `0`）起跑前校验正常放行执行，不被误判为停用跳过 |
 | **AC-4** | **轮转初始化失败，不以普通会话继续执行** | 模拟定时任务轮转或新建会话阶段 `bot_id` 绑定/参数初始化失败，`scheduled_jobs.session_id` 不误切换、清理残余会话、本次 run 记为 `failed`，绝不降级为无 `bot_id` 普通会话继续执行 |
 | **AC-5** | **账本落盘后进程退出，恢复时不复活已失效记忆** | 执行写入、带 `supersedesRecordId` 替换与人工 `invalidate` 后，模拟账本 `fsync` 落盘即进程退出（含索引未落盘、尾行截断、删库全量重建场景），重启恢复并重建索引后，所有已失效与被替换记忆均不会被重新召回 |
 

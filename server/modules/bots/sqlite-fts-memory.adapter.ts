@@ -17,7 +17,7 @@ import type {
 import { getBotFtsDbPath, getBotFtsIndexDirPath } from './bot-storage-paths.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION = '1';
+const SCHEMA_VERSION = '2';
 
 const INDEX_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS memory_meta (
@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS applied_ops (
   op_id TEXT PRIMARY KEY NOT NULL,
   record_id TEXT NOT NULL,
   op TEXT NOT NULL,
+  record_json TEXT,
   applied_at_ms INTEGER NOT NULL
 );
 
@@ -179,6 +180,10 @@ function openIndexDatabase(dbPath: string, options: { wal?: boolean } = {}): Dat
   }
   db.pragma('busy_timeout = 5000');
   db.exec(INDEX_SCHEMA_SQL);
+  const appliedOpsCols = db.prepare('PRAGMA table_info(applied_ops)').all() as Array<{ name: string }>;
+  if (!appliedOpsCols.some((col) => col.name === 'record_json')) {
+    db.exec('ALTER TABLE applied_ops ADD COLUMN record_json TEXT');
+  }
   db.prepare(
     `INSERT INTO memory_meta (key, value) VALUES ('schema_version', ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
@@ -196,10 +201,10 @@ function applyRecordInsideTransaction(
 ): boolean {
   const opInsert = db
     .prepare(
-      `INSERT OR IGNORE INTO applied_ops (op_id, record_id, op, applied_at_ms)
-       VALUES (?, ?, ?, ?)`,
+      `INSERT OR IGNORE INTO applied_ops (op_id, record_id, op, record_json, applied_at_ms)
+       VALUES (?, ?, ?, ?, ?)`,
     )
-    .run(record.opId, record.recordId, record.op, record.recordedAtMs);
+    .run(record.opId, record.recordId, record.op, JSON.stringify(record), record.recordedAtMs);
 
   if (opInsert.changes === 0) {
     return false;
@@ -372,12 +377,65 @@ export function createSqliteFtsMemoryAdapter(options: { baseDir?: string } = {})
       return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
     },
 
-    async hasAppliedOp(botId: string, opId: string): Promise<boolean> {
+    async getAppliedOp(botId: string, opId: string): Promise<BotMemoryLedgerRecord | null> {
       const db = getDb(botId);
       const row = db
-        .prepare('SELECT 1 AS found FROM applied_ops WHERE op_id = ?')
-        .get(opId) as { found: number } | undefined;
-      return Boolean(row);
+        .prepare('SELECT op_id, record_id, op, record_json, applied_at_ms FROM applied_ops WHERE op_id = ?')
+        .get(opId) as {
+          op_id: string;
+          record_id: string;
+          op: 'upsert' | 'invalidate';
+          record_json: string | null;
+          applied_at_ms: number;
+        } | undefined;
+      if (!row) {
+        return null;
+      }
+
+      if (row.record_json) {
+        try {
+          return JSON.parse(row.record_json) as BotMemoryLedgerRecord;
+        } catch {
+          // Fall through to reconstructing from memory_records below if legacy/corrupt JSON.
+        }
+      }
+
+      // Legacy fallback for pre-v2 index rows lacking `record_json`.
+      const stored = db
+        .prepare('SELECT * FROM memory_records WHERE record_id = ?')
+        .get(row.record_id) as StoredRecordRow | undefined;
+      if (stored && row.op === 'upsert') {
+        return {
+          opId: row.op_id,
+          recordId: stored.record_id,
+          botId: stored.bot_id,
+          op: 'upsert',
+          tier: stored.tier,
+          category: stored.category,
+          content: stored.content,
+          importance: stored.importance as 1 | 2 | 3 | 4 | 5,
+          tags: parseTagsJson(stored.tags_json),
+          ...(stored.source_session_id ? { sourceSessionId: stored.source_session_id } : {}),
+          ...(stored.when_condition ? { whenCondition: stored.when_condition } : {}),
+          ...(stored.evidence_note ? { evidenceNote: stored.evidence_note } : {}),
+          ...(stored.supersedes_record_id ? { supersedesRecordId: stored.supersedes_record_id } : {}),
+          recordedAtMs: stored.recorded_at_ms,
+        };
+      }
+
+      return {
+        opId: row.op_id,
+        recordId: row.record_id,
+        botId,
+        op: row.op,
+        tier: 'episodic',
+        category: 'observation',
+        content: '',
+        importance: 1,
+        tags: [],
+        ...(row.op === 'invalidate' ? { targetRecordId: row.record_id } : {}),
+        recordedAtMs: row.applied_at_ms,
+      };
     },
 
     async applyCommittedBatch(

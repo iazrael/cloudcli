@@ -2,11 +2,31 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import type { BotMemoryLedgerRecord } from '@/shared/types.js';
+import { AppError } from '@/shared/utils.js';
 
 import { getBotDirPath, getBotLedgerPath } from './bot-storage-paths.js';
 
+/**
+ * Minimal file-handle surface required for ledger append writes (injectable in fault-injection tests).
+ * Consumed by `bot-ledger.store.ts` and `bot-memory-manager.service.ts`.
+ */
+export type LedgerAppendFileHandle = {
+  stat(): Promise<{ size: number }>;
+  write(
+    buffer: Buffer,
+    offset?: number,
+    length?: number,
+    position?: number | null,
+  ): Promise<{ bytesWritten: number }>;
+  truncate(len?: number): Promise<void>;
+  sync(): Promise<void>;
+  close(): Promise<void>;
+};
+
 type LedgerStoreOptions = {
   baseDir?: string;
+  /** Optional append-handle opener for deterministic short-write / I/O fault injection in tests. */
+  openAppendFile?: (filePath: string) => Promise<LedgerAppendFileHandle>;
 };
 
 type CommittedLedgerBatch = {
@@ -61,7 +81,10 @@ export async function getLedgerSize(botId: string, options: LedgerStoreOptions =
 
 /**
  * Appends a single JSONL event to `~/.cloudcli/bots/<botId>/ledger.jsonl` and calls
- * `fsync` before returning so the source of truth survives an abrupt process exit.
+ * `fsync` only after all bytes are written so partial/short writes never commit silently.
+ *
+ * If any write chunk makes zero progress (`bytesWritten <= 0`) or throws mid-line, the
+ * file is best-effort truncated back to `offsetBefore` before rethrowing.
  * Consumed by `bot-memory-manager.service.ts`.
  */
 export async function appendLedgerRecord(
@@ -73,12 +96,54 @@ export async function appendLedgerRecord(
   await fs.mkdir(path.dirname(ledgerPath), { recursive: true });
 
   const payload = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8');
-  const handle = await fs.open(ledgerPath, 'a');
+  const openAppend = options.openAppendFile ?? ((targetPath: string) => fs.open(targetPath, 'a+'));
+  const handle = await openAppend(ledgerPath);
+  let offsetBefore = 0;
+  let totalWritten = 0;
   try {
-    await handle.write(payload, 0, payload.length, null);
+    offsetBefore = (await handle.stat()).size;
+    while (totalWritten < payload.length) {
+      const { bytesWritten } = await handle.write(
+        payload,
+        totalWritten,
+        payload.length - totalWritten,
+        null,
+      );
+      if (!Number.isFinite(bytesWritten) || bytesWritten <= 0) {
+        throw new AppError(
+          `Short write while appending Bot memory ledger (${totalWritten}/${payload.length} bytes written).`,
+          {
+            code: 'BOT_LEDGER_SHORT_WRITE',
+            statusCode: 500,
+          },
+        );
+      }
+      totalWritten += bytesWritten;
+    }
+
+    if (totalWritten !== payload.length) {
+      throw new AppError(
+        `Incomplete write while appending Bot memory ledger (${totalWritten}/${payload.length} bytes written).`,
+        {
+          code: 'BOT_LEDGER_SHORT_WRITE',
+          statusCode: 500,
+        },
+      );
+    }
+
     await handle.sync();
     const stats = await handle.stat();
     return { byteOffsetAfter: stats.size };
+  } catch (error) {
+    if (totalWritten > 0 && totalWritten < payload.length) {
+      try {
+        await handle.truncate(offsetBefore);
+        await handle.sync();
+      } catch {
+        // Tail recovery will still truncate any residual partial line on next read.
+      }
+    }
+    throw error;
   } finally {
     await handle.close();
   }

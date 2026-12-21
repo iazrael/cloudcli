@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 
 import { getConnection } from '@/modules/database/connection.js';
 import { projectsDb } from '@/modules/database/repositories/projects.db.js';
-import type { BotCoordinatorProvider, BotRow, BotStatus } from '@/shared/types.js';
+import type {
+  BotCoordinatorProvider,
+  BotRow,
+  BotStatus,
+  BotStorageCleanupRow,
+} from '@/shared/types.js';
 import { normalizeProjectPath } from '@/shared/utils.js';
 
 const BOT_COLUMNS =
@@ -257,10 +262,11 @@ export const botsDb = {
   },
 
   /**
-   * Lists all Bot ids for `projectPath` and deletes their associated scheduled jobs
-   * inside one transaction (used immediately before project force-delete).
+   * Atomically prepares a project force-delete before the project row is removed:
+   * persists every Bot id into `bot_storage_cleanup_queue` (so disk cleanup can be
+   * retried idempotently after I/O failures or restarts) and deletes bound scheduled jobs.
    */
-  deleteScheduledJobsByProjectPath(
+  prepareProjectForceDelete(
     projectPath: string,
   ): { botIds: string[]; deletedJobCount: number } {
     const db = getConnection();
@@ -275,6 +281,17 @@ export const botsDb = {
         return { botIds: [], deletedJobCount: 0 };
       }
 
+      const enqueueCleanup = db.prepare(
+        `INSERT INTO bot_storage_cleanup_queue (bot_id, project_path, last_error)
+         VALUES (?, ?, NULL)
+         ON CONFLICT(bot_id) DO UPDATE SET
+           project_path = excluded.project_path,
+           updated_at = CURRENT_TIMESTAMP`,
+      );
+      for (const botId of botIds) {
+        enqueueCleanup.run(botId, normalizedProjectPath);
+      }
+
       const placeholders = botIds.map(() => '?').join(', ');
       const deleted = db
         .prepare(`DELETE FROM scheduled_jobs WHERE bot_id IN (${placeholders})`)
@@ -282,5 +299,39 @@ export const botsDb = {
 
       return { botIds, deletedJobCount: deleted.changes };
     })();
+  },
+
+  /** Lists Bot disk directories still waiting to be purged after project force-delete. */
+  listPendingStorageCleanups(): BotStorageCleanupRow[] {
+    const rows = getConnection()
+      .prepare(
+        `SELECT bot_id, project_path, last_error, created_at, updated_at
+         FROM bot_storage_cleanup_queue
+         ORDER BY created_at ASC, rowid ASC`,
+      )
+      .all() as BotStorageCleanupRow[];
+    return rows.map((row) => ({
+      ...row,
+      created_at: normalizeTimestamp(row.created_at),
+      updated_at: normalizeTimestamp(row.updated_at),
+    }));
+  },
+
+  /** Removes a Bot from the pending disk cleanup queue after its directory is purged. */
+  markStorageCleanupCompleted(botId: string): void {
+    getConnection()
+      .prepare('DELETE FROM bot_storage_cleanup_queue WHERE bot_id = ?')
+      .run(botId);
+  },
+
+  /** Records the latest I/O error for a pending disk cleanup so operators/startup can retry it. */
+  recordStorageCleanupFailure(botId: string, errorMessage: string): void {
+    getConnection()
+      .prepare(
+        `UPDATE bot_storage_cleanup_queue
+         SET last_error = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE bot_id = ?`,
+      )
+      .run(errorMessage.slice(0, 500), botId);
   },
 };
