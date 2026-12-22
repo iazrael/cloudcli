@@ -46,6 +46,8 @@ export type NotificationEvent = {
 type NotificationChannel = {
   id: string;
   isEnabled: (preferences: NotificationPreferencesSnapshot) => boolean;
+  /** Optional per-channel event filter (e.g. suppress user-aborted stops on human-facing push/desktop). */
+  acceptsEvent?: (event: NotificationEvent) => boolean;
   /** Webhook 等自带开关的通道：去重窗口不适用于它们（接收方按事件 id 去重）。 */
   bypassesDedupe?: boolean;
   send: (input: { userId: string | number; event: NotificationEvent; payload: NotificationPayload }) => unknown;
@@ -462,17 +464,23 @@ function sendWebPushPayload(userId: string | number, payload: NotificationPayloa
   });
 }
 
+function isUserAbortedStop(event: NotificationEvent): boolean {
+  return event.code === 'run.stopped' && event.meta?.stopReason === 'aborted';
+}
+
 const notificationChannels: NotificationChannel[] = [
   {
     id: 'webPush',
     // TODO: Web push still uses push_subscriptions. Do not remove that table until
     // browser push subscriptions are migrated into notification_channel_endpoints.
     isEnabled: (preferences) => Boolean(preferences?.channels?.webPush),
+    acceptsEvent: (event) => !isUserAbortedStop(event),
     send: ({ userId, payload }) => sendWebPushPayload(userId, payload)
   },
   {
     id: 'desktop',
     isEnabled: (preferences) => Boolean(preferences?.channels?.desktop),
+    acceptsEvent: (event) => !isUserAbortedStop(event),
     send: ({ userId, payload }) => sendDesktopNotificationToClients(userId, payload)
   },
   {
@@ -513,6 +521,9 @@ export function notifyUserIfEnabled({
   const payload = buildNotificationPayload(normalizedEvent);
   for (const channel of notificationChannels) {
     if (duplicate && !channel.bypassesDedupe) {
+      continue;
+    }
+    if (channel.acceptsEvent && !channel.acceptsEvent(normalizedEvent)) {
       continue;
     }
     if (!channel.isEnabled(preferences)) {

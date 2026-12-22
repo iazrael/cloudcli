@@ -4,16 +4,25 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import type { WebSocket } from 'ws';
+
 import {
   closeConnection,
   initializeDatabase,
+  notificationPreferencesDb,
   sessionTurnFailuresDb,
   sessionsDb,
+  userDb,
 } from '@/modules/database/index.js';
 
 import {
+  registerDesktopNotificationClient,
+  unregisterDesktopNotificationClient,
+} from '../services/desktop-notification-clients.service.js';
+import {
   buildNotificationPayload,
   notifyRunFailed,
+  notifyRunStopped,
 } from '../services/notification-orchestrator.service.js';
 
 async function withIsolatedDatabase(runTest: () => void | Promise<void>): Promise<void> {
@@ -208,4 +217,54 @@ test('a permission.required payload summarizes tool input cleanly without a prov
   assert.ok(longCmd.body.startsWith('请求执行：echo '));
   assert.ok(longCmd.body.endsWith('…'));
   assert.ok(longCmd.body.length < 180);
+});
+
+test('aborted run.stopped suppresses desktop notifications while completed run.stopped still delivers', async () => {
+  await withIsolatedDatabase(() => {
+    const user = userDb.createUser('notify-abort-user', 'hash');
+    const userId = Number(user.id);
+    notificationPreferencesDb.updatePreferences(userId, {
+      channels: { webPush: false, desktop: true },
+      events: { actionRequired: true, stop: true, error: true },
+    });
+
+    const delivered: string[] = [];
+    const fakeSocket = {
+      OPEN: 1,
+      readyState: 1,
+      send: (message: string) => {
+        delivered.push(message);
+      },
+      close: () => undefined,
+    } as unknown as WebSocket;
+
+    registerDesktopNotificationClient({
+      userId,
+      deviceId: 'desktop-test-1',
+      ws: fakeSocket,
+    });
+
+    try {
+      notifyRunStopped({
+        userId,
+        provider: 'zcode',
+        sessionId: 'sess-aborted-1',
+        stopReason: 'aborted',
+      });
+      assert.equal(delivered.length, 0);
+
+      notifyRunStopped({
+        userId,
+        provider: 'zcode',
+        sessionId: 'sess-completed-1',
+        stopReason: 'completed',
+      });
+      assert.equal(delivered.length, 1);
+      const parsed = JSON.parse(delivered[0]) as { payload?: { data?: { code?: string; sessionId?: string } } };
+      assert.equal(parsed.payload?.data?.code, 'run.stopped');
+      assert.equal(parsed.payload?.data?.sessionId, 'sess-completed-1');
+    } finally {
+      unregisterDesktopNotificationClient(fakeSocket);
+    }
+  });
 });

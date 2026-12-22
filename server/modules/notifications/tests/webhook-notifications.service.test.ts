@@ -282,8 +282,8 @@ test('runs of one session that end the same way inside the dedupe window each re
         ['run.cancelled', 'run.cancelled', 'run.completed', 'run.completed', 'run.failed', 'run.failed'],
       );
       assert.equal(new Set(bodies.map((body) => body.id)).size, 6);
-      // Web Push and desktop keep their 20 s window.
-      assert.deepEqual(desktopCodes, ['run.stopped', 'run.stopped', 'run.failed']);
+      // Web Push and desktop keep their 20 s dedupe window and suppress user-aborted stops.
+      assert.deepEqual(desktopCodes, ['run.stopped', 'run.failed']);
     } finally {
       unregisterDesktopNotificationClient(desktopSocket);
       await receiver.close();
