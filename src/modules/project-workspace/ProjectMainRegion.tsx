@@ -37,8 +37,14 @@ function ProjectMainRegion({
     targetSessionId: string,
     options?: SessionNavigationOptions,
   ) => {
+    // Callers on a full-page tab (executions "查看会话", scheduled jobs) otherwise
+    // navigate the route while their panel keeps hiding the chat; mirror
+    // handleSessionSelect and surface the chat tab for the same trio.
+    if (activeTab === 'browser' || activeTab === 'scheduled' || activeTab === 'executions') {
+      setActiveTab('chat');
+    }
     navigate(`/session/${targetSessionId}`, { replace: Boolean(options?.replace) });
-  }, [navigate]);
+  }, [activeTab, navigate, setActiveTab]);
 
   const handleSessionEstablished = useCallback((
     targetSessionId: string,
