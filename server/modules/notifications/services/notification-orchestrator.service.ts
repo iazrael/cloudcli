@@ -277,13 +277,15 @@ function buildRunStoppedBody(event: NotificationEventInput): string | null {
 /**
  * Builds the "a question waits" body from the asking row's question titles:
  * one question pushes its title alone, several push the first with the rest
- * counted. Null when the meta carries no usable titles (tests, hand-built
- * events), which falls back to the generic wording in CODE_MAP.
+ * counted. Titles go through the reply-preview cap — a model-written title is
+ * unbounded text, and an oversized push payload fails wholesale at the web-push
+ * protocol limit. Null when the meta carries no usable titles (tests,
+ * hand-built events), which falls back to the generic wording in CODE_MAP.
  */
 function buildAsyncQuestionBody(event: NotificationEventInput): string | null {
   const questions = Array.isArray(event.meta?.questions) ? event.meta.questions as Array<{ title?: unknown }> : [];
   const titles = questions
-    .map((question) => (typeof question?.title === 'string' ? question.title.replace(/\s+/g, ' ').trim() : ''))
+    .map((question) => (typeof question?.title === 'string' ? formatReplyPreview(question.title) ?? '' : ''))
     .filter(Boolean);
   if (titles.length === 0) {
     return null;

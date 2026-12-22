@@ -132,10 +132,10 @@ WebSocket 侧 `chat.steer`、`chat_steer_accepted`、`STEER_UNAVAILABLE` 及前�
 2. payload 测试：`question.asked` 的 CODE_MAP 单问题/多问题正文，坏 meta 回退默认文案。
 3. `npm run typecheck`、`npm run lint`、服务端窄测试通过。
 
-实测（2026-12-22）：writer 窄测试 13 项、orchestrator 窄测试 5 项通过；服务端全量 3130 通过 0 失败；typecheck 通过；lint 317 条警告与 main 基线持平、触达文件 0 警告；build 通过。行为边界与现状对称：常驻后台回合的事件走 `publishSessionEvent` 不过 writer，approval 与提问在后台回合同样不推送。
+实测（2026-12-22）：writer 窄测试 11 项、orchestrator 窄测试 6 项通过；服务端全量 3130 通过 0 失败；typecheck 通过；lint 317 条警告与 main 基线持平、触达文件 0 警告；build 通过。引擎自启后台回合的提问**同样推送**：`publishSessionEvent` 落到会话通道的 `ChatSessionWriter.send`（`chat-run-registry.service.ts`，未注入 stub、用默认通知服务），channel 通常由 startRun 以真实 userId 建好——后台 approval 也一直这样推，提问与之对称。独立审查初版结论「后台回合不推送」是只查了 provider 侧没查 registry 侧的误判，已按代码事实修正本文档。
 
 ### 风险与回滚
 
 - 通知走 `action_required` 偏好：关掉该开关的用户收不到提问推送——与 approval 卡一致，属预期。
-- 推送正文含问题标题，等于把会话内容送进推送（iOS 锁屏可见）——approval 卡的 toolName、run.stopped 的回复预览已同样处理，风险等级不变。
+- 推送正文含问题标题，等于把会话内容送进推送（iOS 锁屏可见）——approval 卡的 toolName、run.stopped 的回复预览已同样处理，风险等级不变；标题经回复预览同款 160 字符上限截断，超长推送不会撞 web push 4096 字节协议上限整体失败。
 - 回滚：单提交 revert 即可，协议字段、前端、webhook 均未动。

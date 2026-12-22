@@ -125,6 +125,21 @@ test('a question.asked payload carries the question titles as the body', () => {
   assert.equal(multiple.body, 'Codex: 第一个问题？ (+2 more)');
 });
 
+test('a question.asked payload truncates a model-written title to the push body cap', () => {
+  const longTitle = '请确认'.repeat(200); // 1000 chars, far past the 160-char body cap
+  const payload = buildNotificationPayload({
+    provider: 'codex',
+    sessionId: null,
+    kind: 'action_required',
+    code: 'question.asked',
+    meta: { questions: [{ id: 'q-long', title: longTitle }] },
+  });
+  // The reply-preview cap keeps the push under the web-push protocol limit;
+  // 160 chars = 53 full "请确认" reps plus one leading char.
+  assert.equal(payload.body, `Codex: ${'请确认'.repeat(53)}请…`);
+  assert.ok(payload.body.length < 200);
+});
+
 test('a question.asked payload without usable titles falls back to the generic wording', () => {
   const empty = buildNotificationPayload({
     provider: 'codex',
