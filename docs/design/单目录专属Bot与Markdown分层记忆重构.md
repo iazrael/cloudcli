@@ -68,7 +68,7 @@
   2. 定时任务 `rotateReuseSessionIfDue` 轮转旧会话前；
   3. 交互会话完成至少一轮实质回合后空闲满 5 分钟（Idle Debounce，记录 `last_consolidated_turn_cursor` 防重复提炼）。
 - **并发礼让与单飞保护**：复用 `botRunRegistry` 单 Bot 锁；若整理期间用户发起新消息，立即中止后台整理将锁让渡给前台交互。
-- **结构化增量提取**：仅读取上次游标后的新增对话，单次无工具结构化输出 `{ statePatch, episodeSummary, durableFacts }`，由服务端校验后原子更新 `.bot/STATE.md`、追加当日 `episodes/YYYY-MM-DD.md`、合并修订 `MEMORY.md` 并刷新 `.bot/index.db`。
+- **结构化增量提取**：仅读取上次游标后的新增对话，默认经 `bot-agent-extractor.service.ts` + `runEphemeralAgentPrompt` 调用 Bot 对应本地 Agent（Codex 复用 `ephemeral: true` 只读辅助线程并带 `outputSchema`，Claude 走 `persistSession: false` 无工具 SDK 调用，ZCode/Antigravity 走无持久化单次运行）输出严格校验的 `{ episodeSummary, episodeBullets, statePatch, durableFacts }`（自动清理已完成目标和已解除阻塞，失败/超时平滑回退规则提炼，前台抢占即刻 `AbortSignal` 中断且零落盘），原子更新 `.bot/STATE.md`、追加当日 `episodes/YYYY-MM-DD.md`、合并修订 `MEMORY.md` 并刷新 `.bot/index.db`。
 
 ---
 

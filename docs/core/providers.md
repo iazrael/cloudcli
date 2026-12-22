@@ -692,3 +692,11 @@ Codex 的 shell 命令环境排除 `CLOUDCLI_EXECUTION_SESSION` 等受管会话�
 执行模块按总控会话独立回投，同一总控串行。Worker 收到停止请求后最多等待 5 秒确认。引擎已接受取消、运行已返回且无残余工作时，允许没有终帧的取消完成；引擎已确认取消且 `aborted` 终帧已到时，残余工作（引擎自己后台化的命令、迟到的进程收尾）不再阻止结算为已确认取消。等待窗超时也以终帧为准：`aborted` 终帧已证明停止的按已确认取消结算，避免把确认过的取消冻成永远拒绝续跑、清理的 `interrupted`。对已经冻住的 `interrupted` 任务，运行时静止后的 `task_cancel` 可显式了结为已确认取消（工作树不动，合并/清理仍实时复核会话工作）。超时且无终帧证明则释放调度槽、保留现场并禁止续跑。任务摘要和轮次预览统一保留末尾 8192 字符。
 
 引擎明确拒绝取消时继续等待正常结果，不提前释放槽位。ZCode 的已取消终帧与其他引擎一样携带 `aborted: true`，优先于退出码判定。ZCode 停止被受理时对本会话遗留的权限/提问卡统一拒绝并撤回（同 id 重声明按已投递的拒绝回放），引擎轮次注册表把 `turn_cancelled`（含 `turn.cancelled` 别名）计为轮次终止。Claude 的错误结果（`subtype` 非 `success` 或 `is_error`，如认证失败）以 `exitCode 1` 收尾且不触发空闲重发，编排调用方据此把该轮记为失败。编排派发的 worker 会话在建立时把任务的权限模式写入会话行，手动续聊未携带权限模式时回填会话行存储值。
+
+## 无工具临时结构化提炼（`runEphemeralAgentPrompt`）
+
+`server/modules/providers/services/ephemeral-structured-prompt.service.ts` 通过 `providers` 模块导出 `runEphemeralAgentPrompt`，供后台维护链路（如 `BotAutoConsolidator`）直接调用 Bot 自身的本地 Coordinator 引擎完成结构化 JSON 提炼，无需额外云端 API Key 且绝不污染侧栏会话列表：
+
+- **Codex**：原会话已有常驻进程时经 `borrowCodexAuxiliaryThread` 借出 `ephemeral: true`、`sandbox: 'read-only'`、`approvalPolicy: 'never'`、`dynamicTools: []` 临时线程，无常驻进程时起一次性 `createCodexTitleWorker` 并在 `finally` 销毁；原生下发 `outputSchema` 约束 JSON 形状，抢占取消时立即 `turn/interrupt` + `thread/unsubscribe` + `release()`。
+- **Claude**：直接走 `@anthropic-ai/claude-agent-sdk` 的 `query`，固定 `persistSession: false`、`tools: []`、`allowedTools: []`、`permissionMode: 'dontAsk'`、`settingSources: []`、`strictMcpConfig: true`、`maxTurns: 1`，绑定 `AbortController` 实时中断。
+- **ZCode / Antigravity**：使用未入库的合成会话 id 调用 `providerRuntimeService.run`（`permissionMode: 'plan'`、`residentBetweenTurns: false`、`suppressNotifications: true`），抢占时直连 `providerRuntimeService.abort`；ZCode 回合结束后额外调用 `ZCodeSessionsProvider.purgeSessions` 清理临时原生存储。

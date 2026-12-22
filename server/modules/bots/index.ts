@@ -42,6 +42,18 @@ export type {
     BotConsolidationTrigger,
 } from './bot-auto-consolidator.service.js';
 
+// Local-Agent structured JSON consolidation extractor (Codex auxiliary thread / Claude ephemeral / ZCode & Antigravity one-shot) with rule fallback.
+export {
+    BOT_CONSOLIDATION_OUTPUT_SCHEMA,
+    buildAgentConsolidationPrompts,
+    createAgentConsolidationExtractor,
+    parseAgentConsolidationOutput,
+} from './bot-agent-extractor.service.js';
+export type {
+    BotAgentPromptRunner,
+    CreateAgentConsolidationExtractorOptions,
+} from './bot-agent-extractor.service.js';
+
 // botMemoryManager & createBotMemoryManager: used by `/mcp/bots`, future `/api/bots` routes, project force-delete cleanup, and tests.
 export { botMemoryManager, createBotMemoryManager } from './bot-memory-manager.service.js';
 export { resolveBotsRootDir } from './bot-storage-paths.js';

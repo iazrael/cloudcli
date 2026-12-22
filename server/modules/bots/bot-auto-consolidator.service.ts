@@ -24,6 +24,8 @@ import type {
   NormalizedMessage,
 } from '@/shared/types.js';
 
+import type { BotAgentPromptRunner } from './bot-agent-extractor.service.js';
+import { createAgentConsolidationExtractor } from './bot-agent-extractor.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
 import type { BotRunRegistry } from './bot-run-registry.service.js';
@@ -109,6 +111,10 @@ export type BotAutoConsolidatorOptions = {
   isSessionBusy?: (sessionId: string) => boolean;
   fetchSessionMessages?: (sessionId: string) => Promise<NormalizedMessage[]>;
   extractor?: BotConsolidationExtractor;
+  /** Optional local-Agent prompt runner override used by the default agent extractor (for tests). */
+  runAgentPrompt?: BotAgentPromptRunner;
+  /** Timeout (ms) for each local-Agent structured consolidation call before falling back. */
+  agentTimeoutMs?: number;
   now?: () => Date;
   onConsolidated?: (result: BotConsolidationResult) => void;
 };
@@ -427,7 +433,11 @@ export function createBotAutoConsolidator(
       const history = await sessionsService.fetchHistory(sessionId);
       return history.messages;
     });
-  const extractor = options.extractor ?? defaultExtractConsolidationPlan;
+  const extractor = options.extractor ?? createAgentConsolidationExtractor({
+    runPrompt: options.runAgentPrompt,
+    fallbackExtractor: defaultExtractConsolidationPlan,
+    timeoutMs: options.agentTimeoutMs,
+  });
   const nowFn = options.now ?? (() => new Date());
 
   const idleTimersByBotId = new Map<string, { sessionId: string; timer: ReturnType<typeof setTimeout> }>();

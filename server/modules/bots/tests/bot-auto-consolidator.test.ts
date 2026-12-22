@@ -94,7 +94,7 @@ function makeMessage(
   };
 }
 
-test('idle debounce auto-consolidates episodes, workbench, MEMORY.md, and ledger without mutating AGENTS.md', async () => {
+test('idle debounce uses local Agent structured JSON extraction to clear resolved goals/blockers, write episodes/MEMORY.md, and never mutate AGENTS.md', async () => {
   await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
     const memoryManager = createBotMemoryManager({ baseDir: botsDir });
     const runRegistry = createBotRunRegistry();
@@ -103,7 +103,14 @@ test('idle debounce auto-consolidates episodes, workbench, MEMORY.md, and ledger
     const bot = botsService.createBot({
       projectPath,
       name: '阿菲',
+      defaultProvider: 'codex',
+      defaultModel: 'gpt-5.4',
       soulPrompt: '保持直截了当，先给结论再展开细节。',
+      workingState: {
+        activeGoals: ['排查发布脚本里的端口冲突', '补齐单测覆盖'],
+        blockers: ['旧阻塞：端口占用未定位'],
+        nextWakeupNote: '',
+      },
     });
     const agentsBefore = readFileSync(getBotAgentsFilePath(projectPath), 'utf8');
 
@@ -116,10 +123,11 @@ test('idle debounce auto-consolidates episodes, workbench, MEMORY.md, and ledger
       makeMessage(
         'm2',
         'assistant',
-        '已定位到端口冲突根因；目前等待 CI 镜像构建完成后做最终验证。',
+        '端口冲突已修复；目前等待 CI 镜像构建完成后做最终验证。',
       ),
     ];
 
+    const capturedRequests: Array<{ provider: string; sourceSessionId?: string; userPrompt: string }> = [];
     let settledResolve!: () => void;
     const settled = new Promise<void>((resolve) => {
       settledResolve = resolve;
@@ -130,6 +138,37 @@ test('idle debounce auto-consolidates episodes, workbench, MEMORY.md, and ledger
       runRegistry,
       memoryManager,
       fetchSessionMessages: async () => transcript,
+      runAgentPrompt: async (req) => {
+        capturedRequests.push({
+          provider: req.provider,
+          sourceSessionId: req.sourceSessionId,
+          userPrompt: req.userPrompt,
+        });
+        return {
+          provider: req.provider,
+          mode: 'codex-auxiliary-resident',
+          text: JSON.stringify({
+            skip: false,
+            episodeSummary: '已修复发布脚本端口冲突，等待 CI 镜像构建完成后验证。',
+            episodeBullets: [
+              '定位并修复发布脚本端口冲突',
+              '确认 TypeScript 编码规范偏好',
+            ],
+            statePatch: {
+              activeGoals: ['补齐单测覆盖'],
+              blockers: ['等待 CI 镜像构建完成后做最终验证'],
+              nextWakeupNote: '确认 CI 镜像构建通过后跑回归',
+            },
+            durableFacts: [
+              {
+                content: 'TypeScript 统一使用 4 空格缩进，禁止使用 any 类型。',
+                category: 'preference',
+                importance: 5,
+              },
+            ],
+          }),
+        };
+      },
       now: () => fixedNow,
       onConsolidated: () => settledResolve(),
     });
@@ -138,20 +177,26 @@ test('idle debounce auto-consolidates episodes, workbench, MEMORY.md, and ledger
       consolidator.scheduleIdleConsolidation(bot.botId, 'sess-idle-1');
       await settled;
 
-      // 1. Daily episode Markdown created with summary & bullets.
+      assert.equal(capturedRequests.length, 1);
+      assert.equal(capturedRequests[0]?.provider, 'codex');
+      assert.equal(capturedRequests[0]?.sourceSessionId, 'sess-idle-1');
+      assert.match(capturedRequests[0]?.userPrompt ?? '', /旧阻塞：端口占用未定位/);
+
+      // 1. Daily episode Markdown created with Agent-distilled summary & bullets.
       const dateKey = formatEpisodeDateKey(fixedNow);
       const episodePath = getBotEpisodeFilePath(projectPath, dateKey);
       assert.equal(existsSync(episodePath), true);
       const episodeRaw = readFileSync(episodePath, 'utf8');
       assert.match(episodeRaw, /对话空闲自动整理 \(sess-idle-1\)/);
-      assert.match(episodeRaw, /排查发布脚本里的端口冲突/);
+      assert.match(episodeRaw, /已修复发布脚本端口冲突/);
 
-      // 2. Workbench `.bot/STATE.md` and DB mirror updated conservatively.
+      // 2. Workbench `.bot/STATE.md` removed completed goal & resolved blocker cleanly.
       const updatedBot = botsService.getBotById(bot.botId);
       assert.ok(updatedBot);
-      assert.ok(updatedBot.workingState.activeGoals.length >= 1);
-      assert.ok(updatedBot.workingState.blockers.some((item) => item.includes('等待 CI 镜像构建完成')));
-      assert.match(readFileSync(getBotStateFilePath(projectPath), 'utf8'), /等待 CI 镜像构建完成/);
+      assert.deepEqual(updatedBot.workingState.activeGoals, ['补齐单测覆盖']);
+      assert.deepEqual(updatedBot.workingState.blockers, ['等待 CI 镜像构建完成后做最终验证']);
+      assert.equal(updatedBot.workingState.nextWakeupNote, '确认 CI 镜像构建通过后跑回归');
+      assert.match(readFileSync(getBotStateFilePath(projectPath), 'utf8'), /等待 CI 镜像构建完成后做最终验证/);
 
       // 3. Durable user preference appended to MEMORY.md and semantic ledger.
       const memoryMd = readFileSync(getBotMemoryFilePath(projectPath), 'utf8');
@@ -176,6 +221,52 @@ test('idle debounce auto-consolidates episodes, workbench, MEMORY.md, and ledger
       const duplicateRun = await consolidator.triggerImmediate(bot.botId, 'sess-idle-1', 'clear');
       assert.equal(duplicateRun.status, 'skipped');
       assert.equal(duplicateRun.reason, 'no_new_messages');
+    } finally {
+      consolidator.shutdown();
+      memoryManager.close();
+    }
+  });
+});
+
+test('local Agent error or invalid JSON degrades cleanly to rule-based fallback extraction', async () => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
+    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+    const runRegistry = createBotRunRegistry();
+    const fixedNow = new Date(2026, 11, 22, 14, 45, 0);
+
+    const bot = botsService.createBot({
+      projectPath,
+      name: '降级测试 Bot',
+      defaultProvider: 'claude',
+    });
+
+    const consolidator = createBotAutoConsolidator({
+      idleDelayMs: 60_000,
+      runRegistry,
+      memoryManager,
+      fetchSessionMessages: async () => [
+        makeMessage('f1', 'user', '排查日志。以后默认先跑 typecheck 再提交。'),
+        makeMessage('f2', 'assistant', '目前等待测试环境恢复后再复测。'),
+      ],
+      runAgentPrompt: async () => ({
+        provider: 'claude',
+        mode: 'claude-ephemeral',
+        text: 'sorry I returned invalid non-JSON text',
+      }),
+      now: () => fixedNow,
+    });
+
+    try {
+      const result = await consolidator.triggerImmediate(bot.botId, 'sess-fallback-1', 'clear');
+      assert.equal(result.status, 'consolidated');
+      if (result.status === 'consolidated') {
+        assert.equal(result.episodeWritten, true);
+        assert.equal(result.durableFactsWritten, 1);
+      }
+      assert.match(readFileSync(getBotMemoryFilePath(projectPath), 'utf8'), /默认先跑 typecheck/);
+      assert.ok(
+        botsService.getBotById(bot.botId)?.workingState.blockers.some((b) => b.includes('等待测试环境恢复')),
+      );
     } finally {
       consolidator.shutdown();
       memoryManager.close();
@@ -212,14 +303,20 @@ test('preempt aborts in-flight background consolidation immediately with zero pa
         makeMessage('m1', 'user', '永远记住测试优先。'),
         makeMessage('m2', 'assistant', '收到。'),
       ],
-      extractor: async (_ctx, signal) => {
+      runAgentPrompt: async (req) => {
         extractorEntered();
         await releasePromise;
-        observedAborted = signal.aborted;
+        observedAborted = req.signal.aborted;
         return {
-          episodeSummary: '不应落盘的被抢占记录',
-          statePatch: { activeGoals: ['不应写入的目标'] },
-          durableFacts: [{ content: '不应写入的长期记忆', category: 'preference' }],
+          provider: req.provider,
+          mode: 'zcode-oneshot',
+          text: JSON.stringify({
+            skip: false,
+            episodeSummary: '不应落盘的被抢占记录',
+            episodeBullets: [],
+            statePatch: { activeGoals: ['不应写入的目标'], blockers: [], nextWakeupNote: '' },
+            durableFacts: [{ content: '不应写入的长期记忆', category: 'preference', importance: 4 }],
+          }),
         };
       },
       now: () => fixedNow,
@@ -289,6 +386,19 @@ test('runtime wires /clear and scheduled-job session rotation triggers into BotA
       consolidatorOptions: {
         idleDelayMs: 60_000,
         now: () => fixedNow,
+        runAgentPrompt: async (req) => ({
+          provider: req.provider,
+          mode: 'claude-ephemeral',
+          text: JSON.stringify({
+            skip: false,
+            episodeSummary: req.sourceSessionId === clearSessionId
+              ? '清屏前发版核对完成，无遗留阻塞。'
+              : '本周巡检全部通过，已完成会话轮转归档。',
+            episodeBullets: [],
+            statePatch: null,
+            durableFacts: [],
+          }),
+        }),
         fetchSessionMessages: async (sid) => {
           if (sid === clearSessionId) {
             return [

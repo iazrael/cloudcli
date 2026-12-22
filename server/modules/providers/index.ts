@@ -22,6 +22,17 @@ export {
   MAX_CONCURRENT_SIDE_QUESTIONS_PER_SESSION,
 } from './services/side-questions.service.js';
 
+// runEphemeralAgentPrompt: tool-less single-turn structured prompt runner across
+// Coordinator engines (Codex auxiliary thread, Claude ephemeral SDK, ZCode/Antigravity one-shot)
+// consumed by background Bot auto-consolidation.
+export { runEphemeralAgentPrompt } from './services/ephemeral-structured-prompt.service.js';
+export type {
+  EphemeralAgentPromptDependencies,
+  EphemeralAgentPromptMode,
+  EphemeralAgentPromptRequest,
+  EphemeralAgentPromptResult,
+} from './services/ephemeral-structured-prompt.service.js';
+
 // executeCodexSandboxCommand: the task-continuations worker uses Codex's
 // independent command/exec endpoint while keeping the original sandbox.
 export { executeCodexSandboxCommand } from './list/codex/codex-runtime.provider.js';
