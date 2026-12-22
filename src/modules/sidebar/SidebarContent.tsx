@@ -10,6 +10,7 @@ import SidebarFooter from '@/modules/sidebar/SidebarFooter';
 import SidebarHeader from '@/modules/sidebar/SidebarHeader';
 import SidebarProjectList from '@/modules/sidebar/SidebarProjectList';
 import SidebarRecentConversations from '@/modules/sidebar/SidebarRecentConversations';
+import SidebarSessionItem from '@/modules/sidebar/SidebarSessionItem';
 
 function HighlightedSnippet({ snippet, highlights }: { snippet: string; highlights: { start: number; end: number }[] }) {
   const parts: ReactNode[] = [];
@@ -439,6 +440,41 @@ export default function SidebarContent({
             activeSessions={projectListProps.activeSessions}
             onOpenBotSession={onOpenBotSession ?? (() => {})}
             onProjectsRefresh={onRefresh}
+            renderSessionItem={({ project, session, isRunning }) => {
+              const sessionRename =
+                projectListProps.activeRename?.target === 'session'
+                && projectListProps.activeRename.id === session.id
+                  ? projectListProps.activeRename
+                  : null;
+              return (
+                <SidebarSessionItem
+                  project={project}
+                  session={session}
+                  selectedSession={projectListProps.selectedSession}
+                  isProcessing={isRunning}
+                  hasBackgroundWork={projectListProps.backgroundSessionIds.has(session.id)}
+                  needsAttention={projectListProps.attentionSessionIds.has(session.id)}
+                  currentTime={projectListProps.currentTime}
+                  isEditing={sessionRename !== null}
+                  renameDraft={sessionRename?.draft ?? ''}
+                  onRenameDraftChange={projectListProps.onRenameDraftChange}
+                  onStartEditingSession={projectListProps.onStartEditingSession}
+                  onCancelEditingSession={projectListProps.onCancelEditingSession}
+                  onSaveEditingSession={projectListProps.onSaveEditingSession}
+                  onProjectSelect={projectListProps.onProjectSelect}
+                  onSessionSelect={(selected) => onOpenBotSession?.(project, selected)}
+                  onDeleteSession={projectListProps.onDeleteSession}
+                  onArchiveSession={projectListProps.onArchiveSession}
+                  onForkSession={projectListProps.onForkSession}
+                  onSetSessionPinned={projectListProps.onSetSessionPinned}
+                  isSelecting={false}
+                  isChecked={false}
+                  onToggleSessionSelected={projectListProps.onToggleSessionSelected}
+                  nested
+                  t={t}
+                />
+              );
+            }}
           />
         ) : searchMode === 'conversations' ? (
           <SidebarRecentConversations

@@ -541,4 +541,91 @@ describe('BotSessionBar & SidebarBotsList & ProjectDeleteBotsWarning', () => {
     expect(onCloseModal).toHaveBeenCalledTimes(1);
     expect(onClosePanel).not.toHaveBeenCalled();
   });
+
+  test('SidebarBotsList hides project filter when <= 1 project owns Bots, shows dropdown for multiple projects, and delegates session rows to renderSessionItem', async () => {
+    const secondProject: Project = {
+      projectId: 'proj-tasks',
+      displayName: 'Tasks',
+      fullPath: '/workspaces/Tasks',
+      path: '/workspaces/Tasks',
+      sessions: [
+        {
+          id: 'sess-afei-1',
+          summary: 'Untitled Session',
+          provider: 'zcode',
+          __provider: 'zcode',
+          __projectId: 'proj-tasks',
+          botId: 'bot-afei',
+        },
+      ],
+    };
+    const secondBot: BotSummary = {
+      ...SAMPLE_BOT,
+      botId: 'bot-afei',
+      projectPath: secondProject.fullPath,
+      slug: 'bot-1234abcd',
+      name: '阿菲',
+      defaultProvider: 'zcode',
+      latestSessionId: 'sess-afei-1',
+    };
+
+    const listSpy = vi
+      .spyOn(api.bots, 'list')
+      .mockResolvedValueOnce(jsonResponse({ success: true, data: { bots: [SAMPLE_BOT] } }))
+      .mockResolvedValueOnce(jsonResponse({ success: true, data: { bots: [SAMPLE_BOT, secondBot] } }));
+
+    // 1. Single project with Bots: filter dropdown stays hidden.
+    const singleView = render(
+      <SidebarBotsList
+        projects={[SAMPLE_PROJECT, secondProject]}
+        selectedProject={SAMPLE_PROJECT}
+        selectedSession={null}
+        searchFilter=""
+        activeSessions={new Set()}
+        onOpenBotSession={vi.fn()}
+        onProjectsRefresh={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText('发布检查')).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'Filter Bots by project' })).toBeNull();
+    singleView.unmount();
+
+    // 2. Multiple projects with Bots: dropdown appears, filters by project, and uses renderSessionItem.
+    const onDeleteProxy = vi.fn();
+    render(
+      <SidebarBotsList
+        projects={[SAMPLE_PROJECT, secondProject]}
+        selectedProject={SAMPLE_PROJECT}
+        selectedSession={secondProject.sessions![0]}
+        searchFilter=""
+        activeSessions={new Set()}
+        onOpenBotSession={vi.fn()}
+        onProjectsRefresh={vi.fn()}
+        renderSessionItem={({ session }) => (
+          <div data-testid={`custom-bot-session-${session.id}`}>
+            <span>{session.summary}</span>
+            <button type="button" onClick={() => onDeleteProxy(session.id)}>
+              Delete session
+            </button>
+          </div>
+        )}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText('阿菲')).toBeTruthy());
+    expect(listSpy).toHaveBeenCalledTimes(2);
+    const filterTrigger = screen.getByRole('button', { name: 'Filter Bots by project' });
+    expect(filterTrigger).toBeTruthy();
+
+    // Active Bot is auto-expanded and renders via renderSessionItem so delete controls work.
+    expect(screen.getByTestId('custom-bot-session-sess-afei-1')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete session' }));
+    expect(onDeleteProxy).toHaveBeenCalledWith('sess-afei-1');
+
+    // Selecting Tasks in the project dropdown hides cloudcli's Bot.
+    fireEvent.click(filterTrigger);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Tasks (1)' }));
+    expect(screen.queryByText('发布检查')).toBeNull();
+    expect(screen.getByText('阿菲')).toBeTruthy();
+  });
 });

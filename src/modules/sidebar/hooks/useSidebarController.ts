@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 
 import { api, readApiErrorMessage } from '@/shared/api';
+import { BOTS_CHANGED_EVENT } from '@/shared/constants';
 import { subscribeToUserPreferences } from '@/shared/userSettings';
 import { usePaletteOps } from '@/modules/command-palette';
 import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationProjectResult, ConversationSearchResults, LLMProvider, Project, ProjectSession, ProjectSortOrder, RecentConversationListItem, SearchProgress, ActiveSidebarRename, PendingSidebarDeletion, SessionTitleSearchResult, SessionWithProvider, SidebarSearchMode, SidebarSessionSelection } from '@/shared/types';
@@ -959,6 +960,9 @@ export function useSidebarController({
         return;
       }
       onSessionDelete?.(sessionId);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(BOTS_CHANGED_EVENT));
+      }
       setRecentConversations((previous) => {
         const remaining = previous.filter((conversation) => conversation.sessionId !== sessionId);
         if (remaining.length !== previous.length) {
@@ -989,6 +993,9 @@ export function useSidebarController({
 
       if (response.ok) {
         onSessionDelete?.(sessionId);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent(BOTS_CHANGED_EVENT));
+        }
         // Same gap as rename: nothing refetched the recents feed, so the row the
         // user just archived stayed in the list. Archiving keeps the session, so
         // only the non-archived total moves.
@@ -1106,6 +1113,9 @@ export function useSidebarController({
     if (deletedSessionIds.length > 0) {
       const deletedIdSet = new Set(deletedSessionIds);
       deletedSessionIds.forEach((sessionId) => onSessionDelete?.(sessionId));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(BOTS_CHANGED_EVENT));
+      }
       // Same bookkeeping as the single delete, batched: the recents feed is not
       // refetched here, so the rows that just went are pruned from it by hand.
       // Counted outside the updater so both updaters stay pure: React may run an

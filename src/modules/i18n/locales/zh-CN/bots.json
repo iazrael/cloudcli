@@ -2,7 +2,11 @@
   "sidebar": {
     "newBot": "新建 Bot",
     "allProjects": "全部项目",
+    "allProjectsCount": "全部项目 ({{count}})",
+    "filterByProject": "按项目筛选 Bot",
     "showArchived": "显示已归档",
+    "archivedShort": "已归档",
+    "untitledSession": "新对话",
     "loading": "正在加载 Bot...",
     "loadError": "无法加载 Bot 列表",
     "retry": "重试",

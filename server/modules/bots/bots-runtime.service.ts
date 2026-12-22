@@ -29,6 +29,7 @@ import type {
     ScheduledJobBotAuthorizationResult,
     ScheduledJobBotHook,
 } from '@/modules/scheduled-jobs/index.js';
+import { broadcastSessionUpserted } from '@/modules/websocket/index.js';
 import type {
     BotSessionTurnHook,
     BotSessionTurnInput,
@@ -71,6 +72,28 @@ const NATIVE_SYSTEM_PROMPT_PROVIDERS: ReadonlySet<LLMProvider> = new Set([
     'claude',
     'codex',
 ]);
+
+const PLACEHOLDER_SESSION_NAMES: ReadonlySet<string> = new Set([
+    '',
+    'Untitled Session',
+    'New Session',
+]);
+
+const FIRST_TURN_TITLE_MAX_CHARS = 40;
+
+function deriveBotFirstTurnSessionTitle(userPrompt: string): string | null {
+    const firstLine = userPrompt
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find(Boolean) ?? '';
+    if (!firstLine) {
+        return null;
+    }
+    const stripped = firstLine.replace(/^[。？！；?!;\s]+/, '');
+    const [firstSentence] = (stripped || firstLine).split(/[。？！；?!;]/);
+    const title = (firstSentence ?? '').trim().slice(0, FIRST_TURN_TITLE_MAX_CHARS);
+    return title || null;
+}
 
 function readJobOptionsObject(raw: string): Record<string, unknown> {
     try {
@@ -326,6 +349,19 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
 
             if (shouldFreezeL0Snapshot && botSystemPrompt) {
                 sessionsDb.setSessionBotL0Snapshot(input.sessionId, botSystemPrompt);
+            }
+
+            // Seed an untitled Bot session from the user's real first prompt before envelope
+            // wrapping so sidebar rows distinguish conversations and never stay stuck on a placeholder.
+            if (input.source === 'interactive' && !input.providerSessionId) {
+                const currentSession = sessionsDb.getSessionById(input.sessionId);
+                const existingTitle = currentSession?.custom_name?.trim() ?? '';
+                if (currentSession && currentSession.name_locked === 0 && PLACEHOLDER_SESSION_NAMES.has(existingTitle)) {
+                    const derivedTitle = deriveBotFirstTurnSessionTitle(input.command);
+                    if (derivedTitle && sessionsDb.applyEngineSessionName(input.sessionId, derivedTitle)) {
+                        void broadcastSessionUpserted(input.sessionId, { metadataOnly: true }).catch(() => {});
+                    }
+                }
             }
 
             // Interactive turns honour the user's live composer selection directly so switching

@@ -54,7 +54,11 @@ const getSessionDate = (session: SessionWithProvider): Date => {
 };
 
 const getSessionName = (session: SessionWithProvider, t: TFunction): string => {
-  return session.summary || t('projects.newSession');
+  const summary = typeof session.summary === 'string' ? session.summary.trim() : '';
+  if (!summary || summary === 'Untitled Session') {
+    return t('projects.newSession');
+  }
+  return summary;
 };
 
 const getSessionTime = (session: SessionWithProvider): string => {

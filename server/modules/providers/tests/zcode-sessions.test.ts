@@ -1610,6 +1610,23 @@ test('a generated title is re-synced even when message activity has gone quiet',
         sessionsDb.getSessionByProviderSessionId('sess_retitle')?.custom_name,
         '登录重定向问题修复',
       );
+
+      // A polluted generated title that accidentally summarizes the Bot context envelope
+      // must be ignored so the existing clean title stays intact.
+      const polluted = new Database(dbPath);
+      try {
+        polluted.prepare(
+          'UPDATE session SET title = ?, title_source = ?, time_title_updated = ? WHERE id = ?',
+        ).run('CloudCLI 机器人阿菲上下文问候', 'generated', 3000, 'sess_retitle');
+      } finally {
+        polluted.close();
+      }
+
+      assert.equal(await synchronizer.synchronizeFile(dbPath), 'sess_retitle');
+      assert.equal(
+        sessionsDb.getSessionByProviderSessionId('sess_retitle')?.custom_name,
+        '登录重定向问题修复',
+      );
     });
   });
 });

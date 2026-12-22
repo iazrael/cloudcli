@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+
 import { botsDb, projectsDb, scheduledJobsDb, sessionsDb } from '@/modules/database/index.js';
 import { isProjectForceDeleting } from '@/modules/projects/index.js';
 import type { ProjectDeleteLifecycleHook } from '@/modules/projects/index.js';
@@ -266,19 +268,37 @@ function validateSoulPrompt(soulPrompt: string | undefined): string {
 }
 
 function normalizeBotSlug(rawSlug: string | undefined, fallbackName: string): string {
-  const candidate = (rawSlug?.trim() || fallbackName.trim())
+  const explicit = rawSlug?.trim();
+  if (explicit) {
+    const candidate = explicit
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 64);
+
+    if (!candidate || !SLUG_PATTERN.test(candidate)) {
+      throw new AppError('Bot slug must contain lowercase ASCII letters, digits, hyphens, or underscores.', {
+        code: 'INVALID_BOT_SLUG',
+        statusCode: 400,
+      });
+    }
+    return candidate;
+  }
+
+  const derived = fallbackName
+    .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 64);
 
-  if (!candidate || !SLUG_PATTERN.test(candidate)) {
-    throw new AppError('Bot slug must contain lowercase ASCII letters, digits, hyphens, or underscores.', {
-      code: 'INVALID_BOT_SLUG',
-      statusCode: 400,
-    });
+  if (derived && SLUG_PATTERN.test(derived)) {
+    return derived;
   }
-  return candidate;
+
+  // Non-ASCII display names (e.g. pure Chinese names like "阿菲") fall back to a
+  // stable ASCII identifier when no explicit slug was supplied.
+  return `bot-${randomBytes(4).toString('hex')}`;
 }
 
 function mapBotRow(row: BotRow): BotRecord {
@@ -479,14 +499,16 @@ export const botsService = {
           sessionId: existing.session_id,
           provider: existing.provider as BotCoordinatorProvider,
           projectPath: existing.project_path ?? bot.projectPath,
-          sessionName: existing.custom_name?.trim() || bot.name,
+          sessionName: existing.custom_name?.trim() || '',
           botId: bot.botId,
           reused: true,
         };
       }
     }
 
-    const initialMessage = options.initialMessage?.trim() || bot.name;
+    // Leave empty sessions untitled instead of stamping bot.name onto every conversation;
+    // the first real user turn populates the session title cleanly.
+    const initialMessage = options.initialMessage?.trim() ?? '';
     let createdSessionId: string | null = null;
     try {
       const created = sessionsService.createAppSession(

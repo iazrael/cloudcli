@@ -1,10 +1,13 @@
 import { useCallback, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
   Archive,
   Bot,
+  Check,
   ChevronDown,
   ChevronRight,
   Clock,
+  Folder,
   Info,
   Loader2,
   MessageSquare,
@@ -20,7 +23,7 @@ import { useTranslation } from 'react-i18next';
 import { api } from '@/shared/api';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
 import { ActionMenu, Button } from '@/shared/ui';
-import { cn, getSessionTitle } from '@/shared/utils';
+import { cn, getSessionOwnName } from '@/shared/utils';
 import type {
   BotSummary,
   OpenBotSessionResponse,
@@ -40,12 +43,39 @@ type SidebarBotsListProps = {
   activeSessions: ReadonlySet<string>;
   onOpenBotSession: (project: Project, session: SessionWithProvider) => void;
   onProjectsRefresh: () => Promise<void> | void;
+  /**
+   * Optional custom renderer for each Bot-bound session row so SidebarContent can
+   * reuse SidebarSessionItem (rename, archive, delete, pin, copy ID) without
+   * introducing a cross-module import from bots into sidebar.
+   */
+  renderSessionItem?: (params: {
+    project: Project;
+    session: SessionWithProvider;
+    bot: BotSummary;
+    isCurrentSession: boolean;
+    isRunning: boolean;
+  }) => ReactNode;
 };
+
+function getSessionActivityMs(session: SessionWithProvider): number {
+  const raw = session.lastActivity || session.updated_at || session.created_at || session.createdAt || '';
+  const ts = new Date(String(raw)).getTime();
+  return Number.isNaN(ts) ? 0 : ts;
+}
+
+function resolveFallbackBotSessionLabel(session: SessionWithProvider, fallbackLabel: string): string {
+  const ownName = getSessionOwnName(session).trim();
+  if (!ownName || ownName === 'Untitled Session') {
+    return fallbackLabel;
+  }
+  return ownName;
+}
 
 /**
  * Used by SidebarContent when the sidebar's top mode tab is set to `bots`.
- * Renders the dedicated project-grouped Bot list with search, project filter pills,
- * quick create/configure modal, status actions, and expandable Bot-bound sessions.
+ * Renders the dedicated project-grouped Bot list with search, conditional project
+ * dropdown filter, compact create/configure modal, status actions, and expandable
+ * Bot-bound sessions.
  */
 export function SidebarBotsList({
   projects,
@@ -55,10 +85,12 @@ export function SidebarBotsList({
   activeSessions,
   onOpenBotSession,
   onProjectsRefresh,
+  renderSessionItem,
 }: SidebarBotsListProps) {
   const { t } = useTranslation('bots');
 
-  // Optional project filter pill (`'all'` or a specific `project.fullPath`).
+  // Optional project filter (`'all'` or a specific `project.fullPath`); kept client-side
+  // so the dropdown always knows every project that owns at least one Bot.
   const [projectFilter, setProjectFilter] = useState<string>('all');
   // Whether archived Bots should be included in the sidebar list.
   const [includeArchived, setIncludeArchived] = useState(false);
@@ -77,7 +109,6 @@ export function SidebarBotsList({
   const [actionError, setActionError] = useState<string | null>(null);
 
   const { bots, loading, error, reload } = useBotsList({
-    projectPath: projectFilter === 'all' ? undefined : projectFilter,
     includeArchived,
     enabled: true,
   });
@@ -92,6 +123,29 @@ export function SidebarBotsList({
     }
     return map;
   }, [projects]);
+
+  const projectsWithBots = useMemo(() => {
+    const counts = new Map<string, { projectPath: string; displayName: string; count: number }>();
+    for (const bot of bots) {
+      const existing = counts.get(bot.projectPath);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        const project = projectByPath.get(bot.projectPath);
+        counts.set(bot.projectPath, {
+          projectPath: bot.projectPath,
+          displayName: project?.displayName || bot.projectPath.split('/').filter(Boolean).pop() || bot.projectPath,
+          count: 1,
+        });
+      }
+    }
+    return Array.from(counts.values());
+  }, [bots, projectByPath]);
+
+  const effectiveProjectFilter = projectFilter !== 'all'
+    && projectsWithBots.some((entry) => entry.projectPath === projectFilter)
+    ? projectFilter
+    : 'all';
 
   const sessionsByBotId = useMemo(() => {
     const map = new Map<string, SessionWithProvider[]>();
@@ -113,15 +167,24 @@ export function SidebarBotsList({
         }
       }
     }
+    for (const list of map.values()) {
+      list.sort(
+        (a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned))
+          || getSessionActivityMs(b) - getSessionActivityMs(a),
+      );
+    }
     return map;
   }, [projects]);
 
   const filteredBots = useMemo(() => {
+    const scoped = effectiveProjectFilter === 'all'
+      ? bots
+      : bots.filter((bot) => bot.projectPath === effectiveProjectFilter);
     const query = searchFilter.trim().toLowerCase();
     if (!query) {
-      return bots;
+      return scoped;
     }
-    return bots.filter((bot) => {
+    return scoped.filter((bot) => {
       const projectName = projectByPath.get(bot.projectPath)?.displayName ?? '';
       return (
         bot.name.toLowerCase().includes(query)
@@ -131,7 +194,7 @@ export function SidebarBotsList({
         || bot.workingState.blockers.some((blocker) => blocker.toLowerCase().includes(query))
       );
     });
-  }, [bots, projectByPath, searchFilter]);
+  }, [bots, effectiveProjectFilter, projectByPath, searchFilter]);
 
   const groupedByProject = useMemo(() => {
     const groups = new Map<string, { projectPath: string; displayName: string; project: Project | null; bots: BotSummary[] }>();
@@ -243,59 +306,87 @@ export function SidebarBotsList({
     }
   }, [t]);
 
-  const filterPills = useMemo(() => {
-    const items: Array<{ value: string; label: string }> = [
-      { value: 'all', label: t('sidebar.allProjects') },
-    ];
-    if (selectedProject) {
-      items.push({ value: selectedProject.fullPath, label: selectedProject.displayName });
-    }
-    return items;
-  }, [selectedProject, t]);
+  const activeProjectEntry = effectiveProjectFilter === 'all'
+    ? null
+    : projectsWithBots.find((entry) => entry.projectPath === effectiveProjectFilter) ?? null;
+
+  const projectFilterLabel = activeProjectEntry
+    ? `${activeProjectEntry.displayName} (${activeProjectEntry.count})`
+    : t('sidebar.allProjectsCount', {
+        count: bots.length,
+        defaultValue: `${t('sidebar.allProjects')} (${bots.length})`,
+      });
+
+  const showProjectFilter = projectsWithBots.length > 1;
+  const untitledSessionLabel = t('sidebar.untitledSession', { defaultValue: 'New conversation' });
 
   return (
-    <div className="space-y-2.5 px-2 pb-3">
-      {/* Primary create CTA matching sidebar New Session button */}
-      <Button
-        type="button"
-        onClick={() => setFormState({ open: true, bot: null })}
-        disabled={projects.length === 0}
-        className="h-9 w-full justify-center gap-1.5 rounded-lg text-sm font-medium shadow-sm"
-      >
-        <Plus className="h-4 w-4" />
-        <span>{t('sidebar.newBot')}</span>
-      </Button>
-
-      {/* Project scope filter pills + includeArchived toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <div className="flex min-w-0 flex-wrap items-center gap-1">
-          {filterPills.map((pill) => (
-            <button
-              key={pill.value}
-              type="button"
-              onClick={() => setProjectFilter(pill.value)}
-              className={cn(
-                'max-w-[130px] truncate rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors',
-                projectFilter === pill.value
-                  ? 'border-primary/30 bg-primary/10 text-primary'
-                  : 'border-border/60 bg-background text-muted-foreground hover:text-foreground',
-              )}
-              title={pill.label}
-            >
-              {pill.label}
-            </button>
-          ))}
+    <div className="space-y-2 px-2 pb-3">
+      {/* Compact single-row toolbar: conditional project dropdown + archive toggle + New Bot */}
+      <div className="flex items-center justify-between gap-1.5">
+        <div className="min-w-0 flex-1">
+          {showProjectFilter && (
+            <ActionMenu
+              label={projectFilterLabel}
+              ariaLabel={t('sidebar.filterByProject', { defaultValue: 'Filter Bots by project' })}
+              icon={Folder}
+              align="left"
+              portal
+              variant="outline"
+              size="sm"
+              triggerClassName="h-7 max-w-full gap-1.5 rounded-lg border-border/70 px-2 text-xs font-medium text-foreground"
+              menuClassName="w-56 rounded-xl p-1 shadow-xl"
+              items={[
+                {
+                  key: 'all',
+                  label: t('sidebar.allProjectsCount', {
+                    count: bots.length,
+                    defaultValue: `${t('sidebar.allProjects')} (${bots.length})`,
+                  }),
+                  icon: effectiveProjectFilter === 'all' ? Check : Folder,
+                  onSelect: () => setProjectFilter('all'),
+                },
+                ...projectsWithBots.map((entry) => ({
+                  key: entry.projectPath,
+                  label: `${entry.displayName} (${entry.count})`,
+                  icon: effectiveProjectFilter === entry.projectPath ? Check : Folder,
+                  onSelect: () => setProjectFilter(entry.projectPath),
+                })),
+              ]}
+            />
+          )}
         </div>
 
-        <label className="flex cursor-pointer items-center gap-1 text-[11px] text-muted-foreground">
-          <input
-            type="checkbox"
-            checked={includeArchived}
-            onChange={(event) => setIncludeArchived(event.target.checked)}
-            className="h-3 w-3 rounded accent-primary"
-          />
-          <span>{t('sidebar.showArchived')}</span>
-        </label>
+        <div className="flex flex-shrink-0 items-center gap-1">
+          <button
+            type="button"
+            aria-pressed={includeArchived}
+            aria-label={t('sidebar.showArchived')}
+            title={t('sidebar.showArchived')}
+            onClick={() => setIncludeArchived((current) => !current)}
+            className={cn(
+              'inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors',
+              includeArchived
+                ? 'border-primary/35 bg-primary/10 text-primary'
+                : 'border-border/70 bg-background text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <Archive className="h-3 w-3 flex-shrink-0" />
+            <span>{t('sidebar.archivedShort', { defaultValue: 'Archived' })}</span>
+          </button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setFormState({ open: true, bot: null })}
+            disabled={projects.length === 0}
+            className="h-7 gap-1 rounded-lg border-primary/30 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{t('sidebar.newBot')}</span>
+          </Button>
+        </div>
       </div>
 
       {notice && (
@@ -552,6 +643,19 @@ export function SidebarBotsList({
                                 fullPath: group.projectPath,
                                 path: group.projectPath,
                               };
+                              if (renderSessionItem) {
+                                return (
+                                  <div key={session.id}>
+                                    {renderSessionItem({
+                                      project: targetProject,
+                                      session,
+                                      bot,
+                                      isCurrentSession,
+                                      isRunning,
+                                    })}
+                                  </div>
+                                );
+                              }
                               return (
                                 <button
                                   key={session.id}
@@ -570,7 +674,7 @@ export function SidebarBotsList({
                                     <MessageSquare className="h-3 w-3 flex-shrink-0 opacity-70" />
                                   )}
                                   <span className="min-w-0 flex-1 truncate">
-                                    {getSessionTitle(session) || bot.name}
+                                    {resolveFallbackBotSessionLabel(session, untitledSessionLabel)}
                                   </span>
                                 </button>
                               );
@@ -592,8 +696,8 @@ export function SidebarBotsList({
         bot={formState.bot}
         projects={projects}
         defaultProjectPath={
-          projectFilter !== 'all'
-            ? projectFilter
+          effectiveProjectFilter !== 'all'
+            ? effectiveProjectFilter
             : selectedProject?.fullPath ?? projects[0]?.fullPath
         }
         onClose={() => setFormState({ open: false, bot: null })}

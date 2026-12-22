@@ -2,7 +2,11 @@
   "sidebar": {
     "newBot": "新增 Bot",
     "allProjects": "全部專案",
+    "allProjectsCount": "全部專案 ({{count}})",
+    "filterByProject": "依專案篩選 Bot",
     "showArchived": "顯示已封存",
+    "archivedShort": "已封存",
+    "untitledSession": "新對話",
     "loading": "正在載入 Bot...",
     "loadError": "無法載入 Bot 清單",
     "retry": "重試",

@@ -1886,3 +1886,30 @@ test('Agent lifecycle acceptance (发布检查): disabling schedule keeps manual
         botsRuntime.shutdown();
     });
 });
+
+test('interactive first turn seeds an untitled Bot session from the user prompt without stamping bot.name', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+        const botsRuntime = wireBotsRuntime(botsDir);
+        const bot = botsService.createBot({
+            projectPath,
+            name: '阿菲',
+            defaultProvider: 'zcode',
+        });
+
+        const opened = await botsService.openOrCreateBotSession(bot.botId, { reuseLatest: false });
+        assert.equal(sessionsDb.getSessionById(opened.sessionId)?.custom_name, 'Untitled Session');
+
+        const runs: RecordedRun[] = [];
+        const fakeRuntime = createFakeRuntime(runs);
+        await runDetachedChatTurn(
+            { sessionId: opened.sessionId, userId, content: '帮我梳理本周发版风险，并列出阻塞项。' },
+            { runtime: fakeRuntime },
+        );
+
+        const updated = sessionsDb.getSessionById(opened.sessionId);
+        assert.equal(updated?.custom_name, '帮我梳理本周发版风险，并列出阻塞项');
+        assert.equal(updated?.name_locked, 0, 'auto-seeded title must remain unlocked for clean engine titles');
+
+        botsRuntime.shutdown();
+    });
+});

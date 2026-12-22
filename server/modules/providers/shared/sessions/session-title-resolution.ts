@@ -21,6 +21,11 @@ export type DerivedSessionTitle = {
   generated: boolean;
 };
 
+const GENERIC_PLACEHOLDER_TITLES: ReadonlySet<string> = new Set([
+  'Untitled Session',
+  'New Session',
+]);
+
 export function resolveSessionTitle(input: {
   nameLocked: boolean;
   existingName: string | null | undefined;
@@ -36,7 +41,11 @@ export function resolveSessionTitle(input: {
   }
 
   const existingName = input.existingName ?? null;
-  if (existingName && existingName !== input.fallbackTitle) {
+  if (
+    existingName
+    && existingName !== input.fallbackTitle
+    && !GENERIC_PLACEHOLDER_TITLES.has(existingName)
+  ) {
     return existingName;
   }
 

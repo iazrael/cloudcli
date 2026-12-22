@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3';
 
-import { stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
+import { isBotContextPollutedTitle, stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
 import { readOptionalString } from '@/shared/utils.js';
 
 import { SqliteSessionSynchronizer } from '../../shared/sessions/sqlite-session-synchronizer.provider.js';
@@ -96,7 +96,7 @@ export class ZCodeSessionSynchronizer extends SqliteSessionSynchronizer<ZCodeSes
   protected deriveSessionName(_db: Database.Database, row: ZCodeSessionRow) {
     const rawTitle = readOptionalString(row.title) ?? null;
     const stripped = rawTitle ? stripBotContextEnvelopeText(rawTitle).trim() : '';
-    const title = stripped || null;
+    const title = stripped && !isBotContextPollutedTitle(stripped) ? stripped : null;
     const source = readOptionalString(row.title_source);
     // The engine seeds `title` with the raw first input (`first_input`) before
     // its own title lands; only `generated` (and engine-side `custom` renames)

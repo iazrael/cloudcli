@@ -2,7 +2,11 @@
   "sidebar": {
     "newBot": "New Bot",
     "allProjects": "All projects",
+    "allProjectsCount": "All projects ({{count}})",
+    "filterByProject": "Filter Bots by project",
     "showArchived": "Show archived",
+    "archivedShort": "Archived",
+    "untitledSession": "New conversation",
     "loading": "Loading bots...",
     "loadError": "Could not load bots",
     "retry": "Retry",

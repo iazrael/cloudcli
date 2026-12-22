@@ -24,6 +24,7 @@ import {
   setProjectDeleteLifecycleHook,
 } from '@/modules/projects/index.js';
 import {
+  isBotContextPollutedTitle,
   stripBotContextEnvelope,
   stripBotContextEnvelopeText,
   wrapWithBotContextEnvelope,
@@ -559,4 +560,33 @@ test('bot context envelope stripping requires botId/botName/mode attributes and 
   const userTypedPrefix = '[CloudCLI Bot Context] 为什么这里有个标签？';
   assert.equal(stripBotContextEnvelope(userTypedPrefix), null);
   assert.equal(stripBotContextEnvelopeText(userTypedPrefix), userTypedPrefix);
+
+  // Polluted generated titles summarizing the envelope must be detected, while normal titles pass.
+  assert.equal(isBotContextPollutedTitle('CloudCLI 机器人阿菲上下文问候'), true);
+  assert.equal(isBotContextPollutedTitle('CloudCLI Bot Context Greeting'), true);
+  assert.equal(isBotContextPollutedTitle('使用 bot_memory_retain 保存记忆'), true);
+  assert.equal(isBotContextPollutedTitle('排查登录重定向异常'), false);
+  assert.equal(isBotContextPollutedTitle('重构 Bot 创建弹窗交互'), false);
+});
+
+test('createBot generates a fallback ASCII slug for pure non-ASCII names and leaves new empty sessions untitled', async () => {
+  await withIsolatedBotEnv(async ({ projectPath }) => {
+    const chineseBot = botsService.createBot({
+      projectPath,
+      name: '阿菲',
+    });
+    assert.match(chineseBot.slug, /^bot-[0-9a-f]{8}$/);
+    assert.equal(chineseBot.name, '阿菲');
+
+    // Explicit invalid slug still fails validation.
+    assert.throws(
+      () => botsService.createBot({ projectPath, name: '阿菲二号', slug: '纯中文标识' }),
+      (error: unknown) => (error as { code?: string }).code === 'INVALID_BOT_SLUG',
+    );
+
+    // Opening a new Bot session without initialMessage must not stamp bot.name onto every session.
+    const opened = await botsService.openOrCreateBotSession(chineseBot.botId, { reuseLatest: false });
+    assert.notEqual(opened.sessionName, '阿菲');
+    assert.equal(opened.sessionName, 'Untitled Session');
+  });
 });

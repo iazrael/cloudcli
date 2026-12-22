@@ -43,6 +43,8 @@ type SidebarSessionItemProps = {
   isChecked: boolean;
   /** Takes the owning projectId so this memoized row binds itself without the list making a closure per row. */
   onToggleSessionSelected: (projectId: string, sessionId: string) => void;
+  /** True when rendered inside a Bot card so outer mobile margins and redundant Bot badge stay compact. */
+  nested?: boolean;
   t: TFunction;
 };
 
@@ -70,6 +72,7 @@ function SidebarSessionItem({
   isSelecting,
   isChecked,
   onToggleSessionSelected,
+  nested = false,
   t,
 }: SidebarSessionItemProps) {
   const isCompact = useCompactSidebar();
@@ -104,7 +107,7 @@ function SidebarSessionItem({
   const pinIndicator = isPinned ? (
     <Pin aria-label={t('sessions.pinned')} className="h-3 w-3 flex-shrink-0 text-muted-foreground" />
   ) : null;
-  const botIndicator = session.botId ? (
+  const botIndicator = !nested && session.botId ? (
     <Bot aria-label="Bot" className="h-3 w-3 flex-shrink-0 text-primary/75" />
   ) : null;
 
@@ -220,7 +223,8 @@ function SidebarSessionItem({
           aria-disabled={isSelecting && !isSelectable ? true : undefined}
           tabIndex={isSelecting ? 0 : undefined}
           className={cn(
-            'p-2 mx-3 my-0.5 rounded-md bg-card border active:scale-[0.98] transition-all duration-150 relative',
+            'p-2 my-0.5 rounded-md bg-card border active:scale-[0.98] transition-all duration-150 relative',
+            nested ? 'mx-0' : 'mx-3',
             isSelected ? 'bg-primary/5 border-primary/20' : '',
             !isSelected && isProcessing
               ? 'border-border/60 bg-muted/20'
