@@ -1373,7 +1373,12 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
   };
 
   /** Hook injected into `chat-websocket.service.ts` to take over manual chat turns inside worker sessions. */
-  const beforeInteractiveSend = async (workerSessionId: string, prompt: string, cancel?: () => Promise<boolean>): Promise<ManualChatLease | null> => {
+  const beforeInteractiveSend = async (
+    workerSessionId: string,
+    prompt: string,
+    cancel?: () => Promise<boolean>,
+    requestedPermissionMode?: string,
+  ): Promise<ManualChatLease | null> => {
     initialize();
     const initial = executionsDb.getTaskByWorkerSessionId(workerSessionId);
     if (!initial) return null;
@@ -1397,7 +1402,12 @@ export function createExecutionKernel(dependencies: KernelDependencies) {
       }
       requireEnabled();
       await verifyTask(task);
-      const permissionMode = taskPermission(task);
+      const parsedRequested = requestedPermissionMode !== undefined
+        ? permissionModeSchema.safeParse(requestedPermissionMode)
+        : null;
+      const permissionMode = parsedRequested?.success
+        ? parsedRequested.data
+        : taskPermission(task);
       sessionsDb.setSessionPermissionMode(workerSessionId, permissionMode);
 
       const runId = randomUUID();

@@ -317,7 +317,7 @@ const executionModule = createExecutionModule({
         broadcastExecutionTasksChanged(coordinatorSessionId, taskId);
     },
 });
-setExecutionSessionHook((sessionId, prompt) => executionModule.beforeInteractiveSend(sessionId, prompt));
+setExecutionSessionHook((sessionId, prompt, permissionMode) => executionModule.beforeInteractiveSend(sessionId, prompt, permissionMode));
 app.use('/mcp/execution', parsePublicBody, executionModule.router);
 
 // 图片票据只授权单个资源；签发入口仍受 API key 和登录检查保护。

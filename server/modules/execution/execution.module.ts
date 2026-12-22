@@ -387,7 +387,7 @@ export function createExecutionModule(overrides: {
       dispatcherInstance?.stop();
       await kernelInstance?.shutdown();
     },
-    beforeInteractiveSend: (sessionId: string, prompt: string) => {
+    beforeInteractiveSend: (sessionId: string, prompt: string, requestedPermissionMode?: string) => {
       const run = chatRunRegistry.getRun(sessionId);
       return getKernel().beforeInteractiveSend(sessionId, prompt, async () => {
         if (!run || run.status !== 'running' || chatRunRegistry.getRun(sessionId) !== run) return false;
@@ -396,7 +396,7 @@ export function createExecutionModule(overrides: {
           chatRunRegistry.completeRunIfCurrent(run, { exitCode: 0, aborted: true, reason: 'client_abort' });
         }
         return accepted;
-      });
+      }, requestedPermissionMode);
     },
   };
 }

@@ -1687,11 +1687,23 @@ test('acceptance #15: a follow-up turn or a manual chat runs at the coordinator 
     );
     assert.equal(launchCalls.length, 2, 'the refused turn never started');
 
-    // A manual turn on the worker session is capped the same way.
+    // A manual turn on the worker session without an explicit mode keeps the capped level.
     const lease = await kernel.beforeInteractiveSend(launchCalls[1].workerSessionId, 'manual turn');
     assert.equal(lease?.permissionMode, 'default');
     await lease!.settle({ stopped: true, success: true });
     assert.equal(sessionsDb.getSessionById(launchCalls[1].workerSessionId)?.permission_mode, 'default');
+
+    // When the user explicitly selects a permission mode in the UI, the manual turn honors it.
+    const overrideLease = await kernel.beforeInteractiveSend(
+      launchCalls[1].workerSessionId,
+      'manual override',
+      undefined,
+      'bypassPermissions',
+    );
+    assert.equal(overrideLease?.permissionMode, 'bypassPermissions');
+    assert.equal(executionsDb.getTaskById(task.taskId)?.permission_mode, 'bypassPermissions');
+    assert.equal(sessionsDb.getSessionById(launchCalls[1].workerSessionId)?.permission_mode, 'bypassPermissions');
+    await overrideLease!.settle({ stopped: true, success: true });
   } finally {
     teardownTestEnv(env.root, env.repoDir);
   }

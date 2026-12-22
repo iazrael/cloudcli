@@ -162,7 +162,7 @@ export type BotSessionTurnHook = (
   input: BotSessionTurnInput,
 ) => Promise<BotSessionTurnPreparation>;
 
-let executionSessionHook: ((sessionId: string, prompt: string) => Promise<ExecutionSessionLease | null>) | null = null;
+let executionSessionHook: ((sessionId: string, prompt: string, requestedPermissionMode?: string) => Promise<ExecutionSessionLease | null>) | null = null;
 let botSessionTurnHook: BotSessionTurnHook | null = null;
 
 /**
@@ -171,7 +171,7 @@ let botSessionTurnHook: BotSessionTurnHook | null = null;
  * without introducing a reverse import from websocket to execution.
  */
 export function setExecutionSessionHook(
-  hook: ((sessionId: string, prompt: string) => Promise<ExecutionSessionLease | null>) | null,
+  hook: ((sessionId: string, prompt: string, requestedPermissionMode?: string) => Promise<ExecutionSessionLease | null>) | null,
 ): void {
   executionSessionHook = hook;
 }
@@ -969,7 +969,10 @@ async function dispatchRun(
     // Take over manual interactive turns inside worker sessions so merge/cleanup
     // cannot race with an active manual correction.
     if (ws !== null && executionSessionHook) {
-      executionLease = await executionSessionHook(sessionId, command);
+      const requestedPermissionMode = typeof runtimeOptions.permissionMode === 'string'
+        ? runtimeOptions.permissionMode
+        : undefined;
+      executionLease = await executionSessionHook(sessionId, command, requestedPermissionMode);
       if (executionLease?.cwd) runtimeOptions.cwd = executionLease.cwd;
       if (executionLease?.permissionMode) {
         delete runtimeOptions.toolsSettings;
