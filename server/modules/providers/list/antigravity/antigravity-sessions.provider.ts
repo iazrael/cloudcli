@@ -377,6 +377,15 @@ export function normalizeAntigravityToolArgs(args: unknown): AnyRecord {
   return cleaned;
 }
 
+// Antigravity's transcript writer prepends `Created At: ...\nCompleted At: ...\n`
+// to every tool result row; live ACP frames do not include this banner. Strip it
+// from paired tool results so JSON/MCP payloads match live output identically.
+const ANTIGRAVITY_TOOL_RESULT_TIMESTAMP_HEADER = /^Created At:\s*[^\r\n]+\r?\nCompleted At:\s*[^\r\n]+(?:\r?\n)+/;
+
+function stripAntigravityToolResultHeader(text: string): string {
+  return text.replace(ANTIGRAVITY_TOOL_RESULT_TIMESTAMP_HEADER, '').trim();
+}
+
 /**
  * Cleans Antigravity engine internal wrapper blocks and system notifications.
  */
@@ -390,7 +399,8 @@ export function cleanAntigravityMessageContent(
   const hasSystemTag = /<SYSTEM_MESSAGE>/i.test(text);
 
   if (!hasDisclaimer && !hasSystemTag) {
-    return text.trim();
+    const trimmed = text.trim();
+    return mode === 'tool_result' ? stripAntigravityToolResultHeader(trimmed) : trimmed;
   }
 
   // 1. User messages: pure system notifications or wakeups must be completely stripped.
@@ -429,7 +439,8 @@ export function cleanAntigravityMessageContent(
     return '';
   }
 
-  return cleaned.trim();
+  const finalCleaned = cleaned.trim();
+  return mode === 'tool_result' ? stripAntigravityToolResultHeader(finalCleaned) : finalCleaned;
 }
 
 /**
