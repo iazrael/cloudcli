@@ -37,6 +37,17 @@ it('renders the effort short label in the provider · model chip when dispatched
   expect(screen.getByText('zcode · GLM-5.3-Flash')).toBeTruthy();
 });
 
+it('drops the stop-confirmation copy and flags unverified finished tasks with a warning color', async () => {
+  // Default fixture: 'ready' (stopConfirmed) and 'unsafe' (unconfirmed), both succeeded.
+  render(<ExecutionsPanel projectPath="/repo" />);
+  const labels = await screen.findAllByText('execution.succeeded');
+  expect(labels.some(el => el.className.includes('text-amber-500'))).toBe(true);
+  expect(labels.some(el => !el.className.includes('text-amber-500'))).toBe(true);
+  // The stop-confirmation texts are gone for every task.
+  expect(screen.queryByText('execution.unconfirmed')).toBeNull();
+  expect(screen.queryByText('execution.confirmed')).toBeNull();
+});
+
 it('renders records only, without the manual dispatch form, and continues confirmed workers', async () => {
   render(<ExecutionsPanel projectPath="/repo" />);
   const button = await screen.findByRole('button', { name: 'execution.continue' });

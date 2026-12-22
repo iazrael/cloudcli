@@ -29,8 +29,6 @@
     "heading": "編排任務",
     "pending": "待核對的回傳結果",
     "empty": "目前專案尚無執行任務",
-    "confirmed": "已確認停止",
-    "unconfirmed": "尚未確認停止",
     "view": "查看工作階段",
     "merge": "合併",
     "cleanup": "清理",

@@ -335,9 +335,10 @@ export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: T
                       <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase" title={task.model}>
                         {task.provider} · {task.model}{task.effort ? ` · ${DEPTH_TIER_DEFAULTS[task.effort] ?? task.effort}` : ''}
                       </span>
-                      <span className="font-medium">{t(`execution.${task.state}`)}</span>
-                      <span className="text-muted-foreground">
-                        {task.stopConfirmed ? t('execution.confirmed') : t('execution.unconfirmed')}
+                      {/* stopConfirmed is an internal safety gate, not copy: only signal it visually when a
+                          finished task was never verified (server restarted mid-run, orphan process risk). */}
+                      <span className={`font-medium ${isTerminal && !task.stopConfirmed ? 'text-amber-500' : ''}`}>
+                        {t(`execution.${task.state}`)}
                       </span>
                       {task.worktreeBranch && (
                         <span className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground">

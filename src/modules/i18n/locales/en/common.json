@@ -29,8 +29,6 @@
     "heading": "Orchestration tasks",
     "pending": "Callbacks to review",
     "empty": "No tasks in this project",
-    "confirmed": "Stop confirmed",
-    "unconfirmed": "Stop unconfirmed",
     "view": "View session",
     "merge": "Merge",
     "cleanup": "Clean up",

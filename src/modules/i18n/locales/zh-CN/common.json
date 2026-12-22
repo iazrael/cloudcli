@@ -29,8 +29,6 @@
     "heading": "编排任务",
     "pending": "待核对回投",
     "empty": "当前项目暂无执行任务记录",
-    "confirmed": "已确认停机",
-    "unconfirmed": "未确认停机",
     "view": "查看会话",
     "merge": "合并",
     "cleanup": "清理",

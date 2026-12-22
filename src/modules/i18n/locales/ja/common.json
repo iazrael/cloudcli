@@ -29,8 +29,6 @@
     "heading": "連携タスク",
     "pending": "確認待ち",
     "empty": "タスクなし",
-    "confirmed": "停止確認済み",
-    "unconfirmed": "停止未確認",
     "view": "会話を表示",
     "merge": "マージ",
     "cleanup": "削除",

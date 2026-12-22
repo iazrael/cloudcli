@@ -29,8 +29,6 @@
     "heading": "오케스트레이션 작업",
     "pending": "확인 대기",
     "empty": "작업 없음",
-    "confirmed": "중지 확인됨",
-    "unconfirmed": "중지 미확인",
     "view": "대화 보기",
     "merge": "병합",
     "cleanup": "정리",
