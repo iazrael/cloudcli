@@ -160,8 +160,11 @@ function buildDeltaSignature(messages: NormalizedMessage[]): string {
   const hash = createHash('sha256');
   for (const msg of messages) {
     hash.update(buildMessageStableKey(msg));
-    hash.update('|');
-    hash.update((msg.content || '').slice(0, 160));
+    const content = msg.content || '';
+    // Legacy signatures capped the body at 160. Even an exact 160-character body
+    // could be a shortened message, so only preserve the old framing below that limit.
+    hash.update(content.length >= 160 ? `|${content.length}:` : '|');
+    hash.update(content);
     hash.update('\n');
   }
   return hash.digest('hex').slice(0, 16);

@@ -124,7 +124,7 @@ WebSocket 侧 `chat.steer`、`chat_steer_accepted`、`STEER_UNAVAILABLE` 及前�
 - **接线点**：`chat-session-writer.service.ts` 的 `send()` 在 permission 分支旁补一个 `text` + `role: 'assistant'` + `asyncQuestions` 非空的分支，调 `notifyAsyncQuestion`（options 注入点命名 `notifyAsyncQuestion`，测试可替换，与 `notifyPermissionRequest` 同款）。writer 是所有引擎实时行的唯一咽喉，未来其他引擎若实现同样的异步提问，行上带同名字段即自动获得推送，无需 per-engine 接线。
 - **webhook 通道不动**：`describeLifecycleEvent` 只转发 run 生命周期 code，`question.asked` 与 `permission.required` 一样返回 null——外部 bot 管线订阅的是回合结果，问题等待属于界面内交互，不外发。
 
-范围外刻意不做：提问被回答后的撤回推送；`send_message_to_user_async` 高亮。此前这里写「tag 相同的后续 run.stopped 推送会覆盖旧推送，无堆积问题」，与代码不符，2026-12-22 核对后更正：推送 tag 是 `<provider>:<sessionId>:<code>`（`buildNotificationPayload`，`data.tag`），`question.asked` 和 `run.stopped` 的 tag 不同，后续 `run.stopped` 推送不会覆盖提问推送。所以未处理的提问推送会一直留到用户点掉或清除，同会话多次提问会并排堆着。
+本轮不处理答题后撤回推送和 `send_message_to_user_async` 高亮。Web Push 的通知 tag 为 `<provider>:<sessionId>:<code>`。同一引擎、同一会话的多次提问共用 tag，浏览器会用新提问替换旧提问。`run.stopped` 与 `question.asked` 的 tag 不同，回合结束不会覆盖提问通知。
 
 ### 验证
 

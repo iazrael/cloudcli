@@ -750,7 +750,7 @@ test('recovery replays a checkpointed batch at its original boundary when histor
     await breakWorkbenchFile(projectPath);
 
     const firstBatch = [
-      makeMessage('a1', 'user', '第一批次：排查端口冲突'),
+      makeMessage('a1', 'user', '背景'.repeat(100) + '第一批次：排查端口冲突'),
       makeMessage('a2', 'assistant', '第一批次：已定位原因，等待复现'),
     ];
     const appendedBatch = [
@@ -857,12 +857,14 @@ test('a checkpoint whose original batch no longer matches (rewritten or truncate
     const bot = botsService.createBot({ projectPath, name: '历史改写 Bot' });
     await breakWorkbenchFile(projectPath);
 
+    // Same ID and first 160 characters, but the decision at the end changed.
+    const sharedPrefix = '背景'.repeat(80);
     const rewrittenBefore = [
-      makeMessage('w1', 'user', '原始第一条'),
+      makeMessage('w1', 'user', sharedPrefix + '保留原计划'),
       makeMessage('w2', 'assistant', '原始回复'),
     ];
     const rewrittenAfter = [
-      makeMessage('w1', 'user', '被改写后的第一条'),
+      makeMessage('w1', 'user', sharedPrefix + '取消原计划'),
       rewrittenBefore[1]!,
       makeMessage('w3', 'assistant', '改写后追加的回复'),
     ];

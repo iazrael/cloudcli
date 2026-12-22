@@ -116,6 +116,8 @@
 2. 给旧批次提交一次游标（到原批次末尾、不带 pending）；
 3. 同一次调用里接着提炼新增消息，新增批次重新读一次工作台当基线，照常写检查点、落盘、提交最终游标。
 
+批次签名覆盖每条消息的完整正文。旧版只取前 160 个字符，无法区分正好 160 个字符的消息与更长的消息。正文长度达到 160 时，签名输入额外包含长度，旧版这类未完成批次会重新提炼。短消息的签名和已提交游标的定位规则保持不变。
+
 任何一件对不上（历史被改写、截断、起点漂移）就丢弃旧计划，对当前增量重新提炼，不拿旧计划套到别的消息上。
 
 **缺口 2：磁盘检查点校验太松。** `parsePersistedPendingConsolidation` 只看了 `episodeSummary`。`dateKey` 乱写会直接拼进 episode 文件路径（`path.join(episodesDir, dateKey + '.md')`），能写到 `.bot/episodes/` 外面；`statePatch.activeGoals` 是字符串、`durableFacts` 不是数组这类坏数据，恢复时每次抛错，而检查点只有成功才清，会话就永久卡死；旧检查点没有 `baselineWorkingState`，恢复时拿当前工作台当基线，CAS 必过，用户手改被旧 `statePatch` 盖掉。
