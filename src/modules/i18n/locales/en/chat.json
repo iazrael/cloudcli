@@ -774,6 +774,10 @@
         "title": "Save Bot Memory",
         "description": "Save a durable experience, decision, observation, or preference to this Bot’s memory ledger."
       },
+      "bot_profile_propose": {
+        "title": "Propose Bot Persona",
+        "description": "Submit a draft L0 role & SOP card for your review (read-only until you click Apply)."
+      },
       "task_capabilities": {
         "title": "Check Orchestration Capacity",
         "description": "Inspect available engines, models, and worker concurrency slots."

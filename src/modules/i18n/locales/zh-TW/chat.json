@@ -648,6 +648,10 @@
         "title": "寫入 Bot 記憶",
         "description": "向目前 Bot 的長期記憶帳本記錄一筆經驗、決策、觀察或偏好。"
       },
+      "bot_profile_propose": {
+        "title": "提交人設提案",
+        "description": "向使用者提交 L0 角色與守則草案卡片供審閱確認（嚴格唯讀，點擊套用後才會落盤）。"
+      },
       "task_capabilities": {
         "title": "查詢編排能力",
         "description": "查詢目前可用的執行引擎、模型及 Worker 並發餘量。"

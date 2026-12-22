@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import { ArrowDownIcon } from 'lucide-react';
 
-import { BotMemoryPanel, BotSessionBar } from '@/modules/bots';
+import { BotBootstrapEmptyState, BotMemoryPanel, BotSessionBar } from '@/modules/bots';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
 import PermissionContext from '@/modules/chat/context/PermissionContext';
 import type { ChatInterfaceProps, PermissionMode } from '@/shared/types';
@@ -285,6 +285,7 @@ function ChatInterface({
     editQueuedDraft,
     deleteQueuedDraft,
     handleVoiceTranscript,
+    sendPresetMessage,
     handleInputChange,
     handleKeyDown,
     handlePaste,
@@ -740,6 +741,7 @@ function ChatInterface({
             currentPermissionMode={permissionMode}
             isMemoryPanelOpen={isBotMemoryPanelOpen}
             onToggleMemoryPanel={() => setMemoryPanelBotId((current) => (current === activeBotId ? null : activeBotId))}
+            onTunePersona={() => sendPresetMessage(t('bots:bootstrap.tunePersonaPrompt'))}
           />
         )}
         {chatMessages.length === 0 ? (
@@ -750,6 +752,11 @@ function ChatInterface({
                 <p>{t('session.loading.sessionMessages')}</p>
               </div>
             </div>
+          ) : activeBotId ? (
+            <BotBootstrapEmptyState
+              botId={activeBotId}
+              onSendPrompt={sendPresetMessage}
+            />
           ) : (
             <ProviderSelectionEmptyState
               selectedSession={selectedSession}
@@ -929,6 +936,7 @@ function ChatInterface({
           botId={activeBotId}
           onClose={() => setMemoryPanelBotId(null)}
           onNavigateToSession={onNavigateToSession}
+          onAskBotUpdateWorkbench={() => sendPresetMessage(t('bots:drawer.askBotUpdateWorkbenchPrompt'))}
         />
       )}
       </div>

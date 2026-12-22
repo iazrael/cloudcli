@@ -1868,6 +1868,17 @@ export function useChatComposerState({
     if (send) handleSubmitRef.current?.(createFakeSubmitEvent());
   }, [updateInput]);
 
+  // Replaces composer input with a structured prompt and submits immediately (used by
+  // Bot bootstrap presets, conversational persona tuning, and AI workbench refresh).
+  const sendPresetMessage = useCallback((text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) {
+      return;
+    }
+    updateInput(trimmed);
+    handleSubmitRef.current?.(createFakeSubmitEvent());
+  }, [updateInput]);
+
   useEffect(() => {
     inputValueRef.current = input;
   }, [input]);
@@ -2272,6 +2283,7 @@ export function useChatComposerState({
     backgroundTasks,
     hasActiveBackgroundTasks,
     handleVoiceTranscript,
+    sendPresetMessage,
     handleInputChange,
     handleKeyDown,
     handlePaste,

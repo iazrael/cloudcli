@@ -129,4 +129,36 @@ describe('managedMcpTools presentation & PermissionRequestsBanner', () => {
     expect(screen.getByText('写入 Bot 记忆')).toBeTruthy();
     expect(screen.getByText('[观察] 测试通过后记录结论')).toBeTruthy();
   });
+
+  it('renders bot_profile_propose inside ToolRenderer as an interactive proposal card', async () => {
+    await switchLanguage('zh-CN');
+
+    render(
+      <ToolRenderer
+        toolName="mcp__cloudcli-bot__bot_profile_propose"
+        toolInput={{
+          soulPrompt: '你是巡检助手。',
+          summary: '负责每日构建与测试巡检',
+          suggestedGoals: ['核对测试覆盖率'],
+        }}
+        toolResult={{
+          content: JSON.stringify({
+            status: 'proposed',
+            botId: 'bot-patrol',
+            botName: '巡检助手',
+            soulPrompt: '你是巡检助手。',
+            summary: '负责每日构建与测试巡检',
+            suggestedGoals: ['核对测试覆盖率'],
+            suggestedWakeupNote: '',
+          }),
+        }}
+        mode="input"
+      />,
+    );
+
+    expect(screen.getByTestId('bot-profile-proposal-card')).toBeTruthy();
+    expect(screen.getByText('巡检助手 · 人设与守则草案')).toBeTruthy();
+    expect(screen.getByText('负责每日构建与测试巡检')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '应用此人设' })).toBeTruthy();
+  });
 });

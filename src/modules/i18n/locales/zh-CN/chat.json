@@ -793,6 +793,10 @@
         "title": "写入 Bot 记忆",
         "description": "向当前 Bot 的长期记忆账本记录一条经验、决策、观察或偏好。"
       },
+      "bot_profile_propose": {
+        "title": "提交人设提案",
+        "description": "向用户提交 L0 角色与守则草案卡片供审阅确认（严格只读，点击应用后才会落盘）。"
+      },
       "task_capabilities": {
         "title": "查询编排能力",
         "description": "查询当前可用的执行引擎、模型及 Worker 并发余量。"

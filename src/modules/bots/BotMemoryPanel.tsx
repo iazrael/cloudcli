@@ -1,14 +1,20 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
+  AlertTriangle,
   Ban,
   Bot,
   Check,
+  CheckCircle2,
+  Clock,
   ExternalLink,
   Info,
   Loader2,
+  Pencil,
   RefreshCw,
   Search,
+  Sparkles,
+  Target,
   X,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -22,6 +28,7 @@ import type {
   BotMemoryCategory,
   BotMemoryTier,
   BotSummary,
+  BotWorkingState,
 } from '@/shared/types';
 import { useBotDetail } from '@/modules/bots/hooks/useBotDetail';
 import { useBotMemory } from '@/modules/bots/hooks/useBotMemory';
@@ -39,6 +46,8 @@ type BotMemoryPanelProps = {
   initialBot?: BotSummary | null;
   onClose: () => void;
   onNavigateToSession?: (sessionId: string) => void;
+  /** Sends a structured workbench-refresh prompt into the active conversation so the Bot updates L1 via MCP. */
+  onAskBotUpdateWorkbench?: () => void;
 };
 
 type PanelTab = 'workbench' | 'memory';
@@ -66,6 +75,7 @@ export function BotMemoryPanel({
   initialBot = null,
   onClose,
   onNavigateToSession,
+  onAskBotUpdateWorkbench,
 }: BotMemoryPanelProps) {
   const { t } = useTranslation('bots');
   const { bot: loadedBot, reload: reloadBot } = useBotDetail(botId);
@@ -73,6 +83,8 @@ export function BotMemoryPanel({
 
   // Active sub-tab inside the docked panel (`workbench` for L1, `memory` for L2/L3 ledger).
   const [activeTab, setActiveTab] = useState<PanelTab>('workbench');
+  // Toggles between the default read-only living dashboard and low-frequency manual textarea editing.
+  const [isEditingWorkbench, setIsEditingWorkbench] = useState(false);
   // Local unsaved L1 draft keyed by `${bot.botId}:${bot.updatedAt}`; resets automatically when server state advances.
   const [workbenchDraft, setWorkbenchDraft] = useState<{
     key: string;
@@ -138,7 +150,68 @@ export function BotMemoryPanel({
   );
   const byteRatio = Math.min(100, Math.round((usedBytes / BOT_WORKING_STATE_MAX_BYTES) * 100));
   const isOverByteLimit = usedBytes > BOT_WORKING_STATE_MAX_BYTES;
-  const isNearByteLimit = !isOverByteLimit && usedBytes >= Math.floor(BOT_WORKING_STATE_MAX_BYTES * 0.85);
+  const isNearByteLimit = !isOverByteLimit && usedBytes >= Math.floor(BOT_WORKING_STATE_MAX_BYTES * 0.8);
+
+  const persistWorkingState = useCallback(async (
+    nextState: BotWorkingState,
+    options: { closeEditOnSuccess?: boolean } = {},
+  ) => {
+    if (isReadOnly) {
+      return;
+    }
+    setSavingWorkbench(true);
+    setWorkbenchError(null);
+    setWorkbenchSaved(false);
+    try {
+      const response = await api.bots.patchWorkingState(botId, nextState);
+      if (!response.ok) {
+        setWorkbenchError(await readBotApiErrorMessage(response, `HTTP ${response.status}`));
+        return;
+      }
+      dispatchBotsChanged(botId);
+      setWorkbenchDraft(null);
+      await reloadBot();
+      if (options.closeEditOnSuccess) {
+        setIsEditingWorkbench(false);
+      }
+      setWorkbenchSaved(true);
+      window.setTimeout(() => setWorkbenchSaved(false), 2500);
+    } catch (err) {
+      setWorkbenchError(err instanceof Error ? err.message : 'Failed to save workbench.');
+    } finally {
+      setSavingWorkbench(false);
+    }
+  }, [botId, isReadOnly, reloadBot]);
+
+  const handleSaveWorkbench = useCallback(async (event: FormEvent) => {
+    event.preventDefault();
+    if (isReadOnly || isOverByteLimit) {
+      return;
+    }
+    await persistWorkingState(draftWorkingState, { closeEditOnSuccess: true });
+  }, [draftWorkingState, isOverByteLimit, isReadOnly, persistWorkingState]);
+
+  const handleCompleteGoal = useCallback((indexToRemove: number) => {
+    if (!bot || isReadOnly || savingWorkbench) {
+      return;
+    }
+    const nextGoals = bot.workingState.activeGoals.filter((_, idx) => idx !== indexToRemove);
+    void persistWorkingState({
+      ...bot.workingState,
+      activeGoals: nextGoals,
+    });
+  }, [bot, isReadOnly, persistWorkingState, savingWorkbench]);
+
+  const handleResolveBlocker = useCallback((indexToRemove: number) => {
+    if (!bot || isReadOnly || savingWorkbench) {
+      return;
+    }
+    const nextBlockers = bot.workingState.blockers.filter((_, idx) => idx !== indexToRemove);
+    void persistWorkingState({
+      ...bot.workingState,
+      blockers: nextBlockers,
+    });
+  }, [bot, isReadOnly, persistWorkingState, savingWorkbench]);
 
   const {
     records,
@@ -160,32 +233,6 @@ export function BotMemoryPanel({
     includeInvalidated,
     enabled: Boolean(botId),
   });
-
-  const handleSaveWorkbench = useCallback(async (event: FormEvent) => {
-    event.preventDefault();
-    if (isReadOnly || isOverByteLimit) {
-      return;
-    }
-    setSavingWorkbench(true);
-    setWorkbenchError(null);
-    setWorkbenchSaved(false);
-    try {
-      const response = await api.bots.patchWorkingState(botId, draftWorkingState);
-      if (!response.ok) {
-        setWorkbenchError(await readBotApiErrorMessage(response, `HTTP ${response.status}`));
-        return;
-      }
-      dispatchBotsChanged(botId);
-      setWorkbenchDraft(null);
-      await reloadBot();
-      setWorkbenchSaved(true);
-      window.setTimeout(() => setWorkbenchSaved(false), 2500);
-    } catch (err) {
-      setWorkbenchError(err instanceof Error ? err.message : 'Failed to save workbench.');
-    } finally {
-      setSavingWorkbench(false);
-    }
-  }, [botId, draftWorkingState, isOverByteLimit, isReadOnly, reloadBot]);
 
   const handleSearchSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -290,119 +337,319 @@ export function BotMemoryPanel({
         )}
 
         {activeTab === 'workbench' ? (
-          <form onSubmit={handleSaveWorkbench} className="space-y-4">
-            {/* 2048-byte budget bar */}
-            <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/25 p-3">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium tabular-nums text-foreground">
-                  {t('drawer.byteUsage', { used: usedBytes, max: BOT_WORKING_STATE_MAX_BYTES })}
-                </span>
-                <span
-                  className={cn(
-                    'font-medium tabular-nums',
-                    isOverByteLimit
-                      ? 'text-red-600 dark:text-red-400'
-                      : isNearByteLimit
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-emerald-600 dark:text-emerald-400',
-                  )}
-                >
-                  {byteRatio}%
-                </span>
+          isEditingWorkbench && !isReadOnly ? (
+            <form onSubmit={handleSaveWorkbench} className="space-y-4">
+              {/* Live 2048-byte budget bar while manually editing */}
+              <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/25 p-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium tabular-nums text-foreground">
+                    {t('drawer.byteUsage', { used: usedBytes, max: BOT_WORKING_STATE_MAX_BYTES })}
+                  </span>
+                  <span
+                    className={cn(
+                      'font-medium tabular-nums',
+                      isOverByteLimit
+                        ? 'text-red-600 dark:text-red-400'
+                        : isNearByteLimit
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-emerald-600 dark:text-emerald-400',
+                    )}
+                  >
+                    {byteRatio}%
+                  </span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                  <div
+                    role="progressbar"
+                    aria-valuenow={usedBytes}
+                    aria-valuemin={0}
+                    aria-valuemax={BOT_WORKING_STATE_MAX_BYTES}
+                    className={cn(
+                      'h-full rounded-full transition-all duration-150',
+                      isOverByteLimit
+                        ? 'bg-red-500'
+                        : isNearByteLimit
+                          ? 'bg-amber-500'
+                          : 'bg-emerald-500',
+                    )}
+                    style={{ width: `${byteRatio}%` }}
+                  />
+                </div>
+                {isOverByteLimit && (
+                  <p className="text-[11px] text-red-600 dark:text-red-400">
+                    {t('drawer.byteOverLimit', { max: BOT_WORKING_STATE_MAX_BYTES })}
+                  </p>
+                )}
               </div>
-              <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                <div
-                  role="progressbar"
-                  aria-valuenow={usedBytes}
-                  aria-valuemin={0}
-                  aria-valuemax={BOT_WORKING_STATE_MAX_BYTES}
-                  className={cn(
-                    'h-full rounded-full transition-all duration-150',
-                    isOverByteLimit
-                      ? 'bg-red-500'
-                      : isNearByteLimit
-                        ? 'bg-amber-500'
-                        : 'bg-emerald-500',
-                  )}
-                  style={{ width: `${byteRatio}%` }}
+
+              <div className="space-y-1.5">
+                <label htmlFor="bot-l1-goals" className="block text-xs font-medium text-foreground">
+                  {t('drawer.activeGoalsLabel')}
+                </label>
+                <textarea
+                  id="bot-l1-goals"
+                  value={goalsText}
+                  disabled={isReadOnly}
+                  onChange={(event) => updateWorkbenchField({ goalsText: event.target.value })}
+                  placeholder={t('drawer.activeGoalsPlaceholder')}
+                  rows={4}
+                  className="w-full resize-y rounded-md border border-input bg-muted/35 px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70 dark:bg-muted/30"
                 />
               </div>
-              {isOverByteLimit && (
-                <p className="text-[11px] text-red-600 dark:text-red-400">
-                  {t('drawer.byteOverLimit', { max: BOT_WORKING_STATE_MAX_BYTES })}
+
+              <div className="space-y-1.5">
+                <label htmlFor="bot-l1-blockers" className="block text-xs font-medium text-foreground">
+                  {t('drawer.blockersLabel')}
+                </label>
+                <textarea
+                  id="bot-l1-blockers"
+                  value={blockersText}
+                  disabled={isReadOnly}
+                  onChange={(event) => updateWorkbenchField({ blockersText: event.target.value })}
+                  placeholder={t('drawer.blockersPlaceholder')}
+                  rows={3}
+                  className="w-full resize-y rounded-md border border-input bg-muted/35 px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70 dark:bg-muted/30"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="bot-l1-wakeup" className="block text-xs font-medium text-foreground">
+                  {t('drawer.nextWakeupNoteLabel')}
+                </label>
+                <textarea
+                  id="bot-l1-wakeup"
+                  value={wakeupNote}
+                  disabled={isReadOnly}
+                  onChange={(event) => updateWorkbenchField({ wakeupNote: event.target.value })}
+                  placeholder={t('drawer.nextWakeupNotePlaceholder')}
+                  rows={3}
+                  className="w-full resize-y rounded-md border border-input bg-muted/35 px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70 dark:bg-muted/30"
+                />
+              </div>
+
+              {workbenchError && (
+                <div className="rounded-md border border-red-200 bg-red-50 px-2.5 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                  {workbenchError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={savingWorkbench}
+                  onClick={() => {
+                    setWorkbenchDraft(null);
+                    setWorkbenchError(null);
+                    setIsEditingWorkbench(false);
+                  }}
+                >
+                  {t('actions.cancel')}
+                </Button>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={isReadOnly || savingWorkbench || isOverByteLimit}
+                >
+                  {savingWorkbench ? t('actions.saving') : t('drawer.saveWorkbench')}
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <div className="space-y-4">
+              {/* Primary AI-first action bar + low-frequency manual edit toggle */}
+              {!isReadOnly && (
+                <div className="flex items-center gap-2">
+                  {onAskBotUpdateWorkbench && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={savingWorkbench}
+                      onClick={() => {
+                        onAskBotUpdateWorkbench();
+                        onClose();
+                      }}
+                      className="h-8 flex-1 justify-center gap-1.5 text-xs"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>{t('drawer.askBotUpdateWorkbench')}</span>
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setWorkbenchError(null);
+                      setIsEditingWorkbench(true);
+                    }}
+                    className={cn(
+                      'h-8 gap-1.5 text-xs',
+                      !onAskBotUpdateWorkbench && 'ml-auto',
+                    )}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span>{t('drawer.manualEditAction')}</span>
+                  </Button>
+                </div>
+              )}
+
+              {/* Active Goals living list */}
+              <section className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-medium text-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Target className="h-3.5 w-3.5 text-primary" />
+                    {t('drawer.dashboardGoalsTitle')}
+                  </span>
+                  <span className="text-[11px] tabular-nums text-muted-foreground">
+                    {bot?.workingState.activeGoals.length ?? 0}
+                  </span>
+                </div>
+                {(bot?.workingState.activeGoals.length ?? 0) === 0 ? (
+                  <p className="rounded-lg border border-dashed border-border/70 bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
+                    {t('drawer.emptyGoals')}
+                  </p>
+                ) : (
+                  <ul className="space-y-1.5">
+                    {bot?.workingState.activeGoals.map((goal, index) => (
+                      <li
+                        key={`${index}-${goal}`}
+                        className="flex items-start justify-between gap-2 rounded-lg border border-border/70 bg-card/70 px-3 py-2 text-xs text-foreground"
+                      >
+                        <span className="min-w-0 flex-1 leading-relaxed">{goal}</span>
+                        {!isReadOnly && (
+                          <button
+                            type="button"
+                            disabled={savingWorkbench}
+                            onClick={() => handleCompleteGoal(index)}
+                            aria-label={t('drawer.completeGoalAria', { goal })}
+                            title={t('drawer.completeGoalTooltip')}
+                            className="mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-emerald-500/15 hover:text-emerald-600 disabled:opacity-40 dark:hover:text-emerald-400"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              {/* Blockers list */}
+              <section className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-medium text-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
+                    {t('drawer.dashboardBlockersTitle')}
+                  </span>
+                  <span className="text-[11px] tabular-nums text-muted-foreground">
+                    {bot?.workingState.blockers.length ?? 0}
+                  </span>
+                </div>
+                {(bot?.workingState.blockers.length ?? 0) === 0 ? (
+                  <p className="rounded-lg border border-dashed border-border/70 bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
+                    {t('drawer.emptyBlockers')}
+                  </p>
+                ) : (
+                  <ul className="space-y-1.5">
+                    {bot?.workingState.blockers.map((blocker, index) => (
+                      <li
+                        key={`${index}-${blocker}`}
+                        className="flex items-start justify-between gap-2 rounded-lg border border-amber-300/60 bg-amber-50/60 px-3 py-2 text-xs text-amber-900 dark:border-amber-800/50 dark:bg-amber-950/25 dark:text-amber-200"
+                      >
+                        <span className="min-w-0 flex-1 leading-relaxed">{blocker}</span>
+                        {!isReadOnly && (
+                          <button
+                            type="button"
+                            disabled={savingWorkbench}
+                            onClick={() => handleResolveBlocker(index)}
+                            aria-label={t('drawer.resolveBlockerAria', { blocker })}
+                            title={t('drawer.resolveBlockerTooltip')}
+                            className="flex-shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-amber-700 transition-colors hover:bg-amber-500/20 disabled:opacity-40 dark:text-amber-300"
+                          >
+                            {t('drawer.resolveBlockerAction')}
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              {/* Next Wakeup Note */}
+              <section className="space-y-1.5">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                  <Clock className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>{t('drawer.nextWakeupNoteLabel')}</span>
+                </div>
+                {bot?.workingState.nextWakeupNote ? (
+                  <blockquote className="rounded-lg border-l-2 border-primary/50 bg-muted/30 px-3 py-2 text-xs leading-relaxed text-foreground">
+                    {bot.workingState.nextWakeupNote}
+                  </blockquote>
+                ) : (
+                  <p className="rounded-lg border border-dashed border-border/70 bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
+                    {t('drawer.emptyWakeupNote')}
+                  </p>
+                )}
+              </section>
+
+              {workbenchError && (
+                <div className="rounded-md border border-red-200 bg-red-50 px-2.5 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                  {workbenchError}
+                </div>
+              )}
+
+              {workbenchSaved && (
+                <div className="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
+                  <Check className="h-3.5 w-3.5" />
+                  {t('drawer.workbenchSaved')}
+                </div>
+              )}
+
+              {/* Subtle 2048-byte footer; expands to prominent warning bar only at >= 80% */}
+              {isNearByteLimit || isOverByteLimit ? (
+                <div className="space-y-1.5 rounded-lg border border-amber-300/70 bg-amber-50/60 p-2.5 dark:border-amber-800/60 dark:bg-amber-950/25">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-medium tabular-nums text-foreground">
+                      {t('drawer.byteUsage', { used: usedBytes, max: BOT_WORKING_STATE_MAX_BYTES })}
+                    </span>
+                    <span
+                      className={cn(
+                        'font-medium tabular-nums',
+                        isOverByteLimit
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-amber-600 dark:text-amber-400',
+                      )}
+                    >
+                      {byteRatio}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                    <div
+                      role="progressbar"
+                      aria-valuenow={usedBytes}
+                      aria-valuemin={0}
+                      aria-valuemax={BOT_WORKING_STATE_MAX_BYTES}
+                      className={cn(
+                        'h-full rounded-full transition-all duration-150',
+                        isOverByteLimit ? 'bg-red-500' : 'bg-amber-500',
+                      )}
+                      style={{ width: `${byteRatio}%` }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <p className="pt-1 text-right text-[11px] tabular-nums text-muted-foreground/75">
+                  {t('drawer.byteFooterCompact', {
+                    percent: byteRatio,
+                    used: usedBytes,
+                    max: BOT_WORKING_STATE_MAX_BYTES,
+                  })}
                 </p>
               )}
             </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="bot-l1-goals" className="block text-xs font-medium text-foreground">
-                {t('drawer.activeGoalsLabel')}
-              </label>
-              <textarea
-                id="bot-l1-goals"
-                value={goalsText}
-                disabled={isReadOnly}
-                onChange={(event) => updateWorkbenchField({ goalsText: event.target.value })}
-                placeholder={t('drawer.activeGoalsPlaceholder')}
-                rows={4}
-                className="w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="bot-l1-blockers" className="block text-xs font-medium text-foreground">
-                {t('drawer.blockersLabel')}
-              </label>
-              <textarea
-                id="bot-l1-blockers"
-                value={blockersText}
-                disabled={isReadOnly}
-                onChange={(event) => updateWorkbenchField({ blockersText: event.target.value })}
-                placeholder={t('drawer.blockersPlaceholder')}
-                rows={3}
-                className="w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="bot-l1-wakeup" className="block text-xs font-medium text-foreground">
-                {t('drawer.nextWakeupNoteLabel')}
-              </label>
-              <textarea
-                id="bot-l1-wakeup"
-                value={wakeupNote}
-                disabled={isReadOnly}
-                onChange={(event) => updateWorkbenchField({ wakeupNote: event.target.value })}
-                placeholder={t('drawer.nextWakeupNotePlaceholder')}
-                rows={3}
-                className="w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
-              />
-            </div>
-
-            {workbenchError && (
-              <div className="rounded-md border border-red-200 bg-red-50 px-2.5 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
-                {workbenchError}
-              </div>
-            )}
-
-            <div className="flex items-center justify-between gap-2 pt-1">
-              {workbenchSaved ? (
-                <span className="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
-                  <Check className="h-3.5 w-3.5" />
-                  {t('drawer.workbenchSaved')}
-                </span>
-              ) : (
-                <span />
-              )}
-              <Button
-                type="submit"
-                size="sm"
-                disabled={isReadOnly || savingWorkbench || isOverByteLimit}
-              >
-                {savingWorkbench ? t('actions.saving') : t('drawer.saveWorkbench')}
-              </Button>
-            </div>
-          </form>
+          )
         ) : (
           <div className="space-y-3">
             {/* Search & rebuild row */}

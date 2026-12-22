@@ -6,8 +6,10 @@ import { BOT_WORKING_STATE_MAX_BYTES } from '@/shared/constants';
 import { clearProviderModelCatalogCache } from '@/shared/hooks/useProviderModelCatalog';
 import type { BotMemoryInspectRecord, BotSummary, Project } from '@/shared/types';
 import { i18n, initI18n } from '@/modules/i18n';
+import { BotBootstrapEmptyState } from '@/modules/bots/BotBootstrapEmptyState';
 import { BotFormModal } from '@/modules/bots/BotFormModal';
 import { BotMemoryPanel } from '@/modules/bots/BotMemoryPanel';
+import { BotProfileProposalCard } from '@/modules/bots/BotProfileProposalCard';
 import { BotSessionBar } from '@/modules/bots/BotSessionBar';
 import { ProjectDeleteBotsWarning } from '@/modules/bots/ProjectDeleteBotsWarning';
 import { SidebarBotsList } from '@/modules/bots/SidebarBotsList';
@@ -354,10 +356,18 @@ describe('BotFormModal', () => {
 });
 
 describe('BotMemoryPanel', () => {
-  test('enforces 2048-byte L1 ceiling and supports ledger query, source jump, invalidation, and rebuild', async () => {
-    vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }));
+  test('renders read-only living dashboard by default, supports one-click goal/blocker actions, AI refresh, manual 2048-byte editing, and ledger controls', async () => {
+    const botWithBlocker: BotSummary = {
+      ...SAMPLE_BOT,
+      workingState: {
+        activeGoals: ['核对发版前迁移脚本', '跟进 PR #86'],
+        blockers: ['等待 CI 镜像'],
+        nextWakeupNote: '明日 9 点巡检',
+      },
+    };
+    vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: botWithBlocker } }));
     const patchSpy = vi.spyOn(api.bots, 'patchWorkingState').mockResolvedValue(
-      jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }),
+      jsonResponse({ success: true, data: { bot: botWithBlocker } }),
     );
     vi.spyOn(api.bots, 'listMemory').mockResolvedValue(
       jsonResponse({
@@ -372,25 +382,52 @@ describe('BotMemoryPanel', () => {
       jsonResponse({ success: true, data: { indexedCount: 1, appliedOffset: 256 } }),
     );
     const onNavigateToSession = vi.fn();
+    const onAskBotUpdateWorkbench = vi.fn();
+    const onClose = vi.fn();
 
     render(
       <BotMemoryPanel
-        botId={SAMPLE_BOT.botId}
-        initialBot={SAMPLE_BOT}
-        onClose={vi.fn()}
+        botId={botWithBlocker.botId}
+        initialBot={botWithBlocker}
+        onClose={onClose}
         onNavigateToSession={onNavigateToSession}
+        onAskBotUpdateWorkbench={onAskBotUpdateWorkbench}
       />,
     );
 
-    // Oversized L1 disables Save Workbench and shows byte-over-limit warning.
+    // Default view is read-only living dashboard without raw textareas.
+    expect(screen.queryByLabelText('Active goals (one per line)')).toBeNull();
+    expect(screen.getByText('核对发版前迁移脚本')).toBeTruthy();
+    expect(screen.getByText('等待 CI 镜像')).toBeTruthy();
+    expect(screen.getByText('明日 9 点巡检')).toBeTruthy();
+
+    // One-click complete goal & resolve blocker call patchWorkingState directly.
+    fireEvent.click(screen.getByRole('button', { name: 'Complete goal: 核对发版前迁移脚本' }));
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(botWithBlocker.botId, {
+      activeGoals: ['跟进 PR #86'],
+      blockers: ['等待 CI 镜像'],
+      nextWakeupNote: '明日 9 点巡检',
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resolve blocker: 等待 CI 镜像' }));
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(2));
+
+    // AI update button triggers callback and closes drawer.
+    fireEvent.click(screen.getByRole('button', { name: 'Ask Bot to update' }));
+    expect(onAskBotUpdateWorkbench).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Switching to manual edit mode reveals textareas and enforces 2048-byte limit.
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
     const wakeupInput = screen.getByLabelText('Next wakeup note');
     fireEvent.change(wakeupInput, { target: { value: '阻'.repeat(700) } });
     expect((screen.getByRole('button', { name: 'Save workbench' }) as HTMLButtonElement).disabled).toBe(true);
 
-    // Valid L1 saves cleanly.
+    // Valid L1 saves cleanly and returns to dashboard view.
     fireEvent.change(wakeupInput, { target: { value: 'Check PR #86' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save workbench' }));
-    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.queryByLabelText('Next wakeup note')).toBeNull());
 
     // Switch to Memory Ledger tab and verify source jump, invalidate, rebuild.
     fireEvent.click(screen.getByRole('tab', { name: /Memory Ledger/ }));
@@ -407,6 +444,7 @@ describe('BotMemoryPanel', () => {
     await waitFor(() => expect(rebuildSpy).toHaveBeenCalledTimes(1));
     expect(screen.getByText('Index rebuilt from ledger (1 active records).')).toBeTruthy();
   });
+
   test('keeps workbench and memory read-only for archived Bot while preserving inspection and source jump', async () => {
     const archivedBot: BotSummary = { ...SAMPLE_BOT, status: 'archived' };
     vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: archivedBot } }));
@@ -426,14 +464,16 @@ describe('BotMemoryPanel', () => {
         initialBot={archivedBot}
         onClose={vi.fn()}
         onNavigateToSession={onNavigateToSession}
+        onAskBotUpdateWorkbench={vi.fn()}
       />,
     );
 
     expect(screen.getByText(/Archived Bot: workbench and memory ledger are read-only/)).toBeTruthy();
-    expect((screen.getByLabelText('Active goals (one per line)') as HTMLTextAreaElement).disabled).toBe(true);
-    expect((screen.getByLabelText('Current blockers (one per line)') as HTMLTextAreaElement).disabled).toBe(true);
-    expect((screen.getByLabelText('Next wakeup note') as HTMLTextAreaElement).disabled).toBe(true);
-    expect((screen.getByRole('button', { name: 'Save workbench' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('核对发版前迁移脚本')).toBeTruthy();
+    expect(screen.getByText('明日 9 点巡检')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Ask Bot to update' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Complete goal/ })).toBeNull();
 
     // Switch to Memory Ledger tab: records & source jump stay readable, Invalidate button is hidden.
     fireEvent.click(screen.getByRole('tab', { name: /Memory Ledger/ }));
@@ -785,5 +825,86 @@ describe('BotSessionBar & SidebarBotsList & ProjectDeleteBotsWarning', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Tasks (1)' }));
     expect(screen.queryByText('发布检查')).toBeNull();
     expect(screen.getByText('阿菲')).toBeTruthy();
+  });
+});
+
+describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
+  test('BotProfileProposalCard previews draft without mutating until user confirms Apply, then saves L0 and suggested goals', async () => {
+    const updateSpy = vi.spyOn(api.bots, 'update').mockResolvedValue(
+      jsonResponse({ success: true, data: { bot: { ...SAMPLE_BOT, soulPrompt: '精简守则 L0' } } }),
+    );
+    const patchSpy = vi.spyOn(api.bots, 'patchWorkingState').mockResolvedValue(
+      jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }),
+    );
+
+    render(
+      <BotProfileProposalCard
+        toolInput={{
+          soulPrompt: '精简守则 L0',
+          summary: '• 把关发版门禁\n• 改动前先确认',
+          suggestedGoals: ['完成本周发版清单'],
+          suggestedWakeupNote: '明日检查 CI',
+        }}
+        toolResult={{
+          content: JSON.stringify({
+            status: 'proposed',
+            botId: 'bot-release',
+            botName: '发布检查',
+            soulPrompt: '精简守则 L0',
+            summary: '• 把关发版门禁\n• 改动前先确认',
+            suggestedGoals: ['完成本周发版清单'],
+            suggestedWakeupNote: '明日检查 CI',
+          }),
+        }}
+      />,
+    );
+
+    // Strictly read-only before explicit user confirmation.
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(patchSpy).not.toHaveBeenCalled();
+    expect(screen.getByText('发布检查 · Persona & SOP Draft')).toBeTruthy();
+    expect(screen.getByText('完成本周发版清单')).toBeTruthy();
+
+    // Full L0 text stays collapsed until toggled open.
+    expect(screen.queryByText('精简守则 L0')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show full L0 instructions' }));
+    expect(screen.getByText('精简守则 L0')).toBeTruthy();
+
+    // Clicking Apply writes L0 and syncs suggested goals & wakeup note.
+    fireEvent.click(screen.getByRole('button', { name: 'Apply persona' }));
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledWith('bot-release', { soulPrompt: '精简守则 L0' }));
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith('bot-release', {
+      activeGoals: ['完成本周发版清单'],
+      nextWakeupNote: '明日检查 CI',
+    }));
+    await waitFor(() => expect(screen.getByText('Applied')).toBeTruthy());
+  });
+
+  test('BotBootstrapEmptyState guides empty-L0 Bots with preset pills and shows ready card once configured', async () => {
+    const emptySoulBot: BotSummary = { ...SAMPLE_BOT, soulPrompt: '', name: '阿菲' };
+    vi.spyOn(api.bots, 'get').mockResolvedValueOnce(
+      jsonResponse({ success: true, data: { bot: emptySoulBot } }),
+    );
+    const onSendPrompt = vi.fn();
+
+    const firstView = render(
+      <BotBootstrapEmptyState botId={emptySoulBot.botId} onSendPrompt={onSendPrompt} />,
+    );
+
+    await waitFor(() => expect(screen.getByText('Set up 阿菲 through chat')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Release & Code Review Guard/ }));
+    expect(onSendPrompt).toHaveBeenCalledWith(expect.stringContaining('bot_profile_propose'));
+    firstView.unmount();
+
+    // Configured Bot shows ready card with existing goals and persona tuning shortcut.
+    vi.spyOn(api.bots, 'get').mockResolvedValueOnce(
+      jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }),
+    );
+    render(
+      <BotBootstrapEmptyState botId={SAMPLE_BOT.botId} onSendPrompt={onSendPrompt} />,
+    );
+    await waitFor(() => expect(screen.getByText('核对发版前迁移脚本')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Tune persona in chat' }));
+    expect(onSendPrompt).toHaveBeenCalledTimes(2);
   });
 });

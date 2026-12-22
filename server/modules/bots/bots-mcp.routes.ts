@@ -8,8 +8,8 @@
  * - Verifies session exists, is unarchived, is not a worker session, matches
  *   `sessions.bot_id === claims.botId`, the Bot is `active`, its project is
  *   unarchived, and `isSessionBusy(sessionId)` is true (401/403 otherwise).
- * - Exposes exactly 4 minimal tools: `bot_state_get`, `bot_state_patch`,
- *   `bot_memory_recall`, and `bot_memory_retain`.
+ * - Exposes 5 minimal tools: `bot_state_get`, `bot_state_patch`,
+ *   `bot_memory_recall`, `bot_memory_retain`, and `bot_profile_propose`.
  *
  * Consumers: `bots-runtime.service.ts` and Batch 2a tests.
  */
@@ -27,7 +27,7 @@ import type { BotAuthService } from './bot-auth.service.js';
 import { botAuthService } from './bot-auth.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
-import { botsService } from './bots.service.js';
+import { BOT_SOUL_PROMPT_MAX_CHARS, botsService } from './bots.service.js';
 
 const tierSchema = z.enum(['episodic', 'semantic']);
 const categorySchema = z.enum(['observation', 'experience', 'decision', 'preference']);
@@ -57,6 +57,13 @@ const memoryRetainSchema = z.object({
   whenCondition: z.string().max(512).optional(),
   evidenceNote: z.string().max(512).optional(),
   supersedesRecordId: z.string().min(1).max(200).optional(),
+}).strict();
+
+const profileProposeSchema = z.object({
+  soulPrompt: z.string().min(1).max(BOT_SOUL_PROMPT_MAX_CHARS),
+  summary: z.string().min(1).max(1000),
+  suggestedGoals: z.array(z.string().max(240)).max(10).optional(),
+  suggestedWakeupNote: z.string().max(512).optional(),
 }).strict();
 
 const LOCAL_PEER_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
@@ -242,6 +249,48 @@ function registerBotMcpTools(
         evidenceNote: parsed.evidenceNote,
         supersedesRecordId: parsed.supersedesRecordId,
       });
+    }),
+  );
+
+  server.registerTool(
+    'bot_profile_propose',
+    {
+      title: '提交人设提案',
+      description: '向用户提交一份 L0 角色说明与守则（soulPrompt）及可选初始主线目标的草案卡片供用户审阅确认；本工具严格只读、不会直接改写配置，须由用户在界面点击确认后落盘。',
+      inputSchema: profileProposeSchema,
+      annotations: {
+        title: '提交人设提案',
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    wrap((rawInput) => {
+      const bot = assertActiveBot();
+      const parsed = profileProposeSchema.parse(rawInput);
+      const soulPrompt = parsed.soulPrompt.trim();
+      const summary = parsed.summary.trim();
+      if (!soulPrompt || !summary) {
+        throw new AppError('soulPrompt and summary must not be blank.', {
+          code: 'VALIDATION_ERROR',
+          statusCode: 400,
+        });
+      }
+      const suggestedGoals = (parsed.suggestedGoals ?? [])
+        .map((item) => item.trim())
+        .filter(Boolean);
+      const suggestedWakeupNote = parsed.suggestedWakeupNote?.trim() || '';
+
+      return {
+        status: 'proposed',
+        botId: bot.botId,
+        botName: bot.name,
+        soulPrompt,
+        summary,
+        suggestedGoals,
+        suggestedWakeupNote,
+      };
     }),
   );
 }

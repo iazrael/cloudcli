@@ -47,7 +47,8 @@
     "createAndSetup": "Create & set up",
     "backToList": "Back",
     "createAndSelectWorkspace": "Create & select",
-    "creatingWorkspace": "Creating..."
+    "creatingWorkspace": "Creating...",
+    "tunePersonaInChat": "Tune persona in chat"
   },
   "notices": {
     "archivedWithJobs_one": "Bot archived ({{count}} scheduled task disabled; history and memory kept read-only).",
@@ -122,7 +123,21 @@
     "tabWorkbench": "Workbench (L1)",
     "tabMemory": "Memory Ledger (L2/L3)",
     "byteUsage": "{{used}} / {{max}} Bytes",
+    "byteFooterCompact": "Workbench {{percent}}% ({{used}}/{{max}} B)",
     "byteOverLimit": "Exceeds the {{max}}-byte L1 ceiling. Shorten entries before saving.",
+    "askBotUpdateWorkbench": "Ask Bot to update",
+    "askBotUpdateWorkbenchPrompt": "Please review our latest conversation progress and update your L1 workbench (active goals, blockers, and next wakeup note) via bot_state_patch.",
+    "manualEditAction": "Edit",
+    "dashboardGoalsTitle": "Active goals",
+    "dashboardBlockersTitle": "Blockers",
+    "emptyGoals": "No active goals yet. Ask the Bot to summarize progress anytime.",
+    "emptyBlockers": "No blockers right now.",
+    "emptyWakeupNote": "No wakeup note yet.",
+    "completeGoalAria": "Complete goal: {{goal}}",
+    "completeGoalTooltip": "Mark done and remove from active goals",
+    "resolveBlockerAria": "Resolve blocker: {{blocker}}",
+    "resolveBlockerTooltip": "Mark blocker resolved",
+    "resolveBlockerAction": "Resolve",
     "activeGoalsLabel": "Active goals (one per line)",
     "activeGoalsPlaceholder": "Verify release migration scripts\nTrack PR #86 review feedback",
     "blockersLabel": "Current blockers (one per line)",
@@ -162,5 +177,50 @@
     "warningTitle_one": "Permanent deletion will also remove {{count}} Bot and its memory ledger:",
     "warningTitle_other": "Permanent deletion will also remove {{count}} Bots and their memory ledgers:",
     "archiveKeepNotice": "Archiving keeps all Bots and memory ledgers intact (bound scheduled tasks will be paused)."
+  },
+  "proposal": {
+    "title": "Persona & SOP Draft",
+    "titleWithName": "{{name}} · Persona & SOP Draft",
+    "subtitle": "Review and confirm before saving to L0",
+    "appliedSubtitle": "Applied to L0 profile",
+    "appliedBadge": "Applied",
+    "suggestedGoalsLabel": "Suggested initial goals",
+    "syncGoalsCheckbox": "Also write to workbench",
+    "suggestedWakeupLabel": "Next wakeup note: {{note}}",
+    "showFullPrompt": "Show full L0 instructions",
+    "hideFullPrompt": "Hide full L0 instructions",
+    "applyAction": "Apply persona",
+    "applying": "Applying...",
+    "applyFailed": "Could not apply persona draft.",
+    "applyWorkbenchFailed": "Persona saved, but updating initial goals failed.",
+    "appliedNextHint": "Persona saved. Run /clear or open a new chat so the new L0 snapshot takes effect."
+  },
+  "bootstrap": {
+    "title": "Set up {{name}} through chat",
+    "description": "Tell me what you want this Bot to handle, or pick a starting direction below — I will draft your L0 persona for one-tap confirmation.",
+    "readyDescription": "Your Bot is ready. Start chatting or refine its persona anytime.",
+    "tunePersonaPrompt": "Let's review and refine your current L0 role & persona instructions. Ask me what I want to adjust, then submit a revised draft with bot_profile_propose for my confirmation.",
+    "presets": {
+      "releaseGuard": {
+        "label": "Release & Code Review Guard",
+        "hint": "Check diffs, migrations, tests, and release readiness",
+        "prompt": "Help me set you up as a release & code review guard for this workspace. Ask 1-2 quick questions about my standards, then propose a concise L0 persona card with bot_profile_propose."
+      },
+      "projectPatrol": {
+        "label": "Project Patrol & Follow-ups",
+        "hint": "Track blockers, schedules, and recurring health checks",
+        "prompt": "Help me set you up as a project patrol assistant to track blockers, tests, and scheduled follow-ups. Ask 1-2 quick questions, then propose a concise L0 persona card with bot_profile_propose."
+      },
+      "personalOrganizer": {
+        "label": "Task & Knowledge Organizer",
+        "hint": "Organize notes, plans, and long-term preferences",
+        "prompt": "Help me set you up as my personal task and knowledge organizer in this workspace. Ask 1-2 quick questions about how I like to work, then propose an L0 persona card with bot_profile_propose."
+      },
+      "freeChat": {
+        "label": "Describe in my own words",
+        "hint": "Start a short guided Q&A to shape this Bot",
+        "prompt": "Let's set up your role together. Ask me 2 brief questions about what you should own and how you should communicate, then draft your L0 persona via bot_profile_propose."
+      }
+    }
   }
 }

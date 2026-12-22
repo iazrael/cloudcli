@@ -47,7 +47,8 @@
     "createAndSetup": "建立並開始設定",
     "backToList": "返回清單",
     "createAndSelectWorkspace": "建立並選取",
-    "creatingWorkspace": "建立中..."
+    "creatingWorkspace": "建立中...",
+    "tunePersonaInChat": "對話調整人設"
   },
   "notices": {
     "archivedWithJobs_one": "已封存 Bot（已同步停用 {{count}} 個排程任務，歷史與記憶帳本以唯讀保留）。",
@@ -122,7 +123,21 @@
     "tabWorkbench": "工作台 (L1)",
     "tabMemory": "記憶帳本 (L2/L3)",
     "byteUsage": "{{used}} / {{max}} Bytes",
+    "byteFooterCompact": "工作台容量 {{percent}}% · {{used}}/{{max}} B",
     "byteOverLimit": "超出 L1 工作台 {{max}} Bytes 上限，請精簡後再儲存。",
+    "askBotUpdateWorkbench": "讓 Bot 梳理更新",
+    "askBotUpdateWorkbenchPrompt": "請結合我們最近的對話進展，整理並呼叫 bot_state_patch 更新你的 L1 工作台（目前主線目標、阻塞項目與下次喚醒備忘）。",
+    "manualEditAction": "手動編輯",
+    "dashboardGoalsTitle": "目前主線目標",
+    "dashboardBlockersTitle": "目前阻塞項目",
+    "emptyGoals": "尚無主線目標，隨時可以讓 Bot 結合對話自動整理。",
+    "emptyBlockers": "目前無阻塞項目。",
+    "emptyWakeupNote": "尚無下次喚醒備忘。",
+    "completeGoalAria": "完成目標：{{goal}}",
+    "completeGoalTooltip": "標為完成並移出主線",
+    "resolveBlockerAria": "解除阻塞：{{blocker}}",
+    "resolveBlockerTooltip": "標為已解除",
+    "resolveBlockerAction": "已解除",
     "activeGoalsLabel": "目前主線目標（每行一項）",
     "activeGoalsPlaceholder": "核對發佈前遷移腳本\n跟進 PR #86 評審意見",
     "blockersLabel": "目前阻塞項（每行一項）",
@@ -162,5 +177,50 @@
     "warningTitle_one": "永久刪除還將一併清除以下 {{count}} 個 Bot 及其記憶帳本：",
     "warningTitle_other": "永久刪除還將一併清除以下 {{count}} 個 Bot 及其記憶帳本：",
     "archiveKeepNotice": "僅封存專案會保留所有 Bot 與記憶帳本（關聯排程任務會自動停用）。"
+  },
+  "proposal": {
+    "title": "人設與守則草案",
+    "titleWithName": "{{name}} · 人設與守則草案",
+    "subtitle": "審閱確認後才會寫入 L0 設定",
+    "appliedSubtitle": "已寫入 L0 角色設定",
+    "appliedBadge": "已套用",
+    "suggestedGoalsLabel": "建議同步的初始主線目標",
+    "syncGoalsCheckbox": "同時寫入工作台",
+    "suggestedWakeupLabel": "下次喚醒備忘：{{note}}",
+    "showFullPrompt": "展開查看完整 L0 原文",
+    "hideFullPrompt": "收起完整 L0 原文",
+    "applyAction": "套用此人設",
+    "applying": "套用中...",
+    "applyFailed": "套用人設草案失敗。",
+    "applyWorkbenchFailed": "人設已儲存，但同步初始工作台目標失敗。",
+    "appliedNextHint": "新人設已寫入設定；執行 /clear 或開啟新對話即可按新 L0 快照運作。"
+  },
+  "bootstrap": {
+    "title": "透過對話設定「{{name}}」",
+    "description": "無需手寫長段提示詞——點選方向或直接告訴我需求，我來起草人設卡，一鍵確認即可生效。",
+    "readyDescription": "人設已就緒，可直接開始對話，或隨時讓我協助微調設定。",
+    "tunePersonaPrompt": "請先回顧你目前的 L0 人設與守則，詢問我想調整的方向，再呼叫 bot_profile_propose 提交新版人設草案卡片讓我確認。",
+    "presets": {
+      "releaseGuard": {
+        "label": "程式碼審閱與發佈守護",
+        "hint": "把關變更、遷移腳本、測試門禁與發佈清單",
+        "prompt": "我想把你設定為這個專案的「程式碼審閱與發佈守護」助手。先用 1～2 個簡短問題確認我的驗收標準與風格，再呼叫 bot_profile_propose 提交人設草案卡。"
+      },
+      "projectPatrol": {
+        "label": "專案巡檢與排程跟進",
+        "hint": "追蹤阻塞項目、定期檢查狀態並主動回報",
+        "prompt": "我想把你設定為這個專案的「巡檢與跟進」助手，負責追蹤阻塞項目、測試與排程任務。先問我 1～2 個簡短問題，再呼叫 bot_profile_propose 提交人設草案卡。"
+      },
+      "personalOrganizer": {
+        "label": "個人任務與資料整理",
+        "hint": "沉澱偏好、梳理待辦與長期知識筆記",
+        "prompt": "我想把你設定為此目錄下的「個人任務與資料整理」助手。先用 1～2 個簡短問題了解我的習慣，再呼叫 bot_profile_propose 給我一份人設草案卡確認。"
+      },
+      "freeChat": {
+        "label": "直接聊聊你想讓我做什麼",
+        "hint": "1～2 輪簡短問答，自動產生專屬人設",
+        "prompt": "我們一起透過對話設定你的角色。請先問我 2 個簡短問題了解職責邊界與溝通風格，之後呼叫 bot_profile_propose 提交人設草案卡供我一鍵套用。"
+      }
+    }
   }
 }

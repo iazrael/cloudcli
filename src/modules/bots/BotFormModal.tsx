@@ -11,6 +11,7 @@ import {
   FolderPlus,
   Info,
   Loader2,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -66,6 +67,8 @@ type BotFormModalProps = {
   onSaved?: (savedBot: BotSummary, meta: { l0Changed: boolean; isNew: boolean }) => void;
   /** Invoked after a workspace directory is created inline so the sidebar can refresh its project list. */
   onProjectCreated?: (project: Project) => void;
+  /** Invoked in edit mode when the user chooses to refine the Bot's L0 persona conversationally. */
+  onTunePersona?: () => void;
 };
 
 const PERMISSION_OPTIONS = [
@@ -130,6 +133,7 @@ function BotFormModalContent({
   onClose,
   onSaved,
   onProjectCreated,
+  onTunePersona,
 }: BotFormModalProps) {
   const { t } = useTranslation('bots');
   const { t: tChat } = useTranslation('chat');
@@ -699,13 +703,28 @@ function BotFormModalContent({
                 {permissionSection}
 
                 <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <label htmlFor="bot-form-soul" className="block text-xs font-medium text-foreground">
                       {t('form.soulPromptLabel')}
                     </label>
-                    <span className="text-[11px] tabular-nums text-muted-foreground">
-                      {t('form.charCount', { count: soulPrompt.length, max: BOT_SOUL_PROMPT_MAX_CHARS })}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      {onTunePersona && !isReadOnly && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onTunePersona();
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/15"
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          <span>{t('actions.tunePersonaInChat')}</span>
+                        </button>
+                      )}
+                      <span className="text-[11px] tabular-nums text-muted-foreground">
+                        {t('form.charCount', { count: soulPrompt.length, max: BOT_SOUL_PROMPT_MAX_CHARS })}
+                      </span>
+                    </div>
                   </div>
                   <textarea
                     id="bot-form-soul"
@@ -715,7 +734,7 @@ function BotFormModalContent({
                     placeholder={t('form.soulPromptPlaceholder')}
                     maxLength={BOT_SOUL_PROMPT_MAX_CHARS}
                     rows={5}
-                    className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70 dark:bg-muted/30"
+                    className="w-full resize-y rounded-md border border-input bg-muted/35 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70 dark:bg-muted/30"
                   />
                   <p className="text-[11px] text-muted-foreground">{t('form.soulPromptHint')}</p>
                   {l0Changed && (

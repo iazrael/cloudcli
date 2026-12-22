@@ -18,6 +18,8 @@ type BotSessionBarProps = {
   currentPermissionMode?: string;
   isMemoryPanelOpen: boolean;
   onToggleMemoryPanel: () => void;
+  /** Sends a conversational L0 persona-refinement prompt into the active Bot session. */
+  onTunePersona?: () => void;
 };
 
 /**
@@ -31,6 +33,7 @@ export function BotSessionBar({
   currentPermissionMode,
   isMemoryPanelOpen,
   onToggleMemoryPanel,
+  onTunePersona,
 }: BotSessionBarProps) {
   const { t } = useTranslation('bots');
   const { bot, reload } = useBotDetail(botId);
@@ -204,6 +207,7 @@ export function BotSessionBar({
         projects={[selectedProject]}
         defaultProjectPath={selectedProject.fullPath}
         onClose={() => setIsConfigOpen(false)}
+        onTunePersona={onTunePersona}
         onSaved={(_saved, { l0Changed }) => {
           if (l0Changed) {
             setL0Notice(t('notices.l0SavedHint'));

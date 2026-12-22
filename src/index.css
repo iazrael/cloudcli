@@ -482,12 +482,13 @@
     --tw-ring-offset-color: rgb(31 41 55); /* gray-800 */
   }
   
-  /* Ensure textarea text is always visible in dark mode */
+  /* Ensure textarea text and dark surfaces stay readable across desktop & iOS Safari */
   textarea {
     color-scheme: light dark;
   }
   
   .dark textarea {
+    color-scheme: dark;
     color: rgb(243 244 246) !important; /* gray-100 */
     -webkit-text-fill-color: rgb(243 244 246) !important;
     caret-color: rgb(243 244 246) !important;
@@ -499,18 +500,25 @@
     -webkit-text-fill-color: rgb(243 244 246) !important;
   }
   
-  /* Fix for iOS/Safari dark mode textarea issues */
+  /* Fix for iOS/Safari dark mode textarea issues: keep bg-transparent transparent for the chat
+     composer, while stripping native light-mode canvas chrome from bordered form textareas. */
   @supports (-webkit-touch-callout: none) {
     .dark textarea {
-      background-color: transparent !important;
+      color-scheme: dark;
+      -webkit-appearance: none;
+      appearance: none;
       color: rgb(243 244 246) !important;
       -webkit-text-fill-color: rgb(243 244 246) !important;
     }
-    
-    .dark textarea:focus {
+
+    .dark textarea.bg-transparent,
+    .dark textarea.bg-transparent:focus {
       background-color: transparent !important;
-      color: rgb(243 244 246) !important;
-      -webkit-text-fill-color: rgb(243 244 246) !important;
+    }
+    
+    .dark textarea:not(.bg-transparent),
+    .dark textarea:not(.bg-transparent):focus {
+      background-color: hsl(var(--muted) / 0.35) !important;
     }
   }
   

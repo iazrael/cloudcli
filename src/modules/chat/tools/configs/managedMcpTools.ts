@@ -191,6 +191,17 @@ const MANAGED_MCP_TOOL_SPECS: readonly ManagedMcpToolSpec[] = [
       return null;
     },
   }),
+  defineManagedTool({
+    server: 'cloudcli-bot',
+    tool: 'bot_profile_propose',
+    defaultTitle: 'Propose Bot Persona',
+    defaultDescription: 'Propose an updated L0 persona & SOP draft for user review (read-only until applied).',
+    riskLevel: 'read',
+    summarizeInput: (input) => {
+      const summary = readString(input, 'summary', 'soulPrompt');
+      return summary ? truncateText(summary, 56) : null;
+    },
+  }),
 
   // ---- cloudcli-execution (9 tools) ----
   defineManagedTool({

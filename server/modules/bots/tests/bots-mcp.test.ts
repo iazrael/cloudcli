@@ -326,6 +326,7 @@ test('AC-1 & MCP contract: exposes 4 strict tools without botId/token params, is
         assert.deepEqual(names, [
             'bot_memory_recall',
             'bot_memory_retain',
+            'bot_profile_propose',
             'bot_state_get',
             'bot_state_patch',
         ]);
@@ -384,6 +385,37 @@ test('AC-1 & MCP contract: exposes 4 strict tools without botId/token params, is
         assert.equal(forgedRetain.isError, true);
 
         // Legitimate Bot A state patch & memory retain with explicit opId.
+        const beforeSoul = botsService.getBotById(ctx.botA.botId)?.soulPrompt;
+        const proposedProfile = await clientA.callTool({
+            name: 'bot_profile_propose',
+            arguments: {
+                soulPrompt: '你是发布守门人，只读检查清单，变更前先确认。',
+                summary: '• 负责发版前回归核对\n• 变更前先征求确认',
+                suggestedGoals: ['完成 v2.36 回归核对', ''],
+                suggestedWakeupNote: '明日 9 点巡检 CI',
+            },
+        });
+        assert.equal(proposedProfile.isError, undefined);
+        const proposedBody = parseToolText(proposedProfile) as {
+            status: string;
+            botId: string;
+            botName: string;
+            soulPrompt: string;
+            summary: string;
+            suggestedGoals: string[];
+            suggestedWakeupNote: string;
+        };
+        assert.equal(proposedBody.status, 'proposed');
+        assert.equal(proposedBody.botId, ctx.botA.botId);
+        assert.equal(proposedBody.botName, ctx.botA.name);
+        assert.deepEqual(proposedBody.suggestedGoals, ['完成 v2.36 回归核对']);
+        assert.equal(proposedBody.suggestedWakeupNote, '明日 9 点巡检 CI');
+        assert.equal(
+            botsService.getBotById(ctx.botA.botId)?.soulPrompt,
+            beforeSoul,
+            'bot_profile_propose must be strictly read-only and never mutate L0 without user confirmation',
+        );
+
         const patchResult = await clientA.callTool({
             name: 'bot_state_patch',
             arguments: {
@@ -545,6 +577,7 @@ test('stdio bridge forwarder sends only opaque Bearer token and surfaces server 
         assert.deepEqual(tools, [
             'bot_memory_recall',
             'bot_memory_retain',
+            'bot_profile_propose',
             'bot_state_get',
             'bot_state_patch',
         ]);

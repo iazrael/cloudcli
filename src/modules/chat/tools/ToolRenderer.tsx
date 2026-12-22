@@ -1,6 +1,7 @@
 import React, { memo, useMemo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { BotProfileProposalCard } from '@/modules/bots';
 import { PluginToolRenderer, findToolRendererPlugin, useOptionalPlugins } from '@/modules/plugins';
 
 import type { DiffLine, Project,ToolStatus } from '@/shared/types';
@@ -169,6 +170,21 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
   }
 
   if (!displayConfig) return null;
+
+  // Render `bot_profile_propose` as an inline approval card so users review and apply
+  // conversational L0 persona drafts with one tap instead of raw JSON.
+  if (
+    mode === 'input'
+    && (toolName === 'bot_profile_propose' || toolName === 'mcp__cloudcli-bot__bot_profile_propose')
+  ) {
+    return (
+      <BotProfileProposalCard
+        toolInput={parsedData}
+        toolResult={toolResult}
+        isPending={toolStatus === 'running'}
+      />
+    );
+  }
 
   // Bash / run_command / exec / command_execution renders as a Codex-style command row: the command on a single line with
   // a chevron that expands to show the output inline. The combined view lives on
