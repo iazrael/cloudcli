@@ -148,8 +148,9 @@ describe('BotFormModal', () => {
     expect(workspaceTrigger.textContent).toContain('cloudcli');
     expect(workspaceTrigger.textContent).not.toContain('/workspaces/cloudcli');
 
-    // Expand advanced settings to verify acceptEdits default and configure bypassPermissions.
+    // Expand advanced settings to verify acceptEdits default, absence of slug input, and bypassPermissions confirmation.
     fireEvent.click(screen.getByRole('button', { name: /Advanced settings/i }));
+    expect(screen.queryByLabelText(/Slug/i)).toBeNull();
     const permissionSelect = screen.getByLabelText('Default & unattended permission') as HTMLSelectElement;
     expect(permissionSelect.value).toBe('acceptEdits');
 
@@ -170,7 +171,8 @@ describe('BotFormModal', () => {
     const submittedBody = createSpy.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(submittedBody.permissionMode).toBe('bypassPermissions');
     expect(submittedBody.allowUnattendedElevation).toBe(true);
-    expect(onSaved).toHaveBeenCalledWith(expect.anything(), { l0Changed: false, isNew: true });
+    expect(submittedBody.slug).toBeUndefined();
+    expect(onSaved).toHaveBeenCalledWith(expect.anything(), { isNew: true });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
@@ -307,39 +309,52 @@ describe('BotFormModal', () => {
     expect(submitted.defaultEffort).toBe('high');
   });
 
-  test('shows L0 frozen-snapshot notice when editing soulPrompt', async () => {
+  test('shows read-only AGENTS.md summary without slug input in edit mode and omits soulPrompt/slug on save', async () => {
     const updateSpy = vi.spyOn(api.bots, 'update').mockResolvedValue(
-      jsonResponse({ success: true, data: { bot: { ...SAMPLE_BOT, soulPrompt: 'Updated L0' } } }),
+      jsonResponse({ success: true, data: { bot: { ...SAMPLE_BOT, name: '发布守卫' } } }),
     );
     const onSaved = vi.fn();
+    const onClose = vi.fn();
+    const onOpenAgentsFile = vi.fn();
 
-    render(
+    const { container } = render(
       <BotFormModal
         isOpen
         bot={SAMPLE_BOT}
         projects={[SAMPLE_PROJECT]}
-        onClose={vi.fn()}
+        onClose={onClose}
         onSaved={onSaved}
+        onOpenAgentsFile={onOpenAgentsFile}
       />,
     );
 
-    fireEvent.change(screen.getByLabelText('Role persona & operating rules'), {
-      target: { value: 'Updated L0' },
-    });
-    expect(
-      screen.getByText('Editing persona & rules will not change ongoing sessions until /clear or a new conversation.'),
-    ).toBeTruthy();
+    // No editable persona textarea and no slug field in edit mode.
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(screen.queryByLabelText(/Slug/i)).toBeNull();
+    expect(screen.getByText('AGENTS.md')).toBeTruthy();
+    expect(screen.getByText(SAMPLE_BOT.soulPrompt)).toBeTruthy();
 
+    // Clicking "Open AGENTS.md" closes the modal and opens the workspace file.
+    fireEvent.click(screen.getByRole('button', { name: 'Open AGENTS.md' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onOpenAgentsFile).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: '发布守卫' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
-    expect(onSaved).toHaveBeenCalledWith(expect.anything(), { l0Changed: true, isNew: false });
+
+    const patch = updateSpy.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(patch.name).toBe('发布守卫');
+    expect('soulPrompt' in patch).toBe(false);
+    expect('slug' in patch).toBe(false);
+    expect(onSaved).toHaveBeenCalledWith(expect.anything(), { isNew: false });
   });
 
   test('renders archived Bot configuration as read-only and blocks submission', () => {
     const archivedBot: BotSummary = { ...SAMPLE_BOT, status: 'archived' };
     const updateSpy = vi.spyOn(api.bots, 'update');
 
-    render(
+    const { container } = render(
       <BotFormModal
         isOpen
         bot={archivedBot}
@@ -350,7 +365,8 @@ describe('BotFormModal', () => {
 
     expect(screen.getByText(/This Bot is archived and read-only/)).toBeTruthy();
     expect((screen.getByLabelText('Name') as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByLabelText('Role persona & operating rules') as HTMLTextAreaElement).disabled).toBe(true);
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(screen.getByText('AGENTS.md')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
     expect(updateSpy).not.toHaveBeenCalled();
   });

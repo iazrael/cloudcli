@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  FileText,
   Folder,
   FolderPlus,
   Info,
@@ -19,7 +20,6 @@ import { useTranslation } from 'react-i18next';
 import { api } from '@/shared/api';
 import {
   BOT_COORDINATOR_PROVIDERS,
-  BOT_SOUL_PROMPT_MAX_CHARS,
   DEFAULT_EFFORT_VALUE,
   DEPTH_TIER_DEFAULTS,
 } from '@/shared/constants';
@@ -66,11 +66,13 @@ type BotFormModalProps = {
   /** Default project path preselected in create mode. */
   defaultProjectPath?: string;
   onClose: () => void;
-  onSaved?: (savedBot: BotSummary, meta: { l0Changed: boolean; isNew: boolean }) => void;
+  onSaved?: (savedBot: BotSummary, meta: { isNew: boolean }) => void;
   /** Invoked after a workspace directory is created inline so the sidebar can refresh its project list. */
   onProjectCreated?: (project: Project) => void;
-  /** Invoked in edit mode when the user chooses to refine the Bot's L0 persona conversationally. */
+  /** Invoked in edit mode when the user chooses to refine the Bot's persona conversationally. */
   onTunePersona?: () => void;
+  /** Invoked in edit mode when the user chooses to inspect or edit `<workspace>/AGENTS.md` in the editor. */
+  onOpenAgentsFile?: () => void;
 };
 
 const PERMISSION_OPTIONS = [
@@ -137,6 +139,7 @@ function BotFormModalContent({
   onSaved,
   onProjectCreated,
   onTunePersona,
+  onOpenAgentsFile,
 }: BotFormModalProps) {
   const { t } = useTranslation('bots');
   const { t: tChat } = useTranslation('chat');
@@ -158,8 +161,6 @@ function BotFormModalContent({
   const [projectPath, setProjectPath] = useState(initialProjectPath);
   // Display name of the Bot.
   const [name, setName] = useState(bot?.name ?? '');
-  // Optional stable project-scoped slug identifier.
-  const [slug, setSlug] = useState(bot?.slug ?? '');
   // Default coordinator provider backing new sessions for this Bot.
   const [defaultProvider, setDefaultProvider] = useState<BotCoordinatorProvider>(() => resolveInitialProvider(bot));
   // Optional default model id overriding engine defaults (empty string means provider default).
@@ -170,9 +171,7 @@ function BotFormModalContent({
   const [permissionMode, setPermissionMode] = useState(bot?.permissionMode ?? 'acceptEdits');
   // Explicit risk acknowledgement required before persisting `bypassPermissions`.
   const [elevationConfirmed, setElevationConfirmed] = useState(bot?.permissionMode === 'bypassPermissions');
-  // Fixed L0 persona & operating instructions frozen per session (editable in edit mode).
-  const [soulPrompt, setSoulPrompt] = useState(bot?.soulPrompt ?? '');
-  // Controls whether the collapsible Advanced section (permissions + slug) is open in create mode.
+  // Controls whether the collapsible Advanced section (permissions) is open in create mode.
   const [advancedOpen, setAdvancedOpen] = useState(false);
   // Controls visibility of the unified multi-provider model picker dialog.
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
@@ -347,7 +346,7 @@ function BotFormModalContent({
   }, [defaultEffort, defaultProvider, modelCatalog]);
 
   const isBypassMode = permissionMode === 'bypassPermissions';
-  const l0Changed = Boolean(bot && !isReadOnly && soulPrompt.trim() !== bot.soulPrompt.trim());
+  const personaSummaryText = (bot?.soulPrompt ?? '').trim();
 
   const handlePermissionChange = (nextMode: string) => {
     if (isReadOnly) {
@@ -470,20 +469,17 @@ function BotFormModalContent({
       if (bot) {
         const patch: UpdateBotPayload = {
           name: name.trim(),
-          slug: slug.trim() || undefined,
           defaultProvider,
           defaultModel: defaultModel.trim() || null,
           defaultEffort: defaultEffort.trim() || null,
           permissionMode,
           ...(isBypassMode ? { allowUnattendedElevation: true } : {}),
-          soulPrompt,
         };
         response = await api.bots.update(bot.botId, patch);
       } else {
         const body: CreateBotPayload = {
           projectPath: projectPath.trim(),
           name: name.trim(),
-          slug: slug.trim() || undefined,
           defaultProvider,
           defaultModel: defaultModel.trim() || null,
           defaultEffort: defaultEffort.trim() || null,
@@ -503,7 +499,7 @@ function BotFormModalContent({
       const savedBot = payload.data?.bot;
       if (savedBot) {
         dispatchBotsChanged(savedBot.botId);
-        onSaved?.(savedBot, { l0Changed, isNew: !isEditing });
+        onSaved?.(savedBot, { isNew: !isEditing });
       }
       onClose();
     } catch (err) {
@@ -734,19 +730,6 @@ function BotFormModalContent({
                   {advancedOpen && (
                     <div className="space-y-3 border-t border-border/50 px-3 py-3">
                       {permissionSection}
-                      <div className="space-y-1.5">
-                        <label htmlFor="bot-form-slug" className="block text-xs font-medium text-foreground">
-                          {t('form.slugLabel')}
-                        </label>
-                        <Input
-                          id="bot-form-slug"
-                          value={slug}
-                          disabled={isReadOnly}
-                          onChange={(event) => setSlug(event.target.value)}
-                          placeholder={t('form.slugPlaceholder')}
-                          maxLength={64}
-                        />
-                      </div>
                     </div>
                   )}
                 </div>
@@ -757,10 +740,10 @@ function BotFormModalContent({
 
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label htmlFor="bot-form-soul" className="block text-xs font-medium text-foreground">
+                    <span className="block text-xs font-medium text-foreground">
                       {t('form.soulPromptLabel')}
-                    </label>
-                    <div className="flex items-center gap-2">
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {onTunePersona && !isReadOnly && (
                         <button
                           type="button"
@@ -774,42 +757,44 @@ function BotFormModalContent({
                           <span>{t('actions.tunePersonaInChat')}</span>
                         </button>
                       )}
-                      <span className="text-[11px] tabular-nums text-muted-foreground">
-                        {t('form.charCount', { count: soulPrompt.length, max: BOT_SOUL_PROMPT_MAX_CHARS })}
-                      </span>
+                      {onOpenAgentsFile && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenAgentsFile();
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent"
+                        >
+                          <FileText className="h-3 w-3 text-muted-foreground" />
+                          <span>{t('actions.openAgentsFile')}</span>
+                        </button>
+                      )}
                     </div>
                   </div>
-                  <textarea
-                    id="bot-form-soul"
-                    value={soulPrompt}
-                    disabled={isReadOnly}
-                    onChange={(event) => setSoulPrompt(event.target.value)}
-                    placeholder={t('form.soulPromptPlaceholder')}
-                    maxLength={BOT_SOUL_PROMPT_MAX_CHARS}
-                    rows={5}
-                    className="w-full resize-y rounded-md border border-input bg-muted/35 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70 dark:bg-muted/30"
-                  />
-                  <p className="text-[11px] text-muted-foreground">{t('form.soulPromptHint')}</p>
-                  {l0Changed && (
-                    <div className="flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50/70 px-2.5 py-2 text-xs text-blue-700 dark:border-blue-800/60 dark:bg-blue-950/30 dark:text-blue-300">
-                      <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-                      <span>{t('form.l0EditBanner')}</span>
+                  <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                      <span className="inline-flex items-center gap-1 font-mono font-medium text-foreground/80">
+                        <FileText className="h-3 w-3 text-muted-foreground" />
+                        <span>AGENTS.md</span>
+                      </span>
+                      {personaSummaryText.length > 0 && (
+                        <span className="tabular-nums">
+                          {t('form.personaCharCount', { count: personaSummaryText.length })}
+                        </span>
+                      )}
                     </div>
-                  )}
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="bot-form-slug" className="block text-xs font-medium text-foreground">
-                    {t('form.slugLabel')}
-                  </label>
-                  <Input
-                    id="bot-form-slug"
-                    value={slug}
-                    disabled={isReadOnly}
-                    onChange={(event) => setSlug(event.target.value)}
-                    placeholder={t('form.slugPlaceholder')}
-                    maxLength={64}
-                  />
+                    {personaSummaryText.length > 0 ? (
+                      <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
+                        {personaSummaryText}
+                      </p>
+                    ) : (
+                      <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+                        {t('form.personaEmptyHint')}
+                      </p>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">{t('form.soulPromptHint')}</p>
                 </div>
               </>
             )}

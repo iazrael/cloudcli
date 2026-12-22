@@ -204,7 +204,6 @@ export function SidebarBotsList({
       const projectName = projectByPath.get(bot.projectPath)?.displayName ?? '';
       return (
         bot.name.toLowerCase().includes(query)
-        || bot.slug.toLowerCase().includes(query)
         || projectName.toLowerCase().includes(query)
         || bot.workingState.activeGoals.some((goal) => goal.toLowerCase().includes(query))
         || bot.workingState.blockers.some((blocker) => blocker.toLowerCase().includes(query))
@@ -737,10 +736,7 @@ export function SidebarBotsList({
         onProjectCreated={() => {
           void onProjectsRefresh();
         }}
-        onSaved={(savedBot, { l0Changed, isNew }) => {
-          if (l0Changed) {
-            setNotice(t('notices.l0SavedHint'));
-          }
+        onSaved={(savedBot, { isNew }) => {
           if (isNew && savedBot.status === 'active') {
             void handleOpenSession(savedBot, true);
           }

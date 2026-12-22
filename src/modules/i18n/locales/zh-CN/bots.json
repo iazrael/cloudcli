@@ -50,7 +50,8 @@
     "backToList": "返回列表",
     "createAndSelectWorkspace": "创建并选中",
     "creatingWorkspace": "创建中...",
-    "tunePersonaInChat": "对话调整人设"
+    "tunePersonaInChat": "对话调整人设",
+    "openAgentsFile": "打开 AGENTS.md"
   },
   "notices": {
     "archivedWithJobs_one": "已归档 Bot（已同步停用 {{count}} 个定时任务，历史与记忆账本以只读保留）。",
@@ -85,8 +86,6 @@
     "useSimpleWorkspaceName": "改用简单目录名",
     "nameLabel": "名称",
     "namePlaceholder": "例如：发布检查、测试巡检",
-    "slugLabel": "标识 slug（可选）",
-    "slugPlaceholder": "留空将自动生成",
     "providerLabel": "默认引擎",
     "modelCardLabel": "默认模型",
     "modelLabel": "默认模型（可选）",
@@ -102,10 +101,9 @@
     "elevationWarningBody": "开启无人值守免审批后，该 Bot 执行操作将跳过人工审批，且该授权会同步放开其派发编排 Worker 的权限上限。",
     "elevationConfirmLabel": "我已知晓风险，授权该 Bot 及其派发的 Worker 在免审批上限下运行",
     "soulPromptLabel": "角色人设与工作规范",
-    "soulPromptPlaceholder": "定义该 Bot 的职责边界、代码/验收规范、以及何时记录工作台和长期记忆...",
-    "soulPromptHint": "按会话首轮固定生效；修改后仅对新会话或 /clear 后的会话生效。",
-    "charCount": "{{count}} / {{max}} 字",
-    "l0EditBanner": "检测到角色人设与规范变更：保存后已有会话仍沿用旧设定，需执行 /clear 或新开对话生效。",
+    "soulPromptHint": "保存在工作区 AGENTS.md；按会话首轮固定生效，修改后对新会话或 /clear 后生效。",
+    "personaCharCount": "{{count}} 字",
+    "personaEmptyHint": "尚未设定人设，可在对话中聊出来或直接编辑 AGENTS.md。",
     "archivedReadOnlyNotice": "当前 Bot 已归档，配置为只读状态。请先恢复 Bot 再修改配置。",
     "errors": {
       "projectRequired": "请选择所属项目。",

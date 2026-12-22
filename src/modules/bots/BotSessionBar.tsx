@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { AlertTriangle, BookOpen, Bot, Info, Play, Settings2, Trash2, X } from 'lucide-react';
+import { AlertTriangle, BookOpen, Bot, Play, Settings2, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
@@ -19,8 +19,10 @@ type BotSessionBarProps = {
   currentPermissionMode?: string;
   isMemoryPanelOpen: boolean;
   onToggleMemoryPanel: () => void;
-  /** Sends a conversational L0 persona-refinement prompt into the active Bot session. */
+  /** Sends a conversational persona-refinement prompt into the active Bot session. */
   onTunePersona?: () => void;
+  /** Opens `<workspace>/AGENTS.md` in the in-app editor. */
+  onOpenAgentsFile?: () => void;
 };
 
 /**
@@ -35,6 +37,7 @@ export function BotSessionBar({
   isMemoryPanelOpen,
   onToggleMemoryPanel,
   onTunePersona,
+  onOpenAgentsFile,
 }: BotSessionBarProps) {
   const { t } = useTranslation('bots');
   const { bot, reload } = useBotDetail(botId);
@@ -47,8 +50,6 @@ export function BotSessionBar({
   const [resuming, setResuming] = useState(false);
   // Visible error banner when restoring an archived Bot fails.
   const [resumeError, setResumeError] = useState<string | null>(null);
-  // Informational notice after saving L0 edits so the user knows `/clear` is required.
-  const [l0Notice, setL0Notice] = useState<string | null>(null);
 
   const handleResume = useCallback(async () => {
     setResuming(true);
@@ -204,22 +205,6 @@ export function BotSessionBar({
         </div>
       )}
 
-      {l0Notice && (
-        <div className="flex items-center justify-between gap-2 border-t border-blue-200/70 bg-blue-50/75 px-3 py-1.5 text-xs text-blue-700 dark:border-blue-900/60 dark:bg-blue-950/35 dark:text-blue-300 sm:px-4">
-          <div className="flex items-center gap-1.5">
-            <Info className="h-3.5 w-3.5 flex-shrink-0" />
-            <span>{l0Notice}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setL0Notice(null)}
-            className="text-blue-600/70 hover:text-blue-800 dark:text-blue-300"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
       <BotFormModal
         isOpen={isConfigOpen}
         bot={bot}
@@ -227,11 +212,7 @@ export function BotSessionBar({
         defaultProjectPath={selectedProject.fullPath}
         onClose={() => setIsConfigOpen(false)}
         onTunePersona={onTunePersona}
-        onSaved={(_saved, { l0Changed }) => {
-          if (l0Changed) {
-            setL0Notice(t('notices.l0SavedHint'));
-          }
-        }}
+        onOpenAgentsFile={onOpenAgentsFile}
       />
 
       <BotDeleteConfirmDialog

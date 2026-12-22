@@ -50,7 +50,8 @@
     "backToList": "Back",
     "createAndSelectWorkspace": "Create & select",
     "creatingWorkspace": "Creating...",
-    "tunePersonaInChat": "Tune persona in chat"
+    "tunePersonaInChat": "Tune persona in chat",
+    "openAgentsFile": "Open AGENTS.md"
   },
   "notices": {
     "archivedWithJobs_one": "Bot archived ({{count}} scheduled task disabled; history and memory kept read-only).",
@@ -85,8 +86,6 @@
     "useSimpleWorkspaceName": "Use simple folder name instead",
     "nameLabel": "Name",
     "namePlaceholder": "e.g. Release Reviewer",
-    "slugLabel": "Slug (optional)",
-    "slugPlaceholder": "auto-generated if empty",
     "providerLabel": "Default engine",
     "modelCardLabel": "Default model",
     "modelLabel": "Default model (optional)",
@@ -102,10 +101,9 @@
     "elevationWarningBody": "Enabling unattended bypass permissions allows this Bot to execute actions without interactive approval and raises the permission ceiling propagated to any orchestrated Workers it spawns.",
     "elevationConfirmLabel": "I understand this Bot and its delegated Workers may run without approval prompts",
     "soulPromptLabel": "Role persona & operating rules",
-    "soulPromptPlaceholder": "Define this Bot's responsibilities, coding standards, boundaries, and when to record memory...",
-    "soulPromptHint": "Frozen per session on first turn. Edits only apply to new sessions or after /clear.",
-    "charCount": "{{count}} / {{max}} chars",
-    "l0EditBanner": "Editing persona & rules will not change ongoing sessions until /clear or a new conversation.",
+    "soulPromptHint": "Stored in workspace AGENTS.md. Frozen per session on first turn; edits apply to new sessions or after /clear.",
+    "personaCharCount": "{{count}} chars",
+    "personaEmptyHint": "Not set yet — shape it in chat or edit AGENTS.md directly.",
     "archivedReadOnlyNotice": "This Bot is archived and read-only. Restore it before editing configuration.",
     "errors": {
       "projectRequired": "Please select a project.",
