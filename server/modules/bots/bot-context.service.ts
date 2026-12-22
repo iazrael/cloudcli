@@ -1,7 +1,7 @@
 /**
  * Context assembly for Bot sessions:
  * - Interactive first turn (`!session.provider_session_id`): L0 fixed snapshot ONLY
- *   (`soulPrompt` + concise `bot_*` tool instructions). Never bakes mutable L1/L2/L3
+ *   (workspace guidance + concise `bot_*` tool instructions). Never bakes mutable L1/L2/L3
  *   into a resident session's fixed snapshot so invalidated memories never linger.
  * - Detached wakeups (scheduled jobs & execution callbacks): compact per-turn dynamic
  *   assembly (~800 tokens budget) combining trimmed L0, latest L1 working state, and
@@ -64,9 +64,8 @@ export function buildInteractiveBotContextBody(bot: BotRecord): string {
     `Bot: ${bot.name} (slug: ${bot.slug})`,
   ];
 
-  const soul = bot.soulPrompt.trim();
-  if (soul) {
-    sections.push(`Persona & Operating Rules:\n${soul}`);
+  if (bot.soulPrompt.trim()) {
+    sections.push('Follow the persona and operating rules in the workspace root AGENTS.md. Read it before responding if it is not already in context.');
   } else {
     sections.push(BOT_BOOTSTRAP_GUIDANCE);
   }

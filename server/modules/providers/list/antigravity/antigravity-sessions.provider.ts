@@ -14,6 +14,7 @@ import path from 'node:path';
 
 import Database from 'better-sqlite3';
 
+import { stripBotContextEnvelope, stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
 import { parseFilesInputTag, parseImagesInputTag } from '@/shared/image-attachments.js';
 import { hasConnection, sessionTurnFailuresDb } from '@/modules/database/index.js';
 import type { IProviderSessions } from '@/shared/interfaces.js';
@@ -912,7 +913,12 @@ export class AntigravitySessionsProvider implements IProviderSessions {
 
             cleanText = stripSystemMessageBlocks(cleanText).trim();
 
-            const parsedImages = parseImagesInputTag(cleanText);
+            const envelope = stripBotContextEnvelope(cleanText);
+            // A compact transcript can end inside the instructions before any user text.
+            const prompt = envelope?.strippedText ?? (contentCompleteness === 'truncated'
+              ? stripBotContextEnvelopeText(cleanText)
+              : cleanText);
+            const parsedImages = parseImagesInputTag(prompt);
             const parsedFiles = parseFilesInputTag(parsedImages.text);
 
             if (parsedFiles.text.trim() || parsedImages.attachments.length > 0) {
@@ -924,6 +930,7 @@ export class AntigravitySessionsProvider implements IProviderSessions {
                 kind: 'text',
                 role: 'user',
                 content: parsedFiles.text,
+                botContextBadge: envelope?.badge,
                 images: parsedImages.attachments.length > 0 ? parsedImages.attachments : undefined,
                 files: parsedFiles.attachments.length > 0 ? parsedFiles.attachments : undefined,
                 sequence: stepIndex,

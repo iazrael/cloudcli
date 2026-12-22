@@ -1081,6 +1081,28 @@ test('canonical Antigravity transcript reader restores causal order when a resul
   }
 });
 
+test('Antigravity history hides complete and truncated Bot envelopes', async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-bot-'));
+  const sessionId = 'hist-bot';
+  const transcriptDir = path.join(tempRoot, 'brain', sessionId, '.system_generated', 'logs');
+  const header = '<USER_REQUEST>\n[CloudCLI Bot Context botId=b1 botName=Faye mode=interactive]\nBot instructions';
+  const restoreDataDir = withEnvValue('CLOUDCLI_ANTIGRAVITY_DATA_DIR', tempRoot);
+  try {
+    await fs.mkdir(transcriptDir, { recursive: true });
+    await fs.writeFile(path.join(transcriptDir, 'transcript.jsonl'), [
+      { content: header + '\n[/CloudCLI Bot Context]\n\n巡检\n</USER_REQUEST>' },
+      { content: header, truncated_fields: ['content'] },
+      { content: '[CloudCLI Bot Context] 手写笔记' },
+    ].map((row, index) => JSON.stringify({ step_index: index, type: 'USER_INPUT', ...row })).join('\n'));
+    const { messages } = await new AntigravitySessionsProvider().fetchHistory(sessionId, {});
+    assert.deepEqual(messages.map((row) => row.content), ['巡检', '[CloudCLI Bot Context] 手写笔记']);
+    assert.deepEqual(messages[0]?.botContextBadge, { botId: 'b1', botName: 'Faye', mode: 'interactive' });
+  } finally {
+    restoreDataDir();
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
 test('AntigravitySessionsProvider fetchHistory pairs an out-of-order tool result with its own call', async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-out-of-order-'));
   const sessionId = 'hist-out-of-order';

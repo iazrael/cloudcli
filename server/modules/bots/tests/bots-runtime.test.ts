@@ -751,7 +751,8 @@ test('E2E vertical loop: two ZCode Bots stay isolated across interactive first t
         assert.ok(Array.isArray(injectedMcp) && injectedMcp.length === 1);
         assert.equal(injectedMcp[0].name, BOT_MCP_SERVER_NAME);
         assert.match(firstBotRun.command, /\[CloudCLI Bot Context /);
-        assert.match(firstBotRun.command, /你是发布检查 Bot/);
+        assert.doesNotMatch(firstBotRun.command, /你是发布检查 Bot/);
+        assert.match(firstBotRun.command, /AGENTS\.md/);
         assert.equal(firstBotRun.command.includes('RELEASE_BLOCKER_ONLY'), false, 'interactive first turn must not bake mutable L1');
         assert.equal(firstBotRun.command.includes('RELEASE_MEMORY_FACT'), false, 'interactive first turn must not bake mutable L2/L3');
 
@@ -1558,7 +1559,7 @@ test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPro
         );
 
         assert.equal(runs[0].command, '请评审模块边界');
-        assert.match(String(runs[0].options.botSystemPrompt ?? ''), /CLAUDE_L0_SOUL/);
+        assert.doesNotMatch(String(runs[0].options.botSystemPrompt ?? ''), /CLAUDE_L0_SOUL/);
         assert.equal(String(runs[0].options.botSystemPrompt ?? '').includes('MUTABLE_L1_GOAL_SHOULD_NOT_BE_IN_L0'), false);
         assert.equal(String(runs[0].options.botSystemPrompt ?? '').includes('CLAUDE_MEMORY_FACT'), false);
         assert.equal(runs[1].command, '补充看下依赖方向');
@@ -1583,6 +1584,7 @@ test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPro
         );
         assert.equal(runs[2].options.botSystemPrompt, runs[0].options.botSystemPrompt);
         assert.match(runs[2].command, /mode=wakeup\]/);
+        assert.match(runs[2].command, /CLAUDE_L0_SOUL/);
         assert.match(runs[2].command, /MUTABLE_L1_GOAL_SHOULD_NOT_BE_IN_L0/);
         assert.match(runs[2].command, /CLAUDE_MEMORY_FACT/);
 
@@ -1592,7 +1594,7 @@ test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPro
             { runtime: fakeRuntime },
         );
         assert.equal(runs[3].command, '整理测试覆盖率');
-        assert.match(String(runs[3].options.botSystemPrompt ?? ''), /CODEX_L0_SOUL/);
+        assert.doesNotMatch(String(runs[3].options.botSystemPrompt ?? ''), /CODEX_L0_SOUL/);
         assert.equal((runs[3].options.sessionMcpServers as SessionDynamicMcpServer[]).length, 1);
 
         // 4) Antigravity interactive first turn uses [CloudCLI Bot Context] L0 envelope without botSystemPrompt + cloudcli-bot MCP.
@@ -1601,7 +1603,7 @@ test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPro
             { runtime: fakeRuntime },
         );
         assert.match(runs[4].command, /\[CloudCLI Bot Context /);
-        assert.match(runs[4].command, /AGY_L0_SOUL/);
+        assert.doesNotMatch(runs[4].command, /AGY_L0_SOUL/);
         assert.equal(runs[4].options.botSystemPrompt, undefined);
         assert.equal((runs[4].options.sessionMcpServers as SessionDynamicMcpServer[]).length, 1);
 
@@ -1713,14 +1715,14 @@ test('P2 L0 session snapshot: Claude and Codex freeze first-turn L0 per session 
             slug: 'l0-snap-claude',
             name: 'L0 快照 Claude',
             defaultProvider: 'claude',
-            soulPrompt: 'CLAUDE_SOUL_V1: 只读核查，禁止自动修改。',
+            soulPrompt: '',
         });
         const codexBot = botsService.createBot({
             projectPath: codexSnapProjectPath,
             slug: 'l0-snap-codex',
             name: 'L0 快照 Codex',
             defaultProvider: 'codex',
-            soulPrompt: 'CODEX_SOUL_V1: 只跑只读诊断。',
+            soulPrompt: '',
         });
 
         const claudeSession = 'sess-l0-claude-1';
@@ -1748,8 +1750,8 @@ test('P2 L0 session snapshot: Claude and Codex freeze first-turn L0 per session 
 
         const claudeV1 = String(runs[0].options.botSystemPrompt ?? '');
         const codexV1 = String(runs[1].options.botSystemPrompt ?? '');
-        assert.match(claudeV1, /CLAUDE_SOUL_V1/);
-        assert.match(codexV1, /CODEX_SOUL_V1/);
+        assert.match(claudeV1, /Bootstrap note/);
+        assert.match(codexV1, /Bootstrap note/);
         assert.equal(sessionsDb.getSessionById(claudeSession)?.bot_l0_snapshot, claudeV1);
         assert.equal(sessionsDb.getSessionById(codexSession)?.bot_l0_snapshot, codexV1);
 
@@ -1781,8 +1783,8 @@ test('P2 L0 session snapshot: Claude and Codex freeze first-turn L0 per session 
             { runtime: fakeRuntime },
         );
         const claudeV2 = String(runs[4].options.botSystemPrompt ?? '');
-        assert.match(claudeV2, /CLAUDE_SOUL_V2/);
-        assert.equal(claudeV2.includes('CLAUDE_SOUL_V1'), false);
+        assert.doesNotMatch(claudeV2, /CLAUDE_SOUL_V2/);
+        assert.equal(claudeV2.includes('Bootstrap note'), false);
         assert.equal(sessionsDb.getSessionById(freshClaudeSession)?.bot_l0_snapshot, claudeV2);
 
         // `/clear` (`clearProviderSessionContext` + invalidation hook) clears the frozen snapshot
@@ -1803,8 +1805,10 @@ test('P2 L0 session snapshot: Claude and Codex freeze first-turn L0 per session 
             { sessionId: codexSession, userId, content: 'clear 后首轮 Codex' },
             { runtime: fakeRuntime },
         );
-        assert.match(String(runs[5].options.botSystemPrompt ?? ''), /CLAUDE_SOUL_V2/);
-        assert.match(String(runs[6].options.botSystemPrompt ?? ''), /CODEX_SOUL_V2/);
+        assert.doesNotMatch(String(runs[5].options.botSystemPrompt ?? ''), /CLAUDE_SOUL_V2/);
+        assert.doesNotMatch(String(runs[5].options.botSystemPrompt ?? ''), /Bootstrap note/);
+        assert.doesNotMatch(String(runs[6].options.botSystemPrompt ?? ''), /CODEX_SOUL_V2/);
+        assert.doesNotMatch(String(runs[6].options.botSystemPrompt ?? ''), /Bootstrap note/);
         assert.equal(sessionsDb.getSessionById(claudeSession)?.bot_l0_snapshot, runs[5].options.botSystemPrompt);
         assert.equal(sessionsDb.getSessionById(codexSession)?.bot_l0_snapshot, runs[6].options.botSystemPrompt);
 
