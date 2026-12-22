@@ -365,21 +365,23 @@ describe('BotMemoryPanel', () => {
         nextWakeupNote: '明日 9 点巡检',
       },
     };
-    vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: botWithBlocker } }));
-    const patchSpy = vi.spyOn(api.bots, 'patchWorkingState').mockResolvedValue(
-      jsonResponse({ success: true, data: { bot: botWithBlocker } }),
+    vi.spyOn(api.bots, 'get').mockImplementation(() =>
+      Promise.resolve(jsonResponse({ success: true, data: { bot: botWithBlocker } })),
     );
-    vi.spyOn(api.bots, 'listMemory').mockResolvedValue(
-      jsonResponse({
+    const patchSpy = vi.spyOn(api.bots, 'patchWorkingState').mockImplementation(() =>
+      Promise.resolve(jsonResponse({ success: true, data: { bot: botWithBlocker } })),
+    );
+    vi.spyOn(api.bots, 'listMemory').mockImplementation(() =>
+      Promise.resolve(jsonResponse({
         success: true,
         data: { records: [SAMPLE_MEMORY], total: 1, limit: 20, offset: 0, hasMore: false },
-      }),
+      })),
     );
-    const invalidateSpy = vi.spyOn(api.bots, 'invalidateMemory').mockResolvedValue(
-      jsonResponse({ success: true, data: { opId: 'op-1', targetRecordId: 'mem-1', deduplicated: false } }),
+    const invalidateSpy = vi.spyOn(api.bots, 'invalidateMemory').mockImplementation(() =>
+      Promise.resolve(jsonResponse({ success: true, data: { opId: 'op-1', targetRecordId: 'mem-1', deduplicated: false } })),
     );
-    const rebuildSpy = vi.spyOn(api.bots, 'rebuildMemory').mockResolvedValue(
-      jsonResponse({ success: true, data: { indexedCount: 1, appliedOffset: 256 } }),
+    const rebuildSpy = vi.spyOn(api.bots, 'rebuildMemory').mockImplementation(() =>
+      Promise.resolve(jsonResponse({ success: true, data: { indexedCount: 1, appliedOffset: 256 } })),
     );
     const onNavigateToSession = vi.fn();
     const onAskBotUpdateWorkbench = vi.fn();
@@ -401,16 +403,17 @@ describe('BotMemoryPanel', () => {
     expect(screen.getByText('等待 CI 镜像')).toBeTruthy();
     expect(screen.getByText('明日 9 点巡检')).toBeTruthy();
 
-    // One-click complete goal & resolve blocker call patchWorkingState directly.
+    // One-click complete goal & resolve blocker send partial field-only patches so concurrent
+    // MCP updates to untouched fields (blockers / nextWakeupNote) are never overwritten.
     fireEvent.click(screen.getByRole('button', { name: 'Complete goal: 核对发版前迁移脚本' }));
     await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(botWithBlocker.botId, {
       activeGoals: ['跟进 PR #86'],
-      blockers: ['等待 CI 镜像'],
-      nextWakeupNote: '明日 9 点巡检',
     }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Resolve blocker: 等待 CI 镜像' }));
-    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(patchSpy).toHaveBeenNthCalledWith(2, botWithBlocker.botId, {
+      blockers: [],
+    }));
 
     // AI update button triggers callback and closes drawer.
     fireEvent.click(screen.getByRole('button', { name: 'Ask Bot to update' }));
@@ -829,13 +832,13 @@ describe('BotSessionBar & SidebarBotsList & ProjectDeleteBotsWarning', () => {
 });
 
 describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
-  test('BotProfileProposalCard previews draft without mutating until user confirms Apply, then saves L0 and suggested goals', async () => {
+  test('BotProfileProposalCard applies L0 and suggested workbench atomically in one PUT and exposes follow-up actions', async () => {
     const updateSpy = vi.spyOn(api.bots, 'update').mockResolvedValue(
       jsonResponse({ success: true, data: { bot: { ...SAMPLE_BOT, soulPrompt: '精简守则 L0' } } }),
     );
-    const patchSpy = vi.spyOn(api.bots, 'patchWorkingState').mockResolvedValue(
-      jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }),
-    );
+    const patchSpy = vi.spyOn(api.bots, 'patchWorkingState');
+    const onContinueTuning = vi.fn();
+    const onClearContext = vi.fn();
 
     render(
       <BotProfileProposalCard
@@ -856,6 +859,8 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
             suggestedWakeupNote: '明日检查 CI',
           }),
         }}
+        onContinueTuning={onContinueTuning}
+        onClearContext={onClearContext}
       />,
     );
 
@@ -865,19 +870,30 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
     expect(screen.getByText('发布检查 · Persona & SOP Draft')).toBeTruthy();
     expect(screen.getByText('完成本周发版清单')).toBeTruthy();
 
+    // Continue refining button is offered before applying.
+    fireEvent.click(screen.getByRole('button', { name: 'Continue refining' }));
+    expect(onContinueTuning).toHaveBeenCalledTimes(1);
+
     // Full L0 text stays collapsed until toggled open.
     expect(screen.queryByText('精简守则 L0')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Show full L0 instructions' }));
     expect(screen.getByText('精简守则 L0')).toBeTruthy();
 
-    // Clicking Apply writes L0 and syncs suggested goals & wakeup note.
+    // Clicking Apply persists both soulPrompt and workingState in a single atomic PUT.
     fireEvent.click(screen.getByRole('button', { name: 'Apply persona' }));
-    await waitFor(() => expect(updateSpy).toHaveBeenCalledWith('bot-release', { soulPrompt: '精简守则 L0' }));
-    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith('bot-release', {
-      activeGoals: ['完成本周发版清单'],
-      nextWakeupNote: '明日检查 CI',
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledWith('bot-release', {
+      soulPrompt: '精简守则 L0',
+      workingState: {
+        activeGoals: ['完成本周发版清单'],
+        nextWakeupNote: '明日检查 CI',
+      },
     }));
+    expect(patchSpy).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.getByText('Applied')).toBeTruthy());
+
+    // After applying, one-click /clear button is offered.
+    fireEvent.click(screen.getByRole('button', { name: 'Run /clear now' }));
+    expect(onClearContext).toHaveBeenCalledTimes(1);
   });
 
   test('BotBootstrapEmptyState guides empty-L0 Bots with preset pills and shows ready card once configured', async () => {

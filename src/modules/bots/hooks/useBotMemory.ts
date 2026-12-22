@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api } from '@/shared/api';
+import { BOTS_CHANGED_EVENT } from '@/shared/constants';
 import type {
   BotMemoryCategory,
   BotMemoryInspectRecord,
@@ -208,6 +209,22 @@ export function useBotMemory({
       cancelled = true;
     };
   }, [botId, category, enabled, filterKey, includeInvalidated, query, tier]);
+
+  useEffect(() => {
+    if (!enabled || !botId || typeof window === 'undefined') {
+      return;
+    }
+    const handleBotsChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ botId?: string }>).detail;
+      if (!detail?.botId || detail.botId === botId) {
+        void reload();
+      }
+    };
+    window.addEventListener(BOTS_CHANGED_EVENT, handleBotsChanged);
+    return () => {
+      window.removeEventListener(BOTS_CHANGED_EVENT, handleBotsChanged);
+    };
+  }, [botId, enabled, reload]);
 
   const invalidateRecord = useCallback(async (recordId: string): Promise<boolean> => {
     setInvalidatingId(recordId);

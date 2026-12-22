@@ -22,19 +22,19 @@
  * pace, so one session's evaluation must never read or prune another's.
  */
 
-import type { ProviderRuntimeWriter } from '@/shared/types.js';
+import type { ProviderRuntimeWriter, ZcodeBashWatchdogCause } from '@/shared/types.js';
 
-/** A task as the registry tracks it: the fields the watchdog decides on. */
+/**
+ * A task as the registry tracks it: the fields the watchdog decides on.
+ * Consumed by `zcode-runtime.provider.ts` and `zcode-background-bash-watchdog.test.ts`.
+ */
 export type ZcodeBashWatchdogTask = {
   taskId: string;
   startedAt: number;
 };
 
-/** Why the watchdog decided to cancel a task. */
-export type ZcodeBashWatchdogCause = 'max-runtime' | 'stall';
-
 /** Everything the cancel implementation needs to settle one task. */
-export type ZcodeBashWatchdogCancelContext = {
+type ZcodeBashWatchdogCancelContext = {
   appSessionKey: string;
   engineSessionId: string;
   taskId: string;
@@ -43,7 +43,7 @@ export type ZcodeBashWatchdogCancelContext = {
   writer: ProviderRuntimeWriter;
 };
 
-export type ZcodeBashWatchdogDeps = {
+type ZcodeBashWatchdogDeps = {
   /**
    * Reads the engine's current output tail for one task. An empty string is
    * a valid (silent) signature; `undefined` means the probe failed this
@@ -195,10 +195,20 @@ export function createZcodeBashWatchdog(deps: ZcodeBashWatchdogDeps) {
     }
   }
 
+  /** Drops every per-task decision for one session once its reconciler stops. */
+  function clearSession(appSessionKey: string): void {
+    const sessionPrefix = `${appSessionKey}:`;
+    for (const stateKey of states.keys()) {
+      if (stateKey.startsWith(sessionPrefix)) {
+        states.delete(stateKey);
+      }
+    }
+  }
+
   /** Drops every per-task decision; used by tests and runtime shutdown. */
   function reset(): void {
     states.clear();
   }
 
-  return { evaluate, reset };
+  return { evaluate, clearSession, reset };
 }

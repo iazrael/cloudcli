@@ -515,7 +515,7 @@
     .dark textarea.bg-transparent:focus {
       background-color: transparent !important;
     }
-    
+
     .dark textarea:not(.bg-transparent),
     .dark textarea:not(.bg-transparent):focus {
       background-color: hsl(var(--muted) / 0.35) !important;

@@ -108,6 +108,9 @@ function createHarness() {
         writer: { send: () => {} },
       });
     },
+    clearSession(appSessionKey: string): void {
+      dog.clearSession(appSessionKey);
+    },
   };
 }
 
@@ -316,5 +319,29 @@ test('decision state is scoped per session: another session’s ticks never rese
     await h.evaluate([taskB], T0 + 900_000, 'app_sess_b');
     assert.equal(h.cancels.length, 2);
     assert.equal(h.cancels[1].appSessionKey, 'app_sess_b');
+  });
+});
+
+test('clearSession drops settled task state for one session without affecting other sessions', async () => {
+  await withWatchdogEnv({ maxRuntimeMs: '3600000', stallMs: '0' }, async () => {
+    const h = createHarness();
+    const taskA = taskAt(T0, 'exec_clear_a');
+    const taskB = taskAt(T0, 'exec_clear_b');
+
+    // Both sessions trigger cancelSettled on their task.
+    await h.evaluate([taskA], T0 + 3_600_000, 'app_sess_a');
+    await h.evaluate([taskB], T0 + 3_600_000, 'app_sess_b');
+    assert.equal(h.cancels.length, 2);
+
+    // Stopping the reconciler for session A clears A's map entries while leaving B intact.
+    h.clearSession('app_sess_a');
+
+    // Session B still suppresses duplicate cancel; a fresh evaluation for A's task id starts clean.
+    await h.evaluate([taskB], T0 + 3_660_000, 'app_sess_b');
+    assert.equal(h.cancels.length, 2);
+
+    await h.evaluate([taskA], T0 + 3_660_000, 'app_sess_a');
+    assert.equal(h.cancels.length, 3);
+    assert.equal(h.cancels[2].appSessionKey, 'app_sess_a');
   });
 });

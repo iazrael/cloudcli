@@ -191,6 +191,9 @@
     "hideFullPrompt": "收起完整 L0 原文",
     "applyAction": "套用此人設",
     "applying": "套用中...",
+    "continueAdjusting": "繼續微調",
+    "continueAdjustingPrompt": "這份人設草案還需要微調一下，請先問我想調整哪裡，修改後再用 bot_profile_propose 提交新版草案卡。",
+    "clearContextNow": "立即 /clear 生效",
     "applyFailed": "套用人設草案失敗。",
     "applyWorkbenchFailed": "人設已儲存，但同步初始工作台目標失敗。",
     "appliedNextHint": "新人設已寫入設定；執行 /clear 或開啟新對話即可按新 L0 快照運作。"

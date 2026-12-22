@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
-import { Bot, Check, ChevronDown, ChevronRight, Loader2, Sparkles } from 'lucide-react';
+import { Bot, Check, ChevronDown, ChevronRight, Loader2, MessageSquare, RotateCcw, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
 import { Button } from '@/shared/ui';
 import { cn } from '@/shared/utils';
+import type { UpdateBotPayload } from '@/shared/types';
 import { dispatchBotsChanged, readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 
 type ProposalPayload = {
@@ -25,6 +26,10 @@ type BotProfileProposalCardProps = {
   fallbackBotId?: string | null;
   /** True while the tool call is still streaming / awaiting MCP response. */
   isPending?: boolean;
+  /** Optional action letting the user ask the Bot to keep refining the persona draft. */
+  onContinueTuning?: () => void;
+  /** Optional action triggering `/clear` after applying so the new L0 snapshot takes effect immediately. */
+  onClearContext?: () => void;
 };
 
 function parseRecord(value: unknown): Record<string, unknown> | null {
@@ -40,6 +45,17 @@ function parseRecord(value: unknown): Record<string, unknown> | null {
     } catch {
       return null;
     }
+  }
+  return null;
+}
+
+function parseFirstTextBlock(blocks: unknown): Record<string, unknown> | null {
+  if (!Array.isArray(blocks) || blocks.length === 0) {
+    return null;
+  }
+  const first = blocks[0];
+  if (first && typeof first === 'object') {
+    return parseRecord((first as { text?: unknown }).text);
   }
   return null;
 }
@@ -63,20 +79,12 @@ function unwrapMcpResultRecord(toolResult: unknown): Record<string, unknown> | n
       return parsedContent;
     }
     try {
-      const parsedArray: unknown = JSON.parse(content);
-      if (Array.isArray(parsedArray) && parsedArray[0] && typeof parsedArray[0] === 'object') {
-        const text = (parsedArray[0] as { text?: unknown }).text;
-        return parseRecord(text);
-      }
+      return parseFirstTextBlock(JSON.parse(content));
     } catch {
       return null;
     }
   }
-  if (Array.isArray(content) && content[0] && typeof content[0] === 'object') {
-    const text = (content[0] as { text?: unknown }).text;
-    return parseRecord(text);
-  }
-  return null;
+  return parseFirstTextBlock(content);
 }
 
 function readStringArray(value: unknown): string[] {
@@ -145,6 +153,8 @@ export function BotProfileProposalCard({
   toolResult,
   fallbackBotId = null,
   isPending = false,
+  onContinueTuning,
+  onClearContext,
 }: BotProfileProposalCardProps) {
   const { t } = useTranslation('bots');
   const proposal = useMemo(
@@ -177,28 +187,21 @@ export function BotProfileProposalCard({
     setApplying(true);
     setError(null);
     try {
-      const updateResponse = await api.bots.update(proposal.botId, {
+      // Submit soulPrompt and optional suggested workingState in one atomic PUT /api/bots/:botId
+      // so validation (including the 2048-byte L1 ceiling) succeeds or fails together without partial writes.
+      const patch: UpdateBotPayload = {
         soulPrompt: proposal.soulPrompt,
-      });
+      };
+      if (syncGoals && hasSuggestedWorkbench) {
+        patch.workingState = {
+          ...(proposal.suggestedGoals.length > 0 ? { activeGoals: proposal.suggestedGoals } : {}),
+          ...(proposal.suggestedWakeupNote ? { nextWakeupNote: proposal.suggestedWakeupNote } : {}),
+        };
+      }
+      const updateResponse = await api.bots.update(proposal.botId, patch);
       if (!updateResponse.ok) {
         setError(await readBotApiErrorMessage(updateResponse, t('proposal.applyFailed')));
         return;
-      }
-
-      if (syncGoals && hasSuggestedWorkbench) {
-        const patchBody: Record<string, unknown> = {};
-        if (proposal.suggestedGoals.length > 0) {
-          patchBody.activeGoals = proposal.suggestedGoals;
-        }
-        if (proposal.suggestedWakeupNote) {
-          patchBody.nextWakeupNote = proposal.suggestedWakeupNote;
-        }
-        const patchResponse = await api.bots.patchWorkingState(proposal.botId, patchBody);
-        if (!patchResponse.ok) {
-          setError(await readBotApiErrorMessage(patchResponse, t('proposal.applyWorkbenchFailed')));
-          dispatchBotsChanged(proposal.botId);
-          return;
-        }
       }
 
       dispatchBotsChanged(proposal.botId);
@@ -314,12 +317,39 @@ export function BotProfileProposalCard({
         )}
 
         {applied ? (
-          <p className="flex items-center gap-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
-            <Bot className="h-3.5 w-3.5 flex-shrink-0" />
-            <span>{t('proposal.appliedNextHint')}</span>
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="flex min-w-0 flex-1 items-center gap-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+              <Bot className="h-3.5 w-3.5 flex-shrink-0" />
+              <span>{t('proposal.appliedNextHint')}</span>
+            </p>
+            {onClearContext && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onClearContext}
+                className="h-7 flex-shrink-0 gap-1 border-emerald-500/40 px-2.5 text-[11px] text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>{t('proposal.clearContextNow')}</span>
+              </Button>
+            )}
+          </div>
         ) : (
           <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+            {onContinueTuning && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={applying || isPending}
+                onClick={onContinueTuning}
+                className="h-8 gap-1.5 px-3 text-xs"
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                <span>{t('proposal.continueAdjusting')}</span>
+              </Button>
+            )}
             <Button
               type="button"
               size="sm"

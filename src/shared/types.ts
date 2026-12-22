@@ -2249,6 +2249,7 @@ export type OpenBotSessionResponse = {
   projectPath: string;
   sessionName: string;
   botId: string;
+  permissionMode?: string;
   reused: boolean;
 };
 

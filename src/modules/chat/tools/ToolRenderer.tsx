@@ -2,6 +2,7 @@ import React, { memo, useMemo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { BotProfileProposalCard } from '@/modules/bots';
+import { useBotProposalActions } from '@/modules/chat/context/BotProposalActionsContext';
 import { PluginToolRenderer, findToolRendererPlugin, useOptionalPlugins } from '@/modules/plugins';
 
 import type { DiffLine, Project,ToolStatus } from '@/shared/types';
@@ -91,6 +92,7 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
   // Ported from upstream #1862: a plugin whose manifest lists this tool in
   // `toolRenderers` draws one row covering both the call and its result.
   const { t } = useTranslation();
+  const botProposalActions = useBotProposalActions();
   const plugins = useOptionalPlugins();
   const rendererPlugin = useMemo(
     () => (disablePluginRenderer ? null : findToolRendererPlugin(plugins, toolName)),
@@ -181,7 +183,10 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
       <BotProfileProposalCard
         toolInput={parsedData}
         toolResult={toolResult}
+        fallbackBotId={botProposalActions.activeBotId}
         isPending={toolStatus === 'running'}
+        onContinueTuning={botProposalActions.onContinueTuning}
+        onClearContext={botProposalActions.onClearContext}
       />
     );
   }

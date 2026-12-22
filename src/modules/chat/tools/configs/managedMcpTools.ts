@@ -7,7 +7,7 @@
  * `PermissionRequestsBanner.tsx`, and `managedMcpTools.test.tsx`.
  */
 
-export type ManagedMcpServerId =
+type ManagedMcpServerId =
   | 'cloudcli-bot'
   | 'cloudcli-execution'
   | 'cloudcli-scheduled-tasks'

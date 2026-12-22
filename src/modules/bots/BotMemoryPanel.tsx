@@ -27,8 +27,8 @@ import { cn } from '@/shared/utils';
 import type {
   BotMemoryCategory,
   BotMemoryTier,
+  BotPatchWorkingStatePayload,
   BotSummary,
-  BotWorkingState,
 } from '@/shared/types';
 import { useBotDetail } from '@/modules/bots/hooks/useBotDetail';
 import { useBotMemory } from '@/modules/bots/hooks/useBotMemory';
@@ -153,7 +153,7 @@ export function BotMemoryPanel({
   const isNearByteLimit = !isOverByteLimit && usedBytes >= Math.floor(BOT_WORKING_STATE_MAX_BYTES * 0.8);
 
   const persistWorkingState = useCallback(async (
-    nextState: BotWorkingState,
+    patch: BotPatchWorkingStatePayload,
     options: { closeEditOnSuccess?: boolean } = {},
   ) => {
     if (isReadOnly) {
@@ -163,7 +163,7 @@ export function BotMemoryPanel({
     setWorkbenchError(null);
     setWorkbenchSaved(false);
     try {
-      const response = await api.bots.patchWorkingState(botId, nextState);
+      const response = await api.bots.patchWorkingState(botId, patch);
       if (!response.ok) {
         setWorkbenchError(await readBotApiErrorMessage(response, `HTTP ${response.status}`));
         return;
@@ -196,10 +196,8 @@ export function BotMemoryPanel({
       return;
     }
     const nextGoals = bot.workingState.activeGoals.filter((_, idx) => idx !== indexToRemove);
-    void persistWorkingState({
-      ...bot.workingState,
-      activeGoals: nextGoals,
-    });
+    // Patch only `activeGoals` so concurrent MCP updates to blockers or wakeup notes are never overwritten.
+    void persistWorkingState({ activeGoals: nextGoals });
   }, [bot, isReadOnly, persistWorkingState, savingWorkbench]);
 
   const handleResolveBlocker = useCallback((indexToRemove: number) => {
@@ -207,10 +205,8 @@ export function BotMemoryPanel({
       return;
     }
     const nextBlockers = bot.workingState.blockers.filter((_, idx) => idx !== indexToRemove);
-    void persistWorkingState({
-      ...bot.workingState,
-      blockers: nextBlockers,
-    });
+    // Patch only `blockers` so concurrent MCP updates to goals or wakeup notes are never overwritten.
+    void persistWorkingState({ blockers: nextBlockers });
   }, [bot, isReadOnly, persistWorkingState, savingWorkbench]);
 
   const {

@@ -416,6 +416,18 @@ test('AC-1 & MCP contract: exposes 4 strict tools without botId/token params, is
             'bot_profile_propose must be strictly read-only and never mutate L0 without user confirmation',
         );
 
+        // Suggested workbench fields exceeding the 2048-byte L1 ceiling are rejected up front.
+        const oversizedProposal = await clientA.callTool({
+            name: 'bot_profile_propose',
+            arguments: {
+                soulPrompt: '你是发布守门人。',
+                summary: '• 超长目标测试',
+                suggestedGoals: ['目'.repeat(240), '标'.repeat(240), '长'.repeat(240)],
+            },
+        });
+        assert.equal(oversizedProposal.isError, true);
+        assert.match(String((oversizedProposal.content as Array<{ text?: string }>)[0]?.text ?? ''), /BOT_WORKING_STATE_TOO_LARGE/);
+
         const patchResult = await clientA.callTool({
             name: 'bot_state_patch',
             arguments: {

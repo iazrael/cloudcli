@@ -27,7 +27,11 @@ import type { BotAuthService } from './bot-auth.service.js';
 import { botAuthService } from './bot-auth.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
-import { BOT_SOUL_PROMPT_MAX_CHARS, botsService } from './bots.service.js';
+import {
+  BOT_SOUL_PROMPT_MAX_CHARS,
+  BOT_WORKING_STATE_MAX_BYTES,
+  botsService,
+} from './bots.service.js';
 
 const tierSchema = z.enum(['episodic', 'semantic']);
 const categorySchema = z.enum(['observation', 'experience', 'decision', 'preference']);
@@ -281,6 +285,24 @@ function registerBotMcpTools(
         .map((item) => item.trim())
         .filter(Boolean);
       const suggestedWakeupNote = parsed.suggestedWakeupNote?.trim() || '';
+
+      if (suggestedGoals.length > 0 || suggestedWakeupNote) {
+        const candidateWorkingState = {
+          activeGoals: suggestedGoals.length > 0 ? suggestedGoals : bot.workingState.activeGoals,
+          blockers: bot.workingState.blockers,
+          nextWakeupNote: suggestedWakeupNote || bot.workingState.nextWakeupNote,
+        };
+        const candidateBytes = Buffer.byteLength(JSON.stringify(candidateWorkingState), 'utf8');
+        if (candidateBytes > BOT_WORKING_STATE_MAX_BYTES) {
+          throw new AppError(
+            `Suggested workbench fields exceed the ${BOT_WORKING_STATE_MAX_BYTES}-byte L1 limit (${candidateBytes} bytes). Please shorten suggestedGoals or suggestedWakeupNote.`,
+            {
+              code: 'BOT_WORKING_STATE_TOO_LARGE',
+              statusCode: 400,
+            },
+          );
+        }
+      }
 
       return {
         status: 'proposed',

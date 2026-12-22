@@ -191,6 +191,9 @@
     "hideFullPrompt": "Hide full L0 instructions",
     "applyAction": "Apply persona",
     "applying": "Applying...",
+    "continueAdjusting": "Continue refining",
+    "continueAdjustingPrompt": "Let's refine this persona draft further. Ask me what needs to be changed, then submit an updated draft with bot_profile_propose.",
+    "clearContextNow": "Run /clear now",
     "applyFailed": "Could not apply persona draft.",
     "applyWorkbenchFailed": "Persona saved, but updating initial goals failed.",
     "appliedNextHint": "Persona saved. Run /clear or open a new chat so the new L0 snapshot takes effect."

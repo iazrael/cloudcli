@@ -268,6 +268,14 @@ export function SidebarBotsList({
         __projectId: targetProject.projectId,
         botId: opened.botId,
       };
+      // Seed per-session permission mode locally when absent so the first turn inherits
+      // the Bot's configured permission immediately instead of falling back to global defaults.
+      if (opened.permissionMode && typeof localStorage !== 'undefined') {
+        const storageKey = `permissionMode-${opened.sessionId}`;
+        if (!localStorage.getItem(storageKey)) {
+          localStorage.setItem(storageKey, opened.permissionMode);
+        }
+      }
       onOpenBotSession(targetProject, targetSession);
       if (!opened.reused) {
         dispatchBotsChanged(bot.botId);

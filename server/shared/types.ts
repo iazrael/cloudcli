@@ -2646,3 +2646,12 @@ export type BotSessionTokenClaims = {
   sessionId: string;
   generation: number;
 };
+
+// ---------------------------
+
+//----------------- ZCODE BACKGROUND BASH WATCHDOG ------------
+/**
+ * Why the ZCode background Bash watchdog decided to cancel a leaked task.
+ * Shared by `zcode-background-bash-watchdog.ts` and `zcode-runtime.provider.ts`.
+ */
+export type ZcodeBashWatchdogCause = 'max-runtime' | 'stall';

@@ -359,7 +359,9 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 if (currentSession && currentSession.name_locked === 0 && PLACEHOLDER_SESSION_NAMES.has(existingTitle)) {
                     const derivedTitle = deriveBotFirstTurnSessionTitle(input.command);
                     if (derivedTitle && sessionsDb.applyEngineSessionName(input.sessionId, derivedTitle)) {
-                        void broadcastSessionUpserted(input.sessionId, { metadataOnly: true }).catch(() => {});
+                        void broadcastSessionUpserted(input.sessionId, { metadataOnly: true }).catch((error: unknown) => {
+                            console.warn('[BotsRuntime] Failed to broadcast seeded Bot session title:', error);
+                        });
                     }
                 }
             }

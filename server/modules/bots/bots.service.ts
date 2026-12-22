@@ -135,6 +135,7 @@ export type OpenBotSessionResult = {
   projectPath: string;
   sessionName: string;
   botId: string;
+  permissionMode: string;
   reused: boolean;
 };
 
@@ -267,15 +268,19 @@ function validateSoulPrompt(soulPrompt: string | undefined): string {
   return value;
 }
 
+function sanitizeSlugCandidate(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+}
+
 function normalizeBotSlug(rawSlug: string | undefined, fallbackName: string): string {
   const explicit = rawSlug?.trim();
   if (explicit) {
-    const candidate = explicit
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 64);
-
+    const candidate = sanitizeSlugCandidate(explicit);
     if (!candidate || !SLUG_PATTERN.test(candidate)) {
       throw new AppError('Bot slug must contain lowercase ASCII letters, digits, hyphens, or underscores.', {
         code: 'INVALID_BOT_SLUG',
@@ -285,13 +290,7 @@ function normalizeBotSlug(rawSlug: string | undefined, fallbackName: string): st
     return candidate;
   }
 
-  const derived = fallbackName
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 64);
-
+  const derived = sanitizeSlugCandidate(fallbackName);
   if (derived && SLUG_PATTERN.test(derived)) {
     return derived;
   }
@@ -501,6 +500,7 @@ export const botsService = {
           projectPath: existing.project_path ?? bot.projectPath,
           sessionName: existing.custom_name?.trim() || '',
           botId: bot.botId,
+          permissionMode: existing.permission_mode?.trim() || bot.permissionMode,
           reused: true,
         };
       }
@@ -544,6 +544,7 @@ export const botsService = {
         projectPath: bot.projectPath,
         sessionName: created.sessionName,
         botId: bot.botId,
+        permissionMode: bot.permissionMode,
         reused: false,
       };
     } catch (error) {

@@ -11,6 +11,18 @@ vi.mock('@/shared/api', () => ({
   api: { providers: { setSessionActiveModel: save } },
   authenticatedFetch: async (url: string) => {
     if (url.endsWith('/active-model')) {
+      if (url.includes('/bot-default/')) {
+        return Response.json({
+          success: true,
+          data: { model: 'original', permissionMode: 'default' },
+        });
+      }
+      if (url.includes('/bot-accept/')) {
+        return Response.json({
+          success: true,
+          data: { model: 'original', permissionMode: 'acceptEdits' },
+        });
+      }
       return Response.json({ success: true, data: { model: url.includes('/two/') ? 'other' : 'original' } });
     }
     if (url.endsWith('/active-effort')) return Response.json({ success: true, data: { effort: 'high' } });
@@ -91,4 +103,33 @@ test('a failed earlier request does not cancel or flag the latest successful pic
   expect(result.current.currentProviderModel).toBe('last');
   expect(result.current.modelSaveFailed).toBe(false);
   expect(localStorage.getItem('claude-model')).toBe('last');
+});
+
+test('Bot sessions inherit server permissionMode instead of leaking global provider bypassPermissions', async () => {
+  // Simulate global provider setting set to bypassPermissions in localStorage.
+  localStorage.setItem('claude-settings', JSON.stringify({ skipPermissions: true }));
+
+  const { result, rerender } = renderHook(
+    (id: string) => useChatProviderState({
+      selectedSession: { id, __provider: 'claude', botId: 'bot-1' },
+      selectedProject: null,
+    }),
+    { initialProps: 'bot-default' },
+  );
+
+  // Immediately fail-safe to default before /active-model settles (never leaks global bypassPermissions).
+  expect(result.current.permissionMode).toBe('default');
+  await waitFor(() => expect(result.current.currentProviderModel).toBe('original'));
+  expect(result.current.permissionMode).toBe('default');
+
+  // Switching to a Bot session whose server-stored permissionMode is acceptEdits restores it cleanly.
+  rerender('bot-accept');
+  await waitFor(() => expect(result.current.permissionMode).toBe('acceptEdits'));
+
+  // Explicit user switch in the composer persists locally and wins over server default.
+  act(() => {
+    result.current.selectPermissionMode('bypassPermissions');
+  });
+  expect(result.current.permissionMode).toBe('bypassPermissions');
+  expect(localStorage.getItem('permissionMode-bot-accept')).toBe('bypassPermissions');
 });

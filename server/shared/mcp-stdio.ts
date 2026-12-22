@@ -20,7 +20,7 @@ export type JsonRpcRequest = {
 };
 
 /** Optional MCP tool behavior hints and human-readable title reported by `tools/list`. */
-export type McpToolAnnotations = {
+type McpToolAnnotations = {
   title?: string;
   readOnlyHint?: boolean;
   destructiveHint?: boolean;

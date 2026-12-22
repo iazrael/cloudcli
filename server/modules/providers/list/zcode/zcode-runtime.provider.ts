@@ -45,6 +45,7 @@ import type {
   ProviderMcpServer,
   ProviderRuntimeContext,
   ProviderRuntimeWriter,
+  ZcodeBashWatchdogCause,
 } from '@/shared/types.js';
 import { createCompleteMessage, createNormalizedMessage, generateMessageId, readObjectRecord, readOptionalString } from '@/shared/utils.js';
 import { notifyRunFailed, notifyRunStopped, rememberSessionReplyPreview } from '@/modules/notifications/index.js';
@@ -69,7 +70,7 @@ import {
   ZCODE_CANCELLED_NOTICE_KEY,
 } from './zcode-live-event-normalizer.js';
 import { readZCodeBackgroundSettlements } from './zcode-bash-settle-reader.js';
-import { createZcodeBashWatchdog, type ZcodeBashWatchdogCause } from './zcode-background-bash-watchdog.js';
+import { createZcodeBashWatchdog } from './zcode-background-bash-watchdog.js';
 import { buildZCodeSendModelParams } from './zcode-models.provider.js';
 import { EngineSilenceTimeoutError, ZCodeRunLifecycle, resolveSilenceTimeoutMs } from './zcode-run-lifecycle.js';
 import type { RunHandle, RunSettle } from './zcode-run-lifecycle.js';
@@ -542,7 +543,12 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
         // collapse to "probe failed".
         const output = result?.output;
         return typeof output === 'string' ? output : undefined;
-      } catch {
+      } catch (error) {
+        console.warn('[ZCode] background Bash watchdog probe failed:', {
+          engineSessionId,
+          taskId,
+          error: error instanceof Error ? error.message : String(error),
+        });
         return undefined;
       }
     },
@@ -1145,6 +1151,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     if (outstanding.length === 0) {
       clearInterval(watch.timer);
       bashSettleWatches.delete(appSessionKey);
+      this.bashWatchdog.clearSession(appSessionKey);
       return;
     }
     const settlements = readZCodeBackgroundSettlements(watch.engineSessionId);

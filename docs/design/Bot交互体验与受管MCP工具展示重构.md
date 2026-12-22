@@ -196,8 +196,8 @@ MCP 协议（`@modelcontextprotocol/sdk` v1.32.2 已原生支持）为每个工�
 #### 改动清单
 
 1. **升级 `server/shared/mcp-stdio.ts`**：
-   - 扩展 `McpToolDefinition` 类型，新增可选 `title?: string` 与 `annotations?: McpToolAnnotations`；
-   - `initialize` 返回的 `protocolVersion` 与 SDK 对齐（`2025-06-18`，向后兼容既有客户端）。
+   - 扩展 `McpToolDefinition` 类型，新增可选 `title?: string` 与 `annotations`；
+   - `initialize` 维持 `protocolVersion: '2024-11-05'` 以确保对既有客户端与桥接单测向后兼容，`tools/list` 正常透传 `title` 与 `annotations`。
 2. **补齐全部 4 套受管 MCP Server 的工具元数据**：
    - **`cloudcli-bot`**（`server/modules/bots/bots-mcp.routes.ts`，4 + 1 个工具）：
      - `bot_state_get`：`title: '读取工作台与状态'`，`readOnlyHint: true`

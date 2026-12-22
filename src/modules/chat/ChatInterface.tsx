@@ -3,7 +3,9 @@ import { useTranslation } from 'react-i18next';
 import { ArrowDownIcon } from 'lucide-react';
 
 import { BotBootstrapEmptyState, BotMemoryPanel, BotSessionBar } from '@/modules/bots';
+import { BOTS_CHANGED_EVENT } from '@/shared/constants';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
+import { BotProposalActionsContext } from '@/modules/chat/context/BotProposalActionsContext';
 import PermissionContext from '@/modules/chat/context/PermissionContext';
 import type { ChatInterfaceProps, PermissionMode } from '@/shared/types';
 import { readDraftText, writeDraftText } from '@/shared/chatDrafts';
@@ -590,9 +592,14 @@ function ChatInterface({
     if (wasProcessingRef.current && !isProcessing) {
       void refreshScheduledJobs();
       void refreshScheduledMessages();
+      // Refresh docked Bot workbench & memory panels after a Bot turn settles
+      // so MCP tool writes (`bot_state_patch` / `bot_memory_retain`) show immediately.
+      if (activeBotId && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(BOTS_CHANGED_EVENT, { detail: { botId: activeBotId } }));
+      }
     }
     wasProcessingRef.current = isProcessing;
-  }, [isProcessing, refreshScheduledJobs, refreshScheduledMessages]);
+  }, [activeBotId, isProcessing, refreshScheduledJobs, refreshScheduledMessages]);
 
   const { capabilities: providerCapabilities } = useProviderCapabilitiesMap();
   // Informational only: engines that schedule inside their own session get a
@@ -715,6 +722,16 @@ function ChatInterface({
   // work. Say so on the edit affordance instead of letting the send fail.
   const messageEditingBlockedByBackgroundWork = provider === 'claude' && hasActiveBackgroundTasks;
 
+  const botProposalActionsValue = useMemo(() => ({
+    activeBotId,
+    onContinueTuning: activeBotId
+      ? () => sendPresetMessage(t('bots:proposal.continueAdjustingPrompt'))
+      : undefined,
+    onClearContext: activeBotId && supportsContextClearing
+      ? () => void confirmClearContext()
+      : undefined,
+  }), [activeBotId, confirmClearContext, sendPresetMessage, supportsContextClearing, t]);
+
   if (!selectedProject) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -732,6 +749,7 @@ function ChatInterface({
 
   return (
     <PermissionContext.Provider value={permissionContextValue}>
+      <BotProposalActionsContext.Provider value={botProposalActionsValue}>
       <div className="flex h-full min-h-0 flex-1 overflow-hidden">
       <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
         {activeBotId && (
@@ -956,6 +974,7 @@ function ChatInterface({
       {/* In-app confirmations: composer bash commands and /clear. */}
       {composerCommandDialog}
       {clearContextDialog}
+      </BotProposalActionsContext.Provider>
     </PermissionContext.Provider>
   );
 }
