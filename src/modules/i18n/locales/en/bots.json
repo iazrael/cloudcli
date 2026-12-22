@@ -184,6 +184,9 @@
     "subtitle": "Review and confirm before saving to L0",
     "appliedSubtitle": "Applied to L0 profile",
     "appliedBadge": "Applied",
+    "rejectedSubtitle": "Proposal was rejected by validation and cannot be applied",
+    "rejectedBadge": "Rejected",
+    "rejectedDefaultError": "This persona proposal failed validation and cannot be applied.",
     "suggestedGoalsLabel": "Suggested initial goals",
     "syncGoalsCheckbox": "Also write to workbench",
     "suggestedWakeupLabel": "Next wakeup note: {{note}}",
@@ -194,6 +197,8 @@
     "continueAdjusting": "Continue refining",
     "continueAdjustingPrompt": "Let's refine this persona draft further. Ask me what needs to be changed, then submit an updated draft with bot_profile_propose.",
     "clearContextNow": "Run /clear now",
+    "startNewChatNow": "Start new chat",
+    "startingNewChat": "Opening...",
     "applyFailed": "Could not apply persona draft.",
     "applyWorkbenchFailed": "Persona saved, but updating initial goals failed.",
     "appliedNextHint": "Persona saved. Run /clear or open a new chat so the new L0 snapshot takes effect."

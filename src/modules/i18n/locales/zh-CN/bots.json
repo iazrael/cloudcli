@@ -184,6 +184,9 @@
     "subtitle": "审阅确认后才会写入 L0 配置",
     "appliedSubtitle": "已写入 L0 角色设定",
     "appliedBadge": "已应用",
+    "rejectedSubtitle": "提案未通过校验，无法直接应用",
+    "rejectedBadge": "未通过",
+    "rejectedDefaultError": "该人设提案未通过服务端校验，请让 Bot 修改后重新提交。",
     "suggestedGoalsLabel": "建议同步的初始主线目标",
     "syncGoalsCheckbox": "同时写入工作台",
     "suggestedWakeupLabel": "下次唤醒备忘：{{note}}",
@@ -194,6 +197,8 @@
     "continueAdjusting": "继续微调",
     "continueAdjustingPrompt": "这份人设草案还需要微调一下，请先问我想改哪里，修改后再用 bot_profile_propose 提交新版草案卡。",
     "clearContextNow": "立即 /clear 生效",
+    "startNewChatNow": "开启新对话生效",
+    "startingNewChat": "开启中...",
     "applyFailed": "应用人设草案失败。",
     "applyWorkbenchFailed": "人设已保存，但同步初始工作台目标失败。",
     "appliedNextHint": "新人设已生效于配置；执行 /clear 或新开对话即可按新 L0 快照运行。"

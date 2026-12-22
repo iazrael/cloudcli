@@ -446,12 +446,23 @@ export function useChatProviderState({
     setPermissionMode(nextMode);
 
     if (selectedSession?.id) {
-      localStorage.setItem(`permissionMode-${selectedSession.id}`, nextMode);
+      const targetSessionId = selectedSession.id;
+      const targetProvider = selectedSession.__provider ?? provider;
+      localStorage.setItem(`permissionMode-${targetSessionId}`, nextMode);
+      setServerSessionPermissionMode({ sessionId: targetSessionId, mode: nextMode });
+      // Persist immediately to `sessions.permission_mode` so switching devices before
+      // sending the next message still restores this session's chosen permission mode.
+      if (typeof api?.providers?.setSessionActivePermissionMode === 'function') {
+        void api.providers.setSessionActivePermissionMode(targetProvider, targetSessionId, nextMode)
+          .catch((error: unknown) => {
+            console.warn('[Permissions] Failed to persist session permission mode:', error);
+          });
+      }
       return;
     }
 
     draftPermissionModesRef.current[provider] = nextMode;
-  }, [provider, selectedSession?.id]);
+  }, [provider, selectedSession?.__provider, selectedSession?.id]);
 
   const persistPermissionModeForSession = useCallback((sessionId: string) => {
     localStorage.setItem(`permissionMode-${sessionId}`, permissionMode);

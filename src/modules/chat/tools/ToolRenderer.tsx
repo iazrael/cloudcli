@@ -187,6 +187,7 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
         isPending={toolStatus === 'running'}
         onContinueTuning={botProposalActions.onContinueTuning}
         onClearContext={botProposalActions.onClearContext}
+        onStartNewSession={botProposalActions.onStartNewSession}
       />
     );
   }

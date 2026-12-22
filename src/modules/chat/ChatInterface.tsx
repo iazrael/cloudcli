@@ -722,6 +722,30 @@ function ChatInterface({
   // work. Say so on the edit affordance instead of letting the send fail.
   const messageEditingBlockedByBackgroundWork = provider === 'claude' && hasActiveBackgroundTasks;
 
+  const handleStartNewBotSession = useCallback(async (targetBotId: string) => {
+    const response = await api.bots.openSession(targetBotId, { reuseLatest: false });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const payload = (await response.json()) as {
+      data?: { sessionId?: string; permissionMode?: string };
+    };
+    const opened = payload.data;
+    if (!opened?.sessionId) {
+      return;
+    }
+    if (opened.permissionMode && typeof localStorage !== 'undefined') {
+      const storageKey = `permissionMode-${opened.sessionId}`;
+      if (!localStorage.getItem(storageKey)) {
+        localStorage.setItem(storageKey, opened.permissionMode);
+      }
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(BOTS_CHANGED_EVENT, { detail: { botId: targetBotId } }));
+    }
+    onNavigateToSession?.(opened.sessionId);
+  }, [onNavigateToSession]);
+
   const botProposalActionsValue = useMemo(() => ({
     activeBotId,
     onContinueTuning: activeBotId
@@ -730,7 +754,18 @@ function ChatInterface({
     onClearContext: activeBotId && supportsContextClearing
       ? () => void confirmClearContext()
       : undefined,
-  }), [activeBotId, confirmClearContext, sendPresetMessage, supportsContextClearing, t]);
+    onStartNewSession: activeBotId && !supportsContextClearing && onNavigateToSession
+      ? handleStartNewBotSession
+      : undefined,
+  }), [
+    activeBotId,
+    confirmClearContext,
+    handleStartNewBotSession,
+    onNavigateToSession,
+    sendPresetMessage,
+    supportsContextClearing,
+    t,
+  ]);
 
   if (!selectedProject) {
     return (

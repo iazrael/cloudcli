@@ -751,6 +751,27 @@ export const botsService = {
   },
 
   /**
+   * Validates that merging a proposed L1 working-state patch onto the Bot's current
+   * workbench stays within the 2048-byte UTF-8 ceiling without mutating the database.
+   * Used by `/mcp/bots` (`bot_profile_propose`) so validation lives solely in the service layer.
+   */
+  validateProposedWorkingState(botId: string, patch: PatchBotWorkingStateInput): void {
+    const existing = botsDb.getById(botId);
+    if (!existing) {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    const current = parseWorkingStateJson(existing.working_state_json);
+    serializeValidatedWorkingState({
+      activeGoals: patch.activeGoals !== undefined ? patch.activeGoals : current.activeGoals,
+      blockers: patch.blockers !== undefined ? patch.blockers : current.blockers,
+      nextWakeupNote: patch.nextWakeupNote !== undefined ? patch.nextWakeupNote : current.nextWakeupNote,
+    });
+  },
+
+  /**
    * Merges whitelisted L1 working-state fields in place while strictly enforcing
    * the 2048-byte serialized UTF-8 ceiling.
    */

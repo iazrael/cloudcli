@@ -584,9 +584,18 @@ test('createBot generates a fallback ASCII slug for pure non-ASCII names and lea
       (error: unknown) => (error as { code?: string }).code === 'INVALID_BOT_SLUG',
     );
 
-    // Opening a new Bot session without initialMessage must not stamp bot.name onto every session.
+    // Opening a new Bot session without initialMessage must not stamp bot.name onto every session,
+    // and must return the Bot's permissionMode on creation and the session's persisted permissionMode on reuse.
     const opened = await botsService.openOrCreateBotSession(chineseBot.botId, { reuseLatest: false });
     assert.notEqual(opened.sessionName, '阿菲');
     assert.equal(opened.sessionName, 'Untitled Session');
+    assert.equal(opened.permissionMode, 'default');
+    assert.equal(opened.reused, false);
+
+    sessionsDb.setSessionPermissionMode(opened.sessionId, 'acceptEdits');
+    const reused = await botsService.openOrCreateBotSession(chineseBot.botId, { reuseLatest: true });
+    assert.equal(reused.sessionId, opened.sessionId);
+    assert.equal(reused.reused, true);
+    assert.equal(reused.permissionMode, 'acceptEdits');
   });
 });

@@ -29,7 +29,6 @@ import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
 import {
   BOT_SOUL_PROMPT_MAX_CHARS,
-  BOT_WORKING_STATE_MAX_BYTES,
   botsService,
 } from './bots.service.js';
 
@@ -287,21 +286,10 @@ function registerBotMcpTools(
       const suggestedWakeupNote = parsed.suggestedWakeupNote?.trim() || '';
 
       if (suggestedGoals.length > 0 || suggestedWakeupNote) {
-        const candidateWorkingState = {
-          activeGoals: suggestedGoals.length > 0 ? suggestedGoals : bot.workingState.activeGoals,
-          blockers: bot.workingState.blockers,
-          nextWakeupNote: suggestedWakeupNote || bot.workingState.nextWakeupNote,
-        };
-        const candidateBytes = Buffer.byteLength(JSON.stringify(candidateWorkingState), 'utf8');
-        if (candidateBytes > BOT_WORKING_STATE_MAX_BYTES) {
-          throw new AppError(
-            `Suggested workbench fields exceed the ${BOT_WORKING_STATE_MAX_BYTES}-byte L1 limit (${candidateBytes} bytes). Please shorten suggestedGoals or suggestedWakeupNote.`,
-            {
-              code: 'BOT_WORKING_STATE_TOO_LARGE',
-              statusCode: 400,
-            },
-          );
-        }
+        botsService.validateProposedWorkingState(bot.botId, {
+          ...(suggestedGoals.length > 0 ? { activeGoals: suggestedGoals } : {}),
+          ...(suggestedWakeupNote ? { nextWakeupNote: suggestedWakeupNote } : {}),
+        });
       }
 
       return {

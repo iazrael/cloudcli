@@ -50,7 +50,7 @@ composer 的定时卡片同样不走 Context，也不是实时状态：`useSched
 ## Provider 相关前端（零分支原则）
 
 - **能力/目录的唯一来源是后端**：`useProviderCapabilities`（`GET /api/providers/capabilities`）+ `useChatProviderState`（聊天侧管理自定义模型增删并同步写入共享缓存）与共享缓存 Hook `src/shared/hooks/useProviderModelCatalog.ts`（走 `api.providers.models`，模块级缓存、在途去重与变更订阅，聊天改动自定义模型后 `BotFormModal` 等非聊天消费者实时同步）。
-- **Bot 会话首轮权限继承**：新建/打开 Bot 会话时服务端返回持久化 `permissionMode`，且 `useChatProviderState` 在本地无该会话显式覆盖前以 `default` 兜底、并从 `/active-model` 恢复服务端记录的 `permissionMode`，防止 Provider 全局 `bypassPermissions` 泄漏到新建 Bot 首轮。
+- **Bot 会话首轮权限继承与即时持久化**：新建/打开 Bot 会话时服务端返回持久化 `permissionMode`，`useChatProviderState` 在本地无该会话显式覆盖前以 `default` 兜底并从 `/active-model` 恢复服务端记录的 `permissionMode`（防止 Provider 全局 `bypassPermissions` 泄漏到新建 Bot 首轮），且用户在输入框切换已有会话权限时同步调用 `api.providers.setSessionActivePermissionMode` 落库。
 - **多 Provider 统一模型弹窗**：`src/shared/ui/UnifiedModelPicker.tsx` 收口可搜索、按供应商折叠的跨引擎模型选择器（支持 `allowedProviders` 过滤，如 Bot 场景仅展示 `BOT_COORDINATOR_PROVIDERS`），由聊天空态 `ProviderSelectionEmptyState` 与 `BotFormModal` 共用。
 - **回退镜像**：`src/shared/providerCatalogFallback.ts` 只用于首屏与请求失败兜底，由 parity 测试钉住与后端一致；**其 key 顺序是全应用引擎规范顺序**（一处改动不要在别处另排顺序）。
 - 共享模型选择器由调用方传入当前选项和保存失败状态（`modelSaveFailed`）。菜单区分保存失败与模型目录加载失败，聊天会话的保存与回滚由 [聊天状态层](./chat.md#模型选择与分组呈现composermodelmenu) 处理。

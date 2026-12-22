@@ -896,6 +896,70 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
     expect(onClearContext).toHaveBeenCalledTimes(1);
   });
 
+  test('BotProfileProposalCard blocks applying when MCP rejected the proposal even if fallbackBotId and toolInput are present', () => {
+    const updateSpy = vi.spyOn(api.bots, 'update');
+
+    render(
+      <BotProfileProposalCard
+        toolInput={{
+          soulPrompt: '超长目标人设',
+          summary: '• 超长目标摘要',
+          suggestedGoals: ['目标 A'],
+        }}
+        toolResult={{
+          isError: true,
+          content: JSON.stringify({
+            error: 'Bot working_state_json exceeds 2048 bytes (2220 bytes).',
+            code: 'BOT_WORKING_STATE_TOO_LARGE',
+          }),
+        }}
+        fallbackBotId="bot-release"
+      />,
+    );
+
+    expect(screen.getByText('Rejected')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('2048 bytes');
+    const applyButton = screen.getByRole('button', { name: 'Apply persona' }) as HTMLButtonElement;
+    expect(applyButton.disabled).toBe(true);
+    fireEvent.click(applyButton);
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
+  test('BotProfileProposalCard offers Start new chat after applying on engines without /clear support', async () => {
+    vi.spyOn(api.bots, 'update').mockResolvedValue(
+      jsonResponse({ success: true, data: { bot: { ...SAMPLE_BOT, soulPrompt: 'ZCode L0' } } }),
+    );
+    const onStartNewSession = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <BotProfileProposalCard
+        toolInput={{
+          soulPrompt: 'ZCode L0',
+          summary: '• 适用 ZCode/Codex',
+        }}
+        toolResult={{
+          content: JSON.stringify({
+            status: 'proposed',
+            botId: 'bot-release',
+            botName: '发布检查',
+            soulPrompt: 'ZCode L0',
+            summary: '• 适用 ZCode/Codex',
+            suggestedGoals: [],
+            suggestedWakeupNote: '',
+          }),
+        }}
+        onStartNewSession={onStartNewSession}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply persona' }));
+    await waitFor(() => expect(screen.getByText('Applied')).toBeTruthy());
+
+    const startNewButton = screen.getByRole('button', { name: 'Start new chat' });
+    fireEvent.click(startNewButton);
+    await waitFor(() => expect(onStartNewSession).toHaveBeenCalledWith('bot-release'));
+  });
+
   test('BotBootstrapEmptyState guides empty-L0 Bots with preset pills and shows ready card once configured', async () => {
     const emptySoulBot: BotSummary = { ...SAMPLE_BOT, soulPrompt: '', name: '阿菲' };
     vi.spyOn(api.bots, 'get').mockResolvedValueOnce(

@@ -1,5 +1,16 @@
 import { useMemo, useState } from 'react';
-import { Bot, Check, ChevronDown, ChevronRight, Loader2, MessageSquare, RotateCcw, Sparkles } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bot,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Loader2,
+  MessageSquare,
+  Plus,
+  RotateCcw,
+  Sparkles,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
@@ -15,6 +26,10 @@ type ProposalPayload = {
   summary: string;
   suggestedGoals: string[];
   suggestedWakeupNote: string;
+  /** True only when the MCP server validated and returned `status: 'proposed'` without error. */
+  isApprovedProposal: boolean;
+  /** Non-null when the MCP server rejected the proposal (e.g. validation or 2048-byte limit error). */
+  rejectedError: string | null;
 };
 
 type BotProfileProposalCardProps = {
@@ -30,6 +45,8 @@ type BotProfileProposalCardProps = {
   onContinueTuning?: () => void;
   /** Optional action triggering `/clear` after applying so the new L0 snapshot takes effect immediately. */
   onClearContext?: () => void;
+  /** Optional action opening a fresh Bot session on engines without `/clear` support. */
+  onStartNewSession?: (botId: string) => Promise<void> | void;
 };
 
 function parseRecord(value: unknown): Record<string, unknown> | null {
@@ -102,32 +119,48 @@ function resolveProposalPayload(
   toolResult: unknown,
   fallbackBotId?: string | null,
 ): ProposalPayload | null {
+  const rawResultRoot = parseRecord(toolResult);
   const resultObj = unwrapMcpResultRecord(toolResult);
   const inputObj = parseRecord(toolInput);
 
-  const soulPrompt = typeof resultObj?.soulPrompt === 'string'
+  const hasResultError = Boolean(
+    rawResultRoot?.isError === true
+    || (typeof resultObj?.error === 'string' && resultObj.error.trim().length > 0),
+  );
+  const rejectedError = hasResultError
+    ? (
+        (typeof resultObj?.error === 'string' && resultObj.error.trim())
+        || (typeof rawResultRoot?.content === 'string' && rawResultRoot.content.trim())
+        || '__REJECTED__'
+      )
+    : null;
+  const isApprovedProposal = !hasResultError && resultObj?.status === 'proposed';
+
+  const soulPrompt = !hasResultError && typeof resultObj?.soulPrompt === 'string'
     ? resultObj.soulPrompt.trim()
     : typeof inputObj?.soulPrompt === 'string'
       ? inputObj.soulPrompt.trim()
       : '';
-  const summary = typeof resultObj?.summary === 'string'
+  const summary = !hasResultError && typeof resultObj?.summary === 'string'
     ? resultObj.summary.trim()
     : typeof inputObj?.summary === 'string'
       ? inputObj.summary.trim()
       : '';
 
-  if (!soulPrompt && !summary) {
+  if (!soulPrompt && !summary && !rejectedError) {
     return null;
   }
 
-  const botId = typeof resultObj?.botId === 'string' && resultObj.botId.trim()
+  const botId = !hasResultError && typeof resultObj?.botId === 'string' && resultObj.botId.trim()
     ? resultObj.botId.trim()
     : (fallbackBotId?.trim() || null);
-  const botName = typeof resultObj?.botName === 'string' && resultObj.botName.trim()
+  const botName = !hasResultError && typeof resultObj?.botName === 'string' && resultObj.botName.trim()
     ? resultObj.botName.trim()
     : null;
-  const suggestedGoals = readStringArray(resultObj?.suggestedGoals ?? inputObj?.suggestedGoals);
-  const suggestedWakeupNote = typeof resultObj?.suggestedWakeupNote === 'string'
+  const suggestedGoals = readStringArray(
+    (!hasResultError ? resultObj?.suggestedGoals : undefined) ?? inputObj?.suggestedGoals,
+  );
+  const suggestedWakeupNote = !hasResultError && typeof resultObj?.suggestedWakeupNote === 'string'
     ? resultObj.suggestedWakeupNote.trim()
     : typeof inputObj?.suggestedWakeupNote === 'string'
       ? inputObj.suggestedWakeupNote.trim()
@@ -140,6 +173,8 @@ function resolveProposalPayload(
     summary,
     suggestedGoals,
     suggestedWakeupNote,
+    isApprovedProposal,
+    rejectedError,
   };
 }
 
@@ -155,6 +190,7 @@ export function BotProfileProposalCard({
   isPending = false,
   onContinueTuning,
   onClearContext,
+  onStartNewSession,
 }: BotProfileProposalCardProps) {
   const { t } = useTranslation('bots');
   const proposal = useMemo(
@@ -170,6 +206,8 @@ export function BotProfileProposalCard({
   const [applying, setApplying] = useState(false);
   // True after the user confirmed and persisted this proposal.
   const [applied, setApplied] = useState(false);
+  // True while opening a fresh Bot session after applying on engines without `/clear`.
+  const [startingNewSession, setStartingNewSession] = useState(false);
   // Error banner if saving the proposal fails.
   const [error, setError] = useState<string | null>(null);
 
@@ -177,11 +215,20 @@ export function BotProfileProposalCard({
     return null;
   }
 
+  const isRejected = Boolean(proposal.rejectedError);
+  const rejectedDisplayMessage = proposal.rejectedError === '__REJECTED__'
+    ? t('proposal.rejectedDefaultError')
+    : proposal.rejectedError;
   const hasSuggestedWorkbench = proposal.suggestedGoals.length > 0 || Boolean(proposal.suggestedWakeupNote);
-  const canApply = Boolean(proposal.botId && proposal.soulPrompt) && !applying && !applied && !isPending;
+  // Only MCP-validated `status: 'proposed'` drafts may be applied; failed or in-flight calls stay locked.
+  const canApply = proposal.isApprovedProposal
+    && Boolean(proposal.botId && proposal.soulPrompt)
+    && !applying
+    && !applied
+    && !isPending;
 
   const handleApply = async () => {
-    if (!proposal.botId || !proposal.soulPrompt || applying || applied) {
+    if (!canApply || !proposal.botId || !proposal.soulPrompt) {
       return;
     }
     setApplying(true);
@@ -213,18 +260,50 @@ export function BotProfileProposalCard({
     }
   };
 
+  const handleStartNewSession = async () => {
+    if (!onStartNewSession || !proposal.botId || startingNewSession) {
+      return;
+    }
+    setStartingNewSession(true);
+    setError(null);
+    try {
+      await onStartNewSession(proposal.botId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('proposal.applyFailed'));
+    } finally {
+      setStartingNewSession(false);
+    }
+  };
+
   return (
     <div
       data-testid="bot-profile-proposal-card"
       className={cn(
         'my-2 overflow-hidden rounded-xl border bg-card shadow-sm transition-colors',
-        applied ? 'border-emerald-500/40 bg-emerald-500/[0.03]' : 'border-primary/30',
+        isRejected
+          ? 'border-red-300/80 bg-red-500/[0.03] dark:border-red-900/60'
+          : applied
+            ? 'border-emerald-500/40 bg-emerald-500/[0.03]'
+            : 'border-primary/30',
       )}
     >
       <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-muted/25 px-3.5 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
-            {applied ? <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" /> : <Sparkles className="h-3.5 w-3.5" />}
+          <span
+            className={cn(
+              'flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md',
+              isRejected
+                ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+                : 'bg-primary/10 text-primary',
+            )}
+          >
+            {isRejected ? (
+              <AlertTriangle className="h-3.5 w-3.5" />
+            ) : applied ? (
+              <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
           </span>
           <div className="min-w-0">
             <p className="truncate text-xs font-semibold text-foreground">
@@ -233,16 +312,25 @@ export function BotProfileProposalCard({
                 : t('proposal.title')}
             </p>
             <p className="text-[11px] text-muted-foreground">
-              {applied ? t('proposal.appliedSubtitle') : t('proposal.subtitle')}
+              {isRejected
+                ? t('proposal.rejectedSubtitle')
+                : applied
+                  ? t('proposal.appliedSubtitle')
+                  : t('proposal.subtitle')}
             </p>
           </div>
         </div>
-        {applied && (
+        {isRejected ? (
+          <span className="inline-flex flex-shrink-0 items-center gap-1 rounded-full bg-red-500/15 px-2 py-0.5 text-[11px] font-medium text-red-700 dark:text-red-300">
+            <AlertTriangle className="h-3 w-3" />
+            {t('proposal.rejectedBadge')}
+          </span>
+        ) : applied ? (
           <span className="inline-flex flex-shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
             <Check className="h-3 w-3" />
             {t('proposal.appliedBadge')}
           </span>
-        )}
+        ) : null}
       </div>
 
       <div className="space-y-3 px-3.5 py-3 text-xs">
@@ -258,7 +346,7 @@ export function BotProfileProposalCard({
               <span className="text-[11px] font-medium text-muted-foreground">
                 {t('proposal.suggestedGoalsLabel')}
               </span>
-              {!applied && (
+              {!applied && !isRejected && (
                 <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground">
                   <input
                     type="checkbox"
@@ -307,12 +395,12 @@ export function BotProfileProposalCard({
           </div>
         )}
 
-        {error && (
+        {(rejectedDisplayMessage || error) && (
           <div
             role="alert"
             className="rounded-md border border-red-200 bg-red-50 px-2.5 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
           >
-            {error}
+            {rejectedDisplayMessage || error}
           </div>
         )}
 
@@ -322,7 +410,7 @@ export function BotProfileProposalCard({
               <Bot className="h-3.5 w-3.5 flex-shrink-0" />
               <span>{t('proposal.appliedNextHint')}</span>
             </p>
-            {onClearContext && (
+            {onClearContext ? (
               <Button
                 type="button"
                 variant="outline"
@@ -333,7 +421,25 @@ export function BotProfileProposalCard({
                 <RotateCcw className="h-3 w-3" />
                 <span>{t('proposal.clearContextNow')}</span>
               </Button>
-            )}
+            ) : onStartNewSession && proposal.botId ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={startingNewSession}
+                onClick={() => void handleStartNewSession()}
+                className="h-7 flex-shrink-0 gap-1 border-emerald-500/40 px-2.5 text-[11px] text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+              >
+                {startingNewSession ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Plus className="h-3 w-3" />
+                )}
+                <span>
+                  {startingNewSession ? t('proposal.startingNewChat') : t('proposal.startNewChatNow')}
+                </span>
+              </Button>
+            ) : null}
           </div>
         ) : (
           <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
