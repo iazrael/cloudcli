@@ -1,7 +1,7 @@
 # Codex 异步提问卡
 
-> 状态：首轮已实现（5e18b364）；第二轮「已答收敛」已实现（acb13520）+ 导出修复（e39bf256）；第三轮「评审拍板项落地」实施中 · 基准：e39bf256 / 2026-12-12
-> 分支：`fix/async-question-answer-polish`（首轮 `feat/codex-async-question`、第二轮 `feat/async-question-collapse` 已合入）
+> 状态：首轮已实现（5e18b364）；第二轮「已答收敛」已实现（acb13520）+ 导出修复（e39bf256）；第三轮「评审拍板项落地」已实现；第四轮「提问推送通知」已实现 · 基准：147e47d3 / 2026-12-22
+> 分支：`feat/async-question-push`（首轮 `feat/codex-async-question`、第二/三轮 `fix/async-question-answer-polish` 已合入）
 > 目标：Codex 在回合中途提问时，页面显示可点的提问卡；点选项即答，回答插话进当前回合，不打断模型正在做的事。
 
 ## 为什么要改
@@ -108,5 +108,34 @@ WebSocket 侧 `chat.steer`、`chat_steer_accepted`、`STEER_UNAVAILABLE` 及前�
 
 - 服务端（协议字段、线程项读写、信封解析与包装、`turn/steer`）与前端（卡片、待回答条、回答气泡、回答动作、i18n）已实现；服务端全量 2854 通过、前端全量 1983 通过，双端 typecheck 与 lint（回到基线 300 条）通过。
 - 开发端口（3011/3012）历史会话目视验收通过：转录内提问卡（正文选项行已剥掉、改为可点按钮）与输入框上方待回答条均正常渲染。实时插话闭环（提问 → 点选项 → 回合不中断 → 回显已答）因账号 Codex 配额耗尽（14:27 恢复）暂未实测，待配额恢复后补。
-- 不在本次范围：`send_message_to_user_async`（同样 `delivery: "async"` 但无选项）的高亮；提问到达时的推送通知。
+- 不在本次范围：`send_message_to_user_async`（同样 `delivery: "async"` 但无选项）的高亮；~~提问到达时的推送通知~~（第四轮）。
 - 已知差异（均为优雅降级，不影响闭环）：选项长度上限按 JS UTF-16 长度过滤、官方 TUI 按 UTF-8 字节，CJK 长选项两侧取舍不同，最坏情况是正文保留圆点列表；旧版桌面端「以整条消息 id 应答」的信封无法按问题 id 配对，卡片会一直显示未答（官方 TUI 有兜底，本仓未做）。
+
+## 六、提问推送通知（2026-12-22 第四轮）
+
+首轮遗留的「提问到达时的推送通知」。事实核对（2026-12-22，基准 147e47d3）：带 `asyncQuestions` 的助手行走的是普通 `text` 帧链路，而服务端唯一的「等你回答」推送触发点是 `chat-session-writer.service.ts` 的 `outbound.kind === 'permission_request'` 分支，所以 Codex 提问卡到达时三个通知通道（Web Push / 桌面中继 / webhook）都不发；回合继续跑也不触发 `notifyRunStopped`。其他引擎的提问（Claude 的 AskUserQuestion、agy 的 `ask_question`、opencode 的 question）走同步 permission 管线，能收到推送——Codex 异步提问是唯一静默的形态。
+
+### 方案
+
+沿用 approval 卡的既有通知管线，不新增通道、不改偏好结构：
+
+- **orchestrator**：`notification-orchestrator.service.ts` 新增 `notifyAsyncQuestion`，与 `notifyPermissionRequired` 并排。`kind: 'action_required'`（走现有 actionRequired 偏好开关）、`code: 'question.asked'`、`meta: { rowId, questions, sessionName }`，dedupeKey 为 `provider:async_question:sessionId:rowId`——同一行的重发（流式 upsert、多路径重复投递）在 20 秒去重窗口内塌缩成一条。
+- **payload**：`buildNotificationPayload` 的 CODE_MAP 增加 `question.asked` 条目，正文取问题标题（单问题直接用标题；多个取第一个并附 `(+N more)`），走统一的 `providerLabel: 消息` 拼装，推送标题仍是会话名。
+- **接线点**：`chat-session-writer.service.ts` 的 `send()` 在 permission 分支旁补一个 `text` + `role: 'assistant'` + `asyncQuestions` 非空的分支，调 `notifyAsyncQuestion`（options 注入点命名 `notifyAsyncQuestion`，测试可替换，与 `notifyPermissionRequest` 同款）。writer 是所有引擎实时行的唯一咽喉，未来其他引擎若实现同样的异步提问，行上带同名字段即自动获得推送，无需 per-engine 接线。
+- **webhook 通道不动**：`describeLifecycleEvent` 只转发 run 生命周期 code，`question.asked` 与 `permission.required` 一样返回 null——外部 bot 管线订阅的是回合结果，问题等待属于界面内交互，不外发。
+
+范围外刻意不做：提问被回答后的撤回推送（iOS 上 tag 相同的后续 run.stopped 推送会覆盖同会话的旧推送，无堆积问题）；`send_message_to_user_async` 高亮。
+
+### 验证
+
+1. writer 窄测试：带 `asyncQuestions` 的助手行触发一次 `notifyAsyncQuestion`（注入 stub 收参数）；无提问的行、用户行带 `answeredQuestions` 不触发。
+2. payload 测试：`question.asked` 的 CODE_MAP 单问题/多问题正文，坏 meta 回退默认文案。
+3. `npm run typecheck`、`npm run lint`、服务端窄测试通过。
+
+实测（2026-12-22）：writer 窄测试 13 项、orchestrator 窄测试 5 项通过；服务端全量 3130 通过 0 失败；typecheck 通过；lint 317 条警告与 main 基线持平、触达文件 0 警告；build 通过。行为边界与现状对称：常驻后台回合的事件走 `publishSessionEvent` 不过 writer，approval 与提问在后台回合同样不推送。
+
+### 风险与回滚
+
+- 通知走 `action_required` 偏好：关掉该开关的用户收不到提问推送——与 approval 卡一致，属预期。
+- 推送正文含问题标题，等于把会话内容送进推送（iOS 锁屏可见）——approval 卡的 toolName、run.stopped 的回复预览已同样处理，风险等级不变。
+- 回滚：单提交 revert 即可，协议字段、前端、webhook 均未动。

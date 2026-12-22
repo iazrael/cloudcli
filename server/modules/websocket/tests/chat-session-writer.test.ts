@@ -6,9 +6,11 @@ import { ChatSessionWriter } from '@/modules/websocket/services/chat-session-wri
 import type { NormalizedMessage } from '@/shared/types.js';
 
 type Notified = { userId: string | number | null; provider: string; sessionId: string | null; toolName?: string; requestId: string; sessionName?: string | null };
+type QuestionNotified = { userId: string | number | null; provider: string; sessionId: string | null; rowId: string; questions: Array<{ id: string; title: string }>; sessionName?: string | null };
 
-const makeWriter = (provider: 'claude' | 'zcode' | 'opencode' = 'zcode') => {
+const makeWriter = (provider: 'claude' | 'codex' | 'zcode' | 'opencode' = 'zcode') => {
   const notified: Notified[] = [];
+  const questionNotified: QuestionNotified[] = [];
   const sent: string[] = [];
   const writer = new ChatSessionWriter({
     connection: { readyState: 1, send: (payload: string) => { sent.push(payload); } } as never,
@@ -20,8 +22,9 @@ const makeWriter = (provider: 'claude' | 'zcode' | 'opencode' = 'zcode') => {
     decorateOutboundEvent: (message: NormalizedMessage) => ({ ...message, sessionId: 'app-1', seq: 1 }),
     sessionName: 'Fix the checkout',
     notifyPermissionRequest: (info) => { notified.push(info as Notified); },
+    notifyAsyncQuestion: (info) => { questionNotified.push(info as QuestionNotified); },
   });
-  return { writer, notified, sent };
+  return { writer, notified, questionNotified, sent };
 };
 
 test('any engine\'s approval card raises one push notification for the app session', () => {
@@ -30,6 +33,67 @@ test('any engine\'s approval card raises one push notification for the app sessi
     writer.send({ id: 'm1', kind: 'permission_request', requestId: 'per_1', toolName: 'Bash', input: {}, sessionId: 'native-1', provider, timestamp: '2026-01-01T00:00:00.000Z' });
     assert.deepEqual(notified, [{ userId: 7, provider, sessionId: 'app-1', toolName: 'Bash', requestId: 'per_1', sessionName: 'Fix the checkout' }]);
   }
+});
+
+test('a mid-turn question row raises one push notification for the app session', () => {
+  for (const provider of ['codex', 'zcode'] as const) {
+    const { writer, questionNotified } = makeWriter(provider);
+    writer.send({
+      id: 'item-1',
+      kind: 'text',
+      role: 'assistant',
+      content: '先更新依赖还是先改配置？',
+      asyncQuestions: [{ id: JSON.stringify(['request_user_input_async', 'item-1', 0]), title: '先更新依赖还是先改配置？', options: ['先更新依赖', '先改配置'] }],
+      sessionId: 'native-1',
+      provider,
+      timestamp: '2026-01-01T00:00:00.000Z',
+    });
+    assert.deepEqual(questionNotified, [{
+      userId: 7,
+      provider,
+      sessionId: 'app-1',
+      rowId: 'item-1',
+      questions: [{ id: JSON.stringify(['request_user_input_async', 'item-1', 0]), title: '先更新依赖还是先改配置？', options: ['先更新依赖', '先改配置'] }],
+      sessionName: 'Fix the checkout',
+    }]);
+  }
+});
+
+test('a row asking several questions pushes once for the row, questions intact', () => {
+  const { writer, questionNotified } = makeWriter('codex');
+  writer.send({
+    id: 'item-2',
+    kind: 'text',
+    role: 'assistant',
+    content: '问题一\n\n问题二',
+    asyncQuestions: [
+      { id: '["request_user_input_async","item-2",0]', title: '问题一', options: [] },
+      { id: '["request_user_input_async","item-2",1]', title: '问题二', options: [] },
+    ],
+    sessionId: 'native-1',
+    provider: 'codex',
+    timestamp: '2026-01-01T00:00:00.000Z',
+  });
+  assert.equal(questionNotified.length, 1);
+  assert.equal(questionNotified[0].rowId, 'item-2');
+  assert.equal(questionNotified[0].questions.length, 2);
+});
+
+test('rows without open questions raise no question push', () => {
+  const { writer, questionNotified } = makeWriter('codex');
+  writer.send({ id: 'm1', kind: 'text', role: 'assistant', content: 'plain reply', sessionId: 'native-1', provider: 'codex', timestamp: '2026-01-01T00:00:00.000Z' });
+  // The answering user row carries the answers, never the questions.
+  writer.send({
+    id: 'm2',
+    kind: 'text',
+    role: 'user',
+    content: '先更新依赖',
+    answeredQuestions: [{ id: 'q1', question: '先更新依赖还是先改配置？', answer: '先更新依赖' }],
+    sessionId: 'native-1',
+    provider: 'codex',
+    timestamp: '2026-01-01T00:00:00.000Z',
+  });
+  assert.deepEqual(questionNotified, []);
 });
 
 test('other frames raise nothing', () => {

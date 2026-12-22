@@ -1,5 +1,6 @@
 import { WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
 import type {
+  AsyncQuestion,
   LLMProvider,
   NormalizedMessage,
   ProviderSessionIdReplacement,
@@ -7,6 +8,7 @@ import type {
 } from '@/shared/types.js';
 import {
   clearSessionReplyPreview,
+  notifyAsyncQuestion,
   notifyPermissionRequired,
   rememberSessionReplyPreview,
 } from '@/modules/notifications/index.js';
@@ -87,6 +89,20 @@ type ChatSessionWriterOptions = {
     sessionId: string | null;
     toolName?: string;
     requestId: string;
+    sessionName?: string | null;
+  }) => void;
+  /**
+   * Raises the push notification for a mid-turn question the engine asked
+   * without stopping (`asyncQuestions` on an assistant row, today only Codex's
+   * `request_user_input_async`). Defaults to the notification service; tests
+   * inject their own.
+   */
+  notifyAsyncQuestion?: (info: {
+    userId: string | number | null;
+    provider: LLMProvider;
+    sessionId: string | null;
+    rowId: string;
+    questions: AsyncQuestion[];
     sessionName?: string | null;
   }) => void;
   /**
@@ -315,6 +331,19 @@ export class ChatSessionWriter {
         this.options.onPermissionLifecycle?.({
           kind: 'cancelled',
           requestId: outbound.requestId,
+        });
+      } else if (outbound.kind === 'text' && outbound.role === 'assistant' && outbound.asyncQuestions?.length) {
+        // A mid-turn question never blocks the run, so nothing else pushes for
+        // it — without this an offline user learns of the question only when
+        // the whole run stops. One push per asking row; the orchestrator's
+        // dedupe key (row id) collapses a re-sent row.
+        (this.options.notifyAsyncQuestion ?? notifyAsyncQuestion)({
+          userId: this.userId,
+          provider: this.options.provider,
+          sessionId: outbound.sessionId ?? null,
+          rowId: outbound.id,
+          questions: outbound.asyncQuestions,
+          sessionName: this.options.sessionName ?? null,
         });
       }
     }

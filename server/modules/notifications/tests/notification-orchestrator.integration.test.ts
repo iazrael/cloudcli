@@ -94,3 +94,53 @@ test('a failed run without a resolvable app session persists nothing', async () 
     assert.equal(sessionTurnFailuresDb.getTurnFailure('no-such-session-anywhere'), null);
   });
 });
+
+test('a question.asked payload carries the question titles as the body', () => {
+  // No sessionId: the payload builder resolves session names through the
+  // database, and a question push needs none beyond the push title.
+  const single = buildNotificationPayload({
+    provider: 'codex',
+    sessionId: null,
+    kind: 'action_required',
+    code: 'question.asked',
+    meta: { questions: [{ id: '["request_user_input_async","item-1",0]', title: '先更新依赖还是先改配置？' }] },
+  });
+  assert.equal(single.body, 'Codex: 先更新依赖还是先改配置？');
+  assert.equal(single.data.code, 'question.asked');
+  assert.equal(single.data.tag, 'codex:none:question.asked');
+
+  const multiple = buildNotificationPayload({
+    provider: 'codex',
+    sessionId: null,
+    kind: 'action_required',
+    code: 'question.asked',
+    meta: {
+      questions: [
+        { id: '["request_user_input_async","item-2",0]', title: '第一个问题？' },
+        { id: '["request_user_input_async","item-2",1]', title: '第二个问题？' },
+        { id: '["request_user_input_async","item-2",2]', title: '第三个问题？' },
+      ],
+    },
+  });
+  assert.equal(multiple.body, 'Codex: 第一个问题？ (+2 more)');
+});
+
+test('a question.asked payload without usable titles falls back to the generic wording', () => {
+  const empty = buildNotificationPayload({
+    provider: 'codex',
+    sessionId: null,
+    kind: 'action_required',
+    code: 'question.asked',
+    meta: {},
+  });
+  assert.equal(empty.body, 'Codex: Action Required: A question needs your answer');
+
+  const untitled = buildNotificationPayload({
+    provider: 'codex',
+    sessionId: null,
+    kind: 'action_required',
+    code: 'question.asked',
+    meta: { questions: [{ id: 'q1', title: '   ' }, 'not-an-object'] },
+  });
+  assert.equal(untitled.body, 'Codex: Action Required: A question needs your answer');
+});

@@ -140,7 +140,7 @@ flowchart TD
 - 批准记忆（`rememberEntry`）各引擎语义不同：claude 往 `allowedTools` 追加一条规则，codex 改答 `acceptForSession`（由引擎自己记住本会话）。
 - **谁来复核由引擎配置决定，适配器不覆盖**：codex 的 `approvals_reviewer`（`user` / `auto_review` / `guardian_subagent`）决定请求是否在到达客户端前就被自动裁决；在 `thread/start` 里写死这个值等于悄悄推翻用户自己的设置。
 
-权限卡片的推送通知由网关统一发（`ChatSessionWriter.send` 看到 `permission_request` 就调用通知服务），各引擎适配器不再各自发一份；没有前台回复在跑时到达的卡片（后台 agent 在一轮结束后发出的请求）不会把会话记成“处理中”，只记成后台工作。
+权限卡片的推送通知由网关统一发（`ChatSessionWriter.send` 看到 `permission_request` 就调用通知服务），各引擎适配器不再各自发一份；没有前台回复在跑时到达的卡片（后台 agent 在一轮结束后发出的请求）不会把会话记成“处理中”，只记成后台工作。同一网关还认带 `asyncQuestions` 的助手 `text` 行（引擎回合中途的异步提问，如 Codex 的 `request_user_input_async`）：回合继续跑、没有终止推送可指望，writer 对每条提问行补发一条 `action_required` 推送（code `question.asked`，dedupeKey 带行 id），走与权限卡相同的 actionRequired 偏好开关；webhook 通道仍只转发 run 生命周期事件，提问不外发。
 
 **审批附言**：`slot: "permission-card"` 插件可在审批卡上附一句说明（如「只执行这一步」），经 `POST /api/providers/permissions/:requestId/respond` 提交，同步拿到结构化回执 `PermissionDecisionReceipt`；`decisionCommitted` 区分「引擎已应答」与「卡片仍待处理」，提交前校验失败、过期、已被处理都不会降级成普通同意。附言的投递进度以 `approval_note_status` 帧在会话通道广播、不进历史：`queued_after_cards` → `accepted_by_engine` → `recorded_in_session` → `read_by_model`，终态另有 `failed` 与 `cancelled`（停止时还没发出的附言记 `cancelled`，已应答的审批决定不撤回）。附言在引擎转录里落定后，运行时补发一条与历史行同 id 的直播用户行（`msg_<引擎会话>_<步骤号>`），刷新后由历史接手。附言状态只存服务端内存（每会话最近 10 条、最多 200 个会话，重启即清），`chat_subscribed.approvalNoteStatuses` 随订阅带回，刷新与重连不丢。投递时序、转录核对与回执语义见 providers.md「审批附言」。
 

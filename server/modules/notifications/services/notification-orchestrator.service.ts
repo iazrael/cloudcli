@@ -274,6 +274,23 @@ function buildRunStoppedBody(event: NotificationEventInput): string | null {
   return event.meta?.stopReason === 'aborted' ? `Stopped — ${preview}` : preview;
 }
 
+/**
+ * Builds the "a question waits" body from the asking row's question titles:
+ * one question pushes its title alone, several push the first with the rest
+ * counted. Null when the meta carries no usable titles (tests, hand-built
+ * events), which falls back to the generic wording in CODE_MAP.
+ */
+function buildAsyncQuestionBody(event: NotificationEventInput): string | null {
+  const questions = Array.isArray(event.meta?.questions) ? event.meta.questions as Array<{ title?: unknown }> : [];
+  const titles = questions
+    .map((question) => (typeof question?.title === 'string' ? question.title.replace(/\s+/g, ' ').trim() : ''))
+    .filter(Boolean);
+  if (titles.length === 0) {
+    return null;
+  }
+  return titles.length === 1 ? titles[0] : `${titles[0]} (+${titles.length - 1} more)`;
+}
+
 /** Used by notification tests and delivery workflows to create channel payloads. */
 export function buildNotificationPayload(event: NotificationEventInput): NotificationPayload {
   const normalizedEvent = normalizeNotificationSession(event);
@@ -281,6 +298,7 @@ export function buildNotificationPayload(event: NotificationEventInput): Notific
     'permission.required': normalizedEvent.meta?.toolName
       ? `Action Required: Tool "${String(normalizedEvent.meta.toolName)}" needs approval`
       : 'Action Required: A tool needs your approval',
+    'question.asked': buildAsyncQuestionBody(normalizedEvent) ?? 'Action Required: A question needs your answer',
     'run.stopped': (normalizedEvent.meta?.stopReason || 'Run Stopped: The run has stopped') as string,
     'run.background_completed': 'Background work finished',
     'run.failed': normalizedEvent.meta?.error
@@ -465,6 +483,44 @@ export function notifyPermissionRequired({
       severity: 'warning',
       requiresUserAction: true,
       dedupeKey: `${provider}:permission:${sessionId || 'none'}:${requestId}`
+    })
+  });
+}
+
+/**
+ * Tells the user a question the engine asked mid-turn without stopping for the
+ * answer (Codex's `request_user_input_async`) is waiting on the page. The turn
+ * keeps running, so unlike an approval card nothing else will push for it:
+ * without this the question reaches an offline user only when the whole run
+ * stops. One call per asking row, whatever the number of questions on it; the
+ * row's id in the dedupe key collapses a re-sent row inside the dedupe window.
+ *
+ * Used by the chat gateway writer, which sees every engine's rows — a future
+ * engine carrying the same `asyncQuestions` field is notified with no wiring
+ * of its own.
+ */
+export function notifyAsyncQuestion({
+  userId,
+  provider,
+  sessionId = null,
+  rowId,
+  questions,
+  sessionName = null
+}: NotificationTarget & {
+  rowId: string;
+  questions: Array<{ id: string; title: string }>;
+}): void {
+  notifyUserIfEnabled({
+    userId,
+    event: createNotificationEvent({
+      provider,
+      sessionId,
+      kind: 'action_required',
+      code: 'question.asked',
+      meta: { rowId, questions, sessionName },
+      severity: 'warning',
+      requiresUserAction: true,
+      dedupeKey: `${provider}:async_question:${sessionId || 'none'}:${rowId}`
     })
   });
 }
