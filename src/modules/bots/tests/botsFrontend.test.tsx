@@ -934,6 +934,92 @@ describe('BotSessionBar & SidebarBotsList & ProjectDeleteBotsWarning', () => {
     expect(screen.queryByText('发布检查')).toBeNull();
     expect(screen.getByText('阿菲')).toBeTruthy();
   });
+
+  test('SidebarBotsList allows collapsing and re-expanding the currently active Bot and auto-expands on Bot switch', async () => {
+    const projectWithBotSessions: Project = {
+      ...SAMPLE_PROJECT,
+      sessions: [
+        {
+          id: 'sess-release-1',
+          summary: '发布检查对话',
+          provider: 'claude',
+          __provider: 'claude',
+          __projectId: SAMPLE_PROJECT.projectId,
+          botId: SAMPLE_BOT.botId,
+        },
+        {
+          id: 'sess-afei-1',
+          summary: '阿菲巡检对话',
+          provider: 'claude',
+          __provider: 'claude',
+          __projectId: SAMPLE_PROJECT.projectId,
+          botId: 'bot-afei',
+        },
+      ],
+    };
+    const secondBot: BotSummary = {
+      ...SAMPLE_BOT,
+      botId: 'bot-afei',
+      slug: 'bot-afei',
+      name: '阿菲',
+      latestSessionId: 'sess-afei-1',
+    };
+
+    vi.spyOn(api.bots, 'list').mockResolvedValue(
+      jsonResponse({ success: true, data: { bots: [SAMPLE_BOT, secondBot] } }),
+    );
+
+    const { rerender } = render(
+      <SidebarBotsList
+        projects={[projectWithBotSessions]}
+        selectedProject={projectWithBotSessions}
+        selectedSession={projectWithBotSessions.sessions![0]}
+        searchFilter=""
+        activeSessions={new Set()}
+        onOpenBotSession={vi.fn()}
+        onProjectsRefresh={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText('发布检查')).toBeTruthy());
+
+    // Initially auto-expanded for the active Bot.
+    const releaseToggle = screen.getByRole('button', { name: SAMPLE_BOT.name });
+    expect(releaseToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('发布检查对话')).toBeTruthy();
+
+    // Clicking the chevron collapses the active Bot's sessions.
+    fireEvent.click(releaseToggle);
+    expect(releaseToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('发布检查对话')).toBeNull();
+
+    // Clicking again re-expands it.
+    fireEvent.click(releaseToggle);
+    expect(releaseToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('发布检查对话')).toBeTruthy();
+
+    // Collapse it again, then switch active session to another Bot: new active Bot auto-expands while the old one stays collapsed.
+    fireEvent.click(releaseToggle);
+    expect(screen.queryByText('发布检查对话')).toBeNull();
+
+    rerender(
+      <SidebarBotsList
+        projects={[projectWithBotSessions]}
+        selectedProject={projectWithBotSessions}
+        selectedSession={projectWithBotSessions.sessions![1]}
+        searchFilter=""
+        activeSessions={new Set()}
+        onOpenBotSession={vi.fn()}
+        onProjectsRefresh={vi.fn()}
+      />,
+    );
+
+    const afeiToggle = screen.getByRole('button', { name: secondBot.name });
+    expect(afeiToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('阿菲巡检对话')).toBeTruthy();
+    expect(releaseToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('发布检查对话')).toBeNull();
+  });
 });
 
 describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {

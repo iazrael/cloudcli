@@ -97,7 +97,19 @@ export function SidebarBotsList({
   // Whether archived Bots should be included in the sidebar list.
   const [includeArchived, setIncludeArchived] = useState(false);
   // Set of Bot ids whose nested session list is expanded in the sidebar.
-  const [expandedBotIds, setExpandedBotIds] = useState<Set<string>>(() => new Set());
+  const activeBotId = selectedSession?.botId ?? null;
+  const [prevActiveBotId, setPrevActiveBotId] = useState<string | null>(activeBotId);
+  const [expandedBotIds, setExpandedBotIds] = useState<Set<string>>(() => (
+    activeBotId ? new Set([activeBotId]) : new Set()
+  ));
+  if (activeBotId !== prevActiveBotId) {
+    setPrevActiveBotId(activeBotId);
+    if (activeBotId && !expandedBotIds.has(activeBotId)) {
+      const next = new Set(expandedBotIds);
+      next.add(activeBotId);
+      setExpandedBotIds(next);
+    }
+  }
   // Modal state for creating (null bot) or configuring an existing Bot.
   const [formState, setFormState] = useState<{ open: boolean; bot: BotSummary | null }>({
     open: false,
@@ -470,7 +482,7 @@ export function SidebarBotsList({
                 {group.bots.map((bot) => {
                   const botSessions = sessionsByBotId.get(bot.botId) ?? [];
                   const isActiveBot = selectedSession?.botId === bot.botId;
-                  const isExpanded = expandedBotIds.has(bot.botId) || isActiveBot;
+                  const isExpanded = expandedBotIds.has(bot.botId);
                   const isBusy = busyBotId === bot.botId;
                   const firstBlocker = bot.workingState.blockers[0];
                   const firstGoal = bot.workingState.activeGoals[0];
@@ -495,6 +507,7 @@ export function SidebarBotsList({
                           type="button"
                           onClick={() => toggleBotExpanded(bot.botId)}
                           aria-label={bot.name}
+                          aria-expanded={isExpanded}
                           className="mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
                         >
                           {isExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
