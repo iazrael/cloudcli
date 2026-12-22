@@ -235,12 +235,30 @@ function parsePersistedPendingConsolidation(raw: unknown): PersistedPendingConso
   if (typeof plan.episodeSummary !== 'string' || !plan.episodeSummary.trim()) {
     return undefined;
   }
+  let baselineWorkingState: BotWorkingState | undefined;
+  if (rec.baselineWorkingState && typeof rec.baselineWorkingState === 'object' && !Array.isArray(rec.baselineWorkingState)) {
+    const rawState = rec.baselineWorkingState as Record<string, unknown>;
+    if (
+      Array.isArray(rawState.activeGoals)
+      && rawState.activeGoals.every((item) => typeof item === 'string')
+      && Array.isArray(rawState.blockers)
+      && rawState.blockers.every((item) => typeof item === 'string')
+      && typeof rawState.nextWakeupNote === 'string'
+    ) {
+      baselineWorkingState = {
+        activeGoals: [...rawState.activeGoals],
+        blockers: [...rawState.blockers],
+        nextWakeupNote: rawState.nextWakeupNote,
+      };
+    }
+  }
   return {
     baseOpKey: rec.baseOpKey,
     dateKey: rec.dateKey,
     timestampMs: rec.timestampMs,
     trigger: rec.trigger,
     plan: rec.plan as PersistedPendingConsolidation['plan'],
+    ...(baselineWorkingState ? { baselineWorkingState } : {}),
   };
 }
 

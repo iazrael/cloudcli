@@ -735,6 +735,19 @@ export function createBotAutoConsolidator(
         return emitPreempted('preempted_before_persist');
       }
 
+      // Snapshot the working state seen at extraction start for CAS verification (P1-4).
+      const baselineWorkingState: BotWorkingState = reusablePending?.baselineWorkingState
+        ? {
+          activeGoals: [...reusablePending.baselineWorkingState.activeGoals],
+          blockers: [...reusablePending.baselineWorkingState.blockers],
+          nextWakeupNote: reusablePending.baselineWorkingState.nextWakeupNote,
+        }
+        : {
+          activeGoals: [...bot.workingState.activeGoals],
+          blockers: [...bot.workingState.blockers],
+          nextWakeupNote: bot.workingState.nextWakeupNote,
+        };
+
       // Persist extraction checkpoint BEFORE mutating episode logs, ledger, or workbench so any
       // subsequent disk failure can be safely retried across days/restarts with identical opIds.
       if (!reusablePending) {
@@ -748,17 +761,11 @@ export function createBotAutoConsolidator(
             timestampMs: effectiveTimestamp.getTime(),
             trigger: effectiveTrigger,
             plan,
+            baselineWorkingState,
           },
           effectiveTimestamp.getTime(),
         );
       }
-
-      // Snapshot the working state seen at extraction start for CAS verification (P1-4).
-      const baselineWorkingState: BotWorkingState = {
-        activeGoals: [...bot.workingState.activeGoals],
-        blockers: [...bot.workingState.blockers],
-        nextWakeupNote: bot.workingState.nextWakeupNote,
-      };
 
       const episodeWritten = botWorkspaceStore.appendEpisodeEntry(
         freshBot.projectPath,

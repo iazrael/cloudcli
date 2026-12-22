@@ -2714,6 +2714,8 @@ export type PersistedPendingConsolidation = {
   timestampMs: number;
   trigger: BotConsolidationTrigger;
   plan: BotConsolidationPlan;
+  /** Snapshot of the Bot's working state when `plan` was extracted, used for CAS on retry. */
+  baselineWorkingState?: BotWorkingState;
 };
 
 /**
