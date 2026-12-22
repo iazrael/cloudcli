@@ -93,6 +93,7 @@ export async function syncManagedMcpRegistration(): Promise<{ registered: boolea
       CLOUDCLI_EXECUTION_MANAGED_TOKEN: getOrCreateManagedToken(),
       CLOUDCLI_EXECUTION_API_URL: getMcpApiUrl(),
     },
+    envVars: ['CLOUDCLI_EXECUTION_SESSION'],
   });
   return { registered: true };
 }

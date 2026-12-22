@@ -15,7 +15,9 @@ import {
 import { resolveMcpCaller } from '@/modules/execution/execution-auth.service.js';
 import { createExecutionCallbackDispatcher } from '@/modules/execution/execution-callback-dispatcher.service.js';
 import { createExecutionKernel } from '@/modules/execution/execution-kernel.service.js';
+import { syncManagedMcpRegistration } from '@/modules/execution/execution-managed-mcp.service.js';
 import { updateExecutionSettings } from '@/modules/execution/execution-settings.service.js';
+import { providerMcpService } from '@/modules/providers/index.js';
 
 // Stand-in for the appConfigDb-stored managed bridge token; resolveMcpCaller
 // receives it as an input, so tests need no registration side effects.
@@ -213,5 +215,31 @@ test('stage 3 e2e: coordinator dispatches ZCode + Codex batch over the managed b
     delete process.env.DATABASE_PATH;
     rmSync(root, { recursive: true, force: true });
     rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('syncManagedMcpRegistration forwards CLOUDCLI_EXECUTION_SESSION via envVars for whitelist engines like Codex', async (context) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'exec-mcp-reg-'));
+  process.env.DATABASE_PATH = path.join(root, 'auth.db');
+  writeFileSync(process.env.DATABASE_PATH, '', { flag: 'wx' });
+  initializeDatabase();
+
+  try {
+    updateExecutionSettings({ enabled: true });
+    const captured: Array<{ name: string; envVars?: string[] }> = [];
+    context.mock.method(providerMcpService, 'addMcpServerToAllProviders', async (input: { name: string; envVars?: string[] }) => {
+      captured.push({ name: input.name, envVars: input.envVars });
+      return [];
+    });
+
+    const result = await syncManagedMcpRegistration();
+    assert.equal(result.registered, true);
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0].name, 'cloudcli-execution');
+    assert.deepEqual(captured[0].envVars, ['CLOUDCLI_EXECUTION_SESSION']);
+  } finally {
+    closeConnection();
+    delete process.env.DATABASE_PATH;
+    rmSync(root, { recursive: true, force: true });
   }
 });

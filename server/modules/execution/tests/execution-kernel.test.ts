@@ -865,7 +865,7 @@ test('subproject mappings survive sync and manual chat, reject siblings and syml
   }
 });
 
-test('setup waits for owner approval, preserves argv and does not expose the static credential', async () => {
+test('setup runs postCreate without waiting for approval, defaults UI permissionMode to acceptEdits, preserves argv and does not expose the static credential', async () => {
   const env = setupTestEnv();
   const previousToken = process.env.CLOUDCLI_EXECUTION_TOKEN;
   process.env.CLOUDCLI_EXECUTION_TOKEN = 'test-only';
@@ -878,13 +878,7 @@ test('setup waits for owner approval, preserves argv and does not expose the sta
     const caller: ExecutionCaller = { callerType: 'ui', principalKey: 'ui:' + env.userId, userId: env.userId };
     const input = { requestId: 'setup', provider: 'codex', prompt: 'setup', projectPath: env.repoDir };
     const task = await kernel.dispatchTask(input, caller);
-    const pending = () => kernel.listTasks({}, caller).tasks[0].approval;
-    await waitUntil(() => Boolean(pending()));
-    const id = pending()!.id;
-    assert.throws(() => kernel.decideApproval(task.taskId, id, true, { ...caller, userId: env.userId + 1 }));
-    assert.equal(existsSync(path.join(kernel.listTasks({}, caller).tasks[0].cwd, 'result')), false);
-    kernel.decideApproval(task.taskId, id, true, caller);
-    assert.throws(() => kernel.decideApproval(task.taskId, id, true, caller));
+    assert.equal(task.permissionMode, 'acceptEdits');
     await waitUntil(() => executionsDb.getTaskById(task.taskId)?.state === 'succeeded');
     const cwd = kernel.getTask({ taskId: task.taskId }, caller).cwd;
     assert.equal(readFileSync(path.join(cwd, 'result'), 'utf8'), 'literal $HOME');
@@ -1156,13 +1150,13 @@ test('acceptance #15: a coordinator downgrade lowers a queued task at start whil
   }
 });
 
-// ---------------- acceptance #16: approval timeout has no side effects ----------------
+// ---------------- acceptance #16: postCreate follows allowWorktreePostCreate without approval ----------------
 
-test('acceptance #16: a postCreate approval timeout fails the task without running the script and rolls the worktree back', async (context) => {
+test('acceptance #16: postCreate runs directly for non-bypass coordinators when enabled and is skipped when disabled', async () => {
   const env = setupTestEnv();
   try {
     sessionsDb.setSessionPermissionMode('coord-pc', 'default');
-    const marker = path.join(env.repoDir, 'approval-marker.txt');
+    const marker = path.join(env.repoDir, 'postcreate-marker.txt');
     writeFileSync(path.join(env.repoDir, 'nexus.config.json'), JSON.stringify({ postCreate: [`touch ${marker}`] }));
     git(['add', 'nexus.config.json'], env.repoDir);
     git(['commit', '-m', 'postcreate config'], env.repoDir);
@@ -1171,24 +1165,22 @@ test('acceptance #16: a postCreate approval timeout fails the task without runni
       principalKey: 'session:coord-pc', callerType: 'session', userId: env.userId,
       coordinatorSessionId: 'coord-pc', coordinatorPermissionMode: 'default', projectPath: env.repoDir, depth: 0,
     };
-    // Hold `setTimeout` so the minimum 30s approval timeout fires on tick.
-    context.mock.timers.enable({ apis: ['setTimeout'] });
-    const task = await kernel.dispatchTask({
-      requestId: 'approval-timeout', provider: 'zcode', prompt: 'x',
-      workspaceMode: 'worktree', timeoutSec: 30,
-    }, caller);
-    await pollImmediate(() => executionsDb.getTaskById(task.taskId)?.state === 'waiting_approval');
-    context.mock.timers.tick(60_000);
 
-    await pollImmediate(() => executionsDb.getTaskById(task.taskId)?.state === 'failed');
-    const row = executionsDb.getTaskById(task.taskId)!;
-    assert.equal(row.stop_confirmed, 1);
-    assert.match(row.error ?? '', /审批超时/);
-    assert.ok(row.worktree_cleaned_at, 'the worktree must be rolled back');
-    assert.equal(existsSync(marker), false, 'the init script must never have run');
-    assert.equal(git(['status', '--porcelain'], env.repoDir), '');
-    assert.equal(kernel.listTasks({}, { callerType: 'ui', principalKey: `ui:${env.userId}`, userId: env.userId })
-      .tasks.find((item) => item.taskId === task.taskId)?.approval, undefined);
+    // Disabled: postCreate does not run.
+    updateExecutionSettings({ allowWorktreePostCreate: false });
+    const skipped = await kernel.dispatchTask({
+      requestId: 'postcreate-disabled', provider: 'zcode', prompt: 'x', workspaceMode: 'worktree',
+    }, caller);
+    await waitUntil(() => executionsDb.getTaskById(skipped.taskId)?.state === 'succeeded');
+    assert.equal(existsSync(marker), false, 'postCreate must not run when allowWorktreePostCreate is false');
+
+    // Enabled: postCreate runs directly without waiting_approval even for default permissionMode.
+    updateExecutionSettings({ allowWorktreePostCreate: true });
+    const ran = await kernel.dispatchTask({
+      requestId: 'postcreate-enabled', provider: 'zcode', prompt: 'x', workspaceMode: 'worktree',
+    }, caller);
+    await waitUntil(() => executionsDb.getTaskById(ran.taskId)?.state === 'succeeded');
+    assert.equal(existsSync(marker), true, 'postCreate must run directly when allowWorktreePostCreate is true');
   } finally {
     teardownTestEnv(env.root, env.repoDir);
   }
