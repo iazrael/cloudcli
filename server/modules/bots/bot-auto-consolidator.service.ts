@@ -16,13 +16,20 @@ import { createHash } from 'node:crypto';
 
 import { isProjectForceDeleting } from '@/modules/projects/index.js';
 import { sessionsService } from '@/modules/providers/index.js';
+import { broadcastBotsChanged } from '@/modules/websocket/index.js';
 import { stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
 import type {
-  BotMemoryCategory,
+  BotConsolidationContext,
+  BotConsolidationExtractor,
+  BotConsolidationFact,
+  BotConsolidationPlan,
+  BotConsolidationTrigger,
   BotRecord,
   BotWorkingState,
   NormalizedMessage,
+  PatchBotWorkingStateInput,
 } from '@/shared/types.js';
+import { AppError } from '@/shared/utils.js';
 
 import type { BotAgentPromptRunner } from './bot-agent-extractor.service.js';
 import { createAgentConsolidationExtractor } from './bot-agent-extractor.service.js';
@@ -31,7 +38,6 @@ import { botMemoryManager } from './bot-memory-manager.service.js';
 import type { BotRunRegistry } from './bot-run-registry.service.js';
 import { botRunRegistry } from './bot-run-registry.service.js';
 import { botWorkspaceStore, formatEpisodeDateKey } from './bot-workspace.store.js';
-import type { PatchBotWorkingStateInput } from './bots.service.js';
 import { botsService } from './bots.service.js';
 
 export const DEFAULT_BOT_IDLE_CONSOLIDATION_MS = 5 * 60 * 1000;
@@ -56,35 +62,6 @@ const RESOLVED_PATTERNS: readonly RegExp[] = [
   /(?:已解决|已修复|已完成|已通过|已解除|搞定|合入|已合并|验证通过)/,
   /\b(?:resolved|fixed|completed|merged|passed|done)\b/i,
 ];
-
-export type BotConsolidationTrigger = 'idle' | 'clear' | 'rotation';
-
-export type BotConsolidationFact = {
-  content: string;
-  category: BotMemoryCategory;
-  importance?: number;
-  tags?: string[];
-};
-
-export type BotConsolidationPlan = {
-  episodeSummary: string;
-  episodeBullets?: string[];
-  statePatch?: PatchBotWorkingStateInput;
-  durableFacts?: BotConsolidationFact[];
-};
-
-export type BotConsolidationContext = {
-  bot: BotRecord;
-  sessionId: string;
-  trigger: BotConsolidationTrigger;
-  messages: NormalizedMessage[];
-  alreadyPatchedStateInDelta: boolean;
-};
-
-export type BotConsolidationExtractor = (
-  context: BotConsolidationContext,
-  signal: AbortSignal,
-) => Promise<BotConsolidationPlan | null> | BotConsolidationPlan | null;
 
 export type BotConsolidationResult =
   | {
@@ -130,12 +107,14 @@ export type BotAutoConsolidator = {
     options?: { allowWhileBotLocked?: boolean },
   ): Promise<BotConsolidationResult>;
   /**
-   * Synchronously cancels any pending idle timer and aborts any in-flight consolidation
-   * for `botId` so foreground user/scheduled turns never wait on background maintenance.
+   * Synchronously aborts any in-flight consolidation for `botId` so foreground user/scheduled
+   * turns never wait on background maintenance. When `activeSessionId` is provided, only that
+   * session's idle timer is cleared while pending idle timers for other sessions of the same
+   * Bot are preserved and re-queued once the Bot returns to idle.
    */
-  preempt(botId: string): boolean;
+  preempt(botId: string, activeSessionId?: string): boolean;
   /** Cancels any pending idle timer tied to `sessionId` (e.g. on session archive/delete). */
-  cancelSession(sessionId: string): void;
+  cancelSession(sessionId: string, projectPath?: string): void;
   /** Returns true when a background consolidation is currently running for `botId`. */
   isConsolidating(botId: string): boolean;
   /** Clears all timers and aborts all in-flight consolidations during runtime shutdown. */
@@ -161,14 +140,24 @@ function splitMeaningfulSentences(text: string): string[] {
     .filter((part) => part.length >= 6);
 }
 
+function buildMessageStableKey(msg: NormalizedMessage): string {
+  const id = typeof msg.id === 'string' ? msg.id.trim() : '';
+  if (id) {
+    return `id:${id}`;
+  }
+  const hash = createHash('sha256');
+  hash.update(msg.role || '');
+  hash.update('|');
+  hash.update(msg.kind || '');
+  hash.update('|');
+  hash.update((msg.content || '').slice(0, 160));
+  return `h:${hash.digest('hex').slice(0, 16)}`;
+}
+
 function buildDeltaSignature(messages: NormalizedMessage[]): string {
   const hash = createHash('sha256');
   for (const msg of messages) {
-    hash.update(msg.id || '');
-    hash.update('|');
-    hash.update(msg.role || '');
-    hash.update('|');
-    hash.update(msg.kind || '');
+    hash.update(buildMessageStableKey(msg));
     hash.update('|');
     hash.update((msg.content || '').slice(0, 160));
     hash.update('\n');
@@ -373,6 +362,7 @@ export function defaultExtractConsolidationPlan(
 function applySafeWorkingStatePatch(
   bot: BotRecord,
   patch: PatchBotWorkingStateInput,
+  expectedWorkingState: BotWorkingState,
 ): boolean {
   const current: BotWorkingState = bot.workingState;
   const candidate: PatchBotWorkingStateInput = {};
@@ -410,10 +400,19 @@ function applySafeWorkingStatePatch(
   }
 
   try {
-    botsService.patchWorkingState(bot.botId, candidate);
+    botsService.patchWorkingState(bot.botId, candidate, { expectedWorkingState });
     return true;
-  } catch {
-    // Respect the 2048-byte ceiling without failing episode/memory consolidation.
+  } catch (error) {
+    if (error instanceof AppError && error.code === 'BOT_WORKING_STATE_CONFLICT') {
+      console.info('[BotAutoConsolidator] Skipped stale workbench patch after concurrent foreground update:', {
+        botId: bot.botId,
+      });
+      return false;
+    }
+    console.warn('[BotAutoConsolidator] Workbench patch skipped:', {
+      botId: bot.botId,
+      error: error instanceof Error ? error.message : String(error),
+    });
     return false;
   }
 }
@@ -440,10 +439,14 @@ export function createBotAutoConsolidator(
   });
   const nowFn = options.now ?? (() => new Date());
 
-  const idleTimersByBotId = new Map<string, { sessionId: string; timer: ReturnType<typeof setTimeout> }>();
+  const idleTimersBySessionId = new Map<string, {
+    botId: string;
+    sessionId: string;
+    timer: ReturnType<typeof setTimeout>;
+  }>();
   const activeRunsByBotId = new Map<string, { generation: number; controller: AbortController; sessionId: string }>();
   const generationByBotId = new Map<string, number>();
-  const cursorBySessionId = new Map<string, { processedCount: number; lastSignature: string }>();
+  const cursorBySessionId = new Map<string, { processedCount: number; lastMessageKey: string }>();
 
   const nextGeneration = (botId: string): number => {
     const next = (generationByBotId.get(botId) ?? 0) + 1;
@@ -451,12 +454,90 @@ export function createBotAutoConsolidator(
     return next;
   };
 
-  const clearIdleTimer = (botId: string): void => {
-    const pending = idleTimersByBotId.get(botId);
-    if (pending) {
-      clearTimeout(pending.timer);
-      idleTimersByBotId.delete(botId);
+  const clearSessionIdleTimer = (sessionId: string): boolean => {
+    const pending = idleTimersBySessionId.get(sessionId);
+    if (!pending) {
+      return false;
     }
+    clearTimeout(pending.timer);
+    idleTimersBySessionId.delete(sessionId);
+    return true;
+  };
+
+  const clearBotIdleTimers = (botId: string, onlySessionId?: string): boolean => {
+    if (onlySessionId) {
+      return clearSessionIdleTimer(onlySessionId);
+    }
+    let clearedAny = false;
+    for (const [sid, entry] of idleTimersBySessionId.entries()) {
+      if (entry.botId === botId) {
+        clearTimeout(entry.timer);
+        idleTimersBySessionId.delete(sid);
+        clearedAny = true;
+      }
+    }
+    return clearedAny;
+  };
+
+  const loadSessionCursor = (
+    projectPath: string,
+    sessionId: string,
+  ): { processedCount: number; lastMessageKey: string } | null => {
+    const persisted = botWorkspaceStore.readConsolidationCursor(projectPath, sessionId);
+    if (persisted) {
+      const normalized = {
+        processedCount: persisted.processedCount,
+        lastMessageKey: persisted.lastMessageKey,
+      };
+      cursorBySessionId.set(sessionId, normalized);
+      return normalized;
+    }
+    return cursorBySessionId.get(sessionId) ?? null;
+  };
+
+  const saveSessionCursor = (
+    projectPath: string,
+    sessionId: string,
+    allMessages: NormalizedMessage[],
+    timestampMs: number,
+  ): void => {
+    const lastMsg = allMessages[allMessages.length - 1];
+    if (!lastMsg) {
+      return;
+    }
+    const lastMessageKey = buildMessageStableKey(lastMsg);
+    cursorBySessionId.set(sessionId, {
+      processedCount: allMessages.length,
+      lastMessageKey,
+    });
+    botWorkspaceStore.writeConsolidationCursor(projectPath, sessionId, {
+      processedCount: allMessages.length,
+      lastMessageKey,
+      updatedAtMs: timestampMs,
+    });
+  };
+
+  const resolveDeltaStartIndex = (
+    allMessages: NormalizedMessage[],
+    previousCursor: { processedCount: number; lastMessageKey: string } | null,
+  ): number => {
+    if (!previousCursor || allMessages.length === 0) {
+      return 0;
+    }
+    if (
+      previousCursor.processedCount > 0
+      && previousCursor.processedCount <= allMessages.length
+      && buildMessageStableKey(allMessages[previousCursor.processedCount - 1]!) === previousCursor.lastMessageKey
+    ) {
+      return previousCursor.processedCount;
+    }
+    // Locate the anchor message key if earlier history rows were compacted or truncated.
+    for (let idx = allMessages.length - 1; idx >= 0; idx -= 1) {
+      if (buildMessageStableKey(allMessages[idx]!) === previousCursor.lastMessageKey) {
+        return idx + 1;
+      }
+    }
+    return 0;
   };
 
   const isStale = (
@@ -470,6 +551,28 @@ export function createBotAutoConsolidator(
     || (!allowWhileBotLocked && runRegistry.isBotRunning(botId))
   );
 
+  const scheduleIdleTimerInternal = (botId: string, sessionId: string, delayMs: number): void => {
+    clearSessionIdleTimer(sessionId);
+    const timer = setTimeout(() => {
+      idleTimersBySessionId.delete(sessionId);
+      // If another session of the same Bot is actively running or consolidating, re-queue
+      // this session instead of dropping its consolidation work permanently (P2-1).
+      if (
+        runRegistry.isBotRunning(botId)
+        || activeRunsByBotId.has(botId)
+        || isSessionBusy(sessionId)
+      ) {
+        scheduleIdleTimerInternal(botId, sessionId, Math.max(idleDelayMs, 50));
+        return;
+      }
+      void runConsolidation(botId, sessionId, 'idle');
+    }, delayMs);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
+    idleTimersBySessionId.set(sessionId, { botId, sessionId, timer });
+  };
+
   const runConsolidation = async (
     botId: string,
     sessionId: string,
@@ -477,7 +580,7 @@ export function createBotAutoConsolidator(
     runOptions: { allowWhileBotLocked?: boolean } = {},
   ): Promise<BotConsolidationResult> => {
     const allowWhileBotLocked = runOptions.allowWhileBotLocked === true;
-    clearIdleTimer(botId);
+    clearSessionIdleTimer(sessionId);
 
     if ((!allowWhileBotLocked && runRegistry.isBotRunning(botId)) || isSessionBusy(sessionId)) {
       const skipped: BotConsolidationResult = {
@@ -515,24 +618,26 @@ export function createBotAutoConsolidator(
     const controller = new AbortController();
     activeRunsByBotId.set(botId, { generation: myGeneration, controller, sessionId });
 
+    const emitPreempted = (reason: string): BotConsolidationResult => {
+      const preempted: BotConsolidationResult = {
+        status: 'preempted',
+        botId,
+        sessionId,
+        trigger,
+        reason,
+      };
+      options.onConsolidated?.(preempted);
+      return preempted;
+    };
+
     try {
       const allMessages = await fetchSessionMessages(sessionId);
       if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
-        const preempted: BotConsolidationResult = {
-          status: 'preempted',
-          botId,
-          sessionId,
-          trigger,
-          reason: 'preempted_after_history_fetch',
-        };
-        options.onConsolidated?.(preempted);
-        return preempted;
+        return emitPreempted('preempted_after_history_fetch');
       }
 
-      const previousCursor = cursorBySessionId.get(sessionId);
-      const startIndex = previousCursor && previousCursor.processedCount <= allMessages.length
-        ? previousCursor.processedCount
-        : 0;
+      const previousCursor = loadSessionCursor(bot.projectPath, sessionId);
+      const startIndex = resolveDeltaStartIndex(allMessages, previousCursor);
       const deltaMessages = allMessages.slice(startIndex);
       if (deltaMessages.length === 0) {
         const skipped: BotConsolidationResult = {
@@ -547,18 +652,6 @@ export function createBotAutoConsolidator(
       }
 
       const deltaSignature = buildDeltaSignature(deltaMessages);
-      if (previousCursor && previousCursor.lastSignature === deltaSignature && startIndex === allMessages.length) {
-        const skipped: BotConsolidationResult = {
-          status: 'skipped',
-          botId,
-          sessionId,
-          trigger,
-          reason: 'already_consolidated',
-        };
-        options.onConsolidated?.(skipped);
-        return skipped;
-      }
-
       const { alreadyPatchedState } = collectToolSummary(deltaMessages);
       const plan = await extractor(
         {
@@ -572,23 +665,13 @@ export function createBotAutoConsolidator(
       );
 
       if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
-        const preempted: BotConsolidationResult = {
-          status: 'preempted',
-          botId,
-          sessionId,
-          trigger,
-          reason: 'preempted_after_extraction',
-        };
-        options.onConsolidated?.(preempted);
-        return preempted;
+        return emitPreempted('preempted_after_extraction');
       }
 
+      const timestamp = nowFn();
       // Advance cursor even when no substantive content was found so trivial turns are not re-scanned.
       if (!plan || !plan.episodeSummary.trim()) {
-        cursorBySessionId.set(sessionId, {
-          processedCount: allMessages.length,
-          lastSignature: deltaSignature,
-        });
+        saveSessionCursor(bot.projectPath, sessionId, allMessages, timestamp.getTime());
         const skipped: BotConsolidationResult = {
           status: 'skipped',
           botId,
@@ -608,18 +691,15 @@ export function createBotAutoConsolidator(
         || isProjectForceDeleting(freshBot.projectPath)
         || isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)
       ) {
-        const preempted: BotConsolidationResult = {
-          status: 'preempted',
-          botId,
-          sessionId,
-          trigger,
-          reason: 'preempted_before_persist',
-        };
-        options.onConsolidated?.(preempted);
-        return preempted;
+        return emitPreempted('preempted_before_persist');
       }
 
-      const timestamp = nowFn();
+      // Snapshot the working state seen at extraction start for CAS verification (P1-4).
+      const baselineWorkingState: BotWorkingState = {
+        activeGoals: [...bot.workingState.activeGoals],
+        blockers: [...bot.workingState.blockers],
+        nextWakeupNote: bot.workingState.nextWakeupNote,
+      };
       const dateKey = formatEpisodeDateKey(timestamp);
       const baseOpKey = `consolidate:${botId}:${sessionId}:${startIndex}:${allMessages.length}:${deltaSignature}`;
 
@@ -648,8 +728,13 @@ export function createBotAutoConsolidator(
         sourceSessionId: sessionId,
       });
 
+      // Re-check preemption immediately after async retain before touching workbench or cursor (P1-4).
+      if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
+        return emitPreempted('preempted_after_episodic_retain');
+      }
+
       const stateUpdated = plan.statePatch
-        ? applySafeWorkingStatePatch(freshBot, plan.statePatch)
+        ? applySafeWorkingStatePatch(freshBot, plan.statePatch, baselineWorkingState)
         : false;
 
       const durableFacts = (plan.durableFacts ?? [])
@@ -660,38 +745,36 @@ export function createBotAutoConsolidator(
         .filter((fact) => fact.content.length > 0);
 
       let durableFactsWritten = 0;
-      if (durableFacts.length > 0 && !isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
-        botWorkspaceStore.appendMemoryFacts(
-          freshBot.projectPath,
-          freshBot.name,
-          durableFacts.map((fact) => ({
-            content: fact.content,
-            category: fact.category,
-          })),
-        );
-        for (let idx = 0; idx < durableFacts.length; idx++) {
-          if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
-            break;
-          }
-          const fact = durableFacts[idx];
-          await memoryManager.retain({
-            botId: freshBot.botId,
-            opId: `${baseOpKey}:fact:${idx}`,
-            tier: 'semantic',
-            category: fact.category,
-            content: truncateInline(fact.content, 480),
-            importance: fact.importance ?? 4,
-            tags: fact.tags ?? ['auto-consolidated', trigger],
-            sourceSessionId: sessionId,
-          });
-          durableFactsWritten += 1;
+      for (let idx = 0; idx < durableFacts.length; idx++) {
+        if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
+          return emitPreempted('preempted_during_fact_persist');
         }
+        const fact = durableFacts[idx]!;
+        // `memoryManager.retain` atomically appends to `ledger.jsonl`, mirrors `semantic` facts
+        // into `MEMORY.md` with `<!-- mem:<recordId> -->`, and refreshes `.bot/index.db`.
+        await memoryManager.retain({
+          botId: freshBot.botId,
+          opId: `${baseOpKey}:fact:${idx}`,
+          tier: 'semantic',
+          category: fact.category,
+          content: truncateInline(fact.content, 480),
+          importance: fact.importance ?? 4,
+          tags: fact.tags ?? ['auto-consolidated', trigger],
+          sourceSessionId: sessionId,
+        });
+        durableFactsWritten += 1;
       }
 
-      cursorBySessionId.set(sessionId, {
-        processedCount: allMessages.length,
-        lastSignature: deltaSignature,
-      });
+      // Final preemption gate before committing the cursor: partial runs must never advance cursor.
+      if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
+        return emitPreempted('preempted_before_cursor_commit');
+      }
+
+      saveSessionCursor(freshBot.projectPath, sessionId, allMessages, timestamp.getTime());
+
+      if (episodeWritten || stateUpdated || durableFactsWritten > 0) {
+        broadcastBotsChanged(botId, `consolidated:${trigger}`);
+      }
 
       const consolidated: BotConsolidationResult = {
         status: 'consolidated',
@@ -706,15 +789,7 @@ export function createBotAutoConsolidator(
       return consolidated;
     } catch (error) {
       if (controller.signal.aborted || generationByBotId.get(botId) !== myGeneration) {
-        const preempted: BotConsolidationResult = {
-          status: 'preempted',
-          botId,
-          sessionId,
-          trigger,
-          reason: 'aborted_on_preempt',
-        };
-        options.onConsolidated?.(preempted);
-        return preempted;
+        return emitPreempted('aborted_on_preempt');
       }
       const message = error instanceof Error ? error.message : String(error);
       console.warn('[BotAutoConsolidator] Consolidation failed:', {
@@ -745,16 +820,7 @@ export function createBotAutoConsolidator(
       if (!botId || !sessionId) {
         return;
       }
-      clearIdleTimer(botId);
-      const timer = setTimeout(() => {
-        idleTimersByBotId.delete(botId);
-        void runConsolidation(botId, sessionId, 'idle');
-      }, idleDelayMs);
-      // Never block Node.js process exit solely on a pending idle timer.
-      if (typeof timer.unref === 'function') {
-        timer.unref();
-      }
-      idleTimersByBotId.set(botId, { sessionId, timer });
+      scheduleIdleTimerInternal(botId, sessionId, idleDelayMs);
     },
 
     triggerImmediate(
@@ -766,10 +832,9 @@ export function createBotAutoConsolidator(
       return runConsolidation(botId, sessionId, trigger, triggerOptions);
     },
 
-    preempt(botId: string): boolean {
+    preempt(botId: string, activeSessionId?: string): boolean {
       let preemptedAny = false;
-      if (idleTimersByBotId.has(botId)) {
-        clearIdleTimer(botId);
+      if (clearBotIdleTimers(botId, activeSessionId)) {
         preemptedAny = true;
       }
       const active = activeRunsByBotId.get(botId);
@@ -782,13 +847,8 @@ export function createBotAutoConsolidator(
       return preemptedAny;
     },
 
-    cancelSession(sessionId: string): void {
-      for (const [botId, entry] of idleTimersByBotId.entries()) {
-        if (entry.sessionId === sessionId) {
-          clearTimeout(entry.timer);
-          idleTimersByBotId.delete(botId);
-        }
-      }
+    cancelSession(sessionId: string, projectPath?: string): void {
+      clearSessionIdleTimer(sessionId);
       for (const [botId, active] of activeRunsByBotId.entries()) {
         if (active.sessionId === sessionId) {
           nextGeneration(botId);
@@ -797,6 +857,9 @@ export function createBotAutoConsolidator(
         }
       }
       cursorBySessionId.delete(sessionId);
+      if (projectPath) {
+        botWorkspaceStore.deleteConsolidationCursor(projectPath, sessionId);
+      }
     },
 
     isConsolidating(botId: string): boolean {
@@ -804,10 +867,10 @@ export function createBotAutoConsolidator(
     },
 
     shutdown(): void {
-      for (const [, entry] of idleTimersByBotId) {
+      for (const [, entry] of idleTimersBySessionId) {
         clearTimeout(entry.timer);
       }
-      idleTimersByBotId.clear();
+      idleTimersBySessionId.clear();
       for (const [botId, active] of activeRunsByBotId) {
         nextGeneration(botId);
         active.controller.abort();

@@ -377,3 +377,70 @@ test('BotMemoryManager fuses ledger, workspace .bot/index.db, and pluggable exte
     }
   });
 });
+
+test('P1-3 & P2-3: semantic retain mirrors into MEMORY.md, invalidate prunes MEMORY.md & index.db, and legacy ledger exports cleanly', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath, botsDir }) => {
+    const bot = botsService.createBot({
+      projectPath,
+      name: '一致性 Bot',
+    });
+
+    const workspaceIndex = createWorkspaceMarkdownIndex({ embeddingProvider: null });
+    const manager = createBotMemoryManager({
+      baseDir: botsDir,
+      workspaceIndex,
+      resolveBotMeta: (id) => (id === bot.botId ? { projectPath, name: bot.name } : null),
+    });
+
+    try {
+      // 1. Semantic retain mirrors into MEMORY.md with `<!-- mem:<recordId> -->` anchor.
+      const retained = await manager.retain({
+        botId: bot.botId,
+        tier: 'semantic',
+        category: 'preference',
+        content: '过期环境配置：测试服旧地址为 10.0.0.99。',
+        importance: 5,
+      });
+      const memoryFile = getBotMemoryFilePath(projectPath);
+      const mdAfterRetain = await import('node:fs').then((m) => m.readFileSync(memoryFile, 'utf8'));
+      assert.match(mdAfterRetain, new RegExp(`<!-- mem:${retained.record.recordId} -->`));
+      assert.match(mdAfterRetain, /10\.0\.0\.99/);
+
+      // 2. Invalidating the record removes it from ledger, MEMORY.md, AND `.bot/index.db` recall!
+      await manager.invalidate({
+        botId: bot.botId,
+        targetRecordId: retained.record.recordId,
+      });
+      const mdAfterInvalidate = await import('node:fs').then((m) => m.readFileSync(memoryFile, 'utf8'));
+      assert.doesNotMatch(mdAfterInvalidate, /10\.0\.0\.99/);
+      assert.doesNotMatch(mdAfterInvalidate, new RegExp(retained.record.recordId));
+
+      const recallAfterInvalidate = await manager.recall({
+        botId: bot.botId,
+        query: '10.0.0.99',
+        limit: 5,
+      });
+      assert.equal(recallAfterInvalidate.length, 0);
+
+      // 3. Superseding replaces old line in MEMORY.md atomically.
+      const firstRule = await manager.retain({
+        botId: bot.botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: '旧规范：使用 2 空格缩进。',
+      });
+      await manager.retain({
+        botId: bot.botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: '新规范：TypeScript 统一 4 空格缩进。',
+        supersedesRecordId: firstRule.record.recordId,
+      });
+      const mdAfterSupersede = await import('node:fs').then((m) => m.readFileSync(memoryFile, 'utf8'));
+      assert.doesNotMatch(mdAfterSupersede, /2 空格缩进/);
+      assert.match(mdAfterSupersede, /4 空格缩进/);
+    } finally {
+      manager.close();
+    }
+  });
+});

@@ -93,7 +93,7 @@ WebSocket 进来的帧类型 `ServerEvent` 定义在 `shared/protocol/frames.ts`
 **没有索引签名**。读任何字段之前必须先确定是哪种帧，用 `shared/protocol/frameNarrowing.ts` 的谓词；
 `sessionId` 与 `seq` 并非每种帧都有（重连通知、加载进度就没有），用 `readFrameSessionId()` /
 `readFrameSeq()` 读。
-新增网关帧要同时登记到 `frameNarrowing.ts` 的 `GATEWAY_KINDS` 和时间线 store 的路由表 `SERVER_EVENT_ROUTES`：
+新增网关帧要同时登记到 `frameNarrowing.ts` 的 `GATEWAY_KINDS` 和时间线 store 的路由表 `SERVER_EVENT_ROUTES`（如 `execution_tasks_changed`、`bots_changed` 均作为非时间线信号路由为 `none` 并由 `useProjectsState` 派发全局事件）：
 路由表里没有的 kind 一律按未知内容行追加进当前会话的时间线。
 
 此前它是 `{ kind?, type?, sessionId?, seq?, [key: string]: unknown }`，

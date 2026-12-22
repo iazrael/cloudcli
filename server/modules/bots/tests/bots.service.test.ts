@@ -683,3 +683,40 @@ test('dedicated Bot workspace initializes AGENTS.md, MEMORY.md, .bot/STATE.md, g
     assert.match(readFileSync(statePath, 'utf8'), /- 等待发版窗口/);
   });
 });
+
+test('P1-2: createBot rolls back DB on workspace init failure and listBots isolates broken workspaces', async () => {
+  await withIsolatedBotEnv(async ({ tempDir }) => {
+    const brokenDir = path.join(tempDir, 'broken-workspace');
+    const healthyDir = path.join(tempDir, 'healthy-workspace');
+    mkdirSync(brokenDir, { recursive: true });
+    mkdirSync(healthyDir, { recursive: true });
+
+    // Place a regular file named `.bot` inside brokenDir to trigger ENOTDIR.
+    writeFileSync(path.join(brokenDir, '.bot'), 'not-a-directory', 'utf8');
+    projectsDb.createProjectPath(brokenDir, 'Broken Workspace');
+    projectsDb.createProjectPath(healthyDir, 'Healthy Workspace');
+
+    // 1. Creating a Bot in brokenDir fails cleanly AND rolls back DB row so retry works after fixing disk.
+    assert.throws(
+      () => botsService.createBot({ projectPath: brokenDir, name: '受损目录 Bot' }),
+      (error: unknown) => (error as { code?: string }).code === 'BOT_WORKSPACE_INIT_FAILED',
+    );
+    assert.equal(botsService.listBotsByProject(brokenDir).length, 0);
+
+    // Fix the conflicting `.bot` file -> retry succeeds without BOT_PROJECT_CONFLICT!
+    await rm(path.join(brokenDir, '.bot'), { force: true });
+    const recoveredBot = botsService.createBot({ projectPath: brokenDir, name: '修复后 Bot' });
+    const healthyBot = botsService.createBot({ projectPath: healthyDir, name: '健康 Bot' });
+
+    // 2. Corrupting one Bot's `.bot` after creation isolates workspaceSyncError without breaking other Bots in list.
+    await rm(path.join(brokenDir, '.bot'), { recursive: true, force: true });
+    writeFileSync(path.join(brokenDir, '.bot'), 'corrupted-file', 'utf8');
+
+    const listed = botsService.listBotsByProjectWithSummary();
+    assert.equal(listed.length, 2);
+    const brokenEntry = listed.find((b) => b.botId === recoveredBot.botId);
+    const healthyEntry = listed.find((b) => b.botId === healthyBot.botId);
+    assert.ok(brokenEntry?.workspaceSyncError);
+    assert.equal(healthyEntry?.workspaceSyncError ?? null, null);
+  });
+});

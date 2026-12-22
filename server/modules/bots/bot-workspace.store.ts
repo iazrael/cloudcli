@@ -13,8 +13,16 @@ const BOT_DIR_NAME = '.bot';
 const AGENTS_FILENAME = 'AGENTS.md';
 const MEMORY_FILENAME = 'MEMORY.md';
 const STATE_FILENAME = 'STATE.md';
+const CONSOLIDATION_CURSORS_FILENAME = 'consolidation-cursors.json';
 const EPISODES_DIR_NAME = 'episodes';
 const KNOWLEDGE_DIR_NAME = 'knowledge';
+const MEMORY_RECORD_TAG_REGEX = /\s*<!--\s*mem:([^\s>]+)\s*-->\s*$/;
+
+export type PersistedConsolidationCursor = {
+  processedCount: number;
+  lastMessageKey: string;
+  updatedAtMs: number;
+};
 
 /**
  * Resolves the absolute path to a Bot workspace's `AGENTS.md`.
@@ -65,6 +73,14 @@ export function formatEpisodeDateKey(date: Date = new Date()): string {
  */
 export function getBotEpisodeFilePath(projectPath: string, dateKey: string): string {
   return path.join(getBotEpisodesDirPath(projectPath), `${dateKey}.md`);
+}
+
+/**
+ * Resolves `<projectPath>/.bot/consolidation-cursors.json` storing per-session incremental cursors.
+ * Consumed by `bot-auto-consolidator.service.ts` and tests.
+ */
+export function getBotConsolidationCursorsPath(projectPath: string): string {
+  return path.join(projectPath, BOT_DIR_NAME, CONSOLIDATION_CURSORS_FILENAME);
 }
 
 function isExistingDirectory(targetPath: string): boolean {
@@ -134,8 +150,11 @@ function ensureGitExcludeForBotDir(projectPath: string): void {
     }
     const prefix = existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
     fs.appendFileSync(excludePath, `${prefix}.bot/\n`, 'utf8');
-  } catch {
-    // Non-fatal: workspace may be read-only or not a writable Git repository.
+  } catch (error) {
+    console.warn('[BotWorkspaceStore] Could not update .git/info/exclude for .bot/:', {
+      projectPath,
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 }
 
@@ -354,7 +373,11 @@ export const botWorkspaceStore = {
       const extracted = extractPersonaBlock(raw);
       const text = extracted.found ? extracted.value : raw.trim();
       return text.length > maxChars ? text.slice(0, maxChars) : text;
-    } catch {
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Failed to read AGENTS.md:', {
+        agentsPath,
+        error: error instanceof Error ? error.message : String(error),
+      });
       return null;
     }
   },
@@ -411,7 +434,11 @@ export const botWorkspaceStore = {
     try {
       const raw = fs.readFileSync(statePath, 'utf8');
       return parseWorkingStateMarkdown(raw);
-    } catch {
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Failed to read .bot/STATE.md:', {
+        statePath,
+        error: error instanceof Error ? error.message : String(error),
+      });
       return null;
     }
   },
@@ -528,7 +555,11 @@ export const botWorkspaceStore = {
         .filter((name) => name.slice(0, 10) >= cutoffKey)
         .sort()
         .reverse();
-    } catch {
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Failed to list .bot/episodes directory:', {
+        episodesDir,
+        error: error instanceof Error ? error.message : String(error),
+      });
       return [];
     }
 
@@ -540,7 +571,11 @@ export const botWorkspaceStore = {
       let raw = '';
       try {
         raw = fs.readFileSync(path.join(episodesDir, filename), 'utf8');
-      } catch {
+      } catch (error) {
+        console.warn('[BotWorkspaceStore] Failed to read episode file:', {
+          episodeFile: path.join(episodesDir, filename),
+          error: error instanceof Error ? error.message : String(error),
+        });
         continue;
       }
 
@@ -574,13 +609,14 @@ export const botWorkspaceStore = {
   },
 
   /**
-   * Appends newly extracted durable facts into `<projectPath>/MEMORY.md` with case-insensitive
-   * deduplication, never modifying `AGENTS.md`.
+   * Appends or updates durable facts in `<projectPath>/MEMORY.md` with case-insensitive
+   * deduplication and optional `<!-- mem:<recordId> -->` identity anchors so ledger
+   * invalidations and superseding replacements stay strictly consistent with `MEMORY.md`.
    */
   appendMemoryFacts(
     projectPath: string,
     botName: string,
-    facts: Array<{ content: string; category?: string }>,
+    facts: Array<{ content: string; category?: string; recordId?: string; supersedesRecordId?: string }>,
   ): number {
     if (!isExistingDirectory(projectPath) || facts.length === 0) {
       return 0;
@@ -591,35 +627,93 @@ export const botWorkspaceStore = {
       ? fs.readFileSync(memoryPath, 'utf8')
       : buildInitialMemoryContent(botName);
 
-    const existingNormalized = new Set(
-      content
-        .split(/\r?\n/)
-        .map((line) => line.replace(/^[-*]\s+/, '').trim().toLowerCase())
-        .filter(Boolean),
+    const supersededIds = new Set(
+      facts
+        .map((fact) => fact.supersedesRecordId?.trim())
+        .filter((id): id is string => Boolean(id)),
+    );
+
+    const normalizeBulletBody = (rawLine: string): { isBullet: boolean; body: string; recordId: string | null } => {
+      const trimmed = rawLine.trim();
+      if (!/^[-*]\s+/.test(trimmed)) {
+        return { isBullet: false, body: '', recordId: null };
+      }
+      const tagMatch = MEMORY_RECORD_TAG_REGEX.exec(trimmed);
+      const recordId = tagMatch?.[1] ?? null;
+      const withoutTag = trimmed.replace(MEMORY_RECORD_TAG_REGEX, '');
+      const body = stripHtmlComments(withoutTag.replace(/^[-*]\s+/, '')).trim();
+      return { isBullet: true, body, recordId };
+    };
+
+    const existingRecordIds = new Set<string>();
+    const existingBodiesToLineIdx = new Map<string, number>();
+    const docLines = content.split(/\r?\n/);
+    let mutatedExistingLines = false;
+
+    const keptLines: string[] = [];
+    for (const line of docLines) {
+      const parsed = normalizeBulletBody(line);
+      if (parsed.isBullet && parsed.recordId && supersededIds.has(parsed.recordId)) {
+        mutatedExistingLines = true;
+        continue;
+      }
+      const nextIdx = keptLines.length;
+      keptLines.push(line);
+      if (parsed.isBullet && parsed.body) {
+        if (parsed.recordId) {
+          existingRecordIds.add(parsed.recordId);
+        }
+        const key = parsed.body.toLowerCase();
+        if (!existingBodiesToLineIdx.has(key)) {
+          existingBodiesToLineIdx.set(key, nextIdx);
+        }
+      }
+    }
+
+    const formatMemoryBullet = (cleaned: string, recordId?: string): string => (
+      recordId?.trim() ? `- ${cleaned} <!-- mem:${recordId.trim()} -->` : `- ${cleaned}`
     );
 
     const freshPrefLines: string[] = [];
     const freshDecisionLines: string[] = [];
 
     for (const fact of facts) {
-      const cleaned = fact.content.replace(/\r?\n+/g, ' ').trim();
+      const cleaned = stripHtmlComments(fact.content).replace(/\r?\n+/g, ' ').trim();
       if (!cleaned) {
         continue;
       }
-      const key = cleaned.toLowerCase();
-      if (existingNormalized.has(key)) {
+      const recordId = fact.recordId?.trim() || undefined;
+      if (recordId && existingRecordIds.has(recordId)) {
         continue;
       }
-      existingNormalized.add(key);
+      const key = cleaned.toLowerCase();
+      const existingLineIdx = existingBodiesToLineIdx.get(key);
+      if (existingLineIdx !== undefined) {
+        if (recordId && existingLineIdx >= 0) {
+          const prevParsed = normalizeBulletBody(keptLines[existingLineIdx] ?? '');
+          if (!prevParsed.recordId) {
+            keptLines[existingLineIdx] = formatMemoryBullet(cleaned, recordId);
+            existingRecordIds.add(recordId);
+            mutatedExistingLines = true;
+          }
+        }
+        continue;
+      }
+      existingBodiesToLineIdx.set(key, -1);
+      if (recordId) {
+        existingRecordIds.add(recordId);
+      }
+      const formatted = formatMemoryBullet(cleaned, recordId);
       if (fact.category === 'preference') {
-        freshPrefLines.push(`- ${cleaned}`);
+        freshPrefLines.push(formatted);
       } else {
-        freshDecisionLines.push(`- ${cleaned}`);
+        freshDecisionLines.push(formatted);
       }
     }
 
+    content = keptLines.join('\n');
     const insertedCount = freshPrefLines.length + freshDecisionLines.length;
-    if (insertedCount === 0) {
+    if (insertedCount === 0 && !mutatedExistingLines) {
       return 0;
     }
 
@@ -648,7 +742,70 @@ export const botWorkspaceStore = {
   },
 
   /**
-   * Reads a compact summary of durable facts from `<projectPath>/MEMORY.md`.
+   * Removes an invalidated or superseded semantic memory entry from `<projectPath>/MEMORY.md`
+   * by matching `<!-- mem:<recordId> -->` (or falling back to exact normalized `fallbackContent`
+   * for legacy untagged lines). Returns `true` when `MEMORY.md` was modified.
+   */
+  removeMemoryFact(
+    projectPath: string,
+    target: { recordId: string; fallbackContent?: string },
+  ): boolean {
+    if (!isExistingDirectory(projectPath)) {
+      return false;
+    }
+    const memoryPath = getBotMemoryFilePath(projectPath);
+    if (!fs.existsSync(memoryPath)) {
+      return false;
+    }
+    let raw = '';
+    try {
+      raw = fs.readFileSync(memoryPath, 'utf8');
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Failed to read MEMORY.md during invalidation sync:', {
+        memoryPath,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+
+    const targetId = target.recordId.trim();
+    const fallbackNormalized = target.fallbackContent
+      ? stripHtmlComments(target.fallbackContent).replace(/\r?\n+/g, ' ').trim().toLowerCase()
+      : '';
+
+    let removed = false;
+    const nextLines: string[] = [];
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (/^[-*]\s+/.test(trimmed)) {
+        const tagMatch = MEMORY_RECORD_TAG_REGEX.exec(trimmed);
+        const lineRecordId = tagMatch?.[1] ?? null;
+        if (targetId && lineRecordId === targetId) {
+          removed = true;
+          continue;
+        }
+        if (!lineRecordId && fallbackNormalized) {
+          const body = stripHtmlComments(trimmed.replace(/^[-*]\s+/, '')).trim().toLowerCase();
+          if (body === fallbackNormalized) {
+            removed = true;
+            continue;
+          }
+        }
+      }
+      nextLines.push(line);
+    }
+
+    if (!removed) {
+      return false;
+    }
+    const updated = nextLines.join('\n').replace(/\n{3,}/g, '\n\n');
+    atomicWriteUtf8(memoryPath, updated.endsWith('\n') ? updated : `${updated}\n`);
+    return true;
+  },
+
+  /**
+   * Reads a compact summary of durable facts from `<projectPath>/MEMORY.md`
+   * (stripping internal `<!-- mem:... -->` anchors).
    */
   readMemorySummary(projectPath: string, maxChars = 600): string {
     if (!isExistingDirectory(projectPath)) {
@@ -664,7 +821,7 @@ export const botWorkspaceStore = {
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter((line) => /^[-*]\s+/.test(line))
-        .map((line) => line.replace(/^[-*]\s+/, '').trim())
+        .map((line) => stripHtmlComments(line.replace(MEMORY_RECORD_TAG_REGEX, '').replace(/^[-*]\s+/, '')).trim())
         .filter(Boolean);
       if (items.length === 0) {
         return '';
@@ -680,8 +837,130 @@ export const botWorkspaceStore = {
         total += bullet.length + 1;
       }
       return lines.join('\n');
-    } catch {
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Failed to read MEMORY.md summary:', {
+        memoryPath,
+        error: error instanceof Error ? error.message : String(error),
+      });
       return '';
+    }
+  },
+
+  /**
+   * Reads the persisted incremental consolidation cursor for `sessionId` from
+   * `<projectPath>/.bot/consolidation-cursors.json` (returns `null` when absent).
+   */
+  readConsolidationCursor(
+    projectPath: string,
+    sessionId: string,
+  ): PersistedConsolidationCursor | null {
+    if (!isExistingDirectory(projectPath) || !sessionId) {
+      return null;
+    }
+    const cursorsPath = getBotConsolidationCursorsPath(projectPath);
+    if (!fs.existsSync(cursorsPath)) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(cursorsPath, 'utf8')) as Record<string, unknown>;
+      const entry = parsed?.[sessionId];
+      if (!entry || typeof entry !== 'object') {
+        return null;
+      }
+      const rec = entry as Record<string, unknown>;
+      if (typeof rec.processedCount !== 'number' || typeof rec.lastMessageKey !== 'string') {
+        return null;
+      }
+      return {
+        processedCount: rec.processedCount,
+        lastMessageKey: rec.lastMessageKey,
+        updatedAtMs: typeof rec.updatedAtMs === 'number' ? rec.updatedAtMs : 0,
+      };
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Failed to read consolidation-cursors.json:', {
+        cursorsPath,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  },
+
+  /**
+   * Persists the incremental consolidation cursor for `sessionId` atomically into
+   * `<projectPath>/.bot/consolidation-cursors.json`.
+   */
+  writeConsolidationCursor(
+    projectPath: string,
+    sessionId: string,
+    cursor: PersistedConsolidationCursor,
+  ): boolean {
+    if (!isExistingDirectory(projectPath) || !sessionId) {
+      return false;
+    }
+    ensureGitExcludeForBotDir(projectPath);
+    const cursorsPath = getBotConsolidationCursorsPath(projectPath);
+    let current: Record<string, PersistedConsolidationCursor> = {};
+    if (fs.existsSync(cursorsPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(cursorsPath, 'utf8')) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          current = parsed as Record<string, PersistedConsolidationCursor>;
+        }
+      } catch (error) {
+        console.warn('[BotWorkspaceStore] Overwriting corrupt consolidation-cursors.json:', {
+          cursorsPath,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    current[sessionId] = cursor;
+    const keys = Object.keys(current);
+    if (keys.length > 200) {
+      keys
+        .sort((a, b) => (current[a]?.updatedAtMs ?? 0) - (current[b]?.updatedAtMs ?? 0))
+        .slice(0, keys.length - 200)
+        .forEach((staleKey) => {
+          delete current[staleKey];
+        });
+    }
+    try {
+      atomicWriteUtf8(cursorsPath, `${JSON.stringify(current, null, 2)}\n`);
+      return true;
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Failed to write consolidation-cursors.json:', {
+        cursorsPath,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  },
+
+  /**
+   * Deletes a session's persisted consolidation cursor (e.g. when the session is cleared or deleted).
+   */
+  deleteConsolidationCursor(projectPath: string, sessionId: string): boolean {
+    if (!isExistingDirectory(projectPath) || !sessionId) {
+      return false;
+    }
+    const cursorsPath = getBotConsolidationCursorsPath(projectPath);
+    if (!fs.existsSync(cursorsPath)) {
+      return false;
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(cursorsPath, 'utf8')) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !(sessionId in parsed)) {
+        return false;
+      }
+      const next = { ...(parsed as Record<string, unknown>) };
+      delete next[sessionId];
+      atomicWriteUtf8(cursorsPath, `${JSON.stringify(next, null, 2)}\n`);
+      return true;
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Failed to delete cursor from consolidation-cursors.json:', {
+        cursorsPath,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
     }
   },
 };

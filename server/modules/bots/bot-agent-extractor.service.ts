@@ -24,14 +24,14 @@ import type {
   EphemeralAgentPromptResult,
 } from '@/modules/providers/index.js';
 import { stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
-import type { BotMemoryCategory } from '@/shared/types.js';
-
 import type {
   BotConsolidationContext,
   BotConsolidationExtractor,
   BotConsolidationFact,
   BotConsolidationPlan,
-} from './bot-auto-consolidator.service.js';
+  BotMemoryCategory,
+} from '@/shared/types.js';
+
 import { botWorkspaceStore } from './bot-workspace.store.js';
 
 const DEFAULT_AGENT_CONSOLIDATION_TIMEOUT_MS = 45_000;
@@ -125,7 +125,7 @@ export type BotAgentPromptRunner = (
   request: EphemeralAgentPromptRequest,
 ) => Promise<EphemeralAgentPromptResult>;
 
-export type CreateAgentConsolidationExtractorOptions = {
+type CreateAgentConsolidationExtractorOptions = {
   runPrompt?: BotAgentPromptRunner;
   fallbackExtractor?: BotConsolidationExtractor;
   timeoutMs?: number;

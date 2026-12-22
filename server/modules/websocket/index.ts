@@ -12,6 +12,7 @@ export { chatRunRegistry } from './services/chat-run-registry.service.js';
 // broadcastScheduledJobsChanged: used by the scheduled-jobs module so every
 // open composer banner and Scheduled tab refetches after any job change.
 export {
+  broadcastBotsChanged,
   broadcastExecutionTasksChanged,
   broadcastQueuedMessageDispatched,
   broadcastScheduledJobsChanged,

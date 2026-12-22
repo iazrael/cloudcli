@@ -29,10 +29,10 @@
 
 import { liftMemoryCitations } from '@/modules/providers/shared/memory-citations.js';
 import { toImageAttachments } from '@/shared/image-attachments.js';
-import { normalizeMcpToolResult } from '@/shared/mcp-tool-result.js';
 import type { AnsweredQuestion, AnyRecord, AsyncQuestion } from '@/shared/types.js';
 import {
   compactProviderPayload,
+  normalizeMcpToolResult,
   readObjectRecord,
   SUBAGENT_TOOL_NAME,
 } from '@/shared/utils.js';
@@ -564,6 +564,26 @@ function readImageGeneration(item: AnyRecord, id: string): CodexThreadItem {
   };
 }
 
+function readMcpToolCall(item: AnyRecord, id: string): CodexThreadItem {
+  const error = readObjectRecord(item.error);
+  const status = readItemStatus(item.status);
+  const baseIsError = Boolean(error) || status === 'failed';
+  const normalizedResult = error
+    ? { content: String(error.message ?? ''), isError: true }
+    : normalizeMcpToolResult(item.result, { isError: baseIsError });
+  return {
+    kind: 'mcp_tool_call',
+    id,
+    server: readNonEmptyString(item.server) ?? '',
+    tool: readNonEmptyString(item.tool) ?? 'tool',
+    toolArguments: item.arguments,
+    output: normalizedResult.content,
+    isError: normalizedResult.isError,
+    ...(normalizedResult.toolUseResult !== undefined ? { toolUseResult: normalizedResult.toolUseResult } : {}),
+    status,
+  };
+}
+
 /**
  * Reads one `item_completed` item out of a Codex rollout.
  *
@@ -618,25 +638,8 @@ export function readCodexRolloutItem(raw: unknown): CodexThreadItem | null {
       return { kind: 'file_change', id, changes, status: readItemStatus(item.status) };
     }
 
-    case 'McpToolCall': {
-      const error = readObjectRecord(item.error);
-      const status = readItemStatus(item.status);
-      const baseIsError = Boolean(error) || status === 'failed';
-      const normalizedResult = error
-        ? { content: String(error.message ?? ''), isError: true }
-        : normalizeMcpToolResult(item.result, { isError: baseIsError });
-      return {
-        kind: 'mcp_tool_call',
-        id,
-        server: readNonEmptyString(item.server) ?? '',
-        tool: readNonEmptyString(item.tool) ?? 'tool',
-        toolArguments: item.arguments,
-        output: normalizedResult.content,
-        isError: normalizedResult.isError,
-        ...(normalizedResult.toolUseResult !== undefined ? { toolUseResult: normalizedResult.toolUseResult } : {}),
-        status,
-      };
-    }
+    case 'McpToolCall':
+      return readMcpToolCall(item, id);
 
     case 'WebSearch':
       return { kind: 'web_search', id, query: readNonEmptyString(item.query) ?? '' };
@@ -758,25 +761,8 @@ export function readCodexAppServerItem(raw: unknown): CodexThreadItem | null {
       return { kind: 'file_change', id, changes, status: readItemStatus(item.status) };
     }
 
-    case 'mcpToolCall': {
-      const error = readObjectRecord(item.error);
-      const status = readItemStatus(item.status);
-      const baseIsError = Boolean(error) || status === 'failed';
-      const normalizedResult = error
-        ? { content: String(error.message ?? ''), isError: true }
-        : normalizeMcpToolResult(item.result, { isError: baseIsError });
-      return {
-        kind: 'mcp_tool_call',
-        id,
-        server: readNonEmptyString(item.server) ?? '',
-        tool: readNonEmptyString(item.tool) ?? 'tool',
-        toolArguments: item.arguments,
-        output: normalizedResult.content,
-        isError: normalizedResult.isError,
-        ...(normalizedResult.toolUseResult !== undefined ? { toolUseResult: normalizedResult.toolUseResult } : {}),
-        status,
-      };
-    }
+    case 'mcpToolCall':
+      return readMcpToolCall(item, id);
 
     case 'webSearch':
       return { kind: 'web_search', id, query: readNonEmptyString(item.query) ?? '' };

@@ -228,5 +228,32 @@ export function broadcastExecutionTasksChanged(coordinatorSessionId: string | nu
   });
 }
 
+/**
+ * Announces that a Bot's state, workbench, or workspace memory Markdown changed
+ * (e.g. background consolidation completed or external file edits were observed),
+ * so open Bot workbenches and memory panels refetch immediately.
+ * Consumed by `server/modules/bots/` via `@/modules/websocket/index.js`.
+ */
+export function broadcastBotsChanged(botId?: string, reason?: string): void {
+  const payload = JSON.stringify({
+    kind: 'bots_changed',
+    ...(botId ? { botId } : {}),
+    ...(reason ? { reason } : {}),
+    timestamp: new Date().toISOString(),
+  });
+  connectedClients.forEach((client) => {
+    if (client.readyState !== WS_OPEN_STATE) return;
+    try {
+      client.send(payload);
+    } catch (error) {
+      console.error('[Bots] Change notification failed', {
+        botId,
+        reason,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+}
+
 /** @internal Exported for the broadcast tests, which assert the payload shape directly. */
 export { buildSessionUpsertedEvent };

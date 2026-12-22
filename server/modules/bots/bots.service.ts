@@ -4,7 +4,7 @@ import { botsDb, projectsDb, scheduledJobsDb, sessionsDb } from '@/modules/datab
 import { isProjectForceDeleting } from '@/modules/projects/index.js';
 import type { ProjectDeleteLifecycleHook } from '@/modules/projects/index.js';
 import { providerCapabilitiesService, sessionsService } from '@/modules/providers/index.js';
-import { broadcastScheduledJobsChanged, broadcastSessionUpserted } from '@/modules/websocket/index.js';
+import { broadcastBotsChanged, broadcastScheduledJobsChanged, broadcastSessionUpserted } from '@/modules/websocket/index.js';
 import type {
   BotCoordinatorProvider,
   BotMemoryCategory,
@@ -15,6 +15,7 @@ import type {
   BotStatus,
   BotStorageCleanupRow,
   BotWorkingState,
+  PatchBotWorkingStateInput,
 } from '@/shared/types.js';
 import { AppError, normalizeProjectPath } from '@/shared/utils.js';
 
@@ -105,15 +106,6 @@ export type UpdateBotInput = {
   allowUnattendedElevation?: boolean;
   soulPrompt?: string;
   workingState?: Partial<BotWorkingState>;
-};
-
-/**
- * Partial patch accepted by `botsService.patchWorkingState` and `bot_state_patch` / REST.
- */
-export type PatchBotWorkingStateInput = {
-  activeGoals?: string[];
-  blockers?: string[];
-  nextWakeupNote?: string;
 };
 
 /**
@@ -356,25 +348,54 @@ function isProjectUniqueConstraintError(error: unknown): boolean {
  * Ensures an active Bot's workspace files (`AGENTS.md`, `MEMORY.md`, `.bot/STATE.md`) exist
  * and mirrors any direct user/agent edits on disk back into the SQLite cache row.
  * Archived Bots remain strictly read-only.
+ *
+ * By default, filesystem errors are isolated per Bot (logged + surfaced as `workspaceSyncError`)
+ * so one corrupted or unwritable workspace never crashes `listBotsByProjectWithSummary` or other Bots.
+ * Pass `throwOnWorkspaceError: true` during `createBot` so failed initialization rolls back the DB row.
  */
-function hydrateBotFromWorkspace(row: BotRow): BotRecord {
+function hydrateBotFromWorkspace(
+  row: BotRow,
+  options: { throwOnWorkspaceError?: boolean } = {},
+): BotRecord {
   const base = mapBotRow(row);
   if (base.status !== 'active') {
     return base;
   }
 
-  const initialized = botWorkspaceStore.initializeWorkspace({
-    projectPath: base.projectPath,
-    botName: base.name,
-    soulPrompt: base.soulPrompt,
-    workingState: base.workingState,
-  });
+  let initialized = false;
+  try {
+    initialized = botWorkspaceStore.initializeWorkspace({
+      projectPath: base.projectPath,
+      botName: base.name,
+      soulPrompt: base.soulPrompt,
+      workingState: base.workingState,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn('[BotsService] Workspace initialization/sync failed for Bot:', {
+      botId: base.botId,
+      projectPath: base.projectPath,
+      error: message,
+    });
+    if (options.throwOnWorkspaceError) {
+      throw new AppError(`Failed to initialize Bot workspace "${base.projectPath}": ${message}`, {
+        code: 'BOT_WORKSPACE_INIT_FAILED',
+        statusCode: 500,
+      });
+    }
+    return {
+      ...base,
+      workspaceSyncError: message,
+    };
+  }
+
   if (!initialized) {
     return base;
   }
 
   let soulPrompt = base.soulPrompt;
   let workingState = base.workingState;
+  let workspaceSyncError: string | null = null;
   const dbPatch: { soulPrompt?: string; workingStateJson?: string } = {};
 
   const diskPersona = botWorkspaceStore.readPersona(base.projectPath, BOT_SOUL_PROMPT_MAX_CHARS);
@@ -391,15 +412,24 @@ function hydrateBotFromWorkspace(row: BotRow): BotRecord {
         workingState = parseWorkingStateJson(serialized);
         dbPatch.workingStateJson = serialized;
       }
-    } catch {
-      // If a user hand-edited `.bot/STATE.md` past the 2048-byte limit, keep the last valid DB snapshot.
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn('[BotsService] Invalid .bot/STATE.md ignored; keeping last valid DB snapshot:', {
+        botId: base.botId,
+        projectPath: base.projectPath,
+        error: message,
+      });
+      workspaceSyncError = message;
     }
   }
 
   if (dbPatch.soulPrompt !== undefined || dbPatch.workingStateJson !== undefined) {
     const updated = botsDb.update(base.botId, dbPatch);
     if (updated) {
-      return mapBotRow(updated);
+      return {
+        ...mapBotRow(updated),
+        ...(workspaceSyncError ? { workspaceSyncError } : {}),
+      };
     }
   }
 
@@ -407,6 +437,7 @@ function hydrateBotFromWorkspace(row: BotRow): BotRecord {
     ...base,
     soulPrompt,
     workingState,
+    ...(workspaceSyncError ? { workspaceSyncError } : {}),
   };
 }
 
@@ -463,6 +494,7 @@ export const botsService = {
       nextWakeupNote: input.workingState?.nextWakeupNote ?? '',
     });
 
+    let createdBotId: string | null = null;
     try {
       const created = botsDb.create({
         projectPath,
@@ -477,8 +509,23 @@ export const botsService = {
         soulPrompt,
         workingStateJson,
       });
-      return hydrateBotFromWorkspace(created);
+      createdBotId = created.bot_id;
+      const hydrated = hydrateBotFromWorkspace(created, { throwOnWorkspaceError: true });
+      broadcastBotsChanged(hydrated.botId, 'created');
+      return hydrated;
     } catch (error) {
+      // Roll back the inserted DB row when workspace file initialization fails so the user
+      // can fix the directory issue and retry without hitting BOT_PROJECT_CONFLICT.
+      if (createdBotId) {
+        try {
+          botsDb.deleteById(createdBotId);
+        } catch (rollbackError) {
+          console.error('[BotsService] Failed to roll back Bot row after workspace init failure:', {
+            botId: createdBotId,
+            error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+          });
+        }
+      }
       if (isProjectUniqueConstraintError(error)) {
         throw new AppError(
           `Workspace "${projectPath}" is already bound to another Bot. Each workspace can only have one Bot.`,
@@ -507,7 +554,7 @@ export const botsService = {
     projectPath: string,
     options: { includeArchived?: boolean } = {},
   ): BotRecord[] {
-    return botsDb.listByProjectPath(projectPath, options).map(hydrateBotFromWorkspace);
+    return botsDb.listByProjectPath(projectPath, options).map((row) => hydrateBotFromWorkspace(row));
   },
 
   /**
@@ -742,11 +789,13 @@ export const botsService = {
         statusCode: 400,
       });
     }
-    return memoryManager.invalidate({
+    const invalidated = await memoryManager.invalidate({
       botId,
       targetRecordId: trimmedRecordId,
       opId: options.opId,
     });
+    broadcastBotsChanged(botId, 'memory_invalidated');
+    return invalidated;
   },
 
   /**
@@ -828,6 +877,28 @@ export const botsService = {
       });
     }
 
+    const targetName = nextName ?? existing.name;
+    const nextWorkingStateObj = nextWorkingStateJson !== undefined
+      ? parseWorkingStateJson(nextWorkingStateJson)
+      : undefined;
+
+    // Persist workspace Markdown files BEFORE mutating SQLite so a disk write failure
+    // never leaves the database diverged from the workspace source of truth.
+    try {
+      if (nextSoulPrompt !== undefined) {
+        botWorkspaceStore.writePersona(existing.project_path, targetName, nextSoulPrompt);
+      }
+      if (nextWorkingStateObj !== undefined) {
+        botWorkspaceStore.writeWorkingState(existing.project_path, targetName, nextWorkingStateObj);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new AppError(`Failed to persist Bot workspace files: ${message}`, {
+        code: 'BOT_WORKSPACE_WRITE_FAILED',
+        statusCode: 500,
+      });
+    }
+
     try {
       const updated = botsDb.update(botId, {
         ...(nextSlug !== undefined ? { slug: nextSlug } : {}),
@@ -847,14 +918,23 @@ export const botsService = {
         });
       }
       const mapped = mapBotRow(updated);
-      if (nextSoulPrompt !== undefined) {
-        botWorkspaceStore.writePersona(mapped.projectPath, mapped.name, mapped.soulPrompt);
-      }
-      if (nextWorkingStateJson !== undefined) {
-        botWorkspaceStore.writeWorkingState(mapped.projectPath, mapped.name, mapped.workingState);
-      }
+      broadcastBotsChanged(mapped.botId, 'updated');
       return mapped;
     } catch (error) {
+      // Best-effort rollback of workspace files if the subsequent DB update failed (e.g. slug conflict).
+      try {
+        if (nextSoulPrompt !== undefined) {
+          botWorkspaceStore.writePersona(existing.project_path, existing.name, existing.soul_prompt);
+        }
+        if (nextWorkingStateObj !== undefined) {
+          botWorkspaceStore.writeWorkingState(existing.project_path, existing.name, currentWorking);
+        }
+      } catch (rollbackError) {
+        console.warn('[BotsService] Failed to roll back workspace files after DB update error:', {
+          botId,
+          error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+        });
+      }
       if (isUniqueConstraintError(error)) {
         throw new AppError(`Bot slug "${nextSlug ?? ''}" already exists in this project.`, {
           code: 'BOT_SLUG_CONFLICT',
@@ -889,8 +969,16 @@ export const botsService = {
   /**
    * Merges whitelisted L1 working-state fields in place while strictly enforcing
    * the 2048-byte serialized UTF-8 ceiling.
+   *
+   * When `options.expectedWorkingState` is provided (e.g. from `BotAutoConsolidator`),
+   * performs a compare-and-swap check against the latest persisted state so stale
+   * background extractions never overwrite concurrent foreground updates (`409 BOT_WORKING_STATE_CONFLICT`).
    */
-  patchWorkingState(botId: string, patch: PatchBotWorkingStateInput): BotRecord {
+  patchWorkingState(
+    botId: string,
+    patch: PatchBotWorkingStateInput,
+    options: { expectedWorkingState?: BotWorkingState } = {},
+  ): BotRecord {
     const existing = botsDb.getById(botId);
     if (!existing) {
       throw new AppError(`Bot not found: ${botId}`, {
@@ -907,6 +995,17 @@ export const botsService = {
 
     const currentRecord = hydrateBotFromWorkspace(existing);
     const current = currentRecord.workingState;
+    const currentSerialized = serializeValidatedWorkingState(current);
+    if (options.expectedWorkingState !== undefined) {
+      const expectedSerialized = serializeValidatedWorkingState(options.expectedWorkingState);
+      if (currentSerialized !== expectedSerialized) {
+        throw new AppError('Bot working state changed concurrently; refusing stale overwrite.', {
+          code: 'BOT_WORKING_STATE_CONFLICT',
+          statusCode: 409,
+        });
+      }
+    }
+
     const nextState: BotWorkingState = {
       activeGoals: patch.activeGoals !== undefined ? patch.activeGoals : current.activeGoals,
       blockers: patch.blockers !== undefined ? patch.blockers : current.blockers,
@@ -914,15 +1013,45 @@ export const botsService = {
     };
 
     const serialized = serializeValidatedWorkingState(nextState);
-    const updated = botsDb.updateWorkingStateJson(botId, serialized);
+    const latestRowBeforeWrite = botsDb.getById(botId);
+    const expectedDbJson = latestRowBeforeWrite?.working_state_json ?? existing.working_state_json;
+
+    // Write `.bot/STATE.md` first so a disk I/O error never leaves SQLite ahead of disk.
+    try {
+      botWorkspaceStore.writeWorkingState(currentRecord.projectPath, currentRecord.name, nextState);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new AppError(`Failed to write Bot working state file: ${message}`, {
+        code: 'BOT_WORKSPACE_WRITE_FAILED',
+        statusCode: 500,
+      });
+    }
+
+    const updated = options.expectedWorkingState !== undefined
+      ? botsDb.compareAndSwapWorkingStateJson(botId, expectedDbJson, serialized)
+      : botsDb.updateWorkingStateJson(botId, serialized);
     if (!updated) {
+      try {
+        botWorkspaceStore.writeWorkingState(currentRecord.projectPath, currentRecord.name, current);
+      } catch (rollbackError) {
+        console.warn('[BotsService] Failed to restore .bot/STATE.md after CAS conflict:', {
+          botId,
+          error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+        });
+      }
+      if (options.expectedWorkingState !== undefined) {
+        throw new AppError('Bot working state changed concurrently; refusing stale overwrite.', {
+          code: 'BOT_WORKING_STATE_CONFLICT',
+          statusCode: 409,
+        });
+      }
       throw new AppError(`Bot not found: ${botId}`, {
         code: 'BOT_NOT_FOUND',
         statusCode: 404,
       });
     }
     const mapped = mapBotRow(updated);
-    botWorkspaceStore.writeWorkingState(mapped.projectPath, mapped.name, mapped.workingState);
+    broadcastBotsChanged(mapped.botId, 'working_state_patched');
     return mapped;
   },
 

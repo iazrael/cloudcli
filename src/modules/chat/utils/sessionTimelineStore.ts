@@ -1077,6 +1077,8 @@ const SERVER_EVENT_ROUTES: Record<string, { flushesStream: boolean; action: Serv
   scheduled_messages_changed: { flushesStream: false, action: 'none' },
   // Owned by useExecutionTasks; a task-list signal, never a timeline row.
   execution_tasks_changed: { flushesStream: false, action: 'none' },
+  // Owned by useBotDetail / useBotMemory / useBotsList via BOTS_CHANGED_EVENT.
+  bots_changed: { flushesStream: false, action: 'none' },
 };
 
 const UNKNOWN_EVENT_ROUTE: { flushesStream: boolean; action: ServerEventAction } = {

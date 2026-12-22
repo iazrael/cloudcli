@@ -227,13 +227,24 @@ async function runCodexEphemeralPrompt(
       waits.push(
         handle
           .call('turn/interrupt', { threadId: handle.threadId, turnId: activeTurnId }, { timeoutMs: CLEANUP_RPC_TIMEOUT_MS })
-          .catch(() => undefined),
+          .catch((error: unknown) => {
+            console.warn('[EphemeralPrompt] Failed to interrupt Codex auxiliary turn:', {
+              threadId: handle.threadId,
+              turnId: activeTurnId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }),
       );
     }
     waits.push(
       handle
         .call('thread/unsubscribe', { threadId: handle.threadId }, { timeoutMs: CLEANUP_RPC_TIMEOUT_MS })
-        .catch(() => undefined),
+        .catch((error: unknown) => {
+          console.warn('[EphemeralPrompt] Failed to unsubscribe Codex auxiliary thread:', {
+            threadId: handle.threadId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }),
     );
     handle.release();
     await Promise.all(waits);
@@ -370,7 +381,11 @@ async function runCodexEphemeralPrompt(
     if (borrowed) {
       await cleanupBorrow(borrowed);
     } else if (pendingBorrow) {
-      void pendingBorrow.then(cleanupBorrow).catch(() => undefined);
+      void pendingBorrow.then(cleanupBorrow).catch((error: unknown) => {
+        console.warn('[EphemeralPrompt] Late Codex auxiliary borrow failed during cleanup:', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
     }
     if (ownedWorker) {
       deps.releaseCodexResidentSession(ownedWorker.key, {
@@ -380,7 +395,11 @@ async function runCodexEphemeralPrompt(
     } else if (pendingWorker) {
       void pendingWorker
         .then((late) => deps.releaseCodexResidentSession(late.key, { dispose: true, generation: late.generation }))
-        .catch(() => undefined);
+        .catch((error: unknown) => {
+          console.warn('[EphemeralPrompt] Late Codex transient worker startup failed during cleanup:', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
     }
   }
 }
@@ -514,7 +533,13 @@ async function runRuntimeOneShotPrompt(
   let runtimeError: string | null = null;
 
   const onAbort = () => {
-    void deps.abortProviderRuntime(provider, ephemeralSessionId).catch(() => undefined);
+    void deps.abortProviderRuntime(provider, ephemeralSessionId).catch((error: unknown) => {
+      console.warn('[EphemeralPrompt] Failed to abort ephemeral runtime session:', {
+        provider,
+        sessionId: ephemeralSessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
   };
   controller.signal.addEventListener('abort', onAbort, { once: true });
 
@@ -598,7 +623,12 @@ async function runRuntimeOneShotPrompt(
     controller.signal.removeEventListener('abort', onAbort);
     dispose();
     if (provider === 'zcode' && capturedNativeSessionId && capturedNativeSessionId !== ephemeralSessionId) {
-      void deps.purgeZCodeNativeSession(capturedNativeSessionId).catch(() => undefined);
+      void deps.purgeZCodeNativeSession(capturedNativeSessionId).catch((error: unknown) => {
+        console.warn('[EphemeralPrompt] Failed to purge temporary ZCode session storage:', {
+          nativeSessionId: capturedNativeSessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
     }
   }
 }

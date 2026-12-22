@@ -2203,6 +2203,8 @@ export type BotSummary = {
   permissionMode: string;
   soulPrompt: string;
   workingState: BotWorkingState;
+  /** Optional I/O or format error reported when syncing workspace Markdown files failed for this Bot. */
+  workspaceSyncError?: string | null;
   createdAt: string;
   updatedAt: string;
   scheduledJobCount: number;

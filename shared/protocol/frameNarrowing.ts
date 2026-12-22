@@ -58,6 +58,7 @@ const GATEWAY_KINDS: ReadonlySet<string> = new Set([
   'queued_message_dispatched',
   'scheduled_messages_changed',
   'execution_tasks_changed',
+  'bots_changed',
   'websocket_reconnected',
 ]);
 

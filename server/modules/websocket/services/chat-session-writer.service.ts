@@ -11,13 +11,14 @@ import {
   rememberSessionReplyPreview,
 } from '@/modules/notifications/index.js';
 import { stripBotContextEnvelope } from '@/shared/bot-context-envelope.js';
-import { isMcpToolName, normalizeMcpToolResult } from '@/shared/mcp-tool-result.js';
 import { truncateNestedOutput } from '@/shared/message-unification.js';
 import { enforceNormalizedMessageContract } from '@/shared/normalized-message-contract.js';
 import {
   createCompleteMessage,
   compactProviderPayload,
   hasVisibleText,
+  isMcpToolName,
+  normalizeMcpToolResult,
 } from '@/shared/utils.js';
 
 type ChatSessionWriterOptions = {

@@ -2447,6 +2447,8 @@ export type BotRecord = {
   permissionMode: string;
   soulPrompt: string;
   workingState: BotWorkingState;
+  /** Non-null when synchronizing `<workspace>/AGENTS.md` or `.bot/STATE.md` encountered an I/O error. */
+  workspaceSyncError?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -2645,6 +2647,76 @@ export type BotSessionTokenClaims = {
   botId: string;
   sessionId: string;
   generation: number;
+};
+
+/**
+ * Partial patch accepted by `botsService.patchWorkingState`, `bot_state_patch` MCP,
+ * REST working-state updates, and background consolidation plans.
+ */
+export type PatchBotWorkingStateInput = {
+  activeGoals?: string[];
+  blockers?: string[];
+  nextWakeupNote?: string;
+};
+
+// ---------------------------
+
+//----------------- BOT CONSOLIDATION CONTRACTS ------------
+/** Lifecycle boundary that triggered background memory consolidation for a Bot session. */
+export type BotConsolidationTrigger = 'idle' | 'clear' | 'rotation';
+
+/** Durable semantic fact extracted during background Bot conversation consolidation. */
+export type BotConsolidationFact = {
+  content: string;
+  category: BotMemoryCategory;
+  importance?: number;
+  tags?: string[];
+};
+
+/**
+ * Validated incremental update plan produced by a Bot consolidation extractor
+ * (local Agent JSON output or rule-based fallback).
+ */
+export type BotConsolidationPlan = {
+  episodeSummary: string;
+  episodeBullets?: string[];
+  statePatch?: PatchBotWorkingStateInput;
+  durableFacts?: BotConsolidationFact[];
+};
+
+/**
+ * Input snapshot handed to a `BotConsolidationExtractor` for one incremental session delta.
+ */
+export type BotConsolidationContext = {
+  bot: BotRecord;
+  sessionId: string;
+  trigger: BotConsolidationTrigger;
+  messages: NormalizedMessage[];
+  alreadyPatchedStateInDelta: boolean;
+};
+
+/**
+ * Pluggable distillation strategy turning an incremental session transcript delta into a
+ * structured `BotConsolidationPlan` (or `null` when nothing substantive occurred).
+ */
+export type BotConsolidationExtractor = (
+  context: BotConsolidationContext,
+  signal: AbortSignal,
+) => Promise<BotConsolidationPlan | null> | BotConsolidationPlan | null;
+
+// ---------------------------
+
+//----------------- MCP TOOL RESULT NORMALIZATION ------------
+/**
+ * Canonical MCP tool result shape produced by the backend normalization layer
+ * (`codex-thread-items`, `message-unification`, and `chat-session-writer`) so
+ * frontend renderers consume one uniform `{ content, isError, toolUseResult }`
+ * contract regardless of which engine executed the MCP call.
+ */
+export type NormalizedMcpToolResult = {
+  content: string;
+  isError: boolean;
+  toolUseResult?: unknown;
 };
 
 // ---------------------------

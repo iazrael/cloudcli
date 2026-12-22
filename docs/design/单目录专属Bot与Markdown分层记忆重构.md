@@ -1,6 +1,6 @@
 # 单目录专属 Bot 与 Markdown 分层记忆重构
 
-> 状态：Phase 1–3 全阶段（单目录专属 Bot、工作区 Markdown 双向同步、中期日志与 `BotAutoConsolidator` 自动整理、`.bot/index.db` Markdown 切片混合检索与外部 Memory Provider 插槽）已全部实现 · 基准：8e1e4d4d / 2026-12-22
+> 状态：Phase 1–3 全阶段及评审加固（创建回滚与单 Bot 异常隔离、`MEMORY.md` 与账本 `recordId` 同步增删改及存量自动导出、抢占后 CAS 零落盘与按 `sessionId` 持久化游标、`bots_changed` 实时推送与文件监听、`proposalId` 精确提案指纹）已全部实现 · 基准：5afb9cff / 2026-12-22
 
 ---
 
@@ -96,3 +96,5 @@
 ### 风险与边界保护
 - **防覆盖已有业务 `AGENTS.md`**：绑定已有代码仓时，若根目录已存在 `AGENTS.md`，初始化器绝不覆盖，而是在提案确认时采用受控追加区块（`<!-- cloudcli-bot:start --> ... <!-- cloudcli-bot:end -->`）或引导用户在预览 diff 后落盘。
 - **防后台整理幻觉污染核心规则**：`BotAutoConsolidator` 仅允许自动更新 `.bot/STATE.md`、`.bot/episodes/` 与 `MEMORY.md` 事实条目，**严禁后台静默改写 `AGENTS.md` 核心人设与工作红线**（改 `AGENTS.md` 仍须经用户手动编辑或提案卡确认）。
+- **文件系统故障隔离与事务回滚**：新建 Bot 若工作区初始化写盘失败立即回滚 `bots` 行，绝不残留 `BOT_PROJECT_CONFLICT` 孤儿；查询与列表按单 Bot 捕获文件系统异常并附带 `workspaceSyncError` 状态字段，任何单个损坏工作区不会拖垮其他正常 Bot；人设与工作台更新采用先写磁盘原件、成功后再刷 DB 镜像的顺序。
+- **记忆身份一致与抢占 CAS 保护**：`MEMORY.md` 受管条目附带 `<!-- mem:<recordId> -->` 身份注释，存量未作废长期记忆自动幂等导出至 `MEMORY.md`，面板标失效（`invalidate`）或单事件替换（`supersedesRecordId`）同步移除/替换 `MEMORY.md` 对应条目并刷新 `.bot/index.db`；后台整理在每步异步操作后复核代次与抢占信号，工作台更新执行基线版本比对（CAS），未完整落盘绝不推进持久化游标（`.bot/consolidation-cursors.json`），且空闲定时器按 `sessionId` 独立排队、按 `botId` 串行互斥。

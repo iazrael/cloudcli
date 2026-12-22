@@ -141,7 +141,7 @@ export type MarkdownChunk = {
   recordedAtMs: number;
 };
 
-export type WorkspaceMarkdownIndexSyncResult = {
+type WorkspaceMarkdownIndexSyncResult = {
   indexedFiles: number;
   removedFiles: number;
   totalChunks: number;
@@ -149,7 +149,7 @@ export type WorkspaceMarkdownIndexSyncResult = {
   rebuilt: boolean;
 };
 
-export type WorkspaceMarkdownRecallInput = {
+type WorkspaceMarkdownRecallInput = {
   projectPath: string;
   query: string;
   tiers?: BotMemoryTier[];
@@ -759,7 +759,13 @@ export function createWorkspaceMarkdownIndex(options: {
 
     for (const file of discovered) {
       const prev = existingByRel.get(file.relPath);
-      if (!fullSync && !embeddingModelChanged && prev && prev.mtime_ms === file.mtimeMs) {
+      if (
+        !fullSync
+        && !embeddingModelChanged
+        && prev
+        && prev.mtime_ms === file.mtimeMs
+        && Math.abs(Date.now() - file.mtimeMs) > 2_000
+      ) {
         continue;
       }
       let raw = '';

@@ -59,6 +59,8 @@ import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
 import type { BotRunLease, BotRunRegistry } from './bot-run-registry.service.js';
 import { botRunRegistry } from './bot-run-registry.service.js';
+import type { BotWorkspaceWatcher } from './bot-workspace-watcher.service.js';
+import { createBotWorkspaceWatcher } from './bot-workspace-watcher.service.js';
 import { buildBotSessionMcpServer } from './bots-mcp-forward.js';
 import { createBotMcpRouter } from './bots-mcp.routes.js';
 import { botsService } from './bots.service.js';
@@ -189,6 +191,7 @@ export type BotsRuntimeDependencies = {
     runRegistry?: BotRunRegistry;
     memoryManager?: BotMemoryManager;
     autoConsolidator?: BotAutoConsolidator;
+    workspaceWatcher?: BotWorkspaceWatcher;
     consolidatorOptions?: Omit<BotAutoConsolidatorOptions, 'runRegistry' | 'memoryManager' | 'isSessionBusy'>;
     apiUrl?: string;
     /** Injectable session creator for fail-closed AC-4 regression tests. */
@@ -243,6 +246,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         memoryManager,
         isSessionBusy: dependencies.isSessionBusy,
     });
+    const workspaceWatcher = dependencies.workspaceWatcher ?? createBotWorkspaceWatcher();
     const isWorkerSession = dependencies.isWorkerSession
         ?? ((sessionId: string) => executionsDb.getTaskByWorkerSessionId(sessionId) !== null);
     const createAppSession = dependencies.createAppSession
@@ -283,9 +287,11 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         }
 
         const { bot } = verification;
-        // Synchronously yield any in-flight background consolidation or pending idle timer
-        // so foreground turns and scheduled wakeups acquire the Bot lock in <1ms.
-        autoConsolidator.preempt(bot.botId);
+        // Ensure workspace file watcher tracks this active Bot workspace.
+        workspaceWatcher.watchBot(bot.botId, bot.projectPath);
+        // Synchronously yield any in-flight background consolidation (preserving other sessions'
+        // pending idle timers on the same Bot) so foreground turns acquire the lock in <1ms.
+        autoConsolidator.preempt(bot.botId, input.sessionId);
 
         let ownedLease: BotRunLease | null = null;
         if (input.existingBotRunToken) {
@@ -529,6 +535,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         botId: string,
         _reason: 'archived' | 'project_archived' | 'project_force_deleted',
     ): Promise<void> => {
+        workspaceWatcher.unwatchBot(botId);
         autoConsolidator.preempt(botId);
         authService.revokeBotTokens(botId);
 
@@ -565,15 +572,15 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         reason: 'cleared' | 'archived' | 'deleted',
     ): void => {
         authService.revokeSessionToken(sessionId);
+        const sessionRow = sessionsDb.getSessionById(sessionId);
         if (reason === 'cleared') {
             sessionsDb.setSessionBotL0Snapshot(sessionId, null);
-            const sessionRow = sessionsDb.getSessionById(sessionId);
             if (sessionRow?.bot_id) {
                 void autoConsolidator.triggerImmediate(sessionRow.bot_id, sessionId, 'clear');
             }
             return;
         }
-        autoConsolidator.cancelSession(sessionId);
+        autoConsolidator.cancelSession(sessionId, sessionRow?.project_path ?? undefined);
     };
 
     const onScheduledJobRotated = async (event: ScheduledJobRotationEvent): Promise<void> => {
@@ -605,10 +612,12 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         if (result.failed.length > 0) {
             console.warn('[Bots] Some pending Bot storage cleanups failed on startup and remain queued:', result.failed);
         }
+        workspaceWatcher.syncAllActiveBots();
         return result;
     };
 
     const shutdown = (): void => {
+        workspaceWatcher.close();
         autoConsolidator.shutdown();
         authService.clearAll();
         runRegistry.clearAll();

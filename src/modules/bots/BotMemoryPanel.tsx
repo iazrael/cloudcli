@@ -330,6 +330,15 @@ export function BotMemoryPanel({
             <span>{t('drawer.archivedReadOnlyNotice')}</span>
           </div>
         )}
+        {bot?.workspaceSyncError && (
+          <div
+            role="alert"
+            className="mb-3 flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-[11px] text-destructive"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
+            <span className="break-all">{bot.workspaceSyncError}</span>
+          </div>
+        )}
 
         {activeTab === 'workbench' ? (
           isEditingWorkbench && !isReadOnly ? (

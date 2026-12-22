@@ -1,14 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  codexThreadItemToRows,
-  readCodexAppServerItem,
-  readCodexRolloutItem,
-} from '@/modules/providers/list/codex/codex-thread-items.js';
-import { ChatSessionWriter } from '@/modules/websocket/services/chat-session-writer.service.js';
-import { isMcpToolName, normalizeMcpToolResult } from '@/shared/mcp-tool-result.js';
-import type { NormalizedMessage } from '@/shared/types.js';
+import { isMcpToolName, normalizeMcpToolResult } from '@/shared/utils.js';
 
 test('normalizeMcpToolResult unwraps Codex CallToolResult with structuredContent and lifts nested isError', () => {
   const proposal = {
@@ -94,100 +87,6 @@ test('normalizeMcpToolResult unwraps flat MCP text arrays and is idempotent', ()
     existingToolUseResult: once.toolUseResult,
   });
   assert.deepEqual(twice, once);
-});
-
-test('Codex rollout & app-server mcp_tool_call items unwrap proposals and nested errors into tool_result rows', () => {
-  const proposal = {
-    status: 'proposed',
-    botId: 'bot-1',
-    botName: '阿菲',
-    soulPrompt: 'L0',
-    summary: '摘要',
-    suggestedGoals: [],
-    suggestedWakeupNote: '',
-  };
-
-  const liveItem = readCodexAppServerItem({
-    id: 'mcp-1',
-    type: 'mcpToolCall',
-    server: 'cloudcli-bot',
-    tool: 'bot_profile_propose',
-    arguments: { soulPrompt: 'L0', summary: '摘要' },
-    status: 'completed',
-    result: {
-      content: [{ type: 'text', text: JSON.stringify(proposal) }],
-      structuredContent: proposal,
-    },
-  });
-  assert.ok(liveItem && liveItem.kind === 'mcp_tool_call');
-  assert.equal(liveItem.isError, false);
-  assert.deepEqual(liveItem.toolUseResult, proposal);
-
-  const liveRows = codexThreadItemToRows(liveItem, '2026-12-22T05:00:00.000Z');
-  assert.equal(liveRows[1]?.type, 'tool_result');
-  assert.equal(liveRows[1]?.isError, false);
-  assert.deepEqual(liveRows[1]?.toolUseResult, proposal);
-
-  const rolloutErrItem = readCodexRolloutItem({
-    id: 'mcp-2',
-    type: 'McpToolCall',
-    server: 'cloudcli-bot',
-    tool: 'bot_profile_propose',
-    arguments: { soulPrompt: 'L0', summary: '摘要' },
-    status: 'completed',
-    result: {
-      isError: true,
-      content: [{ type: 'text', text: JSON.stringify({ error: 'too large', code: 'BOT_WORKING_STATE_TOO_LARGE' }) }],
-    },
-  });
-  assert.ok(rolloutErrItem && rolloutErrItem.kind === 'mcp_tool_call');
-  assert.equal(rolloutErrItem.isError, true);
-  assert.deepEqual(rolloutErrItem.toolUseResult, { error: 'too large', code: 'BOT_WORKING_STATE_TOO_LARGE' });
-});
-
-test('ChatSessionWriter unwraps live standalone MCP tool_result frames uniformly across providers', () => {
-  const emitted: NormalizedMessage[] = [];
-  const writer = new ChatSessionWriter({
-    connection: null,
-    userId: 1,
-    provider: 'zcode',
-    providerSessionId: 'native-1',
-    onProviderSessionId: () => undefined,
-    decorateOutboundEvent: (msg) => {
-      emitted.push(msg);
-      return msg;
-    },
-  });
-
-  writer.send({
-    id: 'call-1',
-    sessionId: 'sess-1',
-    timestamp: '2026-12-22T05:00:00.000Z',
-    provider: 'zcode',
-    kind: 'tool_use',
-    toolName: 'mcp__cloudcli-bot__bot_profile_propose',
-    toolId: 'call-1',
-    toolInput: { soulPrompt: 'L0', summary: '摘要' },
-  });
-
-  writer.send({
-    id: 'call-1_result',
-    sessionId: 'sess-1',
-    timestamp: '2026-12-22T05:00:01.000Z',
-    provider: 'zcode',
-    kind: 'tool_result',
-    toolId: 'call-1',
-    content: JSON.stringify({
-      isError: true,
-      content: [{ type: 'text', text: JSON.stringify({ error: 'rejected by server', code: 'VALIDATION_ERROR' }) }],
-    }),
-    isError: false,
-  });
-
-  const resultFrame = emitted.find((m) => m.kind === 'tool_result');
-  assert.ok(resultFrame);
-  assert.equal(resultFrame.isError, true);
-  assert.deepEqual(resultFrame.toolUseResult, { error: 'rejected by server', code: 'VALIDATION_ERROR' });
   assert.equal(isMcpToolName('mcp__cloudcli-bot__bot_profile_propose'), true);
   assert.equal(isMcpToolName('bot_profile_propose'), true);
   assert.equal(isMcpToolName('Bash'), false);

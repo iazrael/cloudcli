@@ -14,12 +14,15 @@
  * Consumers: `bots-runtime.service.ts` and Batch 2a tests.
  */
 
+import { randomUUID } from 'node:crypto';
+
 import express from 'express';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 
 import { executionsDb, projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { broadcastBotsChanged } from '@/modules/websocket/index.js';
 import type { BotSessionTokenClaims } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
@@ -239,7 +242,7 @@ function registerBotMcpTools(
     wrap(async (rawInput) => {
       assertActiveBot();
       const parsed = memoryRetainSchema.parse(rawInput);
-      return memoryManager.retain({
+      const retained = await memoryManager.retain({
         botId: caller.botId,
         opId: parsed.opId,
         tier: parsed.tier,
@@ -252,6 +255,8 @@ function registerBotMcpTools(
         evidenceNote: parsed.evidenceNote,
         supersedesRecordId: parsed.supersedesRecordId,
       });
+      broadcastBotsChanged(caller.botId, 'mcp_memory_retain');
+      return retained;
     }),
   );
 
@@ -294,6 +299,7 @@ function registerBotMcpTools(
 
       return {
         status: 'proposed',
+        proposalId: randomUUID(),
         botId: bot.botId,
         botName: bot.name,
         soulPrompt,

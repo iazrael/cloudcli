@@ -226,6 +226,41 @@ export const botsDb = {
   },
 
   /**
+   * Conditionally updates `working_state_json` only when the persisted value still equals
+   * `expectedWorkingStateJson` (compare-and-swap), preventing background consolidation from
+   * clobbering concurrent foreground workbench edits.
+   */
+  compareAndSwapWorkingStateJson(
+    botId: string,
+    expectedWorkingStateJson: string,
+    nextWorkingStateJson: string,
+  ): BotRow | null {
+    const db = getConnection();
+    const result = db
+      .prepare(
+        `UPDATE bots
+         SET working_state_json = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE bot_id = ? AND working_state_json = ?`,
+      )
+      .run(nextWorkingStateJson, botId, expectedWorkingStateJson);
+
+    if (result.changes === 0) {
+      return null;
+    }
+    return this.getById(botId);
+  },
+
+  /**
+   * Deletes one `bots` row by `bot_id` (used to roll back failed `createBot` workspace initialization).
+   */
+  deleteById(botId: string): boolean {
+    const result = getConnection()
+      .prepare('DELETE FROM bots WHERE bot_id = ?')
+      .run(botId);
+    return result.changes > 0;
+  },
+
+  /**
    * Atomically transitions a Bot to `archived` and disables all enabled
    * `scheduled_jobs` bound to it in a single SQLite transaction.
    * All historical sessions, scheduled job rows, and disk ledgers remain intact (read-only).

@@ -1,7 +1,6 @@
 import type { AnyRecord, NormalizedMessage } from '@/shared/types.js';
 import { stripBotContextEnvelope } from '@/shared/bot-context-envelope.js';
-import { isMcpToolName, normalizeMcpToolResult } from '@/shared/mcp-tool-result.js';
-import { readObjectRecord } from '@/shared/utils.js';
+import { isMcpToolName, normalizeMcpToolResult, readObjectRecord } from '@/shared/utils.js';
 
 import { isToolResultMessage, isToolUseMessage } from '../../shared/protocol/messageNarrowing.js';
 

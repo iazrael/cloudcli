@@ -118,3 +118,48 @@ test('a writer without an app session id (session-channel writer) records no pre
   writer.send({ id: 'm1', kind: 'text', role: 'assistant', content: 'leak candidate', sessionId: 'n', provider: 'codex', timestamp: '2026-01-01T00:00:00.000Z' });
   assert.equal(getSessionReplyPreview('app-preview-channel'), null);
 });
+
+test('ChatSessionWriter unwraps live standalone MCP tool_result frames uniformly across providers', () => {
+  const emitted: NormalizedMessage[] = [];
+  const writer = new ChatSessionWriter({
+    connection: null,
+    userId: 1,
+    provider: 'zcode',
+    providerSessionId: 'native-1',
+    onProviderSessionId: () => undefined,
+    decorateOutboundEvent: (msg) => {
+      emitted.push(msg);
+      return msg;
+    },
+  });
+
+  writer.send({
+    id: 'call-1',
+    sessionId: 'sess-1',
+    timestamp: '2026-12-22T05:00:00.000Z',
+    provider: 'zcode',
+    kind: 'tool_use',
+    toolName: 'mcp__cloudcli-bot__bot_profile_propose',
+    toolId: 'call-1',
+    toolInput: { soulPrompt: 'L0', summary: '摘要' },
+  });
+
+  writer.send({
+    id: 'call-1_result',
+    sessionId: 'sess-1',
+    timestamp: '2026-12-22T05:00:01.000Z',
+    provider: 'zcode',
+    kind: 'tool_result',
+    toolId: 'call-1',
+    content: JSON.stringify({
+      isError: true,
+      content: [{ type: 'text', text: JSON.stringify({ error: 'rejected by server', code: 'VALIDATION_ERROR' }) }],
+    }),
+    isError: false,
+  });
+
+  const resultFrame = emitted.find((m) => m.kind === 'tool_result');
+  assert.ok(resultFrame);
+  assert.equal(resultFrame.isError, true);
+  assert.deepEqual(resultFrame.toolUseResult, { error: 'rejected by server', code: 'VALIDATION_ERROR' });
+});

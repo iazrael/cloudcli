@@ -1105,4 +1105,50 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Tune persona in chat' }));
     expect(onSendPrompt).toHaveBeenCalledTimes(2);
   });
+
+  test('P2-5: BotProfileProposalCard keeps same-persona proposals actionable when suggestedGoals or proposalId differ', async () => {
+    const updateSpy = vi.spyOn(api.bots, 'update').mockResolvedValue(
+      jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }),
+    );
+
+    render(
+      <BotProfileProposalCard
+        currentBotSoulPrompt={SAMPLE_BOT.soulPrompt}
+        toolInput={{
+          soulPrompt: SAMPLE_BOT.soulPrompt,
+          summary: '• 保持原人设，更新阶段主线目标',
+          suggestedGoals: ['新的阶段目标 B'],
+          suggestedWakeupNote: '明早核对新目标',
+        }}
+        toolResult={{
+          isError: false,
+          content: JSON.stringify({
+            status: 'proposed',
+            proposalId: 'prop-new-goals-2',
+            botId: SAMPLE_BOT.botId,
+            botName: SAMPLE_BOT.name,
+            soulPrompt: SAMPLE_BOT.soulPrompt,
+            summary: '• 保持原人设，更新阶段主线目标',
+            suggestedGoals: ['新的阶段目标 B'],
+            suggestedWakeupNote: '明早核对新目标',
+          }),
+        }}
+      />,
+    );
+
+    // Must NOT falsely collapse as Applied even though currentBotSoulPrompt matches soulPrompt.
+    expect(screen.queryByText('Applied')).toBeNull();
+    const applyButton = screen.getByRole('button', { name: 'Apply persona' }) as HTMLButtonElement;
+    expect(applyButton.disabled).toBe(false);
+
+    fireEvent.click(applyButton);
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledWith(SAMPLE_BOT.botId, {
+      soulPrompt: SAMPLE_BOT.soulPrompt,
+      workingState: {
+        activeGoals: ['新的阶段目标 B'],
+        nextWakeupNote: '明早核对新目标',
+      },
+    }));
+    await waitFor(() => expect(screen.getByText('Applied')).toBeTruthy());
+  });
 });

@@ -565,3 +565,52 @@ test('answers a message carries are taken as a whole or not at all', () => {
     assert.equal(readCodexAnsweredQuestions(value), undefined, JSON.stringify(value));
   }
 });
+
+test('Codex rollout & app-server mcp_tool_call items unwrap proposals and nested errors into tool_result rows', () => {
+  const proposal = {
+    status: 'proposed',
+    botId: 'bot-1',
+    botName: '阿菲',
+    soulPrompt: 'L0',
+    summary: '摘要',
+    suggestedGoals: [],
+    suggestedWakeupNote: '',
+  };
+
+  const liveItem = readCodexAppServerItem({
+    id: 'mcp-1',
+    type: 'mcpToolCall',
+    server: 'cloudcli-bot',
+    tool: 'bot_profile_propose',
+    arguments: { soulPrompt: 'L0', summary: '摘要' },
+    status: 'completed',
+    result: {
+      content: [{ type: 'text', text: JSON.stringify(proposal) }],
+      structuredContent: proposal,
+    },
+  });
+  assert.ok(liveItem && liveItem.kind === 'mcp_tool_call');
+  assert.equal(liveItem.isError, false);
+  assert.deepEqual(liveItem.toolUseResult, proposal);
+
+  const liveRows = codexThreadItemToRows(liveItem, '2026-12-22T05:00:00.000Z');
+  assert.equal(liveRows[1]?.type, 'tool_result');
+  assert.equal(liveRows[1]?.isError, false);
+  assert.deepEqual(liveRows[1]?.toolUseResult, proposal);
+
+  const rolloutErrItem = readCodexRolloutItem({
+    id: 'mcp-2',
+    type: 'McpToolCall',
+    server: 'cloudcli-bot',
+    tool: 'bot_profile_propose',
+    arguments: { soulPrompt: 'L0', summary: '摘要' },
+    status: 'completed',
+    result: {
+      isError: true,
+      content: [{ type: 'text', text: JSON.stringify({ error: 'too large', code: 'BOT_WORKING_STATE_TOO_LARGE' }) }],
+    },
+  });
+  assert.ok(rolloutErrItem && rolloutErrItem.kind === 'mcp_tool_call');
+  assert.equal(rolloutErrItem.isError, true);
+  assert.deepEqual(rolloutErrItem.toolUseResult, { error: 'too large', code: 'BOT_WORKING_STATE_TOO_LARGE' });
+});

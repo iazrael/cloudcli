@@ -131,6 +131,18 @@ export type ExecutionTasksChangedEvent = {
 };
 
 /**
+ * Lightweight signal that one or more Bot records, workbenches, or memory files changed
+ * (e.g. background idle consolidation or direct workspace Markdown file edits).
+ * Clients dispatch `BOTS_CHANGED_EVENT` to refetch `/api/bots` on demand.
+ */
+export type BotsChangedEvent = {
+  kind: 'bots_changed';
+  botId?: string;
+  reason?: string;
+  timestamp: string;
+};
+
+/**
  * Synthesized by the client when the socket re-opens after a drop; no server
  * sends it. It is in this union because every subscriber sees it on the same
  * channel and has to account for it.
@@ -152,6 +164,7 @@ export type ServerEvent =
   | QueuedMessageDispatchedEvent
   | ScheduledMessagesChangedEvent
   | ExecutionTasksChangedEvent
+  | BotsChangedEvent
   | SideQuestionEvent
   | WebsocketReconnectedEvent;
 

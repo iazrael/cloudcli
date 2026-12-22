@@ -468,3 +468,145 @@ test('runtime wires /clear and scheduled-job session rotation triggers into BotA
     }
   });
 });
+
+test('P1-4 & P2-1 & P2-2: preemption during persist skips workbench/cursor, multi-session timers survive switches, and cursors persist across restarts', async () => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
+    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+    const runRegistry = createBotRunRegistry();
+    const fixedNow = new Date(2026, 11, 22, 17, 0, 0);
+
+    const bot = botsService.createBot({
+      projectPath,
+      name: '并发与游标 Bot',
+      workingState: {
+        activeGoals: ['初始目标'],
+        blockers: [],
+        nextWakeupNote: '',
+      },
+    });
+
+    // 1. P1-4: Preempting while `memoryManager.retain` is awaited must NOT overwrite foreground workbench or advance cursor.
+    let retainEntered!: () => void;
+    const retainEnteredPromise = new Promise<void>((resolve) => {
+      retainEntered = resolve;
+    });
+    let releaseRetain!: () => void;
+    const releaseRetainPromise = new Promise<void>((resolve) => {
+      releaseRetain = resolve;
+    });
+    const interceptedMemoryManager: typeof memoryManager = {
+      ...memoryManager,
+      retain: async (input) => {
+        if (input.tier === 'episodic') {
+          retainEntered();
+          await releaseRetainPromise;
+        }
+        return memoryManager.retain(input);
+      },
+    };
+
+    const consolidator1 = createBotAutoConsolidator({
+      idleDelayMs: 60_000,
+      runRegistry,
+      memoryManager: interceptedMemoryManager,
+      fetchSessionMessages: async () => [
+        makeMessage('p1', 'user', '测试抢占窗口'),
+        makeMessage('p2', 'assistant', '测试回复'),
+      ],
+      extractor: async () => ({
+        episodeSummary: '后台抢占测试摘要',
+        statePatch: { activeGoals: ['旧的后台目标，不应覆盖前台'] },
+      }),
+      now: () => fixedNow,
+    });
+
+    try {
+      const inFlight = consolidator1.triggerImmediate(bot.botId, 'sess-p1-4', 'clear');
+      await retainEnteredPromise;
+
+      // Foreground updates workbench & preempts while retain is in flight.
+      botsService.patchWorkingState(bot.botId, { activeGoals: ['前台最新目标'] });
+      consolidator1.preempt(bot.botId, 'sess-p1-4');
+      releaseRetain();
+
+      const preemptedResult = await inFlight;
+      assert.equal(preemptedResult.status, 'preempted');
+      // Foreground workbench MUST be preserved intact.
+      assert.deepEqual(botsService.getBotById(bot.botId)?.workingState.activeGoals, ['前台最新目标']);
+
+      // 2. P2-1 & P2-2: Scheduling session A and switching to session B preserves BOTH sessions' idle timers,
+      // and a fresh consolidator instance (simulated server restart) skips already-consolidated sessions via persisted cursor.
+      const consolidatedSessions: string[] = [];
+      let bothDone!: () => void;
+      const bothDonePromise = new Promise<void>((resolve) => {
+        bothDone = resolve;
+      });
+      let extractorCalls = 0;
+
+      const consolidator2 = createBotAutoConsolidator({
+        idleDelayMs: 30,
+        runRegistry,
+        memoryManager,
+        fetchSessionMessages: async (sid) => [
+          makeMessage(`${sid}-u1`, 'user', `会话 ${sid} 的工作内容`),
+          makeMessage(`${sid}-a1`, 'assistant', `会话 ${sid} 已完成`),
+        ],
+        extractor: async (ctx) => {
+          extractorCalls += 1;
+          return { episodeSummary: `整理完成：${ctx.sessionId}` };
+        },
+        now: () => fixedNow,
+        onConsolidated: (res) => {
+          if (res.status === 'consolidated') {
+            consolidatedSessions.push(res.sessionId);
+            if (consolidatedSessions.length === 2) {
+              bothDone();
+            }
+          }
+        },
+      });
+
+      try {
+        consolidator2.scheduleIdleConsolidation(bot.botId, 'sess-A');
+        // Switching to session B preempts only B, never erasing A's pending timer.
+        consolidator2.preempt(bot.botId, 'sess-B');
+        consolidator2.scheduleIdleConsolidation(bot.botId, 'sess-B');
+        await bothDonePromise;
+        assert.ok(consolidatedSessions.includes('sess-A'));
+        assert.ok(consolidatedSessions.includes('sess-B'));
+        assert.equal(extractorCalls, 2);
+      } finally {
+        consolidator2.shutdown();
+      }
+
+      // Simulate server restart with a brand new consolidator instance: persisted cursor prevents re-extracting sess-A.
+      let restartExtractorCalls = 0;
+      const consolidatorAfterRestart = createBotAutoConsolidator({
+        idleDelayMs: 60_000,
+        runRegistry,
+        memoryManager,
+        fetchSessionMessages: async (sid) => [
+          makeMessage(`${sid}-u1`, 'user', `会话 ${sid} 的工作内容`),
+          makeMessage(`${sid}-a1`, 'assistant', `会话 ${sid} 已完成`),
+        ],
+        extractor: async () => {
+          restartExtractorCalls += 1;
+          return { episodeSummary: '不应重复提炼' };
+        },
+        now: () => fixedNow,
+      });
+
+      try {
+        const res = await consolidatorAfterRestart.triggerImmediate(bot.botId, 'sess-A', 'clear');
+        assert.equal(res.status, 'skipped');
+        assert.equal(res.reason, 'no_new_messages');
+        assert.equal(restartExtractorCalls, 0);
+      } finally {
+        consolidatorAfterRestart.shutdown();
+      }
+    } finally {
+      consolidator1.shutdown();
+      memoryManager.close();
+    }
+  });
+});

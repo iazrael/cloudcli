@@ -20,6 +20,7 @@ import type { UpdateBotPayload } from '@/shared/types';
 import { dispatchBotsChanged, readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 
 type ProposalPayload = {
+  proposalId: string | null;
   botId: string | null;
   botName: string | null;
   soulPrompt: string;
@@ -128,6 +129,9 @@ function resolveProposalPayload(
     return null;
   }
 
+  const proposalId = !hasResultError && typeof resultObj?.proposalId === 'string' && resultObj.proposalId.trim()
+    ? resultObj.proposalId.trim()
+    : null;
   const botId = !hasResultError && typeof resultObj?.botId === 'string' && resultObj.botId.trim()
     ? resultObj.botId.trim()
     : (fallbackBotId?.trim() || null);
@@ -144,6 +148,7 @@ function resolveProposalPayload(
       : '';
 
   return {
+    proposalId,
     botId,
     botName,
     soulPrompt,
@@ -158,19 +163,35 @@ function resolveProposalPayload(
 const APPLIED_PROPOSALS_STORAGE_KEY = 'cloudcli:appliedBotProposals';
 const MAX_STORED_APPLIED_PROPOSALS = 64;
 
-function buildProposalFingerprint(botId: string | null, soulPrompt: string): string {
-  const trimmedSoul = soulPrompt.trim();
+function buildProposalFingerprint(proposal: {
+  proposalId: string | null;
+  botId: string | null;
+  soulPrompt: string;
+  suggestedGoals: string[];
+  suggestedWakeupNote: string;
+}): string {
+  const scope = proposal.botId?.trim() || 'unknown';
+  if (proposal.proposalId) {
+    return `${scope}:id:${proposal.proposalId}`;
+  }
+  const trimmedSoul = proposal.soulPrompt.trim();
   if (!trimmedSoul) {
     return '';
   }
-  const scope = botId?.trim() || 'unknown';
+  // Include suggested goals and wakeup note in the fallback fingerprint so proposals
+  // that keep the same persona while updating goals or wakeup notes never collide (P2-5).
+  const serialized = JSON.stringify({
+    s: trimmedSoul,
+    g: proposal.suggestedGoals,
+    w: proposal.suggestedWakeupNote.trim(),
+  });
   let hash = 2166136261;
-  const input = `${scope}::${trimmedSoul}`;
+  const input = `${scope}::${serialized}`;
   for (let i = 0; i < input.length; i++) {
     hash ^= input.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
   }
-  return `${scope}:${(hash >>> 0).toString(16)}:${trimmedSoul.length}`;
+  return `${scope}:${(hash >>> 0).toString(16)}:${serialized.length}`;
 }
 
 function isProposalMarkedApplied(fingerprint: string): boolean {
@@ -184,7 +205,8 @@ function isProposalMarkedApplied(fingerprint: string): boolean {
     }
     const parsed: unknown = JSON.parse(raw);
     return Array.isArray(parsed) && parsed.includes(fingerprint);
-  } catch {
+  } catch (error) {
+    console.warn('[BotProfileProposalCard] Failed to read applied proposal state from localStorage:', error);
     return false;
   }
 }
@@ -204,8 +226,8 @@ function persistAppliedProposal(fingerprint: string): void {
       APPLIED_PROPOSALS_STORAGE_KEY,
       JSON.stringify(list.slice(-MAX_STORED_APPLIED_PROPOSALS)),
     );
-  } catch {
-    // Ignore storage quota or private-mode failures.
+  } catch (error) {
+    console.warn('[BotProfileProposalCard] Failed to persist applied proposal state to localStorage:', error);
   }
 }
 
@@ -249,21 +271,25 @@ export function BotProfileProposalCard({
   }
 
   const isRejected = Boolean(proposal.rejectedError);
-  const proposalFingerprint = buildProposalFingerprint(proposal.botId, proposal.soulPrompt);
-  const matchesLiveSoul = Boolean(
-    proposal.soulPrompt
+  const proposalFingerprint = buildProposalFingerprint(proposal);
+  const hasSuggestedWorkbench = proposal.suggestedGoals.length > 0 || Boolean(proposal.suggestedWakeupNote);
+  // Only fall back to comparing live soulPrompt for legacy proposals that have neither a server
+  // proposalId nor suggested workbench changes; otherwise identical persona + new goals must stay actionable.
+  const matchesLegacyLiveSoulOnly = Boolean(
+    !proposal.proposalId
+    && !hasSuggestedWorkbench
+    && proposal.soulPrompt
     && currentBotSoulPrompt
     && currentBotSoulPrompt.trim() === proposal.soulPrompt.trim(),
   );
   const applied = !isRejected && (
     appliedLocally
-    || matchesLiveSoul
+    || matchesLegacyLiveSoulOnly
     || isProposalMarkedApplied(proposalFingerprint)
   );
   const rejectedDisplayMessage = proposal.rejectedError === '__REJECTED__'
     ? t('proposal.rejectedDefaultError')
     : proposal.rejectedError;
-  const hasSuggestedWorkbench = proposal.suggestedGoals.length > 0 || Boolean(proposal.suggestedWakeupNote);
   // Only MCP-validated `status: 'proposed'` drafts may be applied; failed or in-flight calls stay locked.
   const canApply = proposal.isApprovedProposal
     && Boolean(proposal.botId && proposal.soulPrompt)

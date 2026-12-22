@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NavigateFunction } from 'react-router-dom';
 
 import { api } from '@/shared/api';
+import { BOTS_CHANGED_EVENT } from '@/shared/constants';
 import { setProjectsForSpokenNames } from '@/shared/spokenSessionNames';
 import { getPageTitle, setPageTitle } from '@/shared/utils';
 import type { ServerEvent,
@@ -752,6 +753,14 @@ export function useProjectsState({
       // Orchestration task updates are fetched by useExecutionTasks directly.
       if (event.kind === 'execution_tasks_changed') {
         window.dispatchEvent(new CustomEvent('executionTasksChanged', { detail: event }));
+        return;
+      }
+
+      // Bot workbench/memory updates (background consolidation or direct Markdown edits).
+      if (event.kind === 'bots_changed') {
+        window.dispatchEvent(new CustomEvent(BOTS_CHANGED_EVENT, {
+          detail: { botId: event.botId, reason: event.reason },
+        }));
         return;
       }
 

@@ -19,6 +19,7 @@ import {
 } from './bot-ledger.store.js';
 import type { LedgerAppendFileHandle } from './bot-ledger.store.js';
 import { assertSafeBotId, setBeforeInMemorySandboxCleanupHook } from './bot-storage-paths.js';
+import { botWorkspaceStore } from './bot-workspace.store.js';
 import type {
   BotExternalMemoryProvider,
   BotWorkspaceMarkdownIndex,
@@ -176,6 +177,11 @@ export type BotMemoryManager = {
     appliedOffset: number;
     workspaceChunkCount?: number;
   }>;
+  /**
+   * Idempotently exports active `semantic` records from `ledger.jsonl` into `<workspace>/MEMORY.md`
+   * with `<!-- mem:<recordId> -->` anchors so workspace backups contain all long-term memories.
+   */
+  exportSemanticMemoriesToWorkspace(botId: string): Promise<number>;
   registerExternalProvider(provider: BotExternalMemoryProvider): void;
   unregisterExternalProvider(providerId: string): boolean;
   purgeBotMemory(botId: string): Promise<void>;
@@ -224,16 +230,36 @@ function retainPayloadMatchesExisting(
   );
 }
 
-function resolveProjectPathSafely(
-  resolver: (botId: string) => string | null,
+function resolveWorkspaceTargetSafely(
+  metaResolver: (botId: string) => { projectPath: string; name: string } | null,
   botId: string,
-): string | null {
+): { projectPath: string; name: string } | null {
   try {
-    const resolved = resolver(botId)?.trim();
-    return resolved || null;
-  } catch {
+    const resolved = metaResolver(botId);
+    const projectPath = resolved?.projectPath?.trim() || '';
+    if (!projectPath) {
+      return null;
+    }
+    return {
+      projectPath,
+      name: resolved?.name?.trim() || 'Bot',
+    };
+  } catch (error) {
+    console.warn('[BotMemoryManager] Failed to resolve Bot workspace target:', {
+      botId,
+      error: error instanceof Error ? error.message : String(error),
+    });
     return null;
   }
+}
+
+function normalizeHitFingerprint(content: string): string {
+  return content
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/^[-*]\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
 }
 
 function mergeRecallHits(
@@ -243,7 +269,7 @@ function mergeRecallHits(
   const byFingerprint = new Map<string, BotMemoryRecallHit>();
   for (const hits of groups) {
     for (const hit of hits) {
-      const normalized = hit.content.replace(/\s+/g, ' ').trim().toLowerCase();
+      const normalized = normalizeHitFingerprint(hit.content);
       if (!normalized) {
         continue;
       }
@@ -272,6 +298,7 @@ export function createBotMemoryManager(options: {
   adapter?: BotMemoryAdapter;
   workspaceIndex?: BotWorkspaceMarkdownIndex | null;
   resolveProjectPath?: (botId: string) => string | null;
+  resolveBotMeta?: (botId: string) => { projectPath: string; name: string } | null;
   externalProviders?: BotExternalMemoryProvider[];
   openAppendFile?: (filePath: string) => Promise<LedgerAppendFileHandle>;
 } = {}): BotMemoryManager {
@@ -279,8 +306,21 @@ export function createBotMemoryManager(options: {
   const workspaceIndex = options.workspaceIndex === undefined
     ? createWorkspaceMarkdownIndex({ embeddingProvider: createEnvEmbeddingProvider() })
     : options.workspaceIndex;
-  const projectPathResolver = options.resolveProjectPath
-    ?? ((botId: string) => botsDb.getById(botId)?.project_path ?? null);
+  const botMetaResolver = options.resolveBotMeta
+    ?? ((botId: string) => {
+      if (options.resolveProjectPath) {
+        const customPath = options.resolveProjectPath(botId)?.trim() || '';
+        if (!customPath) {
+          return null;
+        }
+        return { projectPath: customPath, name: 'Bot' };
+      }
+      const row = botsDb.getById(botId);
+      if (!row?.project_path) {
+        return null;
+      }
+      return { projectPath: row.project_path, name: row.name };
+    });
   const externalProviders = new Map<string, BotExternalMemoryProvider>();
   for (const provider of options.externalProviders ?? []) {
     externalProviders.set(provider.id, provider);
@@ -292,6 +332,7 @@ export function createBotMemoryManager(options: {
     }
   }
   const queues = new Map<string, Promise<void>>();
+  const exportedLegacyBots = new Set<string>();
 
   const enqueueForBot = <T>(botId: string, task: () => Promise<T>): Promise<T> => {
     const safeId = assertSafeBotId(botId);
@@ -323,9 +364,36 @@ export function createBotMemoryManager(options: {
       batch.nextByteOffset,
     );
     let workspaceChunkCount: number | undefined;
-    const projectPath = resolveProjectPathSafely(projectPathResolver, botId);
-    if (workspaceIndex && projectPath) {
-      const rebuiltWorkspace = await workspaceIndex.rebuildWorkspace(projectPath);
+    const workspaceTarget = resolveWorkspaceTargetSafely(botMetaResolver, botId);
+    if (workspaceTarget) {
+      try {
+        const listed = await adapter.listRecords(botId, {
+          tiers: ['semantic'],
+          includeInvalidated: false,
+          limit: 500,
+        });
+        if (listed.records.length > 0) {
+          botWorkspaceStore.appendMemoryFacts(
+            workspaceTarget.projectPath,
+            workspaceTarget.name,
+            listed.records.map((rec) => ({
+              content: rec.content,
+              category: rec.category,
+              recordId: rec.recordId,
+              supersedesRecordId: rec.supersedesRecordId,
+            })),
+          );
+        }
+        exportedLegacyBots.add(botId);
+      } catch (error) {
+        console.warn('[BotMemoryManager] Failed to sync MEMORY.md during rebuild:', {
+          botId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    if (workspaceIndex && workspaceTarget) {
+      const rebuiltWorkspace = await workspaceIndex.rebuildWorkspace(workspaceTarget.projectPath);
       workspaceChunkCount = rebuiltWorkspace.totalChunks;
     }
     return {
@@ -396,6 +464,48 @@ export function createBotMemoryManager(options: {
       appliedOffset: batch.nextByteOffset,
       rebuilt: false,
     };
+  };
+
+  const exportSemanticMemoriesUnlocked = async (botId: string, force = false): Promise<number> => {
+    if (!force && exportedLegacyBots.has(botId)) {
+      return 0;
+    }
+    const workspaceTarget = resolveWorkspaceTargetSafely(botMetaResolver, botId);
+    if (!workspaceTarget) {
+      return 0;
+    }
+    exportedLegacyBots.add(botId);
+    try {
+      const activeSemantic = await adapter.listRecords(botId, {
+        tiers: ['semantic'],
+        includeInvalidated: false,
+        limit: 500,
+      });
+      if (activeSemantic.records.length === 0) {
+        return 0;
+      }
+      const written = botWorkspaceStore.appendMemoryFacts(
+        workspaceTarget.projectPath,
+        workspaceTarget.name,
+        activeSemantic.records.map((rec) => ({
+          content: rec.content,
+          category: rec.category,
+          recordId: rec.recordId,
+          supersedesRecordId: rec.supersedesRecordId,
+        })),
+      );
+      if (written > 0 && workspaceIndex) {
+        await workspaceIndex.syncWorkspace(workspaceTarget.projectPath);
+      }
+      return written;
+    } catch (error) {
+      console.warn('[BotMemoryManager] Legacy semantic ledger export to MEMORY.md failed:', {
+        botId,
+        projectPath: workspaceTarget.projectPath,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return 0;
+    }
   };
 
   return {
@@ -503,8 +613,42 @@ export function createBotMemoryManager(options: {
             },
           );
         }
+
+        const workspaceTarget = resolveWorkspaceTargetSafely(botMetaResolver, botId);
+        if (workspaceTarget && committed.tier === 'semantic') {
+          try {
+            await exportSemanticMemoriesUnlocked(botId);
+            if (committed.supersedesRecordId) {
+              const allRecords = await adapter.listRecords(botId, {
+                includeInvalidated: true,
+                limit: 500,
+              });
+              const superseded = allRecords.records.find((r) => r.recordId === committed.supersedesRecordId);
+              botWorkspaceStore.removeMemoryFact(workspaceTarget.projectPath, {
+                recordId: committed.supersedesRecordId,
+                fallbackContent: superseded?.content,
+              });
+            }
+            botWorkspaceStore.appendMemoryFacts(workspaceTarget.projectPath, workspaceTarget.name, [{
+              content: committed.content,
+              category: committed.category,
+              recordId: committed.recordId,
+              supersedesRecordId: committed.supersedesRecordId,
+            }]);
+            if (workspaceIndex) {
+              await workspaceIndex.syncWorkspace(workspaceTarget.projectPath);
+            }
+          } catch (error) {
+            console.warn('[BotMemoryManager] Failed to mirror semantic memory retain to MEMORY.md:', {
+              botId,
+              recordId: committed.recordId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+
         if (externalProviders.size > 0) {
-          const projectPath = resolveProjectPathSafely(projectPathResolver, botId);
+          const projectPath = workspaceTarget?.projectPath ?? null;
           for (const provider of externalProviders.values()) {
             if (!provider.retain) {
               continue;
@@ -559,6 +703,12 @@ export function createBotMemoryManager(options: {
           return { opId: existingOp.opId, targetRecordId: existingTarget, deduplicated: true };
         }
 
+        const preInspect = await adapter.listRecords(botId, {
+          includeInvalidated: true,
+          limit: 500,
+        });
+        const targetInspect = preInspect.records.find((rec) => rec.recordId === targetRecordId);
+
         const record: BotMemoryLedgerRecord = {
           opId,
           recordId: randomUUID(),
@@ -590,6 +740,26 @@ export function createBotMemoryManager(options: {
             },
           );
         }
+
+        const workspaceTarget = resolveWorkspaceTargetSafely(botMetaResolver, botId);
+        if (workspaceTarget) {
+          try {
+            const removedFromMd = botWorkspaceStore.removeMemoryFact(workspaceTarget.projectPath, {
+              recordId: targetRecordId,
+              fallbackContent: targetInspect?.content,
+            });
+            if (removedFromMd && workspaceIndex) {
+              await workspaceIndex.syncWorkspace(workspaceTarget.projectPath);
+            }
+          } catch (error) {
+            console.warn('[BotMemoryManager] Failed to prune invalidated memory from MEMORY.md:', {
+              botId,
+              targetRecordId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+
         return { opId, targetRecordId, deduplicated: false };
       });
     },
@@ -600,6 +770,7 @@ export function createBotMemoryManager(options: {
         const nowMs = input.nowMs ?? Date.now();
         const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 8)));
         await syncFromCursorUnlocked(botId);
+        await exportSemanticMemoriesUnlocked(botId);
         const ledgerHits = await adapter.recall({
           botId,
           query: input.query,
@@ -609,7 +780,8 @@ export function createBotMemoryManager(options: {
           nowMs,
         });
 
-        const projectPath = resolveProjectPathSafely(projectPathResolver, botId);
+        const workspaceTarget = resolveWorkspaceTargetSafely(botMetaResolver, botId);
+        const projectPath = workspaceTarget?.projectPath ?? null;
         const hitGroups: BotMemoryRecallHit[][] = [ledgerHits];
 
         if (workspaceIndex && projectPath) {
@@ -669,6 +841,7 @@ export function createBotMemoryManager(options: {
       return enqueueForBot(botId, async () => {
         const safeId = assertSafeBotId(botId);
         await syncFromCursorUnlocked(safeId);
+        await exportSemanticMemoriesUnlocked(safeId);
         return adapter.listRecords(safeId, listOptions);
       });
     },
@@ -679,6 +852,14 @@ export function createBotMemoryManager(options: {
 
     rebuildFromLedger(botId: string) {
       return enqueueForBot(botId, () => rebuildFromLedgerUnlocked(assertSafeBotId(botId)));
+    },
+
+    exportSemanticMemoriesToWorkspace(botId: string) {
+      return enqueueForBot(botId, async () => {
+        const safeId = assertSafeBotId(botId);
+        await syncFromCursorUnlocked(safeId);
+        return exportSemanticMemoriesUnlocked(safeId, true);
+      });
     },
 
     registerExternalProvider(provider: BotExternalMemoryProvider): void {
@@ -693,8 +874,11 @@ export function createBotMemoryManager(options: {
       externalProviders.delete(providerId);
       try {
         existing.close?.();
-      } catch {
-        // Ignore close errors when unregistering external providers.
+      } catch (error) {
+        console.warn('[BotMemoryManager] Error closing external memory provider:', {
+          providerId,
+          error: error instanceof Error ? error.message : String(error),
+        });
       }
       return true;
     },
@@ -702,7 +886,8 @@ export function createBotMemoryManager(options: {
     purgeBotMemory(botId: string) {
       return enqueueForBot(botId, async () => {
         const safeId = assertSafeBotId(botId);
-        const projectPath = resolveProjectPathSafely(projectPathResolver, safeId);
+        exportedLegacyBots.delete(safeId);
+        const projectPath = resolveWorkspaceTargetSafely(botMetaResolver, safeId)?.projectPath ?? null;
         if (workspaceIndex && projectPath) {
           workspaceIndex.close(projectPath);
         }
@@ -713,7 +898,8 @@ export function createBotMemoryManager(options: {
 
     close(botId?: string): void {
       if (botId) {
-        const projectPath = resolveProjectPathSafely(projectPathResolver, botId);
+        exportedLegacyBots.delete(botId);
+        const projectPath = resolveWorkspaceTargetSafely(botMetaResolver, botId)?.projectPath ?? null;
         if (workspaceIndex && projectPath) {
           workspaceIndex.close(projectPath);
         }
@@ -721,6 +907,7 @@ export function createBotMemoryManager(options: {
           provider.close?.(botId);
         }
       } else {
+        exportedLegacyBots.clear();
         workspaceIndex?.close();
         for (const provider of externalProviders.values()) {
           provider.close?.();
