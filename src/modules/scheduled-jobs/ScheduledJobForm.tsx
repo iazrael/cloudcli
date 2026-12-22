@@ -1,12 +1,16 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Loader2 } from 'lucide-react';
+import { ChevronDown, Loader2 } from 'lucide-react';
 
 import type { LLMProvider, ScheduledJob } from '@/shared/types';
 import { PROVIDER_FALLBACK_ORDER } from '@/shared/providerCatalogFallback';
 import { useProviderCapabilitiesMap } from '@/shared/hooks/useProviderCapabilities';
-import { readLocalDateTimeInputValue, toLocalDateTimeInputValue } from '@/shared/utils';
-import { SCHEDULED_JOB_ROTATE_AFTER_DAYS_OPTIONS } from '@/shared/constants';
+import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog';
+import { getProviderDisplayName } from '@/shared/providerDisplay';
+import { LLMProviderLogo, UnifiedModelPicker } from '@/shared/ui';
+import { partitionEffortOptions } from '@/shared/ui/composerModelPickerUtils';
+import { findCatalogModelOption, readLocalDateTimeInputValue, toLocalDateTimeInputValue } from '@/shared/utils';
+import { DEFAULT_EFFORT_VALUE, SCHEDULED_JOB_ROTATE_AFTER_DAYS_OPTIONS } from '@/shared/constants';
 import {
   buildCronExpression,
   presetForPattern,
@@ -25,7 +29,7 @@ type ScheduledJobFormProps = {
     name: string;
     prompt: string;
     provider: LLMProvider;
-    permissionMode: string;
+    options: ScheduledJob['options'];
     /** Set for a recurring job; `runAt` is set instead for a one-off. */
     cronExpression?: string;
     runAt?: string;
@@ -68,6 +72,19 @@ export function ScheduledJobForm({
   const [provider, setProvider] = useState<LLMProvider>(
     editingJob?.provider ?? (providers[0] ?? 'claude'),
   );
+  const isReuseJob = editingJob?.sessionMode === 'reuse';
+  const allowedProviders = editingJob ? [editingJob.provider] : providers;
+  const { catalog, loading } = useProviderModelCatalog(allowedProviders, !isReuseJob);
+  // Keep automatic selection distinct from a pinned catalog default.
+  const [model, setModel] = useState(typeof editingJob?.options.model === 'string' ? editingJob.options.model : '');
+  // Preserve the saved depth until the user changes it or picks an incompatible model.
+  const [effort, setEffort] = useState(typeof editingJob?.options.effort === 'string' ? editingJob.options.effort : '');
+  // The picker opens above the inline job editor.
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const selected = model ? findCatalogModelOption(catalog[provider]?.OPTIONS ?? [], model) : null;
+  const { depthOptions, modeOptions } = partitionEffortOptions(selected?.effort?.values ?? [], effort);
+  const choices = [...depthOptions, ...modeOptions];
+  const { t: tChat } = useTranslation('chat');
   const [permissionMode, setPermissionMode] = useState(() => {
     const stored = editingJob?.options.permissionMode;
     return typeof stored === 'string' && stored ? stored : 'bypassPermissions';
@@ -101,7 +118,6 @@ export function ScheduledJobForm({
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const timezone = editingJob?.timezone ?? readLocalTimezone();
-  const isReuseJob = editingJob?.sessionMode === 'reuse';
   const capability = capabilities?.[provider];
   const permissionModes = capability?.permissionModes ?? ['default'];
   const supportsNativeScheduling = capability?.supportsNativeScheduling ?? false;
@@ -120,6 +136,14 @@ export function ScheduledJobForm({
       return;
     }
 
+    const options: ScheduledJob['options'] = { ...editingJob?.options, permissionMode };
+    if (!isReuseJob) {
+      if (model) options.model = model;
+      else delete options.model;
+      if (effort) options.effort = effort;
+      else delete options.effort;
+    }
+
     if (preset === 'once') {
       const runAt = readLocalDateTimeInputValue(onceValue);
       if (!runAt) {
@@ -131,7 +155,7 @@ export function ScheduledJobForm({
         name: trimmedName,
         prompt: trimmedPrompt,
         provider,
-        permissionMode,
+        options,
         runAt: runAt.toISOString(),
         timezone,
         ...rotation,
@@ -150,7 +174,7 @@ export function ScheduledJobForm({
       name: trimmedName,
       prompt: trimmedPrompt,
       provider,
-      permissionMode,
+      options,
       cronExpression,
       timezone,
       ...rotation,
@@ -175,20 +199,65 @@ export function ScheduledJobForm({
           />
         </label>
 
-        <label className="block">
-          <span className="text-xs font-medium text-muted-foreground">{t('form.provider')}</span>
-          <select
-            value={provider}
-            onChange={(event) => setProvider(event.target.value as LLMProvider)}
+        <div className="min-w-0 space-y-1">
+          <span className="text-xs font-medium text-muted-foreground">{t('form.model')}</span>
+          <button
+            type="button"
             disabled={isReuseJob}
-            className="mt-1 w-full rounded-md border border-border/60 bg-background px-2 py-1.5 text-sm text-foreground disabled:opacity-60"
+            onClick={() => setPickerOpen(true)}
+            className="flex w-full items-center gap-2 rounded-lg border border-input bg-background px-3 py-2 text-left text-sm hover:bg-accent/40"
           >
-            {providers.map((candidate) => (
-              <option key={candidate} value={candidate}>{candidate}</option>
-            ))}
-          </select>
-        </label>
+            <LLMProviderLogo provider={provider} className="h-4 w-4 shrink-0" />
+            <span className="font-medium">{getProviderDisplayName(provider)}</span>
+            <span className="truncate">· {isReuseJob ? t('form.boundModel') : selected?.label || model || t('form.autoModel')}</span>
+            {!isReuseJob && <ChevronDown className="ml-auto h-4 w-4 shrink-0 text-muted-foreground" />}
+          </button>
+          {!isReuseJob && model && (
+            <button
+              type="button"
+              className="text-xs text-muted-foreground hover:underline"
+              onClick={() => { setModel(''); setEffort(''); }}
+            >
+              {t('form.resetModel')}
+            </button>
+          )}
+        </div>
       </div>
+
+      {!isReuseJob && choices.length > 0 && (
+        <div className="space-y-1.5">
+          <span className="text-xs font-medium text-muted-foreground">{t('form.effort')}</span>
+          <div className="flex flex-wrap gap-1.5">
+            {choices.map(({ value }) => (
+              <button
+                type="button"
+                key={value}
+                aria-pressed={(effort || DEFAULT_EFFORT_VALUE) === value}
+                onClick={() => setEffort(value === DEFAULT_EFFORT_VALUE ? '' : value)}
+                className="rounded-full border border-border/70 bg-background px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground aria-pressed:border-primary/40 aria-pressed:bg-primary/10 aria-pressed:text-primary"
+              >
+                {tChat([`composer.effortTier.${value}`, `composer.effortMode.${value}`], { defaultValue: value })}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <UnifiedModelPicker
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        provider={provider}
+        model={model}
+        providerModelCatalog={catalog}
+        allowedProviders={allowedProviders}
+        loading={loading}
+        dialogTitle={t('form.model')}
+        onSelect={(nextProvider, nextModel) => {
+          const next = findCatalogModelOption(catalog[nextProvider]?.OPTIONS ?? [], nextModel);
+          setProvider(nextProvider);
+          setModel(nextModel);
+          if (!next?.effort?.values.some(({ value }) => value === effort)) setEffort('');
+        }}
+      />
 
       <label className="block">
         <span className="text-xs font-medium text-muted-foreground">{t('form.prompt')}</span>

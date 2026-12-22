@@ -60,7 +60,7 @@ export default function ScheduledJobsPanel({ projectPath, onNavigateToSession }:
     name: string;
     prompt: string;
     provider: LLMProvider;
-    permissionMode: string;
+    options: ScheduledJob['options'];
     cronExpression?: string;
     runAt?: string;
     timezone: string;
@@ -79,7 +79,7 @@ export default function ScheduledJobsPanel({ projectPath, onNavigateToSession }:
         await updateJob(editingJob.id, {
           name: input.name,
           prompt: input.prompt,
-          options: { ...editingJob.options, permissionMode: input.permissionMode },
+          options: input.options,
           ...schedule,
           timezone: input.timezone,
           ...(input.rotateAfterDays !== undefined ? { rotateAfterDays: input.rotateAfterDays } : {}),
@@ -91,7 +91,7 @@ export default function ScheduledJobsPanel({ projectPath, onNavigateToSession }:
           sessionMode: 'new',
           provider: input.provider,
           projectPath,
-          options: { permissionMode: input.permissionMode },
+          options: input.options,
           ...schedule,
           timezone: input.timezone,
         });

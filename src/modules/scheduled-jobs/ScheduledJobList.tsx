@@ -71,8 +71,15 @@ export function ScheduledJobList({
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-semibold text-foreground">{job.name}</span>
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                    {job.provider}
+                  <span className="max-w-full break-all rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                    {job.provider} · {job.sessionMode === 'reuse'
+                      ? t('form.boundModel')
+                      : typeof job.options.model === 'string' && job.options.model
+                        ? job.options.model
+                        : t('form.autoModel')}
+                    {job.sessionMode === 'new' && typeof job.options.effort === 'string' && job.options.effort && (
+                      <> · {job.options.effort}</>
+                    )}
                   </span>
                   {typeof job.options.permissionMode === 'string' && (
                     <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">

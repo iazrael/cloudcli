@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { fireEvent, render } from '@testing-library/react';
+import { fireEvent, render, waitFor } from '@testing-library/react';
 import React from 'react';
 import { afterEach, test, vi } from 'vitest';
 
@@ -26,6 +26,12 @@ function scheduleSelect(container: HTMLElement): HTMLSelectElement {
 }
 
 function renderForm(editingJob: ScheduledJob | null, onSave: (input: Record<string, unknown>) => void) {
+  vi.spyOn(api.providers, 'models').mockImplementation(async () => okResponse({
+    models: { OPTIONS: [
+      { value: 'reasoner', label: 'Reasoner', effort: { values: [{ value: 'low' }, { value: 'high' }] } },
+      { value: 'plain', label: 'Plain' },
+    ] },
+  }));
   vi.spyOn(api.providers, 'capabilities').mockImplementation(async () => okResponse({ providers: [] }));
   return render(
     <ScheduledJobForm
@@ -64,7 +70,7 @@ test('a one-off is saved as runAt, not as a cron expression', () => {
   assert.equal(saved.cronExpression, undefined);
 });
 
-test('editing a one-off opens on its instant and keeps saving it as runAt', () => {
+test('editing a one-off opens on its instant and keeps saving it as runAt', async () => {
   const runAt = new Date(2027, 2, 5, 9, 30);
   const job: ScheduledJob = {
     id: 'job-once',
@@ -75,7 +81,7 @@ test('editing a one-off opens on its instant and keeps saving it as runAt', () =
     sessionMode: 'new',
     rotateAfterDays: null,
     prompt: 'check once',
-    options: {},
+    options: { model: 'reasoner', effort: 'high', extra: true },
     cronExpression: '30 9 5 3 *',
     timezone: 'Europe/Budapest',
     runAt: runAt.toISOString(),
@@ -88,6 +94,10 @@ test('editing a one-off opens on its instant and keeps saving it as runAt', () =
   const onSave = vi.fn();
   const { container } = renderForm(job, onSave);
 
+  await waitFor(() => assert.match(container.textContent ?? '', /Reasoner/));
+  const choices = container.querySelectorAll('button[aria-pressed]');
+  assert.equal(choices[2]?.getAttribute('aria-pressed'), 'true');
+  fireEvent.click(choices[1]!);
   assert.equal(scheduleSelect(container).value, 'once');
   const onceInput = container.querySelector('input[type="datetime-local"]') as HTMLInputElement;
   assert.equal(onceInput.value, toLocalDateTimeInputValue(runAt));
@@ -97,6 +107,11 @@ test('editing a one-off opens on its instant and keeps saving it as runAt', () =
 
   const saved = onSave.mock.calls[0][0] as { runAt?: string };
   assert.equal(saved.runAt, runAt.toISOString());
+  assert.deepEqual(onSave.mock.calls[0][0].options, { ...job.options, effort: 'low', permissionMode: 'bypassPermissions' });
+
+  fireEvent.click(choices[0]!);
+  fireEvent.click(buttons[buttons.length - 1] as HTMLButtonElement);
+  assert.deepEqual(onSave.mock.calls[1][0].options, { model: 'reasoner', extra: true, permissionMode: 'bypassPermissions' });
 });
 
 test('a reuse job offers session rotation and saves the chosen period', () => {
@@ -151,5 +166,6 @@ test('a new-session job has no rotation and never sends it', () => {
   fireEvent.click(buttons[buttons.length - 1] as HTMLButtonElement);
 
   const saved = onSave.mock.calls[0][0] as Record<string, unknown>;
+  assert.deepEqual(saved.options, { permissionMode: 'bypassPermissions' });
   assert.equal('rotateAfterDays' in saved, false);
 });
