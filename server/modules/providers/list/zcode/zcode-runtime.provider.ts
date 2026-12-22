@@ -69,6 +69,7 @@ import {
   ZCODE_CANCELLED_NOTICE_KEY,
 } from './zcode-live-event-normalizer.js';
 import { readZCodeBackgroundSettlements } from './zcode-bash-settle-reader.js';
+import { createZcodeBashWatchdog, type ZcodeBashWatchdogCause } from './zcode-background-bash-watchdog.js';
 import { buildZCodeSendModelParams } from './zcode-models.provider.js';
 import { EngineSilenceTimeoutError, ZCodeRunLifecycle, resolveSilenceTimeoutMs } from './zcode-run-lifecycle.js';
 import type { RunHandle, RunSettle } from './zcode-run-lifecycle.js';
@@ -308,6 +309,13 @@ function bashSettleReconcileIntervalMs(): number {
 const bashSettleWatches = new Map<string, { timer: NodeJS.Timeout; engineSessionId: string }>();
 
 /**
+ * Read timeout for one watchdog output probe. A hung probe only delays the
+ * stall verdict to a later tick, so it fails fast instead of stalling the
+ * reconciler tick's fire-and-forget evaluation.
+ */
+const ZCODE_BASH_WATCHDOG_PROBE_TIMEOUT_MS = 5_000;
+
+/**
  * The acknowledgement a backgrounded Bash call completes with. Three wordings
  * exist engine-side (a `run_in_background` launch, an assistant-mode blocking
  * budget moved the call, the user backgrounded it manually) and all share the
@@ -460,7 +468,7 @@ const ZCODE_COMMAND_CLIENT_ID = 'cloudcli';
  * error the caller reports instead of a silent no-op.
  */
 async function sendZCodeCommand(
-  command: { commandId: string; sessionId: string; type: 'sendText' | 'stop'; payload: AnyRecord },
+  command: { commandId: string; sessionId: string; type: 'sendText' | 'stop' | 'cancelBackgroundWork'; payload: AnyRecord },
   acceptedStatuses: readonly string[],
   timeoutMs?: number,
 ): Promise<AnyRecord> {
@@ -513,6 +521,72 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
   readonly supportsTaskExecution = true;
   /** Phase 1.0 probe confirmed ZCode supports session-isolated HTTP MCP headers on session/create & resume. */
   readonly supportsCoordinator = true;
+  /**
+   * Cancels leaked background Bash tasks: one running past its max-runtime
+   * budget, or one whose engine output has gone quiet for the stall budget.
+   * The bash settle reconciler's tick is the heartbeat; cancellation rides
+   * the engine's native `cancelBackgroundWork` command, which kills the
+   * task's process group, and the settled card is retired locally because
+   * the engine injects no settlement message for a watchdog cancel.
+   */
+  private readonly bashWatchdog = createZcodeBashWatchdog({
+    probe: async (engineSessionId, taskId) => {
+      try {
+        const result = await protocolClient.sendRequest<AnyRecord>(
+          'v4/conversation/backgroundBashOutput',
+          { sessionId: engineSessionId, workId: taskId },
+          ZCODE_BASH_WATCHDOG_PROBE_TIMEOUT_MS,
+        );
+        // An empty string is a valid silent signature — the exact leak shape
+        // this watchdog exists for — so only a missing/non-string field may
+        // collapse to "probe failed".
+        const output = result?.output;
+        return typeof output === 'string' ? output : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    cancel: async ({ appSessionKey, engineSessionId, taskId, cause, writer }) => {
+      // Between the tick's decision and this call the task may have settled
+      // normally; cancelling or writing a fake notice for it would be wrong.
+      if (!this.bashCardOutstanding(appSessionKey, taskId)) {
+        return { ok: true };
+      }
+      try {
+        await sendZCodeCommand(
+          {
+            commandId: randomUUID(),
+            sessionId: engineSessionId,
+            type: 'cancelBackgroundWork',
+            payload: { workId: taskId },
+          },
+          ['accepted'],
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        // Rejections for tasks the engine no longer runs mean the leak is
+        // over; anything else is a real failure the retry may still fix.
+        const stale = message.includes('background_task_not_running')
+          || message.includes('background_task_not_found');
+        if (!stale) {
+          console.warn(`[ZCode] background Bash watchdog cancel failed for ${taskId} (${cause}): ${message}`);
+          return { ok: false, error: message };
+        }
+      }
+      if (!this.bashCardOutstanding(appSessionKey, taskId)) {
+        return { ok: true };
+      }
+      this.retireWatchdogCancelledTask(appSessionKey, engineSessionId, taskId, cause, writer);
+      return { ok: true };
+    },
+    onGiveUp: (appSessionKey, taskId, cause) => {
+      console.warn(
+        `[ZCode] background Bash ${taskId} survived both watchdog cancels (${cause}); giving up on session ${appSessionKey}`,
+      );
+    },
+    logger: { warn: (message) => console.warn(message) },
+  });
+
   constructor() {
     // Installed once per process: the bridge is stateless over the lifecycle
     // registries, so a single installation serves every run. (Per-run
@@ -1093,6 +1167,63 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
       writer.send(frame);
       this.retireZCodeBashTask(appSessionKey, frame, watch.engineSessionId, writer, false);
     }
+    // The watchdog rides this tick, on the set still outstanding *after* the
+    // settlement pass above — a task this tick just settled normally must not
+    // enter the watchdog. Its evaluation is fire-and-forget — a slow output
+    // probe only delays that task's verdict to a later tick, never the
+    // settlement handling above.
+    const stillOutstanding = zcodeBackgroundWork.list()
+      .find((work) => work.sessionId === appSessionKey)
+      ?.tasks.filter((task) => task.taskType === LOCAL_BASH_TASK_TYPE) ?? [];
+    void this.bashWatchdog.evaluate(stillOutstanding, {
+      appSessionKey,
+      engineSessionId: watch.engineSessionId,
+      writer,
+    });
+  }
+
+  /**
+   * Whether the registry still lists one local Bash card for the session.
+   * The watchdog checks before cancelling and again before writing its
+   * synthetic notice: between the tick's decision and the cancel command the
+   * task may have settled normally, and a settled task must get neither a
+   * cancel nor a fake settlement row.
+   */
+  private bashCardOutstanding(appSessionKey: string, taskId: string): boolean {
+    return zcodeBackgroundWork.list().some((work) => work.sessionId === appSessionKey
+      && work.tasks.some((task) => task.taskId === taskId));
+  }
+
+  /**
+   * Settles a watchdog-cancelled strip card locally: the engine kills the
+   * task without injecting the `<task-notification>` message the normal
+   * retirement paths key on, so the card would otherwise never leave the
+   * strip and the timeline would never show the cancellation. The synthetic
+   * notice goes out first (same order as the settle reconciler), with the
+   * settlement vocabulary's `stopped` status so the live row folds.
+   */
+  private retireWatchdogCancelledTask(
+    appSessionKey: string,
+    engineSessionId: string,
+    taskId: string,
+    cause: ZcodeBashWatchdogCause,
+    writer: ProviderRuntimeWriter,
+  ): void {
+    const frame = createNormalizedMessage({
+      // Derived from the engine task id so replays re-announce the same row
+      // instead of minting a new one (same pattern as the cancelled notice).
+      id: `${taskId}_watchdog_cancel_notice`,
+      sessionId: engineSessionId,
+      provider: 'zcode',
+      kind: 'task_notification',
+      taskId,
+      status: 'stopped',
+      summary: cause === 'stall'
+        ? 'Background command cancelled by the watchdog: stalled with no output'
+        : 'Background command cancelled by the watchdog: run-time limit exceeded',
+    });
+    writer.send(frame);
+    this.retireZCodeBashTask(appSessionKey, frame, engineSessionId, writer, false);
   }
 
   /**
