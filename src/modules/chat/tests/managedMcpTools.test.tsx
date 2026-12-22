@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 
 import { i18n, initI18n, switchLanguage } from '@/modules/i18n';
 import type { PendingPermissionRequest } from '@/shared/types';
@@ -229,5 +229,95 @@ describe('managedMcpTools presentation & PermissionRequestsBanner', () => {
     );
 
     expect(screen.queryByTestId('bot-profile-proposal-card')).toBeNull();
+  });
+
+  it('resolves Antigravity call_mcp_tool wrappers for managed and third-party MCP tools', async () => {
+    await switchLanguage('zh-CN');
+    const t = i18n.t.bind(i18n);
+
+    const managed = resolveMcpToolPresentation(
+      'call_mcp_tool',
+      {
+        ServerName: 'cloudcli-scheduled-tasks',
+        ToolName: 'list_scheduled_tasks',
+        Arguments: { enabledOnly: true },
+      },
+      t,
+    );
+    expect(managed.isMcp).toBe(true);
+    expect(managed.isManaged).toBe(true);
+    expect(managed.title).toBe('查看定时任务');
+    expect(managed.rawToolName).toBe('cloudcli-scheduled-tasks/list_scheduled_tasks');
+
+    const managedWithSummary = resolveMcpToolPresentation(
+      'call_mcp_tool',
+      {
+        ServerName: 'cloudcli-bot',
+        ToolName: 'bot_memory_retain',
+        Arguments: { category: 'observation', content: '定时巡检完成' },
+      },
+      t,
+    );
+    expect(managedWithSummary.title).toBe('写入 Bot 记忆');
+    expect(managedWithSummary.inputSummary).toBe('[观察] 定时巡检完成');
+
+    const thirdParty = resolveMcpToolPresentation(
+      'call_mcp_tool',
+      {
+        ServerName: 'github',
+        ToolName: 'create_issue',
+        Arguments: { title: 'Bug report' },
+      },
+      t,
+    );
+    expect(thirdParty.isMcp).toBe(true);
+    expect(thirdParty.isManaged).toBe(false);
+    expect(thirdParty.serverLabel).toBe('github');
+    expect(thirdParty.title).toBe('Create issue');
+  });
+
+  it('renders Antigravity call_mcp_tool as a collapsible card showing arguments and output', async () => {
+    await switchLanguage('zh-CN');
+
+    const { rerender } = render(
+      <ToolRenderer
+        toolName="call_mcp_tool"
+        toolInput={{
+          ServerName: 'cloudcli-scheduled-tasks',
+          ToolName: 'list_scheduled_tasks',
+          Arguments: { enabledOnly: true },
+        }}
+        toolResult={{
+          content: JSON.stringify({ tasks: [{ id: 'task-1', name: '每日巡检' }] }),
+          isError: false,
+        }}
+        mode="input"
+      />,
+    );
+
+    expect(screen.getByText('查看定时任务')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button'));
+    expect(screen.getByText(/"enabledOnly": true/)).toBeTruthy();
+    expect(screen.getByText(/每日巡检/)).toBeTruthy();
+
+    rerender(
+      <ToolRenderer
+        toolName="call_mcp_tool"
+        toolInput={{
+          ServerName: 'github',
+          ToolName: 'create_issue',
+          Arguments: { title: 'Fix MCP viewer' },
+        }}
+        toolResult={{
+          content: 'Issue #42 created',
+          isError: false,
+        }}
+        mode="input"
+      />,
+    );
+
+    expect(screen.getByText('create_issue')).toBeTruthy();
+    expect(screen.getByText('Fix MCP viewer')).toBeTruthy();
+    expect(screen.getByText(/Issue #42 created/)).toBeTruthy();
   });
 });

@@ -13,6 +13,7 @@ import {
 import {
   getManagedMcpToolTitle,
   parseNamespacedMcpToolName,
+  unwrapAntigravityMcpCall,
 } from '@/modules/chat/tools/configs/managedMcpTools';
 import { parseToolPayload } from '@/modules/chat/utils/messageTransforms';
 import type { TodoItem } from '@/shared/types';
@@ -241,7 +242,7 @@ export function extractToolResultText(toolResult: any, toolName?: string): strin
         if (textParts.length > 0) {
           content = textParts.join('\n');
         }
-      } else if (toolName?.startsWith('mcp__')) {
+      } else if (toolName?.startsWith('mcp__') || toolName === 'call_mcp_tool') {
         content = readWrappedMcpText(parsed) ?? content;
       }
     } catch {
@@ -758,20 +759,53 @@ export const TOOL_CONFIGS: Record<string, ToolDisplayConfig> = {
 
   call_mcp_tool: {
     input: {
-      type: 'one-line',
+      type: 'collapsible',
       label: 'MCP',
-      getValue: (input) => `${input.ServerName || ''}/${input.ToolName || ''}`,
-      getSecondary: (input) => input.toolAction || input.toolSummary,
-      action: 'none',
-      colorScheme: {
-        primary: 'text-gray-700 dark:text-gray-300',
-        border: 'border-cyan-400 dark:border-cyan-500',
-        icon: 'text-cyan-500 dark:text-cyan-400'
-      }
+      title: (input) => {
+        const record = input && typeof input === 'object' ? (input as Record<string, unknown>) : null;
+        const explicitSummary = typeof record?.toolAction === 'string' && record.toolAction.trim()
+          ? record.toolAction.trim()
+          : typeof record?.toolSummary === 'string' && record.toolSummary.trim()
+            ? record.toolSummary.trim()
+            : '';
+        if (explicitSummary) {
+          return explicitSummary;
+        }
+        const unwrapped = unwrapAntigravityMcpCall('call_mcp_tool', input);
+        if (unwrapped) {
+          if (unwrapped.args !== undefined) {
+            const argsSummary = summarizeToolInput(unwrapped.args);
+            if (argsSummary !== 'Parameters') {
+              return argsSummary;
+            }
+          }
+          const qualified = [unwrapped.server, unwrapped.tool].filter(Boolean).join('/');
+          if (qualified) {
+            return qualified;
+          }
+        }
+        return summarizeToolInput(input);
+      },
+      defaultOpen: false,
+      contentType: 'text',
+      getContentProps: (input) => {
+        const unwrapped = unwrapAntigravityMcpCall('call_mcp_tool', input);
+        const payload = unwrapped && unwrapped.args !== undefined ? unwrapped.args : (input ?? {});
+        return {
+          content: typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2),
+          format: 'code',
+        };
+      },
     },
     result: {
-      hideOnSuccess: true
-    }
+      type: 'collapsible',
+      title: 'Output',
+      contentType: 'text',
+      getContentProps: (result, context) => ({
+        content: extractToolResultText(result, context?.toolName),
+        format: 'plain',
+      }),
+    },
   },
 
   // ============================================================================

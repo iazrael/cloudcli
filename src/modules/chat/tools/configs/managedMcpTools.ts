@@ -520,6 +520,16 @@ export function parseNamespacedMcpToolName(toolName: string): { server: string; 
   return { server: match[1], tool: match[2] };
 }
 
+function findManagedMcpSpecByParts(server: string, tool: string): ManagedMcpToolSpec | null {
+  if (!tool) {
+    return null;
+  }
+  if (server) {
+    return SPEC_BY_SERVER_AND_TOOL.get(`${server}:${tool}`) ?? null;
+  }
+  return SPEC_BY_TOOL.get(tool) ?? null;
+}
+
 /**
  * Looks up a built-in CloudCLI managed MCP tool specification by full namespaced id
  * (`mcp__cloudcli-bot__bot_memory_retain`) or bare tool name (`bot_memory_retain`).
@@ -527,9 +537,35 @@ export function parseNamespacedMcpToolName(toolName: string): { server: string; 
 function findManagedMcpSpec(toolName: string): ManagedMcpToolSpec | null {
   const parsed = parseNamespacedMcpToolName(toolName);
   if (parsed) {
-    return SPEC_BY_SERVER_AND_TOOL.get(`${parsed.server}:${parsed.tool}`) ?? null;
+    return findManagedMcpSpecByParts(parsed.server, parsed.tool);
   }
   return SPEC_BY_TOOL.get(toolName) ?? null;
+}
+
+/**
+ * Extracts the wrapped server, tool name, and arguments from an Antigravity
+ * `call_mcp_tool` invocation, or returns null for other tools.
+ * Used by `toolConfigs.ts`, `ToolRenderer.tsx`, and `managedMcpTools.ts`.
+ */
+export function unwrapAntigravityMcpCall(
+  toolName: string,
+  input: unknown,
+): { server: string; tool: string; args: unknown } | null {
+  if (toolName !== 'call_mcp_tool') {
+    return null;
+  }
+  const record = parseInputRecord(input);
+  if (!record) {
+    return null;
+  }
+  const server = readString(record, 'ServerName', 'serverName');
+  const tool = readString(record, 'ToolName', 'toolName');
+  if (!server && !tool) {
+    return null;
+  }
+  const rawArgs = record.Arguments ?? record.arguments;
+  const args = rawArgs === undefined ? undefined : (parseInputRecord(rawArgs) ?? rawArgs);
+  return { server, tool, args };
 }
 
 /**
@@ -562,6 +598,41 @@ export function resolveMcpToolPresentation(
   input?: unknown,
   translate: TranslateFn = fallbackTranslate,
 ): ResolvedMcpToolPresentation {
+  const unwrapped = unwrapAntigravityMcpCall(toolName, input);
+  if (unwrapped) {
+    const spec = findManagedMcpSpecByParts(unwrapped.server, unwrapped.tool);
+    const unwrappedArgs = unwrapped.args && typeof unwrapped.args === 'object' && !Array.isArray(unwrapped.args)
+      ? (unwrapped.args as Record<string, unknown>)
+      : null;
+    const rawToolName = [unwrapped.server, unwrapped.tool].filter(Boolean).join('/') || toolName;
+
+    if (spec) {
+      return {
+        isMcp: true,
+        isManaged: true,
+        serverId: spec.server,
+        serverLabel: translate(spec.serverKey, { defaultValue: spec.defaultServerLabel }),
+        title: translate(spec.titleKey, { defaultValue: spec.defaultTitle }),
+        description: translate(spec.descriptionKey, { defaultValue: spec.defaultDescription }),
+        inputSummary: unwrappedArgs && spec.summarizeInput ? spec.summarizeInput(unwrappedArgs, translate) : null,
+        riskLevel: spec.riskLevel,
+        rawToolName,
+      };
+    }
+
+    return {
+      isMcp: true,
+      isManaged: false,
+      serverId: unwrapped.server || null,
+      serverLabel: unwrapped.server || null,
+      title: unwrapped.tool ? humanizeMcpSegment(unwrapped.tool) : 'MCP',
+      description: null,
+      inputSummary: null,
+      riskLevel: null,
+      rawToolName,
+    };
+  }
+
   const parsed = parseNamespacedMcpToolName(toolName);
   const spec = findManagedMcpSpec(toolName);
   const recordInput = input && typeof input === 'object' && !Array.isArray(input)
@@ -633,6 +704,15 @@ export function summarizeManagedMcpToolInput(
   input: unknown,
   translate: TranslateFn = fallbackTranslate,
 ): string | null {
+  const unwrapped = unwrapAntigravityMcpCall(toolName, input);
+  if (unwrapped) {
+    const spec = findManagedMcpSpecByParts(unwrapped.server, unwrapped.tool);
+    if (!spec?.summarizeInput || !unwrapped.args || typeof unwrapped.args !== 'object' || Array.isArray(unwrapped.args)) {
+      return null;
+    }
+    return spec.summarizeInput(unwrapped.args as Record<string, unknown>, translate);
+  }
+
   const spec = findManagedMcpSpec(toolName);
   if (!spec?.summarizeInput || !input || typeof input !== 'object' || Array.isArray(input)) {
     return null;

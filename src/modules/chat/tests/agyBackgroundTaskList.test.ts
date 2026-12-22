@@ -105,6 +105,7 @@ test('shouldHideToolResult admits manage_task Action=list and keeps others suppr
   assert.equal(shouldHideToolResult('manage_task', success), true);
   // Errors are always visible, whatever the action.
   assert.equal(shouldHideToolResult('manage_task', { content: 'boom', isError: true }, { Action: 'status' }), false);
-  // Static hideOnSuccess configs are untouched.
-  assert.equal(shouldHideToolResult('call_mcp_tool', success, {}), true);
+  // Static hideOnSuccess configs are untouched, while call_mcp_tool now surfaces results.
+  assert.equal(shouldHideToolResult('schedule', success, {}), true);
+  assert.equal(shouldHideToolResult('call_mcp_tool', success, {}), false);
 });

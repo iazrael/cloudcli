@@ -6,7 +6,12 @@ import { useBotProposalActions } from '@/modules/chat/context/BotProposalActions
 import { PluginToolRenderer, findToolRendererPlugin, useOptionalPlugins } from '@/modules/plugins';
 
 import type { DiffLine, Project,ToolStatus } from '@/shared/types';
-import { isBotProfileProposalTool, resolveMcpToolPresentation, unwrapBotProfileProposalInput } from '@/modules/chat/tools/configs/managedMcpTools';
+import {
+  isBotProfileProposalTool,
+  resolveMcpToolPresentation,
+  unwrapAntigravityMcpCall,
+  unwrapBotProfileProposalInput,
+} from '@/modules/chat/tools/configs/managedMcpTools';
 import { extractToolResultText, formatToolDisplayName, getMcpExecHint, getToolConfig, shouldHideToolResult } from '@/modules/chat/tools/configs/toolConfigs';
 import { OneLineDisplay } from '@/modules/chat/tools/OneLineDisplay';
 import { BashCommandDisplay } from '@/modules/chat/tools/BashCommandDisplay';
@@ -115,11 +120,18 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
     [toolName, mode, parsedData, t],
   );
 
+  const unwrappedAgyMcp = useMemo(
+    () => (mode === 'input' ? unwrapAntigravityMcpCall(toolName, parsedData) : null),
+    [mode, toolName, parsedData],
+  );
+
   // Namespaced MCP ids are unreadable as-is; managed CloudCLI MCP tools resolve
   // to localized human-readable titles while lookups keep using the real tool id.
   const displayName = mcpPresentation.isManaged
     ? mcpPresentation.title
-    : formatToolDisplayName(toolName, t);
+    : unwrappedAgyMcp
+      ? (unwrappedAgyMcp.tool || unwrappedAgyMcp.server || 'MCP')
+      : formatToolDisplayName(toolName, t);
 
   // The engine states the user's AskUserQuestion picks in the result's
   // acknowledgement prose; the structured answers only land when the transcript
@@ -453,10 +465,11 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
       ? extractToolResultText(toolResult, toolName)
       : undefined;
 
+    const mcpTooltipTarget = mcpPresentation.rawToolName || toolName;
     const mcpIcon = mcpPresentation.isMcp
       ? (
         <span
-          title={mcpPresentation.serverLabel ? `${mcpPresentation.serverLabel} (${toolName})` : toolName}
+          title={mcpPresentation.serverLabel ? `${mcpPresentation.serverLabel} (${mcpTooltipTarget})` : mcpTooltipTarget}
           className="flex h-4 w-4 flex-shrink-0 items-center justify-center rounded bg-muted text-[9px] font-semibold text-muted-foreground"
         >
           M
