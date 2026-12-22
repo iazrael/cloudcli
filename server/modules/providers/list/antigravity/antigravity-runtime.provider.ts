@@ -403,7 +403,7 @@ export function classifyBufferedReplay(
 /**
  * The ACP runtime is the default since its real-machine acceptance; setting
  * `CLOUDCLI_ANTIGRAVITY_ACP=0` falls back to the print path below (kept as
- * the untouched fallback; docs/design/agyACP运行时.md 灰度开关).
+ * the untouched fallback; docs/archive/agyACP运行时_2026-12-22.md 灰度开关).
  */
 const isAcpRuntimeEnabled = (): boolean => process.env.CLOUDCLI_ANTIGRAVITY_ACP !== '0';
 

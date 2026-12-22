@@ -80,7 +80,7 @@ npm run typecheck && npm run lint && npm test
 - [`docs/core/chat.md`](docs/core/chat.md)：聊天链路与时间线状态
 - [`docs/core/frontend.md`](docs/core/frontend.md)：前端架构、性能守则与诊断
 
-其余文档：[`docs/requirements/`](docs/requirements)（需求文档）、[`CONTRIBUTING.md`](CONTRIBUTING.md)（贡献指南）、[`docs/architecture/README.md`](docs/architecture/README.md)（上游英文文档），以及 [`docs/README.upstream.md`](docs/README.upstream.md) / `docs/README.*.md`（上游多语言备份）。
+其余文档：[`docs/archive/`](docs/archive)（已落地过程文档与需求存档）、[`CONTRIBUTING.md`](CONTRIBUTING.md)（贡献指南）、[`docs/architecture/README.md`](docs/architecture/README.md)（上游英文文档），以及 [`docs/README.upstream.md`](docs/README.upstream.md) / `docs/README.*.md`（上游多语言备份）。
 
 **部署**：单机直接运行 `npm run build && npm run server`；PM2 生产环境使用 `~/.cloudcli/runtime` 固定目录，由人工执行 `pnpm run deploy` 完成打包与平滑切换（详见 [`AGENTS.md`](AGENTS.md)）。
 

@@ -4,7 +4,7 @@
  * Maps `agy acp` `session/update` notifications onto the same
  * NormalizedMessage stream the print/stream-json runtime produces, so the
  * frontend renders an ACP turn exactly like a print turn. Frame shapes are
- * probe-verified against agy 1.5.14 (docs/design/agyACP运行时.md).
+ * probe-verified against agy 1.5.14 (docs/archive/agyACP运行时_2026-12-22.md).
  *
  * Parity decisions:
  * - `agent_thought_chunk` is dropped: the print stream exposes no thought
