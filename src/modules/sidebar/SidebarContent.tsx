@@ -4,7 +4,7 @@ import type { TFunction } from 'i18next';
 
 import { SidebarBotsList } from '@/modules/bots';
 import { LLMProviderLogo, ScrollArea } from '@/shared/ui';
-import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationSearchResults, Project, RecentConversationListItem, ReleaseInfo, SearchProgress, SessionWithProvider, SidebarProjectListProps, SidebarSearchMode } from '@/shared/types';
+import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationSearchResults, Project, RecentConversationListItem, ReleaseInfo, SearchProgress, SessionWithProvider, SidebarBotsListState, SidebarProjectListProps, SidebarSearchMode } from '@/shared/types';
 import { formatCompactAge, getAllSessions } from '@/modules/sidebar/utils/sidebarProjectFormatting';
 import SidebarFooter from '@/modules/sidebar/SidebarFooter';
 import SidebarHeader from '@/modules/sidebar/SidebarHeader';
@@ -131,6 +131,7 @@ type SidebarContentProps = {
   isRecentConversationsLoading: boolean;
   isLoadingMoreRecentConversations: boolean;
   recentConversationsError: boolean;
+  botsListState?: SidebarBotsListState;
   searchFilter: string;
   onSearchFilterChange: (value: string) => void;
   onClearSearchFilter: () => void;
@@ -182,6 +183,7 @@ export default function SidebarContent({
   isRecentConversationsLoading,
   isLoadingMoreRecentConversations,
   recentConversationsError,
+  botsListState,
   searchFilter,
   onSearchFilterChange,
   onClearSearchFilter,
@@ -440,6 +442,7 @@ export default function SidebarContent({
             activeSessions={projectListProps.activeSessions}
             onOpenBotSession={onOpenBotSession ?? (() => {})}
             onProjectsRefresh={onRefresh}
+            botsState={botsListState}
             renderSessionItem={({ project, session, isRunning }) => {
               const sessionRename =
                 projectListProps.activeRename?.target === 'session'

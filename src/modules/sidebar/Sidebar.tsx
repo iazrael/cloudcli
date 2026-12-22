@@ -104,6 +104,7 @@ function Sidebar({
     recentConversationsError,
     reloadRecentConversations,
     loadMoreRecentConversations,
+    botsListState,
     toggleProject,
     handleSessionClick,
     toggleStarProject,
@@ -285,6 +286,7 @@ function Sidebar({
             isRecentConversationsLoading={isRecentConversationsLoading}
             isLoadingMoreRecentConversations={isLoadingMoreRecentConversations}
             recentConversationsError={recentConversationsError}
+            botsListState={botsListState}
             searchFilter={searchFilter}
             onSearchFilterChange={setSearchFilter}
             onClearSearchFilter={() => setSearchFilter('')}

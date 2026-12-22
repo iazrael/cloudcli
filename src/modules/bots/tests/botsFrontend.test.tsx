@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { api } from '@/shared/api';
-import { BOT_WORKING_STATE_MAX_BYTES } from '@/shared/constants';
+import { AUTH_ACCOUNT_CHANGED_EVENT, BOT_WORKING_STATE_MAX_BYTES } from '@/shared/constants';
 import { clearProviderModelCatalogCache } from '@/shared/hooks/useProviderModelCatalog';
 import type { BotMemoryInspectRecord, BotSummary, Project } from '@/shared/types';
 import { i18n, initI18n } from '@/modules/i18n';
@@ -13,6 +13,7 @@ import { BotProfileProposalCard } from '@/modules/bots/BotProfileProposalCard';
 import { BotSessionBar } from '@/modules/bots/BotSessionBar';
 import { ProjectDeleteBotsWarning } from '@/modules/bots/ProjectDeleteBotsWarning';
 import { SidebarBotsList } from '@/modules/bots/SidebarBotsList';
+import { clearBotsListCache } from '@/modules/bots/hooks/useBotsList';
 import { measureWorkingStateBytes } from '@/modules/bots/utils/workingStateBytes';
 
 await initI18n();
@@ -99,6 +100,7 @@ beforeEach(async () => {
 afterEach(() => {
   vi.restoreAllMocks();
   clearProviderModelCatalogCache();
+  clearBotsListCache();
   localStorage.removeItem('cloudcli:appliedBotProposals');
 });
 
@@ -1110,6 +1112,144 @@ describe('BotSessionBar & SidebarBotsList & ProjectDeleteBotsWarning', () => {
     expect(screen.getByText('阿菲巡检对话')).toBeTruthy();
     expect(releaseToggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByText('发布检查对话')).toBeNull();
+  });
+
+  test('SidebarBotsList renders cached Bots immediately on remount while revalidating silently and keeps cache on background refresh failure', async () => {
+    const updatedBot: BotSummary = {
+      ...SAMPLE_BOT,
+      botId: 'bot-updated',
+      slug: 'updated-guard',
+      name: '热更新守卫',
+    };
+
+    let resolveSecondFetch!: (response: Response) => void;
+    const secondFetchPromise = new Promise<Response>((resolve) => {
+      resolveSecondFetch = resolve;
+    });
+
+    const listSpy = vi
+      .spyOn(api.bots, 'list')
+      .mockResolvedValueOnce(jsonResponse({ success: true, data: { bots: [SAMPLE_BOT] } }))
+      .mockReturnValueOnce(secondFetchPromise)
+      .mockResolvedValueOnce(jsonResponse({ success: false, error: { message: 'Temporary outage' } }, 503));
+
+    const firstMount = render(
+      <SidebarBotsList
+        projects={[SAMPLE_PROJECT]}
+        selectedProject={SAMPLE_PROJECT}
+        selectedSession={null}
+        searchFilter=""
+        activeSessions={new Set()}
+        onOpenBotSession={vi.fn()}
+        onProjectsRefresh={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText('发布检查')).toBeTruthy());
+    firstMount.unmount();
+
+    // Second mount hits cache on the very first render without showing the loading spinner,
+    // even while the background refresh is still pending.
+    const secondMount = render(
+      <SidebarBotsList
+        projects={[SAMPLE_PROJECT]}
+        selectedProject={SAMPLE_PROJECT}
+        selectedSession={null}
+        searchFilter=""
+        activeSessions={new Set()}
+        onOpenBotSession={vi.fn()}
+        onProjectsRefresh={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('发布检查')).toBeTruthy();
+    expect(screen.queryByText('Loading bots...')).toBeNull();
+
+    // Resolving the background refresh replaces the cached list seamlessly.
+    resolveSecondFetch(jsonResponse({ success: true, data: { bots: [SAMPLE_BOT, updatedBot] } }));
+    await waitFor(() => expect(screen.getByText('热更新守卫')).toBeTruthy());
+    secondMount.unmount();
+
+    // A failed background refresh keeps the previously cached Bots instead of replacing them with an error card.
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    render(
+      <SidebarBotsList
+        projects={[SAMPLE_PROJECT]}
+        selectedProject={SAMPLE_PROJECT}
+        selectedSession={null}
+        searchFilter=""
+        activeSessions={new Set()}
+        onOpenBotSession={vi.fn()}
+        onProjectsRefresh={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('热更新守卫')).toBeTruthy();
+    await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(warnSpy).toHaveBeenCalled());
+    expect(screen.getByText('热更新守卫')).toBeTruthy();
+    expect(screen.queryByText('Failed to load Bots')).toBeNull();
+  });
+
+  test('AUTH_ACCOUNT_CHANGED_EVENT clears cached Bot lists and discards stale in-flight responses', async () => {
+    let resolveStaleFetch!: (response: Response) => void;
+    const staleFetchPromise = new Promise<Response>((resolve) => {
+      resolveStaleFetch = resolve;
+    });
+    let resolveFreshFetch!: (response: Response) => void;
+    const freshFetchPromise = new Promise<Response>((resolve) => {
+      resolveFreshFetch = resolve;
+    });
+
+    vi.spyOn(api.bots, 'list')
+      .mockResolvedValueOnce(jsonResponse({ success: true, data: { bots: [SAMPLE_BOT] } }))
+      .mockReturnValueOnce(staleFetchPromise)
+      .mockReturnValueOnce(freshFetchPromise);
+
+    const firstMount = render(
+      <SidebarBotsList
+        projects={[SAMPLE_PROJECT]}
+        selectedProject={SAMPLE_PROJECT}
+        selectedSession={null}
+        searchFilter=""
+        activeSessions={new Set()}
+        onOpenBotSession={vi.fn()}
+        onProjectsRefresh={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText('发布检查')).toBeTruthy());
+    firstMount.unmount();
+
+    // Mount with cache active so second fetch is in flight, then switch account mid-flight.
+    render(
+      <SidebarBotsList
+        projects={[SAMPLE_PROJECT]}
+        selectedProject={SAMPLE_PROJECT}
+        selectedSession={null}
+        searchFilter=""
+        activeSessions={new Set()}
+        onOpenBotSession={vi.fn()}
+        onProjectsRefresh={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('发布检查')).toBeTruthy();
+
+    window.dispatchEvent(new Event(AUTH_ACCOUNT_CHANGED_EVENT));
+
+    // Cache is cleared immediately and loading state returns until the new account's fetch settles.
+    await waitFor(() => expect(screen.getByText('Loading bots...')).toBeTruthy());
+    expect(screen.queryByText('发布检查')).toBeNull();
+
+    // Late response from the previous account must be ignored.
+    resolveStaleFetch(jsonResponse({ success: true, data: { bots: [SAMPLE_BOT] } }));
+    await Promise.resolve();
+    expect(screen.queryByText('发布检查')).toBeNull();
+
+    const nextAccountBot: BotSummary = {
+      ...SAMPLE_BOT,
+      botId: 'bot-next-account',
+      slug: 'next-account-bot',
+      name: '新账号 Bot',
+    };
+    resolveFreshFetch(jsonResponse({ success: true, data: { bots: [nextAccountBot] } }));
+    await waitFor(() => expect(screen.getByText('新账号 Bot')).toBeTruthy());
   });
 });
 

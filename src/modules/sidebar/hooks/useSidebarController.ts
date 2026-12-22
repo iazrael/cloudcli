@@ -4,8 +4,9 @@ import type { TFunction } from 'i18next';
 import { api, readApiErrorMessage } from '@/shared/api';
 import { BOTS_CHANGED_EVENT } from '@/shared/constants';
 import { subscribeToUserPreferences } from '@/shared/userSettings';
+import { useBotsList } from '@/modules/bots';
 import { usePaletteOps } from '@/modules/command-palette';
-import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationProjectResult, ConversationSearchResults, LLMProvider, Project, ProjectSession, ProjectSortOrder, RecentConversationListItem, SearchProgress, ActiveSidebarRename, PendingSidebarDeletion, SessionTitleSearchResult, SessionWithProvider, SidebarSearchMode, SidebarSessionSelection } from '@/shared/types';
+import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationProjectResult, ConversationSearchResults, LLMProvider, Project, ProjectSession, ProjectSortOrder, RecentConversationListItem, SearchProgress, ActiveSidebarRename, PendingSidebarDeletion, SessionTitleSearchResult, SessionWithProvider, SidebarBotsListState, SidebarSearchMode, SidebarSessionSelection } from '@/shared/types';
 import {
   filterProjects,
   getAllSessions,
@@ -109,7 +110,7 @@ function readSessionDeleteFailure(responseText: string): string | null {
 export function useSidebarController({
   projects,
   selectedProject,
-  selectedSession: _selectedSession,
+  selectedSession,
   activeSessions,
   backgroundSessionIds,
   isLoading,
@@ -212,6 +213,16 @@ export function useSidebarController({
   const [isRecentConversationsLoading, setIsRecentConversationsLoading] = useState(false);
   const [isLoadingMoreRecentConversations, setIsLoadingMoreRecentConversations] = useState(false);
   const [recentConversationsError, setRecentConversationsError] = useState(false);
+  // Persists whether archived Bots are shown across sidebar tab switches.
+  const [botsIncludeArchived, setBotsIncludeArchived] = useState(false);
+  // Persists the active project filter inside the Bots tab across sidebar tab switches.
+  const [botsProjectFilter, setBotsProjectFilter] = useState<string>('all');
+  // Persists which Bot session groups are expanded across sidebar tab switches.
+  const activeBotId = selectedSession?.botId ?? null;
+  const [botsExpandedIds, setBotsExpandedIds] = useState<Set<string>>(() => (
+    activeBotId ? new Set([activeBotId]) : new Set()
+  ));
+  const prevActiveBotIdRef = useRef<string | null>(activeBotId);
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [optimisticStarByProjectId, setOptimisticStarByProjectId] = useState<Map<string, boolean>>(new Map());
   const [loadingMoreProjects, setLoadingMoreProjects] = useState<Set<string>>(new Set());
@@ -222,6 +233,55 @@ export function useSidebarController({
   const starToggleSequenceByProjectRef = useRef<Map<string, number>>(new Map());
   const migrationStartedRef = useRef(false);
   const onRefreshRef = useRef(onRefresh);
+
+  const {
+    bots,
+    loading: isBotsLoading,
+    error: botsError,
+    reload: reloadBots,
+  } = useBotsList({
+    includeArchived: botsIncludeArchived,
+    enabled: searchMode === 'bots',
+  });
+
+  useEffect(() => {
+    if (activeBotId === prevActiveBotIdRef.current) {
+      return;
+    }
+    prevActiveBotIdRef.current = activeBotId;
+    if (!activeBotId) {
+      return;
+    }
+    setBotsExpandedIds((previous) => {
+      if (previous.has(activeBotId)) {
+        return previous;
+      }
+      const next = new Set(previous);
+      next.add(activeBotId);
+      return next;
+    });
+  }, [activeBotId]);
+
+  const botsListState = useMemo<SidebarBotsListState>(() => ({
+    bots,
+    loading: isBotsLoading,
+    error: botsError,
+    reload: reloadBots,
+    includeArchived: botsIncludeArchived,
+    onIncludeArchivedChange: setBotsIncludeArchived,
+    projectFilter: botsProjectFilter,
+    onProjectFilterChange: setBotsProjectFilter,
+    expandedBotIds: botsExpandedIds,
+    onExpandedBotIdsChange: setBotsExpandedIds,
+  }), [
+    bots,
+    botsError,
+    botsExpandedIds,
+    botsIncludeArchived,
+    botsProjectFilter,
+    isBotsLoading,
+    reloadBots,
+  ]);
 
   const isSidebarCollapsed = !isMobile && !sidebarVisible;
   const activeSessionIds = activeSessions;
@@ -1298,12 +1358,14 @@ export function useSidebarController({
         fetchArchivedSessions(),
         searchMode === 'conversations'
           ? fetchRecentConversationsPage(0, false)
-          : Promise.resolve(),
+          : searchMode === 'bots'
+            ? reloadBots()
+            : Promise.resolve(),
       ]);
     } finally {
       setIsRefreshing(false);
     }
-  }, [fetchArchivedSessions, fetchRecentConversationsPage, onRefresh, searchMode]);
+  }, [fetchArchivedSessions, fetchRecentConversationsPage, onRefresh, reloadBots, searchMode]);
 
   const updateSessionSummary = useCallback(
     // `_projectId` and `_provider` are preserved for compatibility with
@@ -1442,6 +1504,7 @@ export function useSidebarController({
     recentConversationsError,
     reloadRecentConversations,
     loadMoreRecentConversations,
+    botsListState,
     toggleProject,
     handleSessionClick,
     forkSession,

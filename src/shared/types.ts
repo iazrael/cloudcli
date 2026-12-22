@@ -1712,6 +1712,20 @@ export type SidebarProjectListProps = SessionRowActions & {
   t: TFunction;
 };
 
+/** Persistent Bots tab list data and view filters held by `useSidebarController` and consumed by `SidebarBotsList` so tab switches preserve state without re-showing the loading spinner. */
+export type SidebarBotsListState = {
+  bots: BotSummary[];
+  loading: boolean;
+  error: string | null;
+  reload: () => Promise<void>;
+  includeArchived: boolean;
+  onIncludeArchivedChange: (next: boolean) => void;
+  projectFilter: string;
+  onProjectFilterChange: (next: string) => void;
+  expandedBotIds: ReadonlySet<string>;
+  onExpandedBotIdsChange: (updater: (prev: Set<string>) => Set<string>) => void;
+};
+
 /**
  * The colour theme the user selected, persisted as the `theme` preference.
  *

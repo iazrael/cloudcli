@@ -31,6 +31,7 @@ import type {
   Project,
   ProjectSession,
   SessionWithProvider,
+  SidebarBotsListState,
 } from '@/shared/types';
 import { BotDeleteConfirmDialog } from '@/modules/bots/BotDeleteConfirmDialog';
 import { BotFormModal } from '@/modules/bots/BotFormModal';
@@ -45,6 +46,12 @@ type SidebarBotsListProps = {
   activeSessions: ReadonlySet<string>;
   onOpenBotSession: (project: Project, session: SessionWithProvider) => void;
   onProjectsRefresh: () => Promise<void> | void;
+  /**
+   * Optional persistent state owned by `useSidebarController` so switching sidebar
+   * tabs keeps the loaded Bot list, filters, and expanded cards alive. When omitted
+   * (e.g. isolated component tests), the list falls back to internal state + `useBotsList`.
+   */
+  botsState?: SidebarBotsListState;
   /**
    * Optional custom renderer for each Bot-bound session row so SidebarContent can
    * reuse SidebarSessionItem (rename, archive, delete, pin, copy ID) without
@@ -87,27 +94,27 @@ export function SidebarBotsList({
   activeSessions,
   onOpenBotSession,
   onProjectsRefresh,
+  botsState,
   renderSessionItem,
 }: SidebarBotsListProps) {
   const { t } = useTranslation('bots');
 
-  // Optional project filter (`'all'` or a specific `project.fullPath`); kept client-side
-  // so the dropdown always knows every project that owns at least one Bot.
-  const [projectFilter, setProjectFilter] = useState<string>('all');
-  // Whether archived Bots should be included in the sidebar list.
-  const [includeArchived, setIncludeArchived] = useState(false);
-  // Set of Bot ids whose nested session list is expanded in the sidebar.
+  // Local fallback project filter when `botsState` is not provided by a persistent parent.
+  const [localProjectFilter, setLocalProjectFilter] = useState<string>('all');
+  // Local fallback archive toggle when `botsState` is not provided by a persistent parent.
+  const [localIncludeArchived, setLocalIncludeArchived] = useState(false);
+  // Local fallback expanded Bot ids when `botsState` is not provided by a persistent parent.
   const activeBotId = selectedSession?.botId ?? null;
   const [prevActiveBotId, setPrevActiveBotId] = useState<string | null>(activeBotId);
-  const [expandedBotIds, setExpandedBotIds] = useState<Set<string>>(() => (
+  const [localExpandedBotIds, setLocalExpandedBotIds] = useState<Set<string>>(() => (
     activeBotId ? new Set([activeBotId]) : new Set()
   ));
-  if (activeBotId !== prevActiveBotId) {
+  if (!botsState && activeBotId !== prevActiveBotId) {
     setPrevActiveBotId(activeBotId);
-    if (activeBotId && !expandedBotIds.has(activeBotId)) {
-      const next = new Set(expandedBotIds);
+    if (activeBotId && !localExpandedBotIds.has(activeBotId)) {
+      const next = new Set(localExpandedBotIds);
       next.add(activeBotId);
-      setExpandedBotIds(next);
+      setLocalExpandedBotIds(next);
     }
   }
   // Modal state for creating (null bot) or configuring an existing Bot.
@@ -124,10 +131,27 @@ export function SidebarBotsList({
   // Transient action error message displayed above the list.
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const { bots, loading, error, reload } = useBotsList({
-    includeArchived,
-    enabled: true,
+  const localBotsList = useBotsList({
+    includeArchived: localIncludeArchived,
+    enabled: !botsState,
   });
+
+  const bots = botsState ? botsState.bots : localBotsList.bots;
+  const loading = botsState ? botsState.loading : localBotsList.loading;
+  const error = botsState ? botsState.error : localBotsList.error;
+  const reload = botsState ? botsState.reload : localBotsList.reload;
+  const includeArchived = botsState ? botsState.includeArchived : localIncludeArchived;
+  const setIncludeArchived = botsState
+    ? botsState.onIncludeArchivedChange
+    : setLocalIncludeArchived;
+  const projectFilter = botsState ? botsState.projectFilter : localProjectFilter;
+  const setProjectFilter = botsState
+    ? botsState.onProjectFilterChange
+    : setLocalProjectFilter;
+  const expandedBotIds = botsState ? botsState.expandedBotIds : localExpandedBotIds;
+  const setExpandedBotIds = botsState
+    ? botsState.onExpandedBotIdsChange
+    : setLocalExpandedBotIds;
 
   const projectByPath = useMemo(() => {
     const map = new Map<string, Project>();
@@ -240,7 +264,7 @@ export function SidebarBotsList({
       next.add(botId);
       return next;
     });
-  }, []);
+  }, [setExpandedBotIds]);
 
   const toggleBotExpanded = useCallback((botId: string) => {
     setExpandedBotIds((prev) => {
@@ -252,7 +276,7 @@ export function SidebarBotsList({
       }
       return next;
     });
-  }, []);
+  }, [setExpandedBotIds]);
 
   const handleOpenSession = useCallback(async (bot: BotSummary, reuseLatest: boolean) => {
     setActionError(null);
@@ -386,7 +410,7 @@ export function SidebarBotsList({
             aria-pressed={includeArchived}
             aria-label={t('sidebar.showArchived')}
             title={t('sidebar.showArchived')}
-            onClick={() => setIncludeArchived((current) => !current)}
+            onClick={() => setIncludeArchived(!includeArchived)}
             className={cn(
               'inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors',
               includeArchived
