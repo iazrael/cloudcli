@@ -1151,4 +1151,32 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
     }));
     await waitFor(() => expect(screen.getByText('Applied')).toBeTruthy());
   });
+
+  test('BotMemoryPanel renders localized workspace sync failure notice instead of raw backend error text', async () => {
+    const syncBrokenBot: BotSummary = {
+      ...SAMPLE_BOT,
+      workspaceSyncError: 'ENOTDIR: not a directory, mkdir /tmp/raw-internal-path/.bot/episodes',
+    };
+    vi.spyOn(api.bots, 'get').mockResolvedValue(
+      jsonResponse({ success: true, data: { bot: syncBrokenBot } }),
+    );
+    vi.spyOn(api.bots, 'listMemory').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: { records: [], total: 0, limit: 20, offset: 0, hasMore: false },
+      }),
+    );
+
+    render(
+      <BotMemoryPanel
+        botId={syncBrokenBot.botId}
+        initialBot={syncBrokenBot}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Workspace Markdown sync failed');
+    expect(alert.textContent).not.toContain('ENOTDIR');
+  });
 });

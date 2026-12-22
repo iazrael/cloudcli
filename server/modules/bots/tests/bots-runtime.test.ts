@@ -6,16 +6,6 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
-    BOT_MCP_SERVER_NAME,
-    botsService,
-    createBotAuthService,
-    createBotMemoryManager,
-    createBotRunRegistry,
-    createBotsRuntime,
-    setBotDeactivationHook,
-} from '@/modules/bots/index.js';
-import type { BotsRuntime } from '@/modules/bots/index.js';
-import {
     closeConnection,
     getConnection,
     initializeDatabase,
@@ -49,6 +39,14 @@ import {
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
 import { prepareTranscriptMessages } from '@/shared/message-unification.js';
 import type { AnyRecord, LLMProvider, NormalizedMessage, SessionDynamicMcpServer } from '@/shared/types.js';
+
+import { createBotAuthService } from '../bot-auth.service.js';
+import { createBotMemoryManager } from '../bot-memory-manager.service.js';
+import { createBotRunRegistry } from '../bot-run-registry.service.js';
+import { BOT_MCP_SERVER_NAME } from '../bots-mcp-forward.js';
+import { createBotsRuntime } from '../bots-runtime.service.js';
+import type { BotsRuntime } from '../bots-runtime.service.js';
+import { botsService, setBotDeactivationHook } from '../bots.service.js';
 
 type RecordedRun = {
     provider: LLMProvider;

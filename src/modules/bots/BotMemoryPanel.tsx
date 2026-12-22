@@ -336,7 +336,10 @@ export function BotMemoryPanel({
             className="mb-3 flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-[11px] text-destructive"
           >
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-            <span className="break-all">{bot.workspaceSyncError}</span>
+            <div className="min-w-0 space-y-0.5">
+              <p className="font-medium">{t('drawer.workspaceSyncFailedTitle')}</p>
+              <p className="text-destructive/85">{t('drawer.workspaceSyncFailedHint')}</p>
+            </div>
           </div>
         )}
 

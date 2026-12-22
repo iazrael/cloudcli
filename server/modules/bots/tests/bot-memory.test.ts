@@ -7,14 +7,13 @@ import test from 'node:test';
 
 import Database from 'better-sqlite3';
 
-import {
-  createBotMemoryManager,
-  createSqliteFtsMemoryAdapter,
-  resolveBotsRootDir,
-} from '@/modules/bots/index.js';
 import { closeConnection } from '@/modules/database/index.js';
 import type { BotMemoryAdapter } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
+
+import { createBotMemoryManager } from '../bot-memory-manager.service.js';
+import { resolveBotsRootDir } from '../bot-storage-paths.js';
+import { createSqliteFtsMemoryAdapter } from '../sqlite-fts-memory.adapter.js';
 
 async function withTempBotsDir(runTest: (botsDir: string) => void | Promise<void>): Promise<void> {
   const botsDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-memory-'));

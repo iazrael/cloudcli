@@ -6,19 +6,6 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
-  botsService,
-  buildDetachedWakeupPrompt,
-  createBotAutoConsolidator,
-  createBotMemoryManager,
-  createBotRunRegistry,
-  createBotsRuntime,
-  formatEpisodeDateKey,
-  getBotAgentsFilePath,
-  getBotEpisodeFilePath,
-  getBotMemoryFilePath,
-  getBotStateFilePath,
-} from '@/modules/bots/index.js';
-import {
   closeConnection,
   initializeDatabase,
   projectsDb,
@@ -27,6 +14,20 @@ import {
   userDb,
 } from '@/modules/database/index.js';
 import type { NormalizedMessage } from '@/shared/types.js';
+
+import { createBotAutoConsolidator } from '../bot-auto-consolidator.service.js';
+import { buildDetachedWakeupPrompt } from '../bot-context.service.js';
+import { createBotMemoryManager } from '../bot-memory-manager.service.js';
+import { createBotRunRegistry } from '../bot-run-registry.service.js';
+import {
+  formatEpisodeDateKey,
+  getBotAgentsFilePath,
+  getBotEpisodeFilePath,
+  getBotMemoryFilePath,
+  getBotStateFilePath,
+} from '../bot-workspace.store.js';
+import { createBotsRuntime } from '../bots-runtime.service.js';
+import { botsService } from '../bots.service.js';
 
 type TestEnv = {
   tempDir: string;
@@ -606,6 +607,59 @@ test('P1-4 & P2-1 & P2-2: preemption during persist skips workbench/cursor, mult
       }
     } finally {
       consolidator1.shutdown();
+      memoryManager.close();
+    }
+  });
+});
+
+test('P1-1: workbench disk write failure aborts consolidation without advancing cursor and recovers cleanly on retry', async () => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
+    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+    const runRegistry = createBotRunRegistry();
+    const fixedNow = new Date(2026, 11, 22, 18, 0, 0);
+
+    const bot = botsService.createBot({
+      projectPath,
+      name: '写盘失败恢复 Bot',
+    });
+
+    const statePath = getBotStateFilePath(projectPath);
+    // Replace `.bot/STATE.md` with a directory so writing STATE.md throws EISDIR (BOT_WORKSPACE_WRITE_FAILED).
+    await rm(statePath, { force: true });
+    mkdirSync(statePath, { recursive: true });
+
+    const consolidator = createBotAutoConsolidator({
+      idleDelayMs: 60_000,
+      runRegistry,
+      memoryManager,
+      fetchSessionMessages: async () => [
+        makeMessage('w1', 'user', '推进新功能'),
+        makeMessage('w2', 'assistant', '需要跟进验证'),
+      ],
+      extractor: async () => ({
+        episodeSummary: '写盘失败测试摘要',
+        statePatch: { activeGoals: ['磁盘恢复后应落盘的目标'] },
+      }),
+      now: () => fixedNow,
+    });
+
+    try {
+      const failedRun = await consolidator.triggerImmediate(bot.botId, 'sess-disk-err', 'clear');
+      assert.equal(failedRun.status, 'failed');
+
+      // Restore `.bot/STATE.md` -> retry MUST re-process (cursor was NOT advanced) and update workbench!
+      await rm(statePath, { recursive: true, force: true });
+      const recoveredRun = await consolidator.triggerImmediate(bot.botId, 'sess-disk-err', 'clear');
+      assert.equal(recoveredRun.status, 'consolidated');
+      if (recoveredRun.status === 'consolidated') {
+        assert.equal(recoveredRun.stateUpdated, true);
+      }
+      assert.deepEqual(
+        botsService.getBotById(bot.botId)?.workingState.activeGoals,
+        ['磁盘恢复后应落盘的目标'],
+      );
+    } finally {
+      consolidator.shutdown();
       memoryManager.close();
     }
   });

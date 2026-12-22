@@ -38,6 +38,7 @@ import type {
 } from '@/modules/websocket/index.js';
 import type {
     BotRecord,
+    BotWorkspaceWatcher,
     LLMProvider,
     SessionDynamicMcpServer,
 } from '@/shared/types.js';
@@ -59,11 +60,10 @@ import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
 import type { BotRunLease, BotRunRegistry } from './bot-run-registry.service.js';
 import { botRunRegistry } from './bot-run-registry.service.js';
-import type { BotWorkspaceWatcher } from './bot-workspace-watcher.service.js';
 import { createBotWorkspaceWatcher } from './bot-workspace-watcher.service.js';
 import { buildBotSessionMcpServer } from './bots-mcp-forward.js';
 import { createBotMcpRouter } from './bots-mcp.routes.js';
-import { botsService } from './bots.service.js';
+import { botsService, setBotActivationHook } from './bots.service.js';
 
 const PERMISSION_MODE_RANK: Readonly<Record<string, number>> = {
     default: 0,
@@ -247,6 +247,10 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         isSessionBusy: dependencies.isSessionBusy,
     });
     const workspaceWatcher = dependencies.workspaceWatcher ?? createBotWorkspaceWatcher();
+    const activationHook = (bot: BotRecord): void => {
+        workspaceWatcher.watchBot(bot.botId, bot.projectPath);
+    };
+    setBotActivationHook(activationHook);
     const isWorkerSession = dependencies.isWorkerSession
         ?? ((sessionId: string) => executionsDb.getTaskByWorkerSessionId(sessionId) !== null);
     const createAppSession = dependencies.createAppSession
@@ -617,6 +621,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
     };
 
     const shutdown = (): void => {
+        setBotActivationHook(null);
         workspaceWatcher.close();
         autoConsolidator.shutdown();
         authService.clearAll();

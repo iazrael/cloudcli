@@ -10,18 +10,6 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 import {
-    BOT_MCP_SERVER_NAME,
-    botsService,
-    buildBotSessionMcpServer,
-    createBotAuthService,
-    createBotMcpForward,
-    createBotMcpRouter,
-    createBotMemoryManager,
-    createBotsRuntime,
-    setBotDeactivationHook,
-} from '@/modules/bots/index.js';
-import type { BotAuthService, BotMemoryManager } from '@/modules/bots/index.js';
-import {
     closeConnection,
     initializeDatabase,
     projectsDb,
@@ -29,6 +17,19 @@ import {
 } from '@/modules/database/index.js';
 import { sessionsService, setSessionInvalidationHook } from '@/modules/providers/index.js';
 import type { BotRecord } from '@/shared/types.js';
+
+import { createBotAuthService } from '../bot-auth.service.js';
+import type { BotAuthService } from '../bot-auth.service.js';
+import { createBotMemoryManager } from '../bot-memory-manager.service.js';
+import type { BotMemoryManager } from '../bot-memory-manager.service.js';
+import {
+    BOT_MCP_SERVER_NAME,
+    buildBotSessionMcpServer,
+    createBotMcpForward,
+} from '../bots-mcp-forward.js';
+import { createBotMcpRouter } from '../bots-mcp.routes.js';
+import { createBotsRuntime } from '../bots-runtime.service.js';
+import { botsService, setBotDeactivationHook } from '../bots.service.js';
 
 type McpTestContext = {
     url: URL;

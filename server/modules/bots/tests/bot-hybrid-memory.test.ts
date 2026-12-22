@@ -6,24 +6,27 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
-  botsService,
-  chunkMarkdownDocument,
-  createBotMemoryManager,
-  createWorkspaceMarkdownIndex,
-  getBotEpisodeFilePath,
-  getBotKnowledgeDirPath,
-  getBotMemoryFilePath,
-  getBotWorkspaceIndexDbPath,
-} from '@/modules/bots/index.js';
-import type {
-  BotEmbeddingProvider,
-  BotExternalMemoryProvider,
-} from '@/modules/bots/index.js';
-import {
   closeConnection,
   initializeDatabase,
   projectsDb,
 } from '@/modules/database/index.js';
+
+import { createBotMemoryManager } from '../bot-memory-manager.service.js';
+import {
+  getBotEpisodeFilePath,
+  getBotMemoryFilePath,
+} from '../bot-workspace.store.js';
+import { botsService } from '../bots.service.js';
+import {
+  chunkMarkdownDocument,
+  createWorkspaceMarkdownIndex,
+  getBotKnowledgeDirPath,
+  getBotWorkspaceIndexDbPath,
+} from '../markdown-hybrid-index.service.js';
+import type {
+  BotEmbeddingProvider,
+  BotExternalMemoryProvider,
+} from '../markdown-hybrid-index.service.js';
 
 type HybridTestEnv = {
   tempDir: string;
@@ -439,6 +442,151 @@ test('P1-3 & P2-3: semantic retain mirrors into MEMORY.md, invalidate prunes MEM
       const mdAfterSupersede = await import('node:fs').then((m) => m.readFileSync(memoryFile, 'utf8'));
       assert.doesNotMatch(mdAfterSupersede, /2 空格缩进/);
       assert.match(mdAfterSupersede, /4 空格缩进/);
+    } finally {
+      manager.close();
+    }
+  });
+});
+
+test('P1-2, P2-1, P2-2: memory sync heals on idempotent retry, exports >200 legacy facts via pagination, and rebinds duplicate-text facts on invalidation', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath, botsDir }) => {
+    const fsModule = await import('node:fs');
+    const bot = botsService.createBot({
+      projectPath,
+      name: '全量与重试一致 Bot',
+    });
+    const memoryFile = getBotMemoryFilePath(projectPath);
+
+    // 1. P2-1: Seed 205 distinct semantic records into ledger WITHOUT workspace syncing first,
+    // then run a fresh manager with workspace bound and verify ALL 205 export to MEMORY.md.
+    const seedManager = createBotMemoryManager({
+      baseDir: botsDir,
+      workspaceIndex: null,
+      resolveBotMeta: () => null,
+    });
+    try {
+      for (let i = 1; i <= 205; i += 1) {
+        await seedManager.retain({
+          botId: bot.botId,
+          tier: 'semantic',
+          category: 'decision',
+          content: `存量长期决策条目 #${String(i).padStart(3, '0')}`,
+          importance: 4,
+        });
+      }
+    } finally {
+      seedManager.close();
+    }
+
+    const workspaceIndex = createWorkspaceMarkdownIndex({ embeddingProvider: null });
+    const manager = createBotMemoryManager({
+      baseDir: botsDir,
+      workspaceIndex,
+      resolveBotMeta: (id) => (id === bot.botId ? { projectPath, name: bot.name } : null),
+    });
+
+    try {
+      const exported = await manager.exportSemanticMemoriesToWorkspace(bot.botId);
+      assert.equal(exported, 205);
+      const exportedMd = fsModule.readFileSync(memoryFile, 'utf8');
+      assert.match(exportedMd, /存量长期决策条目 #001/);
+      assert.match(exportedMd, /存量长期决策条目 #205/);
+
+      // 2. P2-2: Two distinct recordIds sharing identical content — invalidating the first MUST
+      // rebind MEMORY.md to the surviving second recordId instead of deleting the text!
+      const dup1 = await manager.retain({
+        botId: bot.botId,
+        tier: 'semantic',
+        category: 'preference',
+        content: '重复正文规则：所有提交前必须跑 typecheck。',
+      });
+      const dup2 = await manager.retain({
+        botId: bot.botId,
+        tier: 'semantic',
+        category: 'preference',
+        content: '重复正文规则：所有提交前必须跑 typecheck。',
+      });
+      assert.notEqual(dup1.record.recordId, dup2.record.recordId);
+
+      await manager.invalidate({
+        botId: bot.botId,
+        targetRecordId: dup1.record.recordId,
+      });
+      const mdAfterFirstDupInvalidate = fsModule.readFileSync(memoryFile, 'utf8');
+      assert.match(mdAfterFirstDupInvalidate, /所有提交前必须跑 typecheck/);
+      assert.match(mdAfterFirstDupInvalidate, new RegExp(`<!-- mem:${dup2.record.recordId} -->`));
+      assert.doesNotMatch(mdAfterFirstDupInvalidate, new RegExp(`<!-- mem:${dup1.record.recordId} -->`));
+
+      // Invalidating the second (last surviving) record removes the line completely.
+      await manager.invalidate({
+        botId: bot.botId,
+        targetRecordId: dup2.record.recordId,
+      });
+      const mdAfterSecondDupInvalidate = fsModule.readFileSync(memoryFile, 'utf8');
+      assert.doesNotMatch(mdAfterSecondDupInvalidate, /所有提交前必须跑 typecheck/);
+
+      // 3. P1-2: Simulate MEMORY.md write failure during retain & invalidate, then verify
+      // retrying the exact same opId heals MEMORY.md and `.bot/index.db` cleanly!
+      const backupMd = fsModule.readFileSync(memoryFile, 'utf8');
+      await rm(memoryFile, { force: true });
+      mkdirSync(memoryFile, { recursive: true });
+
+      const retryOpId = 'op-heal-retain-1';
+      await assert.rejects(
+        () => manager.retain({
+          botId: bot.botId,
+          opId: retryOpId,
+          tier: 'semantic',
+          category: 'decision',
+          content: '故障恢复验证记忆：重启后可幂等修复。',
+        }),
+        (error: unknown) => (error as { code?: string }).code === 'BOT_MEMORY_WORKSPACE_SYNC_FAILED',
+      );
+
+      // Restore MEMORY.md -> idempotent retry with same opId heals MEMORY.md!
+      await rm(memoryFile, { recursive: true, force: true });
+      writeFileSync(memoryFile, backupMd, 'utf8');
+
+      const healedRetain = await manager.retain({
+        botId: bot.botId,
+        opId: retryOpId,
+        tier: 'semantic',
+        category: 'decision',
+        content: '故障恢复验证记忆：重启后可幂等修复。',
+      });
+      assert.equal(healedRetain.deduplicated, true);
+      assert.match(fsModule.readFileSync(memoryFile, 'utf8'), /重启后可幂等修复/);
+
+      // Same healing guarantee for invalidate retry!
+      const mdBeforeInvalidateFail = fsModule.readFileSync(memoryFile, 'utf8');
+      await rm(memoryFile, { force: true });
+      mkdirSync(memoryFile, { recursive: true });
+
+      const invalidateOpId = 'op-heal-invalidate-1';
+      await assert.rejects(
+        () => manager.invalidate({
+          botId: bot.botId,
+          opId: invalidateOpId,
+          targetRecordId: healedRetain.record.recordId,
+        }),
+        (error: unknown) => (error as { code?: string }).code === 'BOT_MEMORY_WORKSPACE_SYNC_FAILED',
+      );
+
+      await rm(memoryFile, { recursive: true, force: true });
+      writeFileSync(memoryFile, mdBeforeInvalidateFail, 'utf8');
+
+      const healedInvalidate = await manager.invalidate({
+        botId: bot.botId,
+        opId: invalidateOpId,
+        targetRecordId: healedRetain.record.recordId,
+      });
+      assert.equal(healedInvalidate.deduplicated, true);
+      assert.doesNotMatch(fsModule.readFileSync(memoryFile, 'utf8'), /重启后可幂等修复/);
+      const recallAfterHeal = await manager.recall({
+        botId: bot.botId,
+        query: '重启后可幂等修复',
+      });
+      assert.equal(recallAfterHeal.length, 0);
     } finally {
       manager.close();
     }

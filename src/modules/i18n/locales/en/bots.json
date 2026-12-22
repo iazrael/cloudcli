@@ -122,6 +122,8 @@
   "drawer": {
     "title": "Workbench & Memory",
     "archivedReadOnlyNotice": "Archived Bot: workbench and memory ledger are read-only. Restore this Bot to make changes.",
+    "workspaceSyncFailedTitle": "Workspace Markdown sync failed",
+    "workspaceSyncFailedHint": "Check workspace folder permissions or conflicts (for example a file named .bot), then refresh.",
     "tabWorkbench": "Short-term Workbench",
     "tabMemory": "Mid & Long-term Memory",
     "byteUsage": "{{used}} / {{max}} Bytes",

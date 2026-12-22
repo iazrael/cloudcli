@@ -2704,6 +2704,18 @@ export type BotConsolidationExtractor = (
   signal: AbortSignal,
 ) => Promise<BotConsolidationPlan | null> | BotConsolidationPlan | null;
 
+/**
+ * Debounced filesystem watcher contract tracking active Bots' workspace Markdown files
+ * (`AGENTS.md`, `MEMORY.md`, `.bot/STATE.md`) and notifying connected clients on edits.
+ * Shared across `bot-workspace-watcher.service.ts` and `bots-runtime.service.ts`.
+ */
+export type BotWorkspaceWatcher = {
+  watchBot(botId: string, projectPath: string): void;
+  unwatchBot(botId: string): void;
+  syncAllActiveBots(): void;
+  close(): void;
+};
+
 // ---------------------------
 
 //----------------- MCP TOOL RESULT NORMALIZATION ------------

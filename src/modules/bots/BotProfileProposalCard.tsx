@@ -163,13 +163,9 @@ function resolveProposalPayload(
 const APPLIED_PROPOSALS_STORAGE_KEY = 'cloudcli:appliedBotProposals';
 const MAX_STORED_APPLIED_PROPOSALS = 64;
 
-function buildProposalFingerprint(proposal: {
-  proposalId: string | null;
-  botId: string | null;
-  soulPrompt: string;
-  suggestedGoals: string[];
-  suggestedWakeupNote: string;
-}): string {
+function buildProposalFingerprint(
+  proposal: Pick<ProposalPayload, 'proposalId' | 'botId' | 'soulPrompt' | 'suggestedGoals' | 'suggestedWakeupNote'>,
+): string {
   const scope = proposal.botId?.trim() || 'unknown';
   if (proposal.proposalId) {
     return `${scope}:id:${proposal.proposalId}`;

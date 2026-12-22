@@ -6,14 +6,6 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
-  botsService,
-  createBotMemoryManager,
-  getBotAgentsFilePath,
-  getBotMemoryFilePath,
-  getBotStateFilePath,
-  setBotDeactivationHook,
-} from '@/modules/bots/index.js';
-import {
   closeConnection,
   getConnection,
   initializeDatabase,
@@ -32,6 +24,14 @@ import {
   stripBotContextEnvelopeText,
   wrapWithBotContextEnvelope,
 } from '@/shared/bot-context-envelope.js';
+
+import { createBotMemoryManager } from '../bot-memory-manager.service.js';
+import {
+  getBotAgentsFilePath,
+  getBotMemoryFilePath,
+  getBotStateFilePath,
+} from '../bot-workspace.store.js';
+import { botsService, setBotDeactivationHook } from '../bots.service.js';
 
 type TestEnv = {
   tempDir: string;

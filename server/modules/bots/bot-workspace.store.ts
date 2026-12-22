@@ -218,6 +218,31 @@ function stripHtmlComments(text: string): string {
   return text.replace(/<!--[\s\S]*?-->/g, '').trim();
 }
 
+/**
+ * Normalizes a semantic memory fact body to its canonical single-line lowercase key
+ * (stripping HTML comments and collapsing whitespace).
+ * Consumed by `bot-workspace.store.ts` and `bot-memory-manager.service.ts`.
+ */
+export function normalizeMemoryFactBody(content: string): string {
+  return stripHtmlComments(content).replace(/\r?\n+/g, ' ').trim().toLowerCase();
+}
+
+function parseMemoryBulletLine(rawLine: string): { isBullet: boolean; body: string; recordId: string | null } {
+  const trimmed = rawLine.trim();
+  if (!/^[-*]\s+/.test(trimmed)) {
+    return { isBullet: false, body: '', recordId: null };
+  }
+  const tagMatch = MEMORY_RECORD_TAG_REGEX.exec(trimmed);
+  const recordId = tagMatch?.[1] ?? null;
+  const withoutTag = trimmed.replace(MEMORY_RECORD_TAG_REGEX, '');
+  const body = stripHtmlComments(withoutTag.replace(/^[-*]\s+/, '')).trim();
+  return { isBullet: true, body, recordId };
+}
+
+function formatMemoryBullet(cleaned: string, recordId?: string): string {
+  return recordId?.trim() ? `- ${cleaned} <!-- mem:${recordId.trim()} -->` : `- ${cleaned}`;
+}
+
 function extractPersonaBlock(raw: string): { found: boolean; value: string } {
   const startIdx = raw.indexOf(PERSONA_START_MARKER);
   if (startIdx === -1) {
@@ -633,18 +658,6 @@ export const botWorkspaceStore = {
         .filter((id): id is string => Boolean(id)),
     );
 
-    const normalizeBulletBody = (rawLine: string): { isBullet: boolean; body: string; recordId: string | null } => {
-      const trimmed = rawLine.trim();
-      if (!/^[-*]\s+/.test(trimmed)) {
-        return { isBullet: false, body: '', recordId: null };
-      }
-      const tagMatch = MEMORY_RECORD_TAG_REGEX.exec(trimmed);
-      const recordId = tagMatch?.[1] ?? null;
-      const withoutTag = trimmed.replace(MEMORY_RECORD_TAG_REGEX, '');
-      const body = stripHtmlComments(withoutTag.replace(/^[-*]\s+/, '')).trim();
-      return { isBullet: true, body, recordId };
-    };
-
     const existingRecordIds = new Set<string>();
     const existingBodiesToLineIdx = new Map<string, number>();
     const docLines = content.split(/\r?\n/);
@@ -652,7 +665,7 @@ export const botWorkspaceStore = {
 
     const keptLines: string[] = [];
     for (const line of docLines) {
-      const parsed = normalizeBulletBody(line);
+      const parsed = parseMemoryBulletLine(line);
       if (parsed.isBullet && parsed.recordId && supersededIds.has(parsed.recordId)) {
         mutatedExistingLines = true;
         continue;
@@ -670,10 +683,6 @@ export const botWorkspaceStore = {
       }
     }
 
-    const formatMemoryBullet = (cleaned: string, recordId?: string): string => (
-      recordId?.trim() ? `- ${cleaned} <!-- mem:${recordId.trim()} -->` : `- ${cleaned}`
-    );
-
     const freshPrefLines: string[] = [];
     const freshDecisionLines: string[] = [];
 
@@ -690,7 +699,7 @@ export const botWorkspaceStore = {
       const existingLineIdx = existingBodiesToLineIdx.get(key);
       if (existingLineIdx !== undefined) {
         if (recordId && existingLineIdx >= 0) {
-          const prevParsed = normalizeBulletBody(keptLines[existingLineIdx] ?? '');
+          const prevParsed = parseMemoryBulletLine(keptLines[existingLineIdx] ?? '');
           if (!prevParsed.recordId) {
             keptLines[existingLineIdx] = formatMemoryBullet(cleaned, recordId);
             existingRecordIds.add(recordId);
@@ -744,11 +753,17 @@ export const botWorkspaceStore = {
   /**
    * Removes an invalidated or superseded semantic memory entry from `<projectPath>/MEMORY.md`
    * by matching `<!-- mem:<recordId> -->` (or falling back to exact normalized `fallbackContent`
-   * for legacy untagged lines). Returns `true` when `MEMORY.md` was modified.
+   * for legacy untagged lines). When `target.replacement` is supplied (another active record
+   * shares the exact same fact text), rebinds the line in-place to the surviving `recordId`
+   * instead of deleting it. Returns `true` when `MEMORY.md` was modified.
    */
   removeMemoryFact(
     projectPath: string,
-    target: { recordId: string; fallbackContent?: string },
+    target: {
+      recordId: string;
+      fallbackContent?: string;
+      replacement?: { recordId: string; content: string };
+    },
   ): boolean {
     if (!isExistingDirectory(projectPath)) {
       return false;
@@ -757,45 +772,42 @@ export const botWorkspaceStore = {
     if (!fs.existsSync(memoryPath)) {
       return false;
     }
-    let raw = '';
-    try {
-      raw = fs.readFileSync(memoryPath, 'utf8');
-    } catch (error) {
-      console.warn('[BotWorkspaceStore] Failed to read MEMORY.md during invalidation sync:', {
-        memoryPath,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return false;
-    }
+    const raw = fs.readFileSync(memoryPath, 'utf8');
 
     const targetId = target.recordId.trim();
     const fallbackNormalized = target.fallbackContent
-      ? stripHtmlComments(target.fallbackContent).replace(/\r?\n+/g, ' ').trim().toLowerCase()
+      ? normalizeMemoryFactBody(target.fallbackContent)
       : '';
+    const replacementCleaned = target.replacement
+      ? stripHtmlComments(target.replacement.content).replace(/\r?\n+/g, ' ').trim()
+      : '';
+    const replacementId = target.replacement?.recordId.trim() || '';
 
-    let removed = false;
+    let mutated = false;
+    let rebound = false;
     const nextLines: string[] = [];
     for (const line of raw.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (/^[-*]\s+/.test(trimmed)) {
-        const tagMatch = MEMORY_RECORD_TAG_REGEX.exec(trimmed);
-        const lineRecordId = tagMatch?.[1] ?? null;
-        if (targetId && lineRecordId === targetId) {
-          removed = true;
-          continue;
-        }
-        if (!lineRecordId && fallbackNormalized) {
-          const body = stripHtmlComments(trimmed.replace(/^[-*]\s+/, '')).trim().toLowerCase();
-          if (body === fallbackNormalized) {
-            removed = true;
-            continue;
+      const parsed = parseMemoryBulletLine(line);
+      if (parsed.isBullet) {
+        const matchesId = Boolean(targetId && parsed.recordId === targetId);
+        const matchesLegacyBody = Boolean(
+          !parsed.recordId
+          && fallbackNormalized
+          && parsed.body.toLowerCase() === fallbackNormalized,
+        );
+        if (matchesId || matchesLegacyBody) {
+          mutated = true;
+          if (!rebound && replacementCleaned && replacementId) {
+            nextLines.push(formatMemoryBullet(replacementCleaned, replacementId));
+            rebound = true;
           }
+          continue;
         }
       }
       nextLines.push(line);
     }
 
-    if (!removed) {
+    if (!mutated) {
       return false;
     }
     const updated = nextLines.join('\n').replace(/\n{3,}/g, '\n\n');
@@ -819,10 +831,9 @@ export const botWorkspaceStore = {
       const raw = fs.readFileSync(memoryPath, 'utf8');
       const items = raw
         .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => /^[-*]\s+/.test(line))
-        .map((line) => stripHtmlComments(line.replace(MEMORY_RECORD_TAG_REGEX, '').replace(/^[-*]\s+/, '')).trim())
-        .filter(Boolean);
+        .map((line) => parseMemoryBulletLine(line))
+        .filter((parsed) => parsed.isBullet && parsed.body.length > 0)
+        .map((parsed) => parsed.body);
       if (items.length === 0) {
         return '';
       }

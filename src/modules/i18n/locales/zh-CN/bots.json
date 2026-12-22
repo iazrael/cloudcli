@@ -122,6 +122,8 @@
   "drawer": {
     "title": "工作台与记忆",
     "archivedReadOnlyNotice": "当前 Bot 已归档：工作台与记忆账本均为只读，恢复后可继续编辑或标失效。",
+    "workspaceSyncFailedTitle": "工作区 Markdown 同步失败",
+    "workspaceSyncFailedHint": "请检查工作目录权限或同名文件冲突（如存在名为 .bot 的普通文件），修复后刷新即可恢复同步。",
     "tabWorkbench": "短期工作台",
     "tabMemory": "中长期记忆",
     "byteUsage": "{{used}} / {{max}} Bytes",

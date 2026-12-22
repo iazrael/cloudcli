@@ -14,6 +14,7 @@ import path from 'node:path';
 
 import { botsDb } from '@/modules/database/index.js';
 import { broadcastBotsChanged } from '@/modules/websocket/index.js';
+import type { BotWorkspaceWatcher } from '@/shared/types.js';
 
 const ROOT_WATCHED_FILES = new Set(['AGENTS.md', 'MEMORY.md']);
 const BOT_DIR_WATCHED_FILES = new Set(['STATE.md']);
@@ -21,20 +22,16 @@ const DEFAULT_DEBOUNCE_MS = 250;
 
 type WatchedBotEntry = {
   projectPath: string;
-  watchers: fs.FSWatcher[];
+  rootWatcher: fs.FSWatcher | null;
+  botDirWatcher: fs.FSWatcher | null;
   debounceTimer: ReturnType<typeof setTimeout> | null;
-};
-
-export type BotWorkspaceWatcher = {
-  watchBot(botId: string, projectPath: string): void;
-  unwatchBot(botId: string): void;
-  syncAllActiveBots(): void;
-  close(): void;
 };
 
 /**
  * Creates a debounced `fs.watch` coordinator for Bot workspace Markdown files.
- * Non-fatal on OS watch-limit or missing-directory errors (logs `console.warn`).
+ * Logs filesystem errors instead of swallowing them and automatically attaches the
+ * `.bot/` watcher when `.bot/` appears after initial registration.
+ * Consumed by `bots-runtime.service.ts` and unit tests.
  */
 export function createBotWorkspaceWatcher(options: {
   debounceMs?: number;
@@ -47,22 +44,29 @@ export function createBotWorkspaceWatcher(options: {
 
   const entries = new Map<string, WatchedBotEntry>();
 
+  const closeSingleWatcher = (watcher: fs.FSWatcher | null, projectPath: string): void => {
+    if (!watcher) {
+      return;
+    }
+    try {
+      watcher.close();
+    } catch (error) {
+      console.warn('[BotWorkspaceWatcher] Error closing fs.FSWatcher:', {
+        projectPath,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
   const closeEntry = (entry: WatchedBotEntry): void => {
     if (entry.debounceTimer) {
       clearTimeout(entry.debounceTimer);
       entry.debounceTimer = null;
     }
-    for (const watcher of entry.watchers) {
-      try {
-        watcher.close();
-      } catch (error) {
-        console.warn('[BotWorkspaceWatcher] Error closing fs.FSWatcher:', {
-          projectPath: entry.projectPath,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-    entry.watchers = [];
+    closeSingleWatcher(entry.rootWatcher, entry.projectPath);
+    closeSingleWatcher(entry.botDirWatcher, entry.projectPath);
+    entry.rootWatcher = null;
+    entry.botDirWatcher = null;
   };
 
   const scheduleNotify = (botId: string, filename: string): void => {
@@ -85,16 +89,27 @@ export function createBotWorkspaceWatcher(options: {
     botId: string,
     dirPath: string,
     watchedNames: ReadonlySet<string>,
-    watchers: fs.FSWatcher[],
-  ): void => {
+    onEventExtra?: (filename: string) => void,
+  ): fs.FSWatcher | null => {
     let isDir = false;
     try {
       isDir = fs.statSync(dirPath).isDirectory();
-    } catch {
-      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      console.warn('[BotWorkspaceWatcher] Could not stat directory to watch:', {
+        botId,
+        dirPath,
+        code: code ?? 'UNKNOWN',
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
     }
     if (!isDir) {
-      return;
+      console.warn('[BotWorkspaceWatcher] Watch target is not a directory:', {
+        botId,
+        dirPath,
+      });
+      return null;
     }
     try {
       const watcher = fs.watch(dirPath, { persistent: false }, (_eventType, rawFilename) => {
@@ -103,6 +118,7 @@ export function createBotWorkspaceWatcher(options: {
           : rawFilename
             ? String(rawFilename)
             : '';
+        onEventExtra?.(filename);
         if (!filename || watchedNames.has(filename)) {
           scheduleNotify(botId, filename || path.basename(dirPath));
         }
@@ -114,14 +130,26 @@ export function createBotWorkspaceWatcher(options: {
           error: error instanceof Error ? error.message : String(error),
         });
       });
-      watchers.push(watcher);
+      return watcher;
     } catch (error) {
       console.warn('[BotWorkspaceWatcher] Could not attach watcher:', {
         botId,
         dirPath,
         error: error instanceof Error ? error.message : String(error),
       });
+      return null;
     }
+  };
+
+  const ensureBotDirWatcher = (botId: string, entry: WatchedBotEntry): void => {
+    if (entry.botDirWatcher) {
+      return;
+    }
+    entry.botDirWatcher = attachDirWatcher(
+      botId,
+      path.join(entry.projectPath, '.bot'),
+      BOT_DIR_WATCHED_FILES,
+    );
   };
 
   const watchBot = (botId: string, projectPath: string): void => {
@@ -130,7 +158,26 @@ export function createBotWorkspaceWatcher(options: {
       return;
     }
     const existing = entries.get(botId);
-    if (existing && existing.projectPath === normalizedPath && existing.watchers.length > 0) {
+    if (existing && existing.projectPath === normalizedPath) {
+      if (existing.rootWatcher && existing.botDirWatcher) {
+        return;
+      }
+      if (!existing.rootWatcher) {
+        existing.rootWatcher = attachDirWatcher(
+          botId,
+          normalizedPath,
+          ROOT_WATCHED_FILES,
+          (filename) => {
+            if (!existing.botDirWatcher && (!filename || filename === '.bot')) {
+              ensureBotDirWatcher(botId, existing);
+            }
+          },
+        );
+      }
+      ensureBotDirWatcher(botId, existing);
+      if (!existing.rootWatcher && !existing.botDirWatcher) {
+        entries.delete(botId);
+      }
       return;
     }
     if (existing) {
@@ -138,15 +185,25 @@ export function createBotWorkspaceWatcher(options: {
       entries.delete(botId);
     }
 
-    const watchers: fs.FSWatcher[] = [];
-    attachDirWatcher(botId, normalizedPath, ROOT_WATCHED_FILES, watchers);
-    attachDirWatcher(botId, path.join(normalizedPath, '.bot'), BOT_DIR_WATCHED_FILES, watchers);
-    if (watchers.length > 0) {
-      entries.set(botId, {
-        projectPath: normalizedPath,
-        watchers,
-        debounceTimer: null,
-      });
+    const entry: WatchedBotEntry = {
+      projectPath: normalizedPath,
+      rootWatcher: null,
+      botDirWatcher: null,
+      debounceTimer: null,
+    };
+    entry.rootWatcher = attachDirWatcher(
+      botId,
+      normalizedPath,
+      ROOT_WATCHED_FILES,
+      (filename) => {
+        if (!entry.botDirWatcher && (!filename || filename === '.bot')) {
+          ensureBotDirWatcher(botId, entry);
+        }
+      },
+    );
+    ensureBotDirWatcher(botId, entry);
+    if (entry.rootWatcher || entry.botDirWatcher) {
+      entries.set(botId, entry);
     }
   };
 

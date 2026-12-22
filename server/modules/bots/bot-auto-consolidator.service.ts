@@ -409,11 +409,16 @@ function applySafeWorkingStatePatch(
       });
       return false;
     }
-    console.warn('[BotAutoConsolidator] Workbench patch skipped:', {
-      botId: bot.botId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return false;
+    if (error instanceof AppError && error.code === 'BOT_WORKING_STATE_TOO_LARGE') {
+      console.warn('[BotAutoConsolidator] Skipped workbench patch exceeding 2048-byte ceiling:', {
+        botId: bot.botId,
+        error: error.message,
+      });
+      return false;
+    }
+    // Disk/DB write failures (e.g. BOT_WORKSPACE_WRITE_FAILED) must abort consolidation so the
+    // session cursor is NOT advanced and the update can be retried once disk recovers.
+    throw error;
   }
 }
 

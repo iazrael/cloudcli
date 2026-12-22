@@ -61,6 +61,7 @@ export type BotDeactivationHook = (
 ) => void | Promise<void>;
 
 let botDeactivationHook: BotDeactivationHook | null = null;
+let botActivationHook: ((bot: BotRecord) => void) | null = null;
 
 /**
  * Registers (or clears with `null`) the runtime deactivation callback invoked
@@ -69,6 +70,16 @@ let botDeactivationHook: BotDeactivationHook | null = null;
  */
 export function setBotDeactivationHook(hook: BotDeactivationHook | null): void {
   botDeactivationHook = hook;
+}
+
+/**
+ * Registers (or clears with `null`) the internal activation callback invoked
+ * immediately after a Bot is created or resumed so workspace file watchers
+ * attach before the Bot's first conversation turn.
+ * Consumed by `bots-runtime.service.ts`.
+ */
+export function setBotActivationHook(hook: ((bot: BotRecord) => void) | null): void {
+  botActivationHook = hook;
 }
 
 /**
@@ -511,6 +522,7 @@ export const botsService = {
       });
       createdBotId = created.bot_id;
       const hydrated = hydrateBotFromWorkspace(created, { throwOnWorkspaceError: true });
+      botActivationHook?.(hydrated);
       broadcastBotsChanged(hydrated.botId, 'created');
       return hydrated;
     } catch (error) {
@@ -1117,7 +1129,10 @@ export const botsService = {
         statusCode: 404,
       });
     }
-    return hydrateBotFromWorkspace(updated);
+    const hydrated = hydrateBotFromWorkspace(updated);
+    botActivationHook?.(hydrated);
+    broadcastBotsChanged(hydrated.botId, 'resumed');
+    return hydrated;
   },
 
   /**

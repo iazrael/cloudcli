@@ -10,12 +10,6 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 
 import {
-  createBotMemoryManager,
-  createBotsRouter,
-  setBotDeactivationHook,
-} from '@/modules/bots/index.js';
-import type { BotMemoryManager } from '@/modules/bots/index.js';
-import {
   closeConnection,
   initializeDatabase,
   projectsDb,
@@ -24,6 +18,11 @@ import {
   userDb,
 } from '@/modules/database/index.js';
 import { AppError } from '@/shared/utils.js';
+
+import { createBotMemoryManager } from '../bot-memory-manager.service.js';
+import type { BotMemoryManager } from '../bot-memory-manager.service.js';
+import { createBotsRouter } from '../bots.routes.js';
+import { setBotDeactivationHook } from '../bots.service.js';
 
 type ApiEnvelope = {
   success?: boolean;

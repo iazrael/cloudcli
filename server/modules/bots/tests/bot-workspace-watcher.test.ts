@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import {
+  closeConnection,
+  initializeDatabase,
+  projectsDb,
+} from '@/modules/database/index.js';
+
+import { createBotMemoryManager } from '../bot-memory-manager.service.js';
+import { createBotWorkspaceWatcher } from '../bot-workspace-watcher.service.js';
+import { getBotAgentsFilePath, getBotStateFilePath } from '../bot-workspace.store.js';
+import { createBotsRuntime } from '../bots-runtime.service.js';
+import { botsService } from '../bots.service.js';
+
+async function waitForCondition(
+  predicate: () => boolean,
+  timeoutMs = 3_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.fail(`Condition not met within ${timeoutMs}ms`);
+}
+
+test('BotWorkspaceWatcher emits debounced change notifications on AGENTS.md and .bot/STATE.md edits and auto-attaches when .bot appears later', async () => {
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-watch-'));
+  const events: Array<{ botId: string; reason: string }> = [];
+  const watcher = createBotWorkspaceWatcher({
+    debounceMs: 30,
+    onChanged: (botId, reason) => {
+      events.push({ botId, reason });
+    },
+  });
+
+  try {
+    // Initially `.bot/` does not exist yet — only root watcher attaches.
+    watcher.watchBot('bot-watch-1', tempDir);
+
+    writeFileSync(getBotAgentsFilePath(tempDir), '# Persona updated\n', 'utf8');
+    await waitForCondition(() => events.some((e) => e.botId === 'bot-watch-1'));
+
+    const countBeforeBotDir = events.length;
+    // Create `.bot/` after initial registration and then edit `.bot/STATE.md`.
+    mkdirSync(path.join(tempDir, '.bot'), { recursive: true });
+    // Give root watcher a moment to observe `.bot` creation and auto-attach `.bot/` watcher.
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    writeFileSync(getBotStateFilePath(tempDir), '# Workbench\n\n## Active Goals\n- [ ] Goal 1\n', 'utf8');
+
+    await waitForCondition(() => events.length > countBeforeBotDir);
+    assert.ok(events.every((e) => e.botId === 'bot-watch-1'));
+  } finally {
+    watcher.close();
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('P2: createBotsRuntime immediately watches newly created Bots before their first chat turn', async () => {
+  const previousDatabasePath = process.env.DATABASE_PATH;
+  const previousBotsDir = process.env.CLOUDCLI_BOTS_DIR;
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-watch-rt-'));
+  const databasePath = path.join(tempDir, 'auth.db');
+  const botsDir = path.join(tempDir, 'bots');
+  const workspaceDir = path.join(tempDir, 'fresh-bot-ws');
+  mkdirSync(workspaceDir, { recursive: true });
+
+  closeConnection();
+  process.env.DATABASE_PATH = databasePath;
+  process.env.CLOUDCLI_BOTS_DIR = botsDir;
+  await initializeDatabase();
+  const createdProject = projectsDb.createProjectPath(workspaceDir, 'Fresh Bot WS');
+  assert.ok(createdProject.project);
+
+  const watchedEvents: Array<{ botId: string; reason: string }> = [];
+  const watcher = createBotWorkspaceWatcher({
+    debounceMs: 30,
+    onChanged: (botId, reason) => {
+      watchedEvents.push({ botId, reason });
+    },
+  });
+  const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  const runtime = createBotsRuntime({
+    isSessionBusy: () => false,
+    abortSessionRun: async () => true,
+    memoryManager,
+    workspaceWatcher: watcher,
+  });
+
+  try {
+    // Create a brand new Bot WITHOUT starting any chat turn.
+    const bot = botsService.createBot({
+      projectPath: createdProject.project.project_path,
+      name: '新建即监听 Bot',
+    });
+
+    // Directly edit `.bot/STATE.md` on disk -> watcher must already be active and fire immediately.
+    writeFileSync(
+      getBotStateFilePath(bot.projectPath),
+      '# Workbench\n\n## Active Goals\n- [ ] 新建后直接改盘\n',
+      'utf8',
+    );
+    await waitForCondition(() => watchedEvents.some((e) => e.botId === bot.botId));
+    assert.ok(watchedEvents.some((e) => e.botId === bot.botId));
+  } finally {
+    runtime.shutdown();
+    closeConnection();
+    if (previousDatabasePath === undefined) {
+      delete process.env.DATABASE_PATH;
+    } else {
+      process.env.DATABASE_PATH = previousDatabasePath;
+    }
+    if (previousBotsDir === undefined) {
+      delete process.env.CLOUDCLI_BOTS_DIR;
+    } else {
+      process.env.CLOUDCLI_BOTS_DIR = previousBotsDir;
+    }
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
