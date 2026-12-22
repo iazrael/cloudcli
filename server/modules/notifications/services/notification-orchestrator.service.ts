@@ -293,13 +293,99 @@ function buildAsyncQuestionBody(event: NotificationEventInput): string | null {
   return titles.length === 1 ? titles[0] : `${titles[0]} (+${titles.length - 1} more)`;
 }
 
+/**
+ * Shortens deep absolute file paths so the filename and parent directory stay
+ * readable on narrow lock screens instead of being truncated mid-prefix.
+ */
+function shortenPermissionPath(rawPath: string): string {
+  const normalized = rawPath.replace(/\\/g, '/').trim();
+  const segments = normalized.split('/').filter(Boolean);
+  if (segments.length <= 3) {
+    return normalized;
+  }
+  return `…/${segments.slice(-2).join('/')}`;
+}
+
+function readNonEmptyStringField(record: Record<string, unknown> | null, keys: string[]): string | null {
+  if (!record) return null;
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Builds a concise, provider-prefix-free body for a `permission.required` push
+ * from the tool name and its input. Only the short formatted string leaves the
+ * server — raw `toolInput` is never serialized into the push payload.
+ */
+function buildPermissionRequiredBody(event: NotificationEventInput): string {
+  const rawToolName = typeof event.meta?.toolName === 'string' ? event.meta.toolName.trim() : '';
+  const toolInput = event.meta?.toolInput && typeof event.meta.toolInput === 'object' && !Array.isArray(event.meta.toolInput)
+    ? event.meta.toolInput as Record<string, unknown>
+    : null;
+  const lower = rawToolName.toLowerCase();
+
+  const command = readNonEmptyStringField(toolInput, ['command', 'cmd']);
+  if (command || ['bash', 'shell', 'command', 'execute_command', 'run_command', 'terminal'].includes(lower)) {
+    const preview = command ? formatReplyPreview(command) : null;
+    return preview ? `请求执行：${preview}` : '请求执行命令';
+  }
+
+  if (['edit', 'multiedit', 'write', 'notebookedit', 'apply_patch', 'str_replace', 'delete_file'].includes(lower)) {
+    const file = readNonEmptyStringField(toolInput, ['file_path', 'filePath', 'path', 'target_file', 'notebook_path']);
+    const verb = lower === 'delete_file' ? '请求删除' : lower === 'write' ? '请求写入' : '请求编辑';
+    const preview = file ? formatReplyPreview(shortenPermissionPath(file)) : null;
+    return preview ? `${verb}：${preview}` : `${verb}文件`;
+  }
+
+  if (['read', 'glob', 'grep', 'ls', 'list_dir'].includes(lower)) {
+    const target = readNonEmptyStringField(toolInput, ['file_path', 'filePath', 'path', 'pattern', 'query']);
+    const preview = target ? formatReplyPreview(shortenPermissionPath(target)) : null;
+    return preview ? `请求读取：${preview}` : '请求读取文件';
+  }
+
+  if (['webfetch', 'websearch', 'web_search', 'fetch'].includes(lower)) {
+    const target = readNonEmptyStringField(toolInput, ['url', 'query']);
+    const preview = target ? formatReplyPreview(target) : null;
+    return preview ? `请求访问：${preview}` : '请求联网访问';
+  }
+
+  if (lower === 'exitplanmode') {
+    return '计划已就绪，请确认执行';
+  }
+
+  if (lower === 'askuserquestion') {
+    const questions = Array.isArray(toolInput?.questions) ? toolInput.questions as Array<{ question?: unknown; header?: unknown }> : [];
+    const firstQuestion = questions
+      .map((item) => readNonEmptyStringField(item && typeof item === 'object' ? item as Record<string, unknown> : null, ['question', 'header']))
+      .find(Boolean);
+    const preview = firstQuestion ? formatReplyPreview(firstQuestion) : null;
+    return preview ? `等待确认：${preview}` : '有待确认的问题';
+  }
+
+  const displayName = rawToolName.startsWith('mcp__')
+    ? (rawToolName.split('__').slice(2).join('__') || rawToolName)
+    : rawToolName;
+  const fallbackTarget = readNonEmptyStringField(toolInput, ['file_path', 'filePath', 'path', 'url', 'query', 'prompt', 'description']);
+  const fallbackPreview = fallbackTarget ? formatReplyPreview(fallbackTarget) : null;
+  if (displayName && fallbackPreview) {
+    return `请求调用 ${displayName}：${fallbackPreview}`;
+  }
+  if (displayName) {
+    return `请求授权：${displayName}`;
+  }
+  return '有工具等待你的授权';
+}
+
 /** Used by notification tests and delivery workflows to create channel payloads. */
 export function buildNotificationPayload(event: NotificationEventInput): NotificationPayload {
   const normalizedEvent = normalizeNotificationSession(event);
   const CODE_MAP: Record<string, string> = {
-    'permission.required': normalizedEvent.meta?.toolName
-      ? `Action Required: Tool "${String(normalizedEvent.meta.toolName)}" needs approval`
-      : 'Action Required: A tool needs your approval',
+    'permission.required': buildPermissionRequiredBody(normalizedEvent),
     'question.asked': buildAsyncQuestionBody(normalizedEvent) ?? 'Action Required: A question needs your answer',
     'run.stopped': (normalizedEvent.meta?.stopReason || 'Run Stopped: The run has stopped') as string,
     'run.background_completed': 'Background work finished',
@@ -313,14 +399,18 @@ export function buildNotificationPayload(event: NotificationEventInput): Notific
   };
   const providerLabel = PROVIDER_LABELS[normalizedEvent.provider] || 'Assistant';
   const sessionName = resolveSessionName(normalizedEvent);
-  // A reply-carrying stop is the full body: the snippet speaks for itself
-  // and the session name is already the push title.
-  const stoppedBody = normalizedEvent.code === 'run.stopped' ? buildRunStoppedBody(normalizedEvent) : null;
+  // A reply-carrying stop or permission summary is the full body: the action
+  // snippet speaks for itself without an engine-name prefix.
+  const directBody = normalizedEvent.code === 'run.stopped'
+    ? buildRunStoppedBody(normalizedEvent)
+    : normalizedEvent.code === 'permission.required'
+      ? CODE_MAP['permission.required']
+      : null;
   const message = CODE_MAP[normalizedEvent.code] || 'You have a new notification';
 
   return {
     title: sessionName || 'CloudCLI',
-    body: stoppedBody ?? `${providerLabel}: ${message}`,
+    body: directBody ?? `${providerLabel}: ${message}`,
     data: {
       sessionId: normalizedEvent.sessionId || null,
       code: normalizedEvent.code,
@@ -468,10 +558,12 @@ export function notifyPermissionRequired({
   provider,
   sessionId = null,
   toolName = null,
+  toolInput = null,
   requestId,
   sessionName = null
 }: NotificationTarget & {
   toolName?: string | null;
+  toolInput?: unknown;
   requestId: string;
 }): void {
   notifyUserIfEnabled({
@@ -481,7 +573,7 @@ export function notifyPermissionRequired({
       sessionId,
       kind: 'action_required',
       code: 'permission.required',
-      meta: { toolName, sessionName },
+      meta: { toolName, toolInput, sessionName },
       severity: 'warning',
       requiresUserAction: true,
       dedupeKey: `${provider}:permission:${sessionId || 'none'}:${requestId}`

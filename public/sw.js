@@ -91,9 +91,26 @@ self.addEventListener('push', event => {
     renotify: true
   };
 
-  event.waitUntil(
-    self.registration.showNotification(payload.title || 'CloudCLI', options)
-  );
+  event.waitUntil((async () => {
+    try {
+      const existing = await self.registration.getNotifications();
+      const sessionId = payload.data?.sessionId;
+      for (const notification of existing) {
+        const sameTag = Boolean(options.tag && notification.tag === options.tag);
+        const staleSessionPermission = Boolean(
+          sessionId &&
+          notification.data?.sessionId === sessionId &&
+          notification.data?.code === 'permission.required'
+        );
+        if (sameTag || staleSessionPermission) {
+          notification.close();
+        }
+      }
+    } catch {
+      // Ignore getNotifications failures on restricted environments and still show the push.
+    }
+    await self.registration.showNotification(payload.title || 'CloudCLI', options);
+  })());
 });
 
 // Notification click event

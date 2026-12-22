@@ -5,7 +5,7 @@ import { getSessionReplyPreview } from '@/modules/notifications/index.js';
 import { ChatSessionWriter } from '@/modules/websocket/services/chat-session-writer.service.js';
 import type { NormalizedMessage } from '@/shared/types.js';
 
-type Notified = { userId: string | number | null; provider: string; sessionId: string | null; toolName?: string; requestId: string; sessionName?: string | null };
+type Notified = { userId: string | number | null; provider: string; sessionId: string | null; toolName?: string; toolInput?: Record<string, unknown> | null; requestId: string; sessionName?: string | null };
 type QuestionNotified = { userId: string | number | null; provider: string; sessionId: string | null; rowId: string; questions: Array<{ id: string; title: string }>; sessionName?: string | null };
 
 const makeWriter = (provider: 'claude' | 'codex' | 'zcode' | 'opencode' = 'zcode') => {
@@ -30,8 +30,8 @@ const makeWriter = (provider: 'claude' | 'codex' | 'zcode' | 'opencode' = 'zcode
 test('any engine\'s approval card raises one push notification for the app session', () => {
   for (const provider of ['claude', 'zcode', 'opencode'] as const) {
     const { writer, notified } = makeWriter(provider);
-    writer.send({ id: 'm1', kind: 'permission_request', requestId: 'per_1', toolName: 'Bash', input: {}, sessionId: 'native-1', provider, timestamp: '2026-01-01T00:00:00.000Z' });
-    assert.deepEqual(notified, [{ userId: 7, provider, sessionId: 'app-1', toolName: 'Bash', requestId: 'per_1', sessionName: 'Fix the checkout' }]);
+    writer.send({ id: 'm1', kind: 'permission_request', requestId: 'per_1', toolName: 'Bash', input: { command: 'npm test' }, sessionId: 'native-1', provider, timestamp: '2026-01-01T00:00:00.000Z' });
+    assert.deepEqual(notified, [{ userId: 7, provider, sessionId: 'app-1', toolName: 'Bash', toolInput: { command: 'npm test' }, requestId: 'per_1', sessionName: 'Fix the checkout' }]);
   }
 });
 

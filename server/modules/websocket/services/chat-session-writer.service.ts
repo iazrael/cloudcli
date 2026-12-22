@@ -88,6 +88,7 @@ type ChatSessionWriterOptions = {
     provider: LLMProvider;
     sessionId: string | null;
     toolName?: string;
+    toolInput?: unknown;
     requestId: string;
     sessionName?: string | null;
   }) => void;
@@ -319,6 +320,7 @@ export class ChatSessionWriter {
           provider: this.options.provider,
           sessionId: outbound.sessionId ?? null,
           toolName: outbound.toolName,
+          toolInput: outbound.input ?? null,
           requestId: outbound.requestId,
           sessionName: this.options.sessionName ?? null,
         });

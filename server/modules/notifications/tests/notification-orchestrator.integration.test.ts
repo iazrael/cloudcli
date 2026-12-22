@@ -159,3 +159,53 @@ test('a question.asked payload without usable titles falls back to the generic w
   });
   assert.equal(untitled.body, 'Codex: Action Required: A question needs your answer');
 });
+
+test('a permission.required payload summarizes tool input cleanly without a provider prefix', () => {
+  const bash = buildNotificationPayload({
+    provider: 'zcode',
+    sessionId: null,
+    kind: 'action_required',
+    code: 'permission.required',
+    meta: { toolName: 'Bash', toolInput: { command: 'npm test\n--watch=false' } },
+  });
+  assert.equal(bash.body, '请求执行：npm test --watch=false');
+  assert.equal(bash.data.code, 'permission.required');
+
+  const edit = buildNotificationPayload({
+    provider: 'zcode',
+    sessionId: null,
+    kind: 'action_required',
+    code: 'permission.required',
+    meta: { toolName: 'Edit', toolInput: { file_path: '/Users/azrael/workspaces/cloudcli/server/modules/execution/execution-kernel.service.ts' } },
+  });
+  assert.equal(edit.body, '请求编辑：…/execution/execution-kernel.service.ts');
+
+  const mcp = buildNotificationPayload({
+    provider: 'claude',
+    sessionId: null,
+    kind: 'action_required',
+    code: 'permission.required',
+    meta: { toolName: 'mcp__cloudcli-execution__task_dispatch', toolInput: {} },
+  });
+  assert.equal(mcp.body, '请求授权：task_dispatch');
+
+  const fallback = buildNotificationPayload({
+    provider: 'zcode',
+    sessionId: null,
+    kind: 'action_required',
+    code: 'permission.required',
+    meta: {},
+  });
+  assert.equal(fallback.body, '有工具等待你的授权');
+
+  const longCmd = buildNotificationPayload({
+    provider: 'zcode',
+    sessionId: null,
+    kind: 'action_required',
+    code: 'permission.required',
+    meta: { toolName: 'Bash', toolInput: { command: 'echo '.concat('a'.repeat(300)) } },
+  });
+  assert.ok(longCmd.body.startsWith('请求执行：echo '));
+  assert.ok(longCmd.body.endsWith('…'));
+  assert.ok(longCmd.body.length < 180);
+});
