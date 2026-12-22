@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Clock, Loader2, Plus, RefreshCw, X } from 'lucide-react';
 
-import type { LLMProvider, ScheduledJob } from '@/shared/types';
+import type { LLMProvider, ProjectSession, ScheduledJob } from '@/shared/types';
 import { useScheduledJobs } from '@/modules/scheduled-jobs/hooks/useScheduledJobs';
 import { ScheduledJobForm } from '@/modules/scheduled-jobs/ScheduledJobForm';
 import { ScheduledJobList } from '@/modules/scheduled-jobs/ScheduledJobList';
@@ -10,6 +10,8 @@ import { ScheduledJobRuns } from '@/modules/scheduled-jobs/ScheduledJobRuns';
 
 type ScheduledJobsPanelProps = {
   projectPath: string;
+  /** Existing conversations in this workspace that a `reuse` job can bind to. */
+  sessions?: ProjectSession[];
   /** Opens a run's session in the chat pane; omitted on surfaces without navigation. */
   onNavigateToSession?: (sessionId: string) => void;
 };
@@ -33,7 +35,11 @@ function scheduleChanged(editingJob: ScheduledJob, input: { cronExpression?: str
  * Rendered by the workspace's Scheduled tab: this project's scheduled tasks,
  * with create/edit, pause/resume, run-now, delete and run history.
  */
-export default function ScheduledJobsPanel({ projectPath, onNavigateToSession }: ScheduledJobsPanelProps) {
+export default function ScheduledJobsPanel({
+  projectPath,
+  sessions = [],
+  onNavigateToSession,
+}: ScheduledJobsPanelProps) {
   const { t } = useTranslation('scheduled');
   const { jobs, loading, error, createJob, updateJob, removeJob, runNow } = useScheduledJobs({ projectPath });
 
@@ -60,6 +66,8 @@ export default function ScheduledJobsPanel({ projectPath, onNavigateToSession }:
     name: string;
     prompt: string;
     provider: LLMProvider;
+    sessionMode: 'reuse' | 'new';
+    sessionId?: string | null;
     options: ScheduledJob['options'];
     cronExpression?: string;
     runAt?: string;
@@ -76,19 +84,28 @@ export default function ScheduledJobsPanel({ projectPath, onNavigateToSession }:
       : {};
     try {
       if (editingJob) {
+        const sessionModeChanged = input.sessionMode !== editingJob.sessionMode;
+        const nextSessionId = input.sessionMode === 'reuse' ? (input.sessionId ?? null) : null;
+        const sessionIdChanged = input.sessionMode === 'reuse' && nextSessionId !== (editingJob.sessionId ?? null);
         await updateJob(editingJob.id, {
           name: input.name,
           prompt: input.prompt,
           options: input.options,
           ...schedule,
           timezone: input.timezone,
+          ...(sessionModeChanged ? { sessionMode: input.sessionMode } : {}),
+          ...(input.sessionMode === 'reuse' && (sessionModeChanged || sessionIdChanged)
+            ? { sessionId: nextSessionId }
+            : {}),
           ...(input.rotateAfterDays !== undefined ? { rotateAfterDays: input.rotateAfterDays } : {}),
         });
       } else {
         await createJob({
           name: input.name,
           prompt: input.prompt,
-          sessionMode: 'new',
+          sessionMode: input.sessionMode,
+          ...(input.sessionMode === 'reuse' && input.sessionId ? { sessionId: input.sessionId } : {}),
+          ...(input.rotateAfterDays ? { rotateAfterDays: input.rotateAfterDays } : {}),
           provider: input.provider,
           projectPath,
           options: input.options,
@@ -168,7 +185,9 @@ export default function ScheduledJobsPanel({ projectPath, onNavigateToSession }:
 
         {isFormOpen && (
           <ScheduledJobForm
+            key={editingJob?.id ?? 'new'}
             projectPath={projectPath}
+            sessions={sessions}
             editingJob={editingJob}
             saving={saving}
             error={formError}

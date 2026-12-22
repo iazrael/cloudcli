@@ -422,7 +422,7 @@ export const api = {
       /** ISO instant to re-arm as a one-off; null returns the job to its cron. */
       runAt?: string | null;
       sessionMode?: 'reuse' | 'new';
-      sessionId?: string;
+      sessionId?: string | null;
       /** Reuse jobs only; null turns rotation off. */
       rotateAfterDays?: number | null;
       enabled?: boolean;

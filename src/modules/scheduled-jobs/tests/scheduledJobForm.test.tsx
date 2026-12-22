@@ -5,7 +5,7 @@ import React from 'react';
 import { afterEach, test, vi } from 'vitest';
 
 import { api } from '@/shared/api';
-import type { ScheduledJob } from '@/shared/types';
+import type { ProjectSession, ScheduledJob } from '@/shared/types';
 import { toLocalDateTimeInputValue } from '@/shared/utils';
 import { ScheduledJobForm } from '@/modules/scheduled-jobs/ScheduledJobForm';
 
@@ -25,7 +25,11 @@ function scheduleSelect(container: HTMLElement): HTMLSelectElement {
   return select as HTMLSelectElement;
 }
 
-function renderForm(editingJob: ScheduledJob | null, onSave: (input: Record<string, unknown>) => void) {
+function renderForm(
+  editingJob: ScheduledJob | null,
+  onSave: (input: Record<string, unknown>) => void,
+  sessions: ProjectSession[] = [],
+) {
   vi.spyOn(api.providers, 'models').mockImplementation(async () => okResponse({
     models: { OPTIONS: [
       { value: 'reasoner', label: 'Reasoner', effort: { values: [{ value: 'low' }, { value: 'high' }] } },
@@ -36,6 +40,7 @@ function renderForm(editingJob: ScheduledJob | null, onSave: (input: Record<stri
   return render(
     <ScheduledJobForm
       projectPath="/workspace/a"
+      sessions={sessions}
       editingJob={editingJob}
       saving={false}
       error={null}
@@ -167,5 +172,50 @@ test('a new-session job has no rotation and never sends it', () => {
 
   const saved = onSave.mock.calls[0][0] as Record<string, unknown>;
   assert.deepEqual(saved.options, { permissionMode: 'bypassPermissions' });
+  assert.equal(saved.sessionMode, 'new');
   assert.equal('rotateAfterDays' in saved, false);
+});
+
+test('switching a new job to reuse supports auto-create and binding an existing session', () => {
+  const sessions: ProjectSession[] = [
+    { id: 'sess-existing', summary: 'Weekly Audit Thread', provider: 'claude' },
+  ];
+  const onSave = vi.fn();
+  const { container } = renderForm(null, onSave, sessions);
+
+  fireEvent.change(container.querySelector('input[type="text"]') as HTMLInputElement, {
+    target: { value: 'Doc Sync' },
+  });
+  fireEvent.change(container.querySelector('textarea') as HTMLTextAreaElement, {
+    target: { value: 'check docs' },
+  });
+
+  // Switch conversation mode to reuse (defaults to auto-create on first run).
+  const modeButtons = container.querySelectorAll('[role="group"] button[aria-pressed]');
+  fireEvent.click(modeButtons[1] as HTMLButtonElement);
+
+  const sessionSelect = Array.from(container.querySelectorAll('select'))
+    .find((candidate) => candidate.querySelector('option[value="sess-existing"]')) as HTMLSelectElement;
+  assert.ok(sessionSelect, 'reuse mode shows the target session selector');
+  assert.equal(sessionSelect.value, '');
+
+  const rotateSelect = Array.from(container.querySelectorAll('select'))
+    .find((candidate) => candidate.querySelector('option[value="7"]')) as HTMLSelectElement;
+  fireEvent.change(rotateSelect, { target: { value: '7' } });
+
+  const buttons = Array.from(container.querySelectorAll('button'));
+  fireEvent.click(buttons[buttons.length - 1] as HTMLButtonElement);
+
+  const autoSaved = onSave.mock.calls[0][0] as Record<string, unknown>;
+  assert.equal(autoSaved.sessionMode, 'reuse');
+  assert.equal(autoSaved.sessionId, null);
+  assert.equal(autoSaved.rotateAfterDays, 7);
+
+  // Now pick an existing session and save again.
+  fireEvent.change(sessionSelect, { target: { value: 'sess-existing' } });
+  fireEvent.click(buttons[buttons.length - 1] as HTMLButtonElement);
+
+  const boundSaved = onSave.mock.calls[1][0] as Record<string, unknown>;
+  assert.equal(boundSaved.sessionMode, 'reuse');
+  assert.equal(boundSaved.sessionId, 'sess-existing');
 });

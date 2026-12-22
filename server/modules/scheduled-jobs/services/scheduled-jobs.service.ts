@@ -398,35 +398,13 @@ export const scheduledJobsService = {
     let botId: string | null = null;
     let rotateAfterDays: number | null = null;
 
-    if (sessionMode === 'reuse') {
-      sessionId = readRequiredText(input.sessionId, 'sessionId', 200);
-      const bound = resolveReuseSession(sessionId);
-      if (requestedBotId && bound.botId !== requestedBotId) {
-        throw new AppError('The specified botId does not match the bound session.', {
-          code: 'INVALID_SCHEDULED_JOB',
-          statusCode: 400,
-        });
-      }
-      if (bound.botId) {
-        assertBotAcceptsEnabledScheduledJob(bound.botId);
-      }
-      provider = bound.provider;
-      projectPath = bound.projectPath;
-      botId = bound.botId;
-      rotateAfterDays = input.rotateAfterDays === undefined ? null : readRotateAfterDays(input.rotateAfterDays);
-    } else {
-      if (input.rotateAfterDays !== undefined && input.rotateAfterDays !== null) {
-        throw new AppError('Only a job that reuses a session can rotate it.', {
-          code: 'INVALID_SCHEDULED_JOB',
-          statusCode: 400,
-        });
-      }
+    const resolveUnboundTarget = (): { provider: LLMProvider; projectPath: string; botId: string | null } => {
       if (requestedBotId) {
         const bot = assertBotAcceptsEnabledScheduledJob(requestedBotId);
         const rawProvider = typeof input.provider === 'string' && input.provider.trim()
           ? input.provider.trim()
           : bot.default_provider;
-        provider = assertKnownProvider(rawProvider);
+        const resolvedProvider = assertKnownProvider(rawProvider);
         const rawProjectPath = typeof input.projectPath === 'string' && input.projectPath.trim()
           ? normalizeProjectPath(input.projectPath.trim())
           : bot.project_path;
@@ -436,12 +414,56 @@ export const scheduledJobsService = {
             statusCode: 400,
           });
         }
-        projectPath = bot.project_path;
-        botId = bot.bot_id;
-      } else {
-        provider = assertKnownProvider(readRequiredText(input.provider, 'provider', 40));
-        projectPath = readRequiredText(input.projectPath, 'projectPath', 2000);
+        return {
+          provider: resolvedProvider,
+          projectPath: bot.project_path,
+          botId: bot.bot_id,
+        };
       }
+      return {
+        provider: assertKnownProvider(readRequiredText(input.provider, 'provider', 40)),
+        projectPath: readRequiredText(input.projectPath, 'projectPath', 2000),
+        botId: null,
+      };
+    };
+
+    if (sessionMode === 'reuse') {
+      const hasSessionId = input.sessionId !== undefined
+        && input.sessionId !== null
+        && !(typeof input.sessionId === 'string' && input.sessionId.trim() === '');
+      if (hasSessionId) {
+        sessionId = readRequiredText(input.sessionId, 'sessionId', 200);
+        const bound = resolveReuseSession(sessionId);
+        if (requestedBotId && bound.botId !== requestedBotId) {
+          throw new AppError('The specified botId does not match the bound session.', {
+            code: 'INVALID_SCHEDULED_JOB',
+            statusCode: 400,
+          });
+        }
+        if (bound.botId) {
+          assertBotAcceptsEnabledScheduledJob(bound.botId);
+        }
+        provider = bound.provider;
+        projectPath = bound.projectPath;
+        botId = bound.botId;
+      } else {
+        const target = resolveUnboundTarget();
+        provider = target.provider;
+        projectPath = target.projectPath;
+        botId = target.botId;
+      }
+      rotateAfterDays = input.rotateAfterDays === undefined ? null : readRotateAfterDays(input.rotateAfterDays);
+    } else {
+      if (input.rotateAfterDays !== undefined && input.rotateAfterDays !== null) {
+        throw new AppError('Only a job that reuses a session can rotate it.', {
+          code: 'INVALID_SCHEDULED_JOB',
+          statusCode: 400,
+        });
+      }
+      const target = resolveUnboundTarget();
+      provider = target.provider;
+      projectPath = target.projectPath;
+      botId = target.botId;
     }
 
     if (isProjectForceDeleting(projectPath)) {
@@ -571,20 +593,22 @@ export const scheduledJobsService = {
         update.sessionId = null;
         // Every run already gets a fresh session; there is nothing to rotate.
         update.rotateAfterDays = null;
+      } else if (patch.sessionId === null || (typeof patch.sessionId === 'string' && patch.sessionId.trim() === '')) {
+        // Explicit unbind: next run will create and bind a fresh session automatically.
+        update.sessionId = null;
+      } else if (patch.sessionId !== undefined) {
+        rebind(readRequiredText(patch.sessionId, 'sessionId', 200));
+      } else if (existing.session_id) {
+        rebind(existing.session_id);
       } else {
-        const sessionId = patch.sessionId !== undefined
-          ? readRequiredText(patch.sessionId, 'sessionId', 200)
-          : existing.session_id;
-        if (!sessionId) {
-          throw new AppError('A reused job needs a session.', {
-            code: 'INVALID_SCHEDULED_JOB',
-            statusCode: 400,
-          });
-        }
-        rebind(sessionId);
+        update.sessionId = null;
       }
     } else if (patch.sessionId !== undefined && existing.session_mode === 'reuse') {
-      rebind(readRequiredText(patch.sessionId, 'sessionId', 200));
+      if (patch.sessionId === null || (typeof patch.sessionId === 'string' && patch.sessionId.trim() === '')) {
+        update.sessionId = null;
+      } else {
+        rebind(readRequiredText(patch.sessionId, 'sessionId', 200));
+      }
     }
 
     if (patch.rotateAfterDays !== undefined) {

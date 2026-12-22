@@ -364,6 +364,14 @@ function resolveRunSession(job: ScheduledJobRow, startedAt: Date = new Date()): 
     job.prompt,
   );
   sessionsService.renameSessionById(created.sessionId, buildRunSessionName(job, startedAt));
+  if (job.session_mode === 'reuse') {
+    const rebound = scheduledJobsDb.update(job.user_id, job.id, { sessionId: created.sessionId });
+    if (!rebound) {
+      sessionsDb.deleteSessionById(created.sessionId);
+      throw new Error(`Failed to bind session "${created.sessionId}" to job "${job.id}".`);
+    }
+    broadcastScheduledJobsChanged();
+  }
   return created.sessionId;
 }
 

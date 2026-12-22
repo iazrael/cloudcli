@@ -58,6 +58,7 @@ export function ScheduledJobList({
         // A one-off the claim disabled after its run: completed, not paused,
         // and not resumable — re-arming it means picking a new time.
         const isCompletedOnce = job.runAt !== null && !job.enabled && job.lastRunAt !== null;
+        const isBoundReuse = job.sessionMode === 'reuse' && Boolean(job.sessionId);
 
         return (
           <li
@@ -72,12 +73,12 @@ export function ScheduledJobList({
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-semibold text-foreground">{job.name}</span>
                   <span className="max-w-full break-all rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                    {job.provider} · {job.sessionMode === 'reuse'
+                    {job.provider} · {isBoundReuse
                       ? t('form.boundModel')
                       : typeof job.options.model === 'string' && job.options.model
                         ? job.options.model
                         : t('form.autoModel')}
-                    {job.sessionMode === 'new' && typeof job.options.effort === 'string' && job.options.effort && (
+                    {!isBoundReuse && typeof job.options.effort === 'string' && job.options.effort && (
                       <> · {job.options.effort}</>
                     )}
                   </span>
@@ -89,9 +90,13 @@ export function ScheduledJobList({
                   <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
                     {job.sessionMode === 'new'
                       ? t('job.newSessionEachRun')
-                      : job.rotateAfterDays
-                        ? t('job.boundSessionRotating', { count: job.rotateAfterDays })
-                        : t('job.boundSession')}
+                      : job.sessionId
+                        ? job.rotateAfterDays
+                          ? t('job.boundSessionRotating', { count: job.rotateAfterDays })
+                          : t('job.boundSession')
+                        : job.rotateAfterDays
+                          ? t('job.autoReuseSessionRotating', { count: job.rotateAfterDays })
+                          : t('job.autoReuseSession')}
                   </span>
                   {isCompletedOnce ? (
                     <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-600 dark:text-emerald-400">

@@ -1034,3 +1034,87 @@ test('cancelling an approval before the unattended deadline prevents spurious au
     }
   });
 });
+
+test('an unbound reuse job creates and binds a session on its first run, then reuses it', async () => {
+  await withIsolatedDatabase(async (userId, projectPath) => {
+    const job = scheduledJobsService.create({
+      userId,
+      name: 'Auto-reuse patrol',
+      provider: 'claude',
+      projectPath,
+      sessionId: undefined,
+      sessionMode: 'reuse',
+      rotateAfterDays: 7,
+      prompt: 'check docs',
+      options: { model: 'claude-sonnet-4', effort: 'high' },
+      cronExpression: CRON_EVERY_MINUTE,
+      timezone: TIMEZONE,
+    });
+    assert.equal(job.sessionMode, 'reuse');
+    assert.equal(job.sessionId, null);
+    assert.equal(job.rotateAfterDays, 7);
+
+    const runs: RunCall[] = [];
+    const runtime = createRuntime(runs);
+    const first = scheduledJobsService.requestManualRun(userId, job.id);
+    await executeScheduledJobRun(first.job, first.runId, runtime);
+
+    const afterFirst = scheduledJobsDb.getById(userId, job.id);
+    assert.ok(afterFirst?.session_id, 'first run binds the newly created session');
+    const boundId = afterFirst.session_id;
+    const boundSession = sessionsDb.getSessionById(boundId);
+    assert.equal(boundSession?.model, 'claude-sonnet-4');
+    assert.equal(boundSession?.effort, 'high');
+
+    const second = scheduledJobsService.requestManualRun(userId, job.id);
+    await executeScheduledJobRun(second.job, second.runId, runtime);
+    const history = scheduledJobsService.listRuns(userId, job.id);
+    assert.equal(history.length, 2);
+    assert.equal(history[0].sessionId, boundId);
+    assert.equal(history[1].sessionId, boundId);
+  });
+});
+
+test('editing a job can switch between new and reuse modes and unbind a reuse session', async () => {
+  await withIsolatedDatabase(async (userId, projectPath) => {
+    const job = scheduledJobsService.create({
+      userId,
+      name: 'Switchable job',
+      provider: 'claude',
+      projectPath,
+      sessionId: undefined,
+      sessionMode: 'new',
+      prompt: 'audit',
+      cronExpression: CRON_EVERY_MINUTE,
+      timezone: TIMEZONE,
+    });
+
+    const toAutoReuse = scheduledJobsService.update(userId, job.id, {
+      sessionMode: 'reuse',
+      sessionId: null,
+      rotateAfterDays: 14,
+    });
+    assert.equal(toAutoReuse.sessionMode, 'reuse');
+    assert.equal(toAutoReuse.sessionId, null);
+    assert.equal(toAutoReuse.rotateAfterDays, 14);
+
+    const toBoundReuse = scheduledJobsService.update(userId, job.id, {
+      sessionId: SESSION_ID,
+    });
+    assert.equal(toBoundReuse.sessionMode, 'reuse');
+    assert.equal(toBoundReuse.sessionId, SESSION_ID);
+
+    const unbound = scheduledJobsService.update(userId, job.id, {
+      sessionId: null,
+    });
+    assert.equal(unbound.sessionMode, 'reuse');
+    assert.equal(unbound.sessionId, null);
+
+    const backToNew = scheduledJobsService.update(userId, job.id, {
+      sessionMode: 'new',
+    });
+    assert.equal(backToNew.sessionMode, 'new');
+    assert.equal(backToNew.sessionId, null);
+    assert.equal(backToNew.rotateAfterDays, null);
+  });
+});

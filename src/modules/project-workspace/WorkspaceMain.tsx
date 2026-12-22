@@ -262,6 +262,7 @@ function WorkspaceMain({
             <div className="h-full overflow-hidden">
               <ScheduledJobsPanel
                 projectPath={selectedProject.fullPath}
+                sessions={selectedProject.sessions}
                 onNavigateToSession={onNavigateToSession}
               />
             </div>

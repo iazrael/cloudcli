@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, Loader2 } from 'lucide-react';
 
-import type { LLMProvider, ScheduledJob } from '@/shared/types';
+import type { LLMProvider, ProjectSession, ScheduledJob } from '@/shared/types';
 import { PROVIDER_FALLBACK_ORDER } from '@/shared/providerCatalogFallback';
 import { useProviderCapabilitiesMap } from '@/shared/hooks/useProviderCapabilities';
 import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog';
@@ -21,6 +21,8 @@ import {
 
 type ScheduledJobFormProps = {
   projectPath: string;
+  /** Existing conversations in this workspace that a `reuse` job can bind to. */
+  sessions?: ProjectSession[];
   /** The job being edited, or null when creating a new one. */
   editingJob: ScheduledJob | null;
   saving: boolean;
@@ -29,6 +31,9 @@ type ScheduledJobFormProps = {
     name: string;
     prompt: string;
     provider: LLMProvider;
+    sessionMode: 'reuse' | 'new';
+    /** Only set for `reuse` jobs; `null` creates and binds a fresh session on first run. */
+    sessionId?: string | null;
     options: ScheduledJob['options'];
     /** Set for a recurring job; `runAt` is set instead for a one-off. */
     cronExpression?: string;
@@ -43,12 +48,13 @@ type ScheduledJobFormProps = {
 const PRESET_OPTIONS: ScheduleChoiceId[] = ['once', 'daily', 'weekdays', 'weekly', 'hourly', 'custom'];
 
 /**
- * Rendered by the Scheduled tab to create a job (always `new` mode: a fresh
- * session per run) or edit an existing one's name, prompt, permission mode and
- * schedule — recurring from a cron expression, or a one-off instant.
+ * Rendered by the Scheduled tab to create or edit a job's name, prompt,
+ * conversation mode (`new` vs `reuse` with optional target session and
+ * rotation), model/effort, permission mode, and schedule.
  */
 export function ScheduledJobForm({
   projectPath,
+  sessions = [],
   editingJob,
   saving,
   error,
@@ -72,9 +78,28 @@ export function ScheduledJobForm({
   const [provider, setProvider] = useState<LLMProvider>(
     editingJob?.provider ?? (providers[0] ?? 'claude'),
   );
-  const isReuseJob = editingJob?.sessionMode === 'reuse';
+  // Whether each occurrence opens a fresh conversation or reuses a bound one.
+  const [sessionMode, setSessionMode] = useState<'reuse' | 'new'>(editingJob?.sessionMode ?? 'new');
+  // Bound target session id in `reuse` mode; empty string auto-creates and binds on first run.
+  const [sessionId, setSessionId] = useState<string>(
+    editingJob?.sessionMode === 'reuse' ? (editingJob.sessionId ?? '') : '',
+  );
+  const isReuseMode = sessionMode === 'reuse';
+  const trimmedSessionId = sessionId.trim();
+  const isBoundReuse = isReuseMode && Boolean(trimmedSessionId);
+  const availableSessions = useMemo(
+    () => sessions.filter((candidate) => !candidate.isArchived),
+    [sessions],
+  );
+  const boundSession = useMemo(
+    () => (trimmedSessionId ? availableSessions.find((candidate) => candidate.id === trimmedSessionId) ?? null : null),
+    [availableSessions, trimmedSessionId],
+  );
+  const effectiveProvider: LLMProvider = isBoundReuse
+    ? (boundSession?.provider ?? boundSession?.__provider ?? provider)
+    : provider;
   const allowedProviders = editingJob ? [editingJob.provider] : providers;
-  const { catalog, loading } = useProviderModelCatalog(allowedProviders, !isReuseJob);
+  const { catalog, loading } = useProviderModelCatalog(allowedProviders, !isBoundReuse);
   // Keep automatic selection distinct from a pinned catalog default.
   const [model, setModel] = useState(typeof editingJob?.options.model === 'string' ? editingJob.options.model : '');
   // Preserve the saved depth until the user changes it or picks an incompatible model.
@@ -118,7 +143,7 @@ export function ScheduledJobForm({
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const timezone = editingJob?.timezone ?? readLocalTimezone();
-  const capability = capabilities?.[provider];
+  const capability = capabilities?.[effectiveProvider];
   const permissionModes = capability?.permissionModes ?? ['default'];
   const supportsNativeScheduling = capability?.supportsNativeScheduling ?? false;
   // A period set elsewhere (an agent over MCP) stays selectable instead of
@@ -126,7 +151,8 @@ export function ScheduledJobForm({
   const rotateOptions = SCHEDULED_JOB_ROTATE_AFTER_DAYS_OPTIONS.includes(rotateAfterDays)
     ? SCHEDULED_JOB_ROTATE_AFTER_DAYS_OPTIONS
     : [...SCHEDULED_JOB_ROTATE_AFTER_DAYS_OPTIONS, rotateAfterDays].sort((a, b) => a - b);
-  const rotation = isReuseJob ? { rotateAfterDays: rotateAfterDays || null } : {};
+  const rotation = isReuseMode ? { rotateAfterDays: rotateAfterDays || null } : {};
+  const sessionBinding = isReuseMode ? { sessionId: trimmedSessionId || null } : {};
 
   const submit = () => {
     const trimmedName = name.trim();
@@ -137,7 +163,7 @@ export function ScheduledJobForm({
     }
 
     const options: ScheduledJob['options'] = { ...editingJob?.options, permissionMode };
-    if (!isReuseJob) {
+    if (!isBoundReuse) {
       if (model) options.model = model;
       else delete options.model;
       if (effort) options.effort = effort;
@@ -154,7 +180,9 @@ export function ScheduledJobForm({
       onSave({
         name: trimmedName,
         prompt: trimmedPrompt,
-        provider,
+        provider: effectiveProvider,
+        sessionMode,
+        ...sessionBinding,
         options,
         runAt: runAt.toISOString(),
         timezone,
@@ -173,7 +201,9 @@ export function ScheduledJobForm({
     onSave({
       name: trimmedName,
       prompt: trimmedPrompt,
-      provider,
+      provider: effectiveProvider,
+      sessionMode,
+      ...sessionBinding,
       options,
       cronExpression,
       timezone,
@@ -203,16 +233,16 @@ export function ScheduledJobForm({
           <span className="text-xs font-medium text-muted-foreground">{t('form.model')}</span>
           <button
             type="button"
-            disabled={isReuseJob}
+            disabled={isBoundReuse}
             onClick={() => setPickerOpen(true)}
-            className="flex w-full items-center gap-2 rounded-lg border border-input bg-background px-3 py-2 text-left text-sm hover:bg-accent/40"
+            className="flex w-full items-center gap-2 rounded-lg border border-input bg-background px-3 py-2 text-left text-sm hover:bg-accent/40 disabled:cursor-not-allowed disabled:opacity-70"
           >
-            <LLMProviderLogo provider={provider} className="h-4 w-4 shrink-0" />
-            <span className="font-medium">{getProviderDisplayName(provider)}</span>
-            <span className="truncate">· {isReuseJob ? t('form.boundModel') : selected?.label || model || t('form.autoModel')}</span>
-            {!isReuseJob && <ChevronDown className="ml-auto h-4 w-4 shrink-0 text-muted-foreground" />}
+            <LLMProviderLogo provider={effectiveProvider} className="h-4 w-4 shrink-0" />
+            <span className="font-medium">{getProviderDisplayName(effectiveProvider)}</span>
+            <span className="truncate">· {isBoundReuse ? t('form.boundModel') : selected?.label || model || t('form.autoModel')}</span>
+            {!isBoundReuse && <ChevronDown className="ml-auto h-4 w-4 shrink-0 text-muted-foreground" />}
           </button>
-          {!isReuseJob && model && (
+          {!isBoundReuse && model && (
             <button
               type="button"
               className="text-xs text-muted-foreground hover:underline"
@@ -224,7 +254,7 @@ export function ScheduledJobForm({
         </div>
       </div>
 
-      {!isReuseJob && choices.length > 0 && (
+      {!isBoundReuse && choices.length > 0 && (
         <div className="space-y-1.5">
           <span className="text-xs font-medium text-muted-foreground">{t('form.effort')}</span>
           <div className="flex flex-wrap gap-1.5">
@@ -341,29 +371,81 @@ export function ScheduledJobForm({
         </div>
       </div>
 
-      {isReuseJob ? (
-        <div>
-          <label className="block sm:w-1/2">
-            <span className="text-xs font-medium text-muted-foreground">{t('form.rotateSession')}</span>
-            <select
-              value={rotateAfterDays}
-              onChange={(event) => setRotateAfterDays(Number(event.target.value))}
-              className="mt-1 w-full rounded-md border border-border/60 bg-background px-2 py-1.5 text-sm text-foreground"
+      <div className="space-y-2">
+        <span className="text-xs font-medium text-muted-foreground">{t('form.sessionMode')}</span>
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('form.sessionMode')}>
+          {(['new', 'reuse'] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={sessionMode === mode}
+              onClick={() => setSessionMode(mode)}
+              className="rounded-full border border-border/70 bg-background px-3 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground aria-pressed:border-primary/40 aria-pressed:bg-primary/10 aria-pressed:text-primary"
             >
-              {rotateOptions.map((days) => (
-                <option key={days} value={days}>
-                  {days === 0 ? t('form.rotateNever') : t('form.rotateEvery', { count: days })}
-                </option>
-              ))}
-            </select>
-          </label>
-          <p className="mt-1 text-[11px] leading-snug text-muted-foreground/70">
-            {rotateAfterDays ? t('form.sessionRotateHint', { count: rotateAfterDays }) : t('form.sessionReuseHint')}
-          </p>
+              {mode === 'new' ? t('form.sessionModeNew') : t('form.sessionModeReuse')}
+            </button>
+          ))}
         </div>
-      ) : (
-        <p className="text-[11px] leading-snug text-muted-foreground/70">{t('form.sessionNewHint', { projectPath })}</p>
-      )}
+
+        {isReuseMode ? (
+          <div className="space-y-2">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block">
+                <span className="text-xs font-medium text-muted-foreground">{t('form.targetSession')}</span>
+                <select
+                  aria-label={t('form.targetSession')}
+                  value={sessionId}
+                  onChange={(event) => setSessionId(event.target.value)}
+                  className="mt-1 w-full rounded-md border border-border/60 bg-background px-2 py-1.5 text-sm text-foreground"
+                >
+                  <option value="">{t('form.targetSessionAuto')}</option>
+                  {editingJob?.sessionId && !availableSessions.some((candidate) => candidate.id === editingJob.sessionId) && (
+                    <option value={editingJob.sessionId}>
+                      {t('form.targetSessionBoundFallback', { id: editingJob.sessionId.slice(0, 8) })}
+                    </option>
+                  )}
+                  {availableSessions.map((candidate) => {
+                    const sessionProvider = candidate.provider ?? candidate.__provider;
+                    const baseLabel = candidate.summary?.trim() || candidate.title?.trim() || candidate.id.slice(0, 8);
+                    const label = sessionProvider
+                      ? `${baseLabel} (${getProviderDisplayName(sessionProvider)})`
+                      : baseLabel;
+                    return (
+                      <option key={candidate.id} value={candidate.id}>
+                        {label}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="text-xs font-medium text-muted-foreground">{t('form.rotateSession')}</span>
+                <select
+                  value={rotateAfterDays}
+                  onChange={(event) => setRotateAfterDays(Number(event.target.value))}
+                  className="mt-1 w-full rounded-md border border-border/60 bg-background px-2 py-1.5 text-sm text-foreground"
+                >
+                  {rotateOptions.map((days) => (
+                    <option key={days} value={days}>
+                      {days === 0 ? t('form.rotateNever') : t('form.rotateEvery', { count: days })}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <p className="text-[11px] leading-snug text-muted-foreground/70">
+              {rotateAfterDays
+                ? t('form.sessionRotateHint', { count: rotateAfterDays })
+                : isBoundReuse
+                  ? t('form.sessionReuseHint')
+                  : t('form.sessionReuseAutoHint')}
+            </p>
+          </div>
+        ) : (
+          <p className="text-[11px] leading-snug text-muted-foreground/70">{t('form.sessionNewHint', { projectPath })}</p>
+        )}
+      </div>
 
       {supportsNativeScheduling && (
         <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] leading-snug text-amber-700 dark:text-amber-400">
