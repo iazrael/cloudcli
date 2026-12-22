@@ -10,7 +10,7 @@ import type {
   PersistedConsolidationCursor,
   PersistedPendingConsolidation,
 } from '@/shared/types.js';
-import { normalizeMemoryFactBody } from '@/shared/utils.js';
+import { isExistingDirectory, normalizeMemoryFactBody } from '@/shared/utils.js';
 
 const PERSONA_START_MARKER = '<!-- cloudcli-bot:persona:start -->';
 const PERSONA_END_MARKER = '<!-- cloudcli-bot:persona:end -->';
@@ -112,14 +112,6 @@ function getBotConsolidationCursorsPath(projectPath: string): string {
   return path.join(projectPath, BOT_DIR_NAME, CONSOLIDATION_CURSORS_FILENAME);
 }
 
-function isExistingDirectory(targetPath: string): boolean {
-  try {
-    return fs.statSync(targetPath).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 function atomicWriteUtf8(filePath: string, content: string): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`;
@@ -136,54 +128,113 @@ function atomicWriteUtf8(filePath: string, content: string): void {
   }
 }
 
-function resolveGitExcludePath(projectPath: string): string | null {
-  const dotGitPath = path.join(projectPath, '.git');
-  try {
-    const stat = fs.statSync(dotGitPath);
-    if (stat.isDirectory()) {
-      return path.join(dotGitPath, 'info', 'exclude');
-    }
-    if (stat.isFile()) {
-      const content = fs.readFileSync(dotGitPath, 'utf8');
-      const match = content.match(/^gitdir:\s*(.+)$/m);
-      if (!match?.[1]) {
+type GitExcludeTarget = {
+  excludePath: string;
+  entry: string;
+  acceptedExistingEntries: ReadonlySet<string>;
+};
+
+/**
+ * Walks upward from `projectPath` to locate the enclosing Git repository or linked
+ * worktree root so Bot workspaces bound to subdirectories still write `.bot/` into
+ * `<common-git-dir>/info/exclude` using a repo-relative anchored pattern.
+ */
+function resolveGitExcludeTarget(projectPath: string): GitExcludeTarget | null {
+  const startDir = path.resolve(projectPath);
+  let current = startDir;
+
+  while (true) {
+    const dotGitPath = path.join(current, '.git');
+    let stat: fs.Stats | null = null;
+    try {
+      stat = fs.statSync(dotGitPath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
         return null;
       }
-      const gitDir = path.resolve(projectPath, match[1].trim());
-      const commondirFile = path.join(gitDir, 'commondir');
-      if (fs.existsSync(commondirFile)) {
-        const commonRel = fs.readFileSync(commondirFile, 'utf8').trim();
-        if (commonRel) {
-          return path.resolve(gitDir, commonRel, 'info', 'exclude');
+    }
+
+    if (stat) {
+      let excludePath: string | null = null;
+      if (stat.isDirectory()) {
+        excludePath = path.join(dotGitPath, 'info', 'exclude');
+      } else if (stat.isFile()) {
+        try {
+          const content = fs.readFileSync(dotGitPath, 'utf8');
+          const match = content.match(/^gitdir:\s*(.+)$/m);
+          if (match?.[1]) {
+            const gitDir = path.resolve(current, match[1].trim());
+            const commondirFile = path.join(gitDir, 'commondir');
+            if (fs.existsSync(commondirFile)) {
+              const commonRel = fs.readFileSync(commondirFile, 'utf8').trim();
+              excludePath = commonRel
+                ? path.resolve(gitDir, commonRel, 'info', 'exclude')
+                : path.join(gitDir, 'info', 'exclude');
+            } else {
+              excludePath = path.join(gitDir, 'info', 'exclude');
+            }
+          }
+        } catch {
+          return null;
         }
       }
-      return path.join(gitDir, 'info', 'exclude');
+
+      if (!excludePath) {
+        return null;
+      }
+
+      const rel = path.relative(current, startDir).split(path.sep).join('/');
+      if (!rel) {
+        return {
+          excludePath,
+          entry: '.bot/',
+          acceptedExistingEntries: new Set(['.bot/', '.bot', '/.bot/', '/.bot']),
+        };
+      }
+      const anchored = `/${rel}/.bot/`;
+      return {
+        excludePath,
+        entry: anchored,
+        acceptedExistingEntries: new Set([
+          anchored,
+          `${rel}/.bot/`,
+          `/${rel}/.bot`,
+          `${rel}/.bot`,
+          '.bot/',
+          '.bot',
+        ]),
+      };
     }
-  } catch {
-    return null;
+
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return null;
+    }
+    current = parent;
   }
-  return null;
 }
 
 /**
- * Idempotently appends `.bot/` to the workspace's Git `.git/info/exclude` (when the
- * workspace is inside a Git repo or linked worktree) so Bot metadata never pollutes `git status`.
+ * Idempotently appends `.bot/` (or `/<subdir>/.bot/` when bound to a repository subdirectory)
+ * to the enclosing Git repo's `.git/info/exclude` (supporting regular repos and linked worktrees)
+ * so Bot metadata and ledgers never pollute `git status`.
  * Consumed by `bot-workspace.store.ts` and `bot-ledger.store.ts`.
  */
 export function ensureGitExcludeForBotDir(projectPath: string): void {
-  const excludePath = resolveGitExcludePath(projectPath);
-  if (!excludePath) {
+  const target = resolveGitExcludeTarget(projectPath);
+  if (!target) {
     return;
   }
   try {
-    fs.mkdirSync(path.dirname(excludePath), { recursive: true });
-    const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
+    fs.mkdirSync(path.dirname(target.excludePath), { recursive: true });
+    const existing = fs.existsSync(target.excludePath) ? fs.readFileSync(target.excludePath, 'utf8') : '';
     const lines = existing.split(/\r?\n/).map((line) => line.trim());
-    if (lines.includes('.bot/') || lines.includes('.bot')) {
+    if (lines.some((line) => target.acceptedExistingEntries.has(line))) {
       return;
     }
     const prefix = existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
-    fs.appendFileSync(excludePath, `${prefix}.bot/\n`, 'utf8');
+    fs.appendFileSync(target.excludePath, `${prefix}${target.entry}\n`, 'utf8');
   } catch (error) {
     console.warn('[BotWorkspaceStore] Could not update .git/info/exclude for .bot/:', {
       projectPath,

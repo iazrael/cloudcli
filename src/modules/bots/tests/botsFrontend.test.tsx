@@ -3,17 +3,18 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { api } from '@/shared/api';
 import { AUTH_ACCOUNT_CHANGED_EVENT, BOT_WORKING_STATE_MAX_BYTES } from '@/shared/constants';
+import { clearBotsListCache } from '@/shared/hooks/useBotsList';
 import { clearProviderModelCatalogCache } from '@/shared/hooks/useProviderModelCatalog';
 import type { BotMemoryInspectRecord, BotSummary, Project } from '@/shared/types';
 import { i18n, initI18n } from '@/modules/i18n';
 import { BotBootstrapEmptyState } from '@/modules/bots/BotBootstrapEmptyState';
+import { BotDeleteConfirmDialog } from '@/modules/bots/BotDeleteConfirmDialog';
 import { BotFormModal } from '@/modules/bots/BotFormModal';
 import { BotMemoryPanel } from '@/modules/bots/BotMemoryPanel';
 import { BotProfileProposalCard } from '@/modules/bots/BotProfileProposalCard';
 import { BotSessionBar } from '@/modules/bots/BotSessionBar';
 import { ProjectDeleteBotsWarning } from '@/modules/bots/ProjectDeleteBotsWarning';
 import { SidebarBotsList } from '@/modules/bots/SidebarBotsList';
-import { clearBotsListCache } from '@/modules/bots/hooks/useBotsList';
 import { measureWorkingStateBytes } from '@/modules/bots/utils/workingStateBytes';
 
 await initI18n();
@@ -857,8 +858,8 @@ describe('BotSessionBar & SidebarBotsList & ProjectDeleteBotsWarning', () => {
     );
 
     await waitFor(() => expect(screen.getByText('发布检查')).toBeTruthy());
-    expect(screen.getByText(/Permanent deletion will also remove 1 Bot/)).toBeTruthy();
-    expect(screen.getByText(/Archiving keeps all Bots and memory ledgers intact/)).toBeTruthy();
+    expect(screen.getByText(/Permanent deletion will also remove 1 Bot profile and its scheduled tasks/)).toBeTruthy();
+    expect(screen.getByText(/Archiving keeps all Bot profiles and workspace memories intact/)).toBeTruthy();
   });
 
   test('ProjectDeleteBotsWarning surfaces fetch failure with warning alert and retry instead of hiding silently', async () => {
@@ -1562,5 +1563,53 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Workspace Markdown sync failed');
     expect(alert.textContent).not.toContain('ENOTDIR');
+  });
+
+  test('P1-2: BotDeleteConfirmDialog accurately describes .bot/ retention vs irreversible deletion and keeps modal open on .bot/ cleanup failure', async () => {
+    const archivedBot: BotSummary = { ...SAMPLE_BOT, status: 'archived' };
+    const onClose = vi.fn();
+    const onDeleted = vi.fn();
+
+    vi.spyOn(api.bots, 'delete').mockResolvedValueOnce(
+      jsonResponse({
+        success: true,
+        data: {
+          botId: archivedBot.botId,
+          projectPath: archivedBot.projectPath,
+          unboundSessionCount: 1,
+          deletedJobCount: 2,
+          workspaceMetaCleaned: false,
+          workspaceMetaCleanupError: 'EACCES: permission denied',
+        },
+      }),
+    );
+
+    render(
+      <BotDeleteConfirmDialog
+        bot={archivedBot}
+        onClose={onClose}
+        onDeleted={onDeleted}
+      />,
+    );
+
+    // Default notice accurately states `.bot/` is kept and checkbox warns about irreversible deletion of the sole memory ledger.
+    expect(screen.getByText(/Keeps workspace AGENTS\.md, MEMORY\.md, and \.bot\/ memory files by default/)).toBeTruthy();
+    expect(screen.getByText(/Also permanently delete workspace \.bot\/ memory directory/)).toBeTruthy();
+    expect(screen.getByText(/sole memory ledger \(\.bot\/ledger\.jsonl\)/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }));
+
+    // When `.bot/` cleanup fails, dialog MUST stay open with an alert instead of silently closing.
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('/workspaces/cloudcli/.bot');
+    expect(alert.textContent).toContain('EACCES: permission denied');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onDeleted).not.toHaveBeenCalled();
+
+    // Closing the warning finalizes the deletion callback cleanly.
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(onDeleted).toHaveBeenCalledWith(archivedBot, { deletedJobCount: 2, unboundSessionCount: 1 });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

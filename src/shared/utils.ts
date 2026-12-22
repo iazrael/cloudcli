@@ -925,3 +925,52 @@ export const findCatalogModelOption = (
   const base = model.slice(0, -ONE_MILLION_CONTEXT_SUFFIX.length);
   return options.find((option) => option.value === base) ?? null;
 };
+
+// ---------------------------
+
+//----------------- FOCUS AND EDITABLE ELEMENTS ------------
+
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button',
+  'checkbox',
+  'file',
+  'hidden',
+  'image',
+  'radio',
+  'range',
+  'reset',
+  'submit',
+]);
+
+/**
+ * Walks through open shadow roots to return the deepest currently focused element.
+ * Used by viewport/PWA handlers that need to detect whether an editor owns keyboard focus.
+ */
+export function getDeepActiveElement(): Element | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  let active: Element | null = document.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
+/**
+ * Reports whether `element` accepts text input via a virtual or physical keyboard
+ * (text-like `<input>`, `<textarea>`, or `contentEditable` hosts that are neither disabled nor readOnly).
+ * Used by `iosPwaStatusBar` and `useVisualViewportKeyboardOffset`.
+ */
+export function isEditableElement(element: Element | null): boolean {
+  if (!element) {
+    return false;
+  }
+  if (element instanceof HTMLInputElement) {
+    return !NON_TEXT_INPUT_TYPES.has(element.type.toLowerCase()) && !element.readOnly && !element.disabled;
+  }
+  if (element instanceof HTMLTextAreaElement) {
+    return !element.readOnly && !element.disabled;
+  }
+  return element instanceof HTMLElement && element.isContentEditable;
+}

@@ -126,13 +126,16 @@
   "deleteDialog": {
     "title": "Permanently delete \"{{name}}\"?",
     "description": "This action cannot be undone and immediately frees this workspace to create a new Bot.",
-    "effectRemoveConfig": "Removes Bot profile, bound scheduled tasks, and the internal memory ledger.",
+    "effectRemoveConfig": "Removes Bot profile and bound scheduled tasks.",
     "effectKeepSessions": "Keeps all historical chat transcripts as regular project sessions.",
-    "effectKeepMarkdown": "Preserves workspace AGENTS.md and MEMORY.md files on disk.",
-    "cleanMetaLabel": "Also clean workspace .bot/ cache directory",
-    "cleanMetaHint": "Removes .bot/STATE.md, episodes, and local index cache; root AGENTS.md & MEMORY.md stay untouched.",
+    "effectKeepMarkdown": "Keeps workspace AGENTS.md, MEMORY.md, and .bot/ memory files by default so a new Bot in this workspace can inherit them.",
+    "cleanMetaLabel": "Also permanently delete workspace .bot/ memory directory",
+    "cleanMetaHint": "Irreversibly deletes the sole memory ledger (.bot/ledger.jsonl), .bot/STATE.md, episodes, knowledge notes, and local index; root AGENTS.md & MEMORY.md stay untouched.",
     "confirmAction": "Delete permanently",
-    "deleteFailed": "Could not delete Bot."
+    "deleteFailed": "Could not delete Bot.",
+    "cleanMetaFailedTitle": "Bot deleted, but .bot/ could not be removed",
+    "cleanMetaFailedBody": "The Bot profile and scheduled tasks were removed, but its .bot/ memory directory still remains on disk. Remove it manually:",
+    "closeAfterPartialFailure": "Close"
   },
   "drawer": {
     "title": "Workbench & Memory",
@@ -194,10 +197,10 @@
   "projectDelete": {
     "loading": "Checking project Bots...",
     "loadErrorTitle": "Could not verify Bots in this project",
-    "loadErrorBody": "Permanent deletion will still remove any Bots and their memory ledgers under this project. Retry checking before deleting.",
-    "warningTitle_one": "Permanent deletion will also remove {{count}} Bot and its memory ledger:",
-    "warningTitle_other": "Permanent deletion will also remove {{count}} Bots and their memory ledgers:",
-    "archiveKeepNotice": "Archiving keeps all Bots and memory ledgers intact (bound scheduled tasks will be paused)."
+    "loadErrorBody": "Permanent deletion will still remove any Bot profiles and scheduled tasks under this project (workspace .bot/ and Markdown memory files stay on disk). Retry checking before deleting.",
+    "warningTitle_one": "Permanent deletion will also remove {{count}} Bot profile and its scheduled tasks (workspace memory files remain on disk):",
+    "warningTitle_other": "Permanent deletion will also remove {{count}} Bot profiles and their scheduled tasks (workspace memory files remain on disk):",
+    "archiveKeepNotice": "Archiving keeps all Bot profiles and workspace memories intact (bound scheduled tasks will be paused)."
   },
   "proposal": {
     "title": "Persona & SOP Draft",

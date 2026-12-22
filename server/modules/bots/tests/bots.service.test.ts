@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -27,13 +28,18 @@ import {
 
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import {
+  botWorkspaceStore,
   getBotAgentsFilePath,
   getBotLedgerPath,
   getBotMemoryFilePath,
   getBotStateFilePath,
 } from '../bot-workspace.store.js';
 import { botsService, setBotDeactivationHook } from '../bots.service.js';
-import { getBotWorkspaceIndexDbPath } from '../markdown-hybrid-index.service.js';
+import {
+  createWorkspaceMarkdownIndex,
+  getBotWorkspaceIndexDbPath,
+} from '../markdown-hybrid-index.service.js';
+import type { BotWorkspaceMarkdownIndex } from '../markdown-hybrid-index.service.js';
 
 type TestEnv = {
   tempDir: string;
@@ -742,6 +748,7 @@ test('deleteBot rejects active Bots, permanently deletes archived Bots while unb
         memoryManager,
       );
       assert.equal(deletedWithMeta.workspaceMetaCleaned, true);
+      assert.equal(deletedWithMeta.workspaceMetaCleanupError, null);
       assert.equal(existsSync(path.join(workspaceDir, '.bot')), false);
       assert.equal(existsSync(ledgerPath), false);
       assert.equal(existsSync(indexDbPath), false);
@@ -749,6 +756,196 @@ test('deleteBot rejects active Bots, permanently deletes archived Bots while unb
       assert.equal(existsSync(getBotMemoryFilePath(workspaceDir)), true);
     } finally {
       setBotDeactivationHook(null);
+      memoryManager.close();
+    }
+  });
+});
+
+test('P1-1: deleting a Bot with cleanWorkspaceMeta=true fences queued in-flight writes so old ledger is never recreated', async () => {
+  await withIsolatedBotEnv(async ({ tempDir }) => {
+    const workspaceDir = path.join(tempDir, 'race-delete-ws');
+    mkdirSync(workspaceDir, { recursive: true });
+    projectsDb.createProjectPath(workspaceDir, 'Race Delete WS');
+
+    let resolveRecallGate!: () => void;
+    let markRecallEntered!: () => void;
+    const recallEntered = new Promise<void>((resolve) => {
+      markRecallEntered = resolve;
+    });
+    const recallGate = new Promise<void>((resolve) => {
+      resolveRecallGate = resolve;
+    });
+
+    const realIndex = createWorkspaceMarkdownIndex({ embeddingProvider: null });
+    let gateOnce = true;
+    const gatedIndex: BotWorkspaceMarkdownIndex = {
+      ...realIndex,
+      async recallWorkspace(input) {
+        if (gateOnce) {
+          gateOnce = false;
+          markRecallEntered();
+          await recallGate;
+        }
+        return realIndex.recallWorkspace(input);
+      },
+    };
+    const memoryManager = createBotMemoryManager({ workspaceIndex: gatedIndex });
+
+    try {
+      const oldBot = botsService.createBot({
+        projectPath: workspaceDir,
+        name: '旧 Bot',
+      });
+      await memoryManager.retain({
+        botId: oldBot.botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: '旧 Bot 已存在的记忆',
+      });
+
+      // 1. Start and block an in-flight recall on the workspace queue.
+      const blockedRecall = memoryManager.recall({ botId: oldBot.botId, query: '已存在' });
+      await recallEntered;
+
+      // 2. Queue a memory write behind the blocked recall while the Bot is still active.
+      const queuedWrite = memoryManager.retain({
+        botId: oldBot.botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: '在途写入绝不能在删除后复活账本',
+      });
+
+      // 3. Archive and start deleting the Bot with cleanWorkspaceMeta=true.
+      await botsService.archiveBot(oldBot.botId);
+      const deletePromise = botsService.deleteBot(
+        oldBot.botId,
+        { cleanWorkspaceMeta: true },
+        memoryManager,
+      );
+
+      // 4. Release the blocked recall: the queued write must reject and deletion must finish cleanly.
+      resolveRecallGate();
+      await blockedRecall;
+      await assert.rejects(
+        () => queuedWrite,
+        (error: unknown) => (error as { code?: string }).code === 'BOT_INACTIVE',
+      );
+
+      const deleted = await deletePromise;
+      assert.equal(deleted.workspaceMetaCleaned, true);
+      assert.equal(deleted.workspaceMetaCleanupError, null);
+      assert.equal(existsSync(getBotLedgerPath(workspaceDir)), false);
+      assert.equal(existsSync(path.join(workspaceDir, '.bot')), false);
+
+      // 5. Recreating a Bot in the same workspace must NOT see any memory from the deleted Bot.
+      const freshBot = botsService.createBot({
+        projectPath: workspaceDir,
+        name: '新 Bot',
+      });
+      const freshRecords = await botsService.listBotMemory(freshBot.botId, {}, memoryManager);
+      assert.equal(freshRecords.total, 0);
+    } finally {
+      memoryManager.close();
+    }
+  });
+});
+
+test('P1-2: deleteBot surfaces workspaceMetaCleanupError when removing .bot/ fails on disk', async (t) => {
+  await withIsolatedBotEnv(async ({ tempDir }) => {
+    const workspaceDir = path.join(tempDir, 'cleanup-fail-ws');
+    mkdirSync(workspaceDir, { recursive: true });
+    projectsDb.createProjectPath(workspaceDir, 'Cleanup Fail WS');
+
+    const memoryManager = createBotMemoryManager();
+    try {
+      const bot = botsService.createBot({
+        projectPath: workspaceDir,
+        name: '清理失败测试 Bot',
+      });
+      await botsService.archiveBot(bot.botId);
+
+      t.mock.method(botWorkspaceStore, 'removeWorkspaceMetaDir', () => {
+        throw new Error('EACCES: permission denied removing .bot');
+      });
+
+      const deleted = await botsService.deleteBot(
+        bot.botId,
+        { cleanWorkspaceMeta: true },
+        memoryManager,
+      );
+      assert.equal(deleted.workspaceMetaCleaned, false);
+      assert.match(deleted.workspaceMetaCleanupError ?? '', /EACCES/);
+      assert.equal(botsService.getBotById(bot.botId), null);
+    } finally {
+      memoryManager.close();
+    }
+  });
+});
+
+test('P1-3: subdirectory workspaces inside regular Git repos and linked worktrees exclude <rel>/.bot/ in enclosing info/exclude', async () => {
+  await withIsolatedBotEnv(async ({ tempDir }) => {
+    const repoDir = path.join(tempDir, 'git-repo');
+    const subDir = path.join(repoDir, 'packages', 'sub-bot');
+    mkdirSync(subDir, { recursive: true });
+
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Tester'], { cwd: repoDir, stdio: 'ignore' });
+    writeFileSync(path.join(repoDir, 'README.md'), '# Repo\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
+
+    const memoryManager = createBotMemoryManager();
+    try {
+      // 1) Regular Git repo subdirectory workspace.
+      projectsDb.createProjectPath(subDir, 'Sub Bot');
+      const subBot = botsService.createBot({
+        projectPath: subDir,
+        name: '子目录 Bot',
+      });
+      await memoryManager.retain({
+        botId: subBot.botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: '子目录工作区账本不得出现在 git status',
+      });
+
+      const excludeContent = readFileSync(path.join(repoDir, '.git', 'info', 'exclude'), 'utf8');
+      assert.match(excludeContent, /^\/packages\/sub-bot\/\.bot\/$/m);
+      const porcelain = execFileSync('git', ['status', '--porcelain', '-uall'], {
+        cwd: repoDir,
+        encoding: 'utf8',
+      });
+      assert.doesNotMatch(porcelain, /\.bot\//);
+
+      // 2) Linked Git worktree subdirectory workspace.
+      const worktreeDir = path.join(tempDir, 'linked-wt');
+      execFileSync('git', ['worktree', 'add', '-b', 'wt/sub-test', worktreeDir], {
+        cwd: repoDir,
+        stdio: 'ignore',
+      });
+      const wtSubDir = path.join(worktreeDir, 'apps', 'worker');
+      mkdirSync(wtSubDir, { recursive: true });
+      projectsDb.createProjectPath(wtSubDir, 'Worktree Sub Bot');
+      const wtBot = botsService.createBot({
+        projectPath: wtSubDir,
+        name: 'Worktree 子目录 Bot',
+      });
+      await memoryManager.retain({
+        botId: wtBot.botId,
+        tier: 'episodic',
+        category: 'observation',
+        content: 'Linked worktree 子目录账本同样必须被排除',
+      });
+
+      const updatedExclude = readFileSync(path.join(repoDir, '.git', 'info', 'exclude'), 'utf8');
+      assert.match(updatedExclude, /^\/apps\/worker\/\.bot\/$/m);
+      const wtPorcelain = execFileSync('git', ['status', '--porcelain', '-uall'], {
+        cwd: worktreeDir,
+        encoding: 'utf8',
+      });
+      assert.doesNotMatch(wtPorcelain, /\.bot\//);
+    } finally {
       memoryManager.close();
     }
   });

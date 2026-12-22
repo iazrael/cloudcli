@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 
 import { botsDb } from '@/modules/database/index.js';
@@ -9,8 +8,9 @@ import type {
   BotMemoryLedgerRecord,
   BotMemoryRecallHit,
   BotMemoryTier,
+  BotStatus,
 } from '@/shared/types.js';
-import { AppError, normalizeMemoryFactBody } from '@/shared/utils.js';
+import { AppError, isExistingDirectory, normalizeMemoryFactBody } from '@/shared/utils.js';
 
 import {
   appendLedgerRecord,
@@ -41,14 +41,6 @@ const VALID_CATEGORIES = new Set<BotMemoryCategory>([
   'decision',
   'preference',
 ]);
-
-function isExistingDirectory(targetPath: string): boolean {
-  try {
-    return fs.statSync(targetPath).isDirectory();
-  } catch {
-    return false;
-  }
-}
 
 function assertNonEmptyBotId(botId: string): string {
   const trimmed = botId.trim();
@@ -223,6 +215,12 @@ export type BotMemoryManager = {
     appliedOffset: number;
     workspaceChunkCount?: number;
   }>;
+  /**
+   * Acquires exclusive serialized access to `projectPath`'s workspace memory queue while
+   * fencing out queued and newly arriving mutations/rebuilds (used by `botsService.deleteBot`
+   * so in-flight writes can never recreate `.bot/ledger.jsonl` after deletion).
+   */
+  runWorkspaceExclusive<T>(projectPath: string, task: () => Promise<T> | T): Promise<T>;
   registerExternalProvider(provider: BotExternalMemoryProvider): void;
   unregisterExternalProvider(providerId: string): boolean;
   close(botId?: string, projectPath?: string): void;
@@ -270,10 +268,16 @@ function retainPayloadMatchesExisting(
   );
 }
 
+type ResolvedWorkspaceTarget = {
+  projectPath: string;
+  name: string;
+  status: BotStatus;
+};
+
 function resolveWorkspaceTargetSafely(
-  metaResolver: (botId: string) => { projectPath: string; name: string } | null,
+  metaResolver: (botId: string) => { projectPath: string; name: string; status?: BotStatus } | null,
   botId: string,
-): { projectPath: string; name: string } | null {
+): ResolvedWorkspaceTarget | null {
   try {
     const resolved = metaResolver(botId);
     const projectPath = resolved?.projectPath?.trim() || '';
@@ -283,6 +287,7 @@ function resolveWorkspaceTargetSafely(
     return {
       projectPath,
       name: resolved?.name?.trim() || 'Bot',
+      status: resolved?.status ?? 'active',
     };
   } catch (error) {
     console.warn('[BotMemoryManager] Failed to resolve Bot workspace target:', {
@@ -349,7 +354,7 @@ function mergeRecallHits(
 export function createBotMemoryManager(options: {
   workspaceIndex?: BotWorkspaceMarkdownIndex;
   resolveProjectPath?: (botId: string) => string | null;
-  resolveBotMeta?: (botId: string) => { projectPath: string; name: string } | null;
+  resolveBotMeta?: (botId: string) => { projectPath: string; name: string; status?: BotStatus } | null;
   externalProviders?: BotExternalMemoryProvider[];
   openAppendFile?: (filePath: string) => Promise<LedgerAppendFileHandle>;
 } = {}): BotMemoryManager {
@@ -362,13 +367,13 @@ export function createBotMemoryManager(options: {
         if (!customPath) {
           return null;
         }
-        return { projectPath: customPath, name: 'Bot' };
+        return { projectPath: customPath, name: 'Bot', status: 'active' as BotStatus };
       }
       const row = botsDb.getById(botId);
       if (!row?.project_path) {
         return null;
       }
-      return { projectPath: row.project_path, name: row.name };
+      return { projectPath: row.project_path, name: row.name, status: row.status };
     });
   const externalProviders = new Map<string, BotExternalMemoryProvider>();
   for (const provider of options.externalProviders ?? []) {
@@ -381,10 +386,11 @@ export function createBotMemoryManager(options: {
     }
   }
   const queues = new Map<string, Promise<void>>();
+  const deletingWorkspaces = new Map<string, number>();
   const lastKnownProjectPathByBotId = new Map<string, string>();
   const mirroredExternalOpsByBot = new Map<string, Set<string>>();
 
-  const resolveTarget = (botId: string): { projectPath: string; name: string } | null => {
+  const resolveTarget = (botId: string): ResolvedWorkspaceTarget | null => {
     const resolved = resolveWorkspaceTargetSafely(botMetaResolver, botId);
     if (resolved) {
       lastKnownProjectPathByBotId.set(botId, resolved.projectPath);
@@ -392,12 +398,42 @@ export function createBotMemoryManager(options: {
     return resolved;
   };
 
-  const requireWorkspaceTarget = (botId: string): { projectPath: string; name: string } => {
+  const isWorkspaceDeleting = (workspaceKey: string): boolean => (deletingWorkspaces.get(workspaceKey) ?? 0) > 0;
+
+  const assertWorkspaceTargetAvailable = (
+    botId: string,
+    optionsCheck: { requireActive: boolean; expectedWorkspaceKey?: string },
+  ): ResolvedWorkspaceTarget => {
+    if (optionsCheck.expectedWorkspaceKey && isWorkspaceDeleting(optionsCheck.expectedWorkspaceKey)) {
+      throw new AppError(`Bot workspace for "${botId}" is being deleted.`, {
+        code: 'BOT_INACTIVE',
+        statusCode: 409,
+      });
+    }
     const target = resolveTarget(botId);
     if (!target) {
       throw new AppError(`Bot workspace could not be resolved for "${botId}".`, {
         code: 'BOT_WORKSPACE_UNAVAILABLE',
         statusCode: 404,
+      });
+    }
+    const targetKey = path.resolve(target.projectPath);
+    if (isWorkspaceDeleting(targetKey)) {
+      throw new AppError(`Bot workspace "${target.projectPath}" is being deleted.`, {
+        code: 'BOT_INACTIVE',
+        statusCode: 409,
+      });
+    }
+    if (optionsCheck.expectedWorkspaceKey && targetKey !== optionsCheck.expectedWorkspaceKey) {
+      throw new AppError(`Bot "${botId}" workspace binding changed before operation executed.`, {
+        code: 'BOT_WORKSPACE_UNAVAILABLE',
+        statusCode: 409,
+      });
+    }
+    if (optionsCheck.requireActive && target.status !== 'active') {
+      throw new AppError(`Bot "${target.name}" is ${target.status} and memory records are read-only.`, {
+        code: 'BOT_INACTIVE',
+        statusCode: 409,
       });
     }
     if (!isExistingDirectory(target.projectPath)) {
@@ -718,13 +754,24 @@ export function createBotMemoryManager(options: {
       if (!workspaceTarget || !isExistingDirectory(workspaceTarget.projectPath)) {
         return null;
       }
+      const workspaceKey = path.resolve(workspaceTarget.projectPath);
+      if (isWorkspaceDeleting(workspaceKey)) {
+        return null;
+      }
       return enqueueForWorkspace(workspaceTarget.projectPath, async () => {
-        await syncFromCursorUnlocked(workspaceTarget);
+        if (isWorkspaceDeleting(workspaceKey)) {
+          return null;
+        }
+        const currentTarget = resolveTarget(safeId);
+        if (!currentTarget || path.resolve(currentTarget.projectPath) !== workspaceKey || !isExistingDirectory(currentTarget.projectPath)) {
+          return null;
+        }
+        await syncFromCursorUnlocked(currentTarget);
         // Caller-supplied opIds are also accepted by MCP. Never adopt a different
         // session's operation or an invalidation as a consolidation retry.
         const readSlot = async (suffix: string, tier: BotMemoryTier) => {
           const opId = `${baseOpKey}:${suffix}`;
-          const record = await workspaceIndex.getAppliedOp(workspaceTarget.projectPath, opId);
+          const record = await workspaceIndex.getAppliedOp(currentTarget.projectPath, opId);
           if (record && (
             record.botId !== safeId || record.sourceSessionId !== sessionId
             || record.op !== 'upsert' || record.tier !== tier || record.opId !== opId
@@ -774,9 +821,17 @@ export function createBotMemoryManager(options: {
         });
       }
 
-      const workspaceTarget = requireWorkspaceTarget(botId);
+      const initialTarget = assertWorkspaceTargetAvailable(botId, { requireActive: true });
+      const workspaceKey = path.resolve(initialTarget.projectPath);
 
-      return enqueueForWorkspace(workspaceTarget.projectPath, async () => {
+      return enqueueForWorkspace(initialTarget.projectPath, async () => {
+        // Re-verify Bot ownership, active status, and workspace deletion fence after acquiring
+        // the workspace queue so writes queued before archive/delete can never resurrect `.bot/`.
+        const workspaceTarget = assertWorkspaceTargetAvailable(botId, {
+          requireActive: true,
+          expectedWorkspaceKey: workspaceKey,
+        });
+
         const opId = input.opId?.trim() || randomUUID();
         const explicitRecordId = input.recordId?.trim() || undefined;
         const supersedesRecordId = input.supersedesRecordId?.trim() || undefined;
@@ -889,9 +944,15 @@ export function createBotMemoryManager(options: {
         });
       }
 
-      const workspaceTarget = requireWorkspaceTarget(botId);
+      const initialTarget = assertWorkspaceTargetAvailable(botId, { requireActive: true });
+      const workspaceKey = path.resolve(initialTarget.projectPath);
 
-      return enqueueForWorkspace(workspaceTarget.projectPath, async () => {
+      return enqueueForWorkspace(initialTarget.projectPath, async () => {
+        const workspaceTarget = assertWorkspaceTargetAvailable(botId, {
+          requireActive: true,
+          expectedWorkspaceKey: workspaceKey,
+        });
+
         const opId = input.opId?.trim() || randomUUID();
         const sourceSessionId = input.sourceSessionId?.trim() || undefined;
 
@@ -961,13 +1022,24 @@ export function createBotMemoryManager(options: {
       if (!workspaceTarget || !isExistingDirectory(workspaceTarget.projectPath)) {
         return [];
       }
+      const workspaceKey = path.resolve(workspaceTarget.projectPath);
+      if (isWorkspaceDeleting(workspaceKey)) {
+        return [];
+      }
 
       return enqueueForWorkspace(workspaceTarget.projectPath, async () => {
+        if (isWorkspaceDeleting(workspaceKey)) {
+          return [];
+        }
+        const currentTarget = resolveTarget(botId);
+        if (!currentTarget || path.resolve(currentTarget.projectPath) !== workspaceKey || !isExistingDirectory(currentTarget.projectPath)) {
+          return [];
+        }
         const nowMs = input.nowMs ?? Date.now();
         const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 8)));
-        const { projectPath } = workspaceTarget;
+        const { projectPath } = currentTarget;
 
-        await syncFromCursorUnlocked(workspaceTarget);
+        await syncFromCursorUnlocked(currentTarget);
         const ledgerHits = await workspaceIndex.recallLedger({
           projectPath,
           query: input.query,
@@ -1036,9 +1108,20 @@ export function createBotMemoryManager(options: {
       if (!workspaceTarget || !isExistingDirectory(workspaceTarget.projectPath)) {
         return { records: [], total: 0 };
       }
+      const workspaceKey = path.resolve(workspaceTarget.projectPath);
+      if (isWorkspaceDeleting(workspaceKey)) {
+        return { records: [], total: 0 };
+      }
       return enqueueForWorkspace(workspaceTarget.projectPath, async () => {
-        await syncFromCursorUnlocked(workspaceTarget);
-        return workspaceIndex.listLedgerRecords(workspaceTarget.projectPath, listOptions);
+        if (isWorkspaceDeleting(workspaceKey)) {
+          return { records: [], total: 0 };
+        }
+        const currentTarget = resolveTarget(safeId);
+        if (!currentTarget || path.resolve(currentTarget.projectPath) !== workspaceKey || !isExistingDirectory(currentTarget.projectPath)) {
+          return { records: [], total: 0 };
+        }
+        await syncFromCursorUnlocked(currentTarget);
+        return workspaceIndex.listLedgerRecords(currentTarget.projectPath, listOptions);
       });
     },
 
@@ -1048,13 +1131,50 @@ export function createBotMemoryManager(options: {
       if (!workspaceTarget || !isExistingDirectory(workspaceTarget.projectPath)) {
         return { appliedCount: 0, skippedDuplicateCount: 0, appliedOffset: 0, rebuilt: false };
       }
-      return enqueueForWorkspace(workspaceTarget.projectPath, () => syncFromCursorUnlocked(workspaceTarget));
+      const workspaceKey = path.resolve(workspaceTarget.projectPath);
+      if (isWorkspaceDeleting(workspaceKey)) {
+        return { appliedCount: 0, skippedDuplicateCount: 0, appliedOffset: 0, rebuilt: false };
+      }
+      return enqueueForWorkspace(workspaceTarget.projectPath, () => {
+        if (isWorkspaceDeleting(workspaceKey)) {
+          return Promise.resolve({ appliedCount: 0, skippedDuplicateCount: 0, appliedOffset: 0, rebuilt: false });
+        }
+        const currentTarget = resolveTarget(safeId);
+        if (!currentTarget || path.resolve(currentTarget.projectPath) !== workspaceKey || !isExistingDirectory(currentTarget.projectPath)) {
+          return Promise.resolve({ appliedCount: 0, skippedDuplicateCount: 0, appliedOffset: 0, rebuilt: false });
+        }
+        return syncFromCursorUnlocked(currentTarget);
+      });
     },
 
     async rebuildFromLedger(botId: string) {
       const safeId = assertNonEmptyBotId(botId);
-      const workspaceTarget = requireWorkspaceTarget(safeId);
-      return enqueueForWorkspace(workspaceTarget.projectPath, () => rebuildFromLedgerUnlocked(workspaceTarget));
+      const initialTarget = assertWorkspaceTargetAvailable(safeId, { requireActive: false });
+      const workspaceKey = path.resolve(initialTarget.projectPath);
+      return enqueueForWorkspace(initialTarget.projectPath, () => {
+        const workspaceTarget = assertWorkspaceTargetAvailable(safeId, {
+          requireActive: false,
+          expectedWorkspaceKey: workspaceKey,
+        });
+        return rebuildFromLedgerUnlocked(workspaceTarget);
+      });
+    },
+
+    runWorkspaceExclusive<T>(projectPath: string, task: () => Promise<T> | T): Promise<T> {
+      const workspaceKey = path.resolve(projectPath);
+      deletingWorkspaces.set(workspaceKey, (deletingWorkspaces.get(workspaceKey) ?? 0) + 1);
+      return enqueueForWorkspace(workspaceKey, async () => {
+        try {
+          return await task();
+        } finally {
+          const remaining = (deletingWorkspaces.get(workspaceKey) ?? 1) - 1;
+          if (remaining <= 0) {
+            deletingWorkspaces.delete(workspaceKey);
+          } else {
+            deletingWorkspaces.set(workspaceKey, remaining);
+          }
+        }
+      });
     },
 
     registerExternalProvider(provider: BotExternalMemoryProvider): void {

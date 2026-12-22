@@ -3,8 +3,8 @@ import type { TFunction } from 'i18next';
 
 import { api, readApiErrorMessage } from '@/shared/api';
 import { BOTS_CHANGED_EVENT } from '@/shared/constants';
+import { useBotsList } from '@/shared/hooks/useBotsList';
 import { subscribeToUserPreferences } from '@/shared/userSettings';
-import { useBotsList } from '@/modules/bots';
 import { usePaletteOps } from '@/modules/command-palette';
 import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationProjectResult, ConversationSearchResults, LLMProvider, Project, ProjectSession, ProjectSortOrder, RecentConversationListItem, SearchProgress, ActiveSidebarRename, PendingSidebarDeletion, SessionTitleSearchResult, SessionWithProvider, SidebarBotsListState, SidebarSearchMode, SidebarSessionSelection } from '@/shared/types';
 import {

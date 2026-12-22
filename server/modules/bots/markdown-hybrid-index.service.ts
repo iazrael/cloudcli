@@ -29,8 +29,10 @@ import type {
   BotMemoryRecallHit,
   BotMemoryTier,
 } from '@/shared/types.js';
+import { isExistingDirectory } from '@/shared/utils.js';
 
 import {
+  ensureGitExcludeForBotDir,
   getBotEpisodesDirPath,
   getBotMemoryFilePath,
 } from './bot-workspace.store.js';
@@ -307,14 +309,6 @@ export function getBotKnowledgeDirPath(projectPath: string): string {
   return path.join(projectPath, BOT_META_DIR_NAME, KNOWLEDGE_DIR_NAME);
 }
 
-function isExistingDirectory(dirPath: string): boolean {
-  try {
-    return fs.statSync(dirPath).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 function extractSearchTokens(text: string): string[] {
   const tokens: string[] = [];
   const seen = new Set<string>();
@@ -361,6 +355,37 @@ function computeRecencyScore(recordedAtMs: number, nowMs: number, tier: BotMemor
   const ageDays = Math.max(0, (nowMs - recordedAtMs) / DAY_MS);
   const halfLifeDays = tier === 'semantic' ? 120 : 14;
   return Math.exp(-ageDays / halfLifeDays);
+}
+
+/** Shared importance + recency score used for empty-query fallback across ledger and workspace chunks. */
+function computeTierWeightedFallbackScore(
+  importance: number,
+  recordedAtMs: number,
+  nowMs: number,
+  tier: BotMemoryTier,
+): number {
+  const importanceScore = importance / 5;
+  const recencyScore = computeRecencyScore(recordedAtMs, nowMs, tier);
+  return tier === 'semantic'
+    ? Number((importanceScore * 0.68 + recencyScore * 0.32).toFixed(4))
+    : Number((importanceScore * 0.45 + recencyScore * 0.55).toFixed(4));
+}
+
+/** Shared BM25 + token-coverage + importance + recency ranker for ledger FTS5 rows. */
+function scoreLedgerFtsRow(
+  row: FtsLedgerMatchRow,
+  queryTokens: readonly string[],
+  nowMs: number,
+): number {
+  const rawRelevance = Math.max(0, -row.bm25_rank);
+  const bm25Score = rawRelevance > 0 ? rawRelevance / (1 + rawRelevance) : 0.35;
+  const coverageScore = computeLedgerTokenCoverage(queryTokens, row);
+  const textScore = bm25Score * 0.55 + coverageScore * 0.45;
+  const importanceScore = row.importance / 5;
+  const recencyScore = computeRecencyScore(row.recorded_at_ms, nowMs, row.tier);
+  return row.tier === 'semantic'
+    ? Number((textScore * 0.60 + importanceScore * 0.28 + recencyScore * 0.12).toFixed(4))
+    : Number((textScore * 0.58 + importanceScore * 0.18 + recencyScore * 0.24).toFixed(4));
 }
 
 function computeTokenCoverage(queryTokens: readonly string[], headingPath: string, content: string): number {
@@ -998,6 +1023,9 @@ export function createWorkspaceMarkdownIndex(options: {
       closeOne(key);
     }
     const existedOnDisk = fs.existsSync(dbPath);
+    if (!existedOnDisk) {
+      ensureGitExcludeForBotDir(key);
+    }
     const db = openWorkspaceIndexDatabase(dbPath);
     openDbs.set(key, db);
     return { db, recreated: !existedOnDisk };
@@ -1130,6 +1158,7 @@ export function createWorkspaceMarkdownIndex(options: {
     }
 
     closeOne(projectPath);
+    ensureGitExcludeForBotDir(projectPath);
     const dbPath = getBotWorkspaceIndexDbPath(projectPath);
     const tempDbPath = `${dbPath}.${process.pid}.${randomUUID()}.rebuild`;
     let tempDb: Database.Database | null = null;
@@ -1249,11 +1278,7 @@ export function createWorkspaceMarkdownIndex(options: {
       return rows
         .map((row) => {
           const importance = row.tier === 'semantic' ? 4 : 3;
-          const importanceScore = importance / 5;
-          const recencyScore = computeRecencyScore(row.recorded_at_ms, nowMs, row.tier);
-          const score = row.tier === 'semantic'
-            ? Number((importanceScore * 0.68 + recencyScore * 0.32).toFixed(4))
-            : Number((importanceScore * 0.45 + recencyScore * 0.55).toFixed(4));
+          const score = computeTierWeightedFallbackScore(importance, row.recorded_at_ms, nowMs, row.tier);
           return {
             recordId: row.chunk_id,
             tier: row.tier,
@@ -1413,8 +1438,10 @@ export function createWorkspaceMarkdownIndex(options: {
 
   const needsRebuild = async (projectPath: string): Promise<boolean> => {
     const dbPath = getBotWorkspaceIndexDbPath(normalizeKey(projectPath));
+    // Missing `.bot/index.db` must trigger a single atomic temp-DB + rename rebuild of both
+    // ledger records and workspace Markdown chunks instead of opening a half-populated DB.
     if (!fs.existsSync(dbPath)) {
-      return false;
+      return true;
     }
     const { db } = getDb(projectPath);
     return readMetaValue(db, 'schema_version') !== WORKSPACE_INDEX_SCHEMA_VERSION;
@@ -1540,25 +1567,18 @@ export function createWorkspaceMarkdownIndex(options: {
         .all(...filterValues, Math.max(limit * 4, 40)) as StoredLedgerRecordRow[];
 
       return rows
-        .map((row) => {
-          const importanceScore = row.importance / 5;
-          const recencyScore = computeRecencyScore(row.recorded_at_ms, nowMs, row.tier);
-          const score = row.tier === 'semantic'
-            ? Number((importanceScore * 0.68 + recencyScore * 0.32).toFixed(4))
-            : Number((importanceScore * 0.45 + recencyScore * 0.55).toFixed(4));
-          return {
-            recordId: row.record_id,
-            tier: row.tier,
-            category: row.category,
-            content: row.content,
-            importance: row.importance,
-            score,
-            ...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
-            ...(row.when_condition ? { whenCondition: row.when_condition } : {}),
-            ...(row.evidence_note ? { evidenceNote: row.evidence_note } : {}),
-            recordedAtMs: row.recorded_at_ms,
-          };
-        })
+        .map((row) => ({
+          recordId: row.record_id,
+          tier: row.tier,
+          category: row.category,
+          content: row.content,
+          importance: row.importance,
+          score: computeTierWeightedFallbackScore(row.importance, row.recorded_at_ms, nowMs, row.tier),
+          ...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
+          ...(row.when_condition ? { whenCondition: row.when_condition } : {}),
+          ...(row.evidence_note ? { evidenceNote: row.evidence_note } : {}),
+          recordedAtMs: row.recorded_at_ms,
+        }))
         .sort((left, right) => right.score - left.score || right.recordedAtMs - left.recordedAtMs)
         .slice(0, limit);
     }
@@ -1592,29 +1612,18 @@ export function createWorkspaceMarkdownIndex(options: {
     }
 
     return matchedRows
-      .map((row) => {
-        const rawRelevance = Math.max(0, -row.bm25_rank);
-        const bm25Score = rawRelevance > 0 ? rawRelevance / (1 + rawRelevance) : 0.35;
-        const coverageScore = computeLedgerTokenCoverage(queryTokens, row);
-        const textScore = bm25Score * 0.55 + coverageScore * 0.45;
-        const importanceScore = row.importance / 5;
-        const recencyScore = computeRecencyScore(row.recorded_at_ms, nowMs, row.tier);
-        const score = row.tier === 'semantic'
-          ? Number((textScore * 0.60 + importanceScore * 0.28 + recencyScore * 0.12).toFixed(4))
-          : Number((textScore * 0.58 + importanceScore * 0.18 + recencyScore * 0.24).toFixed(4));
-        return {
-          recordId: row.record_id,
-          tier: row.tier,
-          category: row.category,
-          content: row.content,
-          importance: row.importance,
-          score,
-          ...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
-          ...(row.when_condition ? { whenCondition: row.when_condition } : {}),
-          ...(row.evidence_note ? { evidenceNote: row.evidence_note } : {}),
-          recordedAtMs: row.recorded_at_ms,
-        };
-      })
+      .map((row) => ({
+        recordId: row.record_id,
+        tier: row.tier,
+        category: row.category,
+        content: row.content,
+        importance: row.importance,
+        score: scoreLedgerFtsRow(row, queryTokens, nowMs),
+        ...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
+        ...(row.when_condition ? { whenCondition: row.when_condition } : {}),
+        ...(row.evidence_note ? { evidenceNote: row.evidence_note } : {}),
+        recordedAtMs: row.recorded_at_ms,
+      }))
       .sort((left, right) => right.score - left.score || right.recordedAtMs - left.recordedAtMs)
       .slice(0, limit);
   };
@@ -1671,18 +1680,7 @@ export function createWorkspaceMarkdownIndex(options: {
 
         const nowMs = Date.now();
         const ranked = matchedRows
-          .map((row) => {
-            const rawRelevance = Math.max(0, -row.bm25_rank);
-            const bm25Score = rawRelevance > 0 ? rawRelevance / (1 + rawRelevance) : 0.35;
-            const coverageScore = computeLedgerTokenCoverage(queryTokens, row);
-            const textScore = bm25Score * 0.55 + coverageScore * 0.45;
-            const importanceScore = row.importance / 5;
-            const recencyScore = computeRecencyScore(row.recorded_at_ms, nowMs, row.tier);
-            const score = row.tier === 'semantic'
-              ? textScore * 0.60 + importanceScore * 0.28 + recencyScore * 0.12
-              : textScore * 0.58 + importanceScore * 0.18 + recencyScore * 0.24;
-            return { row, score };
-          })
+          .map((row) => ({ row, score: scoreLedgerFtsRow(row, queryTokens, nowMs) }))
           .sort((left, right) => right.score - left.score || right.row.recorded_at_ms - left.row.recorded_at_ms);
 
         return {

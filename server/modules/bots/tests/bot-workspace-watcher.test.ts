@@ -65,7 +65,8 @@ test('BotWorkspaceWatcher emits debounced change notifications on AGENTS.md and 
   }
 });
 
-test('P2: createBotsRuntime immediately watches newly created Bots before their first chat turn', async () => {
+test('P2: createBotsRuntime immediately watches newly created Bots before their first chat turn', async (t) => {
+  const watch = t.mock.method(fs, 'watch');
   const previousDatabasePath = process.env.DATABASE_PATH;
   const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-watch-rt-'));
   const databasePath = path.join(tempDir, 'auth.db');
@@ -99,6 +100,15 @@ test('P2: createBotsRuntime immediately watches newly created Bots before their 
       projectPath: createdProject.project.project_path,
       name: '新建即监听 Bot',
     });
+
+    // Watcher must already be registered synchronously during createBot (before any chat turn).
+    assert.ok(
+      watch.mock.calls.some((call) => call.arguments[0] === path.join(bot.projectPath, '.bot') && call.result !== undefined),
+      'expected .bot/ watcher to be attached immediately on createBot',
+    );
+
+    // Give macOS FSEvents CFRunLoop a brief tick under parallel test load before mutating STATE.md.
+    await new Promise((resolve) => setTimeout(resolve, 60));
 
     // Directly edit `.bot/STATE.md` on disk -> watcher must already be active and fire immediately.
     writeFileSync(

@@ -22,6 +22,7 @@ import {
 import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
+import { useBotsList } from '@/shared/hooks/useBotsList';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
 import { ActionMenu, Button } from '@/shared/ui';
 import { cn, getSessionOwnName } from '@/shared/utils';
@@ -35,7 +36,6 @@ import type {
 } from '@/shared/types';
 import { BotDeleteConfirmDialog } from '@/modules/bots/BotDeleteConfirmDialog';
 import { BotFormModal } from '@/modules/bots/BotFormModal';
-import { useBotsList } from '@/modules/bots/hooks/useBotsList';
 import { dispatchBotsChanged, readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 
 type SidebarBotsListProps = {

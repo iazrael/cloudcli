@@ -126,13 +126,16 @@
   "deleteDialog": {
     "title": "永久刪除 Bot「{{name}}」？",
     "description": "刪除後無法復原，該工作目錄將立即釋放並可重新建立新的 Bot。",
-    "effectRemoveConfig": "移除 Bot 設定、綁定的排程任務與內部記憶帳本。",
+    "effectRemoveConfig": "移除 Bot 設定與綁定的排程任務。",
     "effectKeepSessions": "保留全部歷史對話紀錄，並自動轉為該專案的一般工作階段。",
-    "effectKeepMarkdown": "工作區根目錄的 AGENTS.md 與 MEMORY.md 原檔案不會被刪除。",
-    "cleanMetaLabel": "同時清理工作區 .bot/ 快取目錄",
-    "cleanMetaHint": "將一併移除 .bot/STATE.md、階段日誌與本地檢索索引；根目錄 AGENTS.md 與 MEMORY.md 仍保持不動。",
+    "effectKeepMarkdown": "預設保留工作區根目錄的 AGENTS.md、MEMORY.md 以及 .bot/ 記憶目錄（同目錄新建 Bot 可直接繼承）。",
+    "cleanMetaLabel": "同時永久刪除工作區 .bot/ 記憶目錄",
+    "cleanMetaHint": "將不可逆地刪除唯一的記憶帳本（.bot/ledger.jsonl）、.bot/STATE.md、階段日誌、知識庫與本地索引；根目錄 AGENTS.md 與 MEMORY.md 仍保持不動。",
     "confirmAction": "確認永久刪除",
-    "deleteFailed": "刪除 Bot 失敗。"
+    "deleteFailed": "刪除 Bot 失敗。",
+    "cleanMetaFailedTitle": "Bot 已刪除，但未能清理工作區 .bot/ 目錄",
+    "cleanMetaFailedBody": "該 Bot 的設定與排程任務已移除，但 .bot/ 記憶目錄仍留在磁碟上，請手動刪除：",
+    "closeAfterPartialFailure": "我知道了"
   },
   "drawer": {
     "title": "工作台與記憶",
@@ -194,10 +197,10 @@
   "projectDelete": {
     "loading": "正在檢查專案下的 Bot...",
     "loadErrorTitle": "無法檢查該專案下的 Bot",
-    "loadErrorBody": "永久刪除仍會一併清除該專案下的所有 Bot 及其記憶帳本，建議先重試檢查後再決定是否永久刪除。",
-    "warningTitle_one": "永久刪除還將一併清除以下 {{count}} 個 Bot 及其記憶帳本：",
-    "warningTitle_other": "永久刪除還將一併清除以下 {{count}} 個 Bot 及其記憶帳本：",
-    "archiveKeepNotice": "僅封存專案會保留所有 Bot 與記憶帳本（關聯排程任務會自動停用）。"
+    "loadErrorBody": "永久刪除仍會移除該專案下的所有 Bot 設定與排程任務（工作區磁碟上的 .bot/ 與 Markdown 記憶檔案會保留），建議先重試檢查後再決定是否永久刪除。",
+    "warningTitle_one": "永久刪除還將移除以下 {{count}} 個 Bot 的設定與排程任務（工作區記憶檔案保留在磁碟上）：",
+    "warningTitle_other": "永久刪除還將移除以下 {{count}} 個 Bot 的設定與排程任務（工作區記憶檔案保留在磁碟上）：",
+    "archiveKeepNotice": "僅封存專案會保留所有 Bot 設定與工作區記憶（關聯排程任務會自動停用）。"
   },
   "proposal": {
     "title": "人設與守則草案",

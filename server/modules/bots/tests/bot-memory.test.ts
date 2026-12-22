@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import fs, { existsSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -7,12 +7,13 @@ import test from 'node:test';
 
 import Database from 'better-sqlite3';
 
-import { AppError } from '@/shared/utils.js';
+import { AppError, isExistingDirectory } from '@/shared/utils.js';
 
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
-import { getBotLedgerPath } from '../bot-workspace.store.js';
+import { getBotLedgerPath, getBotMemoryFilePath } from '../bot-workspace.store.js';
 import {
   createWorkspaceMarkdownIndex,
+  getBotKnowledgeDirPath,
   getBotWorkspaceIndexDbPath,
 } from '../markdown-hybrid-index.service.js';
 import type { BotWorkspaceMarkdownIndex } from '../markdown-hybrid-index.service.js';
@@ -800,6 +801,124 @@ test('memory mutations fail fast with BOT_WORKSPACE_UNAVAILABLE when the workspa
       assert.equal(existsSync(missingDir), false);
       assert.deepEqual(await manager.recall({ botId: 'bot-missing-ws', query: '任何' }), []);
       assert.deepEqual(await manager.listRecords('bot-missing-ws'), { records: [], total: 0 });
+    } finally {
+      manager.close();
+    }
+  });
+});
+
+test('P2-3: deleting .bot/index.db triggers a single atomic rebuild populating both memory_records and md_chunks, and leaves no half-built DB on mid-rebuild failure', async () => {
+  await withTempWorkspaceDir(async (workspaceDir) => {
+    const botId = 'bot-atomic-rebuild';
+    const resolveProjectPath = (id: string) => (id === botId ? workspaceDir : null);
+    const indexDbPath = getBotWorkspaceIndexDbPath(workspaceDir);
+
+    const knowledgeDir = getBotKnowledgeDirPath(workspaceDir);
+    await mkdir(knowledgeDir, { recursive: true });
+    await writeFile(
+      path.join(knowledgeDir, 'architecture.md'),
+      '# 架构备忘\n\n## 单存储约束\n工作区 `.bot/index.db` 删除后必须一次性原子重建。\n',
+      'utf8',
+    );
+
+    const manager1 = createBotMemoryManager({ resolveProjectPath });
+    try {
+      await manager1.retain({
+        botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: '删除索引后首次同步必须同时重建账本与 Markdown 切片',
+        importance: 5,
+      });
+    } finally {
+      manager1.close();
+    }
+
+    // Delete `.bot/index.db` completely.
+    await rm(indexDbPath, { force: true });
+    await rm(`${indexDbPath}-wal`, { force: true });
+    await rm(`${indexDbPath}-shm`, { force: true });
+    assert.equal(existsSync(indexDbPath), false);
+
+    // A single syncFromCursor MUST report `rebuilt: true` and populate BOTH tables atomically.
+    const manager2 = createBotMemoryManager({ resolveProjectPath });
+    try {
+      const syncResult = await manager2.syncFromCursor(botId);
+      assert.equal(syncResult.rebuilt, true);
+      assert.equal(syncResult.appliedCount, 1);
+      assert.equal(existsSync(indexDbPath), true);
+
+      const inspectDb = new Database(indexDbPath, { readonly: true });
+      try {
+        const ledgerCount = (inspectDb.prepare('SELECT COUNT(*) AS c FROM memory_records').get() as { c: number }).c;
+        const mdCount = (inspectDb.prepare('SELECT COUNT(*) AS c FROM md_chunks').get() as { c: number }).c;
+        assert.equal(ledgerCount, 1);
+        assert.ok(mdCount >= 2, `expected both MEMORY.md and knowledge chunks to be indexed, got ${mdCount}`);
+      } finally {
+        inspectDb.close();
+      }
+    } finally {
+      manager2.close();
+    }
+
+    // Mid-rebuild failure when `.bot/index.db` is missing must NOT leave a half-populated DB behind.
+    await rm(indexDbPath, { force: true });
+    await rm(`${indexDbPath}-wal`, { force: true });
+    await rm(`${indexDbPath}-shm`, { force: true });
+    const realIndex = createWorkspaceMarkdownIndex({ embeddingProvider: null });
+    const failingIndex: BotWorkspaceMarkdownIndex = {
+      ...realIndex,
+      async rebuildWorkspace() {
+        throw new Error('EIO: simulated failure mid-rebuild');
+      },
+    };
+    const failingManager = createBotMemoryManager({
+      workspaceIndex: failingIndex,
+      resolveProjectPath,
+    });
+    try {
+      await assert.rejects(
+        () => failingManager.syncFromCursor(botId),
+        (error: unknown) => error instanceof AppError && error.code === 'BOT_MEMORY_WORKSPACE_SYNC_FAILED',
+      );
+      assert.equal(existsSync(indexDbPath), false, 'failed atomic rebuild must not leave a partial index.db');
+      assert.equal(existsSync(getBotMemoryFilePath(workspaceDir)), true);
+    } finally {
+      failingManager.close();
+    }
+  });
+});
+
+test('isExistingDirectory and memory reads propagate real permission/I/O errors instead of silently returning empty memory', async (t) => {
+  await withTempWorkspaceDir(async (workspaceDir) => {
+    const missingDir = path.join(workspaceDir, 'absent');
+    const regularFile = path.join(workspaceDir, 'plain.txt');
+    await writeFile(regularFile, 'not a dir', 'utf8');
+
+    assert.equal(isExistingDirectory(workspaceDir), true);
+    assert.equal(isExistingDirectory(missingDir), false);
+    assert.equal(isExistingDirectory(regularFile), false);
+    assert.equal(isExistingDirectory(path.join(regularFile, 'child')), false);
+
+    const botId = 'bot-io-error';
+    const manager = createBotMemoryManager({
+      resolveProjectPath: (id) => (id === botId ? workspaceDir : null),
+    });
+
+    const originalStatSync = fs.statSync;
+    t.mock.method(fs, 'statSync', ((target: fs.PathLike, opts?: fs.StatSyncOptions) => {
+      if (String(target) === workspaceDir) {
+        const err = new Error('EACCES: permission denied') as NodeJS.ErrnoException;
+        err.code = 'EACCES';
+        throw err;
+      }
+      return originalStatSync(target, opts as never);
+    }) as typeof fs.statSync);
+
+    try {
+      assert.throws(() => isExistingDirectory(workspaceDir), /EACCES/);
+      await assert.rejects(() => manager.recall({ botId, query: '规则' }), /EACCES/);
+      await assert.rejects(() => manager.listRecords(botId), /EACCES/);
     } finally {
       manager.close();
     }

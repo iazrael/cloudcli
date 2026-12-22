@@ -1,4 +1,5 @@
 import { getIsPWA } from '@/shared/hooks/useDeviceSettings';
+import { getDeepActiveElement, isEditableElement } from '@/shared/utils';
 
 const MAX_IPHONE_PORTRAIT_WIDTH_PX = 460;
 const MIN_STUCK_HALF_SCREEN_DEFICIT_PX = 180;
@@ -21,24 +22,8 @@ function sanitizeIosPwaViewportMeta(): HTMLMetaElement | null {
   return meta;
 }
 
-function hasFocusedEditableElement(): boolean {
-  let active: Element | null = document.activeElement;
-  while (active?.shadowRoot?.activeElement) {
-    active = active.shadowRoot.activeElement;
-  }
-  if (!active) return false;
-  if (active instanceof HTMLInputElement) {
-    const nonTextInputTypes = new Set(['button', 'checkbox', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit']);
-    return !nonTextInputTypes.has(active.type.toLowerCase()) && !active.readOnly && !active.disabled;
-  }
-  if (active instanceof HTMLTextAreaElement) {
-    return !active.readOnly && !active.disabled;
-  }
-  return active instanceof HTMLElement && active.isContentEditable;
-}
-
 function isStuckIphonePortraitHalfScreen(): boolean {
-  if (hasFocusedEditableElement()) return false;
+  if (isEditableElement(getDeepActiveElement())) return false;
   const screenWidth = window.screen?.width ?? 0;
   const screenHeight = window.screen?.height ?? 0;
   const innerWidth = window.innerWidth;

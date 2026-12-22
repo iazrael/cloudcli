@@ -3568,3 +3568,22 @@ export function normalizeMemoryFactBody(content: string): string {
     .trim()
     .toLowerCase();
 }
+
+/**
+ * Checks whether `targetPath` exists on disk and is a directory.
+ * Returns `false` only for genuine absence (`ENOENT`, `ENOTDIR`) or non-directory targets;
+ * rethrows real filesystem errors (`EACCES`, `EIO`, `ELOOP`, etc.) so callers never silently
+ * mistake permission or I/O failures for an empty workspace.
+ * Consumed by `bot-memory-manager.service.ts`, `bot-workspace.store.ts`, and `markdown-hybrid-index.service.ts`.
+ */
+export function isExistingDirectory(targetPath: string): boolean {
+  try {
+    return fs.statSync(targetPath).isDirectory();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return false;
+    }
+    throw error;
+  }
+}

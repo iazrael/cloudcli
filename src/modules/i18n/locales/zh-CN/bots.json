@@ -126,13 +126,16 @@
   "deleteDialog": {
     "title": "永久删除 Bot「{{name}}」？",
     "description": "删除后不可撤销，该工作目录将立即释放并可重新创建新的 Bot。",
-    "effectRemoveConfig": "移除 Bot 配置、绑定的定时任务以及内部记忆账本。",
+    "effectRemoveConfig": "移除 Bot 配置与绑定的定时任务。",
     "effectKeepSessions": "保留全部历史对话记录，并自动转为该项目的普通会话。",
-    "effectKeepMarkdown": "工作区根目录的 AGENTS.md 与 MEMORY.md 原文件不会被删除。",
-    "cleanMetaLabel": "同时清理工作区 .bot/ 缓存目录",
-    "cleanMetaHint": "将一并移除 .bot/STATE.md、阶段日志与本地检索索引；根目录 AGENTS.md 与 MEMORY.md 仍保持不动。",
+    "effectKeepMarkdown": "默认保留工作区根目录的 AGENTS.md、MEMORY.md 以及 .bot/ 记忆目录（同目录新建 Bot 可直接继承）。",
+    "cleanMetaLabel": "同时永久删除工作区 .bot/ 记忆目录",
+    "cleanMetaHint": "将不可逆地删除唯一的记忆账本（.bot/ledger.jsonl）、.bot/STATE.md、阶段日志、知识库与本地索引；根目录 AGENTS.md 与 MEMORY.md 仍保持不动。",
     "confirmAction": "确认永久删除",
-    "deleteFailed": "删除 Bot 失败。"
+    "deleteFailed": "删除 Bot 失败。",
+    "cleanMetaFailedTitle": "Bot 已删除，但未能清理工作区 .bot/ 目录",
+    "cleanMetaFailedBody": "该 Bot 的配置与定时任务已移除，但 .bot/ 记忆目录仍留在磁盘上，请手动删除：",
+    "closeAfterPartialFailure": "我知道了"
   },
   "drawer": {
     "title": "工作台与记忆",
@@ -194,10 +197,10 @@
   "projectDelete": {
     "loading": "正在检查项目下的 Bot...",
     "loadErrorTitle": "无法检查该项目下的 Bot",
-    "loadErrorBody": "永久删除仍会一并清除该项目下的所有 Bot 及其记忆账本，建议先重试检查后再决定是否永久删除。",
-    "warningTitle_one": "永久删除还将一并清除以下 {{count}} 个 Bot 及其记忆账本：",
-    "warningTitle_other": "永久删除还将一并清除以下 {{count}} 个 Bot 及其记忆账本：",
-    "archiveKeepNotice": "仅归档项目会保留所有 Bot 与记忆账本（关联定时任务会自动停用）。"
+    "loadErrorBody": "永久删除仍会移除该项目下的所有 Bot 配置与定时任务（工作区磁盘上的 .bot/ 与 Markdown 记忆文件会保留），建议先重试检查后再决定是否永久删除。",
+    "warningTitle_one": "永久删除还将移除以下 {{count}} 个 Bot 的配置与定时任务（工作区记忆文件保留在磁盘上）：",
+    "warningTitle_other": "永久删除还将移除以下 {{count}} 个 Bot 的配置与定时任务（工作区记忆文件保留在磁盘上）：",
+    "archiveKeepNotice": "仅归档项目会保留所有 Bot 配置与工作区记忆（关联定时任务会自动停用）。"
   },
   "proposal": {
     "title": "人设与守则草案",

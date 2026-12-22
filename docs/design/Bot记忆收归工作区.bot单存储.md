@@ -1,7 +1,7 @@
 # Bot 记忆收归工作区 `.bot/` 单存储
 
-> 状态：已实现并验证通过（Bot 服务端单测 69/69、数据库测试 23/23、前端单测 307 文件 / 2347 用例、`typecheck` / `lint` / `build` 全绿）
-> 基准：15f0a524 / 2026-12-23
+> 状态：已实现并完成评审加固（P1-1 删除在途写竞态、P1-2 删除确认文案与清理失败提示、P1-3 Git 子目录排除、P2-1/P2-2 `useBotsList` 账号域与加载态、P2-3 缺库单次原子重建、目录异常透传与规范收口；Bot 服务端单测 74/74、前端单测 308 文件 / 2355 用例、`typecheck` / `lint` / `build` 全绿）
+> 基准：8ebe5fc7 / 2026-12-23
 
 ## 目标
 
@@ -75,3 +75,12 @@
 - **无旧版 `~/.cloudcli/bots/` 迁移**：已确认存量旧 Bot 均已删除；若宿主机残留旧 `~/.cloudcli/bots/` 目录不会被自动读取或清理，可由用户手动移除。
 - **工作区路径变动或不可用**：账本与索引随工作区移动，若目录被外部删除或挂载盘离线，记忆写入将快速失败（`BOT_WORKSPACE_UNAVAILABLE`）而不会静默落到宿主盘。
 - **`bots` 表保留 `soul_prompt`/`working_state_json` 列**：本轮不动这两列以维持 `compareAndSwapWorkingStateJson` 的 SQLite CAS 保护，将 DB 变更面收敛在单条 `DROP TABLE`。
+
+## 评审加固（第二轮）
+
+1. **删除与在途写入串行屏障（P1-1）**：`BotMemoryManager` 新增 `runWorkspaceExclusive(projectPath, task)`，入参即刻置位工作区删除栅栏 `deletingWorkspaces` 并排队等待当前在途任务排空；`retain` / `invalidate` / `rebuildFromLedger` 在进入队列执行体后重新核实 `deletingWorkspaces`、Bot 存在性、工作区归属与 `active` 状态（`retain`/`invalidate` 要求 `active`），防止已排队写入在删除完成后复活 `.bot/ledger.jsonl`。
+2. **删除确认弹窗与三语准确告知（P1-2）**：更新 `en`/`zh-CN`/`zh-TW` 的 `bots.json`（默认删除 Bot 保留 `.bot/` 并可由同目录新 Bot 继承；勾选清理明确告知将永久删除唯一记忆账本与日志且不可恢复；项目永久删除保留工作区磁盘文件）；`deleteBot` 返回 `workspaceMetaCleanupError`，`BotDeleteConfirmDialog` 在 `.bot/` 清理失败时保持弹窗展示告警而不静默关闭。
+3. **Git 仓库子目录排除（P1-3）**：`resolveGitExcludeTarget` 向上查找真正的仓库根 `.git`（兼容普通仓库与 linked worktree `.git` 文件），写入精准仓库相对路径规则（根目录 `.bot/`，子目录 `/<rel>/.bot/`），防止子目录工作区的 `.bot/ledger.jsonl` 与 `.bot/index.db` 暴露给 `git add .`。
+4. **缺库单次原子重建（P2-3）**：`markdown-hybrid-index.service.ts` 的 `needsRebuild` 在 `.bot/index.db` 缺失时返回 `true`，确保首次同步直接通过临时库 + `rename` 一次性完成账本与 Markdown 切片重建，中途失败不留半成品。
+5. **规范收口**：`isExistingDirectory` 上提至 `server/shared/utils.ts` 统一复用，仅对 `ENOENT`/`ENOTDIR` 返回 `false`，权限或磁盘 I/O 异常显式抛出；抽取 `scoreLedgerFtsRow` / `computeTierWeightedFallbackScore` 消除评分重复。
+6. **前序前端提交一并加固（P2-1 / P2-2 / 前端规范）**：`useBotsList` 迁入 `src/shared/hooks/useBotsList.ts`，补充监听 `AUTH_TOKEN_REFRESHED_EVENT` 与统一请求/加载代次绑定，补齐 `useSyncExternalStore` 注释；`getDeepActiveElement` / `isEditableElement` 上提至 `src/shared/utils.ts` 供 `iosPwaStatusBar.ts` 与 `useVisualViewportKeyboardOffset.ts` 共用。

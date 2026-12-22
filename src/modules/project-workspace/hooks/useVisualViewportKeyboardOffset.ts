@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 
 import { recordViewportSample } from '@/shared/diagnostics/viewportDiagnostics';
+import { getDeepActiveElement, isEditableElement } from '@/shared/utils';
 
 /** Smallest viewport shrinkage treated as a visible keyboard; anything less is layout noise. */
 const MIN_KEYBOARD_HEIGHT_PX = 150;
@@ -28,29 +29,6 @@ const SCROLL_RESET_COOLDOWN_MS = 80;
 
 function isIosWebKitDevice(): boolean {
   return typeof window !== 'undefined' && Boolean(window.CSS?.supports?.('-webkit-touch-callout', 'none'));
-}
-
-function getActiveElement(): Element | null {
-  let active = document.activeElement;
-  while (active?.shadowRoot?.activeElement) {
-    active = active.shadowRoot.activeElement;
-  }
-  return active;
-}
-
-function isEditableElement(element: Element | null): boolean {
-  if (!element) return false;
-  if (element instanceof HTMLInputElement) {
-    const nonTextInputTypes = new Set(['button', 'checkbox', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit']);
-    return !nonTextInputTypes.has(element.type.toLowerCase()) && !element.readOnly && !element.disabled;
-  }
-  if (element instanceof HTMLTextAreaElement) {
-    return !element.readOnly && !element.disabled;
-  }
-  if (element instanceof HTMLElement && element.isContentEditable) {
-    return true;
-  }
-  return false;
 }
 
 function readLayoutViewportHeight(): number {
@@ -120,7 +98,7 @@ export function useVisualViewportKeyboardOffset() {
     const updateViewportGeometry = (trigger: string) => {
       const currentWidth = window.innerWidth;
       const docClientHeight = readLayoutViewportHeight();
-      const active = getActiveElement();
+      const active = getDeepActiveElement();
       const editableFocused = isEditableElement(active);
 
       const scale = typeof visualViewport.scale === 'number' && Number.isFinite(visualViewport.scale)
@@ -282,7 +260,7 @@ export function useVisualViewportKeyboardOffset() {
       for (const delayMs of FOCUS_OUT_RESYNC_DELAYS_MS) {
         focusTimers.push(setTimeout(() => {
           updateViewportGeometry(`focusout-${delayMs}ms`);
-          if (delayMs >= 200 && !isEditableElement(getActiveElement()) && window.scrollY !== 0) {
+          if (delayMs >= 200 && !isEditableElement(getDeepActiveElement()) && window.scrollY !== 0) {
             window.scrollTo(0, 0);
           }
         }, delayMs));
@@ -290,7 +268,7 @@ export function useVisualViewportKeyboardOffset() {
     };
 
     const blurFocusedEditableOnMobileLifecycle = () => {
-      const active = getActiveElement();
+      const active = getDeepActiveElement();
       if (
         isEditableElement(active)
         && active instanceof HTMLElement
@@ -326,13 +304,13 @@ export function useVisualViewportKeyboardOffset() {
         blurFocusedEditableOnMobileLifecycle();
       }
       updateViewportGeometry(trigger);
-      if (!isEditableElement(getActiveElement()) && window.scrollY !== 0) {
+      if (!isEditableElement(getDeepActiveElement()) && window.scrollY !== 0) {
         window.scrollTo(0, 0);
       }
       for (const delayMs of RESUME_RESYNC_DELAYS_MS) {
         focusTimers.push(setTimeout(() => {
           updateViewportGeometry(`${trigger}-${delayMs}ms`);
-          if (!isEditableElement(getActiveElement()) && window.scrollY !== 0) {
+          if (!isEditableElement(getDeepActiveElement()) && window.scrollY !== 0) {
             window.scrollTo(0, 0);
           }
         }, delayMs));
