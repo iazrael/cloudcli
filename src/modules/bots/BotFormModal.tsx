@@ -61,6 +61,8 @@ type BotFormModalProps = {
   bot: BotSummary | null;
   /** Projects available for selection when creating a Bot. */
   projects: Project[];
+  /** Known Bots used to mark already-occupied workspaces (`1 workspace ↔ 1 Bot`). */
+  existingBots?: readonly BotSummary[];
   /** Default project path preselected in create mode. */
   defaultProjectPath?: string;
   onClose: () => void;
@@ -129,6 +131,7 @@ export function BotFormModal(props: BotFormModalProps) {
 function BotFormModalContent({
   bot,
   projects,
+  existingBots,
   defaultProjectPath,
   onClose,
   onSaved,
@@ -141,8 +144,14 @@ function BotFormModalContent({
   const isEditing = Boolean(bot);
   const isReadOnly = Boolean(bot && bot.status !== 'active');
 
-  const initialProjectPath = bot?.projectPath ?? defaultProjectPath ?? projects[0]?.fullPath ?? '';
+  const initialOccupiedPaths = new Set((existingBots ?? []).map((entry) => entry.projectPath));
+  const initialProjectPath = bot?.projectPath
+    ?? (defaultProjectPath && !initialOccupiedPaths.has(defaultProjectPath) ? defaultProjectPath : undefined)
+    ?? projects.find((project) => !initialOccupiedPaths.has(project.fullPath))?.fullPath
+    ?? '';
 
+  // All Bots (including archived) loaded in create mode so every occupied workspace is marked unavailable.
+  const [fetchedBots, setFetchedBots] = useState<BotSummary[] | null>(null);
   // Projects created inline during this modal session before the parent sidebar refresh completes.
   const [inlineProjects, setInlineProjects] = useState<Project[]>([]);
   // Selected project path for create mode (immutable after creation).
@@ -212,10 +221,50 @@ function BotFormModalContent({
     return merged;
   }, [inlineProjects, projects]);
 
+  const occupiedByProjectPath = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of existingBots ?? []) {
+      if (!map.has(entry.projectPath)) {
+        map.set(entry.projectPath, entry.name);
+      }
+    }
+    for (const entry of fetchedBots ?? []) {
+      map.set(entry.projectPath, entry.name);
+    }
+    return map;
+  }, [existingBots, fetchedBots]);
+
+  useEffect(() => {
+    if (isEditing) {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await api.bots.list({ includeArchived: true });
+        if (cancelled || !response.ok) {
+          return;
+        }
+        const body = (await response.json()) as { data?: { bots?: BotSummary[] } };
+        if (!cancelled && Array.isArray(body.data?.bots)) {
+          setFetchedBots(body.data.bots);
+        }
+      } catch {
+        // Non-fatal: server-side uniqueness still guards creation if this lookup fails.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isEditing]);
+
   const selectedProjectObj = useMemo(
     () => allProjects.find((project) => project.fullPath === projectPath) ?? null,
     [allProjects, projectPath],
   );
+  const selectedWorkspaceOccupant = !isEditing && projectPath
+    ? occupiedByProjectPath.get(projectPath) ?? null
+    : null;
 
   // Load default workspace root once when entering the inline workspace creation flow.
   useEffect(() => {
@@ -400,6 +449,10 @@ function BotFormModalContent({
 
     if (!isEditing && !projectPath.trim()) {
       setError(t('form.errors.projectRequired'));
+      return;
+    }
+    if (!isEditing && selectedWorkspaceOccupant) {
+      setError(t('form.errors.workspaceOccupied', { name: selectedWorkspaceOccupant }));
       return;
     }
     if (!name.trim()) {
@@ -976,19 +1029,32 @@ function BotFormModalContent({
                 <CommandEmpty>{t('form.noWorkspacesFound')}</CommandEmpty>
                 <CommandGroup>
                   {allProjects.map((project) => {
+                    const occupantName = occupiedByProjectPath.get(project.fullPath) ?? null;
+                    const isOccupied = Boolean(occupantName);
                     const isSelected = project.fullPath === projectPath;
                     return (
                       <CommandItem
                         key={project.projectId}
                         value={project.displayName}
+                        disabled={isOccupied}
                         onSelect={() => {
+                          if (isOccupied) {
+                            return;
+                          }
                           setProjectPath(project.fullPath);
                           setWorkspacePickerOpen(false);
                         }}
+                        className={cn(isOccupied && 'cursor-not-allowed opacity-55')}
                       >
                         <Folder className="mr-2 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                         <span className="min-w-0 flex-1 truncate">{project.displayName}</span>
-                        {isSelected && <Check className="ml-auto h-4 w-4 shrink-0 text-primary" />}
+                        {occupantName ? (
+                          <span className="ml-2 shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
+                            {t('form.workspaceBoundBadge', { name: occupantName })}
+                          </span>
+                        ) : isSelected ? (
+                          <Check className="ml-auto h-4 w-4 shrink-0 text-primary" />
+                        ) : null}
                       </CommandItem>
                     );
                   })}

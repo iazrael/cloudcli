@@ -560,16 +560,17 @@ CREATE INDEX IF NOT EXISTS idx_execution_callbacks_coord_status ON execution_cal
 `;
 
 /**
- * Project-scoped multi-instance Bot control-plane definitions and L0/L1 state.
+ * Exclusive workspace-scoped Bot control-plane definitions (`1 workspace ↔ 0..1 Bot`).
  *
  * Scoped to `project_path` (like `sessions`) rather than `user_id` so credential resets
  * never cascade-delete project Bots. `permission_mode` defaults to `'acceptEdits'` so Bots
  * auto-accept file edits out of the box while keeping command approvals active unless elevated.
+ * `soul_prompt` and `working_state_json` mirror the workspace's `AGENTS.md` and `.bot/STATE.md`.
  */
 export const BOTS_TABLE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS bots (
     bot_id TEXT PRIMARY KEY NOT NULL,
-    project_path TEXT NOT NULL,
+    project_path TEXT NOT NULL UNIQUE,
     slug TEXT NOT NULL,
     name TEXT NOT NULL,
     avatar TEXT,
@@ -581,13 +582,12 @@ CREATE TABLE IF NOT EXISTS bots (
     -- Defaults to auto-accepting file edits ('acceptEdits'); unattended elevated permission modes must be
     -- explicitly granted per Bot and validated against ProviderCapabilities.permissionModes.
     permission_mode TEXT NOT NULL DEFAULT 'acceptEdits',
-    -- L0: core persona, boundaries, and SOP (max 8192 characters)
+    -- Mirror of workspace AGENTS.md persona block (max 8192 characters)
     soul_prompt TEXT NOT NULL DEFAULT '',
-    -- L1: fixed-size short-term working state JSON (strictly capped at 2048 UTF-8 bytes)
+    -- Mirror of workspace .bot/STATE.md short-term workbench JSON (strictly capped at 2048 UTF-8 bytes)
     working_state_json TEXT NOT NULL DEFAULT '{"activeGoals":[],"blockers":[],"nextWakeupNote":""}',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE(project_path, slug),
     FOREIGN KEY (project_path) REFERENCES projects(project_path) ON DELETE CASCADE ON UPDATE CASCADE
 );
 `;

@@ -659,6 +659,46 @@ const migrateProviderModelsSchema = (db: Database): void => {
   }
 };
 
+const enforceSingleBotPerProject = (db: Database): void => {
+  const duplicateRows = db
+    .prepare(
+      `SELECT project_path, COUNT(*) AS cnt
+       FROM bots
+       GROUP BY project_path
+       HAVING COUNT(*) > 1`,
+    )
+    .all() as Array<{ project_path: string; cnt: number }>;
+
+  if (duplicateRows.length === 0) {
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_bots_project_path_unique ON bots(project_path)');
+    return;
+  }
+
+  // Legacy database already contains multiple Bots in the same workspace directory:
+  // keep the highest-priority Bot active per workspace and archive older extras so
+  // upgrading never crashes startup, then enforce active-Bot uniqueness at the DB layer.
+  console.warn(
+    `[Migrations] Detected ${duplicateRows.length} workspace(s) with multiple legacy Bots; archiving duplicate entries to enforce 1 workspace ↔ 1 active Bot.`,
+  );
+  for (const duplicate of duplicateRows) {
+    const botsInProject = db
+      .prepare(
+        `SELECT bot_id, status
+         FROM bots
+         WHERE project_path = ?
+         ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END ASC, updated_at DESC, created_at DESC, rowid DESC`,
+      )
+      .all(duplicate.project_path) as Array<{ bot_id: string; status: string }>;
+
+    const extras = botsInProject.slice(1).filter((row) => row.status === 'active');
+    for (const extra of extras) {
+      db.prepare("UPDATE bots SET status = 'archived', updated_at = CURRENT_TIMESTAMP WHERE bot_id = ?").run(extra.bot_id);
+      db.prepare('UPDATE scheduled_jobs SET enabled = 0, updated_at = CURRENT_TIMESTAMP WHERE bot_id = ? AND enabled = 1').run(extra.bot_id);
+    }
+  }
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_bots_active_project_path_unique ON bots(project_path) WHERE status = 'active'");
+};
+
 export const runMigrations = (db: Database) => {
   try {
     const usersTableInfo = db.prepare('PRAGMA table_info(users)').all() as { name: string }[];
@@ -718,6 +758,7 @@ export const runMigrations = (db: Database) => {
     // scheduled jobs: automation is controlled per scheduled job, while Bot lifecycle is
     // strictly `active` | `archived`.
     db.exec("UPDATE bots SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE status = 'paused'");
+    enforceSingleBotPerProject(db);
     db.exec(BOT_STORAGE_CLEANUP_QUEUE_TABLE_SCHEMA_SQL);
     db.exec(SCHEDULED_MESSAGES_TABLE_SCHEMA_SQL);
     db.exec(SCHEDULED_JOBS_TABLE_SCHEMA_SQL);

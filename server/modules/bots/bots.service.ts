@@ -20,6 +20,7 @@ import { AppError, normalizeProjectPath } from '@/shared/utils.js';
 
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
+import { botWorkspaceStore } from './bot-workspace.store.js';
 
 /**
  * Strict UTF-8 serialized JSON size ceiling for a Bot's L1 `working_state_json`.
@@ -346,6 +347,69 @@ function isUniqueConstraintError(error: unknown): boolean {
   return message.includes('UNIQUE constraint failed');
 }
 
+function isProjectUniqueConstraintError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes('UNIQUE constraint failed: bots.project_path');
+}
+
+/**
+ * Ensures an active Bot's workspace files (`AGENTS.md`, `MEMORY.md`, `.bot/STATE.md`) exist
+ * and mirrors any direct user/agent edits on disk back into the SQLite cache row.
+ * Archived Bots remain strictly read-only.
+ */
+function hydrateBotFromWorkspace(row: BotRow): BotRecord {
+  const base = mapBotRow(row);
+  if (base.status !== 'active') {
+    return base;
+  }
+
+  const initialized = botWorkspaceStore.initializeWorkspace({
+    projectPath: base.projectPath,
+    botName: base.name,
+    soulPrompt: base.soulPrompt,
+    workingState: base.workingState,
+  });
+  if (!initialized) {
+    return base;
+  }
+
+  let soulPrompt = base.soulPrompt;
+  let workingState = base.workingState;
+  const dbPatch: { soulPrompt?: string; workingStateJson?: string } = {};
+
+  const diskPersona = botWorkspaceStore.readPersona(base.projectPath, BOT_SOUL_PROMPT_MAX_CHARS);
+  if (diskPersona !== null && diskPersona !== base.soulPrompt) {
+    soulPrompt = diskPersona;
+    dbPatch.soulPrompt = diskPersona;
+  }
+
+  const diskState = botWorkspaceStore.readWorkingState(base.projectPath);
+  if (diskState !== null) {
+    try {
+      const serialized = serializeValidatedWorkingState(diskState);
+      if (serialized !== row.working_state_json) {
+        workingState = parseWorkingStateJson(serialized);
+        dbPatch.workingStateJson = serialized;
+      }
+    } catch {
+      // If a user hand-edited `.bot/STATE.md` past the 2048-byte limit, keep the last valid DB snapshot.
+    }
+  }
+
+  if (dbPatch.soulPrompt !== undefined || dbPatch.workingStateJson !== undefined) {
+    const updated = botsDb.update(base.botId, dbPatch);
+    if (updated) {
+      return mapBotRow(updated);
+    }
+  }
+
+  return {
+    ...base,
+    soulPrompt,
+    workingState,
+  };
+}
+
 /**
  * Application service managing project-scoped Bots, L1 working state validation,
  * transactional pause/archive cascades, and project lifecycle hooks.
@@ -376,6 +440,17 @@ export const botsService = {
       });
     }
 
+    const existingInWorkspace = botsDb.getByProjectPath(projectPath, { includeArchived: true });
+    if (existingInWorkspace) {
+      throw new AppError(
+        `Workspace "${projectPath}" is already bound to Bot "${existingInWorkspace.name}". Each workspace can only have one Bot.`,
+        {
+          code: 'BOT_PROJECT_CONFLICT',
+          statusCode: 409,
+        },
+      );
+    }
+
     const slug = normalizeBotSlug(input.slug, name);
     const defaultProvider = validateCoordinatorProvider(input.defaultProvider);
     const permissionMode = validatePermissionMode(defaultProvider, input.permissionMode, {
@@ -402,8 +477,17 @@ export const botsService = {
         soulPrompt,
         workingStateJson,
       });
-      return mapBotRow(created);
+      return hydrateBotFromWorkspace(created);
     } catch (error) {
+      if (isProjectUniqueConstraintError(error)) {
+        throw new AppError(
+          `Workspace "${projectPath}" is already bound to another Bot. Each workspace can only have one Bot.`,
+          {
+            code: 'BOT_PROJECT_CONFLICT',
+            statusCode: 409,
+          },
+        );
+      }
       if (isUniqueConstraintError(error)) {
         throw new AppError(`Bot slug "${slug}" already exists in this project.`, {
           code: 'BOT_SLUG_CONFLICT',
@@ -416,14 +500,14 @@ export const botsService = {
 
   getBotById(botId: string): BotRecord | null {
     const row = botsDb.getById(botId);
-    return row ? mapBotRow(row) : null;
+    return row ? hydrateBotFromWorkspace(row) : null;
   },
 
   listBotsByProject(
     projectPath: string,
     options: { includeArchived?: boolean } = {},
   ): BotRecord[] {
-    return botsDb.listByProjectPath(projectPath, options).map(mapBotRow);
+    return botsDb.listByProjectPath(projectPath, options).map(hydrateBotFromWorkspace);
   },
 
   /**
@@ -440,7 +524,7 @@ export const botsService = {
       ? botsDb.listByProjectPath(trimmedPath, options)
       : botsDb.listAll(options);
     return rows.map((row) => {
-      const record = mapBotRow(row);
+      const record = hydrateBotFromWorkspace(row);
       const jobs = scheduledJobsDb.listByBotId(record.botId);
       const sessions = sessionsDb.getSessionsByBotId(record.botId, { includeArchived: false });
       return {
@@ -464,7 +548,7 @@ export const botsService = {
         statusCode: 404,
       });
     }
-    const record = mapBotRow(row);
+    const record = hydrateBotFromWorkspace(row);
     const jobs = scheduledJobsDb.listByBotId(record.botId);
     const sessions = sessionsDb.getSessionsByBotId(record.botId, { includeArchived: false });
     return {
@@ -762,7 +846,14 @@ export const botsService = {
           statusCode: 404,
         });
       }
-      return mapBotRow(updated);
+      const mapped = mapBotRow(updated);
+      if (nextSoulPrompt !== undefined) {
+        botWorkspaceStore.writePersona(mapped.projectPath, mapped.name, mapped.soulPrompt);
+      }
+      if (nextWorkingStateJson !== undefined) {
+        botWorkspaceStore.writeWorkingState(mapped.projectPath, mapped.name, mapped.workingState);
+      }
+      return mapped;
     } catch (error) {
       if (isUniqueConstraintError(error)) {
         throw new AppError(`Bot slug "${nextSlug ?? ''}" already exists in this project.`, {
@@ -814,7 +905,8 @@ export const botsService = {
       });
     }
 
-    const current = parseWorkingStateJson(existing.working_state_json);
+    const currentRecord = hydrateBotFromWorkspace(existing);
+    const current = currentRecord.workingState;
     const nextState: BotWorkingState = {
       activeGoals: patch.activeGoals !== undefined ? patch.activeGoals : current.activeGoals,
       blockers: patch.blockers !== undefined ? patch.blockers : current.blockers,
@@ -829,7 +921,9 @@ export const botsService = {
         statusCode: 404,
       });
     }
-    return mapBotRow(updated);
+    const mapped = mapBotRow(updated);
+    botWorkspaceStore.writeWorkingState(mapped.projectPath, mapped.name, mapped.workingState);
+    return mapped;
   },
 
   /**
@@ -877,6 +971,16 @@ export const botsService = {
         statusCode: 404,
       });
     }
+    const activeInProject = botsDb.getByProjectPath(existing.project_path, { includeArchived: false });
+    if (activeInProject && activeInProject.bot_id !== botId) {
+      throw new AppError(
+        `Workspace "${existing.project_path}" already has active Bot "${activeInProject.name}". Each workspace can only have one active Bot.`,
+        {
+          code: 'BOT_PROJECT_CONFLICT',
+          statusCode: 409,
+        },
+      );
+    }
     const updated = botsDb.update(botId, { status: 'active' as BotStatus });
     if (!updated) {
       throw new AppError(`Bot not found: ${botId}`, {
@@ -884,7 +988,7 @@ export const botsService = {
         statusCode: 404,
       });
     }
-    return mapBotRow(updated);
+    return hydrateBotFromWorkspace(updated);
   },
 
   /**

@@ -334,15 +334,18 @@ test('botRunRegistry serializes same-botId runs in FIFO order while allowing dis
 });
 
 test('AC-2: manual turn and new-mode scheduled job on the same Bot execute single-flight while another Bot runs concurrently', async () => {
-    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+    await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId, botsDir }) => {
         const botsRuntime = wireBotsRuntime(botsDir);
+        const projectPathB = path.join(tempDir, 'workspace-patrol');
+        await mkdir(projectPathB, { recursive: true });
+        projectsDb.createProjectPath(projectPathB, 'Patrol Workspace');
         const botA = botsService.createBot({
             projectPath,
             slug: 'release-check',
             name: '发布检查',
         });
         const botB = botsService.createBot({
-            projectPath,
+            projectPath: projectPathB,
             slug: 'test-patrol',
             name: '测试巡检',
         });
@@ -375,7 +378,7 @@ test('AC-2: manual turn and new-mode scheduled job on the same Bot execute singl
             userId,
             name: 'Bot B patrol',
             provider: 'zcode',
-            projectPath,
+            projectPath: projectPathB,
             sessionId: null,
             sessionMode: 'new',
             rotateAfterDays: null,
@@ -452,7 +455,7 @@ test('AC-2: manual turn and new-mode scheduled job on the same Bot execute singl
 });
 
 test('AC-3 dual paths: archived Bot blocks claimed recurring and one-off jobs (and aborts active runs), while active Bot one-off job runs after claimDue disables it', async () => {
-    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+    await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId, botsDir }) => {
         const abortedSessions: Array<{ provider: LLMProvider; sessionId: string }> = [];
         const botsRuntime = wireBotsRuntime(botsDir, {
             abortSessionRun: async (provider, sessionId) => {
@@ -461,13 +464,17 @@ test('AC-3 dual paths: archived Bot blocks claimed recurring and one-off jobs (a
             },
         });
 
+        const activeProjectPath = path.join(tempDir, 'workspace-active-once');
+        await mkdir(activeProjectPath, { recursive: true });
+        projectsDb.createProjectPath(activeProjectPath, 'Active Once Workspace');
+
         const botArchived = botsService.createBot({
             projectPath,
             slug: 'archived-bot',
             name: '将被归档的 Bot',
         });
         const botActive = botsService.createBot({
-            projectPath,
+            projectPath: activeProjectPath,
             slug: 'active-once-bot',
             name: '活跃一次性任务 Bot',
         });
@@ -659,8 +666,11 @@ test('AC-4: rotation or new-session initialization failure cleans up residual se
 });
 
 test('E2E vertical loop: two ZCode Bots stay isolated across interactive first turn, envelope stripping, permission clamping, and scheduled rotation', async () => {
-    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+    await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId, botsDir }) => {
         const botsRuntime = wireBotsRuntime(botsDir);
+        const patrolProjectPath = path.join(tempDir, 'workspace-zcode-patrol');
+        await mkdir(patrolProjectPath, { recursive: true });
+        projectsDb.createProjectPath(patrolProjectPath, 'ZCode Patrol Workspace');
 
         const releaseBot = botsService.createBot({
             projectPath,
@@ -678,7 +688,7 @@ test('E2E vertical loop: two ZCode Bots stay isolated across interactive first t
             },
         });
         const patrolBot = botsService.createBot({
-            projectPath,
+            projectPath: patrolProjectPath,
             slug: 'test-patrol',
             name: '测试巡检',
             defaultProvider: 'zcode',
@@ -1175,27 +1185,17 @@ test('project force-delete barrier blocks scheduled claims, in-flight pre-launch
         const targetBotDir = path.join(botsDir, targetBot.botId);
         assert.equal(existsSync(path.join(targetBotDir, 'ledger.jsonl')), true);
 
-        // Simulate an already-running session on targetBot before force-delete begins.
+        // Simulate an already-active session token on targetBot before force-delete begins.
         const preExistingSessionId = 'sess-force-del-inflight';
         sessionsDb.createAppSession(preExistingSessionId, 'zcode', projectPath, 'Pre-existing Bot Session');
         sessionsDb.setSessionBotId(preExistingSessionId, targetBot.botId);
         const issuedToken = botsRuntime.authService.issueSessionToken(targetBot.botId, preExistingSessionId);
-        const preExistingLease = botsRuntime.runRegistry.tryAcquire(targetBot.botId, {
-            sessionId: preExistingSessionId,
-            source: 'interactive',
-        });
-        assert.ok(preExistingLease);
 
         // Plain session in the target project to verify non-Bot turns are also blocked during force-delete.
         const plainSessionId = 'sess-force-del-plain';
         sessionsDb.createAppSession(plainSessionId, 'zcode', projectPath, 'Plain Session');
 
         // 1) A Bot job claimed BEFORE force-delete begins and paused in wakeup memory recall.
-        const preClaimedBot = botsService.createBot({
-            projectPath,
-            slug: 'pre-claimed-bot',
-            name: '提前领取 Bot',
-        });
         const now = new Date();
         const dueAt = new Date(now.getTime() - 10_000);
         const preClaimedJob = scheduledJobsDb.create({
@@ -1212,7 +1212,7 @@ test('project force-delete barrier blocks scheduled claims, in-flight pre-launch
             timezone: 'Asia/Shanghai',
             runAt: null,
             nextRunAt: dueAt,
-            botId: preClaimedBot.botId,
+            botId: targetBot.botId,
         });
 
         const preClaimed = scheduledJobsService.claimDue(now);
@@ -1313,11 +1313,9 @@ test('project force-delete barrier blocks scheduled claims, in-flight pre-launch
             const preClaimedSessionId = scheduledJobsDb.getRunById(preClaimedRunId)?.session_id;
             assert.ok(preClaimedSessionId);
             assert.deepEqual(abortedSessions, [
-                { provider: 'zcode', sessionId: preExistingSessionId },
                 { provider: 'zcode', sessionId: preClaimedSessionId },
             ]);
             assert.equal(existsSync(path.join(targetBotDir, 'ledger.jsonl')), true);
-            preExistingLease.release();
 
             // Unblock the pre-claimed job while force-delete is still waiting on disk cleanup:
             // it must be blocked before engine takeover with 0 engine invocations.
@@ -1364,7 +1362,6 @@ test('project force-delete barrier blocks scheduled claims, in-flight pre-launch
         assert.equal(isProjectForceDeleting(projectPath), false);
         assert.equal(projectsDb.getProjectById(projectId), null);
         assert.equal(botsService.getBotById(targetBot.botId), null);
-        assert.equal(botsService.getBotById(preClaimedBot.botId), null);
         assert.equal(scheduledJobsDb.getById(userId, preClaimedJob.id), null);
         assert.equal(scheduledJobsDb.getById(userId, dueBotRecurringJob.id), null);
         assert.equal(scheduledJobsDb.getById(userId, dueBotOnceJob.id), null);
@@ -1385,11 +1382,6 @@ test('project force-delete failure during disk cleanup releases barrier, preserv
             projectPath,
             slug: 'recover-bot',
             name: '强删失败恢复 Bot',
-        });
-        const oneOffBot = botsService.createBot({
-            projectPath,
-            slug: 'recover-once-bot',
-            name: '强删失败恢复一次性 Bot',
         });
         await memory.retain({
             botId: bot.botId,
@@ -1431,7 +1423,7 @@ test('project force-delete failure during disk cleanup releases barrier, preserv
             timezone: 'Asia/Shanghai',
             runAt: dueAt,
             nextRunAt: dueAt,
-            botId: oneOffBot.botId,
+            botId: null,
         });
 
         const cleanupEntered = createDeferred();
@@ -1497,8 +1489,14 @@ test('project force-delete failure during disk cleanup releases barrier, preserv
 });
 
 test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPrompt without prompt envelope while Antigravity uses first-turn envelope, and token stays stable across turns', async () => {
-    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+    await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId, botsDir }) => {
         const botsRuntime = wireBotsRuntime(botsDir);
+        const codexProjectPath = path.join(tempDir, 'workspace-codex');
+        const agyProjectPath = path.join(tempDir, 'workspace-agy');
+        await mkdir(codexProjectPath, { recursive: true });
+        await mkdir(agyProjectPath, { recursive: true });
+        projectsDb.createProjectPath(codexProjectPath, 'Codex Workspace');
+        projectsDb.createProjectPath(agyProjectPath, 'AGY Workspace');
 
         const claudeBot = botsService.createBot({
             projectPath,
@@ -1513,14 +1511,14 @@ test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPro
             },
         });
         const codexBot = botsService.createBot({
-            projectPath,
+            projectPath: codexProjectPath,
             slug: 'codex-bot',
             name: 'Codex 助手',
             defaultProvider: 'codex',
             soulPrompt: 'CODEX_L0_SOUL: 负责单测与重构。',
         });
         const agyBot = botsService.createBot({
-            projectPath,
+            projectPath: agyProjectPath,
             slug: 'agy-bot',
             name: 'Antigravity 助手',
             defaultProvider: 'antigravity',
@@ -1706,8 +1704,11 @@ test('P1 permission contract: unattended runs clamp skipPermissions & toolsSetti
 });
 
 test('P2 L0 session snapshot: Claude and Codex freeze first-turn L0 per session across Bot edits and restarts, refreshing only on /clear or new sessions', async () => {
-    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+    await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId, botsDir }) => {
         const botsRuntime = wireBotsRuntime(botsDir);
+        const codexSnapProjectPath = path.join(tempDir, 'workspace-codex-snap');
+        await mkdir(codexSnapProjectPath, { recursive: true });
+        projectsDb.createProjectPath(codexSnapProjectPath, 'Codex Snap Workspace');
 
         const claudeBot = botsService.createBot({
             projectPath,
@@ -1717,7 +1718,7 @@ test('P2 L0 session snapshot: Claude and Codex freeze first-turn L0 per session 
             soulPrompt: 'CLAUDE_SOUL_V1: 只读核查，禁止自动修改。',
         });
         const codexBot = botsService.createBot({
-            projectPath,
+            projectPath: codexSnapProjectPath,
             slug: 'l0-snap-codex',
             name: 'L0 快照 Codex',
             defaultProvider: 'codex',

@@ -14,6 +14,14 @@ export type {
     UpdateBotInput,
 } from './bots.service.js';
 
+// botWorkspaceStore & path helpers: file-backed AGENTS.md / MEMORY.md / .bot/STATE.md sync for exclusive Bot workspaces.
+export {
+    botWorkspaceStore,
+    getBotAgentsFilePath,
+    getBotMemoryFilePath,
+    getBotStateFilePath,
+} from './bot-workspace.store.js';
+
 // botMemoryManager & createBotMemoryManager: used by `/mcp/bots`, future `/api/bots` routes, project force-delete cleanup, and tests.
 export { botMemoryManager, createBotMemoryManager } from './bot-memory-manager.service.js';
 export { resolveBotsRootDir } from './bot-storage-paths.js';

@@ -64,7 +64,8 @@
     "workspaceLabel": "Workspace",
     "workspacePlaceholder": "Choose or create a workspace...",
     "workspacePickerTitle": "Choose workspace",
-    "workspacePickerDescription": "Pick an existing project or create a dedicated workspace folder",
+    "workspacePickerDescription": "Each workspace binds to one dedicated Bot — pick an unbound folder or create a new one",
+    "workspaceBoundBadge": "Bound · {{name}}",
     "searchWorkspacesPlaceholder": "Search workspaces...",
     "noWorkspacesFound": "No matching workspaces.",
     "newWorkspaceAction": "New workspace",
@@ -108,7 +109,8 @@
       "saveFailed": "Could not save Bot configuration.",
       "workspaceNameRequired": "Please enter a workspace folder name.",
       "workspaceNameInvalid": "Folder name cannot contain slashes or '..'.",
-      "workspaceCreateFailed": "Could not create workspace directory."
+      "workspaceCreateFailed": "Could not create workspace directory.",
+      "workspaceOccupied": "This workspace is already bound to Bot “{{name}}”. Each workspace can only have one Bot."
     }
   },
   "sessionBar": {

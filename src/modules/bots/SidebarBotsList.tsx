@@ -702,6 +702,7 @@ export function SidebarBotsList({
         isOpen={formState.open}
         bot={formState.bot}
         projects={projects}
+        existingBots={bots}
         defaultProjectPath={
           effectiveProjectFilter !== 'all'
             ? effectiveProjectFilter

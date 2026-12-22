@@ -354,6 +354,39 @@ describe('BotFormModal', () => {
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
     expect(updateSpy).not.toHaveBeenCalled();
   });
+
+  test('disables workspaces already bound to an existing Bot and auto-selects an unbound workspace', async () => {
+    const freeProject: Project = {
+      projectId: 'proj-free',
+      displayName: 'free-workspace',
+      fullPath: '/workspaces/free-workspace',
+      path: '/workspaces/free-workspace',
+      sessions: [],
+    };
+    vi.spyOn(api.bots, 'list').mockResolvedValue(
+      jsonResponse({ success: true, data: { bots: [SAMPLE_BOT] } }),
+    );
+
+    render(
+      <BotFormModal
+        isOpen
+        bot={null}
+        projects={[SAMPLE_PROJECT, freeProject]}
+        existingBots={[SAMPLE_BOT]}
+        defaultProjectPath={SAMPLE_PROJECT.fullPath}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Since SAMPLE_PROJECT is already occupied by SAMPLE_BOT, create mode defaults to freeProject.
+    const workspaceTrigger = screen.getByRole('button', { name: 'Workspace' });
+    expect(workspaceTrigger.textContent).toContain('free-workspace');
+
+    fireEvent.click(workspaceTrigger);
+    expect(await screen.findByText('Bound · 发布检查')).toBeTruthy();
+    const occupiedItem = screen.getByText('cloudcli').closest('[cmdk-item]');
+    expect(occupiedItem?.getAttribute('aria-disabled')).toBe('true');
+  });
 });
 
 describe('BotMemoryPanel', () => {

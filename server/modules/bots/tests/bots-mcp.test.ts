@@ -76,6 +76,9 @@ async function withBotMcpServer(
 
     const createdProject = projectsDb.createProjectPath(projectPath, 'Bot MCP Workspace');
     assert.ok(createdProject.project);
+    const projectPathB = path.join(tempDir, 'workspace-b');
+    const createdProjectB = projectsDb.createProjectPath(projectPathB, 'Bot B MCP Workspace');
+    assert.ok(createdProjectB.project);
 
     const authService = createBotAuthService();
     const memoryManager = createBotMemoryManager({ baseDir: botsDir });
@@ -89,7 +92,7 @@ async function withBotMcpServer(
         soulPrompt: '只负责发布前回归检查与阻塞记录。',
     });
     const botB = botsService.createBot({
-        projectPath: createdProject.project.project_path,
+        projectPath: createdProjectB.project.project_path,
         slug: 'test-patrol',
         name: '测试巡检',
         soulPrompt: '只负责自动化测试巡检。',
@@ -102,7 +105,7 @@ async function withBotMcpServer(
 
     sessionsDb.createAppSession(sessionA, 'zcode', createdProject.project.project_path, 'Bot A chat');
     sessionsDb.setSessionBotId(sessionA, botA.botId);
-    sessionsDb.createAppSession(sessionB, 'zcode', createdProject.project.project_path, 'Bot B chat');
+    sessionsDb.createAppSession(sessionB, 'zcode', createdProjectB.project.project_path, 'Bot B chat');
     sessionsDb.setSessionBotId(sessionB, botB.botId);
     sessionsDb.createAppSession(plainSession, 'zcode', createdProject.project.project_path, 'Plain chat');
     sessionsDb.createAppSession(workerSession, 'zcode', createdProject.project.project_path, 'Worker chat');

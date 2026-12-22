@@ -64,7 +64,8 @@
     "workspaceLabel": "工作目錄",
     "workspacePlaceholder": "選擇或新建工作目錄...",
     "workspacePickerTitle": "選擇工作目錄",
-    "workspacePickerDescription": "選擇既有專案，或直接新建獨立目錄供此 Bot 使用",
+    "workspacePickerDescription": "每個工作目錄僅綁定一個專屬 Bot，可選空閒目錄或直接新建",
+    "workspaceBoundBadge": "已綁定 · {{name}}",
     "searchWorkspacesPlaceholder": "搜尋專案名稱...",
     "noWorkspacesFound": "找不到符合的工作目錄。",
     "newWorkspaceAction": "新建目錄",
@@ -108,7 +109,8 @@
       "saveFailed": "儲存 Bot 設定失敗。",
       "workspaceNameRequired": "請輸入工作目錄名稱。",
       "workspaceNameInvalid": "目錄名稱不可包含斜線或 .. 。",
-      "workspaceCreateFailed": "建立工作目錄失敗。"
+      "workspaceCreateFailed": "建立工作目錄失敗。",
+      "workspaceOccupied": "該工作目錄已綁定 Bot「{{name}}」，每個工作目錄只能有一個 Bot，請選擇其他目錄或新建目錄。"
     }
   },
   "sessionBar": {

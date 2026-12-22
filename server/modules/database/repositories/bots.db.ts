@@ -120,6 +120,25 @@ export const botsDb = {
     return normalizeBotRow(row ?? null);
   },
 
+  /**
+   * Returns the Bot bound to `projectPath` (enforcing the 1-workspace ↔ 1-Bot invariant).
+   * When legacy rows exist before manual cleanup, prefers an `active` Bot then the most recent row.
+   */
+  getByProjectPath(projectPath: string, options: { includeArchived?: boolean } = {}): BotRow | null {
+    const normalizedProjectPath = normalizeProjectPath(projectPath);
+    const whereStatus = options.includeArchived ? '' : "AND status <> 'archived'";
+    const row = getConnection()
+      .prepare(
+        `SELECT ${BOT_COLUMNS}
+         FROM bots
+         WHERE project_path = ? ${whereStatus}
+         ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END ASC, updated_at DESC, rowid DESC
+         LIMIT 1`,
+      )
+      .get(normalizedProjectPath) as BotRow | undefined;
+    return normalizeBotRow(row ?? null);
+  },
+
   listByProjectPath(projectPath: string, options: { includeArchived?: boolean } = {}): BotRow[] {
     const normalizedProjectPath = normalizeProjectPath(projectPath);
     const whereStatus = options.includeArchived ? '' : "AND status <> 'archived'";

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -8,6 +8,9 @@ import test from 'node:test';
 import {
   botsService,
   createBotMemoryManager,
+  getBotAgentsFilePath,
+  getBotMemoryFilePath,
+  getBotStateFilePath,
   setBotDeactivationHook,
 } from '@/modules/bots/index.js';
 import {
@@ -81,8 +84,8 @@ async function withIsolatedBotEnv(runTest: (env: TestEnv) => void | Promise<void
   }
 }
 
-test('createBot defaults to zcode + acceptEdits permission mode and requires explicit confirmation for bypassPermissions', async () => {
-  await withIsolatedBotEnv(({ projectPath }) => {
+test('createBot enforces 1 workspace <-> 1 Bot, defaults to zcode + acceptEdits, and requires explicit confirmation for bypassPermissions', async () => {
+  await withIsolatedBotEnv(({ tempDir, projectPath }) => {
     const releaseBot = botsService.createBot({
       projectPath,
       slug: 'release-check',
@@ -99,9 +102,17 @@ test('createBot defaults to zcode + acceptEdits permission mode and requires exp
       nextWakeupNote: '',
     });
 
-    // Multiple bots in the same project directory are allowed with distinct slugs.
+    // Creating a second Bot in the same workspace is rejected (`1 workspace <-> 1 Bot`).
+    assert.throws(
+      () => botsService.createBot({ projectPath, slug: 'test-patrol', name: '重复目录 Bot' }),
+      (error: unknown) => (error as { code?: string }).code === 'BOT_PROJECT_CONFLICT',
+    );
+
+    // Distinct workspace directories each host their own Bot independently.
+    const secondProjectPath = path.join(tempDir, 'workspace-patrol');
+    projectsDb.createProjectPath(secondProjectPath, 'Patrol Workspace');
     const testBot = botsService.createBot({
-      projectPath,
+      projectPath: secondProjectPath,
       slug: 'test-patrol',
       name: '测试巡检',
       defaultProvider: 'claude',
@@ -109,18 +120,15 @@ test('createBot defaults to zcode + acceptEdits permission mode and requires exp
     });
     assert.equal(testBot.defaultProvider, 'claude');
     assert.equal(testBot.permissionMode, 'acceptEdits');
-    assert.equal(botsService.listBotsByProject(projectPath).length, 2);
-
-    // Duplicate slug under same project is rejected.
-    assert.throws(
-      () => botsService.createBot({ projectPath, slug: 'release-check', name: '重复' }),
-      (error: unknown) => (error as { code?: string }).code === 'BOT_SLUG_CONFLICT',
-    );
+    assert.equal(botsService.listBotsByProject(projectPath).length, 1);
+    assert.equal(botsService.listBotsByProject(secondProjectPath).length, 1);
 
     // Non-coordinator providers are rejected.
+    const thirdProjectPath = path.join(tempDir, 'workspace-elevated');
+    projectsDb.createProjectPath(thirdProjectPath, 'Elevated Workspace');
     assert.throws(
       () => botsService.createBot({
-        projectPath,
+        projectPath: thirdProjectPath,
         slug: 'bad-provider',
         name: 'Bad',
         defaultProvider: 'opencode' as never,
@@ -131,7 +139,7 @@ test('createBot defaults to zcode + acceptEdits permission mode and requires exp
     // Unattended bypassPermissions requires explicit per-Bot opt-in.
     assert.throws(
       () => botsService.createBot({
-        projectPath,
+        projectPath: thirdProjectPath,
         slug: 'unconfirmed-yolo',
         name: 'Unconfirmed',
         permissionMode: 'bypassPermissions',
@@ -140,7 +148,7 @@ test('createBot defaults to zcode + acceptEdits permission mode and requires exp
     );
 
     const elevatedBot = botsService.createBot({
-      projectPath,
+      projectPath: thirdProjectPath,
       slug: 'confirmed-yolo',
       name: 'Confirmed Elevated',
       permissionMode: 'bypassPermissions',
@@ -148,7 +156,7 @@ test('createBot defaults to zcode + acceptEdits permission mode and requires exp
     });
     assert.equal(elevatedBot.permissionMode, 'bypassPermissions');
 
-    // Upgrading an existing default Bot to bypassPermissions also requires explicit opt-in.
+    // Upgrading an existing Bot to bypassPermissions also requires explicit opt-in.
     assert.throws(
       () => botsService.updateBot(releaseBot.botId, { permissionMode: 'bypassPermissions' }),
       (error: unknown) => (error as { code?: string }).code === 'BOT_ELEVATED_PERMISSION_CONFIRMATION_REQUIRED',
@@ -380,11 +388,6 @@ test('project force-delete persists cleanup manifest on disk I/O failure and res
       slug: 'bot-a',
       name: 'Bot A',
     });
-    const botB = botsService.createBot({
-      projectPath,
-      slug: 'bot-b',
-      name: 'Bot B',
-    });
 
     await healthyMemory.retain({
       botId: botA.botId,
@@ -392,19 +395,11 @@ test('project force-delete persists cleanup manifest on disk I/O failure and res
       category: 'decision',
       content: 'Bot A ledger payload',
     });
-    await healthyMemory.retain({
-      botId: botB.botId,
-      tier: 'semantic',
-      category: 'decision',
-      content: 'Bot B ledger payload',
-    });
 
     const botADir = path.join(botsDir, botA.botId);
-    const botBDir = path.join(botsDir, botB.botId);
     assert.equal(existsSync(path.join(botADir, 'ledger.jsonl')), true);
-    assert.equal(existsSync(path.join(botBDir, 'ledger.jsonl')), true);
 
-    // Inject a transient I/O error only for botA during force-delete; botB should still purge cleanly.
+    // Inject a transient I/O error for botA during force-delete so it stays queued for retry.
     const flakyMemory = {
       ...healthyMemory,
       async purgeBotMemory(targetBotId: string): Promise<void> {
@@ -421,10 +416,9 @@ test('project force-delete persists cleanup manifest on disk I/O failure and res
       (error: unknown) => (error as { code?: string }).code === 'BOT_STORAGE_CLEANUP_PENDING',
     );
 
-    // Project and Bot DB rows are gone, botB directory is purged, while botA remains queued with last_error.
+    // Project and Bot DB rows are gone, while botA remains queued with last_error.
     assert.equal(projectsDb.getProjectById(projectId), null);
     assert.equal(botsService.getBotById(botA.botId), null);
-    assert.equal(existsSync(botBDir), false);
     assert.equal(existsSync(botADir), true);
 
     const pendingBeforeRetry = botsService.listPendingStorageCleanups();
@@ -570,7 +564,7 @@ test('bot context envelope stripping requires botId/botName/mode attributes and 
 });
 
 test('createBot generates a fallback ASCII slug for pure non-ASCII names and leaves new empty sessions untitled', async () => {
-  await withIsolatedBotEnv(async ({ projectPath }) => {
+  await withIsolatedBotEnv(async ({ tempDir, projectPath }) => {
     const chineseBot = botsService.createBot({
       projectPath,
       name: '阿菲',
@@ -578,9 +572,11 @@ test('createBot generates a fallback ASCII slug for pure non-ASCII names and lea
     assert.match(chineseBot.slug, /^bot-[0-9a-f]{8}$/);
     assert.equal(chineseBot.name, '阿菲');
 
-    // Explicit invalid slug still fails validation.
+    // Explicit invalid slug still fails validation on a free workspace.
+    const otherProjectPath = path.join(tempDir, 'workspace-invalid-slug');
+    projectsDb.createProjectPath(otherProjectPath, 'Invalid Slug Workspace');
     assert.throws(
-      () => botsService.createBot({ projectPath, name: '阿菲二号', slug: '纯中文标识' }),
+      () => botsService.createBot({ projectPath: otherProjectPath, name: '阿菲二号', slug: '纯中文标识' }),
       (error: unknown) => (error as { code?: string }).code === 'INVALID_BOT_SLUG',
     );
 
@@ -610,5 +606,80 @@ test('createBot generates a fallback ASCII slug for pure non-ASCII names and lea
       soulPrompt: '新角色人设与规范已确认。',
     });
     assert.deepEqual(afterApply.workingState.blockers, ['等待 CI 镜像构建完成']);
+  });
+});
+
+test('dedicated Bot workspace initializes AGENTS.md, MEMORY.md, .bot/STATE.md, git exclude, and syncs bidirectionally', async () => {
+  await withIsolatedBotEnv(({ tempDir }) => {
+    const workspaceDir = path.join(tempDir, 'afei-workspace');
+    mkdirSync(path.join(workspaceDir, '.git', 'info'), { recursive: true });
+    projectsDb.createProjectPath(workspaceDir, 'afei-workspace');
+
+    const bot = botsService.createBot({
+      projectPath: workspaceDir,
+      name: '阿菲',
+      soulPrompt: '直接给结论，少说废话。',
+      workingState: {
+        activeGoals: ['初始化工作区模板'],
+        blockers: ['等待确认配色'],
+        nextWakeupNote: '明日 9 点检查进度',
+      },
+    });
+
+    const agentsPath = getBotAgentsFilePath(workspaceDir);
+    const memoryPath = getBotMemoryFilePath(workspaceDir);
+    const statePath = getBotStateFilePath(workspaceDir);
+
+    assert.equal(existsSync(agentsPath), true);
+    assert.equal(existsSync(memoryPath), true);
+    assert.equal(existsSync(statePath), true);
+    assert.equal(existsSync(path.join(workspaceDir, '.bot', 'episodes')), true);
+    assert.equal(existsSync(path.join(workspaceDir, '.bot', 'knowledge')), true);
+
+    // Git info/exclude ignores `.bot/` so repository status stays clean.
+    const excludeContent = readFileSync(path.join(workspaceDir, '.git', 'info', 'exclude'), 'utf8');
+    assert.match(excludeContent, /^\.bot\/$/m);
+
+    assert.match(readFileSync(agentsPath, 'utf8'), /直接给结论，少说废话。/);
+    assert.match(readFileSync(statePath, 'utf8'), /- \[ \] 初始化工作区模板/);
+
+    // Editing AGENTS.md and .bot/STATE.md directly on disk syncs back into Bot reads.
+    const updatedAgents = readFileSync(agentsPath, 'utf8').replace(
+      '直接给结论，少说废话。',
+      '直接给结论，优先跑单测。',
+    );
+    writeFileSync(agentsPath, updatedAgents, 'utf8');
+    writeFileSync(
+      statePath,
+      [
+        '# Workbench State — 阿菲',
+        '',
+        '## Active Goals',
+        '- [x] 初始化工作区模板',
+        '- [ ] 推进中期记忆归档',
+        '',
+        '## Blockers',
+        '<!-- none -->',
+        '',
+        '## Next Wakeup Note',
+        '复查自动整理触发条件',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const hydrated = botsService.getBotById(bot.botId);
+    assert.equal(hydrated?.soulPrompt, '直接给结论，优先跑单测。');
+    assert.deepEqual(hydrated?.workingState, {
+      activeGoals: ['推进中期记忆归档'],
+      blockers: [],
+      nextWakeupNote: '复查自动整理触发条件',
+    });
+
+    // Updating via service writes back to AGENTS.md and .bot/STATE.md.
+    botsService.updateBot(bot.botId, { soulPrompt: '保持精炼，代码变更先补测试。' });
+    botsService.patchWorkingState(bot.botId, { blockers: ['等待发版窗口'] });
+    assert.match(readFileSync(agentsPath, 'utf8'), /保持精炼，代码变更先补测试。/);
+    assert.match(readFileSync(statePath, 'utf8'), /- 等待发版窗口/);
   });
 });
