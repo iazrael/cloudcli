@@ -750,13 +750,13 @@ export const botsService = {
   },
 
   /**
-   * Atomically rebuilds one Bot's derived FTS5 index from its append-only `ledger.jsonl`
+   * Atomically rebuilds one Bot's derived FTS5 ledger index and workspace Markdown hybrid index
    * (`POST /api/bots/:botId/memory/rebuild`).
    */
   async rebuildBotMemoryIndex(
     botId: string,
     memoryManager: BotMemoryManager = botMemoryManager,
-  ): Promise<{ indexedCount: number; appliedOffset: number }> {
+  ): Promise<{ indexedCount: number; appliedOffset: number; workspaceChunkCount?: number }> {
     if (!botsDb.getById(botId)) {
       throw new AppError(`Bot not found: ${botId}`, {
         code: 'BOT_NOT_FOUND',

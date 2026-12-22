@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { botsDb } from '@/modules/database/index.js';
 import type {
   BotMemoryAdapter,
   BotMemoryCategory,
@@ -18,6 +19,15 @@ import {
 } from './bot-ledger.store.js';
 import type { LedgerAppendFileHandle } from './bot-ledger.store.js';
 import { assertSafeBotId, setBeforeInMemorySandboxCleanupHook } from './bot-storage-paths.js';
+import type {
+  BotExternalMemoryProvider,
+  BotWorkspaceMarkdownIndex,
+} from './markdown-hybrid-index.service.js';
+import {
+  createEnvEmbeddingProvider,
+  createEnvExternalMemoryProvider,
+  createWorkspaceMarkdownIndex,
+} from './markdown-hybrid-index.service.js';
 import { createSqliteFtsMemoryAdapter } from './sqlite-fts-memory.adapter.js';
 
 const MAX_MEMORY_CONTENT_CHARS = 4096;
@@ -164,7 +174,10 @@ export type BotMemoryManager = {
   rebuildFromLedger(botId: string): Promise<{
     indexedCount: number;
     appliedOffset: number;
+    workspaceChunkCount?: number;
   }>;
+  registerExternalProvider(provider: BotExternalMemoryProvider): void;
+  unregisterExternalProvider(providerId: string): boolean;
   purgeBotMemory(botId: string): Promise<void>;
   close(botId?: string): void;
 };
@@ -211,19 +224,73 @@ function retainPayloadMatchesExisting(
   );
 }
 
+function resolveProjectPathSafely(
+  resolver: (botId: string) => string | null,
+  botId: string,
+): string | null {
+  try {
+    const resolved = resolver(botId)?.trim();
+    return resolved || null;
+  } catch {
+    return null;
+  }
+}
+
+function mergeRecallHits(
+  groups: BotMemoryRecallHit[][],
+  limit: number,
+): BotMemoryRecallHit[] {
+  const byFingerprint = new Map<string, BotMemoryRecallHit>();
+  for (const hits of groups) {
+    for (const hit of hits) {
+      const normalized = hit.content.replace(/\s+/g, ' ').trim().toLowerCase();
+      if (!normalized) {
+        continue;
+      }
+      const key = normalized.slice(0, 240);
+      const existing = byFingerprint.get(key);
+      if (!existing || hit.score > existing.score) {
+        byFingerprint.set(key, hit);
+      }
+    }
+  }
+  return Array.from(byFingerprint.values())
+    .sort((left, right) => right.score - left.score || right.recordedAtMs - left.recordedAtMs)
+    .slice(0, limit);
+}
+
 /**
- * Creates the Bot memory manager coordinating `ledger.jsonl` and a pluggable `BotMemoryAdapter`.
+ * Creates the Bot memory manager coordinating `ledger.jsonl`, a pluggable `BotMemoryAdapter`,
+ * the workspace Markdown hybrid index (`.bot/index.db`), and optional external memory providers.
  *
  * Every mutation, cursor catch-up, recall, and full rebuild for the same `botId` is
  * serialized on a per-Bot async queue so concurrent rebuilds and appends never race.
- * Consumed by `bots.service.ts`, future `/mcp/bots` & `/api/bots` routes, and unit tests.
+ * Consumed by `bots.service.ts`, `/mcp/bots`, `/api/bots` routes, and unit tests.
  */
 export function createBotMemoryManager(options: {
   baseDir?: string;
   adapter?: BotMemoryAdapter;
+  workspaceIndex?: BotWorkspaceMarkdownIndex | null;
+  resolveProjectPath?: (botId: string) => string | null;
+  externalProviders?: BotExternalMemoryProvider[];
   openAppendFile?: (filePath: string) => Promise<LedgerAppendFileHandle>;
 } = {}): BotMemoryManager {
   const adapter = options.adapter ?? createSqliteFtsMemoryAdapter({ baseDir: options.baseDir });
+  const workspaceIndex = options.workspaceIndex === undefined
+    ? createWorkspaceMarkdownIndex({ embeddingProvider: createEnvEmbeddingProvider() })
+    : options.workspaceIndex;
+  const projectPathResolver = options.resolveProjectPath
+    ?? ((botId: string) => botsDb.getById(botId)?.project_path ?? null);
+  const externalProviders = new Map<string, BotExternalMemoryProvider>();
+  for (const provider of options.externalProviders ?? []) {
+    externalProviders.set(provider.id, provider);
+  }
+  if (options.externalProviders === undefined) {
+    const envExternal = createEnvExternalMemoryProvider();
+    if (envExternal) {
+      externalProviders.set(envExternal.id, envExternal);
+    }
+  }
   const queues = new Map<string, Promise<void>>();
 
   const enqueueForBot = <T>(botId: string, task: () => Promise<T>): Promise<T> => {
@@ -245,7 +312,7 @@ export function createBotMemoryManager(options: {
 
   const rebuildFromLedgerUnlocked = async (
     botId: string,
-  ): Promise<{ indexedCount: number; appliedOffset: number }> => {
+  ): Promise<{ indexedCount: number; appliedOffset: number; workspaceChunkCount?: number }> => {
     const batch = await readCommittedLedgerFromOffset(botId, 0, {
       baseDir: options.baseDir,
       truncateCorruptTail: true,
@@ -255,7 +322,17 @@ export function createBotMemoryManager(options: {
       iterateRecords(batch.records),
       batch.nextByteOffset,
     );
-    return { indexedCount, appliedOffset: batch.nextByteOffset };
+    let workspaceChunkCount: number | undefined;
+    const projectPath = resolveProjectPathSafely(projectPathResolver, botId);
+    if (workspaceIndex && projectPath) {
+      const rebuiltWorkspace = await workspaceIndex.rebuildWorkspace(projectPath);
+      workspaceChunkCount = rebuiltWorkspace.totalChunks;
+    }
+    return {
+      indexedCount,
+      appliedOffset: batch.nextByteOffset,
+      ...(workspaceChunkCount !== undefined ? { workspaceChunkCount } : {}),
+    };
   };
 
   const syncFromCursorUnlocked = async (
@@ -426,6 +503,23 @@ export function createBotMemoryManager(options: {
             },
           );
         }
+        if (externalProviders.size > 0) {
+          const projectPath = resolveProjectPathSafely(projectPathResolver, botId);
+          for (const provider of externalProviders.values()) {
+            if (!provider.retain) {
+              continue;
+            }
+            try {
+              await provider.retain({ botId, projectPath, record: committed });
+            } catch (error) {
+              console.warn('[BotMemoryManager] External memory retain mirror failed (local commit preserved):', {
+                providerId: provider.id,
+                botId,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
+        }
         return { record: committed, deduplicated: false };
       });
     },
@@ -503,15 +597,71 @@ export function createBotMemoryManager(options: {
     recall(input: RecallBotMemoryInput) {
       return enqueueForBot(input.botId, async () => {
         const botId = assertSafeBotId(input.botId);
+        const nowMs = input.nowMs ?? Date.now();
+        const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 8)));
         await syncFromCursorUnlocked(botId);
-        return adapter.recall({
+        const ledgerHits = await adapter.recall({
           botId,
           query: input.query,
           tiers: input.tiers,
           categories: input.categories,
-          limit: input.limit,
-          nowMs: input.nowMs ?? Date.now(),
+          limit,
+          nowMs,
         });
+
+        const projectPath = resolveProjectPathSafely(projectPathResolver, botId);
+        const hitGroups: BotMemoryRecallHit[][] = [ledgerHits];
+
+        if (workspaceIndex && projectPath) {
+          try {
+            const workspaceHits = await workspaceIndex.recallWorkspace({
+              projectPath,
+              query: input.query,
+              tiers: input.tiers,
+              categories: input.categories,
+              limit,
+              nowMs,
+            });
+            if (workspaceHits.length > 0) {
+              hitGroups.push(workspaceHits);
+            }
+          } catch (error) {
+            console.warn('[BotMemoryManager] Workspace Markdown hybrid recall failed; falling back to ledger FTS5:', {
+              botId,
+              projectPath,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+
+        if (externalProviders.size > 0) {
+          for (const provider of externalProviders.values()) {
+            try {
+              const extHits = await provider.recall({
+                botId,
+                projectPath,
+                query: input.query,
+                tiers: input.tiers,
+                categories: input.categories,
+                limit,
+                nowMs,
+              });
+              if (extHits.length > 0) {
+                hitGroups.push(extHits);
+              }
+            } catch (error) {
+              console.warn('[BotMemoryManager] External memory provider recall failed (fail-open):', {
+                providerId: provider.id,
+                botId,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
+        }
+
+        return hitGroups.length === 1
+          ? ledgerHits
+          : mergeRecallHits(hitGroups, limit);
       });
     },
 
@@ -531,15 +681,51 @@ export function createBotMemoryManager(options: {
       return enqueueForBot(botId, () => rebuildFromLedgerUnlocked(assertSafeBotId(botId)));
     },
 
+    registerExternalProvider(provider: BotExternalMemoryProvider): void {
+      externalProviders.set(provider.id, provider);
+    },
+
+    unregisterExternalProvider(providerId: string): boolean {
+      const existing = externalProviders.get(providerId);
+      if (!existing) {
+        return false;
+      }
+      externalProviders.delete(providerId);
+      try {
+        existing.close?.();
+      } catch {
+        // Ignore close errors when unregistering external providers.
+      }
+      return true;
+    },
+
     purgeBotMemory(botId: string) {
       return enqueueForBot(botId, async () => {
         const safeId = assertSafeBotId(botId);
+        const projectPath = resolveProjectPathSafely(projectPathResolver, safeId);
+        if (workspaceIndex && projectPath) {
+          workspaceIndex.close(projectPath);
+        }
         adapter.close?.(safeId);
         await removeBotStorageDir(safeId, { baseDir: options.baseDir });
       });
     },
 
     close(botId?: string): void {
+      if (botId) {
+        const projectPath = resolveProjectPathSafely(projectPathResolver, botId);
+        if (workspaceIndex && projectPath) {
+          workspaceIndex.close(projectPath);
+        }
+        for (const provider of externalProviders.values()) {
+          provider.close?.(botId);
+        }
+      } else {
+        workspaceIndex?.close();
+        for (const provider of externalProviders.values()) {
+          provider.close?.();
+        }
+      }
       adapter.close?.(botId);
     },
   };

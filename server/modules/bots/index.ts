@@ -55,6 +55,27 @@ export type {
 // createSqliteFtsMemoryAdapter: used by bot-memory-manager and tests to instantiate isolated FTS5 memory indexes.
 export { createSqliteFtsMemoryAdapter } from './sqlite-fts-memory.adapter.js';
 
+// Workspace Markdown hybrid index (`.bot/index.db`), optional embedding providers, and external memory adapter slot.
+export {
+    chunkMarkdownDocument,
+    computeCosineSimilarity,
+    createEnvEmbeddingProvider,
+    createEnvExternalMemoryProvider,
+    createExternalHttpMemoryProvider,
+    createOpenAiCompatibleEmbeddingProvider,
+    createWorkspaceMarkdownIndex,
+    getBotKnowledgeDirPath,
+    getBotWorkspaceIndexDbPath,
+} from './markdown-hybrid-index.service.js';
+export type {
+    BotEmbeddingProvider,
+    BotExternalMemoryProvider,
+    BotWorkspaceMarkdownIndex,
+    MarkdownChunk,
+    WorkspaceMarkdownIndexSyncResult,
+    WorkspaceMarkdownRecallInput,
+} from './markdown-hybrid-index.service.js';
+
 // botAuthService & createBotAuthService: per-session opaque Bearer token issuer/revoker for `/mcp/bots` and tests.
 export { botAuthService, createBotAuthService } from './bot-auth.service.js';
 export type { BotAuthService, IssuedBotSessionToken } from './bot-auth.service.js';

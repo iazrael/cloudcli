@@ -1,6 +1,6 @@
 # 单目录专属 Bot 与 Markdown 分层记忆重构
 
-> 状态：Phase 1–2（单目录专属 Bot、工作目录 Markdown 双向同步、中期日志与 `BotAutoConsolidator` 自动整理）已实现，Phase 3 待实施 · 基准：3555491d / 2026-12-22
+> 状态：Phase 1–3 全阶段（单目录专属 Bot、工作区 Markdown 双向同步、中期日志与 `BotAutoConsolidator` 自动整理、`.bot/index.db` Markdown 切片混合检索与外部 Memory Provider 插槽）已全部实现 · 基准：8e1e4d4d / 2026-12-22
 
 ---
 

@@ -1,0 +1,379 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import {
+  botsService,
+  chunkMarkdownDocument,
+  createBotMemoryManager,
+  createWorkspaceMarkdownIndex,
+  getBotEpisodeFilePath,
+  getBotKnowledgeDirPath,
+  getBotMemoryFilePath,
+  getBotWorkspaceIndexDbPath,
+} from '@/modules/bots/index.js';
+import type {
+  BotEmbeddingProvider,
+  BotExternalMemoryProvider,
+} from '@/modules/bots/index.js';
+import {
+  closeConnection,
+  initializeDatabase,
+  projectsDb,
+} from '@/modules/database/index.js';
+
+type HybridTestEnv = {
+  tempDir: string;
+  botsDir: string;
+  projectPath: string;
+};
+
+async function withIsolatedHybridEnv(
+  runTest: (env: HybridTestEnv) => void | Promise<void>,
+): Promise<void> {
+  const previousDatabasePath = process.env.DATABASE_PATH;
+  const previousBotsDir = process.env.CLOUDCLI_BOTS_DIR;
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-hybrid-'));
+  const databasePath = path.join(tempDir, 'auth.db');
+  const botsDir = path.join(tempDir, 'bots');
+  const projectPath = path.join(tempDir, 'workspace');
+  mkdirSync(projectPath, { recursive: true });
+
+  closeConnection();
+  process.env.DATABASE_PATH = databasePath;
+  process.env.CLOUDCLI_BOTS_DIR = botsDir;
+  await initializeDatabase();
+
+  const createdProject = projectsDb.createProjectPath(projectPath, 'Hybrid Memory Workspace');
+  assert.ok(createdProject.project);
+
+  try {
+    await runTest({
+      tempDir,
+      botsDir,
+      projectPath: createdProject.project.project_path,
+    });
+  } finally {
+    closeConnection();
+    if (previousDatabasePath === undefined) {
+      delete process.env.DATABASE_PATH;
+    } else {
+      process.env.DATABASE_PATH = previousDatabasePath;
+    }
+    if (previousBotsDir === undefined) {
+      delete process.env.CLOUDCLI_BOTS_DIR;
+    } else {
+      process.env.CLOUDCLI_BOTS_DIR = previousBotsDir;
+    }
+    await rm(tempDir, { recursive: true, force: true });
+  }
+}
+
+test('chunkMarkdownDocument splits H1/H2/H3 sections cleanly and infers tier/category', () => {
+  const chunks = chunkMarkdownDocument({
+    relPath: 'MEMORY.md',
+    mtimeMs: Date.UTC(2026, 11, 22, 10, 0, 0),
+    markdown: [
+      '# 长期记忆',
+      '',
+      '## 用户偏好与习惯',
+      '- 偏好直接给结论，少说寒暄。',
+      '',
+      '## 关键决策与原则',
+      '### 数据库迁移',
+      '- 修改 schema.ts 时必须同步增量 migrations.ts。',
+      '',
+    ].join('\n'),
+  });
+
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0]?.tier, 'semantic');
+  assert.equal(chunks[0]?.category, 'preference');
+  assert.equal(chunks[0]?.headingPath, '长期记忆 > 用户偏好与习惯');
+  assert.match(chunks[0]?.content ?? '', /直接给结论/);
+
+  assert.equal(chunks[1]?.tier, 'semantic');
+  assert.equal(chunks[1]?.category, 'decision');
+  assert.equal(chunks[1]?.headingPath, '长期记忆 > 关键决策与原则 > 数据库迁移');
+  assert.match(chunks[1]?.content ?? '', /migrations\.ts/);
+});
+
+test('workspace .bot/index.db supports zero-config FTS5 recall and full reconstruction after deletion', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath }) => {
+    const knowledgeDir = getBotKnowledgeDirPath(projectPath);
+    const episodesDir = path.dirname(getBotEpisodeFilePath(projectPath, '2026-12-22'));
+    mkdirSync(knowledgeDir, { recursive: true });
+    mkdirSync(episodesDir, { recursive: true });
+
+    writeFileSync(
+      getBotMemoryFilePath(projectPath),
+      [
+        '# 长期记忆',
+        '',
+        '## 用户偏好与习惯',
+        '- TypeScript 统一使用 4 空格缩进，禁止 any 类型。',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    writeFileSync(
+      path.join(knowledgeDir, 'deployment-guide.md'),
+      [
+        '# 部署手册',
+        '',
+        '## PM2 重启红线',
+        '线上实例由 PM2 托管，Agent 严禁直接执行 pm2 restart 或 pnpm run deploy。',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    writeFileSync(
+      getBotEpisodeFilePath(projectPath, '2026-12-22'),
+      [
+        '# 中期记录 — 阿菲 (2026-12-22)',
+        '',
+        '## 14:30 · 对话空闲自动整理 (sess-1)',
+        '完成单目录专属 Bot 工作区双向同步改造并验证通过。',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const index = createWorkspaceMarkdownIndex({ embeddingProvider: null });
+    try {
+      const firstSync = await index.syncWorkspace(projectPath);
+      assert.equal(firstSync.indexedFiles, 3);
+      assert.equal(firstSync.totalChunks, 3);
+      assert.equal(firstSync.embeddedChunks, 0);
+
+      const indexDbPath = getBotWorkspaceIndexDbPath(projectPath);
+      assert.equal(existsSync(indexDbPath), true);
+
+      // Incremental re-sync skips unchanged files.
+      const secondSync = await index.syncWorkspace(projectPath);
+      assert.equal(secondSync.indexedFiles, 0);
+      assert.equal(secondSync.totalChunks, 3);
+
+      // FTS5 recall finds Chinese knowledge chunk cleanly.
+      const hits = await index.recallWorkspace({
+        projectPath,
+        query: 'PM2 重启红线',
+        limit: 5,
+      });
+      assert.ok(hits.length >= 1);
+      assert.match(hits[0]?.content ?? '', /pm2 restart/);
+      assert.match(hits[0]?.evidenceNote ?? '', /\.bot\/knowledge\/deployment-guide\.md/);
+
+      // Deleting `.bot/index.db` transparently rebuilds from workspace Markdown on next recall.
+      index.close(projectPath);
+      unlinkSync(indexDbPath);
+      assert.equal(existsSync(indexDbPath), false);
+
+      const hitsAfterDelete = await index.recallWorkspace({
+        projectPath,
+        query: '双向同步改造',
+        limit: 5,
+      });
+      assert.equal(existsSync(indexDbPath), true);
+      assert.ok(hitsAfterDelete.length >= 1);
+      assert.equal(hitsAfterDelete[0]?.tier, 'episodic');
+      assert.match(hitsAfterDelete[0]?.content ?? '', /双向同步改造/);
+
+      // Explicit atomic rebuild preserves all workspace chunks.
+      const rebuilt = await index.rebuildWorkspace(projectPath);
+      assert.equal(rebuilt.indexedFiles, 3);
+      assert.equal(rebuilt.totalChunks, 3);
+    } finally {
+      index.close();
+    }
+  });
+});
+
+test('hybrid RRF recalls synonym queries via embeddings and gracefully degrades to FTS5 on embedding failure', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath }) => {
+    const knowledgeDir = getBotKnowledgeDirPath(projectPath);
+    mkdirSync(knowledgeDir, { recursive: true });
+
+    writeFileSync(
+      path.join(knowledgeDir, 'containers.md'),
+      [
+        '# 容器编排规范',
+        '',
+        '## Docker 镜像发布',
+        '所有后端服务构建统一打包进 Docker 镜像并推送内网仓库。',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    writeFileSync(
+      path.join(knowledgeDir, 'typography.md'),
+      [
+        '# 视觉样式规范',
+        '',
+        '## 暗黑模式配色',
+        '移动端输入框背景禁止纯白，保持低对比度深灰表面。',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    let failQueryEmbedding = false;
+    // Deterministic 3D semantic vectors:
+    // - dim 0: container/deployment concept (shares zero lexical tokens between "容器" / "Docker" and "k8s pod rollout")
+    // - dim 1: dark mode / styling concept
+    // - dim 2: fallback neutral axis
+    const mockEmbeddingProvider: BotEmbeddingProvider = {
+      modelId: 'mock-embed-v1',
+      async embed(texts: string[]): Promise<number[][]> {
+        if (failQueryEmbedding) {
+          throw new Error('simulated embedding endpoint timeout');
+        }
+        return texts.map((text) => {
+          const lower = text.toLowerCase();
+          if (
+            lower.includes('docker')
+            || lower.includes('容器')
+            || lower.includes('k8s')
+            || lower.includes('pod')
+            || lower.includes('rollout')
+          ) {
+            return [0.98, 0.05, 0.02];
+          }
+          if (lower.includes('暗黑') || lower.includes('配色') || lower.includes('theme')) {
+            return [0.05, 0.98, 0.02];
+          }
+          return [0.0, 0.0, 1.0];
+        });
+      },
+    };
+
+    const index = createWorkspaceMarkdownIndex({ embeddingProvider: mockEmbeddingProvider });
+    try {
+      const synced = await index.syncWorkspace(projectPath);
+      assert.equal(synced.totalChunks, 2);
+      assert.equal(synced.embeddedChunks, 2);
+
+      // Query has ZERO shared keywords with `containers.md`, yet vector + RRF recalls it cleanly!
+      const semanticHits = await index.recallWorkspace({
+        projectPath,
+        query: 'k8s pod rollout',
+        limit: 5,
+      });
+      assert.equal(semanticHits.length, 1);
+      assert.match(semanticHits[0]?.content ?? '', /Docker 镜像/);
+
+      // When embedding endpoint goes offline, lexical FTS5 still succeeds cleanly.
+      failQueryEmbedding = true;
+      const fallbackHits = await index.recallWorkspace({
+        projectPath,
+        query: '暗黑模式配色',
+        limit: 5,
+      });
+      assert.ok(fallbackHits.length >= 1);
+      assert.match(fallbackHits[0]?.content ?? '', /低对比度深灰表面/);
+    } finally {
+      index.close();
+    }
+  });
+});
+
+test('BotMemoryManager fuses ledger, workspace .bot/index.db, and pluggable external memory providers fail-open', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath, botsDir }) => {
+    const bot = botsService.createBot({
+      projectPath,
+      name: '融合检索 Bot',
+    });
+
+    const knowledgeDir = getBotKnowledgeDirPath(projectPath);
+    mkdirSync(knowledgeDir, { recursive: true });
+    writeFileSync(
+      path.join(knowledgeDir, 'asr-notes.md'),
+      [
+        '# 语音识别笔记',
+        '',
+        '## Parakeet ASR 延迟优化',
+        '按需拉起 ASR 并开启 1.6s 重试缓存可显著降低首句延迟。',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const mirroredRecordIds: string[] = [];
+    const healthyExternal: BotExternalMemoryProvider = {
+      id: 'mock-mem0',
+      async recall({ query, nowMs }) {
+        if (!query.includes('延迟')) {
+          return [];
+        }
+        return [{
+          recordId: 'ext:mock-mem0:1',
+          tier: 'semantic',
+          category: 'experience',
+          content: '外部 Mem0 记录：端到端首句延迟目标压到 1300ms 以内。',
+          importance: 5,
+          score: 0.92,
+          evidenceNote: 'external:mock-mem0',
+          recordedAtMs: nowMs,
+        }];
+      },
+      async retain({ record }) {
+        mirroredRecordIds.push(record.recordId);
+      },
+    };
+
+    const brokenExternal: BotExternalMemoryProvider = {
+      id: 'offline-mem',
+      async recall() {
+        throw new Error('ECONNREFUSED');
+      },
+      async retain() {
+        throw new Error('ECONNREFUSED');
+      },
+    };
+
+    const workspaceIndex = createWorkspaceMarkdownIndex({ embeddingProvider: null });
+    const manager = createBotMemoryManager({
+      baseDir: botsDir,
+      workspaceIndex,
+      resolveProjectPath: (id) => (id === bot.botId ? projectPath : null),
+      externalProviders: [healthyExternal, brokenExternal],
+    });
+
+    try {
+      // Local retain succeeds even though `brokenExternal` throws, and mirrors to `healthyExternal`.
+      const retained = await manager.retain({
+        botId: bot.botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: '账本记录：排查语音链路延迟时先核对 VAD 切分阈值。',
+        importance: 4,
+      });
+      assert.equal(retained.deduplicated, false);
+      assert.deepEqual(mirroredRecordIds, [retained.record.recordId]);
+
+      // Unified recall merges ledger + workspace `.bot/index.db` + external provider hits.
+      const hits = await manager.recall({
+        botId: bot.botId,
+        query: '延迟',
+        limit: 10,
+      });
+      const contents = hits.map((h) => h.content);
+      assert.ok(contents.some((c) => c.includes('VAD 切分阈值')), 'should include ledger FTS5 hit');
+      assert.ok(contents.some((c) => c.includes('Parakeet') || c.includes('1.6s 重试缓存')), 'should include workspace .bot/index.db hit');
+      assert.ok(contents.some((c) => c.includes('外部 Mem0 记录')), 'should include healthy external provider hit');
+
+      // Unified rebuild reconstructs both ledger FTS5 and workspace `.bot/index.db`.
+      const rebuilt = await manager.rebuildFromLedger(bot.botId);
+      assert.equal(rebuilt.indexedCount, 1);
+      assert.ok((rebuilt.workspaceChunkCount ?? 0) >= 1);
+
+      assert.equal(manager.unregisterExternalProvider('mock-mem0'), true);
+      assert.equal(manager.unregisterExternalProvider('non-existent'), false);
+    } finally {
+      manager.close();
+    }
+  });
+});
