@@ -960,6 +960,88 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
     await waitFor(() => expect(onStartNewSession).toHaveBeenCalledWith('bot-release'));
   });
 
+  test('BotProfileProposalCard unwraps Codex double-wrapped MCP proposals and enables Apply + Start new chat', async () => {
+    const updateSpy = vi.spyOn(api.bots, 'update').mockResolvedValue(
+      jsonResponse({ success: true, data: { bot: { ...SAMPLE_BOT, soulPrompt: 'Codex L0' } } }),
+    );
+    const onStartNewSession = vi.fn().mockResolvedValue(undefined);
+    const innerPayload = {
+      status: 'proposed',
+      botId: 'bot-release',
+      botName: '发布检查',
+      soulPrompt: 'Codex L0',
+      summary: '• Codex 双层包装提案',
+      suggestedGoals: ['核对 Codex 发布流程'],
+      suggestedWakeupNote: '',
+    };
+
+    render(
+      <BotProfileProposalCard
+        toolInput={{
+          soulPrompt: 'Codex L0',
+          summary: '• Codex 双层包装提案',
+          suggestedGoals: ['核对 Codex 发布流程'],
+        }}
+        toolResult={{
+          isError: false,
+          // Matches `codex-thread-items.ts` serializing `{ content, structuredContent }` into `output`.
+          content: JSON.stringify({
+            content: [{ type: 'text', text: JSON.stringify(innerPayload) }],
+            structuredContent: innerPayload,
+          }),
+        }}
+        onStartNewSession={onStartNewSession}
+      />,
+    );
+
+    const applyButton = screen.getByRole('button', { name: 'Apply persona' }) as HTMLButtonElement;
+    expect(applyButton.disabled).toBe(false);
+
+    fireEvent.click(applyButton);
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledWith('bot-release', {
+      soulPrompt: 'Codex L0',
+      workingState: { activeGoals: ['核对 Codex 发布流程'] },
+    }));
+    await waitFor(() => expect(screen.getByText('Applied')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start new chat' }));
+    await waitFor(() => expect(onStartNewSession).toHaveBeenCalledWith('bot-release'));
+  });
+
+  test('BotProfileProposalCard detects nested isError inside Codex double-wrapped MCP error results', () => {
+    const updateSpy = vi.spyOn(api.bots, 'update');
+
+    render(
+      <BotProfileProposalCard
+        toolInput={{
+          soulPrompt: '超长目标人设',
+          summary: '• Codex 嵌套错误测试',
+        }}
+        toolResult={{
+          isError: false,
+          content: JSON.stringify({
+            isError: true,
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                error: 'Bot working_state_json exceeds 2048 bytes (2220 bytes).',
+                code: 'BOT_WORKING_STATE_TOO_LARGE',
+              }),
+            }],
+          }),
+        }}
+        fallbackBotId="bot-release"
+      />,
+    );
+
+    expect(screen.getByText('Rejected')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('2048 bytes');
+    const applyButton = screen.getByRole('button', { name: 'Apply persona' }) as HTMLButtonElement;
+    expect(applyButton.disabled).toBe(true);
+    fireEvent.click(applyButton);
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+
   test('BotBootstrapEmptyState guides empty-L0 Bots with preset pills and shows ready card once configured', async () => {
     const emptySoulBot: BotSummary = { ...SAMPLE_BOT, soulPrompt: '', name: '阿菲' };
     vi.spyOn(api.bots, 'get').mockResolvedValueOnce(

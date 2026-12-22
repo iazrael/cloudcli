@@ -66,42 +66,99 @@ function parseRecord(value: unknown): Record<string, unknown> | null {
   return null;
 }
 
-function parseFirstTextBlock(blocks: unknown): Record<string, unknown> | null {
+type UnwrappedMcpResult = {
+  record: Record<string, unknown> | null;
+  isError: boolean;
+  rawErrorText: string | null;
+};
+
+function readFirstTextBlock(blocks: unknown): string | null {
   if (!Array.isArray(blocks) || blocks.length === 0) {
     return null;
   }
   const first = blocks[0];
   if (first && typeof first === 'object') {
-    return parseRecord((first as { text?: unknown }).text);
+    const text = (first as { text?: unknown }).text;
+    if (typeof text === 'string') {
+      return text;
+    }
   }
   return null;
 }
 
-function unwrapMcpResultRecord(toolResult: unknown): Record<string, unknown> | null {
-  const root = parseRecord(toolResult);
-  if (!root) {
-    return null;
-  }
-  if (typeof root.soulPrompt === 'string' || typeof root.botId === 'string') {
-    return root;
-  }
-  const structured = parseRecord(root.structuredContent ?? root.structured_content);
-  if (structured) {
-    return structured;
-  }
-  const content = root.content;
-  if (typeof content === 'string') {
-    const parsedContent = parseRecord(content);
-    if (parsedContent) {
-      return parsedContent;
+/**
+ * Unwraps nested MCP tool result envelopes (including Codex `mcpToolCall`, which
+ * JSON-stringifies the full `{ content, structuredContent }` MCP payload inside
+ * `toolResult.content`) up to `maxDepth` layers while latching `isError` from any layer.
+ */
+function unwrapMcpResult(toolResult: unknown, maxDepth = 4): UnwrappedMcpResult {
+  let current: unknown = toolResult;
+  let isError = false;
+  let rawErrorText: string | null = null;
+
+  for (let depth = 0; depth < maxDepth; depth++) {
+    const obj = parseRecord(current);
+    if (!obj) {
+      if (isError && typeof current === 'string' && current.trim()) {
+        rawErrorText = current.trim();
+      }
+      return { record: null, isError, rawErrorText };
     }
-    try {
-      return parseFirstTextBlock(JSON.parse(content));
-    } catch {
-      return null;
+
+    if (obj.isError === true) {
+      isError = true;
     }
+
+    if (
+      typeof obj.status === 'string'
+      || typeof obj.soulPrompt === 'string'
+      || typeof obj.botId === 'string'
+      || typeof obj.error === 'string'
+    ) {
+      return { record: obj, isError, rawErrorText };
+    }
+
+    const structured = parseRecord(obj.structuredContent ?? obj.structured_content);
+    if (structured && Object.keys(structured).length > 0) {
+      current = structured;
+      continue;
+    }
+
+    const content = obj.content;
+    if (typeof content === 'string') {
+      const parsedObj = parseRecord(content);
+      if (parsedObj) {
+        current = parsedObj;
+        continue;
+      }
+      try {
+        const firstText = readFirstTextBlock(JSON.parse(content));
+        if (firstText !== null) {
+          current = firstText;
+          continue;
+        }
+      } catch {
+        // Plain-text MCP/engine error payload.
+      }
+      if (isError && content.trim()) {
+        rawErrorText = content.trim();
+      }
+      return { record: null, isError, rawErrorText };
+    }
+
+    if (Array.isArray(content)) {
+      const firstText = readFirstTextBlock(content);
+      if (firstText !== null) {
+        current = firstText;
+        continue;
+      }
+      return { record: null, isError, rawErrorText };
+    }
+
+    return { record: obj, isError, rawErrorText };
   }
-  return parseFirstTextBlock(content);
+
+  return { record: parseRecord(current), isError, rawErrorText };
 }
 
 function readStringArray(value: unknown): string[] {
@@ -119,18 +176,18 @@ function resolveProposalPayload(
   toolResult: unknown,
   fallbackBotId?: string | null,
 ): ProposalPayload | null {
-  const rawResultRoot = parseRecord(toolResult);
-  const resultObj = unwrapMcpResultRecord(toolResult);
+  const unwrapped = unwrapMcpResult(toolResult);
+  const resultObj = unwrapped.record;
   const inputObj = parseRecord(toolInput);
 
   const hasResultError = Boolean(
-    rawResultRoot?.isError === true
+    unwrapped.isError
     || (typeof resultObj?.error === 'string' && resultObj.error.trim().length > 0),
   );
   const rejectedError = hasResultError
     ? (
         (typeof resultObj?.error === 'string' && resultObj.error.trim())
-        || (typeof rawResultRoot?.content === 'string' && rawResultRoot.content.trim())
+        || unwrapped.rawErrorText
         || '__REJECTED__'
       )
     : null;
