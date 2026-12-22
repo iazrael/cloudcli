@@ -135,11 +135,11 @@ test('no edit or fork control on either row of a side question', () => {
   assert.ok(screen.queryByRole('button', { name: 'Fork from here' }) === null, 'no fork control');
 });
 
-test('an ordinary user row with the same anchor does show them (so the test above can fail)', () => {
+test('an ordinary user row shows edit but no fork (fork lives on the final assistant row)', () => {
   renderRows([question('done', { sideQuestion: undefined, id: 'plain-1' })]);
 
   assert.ok(screen.getByRole('button', { name: 'Edit and resend' }));
-  assert.ok(screen.getByRole('button', { name: 'Fork from here' }));
+  assert.ok(screen.queryByRole('button', { name: 'Fork from here' }) === null, 'user rows carry no fork control');
   assert.ok(screen.queryByText('Side question · not part of the session') === null, 'an ordinary row carries no aside label');
 });
 
