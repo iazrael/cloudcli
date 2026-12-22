@@ -21,7 +21,7 @@ import { useTranslation } from 'react-i18next';
 import { api } from '@/shared/api';
 import { BOT_WORKING_STATE_MAX_BYTES } from '@/shared/constants';
 import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
-import { Button, Input } from '@/shared/ui';
+import { ActionMenu, Button, Input } from '@/shared/ui';
 import { cn } from '@/shared/utils';
 import type {
   BotMemoryCategory,
@@ -692,41 +692,89 @@ export function BotMemoryPanel({
 
             {/* Filters & rebuild */}
             <div className="flex flex-wrap items-center gap-1.5">
-              {(['all', 'semantic', 'episodic'] as const).map((tier) => (
-                <button
-                  key={tier}
-                  type="button"
-                  onClick={() => setTierFilter(tier)}
-                  className={cn(
-                    'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors',
-                    tierFilter === tier
-                      ? 'border-primary/40 bg-primary/10 text-primary'
-                      : 'border-border/70 bg-background text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  {tier === 'all'
-                    ? t('drawer.filterAllTiers')
-                    : tier === 'semantic'
-                      ? t('drawer.tierSemantic')
-                      : t('drawer.tierEpisodic')}
-                </button>
-              ))}
+              {(['all', 'semantic', 'episodic'] as const).map((tier) => {
+                const isActiveTier = tierFilter === tier;
+                return (
+                  <button
+                    key={tier}
+                    type="button"
+                    aria-pressed={isActiveTier}
+                    onClick={() => setTierFilter(tier)}
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors',
+                      isActiveTier
+                        ? 'border-primary/40 bg-primary/10 text-primary'
+                        : 'border-border/70 bg-background text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {isActiveTier && memoryLoading && (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    )}
+                    <span>
+                      {tier === 'all'
+                        ? t('drawer.filterAllTiers')
+                        : tier === 'semantic'
+                          ? t('drawer.tierSemantic')
+                          : t('drawer.tierEpisodic')}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <select
-                  aria-label={t('drawer.filterAllCategories')}
-                  value={categoryFilter}
-                  onChange={(event) => setCategoryFilter(event.target.value as BotMemoryCategory | 'all')}
-                  className="h-7 rounded-md border border-input bg-background px-2 text-[11px] text-foreground focus:border-primary focus:outline-none"
-                >
-                  <option value="all">{t('drawer.filterAllCategories')}</option>
-                  <option value="decision">{t('drawer.categoryDecision')}</option>
-                  <option value="experience">{t('drawer.categoryExperience')}</option>
-                  <option value="preference">{t('drawer.categoryPreference')}</option>
-                  <option value="observation">{t('drawer.categoryObservation')}</option>
-                </select>
+                <ActionMenu
+                  label={
+                    categoryFilter === 'all'
+                      ? t('drawer.filterAllCategories')
+                      : categoryFilter === 'decision'
+                        ? t('drawer.categoryDecision')
+                        : categoryFilter === 'experience'
+                          ? t('drawer.categoryExperience')
+                          : categoryFilter === 'preference'
+                            ? t('drawer.categoryPreference')
+                            : t('drawer.categoryObservation')
+                  }
+                  ariaLabel={t('drawer.filterAllCategories')}
+                  align="left"
+                  variant="outline"
+                  size="sm"
+                  triggerClassName="h-7 gap-1 px-2 text-[11px] font-normal text-foreground"
+                  menuClassName="min-w-[140px]"
+                  items={[
+                    {
+                      key: 'all',
+                      label: t('drawer.filterAllCategories'),
+                      icon: categoryFilter === 'all' ? Check : undefined,
+                      onSelect: () => setCategoryFilter('all'),
+                    },
+                    {
+                      key: 'decision',
+                      label: t('drawer.categoryDecision'),
+                      icon: categoryFilter === 'decision' ? Check : undefined,
+                      onSelect: () => setCategoryFilter('decision'),
+                    },
+                    {
+                      key: 'experience',
+                      label: t('drawer.categoryExperience'),
+                      icon: categoryFilter === 'experience' ? Check : undefined,
+                      onSelect: () => setCategoryFilter('experience'),
+                    },
+                    {
+                      key: 'preference',
+                      label: t('drawer.categoryPreference'),
+                      icon: categoryFilter === 'preference' ? Check : undefined,
+                      onSelect: () => setCategoryFilter('preference'),
+                    },
+                    {
+                      key: 'observation',
+                      label: t('drawer.categoryObservation'),
+                      icon: categoryFilter === 'observation' ? Check : undefined,
+                      onSelect: () => setCategoryFilter('observation'),
+                    },
+                  ]}
+                />
                 <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground">
                   <input
                     type="checkbox"
@@ -771,21 +819,33 @@ export function BotMemoryPanel({
               </div>
             )}
 
-            <div className="text-[11px] text-muted-foreground">
-              {t('drawer.memoryCount', { count: total })}
+            <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <span>{t('drawer.memoryCount', { count: total })}</span>
+              {memoryLoading && (
+                <span role="status" className="inline-flex items-center gap-1 text-primary">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <span>{t('drawer.loadingMemory')}</span>
+                </span>
+              )}
             </div>
 
             {memoryLoading && records.length === 0 ? (
               <div className="flex items-center justify-center py-8 text-xs text-muted-foreground">
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                {t('sidebar.loading')}
+                {t('drawer.loadingMemory')}
               </div>
             ) : records.length === 0 ? (
               <div className="rounded-lg border border-dashed border-border/80 bg-muted/20 px-4 py-8 text-center text-xs text-muted-foreground">
                 {t('drawer.emptyMemory')}
               </div>
             ) : (
-              <div className="space-y-2.5">
+              <div
+                aria-busy={memoryLoading}
+                className={cn(
+                  'space-y-2.5 transition-opacity',
+                  memoryLoading && 'pointer-events-none opacity-50',
+                )}
+              >
                 {records.map((record) => {
                   const isInvalidating = invalidatingId === record.recordId;
                   return (

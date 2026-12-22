@@ -180,6 +180,7 @@
     "rebuildIndex": "重建索引",
     "rebuildingIndex": "重建中...",
     "memoryCount": "共 {{count}} 条",
+    "loadingMemory": "正在加载记忆...",
     "emptyMemory": "暂无匹配的记忆记录。",
     "invalidatedBadge": "已失效",
     "importance": "重要度 {{value}}/5",

@@ -39,7 +39,7 @@ type ActionMenuProps = {
   onOpenChange?: (open: boolean) => void;
 };
 
-/** Used by the mcp and sidebar modules for the "…" overflow menu on a server or session row. */
+/** Used by the bots, mcp, and sidebar modules for dropdown filter menus and "…" overflow action menus. */
 export function ActionMenu({
   label,
   items,

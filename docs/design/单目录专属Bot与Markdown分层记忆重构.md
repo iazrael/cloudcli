@@ -177,3 +177,13 @@
   2. 创建态「高级设置」与编辑态均移除 `slug` 输入框，前端创建/更新 Bot 不再提交 `slug`。
 - **验证**：更新 `src/modules/bots/tests/botsFrontend.test.tsx`，覆盖只读 `AGENTS.md` 摘要展示、点击跳转打开文件、保存 payload 不携带 `soulPrompt`/`slug`、创建态与编辑态均无 `slug` 输入框，并跑通 `npm run test:client`、`npm run typecheck`、`npm run lint`、`npm run build:client`。
 - **风险**：从侧边栏列表直接打开配置弹窗时，若当前上下文未注入文件打开器，则仅展示只读摘要而不显示「打开 `AGENTS.md`」按钮，不影响现有流程；从 Bot 会话顶栏打开时完整支持一键打开 `AGENTS.md`。
+
+---
+
+## 9. 记忆面板体验优化：分类下拉改用内部 `ActionMenu` 与筛选加载态
+
+- **目标与范围**：解决中长期记忆面板两项移动端交互问题——原生 `<select>` 在 iOS 上渲染突兀，以及已有列表时切换层级/分类/搜索在接口返回前毫无 loading 反馈。
+- **方案**：
+  1. `BotMemoryPanel.tsx` 将原生分类 `<select>` 替换为共享组件 `@/shared/ui` 的 `ActionMenu`（选中项带 `Check` 标识），统一桌面与移动端样式。
+  2. 补齐 `memoryLoading` 在非空列表时的即时视觉反馈：当前激活的层级胶囊显示旋转 `Loader2`，计数行右侧展示 `role="status"` 加载提示（新增三语文案 `drawer.loadingMemory`，同步替换空态加载误用的 `sidebar.loading`），旧列表在刷新期间降透明度并禁止误点（`aria-busy="true"`）。
+- **验证**：在 `src/modules/bots/tests/botsFrontend.test.tsx` 补充 `ActionMenu` 分类筛选与非空列表切换层级时的 loading 态断言，跑通 `vitest`、`typecheck`、`lint` 与 `build`。

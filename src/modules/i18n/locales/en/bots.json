@@ -180,6 +180,7 @@
     "rebuildIndex": "Rebuild index",
     "rebuildingIndex": "Rebuilding...",
     "memoryCount": "{{count}} records",
+    "loadingMemory": "Loading memories...",
     "emptyMemory": "No memory records found.",
     "invalidatedBadge": "Invalidated",
     "importance": "Importance {{value}}/5",

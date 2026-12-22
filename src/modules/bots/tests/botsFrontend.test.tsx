@@ -608,6 +608,81 @@ describe('BotMemoryPanel', () => {
     await waitFor(() => expect(screen.getByText('语义第 2 页')).toBeTruthy());
     expect(listSpy).toHaveBeenCalledTimes(4);
   });
+
+  test('uses ActionMenu for category filter and shows loading feedback while switching tiers with existing records', async () => {
+    vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }));
+
+    let resolveTierSwitch!: (response: Response) => void;
+    const semanticRecord: BotMemoryInspectRecord = {
+      ...SAMPLE_MEMORY,
+      recordId: 'mem-semantic',
+      tier: 'semantic',
+      content: '长期偏好：保持简洁直接',
+    };
+
+    const listSpy = vi.spyOn(api.bots, 'listMemory').mockImplementation((_botId, params) => {
+      if (params?.tier === 'semantic' && !params?.category) {
+        return new Promise<Response>((resolve) => {
+          resolveTierSwitch = resolve;
+        });
+      }
+      return Promise.resolve(jsonResponse({
+        success: true,
+        data: {
+          records: params?.tier === 'semantic' ? [semanticRecord] : [SAMPLE_MEMORY],
+          total: 1,
+          limit: 20,
+          offset: 0,
+          hasMore: false,
+        },
+      }));
+    });
+
+    const { container } = render(
+      <BotMemoryPanel
+        botId={SAMPLE_BOT.botId}
+        initialBot={SAMPLE_BOT}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: /Mid & Long-term Memory/ }));
+    await waitFor(() => expect(screen.getByText('优先校验数据库增量迁移回滚')).toBeTruthy());
+
+    // Native <select> is replaced by internal ActionMenu.
+    expect(container.querySelector('select')).toBeNull();
+
+    // Switching to Long-term with existing records immediately shows status + aria-busy loading feedback.
+    const longTermBtn = screen.getByRole('button', { name: 'Long-term' });
+    fireEvent.click(longTermBtn);
+
+    expect(longTermBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('status').textContent).toContain('Loading memories...');
+    expect(container.querySelector('[aria-busy="true"]')).toBeTruthy();
+
+    resolveTierSwitch(jsonResponse({
+      success: true,
+      data: { records: [semanticRecord], total: 1, limit: 20, offset: 0, hasMore: false },
+    }));
+
+    await waitFor(() => expect(screen.getByText('长期偏好：保持简洁直接')).toBeTruthy());
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+
+    // Open internal ActionMenu and select a category.
+    const categoryTrigger = screen.getByRole('button', { name: 'All categories' });
+    fireEvent.click(categoryTrigger);
+    const experienceItem = screen.getByRole('menuitem', { name: 'Experience' });
+    fireEvent.click(experienceItem);
+
+    await waitFor(() => {
+      expect(listSpy).toHaveBeenLastCalledWith(
+        SAMPLE_BOT.botId,
+        expect.objectContaining({ tier: 'semantic', category: 'experience' }),
+      );
+    });
+    expect(categoryTrigger.textContent).toContain('Experience');
+  });
 });
 
 describe('BotSessionBar & SidebarBotsList & ProjectDeleteBotsWarning', () => {
