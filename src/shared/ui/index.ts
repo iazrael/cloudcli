@@ -35,3 +35,4 @@ export { Shimmer } from '@/shared/ui/Shimmer';
 export { Tooltip } from '@/shared/ui/Tooltip';
 export { ImageViewerSurface } from '@/shared/ui/ImageViewerSurface';
 export { ImageViewerModalShell, UnifiedImageViewer } from '@/shared/ui/UnifiedImageViewer';
+export { UnifiedModelPicker } from '@/shared/ui/UnifiedModelPicker';

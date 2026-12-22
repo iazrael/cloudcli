@@ -92,7 +92,7 @@ flowchart TD
 
 ### 模型选择与分组呈现（ComposerModelMenu）
 
-`src/shared/ui/ComposerModelMenu.tsx` 目前只被聊天输入框使用（项目编排面板的手动派发表单已移除）。调用方传入作用域键（`scopeKey`）、模型和推理强度选项并管理选择状态；组件按视口宽度（`640px`）单实例切换移动端贴底 Bottom Sheet（模态抽屉各关闭路径归还触发器焦点）与桌面端 `380px` Popover（点选与 `Escape` 归还焦点，点击外部不抢夺输入焦点；上方空间不足且下方更充裕时自动向下翻转，短空间回退为整层纵向滚动以防模型列表被压缩为 `0px`）。
+`src/shared/ui/ComposerModelMenu.tsx` 目前只被聊天输入框使用（项目编排面板的手动派发表单已移除）；空态跨供应商模型弹窗已抽离为共享组件 `src/shared/ui/UnifiedModelPicker.tsx`（由 `ProviderSelectionEmptyState` 与 `BotFormModal` 共用）。调用方传入作用域键（`scopeKey`）、模型和推理强度选项并管理选择状态；组件按视口宽度（`640px`）单实例切换移动端贴底 Bottom Sheet（模态抽屉各关闭路径归还触发器焦点）与桌面端 `380px` Popover（点选与 `Escape` 归还焦点，点击外部不抢夺输入焦点；上方空间不足且下方更充裕时自动向下翻转，短空间回退为整层纵向滚动以防模型列表被压缩为 `0px`）。
 
 - 聊天中点选模型立即更新勾选、推理选项和发送用的模型。同一会话按点击顺序保存，只有最后一次选择能清除待保存状态；保存失败时显示提示并恢复最近确认的模型，保留独立的推理强度选择。已有会话保存成功后才更新新会话默认值。
 - 模型区首屏直出：当 `ProviderModelOption` 带有 `group` 字段时按 `ComposerMenuHeading` 分组渲染；无分组且超过 4 项的扁平列表首屏展示前 3 项（及当前命中的尾部项），其余折叠至“更多模型”。

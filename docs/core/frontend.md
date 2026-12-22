@@ -49,7 +49,8 @@ composer 的定时卡片同样不走 Context，也不是实时状态：`useSched
 
 ## Provider 相关前端（零分支原则）
 
-- **能力/目录的唯一来源是后端**：`useProviderCapabilities`（`GET /api/providers/capabilities`）+ `useChatProviderState`（`GET /api/providers/<p>/models` 拉统一模型目录，合成 `providerModelCatalog`）。
+- **能力/目录的唯一来源是后端**：`useProviderCapabilities`（`GET /api/providers/capabilities`）+ `useChatProviderState`（聊天侧管理自定义模型增删）与共享只读缓存 Hook `src/shared/hooks/useProviderModelCatalog.ts`（`GET /api/providers/<p>/models`，模块级缓存 + 在途去重，供 Bot 表单等非聊天模块复用）。
+- **多 Provider 统一模型弹窗**：`src/shared/ui/UnifiedModelPicker.tsx` 收口可搜索、按供应商折叠的跨引擎模型选择器（支持 `allowedProviders` 过滤，如 Bot 场景仅展示 `BOT_COORDINATOR_PROVIDERS`），由聊天空态 `ProviderSelectionEmptyState` 与 `BotFormModal` 共用。
 - **回退镜像**：`src/shared/providerCatalogFallback.ts` 只用于首屏与请求失败兜底，由 parity 测试钉住与后端一致；**其 key 顺序是全应用引擎规范顺序**（一处改动不要在别处另排顺序）。
 - 共享模型选择器由调用方传入当前选项和保存失败状态（`modelSaveFailed`）。菜单区分保存失败与模型目录加载失败，聊天会话的保存与回滚由 [聊天状态层](./chat.md#模型选择与分组呈现composermodelmenu) 处理。
 - 本地选择持久化为 `<provider>-model` / `<provider>-effort`（`useChatProviderState` 直接读写 localStorage，设备本地，不经 preference store）；共享选择器 `src/shared/ui/ComposerModelMenu.tsx` 完全按当前模型目录的 `effortOptions` 动态投影推理深度分段条与执行模式卡片，不按引擎名写分支，并按 `scopeKey + model` 隔离执行模式回退深度，配合 `useComposerMenuAnchor` 在桌面短上沿空间自动向下翻转及整层滚动兜底。

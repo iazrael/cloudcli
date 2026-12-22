@@ -12,50 +12,19 @@ import type { ProviderAuthStatusMap } from "@/modules/provider-auth";
 import LLMProviderLogo from "@/shared/ui/LLMProviderLogo";
 import {
   Dialog,
-  DialogTrigger,
   DialogContent,
   DialogTitle,
-  Command,
-  CommandInput,
-  CommandList,
-  CommandEmpty,
   Card,
   Button,
+  UnifiedModelPicker,
 } from "@/shared/ui";
-import ModelGroupList, { type ModelGroup } from "@/modules/chat/composer/ModelGroupList";
 import ModelLibraryPanel from "@/modules/chat/modals/ModelLibraryPanel";
 import { PROVIDER_FALLBACK_ORDER } from '@/shared/providerCatalogFallback';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
 import { writeSelectedProvider } from '@/shared/selectedProvider';
 
-// Order follows the app-wide canonical provider order; the name column is
-// the vendor name, which is deliberately distinct from the product display
-// name in `providerDisplay.ts`.
-const PROVIDER_VENDOR_NAMES: Record<LLMProvider, string> = {
-  claude: "Anthropic",
-  cursor: "Cursor",
-  codex: "OpenAI",
-  opencode: "OpenCode",
-  zcode: "ZCode",
-  antigravity: "Antigravity",
-};
-const PROVIDER_META: { id: LLMProvider; name: string }[] = PROVIDER_FALLBACK_ORDER.map(
-  (id) => ({ id, name: PROVIDER_VENDOR_NAMES[id] }),
-);
-
 const MOD_KEY =
   typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
-
-// cmdk's default filter is fuzzy (loose character-subsequence scoring), which
-// surfaces unrelated models — e.g. searching "chatgpt" also matched "Fable".
-// Require every whitespace-separated search token to appear as a literal
-// substring instead, so "claude 4.5" still matches "Anthropic Claude Haiku 4.5"
-// but "chatgpt" only matches models that actually contain it.
-function modelSearchFilter(value: string, search: string): number {
-  const haystack = value.toLowerCase();
-  const tokens = search.toLowerCase().split(/\s+/).filter(Boolean);
-  return tokens.every((token) => haystack.includes(token)) ? 1 : 0;
-}
 
 type ProviderSelectionEmptyStateProps = {
   selectedSession: ProjectSession | null;
@@ -98,61 +67,24 @@ export default function ProviderSelectionEmptyState({
   const [dialogOpen, setDialogOpen] = useState(false);
   const [modelLibraryOpen, setModelLibraryOpen] = useState(false);
 
-  const [modelSearch, setModelSearch] = useState("");
-
-  /**
-   * Opens and closes the picker, clearing the search on the way out.
-   *
-   * The search box is controlled, so a query left behind comes back with the
-   * dialog - and brings every branch open with it, since searching expands
-   * them. Reopening would undo the collapsing this picker is built around.
-   */
-  const setPickerOpen = useCallback((open: boolean) => {
-    setDialogOpen(open);
-    if (!open) {
-      setModelSearch("");
-    }
-  }, []);
-
-  /** One collapsible branch per installed provider, in the order the picker lists them. */
-  const visibleProviderGroups = useMemo<ModelGroup[]>(
-    () => PROVIDER_META.filter((meta) => {
+  const installedProviders = useMemo<LLMProvider[]>(
+    () => PROVIDER_FALLBACK_ORDER.filter((id) => {
       if (!providerAuthStatus) return true;
-      return providerAuthStatus[meta.id]?.installed !== false;
-    }).map((meta) => ({
-      key: meta.id,
-      provider: meta.id,
-      name: meta.name,
-      models: providerModelCatalog[meta.id]?.OPTIONS ?? [],
-    })),
-    [providerModelCatalog, providerAuthStatus],
+      return providerAuthStatus[id]?.installed !== false;
+    }),
+    [providerAuthStatus],
   );
 
   // Fall back to the first installed provider if the currently selected provider is not installed
   useEffect(() => {
-    if (!providerAuthStatus || visibleProviderGroups.length === 0) return;
+    if (!providerAuthStatus || installedProviders.length === 0) return;
     const isCurrentInstalled = providerAuthStatus[provider]?.installed !== false;
     if (!isCurrentInstalled) {
-      const fallbackProvider = visibleProviderGroups[0].provider;
+      const fallbackProvider = installedProviders[0];
       setProvider(fallbackProvider);
       writeSelectedProvider(fallbackProvider);
     }
-  }, [provider, providerAuthStatus, visibleProviderGroups, setProvider]);
-
-  /**
-   * Names of the branches whose built-in models are hidden ("Use only my
-   * models" on, with a custom model to show instead). The subtitle names them
-   * rather than promising built-in models there.
-   */
-  const customOnlyGroupNames = useMemo(
-    () => PROVIDER_META
-      .filter((meta) => {
-        const catalog = providerModelCatalog[meta.id];
-        return catalog?.CUSTOM_MODELS_ONLY === true && catalog.OPTIONS.some((option) => option.isCustom);
-      })
-      .map((meta) => meta.name),
-    [providerModelCatalog],
-  );
+  }, [provider, providerAuthStatus, installedProviders, setProvider]);
 
   const currentModel = providerModels[provider] ?? "";
 
@@ -169,20 +101,20 @@ export default function ProviderSelectionEmptyState({
       setProvider(providerId);
       writeSelectedProvider(providerId);
       setProviderModel(providerId, modelValue);
-      setPickerOpen(false);
+      setDialogOpen(false);
       setTimeout(() => textareaRef.current?.focus(), 100);
     },
-    [setProvider, setProviderModel, setPickerOpen, textareaRef],
+    [setProvider, setProviderModel, textareaRef],
   );
 
   const openModelLibrary = () => {
-    setPickerOpen(false);
+    setDialogOpen(false);
     setModelLibraryOpen(true);
   };
 
   const closeModelLibrary = () => {
     setModelLibraryOpen(false);
-    setPickerOpen(true);
+    setDialogOpen(true);
   };
 
   if (!selectedSession && !currentSessionId) {
@@ -198,98 +130,65 @@ export default function ProviderSelectionEmptyState({
             </p>
           </div>
 
-          <Dialog open={dialogOpen} onOpenChange={setPickerOpen}>
-            <DialogTrigger asChild>
-              <Card
-                className="group mx-auto max-w-xs cursor-pointer border-border/60 transition-all duration-150 hover:border-border hover:shadow-md active:scale-[0.99]"
-                role="button"
-                tabIndex={0}
-              >
-                <div className="flex items-center gap-2 p-3">
-                  <LLMProviderLogo
-                    provider={provider}
-                    className="h-5 w-5 shrink-0"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1">
-                      <span className="text-xs font-semibold text-foreground">
-                        {getProviderDisplayName(provider)}
-                      </span>
-                      <span className="text-xs text-muted-foreground">·</span>
-                      <span className="truncate text-xs text-foreground">
-                        {currentModelLabel}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 text-[11px] text-muted-foreground">
-                      {t("providerSelection.clickToChange", {
-                        defaultValue: "Click to change model",
-                      })}
-                    </p>
-                  </div>
-                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-y-0.5" />
+          <Card
+            className="group mx-auto max-w-xs cursor-pointer border-border/60 transition-all duration-150 hover:border-border hover:shadow-md active:scale-[0.99]"
+            role="button"
+            tabIndex={0}
+            onClick={() => setDialogOpen(true)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                setDialogOpen(true);
+              }
+            }}
+          >
+            <div className="flex items-center gap-2 p-3">
+              <LLMProviderLogo
+                provider={provider}
+                className="h-5 w-5 shrink-0"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1">
+                  <span className="text-xs font-semibold text-foreground">
+                    {getProviderDisplayName(provider)}
+                  </span>
+                  <span className="text-xs text-muted-foreground">·</span>
+                  <span className="truncate text-xs text-foreground">
+                    {currentModelLabel}
+                  </span>
                 </div>
-              </Card>
-            </DialogTrigger>
-
-            <DialogContent className="max-w-md overflow-hidden p-0">
-              <DialogTitle>Model Selector</DialogTitle>
-              <div className="flex items-center justify-between gap-3 border-b border-border/60 bg-muted/20 px-4 py-3">
-                <div>
-                  <p className="text-sm font-semibold text-foreground">
-                    {t("providerSelection.chooseModel", {
-                      defaultValue: "Choose a model",
-                    })}
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-muted-foreground">
-                    {customOnlyGroupNames.length > 0
-                      ? t("providerSelection.chooseModelDescriptionCustomOnly", {
-                        providers: customOnlyGroupNames,
-                      })
-                      : t("providerSelection.chooseModelDescription", {
-                        defaultValue: "Built-in and custom models in one list",
-                      })}
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={openModelLibrary}
-                  className="h-8 shrink-0 rounded-lg px-2.5 text-xs"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  {t("providerSelection.addModel", { defaultValue: "Add model" })}
-                </Button>
-              </div>
-              <Command filter={modelSearchFilter}>
-                <CommandInput
-                  value={modelSearch}
-                  onValueChange={setModelSearch}
-                  placeholder={t("providerSelection.searchModels", {
-                    defaultValue: "Search models...",
+                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  {t("providerSelection.clickToChange", {
+                    defaultValue: "Click to change model",
                   })}
-                />
-                <CommandList className="max-h-[350px]">
-                  <CommandEmpty>
-                    {t("providerSelection.noModelsFound", {
-                      defaultValue: "No models found.",
-                    })}
-                  </CommandEmpty>
-                  <ModelGroupList
-                    groups={visibleProviderGroups}
-                    provider={provider}
-                    currentModel={currentModel}
-                    loading={providerModelsLoading}
-                    searching={modelSearch.trim().length > 0}
-                    onSelect={handleModelSelect}
-                    loadingLabel={t("providerSelection.loadingModels", {
-                      defaultValue: "Loading models…",
-                    })}
-                  />
-                </CommandList>
-              </Command>
-            </DialogContent>
-          </Dialog>
+                </p>
+              </div>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-y-0.5" />
+            </div>
+          </Card>
+
+          <UnifiedModelPicker
+            open={dialogOpen}
+            onOpenChange={setDialogOpen}
+            provider={provider}
+            model={currentModel}
+            providerModelCatalog={providerModelCatalog}
+            providerAuthStatus={providerAuthStatus}
+            loading={providerModelsLoading}
+            onSelect={handleModelSelect}
+            headerAction={(
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={openModelLibrary}
+                className="h-8 shrink-0 rounded-lg px-2.5 text-xs"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {t("providerSelection.addModel", { defaultValue: "Add model" })}
+              </Button>
+            )}
+          />
 
           <Dialog
             open={modelLibraryOpen}

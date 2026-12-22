@@ -380,7 +380,6 @@ export function SidebarBotsList({
             variant="outline"
             size="sm"
             onClick={() => setFormState({ open: true, bot: null })}
-            disabled={projects.length === 0}
             className="h-7 gap-1 rounded-lg border-primary/30 bg-primary/10 px-2.5 text-xs font-medium text-primary hover:bg-primary/15"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -701,9 +700,15 @@ export function SidebarBotsList({
             : selectedProject?.fullPath ?? projects[0]?.fullPath
         }
         onClose={() => setFormState({ open: false, bot: null })}
-        onSaved={(_saved, { l0Changed }) => {
+        onProjectCreated={() => {
+          void onProjectsRefresh();
+        }}
+        onSaved={(savedBot, { l0Changed, isNew }) => {
           if (l0Changed) {
             setNotice(t('notices.l0SavedHint'));
+          }
+          if (isNew && savedBot.status === 'active') {
+            void handleOpenSession(savedBot, true);
           }
         }}
       />

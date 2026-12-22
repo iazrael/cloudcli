@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { api } from '@/shared/api';
 import { BOT_WORKING_STATE_MAX_BYTES } from '@/shared/constants';
+import { clearProviderModelCatalogCache } from '@/shared/hooks/useProviderModelCatalog';
 import type { BotMemoryInspectRecord, BotSummary, Project } from '@/shared/types';
 import { i18n, initI18n } from '@/modules/i18n';
 import { BotFormModal } from '@/modules/bots/BotFormModal';
@@ -13,6 +14,18 @@ import { SidebarBotsList } from '@/modules/bots/SidebarBotsList';
 import { measureWorkingStateBytes } from '@/modules/bots/utils/workingStateBytes';
 
 await initI18n();
+
+// cmdk relies on ResizeObserver and scrollIntoView when rendering searchable pickers under jsdom.
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  globalThis.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
+if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
+  Element.prototype.scrollIntoView = () => {};
+}
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -83,6 +96,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  clearProviderModelCatalogCache();
 });
 
 describe('workingStateBytes', () => {
@@ -104,7 +118,7 @@ describe('workingStateBytes', () => {
 });
 
 describe('BotFormModal', () => {
-  test('defaults to default approval and requires explicit confirmation for bypassPermissions', async () => {
+  test('defaults to compact 3-item create flow with advanced permission confirmation for bypassPermissions', async () => {
     const createSpy = vi.spyOn(api.bots, 'create').mockResolvedValue(
       jsonResponse({ success: true, data: { bot: { ...SAMPLE_BOT, permissionMode: 'bypassPermissions' } } }, 201),
     );
@@ -122,6 +136,17 @@ describe('BotFormModal', () => {
       />,
     );
 
+    // Create mode omits the L0 textarea and collapses advanced settings by default.
+    expect(screen.queryByLabelText('Role & persona instructions (L0)')).toBeNull();
+    expect(screen.queryByLabelText('Default & unattended permission')).toBeNull();
+
+    // Workspace trigger displays clean display name without absolute path.
+    const workspaceTrigger = screen.getByRole('button', { name: 'Workspace' });
+    expect(workspaceTrigger.textContent).toContain('cloudcli');
+    expect(workspaceTrigger.textContent).not.toContain('/workspaces/cloudcli');
+
+    // Expand advanced settings to configure bypassPermissions.
+    fireEvent.click(screen.getByRole('button', { name: /Advanced settings/i }));
     const permissionSelect = screen.getByLabelText('Default & unattended permission') as HTMLSelectElement;
     expect(permissionSelect.value).toBe('default');
 
@@ -129,7 +154,7 @@ describe('BotFormModal', () => {
     fireEvent.change(permissionSelect, { target: { value: 'bypassPermissions' } });
 
     expect(screen.getByText('Unattended bypass permission warning')).toBeTruthy();
-    const submitBtn = screen.getByRole('button', { name: 'Create Bot' }) as HTMLButtonElement;
+    const submitBtn = screen.getByRole('button', { name: 'Create & set up' }) as HTMLButtonElement;
     expect(submitBtn.disabled).toBe(true);
 
     const confirmCheckbox = screen.getByRole('checkbox');
@@ -142,8 +167,141 @@ describe('BotFormModal', () => {
     const submittedBody = createSpy.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(submittedBody.permissionMode).toBe('bypassPermissions');
     expect(submittedBody.allowUnattendedElevation).toBe(true);
-    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onSaved).toHaveBeenCalledWith(expect.anything(), { l0Changed: false, isNew: true });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  test('allows creating a new workspace directory inline inside BotFormModal without leaving the modal', async () => {
+    vi.spyOn(api, 'browseFilesystem').mockResolvedValue(
+      jsonResponse({ path: '/Users/dev/workspaces', suggestions: [] }),
+    );
+    const createProjectSpy = vi.spyOn(api, 'createProject').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        project: {
+          projectId: 'proj-afei',
+          displayName: 'afei-home',
+          fullPath: '/Users/dev/workspaces/afei-home',
+          path: '/Users/dev/workspaces/afei-home',
+        },
+      }),
+    );
+    const createBotSpy = vi.spyOn(api.bots, 'create').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          bot: {
+            ...SAMPLE_BOT,
+            botId: 'bot-afei',
+            name: '阿菲',
+            projectPath: '/Users/dev/workspaces/afei-home',
+          },
+        },
+      }, 201),
+    );
+    const onProjectCreated = vi.fn();
+
+    render(
+      <BotFormModal
+        isOpen
+        bot={null}
+        projects={[]}
+        onClose={vi.fn()}
+        onProjectCreated={onProjectCreated}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: '阿菲' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Workspace' }));
+
+    // Zero existing projects opens directly into the inline workspace creation view.
+    const folderInput = await screen.findByLabelText('Folder name');
+    await waitFor(() => expect(screen.getByText(/Creates/)).toBeTruthy());
+    fireEvent.change(folderInput, { target: { value: 'afei-home' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create & select' }));
+
+    await waitFor(() => expect(createProjectSpy).toHaveBeenCalledWith({
+      path: '/Users/dev/workspaces/afei-home',
+      customName: 'afei-home',
+    }));
+    expect(onProjectCreated).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Workspace' }).textContent).toContain('afei-home');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create & set up' }));
+    await waitFor(() => expect(createBotSpy).toHaveBeenCalledTimes(1));
+    const submittedBot = createBotSpy.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
+    expect(submittedBot?.projectPath).toBe('/Users/dev/workspaces/afei-home');
+  });
+
+  test('uses UnifiedModelPicker and renders effort pills dynamically for models declaring effort options', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/providers/zcode/models')) {
+        return jsonResponse({
+          success: true,
+          data: {
+            models: {
+              DEFAULT: 'GLM-5.3-Flash',
+              OPTIONS: [
+                {
+                  value: 'GLM-5.3-Flash',
+                  label: 'GLM-5.3-Flash',
+                  effort: { values: [{ value: 'low' }, { value: 'high' }] },
+                },
+              ],
+            },
+          },
+        });
+      }
+      if (url.includes('/api/providers/claude/models')) {
+        return jsonResponse({
+          success: true,
+          data: {
+            models: {
+              DEFAULT: 'claude-sonnet-4',
+              OPTIONS: [
+                {
+                  value: 'claude-sonnet-4',
+                  label: 'Claude Sonnet 4',
+                  effort: { values: [{ value: 'medium' }, { value: 'max' }] },
+                },
+              ],
+            },
+          },
+        });
+      }
+      return jsonResponse({ success: true, data: { models: { DEFAULT: '', OPTIONS: [] } } });
+    });
+    const createSpy = vi.spyOn(api.bots, 'create').mockResolvedValue(
+      jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }, 201),
+    );
+
+    render(
+      <BotFormModal
+        isOpen
+        bot={null}
+        projects={[SAMPLE_PROJECT]}
+        defaultProjectPath={SAMPLE_PROJECT.fullPath}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Planner' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Default model' }));
+
+    const zcodeOption = await screen.findByRole('option', { name: /GLM-5\.3-Flash/ });
+    fireEvent.click(zcodeOption);
+
+    const highEffortPill = await screen.findByRole('button', { name: 'High' });
+    fireEvent.click(highEffortPill);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create & set up' }));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+    const submitted = createSpy.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(submitted.defaultProvider).toBe('zcode');
+    expect(submitted.defaultModel).toBe('GLM-5.3-Flash');
+    expect(submitted.defaultEffort).toBe('high');
   });
 
   test('shows L0 frozen-snapshot notice when editing soulPrompt', async () => {
@@ -171,7 +329,7 @@ describe('BotFormModal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
-    expect(onSaved).toHaveBeenCalledWith(expect.anything(), { l0Changed: true });
+    expect(onSaved).toHaveBeenCalledWith(expect.anything(), { l0Changed: true, isNew: false });
   });
 
   test('renders archived Bot configuration as read-only and blocks submission', () => {
