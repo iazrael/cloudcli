@@ -424,6 +424,51 @@ function applySafeWorkingStatePatch(
   }
 }
 
+type ResumablePendingBatch = {
+  pending: PersistedPendingConsolidation;
+  /** Exclusive end of the checkpointed batch inside the current history. */
+  endIndex: number;
+};
+
+/**
+ * Matches a checkpointed batch against the current history. The batch is resumable only when the
+ * history merely grew after the checkpoint: the key prefix belongs to this Bot/session, the batch
+ * starts exactly where the cursor resolves, and the original `[startIndex, endIndex)` slice still
+ * hashes to the original signature. Anything else means history was rewritten, edited, or
+ * truncated, so the stale plan must not be replayed onto different messages.
+ */
+function resolveResumablePendingBatch(
+  allMessages: NormalizedMessage[],
+  previousCursor: PersistedConsolidationCursor | null,
+  botId: string,
+  sessionId: string,
+  startIndex: number,
+): ResumablePendingBatch | null {
+  const pending = previousCursor?.pending;
+  if (!pending) {
+    return null;
+  }
+  const match = /:(\d+):(\d+):([0-9a-f]{16})$/.exec(pending.baseOpKey);
+  const batchStartIndex = match ? Number(match[1]) : Number.NaN;
+  const batchEndIndex = match ? Number(match[2]) : Number.NaN;
+  const historyIntact = Boolean(
+    match
+    && pending.baseOpKey.startsWith(`consolidate:${botId}:${sessionId}:`)
+    && batchStartIndex === startIndex
+    && batchEndIndex > batchStartIndex
+    && batchEndIndex <= allMessages.length
+    && buildDeltaSignature(allMessages.slice(batchStartIndex, batchEndIndex)) === match[3],
+  );
+  if (!historyIntact) {
+    console.info('[BotAutoConsolidator] Discarded consolidation checkpoint because history changed since extraction:', {
+      botId,
+      sessionId,
+    });
+    return null;
+  }
+  return { pending, endIndex: batchEndIndex };
+}
+
 /**
  * Creates a `BotAutoConsolidator` instance wired into `createBotsRuntime`.
  */
@@ -498,6 +543,26 @@ export function createBotAutoConsolidator(
     return cursorBySessionId.get(sessionId) ?? null;
   };
 
+  const persistCursor = (
+    projectPath: string,
+    sessionId: string,
+    cursor: PersistedConsolidationCursor,
+  ): void => {
+    // The in-memory cursor only moves once the on-disk JSON is confirmed. A thrown write error and
+    // a `false` result both fail the run, leaving the previous disk state (including any pending
+    // checkpoint) intact so the next run retries instead of silently skipping the batch.
+    const written = botWorkspaceStore.writeConsolidationCursor(projectPath, sessionId, cursor, {
+      throwOnError: true,
+    });
+    if (!written) {
+      throw new AppError(`Failed to persist consolidation cursor for session "${sessionId}".`, {
+        code: 'BOT_WORKSPACE_WRITE_FAILED',
+        statusCode: 500,
+      });
+    }
+    cursorBySessionId.set(sessionId, cursor);
+  };
+
   const savePendingConsolidation = (
     projectPath: string,
     sessionId: string,
@@ -505,36 +570,32 @@ export function createBotAutoConsolidator(
     pending: PersistedPendingConsolidation,
     timestampMs: number,
   ): void => {
-    const nextCursor: PersistedConsolidationCursor = {
+    persistCursor(projectPath, sessionId, {
       processedCount: previousCursor?.processedCount ?? 0,
       lastMessageKey: previousCursor?.lastMessageKey ?? '',
       updatedAtMs: timestampMs,
       pending,
-    };
-    botWorkspaceStore.writeConsolidationCursor(projectPath, sessionId, nextCursor, {
-      throwOnError: true,
     });
-    cursorBySessionId.set(sessionId, nextCursor);
   };
 
+  /** Commits `messages` as fully consolidated and returns the persisted cursor (null when empty). */
   const saveSessionCursor = (
     projectPath: string,
     sessionId: string,
-    allMessages: NormalizedMessage[],
+    messages: NormalizedMessage[],
     timestampMs: number,
-  ): void => {
-    const lastMsg = allMessages[allMessages.length - 1];
+  ): PersistedConsolidationCursor | null => {
+    const lastMsg = messages[messages.length - 1];
     if (!lastMsg) {
-      return;
+      return null;
     }
-    const lastMessageKey = buildMessageStableKey(lastMsg);
     const committedCursor: PersistedConsolidationCursor = {
-      processedCount: allMessages.length,
-      lastMessageKey,
+      processedCount: messages.length,
+      lastMessageKey: buildMessageStableKey(lastMsg),
       updatedAtMs: timestampMs,
     };
-    cursorBySessionId.set(sessionId, committedCursor);
-    botWorkspaceStore.writeConsolidationCursor(projectPath, sessionId, committedCursor);
+    persistCursor(projectPath, sessionId, committedCursor);
+    return committedCursor;
   };
 
   const resolveDeltaStartIndex = (
@@ -650,80 +711,33 @@ export function createBotAutoConsolidator(
       return preempted;
     };
 
-    try {
-      const allMessages = await fetchSessionMessages(sessionId);
-      if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
-        return emitPreempted('preempted_after_history_fetch');
+    // Persists one extraction batch — episode entry, episodic ledger record, workbench patch, and
+    // durable facts — under opIds derived from `batch.baseOpKey`, checkpointing a fresh plan before
+    // the first write. Replaying a checkpointed batch and landing a freshly extracted one both go
+    // through here so the preemption gates stay identical.
+    const persistBatch = async (batch: {
+      plan: BotConsolidationPlan;
+      baseOpKey: string;
+      effectiveTimestamp: Date;
+      effectiveDateKey: string;
+      effectiveTrigger: BotConsolidationTrigger;
+      /** CAS snapshot taken when the plan was extracted; absent on legacy checkpoints. */
+      baselineWorkingState?: BotWorkingState;
+      /** Omitted when replaying a batch that was already checkpointed. */
+      newCheckpoint?: {
+        previousCursor: PersistedConsolidationCursor | null;
+        pending: PersistedPendingConsolidation;
+      };
+    }): Promise<
+      | { preempted: true; reason: string }
+      | {
+        preempted: false;
+        bot: BotRecord;
+        episodeWritten: boolean;
+        stateUpdated: boolean;
+        durableFactsWritten: number;
       }
-
-      const previousCursor = loadSessionCursor(bot.projectPath, sessionId);
-      const startIndex = resolveDeltaStartIndex(allMessages, previousCursor);
-      const deltaMessages = allMessages.slice(startIndex);
-      if (deltaMessages.length === 0) {
-        const skipped: BotConsolidationResult = {
-          status: 'skipped',
-          botId,
-          sessionId,
-          trigger,
-          reason: 'no_new_messages',
-        };
-        options.onConsolidated?.(skipped);
-        return skipped;
-      }
-
-      const deltaSignature = buildDeltaSignature(deltaMessages);
-      const baseOpKey = `consolidate:${botId}:${sessionId}:${startIndex}:${allMessages.length}:${deltaSignature}`;
-      const reusablePending = previousCursor?.pending?.baseOpKey === baseOpKey
-        ? previousCursor.pending
-        : null;
-
-      let plan: BotConsolidationPlan | null;
-      let effectiveTimestamp: Date;
-      let effectiveDateKey: string;
-      let effectiveTrigger: BotConsolidationTrigger;
-
-      if (reusablePending) {
-        // Reuse the checkpointed extraction plan and original date/trigger metadata so retries
-        // across days, triggers, or server restarts replay identical opId payloads without 409 conflicts.
-        plan = reusablePending.plan;
-        effectiveTimestamp = new Date(reusablePending.timestampMs);
-        effectiveDateKey = reusablePending.dateKey;
-        effectiveTrigger = reusablePending.trigger;
-      } else {
-        const { alreadyPatchedState } = collectToolSummary(deltaMessages);
-        plan = await extractor(
-          {
-            bot,
-            sessionId,
-            trigger,
-            messages: deltaMessages,
-            alreadyPatchedStateInDelta: alreadyPatchedState,
-          },
-          controller.signal,
-        );
-
-        if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
-          return emitPreempted('preempted_after_extraction');
-        }
-
-        effectiveTimestamp = nowFn();
-        // Advance cursor even when no substantive content was found so trivial turns are not re-scanned.
-        if (!plan || !plan.episodeSummary.trim()) {
-          saveSessionCursor(bot.projectPath, sessionId, allMessages, effectiveTimestamp.getTime());
-          const skipped: BotConsolidationResult = {
-            status: 'skipped',
-            botId,
-            sessionId,
-            trigger,
-            reason: 'not_substantive',
-          };
-          options.onConsolidated?.(skipped);
-          return skipped;
-        }
-        effectiveDateKey = formatEpisodeDateKey(effectiveTimestamp);
-        effectiveTrigger = trigger;
-      }
-
+    > => {
       // Final re-verification right before persisting to disk/DB.
       const freshBot = botsService.getBotById(botId);
       if (
@@ -732,37 +746,19 @@ export function createBotAutoConsolidator(
         || isProjectForceDeleting(freshBot.projectPath)
         || isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)
       ) {
-        return emitPreempted('preempted_before_persist');
+        return { preempted: true, reason: 'preempted_before_persist' };
       }
 
-      // Snapshot the working state seen at extraction start for CAS verification (P1-4).
-      const baselineWorkingState: BotWorkingState = reusablePending?.baselineWorkingState
-        ? {
-          activeGoals: [...reusablePending.baselineWorkingState.activeGoals],
-          blockers: [...reusablePending.baselineWorkingState.blockers],
-          nextWakeupNote: reusablePending.baselineWorkingState.nextWakeupNote,
-        }
-        : {
-          activeGoals: [...bot.workingState.activeGoals],
-          blockers: [...bot.workingState.blockers],
-          nextWakeupNote: bot.workingState.nextWakeupNote,
-        };
+      const { plan, baseOpKey, effectiveTimestamp, effectiveDateKey, effectiveTrigger } = batch;
 
       // Persist extraction checkpoint BEFORE mutating episode logs, ledger, or workbench so any
       // subsequent disk failure can be safely retried across days/restarts with identical opIds.
-      if (!reusablePending) {
+      if (batch.newCheckpoint) {
         savePendingConsolidation(
           freshBot.projectPath,
           sessionId,
-          previousCursor,
-          {
-            baseOpKey,
-            dateKey: effectiveDateKey,
-            timestampMs: effectiveTimestamp.getTime(),
-            trigger: effectiveTrigger,
-            plan,
-            baselineWorkingState,
-          },
+          batch.newCheckpoint.previousCursor,
+          batch.newCheckpoint.pending,
           effectiveTimestamp.getTime(),
         );
       }
@@ -794,11 +790,19 @@ export function createBotAutoConsolidator(
 
       // Re-check preemption immediately after async retain before touching workbench or cursor (P1-4).
       if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
-        return emitPreempted('preempted_after_episodic_retain');
+        return { preempted: true, reason: 'preempted_after_episodic_retain' };
       }
 
-      const stateUpdated = plan.statePatch
-        ? applySafeWorkingStatePatch(freshBot, plan.statePatch, baselineWorkingState)
+      // A legacy checkpoint has no CAS baseline; applying its patch unchecked could overwrite manual
+      // workbench edits made after extraction, so only the rest of that plan is restored.
+      if (plan.statePatch && !batch.baselineWorkingState) {
+        console.info('[BotAutoConsolidator] Skipped workbench patch from legacy checkpoint without baseline:', {
+          botId,
+          sessionId,
+        });
+      }
+      const stateUpdated = plan.statePatch && batch.baselineWorkingState
+        ? applySafeWorkingStatePatch(freshBot, plan.statePatch, batch.baselineWorkingState)
         : false;
 
       const durableFacts = (plan.durableFacts ?? [])
@@ -811,7 +815,7 @@ export function createBotAutoConsolidator(
       let durableFactsWritten = 0;
       for (let idx = 0; idx < durableFacts.length; idx++) {
         if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
-          return emitPreempted('preempted_during_fact_persist');
+          return { preempted: true, reason: 'preempted_during_fact_persist' };
         }
         const fact = durableFacts[idx]!;
         // `memoryManager.retain` atomically appends to `ledger.jsonl`, mirrors `semantic` facts
@@ -829,14 +833,156 @@ export function createBotAutoConsolidator(
         durableFactsWritten += 1;
       }
 
+      return { preempted: false, bot: freshBot, episodeWritten, stateUpdated, durableFactsWritten };
+    };
+
+    try {
+      const allMessages = await fetchSessionMessages(sessionId);
+      if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
+        return emitPreempted('preempted_after_history_fetch');
+      }
+
+      const previousCursor = loadSessionCursor(bot.projectPath, sessionId);
+      const startIndex = resolveDeltaStartIndex(allMessages, previousCursor);
+      if (startIndex >= allMessages.length) {
+        const skipped: BotConsolidationResult = {
+          status: 'skipped',
+          botId,
+          sessionId,
+          trigger,
+          reason: 'no_new_messages',
+        };
+        options.onConsolidated?.(skipped);
+        return skipped;
+      }
+
+      const totals = { episodeWritten: false, stateUpdated: false, durableFactsWritten: 0 };
+      let extractionBot: BotRecord = bot;
+
+      // A stranded checkpoint whose batch is still intact at its original position is replayed
+      // first (original date, trigger, baseline and opIds), so those messages are neither
+      // re-distilled nor duplicated; only what was appended afterwards is extracted afresh.
+      const resumable = resolveResumablePendingBatch(allMessages, previousCursor, botId, sessionId, startIndex);
+      let nextStartIndex = startIndex;
+      let committedCursor = previousCursor;
+      if (resumable) {
+        const { pending, endIndex } = resumable;
+        const replayed = await persistBatch({
+          plan: pending.plan,
+          baseOpKey: pending.baseOpKey,
+          effectiveTimestamp: new Date(pending.timestampMs),
+          effectiveDateKey: pending.dateKey,
+          effectiveTrigger: pending.trigger,
+          baselineWorkingState: pending.baselineWorkingState,
+        });
+        if (replayed.preempted) {
+          return emitPreempted(replayed.reason);
+        }
+        totals.episodeWritten = totals.episodeWritten || replayed.episodeWritten;
+        totals.stateUpdated = totals.stateUpdated || replayed.stateUpdated;
+        totals.durableFactsWritten += replayed.durableFactsWritten;
+        // The replay may have patched the workbench: re-read the Bot so the next extraction and its
+        // CAS baseline start from the state the replayed batch left behind.
+        extractionBot = botsService.getBotById(botId) ?? replayed.bot;
+        nextStartIndex = endIndex;
+
+        if (endIndex < allMessages.length) {
+          // Commit the replayed boundary before touching appended messages, so the next checkpoint
+          // is anchored here and a later retry resumes from it instead of replaying again. When the
+          // batch already covers the whole history the final cursor commit below is enough.
+          if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
+            return emitPreempted('preempted_before_cursor_commit');
+          }
+          committedCursor = saveSessionCursor(
+            extractionBot.projectPath,
+            sessionId,
+            allMessages.slice(0, endIndex),
+            nowFn().getTime(),
+          ) ?? committedCursor;
+        }
+      }
+
+      let extracted = false;
+      if (nextStartIndex < allMessages.length) {
+        const deltaMessages = allMessages.slice(nextStartIndex);
+        const { alreadyPatchedState } = collectToolSummary(deltaMessages);
+        const plan = await extractor(
+          {
+            bot: extractionBot,
+            sessionId,
+            trigger,
+            messages: deltaMessages,
+            alreadyPatchedStateInDelta: alreadyPatchedState,
+          },
+          controller.signal,
+        );
+
+        if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
+          return emitPreempted('preempted_after_extraction');
+        }
+
+        const effectiveTimestamp = nowFn();
+        // Nothing substantive: fall through and still advance the cursor so trivial turns are not re-scanned.
+        if (plan?.episodeSummary.trim()) {
+          extracted = true;
+          const effectiveDateKey = formatEpisodeDateKey(effectiveTimestamp);
+          const baseOpKey = `consolidate:${botId}:${sessionId}:${nextStartIndex}:${allMessages.length}:${buildDeltaSignature(deltaMessages)}`;
+          // Snapshot the working state seen at extraction start for CAS verification (P1-4).
+          const baselineWorkingState: BotWorkingState = {
+            activeGoals: [...extractionBot.workingState.activeGoals],
+            blockers: [...extractionBot.workingState.blockers],
+            nextWakeupNote: extractionBot.workingState.nextWakeupNote,
+          };
+          const persisted = await persistBatch({
+            plan,
+            baseOpKey,
+            effectiveTimestamp,
+            effectiveDateKey,
+            effectiveTrigger: trigger,
+            baselineWorkingState,
+            newCheckpoint: {
+              previousCursor: committedCursor,
+              pending: {
+                baseOpKey,
+                dateKey: effectiveDateKey,
+                timestampMs: effectiveTimestamp.getTime(),
+                trigger,
+                plan,
+                baselineWorkingState,
+              },
+            },
+          });
+          if (persisted.preempted) {
+            return emitPreempted(persisted.reason);
+          }
+          totals.episodeWritten = totals.episodeWritten || persisted.episodeWritten;
+          totals.stateUpdated = totals.stateUpdated || persisted.stateUpdated;
+          totals.durableFactsWritten += persisted.durableFactsWritten;
+        }
+      }
+
       // Final preemption gate before committing the cursor: partial runs must never advance cursor.
       if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
         return emitPreempted('preempted_before_cursor_commit');
       }
 
-      saveSessionCursor(freshBot.projectPath, sessionId, allMessages, nowFn().getTime());
+      saveSessionCursor(extractionBot.projectPath, sessionId, allMessages, nowFn().getTime());
 
-      if (episodeWritten || stateUpdated || durableFactsWritten > 0) {
+      // Only a run that neither replayed nor extracted anything is "not substantive"; a replayed
+      // batch followed by trivial appended messages still counts as consolidated.
+      if (!resumable && !extracted) {
+        const skipped: BotConsolidationResult = {
+          status: 'skipped',
+          botId,
+          sessionId,
+          trigger,
+          reason: 'not_substantive',
+        };
+        options.onConsolidated?.(skipped);
+        return skipped;
+      }
+
+      if (totals.episodeWritten || totals.stateUpdated || totals.durableFactsWritten > 0) {
         broadcastBotsChanged(botId, `consolidated:${trigger}`);
       }
 
@@ -845,9 +991,7 @@ export function createBotAutoConsolidator(
         botId,
         sessionId,
         trigger,
-        episodeWritten,
-        stateUpdated,
-        durableFactsWritten,
+        ...totals,
       };
       options.onConsolidated?.(consolidated);
       return consolidated;

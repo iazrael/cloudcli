@@ -1,6 +1,6 @@
 # 单目录专属 Bot 与 Markdown 分层记忆重构
 
-> 状态：Phase 1–3 全阶段及评审加固（创建回滚与单 Bot 异常隔离、`MEMORY.md` 与账本 `recordId` 同步增删改及存量自动导出、抢占后 CAS 零落盘与按 `sessionId` 持久化游标、`bots_changed` 实时推送与文件监听、`proposalId` 精确提案指纹）已全部实现 · 基准：5afb9cff / 2026-12-22
+> 状态：Phase 1–3 全阶段及评审加固（创建回滚与单 Bot 异常隔离、`MEMORY.md` 与账本 `recordId` 同步增删改及存量自动导出、抢占后 CAS 零落盘与按 `sessionId` 持久化游标、`bots_changed` 实时推送与文件监听、`proposalId` 精确提案指纹）已全部实现；第五轮「整理恢复路径加固」已实现，验证与已知缺口见第 7 节 · 基准：49d1ab12 / 2026-12-22
 
 ---
 
@@ -99,3 +99,65 @@
 - **文件系统故障隔离与事务回滚**：新建 Bot 若工作区初始化写盘失败立即回滚 `bots` 行，绝不残留 `BOT_PROJECT_CONFLICT` 孤儿；查询与列表按单 Bot 捕获文件系统异常并附带 `workspaceSyncError` 状态字段，任何单个损坏工作区不会拖垮其他正常 Bot；人设与工作台更新采用先写磁盘原件、成功后再刷 DB 镜像的顺序。
 - **记忆身份一致与抢占 CAS 保护**：`MEMORY.md` 受管条目附带 `<!-- mem:<recordId> -->` 身份注释，存量未作废长期记忆按 `offset` 分页全量自动幂等导出至 `MEMORY.md`（存在活跃语义记录时无条件同步 `.bot/index.db`，全部成功后才标记导出完成）；面板标失效（`invalidate`）或单事件替换（`supersedesRecordId`）在发现同正文仍存在其他有效记录时就地重绑至剩余有效 `recordId`，否则移除对应条目并刷新 `.bot/index.db`；工作区 Markdown/索引同步或重建失败均显式抛错，同 `opId` 幂等重试自动修复本地 Markdown/索引并补写尚未成功的外部记忆提供者；后台整理在落盘前将提炼计划与时间/触发元信息检查点写入 `.bot/consolidation-cursors.json`，跨天、换触发器或重启重试直接复用原载荷避免 `opId` 冲突与重复写日志，工作台仅 CAS 冲突/2048B 超限跳过，磁盘写盘失败中止整理并保留原游标；新建/恢复 Bot 后即刻挂接工作区文件监听（缺 `.bot/` 目录待创建时自动补挂并记录异常日志）。
 - **已归档 Bot 两步永久删除**：通过 `DELETE /api/bots/:botId?cleanWorkspaceMeta=true|false` 仅允许删除 `status === 'archived'` 的 Bot（活跃 Bot 返回 `409 BOT_NOT_ARCHIVED`）；原子事务解绑历史 `sessions`（置空 `bot_id`/`bot_l0_snapshot` 转为普通项目会话）、删除绑定定时任务与 `bots` 行释放目录占用，并经 `bot_storage_cleanup_queue` 回收 `~/.cloudcli/bots/<botId>`；根目录 `AGENTS.md`/`MEMORY.md` 始终保留，仅用户显式勾选时移除 `.bot/` 缓存目录；前端在侧边栏已归档 Bot 菜单与已归档会话顶部提示条提供二次确认弹窗，并在收到 `bots_changed(deleted)` 时即时解绑当前与列表会话。
+
+---
+
+## 7. 整理恢复路径加固（第五轮）
+
+前几轮把提炼计划检查点写进了 `.bot/consolidation-cursors.json`，但「检查点落盘之后、游标提交之前」出岔子的恢复路径还有缺口。本轮只修这几处，不动公开接口、`consolidation-cursors.json` 的字段、提炼算法。
+
+### 7.1 缺口与修法
+
+**缺口 1：检查点只认「整段历史一字不差」。** 能否复用旧计划，原先只比对「当前全部未处理消息」的签名和检查点里的 `baseOpKey`。检查点落盘后对话只要再追加一条，签名就对不上，旧计划被整个丢掉：旧消息重新提炼、旧 `durableFacts` 丢失、已经写过的中期记录换了个 `opId` 再写一遍。
+
+修法：`baseOpKey` 本身就带批次边界，格式是 `consolidate:<botId>:<sessionId>:<起始下标>:<结束下标>:<签名>`。恢复时先解析旧检查点的边界，再核对三件事：前缀属于当前 Bot/会话、起始下标等于当前游标解析出的起点、当前历史里 `[起始, 结束)` 这一段的签名和原来一致。三件都对才算「历史只追加」，这时按这个顺序走：
+
+1. 旧计划按原日期、原触发器、原基线重放到原批次末尾（`opId` 不变，所以 episode 标记、账本都是幂等的）；
+2. 给旧批次提交一次游标（到原批次末尾、不带 pending）；
+3. 同一次调用里接着提炼新增消息，新增批次重新读一次工作台当基线，照常写检查点、落盘、提交最终游标。
+
+任何一件对不上（历史被改写、截断、起点漂移）就丢弃旧计划，对当前增量重新提炼，不拿旧计划套到别的消息上。
+
+**缺口 2：磁盘检查点校验太松。** `parsePersistedPendingConsolidation` 只看了 `episodeSummary`。`dateKey` 乱写会直接拼进 episode 文件路径（`path.join(episodesDir, dateKey + '.md')`），能写到 `.bot/episodes/` 外面；`statePatch.activeGoals` 是字符串、`durableFacts` 不是数组这类坏数据，恢复时每次抛错，而检查点只有成功才清，会话就永久卡死；旧检查点没有 `baselineWorkingState`，恢复时拿当前工作台当基线，CAS 必过，用户手改被旧 `statePatch` 盖掉。
+
+修法（`bot-workspace.store.ts`）：
+
+- `dateKey` 必须是真实日历日期（`YYYY-MM-DD` 且日历上存在，`2026-02-30`、`2026-13-01`、带路径片段的都算坏）。
+- `timestampMs` 必须是整数、有限、落在 `Date` 可表示范围内。
+- `plan` 逐项校验：`episodeBullets` 是字符串数组；`statePatch` 只允许 `activeGoals`/`blockers` 为字符串数组、`nextWakeupNote` 为字符串；`durableFacts` 每项 `content` 是字符串、`category` 在四个合法值内、`importance` 是 1–5 整数或省略、`tags` 是字符串数组或省略。
+- `baselineWorkingState` 缺省 = 旧检查点，照常接收；存在就必须是完整的三字段结构，否则整条算坏数据。
+- 坏数据一律丢弃 `pending`（游标的 `processedCount`/`lastMessageKey` 照常保留）并打 `warn` 日志说明原因。
+- `appendEpisodeEntry` 落盘前再卡一次 `dateKey`，不合格返回 `false` 并打日志，保证 episode 只会写进 `.bot/episodes/`。
+
+缺基线的旧检查点：episode、中期账本、`durableFacts` 照常恢复，但跳过旧 `statePatch`（没有基线就没法 CAS，宁可不改工作台），打一条 `info`。有基线的继续 CAS，冲突就跳过。
+
+**缺口 3：游标先改内存再写盘。** `saveSessionCursor` 先 `cursorBySessionId.set(...)` 再写盘，`writeConsolidationCursor` 抛错被内部吞成 `false`、返回值也没人看：整理报 `consolidated`，内存游标已推进，磁盘上还是检查点。`savePendingConsolidation` 虽然开了 `throwOnError`，但目录不存在时返回 `false` 也会继续。
+
+修法：两处写盘收口到一个入口，写盘不抛错且返回 `true` 才更新 `cursorBySessionId`；否则抛 `BOT_WORKSPACE_WRITE_FAILED`，本次整理按 `failed` 返回，磁盘上的检查点原样留着，下次重试从检查点重放。
+
+**缺口 4：同 `opId` 重试把失效记录重放给外部 provider。** `retain` 命中已提交的 `opId` 时会补推外部记忆 provider，靠内存里的 `mirroredExternalOpsByBot` 去重。这个集合 `close()` 和重启后是空的，记录若在首次提交后被标失效或被新记录替代，重试会把旧内容再推一遍。
+
+修法（`bot-memory-manager.service.ts`）：重试路径推送前先查索引（`listRecords` 带 `includeInvalidated`），记录已 `invalidated` 就跳过并打日志。被替代在索引里同样记成 `invalidated`，所以两种情况一起覆盖。仍有效的记录照旧补推，同 `opId` 幂等和 409 冲突判定不变，`BotExternalMemoryProvider` 契约不动。
+
+### 7.2 验证
+
+测试放在模块内 `server/modules/bots/tests/`，先写失败用例复现再改代码：
+
+- `bot-auto-consolidator.test.ts`：追加消息后恢复（旧消息不重提炼、旧事实不丢、日志不重复、新增消息同次处理、原日期/触发器不变）；历史改写/截断不误用旧计划；有基线时手改受 CAS 保护；缺基线的旧检查点跳过 `statePatch` 但恢复其余内容；最终游标写失败（抛错 / 返回 `false`）不报成功、不推进，恢复后从检查点重放且无重复写入；检查点写失败零落盘；损坏的日期/时间/plan/基线被拒并留日志；`appendEpisodeEntry` 的越界 `dateKey` 写不出 `.bot/episodes/`。
+- `bot-hybrid-memory.test.ts`：失效后关闭重开再重试同 `opId`，外部 provider 不再收到该记录；被替代的记录同理；仍有效的记录首次推送失败后，重试能补推且只补一次。
+
+命令：`tsx --tsconfig server/tsconfig.json --test server/modules/bots/tests/*.test.ts`、`npm run typecheck`、`npm run lint`、`npm run build`。
+
+实测（2026-12-22，rebase 到 main `49d1ab12` 之后）：
+
+- 新增 10 个用例先在未改代码上跑：7 项失败且失败点就是对应缺陷（旧事实丢失、旧 patch 盖手改、写盘失败仍报 `consolidated`、坏检查点每次抛错、越界 `dateKey`、失效记录被重推），另 3 项是回归守卫；改完代码后全过。
+- bots 模块测试 68 项（main 58 + 新增 10）。全量跑 5 次：2 次 68/68，另 3 次只挂 `bot-workspace-watcher.test.ts` 的 3 秒超时用例。main 自身全量跑 3 次也有 1 次同样超时；监听器源码和该测试文件在基线、main、本轮提交三处零差异，是原有的时序飘测，本轮没动。
+- `npm run typecheck` 通过；`npm run lint` 317 条警告 0 错误，与 main（317）持平，本轮触达文件 0 警告；`npm run build` 通过。
+
+### 7.3 风险与回滚
+
+- 新增批次和旧批次之间多写一次游标文件（旧批次末尾那次提交），每次两批次恢复多一次小文件原子写，可接受。
+- 缺基线的旧检查点恢复时会放弃那次 `statePatch`：这是刻意的保守取舍，工作台少一次自动更新，换手改不被盖。
+- 缺陷 4 的失效检查走一次分页 `listRecords`，只在「配了外部 provider 且命中重复 `opId`」时发生，常规路径无额外开销。
+- 已知缺口（原有，本轮未处理）：`opId` 只由消息批次决定，不含计划内容。检查点一旦丢失（文件损坏、被校验拒绝等）而该批次的中期账本记录已经写入，重新提炼出的摘要只要和原来不同，就会在 `episodic-ledger` 这个 `opId` 上撞 409，会话停在 `failed`。本轮把「坏数据」从「每次抛错」变成了「拒绝并留日志」，但没有解决这个碰撞。
+- 回滚：整提交 revert。没有存储格式变更，旧版本读得懂新版本写的检查点。

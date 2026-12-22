@@ -684,6 +684,17 @@ export function createBotMemoryManager(options: {
     }
   };
 
+  /**
+   * True when the record was invalidated after its commit — directly, or by being superseded
+   * (the index records a supersede as an invalidation of the old record). The "already mirrored"
+   * set above is process-local, so an opId retry after a restart or `close()` relies on this
+   * index lookup to keep dead records from being re-pushed to external providers.
+   */
+  const isRecordInvalidatedUnlocked = async (botId: string, recordId: string): Promise<boolean> => {
+    const allRecords = await listAllRecordsUnlocked(botId, { includeInvalidated: true });
+    return allRecords.find((rec) => rec.recordId === recordId)?.invalidated === true;
+  };
+
   return {
     retain(input: RetainBotMemoryInput) {
       return enqueueForBot(input.botId, async () => {
@@ -748,6 +759,17 @@ export function createBotMemoryManager(options: {
           // Re-run idempotent workspace sync & unmirrored external provider sync on retry so
           // a prior local Markdown/index failure heals cleanly end-to-end.
           await syncRetainedSemanticToWorkspaceUnlocked(botId, existingOp);
+          if (
+            externalProviders.size > 0
+            && await isRecordInvalidatedUnlocked(botId, existingOp.recordId)
+          ) {
+            console.info('[BotMemoryManager] Skipped external retain mirror for a memory invalidated after commit:', {
+              botId,
+              recordId: existingOp.recordId,
+              opId,
+            });
+            return { record: existingOp, deduplicated: true };
+          }
           await mirrorRetainedToExternalProvidersUnlocked(botId, existingOp);
           return { record: existingOp, deduplicated: true };
         }

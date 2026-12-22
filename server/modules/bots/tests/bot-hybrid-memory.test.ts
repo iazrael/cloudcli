@@ -12,6 +12,7 @@ import {
 } from '@/modules/database/index.js';
 
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
+import type { BotMemoryManager, RetainBotMemoryInput } from '../bot-memory-manager.service.js';
 import {
   getBotEpisodeFilePath,
   getBotMemoryFilePath,
@@ -727,6 +728,127 @@ test('Round-3 P2: export retry repairs workspace index when written===0, rebuild
       assert.deepEqual(externalMirroredOpIds, [extOpId]);
     } finally {
       manager.close();
+    }
+  });
+});
+
+test('same-opId retain retries never replay invalidated or superseded records to external providers (even after close/reopen), while active records still heal exactly once', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath, botsDir }) => {
+    const bot = botsService.createBot({ projectPath, name: '外部重放防护 Bot' });
+
+    const mirroredOpIds: string[] = [];
+    let failNextMirror = false;
+    const externalProvider: BotExternalMemoryProvider = {
+      id: 'ext-replay-guard',
+      async recall() {
+        return [];
+      },
+      async retain({ record }) {
+        if (failNextMirror) {
+          failNextMirror = false;
+          throw new Error('EIO: simulated external outage');
+        }
+        mirroredOpIds.push(record.opId);
+      },
+    };
+    // Every manager shares one ledger + index directory, so a fresh instance behaves like a restart.
+    const buildManager = (): BotMemoryManager => createBotMemoryManager({
+      baseDir: botsDir,
+      workspaceIndex: null,
+      resolveBotMeta: () => null,
+      externalProviders: [externalProvider],
+    });
+
+    const doomedInput: RetainBotMemoryInput = {
+      botId: bot.botId,
+      opId: 'op-doomed',
+      tier: 'semantic',
+      category: 'decision',
+      content: '随后被用户标失效的决策',
+    };
+    const supersededInput: RetainBotMemoryInput = {
+      botId: bot.botId,
+      opId: 'op-superseded',
+      tier: 'semantic',
+      category: 'preference',
+      content: '随后被新记录替代的旧偏好',
+    };
+    const unmirroredInput: RetainBotMemoryInput = {
+      botId: bot.botId,
+      opId: 'op-unmirrored',
+      tier: 'episodic',
+      category: 'experience',
+      content: '首次外部推送失败、随后又被标失效的记录',
+    };
+    const healingInput: RetainBotMemoryInput = {
+      botId: bot.botId,
+      opId: 'op-healing',
+      tier: 'episodic',
+      category: 'experience',
+      content: '首次外部推送失败、但仍然有效的记录',
+    };
+
+    const first = buildManager();
+    let reopened: BotMemoryManager | null = null;
+    try {
+      const doomed = await first.retain(doomedInput);
+      const superseded = await first.retain(supersededInput);
+      await first.retain({
+        botId: bot.botId,
+        opId: 'op-replacement',
+        tier: 'semantic',
+        category: 'preference',
+        content: '替代后的新偏好',
+        supersedesRecordId: superseded.record.recordId,
+      });
+      failNextMirror = true;
+      const unmirrored = await first.retain(unmirroredInput);
+      failNextMirror = true;
+      await first.retain(healingInput);
+
+      await first.invalidate({ botId: bot.botId, targetRecordId: doomed.record.recordId, opId: 'op-invalidate-doomed' });
+      await first.invalidate({
+        botId: bot.botId,
+        targetRecordId: unmirrored.record.recordId,
+        opId: 'op-invalidate-unmirrored',
+      });
+      assert.deepEqual(mirroredOpIds, ['op-doomed', 'op-superseded', 'op-replacement']);
+
+      // Same process: a record whose mirror never succeeded is skipped once it has been invalidated.
+      const unmirroredRetry = await first.retain(unmirroredInput);
+      assert.equal(unmirroredRetry.deduplicated, true);
+      assert.deepEqual(mirroredOpIds, ['op-doomed', 'op-superseded', 'op-replacement']);
+
+      // Close & reopen: the in-memory "already mirrored" set is gone, dead records must still stay dead.
+      first.close();
+      const reopenedManager = buildManager();
+      reopened = reopenedManager;
+
+      const doomedRetry = await reopenedManager.retain(doomedInput);
+      const supersededRetry = await reopenedManager.retain(supersededInput);
+      assert.equal(doomedRetry.deduplicated, true);
+      assert.equal(supersededRetry.deduplicated, true);
+      assert.deepEqual(
+        mirroredOpIds,
+        ['op-doomed', 'op-superseded', 'op-replacement'],
+        'invalidated and superseded records must not be replayed after restart',
+      );
+
+      // An active record whose earlier mirror failed is healed by the retry, exactly once.
+      const healingRetry = await reopenedManager.retain(healingInput);
+      assert.equal(healingRetry.deduplicated, true);
+      assert.deepEqual(mirroredOpIds, ['op-doomed', 'op-superseded', 'op-replacement', 'op-healing']);
+      await reopenedManager.retain(healingInput);
+      assert.equal(mirroredOpIds.filter((opId) => opId === 'op-healing').length, 1);
+
+      // Idempotency / conflict semantics are unchanged.
+      await assert.rejects(
+        () => reopenedManager.retain({ ...healingInput, content: '同 opId 但载荷不一致' }),
+        (error: unknown) => (error as { code?: string }).code === 'BOT_MEMORY_OP_CONFLICT',
+      );
+    } finally {
+      reopened?.close();
+      first.close();
     }
   });
 });

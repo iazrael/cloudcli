@@ -3,7 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import type {
+  BotConsolidationFact,
+  BotConsolidationPlan,
   BotWorkingState,
+  PatchBotWorkingStateInput,
   PersistedConsolidationCursor,
   PersistedPendingConsolidation,
 } from '@/shared/types.js';
@@ -22,6 +25,10 @@ const CONSOLIDATION_CURSORS_FILENAME = 'consolidation-cursors.json';
 const EPISODES_DIR_NAME = 'episodes';
 const KNOWLEDGE_DIR_NAME = 'knowledge';
 const MEMORY_RECORD_TAG_REGEX = /\s*<!--\s*mem:([^\s>]+)\s*-->\s*$/;
+
+const VALID_PENDING_FACT_CATEGORIES: readonly string[] = ['observation', 'experience', 'decision', 'preference'];
+/** Widest epoch value `Date` can represent (±8,640,000,000,000,000 ms). */
+const MAX_ABS_EPOCH_MS = 8_640_000_000_000_000;
 
 /**
  * Resolves the absolute path to a Bot workspace's `AGENTS.md`.
@@ -64,6 +71,23 @@ export function formatEpisodeDateKey(date: Date = new Date()): string {
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+/**
+ * Accepts only a real calendar date written as `YYYY-MM-DD`. `dateKey` becomes part of an episode
+ * file path, so anything else (path fragments, `2026-02-30`, `2026-13-01`) must be refused
+ * before it reaches the filesystem. Consumed by the checkpoint parser and `appendEpisodeEntry`.
+ */
+function isRealEpisodeDateKey(dateKey: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!match) {
+    return false;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const probe = new Date(year, month - 1, day);
+  return probe.getFullYear() === year && probe.getMonth() === month - 1 && probe.getDate() === day;
 }
 
 /**
@@ -213,52 +237,168 @@ function stripHtmlComments(text: string): string {
   return text.replace(/<!--[\s\S]*?-->/g, '').trim();
 }
 
-function parsePersistedPendingConsolidation(raw: unknown): PersistedPendingConsolidation | undefined {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return undefined;
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+/**
+ * Validates the nested `plan` of a pending checkpoint and rebuilds it from its known fields.
+ * Everything the consolidator dereferences during replay is checked here: a malformed field would
+ * otherwise make every recovery attempt throw while the checkpoint stays on disk. Harmless
+ * deviations the consolidator already tolerates (`null` for an optional field) are normalized
+ * instead of rejected, so a usable checkpoint is never discarded.
+ */
+function parsePersistedPendingPlan(raw: unknown): { plan?: BotConsolidationPlan; rejection?: string } {
+  if (!isPlainRecord(raw)) {
+    return { rejection: 'plan is not an object' };
   }
-  const rec = raw as Record<string, unknown>;
-  if (
-    typeof rec.baseOpKey !== 'string'
-    || !rec.baseOpKey
-    || typeof rec.dateKey !== 'string'
-    || !rec.dateKey
-    || typeof rec.timestampMs !== 'number'
-    || (rec.trigger !== 'idle' && rec.trigger !== 'clear' && rec.trigger !== 'rotation')
-    || !rec.plan
-    || typeof rec.plan !== 'object'
-    || Array.isArray(rec.plan)
-  ) {
-    return undefined;
+  if (typeof raw.episodeSummary !== 'string' || !raw.episodeSummary.trim()) {
+    return { rejection: 'plan.episodeSummary is missing or blank' };
   }
-  const plan = rec.plan as Record<string, unknown>;
-  if (typeof plan.episodeSummary !== 'string' || !plan.episodeSummary.trim()) {
-    return undefined;
+
+  let episodeBullets: string[] | undefined;
+  if (raw.episodeBullets !== undefined && raw.episodeBullets !== null) {
+    if (!isStringArray(raw.episodeBullets)) {
+      return { rejection: 'plan.episodeBullets is not a string array' };
+    }
+    episodeBullets = [...raw.episodeBullets];
   }
-  let baselineWorkingState: BotWorkingState | undefined;
-  if (rec.baselineWorkingState && typeof rec.baselineWorkingState === 'object' && !Array.isArray(rec.baselineWorkingState)) {
-    const rawState = rec.baselineWorkingState as Record<string, unknown>;
-    if (
-      Array.isArray(rawState.activeGoals)
-      && rawState.activeGoals.every((item) => typeof item === 'string')
-      && Array.isArray(rawState.blockers)
-      && rawState.blockers.every((item) => typeof item === 'string')
-      && typeof rawState.nextWakeupNote === 'string'
-    ) {
-      baselineWorkingState = {
-        activeGoals: [...rawState.activeGoals],
-        blockers: [...rawState.blockers],
-        nextWakeupNote: rawState.nextWakeupNote,
-      };
+
+  let statePatch: PatchBotWorkingStateInput | undefined;
+  if (raw.statePatch !== undefined && raw.statePatch !== null) {
+    const patch = raw.statePatch;
+    if (!isPlainRecord(patch)) {
+      return { rejection: 'plan.statePatch is not an object' };
+    }
+    if (patch.activeGoals !== undefined && patch.activeGoals !== null && !isStringArray(patch.activeGoals)) {
+      return { rejection: 'plan.statePatch.activeGoals is not a string array' };
+    }
+    if (patch.blockers !== undefined && patch.blockers !== null && !isStringArray(patch.blockers)) {
+      return { rejection: 'plan.statePatch.blockers is not a string array' };
+    }
+    if (patch.nextWakeupNote !== undefined && patch.nextWakeupNote !== null && typeof patch.nextWakeupNote !== 'string') {
+      return { rejection: 'plan.statePatch.nextWakeupNote is not a string' };
+    }
+    const candidate: PatchBotWorkingStateInput = {
+      ...(isStringArray(patch.activeGoals) ? { activeGoals: [...patch.activeGoals] } : {}),
+      ...(isStringArray(patch.blockers) ? { blockers: [...patch.blockers] } : {}),
+      ...(typeof patch.nextWakeupNote === 'string' ? { nextWakeupNote: patch.nextWakeupNote } : {}),
+    };
+    statePatch = Object.keys(candidate).length > 0 ? candidate : undefined;
+  }
+
+  let durableFacts: BotConsolidationFact[] | undefined;
+  if (raw.durableFacts !== undefined && raw.durableFacts !== null) {
+    if (!Array.isArray(raw.durableFacts)) {
+      return { rejection: 'plan.durableFacts is not an array' };
+    }
+    durableFacts = [];
+    for (const [index, item] of raw.durableFacts.entries()) {
+      if (!isPlainRecord(item) || typeof item.content !== 'string') {
+        return { rejection: `plan.durableFacts[${index}].content is not a string` };
+      }
+      if (typeof item.category !== 'string' || !VALID_PENDING_FACT_CATEGORIES.includes(item.category)) {
+        return { rejection: `plan.durableFacts[${index}].category is not a known memory category` };
+      }
+      const fact: BotConsolidationFact = { content: item.content, category: item.category as BotConsolidationFact['category'] };
+      const importance = item.importance;
+      if (importance !== undefined && importance !== null) {
+        if (typeof importance !== 'number' || !Number.isInteger(importance) || importance < 1 || importance > 5) {
+          return { rejection: `plan.durableFacts[${index}].importance is not an integer 1..5` };
+        }
+        fact.importance = importance;
+      }
+      const tags = item.tags;
+      if (tags !== undefined && tags !== null) {
+        if (!isStringArray(tags)) {
+          return { rejection: `plan.durableFacts[${index}].tags is not a string array` };
+        }
+        fact.tags = [...tags];
+      }
+      durableFacts.push(fact);
     }
   }
+
   return {
-    baseOpKey: rec.baseOpKey,
-    dateKey: rec.dateKey,
-    timestampMs: rec.timestampMs,
-    trigger: rec.trigger,
-    plan: rec.plan as PersistedPendingConsolidation['plan'],
-    ...(baselineWorkingState ? { baselineWorkingState } : {}),
+    plan: {
+      episodeSummary: raw.episodeSummary,
+      ...(episodeBullets ? { episodeBullets } : {}),
+      ...(statePatch ? { statePatch } : {}),
+      ...(durableFacts ? { durableFacts } : {}),
+    },
+  };
+}
+
+/**
+ * Strictly validates one pending-consolidation checkpoint read back from disk. Returns either the
+ * normalized `pending` or a `rejection` reason; the caller keeps the cursor position either way
+ * and logs the rejection. `baselineWorkingState` may be absent on checkpoints written before it
+ * existed — those are accepted, and the consolidator skips their `statePatch` because there is
+ * no baseline to CAS against.
+ */
+function parsePersistedPendingConsolidation(raw: unknown): {
+  pending?: PersistedPendingConsolidation;
+  rejection?: string;
+} {
+  if (raw === undefined || raw === null) {
+    return {};
+  }
+  if (!isPlainRecord(raw)) {
+    return { rejection: 'checkpoint is not an object' };
+  }
+  if (typeof raw.baseOpKey !== 'string' || !raw.baseOpKey.trim()) {
+    return { rejection: 'baseOpKey is missing' };
+  }
+  if (typeof raw.dateKey !== 'string' || !isRealEpisodeDateKey(raw.dateKey)) {
+    return { rejection: 'dateKey is not a real YYYY-MM-DD date' };
+  }
+  if (
+    typeof raw.timestampMs !== 'number'
+    || !Number.isInteger(raw.timestampMs)
+    || Math.abs(raw.timestampMs) > MAX_ABS_EPOCH_MS
+  ) {
+    return { rejection: 'timestampMs is not a valid integer epoch time' };
+  }
+  if (raw.trigger !== 'idle' && raw.trigger !== 'clear' && raw.trigger !== 'rotation') {
+    return { rejection: 'trigger is not a known consolidation trigger' };
+  }
+
+  const parsedPlan = parsePersistedPendingPlan(raw.plan);
+  if (!parsedPlan.plan) {
+    return { rejection: parsedPlan.rejection ?? 'plan is missing' };
+  }
+
+  let baselineWorkingState: BotWorkingState | undefined;
+  if (raw.baselineWorkingState !== undefined && raw.baselineWorkingState !== null) {
+    const state = raw.baselineWorkingState;
+    if (
+      !isPlainRecord(state)
+      || !isStringArray(state.activeGoals)
+      || !isStringArray(state.blockers)
+      || typeof state.nextWakeupNote !== 'string'
+    ) {
+      return { rejection: 'baselineWorkingState is malformed' };
+    }
+    baselineWorkingState = {
+      activeGoals: [...state.activeGoals],
+      blockers: [...state.blockers],
+      nextWakeupNote: state.nextWakeupNote,
+    };
+  }
+
+  return {
+    pending: {
+      baseOpKey: raw.baseOpKey,
+      dateKey: raw.dateKey,
+      timestampMs: raw.timestampMs,
+      trigger: raw.trigger,
+      plan: parsedPlan.plan,
+      ...(baselineWorkingState ? { baselineWorkingState } : {}),
+    },
   };
 }
 
@@ -544,6 +684,15 @@ export const botWorkspaceStore = {
     ensureGitExcludeForBotDir(projectPath);
     const timestamp = entry.timestamp ?? new Date();
     const dateKey = entry.dateKey ?? formatEpisodeDateKey(timestamp);
+    if (!isRealEpisodeDateKey(dateKey)) {
+      // `dateKey` is interpolated into the file path; anything but a plain date could escape `.bot/episodes`.
+      console.warn('[BotWorkspaceStore] Rejected episode entry whose dateKey is not a real YYYY-MM-DD date:', {
+        projectPath,
+        dateKey,
+        opId: entry.opId,
+      });
+      return false;
+    }
     const episodePath = getBotEpisodeFilePath(projectPath, dateKey);
     const opMarker = `<!-- op:${entry.opId} -->`;
 
@@ -917,12 +1066,21 @@ export const botWorkspaceStore = {
       if (typeof rec.processedCount !== 'number' || typeof rec.lastMessageKey !== 'string') {
         return null;
       }
-      const pending = parsePersistedPendingConsolidation(rec.pending);
+      const parsedPending = parsePersistedPendingConsolidation(rec.pending);
+      if (parsedPending.rejection) {
+        // The cursor position is kept; only the unusable checkpoint is dropped so the consolidator
+        // re-distills the delta instead of replaying (or tripping over) corrupt data.
+        console.warn('[BotWorkspaceStore] Ignored invalid pending consolidation checkpoint:', {
+          cursorsPath,
+          sessionId,
+          reason: parsedPending.rejection,
+        });
+      }
       return {
         processedCount: rec.processedCount,
         lastMessageKey: rec.lastMessageKey,
         updatedAtMs: typeof rec.updatedAtMs === 'number' ? rec.updatedAtMs : 0,
-        ...(pending ? { pending } : {}),
+        ...(parsedPending.pending ? { pending: parsedPending.pending } : {}),
       };
     } catch (error) {
       console.warn('[BotWorkspaceStore] Failed to read consolidation-cursors.json:', {
