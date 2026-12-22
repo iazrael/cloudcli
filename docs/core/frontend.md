@@ -186,7 +186,7 @@ MCP 服务器表单按 `useProviderMcpCapabilities()` 渲染。首屏与请求�
 ## PWA 与版本
 
 - `public/manifest.json` + `public/sw.js`（当前由 `src/main.tsx` 与 `index.html` 注册）；HTML 始终走网络，hash 静态资源走 cache-first，API 与 WebSocket 永不经 SW；因此刷新可拿到新版本，已缓存资源可复用。设置 → 关于的版本提示用 `__APP_VERSION__`（vite define）与含 git describe 的 `__BUILD_INFO__` 判断长驻窗口是否过期。
-- iOS 状态栏：`apple-mobile-web-app-status-bar-style` 固定为 `default`。独立窗口中的 `.ios-pwa-status-strip` 是页面顶部一条 11px 高的固定色带，供 WebKit 取样以减轻系统模糊。色带取 `--background`，背景裁剪到空文本，不会遮住页面或拦截点击。页面初次加载、从缓存恢复或回到前台时，`src/shared/iosPwaStatusBar.ts` 让色带离开顶边一帧再回去，给 WebKit 重新取样的机会。顶部安全区仍由 `env(safe-area-inset-top)` 决定。取样和模糊由系统控制，需在已安装的 iOS PWA 上验证冷启动和后台恢复。
+- iOS 状态栏与独立视口：`apple-mobile-web-app-status-bar-style` 固定为 `default`。`index.html` 仅在非 iOS 独立窗口下启用 `interactive-widget=resizes-content`，避免 iOS PWA 在后台收起键盘或从 Spotlight 带键盘切入时把原生固定布局视口卡死在半屏（iOS PWA 键盘高度统一走 `visualViewport` 贴合）。独立窗口中的 `.ios-pwa-status-strip` 是页面顶部一条 11px 高的固定色带，供 WebKit 取样以减轻系统模糊；色带取 `--background`，背景裁剪到空文本，不会遮住页面或拦截点击。页面初次加载、从缓存恢复或回到前台时，`src/shared/iosPwaStatusBar.ts` 让色带离开顶边一帧再回去（若检测到 iPhone 竖屏无聚焦输入却残留半屏布局高度则同步轻触 viewport meta 触发重排），给 WebKit 重新取样与恢复视口的机会。顶部安全区仍由 `env(safe-area-inset-top)` 决定。取样和模糊由系统控制，需在已安装的 iOS PWA 上验证冷启动和后台恢复。
 - 冷启动会话恢复：`src/shared/sessionProtection*` / `useSessionProtection`——仅 standalone 模式记忆并预验证回跳；恢复 effect 必须声明在记录 effect 之前（顺序敏感）。
 - Web Push 复用 SW：`src/modules/settings/hooks/useWebPush.ts`，服务端 VAPID 在 `server/modules/notifications/`。`public/sw.js` 收到新 `push` 时会关闭同 `tag` 或同 `sessionId` 的旧 `permission.required` 通知。
 

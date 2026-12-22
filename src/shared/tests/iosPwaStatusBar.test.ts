@@ -92,7 +92,7 @@ test('honors the iOS standalone flag when the display-mode query does not match'
   expectStripToReturnToTop();
 });
 
-test.each([
+  test.each([
   { standalone: false, supportsTouchCallout: true },
   { standalone: true, supportsTouchCallout: false },
 ])('leaves the strip inactive outside installed iOS web apps (%o)', (mode) => {
@@ -103,4 +103,70 @@ test.each([
   document.dispatchEvent(new Event('visibilitychange'));
   expect(strip.classList.contains('is-active')).toBe(false);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+test('strips interactive-widget from viewport meta in installed iOS PWAs and nudges stuck portrait half-screen layout', () => {
+  const meta = document.createElement('meta');
+  meta.name = 'viewport';
+  meta.content = 'width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content';
+  document.head.append(meta);
+
+  Object.defineProperty(window, 'screen', {
+    configurable: true,
+    value: { width: 393, height: 852 },
+  });
+  Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 393 });
+  Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 377 });
+  Object.defineProperty(document.documentElement, 'clientHeight', {
+    configurable: true,
+    get: () => 377,
+  });
+
+  try {
+    dispose = setupIosPwaStatusBar();
+    expect(meta.content).toBe('width=device-width, initial-scale=1.0, viewport-fit=cover');
+
+    // Frame 1 temporarily mutates viewport meta to force WebKit ViewportConfiguration reflow.
+    vi.advanceTimersToNextFrame();
+    expect(meta.content).toBe('width=device-width, initial-scale=1.0, viewport-fit=cover, shrink-to-fit=no');
+
+    // Frame 2 restores the clean viewport content with no lingering timers.
+    vi.advanceTimersToNextFrame();
+    expect(meta.content).toBe('width=device-width, initial-scale=1.0, viewport-fit=cover');
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    meta.remove();
+  }
+});
+
+test('does not nudge viewport meta when an editable input has focus', () => {
+  const meta = document.createElement('meta');
+  meta.name = 'viewport';
+  meta.content = 'width=device-width, initial-scale=1.0, viewport-fit=cover';
+  document.head.append(meta);
+
+  const textarea = document.createElement('textarea');
+  document.body.append(textarea);
+  textarea.focus();
+
+  Object.defineProperty(window, 'screen', {
+    configurable: true,
+    value: { width: 393, height: 852 },
+  });
+  Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 393 });
+  Object.defineProperty(document.documentElement, 'clientHeight', {
+    configurable: true,
+    get: () => 377,
+  });
+
+  try {
+    dispose = setupIosPwaStatusBar();
+    vi.advanceTimersToNextFrame();
+    expect(meta.content).toBe('width=device-width, initial-scale=1.0, viewport-fit=cover');
+    vi.advanceTimersToNextFrame();
+    expect(meta.content).toBe('width=device-width, initial-scale=1.0, viewport-fit=cover');
+  } finally {
+    textarea.remove();
+    meta.remove();
+  }
 });

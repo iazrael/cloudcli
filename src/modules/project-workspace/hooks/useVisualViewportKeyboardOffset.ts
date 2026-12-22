@@ -12,13 +12,23 @@ const MAX_UNZOOMED_SCALE = 1.05;
 const FOCUS_IN_RESYNC_DELAYS_MS = [50, 180, 380, 550] as const;
 
 /** Wait for iOS to finish its keyboard-hide animation before re-syncing after focus loss. */
-const FOCUS_OUT_RESYNC_DELAYS_MS = [50, 350] as const;
+const FOCUS_OUT_RESYNC_DELAYS_MS = [50, 220, 450] as const;
+
+/** Follow-up sync ticks when returning from background/BFCache while iOS restores full-screen bounds. */
+const RESUME_RESYNC_DELAYS_MS = [50, 200, 450] as const;
+
+/** Grace window during keyboard dismissal / app resume where transient shrunk heights cannot lower the unfocused baseline. */
+const LAYOUT_RECOVERY_GUARD_MS = 600;
 
 /** Max attempts to reset stale document scrollY per keyboard-open session (prevents scroll-fight loops). */
 const MAX_SCROLL_RESET_ATTEMPTS = 3;
 
 /** Cooldown between scrollTo(0, 0) attempts so same-tick resize+scroll bursts count as one attempt. */
 const SCROLL_RESET_COOLDOWN_MS = 80;
+
+function isIosWebKitDevice(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.CSS?.supports?.('-webkit-touch-callout', 'none'));
+}
 
 function getActiveElement(): Element | null {
   let active = document.activeElement;
@@ -93,6 +103,8 @@ export function useVisualViewportKeyboardOffset() {
 
     let lastViewportWidth = window.innerWidth;
     let unfocusedLayoutHeight = readLayoutViewportHeight();
+    let layoutRecoveryUntil = -Infinity;
+    let isLifecycleBlurring = false;
     let scrollResetAttempts = 0;
     let lastScrollResetAt = -Infinity;
 
@@ -117,14 +129,20 @@ export function useVisualViewportKeyboardOffset() {
 
       if (Math.abs(currentWidth - lastViewportWidth) > 20) {
         lastViewportWidth = currentWidth;
+        layoutRecoveryUntil = -Infinity;
         unfocusedLayoutHeight = Math.max(docClientHeight, window.innerHeight);
       }
 
       // If no editable element has focus, the virtual keyboard cannot be open.
       // Refresh the unfocused baseline height and clear any keyboard offset.
       if (!editableFocused) {
+        if (root.dataset.keyboardOpen === 'true') {
+          layoutRecoveryUntil = Math.max(layoutRecoveryUntil, Date.now() + LAYOUT_RECOVERY_GUARD_MS);
+        }
         if (scale <= MAX_UNZOOMED_SCALE && docClientHeight > 0) {
-          unfocusedLayoutHeight = docClientHeight;
+          unfocusedLayoutHeight = Date.now() < layoutRecoveryUntil
+            ? Math.max(unfocusedLayoutHeight, docClientHeight)
+            : docClientHeight;
         }
         clearKeyboardViewport();
         recordViewportSample(trigger);
@@ -207,10 +225,10 @@ export function useVisualViewportKeyboardOffset() {
 
       // Compensate the actual negative shift applied to native `fixed; top: 0`
       // so the shell's screen top stays pinned at 0 even during Safari pans.
-      const visibleTop = fix0Top < -0.5
-        ? Math.round(-fix0Top)
-        : isClassicVisualShrink
-          ? Math.max(0, Math.round(visualViewport.offsetTop))
+      const visibleTop = isClassicVisualShrink
+        ? Math.max(0, Math.round(-fix0Top), Math.round(visualViewport.offsetTop))
+        : fix0Top < -0.5
+          ? Math.round(-fix0Top)
           : 0;
 
       const keyboardHeight = Math.max(0, Math.round(Math.max(layoutShrunk, visualShrunk)));
@@ -254,28 +272,88 @@ export function useVisualViewportKeyboardOffset() {
     };
 
     const handleFocusOut = () => {
+      if (isLifecycleBlurring) {
+        return;
+      }
       clearFocusTimers();
+      if (root.dataset.keyboardOpen === 'true') {
+        layoutRecoveryUntil = Math.max(layoutRecoveryUntil, Date.now() + LAYOUT_RECOVERY_GUARD_MS);
+      }
       for (const delayMs of FOCUS_OUT_RESYNC_DELAYS_MS) {
         focusTimers.push(setTimeout(() => {
           updateViewportGeometry(`focusout-${delayMs}ms`);
-          if (delayMs >= 300 && !isEditableElement(getActiveElement()) && window.scrollY !== 0) {
+          if (delayMs >= 200 && !isEditableElement(getActiveElement()) && window.scrollY !== 0) {
             window.scrollTo(0, 0);
           }
         }, delayMs));
       }
     };
 
-    // When returning from background (app switch, screen unlock) or BFCache restore,
-    // iOS hides the virtual keyboard without a resize event. Resync immediately.
-    const handleResume = () => {
-      clearFocusTimers();
-      updateViewportGeometry('resume');
+    const blurFocusedEditableOnMobileLifecycle = () => {
+      const active = getActiveElement();
+      if (
+        isEditableElement(active)
+        && active instanceof HTMLElement
+        && (root.dataset.keyboardOpen === 'true' || isIosWebKitDevice())
+      ) {
+        isLifecycleBlurring = true;
+        try {
+          active.blur();
+        } finally {
+          isLifecycleBlurring = false;
+        }
+      }
     };
+
+    // iOS always dismisses the system keyboard when suspending a PWA or tab to the
+    // background, often without blurring `document.activeElement` or firing a closing
+    // resize. Release keyboard state immediately on suspend and resync across the
+    // foreground restore animation so the shell never stays trapped at half-screen.
+    const handleSuspend = (trigger: string) => {
+      clearFocusTimers();
+      if (root.dataset.keyboardOpen === 'true' || isIosWebKitDevice()) {
+        layoutRecoveryUntil = Math.max(layoutRecoveryUntil, Date.now() + LAYOUT_RECOVERY_GUARD_MS);
+      }
+      blurFocusedEditableOnMobileLifecycle();
+      clearKeyboardViewport();
+      recordViewportSample(trigger);
+    };
+
+    const handleResume = (trigger: string) => {
+      clearFocusTimers();
+      layoutRecoveryUntil = Math.max(layoutRecoveryUntil, Date.now() + LAYOUT_RECOVERY_GUARD_MS);
+      if (isIosWebKitDevice()) {
+        blurFocusedEditableOnMobileLifecycle();
+      }
+      updateViewportGeometry(trigger);
+      if (!isEditableElement(getActiveElement()) && window.scrollY !== 0) {
+        window.scrollTo(0, 0);
+      }
+      for (const delayMs of RESUME_RESYNC_DELAYS_MS) {
+        focusTimers.push(setTimeout(() => {
+          updateViewportGeometry(`${trigger}-${delayMs}ms`);
+          if (!isEditableElement(getActiveElement()) && window.scrollY !== 0) {
+            window.scrollTo(0, 0);
+          }
+        }, delayMs));
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        handleSuspend('visibility-hidden');
+      } else {
+        handleResume('resume');
+      }
+    };
+    const handlePageHide = () => handleSuspend('pagehide');
+    const handlePageShow = () => handleResume('pageshow');
 
     document.addEventListener('focusin', handleFocusIn);
     document.addEventListener('focusout', handleFocusOut);
-    document.addEventListener('visibilitychange', handleResume);
-    window.addEventListener('pageshow', handleResume);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('pageshow', handlePageShow);
 
     return () => {
       clearFocusTimers();
@@ -285,8 +363,9 @@ export function useVisualViewportKeyboardOffset() {
       window.removeEventListener('scroll', handleWinScroll);
       document.removeEventListener('focusin', handleFocusIn);
       document.removeEventListener('focusout', handleFocusOut);
-      document.removeEventListener('visibilitychange', handleResume);
-      window.removeEventListener('pageshow', handleResume);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('pageshow', handlePageShow);
       fixedProbe?.remove();
       root.style.removeProperty('--keyboard-height');
       root.style.removeProperty('--visual-viewport-top');

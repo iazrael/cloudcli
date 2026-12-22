@@ -517,3 +517,124 @@ test('replays real iOS 27 PWA standalone focus sequence (#100 -> #102 -> #106 ->
   assert.equal(readViewportTopVar(), '0px');
   assert.equal(readViewportHeightVar(), '377px');
 });
+
+test('backgrounding iOS PWA with keyboard open blurs the input and prevents half-screen lock on lagged resume', () => {
+  let visibility: DocumentVisibilityState = 'visible';
+  let docClientHeight = 793;
+  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
+  vi.stubGlobal('CSS', {
+    supports: (prop: string, val: string) => prop === '-webkit-touch-callout' && val === 'none',
+  });
+  Object.defineProperty(window, 'innerWidth', { value: 393, configurable: true, writable: true });
+  Object.defineProperty(window, 'innerHeight', { value: 793, configurable: true, writable: true });
+  Object.defineProperty(document.documentElement, 'clientHeight', {
+    get: () => docClientHeight,
+    configurable: true,
+  });
+  viewport.height = 793;
+  viewport.offsetTop = 0;
+
+  try {
+    renderHook(() => useVisualViewportKeyboardOffset());
+
+    // Keyboard opens in iOS PWA (classic visualViewport shrink: layout stays 793, vv shrinks to 377).
+    act(() => {
+      viewport.height = 377;
+      viewport.offsetTop = 416;
+      viewport.dispatchEvent(new Event('resize'));
+    });
+    assert.equal(isKeyboardOpenAttr(), true);
+    assert.equal(readViewportTopVar(), '416px');
+    assert.equal(readViewportHeightVar(), '377px');
+
+    // User swipes home without manually blurring textarea.
+    act(() => {
+      visibility = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    assert.notEqual(document.activeElement, activeInputElement);
+    assert.equal(isKeyboardOpenAttr(), false);
+    assert.equal(readViewportHeightVar(), '');
+    assert.equal(readKeyboardVar(), '0px');
+
+    // User reopens PWA while WebKit's visual/layout viewport metrics are still temporarily lagged at 377px.
+    act(() => {
+      docClientHeight = 377;
+      window.innerHeight = 377;
+      visibility = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    assert.equal(isKeyboardOpenAttr(), false);
+    assert.equal(readViewportHeightVar(), '');
+
+    // WebKit finishes restoring full-screen height 200ms later, and subsequent focus still uses 793px baseline.
+    act(() => {
+      docClientHeight = 793;
+      window.innerHeight = 793;
+      viewport.height = 793;
+      viewport.offsetTop = 0;
+      vi.advanceTimersByTime(250);
+    });
+    assert.equal(isKeyboardOpenAttr(), false);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  }
+});
+
+test('focusout mid-animation shrunk frame does not overwrite the full-screen unfocusedLayoutHeight baseline', () => {
+  blurInput();
+  let docClientHeight = 695;
+  Object.defineProperty(window, 'innerWidth', { value: 393, configurable: true, writable: true });
+  Object.defineProperty(window, 'innerHeight', { value: 695, configurable: true, writable: true });
+  Object.defineProperty(document.documentElement, 'clientHeight', {
+    get: () => docClientHeight,
+    configurable: true,
+  });
+  viewport.height = 695;
+  viewport.offsetTop = 0;
+
+  renderHook(() => useVisualViewportKeyboardOffset());
+  const probe = document.querySelector<HTMLDivElement>('[data-keyboard-viewport-probe="true"]');
+  assert.ok(probe);
+  probe.getBoundingClientRect = () => ({
+    top: 0,
+    bottom: docClientHeight,
+    left: 0,
+    right: 393,
+    width: 393,
+    height: docClientHeight,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  });
+
+  // Open keyboard under resizes-content (695 -> 345).
+  focusInput();
+  act(() => {
+    docClientHeight = 345;
+    window.innerHeight = 345;
+    viewport.height = 345;
+    viewport.dispatchEvent(new Event('resize'));
+  });
+  assert.equal(isKeyboardOpenAttr(), true);
+  assert.equal(readViewportHeightVar(), '345px');
+
+  // Input blurs, and at +50ms the keyboard close animation has not restored docClientHeight yet (still 345).
+  blurInput();
+  act(() => {
+    document.dispatchEvent(new Event('focusout'));
+    vi.advanceTimersByTime(60);
+  });
+  assert.equal(isKeyboardOpenAttr(), false);
+
+  // User immediately taps back into the input at +100ms while docClientHeight is still 345:
+  // unfocusedLayoutHeight must still be 695 (not overwritten with 345), so keyboard-open is still recognized.
+  focusInput();
+  act(() => {
+    document.dispatchEvent(new Event('focusin'));
+  });
+  assert.equal(isKeyboardOpenAttr(), true);
+  assert.equal(readViewportHeightVar(), '345px');
+  assert.equal(readKeyboardVar(), '350px');
+});
