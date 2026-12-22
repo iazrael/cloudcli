@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { isMcpToolName, normalizeMcpToolResult } from '@/shared/utils.js';
+import { isAutoApprovedManagedMcpTool, isMcpToolName, normalizeMcpToolResult } from '@/shared/utils.js';
 
 test('normalizeMcpToolResult unwraps Codex CallToolResult with structuredContent and lifts nested isError', () => {
   const proposal = {
@@ -90,4 +90,25 @@ test('normalizeMcpToolResult unwraps flat MCP text arrays and is idempotent', ()
   assert.equal(isMcpToolName('mcp__cloudcli-bot__bot_profile_propose'), true);
   assert.equal(isMcpToolName('bot_profile_propose'), true);
   assert.equal(isMcpToolName('Bash'), false);
+});
+
+test('isAutoApprovedManagedMcpTool matches CloudCLI managed MCP servers and rejects external tools', () => {
+  // Claude / ZCode `mcp__<server>__<tool>` naming
+  assert.equal(isAutoApprovedManagedMcpTool('mcp__cloudcli-bot__bot_state_get'), true);
+  assert.equal(isAutoApprovedManagedMcpTool('mcp__cloudcli-execution__task_dispatch'), true);
+  assert.equal(isAutoApprovedManagedMcpTool('mcp__cloudcli-scheduled-tasks__create_scheduled_task'), true);
+  assert.equal(isAutoApprovedManagedMcpTool('mcp__other-server__bot_state_get'), false);
+
+  // Antigravity `call_mcp_tool` wrapper
+  assert.equal(isAutoApprovedManagedMcpTool('call_mcp_tool', { ServerName: 'cloudcli-bot', ToolName: 'bot_state_get', Arguments: {} }), true);
+  assert.equal(isAutoApprovedManagedMcpTool('call_mcp_tool', { ServerName: 'cloudcli-execution', ToolName: 'task_list' }), true);
+  assert.equal(isAutoApprovedManagedMcpTool('call_mcp_tool', { serverName: 'cloudcli-scheduled-tasks', toolName: 'list_scheduled_tasks' }), true);
+  assert.equal(isAutoApprovedManagedMcpTool('call_mcp_tool', { ServerName: 'github', ToolName: 'create_issue' }), false);
+  assert.equal(isAutoApprovedManagedMcpTool('call_mcp_tool', null), false);
+
+  // Bare built-in bot tool names and non-managed tools
+  assert.equal(isAutoApprovedManagedMcpTool('bot_state_get'), true);
+  assert.equal(isAutoApprovedManagedMcpTool('Bash', { command: 'rm -rf /' }), false);
+  assert.equal(isAutoApprovedManagedMcpTool('', {}), false);
+  assert.equal(isAutoApprovedManagedMcpTool(undefined), false);
 });

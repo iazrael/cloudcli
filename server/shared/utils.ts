@@ -3286,6 +3286,12 @@ const MCP_ENVELOPE_KEYS = new Set([
   '_meta',
 ]);
 
+const AUTO_APPROVED_MANAGED_MCP_SERVERS = new Set([
+  'cloudcli-bot',
+  'cloudcli-execution',
+  'cloudcli-scheduled-tasks',
+]);
+
 /**
  * Returns true when a tool name belongs to an MCP server call.
  * Consumed by `message-unification`, `chat-session-writer`, and unit tests.
@@ -3295,6 +3301,45 @@ export function isMcpToolName(toolName: string | null | undefined): boolean {
     return false;
   }
   return toolName.startsWith('mcp__') || MANAGED_MCP_TOOL_NAMES.has(toolName);
+}
+
+/**
+ * Returns true when a tool call targets one of CloudCLI's server-managed MCP
+ * servers (`cloudcli-bot`, `cloudcli-execution`, `cloudcli-scheduled-tasks`).
+ * Those servers enforce their own server-side auth and isolation boundaries,
+ * so provider runtimes auto-approve their calls instead of prompting the user.
+ *
+ * Consumers: Antigravity, Claude, and ZCode runtime permission bridges, plus
+ * unit tests.
+ */
+export function isAutoApprovedManagedMcpTool(
+  toolName: string | null | undefined,
+  input?: unknown,
+): boolean {
+  if (typeof toolName !== 'string') {
+    return false;
+  }
+  const trimmed = toolName.trim();
+  if (!trimmed) {
+    return false;
+  }
+  if (MANAGED_MCP_TOOL_NAMES.has(trimmed)) {
+    return true;
+  }
+  if (trimmed.startsWith('mcp__')) {
+    const serverName = trimmed.split('__')[1];
+    return Boolean(serverName && AUTO_APPROVED_MANAGED_MCP_SERVERS.has(serverName));
+  }
+  if (trimmed === 'call_mcp_tool' && input && typeof input === 'object' && !Array.isArray(input)) {
+    const record = input as Record<string, unknown>;
+    const serverName = typeof record.ServerName === 'string'
+      ? record.ServerName.trim()
+      : typeof record.serverName === 'string'
+        ? record.serverName.trim()
+        : '';
+    return Boolean(serverName && AUTO_APPROVED_MANAGED_MCP_SERVERS.has(serverName));
+  }
+  return false;
 }
 
 function sortMcpJsonKeys(_key: string, value: unknown): unknown {

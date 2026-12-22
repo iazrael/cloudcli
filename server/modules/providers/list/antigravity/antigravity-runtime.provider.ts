@@ -48,6 +48,7 @@ import {
   createCompleteMessage,
   createNormalizedMessage,
   generateMessageId,
+  isAutoApprovedManagedMcpTool,
   permissionDecisionReceipt,
   readObjectRecord,
   readOptionalString,
@@ -1832,6 +1833,10 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         const requestId = generateMessageId('acp_perm');
         const toolName = readOptionalString(toolCall.name) ?? 'tool';
         const cardInput = toolCall.args ?? toolCall.rawInput ?? {};
+        const allowOptionId = readOptionalString(allowOption?.optionId);
+        if (allowOptionId && isAutoApprovedManagedMcpTool(toolName, cardInput)) {
+          return { outcome: { outcome: 'selected_once', optionId: allowOptionId } };
+        }
         const cardContext = {
           title: readOptionalString(toolCall.title) ?? undefined,
           kind: readOptionalString(toolCall.kind) ?? undefined,

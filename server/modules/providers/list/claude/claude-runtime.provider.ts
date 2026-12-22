@@ -46,7 +46,7 @@ import {
   getReportedClaudeContextWindow,
   rememberClaudeContextWindow
 } from '@/modules/providers/services/claude-usage.js';
-import { AppError, canonicalClaudeSubagentToolName, createCompleteMessage, createNormalizedMessage, resolveModelEffort } from '@/shared/utils.js';
+import { AppError, canonicalClaudeSubagentToolName, createCompleteMessage, createNormalizedMessage, isAutoApprovedManagedMcpTool, resolveModelEffort } from '@/shared/utils.js';
 import type {
   ActiveBackgroundTask,
   NormalizedMessage,
@@ -2018,6 +2018,10 @@ async function runClaudeProcess(
         );
         if (isDisallowed) {
           return { behavior: 'deny', message: 'Tool disallowed by settings' };
+        }
+
+        if (isAutoApprovedManagedMcpTool(toolName, input)) {
+          return { behavior: 'allow', updatedInput: input };
         }
 
         const isAllowed = (sdkOptions.allowedTools || []).some(entry =>

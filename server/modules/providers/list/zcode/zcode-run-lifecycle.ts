@@ -28,7 +28,7 @@
  */
 
 import type { ProviderPermissionDecision, ProviderRuntimeWriter } from '@/shared/types.js';
-import { createNormalizedMessage, generateMessageId, readJsonRecord, readObjectRecord, readOptionalString } from '@/shared/utils.js';
+import { createNormalizedMessage, generateMessageId, isAutoApprovedManagedMcpTool, readJsonRecord, readObjectRecord, readOptionalString } from '@/shared/utils.js';
 
 import type { ProtocolServerRequest } from './zcode-codec.js';
 import { readDecryptedZCodeIndividualPlanApiKey, readZCodeIndividualPlanAuthContext } from './zcode-credentials.js';
@@ -619,6 +619,9 @@ export class ZCodeRunLifecycle {
     }
 
     const toolName = readOptionalString(params.toolName) ?? 'Tool';
+    if (isAutoApprovedManagedMcpTool(toolName, params.input)) {
+      return { result: { decision: 'allow' } };
+    }
     const toolId = readOptionalString(params.toolCallId);
     const context = {
       riskLevel: readOptionalString(params.riskLevel),

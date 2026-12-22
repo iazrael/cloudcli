@@ -14,6 +14,7 @@ export {
   buildCodexTitleIsolationConfig,
   CODEX_TASK_MCP_NAME,
   CODEX_HOST_CREDENTIAL_ENV_NAMES,
+  isAutoApprovedManagedMcpTool,
   isMcpToolName,
   normalizeMcpToolResult,
   normalizeMemoryFactBody,
