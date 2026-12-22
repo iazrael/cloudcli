@@ -16,6 +16,7 @@ export {
   CODEX_HOST_CREDENTIAL_ENV_NAMES,
   isMcpToolName,
   normalizeMcpToolResult,
+  normalizeMemoryFactBody,
 } from './utils.js';
 export type {
   AnyRecord,

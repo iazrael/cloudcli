@@ -152,58 +152,48 @@ export function createBotWorkspaceWatcher(options: {
     );
   };
 
+  const ensureEntryWatchers = (botId: string, entry: WatchedBotEntry): void => {
+    if (!entry.rootWatcher) {
+      entry.rootWatcher = attachDirWatcher(
+        botId,
+        entry.projectPath,
+        ROOT_WATCHED_FILES,
+        (filename) => {
+          if (!entry.botDirWatcher && (!filename || filename === '.bot')) {
+            ensureBotDirWatcher(botId, entry);
+          }
+        },
+      );
+    }
+    ensureBotDirWatcher(botId, entry);
+  };
+
   const watchBot = (botId: string, projectPath: string): void => {
     const normalizedPath = projectPath.trim();
     if (!botId || !normalizedPath) {
       return;
     }
     const existing = entries.get(botId);
-    if (existing && existing.projectPath === normalizedPath) {
-      if (existing.rootWatcher && existing.botDirWatcher) {
-        return;
-      }
-      if (!existing.rootWatcher) {
-        existing.rootWatcher = attachDirWatcher(
-          botId,
-          normalizedPath,
-          ROOT_WATCHED_FILES,
-          (filename) => {
-            if (!existing.botDirWatcher && (!filename || filename === '.bot')) {
-              ensureBotDirWatcher(botId, existing);
-            }
-          },
-        );
-      }
-      ensureBotDirWatcher(botId, existing);
-      if (!existing.rootWatcher && !existing.botDirWatcher) {
-        entries.delete(botId);
-      }
-      return;
-    }
-    if (existing) {
+    if (existing && existing.projectPath !== normalizedPath) {
       closeEntry(existing);
       entries.delete(botId);
     }
 
-    const entry: WatchedBotEntry = {
+    const entry: WatchedBotEntry = entries.get(botId) ?? {
       projectPath: normalizedPath,
       rootWatcher: null,
       botDirWatcher: null,
       debounceTimer: null,
     };
-    entry.rootWatcher = attachDirWatcher(
-      botId,
-      normalizedPath,
-      ROOT_WATCHED_FILES,
-      (filename) => {
-        if (!entry.botDirWatcher && (!filename || filename === '.bot')) {
-          ensureBotDirWatcher(botId, entry);
-        }
-      },
-    );
-    ensureBotDirWatcher(botId, entry);
+    if (entry.rootWatcher && entry.botDirWatcher) {
+      return;
+    }
+
+    ensureEntryWatchers(botId, entry);
     if (entry.rootWatcher || entry.botDirWatcher) {
       entries.set(botId, entry);
+    } else {
+      entries.delete(botId);
     }
   };
 

@@ -3507,3 +3507,19 @@ export function normalizeMcpToolResult(
     0,
   );
 }
+
+// ---------------------------
+
+//----------------- BOT MEMORY TEXT NORMALIZATION ------------
+/**
+ * Normalizes a Bot semantic memory fact body into its canonical single-line lowercase key
+ * by stripping HTML comments (e.g. `<!-- mem:<recordId> -->`) and collapsing line breaks.
+ * Consumed by `bot-workspace.store.ts` and `bot-memory-manager.service.ts`.
+ */
+export function normalizeMemoryFactBody(content: string): string {
+  return content
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/\r?\n+/g, ' ')
+    .trim()
+    .toLowerCase();
+}

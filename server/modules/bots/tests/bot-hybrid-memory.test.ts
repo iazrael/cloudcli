@@ -592,3 +592,141 @@ test('P1-2, P2-1, P2-2: memory sync heals on idempotent retry, exports >200 lega
     }
   });
 });
+
+test('Round-3 P2: export retry repairs workspace index when written===0, rebuildFromLedger propagates index failures, and retain retry mirrors to external providers once', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath, botsDir }) => {
+    const fsModule = await import('node:fs');
+    const bot = botsService.createBot({
+      projectPath,
+      name: '异常恢复专项 Bot',
+    });
+    const memoryFile = getBotMemoryFilePath(projectPath);
+
+    // Seed 1 legacy semantic record into ledger without workspace mirroring.
+    const seeder = createBotMemoryManager({
+      baseDir: botsDir,
+      workspaceIndex: null,
+      resolveBotMeta: () => null,
+    });
+    try {
+      await seeder.retain({
+        botId: bot.botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: '索引补同步测试条目：首次写完 MEMORY.md 但索引失败。',
+      });
+    } finally {
+      seeder.close();
+    }
+
+    const realWorkspaceIndex = createWorkspaceMarkdownIndex({ embeddingProvider: null });
+    let syncWorkspaceCalls = 0;
+    let failFirstSync = true;
+    let failRebuild = false;
+    const flakyWorkspaceIndex: typeof realWorkspaceIndex = {
+      async syncWorkspace(targetPath) {
+        syncWorkspaceCalls += 1;
+        if (failFirstSync) {
+          failFirstSync = false;
+          throw new Error('EIO: simulated workspace index sync failure');
+        }
+        return realWorkspaceIndex.syncWorkspace(targetPath);
+      },
+      async rebuildWorkspace(targetPath) {
+        if (failRebuild) {
+          throw new Error('EIO: simulated workspace index rebuild failure');
+        }
+        return realWorkspaceIndex.rebuildWorkspace(targetPath);
+      },
+      recallWorkspace: (input) => realWorkspaceIndex.recallWorkspace(input),
+      close: (targetPath) => realWorkspaceIndex.close(targetPath),
+    };
+
+    const externalMirroredOpIds: string[] = [];
+    const externalProvider: BotExternalMemoryProvider = {
+      id: 'ext-retry-test',
+      async recall() {
+        return [];
+      },
+      async retain({ record }) {
+        externalMirroredOpIds.push(record.opId);
+      },
+    };
+
+    const manager = createBotMemoryManager({
+      baseDir: botsDir,
+      workspaceIndex: flakyWorkspaceIndex,
+      resolveBotMeta: (id) => (id === bot.botId ? { projectPath, name: bot.name } : null),
+      externalProviders: [externalProvider],
+    });
+
+    try {
+      // 1. Export writes MEMORY.md but fails during index sync; retry MUST still invoke syncWorkspace
+      // even though MEMORY.md already contains the entry (`written === 0`).
+      await assert.rejects(
+        () => manager.exportSemanticMemoriesToWorkspace(bot.botId),
+        (error: unknown) => (error as { code?: string }).code === 'BOT_MEMORY_WORKSPACE_SYNC_FAILED',
+      );
+      assert.equal(syncWorkspaceCalls, 1);
+      assert.match(fsModule.readFileSync(memoryFile, 'utf8'), /首次写完 MEMORY\.md 但索引失败/);
+
+      const secondExportWritten = await manager.exportSemanticMemoriesToWorkspace(bot.botId);
+      assert.equal(secondExportWritten, 0);
+      assert.equal(syncWorkspaceCalls, 2);
+
+      // 2. rebuildFromLedger MUST throw when workspace index rebuild fails instead of returning success.
+      failRebuild = true;
+      await assert.rejects(
+        () => manager.rebuildFromLedger(bot.botId),
+        (error: unknown) => (error as { code?: string }).code === 'BOT_MEMORY_WORKSPACE_SYNC_FAILED',
+      );
+      failRebuild = false;
+
+      // 3. When local MEMORY.md sync fails on initial retain, external provider was not called yet;
+      // retrying with the same opId after disk recovery MUST mirror to external provider exactly once.
+      const savedMd = fsModule.readFileSync(memoryFile, 'utf8');
+      await rm(memoryFile, { force: true });
+      mkdirSync(memoryFile, { recursive: true });
+
+      const extOpId = 'op-ext-mirror-retry-1';
+      await assert.rejects(
+        () => manager.retain({
+          botId: bot.botId,
+          opId: extOpId,
+          tier: 'semantic',
+          category: 'preference',
+          content: '外部记忆补写验证：本地失败后重试须补写外部提供者。',
+        }),
+        (error: unknown) => (error as { code?: string }).code === 'BOT_MEMORY_WORKSPACE_SYNC_FAILED',
+      );
+      assert.deepEqual(externalMirroredOpIds, []);
+
+      // Restore MEMORY.md -> idempotent retry heals local Markdown AND mirrors to external provider.
+      await rm(memoryFile, { recursive: true, force: true });
+      writeFileSync(memoryFile, savedMd, 'utf8');
+
+      const retry1 = await manager.retain({
+        botId: bot.botId,
+        opId: extOpId,
+        tier: 'semantic',
+        category: 'preference',
+        content: '外部记忆补写验证：本地失败后重试须补写外部提供者。',
+      });
+      assert.equal(retry1.deduplicated, true);
+      assert.deepEqual(externalMirroredOpIds, [extOpId]);
+
+      // A subsequent idempotent retry MUST NOT duplicate the external provider retain call.
+      const retry2 = await manager.retain({
+        botId: bot.botId,
+        opId: extOpId,
+        tier: 'semantic',
+        category: 'preference',
+        content: '外部记忆补写验证：本地失败后重试须补写外部提供者。',
+      });
+      assert.equal(retry2.deduplicated, true);
+      assert.deepEqual(externalMirroredOpIds, [extOpId]);
+    } finally {
+      manager.close();
+    }
+  });
+});

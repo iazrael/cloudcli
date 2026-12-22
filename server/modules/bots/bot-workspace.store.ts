@@ -2,7 +2,12 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type { BotWorkingState } from '@/shared/types.js';
+import type {
+  BotWorkingState,
+  PersistedConsolidationCursor,
+  PersistedPendingConsolidation,
+} from '@/shared/types.js';
+import { normalizeMemoryFactBody } from '@/shared/utils.js';
 
 const PERSONA_START_MARKER = '<!-- cloudcli-bot:persona:start -->';
 const PERSONA_END_MARKER = '<!-- cloudcli-bot:persona:end -->';
@@ -17,12 +22,6 @@ const CONSOLIDATION_CURSORS_FILENAME = 'consolidation-cursors.json';
 const EPISODES_DIR_NAME = 'episodes';
 const KNOWLEDGE_DIR_NAME = 'knowledge';
 const MEMORY_RECORD_TAG_REGEX = /\s*<!--\s*mem:([^\s>]+)\s*-->\s*$/;
-
-export type PersistedConsolidationCursor = {
-  processedCount: number;
-  lastMessageKey: string;
-  updatedAtMs: number;
-};
 
 /**
  * Resolves the absolute path to a Bot workspace's `AGENTS.md`.
@@ -75,11 +74,7 @@ export function getBotEpisodeFilePath(projectPath: string, dateKey: string): str
   return path.join(getBotEpisodesDirPath(projectPath), `${dateKey}.md`);
 }
 
-/**
- * Resolves `<projectPath>/.bot/consolidation-cursors.json` storing per-session incremental cursors.
- * Consumed by `bot-auto-consolidator.service.ts` and tests.
- */
-export function getBotConsolidationCursorsPath(projectPath: string): string {
+function getBotConsolidationCursorsPath(projectPath: string): string {
   return path.join(projectPath, BOT_DIR_NAME, CONSOLIDATION_CURSORS_FILENAME);
 }
 
@@ -218,13 +213,35 @@ function stripHtmlComments(text: string): string {
   return text.replace(/<!--[\s\S]*?-->/g, '').trim();
 }
 
-/**
- * Normalizes a semantic memory fact body to its canonical single-line lowercase key
- * (stripping HTML comments and collapsing whitespace).
- * Consumed by `bot-workspace.store.ts` and `bot-memory-manager.service.ts`.
- */
-export function normalizeMemoryFactBody(content: string): string {
-  return stripHtmlComments(content).replace(/\r?\n+/g, ' ').trim().toLowerCase();
+function parsePersistedPendingConsolidation(raw: unknown): PersistedPendingConsolidation | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const rec = raw as Record<string, unknown>;
+  if (
+    typeof rec.baseOpKey !== 'string'
+    || !rec.baseOpKey
+    || typeof rec.dateKey !== 'string'
+    || !rec.dateKey
+    || typeof rec.timestampMs !== 'number'
+    || (rec.trigger !== 'idle' && rec.trigger !== 'clear' && rec.trigger !== 'rotation')
+    || !rec.plan
+    || typeof rec.plan !== 'object'
+    || Array.isArray(rec.plan)
+  ) {
+    return undefined;
+  }
+  const plan = rec.plan as Record<string, unknown>;
+  if (typeof plan.episodeSummary !== 'string' || !plan.episodeSummary.trim()) {
+    return undefined;
+  }
+  return {
+    baseOpKey: rec.baseOpKey,
+    dateKey: rec.dateKey,
+    timestampMs: rec.timestampMs,
+    trigger: rec.trigger,
+    plan: rec.plan as PersistedPendingConsolidation['plan'],
+  };
 }
 
 function parseMemoryBulletLine(rawLine: string): { isBullet: boolean; body: string; recordId: string | null } {
@@ -882,10 +899,12 @@ export const botWorkspaceStore = {
       if (typeof rec.processedCount !== 'number' || typeof rec.lastMessageKey !== 'string') {
         return null;
       }
+      const pending = parsePersistedPendingConsolidation(rec.pending);
       return {
         processedCount: rec.processedCount,
         lastMessageKey: rec.lastMessageKey,
         updatedAtMs: typeof rec.updatedAtMs === 'number' ? rec.updatedAtMs : 0,
+        ...(pending ? { pending } : {}),
       };
     } catch (error) {
       console.warn('[BotWorkspaceStore] Failed to read consolidation-cursors.json:', {
@@ -897,13 +916,14 @@ export const botWorkspaceStore = {
   },
 
   /**
-   * Persists the incremental consolidation cursor for `sessionId` atomically into
-   * `<projectPath>/.bot/consolidation-cursors.json`.
+   * Persists the incremental consolidation cursor (and optional in-flight extraction checkpoint)
+   * for `sessionId` atomically into `<projectPath>/.bot/consolidation-cursors.json`.
    */
   writeConsolidationCursor(
     projectPath: string,
     sessionId: string,
     cursor: PersistedConsolidationCursor,
+    writeOptions: { throwOnError?: boolean } = {},
   ): boolean {
     if (!isExistingDirectory(projectPath) || !sessionId) {
       return false;
@@ -942,6 +962,9 @@ export const botWorkspaceStore = {
         cursorsPath,
         error: error instanceof Error ? error.message : String(error),
       });
+      if (writeOptions.throwOnError) {
+        throw error;
+      }
       return false;
     }
   },

@@ -28,6 +28,8 @@ import type {
   BotWorkingState,
   NormalizedMessage,
   PatchBotWorkingStateInput,
+  PersistedConsolidationCursor,
+  PersistedPendingConsolidation,
 } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
@@ -451,7 +453,7 @@ export function createBotAutoConsolidator(
   }>();
   const activeRunsByBotId = new Map<string, { generation: number; controller: AbortController; sessionId: string }>();
   const generationByBotId = new Map<string, number>();
-  const cursorBySessionId = new Map<string, { processedCount: number; lastMessageKey: string }>();
+  const cursorBySessionId = new Map<string, PersistedConsolidationCursor>();
 
   const nextGeneration = (botId: string): number => {
     const next = (generationByBotId.get(botId) ?? 0) + 1;
@@ -487,17 +489,32 @@ export function createBotAutoConsolidator(
   const loadSessionCursor = (
     projectPath: string,
     sessionId: string,
-  ): { processedCount: number; lastMessageKey: string } | null => {
+  ): PersistedConsolidationCursor | null => {
     const persisted = botWorkspaceStore.readConsolidationCursor(projectPath, sessionId);
     if (persisted) {
-      const normalized = {
-        processedCount: persisted.processedCount,
-        lastMessageKey: persisted.lastMessageKey,
-      };
-      cursorBySessionId.set(sessionId, normalized);
-      return normalized;
+      cursorBySessionId.set(sessionId, persisted);
+      return persisted;
     }
     return cursorBySessionId.get(sessionId) ?? null;
+  };
+
+  const savePendingConsolidation = (
+    projectPath: string,
+    sessionId: string,
+    previousCursor: PersistedConsolidationCursor | null,
+    pending: PersistedPendingConsolidation,
+    timestampMs: number,
+  ): void => {
+    const nextCursor: PersistedConsolidationCursor = {
+      processedCount: previousCursor?.processedCount ?? 0,
+      lastMessageKey: previousCursor?.lastMessageKey ?? '',
+      updatedAtMs: timestampMs,
+      pending,
+    };
+    botWorkspaceStore.writeConsolidationCursor(projectPath, sessionId, nextCursor, {
+      throwOnError: true,
+    });
+    cursorBySessionId.set(sessionId, nextCursor);
   };
 
   const saveSessionCursor = (
@@ -511,20 +528,18 @@ export function createBotAutoConsolidator(
       return;
     }
     const lastMessageKey = buildMessageStableKey(lastMsg);
-    cursorBySessionId.set(sessionId, {
-      processedCount: allMessages.length,
-      lastMessageKey,
-    });
-    botWorkspaceStore.writeConsolidationCursor(projectPath, sessionId, {
+    const committedCursor: PersistedConsolidationCursor = {
       processedCount: allMessages.length,
       lastMessageKey,
       updatedAtMs: timestampMs,
-    });
+    };
+    cursorBySessionId.set(sessionId, committedCursor);
+    botWorkspaceStore.writeConsolidationCursor(projectPath, sessionId, committedCursor);
   };
 
   const resolveDeltaStartIndex = (
     allMessages: NormalizedMessage[],
-    previousCursor: { processedCount: number; lastMessageKey: string } | null,
+    previousCursor: PersistedConsolidationCursor | null,
   ): number => {
     if (!previousCursor || allMessages.length === 0) {
       return 0;
@@ -657,35 +672,56 @@ export function createBotAutoConsolidator(
       }
 
       const deltaSignature = buildDeltaSignature(deltaMessages);
-      const { alreadyPatchedState } = collectToolSummary(deltaMessages);
-      const plan = await extractor(
-        {
-          bot,
-          sessionId,
-          trigger,
-          messages: deltaMessages,
-          alreadyPatchedStateInDelta: alreadyPatchedState,
-        },
-        controller.signal,
-      );
+      const baseOpKey = `consolidate:${botId}:${sessionId}:${startIndex}:${allMessages.length}:${deltaSignature}`;
+      const reusablePending = previousCursor?.pending?.baseOpKey === baseOpKey
+        ? previousCursor.pending
+        : null;
 
-      if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
-        return emitPreempted('preempted_after_extraction');
-      }
+      let plan: BotConsolidationPlan | null;
+      let effectiveTimestamp: Date;
+      let effectiveDateKey: string;
+      let effectiveTrigger: BotConsolidationTrigger;
 
-      const timestamp = nowFn();
-      // Advance cursor even when no substantive content was found so trivial turns are not re-scanned.
-      if (!plan || !plan.episodeSummary.trim()) {
-        saveSessionCursor(bot.projectPath, sessionId, allMessages, timestamp.getTime());
-        const skipped: BotConsolidationResult = {
-          status: 'skipped',
-          botId,
-          sessionId,
-          trigger,
-          reason: 'not_substantive',
-        };
-        options.onConsolidated?.(skipped);
-        return skipped;
+      if (reusablePending) {
+        // Reuse the checkpointed extraction plan and original date/trigger metadata so retries
+        // across days, triggers, or server restarts replay identical opId payloads without 409 conflicts.
+        plan = reusablePending.plan;
+        effectiveTimestamp = new Date(reusablePending.timestampMs);
+        effectiveDateKey = reusablePending.dateKey;
+        effectiveTrigger = reusablePending.trigger;
+      } else {
+        const { alreadyPatchedState } = collectToolSummary(deltaMessages);
+        plan = await extractor(
+          {
+            bot,
+            sessionId,
+            trigger,
+            messages: deltaMessages,
+            alreadyPatchedStateInDelta: alreadyPatchedState,
+          },
+          controller.signal,
+        );
+
+        if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
+          return emitPreempted('preempted_after_extraction');
+        }
+
+        effectiveTimestamp = nowFn();
+        // Advance cursor even when no substantive content was found so trivial turns are not re-scanned.
+        if (!plan || !plan.episodeSummary.trim()) {
+          saveSessionCursor(bot.projectPath, sessionId, allMessages, effectiveTimestamp.getTime());
+          const skipped: BotConsolidationResult = {
+            status: 'skipped',
+            botId,
+            sessionId,
+            trigger,
+            reason: 'not_substantive',
+          };
+          options.onConsolidated?.(skipped);
+          return skipped;
+        }
+        effectiveDateKey = formatEpisodeDateKey(effectiveTimestamp);
+        effectiveTrigger = trigger;
       }
 
       // Final re-verification right before persisting to disk/DB.
@@ -699,23 +735,39 @@ export function createBotAutoConsolidator(
         return emitPreempted('preempted_before_persist');
       }
 
+      // Persist extraction checkpoint BEFORE mutating episode logs, ledger, or workbench so any
+      // subsequent disk failure can be safely retried across days/restarts with identical opIds.
+      if (!reusablePending) {
+        savePendingConsolidation(
+          freshBot.projectPath,
+          sessionId,
+          previousCursor,
+          {
+            baseOpKey,
+            dateKey: effectiveDateKey,
+            timestampMs: effectiveTimestamp.getTime(),
+            trigger: effectiveTrigger,
+            plan,
+          },
+          effectiveTimestamp.getTime(),
+        );
+      }
+
       // Snapshot the working state seen at extraction start for CAS verification (P1-4).
       const baselineWorkingState: BotWorkingState = {
         activeGoals: [...bot.workingState.activeGoals],
         blockers: [...bot.workingState.blockers],
         nextWakeupNote: bot.workingState.nextWakeupNote,
       };
-      const dateKey = formatEpisodeDateKey(timestamp);
-      const baseOpKey = `consolidate:${botId}:${sessionId}:${startIndex}:${allMessages.length}:${deltaSignature}`;
 
       const episodeWritten = botWorkspaceStore.appendEpisodeEntry(
         freshBot.projectPath,
         freshBot.name,
         {
           opId: `${baseOpKey}:episode`,
-          dateKey,
-          timestamp,
-          trigger,
+          dateKey: effectiveDateKey,
+          timestamp: effectiveTimestamp,
+          trigger: effectiveTrigger,
           sessionId,
           summary: plan.episodeSummary,
           bullets: plan.episodeBullets ?? [],
@@ -728,8 +780,8 @@ export function createBotAutoConsolidator(
         tier: 'episodic',
         category: 'experience',
         content: truncateInline(plan.episodeSummary, 480),
-        importance: trigger === 'idle' ? 3 : 4,
-        tags: ['episode', trigger, dateKey],
+        importance: effectiveTrigger === 'idle' ? 3 : 4,
+        tags: ['episode', effectiveTrigger, effectiveDateKey],
         sourceSessionId: sessionId,
       });
 
@@ -764,7 +816,7 @@ export function createBotAutoConsolidator(
           category: fact.category,
           content: truncateInline(fact.content, 480),
           importance: fact.importance ?? 4,
-          tags: fact.tags ?? ['auto-consolidated', trigger],
+          tags: fact.tags ?? ['auto-consolidated', effectiveTrigger],
           sourceSessionId: sessionId,
         });
         durableFactsWritten += 1;
@@ -775,7 +827,7 @@ export function createBotAutoConsolidator(
         return emitPreempted('preempted_before_cursor_commit');
       }
 
-      saveSessionCursor(freshBot.projectPath, sessionId, allMessages, timestamp.getTime());
+      saveSessionCursor(freshBot.projectPath, sessionId, allMessages, nowFn().getTime());
 
       if (episodeWritten || stateUpdated || durableFactsWritten > 0) {
         broadcastBotsChanged(botId, `consolidated:${trigger}`);

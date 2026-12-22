@@ -2705,6 +2705,29 @@ export type BotConsolidationExtractor = (
 ) => Promise<BotConsolidationPlan | null> | BotConsolidationPlan | null;
 
 /**
+ * Checkpointed extraction payload persisted before mutating ledger/workbench state
+ * so retries across days, triggers, or restarts replay identical `opId` payloads.
+ */
+export type PersistedPendingConsolidation = {
+  baseOpKey: string;
+  dateKey: string;
+  timestampMs: number;
+  trigger: BotConsolidationTrigger;
+  plan: BotConsolidationPlan;
+};
+
+/**
+ * Per-session incremental consolidation cursor persisted in
+ * `<projectPath>/.bot/consolidation-cursors.json`.
+ */
+export type PersistedConsolidationCursor = {
+  processedCount: number;
+  lastMessageKey: string;
+  updatedAtMs: number;
+  pending?: PersistedPendingConsolidation;
+};
+
+/**
  * Debounced filesystem watcher contract tracking active Bots' workspace Markdown files
  * (`AGENTS.md`, `MEMORY.md`, `.bot/STATE.md`) and notifying connected clients on edits.
  * Shared across `bot-workspace-watcher.service.ts` and `bots-runtime.service.ts`.

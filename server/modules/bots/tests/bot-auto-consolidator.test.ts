@@ -612,11 +612,12 @@ test('P1-4 & P2-1 & P2-2: preemption during persist skips workbench/cursor, mult
   });
 });
 
-test('P1-1: workbench disk write failure aborts consolidation without advancing cursor and recovers cleanly on retry', async () => {
+test('P1-1: workbench disk write failure aborts without advancing cursor and recovers cleanly across days, trigger changes, and restarts', async () => {
   await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
     const memoryManager = createBotMemoryManager({ baseDir: botsDir });
     const runRegistry = createBotRunRegistry();
-    const fixedNow = new Date(2026, 11, 22, 18, 0, 0);
+    const day1 = new Date(2026, 11, 22, 18, 0, 0);
+    const day2 = new Date(2026, 11, 23, 9, 30, 0);
 
     const bot = botsService.createBot({
       projectPath,
@@ -628,38 +629,82 @@ test('P1-1: workbench disk write failure aborts consolidation without advancing 
     await rm(statePath, { force: true });
     mkdirSync(statePath, { recursive: true });
 
-    const consolidator = createBotAutoConsolidator({
+    let extractorCalls = 0;
+    const messages = [
+      makeMessage('w1', 'user', '推进新功能'),
+      makeMessage('w2', 'assistant', '需要跟进验证'),
+    ];
+
+    const day1Consolidator = createBotAutoConsolidator({
       idleDelayMs: 60_000,
       runRegistry,
       memoryManager,
-      fetchSessionMessages: async () => [
-        makeMessage('w1', 'user', '推进新功能'),
-        makeMessage('w2', 'assistant', '需要跟进验证'),
-      ],
-      extractor: async () => ({
-        episodeSummary: '写盘失败测试摘要',
-        statePatch: { activeGoals: ['磁盘恢复后应落盘的目标'] },
-      }),
-      now: () => fixedNow,
+      fetchSessionMessages: async () => messages,
+      extractor: async () => {
+        extractorCalls += 1;
+        return {
+          episodeSummary: `写盘失败测试摘要 #${extractorCalls}`,
+          statePatch: { activeGoals: ['磁盘恢复后应落盘的目标'] },
+          durableFacts: [
+            {
+              content: '跨天重试记忆：必须完整落盘且无 opId 冲突。',
+              category: 'decision',
+              importance: 4,
+            },
+          ],
+        };
+      },
+      now: () => day1,
+    });
+
+    const day2Consolidator = createBotAutoConsolidator({
+      idleDelayMs: 60_000,
+      runRegistry,
+      memoryManager,
+      fetchSessionMessages: async () => messages,
+      extractor: async () => {
+        extractorCalls += 1;
+        // If extractor were wrongly re-run on retry, this divergent summary would collide on opId.
+        return {
+          episodeSummary: `第二天重新生成的不同摘要 #${extractorCalls}`,
+          statePatch: { activeGoals: ['不应使用的第二版目标'] },
+        };
+      },
+      now: () => day2,
     });
 
     try {
-      const failedRun = await consolidator.triggerImmediate(bot.botId, 'sess-disk-err', 'clear');
+      const failedRun = await day1Consolidator.triggerImmediate(bot.botId, 'sess-disk-err', 'clear');
       assert.equal(failedRun.status, 'failed');
+      assert.equal(extractorCalls, 1);
 
-      // Restore `.bot/STATE.md` -> retry MUST re-process (cursor was NOT advanced) and update workbench!
+      // Restore `.bot/STATE.md`, advance to Day 2, switch trigger (`clear` -> `rotation`), and simulate restart
+      // with a brand new consolidator instance -> MUST reuse checkpointed payload without 409 opId conflict!
       await rm(statePath, { recursive: true, force: true });
-      const recoveredRun = await consolidator.triggerImmediate(bot.botId, 'sess-disk-err', 'clear');
+      const recoveredRun = await day2Consolidator.triggerImmediate(bot.botId, 'sess-disk-err', 'rotation');
       assert.equal(recoveredRun.status, 'consolidated');
       if (recoveredRun.status === 'consolidated') {
         assert.equal(recoveredRun.stateUpdated, true);
+        assert.equal(recoveredRun.durableFactsWritten, 1);
       }
+      assert.equal(extractorCalls, 1, 'retry must reuse checkpointed extraction plan instead of re-invoking extractor');
       assert.deepEqual(
         botsService.getBotById(bot.botId)?.workingState.activeGoals,
         ['磁盘恢复后应落盘的目标'],
       );
+      assert.equal(existsSync(getBotEpisodeFilePath(projectPath, formatEpisodeDateKey(day1))), true);
+      assert.equal(existsSync(getBotEpisodeFilePath(projectPath, formatEpisodeDateKey(day2))), false);
+      assert.match(readFileSync(getBotMemoryFilePath(projectPath), 'utf8'), /必须完整落盘且无 opId 冲突/);
+
+      // Once recovered, cursor has advanced and pending checkpoint is cleared.
+      const followUp = await day2Consolidator.triggerImmediate(bot.botId, 'sess-disk-err', 'clear');
+      assert.equal(followUp.status, 'skipped');
+      if (followUp.status === 'skipped') {
+        assert.equal(followUp.reason, 'no_new_messages');
+      }
     } finally {
-      consolidator.shutdown();
+      day1Consolidator.shutdown();
+      day2Consolidator.shutdown();
       memoryManager.close();
     }
   });
