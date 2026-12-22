@@ -145,6 +145,11 @@ export type RecallBotMemoryInput = {
  * FTS5 synchronization, idempotent retries, and atomic full rebuilds.
  */
 export type BotMemoryManager = {
+  /** Used by the consolidator to recover the committed prefix even if its checkpoint was lost. */
+  readCommittedBatch(botId: string, sessionId: string, baseOpKey: string): Promise<{
+    episode: BotMemoryLedgerRecord;
+    facts: BotMemoryLedgerRecord[];
+  } | null>;
   retain(input: RetainBotMemoryInput): Promise<{
     record: BotMemoryLedgerRecord;
     deduplicated: boolean;
@@ -696,6 +701,41 @@ export function createBotMemoryManager(options: {
   };
 
   return {
+    readCommittedBatch(botId, sessionId, baseOpKey) {
+      return enqueueForBot(botId, async () => {
+        await syncFromCursorUnlocked(botId);
+        // Caller-supplied opIds are also accepted by MCP. Never adopt a different
+        // session's operation or an invalidation as a consolidation retry.
+        const readSlot = async (suffix: string, tier: BotMemoryTier) => {
+          const opId = `${baseOpKey}:${suffix}`;
+          const record = await adapter.getAppliedOp(botId, opId);
+          if (record && (
+            record.botId !== botId || record.sourceSessionId !== sessionId
+            || record.op !== 'upsert' || record.tier !== tier || record.opId !== opId
+          )) {
+            throw new AppError(`Conflicting consolidation operation "${opId}".`, {
+              code: 'BOT_MEMORY_OP_CONFLICT',
+              statusCode: 409,
+            });
+          }
+          return record;
+        };
+        const episode = await readSlot('episodic-ledger', 'episodic');
+        if (!episode) {
+          return null;
+        }
+        // The consolidator writes facts serially and stops at the first failure.
+        const facts: BotMemoryLedgerRecord[] = [];
+        for (let index = 0; ; index++) {
+          const fact = await readSlot(`fact:${index}`, 'semantic');
+          if (!fact) {
+            return { episode, facts };
+          }
+          facts.push(fact);
+        }
+      });
+    },
+
     retain(input: RetainBotMemoryInput) {
       return enqueueForBot(input.botId, async () => {
         const botId = assertSafeBotId(input.botId);

@@ -741,6 +741,9 @@ export function createBotAutoConsolidator(
         durableFactsWritten: number;
       }
     > => {
+      // Re-extraction can change the summary, tags and facts for the same operation IDs.
+      // Replay the original payloads through retain so interrupted mirrors are repaired too.
+      const committed = await memoryManager.readCommittedBatch(botId, sessionId, batch.baseOpKey);
       // Final re-verification right before persisting to disk/DB.
       const freshBot = botsService.getBotById(botId);
       if (
@@ -766,7 +769,7 @@ export function createBotAutoConsolidator(
         );
       }
 
-      const episodeWritten = botWorkspaceStore.appendEpisodeEntry(
+      const episodeWritten = !committed && botWorkspaceStore.appendEpisodeEntry(
         freshBot.projectPath,
         freshBot.name,
         {
@@ -780,7 +783,7 @@ export function createBotAutoConsolidator(
         },
       );
 
-      await memoryManager.retain({
+      await memoryManager.retain(committed?.episode ?? {
         botId: freshBot.botId,
         opId: `${baseOpKey}:episodic-ledger`,
         tier: 'episodic',
@@ -816,14 +819,15 @@ export function createBotAutoConsolidator(
         .filter((fact) => fact.content.length > 0);
 
       let durableFactsWritten = 0;
-      for (let idx = 0; idx < durableFacts.length; idx++) {
+      const factCount = Math.max(durableFacts.length, committed?.facts.length ?? 0);
+      for (let idx = 0; idx < factCount; idx++) {
         if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
           return { preempted: true, reason: 'preempted_during_fact_persist' };
         }
         const fact = durableFacts[idx]!;
         // `memoryManager.retain` atomically appends to `ledger.jsonl`, mirrors `semantic` facts
         // into `MEMORY.md` with `<!-- mem:<recordId> -->`, and refreshes `.bot/index.db`.
-        await memoryManager.retain({
+        await memoryManager.retain(committed?.facts[idx] ?? {
           botId: freshBot.botId,
           opId: `${baseOpKey}:fact:${idx}`,
           tier: 'semantic',

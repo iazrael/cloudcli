@@ -1292,6 +1292,85 @@ test('a failed checkpoint write leaves zero batch writes and stays retryable', a
   });
 });
 
+test('lost checkpoint reuses committed operations across days and finishes missing facts', async () => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
+    const bot = botsService.createBot({ projectPath, name: '账本恢复 Bot' });
+    const sessionId = 'lost-checkpoint';
+    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+    const options = {
+      runRegistry: createBotRunRegistry(),
+      fetchSessionMessages: async () => [makeMessage('lost-1', 'user', '记录这次决定')],
+    };
+    const first = createBotAutoConsolidator({
+      ...options,
+      now: () => new Date(2026, 11, 22),
+      memoryManager: {
+        ...memoryManager,
+        retain: async (input) => {
+          const result = await memoryManager.retain(input);
+          if (input.tier === 'semantic') {
+            throw new Error('interrupted after first fact');
+          }
+          return result;
+        },
+      },
+      extractor: async () => ({
+        episodeSummary: '已提交摘要',
+        durableFacts: [{ content: '已提交决定', category: 'decision' }],
+      }),
+    });
+    const retry = createBotAutoConsolidator({
+      ...options,
+      now: () => new Date(2026, 11, 23),
+      memoryManager,
+      extractor: async () => ({
+        episodeSummary: '另一份摘要',
+        durableFacts: [
+          { content: '重新措辞的决定', category: 'decision' },
+          { content: '尚未提交的偏好', category: 'preference' },
+        ],
+      }),
+    });
+    try {
+      const interrupted = await first.triggerImmediate(bot.botId, sessionId, 'clear');
+      assert.equal(interrupted.status, 'failed');
+      assert.match(interrupted.reason, /interrupted after first fact/);
+      const pending = readPersistedCursorEntry(projectPath, sessionId).pending as { baseOpKey: string };
+      await assert.rejects(
+        memoryManager.readCommittedBatch(bot.botId, 'other-session', pending.baseOpKey),
+        { code: 'BOT_MEMORY_OP_CONFLICT', statusCode: 409 },
+      );
+      await rm(getConsolidationCursorsPath(projectPath));
+      memoryManager.close(bot.botId);
+      const result = await retry.triggerImmediate(bot.botId, sessionId, 'rotation');
+      assert.equal(result.status, 'consolidated');
+      const { records } = await memoryManager.listRecords(bot.botId);
+      assert.deepEqual(records.map((r) => r.content).sort(), ['已提交摘要', '已提交决定', '尚未提交的偏好'].sort());
+      assert.equal(existsSync(getBotEpisodeFilePath(projectPath, '2026-12-23')), false);
+      assert.equal(readPersistedCursorEntry(projectPath, sessionId).processedCount, 1);
+      assert.equal((await retry.triggerImmediate(bot.botId, sessionId, 'clear')).status, 'skipped');
+    } finally {
+      first.shutdown();
+      retry.shutdown();
+      memoryManager.close();
+    }
+  });
+});
+
+test('cursor positions must be non-negative safe integers', async () => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const sessionId = 'invalid-offset';
+    mkdirSync(path.join(projectPath, '.bot'), { recursive: true });
+    for (const processedCount of [1.5, -1, Number.MAX_SAFE_INTEGER + 1, 0, 1]) {
+      writeFileSync(getConsolidationCursorsPath(projectPath), JSON.stringify({
+        [sessionId]: { processedCount, lastMessageKey: 'id:1', updatedAtMs: 1 },
+      }));
+      const cursor = botWorkspaceStore.readConsolidationCursor(projectPath, sessionId);
+      assert.equal(cursor?.processedCount, [0, 1].includes(processedCount) ? processedCount : undefined);
+    }
+  });
+});
+
 test('a corrupt on-disk checkpoint (path-fragment dateKey, malformed plan) is not replayed and never writes outside .bot/episodes', async () => {
   await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
     const memoryManager = createBotMemoryManager({ baseDir: botsDir });

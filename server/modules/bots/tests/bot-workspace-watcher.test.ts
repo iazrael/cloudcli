@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -31,7 +31,8 @@ async function waitForCondition(
   assert.fail(`Condition not met within ${timeoutMs}ms`);
 }
 
-test('BotWorkspaceWatcher emits debounced change notifications on AGENTS.md and .bot/STATE.md edits and auto-attaches when .bot appears later', async () => {
+test('BotWorkspaceWatcher emits debounced change notifications on AGENTS.md and .bot/STATE.md edits and auto-attaches when .bot appears later', async (t) => {
+  const watch = t.mock.method(fs, 'watch');
   const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-watch-'));
   const events: Array<{ botId: string; reason: string }> = [];
   const watcher = createBotWorkspaceWatcher({
@@ -48,14 +49,15 @@ test('BotWorkspaceWatcher emits debounced change notifications on AGENTS.md and 
     writeFileSync(getBotAgentsFilePath(tempDir), '# Persona updated\n', 'utf8');
     await waitForCondition(() => events.some((e) => e.botId === 'bot-watch-1'));
 
-    const countBeforeBotDir = events.length;
     // Create `.bot/` after initial registration and then edit `.bot/STATE.md`.
     mkdirSync(path.join(tempDir, '.bot'), { recursive: true });
-    // Give root watcher a moment to observe `.bot` creation and auto-attach `.bot/` watcher.
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    // Observe actual registration so a delayed root event cannot race the state edit.
+    await waitForCondition(() => watch.mock.calls.some((call) =>
+      call.arguments[0] === path.join(tempDir, '.bot') && call.result !== undefined,
+    ));
     writeFileSync(getBotStateFilePath(tempDir), '# Workbench\n\n## Active Goals\n- [ ] Goal 1\n', 'utf8');
 
-    await waitForCondition(() => events.length > countBeforeBotDir);
+    await waitForCondition(() => events.some((e) => e.reason === 'workspace_file:STATE.md'));
     assert.ok(events.every((e) => e.botId === 'bot-watch-1'));
   } finally {
     watcher.close();

@@ -1063,7 +1063,13 @@ export const botWorkspaceStore = {
         return null;
       }
       const rec = entry as Record<string, unknown>;
-      if (typeof rec.processedCount !== 'number' || typeof rec.lastMessageKey !== 'string') {
+      if (
+        typeof rec.processedCount !== 'number'
+        || !Number.isSafeInteger(rec.processedCount)
+        || rec.processedCount < 0
+        || typeof rec.lastMessageKey !== 'string'
+      ) {
+        console.warn('[BotWorkspaceStore] Ignored invalid consolidation cursor position:', { cursorsPath, sessionId });
         return null;
       }
       const parsedPending = parsePersistedPendingConsolidation(rec.pending);
