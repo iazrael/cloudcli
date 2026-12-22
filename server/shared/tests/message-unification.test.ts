@@ -255,3 +255,48 @@ test('a search result keeps every file it found', () => {
   assert.equal(result.numFiles, 900);
   assert.deepEqual(result.filenames, filenames);
 });
+
+test('MCP tool results are unwrapped and nested isError flags are lifted in transcript history', () => {
+  const proposal = {
+    status: 'proposed',
+    botId: 'bot-release',
+    botName: '发布检查',
+    soulPrompt: 'L0',
+    summary: '摘要',
+  };
+  const [okRow, errRow] = prepareTranscriptMessages([
+    message({
+      kind: 'tool_use',
+      toolName: 'mcp__cloudcli-bot__bot_profile_propose',
+      toolId: 'm1',
+      toolInput: { soulPrompt: 'L0', summary: '摘要' },
+      toolResult: {
+        content: JSON.stringify({
+          content: [{ type: 'text', text: JSON.stringify(proposal) }],
+          structuredContent: proposal,
+        }),
+        isError: false,
+      },
+    }),
+    message({
+      kind: 'tool_use',
+      toolName: 'mcp__cloudcli-bot__bot_profile_propose',
+      toolId: 'm2',
+      toolInput: { soulPrompt: 'L0', summary: '摘要' },
+      toolResult: {
+        content: JSON.stringify({
+          isError: true,
+          content: [{ type: 'text', text: JSON.stringify({ error: 'too large', code: 'BOT_WORKING_STATE_TOO_LARGE' }) }],
+        }),
+        isError: false,
+      },
+    }),
+  ]);
+
+  assert.equal(okRow.toolResult?.isError, false);
+  assert.equal(okRow.toolResult?.content, JSON.stringify(proposal));
+  assert.deepEqual(okRow.toolResult?.toolUseResult, proposal);
+
+  assert.equal(errRow.toolResult?.isError, true);
+  assert.deepEqual(errRow.toolResult?.toolUseResult, { error: 'too large', code: 'BOT_WORKING_STATE_TOO_LARGE' });
+});

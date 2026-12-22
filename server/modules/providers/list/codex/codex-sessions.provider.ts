@@ -1125,7 +1125,11 @@ async function readCodexSubagentTranscript(filePath: string): Promise<CodexSubag
       if (row.type === 'tool_result') {
         const target = pendingResults.get(String(row.toolCallId ?? ''));
         if (target) {
-          target.toolResult = { content: String(row.output ?? ''), isError: Boolean(row.isError) };
+          target.toolResult = {
+            content: String(row.output ?? ''),
+            isError: Boolean(row.isError),
+            ...(row.toolUseResult !== undefined ? { toolUseResult: row.toolUseResult } : {}),
+          };
         }
       }
     }

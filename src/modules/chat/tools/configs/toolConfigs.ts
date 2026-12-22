@@ -183,13 +183,14 @@ function containsJsonNumber(value: unknown): boolean {
   return value !== null && typeof value === 'object' && Object.values(value).some(containsJsonNumber);
 }
 
-// The Codex SDK wraps text blocks in an object. Keep the raw output whenever
-// unwrapping would hide non-text blocks, annotations, or separate structured data.
+// Defense-in-depth fallback for legacy/cached MCP text block wrappers; live and
+// history paths are normalized on the server by `server/shared/mcp-tool-result.ts`.
 function readWrappedMcpText(value: unknown): string | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return undefined;
   }
-  const { content, structured_content, ...otherFields } = value as Record<string, unknown>;
+  const { content, structured_content, structuredContent, ...otherFields } = value as Record<string, unknown>;
+  const structured = structuredContent ?? structured_content;
   if (Object.values(otherFields).some((field) => field != null) || !Array.isArray(content) || content.length === 0) {
     return undefined;
   }
@@ -199,14 +200,17 @@ function readWrappedMcpText(value: unknown): string | undefined {
   }
 
   const text = content.map((block: any) => block.text).join('\n');
-  if (structured_content != null) {
+  if (structured != null) {
+    if (text.trim() === JSON.stringify(structured)) {
+      return text || undefined;
+    }
     try {
       const parsedText: unknown = JSON.parse(text);
       // JSON.parse can round distinct integers and decimals to the same Number.
-      if (containsJsonNumber(parsedText) || containsJsonNumber(structured_content)) {
+      if (containsJsonNumber(parsedText) || containsJsonNumber(structured)) {
         return undefined;
       }
-      if (JSON.stringify(parsedText, sortJsonKeys) !== JSON.stringify(structured_content, sortJsonKeys)) {
+      if (JSON.stringify(parsedText, sortJsonKeys) !== JSON.stringify(structured, sortJsonKeys)) {
         return undefined;
       }
     } catch {

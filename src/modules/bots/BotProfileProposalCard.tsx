@@ -68,101 +68,6 @@ function parseRecord(value: unknown): Record<string, unknown> | null {
   return null;
 }
 
-type UnwrappedMcpResult = {
-  record: Record<string, unknown> | null;
-  isError: boolean;
-  rawErrorText: string | null;
-};
-
-function readFirstTextBlock(blocks: unknown): string | null {
-  if (!Array.isArray(blocks) || blocks.length === 0) {
-    return null;
-  }
-  const first = blocks[0];
-  if (first && typeof first === 'object') {
-    const text = (first as { text?: unknown }).text;
-    if (typeof text === 'string') {
-      return text;
-    }
-  }
-  return null;
-}
-
-/**
- * Unwraps nested MCP tool result envelopes (including Codex `mcpToolCall`, which
- * JSON-stringifies the full `{ content, structuredContent }` MCP payload inside
- * `toolResult.content`) up to `maxDepth` layers while latching `isError` from any layer.
- */
-function unwrapMcpResult(toolResult: unknown, maxDepth = 4): UnwrappedMcpResult {
-  let current: unknown = toolResult;
-  let isError = false;
-  let rawErrorText: string | null = null;
-
-  for (let depth = 0; depth < maxDepth; depth++) {
-    const obj = parseRecord(current);
-    if (!obj) {
-      if (isError && typeof current === 'string' && current.trim()) {
-        rawErrorText = current.trim();
-      }
-      return { record: null, isError, rawErrorText };
-    }
-
-    if (obj.isError === true) {
-      isError = true;
-    }
-
-    if (
-      typeof obj.status === 'string'
-      || typeof obj.soulPrompt === 'string'
-      || typeof obj.botId === 'string'
-      || typeof obj.error === 'string'
-    ) {
-      return { record: obj, isError, rawErrorText };
-    }
-
-    const structured = parseRecord(obj.structuredContent ?? obj.structured_content);
-    if (structured && Object.keys(structured).length > 0) {
-      current = structured;
-      continue;
-    }
-
-    const content = obj.content;
-    if (typeof content === 'string') {
-      const parsedObj = parseRecord(content);
-      if (parsedObj) {
-        current = parsedObj;
-        continue;
-      }
-      try {
-        const firstText = readFirstTextBlock(JSON.parse(content));
-        if (firstText !== null) {
-          current = firstText;
-          continue;
-        }
-      } catch {
-        // Plain-text MCP/engine error payload.
-      }
-      if (isError && content.trim()) {
-        rawErrorText = content.trim();
-      }
-      return { record: null, isError, rawErrorText };
-    }
-
-    if (Array.isArray(content)) {
-      const firstText = readFirstTextBlock(content);
-      if (firstText !== null) {
-        current = firstText;
-        continue;
-      }
-      return { record: null, isError, rawErrorText };
-    }
-
-    return { record: obj, isError, rawErrorText };
-  }
-
-  return { record: parseRecord(current), isError, rawErrorText };
-}
-
 function readStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) {
     return [];
@@ -178,18 +83,31 @@ function resolveProposalPayload(
   toolResult: unknown,
   fallbackBotId?: string | null,
 ): ProposalPayload | null {
-  const unwrapped = unwrapMcpResult(toolResult);
-  const resultObj = unwrapped.record;
+  // Backend normalization (`mcp-tool-result.ts`, `codex-thread-items.ts`,
+  // `message-unification.ts`, `chat-session-writer.service.ts`) delivers one
+  // canonical `{ content, isError, toolUseResult }` shape across all engines.
+  const resultEnvelope = parseRecord(toolResult);
+  const resultObj = parseRecord(resultEnvelope?.toolUseResult)
+    ?? parseRecord(resultEnvelope?.content)
+    ?? (resultEnvelope && (
+      typeof resultEnvelope.status === 'string'
+      || typeof resultEnvelope.soulPrompt === 'string'
+      || typeof resultEnvelope.botId === 'string'
+      || typeof resultEnvelope.error === 'string'
+    ) ? resultEnvelope : null);
   const inputObj = parseRecord(toolInput);
 
   const hasResultError = Boolean(
-    unwrapped.isError
+    resultEnvelope?.isError === true
     || (typeof resultObj?.error === 'string' && resultObj.error.trim().length > 0),
   );
+  const rawContentError = typeof resultEnvelope?.content === 'string' && resultEnvelope.content.trim()
+    ? resultEnvelope.content.trim()
+    : null;
   const rejectedError = hasResultError
     ? (
         (typeof resultObj?.error === 'string' && resultObj.error.trim())
-        || unwrapped.rawErrorText
+        || rawContentError
         || '__REJECTED__'
       )
     : null;

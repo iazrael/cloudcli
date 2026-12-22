@@ -29,6 +29,7 @@
 
 import { liftMemoryCitations } from '@/modules/providers/shared/memory-citations.js';
 import { toImageAttachments } from '@/shared/image-attachments.js';
+import { normalizeMcpToolResult } from '@/shared/mcp-tool-result.js';
 import type { AnsweredQuestion, AnyRecord, AsyncQuestion } from '@/shared/types.js';
 import {
   compactProviderPayload,
@@ -92,6 +93,7 @@ export type CodexThreadItem =
     toolArguments: unknown;
     output: string;
     isError: boolean;
+    toolUseResult?: unknown;
     status: CodexItemStatus;
   }
   | { kind: 'web_search'; id: string; query: string }
@@ -619,16 +621,19 @@ export function readCodexRolloutItem(raw: unknown): CodexThreadItem | null {
     case 'McpToolCall': {
       const error = readObjectRecord(item.error);
       const status = readItemStatus(item.status);
+      const baseIsError = Boolean(error) || status === 'failed';
+      const normalizedResult = error
+        ? { content: String(error.message ?? ''), isError: true }
+        : normalizeMcpToolResult(item.result, { isError: baseIsError });
       return {
         kind: 'mcp_tool_call',
         id,
         server: readNonEmptyString(item.server) ?? '',
         tool: readNonEmptyString(item.tool) ?? 'tool',
         toolArguments: item.arguments,
-        // A tool that returned nothing has no output, not the two characters
-        // `JSON.stringify('')` would put on the card.
-        output: error ? String(error.message ?? '') : item.result == null ? '' : JSON.stringify(item.result),
-        isError: Boolean(error) || status === 'failed',
+        output: normalizedResult.content,
+        isError: normalizedResult.isError,
+        ...(normalizedResult.toolUseResult !== undefined ? { toolUseResult: normalizedResult.toolUseResult } : {}),
         status,
       };
     }
@@ -756,16 +761,19 @@ export function readCodexAppServerItem(raw: unknown): CodexThreadItem | null {
     case 'mcpToolCall': {
       const error = readObjectRecord(item.error);
       const status = readItemStatus(item.status);
+      const baseIsError = Boolean(error) || status === 'failed';
+      const normalizedResult = error
+        ? { content: String(error.message ?? ''), isError: true }
+        : normalizeMcpToolResult(item.result, { isError: baseIsError });
       return {
         kind: 'mcp_tool_call',
         id,
         server: readNonEmptyString(item.server) ?? '',
         tool: readNonEmptyString(item.tool) ?? 'tool',
         toolArguments: item.arguments,
-        // A tool that returned nothing has no output, not the two characters
-        // `JSON.stringify('')` would put on the card.
-        output: error ? String(error.message ?? '') : item.result == null ? '' : JSON.stringify(item.result),
-        isError: Boolean(error) || status === 'failed',
+        output: normalizedResult.content,
+        isError: normalizedResult.isError,
+        ...(normalizedResult.toolUseResult !== undefined ? { toolUseResult: normalizedResult.toolUseResult } : {}),
         status,
       };
     }
@@ -1037,6 +1045,7 @@ export function codexThreadItemToRows(item: CodexThreadItem, timestamp: string):
         toolCallId: item.id,
         output: item.output,
         isError: item.isError,
+        ...(item.toolUseResult !== undefined ? { toolUseResult: item.toolUseResult } : {}),
       });
       return rows;
     }

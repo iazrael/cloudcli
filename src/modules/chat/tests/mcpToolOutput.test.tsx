@@ -90,5 +90,15 @@ describe('extractToolResultText with wrapped MCP results', () => {
   it('does not unwrap for tools outside the mcp__ namespace', () => {
     expect(extractToolResultText({ content: WRAPPED_TEXT }, 'CustomTool')).toBe(WRAPPED_TEXT);
   });
+
+  it('also unwraps camelCase structuredContent when identical to text', () => {
+    const payload = { status: 'proposed', botId: 'bot-1', count: 3 };
+    const text = JSON.stringify(payload);
+    const content = JSON.stringify({
+      content: [{ type: 'text', text }],
+      structuredContent: payload,
+    });
+    expect(extractToolResultText({ content }, 'mcp__cloudcli-bot__bot_profile_propose')).toBe(text);
+  });
 });
 

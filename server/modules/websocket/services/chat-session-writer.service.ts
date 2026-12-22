@@ -11,6 +11,8 @@ import {
   rememberSessionReplyPreview,
 } from '@/modules/notifications/index.js';
 import { stripBotContextEnvelope } from '@/shared/bot-context-envelope.js';
+import { isMcpToolName, normalizeMcpToolResult } from '@/shared/mcp-tool-result.js';
+import { truncateNestedOutput } from '@/shared/message-unification.js';
 import { enforceNormalizedMessageContract } from '@/shared/normalized-message-contract.js';
 import {
   createCompleteMessage,
@@ -143,6 +145,11 @@ export class ChatSessionWriter {
    * anyway, but the runtime-visible value must stay provider-native.
    */
   private providerSessionId: string | null;
+  /**
+   * Maps live `tool_use` call ids to their tool names so subsequent standalone
+   * `tool_result` frames from MCP tools can be unwrapped uniformly before broadcast.
+   */
+  private readonly toolNamesByCallId = new Map<string, string>();
 
   constructor(options: ChatSessionWriterOptions) {
     this.options = options;
@@ -199,6 +206,56 @@ export class ChatSessionWriter {
       if (stripped) {
         message.content = stripped.strippedText;
         message.botContextBadge = stripped.badge;
+      }
+    }
+
+    // Track MCP tool calls and unwrap live MCP tool results uniformly so realtime
+    // frames match REST history (`prepareTranscriptMessages`) across all engines.
+    if (message.kind === 'tool_use' && message.toolId && message.toolName) {
+      if (this.toolNamesByCallId.size >= 512) {
+        const oldestKey = this.toolNamesByCallId.keys().next().value;
+        if (oldestKey !== undefined) {
+          this.toolNamesByCallId.delete(oldestKey);
+        }
+      }
+      this.toolNamesByCallId.set(message.toolId, message.toolName);
+      if (isMcpToolName(message.toolName) && message.toolResult) {
+        const normalized = normalizeMcpToolResult(message.toolResult.content, {
+          isError: message.toolResult.isError,
+          existingToolUseResult: message.toolResult.toolUseResult,
+        });
+        message.toolResult = {
+          ...message.toolResult,
+          content: normalized.content,
+          isError: normalized.isError,
+          ...(normalized.toolUseResult !== undefined
+            ? { toolUseResult: truncateNestedOutput(normalized.toolUseResult) }
+            : {}),
+        };
+      }
+    } else if (message.kind === 'tool_result') {
+      const resolvedToolName = message.toolName ?? (message.toolId ? this.toolNamesByCallId.get(message.toolId) : undefined);
+      if (isMcpToolName(resolvedToolName)) {
+        const normalized = normalizeMcpToolResult(message.content ?? message.toolResult?.content, {
+          isError: Boolean(message.isError || message.toolResult?.isError),
+          existingToolUseResult: message.toolUseResult ?? message.toolResult?.toolUseResult,
+        });
+        const safeStructured = normalized.toolUseResult !== undefined
+          ? truncateNestedOutput(normalized.toolUseResult)
+          : undefined;
+        message.content = normalized.content;
+        message.isError = normalized.isError;
+        if (safeStructured !== undefined) {
+          message.toolUseResult = safeStructured;
+        }
+        if (message.toolResult) {
+          message.toolResult = {
+            ...message.toolResult,
+            content: normalized.content,
+            isError: normalized.isError,
+            ...(safeStructured !== undefined ? { toolUseResult: safeStructured } : {}),
+          };
+        }
       }
     }
 

@@ -1001,7 +1001,7 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
     await waitFor(() => expect(onStartNewSession).toHaveBeenCalledWith('bot-release'));
   });
 
-  test('BotProfileProposalCard unwraps Codex double-wrapped MCP proposals and enables Apply + Start new chat', async () => {
+  test('BotProfileProposalCard reads canonical backend-normalized toolUseResult and enables Apply + Start new chat', async () => {
     const updateSpy = vi.spyOn(api.bots, 'update').mockResolvedValue(
       jsonResponse({ success: true, data: { bot: { ...SAMPLE_BOT, soulPrompt: 'Codex L0' } } }),
     );
@@ -1011,7 +1011,7 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
       botId: 'bot-release',
       botName: '发布检查',
       soulPrompt: 'Codex L0',
-      summary: '• Codex 双层包装提案',
+      summary: '• Codex 归一化提案',
       suggestedGoals: ['核对 Codex 发布流程'],
       suggestedWakeupNote: '',
     };
@@ -1020,16 +1020,13 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
       <BotProfileProposalCard
         toolInput={{
           soulPrompt: 'Codex L0',
-          summary: '• Codex 双层包装提案',
+          summary: '• Codex 归一化提案',
           suggestedGoals: ['核对 Codex 发布流程'],
         }}
         toolResult={{
           isError: false,
-          // Matches `codex-thread-items.ts` serializing `{ content, structuredContent }` into `output`.
-          content: JSON.stringify({
-            content: [{ type: 'text', text: JSON.stringify(innerPayload) }],
-            structuredContent: innerPayload,
-          }),
+          content: JSON.stringify(innerPayload),
+          toolUseResult: innerPayload,
         }}
         onStartNewSession={onStartNewSession}
       />,
@@ -1049,27 +1046,25 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
     await waitFor(() => expect(onStartNewSession).toHaveBeenCalledWith('bot-release'));
   });
 
-  test('BotProfileProposalCard detects nested isError inside Codex double-wrapped MCP error results', () => {
+  test('BotProfileProposalCard blocks applying when backend-normalized toolResult carries isError and structured error', () => {
     const updateSpy = vi.spyOn(api.bots, 'update');
 
     render(
       <BotProfileProposalCard
         toolInput={{
           soulPrompt: '超长目标人设',
-          summary: '• Codex 嵌套错误测试',
+          summary: '• Codex 归一化错误测试',
         }}
         toolResult={{
-          isError: false,
+          isError: true,
           content: JSON.stringify({
-            isError: true,
-            content: [{
-              type: 'text',
-              text: JSON.stringify({
-                error: 'Bot working_state_json exceeds 2048 bytes (2220 bytes).',
-                code: 'BOT_WORKING_STATE_TOO_LARGE',
-              }),
-            }],
+            error: 'Bot working_state_json exceeds 2048 bytes (2220 bytes).',
+            code: 'BOT_WORKING_STATE_TOO_LARGE',
           }),
+          toolUseResult: {
+            error: 'Bot working_state_json exceeds 2048 bytes (2220 bytes).',
+            code: 'BOT_WORKING_STATE_TOO_LARGE',
+          },
         }}
         fallbackBotId="bot-release"
       />,
