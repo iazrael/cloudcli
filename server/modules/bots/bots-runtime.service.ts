@@ -28,6 +28,7 @@ import {
 import type {
     ScheduledJobBotAuthorizationResult,
     ScheduledJobBotHook,
+    ScheduledJobRotationEvent,
 } from '@/modules/scheduled-jobs/index.js';
 import { broadcastSessionUpserted } from '@/modules/websocket/index.js';
 import type {
@@ -44,6 +45,11 @@ import { AppError, readOptionalString } from '@/shared/utils.js';
 
 import type { BotAuthService } from './bot-auth.service.js';
 import { botAuthService } from './bot-auth.service.js';
+import type {
+    BotAutoConsolidator,
+    BotAutoConsolidatorOptions,
+} from './bot-auto-consolidator.service.js';
+import { createBotAutoConsolidator } from './bot-auto-consolidator.service.js';
 import {
     buildDetachedWakeupPrompt,
     buildInteractiveBotContextBody,
@@ -182,6 +188,8 @@ export type BotsRuntimeDependencies = {
     authService?: BotAuthService;
     runRegistry?: BotRunRegistry;
     memoryManager?: BotMemoryManager;
+    autoConsolidator?: BotAutoConsolidator;
+    consolidatorOptions?: Omit<BotAutoConsolidatorOptions, 'runRegistry' | 'memoryManager' | 'isSessionBusy'>;
     apiUrl?: string;
     /** Injectable session creator for fail-closed AC-4 regression tests. */
     createAppSession?: (
@@ -205,8 +213,10 @@ export type BotsRuntime = {
     authService: BotAuthService;
     runRegistry: BotRunRegistry;
     memoryManager: BotMemoryManager;
+    autoConsolidator: BotAutoConsolidator;
     prepareSessionTurn: BotSessionTurnHook;
     scheduledJobBotHook: ScheduledJobBotHook;
+    onScheduledJobRotated(event: ScheduledJobRotationEvent): Promise<void>;
     onBotDeactivated(
         botId: string,
         reason: 'archived' | 'project_archived' | 'project_force_deleted',
@@ -227,6 +237,12 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
     const authService = dependencies.authService ?? botAuthService;
     const runRegistry = dependencies.runRegistry ?? botRunRegistry;
     const memoryManager = dependencies.memoryManager ?? botMemoryManager;
+    const autoConsolidator = dependencies.autoConsolidator ?? createBotAutoConsolidator({
+        ...dependencies.consolidatorOptions,
+        runRegistry,
+        memoryManager,
+        isSessionBusy: dependencies.isSessionBusy,
+    });
     const isWorkerSession = dependencies.isWorkerSession
         ?? ((sessionId: string) => executionsDb.getTaskByWorkerSessionId(sessionId) !== null);
     const createAppSession = dependencies.createAppSession
@@ -267,6 +283,10 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         }
 
         const { bot } = verification;
+        // Synchronously yield any in-flight background consolidation or pending idle timer
+        // so foreground turns and scheduled wakeups acquire the Bot lock in <1ms.
+        autoConsolidator.preempt(bot.botId);
+
         let ownedLease: BotRunLease | null = null;
         if (input.existingBotRunToken) {
             const activeRun = runRegistry.getActiveRun(bot.botId);
@@ -385,6 +405,9 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 permissionMode: effectivePermissionMode,
                 release() {
                     ownedLease?.release();
+                    if (input.source === 'interactive') {
+                        autoConsolidator.scheduleIdleConsolidation(bot.botId, input.sessionId);
+                    }
                 },
             };
         } catch (error) {
@@ -403,6 +426,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         },
 
         tryAcquireBotRun(botId: string, sessionId: string) {
+            autoConsolidator.preempt(botId);
             return runRegistry.tryAcquire(botId, {
                 sessionId,
                 source: 'scheduled',
@@ -505,6 +529,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         botId: string,
         _reason: 'archived' | 'project_archived' | 'project_force_deleted',
     ): Promise<void> => {
+        autoConsolidator.preempt(botId);
         authService.revokeBotTokens(botId);
 
         const sessionsToAbort = new Map<string, LLMProvider>();
@@ -542,7 +567,23 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         authService.revokeSessionToken(sessionId);
         if (reason === 'cleared') {
             sessionsDb.setSessionBotL0Snapshot(sessionId, null);
+            const sessionRow = sessionsDb.getSessionById(sessionId);
+            if (sessionRow?.bot_id) {
+                void autoConsolidator.triggerImmediate(sessionRow.bot_id, sessionId, 'clear');
+            }
+            return;
         }
+        autoConsolidator.cancelSession(sessionId);
+    };
+
+    const onScheduledJobRotated = async (event: ScheduledJobRotationEvent): Promise<void> => {
+        const botId = event.job.bot_id;
+        if (!botId || !event.previousSessionId) {
+            return;
+        }
+        await autoConsolidator.triggerImmediate(botId, event.previousSessionId, 'rotation', {
+            allowWhileBotLocked: true,
+        });
     };
 
     const isSessionBotBusy = (sessionId: string): boolean => {
@@ -568,6 +609,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
     };
 
     const shutdown = (): void => {
+        autoConsolidator.shutdown();
         authService.clearAll();
         runRegistry.clearAll();
         memoryManager.close();
@@ -578,8 +620,10 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         authService,
         runRegistry,
         memoryManager,
+        autoConsolidator,
         prepareSessionTurn,
         scheduledJobBotHook,
+        onScheduledJobRotated,
         onBotDeactivated,
         onSessionInvalidated,
         isSessionBotBusy,

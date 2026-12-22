@@ -14,13 +14,33 @@ export type {
     UpdateBotInput,
 } from './bots.service.js';
 
-// botWorkspaceStore & path helpers: file-backed AGENTS.md / MEMORY.md / .bot/STATE.md sync for exclusive Bot workspaces.
+// botWorkspaceStore & path helpers: file-backed AGENTS.md / MEMORY.md / .bot/STATE.md / .bot/episodes sync for exclusive Bot workspaces.
 export {
     botWorkspaceStore,
+    formatEpisodeDateKey,
     getBotAgentsFilePath,
+    getBotEpisodeFilePath,
+    getBotEpisodesDirPath,
     getBotMemoryFilePath,
     getBotStateFilePath,
 } from './bot-workspace.store.js';
+
+// createBotAutoConsolidator: event-driven background consolidator (idle debounce / /clear / scheduled rotation) with foreground preemption.
+export {
+    createBotAutoConsolidator,
+    DEFAULT_BOT_IDLE_CONSOLIDATION_MS,
+    defaultExtractConsolidationPlan,
+} from './bot-auto-consolidator.service.js';
+export type {
+    BotAutoConsolidator,
+    BotAutoConsolidatorOptions,
+    BotConsolidationContext,
+    BotConsolidationExtractor,
+    BotConsolidationFact,
+    BotConsolidationPlan,
+    BotConsolidationResult,
+    BotConsolidationTrigger,
+} from './bot-auto-consolidator.service.js';
 
 // botMemoryManager & createBotMemoryManager: used by `/mcp/bots`, future `/api/bots` routes, project force-delete cleanup, and tests.
 export { botMemoryManager, createBotMemoryManager } from './bot-memory-manager.service.js';

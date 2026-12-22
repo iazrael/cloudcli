@@ -40,6 +40,33 @@ export function getBotStateFilePath(projectPath: string): string {
   return path.join(projectPath, BOT_DIR_NAME, STATE_FILENAME);
 }
 
+/**
+ * Resolves the directory path for a Bot's daily mid-term episode logs (`.bot/episodes`).
+ * Consumed by `bot-workspace.store.ts`, `bot-auto-consolidator.service.ts`, and tests.
+ */
+export function getBotEpisodesDirPath(projectPath: string): string {
+  return path.join(projectPath, BOT_DIR_NAME, EPISODES_DIR_NAME);
+}
+
+/**
+ * Formats a Date into the local calendar `YYYY-MM-DD` key used for daily episode files.
+ * Consumed by `bot-workspace.store.ts` and `bot-auto-consolidator.service.ts`.
+ */
+export function formatEpisodeDateKey(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Resolves the daily episode Markdown path `<projectPath>/.bot/episodes/YYYY-MM-DD.md`.
+ * Consumed by `bot-workspace.store.ts` and tests.
+ */
+export function getBotEpisodeFilePath(projectPath: string, dateKey: string): string {
+  return path.join(getBotEpisodesDirPath(projectPath), `${dateKey}.md`);
+}
+
 function isExistingDirectory(targetPath: string): boolean {
   try {
     return fs.statSync(targetPath).isDirectory();
@@ -400,5 +427,261 @@ export const botWorkspaceStore = {
     const statePath = getBotStateFilePath(projectPath);
     atomicWriteUtf8(statePath, formatWorkingStateMarkdown(botName, state));
     return true;
+  },
+
+  /**
+   * Idempotently appends one structured mid-term episode entry into
+   * `<projectPath>/.bot/episodes/YYYY-MM-DD.md` keyed by `entry.opId`.
+   */
+  appendEpisodeEntry(
+    projectPath: string,
+    botName: string,
+    entry: {
+      opId: string;
+      dateKey?: string;
+      timestamp?: Date;
+      trigger: 'idle' | 'clear' | 'rotation';
+      sessionId: string;
+      summary: string;
+      bullets?: string[];
+    },
+  ): boolean {
+    if (!isExistingDirectory(projectPath)) {
+      return false;
+    }
+    const summary = entry.summary.trim();
+    if (!summary) {
+      return false;
+    }
+
+    ensureGitExcludeForBotDir(projectPath);
+    const timestamp = entry.timestamp ?? new Date();
+    const dateKey = entry.dateKey ?? formatEpisodeDateKey(timestamp);
+    const episodePath = getBotEpisodeFilePath(projectPath, dateKey);
+    const opMarker = `<!-- op:${entry.opId} -->`;
+
+    const existing = fs.existsSync(episodePath) ? fs.readFileSync(episodePath, 'utf8') : '';
+    if (existing.includes(opMarker)) {
+      return false;
+    }
+
+    const hh = String(timestamp.getHours()).padStart(2, '0');
+    const mm = String(timestamp.getMinutes()).padStart(2, '0');
+    const triggerLabel = entry.trigger === 'clear'
+      ? '上下文清空前整理'
+      : entry.trigger === 'rotation'
+        ? '定时会话轮转整理'
+        : '对话空闲自动整理';
+    const bullets = (entry.bullets ?? [])
+      .map((item) => item.replace(/\r?\n+/g, ' ').trim())
+      .filter(Boolean);
+
+    const blockLines = [
+      `## ${hh}:${mm} · ${triggerLabel} (${entry.sessionId})`,
+      opMarker,
+      '',
+      summary.replace(/\r?\n+/g, ' ').trim(),
+      ...(bullets.length > 0 ? ['', ...bullets.map((line) => `- ${line}`)] : []),
+      '',
+    ];
+
+    const header = existing
+      ? existing.trimEnd()
+      : [
+        `# 中期记录 — ${botName} (${dateKey})`,
+        '',
+        '> 由 CloudCLI 自动整理的近期对话进展与阶段性结论。',
+      ].join('\n');
+
+    atomicWriteUtf8(episodePath, `${header}\n\n${blockLines.join('\n')}`);
+    return true;
+  },
+
+  /**
+   * Reads recent mid-term episode summaries from `<projectPath>/.bot/episodes/YYYY-MM-DD.md`
+   * within the last `days` calendar days (default 3), newest first.
+   */
+  readRecentEpisodes(
+    projectPath: string,
+    options: { days?: number; maxEntries?: number; maxChars?: number; now?: Date } = {},
+  ): Array<{ dateKey: string; heading: string; summary: string }> {
+    if (!isExistingDirectory(projectPath)) {
+      return [];
+    }
+    const episodesDir = getBotEpisodesDirPath(projectPath);
+    if (!fs.existsSync(episodesDir)) {
+      return [];
+    }
+
+    const days = Math.max(1, options.days ?? 3);
+    const maxEntries = Math.max(1, options.maxEntries ?? 6);
+    const maxChars = Math.max(80, options.maxChars ?? 900);
+    const now = options.now ?? new Date();
+    const cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    cutoff.setDate(cutoff.getDate() - (days - 1));
+    const cutoffKey = formatEpisodeDateKey(cutoff);
+
+    let filenames: string[];
+    try {
+      filenames = fs.readdirSync(episodesDir)
+        .filter((name) => /^\d{4}-\d{2}-\d{2}\.md$/.test(name))
+        .filter((name) => name.slice(0, 10) >= cutoffKey)
+        .sort()
+        .reverse();
+    } catch {
+      return [];
+    }
+
+    const results: Array<{ dateKey: string; heading: string; summary: string }> = [];
+    let usedChars = 0;
+
+    for (const filename of filenames) {
+      const dateKey = filename.slice(0, 10);
+      let raw = '';
+      try {
+        raw = fs.readFileSync(path.join(episodesDir, filename), 'utf8');
+      } catch {
+        continue;
+      }
+
+      const sections = raw.split(/^##\s+/m).slice(1).reverse();
+      for (const section of sections) {
+        const lines = section.split(/\r?\n/);
+        const heading = (lines[0] ?? '').trim();
+        const bodyLines = lines
+          .slice(1)
+          .map((line) => line.trim())
+          .filter((line) => line && !/^<!--[\s\S]*-->$/.test(line));
+        if (!heading || bodyLines.length === 0) {
+          continue;
+        }
+        const summary = bodyLines[0].replace(/^[-*]\s+/, '').trim();
+        if (!summary) {
+          continue;
+        }
+        if (usedChars + summary.length > maxChars && results.length > 0) {
+          return results;
+        }
+        results.push({ dateKey, heading, summary });
+        usedChars += summary.length + dateKey.length + 12;
+        if (results.length >= maxEntries || usedChars >= maxChars) {
+          return results;
+        }
+      }
+    }
+
+    return results;
+  },
+
+  /**
+   * Appends newly extracted durable facts into `<projectPath>/MEMORY.md` with case-insensitive
+   * deduplication, never modifying `AGENTS.md`.
+   */
+  appendMemoryFacts(
+    projectPath: string,
+    botName: string,
+    facts: Array<{ content: string; category?: string }>,
+  ): number {
+    if (!isExistingDirectory(projectPath) || facts.length === 0) {
+      return 0;
+    }
+
+    const memoryPath = getBotMemoryFilePath(projectPath);
+    let content = fs.existsSync(memoryPath)
+      ? fs.readFileSync(memoryPath, 'utf8')
+      : buildInitialMemoryContent(botName);
+
+    const existingNormalized = new Set(
+      content
+        .split(/\r?\n/)
+        .map((line) => line.replace(/^[-*]\s+/, '').trim().toLowerCase())
+        .filter(Boolean),
+    );
+
+    const freshPrefLines: string[] = [];
+    const freshDecisionLines: string[] = [];
+
+    for (const fact of facts) {
+      const cleaned = fact.content.replace(/\r?\n+/g, ' ').trim();
+      if (!cleaned) {
+        continue;
+      }
+      const key = cleaned.toLowerCase();
+      if (existingNormalized.has(key)) {
+        continue;
+      }
+      existingNormalized.add(key);
+      if (fact.category === 'preference') {
+        freshPrefLines.push(`- ${cleaned}`);
+      } else {
+        freshDecisionLines.push(`- ${cleaned}`);
+      }
+    }
+
+    const insertedCount = freshPrefLines.length + freshDecisionLines.length;
+    if (insertedCount === 0) {
+      return 0;
+    }
+
+    const insertUnderHeading = (doc: string, headingRegex: RegExp, lines: string[]): string => {
+      if (lines.length === 0) {
+        return doc;
+      }
+      const match = headingRegex.exec(doc);
+      if (!match) {
+        const suffix = doc.endsWith('\n') ? '' : '\n';
+        return `${doc}${suffix}\n${lines.join('\n')}\n`;
+      }
+      const afterHeadingIdx = match.index + match[0].length;
+      const nextHeadingRel = doc.slice(afterHeadingIdx).search(/\n##\s+/);
+      const insertAt = nextHeadingRel === -1 ? doc.length : afterHeadingIdx + nextHeadingRel;
+      const before = doc.slice(0, insertAt).trimEnd();
+      const after = doc.slice(insertAt);
+      return `${before}\n${lines.join('\n')}${after.startsWith('\n') ? after : `\n${after}`}`;
+    };
+
+    content = insertUnderHeading(content, /^##\s+(?:Preferences & Principles|用户偏好与习惯).*$/m, freshPrefLines);
+    content = insertUnderHeading(content, /^##\s+(?:Decisions & Knowledge|关键决策与原则).*$/m, freshDecisionLines);
+
+    atomicWriteUtf8(memoryPath, content.endsWith('\n') ? content : `${content}\n`);
+    return insertedCount;
+  },
+
+  /**
+   * Reads a compact summary of durable facts from `<projectPath>/MEMORY.md`.
+   */
+  readMemorySummary(projectPath: string, maxChars = 600): string {
+    if (!isExistingDirectory(projectPath)) {
+      return '';
+    }
+    const memoryPath = getBotMemoryFilePath(projectPath);
+    if (!fs.existsSync(memoryPath)) {
+      return '';
+    }
+    try {
+      const raw = fs.readFileSync(memoryPath, 'utf8');
+      const items = raw
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => /^[-*]\s+/.test(line))
+        .map((line) => line.replace(/^[-*]\s+/, '').trim())
+        .filter(Boolean);
+      if (items.length === 0) {
+        return '';
+      }
+      const lines: string[] = [];
+      let total = 0;
+      for (const item of items) {
+        const bullet = `- ${item}`;
+        if (total + bullet.length > maxChars && lines.length > 0) {
+          break;
+        }
+        lines.push(bullet);
+        total += bullet.length + 1;
+      }
+      return lines.join('\n');
+    } catch {
+      return '';
+    }
   },
 };

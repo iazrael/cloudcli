@@ -84,6 +84,7 @@ import {
     scheduledJobsRoutes,
     scheduledJobsSettingsService,
     setScheduledJobBotHook,
+    setScheduledJobRotationHook,
 } from './modules/scheduled-jobs/index.js';
 import { assetsRoutes } from './modules/assets/index.js';
 import { mediaRoutes } from './modules/media/index.js';
@@ -306,6 +307,7 @@ setProjectDeleteLifecycleHook(botsService.createProjectDeleteLifecycleHook());
 setSessionInvalidationHook((sessionId, reason) => botsRuntime.onSessionInvalidated(sessionId, reason));
 setBotSessionTurnHook((input) => botsRuntime.prepareSessionTurn(input));
 setScheduledJobBotHook(botsRuntime.scheduledJobBotHook);
+setScheduledJobRotationHook((event) => botsRuntime.onScheduledJobRotated(event));
 app.use('/mcp/bots', parsePublicBody, botsRuntime.mcpRouter);
 
 // 本机执行使用显式配置的专用令牌或内存态会话令牌，单独校验鉴权。
