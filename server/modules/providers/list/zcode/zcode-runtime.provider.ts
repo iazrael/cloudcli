@@ -58,6 +58,7 @@ import {
 
 import { ZCodeMcpProvider } from './zcode-mcp.provider.js';
 import { zcodeBackgroundWork } from './zcode-background-work.js';
+import { ZCodeIdleSessions } from './zcode-idle-sessions.js';
 import { SESSION_LOST_METHOD } from './zcode-codec.js';
 import { listZCodeEngineTurns, observeZCodeEngineTurn } from './zcode-engine-turns.js';
 import { protocolClient } from './zcode-protocol.client.js';
@@ -326,6 +327,20 @@ const BACKGROUND_LAUNCH_ACK = /\bbackground\S*\s.*\bID:\s*(exec_[0-9a-f]{8}-[0-9
  */
 const sessionsAwaitingFirstPrompt = new Set<string>();
 
+/** Shared by the runtime and fork provider so a directory release cannot race activation. */
+export const idleSessions = new ZCodeIdleSessions(
+  (id, appId) => sessionsAwaitingFirstPrompt.has(id)
+    || !!runLifecycle.handleOf(appId)
+    || zcodeBackgroundWork.hasSession(appId)
+    || runLifecycle.hasPendingPermissionsForSession(id)
+    || listZCodeEngineTurns().some((turn) => turn.engineSessionId === id),
+  (id) => {
+    appliedPermissionModes.delete(id);
+    sessionsAwaitingFirstPrompt.delete(id);
+    runLifecycle.releaseSessionTarget(id);
+  },
+);
+
 /**
  * ZCode permissions facet: answers the engine's pending
  * `interaction/requestPermission` calls and replays pending cards after a
@@ -540,6 +555,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     const suppressNotifications = options.suppressNotifications === true;
     let zcodeSessionId: string;
     let dynamicMcpInjected = false;
+    await idleSessions.beginOpen();
     try {
       const resolved = await this.resolveOrCreateSession(appSessionId, options, context, writer);
       zcodeSessionId = resolved.sessionId;
@@ -554,6 +570,8 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
         outcome: { failed: true, error },
       });
       throw error;
+    } finally {
+      idleSessions.endOpen();
     }
 
     // Register the session's persistent event-channel target for interactive
@@ -858,6 +876,11 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     return listZCodeEngineTurns();
   }
 
+  /** Archive requests use the same work and directory guards as idle release. */
+  releaseSession(sessionId: string): Promise<void> {
+    return idleSessions.archive(sessionId);
+  }
+
   /**
    * Whether the session still has an active run, tracked background work,
    * pending permission request, or an engine-initiated turn in flight.
@@ -1113,6 +1136,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     writer: ProviderRuntimeWriter,
     context: ProviderRuntimeContext,
   ): void {
+    idleSessions.touch(handle.sessionId);
     protocolClient.removeSessionListener(handle.sessionId, eventListener);
     if (zcodeBackgroundWork.hasSession(handle.abortKey) && runLifecycle.isNewestRunForEngineSession(handle)) {
       this.armSubagentWatcher(handle.sessionId, handle.abortKey, writer, context);
@@ -1229,10 +1253,12 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
       const sessionId = readOptionalString(params?.sessionId);
       if (!sessionId) {
         runLifecycle.retractAllPermissions('ZCode engine connection was lost');
+        idleSessions.forget();
         runLifecycle.releaseSessionTarget();
         return;
       }
       runLifecycle.retractSessionPermissions(sessionId, 'ZCode engine connection was lost');
+      idleSessions.forget(sessionId);
       runLifecycle.releaseSessionTarget(sessionId);
       return;
     }
@@ -1244,10 +1270,12 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
 
     if (event.type === 'session.closed') {
       runLifecycle.retractSessionPermissions(event.sessionId, 'The session has closed');
+      idleSessions.forget(event.sessionId);
       runLifecycle.releaseSessionTarget(event.sessionId);
       return;
     }
 
+    idleSessions.touch(event.sessionId);
     if (!runLifecycle.hasPendingPermissionsForSession(event.sessionId)) {
       return;
     }
@@ -1322,6 +1350,9 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     if (existingSessionId) {
       const resumed = await this.tryResumeSession(existingSessionId, mcpServers);
       if (resumed) {
+        const directory = readOptionalString(resumed.session?.workspace?.workspacePath)
+          ?? readOptionalString(options.workspacePath) ?? readOptionalString(options.cwd) ?? '';
+        idleSessions.track(existingSessionId, directory, appSessionId ?? existingSessionId);
         console.debug(`[ZCodeRuntime] Resumed existing session: ${existingSessionId}`);
         await this.repairSessionModelSelection(existingSessionId, resumed, options, context);
         return { sessionId: existingSessionId, resumed: true, dynamicMcpInjected };
@@ -1399,6 +1430,8 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
         throw new Error('session/create returned no sessionId');
       }
 
+      idleSessions.track(newSessionId, readOptionalString(result?.session?.workspace?.workspacePath) ?? workspacePath,
+        appSessionId ?? newSessionId);
       writer.setSessionId?.(newSessionId);
       sessionsAwaitingFirstPrompt.add(newSessionId);
 

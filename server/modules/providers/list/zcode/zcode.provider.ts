@@ -34,7 +34,7 @@ import { ZCodeMcpProvider } from './zcode-mcp.provider.js';
 import { ZCodeSkillsProvider } from './zcode-skills.provider.js';
 import { ZCodeSessionsProvider } from './zcode-sessions.provider.js';
 import { ZCodeSessionSynchronizer } from './zcode-session-synchronizer.provider.js';
-import { zcodeRuntime } from './zcode-runtime.provider.js';
+import { idleSessions, zcodeRuntime } from './zcode-runtime.provider.js';
 import { protocolClient } from './zcode-protocol.client.js';
 
 /**
@@ -70,5 +70,6 @@ export class ZCodeProvider extends AbstractProvider {
  * Safe to call when no subprocess was ever started.
  */
 export async function shutdownZCodeRuntime(): Promise<void> {
+  idleSessions.forget();
   await protocolClient.shutdown();
 }

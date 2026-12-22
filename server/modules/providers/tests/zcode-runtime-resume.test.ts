@@ -71,6 +71,13 @@ rl.on('line', (line) => {
     return;
   }
 
+  if (msg.method === 'session/releaseUnderDirectory') {
+    log('release', msg.params);
+    send({ id: msg.id, result: { released: [activeSession], busy: [] } });
+    activeSession = null;
+    return;
+  }
+
   if (msg.method === 'session/resume') {
     log('session_resume_attempt', msg.params);
     for (const key of Object.keys(msg.params ?? {})) {
@@ -313,5 +320,18 @@ test('a fresh create with no resolvable model succeeds and omits the model field
       workspacePath: stubDir,
       workspaceKey: stubDir,
     },
+  });
+});
+
+test('archive releases the idle directory and the next run resumes the same session', async () => {
+  fsSync.writeFileSync(modeFilePath, 'ok\n');
+  const runtime = new ZCodeRuntimeProvider();
+  const { writer } = createWriter();
+  const options = { sessionId: 'app-archive', cwd: path.join(stubDir, 'archive') };
+  await runtime.run('first', options, writer, resumedContext);
+  await runtime.releaseSession(options.sessionId);
+  assert.match(fsSync.readFileSync(logFilePath, 'utf8'), /"release"/);
+  assert.deepEqual(await runtime.run('again', options, writer, resumedContext), {
+    sessionId: 'sess_existing_1', success: true,
   });
 });

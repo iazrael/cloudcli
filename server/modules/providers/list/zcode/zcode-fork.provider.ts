@@ -1,6 +1,7 @@
 import type { IProviderFork } from '@/shared/interfaces.js';
 import { AppError } from '@/shared/utils.js';
 
+import { idleSessions } from './zcode-runtime.provider.js';
 import { protocolClient } from './zcode-protocol.client.js';
 
 /** The engine replays a session's context on resume; big sessions take a while. */
@@ -32,12 +33,16 @@ export class ZCodeForkProvider implements IProviderFork {
   }): Promise<{ providerSessionId: string; jsonlPath: string }> {
     // `title` is deliberately not forwarded. The sidebar name lives in this
     // app's own session row; the engine names the fork itself ("Fork of …").
+    await idleSessions.beginOpen();
     try {
-      await protocolClient.sendRequest(
+      const resumed = await protocolClient.sendRequest<{ session?: { workspace?: { workspacePath?: string } } }>(
         'session/resume',
         { sessionId: input.providerSessionId },
         RESUME_TIMEOUT_MS,
       );
+
+      const directory = resumed.session?.workspace?.workspacePath ?? input.projectPath;
+      idleSessions.track(input.providerSessionId, directory);
 
       // An anchor names the engine message the branch keeps; without one the
       // engine's own default applies — everything up to the newest checkpoint,
@@ -59,6 +64,7 @@ export class ZCodeForkProvider implements IProviderFork {
 
       // ZCode sessions have no transcript file; the row stays path-less like
       // every other engine-stored session of this provider.
+      idleSessions.track(forkedSessionId, directory);
       return { providerSessionId: forkedSessionId, jsonlPath: '' };
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -66,6 +72,8 @@ export class ZCodeForkProvider implements IProviderFork {
         code: 'FORK_FAILED',
         statusCode: 502,
       });
+    } finally {
+      idleSessions.endOpen();
     }
   }
 }
