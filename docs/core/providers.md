@@ -1,6 +1,6 @@
 # Provider 架构与接入指南
 
-> 基准：d50ea956 / 2026-12-22
+> 基准：74ca229e / 2026-12-22
 > **核心文档**：改动 `server/modules/providers/**` 或 `server/shared/{types,interfaces}.ts` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 > 引用一律给"文件路径 + 符号名"，不用行号。
@@ -230,7 +230,7 @@ ZCode 的 `SendMessage` 能把已结束的 agent 复活到后台。引擎把这�
 
 都在 `server/modules/providers/shared/`：
 
-- `engine-path/cli-engine-path.ts`：引擎二进制定位工厂——env 覆盖 → PATH → 平台安装路径，带 TTL 正/负缓存。配套 `installation/cli-installation-probe.ts` 探测原语。zcode / antigravity 有各自薄封装（`list/zcode/zcode-engine-path.ts` 等）。
+- `engine-path/cli-engine-path.ts`：引擎二进制定位工厂——env 覆盖 → PATH → 平台安装路径，带 TTL 正/负缓存。配套 `installation/cli-installation-probe.ts` 探测原语。zcode / antigravity 有各自薄封装（`list/zcode/zcode-engine-path.ts` 等；ZCode 支持桌面 App 与 `~/.zcode/runtime/current/agent/zcode.cjs` 独立 CLI，`isNodeExecutableFile` 拒绝非 node shebang 的 shell wrapper，协议基线 `EXPECTED_ZCODE_VERSION = '0.18.4'`）。
 - `sessions/sqlite-session-synchronizer.provider.ts`：`SqliteSessionSynchronizer<Row>` 模板方法基类——watch 过滤、高水位增量、只读短连接、pending-app-session 绑定、工作树认亲。zcode / antigravity / opencode 共用；claude / codex 解析 JSONL，cursor 读 store.db，各自实现。
 - `sessions/workspace-admission.ts`：会话入库前的工作区准入闸门，见下节。
 - `sessions/session-worktree-placement.ts`：会话目录的工作树认亲改判，见下节。
@@ -432,7 +432,7 @@ claude 的窗口与 reset 列表由 `/api/oauth/usage?cedar_ember=1` 直连一�
 由 `provider-catalog-parity.test.ts` 跨树钉住——这正是它此前缺的：
 旧的三张散表没有守卫，Cursor 明明会写 `cwd`，表里却写着不支持，工作目录字段因此对 Cursor 用户一直不可见。
 
-**受管 MCP（CloudCLI 自带的桥）**：`providerMcpService.addMcpServerToAllProviders` 遍历 live registry 向六家写入同一条 stdio/HTTP 条目，逐 provider 收集结果、单家失败不阻塞；`envFor(provider)` 可按引擎追加 env。两个使用者：`cloudcli-browser`（浏览器自动化，见 browser-use 模块）、`cloudcli-scheduled-tasks`（定时任务，`envFor` 注入 `CLOUDCLI_SCHEDULED_JOBS_PROVIDER`，让桥知道自己来自哪个引擎）与 `cloudcli-execution`（编排，见下文「本机执行 MCP」）。两者都由 Settings 的全局开关驱动注册/注销，并在启动时 `syncAgentMcpIfNeeded()` 幂等对账。启动对账只在打包安装（`installMode === 'npm'`）时执行；从 git 源码目录启动的开发服默认跳过，免得覆盖与生产实例共用的全局引擎配置（`CLOUDCLI_SYNC_MANAGED_MCP=true|1` 强制执行，`false|0` 强制跳过）。桥的 stdio 侧入口是 `scheduled-jobs-mcp.ts`，与浏览器桥共用 `server/shared/mcp-stdio.ts`。三座桥 spawn 命令里的 node 可执行路径统一经 `server/shared/utils.ts` 的 `resolveStableNodeExecPath` 解析：Homebrew Cellar / Volta 这类随版本变化的 node 路径改写为稳定入口路径（如 `/opt/homebrew/bin/node`），node 升级删掉旧版本目录后桥仍能拉起（见 [受管MCP稳定Node路径](../archive/受管MCP稳定Node路径_2026-12-20.md)）。
+**受管 MCP（CloudCLI 自带的桥）**：`providerMcpService.addMcpServerToAllProviders` 遍历 live registry 向六家写入同一条 stdio/HTTP 条目，逐 provider 收集结果、单家失败不阻塞；`envFor(provider)` 可按引擎追加 env。四个受管 MCP：`cloudcli-browser`（浏览器自动化，见 browser-use 模块）、`cloudcli-scheduled-tasks`（定时任务，`envFor` 注入 `CLOUDCLI_SCHEDULED_JOBS_PROVIDER`，让桥知道自己来自哪个引擎）、`cloudcli-execution`（编排，见下文「本机执行 MCP」）和会话级动态注入的 `cloudcli-bot`（Bot 记忆与提案）。前三个由 Settings 全局开关驱动注册/注销并在启动时幂等对账；权限回调中，`server/shared/utils.ts` 的 `isAutoApprovedManagedMcpTool` 在 Claude / ZCode / Antigravity 自动放行 `cloudcli-bot`、`cloudcli-execution`、`cloudcli-scheduled-tasks`，不含 `cloudcli-browser`。启动对账只在打包安装（`installMode === 'npm'`）时执行；从 git 源码目录启动的开发服默认跳过，免得覆盖与生产实例共用的全局引擎配置（`CLOUDCLI_SYNC_MANAGED_MCP=true|1` 强制执行，`false|0` 强制跳过）。桥的 stdio 侧入口是 `scheduled-jobs-mcp.ts`，与浏览器桥共用 `server/shared/mcp-stdio.ts`。三座桥 spawn 命令里的 node 可执行路径统一经 `server/shared/utils.ts` 的 `resolveStableNodeExecPath` 解析：Homebrew Cellar / Volta 这类随版本变化的 node 路径改写为稳定入口路径（如 `/opt/homebrew/bin/node`），node 升级删掉旧版本目录后桥仍能拉起（见 [受管MCP稳定Node路径](../archive/受管MCP稳定Node路径_2026-12-20.md)）。
 
 **会话压缩（`/compact`）是静态能力 `supportsCompaction`**：前端只在为真时往斜杠菜单里加 `/compact`，
 它和技能一样作为消息文本发给引擎，不走 cloudcli 内置命令。各家怎么压缩的差异收在运行时里：
@@ -660,7 +660,7 @@ Claude、Codex 的全历史缓存按归一化结果的序列化大小、字符�
 - `opencode`（本机未安装 CLI 且现有 `opencode serve` HTTP API 无会话级 MCP 注入接口）：`supportsCoordinator = false`（仅作为一等低成本 Worker）。
 - `claude` / `codex` / `antigravity`（每会话独立子进程，支持隔离传输层注入）：`supportsCoordinator = true`；`AntigravityAcpSessionManager` 新增最大常驻进程上限（`CLOUDCLI_ANTIGRAVITY_ACP_MAX_RESIDENT`，默认 4）及 LRU 空闲回收。
 引擎自身的常驻容量经 `IProviderRuntime.getExecutionMaxConcurrency` 声明（每次实时读取，无上限的引擎不声明，按 null 处理），调度器据此夹值；通用服务不按引擎 id 分支，也不反向 import 引擎内部文件。
-编排工具唯一的下发通道是受管 stdio 桥 `cloudcli-execution`（见上文「受管 MCP」；注册/对账在 `execution-managed-mcp.service.ts`，开关切换与启动时同步各引擎 user 配置）。桥是透明 JSON-RPC 代理，把请求转发到 `/mcp/execution`，工具模式由 `execution.routes.ts` 单独持有。会话身份经 `CLOUDCLI_EXECUTION_SESSION` 环境变量随引擎进程传入桥、再以 `x-cloudcli-execution-session` 头到达服务端，由 `resolveManagedSessionCaller` 按既有资格校验（开关、未归档、非 Worker、权限档）结算为总控身份；无会话头的调用以受管令牌作为外部编排器主体（受 `CLOUDCLI_EXECUTION_ROOTS` 约束）。四个引擎的身份通道：Claude/Codex/Antigravity 在拉起引擎进程时注入环境变量（Claude 走 `sdkOptions.env`、Codex 走每连接 env、Antigravity 走每会话 ACP 进程 env）；ZCode 引擎是跨会话单例，改经每会话 `mcpServers` 参数把会话 ID 写进该条目 env。旧 `setCoordinatorMcpResolver` 会话级 HTTP 注入已拆除（`coordinator-mcp.service.ts` 已删除）。
+编排工具唯一的下发通道是受管 stdio 桥 `cloudcli-execution`（见上文「受管 MCP」；注册/对账在 `execution-managed-mcp.service.ts`，开关切换与启动时同步各引擎 user 配置）。桥是透明 JSON-RPC 代理，把请求转发到 `/mcp/execution`，工具模式由 `execution.routes.ts` 单独持有。会话身份经 `CLOUDCLI_EXECUTION_SESSION` 环境变量随引擎进程传入桥、再以 `x-cloudcli-execution-session` 头到达服务端，由 `resolveManagedSessionCaller` 按既有资格校验（开关、未归档、非 Worker、权限档）结算为总控身份；无会话头的调用以受管令牌作为外部编排器主体（受 `CLOUDCLI_EXECUTION_ROOTS` 约束）。四个引擎的身份通道：Claude/Codex/Antigravity 在拉起引擎进程时注入环境变量（Claude 走 `sdkOptions.env`、Codex 走每连接 env 且受管注册声明 `envVars: ['CLOUDCLI_EXECUTION_SESSION']`、Antigravity 走每会话 ACP 进程 env）；ZCode 引擎是跨会话单例，改经每会话 `mcpServers` 参数把会话 ID 写进该条目 env。旧 `setCoordinatorMcpResolver` 会话级 HTTP 注入已拆除（`coordinator-mcp.service.ts` 已删除）。
 聊天 complete 不自动等于引擎停止：RPC 失败或超时补出的界面终态不能作为自动任务的停止凭据。
 现有 `/api/agent` 保留原协议与鉴权，与执行 MCP 共用 provider 调度层；它在起跑前把本次 `model`/`effort` 写进会话行（新会话缺省 effort 记为 `default`），续跑未显式给 `effort` 时沿用会话已记录值，避免下一轮把引擎档位重置。
 
@@ -676,7 +676,7 @@ Claude、Codex 的全历史缓存按归一化结果的序列化大小、字符�
 
 工具名与参数以 `execution.routes.ts` 与 `execution-kernel.service.ts` 为准：对外暴露 9 个标准工具（`task_capabilities / task_dispatch / task_batch_seal / task_continue / task_get / task_list / task_cancel / task_merge / task_cleanup`，无任何凭据参数）。
 状态已迁入 SQLite 五表（`execution_batches / execution_tasks / execution_runs / execution_cancellation_tombstones / execution_callbacks`），大事件流保留在 `~/.cloudcli/executions/<runId>/events.jsonl` 支持 O(1) 字节游标分页。
-`task_dispatch` 按全局余量和引擎常驻容量选择最早可运行的任务。批量派发整批校验、事务入库、提交后调度。Worker 继承当前总控权限，独立派发默认 `default`。执行前重新限制权限，支持 `default`、`acceptEdits` 和 `bypassPermissions`。初始化脚本及聊天发起的合并和清理需要用户批准，免审批权限除外。`task_merge` 按 `realpath(repositoryRoot)` 串行加锁，校验固化 `base_branch` / 源分支 / `expectedHeadSha` 并透传 `deleteBranch`；用户手动进入 Worker 会话续聊经 `server/index.ts` 注入的 `setExecutionSessionHook` 纳管为 `manual_chat` run，与合并/清理共享按 `taskId` 互斥锁。
+`task_dispatch` 按全局余量和引擎常驻容量选择最早可运行的任务。批量派发整批校验、事务入库、提交后调度。Worker 继承当前总控权限，独立派发默认 `acceptEdits`。执行前重新限制权限，支持 `default`、`acceptEdits` 和 `bypassPermissions`。聊天发起的合并和清理需要用户批准，免审批权限除外；`postCreate` 初始化脚本不再逐次审批，仅校验全局 `allowWorktreePostCreate` 开关、`realpath` 与脚本未变更。`task_merge` 按 `realpath(repositoryRoot)` 串行加锁，校验固化 `base_branch` / 源分支 / `expectedHeadSha` 并透传 `deleteBranch`；用户手动进入 Worker 会话续聊经 `server/index.ts` 注入的 `setExecutionSessionHook` 纳管为 `manual_chat` run，与合并/清理共享按 `taskId` 互斥锁；手动续聊传入的 `permissionMode` 经校验后优先采纳并持久化到会话行。
 `execution_callbacks` 通过非抢断租约发件箱与显式批次封存/2s 短防抖合并后经 `runDetachedChatTurn` 回投总控。启动崩溃恢复把 `queued` 取消、`preparing/running/waiting_approval` 置 `interrupted`（保留现场）、`sending` 回调置 `needs_review` 禁盲目重发。
 任务记录清理走 `DELETE /api/executions/:taskId` 与 `POST /api/executions/records/cleanup`：只移除已终态、已确认停机、工作树不承载未合并工作的任务（原地执行、从未建树、已清理，或登记的工作树目录已不在盘上），仍有未决回调的返回 `409 TASK_CALLBACK_ACTIVE`；级联删除该任务的轮次、回调与任务行并删除 run 目录，取消墓碑与批次行保留。批量清理最多扫当前主体最近 500 条，返回 `{ removed, failed, skipped }`。
 

@@ -1,5 +1,7 @@
 # 单目录专属 Bot 与 Markdown 分层记忆重构
 
+> 已存档：Phase 1–3 及评审加固已实现。现行文档见 [系统全景](../core/overview.md)、[Provider 架构](../core/providers.md)、[前端架构](../core/frontend.md)
+
 > 状态：Phase 1–3 全阶段及评审加固（创建回滚与单 Bot 异常隔离、`MEMORY.md` 与账本 `recordId` 同步增删改及存量自动导出、抢占后 CAS 零落盘与按 `sessionId` 持久化游标、`bots_changed` 实时推送与文件监听、`proposalId` 精确提案指纹）已全部实现；第五轮「整理恢复路径加固」已实现，检查点丢失后的账本恢复与验证见第 7 节 · 基准：49d1ab12 / 2026-12-22
 
 ---

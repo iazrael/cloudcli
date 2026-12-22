@@ -23,7 +23,7 @@
 
 ## 相对上游的主要增强
 
-1. **新增与升级引擎**：原生接入 **ZCode**（含个人/体验套餐与配额）与 **Antigravity**（长连接保活、子 Agent 追踪与配额），将 **OpenCode** 升级为常驻服务模式，补齐 **Claude / Codex** 的流式引导、`/btw` 与自动标题。
+1. **新增与升级引擎**：原生接入 **ZCode**（含个人套餐与配额）与 **Antigravity**（长连接保活、子 Agent 追踪与配额），将 **OpenCode** 升级为常驻服务模式，补齐 **Claude / Codex** 的流式引导、`/btw` 与自动标题。
 2. **统一引擎框架**：七切面 `IProvider` 契约 + 能力矩阵驱动前端（零 provider 分支），统一模型目录与前后端线上协议。
 3. **稳定性与性能**：时间线状态隔离、虚拟列表滚动优化、权限批准断线恢复、文件树懒加载与服务端搜索、附件即加即传与上传去重。
 4. **安全与平台**：支持 Windows 平台、JWT 密钥自动入库、只读白名单访问、图片签名直连与可选本机执行 MCP。
@@ -55,7 +55,7 @@ npm run typecheck && npm run lint && npm test
 | Codex | 无需另装 CLI（已内置），准备好 `~/.codex` 登录凭据或 API Key |
 | Cursor | Cursor CLI |
 | OpenCode | `opencode` CLI（v2） |
-| ZCode | ZCode 桌面 App |
+| ZCode | ZCode 桌面 App 或独立 CLI |
 | Antigravity | Google Antigravity（`agy` CLI）并登录 |
 
 ### 常用环境变量（均可省略）
