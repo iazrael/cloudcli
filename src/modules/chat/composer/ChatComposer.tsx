@@ -78,6 +78,7 @@ type ChatComposerProps = {
   ) => void;
   handleGrantToolPermission: (suggestion: { entry: string; toolName: string }) => { success: boolean };
   sessionId?: string | null;
+  workspacePath?: string | null;
   onNavigateToSession?: (sessionId: string) => void;
   onDismissPermissionRequest?: (requestId: string) => void;
   onInsertIntoComposer?: (text: string) => void;
@@ -230,6 +231,7 @@ function ChatComposer({
   handlePermissionDecision,
   handleGrantToolPermission,
   sessionId = null,
+  workspacePath = null,
   onNavigateToSession,
   onDismissPermissionRequest,
   onInsertIntoComposer,
@@ -651,6 +653,7 @@ function ChatComposer({
             provider={provider}
             providerLabel={providerLabel}
             sessionId={sessionId}
+            workspacePath={workspacePath}
             pendingPermissionRequests={pendingPermissionRequests}
             handlePermissionDecision={handlePermissionDecision}
             handleGrantToolPermission={handleGrantToolPermission}

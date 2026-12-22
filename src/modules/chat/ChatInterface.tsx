@@ -885,6 +885,7 @@ function ChatInterface({
           handlePermissionDecision={handlePermissionDecision}
           handleGrantToolPermission={handleGrantToolPermission}
           sessionId={currentSessionId}
+          workspacePath={selectedProject?.fullPath || selectedProject?.path || null}
           onDismissPermissionRequest={(requestId) => {
             setPendingPermissionRequests((previous) =>
               previous.filter((request) => request.requestId !== requestId),

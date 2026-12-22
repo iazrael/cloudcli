@@ -728,6 +728,7 @@
   "permissionCard": {
     "title": "Permission required",
     "toolLabel": "Tool:",
+    "outsideWorkspace": "Outside workspace",
     "allowRuleLabel": "Allow rule:",
     "viewToolInput": "View tool input",
     "rawToolId": "Tool ID:",

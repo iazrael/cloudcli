@@ -7,7 +7,11 @@ import type {
   PendingPermissionRequest,
   PermissionDecisionReceipt,
 } from '@/shared/types';
-import { buildClaudeToolPermissionEntry, formatToolInputForDisplay } from '@/modules/chat/utils/chatPermissions';
+import {
+  buildClaudeToolPermissionEntry,
+  formatToolInputForDisplay,
+  summarizePermissionToolTarget,
+} from '@/modules/chat/utils/chatPermissions';
 import {
   approvalNoteStatusStore,
   useApprovalNoteStatuses,
@@ -51,6 +55,8 @@ type PermissionRequestsBannerProps = {
   provider: LLMProvider;
   providerLabel: string;
   sessionId?: string | null;
+  /** Active project workspace path, used to flag out-of-workspace file targets. */
+  workspacePath?: string | null;
   handlePermissionDecision: (
     requestIds: string | string[],
     decision: { allow?: boolean; message?: string; rememberEntry?: string | null; updatedInput?: unknown },
@@ -71,6 +77,7 @@ export default function PermissionRequestsBanner({
   provider,
   providerLabel,
   sessionId = null,
+  workspacePath = null,
   handlePermissionDecision,
   handleGrantToolPermission,
   onDismissPermissionRequest,
@@ -208,6 +215,9 @@ export default function PermissionRequestsBanner({
 
         const rawInput = formatToolInputForDisplay(request.input);
         const mcpPresentation = resolveMcpToolPresentation(request.toolName, request.input, t);
+        const toolTargetSummary = mcpPresentation.isMcp
+          ? null
+          : summarizePermissionToolTarget(request.toolName, request.input, request.context, workspacePath);
         const toolTitle = mcpPresentation.isMcp
           ? mcpPresentation.title
           : formatToolDisplayName(request.toolName, t);
@@ -234,42 +244,59 @@ export default function PermissionRequestsBanner({
             <ConfirmationTitle className="flex items-start gap-3">
               <ShieldAlertIcon className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
               <ConfirmationRequest>
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span className="font-medium text-foreground">
-                    {t('chat:permissionCard.title', { defaultValue: 'Permission required' })}
-                  </span>
-                  {mcpPresentation.isMcp ? (
-                    <>
-                      <span className="font-medium text-foreground">{toolTitle}</span>
-                      {mcpPresentation.serverLabel && (
-                        <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
-                          {mcpPresentation.serverLabel}
-                        </span>
-                      )}
-                    </>
-                  ) : (
-                    <span className="text-muted-foreground">
-                      {t('chat:permissionCard.toolLabel', { defaultValue: 'Tool:' })}{' '}
-                      <code className="rounded bg-muted px-1.5 py-0.5 text-xs">{toolTitle}</code>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="font-medium text-foreground">
+                      {t('chat:permissionCard.title', { defaultValue: 'Permission required' })}
                     </span>
+                    {mcpPresentation.isMcp ? (
+                      <>
+                        <span className="font-medium text-foreground">{toolTitle}</span>
+                        {mcpPresentation.serverLabel && (
+                          <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                            {mcpPresentation.serverLabel}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-muted-foreground">
+                          {t('chat:permissionCard.toolLabel', { defaultValue: 'Tool:' })}{' '}
+                          <code className="rounded bg-muted px-1.5 py-0.5 text-xs">{toolTitle}</code>
+                        </span>
+                        {toolTargetSummary?.isOutsideWorkspace && (
+                          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                            {t('chat:permissionCard.outsideWorkspace', { defaultValue: 'Outside workspace' })}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </div>
+                  {(mcpPresentation.description || toolTargetSummary?.description) && (
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      {mcpPresentation.description ?? toolTargetSummary?.description}
+                    </p>
+                  )}
+                  {mcpPresentation.inputSummary && (
+                    <div className="mt-1.5 rounded-md border border-border/60 bg-muted/40 px-2 py-1 text-xs text-foreground">
+                      {mcpPresentation.inputSummary}
+                    </div>
+                  )}
+                  {toolTargetSummary && (
+                    <div
+                      className={`mt-1.5 line-clamp-3 break-all rounded-md border border-border/60 bg-muted/40 px-2 py-1 text-xs text-foreground ${toolTargetSummary.isMonospace ? 'font-mono' : ''}`}
+                      title={toolTargetSummary.summary}
+                    >
+                      {toolTargetSummary.summary}
+                    </div>
+                  )}
+                  {permissionEntry && (
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      {t('chat:permissionCard.allowRuleLabel', { defaultValue: 'Allow rule:' })}{' '}
+                      <code className="rounded bg-muted px-1 py-0.5 text-xs">{permissionEntry}</code>
+                    </div>
                   )}
                 </div>
-                {mcpPresentation.description && (
-                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                    {mcpPresentation.description}
-                  </p>
-                )}
-                {mcpPresentation.inputSummary && (
-                  <div className="mt-1.5 rounded-md border border-border/60 bg-muted/40 px-2 py-1 text-xs text-foreground">
-                    {mcpPresentation.inputSummary}
-                  </div>
-                )}
-                {permissionEntry && (
-                  <div className="mt-1 text-xs text-muted-foreground">
-                    {t('chat:permissionCard.allowRuleLabel', { defaultValue: 'Allow rule:' })}{' '}
-                    <code className="rounded bg-muted px-1 py-0.5 text-xs">{permissionEntry}</code>
-                  </div>
-                )}
               </ConfirmationRequest>
             </ConfirmationTitle>
 

@@ -602,6 +602,7 @@
   "permissionCard": {
     "title": "需要確認操作",
     "toolLabel": "工具：",
+    "outsideWorkspace": "工作區外",
     "allowRuleLabel": "放行規則：",
     "viewToolInput": "查看參數詳情",
     "rawToolId": "底層工具 ID：",

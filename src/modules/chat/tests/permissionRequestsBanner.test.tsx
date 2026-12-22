@@ -62,4 +62,110 @@ describe('PermissionRequestsBanner', () => {
     fireEvent.click(screen.getByText('Allow once'));
     expect(decision).toHaveBeenCalledWith('per_1', { allow: true });
   });
+
+  it('shows the target file path and flags reads outside the active workspace', () => {
+    render(
+      <PermissionRequestsBanner
+        provider="antigravity"
+        providerLabel="Antigravity"
+        workspacePath="/Users/azrael/workspaces/Faye"
+        pendingPermissionRequests={[
+          makeRequest({
+            requestId: 'per_read_outside',
+            toolName: 'read_file',
+            input: {
+              Path: '/Users/azrael/workspaces/Tasks/daily-report/2026-12-06.md',
+              StartLine: 1,
+              EndLine: 60,
+            },
+          }),
+        ]}
+        handlePermissionDecision={vi.fn()}
+        handleGrantToolPermission={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('/Users/azrael/workspaces/Tasks/daily-report/2026-12-06.md:1-60')).toBeTruthy();
+    expect(screen.getByText('Outside workspace')).toBeTruthy();
+  });
+
+  it('does not flag in-workspace files and handles sibling prefix paths accurately', () => {
+    const inside = render(
+      <PermissionRequestsBanner
+        provider="antigravity"
+        providerLabel="Antigravity"
+        workspacePath="/Users/azrael/workspaces/Faye"
+        pendingPermissionRequests={[
+          makeRequest({
+            requestId: 'per_read_inside',
+            toolName: 'read_file',
+            input: { Path: '/Users/azrael/workspaces/Faye/reports/2026-12-16.md' },
+          }),
+        ]}
+        handlePermissionDecision={vi.fn()}
+        handleGrantToolPermission={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('/Users/azrael/workspaces/Faye/reports/2026-12-16.md')).toBeTruthy();
+    expect(screen.queryByText('Outside workspace')).toBeNull();
+    inside.unmount();
+
+    // Sibling prefix directory (/Faye2) and parent traversal (/Faye/../Tasks) must still be flagged outside.
+    render(
+      <PermissionRequestsBanner
+        provider="antigravity"
+        providerLabel="Antigravity"
+        workspacePath="/Users/azrael/workspaces/Faye"
+        pendingPermissionRequests={[
+          makeRequest({
+            requestId: 'per_read_prefix',
+            toolName: 'read_file',
+            input: { Path: '/Users/azrael/workspaces/Faye2/notes.md' },
+          }),
+          makeRequest({
+            requestId: 'per_read_traversal',
+            toolName: 'read_file',
+            input: { Path: '/Users/azrael/workspaces/Faye/../Tasks/MEMORY.md' },
+          }),
+        ]}
+        handlePermissionDecision={vi.fn()}
+        handleGrantToolPermission={vi.fn()}
+      />,
+    );
+
+    expect(screen.getAllByText('Outside workspace')).toHaveLength(2);
+  });
+
+  it('shows command line and summary for shell tools, and falls back to context.title when input is empty', () => {
+    render(
+      <PermissionRequestsBanner
+        provider="antigravity"
+        providerLabel="Antigravity"
+        workspacePath="/Users/azrael/workspaces/Faye"
+        pendingPermissionRequests={[
+          makeRequest({
+            requestId: 'per_cmd',
+            toolName: 'run_command',
+            input: {
+              CommandLine: 'ls -1 /Users/azrael/workspaces/Tasks/daily-report/',
+              toolSummary: 'Inspect report files',
+            },
+          }),
+          makeRequest({
+            requestId: 'per_fallback',
+            toolName: 'write_file',
+            input: {},
+            context: { title: 'File x.txt' },
+          }),
+        ]}
+        handlePermissionDecision={vi.fn()}
+        handleGrantToolPermission={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Inspect report files')).toBeTruthy();
+    expect(screen.getByText('ls -1 /Users/azrael/workspaces/Tasks/daily-report/')).toBeTruthy();
+    expect(screen.getByText('File x.txt')).toBeTruthy();
+  });
 });
