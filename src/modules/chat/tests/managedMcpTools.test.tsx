@@ -161,4 +161,73 @@ describe('managedMcpTools presentation & PermissionRequestsBanner', () => {
     expect(screen.getByText('负责每日构建与测试巡检')).toBeTruthy();
     expect(screen.getByRole('button', { name: '应用此人设' })).toBeTruthy();
   });
+
+  it('renders Antigravity call_mcp_tool bot_profile_propose wrapper as an interactive proposal card', async () => {
+    await switchLanguage('zh-CN');
+
+    render(
+      <ToolRenderer
+        toolName="call_mcp_tool"
+        toolInput={{
+          ServerName: 'cloudcli-bot',
+          ToolName: 'bot_profile_propose',
+          Arguments: {
+            soulPrompt: '你是项目巡检与跟进助手。',
+            summary: '只读巡检阻塞项与定时任务',
+            suggestedGoals: ['跟踪构建状态'],
+          },
+        }}
+        toolResult={{
+          content: JSON.stringify({
+            status: 'proposed',
+            proposalId: 'prop-agy-1',
+            botId: 'bot-afei',
+            botName: '阿菲',
+            soulPrompt: '你是项目巡检与跟进助手。',
+            summary: '只读巡检阻塞项与定时任务',
+            suggestedGoals: ['跟踪构建状态'],
+            suggestedWakeupNote: '',
+          }),
+        }}
+        mode="input"
+      />,
+    );
+
+    expect(screen.getByTestId('bot-profile-proposal-card')).toBeTruthy();
+    expect(screen.getByText('阿菲 · 人设与守则草案')).toBeTruthy();
+    expect(screen.getByText('只读巡检阻塞项与定时任务')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '应用此人设' })).toBeTruthy();
+  });
+
+  it('does not render non-proposal or foreign-server call_mcp_tool calls as proposal cards', async () => {
+    await switchLanguage('zh-CN');
+
+    const { rerender } = render(
+      <ToolRenderer
+        toolName="call_mcp_tool"
+        toolInput={{
+          ServerName: 'cloudcli-bot',
+          ToolName: 'bot_state_get',
+          Arguments: {},
+        }}
+        mode="input"
+      />,
+    );
+
+    expect(screen.queryByTestId('bot-profile-proposal-card')).toBeNull();
+
+    rerender(
+      <ToolRenderer
+        toolName="call_mcp_tool"
+        toolInput={{
+          ServerName: 'third-party-server',
+          ToolName: 'bot_profile_propose',
+          Arguments: { soulPrompt: 'x', summary: 'y' },
+        }}
+        mode="input"
+      />,
+    );
+
+    expect(screen.queryByTestId('bot-profile-proposal-card')).toBeNull();
+  });
 });

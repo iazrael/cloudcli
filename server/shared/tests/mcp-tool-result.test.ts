@@ -89,6 +89,7 @@ test('normalizeMcpToolResult unwraps flat MCP text arrays and is idempotent', ()
   assert.deepEqual(twice, once);
   assert.equal(isMcpToolName('mcp__cloudcli-bot__bot_profile_propose'), true);
   assert.equal(isMcpToolName('bot_profile_propose'), true);
+  assert.equal(isMcpToolName('call_mcp_tool'), true);
   assert.equal(isMcpToolName('Bash'), false);
 });
 

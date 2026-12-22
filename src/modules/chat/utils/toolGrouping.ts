@@ -1,5 +1,6 @@
 import type { ChatMessage } from '@/shared/types';
 import { canonicalToolName } from '@/modules/chat/tools/toolTaxonomy';
+import { isBotProfileProposalTool } from '@/modules/chat/tools/configs/managedMcpTools';
 import { getToolConfig } from '@/modules/chat/tools/configs/toolConfigs';
 
 export const TOOL_GROUP_THRESHOLD = 2;
@@ -67,10 +68,16 @@ export function isToolGroupItem(item: MessageListItem): item is ToolGroupItem {
   return '_isGroup' in item && (item as ToolGroupItem)._isGroup === true;
 }
 
-// An agent's or a workflow's row is its whole card — status, timeline, result —
-// so it never folds into a collapsed run with its neighbours.
+// An agent's, a workflow's, or a persona-proposal row is its own interactive
+// card — never fold it into a collapsed run with neighboring tool calls.
 function isGroupableToolMessage(message: ChatMessage): message is ChatMessage & { toolName: string } {
-  return Boolean(message.isToolUse && message.toolName && !message.isSubagentContainer && message.toolName !== 'Workflow');
+  return Boolean(
+    message.isToolUse
+    && message.toolName
+    && !message.isSubagentContainer
+    && message.toolName !== 'Workflow'
+    && !isBotProfileProposalTool(message.toolName, message.toolInput),
+  );
 }
 
 // Messages that render nothing (e.g. reasoning hidden when showThinking is off)

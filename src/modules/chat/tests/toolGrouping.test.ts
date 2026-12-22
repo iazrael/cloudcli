@@ -110,3 +110,50 @@ test('groupConsecutiveTools does not group single run_command message', () => {
   assert.equal(result.length, 1);
   assert.equal(isToolGroupItem(result[0]), false);
 });
+
+test('groupConsecutiveTools never folds bot_profile_propose calls (direct or Antigravity call_mcp_tool)', () => {
+  const agyMessages: ChatMessage[] = [
+    {
+      ...createMockToolMessage('call_mcp_tool', '1'),
+      toolInput: { ServerName: 'cloudcli-bot', ToolName: 'bot_state_get', Arguments: {} },
+    },
+    {
+      ...createMockToolMessage('call_mcp_tool', '2'),
+      toolInput: {
+        ServerName: 'cloudcli-bot',
+        ToolName: 'bot_profile_propose',
+        Arguments: { soulPrompt: '你是巡检助手。', summary: '巡检草案' },
+      },
+    },
+  ];
+
+  const agyResult = groupConsecutiveTools(agyMessages);
+  assert.equal(agyResult.length, 2);
+  assert.equal(isToolGroupItem(agyResult[0]), false);
+  assert.equal(isToolGroupItem(agyResult[1]), false);
+
+  const regularMcpRun: ChatMessage[] = [
+    {
+      ...createMockToolMessage('call_mcp_tool', '3'),
+      toolInput: { ServerName: 'cloudcli-bot', ToolName: 'bot_state_get', Arguments: {} },
+    },
+    {
+      ...createMockToolMessage('call_mcp_tool', '4'),
+      toolInput: { ServerName: 'cloudcli-bot', ToolName: 'bot_memory_recall', Arguments: {} },
+    },
+  ];
+
+  const regularResult = groupConsecutiveTools(regularMcpRun);
+  assert.equal(regularResult.length, 1);
+  assert.equal(isToolGroupItem(regularResult[0]), true);
+
+  const directProposals: ChatMessage[] = [
+    createMockToolMessage('mcp__cloudcli-bot__bot_profile_propose', '5'),
+    createMockToolMessage('mcp__cloudcli-bot__bot_profile_propose', '6'),
+  ];
+
+  const directResult = groupConsecutiveTools(directProposals);
+  assert.equal(directResult.length, 2);
+  assert.equal(isToolGroupItem(directResult[0]), false);
+  assert.equal(isToolGroupItem(directResult[1]), false);
+});

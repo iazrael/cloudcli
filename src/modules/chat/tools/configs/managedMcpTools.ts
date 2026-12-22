@@ -4,7 +4,7 @@
  * `cloudcli-browser`), plus friendly parsing for arbitrary third-party `mcp__*` ids.
  *
  * Consumers: `toolConfigs.ts`, `ToolRenderer.tsx`, `ToolGroupContainer.tsx`,
- * `PermissionRequestsBanner.tsx`, and `managedMcpTools.test.tsx`.
+ * `toolGrouping.ts`, `PermissionRequestsBanner.tsx`, and `managedMcpTools.test.tsx`.
  */
 
 type ManagedMcpServerId =
@@ -638,4 +638,65 @@ export function summarizeManagedMcpToolInput(
     return null;
   }
   return spec.summarizeInput(input as Record<string, unknown>, translate);
+}
+
+function parseInputRecord(input: unknown): Record<string, unknown> | null {
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    return input as Record<string, unknown>;
+  }
+  if (typeof input === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(input);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Returns true when a tool call invokes `bot_profile_propose`, including bare names,
+ * `mcp__cloudcli-bot__bot_profile_propose`, and Antigravity's `call_mcp_tool` wrapper.
+ * Used by `ToolRenderer.tsx` and `toolGrouping.ts`.
+ */
+export function isBotProfileProposalTool(toolName: string, toolInput?: unknown): boolean {
+  if (toolName === 'bot_profile_propose' || toolName === 'mcp__cloudcli-bot__bot_profile_propose') {
+    return true;
+  }
+  if (toolName !== 'call_mcp_tool') {
+    return false;
+  }
+  const record = parseInputRecord(toolInput);
+  if (!record) {
+    return false;
+  }
+  const wrappedTool = readString(record, 'ToolName', 'toolName');
+  if (wrappedTool !== 'bot_profile_propose') {
+    return false;
+  }
+  const wrappedServer = readString(record, 'ServerName', 'serverName');
+  return !wrappedServer || wrappedServer === 'cloudcli-bot';
+}
+
+/**
+ * Extracts the underlying `bot_profile_propose` payload from either a direct call
+ * or an Antigravity `call_mcp_tool` wrapper (`Arguments` / `arguments`).
+ * Used by `ToolRenderer.tsx`.
+ */
+export function unwrapBotProfileProposalInput(toolName: string, toolInput: unknown): unknown {
+  if (toolName !== 'call_mcp_tool') {
+    return toolInput;
+  }
+  const record = parseInputRecord(toolInput);
+  if (!record) {
+    return toolInput;
+  }
+  const wrappedArgs = record.Arguments ?? record.arguments;
+  if (wrappedArgs === undefined) {
+    return toolInput;
+  }
+  return parseInputRecord(wrappedArgs) ?? wrappedArgs;
 }

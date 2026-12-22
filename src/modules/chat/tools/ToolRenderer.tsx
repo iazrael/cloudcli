@@ -6,7 +6,7 @@ import { useBotProposalActions } from '@/modules/chat/context/BotProposalActions
 import { PluginToolRenderer, findToolRendererPlugin, useOptionalPlugins } from '@/modules/plugins';
 
 import type { DiffLine, Project,ToolStatus } from '@/shared/types';
-import { resolveMcpToolPresentation } from '@/modules/chat/tools/configs/managedMcpTools';
+import { isBotProfileProposalTool, resolveMcpToolPresentation, unwrapBotProfileProposalInput } from '@/modules/chat/tools/configs/managedMcpTools';
 import { extractToolResultText, formatToolDisplayName, getMcpExecHint, getToolConfig, shouldHideToolResult } from '@/modules/chat/tools/configs/toolConfigs';
 import { OneLineDisplay } from '@/modules/chat/tools/OneLineDisplay';
 import { BashCommandDisplay } from '@/modules/chat/tools/BashCommandDisplay';
@@ -173,15 +173,15 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
 
   if (!displayConfig) return null;
 
-  // Render `bot_profile_propose` as an inline approval card so users review and apply
-  // conversational persona drafts with one tap instead of raw JSON.
+  // Render `bot_profile_propose` (direct or via Antigravity `call_mcp_tool`) as an
+  // inline approval card so users review and apply persona drafts with one tap.
   if (
     mode === 'input'
-    && (toolName === 'bot_profile_propose' || toolName === 'mcp__cloudcli-bot__bot_profile_propose')
+    && isBotProfileProposalTool(toolName, parsedData)
   ) {
     return (
       <BotProfileProposalCard
-        toolInput={parsedData}
+        toolInput={unwrapBotProfileProposalInput(toolName, parsedData)}
         toolResult={toolResult}
         fallbackBotId={botProposalActions.activeBotId}
         currentBotSoulPrompt={botProposalActions.activeBotSoulPrompt}

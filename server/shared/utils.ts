@@ -3300,7 +3300,7 @@ export function isMcpToolName(toolName: string | null | undefined): boolean {
   if (typeof toolName !== 'string' || !toolName) {
     return false;
   }
-  return toolName.startsWith('mcp__') || MANAGED_MCP_TOOL_NAMES.has(toolName);
+  return toolName === 'call_mcp_tool' || toolName.startsWith('mcp__') || MANAGED_MCP_TOOL_NAMES.has(toolName);
 }
 
 /**
