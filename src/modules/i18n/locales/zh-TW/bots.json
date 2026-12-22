@@ -39,6 +39,8 @@
     "configure": "設定",
     "resume": "恢復",
     "archive": "封存",
+    "delete": "刪除 Bot",
+    "deleting": "刪除中...",
     "save": "儲存",
     "saving": "儲存中...",
     "cancel": "取消",
@@ -53,6 +55,9 @@
   "notices": {
     "archivedWithJobs_one": "已封存 Bot（已同步停用 {{count}} 個排程任務，歷史與記憶帳本以唯讀保留）。",
     "archivedWithJobs_other": "已封存 Bot（已同步停用 {{count}} 個排程任務，歷史與記憶帳本以唯讀保留）。",
+    "deleted": "已永久刪除 Bot（歷史對話已轉為一般專案工作階段，工作目錄已釋放）。",
+    "deletedWithJobs_one": "已永久刪除 Bot（已移除 {{count}} 個排程任務，歷史對話保留為一般專案工作階段）。",
+    "deletedWithJobs_other": "已永久刪除 Bot（已移除 {{count}} 個排程任務，歷史對話保留為一般專案工作階段）。",
     "l0SavedHint": "角色人設與規範已儲存。現有工作階段保留首輪快照，需執行 /clear 或開啟新對話後生效。",
     "memoryInvalidatedHint": "已標記該筆記憶失效。若目前工作階段已引用過該記憶，建議執行 /clear 或開啟新對話以徹底清除舊上下文。",
     "indexRebuilt": "已從帳本重建檢索索引（共 {{count}} 筆有效記憶）。"
@@ -116,8 +121,20 @@
   "sessionBar": {
     "archivedNotice": "目前 Bot 已封存：歷史對話、工作台與記憶均為唯讀，恢復後可繼續使用（停用的排程任務不會自動開啟）。",
     "resumeNow": "恢復 Bot",
+    "deleteNow": "刪除 Bot",
     "resumeFailed": "恢復 Bot 失敗。",
     "permissionTooltip": "目前對話：{{current}} · 排程任務上限：{{unattended}}"
+  },
+  "deleteDialog": {
+    "title": "永久刪除 Bot「{{name}}」？",
+    "description": "刪除後無法復原，該工作目錄將立即釋放並可重新建立新的 Bot。",
+    "effectRemoveConfig": "移除 Bot 設定、綁定的排程任務與內部記憶帳本。",
+    "effectKeepSessions": "保留全部歷史對話紀錄，並自動轉為該專案的一般工作階段。",
+    "effectKeepMarkdown": "工作區根目錄的 AGENTS.md 與 MEMORY.md 原檔案不會被刪除。",
+    "cleanMetaLabel": "同時清理工作區 .bot/ 快取目錄",
+    "cleanMetaHint": "將一併移除 .bot/STATE.md、階段日誌與本地檢索索引；根目錄 AGENTS.md 與 MEMORY.md 仍保持不動。",
+    "confirmAction": "確認永久刪除",
+    "deleteFailed": "刪除 Bot 失敗。"
   },
   "drawer": {
     "title": "工作台與記憶",

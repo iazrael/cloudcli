@@ -953,6 +953,47 @@ export function useProjectsState({
   }, [clearSessionAttention, isSessionProcessing, markSessionAttention, mergeSelectedSessionTitle, navigate, refreshProjectsSilently, sessionId, subscribe]);
 
   useEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const handleBotsChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ botId?: string; reason?: string }>).detail;
+      if (detail?.reason !== 'deleted' || !detail.botId) {
+        return;
+      }
+      const deletedBotId = detail.botId;
+      // Immediately unbind historical sessions from the deleted Bot so chats stay open
+      // as regular project sessions and stale Bot headers/panels unmount right away.
+      setProjects((previousProjects) => {
+        let changed = false;
+        const nextProjects = previousProjects.map((project) => {
+          const sessions = project.sessions ?? [];
+          if (!sessions.some((item) => item.botId === deletedBotId)) {
+            return project;
+          }
+          changed = true;
+          return {
+            ...project,
+            sessions: sessions.map((item) => (
+              item.botId === deletedBotId ? { ...item, botId: null } : item
+            )),
+          };
+        });
+        return changed ? nextProjects : previousProjects;
+      });
+      setSelectedSession((previousSession) => (
+        previousSession?.botId === deletedBotId
+          ? { ...previousSession, botId: null }
+          : previousSession
+      ));
+    };
+    window.addEventListener(BOTS_CHANGED_EVENT, handleBotsChanged);
+    return () => {
+      window.removeEventListener(BOTS_CHANGED_EVENT, handleBotsChanged);
+    };
+  }, []);
+
+  useEffect(() => {
     return () => {
       if (loadingProgressTimeoutRef.current) {
         clearTimeout(loadingProgressTimeoutRef.current);

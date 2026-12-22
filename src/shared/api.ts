@@ -460,6 +460,12 @@ export const api = {
       post(`/api/bots/${encodeURIComponent(botId)}/resume`),
     archive: (botId: string) =>
       post(`/api/bots/${encodeURIComponent(botId)}/archive`),
+    delete: (botId: string, options: { cleanWorkspaceMeta?: boolean } = {}) =>
+      del(
+        `/api/bots/${encodeURIComponent(botId)}${query({
+          cleanWorkspaceMeta: options.cleanWorkspaceMeta ? 'true' : undefined,
+        })}`,
+      ),
     openSession: (botId: string, body: { reuseLatest?: boolean; initialMessage?: string } = {}) =>
       post(`/api/bots/${encodeURIComponent(botId)}/sessions`, body),
     listMemory: (

@@ -30,14 +30,14 @@ export function formatMultilineList(items: string[]): string {
 }
 
 /**
- * Notifies all mounted Bot consumers (sidebar list, chat session bar, docked panel)
- * to re-sync after any mutation.
+ * Notifies all mounted Bot consumers (sidebar list, chat session bar, docked panel,
+ * and project-workspace session state) to re-sync after any mutation.
  */
-export function dispatchBotsChanged(botId?: string): void {
+export function dispatchBotsChanged(botId?: string, reason?: string): void {
   if (typeof window === 'undefined') {
     return;
   }
-  window.dispatchEvent(new CustomEvent(BOTS_CHANGED_EVENT, { detail: { botId } }));
+  window.dispatchEvent(new CustomEvent(BOTS_CHANGED_EVENT, { detail: { botId, reason } }));
 }
 
 /** Extracts a readable error message from a failed CloudCLI API JSON envelope. */

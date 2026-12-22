@@ -277,6 +277,16 @@ export function createBotsRouter(options: {
     }),
   );
 
+  router.delete(
+    '/:botId',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const cleanWorkspaceMeta = parseBooleanQuery(req.query.cleanWorkspaceMeta, 'cleanWorkspaceMeta');
+      const result = await botsService.deleteBot(botId, { cleanWorkspaceMeta }, memoryManager);
+      res.json(createApiSuccessResponse(result));
+    }),
+  );
+
   router.post(
     '/:botId/sessions',
     asyncHandler(async (req: Request, res: Response) => {

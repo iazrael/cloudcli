@@ -39,6 +39,8 @@
     "configure": "配置",
     "resume": "恢复",
     "archive": "归档",
+    "delete": "删除 Bot",
+    "deleting": "删除中...",
     "save": "保存",
     "saving": "保存中...",
     "cancel": "取消",
@@ -53,6 +55,9 @@
   "notices": {
     "archivedWithJobs_one": "已归档 Bot（已同步停用 {{count}} 个定时任务，历史与记忆账本以只读保留）。",
     "archivedWithJobs_other": "已归档 Bot（已同步停用 {{count}} 个定时任务，历史与记忆账本以只读保留）。",
+    "deleted": "已永久删除 Bot（历史对话已转为普通项目会话，工作目录已释放）。",
+    "deletedWithJobs_one": "已永久删除 Bot（已移除 {{count}} 个定时任务，历史对话保留为普通项目会话）。",
+    "deletedWithJobs_other": "已永久删除 Bot（已移除 {{count}} 个定时任务，历史对话保留为普通项目会话）。",
     "l0SavedHint": "角色人设与规范已保存。已有会话保持首轮快照，需执行 /clear 或新开对话后生效。",
     "memoryInvalidatedHint": "已标记该条记忆失效。若当前会话已引用过该记忆，建议执行 /clear 或新开对话以彻底清除旧上下文。",
     "indexRebuilt": "已从账本重建检索索引（共 {{count}} 条有效记忆）。"
@@ -116,8 +121,20 @@
   "sessionBar": {
     "archivedNotice": "当前 Bot 已归档：历史对话、工作台与记忆均为只读，恢复后可继续使用（停用的定时任务不会自动开启）。",
     "resumeNow": "恢复 Bot",
+    "deleteNow": "删除 Bot",
     "resumeFailed": "恢复 Bot 失败。",
     "permissionTooltip": "当前对话：{{current}} · 定时任务上限：{{unattended}}"
+  },
+  "deleteDialog": {
+    "title": "永久删除 Bot「{{name}}」？",
+    "description": "删除后不可撤销，该工作目录将立即释放并可重新创建新的 Bot。",
+    "effectRemoveConfig": "移除 Bot 配置、绑定的定时任务以及内部记忆账本。",
+    "effectKeepSessions": "保留全部历史对话记录，并自动转为该项目的普通会话。",
+    "effectKeepMarkdown": "工作区根目录的 AGENTS.md 与 MEMORY.md 原文件不会被删除。",
+    "cleanMetaLabel": "同时清理工作区 .bot/ 缓存目录",
+    "cleanMetaHint": "将一并移除 .bot/STATE.md、阶段日志与本地检索索引；根目录 AGENTS.md 与 MEMORY.md 仍保持不动。",
+    "confirmAction": "确认永久删除",
+    "deleteFailed": "删除 Bot 失败。"
   },
   "drawer": {
     "title": "工作台与记忆",

@@ -57,7 +57,7 @@ const EMPTY_WORKING_STATE: BotWorkingState = {
  */
 export type BotDeactivationHook = (
   botId: string,
-  reason: 'archived' | 'project_archived' | 'project_force_deleted',
+  reason: 'archived' | 'deleted' | 'project_archived' | 'project_force_deleted',
 ) => void | Promise<void>;
 
 let botDeactivationHook: BotDeactivationHook | null = null;
@@ -1089,6 +1089,7 @@ export const botsService = {
     }
 
     await botDeactivationHook?.(botId, targetStatus);
+    broadcastBotsChanged(botId, targetStatus);
 
     return {
       bot: mapBotRow(result.bot),
@@ -1098,6 +1099,105 @@ export const botsService = {
 
   archiveBot(botId: string): Promise<{ bot: BotRecord; disabledJobCount: number }> {
     return this.deactivateBot(botId, 'archived');
+  },
+
+  /**
+   * Permanently deletes an already-`archived` Bot:
+   * - Rejects active Bots with `409 BOT_NOT_ARCHIVED` so deletion stays a safe two-step workflow;
+   * - Stops workspace watchers / consolidators / tokens via deactivation hook and releases memory handles;
+   * - Atomically unbinds historical sessions (`bot_id = NULL`, keeping chats as regular project sessions),
+   *   removes bound scheduled jobs, deletes the `bots` row (freeing `project_path`), and purges
+   *   `~/.cloudcli/bots/<botId>` via the durable cleanup queue;
+   * - Preserves workspace root `AGENTS.md` and `MEMORY.md`; optionally removes `.bot/` when requested.
+   */
+  async deleteBot(
+    botId: string,
+    options: { cleanWorkspaceMeta?: boolean } = {},
+    memoryManager: BotMemoryManager = botMemoryManager,
+  ): Promise<{
+    botId: string;
+    projectPath: string;
+    unboundSessionCount: number;
+    deletedJobCount: number;
+    workspaceMetaCleaned: boolean;
+    storageCleanupPending: boolean;
+  }> {
+    const existing = botsDb.getById(botId);
+    if (!existing) {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    if (existing.status !== 'archived') {
+      throw new AppError(`Bot "${existing.name}" must be archived before it can be permanently deleted.`, {
+        code: 'BOT_NOT_ARCHIVED',
+        statusCode: 409,
+      });
+    }
+
+    await botDeactivationHook?.(botId, 'deleted');
+    memoryManager.close(botId);
+
+    const deleted = botsDb.deleteArchivedBot(botId);
+    if (deleted.status === 'not_found') {
+      throw new AppError(`Bot not found: ${botId}`, {
+        code: 'BOT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    if (deleted.status === 'not_archived') {
+      throw new AppError(`Bot "${deleted.bot.name}" must be archived before it can be permanently deleted.`, {
+        code: 'BOT_NOT_ARCHIVED',
+        statusCode: 409,
+      });
+    }
+
+    if (deleted.deletedJobCount > 0) {
+      broadcastScheduledJobsChanged();
+    }
+    broadcastBotsChanged(botId, 'deleted');
+    for (const sessionId of deleted.unboundSessionIds) {
+      void broadcastSessionUpserted(sessionId, { metadataOnly: true }).catch((error) => {
+        console.warn('[BotsService] Failed to broadcast unbound session after Bot deletion:', {
+          botId,
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
+
+    const cleanupResult = await this.drainPendingStorageCleanups(memoryManager, {
+      botIds: [botId],
+    });
+    if (cleanupResult.failed.length > 0) {
+      console.warn('[BotsService] Bot disk storage cleanup failed after delete and remains queued for retry:', {
+        botId,
+        failed: cleanupResult.failed,
+      });
+    }
+
+    let workspaceMetaCleaned = false;
+    if (options.cleanWorkspaceMeta) {
+      try {
+        workspaceMetaCleaned = botWorkspaceStore.removeWorkspaceMetaDir(deleted.bot.project_path);
+      } catch (error) {
+        console.warn('[BotsService] Failed to remove workspace .bot/ directory during Bot deletion:', {
+          botId,
+          projectPath: deleted.bot.project_path,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    return {
+      botId,
+      projectPath: deleted.bot.project_path,
+      unboundSessionCount: deleted.unboundSessionIds.length,
+      deletedJobCount: deleted.deletedJobCount,
+      workspaceMetaCleaned,
+      storageCleanupPending: cleanupResult.failed.length > 0,
+    };
   },
 
   /**

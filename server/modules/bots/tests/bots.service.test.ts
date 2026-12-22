@@ -720,3 +720,107 @@ test('P1-2: createBot rolls back DB on workspace init failure and listBots isola
     assert.equal(healthyEntry?.workspaceSyncError ?? null, null);
   });
 });
+
+test('deleteBot rejects active Bots, permanently deletes archived Bots while unbinding sessions, removing jobs & ledger, freeing workspace, and optionally cleaning .bot/', async () => {
+  await withIsolatedBotEnv(async ({ tempDir, botsDir, userId }) => {
+    const workspaceDir = path.join(tempDir, 'delete-bot-ws');
+    mkdirSync(workspaceDir, { recursive: true });
+    projectsDb.createProjectPath(workspaceDir, 'Delete Bot WS');
+
+    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+    const deactivatedEvents: Array<{ botId: string; reason: string }> = [];
+    setBotDeactivationHook((id, reason) => {
+      deactivatedEvents.push({ botId: id, reason });
+    });
+
+    try {
+      const bot = botsService.createBot({
+        projectPath: workspaceDir,
+        name: '待删除 Bot',
+        soulPrompt: '测试删除边界。',
+      });
+
+      // Bind a session, a scheduled job, and a memory record.
+      sessionsDb.createAppSession('sess-keep-history', 'claude', workspaceDir, '历史对话');
+      sessionsDb.setSessionBotId('sess-keep-history', bot.botId);
+      sessionsDb.setSessionBotL0Snapshot('sess-keep-history', 'snapshot-v1');
+
+      const job = scheduledJobsDb.create({
+        userId,
+        name: '待清理定时任务',
+        provider: 'claude',
+        projectPath: workspaceDir,
+        sessionId: 'sess-keep-history',
+        sessionMode: 'reuse',
+        rotateAfterDays: 7,
+        prompt: '巡检',
+        options: {},
+        cronExpression: '0 9 * * *',
+        timezone: 'Asia/Shanghai',
+        runAt: null,
+        nextRunAt: new Date(Date.now() + 60_000),
+        botId: bot.botId,
+      });
+
+      await memoryManager.retain({
+        botId: bot.botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: '删除测试记忆条目',
+      });
+      assert.equal(existsSync(path.join(botsDir, bot.botId, 'ledger.jsonl')), true);
+
+      // 1. Active Bot cannot be deleted directly (409 BOT_NOT_ARCHIVED).
+      await assert.rejects(
+        () => botsService.deleteBot(bot.botId, {}, memoryManager),
+        (error: unknown) => (error as { code?: string; statusCode?: number }).code === 'BOT_NOT_ARCHIVED'
+          && (error as { statusCode?: number }).statusCode === 409,
+      );
+
+      // 2. Archive first, then delete with cleanWorkspaceMeta = false -> preserves AGENTS.md, MEMORY.md, and .bot/.
+      await botsService.archiveBot(bot.botId);
+      const deleted = await botsService.deleteBot(bot.botId, { cleanWorkspaceMeta: false }, memoryManager);
+      assert.equal(deleted.botId, bot.botId);
+      assert.equal(deleted.unboundSessionCount, 1);
+      assert.equal(deleted.deletedJobCount, 1);
+      assert.equal(deleted.workspaceMetaCleaned, false);
+      assert.equal(deleted.storageCleanupPending, false);
+
+      assert.equal(botsService.getBotById(bot.botId), null);
+      assert.equal(scheduledJobsDb.getById(userId, job.id), null);
+      assert.equal(existsSync(path.join(botsDir, bot.botId)), false);
+
+      // Historical session is preserved as a regular unbound project session.
+      const survivingSession = sessionsDb.getSessionById('sess-keep-history');
+      assert.ok(survivingSession);
+      assert.equal(survivingSession.bot_id, null);
+      assert.equal(survivingSession.bot_l0_snapshot, null);
+
+      // Workspace root Markdown & .bot/ are preserved by default.
+      assert.equal(existsSync(getBotAgentsFilePath(workspaceDir)), true);
+      assert.equal(existsSync(getBotMemoryFilePath(workspaceDir)), true);
+      assert.equal(existsSync(path.join(workspaceDir, '.bot')), true);
+      assert.ok(deactivatedEvents.some((ev) => ev.botId === bot.botId && ev.reason === 'deleted'));
+
+      // 3. Workspace is immediately freed -> can create a new Bot, archive it, and delete with cleanWorkspaceMeta = true.
+      const secondBot = botsService.createBot({
+        projectPath: workspaceDir,
+        name: '重建后的 Bot',
+      });
+      await botsService.archiveBot(secondBot.botId);
+      const deletedWithMeta = await botsService.deleteBot(
+        secondBot.botId,
+        { cleanWorkspaceMeta: true },
+        memoryManager,
+      );
+      assert.equal(deletedWithMeta.workspaceMetaCleaned, true);
+      assert.equal(existsSync(path.join(workspaceDir, '.bot')), false);
+      // Root AGENTS.md and MEMORY.md are STILL preserved even when cleanWorkspaceMeta = true.
+      assert.equal(existsSync(getBotAgentsFilePath(workspaceDir)), true);
+      assert.equal(existsSync(getBotMemoryFilePath(workspaceDir)), true);
+    } finally {
+      setBotDeactivationHook(null);
+      memoryManager.close();
+    }
+  });
+});

@@ -80,3 +80,53 @@ test('forwards bots_changed websocket frames to window BOTS_CHANGED_EVENT with b
     window.removeEventListener(BOTS_CHANGED_EVENT, onBotsChanged);
   }
 });
+
+test('unbinds botId from project sessions and selectedSession when bots_changed reports deletion', async () => {
+  const projectWithBotSession: Project = {
+    ...sampleProject,
+    sessions: [
+      {
+        id: 'sess-bound-1',
+        summary: 'Bot history',
+        __provider: 'claude',
+        botId: 'bot-archived-1',
+      },
+    ],
+    sessionMeta: { hasMore: false, total: 1 },
+  };
+  projectsResponse.mockResolvedValue({ ok: true, json: async () => [projectWithBotSession] });
+
+  const subscriber: { listener: ((event: ServerEvent) => void) | null } = { listener: null };
+  const { useProjectsState } = await import('@/modules/project-workspace/hooks/useProjectsState');
+  const { result } = renderHook(() =>
+    useProjectsState({
+      sessionId: 'sess-bound-1',
+      navigate: vi.fn(),
+      subscribe: (listener) => {
+        subscriber.listener = listener;
+        return () => {
+          subscriber.listener = null;
+        };
+      },
+      isMobile: false,
+      isSessionProcessing: () => false,
+    }),
+  );
+
+  await waitFor(() => {
+    assert.equal(result.current.selectedSession?.botId, 'bot-archived-1');
+  });
+  assert.ok(subscriber.listener);
+
+  subscriber.listener({
+    kind: 'bots_changed',
+    botId: 'bot-archived-1',
+    reason: 'deleted',
+    timestamp: '2026-12-22T12:55:00.000Z',
+  });
+
+  await waitFor(() => {
+    assert.equal(result.current.selectedSession?.botId, null);
+    assert.equal(result.current.projects[0]?.sessions?.[0]?.botId, null);
+  });
+});

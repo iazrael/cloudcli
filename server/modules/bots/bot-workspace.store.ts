@@ -1015,4 +1015,21 @@ export const botWorkspaceStore = {
       return false;
     }
   },
+
+  /**
+   * Removes the `<projectPath>/.bot` metadata/cache directory (`STATE.md`, `episodes/`,
+   * `index.db`, `consolidation-cursors.json`) while strictly preserving root `AGENTS.md`
+   * and `MEMORY.md` files. Returns `true` when `.bot` existed and was removed.
+   */
+  removeWorkspaceMetaDir(projectPath: string): boolean {
+    if (!isExistingDirectory(projectPath)) {
+      return false;
+    }
+    const botDirPath = path.join(projectPath, BOT_DIR_NAME);
+    if (!fs.existsSync(botDirPath)) {
+      return false;
+    }
+    fs.rmSync(botDirPath, { recursive: true, force: true });
+    return true;
+  },
 };

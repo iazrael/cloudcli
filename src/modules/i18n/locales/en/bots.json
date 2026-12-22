@@ -39,6 +39,8 @@
     "configure": "Configure",
     "resume": "Restore",
     "archive": "Archive",
+    "delete": "Delete Bot",
+    "deleting": "Deleting...",
     "save": "Save",
     "saving": "Saving...",
     "cancel": "Cancel",
@@ -53,6 +55,9 @@
   "notices": {
     "archivedWithJobs_one": "Bot archived ({{count}} scheduled task disabled; history and memory kept read-only).",
     "archivedWithJobs_other": "Bot archived ({{count}} scheduled tasks disabled; history and memory kept read-only).",
+    "deleted": "Bot deleted. Historical chats were kept as regular project sessions and the workspace is now free.",
+    "deletedWithJobs_one": "Bot deleted ({{count}} scheduled task removed; historical chats kept as regular project sessions).",
+    "deletedWithJobs_other": "Bot deleted ({{count}} scheduled tasks removed; historical chats kept as regular project sessions).",
     "l0SavedHint": "Persona & rules updated. Existing sessions keep their initial snapshot until you run /clear or start a new chat.",
     "memoryInvalidatedHint": "Memory marked invalidated. If it was already referenced in this session, run /clear or start a new chat to drop stale context.",
     "indexRebuilt": "Index rebuilt from ledger ({{count}} active records)."
@@ -116,8 +121,20 @@
   "sessionBar": {
     "archivedNotice": "This Bot is archived. History, workbench, and memory stay read-only; restoring it will not auto-enable scheduled tasks.",
     "resumeNow": "Restore Bot",
+    "deleteNow": "Delete Bot",
     "resumeFailed": "Could not restore Bot.",
     "permissionTooltip": "Current chat: {{current}} · Unattended schedules limit: {{unattended}}"
+  },
+  "deleteDialog": {
+    "title": "Permanently delete \"{{name}}\"?",
+    "description": "This action cannot be undone and immediately frees this workspace to create a new Bot.",
+    "effectRemoveConfig": "Removes Bot profile, bound scheduled tasks, and the internal memory ledger.",
+    "effectKeepSessions": "Keeps all historical chat transcripts as regular project sessions.",
+    "effectKeepMarkdown": "Preserves workspace AGENTS.md and MEMORY.md files on disk.",
+    "cleanMetaLabel": "Also clean workspace .bot/ cache directory",
+    "cleanMetaHint": "Removes .bot/STATE.md, episodes, and local index cache; root AGENTS.md & MEMORY.md stay untouched.",
+    "confirmAction": "Delete permanently",
+    "deleteFailed": "Could not delete Bot."
   },
   "drawer": {
     "title": "Workbench & Memory",

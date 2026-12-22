@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { AlertTriangle, BookOpen, Bot, Info, Play, Settings2, X } from 'lucide-react';
+import { AlertTriangle, BookOpen, Bot, Info, Play, Settings2, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
@@ -7,6 +7,7 @@ import { getProviderDisplayName } from '@/shared/providerDisplay';
 import { Button } from '@/shared/ui';
 import { cn } from '@/shared/utils';
 import type { Project } from '@/shared/types';
+import { BotDeleteConfirmDialog } from '@/modules/bots/BotDeleteConfirmDialog';
 import { BotFormModal } from '@/modules/bots/BotFormModal';
 import { useBotDetail } from '@/modules/bots/hooks/useBotDetail';
 import { dispatchBotsChanged, readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
@@ -40,6 +41,8 @@ export function BotSessionBar({
 
   // Controls visibility of the inline Bot configuration modal.
   const [isConfigOpen, setIsConfigOpen] = useState(false);
+  // Controls visibility of the permanent-deletion confirmation dialog for archived Bots.
+  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   // True while restoring an archived Bot directly from the banner.
   const [resuming, setResuming] = useState(false);
   // Visible error banner when restoring an archived Bot fails.
@@ -154,17 +157,30 @@ export function BotSessionBar({
               {t('sessionBar.archivedNotice')}
             </span>
           </div>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={resuming}
-            onClick={() => void handleResume()}
-            className="h-6 gap-1 border-amber-300 bg-background/80 px-2 text-[11px] text-amber-900 hover:bg-background dark:border-amber-700 dark:text-amber-100"
-          >
-            <Play className="h-3 w-3" />
-            <span>{t('sessionBar.resumeNow')}</span>
-          </Button>
+          <div className="flex flex-shrink-0 items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={resuming}
+              onClick={() => void handleResume()}
+              className="h-6 gap-1 border-amber-300 bg-background/80 px-2 text-[11px] text-amber-900 hover:bg-background dark:border-amber-700 dark:text-amber-100"
+            >
+              <Play className="h-3 w-3" />
+              <span>{t('sessionBar.resumeNow')}</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={resuming}
+              onClick={() => setIsDeleteOpen(true)}
+              className="h-6 gap-1 border-destructive/40 bg-background/80 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+            >
+              <Trash2 className="h-3 w-3" />
+              <span>{t('sessionBar.deleteNow')}</span>
+            </Button>
+          </div>
         </div>
       )}
 
@@ -216,6 +232,11 @@ export function BotSessionBar({
             setL0Notice(t('notices.l0SavedHint'));
           }
         }}
+      />
+
+      <BotDeleteConfirmDialog
+        bot={isDeleteOpen ? bot : null}
+        onClose={() => setIsDeleteOpen(false)}
       />
     </div>
   );

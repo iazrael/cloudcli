@@ -479,5 +479,22 @@ test('/api/bots/:botId/memory supports query/filter pagination, manual invalidat
     const missingBotMem = await request('GET', '/api/bots/unknown-bot-id/memory');
     assert.equal(missingBotMem.status, 404);
     assert.equal(missingBotMem.body.error?.code, 'BOT_NOT_FOUND');
+
+    // DELETE /api/bots/:botId rejects active Bots with 409 BOT_NOT_ARCHIVED.
+    const rejectActiveDelete = await request('DELETE', `/api/bots/${botId}`);
+    assert.equal(rejectActiveDelete.status, 409);
+    assert.equal(rejectActiveDelete.body.error?.code, 'BOT_NOT_ARCHIVED');
+
+    // Archiving then calling DELETE /api/bots/:botId succeeds and returns 404 on subsequent lookup.
+    const archivedForDelete = await request('POST', `/api/bots/${botId}/archive`);
+    assert.equal(archivedForDelete.status, 200);
+
+    const deletedRes = await request('DELETE', `/api/bots/${botId}?cleanWorkspaceMeta=true`);
+    assert.equal(deletedRes.status, 200);
+    assert.equal(readData(deletedRes.body).botId, botId);
+
+    const afterDelete = await request('GET', `/api/bots/${botId}`);
+    assert.equal(afterDelete.status, 404);
+    assert.equal(afterDelete.body.error?.code, 'BOT_NOT_FOUND');
   });
 });

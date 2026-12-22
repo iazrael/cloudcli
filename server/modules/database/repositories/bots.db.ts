@@ -261,6 +261,67 @@ export const botsDb = {
   },
 
   /**
+   * Atomically deletes a single `archived` Bot in one SQLite transaction:
+   * - Refuses active Bots (`status: 'not_archived'`) so deletion is strictly a two-step flow;
+   * - Queues `bot_id` into `bot_storage_cleanup_queue` for crash-safe disk ledger purging;
+   * - Unbinds historical `sessions` (`bot_id = NULL, bot_l0_snapshot = NULL`) so chats remain intact;
+   * - Deletes bound `scheduled_jobs` (cascading `scheduled_job_runs`) and removes the `bots` row
+   *   so the workspace `project_path` is immediately freed for future Bots.
+   */
+  deleteArchivedBot(botId: string):
+    | { status: 'not_found' }
+    | { status: 'not_archived'; bot: BotRow }
+    | { status: 'deleted'; bot: BotRow; unboundSessionIds: string[]; deletedJobCount: number } {
+    const db = getConnection();
+
+    return db.transaction(() => {
+      const existing = db
+        .prepare(`SELECT ${BOT_COLUMNS} FROM bots WHERE bot_id = ?`)
+        .get(botId) as BotRow | undefined;
+      if (!existing) {
+        return { status: 'not_found' as const };
+      }
+      const normalizedBot = normalizeBotRow(existing);
+      if (normalizedBot.status !== 'archived') {
+        return { status: 'not_archived' as const, bot: normalizedBot };
+      }
+
+      const boundSessions = db
+        .prepare('SELECT session_id FROM sessions WHERE bot_id = ?')
+        .all(botId) as Array<{ session_id: string }>;
+      const unboundSessionIds = boundSessions.map((row) => row.session_id);
+
+      db.prepare(
+        `INSERT INTO bot_storage_cleanup_queue (bot_id, project_path, last_error)
+         VALUES (?, ?, NULL)
+         ON CONFLICT(bot_id) DO UPDATE SET
+           project_path = excluded.project_path,
+           last_error = NULL,
+           updated_at = CURRENT_TIMESTAMP`,
+      ).run(botId, normalizedBot.project_path);
+
+      db.prepare(
+        `UPDATE sessions
+         SET bot_id = NULL, bot_l0_snapshot = NULL, updated_at = CURRENT_TIMESTAMP
+         WHERE bot_id = ?`,
+      ).run(botId);
+
+      const deletedJobs = db
+        .prepare('DELETE FROM scheduled_jobs WHERE bot_id = ?')
+        .run(botId);
+
+      db.prepare('DELETE FROM bots WHERE bot_id = ?').run(botId);
+
+      return {
+        status: 'deleted' as const,
+        bot: normalizedBot,
+        unboundSessionIds,
+        deletedJobCount: deletedJobs.changes,
+      };
+    })();
+  },
+
+  /**
    * Atomically transitions a Bot to `archived` and disables all enabled
    * `scheduled_jobs` bound to it in a single SQLite transaction.
    * All historical sessions, scheduled job rows, and disk ledgers remain intact (read-only).

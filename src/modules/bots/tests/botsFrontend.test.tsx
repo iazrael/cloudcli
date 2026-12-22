@@ -625,6 +625,73 @@ describe('BotSessionBar & SidebarBotsList & ProjectDeleteBotsWarning', () => {
     await waitFor(() => expect(resumeSpy).toHaveBeenCalledWith('bot-release'));
   });
 
+  test('BotSessionBar offers Delete Bot for archived Bots and confirms permanent deletion via dialog', async () => {
+    const archivedBot: BotSummary = { ...SAMPLE_BOT, status: 'archived' };
+    vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: archivedBot } }));
+    const deleteSpy = vi.spyOn(api.bots, 'delete').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: { botId: archivedBot.botId, unboundSessionCount: 1, deletedJobCount: 2 },
+      }),
+    );
+
+    render(
+      <BotSessionBar
+        botId={archivedBot.botId}
+        selectedProject={SAMPLE_PROJECT}
+        isMemoryPanelOpen={false}
+        onToggleMemoryPanel={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete Bot' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Bot' }));
+
+    expect(screen.getByText('Permanently delete "发布检查"?')).toBeTruthy();
+    const cleanMetaCheckbox = screen.getByRole('checkbox') as HTMLInputElement;
+    expect(cleanMetaCheckbox.checked).toBe(false);
+    fireEvent.click(cleanMetaCheckbox);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }));
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith('bot-release', { cleanWorkspaceMeta: true }));
+  });
+
+  test('SidebarBotsList exposes Delete Bot only for archived Bots and refreshes projects after confirmation', async () => {
+    const archivedBot: BotSummary = { ...SAMPLE_BOT, status: 'archived' };
+    vi.spyOn(api.bots, 'list').mockResolvedValue(
+      jsonResponse({ success: true, data: { bots: [archivedBot] } }),
+    );
+    const deleteSpy = vi.spyOn(api.bots, 'delete').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: { botId: archivedBot.botId, unboundSessionCount: 1, deletedJobCount: 0 },
+      }),
+    );
+    const onProjectsRefresh = vi.fn();
+
+    render(
+      <SidebarBotsList
+        projects={[SAMPLE_PROJECT]}
+        selectedProject={SAMPLE_PROJECT}
+        selectedSession={null}
+        searchFilter=""
+        activeSessions={new Set()}
+        onOpenBotSession={vi.fn()}
+        onProjectsRefresh={onProjectsRefresh}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText('发布检查')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Bot actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete Bot' }));
+
+    expect(screen.getByText('Permanently delete "发布检查"?')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }));
+
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith('bot-release', { cleanWorkspaceMeta: false }));
+    await waitFor(() => expect(onProjectsRefresh).toHaveBeenCalled());
+  });
+
   test('BotSessionBar reflects live composer permissionMode with tooltip when overriding Bot unattended ceiling', async () => {
     vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }));
 

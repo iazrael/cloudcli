@@ -16,6 +16,7 @@ import {
   Plus,
   RefreshCw,
   Settings2,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -31,6 +32,7 @@ import type {
   ProjectSession,
   SessionWithProvider,
 } from '@/shared/types';
+import { BotDeleteConfirmDialog } from '@/modules/bots/BotDeleteConfirmDialog';
 import { BotFormModal } from '@/modules/bots/BotFormModal';
 import { useBotsList } from '@/modules/bots/hooks/useBotsList';
 import { dispatchBotsChanged, readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
@@ -101,6 +103,8 @@ export function SidebarBotsList({
     open: false,
     bot: null,
   });
+  // Archived Bot currently open in the permanent-deletion confirmation dialog.
+  const [deleteTargetBot, setDeleteTargetBot] = useState<BotSummary | null>(null);
   // Bot id currently executing an open-session or lifecycle mutation.
   const [busyBotId, setBusyBotId] = useState<string | null>(null);
   // Transient status notice (e.g. disabled scheduled task count or L0 save reminder).
@@ -617,6 +621,14 @@ export function SidebarBotsList({
                                     icon: Play,
                                     onSelect: () => void handleLifecycleAction(bot, 'resume'),
                                   },
+                                  {
+                                    key: 'delete',
+                                    label: t('actions.delete'),
+                                    icon: Trash2,
+                                    isDanger: true,
+                                    showDividerBefore: true,
+                                    onSelect: () => setDeleteTargetBot(bot),
+                                  },
                                 ]),
                           ]}
                         />
@@ -719,6 +731,20 @@ export function SidebarBotsList({
           if (isNew && savedBot.status === 'active') {
             void handleOpenSession(savedBot, true);
           }
+        }}
+      />
+
+      <BotDeleteConfirmDialog
+        bot={deleteTargetBot}
+        onClose={() => setDeleteTargetBot(null)}
+        onDeleted={(_deletedBot, { deletedJobCount }) => {
+          setActionError(null);
+          setNotice(
+            deletedJobCount > 0
+              ? t('notices.deletedWithJobs', { count: deletedJobCount })
+              : t('notices.deleted'),
+          );
+          void onProjectsRefresh();
         }}
       />
     </div>

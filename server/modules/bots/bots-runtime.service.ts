@@ -222,7 +222,7 @@ export type BotsRuntime = {
     onScheduledJobRotated(event: ScheduledJobRotationEvent): Promise<void>;
     onBotDeactivated(
         botId: string,
-        reason: 'archived' | 'project_archived' | 'project_force_deleted',
+        reason: 'archived' | 'deleted' | 'project_archived' | 'project_force_deleted',
     ): Promise<void>;
     onSessionInvalidated(
         sessionId: string,
@@ -537,7 +537,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
 
     const onBotDeactivated = async (
         botId: string,
-        _reason: 'archived' | 'project_archived' | 'project_force_deleted',
+        _reason: 'archived' | 'deleted' | 'project_archived' | 'project_force_deleted',
     ): Promise<void> => {
         workspaceWatcher.unwatchBot(botId);
         autoConsolidator.preempt(botId);
