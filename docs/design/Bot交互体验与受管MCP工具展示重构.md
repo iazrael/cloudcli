@@ -1,6 +1,6 @@
 # Bot 交互体验、权限对齐与受管 MCP 工具展示重构
 
-> 状态：Batch 1–4 全部实现且全量门禁通过（已合入 `main`） · 基准：17b1425b / 2026-12-22
+> 状态：Batch 1–5 全部实现且全量门禁通过 · 基准：65bb2573 / 2026-12-22
 
 ---
 
@@ -258,7 +258,8 @@ MCP 协议（`@modelcontextprotocol/sdk` v1.32.2 已原生支持）为每个工�
 | **Batch 1：权限对齐 + MCP 工具展示/审批卡全仓升级**（最高痛点优先） | 消除“放行所有仍狂弹审批”的阻断 Bug；让 4 套受管 MCP 在时间线和审批卡全部人类可读 | `server/modules/bots/bots-runtime.service.ts`、`server/shared/mcp-stdio.ts`、`server/modules/{bots,execution,scheduled-jobs,browser-use}/*mcp*`、`src/modules/chat/tools/configs/managedMcpTools.ts`、`ToolRenderer.tsx`、`ToolGroupContainer.tsx`、`PermissionRequestsBanner.tsx`、`BotSessionBar.tsx` + 三语 i18n | 1. Bot 会话在输入框切「放行所有」后，调用 `bot_memory_retain` 等工具不再弹审批；定时唤醒路径仍受 Bot 上限钳制（单测覆盖）；<br>2. 时间线、合并组与审批卡展示中文可读名、用途描述和语义摘要，不裸露 `mcp__...` 与键名列表；<br>3. 4 套 MCP `tools/list` 均返回规范 `title` 与 `annotations` |
 | **Batch 2：侧边栏 Bots 整理 + 会话管理 + 中文 slug 与标题修复** | 让 Bots 侧边栏干净好用、会话可删可改名、消灭中文 slug 报错与标题污染 | `src/modules/bots/SidebarBotsList.tsx`、`src/modules/sidebar/SidebarContent.tsx`、`server/modules/bots/bots.service.ts`、`bot-context.service.ts`、`zcode-session-synchronizer.provider.ts` | 1. 仅 1 个项目有 Bot 时隐藏筛选栏；多项目时以下拉框展示有 Bot 的项目；<br>2. Bot 下会话支持移动端/桌面端删除、归档、重命名；<br>3. 纯中文名留空 slug 可正常创建；<br>4. 新建对话不再撞名「阿菲」，ZCode 标题不再泄露 `CloudCLI 机器人...上下文` |
 | **Batch 3：共享模型选择器 + 极速创建 Bot + 就地新建工作目录** | 重写创建/编辑弹窗，消灭原生路径下拉和 3 个割裂模型表单 | `src/shared/hooks/useProviderModelCatalog.ts`、`src/shared/ui/UnifiedModelPicker.tsx`、`src/modules/chat/transcript/ProviderSelectionEmptyState.tsx`、`src/modules/bots/BotFormModal.tsx`、`server/modules/projects/projects.routes.ts` | 1. 工作目录选择器不显示绝对路径，支持弹窗内直接输入目录名新建工作目录并自动注册项目；<br>2. 零项目时也可直接点击「新建 Bot」；<br>3. 模型与推理深度复用统一多 Provider 选择器 + 条件胶囊，自动过滤非 Coordinator 引擎；<br>4. 创建首屏仅需名称/目录/模型三项，创建后自动进入首条对话 |
-| **Batch 4：对话式 L0 建档 + L1 只读状态看板** | 彻底告别手机手写长文，跑通“聊出来人设 + AI 维护工作台” | `server/modules/bots/bots-mcp.routes.ts`、`bot-context.service.ts`、`src/modules/bots/BotMemoryPanel.tsx`、`src/modules/bots/BotProfileProposalCard.tsx`、`src/modules/chat/`、`src/index.css` | 1. 空 L0 Bot 进入首轮显示轻量引导态；模型调用 `bot_profile_propose` 渲染人设提案卡，点击「应用」落盘且未确认前绝不自动改写 DB；<br>2. 工作台默认只读看板，支持单项勾选完成/解除阻塞与一键「让 Bot 梳理更新」；<br>3. 2048B 进度条平时弱化收起，iOS 暗黑模式编辑态 `textarea` 无白底闪烁 |
+| **Batch 4：对话式人设建档 + 短期工作台状态看板** | 彻底告别手机手写长文，跑通“聊出来人设 + AI 维护工作台” | `server/modules/bots/bots-mcp.routes.ts`、`bot-context.service.ts`、`src/modules/bots/BotMemoryPanel.tsx`、`src/modules/bots/BotProfileProposalCard.tsx`、`src/modules/chat/`、`src/index.css` | 1. 空人设 Bot 进入首轮显示轻量引导态；模型调用 `bot_profile_propose` 渲染人设提案卡，点击「应用」落盘且未确认前绝不自动改写 DB；<br>2. 工作台默认只读看板，支持单项勾选完成/解除阻塞；<br>3. 2048B 进度条平时弱化收起，iOS 暗黑模式编辑态 `textarea` 无白底闪烁 |
+| **Batch 5：去程序员术语 + 默认权限/顶栏按钮/提案卡收起/自动维护修复** | 消除真实使用中的 5 项体验断层：去 L0~L3 黑话、默认 `acceptEdits`、顶栏按钮伪选中、提案卡确认后收起并清阻塞、Agent 自动维护短期工作台 | `server/modules/database/{schema.ts,repositories/bots.db.ts}`、`server/modules/bots/{bots.service.ts,bot-context.service.ts,bots-mcp.routes.ts}`、`src/modules/bots/{BotFormModal.tsx,BotSessionBar.tsx,BotProfileProposalCard.tsx,BotMemoryPanel.tsx}`、`src/modules/chat/tools/configs/managedMcpTools.ts` + 三语 i18n | 1. 前后端可见文案与模型注入提示词全量移除 `L0/L1/L2/L3`，统一为「角色人设与工作规范 / 短期工作台 / 中期记录 / 长期记忆」；<br>2. 新建 Bot 默认权限改为 `acceptEdits`（自动接受编辑）；<br>3. `BotSessionBar` 的「工作台与记忆」按钮未展开时改为 `ghost` 样式，消除默认伪选中；<br>4. `BotProfileProposalCard` 确认后持久化已应用态（结合 `localStorage` 与线上 `bot.soulPrompt` 比对）并自动折叠为单行回执条，后端更新人设时自动清理关联的待确认草案阻塞项；<br>5. 交互会话系统指令补齐自动调用 `bot_state_patch` 维护主线目标与阻塞的规则，面板撤掉大号蓝色手动整理按钮，降级为次级轻量同步动作 |
 
 ### 8.1 通用验证门禁（每个 Batch 合并前必过）
 

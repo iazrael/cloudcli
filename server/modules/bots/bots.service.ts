@@ -227,7 +227,7 @@ function validatePermissionMode(
   permissionMode: string | undefined,
   options: { allowUnattendedElevation?: boolean; existingMode?: string } = {},
 ): string {
-  const resolved = permissionMode?.trim() || 'default';
+  const resolved = permissionMode?.trim() || 'acceptEdits';
   const capabilities = providerCapabilitiesService.getProviderCapabilities(provider);
   if (!capabilities.permissionModes.includes(resolved)) {
     throw new AppError(
@@ -255,6 +255,28 @@ function validatePermissionMode(
   }
 
   return resolved;
+}
+
+function isPendingPersonaProposalBlocker(blocker: string): boolean {
+  const normalized = blocker.trim().toLowerCase();
+  if (!normalized) {
+    return false;
+  }
+  const mentionsPersonaDraft =
+    normalized.includes('soulprompt')
+    || normalized.includes('soul_prompt')
+    || normalized.includes('bot_profile_propose')
+    || ((normalized.includes('人设') || normalized.includes('角色') || normalized.includes('persona'))
+      && (normalized.includes('草案') || normalized.includes('提案') || normalized.includes('draft') || normalized.includes('proposal')));
+  const mentionsPendingConfirm =
+    normalized.includes('确认')
+    || normalized.includes('审阅')
+    || normalized.includes('套用')
+    || normalized.includes('应用')
+    || normalized.includes('confirm')
+    || normalized.includes('apply')
+    || normalized.includes('approval');
+  return mentionsPersonaDraft && mentionsPendingConfirm;
 }
 
 function validateSoulPrompt(soulPrompt: string | undefined): string {
@@ -705,18 +727,20 @@ export const botsService = {
       : undefined;
 
     let nextWorkingStateJson: string | undefined;
-    if (patch.workingState !== undefined) {
-      if (existing.status !== 'active') {
-        throw new AppError(`Bot "${existing.name}" is ${existing.status} and working state is read-only.`, {
-          code: 'BOT_INACTIVE',
-          statusCode: 409,
-        });
-      }
-      const currentWorking = parseWorkingStateJson(existing.working_state_json);
+    const currentWorking = parseWorkingStateJson(existing.working_state_json);
+    const shouldPruneProposalBlockers =
+      nextSoulPrompt !== undefined
+      && nextSoulPrompt.trim().length > 0
+      && patch.workingState?.blockers === undefined;
+    const prunedBlockers = shouldPruneProposalBlockers
+      ? currentWorking.blockers.filter((item) => !isPendingPersonaProposalBlocker(item))
+      : currentWorking.blockers;
+    const blockersPruned = prunedBlockers.length !== currentWorking.blockers.length;
+    if (patch.workingState !== undefined || blockersPruned) {
       nextWorkingStateJson = serializeValidatedWorkingState({
-        activeGoals: patch.workingState.activeGoals ?? currentWorking.activeGoals,
-        blockers: patch.workingState.blockers ?? currentWorking.blockers,
-        nextWakeupNote: patch.workingState.nextWakeupNote ?? currentWorking.nextWakeupNote,
+        activeGoals: patch.workingState?.activeGoals ?? currentWorking.activeGoals,
+        blockers: patch.workingState?.blockers ?? prunedBlockers,
+        nextWakeupNote: patch.workingState?.nextWakeupNote ?? currentWorking.nextWakeupNote,
       });
     }
 

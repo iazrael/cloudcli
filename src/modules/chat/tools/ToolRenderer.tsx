@@ -174,7 +174,7 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
   if (!displayConfig) return null;
 
   // Render `bot_profile_propose` as an inline approval card so users review and apply
-  // conversational L0 persona drafts with one tap instead of raw JSON.
+  // conversational persona drafts with one tap instead of raw JSON.
   if (
     mode === 'input'
     && (toolName === 'bot_profile_propose' || toolName === 'mcp__cloudcli-bot__bot_profile_propose')
@@ -184,6 +184,7 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
         toolInput={parsedData}
         toolResult={toolResult}
         fallbackBotId={botProposalActions.activeBotId}
+        currentBotSoulPrompt={botProposalActions.activeBotSoulPrompt}
         isPending={toolStatus === 'running'}
         onContinueTuning={botProposalActions.onContinueTuning}
         onClearContext={botProposalActions.onClearContext}

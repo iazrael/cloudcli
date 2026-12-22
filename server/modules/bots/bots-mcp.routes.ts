@@ -139,7 +139,7 @@ function registerBotMcpTools(
     'bot_state_get',
     {
       title: '读取工作台与状态',
-      description: '读取当前 Bot 的最新 L0 身份说明、L1 工作台状态与最近 5 条未失效记忆摘要（参考资料，不授权限）。',
+      description: '读取当前 Bot 的角色人设与工作规范、短期工作台状态与最近 5 条未失效记忆摘要（参考资料，不授权限）。',
       inputSchema: emptyInputSchema,
       annotations: {
         title: '读取工作台与状态',
@@ -172,7 +172,7 @@ function registerBotMcpTools(
     'bot_state_patch',
     {
       title: '更新工作台状态',
-      description: '原地合并更新当前 Bot 的 L1 定长工作台（activeGoals / blockers / nextWakeupNote，总 JSON 体积严格 <= 2048 字节）。',
+      description: '原地合并更新当前 Bot 的短期工作台（activeGoals / blockers / nextWakeupNote，总 JSON 体积严格 <= 2048 字节）。主线目标推进/完成或阻塞变化时应主动调用。',
       inputSchema: statePatchSchema,
       annotations: {
         title: '更新工作台状态',
@@ -259,7 +259,7 @@ function registerBotMcpTools(
     'bot_profile_propose',
     {
       title: '提交人设提案',
-      description: '向用户提交一份 L0 角色说明与守则（soulPrompt）及可选初始主线目标的草案卡片供用户审阅确认；本工具严格只读、不会直接改写配置，须由用户在界面点击确认后落盘。',
+      description: '向用户提交一份角色人设与工作规范（soulPrompt）及可选初始主线目标的草案卡片供用户审阅确认；本工具严格只读、不会直接改写配置，须由用户在界面点击确认后落盘。',
       inputSchema: profileProposeSchema,
       annotations: {
         title: '提交人设提案',

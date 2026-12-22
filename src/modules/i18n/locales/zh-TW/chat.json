@@ -650,7 +650,7 @@
       },
       "bot_profile_propose": {
         "title": "提交人設提案",
-        "description": "向使用者提交 L0 角色與守則草案卡片供審閱確認（嚴格唯讀，點擊套用後才會落盤）。"
+        "description": "向使用者提交角色人設與規範草案卡片供審閱確認（嚴格唯讀，點擊套用後才會落盤）。"
       },
       "task_capabilities": {
         "title": "查詢編排能力",

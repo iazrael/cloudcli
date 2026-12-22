@@ -39,6 +39,8 @@ type BotProfileProposalCardProps = {
   toolResult?: unknown;
   /** Fallback Bot id when tool result has not landed yet. */
   fallbackBotId?: string | null;
+  /** Currently persisted `soulPrompt` of the active Bot so applied cards stay collapsed across reloads. */
+  currentBotSoulPrompt?: string | null;
   /** True while the tool call is still streaming / awaiting MCP response. */
   isPending?: boolean;
   /** Optional action letting the user ask the Bot to keep refining the persona draft. */
@@ -235,15 +237,69 @@ function resolveProposalPayload(
   };
 }
 
+const APPLIED_PROPOSALS_STORAGE_KEY = 'cloudcli:appliedBotProposals';
+const MAX_STORED_APPLIED_PROPOSALS = 64;
+
+function buildProposalFingerprint(botId: string | null, soulPrompt: string): string {
+  const trimmedSoul = soulPrompt.trim();
+  if (!trimmedSoul) {
+    return '';
+  }
+  const scope = botId?.trim() || 'unknown';
+  let hash = 2166136261;
+  const input = `${scope}::${trimmedSoul}`;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${scope}:${(hash >>> 0).toString(16)}:${trimmedSoul.length}`;
+}
+
+function isProposalMarkedApplied(fingerprint: string): boolean {
+  if (!fingerprint || typeof localStorage === 'undefined') {
+    return false;
+  }
+  try {
+    const raw = localStorage.getItem(APPLIED_PROPOSALS_STORAGE_KEY);
+    if (!raw) {
+      return false;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.includes(fingerprint);
+  } catch {
+    return false;
+  }
+}
+
+function persistAppliedProposal(fingerprint: string): void {
+  if (!fingerprint || typeof localStorage === 'undefined') {
+    return;
+  }
+  try {
+    const raw = localStorage.getItem(APPLIED_PROPOSALS_STORAGE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    const list = Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string' && item !== fingerprint)
+      : [];
+    list.push(fingerprint);
+    localStorage.setItem(
+      APPLIED_PROPOSALS_STORAGE_KEY,
+      JSON.stringify(list.slice(-MAX_STORED_APPLIED_PROPOSALS)),
+    );
+  } catch {
+    // Ignore storage quota or private-mode failures.
+  }
+}
+
 /**
  * Used by chat's `ToolRenderer` to render `bot_profile_propose` tool calls as an
- * interactive approval card so users can review and apply conversational L0 persona
- * drafts (plus optional initial L1 goals) with one click.
+ * interactive approval card that collapses into a compact single-row receipt once applied.
  */
 export function BotProfileProposalCard({
   toolInput,
   toolResult,
   fallbackBotId = null,
+  currentBotSoulPrompt = null,
   isPending = false,
   onContinueTuning,
   onClearContext,
@@ -255,14 +311,16 @@ export function BotProfileProposalCard({
     [fallbackBotId, toolInput, toolResult],
   );
 
-  // Controls whether the full L0 soulPrompt text is expanded inside the proposal card.
+  // Controls whether the full persona instructions text is expanded inside the proposal card.
   const [showFullPrompt, setShowFullPrompt] = useState(false);
-  // Whether applying this proposal should also write suggested initial goals / wakeup note into L1.
+  // Whether applying this proposal should also write suggested initial goals / wakeup note into the workbench.
   const [syncGoals, setSyncGoals] = useState(true);
-  // True while `PUT /api/bots/:botId` (and optional L1 patch) is running.
+  // True while `PUT /api/bots/:botId` is running.
   const [applying, setApplying] = useState(false);
-  // True after the user confirmed and persisted this proposal.
-  const [applied, setApplied] = useState(false);
+  // True immediately after the user confirms and persists this proposal in the current view.
+  const [appliedLocally, setAppliedLocally] = useState(false);
+  // Controls optional re-expansion of the compact receipt row after a proposal has been applied.
+  const [showAppliedDetails, setShowAppliedDetails] = useState(false);
   // True while opening a fresh Bot session after applying on engines without `/clear`.
   const [startingNewSession, setStartingNewSession] = useState(false);
   // Error banner if saving the proposal fails.
@@ -273,6 +331,17 @@ export function BotProfileProposalCard({
   }
 
   const isRejected = Boolean(proposal.rejectedError);
+  const proposalFingerprint = buildProposalFingerprint(proposal.botId, proposal.soulPrompt);
+  const matchesLiveSoul = Boolean(
+    proposal.soulPrompt
+    && currentBotSoulPrompt
+    && currentBotSoulPrompt.trim() === proposal.soulPrompt.trim(),
+  );
+  const applied = !isRejected && (
+    appliedLocally
+    || matchesLiveSoul
+    || isProposalMarkedApplied(proposalFingerprint)
+  );
   const rejectedDisplayMessage = proposal.rejectedError === '__REJECTED__'
     ? t('proposal.rejectedDefaultError')
     : proposal.rejectedError;
@@ -292,7 +361,7 @@ export function BotProfileProposalCard({
     setError(null);
     try {
       // Submit soulPrompt and optional suggested workingState in one atomic PUT /api/bots/:botId
-      // so validation (including the 2048-byte L1 ceiling) succeeds or fails together without partial writes.
+      // so validation (including the 2048-byte ceiling) and pending-proposal blocker cleanup commit together.
       const patch: UpdateBotPayload = {
         soulPrompt: proposal.soulPrompt,
       };
@@ -308,8 +377,11 @@ export function BotProfileProposalCard({
         return;
       }
 
+      persistAppliedProposal(proposalFingerprint);
       dispatchBotsChanged(proposal.botId);
-      setApplied(true);
+      setShowFullPrompt(false);
+      setShowAppliedDetails(false);
+      setAppliedLocally(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('proposal.applyFailed'));
     } finally {
@@ -331,6 +403,99 @@ export function BotProfileProposalCard({
       setStartingNewSession(false);
     }
   };
+
+  if (applied) {
+    return (
+      <div
+        data-testid="bot-profile-proposal-card"
+        className="my-1.5 overflow-hidden rounded-lg border border-emerald-500/35 bg-emerald-500/[0.04]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+              <Check className="h-3 w-3" />
+            </span>
+            <span className="truncate text-xs font-medium text-foreground">
+              {proposal.botName
+                ? t('proposal.titleWithName', { name: proposal.botName })
+                : t('proposal.title')}
+            </span>
+            <span className="inline-flex flex-shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+              {t('proposal.appliedBadge')}
+            </span>
+            <span className="hidden truncate text-[11px] text-muted-foreground sm:inline">
+              {t('proposal.appliedNextHint')}
+            </span>
+          </div>
+          <div className="flex flex-shrink-0 items-center gap-1.5">
+            {onClearContext ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onClearContext}
+                className="h-6 gap-1 border-emerald-500/40 px-2 text-[11px] text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>{t('proposal.clearContextNow')}</span>
+              </Button>
+            ) : onStartNewSession && proposal.botId ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={startingNewSession}
+                onClick={() => void handleStartNewSession()}
+                className="h-6 gap-1 border-emerald-500/40 px-2 text-[11px] text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+              >
+                {startingNewSession ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Plus className="h-3 w-3" />
+                )}
+                <span>
+                  {startingNewSession ? t('proposal.startingNewChat') : t('proposal.startNewChatNow')}
+                </span>
+              </Button>
+            ) : null}
+            {(proposal.summary || proposal.soulPrompt) && (
+              <button
+                type="button"
+                aria-expanded={showAppliedDetails}
+                onClick={() => setShowAppliedDetails((current) => !current)}
+                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+              >
+                {showAppliedDetails ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                <span>{showAppliedDetails ? t('proposal.hideDetails') : t('proposal.showDetails')}</span>
+              </button>
+            )}
+          </div>
+        </div>
+        {error && (
+          <div
+            role="alert"
+            className="mx-3 mb-2 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+          >
+            {error}
+          </div>
+        )}
+        {showAppliedDetails && (
+          <div className="space-y-2 border-t border-emerald-500/20 px-3 py-2.5 text-xs">
+            {proposal.summary && (
+              <div className="whitespace-pre-wrap leading-relaxed text-foreground">
+                {proposal.summary}
+              </div>
+            )}
+            {proposal.soulPrompt && (
+              <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg border border-border/60 bg-muted/30 p-2.5 font-sans text-xs leading-relaxed text-foreground">
+                {proposal.soulPrompt}
+              </pre>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div

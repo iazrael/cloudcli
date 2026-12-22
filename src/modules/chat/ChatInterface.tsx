@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import { ArrowDownIcon } from 'lucide-react';
 
-import { BotBootstrapEmptyState, BotMemoryPanel, BotSessionBar } from '@/modules/bots';
+import { BotBootstrapEmptyState, BotMemoryPanel, BotSessionBar, useBotDetail } from '@/modules/bots';
 import { BOTS_CHANGED_EVENT } from '@/shared/constants';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
 import { BotProposalActionsContext } from '@/modules/chat/context/BotProposalActionsContext';
@@ -64,6 +64,7 @@ function ChatInterface({
   const [memoryPanelBotId, setMemoryPanelBotId] = useState<string | null>(null);
 
   const activeBotId = selectedSession?.botId ?? null;
+  const { bot: activeBot } = useBotDetail(activeBotId);
   const isBotMemoryPanelOpen = Boolean(activeBotId && memoryPanelBotId === activeBotId);
 
   useEffect(() => {
@@ -748,6 +749,7 @@ function ChatInterface({
 
   const botProposalActionsValue = useMemo(() => ({
     activeBotId,
+    activeBotSoulPrompt: activeBot?.soulPrompt ?? null,
     onContinueTuning: activeBotId
       ? () => sendPresetMessage(t('bots:proposal.continueAdjustingPrompt'))
       : undefined,
@@ -758,6 +760,7 @@ function ChatInterface({
       ? handleStartNewBotSession
       : undefined,
   }), [
+    activeBot?.soulPrompt,
     activeBotId,
     confirmClearContext,
     handleStartNewBotSession,

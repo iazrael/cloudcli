@@ -13,7 +13,6 @@ import {
   Pencil,
   RefreshCw,
   Search,
-  Sparkles,
   Target,
   X,
 } from 'lucide-react';
@@ -454,40 +453,43 @@ export function BotMemoryPanel({
             </form>
           ) : (
             <div className="space-y-4">
-              {/* Primary AI-first action bar + low-frequency manual edit toggle */}
+              {/* Auto-maintenance caption + low-frequency secondary actions */}
               {!isReadOnly && (
-                <div className="flex items-center gap-2">
-                  {onAskBotUpdateWorkbench && (
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-muted/25 px-2.5 py-1.5">
+                  <span className="min-w-0 truncate text-[11px] text-muted-foreground">
+                    {t('drawer.autoSyncHint')}
+                  </span>
+                  <div className="flex flex-shrink-0 items-center gap-1">
+                    {onAskBotUpdateWorkbench && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={savingWorkbench}
+                        onClick={() => {
+                          onAskBotUpdateWorkbench();
+                          onClose();
+                        }}
+                        className="h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        <span>{t('drawer.askBotUpdateWorkbench')}</span>
+                      </Button>
+                    )}
                     <Button
                       type="button"
+                      variant="ghost"
                       size="sm"
-                      disabled={savingWorkbench}
                       onClick={() => {
-                        onAskBotUpdateWorkbench();
-                        onClose();
+                        setWorkbenchError(null);
+                        setIsEditingWorkbench(true);
                       }}
-                      className="h-8 flex-1 justify-center gap-1.5 text-xs"
+                      className="h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
                     >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span>{t('drawer.askBotUpdateWorkbench')}</span>
+                      <Pencil className="h-3 w-3" />
+                      <span>{t('drawer.manualEditAction')}</span>
                     </Button>
-                  )}
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setWorkbenchError(null);
-                      setIsEditingWorkbench(true);
-                    }}
-                    className={cn(
-                      'h-8 gap-1.5 text-xs',
-                      !onAskBotUpdateWorkbench && 'ml-auto',
-                    )}
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    <span>{t('drawer.manualEditAction')}</span>
-                  </Button>
+                  </div>
                 </div>
               )}
 

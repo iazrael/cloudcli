@@ -94,7 +94,7 @@ export const botsDb = {
       input.defaultProvider ?? 'zcode',
       input.defaultModel ?? null,
       input.defaultEffort ?? null,
-      input.permissionMode ?? 'default',
+      input.permissionMode ?? 'acceptEdits',
       input.soulPrompt ?? '',
       input.workingStateJson ?? '{"activeGoals":[],"blockers":[],"nextWakeupNote":""}',
     );

@@ -99,6 +99,7 @@ beforeEach(async () => {
 afterEach(() => {
   vi.restoreAllMocks();
   clearProviderModelCatalogCache();
+  localStorage.removeItem('cloudcli:appliedBotProposals');
 });
 
 describe('workingStateBytes', () => {
@@ -138,8 +139,8 @@ describe('BotFormModal', () => {
       />,
     );
 
-    // Create mode omits the L0 textarea and collapses advanced settings by default.
-    expect(screen.queryByLabelText('Role & persona instructions (L0)')).toBeNull();
+    // Create mode omits the persona textarea and collapses advanced settings by default.
+    expect(screen.queryByLabelText('Role persona & operating rules')).toBeNull();
     expect(screen.queryByLabelText('Default & unattended permission')).toBeNull();
 
     // Workspace trigger displays clean display name without absolute path.
@@ -147,10 +148,10 @@ describe('BotFormModal', () => {
     expect(workspaceTrigger.textContent).toContain('cloudcli');
     expect(workspaceTrigger.textContent).not.toContain('/workspaces/cloudcli');
 
-    // Expand advanced settings to configure bypassPermissions.
+    // Expand advanced settings to verify acceptEdits default and configure bypassPermissions.
     fireEvent.click(screen.getByRole('button', { name: /Advanced settings/i }));
     const permissionSelect = screen.getByLabelText('Default & unattended permission') as HTMLSelectElement;
-    expect(permissionSelect.value).toBe('default');
+    expect(permissionSelect.value).toBe('acceptEdits');
 
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Nightly Guard' } });
     fireEvent.change(permissionSelect, { target: { value: 'bypassPermissions' } });
@@ -322,11 +323,11 @@ describe('BotFormModal', () => {
       />,
     );
 
-    fireEvent.change(screen.getByLabelText('Role & persona instructions (L0)'), {
+    fireEvent.change(screen.getByLabelText('Role persona & operating rules'), {
       target: { value: 'Updated L0' },
     });
     expect(
-      screen.getByText('Editing L0 instructions will not change ongoing sessions until /clear or a new conversation.'),
+      screen.getByText('Editing persona & rules will not change ongoing sessions until /clear or a new conversation.'),
     ).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -349,7 +350,7 @@ describe('BotFormModal', () => {
 
     expect(screen.getByText(/This Bot is archived and read-only/)).toBeTruthy();
     expect((screen.getByLabelText('Name') as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByLabelText('Role & persona instructions (L0)') as HTMLTextAreaElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Role persona & operating rules') as HTMLTextAreaElement).disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
     expect(updateSpy).not.toHaveBeenCalled();
   });
@@ -415,8 +416,9 @@ describe('BotMemoryPanel', () => {
       blockers: [],
     }));
 
-    // AI update button triggers callback and closes drawer.
-    fireEvent.click(screen.getByRole('button', { name: 'Ask Bot to update' }));
+    // Secondary manual sync button triggers callback and closes drawer.
+    expect(screen.getByText('Auto-updated by Bot during chat')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Sync now' }));
     expect(onAskBotUpdateWorkbench).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
 
@@ -426,14 +428,14 @@ describe('BotMemoryPanel', () => {
     fireEvent.change(wakeupInput, { target: { value: '阻'.repeat(700) } });
     expect((screen.getByRole('button', { name: 'Save workbench' }) as HTMLButtonElement).disabled).toBe(true);
 
-    // Valid L1 saves cleanly and returns to dashboard view.
+    // Valid workbench state saves cleanly and returns to dashboard view.
     fireEvent.change(wakeupInput, { target: { value: 'Check PR #86' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save workbench' }));
     await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(3));
     await waitFor(() => expect(screen.queryByLabelText('Next wakeup note')).toBeNull());
 
-    // Switch to Memory Ledger tab and verify source jump, invalidate, rebuild.
-    fireEvent.click(screen.getByRole('tab', { name: /Memory Ledger/ }));
+    // Switch to Mid & Long-term Memory tab and verify source jump, invalidate, rebuild.
+    fireEvent.click(screen.getByRole('tab', { name: /Mid & Long-term Memory/ }));
     await waitFor(() => expect(screen.getByText('优先校验数据库增量迁移回滚')).toBeTruthy());
 
     fireEvent.click(screen.getByRole('button', { name: 'Source session' }));
@@ -474,12 +476,12 @@ describe('BotMemoryPanel', () => {
     expect(screen.getByText(/Archived Bot: workbench and memory ledger are read-only/)).toBeTruthy();
     expect(screen.getByText('核对发版前迁移脚本')).toBeTruthy();
     expect(screen.getByText('明日 9 点巡检')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Ask Bot to update' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sync now' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
     expect(screen.queryByRole('button', { name: /Complete goal/ })).toBeNull();
 
-    // Switch to Memory Ledger tab: records & source jump stay readable, Invalidate button is hidden.
-    fireEvent.click(screen.getByRole('tab', { name: /Memory Ledger/ }));
+    // Switch to Mid & Long-term Memory tab: records & source jump stay readable, Invalidate button is hidden.
+    fireEvent.click(screen.getByRole('tab', { name: /Mid & Long-term Memory/ }));
     await waitFor(() => expect(screen.getByText('优先校验数据库增量迁移回滚')).toBeTruthy());
     expect(screen.queryByRole('button', { name: 'Invalidate' })).toBeNull();
 
@@ -532,7 +534,7 @@ describe('BotMemoryPanel', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: /Memory Ledger/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /Mid & Long-term Memory/ }));
     await waitFor(() => expect(screen.getByText('全部第 1 页')).toBeTruthy());
 
     // Start delayed loadMore on unfiltered list.
@@ -540,7 +542,7 @@ describe('BotMemoryPanel', () => {
     await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(2));
 
     // Switch filter while page 2 is still in flight.
-    fireEvent.click(screen.getByRole('button', { name: 'L3 Semantic' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Long-term' }));
     await waitFor(() => expect(screen.getByText('语义第 1 页')).toBeTruthy());
 
     // Now finish the stale delayed page 2 request from the previous filter.
@@ -580,7 +582,10 @@ describe('BotSessionBar & SidebarBotsList & ProjectDeleteBotsWarning', () => {
     await waitFor(() => expect(screen.getByText('发布检查')).toBeTruthy());
     expect(screen.getByText(/This Bot is archived/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Workbench & Memory' }));
+    const workbenchToggle = screen.getByRole('button', { name: 'Workbench & Memory' });
+    expect(workbenchToggle.getAttribute('aria-pressed')).toBe('false');
+    expect(workbenchToggle.className).not.toContain('border-input');
+    fireEvent.click(workbenchToggle);
     expect(onToggleMemoryPanel).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Restore Bot' }));
@@ -874,12 +879,13 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Continue refining' }));
     expect(onContinueTuning).toHaveBeenCalledTimes(1);
 
-    // Full L0 text stays collapsed until toggled open.
+    // Full persona text stays collapsed until toggled open.
     expect(screen.queryByText('精简守则 L0')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Show full L0 instructions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show full persona instructions' }));
     expect(screen.getByText('精简守则 L0')).toBeTruthy();
 
-    // Clicking Apply persists both soulPrompt and workingState in a single atomic PUT.
+    // Clicking Apply persists both soulPrompt and workingState in a single atomic PUT
+    // and collapses the card body into a compact receipt row that survives remounts.
     fireEvent.click(screen.getByRole('button', { name: 'Apply persona' }));
     await waitFor(() => expect(updateSpy).toHaveBeenCalledWith('bot-release', {
       soulPrompt: '精简守则 L0',
@@ -890,8 +896,10 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
     }));
     expect(patchSpy).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.getByText('Applied')).toBeTruthy());
+    expect(screen.queryByText('精简守则 L0')).toBeNull();
+    expect(screen.queryByText('完成本周发版清单')).toBeNull();
 
-    // After applying, one-click /clear button is offered.
+    // After applying, one-click /clear button is offered on the compact receipt bar.
     fireEvent.click(screen.getByRole('button', { name: 'Run /clear now' }));
     expect(onClearContext).toHaveBeenCalledTimes(1);
   });

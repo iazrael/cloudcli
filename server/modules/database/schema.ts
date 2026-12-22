@@ -563,8 +563,8 @@ CREATE INDEX IF NOT EXISTS idx_execution_callbacks_coord_status ON execution_cal
  * Project-scoped multi-instance Bot control-plane definitions and L0/L1 state.
  *
  * Scoped to `project_path` (like `sessions`) rather than `user_id` so credential resets
- * never cascade-delete project Bots. `permission_mode` defaults to `'default'` to keep
- * approvals enabled unless explicitly elevated per Bot.
+ * never cascade-delete project Bots. `permission_mode` defaults to `'acceptEdits'` so Bots
+ * auto-accept file edits out of the box while keeping command approvals active unless elevated.
  */
 export const BOTS_TABLE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS bots (
@@ -578,9 +578,9 @@ CREATE TABLE IF NOT EXISTS bots (
     default_provider TEXT NOT NULL DEFAULT 'zcode',
     default_model TEXT,
     default_effort TEXT,
-    -- Default preserves approval ('default'); unattended elevated permission modes must be
+    -- Defaults to auto-accepting file edits ('acceptEdits'); unattended elevated permission modes must be
     -- explicitly granted per Bot and validated against ProviderCapabilities.permissionModes.
-    permission_mode TEXT NOT NULL DEFAULT 'default',
+    permission_mode TEXT NOT NULL DEFAULT 'acceptEdits',
     -- L0: core persona, boundaries, and SOP (max 8192 characters)
     soul_prompt TEXT NOT NULL DEFAULT '',
     -- L1: fixed-size short-term working state JSON (strictly capped at 2048 UTF-8 bytes)

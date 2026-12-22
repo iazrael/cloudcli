@@ -184,7 +184,7 @@ test('/api/bots covers CRUD, cross-project listing, permission elevation guard, 
     const bot = readBot(created.body);
     const botId = bot.botId as string;
     assert.ok(botId);
-    assert.equal(bot.permissionMode, 'default');
+    assert.equal(bot.permissionMode, 'acceptEdits');
     assert.equal(bot.defaultProvider, 'claude');
     assert.equal(bot.scheduledJobCount, 0);
     assert.equal(bot.activeSessionCount, 0);

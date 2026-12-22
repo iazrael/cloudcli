@@ -119,12 +119,15 @@ export function BotSessionBar({
         <div className="flex flex-shrink-0 items-center gap-1.5">
           <Button
             type="button"
-            variant={isMemoryPanelOpen ? 'secondary' : 'outline'}
+            variant="ghost"
             size="sm"
+            aria-pressed={isMemoryPanelOpen}
             onClick={onToggleMemoryPanel}
             className={cn(
               'h-7 gap-1.5 px-2.5 text-xs',
-              isMemoryPanelOpen && 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15',
+              isMemoryPanelOpen
+                ? 'border border-primary/40 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary'
+                : 'text-muted-foreground hover:text-foreground',
             )}
           >
             <BookOpen className="h-3.5 w-3.5" />

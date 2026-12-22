@@ -158,7 +158,7 @@ function BotFormModalContent({
   // Optional default reasoning effort level (empty string means model default).
   const [defaultEffort, setDefaultEffort] = useState(bot?.defaultEffort ?? '');
   // Permission mode used as new-session default and unattended schedule ceiling.
-  const [permissionMode, setPermissionMode] = useState(bot?.permissionMode ?? 'default');
+  const [permissionMode, setPermissionMode] = useState(bot?.permissionMode ?? 'acceptEdits');
   // Explicit risk acknowledgement required before persisting `bypassPermissions`.
   const [elevationConfirmed, setElevationConfirmed] = useState(bot?.permissionMode === 'bypassPermissions');
   // Fixed L0 persona & operating instructions frozen per session (editable in edit mode).

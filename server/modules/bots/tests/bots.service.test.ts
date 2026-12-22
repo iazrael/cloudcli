@@ -81,7 +81,7 @@ async function withIsolatedBotEnv(runTest: (env: TestEnv) => void | Promise<void
   }
 }
 
-test('createBot defaults to zcode + default permission mode and requires explicit confirmation for bypassPermissions', async () => {
+test('createBot defaults to zcode + acceptEdits permission mode and requires explicit confirmation for bypassPermissions', async () => {
   await withIsolatedBotEnv(({ projectPath }) => {
     const releaseBot = botsService.createBot({
       projectPath,
@@ -91,7 +91,7 @@ test('createBot defaults to zcode + default permission mode and requires explici
     });
 
     assert.equal(releaseBot.defaultProvider, 'zcode');
-    assert.equal(releaseBot.permissionMode, 'default');
+    assert.equal(releaseBot.permissionMode, 'acceptEdits');
     assert.equal(releaseBot.status, 'active');
     assert.deepEqual(releaseBot.workingState, {
       activeGoals: [],
@@ -589,13 +589,26 @@ test('createBot generates a fallback ASCII slug for pure non-ASCII names and lea
     const opened = await botsService.openOrCreateBotSession(chineseBot.botId, { reuseLatest: false });
     assert.notEqual(opened.sessionName, '阿菲');
     assert.equal(opened.sessionName, 'Untitled Session');
-    assert.equal(opened.permissionMode, 'default');
+    assert.equal(opened.permissionMode, 'acceptEdits');
     assert.equal(opened.reused, false);
 
-    sessionsDb.setSessionPermissionMode(opened.sessionId, 'acceptEdits');
+    sessionsDb.setSessionPermissionMode(opened.sessionId, 'plan');
     const reused = await botsService.openOrCreateBotSession(chineseBot.botId, { reuseLatest: true });
     assert.equal(reused.sessionId, opened.sessionId);
     assert.equal(reused.reused, true);
-    assert.equal(reused.permissionMode, 'acceptEdits');
+    assert.equal(reused.permissionMode, 'plan');
+
+    // Applying a soulPrompt proposal automatically prunes pending persona-confirmation blockers
+    // while keeping unrelated operational blockers intact.
+    botsService.patchWorkingState(chineseBot.botId, {
+      blockers: [
+        'L0 soulPrompt 草案卡片待老大在界面点确认；确认前人格只靠记忆层按需召回',
+        '等待 CI 镜像构建完成',
+      ],
+    });
+    const afterApply = botsService.updateBot(chineseBot.botId, {
+      soulPrompt: '新角色人设与规范已确认。',
+    });
+    assert.deepEqual(afterApply.workingState.blockers, ['等待 CI 镜像构建完成']);
   });
 });

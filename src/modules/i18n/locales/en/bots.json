@@ -53,7 +53,7 @@
   "notices": {
     "archivedWithJobs_one": "Bot archived ({{count}} scheduled task disabled; history and memory kept read-only).",
     "archivedWithJobs_other": "Bot archived ({{count}} scheduled tasks disabled; history and memory kept read-only).",
-    "l0SavedHint": "Role prompt updated. Existing sessions keep their frozen snapshot until you run /clear or start a new chat.",
+    "l0SavedHint": "Persona & rules updated. Existing sessions keep their initial snapshot until you run /clear or start a new chat.",
     "memoryInvalidatedHint": "Memory marked invalidated. If it was already referenced in this session, run /clear or start a new chat to drop stale context.",
     "indexRebuilt": "Index rebuilt from ledger ({{count}} active records)."
   },
@@ -88,18 +88,18 @@
     "effortPillsLabel": "Reasoning effort",
     "effortLabel": "Reasoning effort (optional)",
     "effortPlaceholder": "Use engine default",
-    "createPersonaHint": "Role & persona (L0) can be generated through chat right after creation — no need to type long instructions now.",
+    "createPersonaHint": "Role persona & rules can be generated through chat right after creation — no need to type long instructions now.",
     "advancedSettings": "Advanced settings",
     "permissionLabel": "Default & unattended permission",
     "permissionDefaultHint": "New chats start with this mode (you can switch freely in the composer); scheduled tasks and wakeups never exceed this level, and unanswered unattended approvals auto-deny after timeout.",
     "elevationWarningTitle": "Unattended bypass permission warning",
     "elevationWarningBody": "Enabling unattended bypass permissions allows this Bot to execute actions without interactive approval and raises the permission ceiling propagated to any orchestrated Workers it spawns.",
     "elevationConfirmLabel": "I understand this Bot and its delegated Workers may run without approval prompts",
-    "soulPromptLabel": "Role & persona instructions (L0)",
+    "soulPromptLabel": "Role persona & operating rules",
     "soulPromptPlaceholder": "Define this Bot's responsibilities, coding standards, boundaries, and when to record memory...",
-    "soulPromptHint": "Frozen per session on first turn. Editing L0 only applies to new sessions or after /clear.",
+    "soulPromptHint": "Frozen per session on first turn. Edits only apply to new sessions or after /clear.",
     "charCount": "{{count}} / {{max}} chars",
-    "l0EditBanner": "Editing L0 instructions will not change ongoing sessions until /clear or a new conversation.",
+    "l0EditBanner": "Editing persona & rules will not change ongoing sessions until /clear or a new conversation.",
     "archivedReadOnlyNotice": "This Bot is archived and read-only. Restore it before editing configuration.",
     "errors": {
       "projectRequired": "Please select a project.",
@@ -120,17 +120,18 @@
   "drawer": {
     "title": "Workbench & Memory",
     "archivedReadOnlyNotice": "Archived Bot: workbench and memory ledger are read-only. Restore this Bot to make changes.",
-    "tabWorkbench": "Workbench (L1)",
-    "tabMemory": "Memory Ledger (L2/L3)",
+    "tabWorkbench": "Short-term Workbench",
+    "tabMemory": "Mid & Long-term Memory",
     "byteUsage": "{{used}} / {{max}} Bytes",
     "byteFooterCompact": "Workbench {{percent}}% ({{used}}/{{max}} B)",
-    "byteOverLimit": "Exceeds the {{max}}-byte L1 ceiling. Shorten entries before saving.",
-    "askBotUpdateWorkbench": "Ask Bot to update",
-    "askBotUpdateWorkbenchPrompt": "Please review our latest conversation progress and update your L1 workbench (active goals, blockers, and next wakeup note) via bot_state_patch.",
+    "byteOverLimit": "Exceeds the {{max}}-byte workbench ceiling. Shorten entries before saving.",
+    "autoSyncHint": "Auto-updated by Bot during chat",
+    "askBotUpdateWorkbench": "Sync now",
+    "askBotUpdateWorkbenchPrompt": "Please review our latest conversation progress and update your short-term workbench (active goals, blockers, and next wakeup note) via bot_state_patch.",
     "manualEditAction": "Edit",
     "dashboardGoalsTitle": "Active goals",
     "dashboardBlockersTitle": "Blockers",
-    "emptyGoals": "No active goals yet. Ask the Bot to summarize progress anytime.",
+    "emptyGoals": "No active goals yet. Your Bot maintains goals automatically as work progresses.",
     "emptyBlockers": "No blockers right now.",
     "emptyWakeupNote": "No wakeup note yet.",
     "completeGoalAria": "Complete goal: {{goal}}",
@@ -149,8 +150,8 @@
     "searchPlaceholder": "Search memory ledger...",
     "searchAction": "Search",
     "filterAllTiers": "All tiers",
-    "tierSemantic": "L3 Semantic",
-    "tierEpisodic": "L2 Episodic",
+    "tierSemantic": "Long-term",
+    "tierEpisodic": "Mid-term",
     "filterAllCategories": "All categories",
     "categoryDecision": "Decision",
     "categoryExperience": "Experience",
@@ -181,8 +182,8 @@
   "proposal": {
     "title": "Persona & SOP Draft",
     "titleWithName": "{{name}} · Persona & SOP Draft",
-    "subtitle": "Review and confirm before saving to L0",
-    "appliedSubtitle": "Applied to L0 profile",
+    "subtitle": "Review and confirm before saving to Bot profile",
+    "appliedSubtitle": "Saved to Bot profile",
     "appliedBadge": "Applied",
     "rejectedSubtitle": "Proposal was rejected by validation and cannot be applied",
     "rejectedBadge": "Rejected",
@@ -190,8 +191,10 @@
     "suggestedGoalsLabel": "Suggested initial goals",
     "syncGoalsCheckbox": "Also write to workbench",
     "suggestedWakeupLabel": "Next wakeup note: {{note}}",
-    "showFullPrompt": "Show full L0 instructions",
-    "hideFullPrompt": "Hide full L0 instructions",
+    "showFullPrompt": "Show full persona instructions",
+    "hideFullPrompt": "Hide full persona instructions",
+    "showDetails": "Details",
+    "hideDetails": "Collapse",
     "applyAction": "Apply persona",
     "applying": "Applying...",
     "continueAdjusting": "Continue refining",
@@ -201,33 +204,33 @@
     "startingNewChat": "Opening...",
     "applyFailed": "Could not apply persona draft.",
     "applyWorkbenchFailed": "Persona saved, but updating initial goals failed.",
-    "appliedNextHint": "Persona saved. Run /clear or open a new chat so the new L0 snapshot takes effect."
+    "appliedNextHint": "Persona saved. Run /clear or open a new chat so the new profile takes effect."
   },
   "bootstrap": {
     "title": "Set up {{name}} through chat",
-    "description": "Tell me what you want this Bot to handle, or pick a starting direction below — I will draft your L0 persona for one-tap confirmation.",
+    "description": "Tell me what you want this Bot to handle, or pick a starting direction below — I will draft your persona for one-tap confirmation.",
     "readyDescription": "Your Bot is ready. Start chatting or refine its persona anytime.",
-    "tunePersonaPrompt": "Let's review and refine your current L0 role & persona instructions. Ask me what I want to adjust, then submit a revised draft with bot_profile_propose for my confirmation.",
+    "tunePersonaPrompt": "Let's review and refine your current role & persona instructions. Ask me what I want to adjust, then submit a revised draft with bot_profile_propose for my confirmation.",
     "presets": {
       "releaseGuard": {
         "label": "Release & Code Review Guard",
         "hint": "Check diffs, migrations, tests, and release readiness",
-        "prompt": "Help me set you up as a release & code review guard for this workspace. Ask 1-2 quick questions about my standards, then propose a concise L0 persona card with bot_profile_propose."
+        "prompt": "Help me set you up as a release & code review guard for this workspace. Ask 1-2 quick questions about my standards, then propose a concise persona card with bot_profile_propose."
       },
       "projectPatrol": {
         "label": "Project Patrol & Follow-ups",
         "hint": "Track blockers, schedules, and recurring health checks",
-        "prompt": "Help me set you up as a project patrol assistant to track blockers, tests, and scheduled follow-ups. Ask 1-2 quick questions, then propose a concise L0 persona card with bot_profile_propose."
+        "prompt": "Help me set you up as a project patrol assistant to track blockers, tests, and scheduled follow-ups. Ask 1-2 quick questions, then propose a concise persona card with bot_profile_propose."
       },
       "personalOrganizer": {
         "label": "Task & Knowledge Organizer",
         "hint": "Organize notes, plans, and long-term preferences",
-        "prompt": "Help me set you up as my personal task and knowledge organizer in this workspace. Ask 1-2 quick questions about how I like to work, then propose an L0 persona card with bot_profile_propose."
+        "prompt": "Help me set you up as my personal task and knowledge organizer in this workspace. Ask 1-2 quick questions about how I like to work, then propose a persona card with bot_profile_propose."
       },
       "freeChat": {
         "label": "Describe in my own words",
         "hint": "Start a short guided Q&A to shape this Bot",
-        "prompt": "Let's set up your role together. Ask me 2 brief questions about what you should own and how you should communicate, then draft your L0 persona via bot_profile_propose."
+        "prompt": "Let's set up your role together. Ask me 2 brief questions about what you should own and how you should communicate, then draft your persona via bot_profile_propose."
       }
     }
   }
