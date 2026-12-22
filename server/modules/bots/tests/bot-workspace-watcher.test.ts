@@ -67,16 +67,13 @@ test('BotWorkspaceWatcher emits debounced change notifications on AGENTS.md and 
 
 test('P2: createBotsRuntime immediately watches newly created Bots before their first chat turn', async () => {
   const previousDatabasePath = process.env.DATABASE_PATH;
-  const previousBotsDir = process.env.CLOUDCLI_BOTS_DIR;
   const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-watch-rt-'));
   const databasePath = path.join(tempDir, 'auth.db');
-  const botsDir = path.join(tempDir, 'bots');
   const workspaceDir = path.join(tempDir, 'fresh-bot-ws');
   mkdirSync(workspaceDir, { recursive: true });
 
   closeConnection();
   process.env.DATABASE_PATH = databasePath;
-  process.env.CLOUDCLI_BOTS_DIR = botsDir;
   await initializeDatabase();
   const createdProject = projectsDb.createProjectPath(workspaceDir, 'Fresh Bot WS');
   assert.ok(createdProject.project);
@@ -88,7 +85,7 @@ test('P2: createBotsRuntime immediately watches newly created Bots before their 
       watchedEvents.push({ botId, reason });
     },
   });
-  const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  const memoryManager = createBotMemoryManager();
   const runtime = createBotsRuntime({
     isSessionBusy: () => false,
     abortSessionRun: async () => true,
@@ -118,11 +115,6 @@ test('P2: createBotsRuntime immediately watches newly created Bots before their 
       delete process.env.DATABASE_PATH;
     } else {
       process.env.DATABASE_PATH = previousDatabasePath;
-    }
-    if (previousBotsDir === undefined) {
-      delete process.env.CLOUDCLI_BOTS_DIR;
-    } else {
-      process.env.CLOUDCLI_BOTS_DIR = previousBotsDir;
     }
     await rm(tempDir, { recursive: true, force: true });
   }

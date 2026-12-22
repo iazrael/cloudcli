@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -64,25 +64,24 @@ async function withBotMcpServer(
     runTest: (ctx: McpTestContext) => Promise<void>,
 ): Promise<void> {
     const previousDatabasePath = process.env.DATABASE_PATH;
-    const previousBotsDir = process.env.CLOUDCLI_BOTS_DIR;
     const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bots-mcp-'));
     const databasePath = path.join(tempDir, 'auth.db');
-    const botsDir = path.join(tempDir, 'bots');
     const projectPath = path.join(tempDir, 'workspace');
+    const projectPathB = path.join(tempDir, 'workspace-b');
+    await mkdir(projectPath, { recursive: true });
+    await mkdir(projectPathB, { recursive: true });
 
     closeConnection();
     process.env.DATABASE_PATH = databasePath;
-    process.env.CLOUDCLI_BOTS_DIR = botsDir;
     await initializeDatabase();
 
     const createdProject = projectsDb.createProjectPath(projectPath, 'Bot MCP Workspace');
     assert.ok(createdProject.project);
-    const projectPathB = path.join(tempDir, 'workspace-b');
     const createdProjectB = projectsDb.createProjectPath(projectPathB, 'Bot B MCP Workspace');
     assert.ok(createdProjectB.project);
 
     const authService = createBotAuthService();
-    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+    const memoryManager = createBotMemoryManager();
     const busySessions = new Set<string>();
     const workerSessions = new Set<string>();
 
@@ -175,11 +174,6 @@ async function withBotMcpServer(
             delete process.env.DATABASE_PATH;
         } else {
             process.env.DATABASE_PATH = previousDatabasePath;
-        }
-        if (previousBotsDir === undefined) {
-            delete process.env.CLOUDCLI_BOTS_DIR;
-        } else {
-            process.env.CLOUDCLI_BOTS_DIR = previousBotsDir;
         }
         await rm(tempDir, { recursive: true, force: true });
     }

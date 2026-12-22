@@ -4,7 +4,6 @@ import {
   APP_CONFIG_TABLE_SCHEMA_SQL,
   ASYNC_TASKS_TABLE_SCHEMA_SQL,
   BOTS_TABLE_SCHEMA_SQL,
-  BOT_STORAGE_CLEANUP_QUEUE_TABLE_SCHEMA_SQL,
   EXECUTION_BATCHES_TABLE_SCHEMA_SQL,
   EXECUTION_CALLBACKS_TABLE_SCHEMA_SQL,
   EXECUTION_CANCELLATION_TOMBSTONES_TABLE_SCHEMA_SQL,
@@ -759,7 +758,9 @@ export const runMigrations = (db: Database) => {
     // strictly `active` | `archived`.
     db.exec("UPDATE bots SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE status = 'paused'");
     enforceSingleBotPerProject(db);
-    db.exec(BOT_STORAGE_CLEANUP_QUEUE_TABLE_SCHEMA_SQL);
+    // Bot memory ledgers and indexes now live exclusively inside each workspace's `.bot/` directory;
+    // drop the legacy host-side `~/.cloudcli/bots/` cleanup queue table if present.
+    db.exec('DROP TABLE IF EXISTS bot_storage_cleanup_queue');
     db.exec(SCHEDULED_MESSAGES_TABLE_SCHEMA_SQL);
     db.exec(SCHEDULED_JOBS_TABLE_SCHEMA_SQL);
     db.exec(SCHEDULED_JOB_RUNS_TABLE_SCHEMA_SQL);

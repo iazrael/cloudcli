@@ -43,6 +43,7 @@ import type { AnyRecord, LLMProvider, NormalizedMessage, SessionDynamicMcpServer
 import { createBotAuthService } from '../bot-auth.service.js';
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import { createBotRunRegistry } from '../bot-run-registry.service.js';
+import { getBotLedgerPath } from '../bot-workspace.store.js';
 import { BOT_MCP_SERVER_NAME } from '../bots-mcp-forward.js';
 import { createBotsRuntime } from '../bots-runtime.service.js';
 import type { BotsRuntime } from '../bots-runtime.service.js';
@@ -56,7 +57,6 @@ type RecordedRun = {
 
 type RuntimeTestEnv = {
     tempDir: string;
-    botsDir: string;
     projectPath: string;
     projectId: string;
     userId: number;
@@ -110,16 +110,13 @@ async function withIsolatedRuntimeEnv(
     runTest: (env: RuntimeTestEnv) => Promise<void>,
 ): Promise<void> {
     const previousDatabasePath = process.env.DATABASE_PATH;
-    const previousBotsDir = process.env.CLOUDCLI_BOTS_DIR;
     const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bots-rt-'));
     const databasePath = path.join(tempDir, 'auth.db');
-    const botsDir = path.join(tempDir, 'bots');
     const projectPath = path.join(tempDir, 'workspace');
     await mkdir(projectPath, { recursive: true });
 
     closeConnection();
     process.env.DATABASE_PATH = databasePath;
-    process.env.CLOUDCLI_BOTS_DIR = botsDir;
     await initializeDatabase();
 
     const user = userDb.createUser('bot-runtime-tester', 'hash-placeholder');
@@ -129,7 +126,6 @@ async function withIsolatedRuntimeEnv(
     try {
         await runTest({
             tempDir,
-            botsDir,
             projectPath: createdProject.project.project_path,
             projectId: createdProject.project.project_id,
             userId: Number(user.id),
@@ -148,20 +144,14 @@ async function withIsolatedRuntimeEnv(
         } else {
             process.env.DATABASE_PATH = previousDatabasePath;
         }
-        if (previousBotsDir === undefined) {
-            delete process.env.CLOUDCLI_BOTS_DIR;
-        } else {
-            process.env.CLOUDCLI_BOTS_DIR = previousBotsDir;
-        }
         await rm(tempDir, { recursive: true, force: true });
     }
 }
 
 function wireBotsRuntime(
-    botsDir: string,
     overrides: Partial<Parameters<typeof createBotsRuntime>[0]> = {},
 ): BotsRuntime {
-    const memoryManager = overrides.memoryManager ?? createBotMemoryManager({ baseDir: botsDir });
+    const memoryManager = overrides.memoryManager ?? createBotMemoryManager();
     const runtime = createBotsRuntime({
         isSessionBusy: (sessionId) => chatRunRegistry.isProcessing(sessionId),
         abortSessionRun: async () => true,
@@ -177,64 +167,6 @@ function wireBotsRuntime(
     setProjectDeleteLifecycleHook(botsService.createProjectDeleteLifecycleHook(memoryManager));
     return runtime;
 }
-
-test('startup drains persisted bot_storage_cleanup_queue after an earlier force-delete I/O failure', async () => {
-    await withIsolatedRuntimeEnv(async ({ projectPath, projectId, botsDir }) => {
-        const memory = createBotMemoryManager({ baseDir: botsDir });
-        const bot = botsService.createBot({
-            projectPath,
-            slug: 'cleanup-bot',
-            name: '清理回归 Bot',
-        });
-
-        await memory.retain({
-            botId: bot.botId,
-            tier: 'episodic',
-            category: 'observation',
-            content: 'ledger on disk before force delete',
-        });
-        const botDir = path.join(botsDir, bot.botId);
-        assert.equal(existsSync(botDir), true);
-
-        // Simulate transient disk I/O failure during force delete.
-        const failingMemory = {
-            ...memory,
-            purgeBotMemory: async () => {
-                throw new Error('EBUSY: simulated disk lock');
-            },
-        };
-        setProjectDeleteLifecycleHook(botsService.createProjectDeleteLifecycleHook(failingMemory));
-
-        await assert.rejects(
-            () => deleteOrArchiveProject(projectId, true),
-            (error: unknown) => (error as { code?: string }).code === 'BOT_STORAGE_CLEANUP_PENDING',
-        );
-
-        assert.equal(botsService.getBotById(bot.botId), null);
-        assert.equal(existsSync(botDir), true);
-        const pendingBefore = botsService.listPendingStorageCleanups();
-        assert.equal(pendingBefore.length, 1);
-        assert.equal(pendingBefore[0].bot_id, bot.botId);
-        assert.match(pendingBefore[0].last_error ?? '', /EBUSY/);
-
-        // On next server startup, `botsRuntime.startup()` drains the queue idempotently.
-        const botsRuntime = createBotsRuntime({
-            isSessionBusy: () => false,
-            abortSessionRun: async () => true,
-            memoryManager: memory,
-        });
-        const firstDrain = await botsRuntime.startup();
-        assert.deepEqual(firstDrain.cleanedBotIds, [bot.botId]);
-        assert.deepEqual(firstDrain.failed, []);
-        assert.equal(existsSync(botDir), false);
-        assert.equal(botsService.listPendingStorageCleanups().length, 0);
-
-        const secondDrain = await botsRuntime.startup();
-        assert.deepEqual(secondDrain.cleanedBotIds, []);
-        assert.deepEqual(secondDrain.failed, []);
-        botsRuntime.shutdown();
-    });
-});
 
 test('botRunRegistry serializes same-botId runs in FIFO order while allowing distinct botIds to run concurrently', async () => {
     const registry = createBotRunRegistry();
@@ -332,8 +264,8 @@ test('botRunRegistry serializes same-botId runs in FIFO order while allowing dis
 });
 
 test('AC-2: manual turn and new-mode scheduled job on the same Bot execute single-flight while another Bot runs concurrently', async () => {
-    await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId, botsDir }) => {
-        const botsRuntime = wireBotsRuntime(botsDir);
+    await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId }) => {
+        const botsRuntime = wireBotsRuntime();
         const projectPathB = path.join(tempDir, 'workspace-patrol');
         await mkdir(projectPathB, { recursive: true });
         projectsDb.createProjectPath(projectPathB, 'Patrol Workspace');
@@ -453,9 +385,9 @@ test('AC-2: manual turn and new-mode scheduled job on the same Bot execute singl
 });
 
 test('AC-3 dual paths: archived Bot blocks claimed recurring and one-off jobs (and aborts active runs), while active Bot one-off job runs after claimDue disables it', async () => {
-    await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId, botsDir }) => {
+    await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId }) => {
         const abortedSessions: Array<{ provider: LLMProvider; sessionId: string }> = [];
-        const botsRuntime = wireBotsRuntime(botsDir, {
+        const botsRuntime = wireBotsRuntime({
             abortSessionRun: async (provider, sessionId) => {
                 abortedSessions.push({ provider, sessionId });
                 return true;
@@ -580,9 +512,9 @@ test('AC-3 dual paths: archived Bot blocks claimed recurring and one-off jobs (a
 });
 
 test('AC-4: rotation or new-session initialization failure cleans up residual session, marks run failed, and never degrades to plain session', async () => {
-    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId }) => {
         const createdIds: string[] = [];
-        const botsRuntime = wireBotsRuntime(botsDir, {
+        const botsRuntime = wireBotsRuntime({
             createAppSession: (provider, targetProjectPath, initialPrompt) => {
                 const sessionId = `residual-bot-session-${createdIds.length + 1}`;
                 createdIds.push(sessionId);
@@ -664,8 +596,8 @@ test('AC-4: rotation or new-session initialization failure cleans up residual se
 });
 
 test('E2E vertical loop: two ZCode Bots stay isolated across interactive first turn, envelope stripping, permission clamping, and scheduled rotation', async () => {
-    await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId, botsDir }) => {
-        const botsRuntime = wireBotsRuntime(botsDir);
+    await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId }) => {
+        const botsRuntime = wireBotsRuntime();
         const patrolProjectPath = path.join(tempDir, 'workspace-zcode-patrol');
         await mkdir(patrolProjectPath, { recursive: true });
         projectsDb.createProjectPath(patrolProjectPath, 'ZCode Patrol Workspace');
@@ -871,8 +803,8 @@ test('E2E vertical loop: two ZCode Bots stay isolated across interactive first t
 });
 
 test('edge cases: manual run on disabled job, archived reuse session recovery, and auto-archive token revocation', async () => {
-    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
-        const botsRuntime = wireBotsRuntime(botsDir);
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId }) => {
+        const botsRuntime = wireBotsRuntime();
         const bot = botsService.createBot({
             projectPath,
             slug: 'edge-bot',
@@ -949,8 +881,8 @@ test('edge cases: manual run on disabled job, archived reuse session recovery, a
 });
 
 test('AC-3 async barrier: archiving Bot during wakeup memory recall invokes engine 0 times and preserves skipped status', async () => {
-    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
-        const baseMemory = createBotMemoryManager({ baseDir: botsDir });
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId }) => {
+        const baseMemory = createBotMemoryManager();
         const recallEntered = createDeferred();
         const releaseRecall = createDeferred();
         let blockedOnce = false;
@@ -966,7 +898,7 @@ test('AC-3 async barrier: archiving Bot during wakeup memory recall invokes engi
             },
         };
 
-        const botsRuntime = wireBotsRuntime(botsDir, { memoryManager: gatedMemory });
+        const botsRuntime = wireBotsRuntime({ memoryManager: gatedMemory });
         const bot = botsService.createBot({
             projectPath,
             slug: 'barrier-archive-bot',
@@ -1025,8 +957,8 @@ test('AC-3 async barrier: archiving Bot during wakeup memory recall invokes engi
 });
 
 test('AC-3 async barrier: manually disabling scheduled job during wakeup memory recall invokes engine 0 times and preserves skipped status (while already-launched runs finish normally)', async () => {
-    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
-        const baseMemory = createBotMemoryManager({ baseDir: botsDir });
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId }) => {
+        const baseMemory = createBotMemoryManager();
         const recallEntered = createDeferred();
         const releaseRecall = createDeferred();
         let gateRecall = true;
@@ -1042,7 +974,7 @@ test('AC-3 async barrier: manually disabling scheduled job during wakeup memory 
             },
         };
 
-        const botsRuntime = wireBotsRuntime(botsDir, { memoryManager: gatedMemory });
+        const botsRuntime = wireBotsRuntime({ memoryManager: gatedMemory });
         const bot = botsService.createBot({
             projectPath,
             slug: 'barrier-disable-bot',
@@ -1130,8 +1062,8 @@ test('AC-3 async barrier: manually disabling scheduled job during wakeup memory 
 });
 
 test('project force-delete barrier blocks scheduled claims, in-flight pre-launch runs, manual runs, bot creation, and turns during async disk cleanup, then purges ledger after commit', async () => {
-    await withIsolatedRuntimeEnv(async ({ tempDir, projectId, projectPath, userId, botsDir }) => {
-        const baseMemory = createBotMemoryManager({ baseDir: botsDir });
+    await withIsolatedRuntimeEnv(async ({ tempDir, projectId, projectPath, userId }) => {
+        const baseMemory = createBotMemoryManager();
         const recallEntered = createDeferred();
         const releaseRecall = createDeferred();
         let gateRecall = true;
@@ -1148,7 +1080,7 @@ test('project force-delete barrier blocks scheduled claims, in-flight pre-launch
         };
 
         const abortedSessions: Array<{ provider: LLMProvider; sessionId: string }> = [];
-        const botsRuntime = wireBotsRuntime(botsDir, {
+        const botsRuntime = wireBotsRuntime({
             memoryManager: gatedMemory,
             abortSessionRun: async (provider, sessionId) => {
                 abortedSessions.push({ provider, sessionId });
@@ -1181,8 +1113,8 @@ test('project force-delete barrier blocks scheduled claims, in-flight pre-launch
             content: 'FORCE_DELETE_LEDGER_FACT: 提交后必须清理磁盘账本',
             importance: 5,
         });
-        const targetBotDir = path.join(botsDir, targetBot.botId);
-        assert.equal(existsSync(path.join(targetBotDir, 'ledger.jsonl')), true);
+        const targetLedgerPath = getBotLedgerPath(projectPath);
+        assert.equal(existsSync(targetLedgerPath), true);
 
         // Simulate an already-active session token on targetBot before force-delete begins.
         const preExistingSessionId = 'sess-force-del-inflight';
@@ -1314,7 +1246,7 @@ test('project force-delete barrier blocks scheduled claims, in-flight pre-launch
             assert.deepEqual(abortedSessions, [
                 { provider: 'zcode', sessionId: preClaimedSessionId },
             ]);
-            assert.equal(existsSync(path.join(targetBotDir, 'ledger.jsonl')), true);
+            assert.equal(existsSync(targetLedgerPath), true);
 
             // Unblock the pre-claimed job while force-delete is still waiting on disk cleanup:
             // it must be blocked before engine takeover with 0 engine invocations.
@@ -1364,8 +1296,7 @@ test('project force-delete barrier blocks scheduled claims, in-flight pre-launch
         assert.equal(scheduledJobsDb.getById(userId, preClaimedJob.id), null);
         assert.equal(scheduledJobsDb.getById(userId, dueBotRecurringJob.id), null);
         assert.equal(scheduledJobsDb.getById(userId, dueBotOnceJob.id), null);
-        assert.equal(existsSync(targetBotDir), false);
-        assert.deepEqual(botsService.listPendingStorageCleanups(), []);
+        assert.equal(existsSync(targetLedgerPath), true);
         assert.equal(runs.length, 1, 'deleted project must have zero engine invocations throughout force-delete');
 
         botsRuntime.shutdown();
@@ -1373,9 +1304,9 @@ test('project force-delete barrier blocks scheduled claims, in-flight pre-launch
 });
 
 test('project force-delete failure during disk cleanup releases barrier, preserves Bot ledger, and restores recurring & one-off scheduled jobs', async () => {
-    await withIsolatedRuntimeEnv(async ({ projectId, projectPath, userId, botsDir }) => {
-        const memory = createBotMemoryManager({ baseDir: botsDir });
-        const botsRuntime = wireBotsRuntime(botsDir, { memoryManager: memory });
+    await withIsolatedRuntimeEnv(async ({ projectId, projectPath, userId }) => {
+        const memory = createBotMemoryManager();
+        const botsRuntime = wireBotsRuntime({ memoryManager: memory });
 
         const bot = botsService.createBot({
             projectPath,
@@ -1467,8 +1398,7 @@ test('project force-delete failure during disk cleanup releases barrier, preserv
         assert.equal(isProjectForceDeleting(projectPath), false);
         assert.ok(projectsDb.getProjectById(projectId));
         assert.ok(botsService.getBotById(bot.botId));
-        assert.equal(existsSync(path.join(botsDir, bot.botId, 'ledger.jsonl')), true);
-        assert.deepEqual(botsService.listPendingStorageCleanups(), []);
+        assert.equal(existsSync(getBotLedgerPath(projectPath)), true);
 
         const recalled = await memory.recall({
             botId: bot.botId,
@@ -1488,8 +1418,8 @@ test('project force-delete failure during disk cleanup releases barrier, preserv
 });
 
 test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPrompt without prompt envelope while Antigravity uses first-turn envelope, and token stays stable across turns', async () => {
-    await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId, botsDir }) => {
-        const botsRuntime = wireBotsRuntime(botsDir);
+    await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId }) => {
+        const botsRuntime = wireBotsRuntime();
         const codexProjectPath = path.join(tempDir, 'workspace-codex');
         const agyProjectPath = path.join(tempDir, 'workspace-agy');
         await mkdir(codexProjectPath, { recursive: true });
@@ -1625,8 +1555,8 @@ test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPro
 });
 
 test('P1 permission contract: unattended runs clamp skipPermissions & toolsSettings while interactive runs honour composer mode', async () => {
-    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
-        const botsRuntime = wireBotsRuntime(botsDir);
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId }) => {
+        const botsRuntime = wireBotsRuntime();
         const claudeBot = botsService.createBot({
             projectPath,
             slug: 'claude-default-approval',
@@ -1704,8 +1634,8 @@ test('P1 permission contract: unattended runs clamp skipPermissions & toolsSetti
 });
 
 test('P2 L0 session snapshot: Claude and Codex freeze first-turn L0 per session across Bot edits and restarts, refreshing only on /clear or new sessions', async () => {
-    await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId, botsDir }) => {
-        const botsRuntime = wireBotsRuntime(botsDir);
+    await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId }) => {
+        const botsRuntime = wireBotsRuntime();
         const codexSnapProjectPath = path.join(tempDir, 'workspace-codex-snap');
         await mkdir(codexSnapProjectPath, { recursive: true });
         projectsDb.createProjectPath(codexSnapProjectPath, 'Codex Snap Workspace');
@@ -1760,7 +1690,7 @@ test('P2 L0 session snapshot: Claude and Codex freeze first-turn L0 per session 
         botsService.updateBot(codexBot.botId, { soulPrompt: 'CODEX_SOUL_V2: 允许自动修复单测。' });
 
         botsRuntime.shutdown();
-        const restartedRuntime = wireBotsRuntime(botsDir);
+        const restartedRuntime = wireBotsRuntime();
 
         // Turn 2 on existing sessions MUST keep frozen V1 snapshot (no mid-session L0 drift).
         await runDetachedChatTurn(
@@ -1817,8 +1747,8 @@ test('P2 L0 session snapshot: Claude and Codex freeze first-turn L0 per session 
 });
 
 test('Agent lifecycle acceptance (发布检查): disabling schedule keeps manual chat active, archive makes read-only, restore re-enables chat with schedule still off', async () => {
-    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
-        const botsRuntime = wireBotsRuntime(botsDir);
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId }) => {
+        const botsRuntime = wireBotsRuntime();
         const bot = botsService.createBot({
             projectPath,
             slug: 'release-check-acceptance',
@@ -1891,8 +1821,8 @@ test('Agent lifecycle acceptance (发布检查): disabling schedule keeps manual
 });
 
 test('interactive first turn seeds an untitled Bot session from the user prompt without stamping bot.name', async () => {
-    await withIsolatedRuntimeEnv(async ({ projectPath, userId, botsDir }) => {
-        const botsRuntime = wireBotsRuntime(botsDir);
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId }) => {
+        const botsRuntime = wireBotsRuntime();
         const bot = botsService.createBot({
             projectPath,
             name: '阿菲',

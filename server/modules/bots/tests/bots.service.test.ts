@@ -28,14 +28,15 @@ import {
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import {
   getBotAgentsFilePath,
+  getBotLedgerPath,
   getBotMemoryFilePath,
   getBotStateFilePath,
 } from '../bot-workspace.store.js';
 import { botsService, setBotDeactivationHook } from '../bots.service.js';
+import { getBotWorkspaceIndexDbPath } from '../markdown-hybrid-index.service.js';
 
 type TestEnv = {
   tempDir: string;
-  botsDir: string;
   projectPath: string;
   projectId: string;
   userId: number;
@@ -43,15 +44,13 @@ type TestEnv = {
 
 async function withIsolatedBotEnv(runTest: (env: TestEnv) => void | Promise<void>): Promise<void> {
   const previousDatabasePath = process.env.DATABASE_PATH;
-  const previousBotsDir = process.env.CLOUDCLI_BOTS_DIR;
   const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bots-svc-'));
   const databasePath = path.join(tempDir, 'auth.db');
-  const botsDir = path.join(tempDir, 'bots');
   const projectPath = path.join(tempDir, 'workspace-demo');
+  mkdirSync(projectPath, { recursive: true });
 
   closeConnection();
   process.env.DATABASE_PATH = databasePath;
-  process.env.CLOUDCLI_BOTS_DIR = botsDir;
   await initializeDatabase();
 
   const user = userDb.createUser('bot-tester', 'hash-placeholder');
@@ -61,7 +60,6 @@ async function withIsolatedBotEnv(runTest: (env: TestEnv) => void | Promise<void
   try {
     await runTest({
       tempDir,
-      botsDir,
       projectPath: createdProject.project.project_path,
       projectId: createdProject.project.project_id,
       userId: Number(user.id),
@@ -74,11 +72,6 @@ async function withIsolatedBotEnv(runTest: (env: TestEnv) => void | Promise<void
       delete process.env.DATABASE_PATH;
     } else {
       process.env.DATABASE_PATH = previousDatabasePath;
-    }
-    if (previousBotsDir === undefined) {
-      delete process.env.CLOUDCLI_BOTS_DIR;
-    } else {
-      process.env.CLOUDCLI_BOTS_DIR = previousBotsDir;
     }
     await rm(tempDir, { recursive: true, force: true });
   }
@@ -202,8 +195,8 @@ test('patchWorkingState enforces 2048-byte UTF-8 ceiling and preserves existing 
 });
 
 test('archiveBot disables bound scheduled jobs, enforces read-only workbench & memory, and resumeBot restores without re-enabling schedules', async () => {
-  await withIsolatedBotEnv(async ({ projectPath, userId, botsDir }) => {
-    const memory = createBotMemoryManager({ baseDir: botsDir });
+  await withIsolatedBotEnv(async ({ projectPath, userId }) => {
+    const memory = createBotMemoryManager();
     const bot = botsService.createBot({
       projectPath,
       slug: 'release-bot',
@@ -255,7 +248,7 @@ test('archiveBot disables bound scheduled jobs, enforces read-only workbench & m
     assert.ok(jobAfterArchive);
     assert.equal(jobAfterArchive.enabled, 0);
     assert.equal(sessionsDb.getSessionById('sess-bot-1')?.bot_id, bot.botId);
-    assert.equal(existsSync(path.join(botsDir, bot.botId, 'ledger.jsonl')), true);
+    assert.equal(existsSync(getBotLedgerPath(projectPath)), true);
 
     // Archived Bot stays readable, but working state & memory writes are strictly rejected (409 BOT_INACTIVE).
     const historyWhileArchived = await botsService.listBotMemory(bot.botId, {}, memory);
@@ -315,9 +308,9 @@ test('archiveBot disables bound scheduled jobs, enforces read-only workbench & m
   });
 });
 
-test('project soft-archive preserves bots & ledger while disabling jobs; force-delete removes bots, jobs, and disk ledger', async () => {
-  await withIsolatedBotEnv(async ({ projectId, projectPath, userId, botsDir }) => {
-    const memory = createBotMemoryManager({ baseDir: botsDir });
+test('project soft-archive preserves bots & workspace ledger while disabling jobs; force-delete removes bots & jobs while keeping workspace files intact', async () => {
+  await withIsolatedBotEnv(async ({ projectId, projectPath, userId }) => {
+    const memory = createBotMemoryManager();
     const deactivatedEvents: Array<{ botId: string; reason: string }> = [];
     setBotDeactivationHook((botId, reason) => {
       deactivatedEvents.push({ botId, reason });
@@ -353,24 +346,23 @@ test('project soft-archive preserves bots & ledger while disabling jobs; force-d
       content: '上次巡检全部通过',
     });
 
-    const botDir = path.join(botsDir, bot.botId);
-    assert.equal(existsSync(path.join(botDir, 'ledger.jsonl')), true);
+    const ledgerPath = getBotLedgerPath(projectPath);
+    assert.equal(existsSync(ledgerPath), true);
 
-    // 1) Soft archive (force = false): disables scheduled jobs, keeps bot rows and ledger.
+    // 1) Soft archive (force = false): disables scheduled jobs, keeps bot rows and workspace ledger.
     await deleteOrArchiveProject(projectId, false);
     assert.equal(projectsDb.getProjectById(projectId)?.isArchived, 1);
     assert.ok(botsService.getBotById(bot.botId));
     assert.equal(scheduledJobsDb.getById(userId, job.id)?.enabled, 0);
-    assert.equal(existsSync(path.join(botDir, 'ledger.jsonl')), true);
+    assert.equal(existsSync(ledgerPath), true);
     assert.deepEqual(deactivatedEvents, [{ botId: bot.botId, reason: 'project_archived' }]);
 
-    // 2) Force delete (force = true): removes scheduled jobs, cascades bots row, and purges disk ledger dir.
+    // 2) Force delete (force = true): removes scheduled jobs & cascades bots row, leaving user workspace files untouched.
     await deleteOrArchiveProject(projectId, true);
     assert.equal(projectsDb.getProjectById(projectId), null);
     assert.equal(botsService.getBotById(bot.botId), null);
     assert.equal(scheduledJobsDb.getById(userId, job.id), null);
-    assert.equal(existsSync(botDir), false);
-    assert.deepEqual(botsService.listPendingStorageCleanups(), []);
+    assert.equal(existsSync(ledgerPath), true);
     assert.deepEqual(deactivatedEvents, [
       { botId: bot.botId, reason: 'project_archived' },
       { botId: bot.botId, reason: 'project_force_deleted' },
@@ -380,69 +372,9 @@ test('project soft-archive preserves bots & ledger while disabling jobs; force-d
   });
 });
 
-test('project force-delete persists cleanup manifest on disk I/O failure and resumes idempotently via drainPendingStorageCleanups', async () => {
-  await withIsolatedBotEnv(async ({ projectId, projectPath, botsDir }) => {
-    const healthyMemory = createBotMemoryManager({ baseDir: botsDir });
-    const botA = botsService.createBot({
-      projectPath,
-      slug: 'bot-a',
-      name: 'Bot A',
-    });
-
-    await healthyMemory.retain({
-      botId: botA.botId,
-      tier: 'semantic',
-      category: 'decision',
-      content: 'Bot A ledger payload',
-    });
-
-    const botADir = path.join(botsDir, botA.botId);
-    assert.equal(existsSync(path.join(botADir, 'ledger.jsonl')), true);
-
-    // Inject a transient I/O error for botA during force-delete so it stays queued for retry.
-    const flakyMemory = {
-      ...healthyMemory,
-      async purgeBotMemory(targetBotId: string): Promise<void> {
-        if (targetBotId === botA.botId) {
-          throw new Error('EACCES: simulated disk purge failure');
-        }
-        await healthyMemory.purgeBotMemory(targetBotId);
-      },
-    };
-    setProjectDeleteLifecycleHook(botsService.createProjectDeleteLifecycleHook(flakyMemory));
-
-    await assert.rejects(
-      () => deleteOrArchiveProject(projectId, true),
-      (error: unknown) => (error as { code?: string }).code === 'BOT_STORAGE_CLEANUP_PENDING',
-    );
-
-    // Project and Bot DB rows are gone, while botA remains queued with last_error.
-    assert.equal(projectsDb.getProjectById(projectId), null);
-    assert.equal(botsService.getBotById(botA.botId), null);
-    assert.equal(existsSync(botADir), true);
-
-    const pendingBeforeRetry = botsService.listPendingStorageCleanups();
-    assert.equal(pendingBeforeRetry.length, 1);
-    assert.equal(pendingBeforeRetry[0]?.bot_id, botA.botId);
-    assert.match(pendingBeforeRetry[0]?.last_error ?? '', /simulated disk purge failure/);
-
-    // Subsequent drain (e.g., on retry or server restart) completes cleanup idempotently without needing the project row.
-    const drained = await botsService.drainPendingStorageCleanups(healthyMemory);
-    assert.deepEqual(drained, { cleanedBotIds: [botA.botId], failed: [] });
-    assert.equal(existsSync(botADir), false);
-    assert.deepEqual(botsService.listPendingStorageCleanups(), []);
-
-    // Running drain again is a safe no-op.
-    const secondDrain = await botsService.drainPendingStorageCleanups(healthyMemory);
-    assert.deepEqual(secondDrain, { cleanedBotIds: [], failed: [] });
-
-    healthyMemory.close();
-  });
-});
-
-test('project force-delete failure before DB commit rolls back cleanup queue and startup recovery preserves surviving Bot memory', async () => {
-  await withIsolatedBotEnv(async ({ projectId, projectPath, userId, botsDir }) => {
-    const memory = createBotMemoryManager({ baseDir: botsDir });
+test('project force-delete failure before DB commit rolls back cleanly and preserves surviving Bot memory', async () => {
+  await withIsolatedBotEnv(async ({ projectId, projectPath, userId }) => {
+    const memory = createBotMemoryManager();
     setProjectDeleteLifecycleHook(botsService.createProjectDeleteLifecycleHook(memory));
 
     const bot = botsService.createBot({
@@ -489,31 +421,19 @@ test('project force-delete failure before DB commit rolls back cleanup queue and
       /simulated project row delete failure/,
     );
 
-    // The entire DB transaction rolled back: project, Bot, job still exist and cleanup queue is empty.
+    // The entire DB transaction rolled back: project, Bot, job, and workspace ledger still exist.
     assert.ok(projectsDb.getProjectById(projectId));
     assert.ok(botsService.getBotById(bot.botId));
     assert.ok(scheduledJobsDb.getById(userId, job.id));
-    assert.deepEqual(botsService.listPendingStorageCleanups(), []);
-
-    const botDir = path.join(botsDir, bot.botId);
-    assert.equal(existsSync(path.join(botDir, 'ledger.jsonl')), true);
-
-    // Simulate restart + defense-in-depth: even if a stale queue entry existed for a surviving Bot,
-    // startup drain must never purge disk memory for a Bot whose identity row still exists.
-    getConnection()
-      .prepare('INSERT INTO bot_storage_cleanup_queue (bot_id, project_path, last_error) VALUES (?, ?, NULL)')
-      .run(bot.botId, projectPath);
+    assert.equal(existsSync(getBotLedgerPath(projectPath)), true);
 
     closeConnection();
     await initializeDatabase();
-    const restartedMemory = createBotMemoryManager({ baseDir: botsDir });
+    const restartedMemory = createBotMemoryManager();
 
-    const drained = await botsService.drainPendingStorageCleanups(restartedMemory);
-    assert.deepEqual(drained, { cleanedBotIds: [], failed: [] });
-    assert.deepEqual(botsService.listPendingStorageCleanups(), []);
     assert.ok(projectsDb.getProjectById(projectId));
     assert.ok(botsService.getBotById(bot.botId));
-    assert.equal(existsSync(path.join(botDir, 'ledger.jsonl')), true);
+    assert.equal(existsSync(getBotLedgerPath(projectPath)), true);
 
     const recalled = await restartedMemory.recall({
       botId: bot.botId,
@@ -721,13 +641,13 @@ test('P1-2: createBot rolls back DB on workspace init failure and listBots isola
   });
 });
 
-test('deleteBot rejects active Bots, permanently deletes archived Bots while unbinding sessions, removing jobs & ledger, freeing workspace, and optionally cleaning .bot/', async () => {
-  await withIsolatedBotEnv(async ({ tempDir, botsDir, userId }) => {
+test('deleteBot rejects active Bots, permanently deletes archived Bots while unbinding sessions, removing jobs, freeing workspace, preserving/inheriting .bot/ by default, and cleaning .bot/ when requested', async () => {
+  await withIsolatedBotEnv(async ({ tempDir, userId }) => {
     const workspaceDir = path.join(tempDir, 'delete-bot-ws');
     mkdirSync(workspaceDir, { recursive: true });
     projectsDb.createProjectPath(workspaceDir, 'Delete Bot WS');
 
-    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+    const memoryManager = createBotMemoryManager();
     const deactivatedEvents: Array<{ botId: string; reason: string }> = [];
     setBotDeactivationHook((id, reason) => {
       deactivatedEvents.push({ botId: id, reason });
@@ -762,13 +682,16 @@ test('deleteBot rejects active Bots, permanently deletes archived Bots while unb
         botId: bot.botId,
       });
 
-      await memoryManager.retain({
+      const retained = await memoryManager.retain({
         botId: bot.botId,
         tier: 'semantic',
         category: 'decision',
         content: '删除测试记忆条目',
       });
-      assert.equal(existsSync(path.join(botsDir, bot.botId, 'ledger.jsonl')), true);
+      const ledgerPath = getBotLedgerPath(workspaceDir);
+      const indexDbPath = getBotWorkspaceIndexDbPath(workspaceDir);
+      assert.equal(existsSync(ledgerPath), true);
+      assert.equal(existsSync(indexDbPath), true);
 
       // 1. Active Bot cannot be deleted directly (409 BOT_NOT_ARCHIVED).
       await assert.rejects(
@@ -777,18 +700,16 @@ test('deleteBot rejects active Bots, permanently deletes archived Bots while unb
           && (error as { statusCode?: number }).statusCode === 409,
       );
 
-      // 2. Archive first, then delete with cleanWorkspaceMeta = false -> preserves AGENTS.md, MEMORY.md, and .bot/.
+      // 2. Archive first, then delete with cleanWorkspaceMeta = false -> preserves AGENTS.md, MEMORY.md, and .bot/ (including ledger.jsonl & index.db).
       await botsService.archiveBot(bot.botId);
       const deleted = await botsService.deleteBot(bot.botId, { cleanWorkspaceMeta: false }, memoryManager);
       assert.equal(deleted.botId, bot.botId);
       assert.equal(deleted.unboundSessionCount, 1);
       assert.equal(deleted.deletedJobCount, 1);
       assert.equal(deleted.workspaceMetaCleaned, false);
-      assert.equal(deleted.storageCleanupPending, false);
 
       assert.equal(botsService.getBotById(bot.botId), null);
       assert.equal(scheduledJobsDb.getById(userId, job.id), null);
-      assert.equal(existsSync(path.join(botsDir, bot.botId)), false);
 
       // Historical session is preserved as a regular unbound project session.
       const survivingSession = sessionsDb.getSessionById('sess-keep-history');
@@ -796,17 +717,24 @@ test('deleteBot rejects active Bots, permanently deletes archived Bots while unb
       assert.equal(survivingSession.bot_id, null);
       assert.equal(survivingSession.bot_l0_snapshot, null);
 
-      // Workspace root Markdown & .bot/ are preserved by default.
+      // Workspace root Markdown & .bot/ (including ledger.jsonl) are preserved by default.
       assert.equal(existsSync(getBotAgentsFilePath(workspaceDir)), true);
       assert.equal(existsSync(getBotMemoryFilePath(workspaceDir)), true);
-      assert.equal(existsSync(path.join(workspaceDir, '.bot')), true);
+      assert.equal(existsSync(ledgerPath), true);
       assert.ok(deactivatedEvents.some((ev) => ev.botId === bot.botId && ev.reason === 'deleted'));
 
-      // 3. Workspace is immediately freed -> can create a new Bot, archive it, and delete with cleanWorkspaceMeta = true.
+      // 3. Workspace is immediately freed -> recreating a new Bot (new botId) seamlessly inherits `.bot/ledger.jsonl`!
       const secondBot = botsService.createBot({
         projectPath: workspaceDir,
         name: '重建后的 Bot',
       });
+      assert.notEqual(secondBot.botId, bot.botId);
+      const inherited = await botsService.listBotMemory(secondBot.botId, {}, memoryManager);
+      assert.equal(inherited.total, 1);
+      assert.equal(inherited.records[0]?.recordId, retained.record.recordId);
+
+      // 4. Archiving and deleting with cleanWorkspaceMeta = true removes `.bot/` (including ledger.jsonl & index.db)
+      // while STILL preserving root AGENTS.md and MEMORY.md.
       await botsService.archiveBot(secondBot.botId);
       const deletedWithMeta = await botsService.deleteBot(
         secondBot.botId,
@@ -815,7 +743,8 @@ test('deleteBot rejects active Bots, permanently deletes archived Bots while unb
       );
       assert.equal(deletedWithMeta.workspaceMetaCleaned, true);
       assert.equal(existsSync(path.join(workspaceDir, '.bot')), false);
-      // Root AGENTS.md and MEMORY.md are STILL preserved even when cleanWorkspaceMeta = true.
+      assert.equal(existsSync(ledgerPath), false);
+      assert.equal(existsSync(indexDbPath), false);
       assert.equal(existsSync(getBotAgentsFilePath(workspaceDir)), true);
       assert.equal(existsSync(getBotMemoryFilePath(workspaceDir)), true);
     } finally {

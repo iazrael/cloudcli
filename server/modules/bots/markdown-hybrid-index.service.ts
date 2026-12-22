@@ -24,6 +24,7 @@ import Database from 'better-sqlite3';
 
 import type {
   BotMemoryCategory,
+  BotMemoryInspectRecord,
   BotMemoryLedgerRecord,
   BotMemoryRecallHit,
   BotMemoryTier,
@@ -35,7 +36,7 @@ import {
 } from './bot-workspace.store.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const WORKSPACE_INDEX_SCHEMA_VERSION = '1';
+const WORKSPACE_INDEX_SCHEMA_VERSION = '2';
 const MAX_CHUNK_CHARS = 1200;
 const RRF_K = 60;
 const MIN_VECTOR_ONLY_COSINE = 0.25;
@@ -84,6 +85,51 @@ CREATE VIRTUAL TABLE IF NOT EXISTS md_chunks_fts USING fts5(
   chunk_id UNINDEXED,
   heading_path,
   content,
+  search_tokens,
+  tokenize = 'unicode61'
+);
+
+CREATE TABLE IF NOT EXISTS applied_ops (
+  op_id TEXT PRIMARY KEY NOT NULL,
+  record_id TEXT NOT NULL,
+  op TEXT NOT NULL,
+  record_json TEXT,
+  applied_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS invalidated_tombstones (
+  record_id TEXT PRIMARY KEY NOT NULL,
+  invalidated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memory_records (
+  record_id TEXT PRIMARY KEY NOT NULL,
+  bot_id TEXT NOT NULL,
+  tier TEXT NOT NULL,
+  category TEXT NOT NULL,
+  content TEXT NOT NULL,
+  importance INTEGER NOT NULL,
+  tags_json TEXT NOT NULL,
+  source_session_id TEXT,
+  when_condition TEXT,
+  evidence_note TEXT,
+  supersedes_record_id TEXT,
+  invalidated INTEGER NOT NULL DEFAULT 0,
+  invalidated_at_ms INTEGER,
+  recorded_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_records_active_recent
+  ON memory_records(invalidated, recorded_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_memory_records_tier_category
+  ON memory_records(invalidated, tier, category, recorded_at_ms DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+  record_id UNINDEXED,
+  content,
+  tags,
+  when_condition,
+  evidence_note,
   search_tokens,
   tokenize = 'unicode61'
 );
@@ -158,11 +204,67 @@ type WorkspaceMarkdownRecallInput = {
   nowMs?: number;
 };
 
+type WorkspaceLedgerListOptions = {
+  query?: string;
+  includeInvalidated?: boolean;
+  tiers?: BotMemoryTier[];
+  categories?: BotMemoryCategory[];
+  limit?: number;
+  offset?: number;
+};
+
+type WorkspaceLedgerRebuildInput = {
+  records: BotMemoryLedgerRecord[];
+  finalByteOffset: number;
+};
+
 export type BotWorkspaceMarkdownIndex = {
+  needsRebuild(projectPath: string): Promise<boolean>;
+  getAppliedOffset(projectPath: string): Promise<number>;
+  getAppliedOp(projectPath: string, opId: string): Promise<BotMemoryLedgerRecord | null>;
+  applyCommittedBatch(
+    projectPath: string,
+    records: BotMemoryLedgerRecord[],
+    nextByteOffset: number,
+  ): Promise<{ appliedCount: number; skippedDuplicateCount: number }>;
+  recallLedger(input: WorkspaceMarkdownRecallInput): Promise<BotMemoryRecallHit[]>;
+  listLedgerRecords(
+    projectPath: string,
+    options?: WorkspaceLedgerListOptions,
+  ): Promise<{ records: BotMemoryInspectRecord[]; total: number }>;
   syncWorkspace(projectPath: string): Promise<WorkspaceMarkdownIndexSyncResult>;
-  rebuildWorkspace(projectPath: string): Promise<{ indexedFiles: number; totalChunks: number; embeddedChunks: number }>;
+  rebuildWorkspace(
+    projectPath: string,
+    ledger?: WorkspaceLedgerRebuildInput,
+  ): Promise<{
+    indexedFiles: number;
+    totalChunks: number;
+    embeddedChunks: number;
+    indexedLedgerCount: number;
+  }>;
   recallWorkspace(input: WorkspaceMarkdownRecallInput): Promise<BotMemoryRecallHit[]>;
   close(projectPath?: string): void;
+};
+
+type StoredLedgerRecordRow = {
+  record_id: string;
+  bot_id: string;
+  tier: BotMemoryTier;
+  category: BotMemoryCategory;
+  content: string;
+  importance: number;
+  tags_json: string;
+  source_session_id: string | null;
+  when_condition: string | null;
+  evidence_note: string | null;
+  supersedes_record_id: string | null;
+  invalidated: number;
+  invalidated_at_ms: number | null;
+  recorded_at_ms: number;
+};
+
+type FtsLedgerMatchRow = StoredLedgerRecordRow & {
+  bm25_rank: number;
 };
 
 type StoredChunkRow = {
@@ -273,6 +375,69 @@ function computeTokenCoverage(queryTokens: readonly string[], headingPath: strin
     }
   }
   return matched / queryTokens.length;
+}
+
+function parseTagsJson(raw: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function buildLedgerSearchTokens(record: BotMemoryLedgerRecord): string {
+  const combined = [
+    record.content,
+    record.tags.join(' '),
+    record.whenCondition ?? '',
+    record.evidenceNote ?? '',
+  ].join(' ');
+  return extractSearchTokens(combined).join(' ');
+}
+
+function computeLedgerTokenCoverage(
+  queryTokens: readonly string[],
+  row: StoredLedgerRecordRow,
+): number {
+  if (queryTokens.length === 0) {
+    return 1;
+  }
+  const combined = [
+    row.content,
+    parseTagsJson(row.tags_json).join(' '),
+    row.when_condition ?? '',
+    row.evidence_note ?? '',
+  ].join(' ');
+  const docTokens = new Set(extractSearchTokens(combined));
+  let matched = 0;
+  for (const token of queryTokens) {
+    if (docTokens.has(token)) {
+      matched += 1;
+    }
+  }
+  return matched / queryTokens.length;
+}
+
+function mapInspectRow(row: StoredLedgerRecordRow): BotMemoryInspectRecord {
+  return {
+    recordId: row.record_id,
+    botId: row.bot_id,
+    tier: row.tier,
+    category: row.category,
+    content: row.content,
+    importance: row.importance,
+    tags: parseTagsJson(row.tags_json),
+    ...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
+    ...(row.when_condition ? { whenCondition: row.when_condition } : {}),
+    ...(row.evidence_note ? { evidenceNote: row.evidence_note } : {}),
+    ...(row.supersedes_record_id ? { supersedesRecordId: row.supersedes_record_id } : {}),
+    invalidated: row.invalidated === 1,
+    ...(row.invalidated_at_ms !== null ? { invalidatedAtMs: row.invalidated_at_ms } : {}),
+    recordedAtMs: row.recorded_at_ms,
+  };
 }
 
 /**
@@ -578,7 +743,117 @@ function openWorkspaceIndexDatabase(dbPath: string, options: { wal?: boolean } =
     `INSERT INTO index_meta (key, value) VALUES ('schema_version', ?)
      ON CONFLICT(key) DO NOTHING`,
   ).run(WORKSPACE_INDEX_SCHEMA_VERSION);
+  db.prepare(
+    `INSERT INTO index_meta (key, value) VALUES ('ledger_applied_byte_offset', '0')
+     ON CONFLICT(key) DO NOTHING`,
+  ).run();
   return db;
+}
+
+function applyLedgerRecordInsideTx(
+  db: Database.Database,
+  record: BotMemoryLedgerRecord,
+): boolean {
+  const opInsert = db
+    .prepare(
+      `INSERT OR IGNORE INTO applied_ops (op_id, record_id, op, record_json, applied_at_ms)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    .run(record.opId, record.recordId, record.op, JSON.stringify(record), record.recordedAtMs);
+
+  if (opInsert.changes === 0) {
+    return false;
+  }
+
+  const markInvalidated = (targetId: string, atMs: number) => {
+    db.prepare(
+      `INSERT INTO invalidated_tombstones (record_id, invalidated_at_ms)
+       VALUES (?, ?)
+       ON CONFLICT(record_id) DO NOTHING`,
+    ).run(targetId, atMs);
+    db.prepare(
+      `UPDATE memory_records
+       SET invalidated = 1, invalidated_at_ms = COALESCE(invalidated_at_ms, ?)
+       WHERE record_id = ?`,
+    ).run(atMs, targetId);
+    db.prepare('DELETE FROM memory_fts WHERE record_id = ?').run(targetId);
+  };
+
+  if (record.op === 'invalidate') {
+    const targetId = record.targetRecordId ?? record.recordId;
+    markInvalidated(targetId, record.recordedAtMs);
+    return true;
+  }
+
+  // Single-event atomic replacement: invalidate the superseded entry before inserting the new one.
+  if (record.supersedesRecordId) {
+    markInvalidated(record.supersedesRecordId, record.recordedAtMs);
+  }
+
+  const tombstone = db
+    .prepare('SELECT invalidated_at_ms FROM invalidated_tombstones WHERE record_id = ?')
+    .get(record.recordId) as { invalidated_at_ms: number } | undefined;
+
+  const isInvalidated = tombstone !== undefined;
+  const tagsJson = JSON.stringify(record.tags);
+
+  db.prepare(
+    `INSERT INTO memory_records (
+       record_id, bot_id, tier, category, content, importance, tags_json,
+       source_session_id, when_condition, evidence_note, supersedes_record_id,
+       invalidated, invalidated_at_ms, recorded_at_ms
+     )
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(record_id) DO UPDATE SET
+       tier = excluded.tier,
+       category = excluded.category,
+       content = excluded.content,
+       importance = excluded.importance,
+       tags_json = excluded.tags_json,
+       source_session_id = excluded.source_session_id,
+       when_condition = excluded.when_condition,
+       evidence_note = excluded.evidence_note,
+       supersedes_record_id = excluded.supersedes_record_id,
+       invalidated = CASE WHEN memory_records.invalidated = 1 OR excluded.invalidated = 1 THEN 1 ELSE 0 END,
+       invalidated_at_ms = COALESCE(memory_records.invalidated_at_ms, excluded.invalidated_at_ms),
+       recorded_at_ms = excluded.recorded_at_ms`,
+  ).run(
+    record.recordId,
+    record.botId,
+    record.tier,
+    record.category,
+    record.content,
+    record.importance,
+    tagsJson,
+    record.sourceSessionId ?? null,
+    record.whenCondition ?? null,
+    record.evidenceNote ?? null,
+    record.supersedesRecordId ?? null,
+    isInvalidated ? 1 : 0,
+    tombstone?.invalidated_at_ms ?? null,
+    record.recordedAtMs,
+  );
+
+  db.prepare('DELETE FROM memory_fts WHERE record_id = ?').run(record.recordId);
+  if (!isInvalidated) {
+    db.prepare(
+      `INSERT INTO memory_fts (record_id, content, tags, when_condition, evidence_note, search_tokens)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(
+      record.recordId,
+      record.content,
+      record.tags.join(' '),
+      record.whenCondition ?? '',
+      record.evidenceNote ?? '',
+      buildLedgerSearchTokens(record),
+    );
+  }
+
+  return true;
+}
+
+function setLedgerAppliedOffset(db: Database.Database, offset: number): void {
+  setMetaValue(db, 'ledger_applied_byte_offset', String(Math.max(0, Math.floor(offset))));
 }
 
 function readMetaValue(db: Database.Database, key: string): string | null {
@@ -696,31 +971,35 @@ export function createWorkspaceMarkdownIndex(options: {
   const embeddingProvider = options.embeddingProvider ?? null;
   const openDbs = new Map<string, Database.Database>();
 
+  const normalizeKey = (projectPath: string): string => path.resolve(projectPath);
+
   const closeOne = (projectPath: string) => {
-    const existing = openDbs.get(projectPath);
+    const key = normalizeKey(projectPath);
+    const existing = openDbs.get(key);
     if (existing) {
       try {
         existing.close();
       } catch {
         // Ignore close failures on already-closed handles.
       }
-      openDbs.delete(projectPath);
+      openDbs.delete(key);
     }
   };
 
   const getDb = (projectPath: string): { db: Database.Database; recreated: boolean } => {
-    const dbPath = getBotWorkspaceIndexDbPath(projectPath);
-    const existing = openDbs.get(projectPath);
+    const key = normalizeKey(projectPath);
+    const dbPath = getBotWorkspaceIndexDbPath(key);
+    const existing = openDbs.get(key);
     if (existing) {
       // If `.bot/index.db` was deleted externally while handle stayed cached, reopen cleanly.
-      if (fs.existsSync(dbPath)) {
+      if (existing.open && fs.existsSync(dbPath)) {
         return { db: existing, recreated: false };
       }
-      closeOne(projectPath);
+      closeOne(key);
     }
     const existedOnDisk = fs.existsSync(dbPath);
     const db = openWorkspaceIndexDatabase(dbPath);
-    openDbs.set(projectPath, db);
+    openDbs.set(key, db);
     return { db, recreated: !existedOnDisk };
   };
 
@@ -839,9 +1118,15 @@ export function createWorkspaceMarkdownIndex(options: {
 
   const rebuildWorkspace = async (
     projectPath: string,
-  ): Promise<{ indexedFiles: number; totalChunks: number; embeddedChunks: number }> => {
+    ledger?: WorkspaceLedgerRebuildInput,
+  ): Promise<{
+    indexedFiles: number;
+    totalChunks: number;
+    embeddedChunks: number;
+    indexedLedgerCount: number;
+  }> => {
     if (!isExistingDirectory(projectPath)) {
-      return { indexedFiles: 0, totalChunks: 0, embeddedChunks: 0 };
+      return { indexedFiles: 0, totalChunks: 0, embeddedChunks: 0, indexedLedgerCount: 0 };
     }
 
     closeOne(projectPath);
@@ -851,6 +1136,19 @@ export function createWorkspaceMarkdownIndex(options: {
 
     try {
       tempDb = openWorkspaceIndexDatabase(tempDbPath, { wal: false });
+      let indexedLedgerCount = 0;
+      if (ledger) {
+        indexedLedgerCount = tempDb.transaction(() => {
+          for (const record of ledger.records) {
+            applyLedgerRecordInsideTx(tempDb!, record);
+          }
+          setLedgerAppliedOffset(tempDb!, ledger.finalByteOffset);
+          const activeRow = tempDb!
+            .prepare('SELECT COUNT(*) AS count FROM memory_records WHERE invalidated = 0')
+            .get() as { count: number };
+          return activeRow.count;
+        })();
+      }
       const result = await populateDatabaseFromWorkspace(tempDb, projectPath, true);
       tempDb.close();
       tempDb = null;
@@ -865,6 +1163,7 @@ export function createWorkspaceMarkdownIndex(options: {
         indexedFiles: result.indexedFiles,
         totalChunks: result.totalChunks,
         embeddedChunks: result.embeddedChunks,
+        indexedLedgerCount,
       };
     } catch (error) {
       if (tempDb) {
@@ -947,16 +1246,26 @@ export function createWorkspaceMarkdownIndex(options: {
         )
         .all(...filterValues, limit) as StoredChunkRow[];
 
-      return rows.map((row) => ({
-        recordId: row.chunk_id,
-        tier: row.tier,
-        category: row.category,
-        content: row.content,
-        importance: row.tier === 'semantic' ? 4 : 3,
-        score: Number(computeRecencyScore(row.recorded_at_ms, nowMs, row.tier).toFixed(4)),
-        evidenceNote: `${row.rel_path} · ${row.heading_path}`,
-        recordedAtMs: row.recorded_at_ms,
-      }));
+      return rows
+        .map((row) => {
+          const importance = row.tier === 'semantic' ? 4 : 3;
+          const importanceScore = importance / 5;
+          const recencyScore = computeRecencyScore(row.recorded_at_ms, nowMs, row.tier);
+          const score = row.tier === 'semantic'
+            ? Number((importanceScore * 0.68 + recencyScore * 0.32).toFixed(4))
+            : Number((importanceScore * 0.45 + recencyScore * 0.55).toFixed(4));
+          return {
+            recordId: row.chunk_id,
+            tier: row.tier,
+            category: row.category,
+            content: row.content,
+            importance,
+            score,
+            evidenceNote: `${row.rel_path} · ${row.heading_path}`,
+            recordedAtMs: row.recorded_at_ms,
+          };
+        })
+        .sort((left, right) => right.score - left.score || right.recordedAtMs - left.recordedAtMs);
     }
 
     // 1. FTS5 BM25 retrieval leg.
@@ -1102,7 +1411,341 @@ export function createWorkspaceMarkdownIndex(options: {
       .slice(0, limit);
   };
 
+  const needsRebuild = async (projectPath: string): Promise<boolean> => {
+    const dbPath = getBotWorkspaceIndexDbPath(normalizeKey(projectPath));
+    if (!fs.existsSync(dbPath)) {
+      return false;
+    }
+    const { db } = getDb(projectPath);
+    return readMetaValue(db, 'schema_version') !== WORKSPACE_INDEX_SCHEMA_VERSION;
+  };
+
+  const getAppliedOffset = async (projectPath: string): Promise<number> => {
+    const { db } = getDb(projectPath);
+    const raw = readMetaValue(db, 'ledger_applied_byte_offset');
+    const parsed = raw ? Number.parseInt(raw, 10) : 0;
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  };
+
+  const getAppliedOp = async (
+    projectPath: string,
+    opId: string,
+  ): Promise<BotMemoryLedgerRecord | null> => {
+    const { db } = getDb(projectPath);
+    const row = db
+      .prepare('SELECT op_id, record_id, op, record_json, applied_at_ms FROM applied_ops WHERE op_id = ?')
+      .get(opId) as {
+        op_id: string;
+        record_id: string;
+        op: 'upsert' | 'invalidate';
+        record_json: string | null;
+        applied_at_ms: number;
+      } | undefined;
+    if (!row) {
+      return null;
+    }
+    if (row.record_json) {
+      try {
+        return JSON.parse(row.record_json) as BotMemoryLedgerRecord;
+      } catch {
+        // Fall through to reconstructing from memory_records below if corrupt JSON.
+      }
+    }
+    const stored = db
+      .prepare('SELECT * FROM memory_records WHERE record_id = ?')
+      .get(row.record_id) as StoredLedgerRecordRow | undefined;
+    if (stored && row.op === 'upsert') {
+      return {
+        opId: row.op_id,
+        recordId: stored.record_id,
+        botId: stored.bot_id,
+        op: 'upsert',
+        tier: stored.tier,
+        category: stored.category,
+        content: stored.content,
+        importance: stored.importance as 1 | 2 | 3 | 4 | 5,
+        tags: parseTagsJson(stored.tags_json),
+        ...(stored.source_session_id ? { sourceSessionId: stored.source_session_id } : {}),
+        ...(stored.when_condition ? { whenCondition: stored.when_condition } : {}),
+        ...(stored.evidence_note ? { evidenceNote: stored.evidence_note } : {}),
+        ...(stored.supersedes_record_id ? { supersedesRecordId: stored.supersedes_record_id } : {}),
+        recordedAtMs: stored.recorded_at_ms,
+      };
+    }
+    return {
+      opId: row.op_id,
+      recordId: row.record_id,
+      botId: stored?.bot_id ?? '',
+      op: row.op,
+      tier: 'episodic',
+      category: 'observation',
+      content: '',
+      importance: 1,
+      tags: [],
+      ...(row.op === 'invalidate' ? { targetRecordId: row.record_id } : {}),
+      recordedAtMs: row.applied_at_ms,
+    };
+  };
+
+  const applyCommittedBatch = async (
+    projectPath: string,
+    records: BotMemoryLedgerRecord[],
+    nextByteOffset: number,
+  ): Promise<{ appliedCount: number; skippedDuplicateCount: number }> => {
+    const { db } = getDb(projectPath);
+    return db.transaction(() => {
+      let appliedCount = 0;
+      let skippedDuplicateCount = 0;
+      for (const record of records) {
+        if (applyLedgerRecordInsideTx(db, record)) {
+          appliedCount += 1;
+        } else {
+          skippedDuplicateCount += 1;
+        }
+      }
+      setLedgerAppliedOffset(db, nextByteOffset);
+      return { appliedCount, skippedDuplicateCount };
+    })();
+  };
+
+  const recallLedger = async (input: WorkspaceMarkdownRecallInput): Promise<BotMemoryRecallHit[]> => {
+    if (!isExistingDirectory(input.projectPath)) {
+      return [];
+    }
+    const { db } = getDb(input.projectPath);
+    const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 8)));
+    const nowMs = input.nowMs ?? Date.now();
+    const filters: string[] = ['r.invalidated = 0'];
+    const filterValues: Array<string | number> = [];
+
+    if (input.tiers && input.tiers.length > 0) {
+      filters.push(`r.tier IN (${input.tiers.map(() => '?').join(', ')})`);
+      filterValues.push(...input.tiers);
+    }
+    if (input.categories && input.categories.length > 0) {
+      filters.push(`r.category IN (${input.categories.map(() => '?').join(', ')})`);
+      filterValues.push(...input.categories);
+    }
+
+    const trimmedQuery = input.query.trim();
+    if (!trimmedQuery) {
+      const rows = db
+        .prepare(
+          `SELECT r.*
+           FROM memory_records AS r
+           WHERE ${filters.join(' AND ')}
+           ORDER BY r.recorded_at_ms DESC
+           LIMIT ?`,
+        )
+        .all(...filterValues, Math.max(limit * 4, 40)) as StoredLedgerRecordRow[];
+
+      return rows
+        .map((row) => {
+          const importanceScore = row.importance / 5;
+          const recencyScore = computeRecencyScore(row.recorded_at_ms, nowMs, row.tier);
+          const score = row.tier === 'semantic'
+            ? Number((importanceScore * 0.68 + recencyScore * 0.32).toFixed(4))
+            : Number((importanceScore * 0.45 + recencyScore * 0.55).toFixed(4));
+          return {
+            recordId: row.record_id,
+            tier: row.tier,
+            category: row.category,
+            content: row.content,
+            importance: row.importance,
+            score,
+            ...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
+            ...(row.when_condition ? { whenCondition: row.when_condition } : {}),
+            ...(row.evidence_note ? { evidenceNote: row.evidence_note } : {}),
+            recordedAtMs: row.recorded_at_ms,
+          };
+        })
+        .sort((left, right) => right.score - left.score || right.recordedAtMs - left.recordedAtMs)
+        .slice(0, limit);
+    }
+
+    // Column weights match memory_fts: record_id(0), content(2.0), tags(2.5),
+    // when_condition(1.5), evidence_note(1.0), search_tokens(1.5).
+    const runFtsSearch = (matchQuery: string): FtsLedgerMatchRow[] => db
+      .prepare(
+        `SELECT r.*, bm25(memory_fts, 0.0, 2.0, 2.5, 1.5, 1.0, 1.5) AS bm25_rank
+         FROM memory_fts
+         JOIN memory_records AS r ON r.record_id = memory_fts.record_id
+         WHERE memory_fts MATCH ?
+           AND ${filters.join(' AND ')}
+         ORDER BY bm25_rank ASC
+         LIMIT ?`,
+      )
+      .all(matchQuery, ...filterValues, Math.max(limit * 5, 50)) as FtsLedgerMatchRow[];
+
+    const queryTokens = extractSearchTokens(trimmedQuery);
+    const strictQuery = buildFtsQuery(queryTokens, 'AND');
+    if (!strictQuery) {
+      return [];
+    }
+
+    let matchedRows = runFtsSearch(strictQuery);
+    if (matchedRows.length === 0) {
+      const relaxedQuery = buildFtsQuery(queryTokens, 'OR');
+      if (relaxedQuery && relaxedQuery !== strictQuery) {
+        matchedRows = runFtsSearch(relaxedQuery);
+      }
+    }
+
+    return matchedRows
+      .map((row) => {
+        const rawRelevance = Math.max(0, -row.bm25_rank);
+        const bm25Score = rawRelevance > 0 ? rawRelevance / (1 + rawRelevance) : 0.35;
+        const coverageScore = computeLedgerTokenCoverage(queryTokens, row);
+        const textScore = bm25Score * 0.55 + coverageScore * 0.45;
+        const importanceScore = row.importance / 5;
+        const recencyScore = computeRecencyScore(row.recorded_at_ms, nowMs, row.tier);
+        const score = row.tier === 'semantic'
+          ? Number((textScore * 0.60 + importanceScore * 0.28 + recencyScore * 0.12).toFixed(4))
+          : Number((textScore * 0.58 + importanceScore * 0.18 + recencyScore * 0.24).toFixed(4));
+        return {
+          recordId: row.record_id,
+          tier: row.tier,
+          category: row.category,
+          content: row.content,
+          importance: row.importance,
+          score,
+          ...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
+          ...(row.when_condition ? { whenCondition: row.when_condition } : {}),
+          ...(row.evidence_note ? { evidenceNote: row.evidence_note } : {}),
+          recordedAtMs: row.recorded_at_ms,
+        };
+      })
+      .sort((left, right) => right.score - left.score || right.recordedAtMs - left.recordedAtMs)
+      .slice(0, limit);
+  };
+
+  const listLedgerRecords = async (
+    projectPath: string,
+    listOptions: WorkspaceLedgerListOptions = {},
+  ): Promise<{ records: BotMemoryInspectRecord[]; total: number }> => {
+    if (!isExistingDirectory(projectPath)) {
+      return { records: [], total: 0 };
+    }
+    const { db } = getDb(projectPath);
+    const limit = Math.max(1, Math.min(200, Math.floor(listOptions.limit ?? 50)));
+    const offset = Math.max(0, Math.floor(listOptions.offset ?? 0));
+    const trimmedQuery = listOptions.query?.trim() ?? '';
+
+    const baseConditions: string[] = [];
+    const baseValues: Array<string | number> = [];
+
+    if (!listOptions.includeInvalidated) {
+      baseConditions.push('r.invalidated = 0');
+    }
+    if (listOptions.tiers && listOptions.tiers.length > 0) {
+      baseConditions.push(`r.tier IN (${listOptions.tiers.map(() => '?').join(', ')})`);
+      baseValues.push(...listOptions.tiers);
+    }
+    if (listOptions.categories && listOptions.categories.length > 0) {
+      baseConditions.push(`r.category IN (${listOptions.categories.map(() => '?').join(', ')})`);
+      baseValues.push(...listOptions.categories);
+    }
+
+    if (trimmedQuery) {
+      const queryTokens = extractSearchTokens(trimmedQuery);
+      if (!listOptions.includeInvalidated && queryTokens.length > 0) {
+        const runFtsList = (matchQuery: string): FtsLedgerMatchRow[] => db
+          .prepare(
+            `SELECT r.*, bm25(memory_fts, 0.0, 2.0, 2.5, 1.5, 1.0, 1.5) AS bm25_rank
+             FROM memory_fts
+             JOIN memory_records AS r ON r.record_id = memory_fts.record_id
+             WHERE memory_fts MATCH ?
+               AND ${baseConditions.join(' AND ')}
+             ORDER BY bm25_rank ASC`,
+          )
+          .all(matchQuery, ...baseValues) as FtsLedgerMatchRow[];
+
+        const strictQuery = buildFtsQuery(queryTokens, 'AND');
+        let matchedRows = strictQuery ? runFtsList(strictQuery) : [];
+        if (matchedRows.length === 0) {
+          const relaxedQuery = buildFtsQuery(queryTokens, 'OR');
+          if (relaxedQuery && relaxedQuery !== strictQuery) {
+            matchedRows = runFtsList(relaxedQuery);
+          }
+        }
+
+        const nowMs = Date.now();
+        const ranked = matchedRows
+          .map((row) => {
+            const rawRelevance = Math.max(0, -row.bm25_rank);
+            const bm25Score = rawRelevance > 0 ? rawRelevance / (1 + rawRelevance) : 0.35;
+            const coverageScore = computeLedgerTokenCoverage(queryTokens, row);
+            const textScore = bm25Score * 0.55 + coverageScore * 0.45;
+            const importanceScore = row.importance / 5;
+            const recencyScore = computeRecencyScore(row.recorded_at_ms, nowMs, row.tier);
+            const score = row.tier === 'semantic'
+              ? textScore * 0.60 + importanceScore * 0.28 + recencyScore * 0.12
+              : textScore * 0.58 + importanceScore * 0.18 + recencyScore * 0.24;
+            return { row, score };
+          })
+          .sort((left, right) => right.score - left.score || right.row.recorded_at_ms - left.row.recorded_at_ms);
+
+        return {
+          records: ranked.slice(offset, offset + limit).map((item) => mapInspectRow(item.row)),
+          total: ranked.length,
+        };
+      }
+
+      const escapedLike = trimmedQuery.replace(/[\\\\%_]/g, '\\$&').toLowerCase();
+      const likePattern = `%${escapedLike}%`;
+      const likeConditions = [
+        ...baseConditions,
+        `(lower(r.content) LIKE ? ESCAPE '\\' OR lower(r.tags_json) LIKE ? ESCAPE '\\' OR lower(COALESCE(r.when_condition, '')) LIKE ? ESCAPE '\\' OR lower(COALESCE(r.evidence_note, '')) LIKE ? ESCAPE '\\')`,
+      ];
+      const likeValues = [...baseValues, likePattern, likePattern, likePattern, likePattern];
+      const whereClause = `WHERE ${likeConditions.join(' AND ')}`;
+      const totalRow = db
+        .prepare(`SELECT COUNT(*) AS count FROM memory_records AS r ${whereClause}`)
+        .get(...likeValues) as { count: number };
+      const rows = db
+        .prepare(
+          `SELECT r.*
+           FROM memory_records AS r
+           ${whereClause}
+           ORDER BY r.recorded_at_ms DESC, r.rowid DESC
+           LIMIT ? OFFSET ?`,
+        )
+        .all(...likeValues, limit, offset) as StoredLedgerRecordRow[];
+
+      return {
+        records: rows.map(mapInspectRow),
+        total: totalRow.count,
+      };
+    }
+
+    const whereClause = baseConditions.length > 0 ? `WHERE ${baseConditions.join(' AND ')}` : '';
+    const totalRow = db
+      .prepare(`SELECT COUNT(*) AS count FROM memory_records AS r ${whereClause}`)
+      .get(...baseValues) as { count: number };
+
+    const rows = db
+      .prepare(
+        `SELECT r.*
+         FROM memory_records AS r
+         ${whereClause}
+         ORDER BY r.recorded_at_ms DESC, r.rowid DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...baseValues, limit, offset) as StoredLedgerRecordRow[];
+
+    return {
+      records: rows.map(mapInspectRow),
+      total: totalRow.count,
+    };
+  };
+
   return {
+    needsRebuild,
+    getAppliedOffset,
+    getAppliedOp,
+    applyCommittedBatch,
+    recallLedger,
+    listLedgerRecords,
     syncWorkspace,
     rebuildWorkspace,
     recallWorkspace,

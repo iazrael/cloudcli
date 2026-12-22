@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { BotMemoryLedgerRecord } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
-import { getBotDirPath, getBotLedgerPath } from './bot-storage-paths.js';
+import { ensureGitExcludeForBotDir, getBotLedgerPath } from './bot-workspace.store.js';
 
 /**
  * Minimal file-handle surface required for ledger append writes (injectable in fault-injection tests).
@@ -24,7 +24,6 @@ export type LedgerAppendFileHandle = {
 };
 
 type LedgerStoreOptions = {
-  baseDir?: string;
   /** Optional append-handle opener for deterministic short-write / I/O fault injection in tests. */
   openAppendFile?: (filePath: string) => Promise<LedgerAppendFileHandle>;
 };
@@ -63,11 +62,11 @@ function isValidLedgerRecord(value: unknown): value is BotMemoryLedgerRecord {
 }
 
 /**
- * Returns the byte size of a Bot's `ledger.jsonl`, or `0` when the file does not exist yet.
+ * Returns the byte size of a workspace's `.bot/ledger.jsonl`, or `0` when the file does not exist yet.
  * Consumed by `bot-memory-manager.service.ts`.
  */
-export async function getLedgerSize(botId: string, options: LedgerStoreOptions = {}): Promise<number> {
-  const ledgerPath = getBotLedgerPath(botId, options.baseDir);
+export async function getLedgerSize(projectPath: string): Promise<number> {
+  const ledgerPath = getBotLedgerPath(projectPath);
   try {
     const stats = await fs.stat(ledgerPath);
     return stats.size;
@@ -80,7 +79,7 @@ export async function getLedgerSize(botId: string, options: LedgerStoreOptions =
 }
 
 /**
- * Appends a single JSONL event to `~/.cloudcli/bots/<botId>/ledger.jsonl` and calls
+ * Appends a single JSONL event to `<projectPath>/.bot/ledger.jsonl` and calls
  * `fsync` only after all bytes are written so partial/short writes never commit silently.
  *
  * If any write chunk makes zero progress (`bytesWritten <= 0`) or throws mid-line, the
@@ -88,11 +87,12 @@ export async function getLedgerSize(botId: string, options: LedgerStoreOptions =
  * Consumed by `bot-memory-manager.service.ts`.
  */
 export async function appendLedgerRecord(
-  botId: string,
+  projectPath: string,
   record: BotMemoryLedgerRecord,
   options: LedgerStoreOptions = {},
 ): Promise<{ byteOffsetAfter: number }> {
-  const ledgerPath = getBotLedgerPath(botId, options.baseDir);
+  const ledgerPath = getBotLedgerPath(projectPath);
+  ensureGitExcludeForBotDir(projectPath);
   await fs.mkdir(path.dirname(ledgerPath), { recursive: true });
 
   const payload = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8');
@@ -150,7 +150,11 @@ export async function appendLedgerRecord(
 }
 
 /**
- * Reads all complete newline-terminated JSONL records from `fromByteOffset` to EOF.
+ * Reads all complete newline-terminated JSONL records from `<projectPath>/.bot/ledger.jsonl`
+ * starting at `fromByteOffset` to EOF.
+ *
+ * Ledgers are workspace-scoped so recreating a Bot in the same workspace (with a new `botId`)
+ * inherits existing memories seamlessly without rejecting prior `botId` entries.
  *
  * If an earlier crash left a partial (non-newline-terminated) tail line at EOF,
  * the partial tail is ignored and optionally truncated back to the last clean
@@ -158,11 +162,11 @@ export async function appendLedgerRecord(
  * Consumed by `bot-memory-manager.service.ts`.
  */
 export async function readCommittedLedgerFromOffset(
-  botId: string,
+  projectPath: string,
   fromByteOffset: number,
-  options: LedgerStoreOptions & { truncateCorruptTail?: boolean } = {},
+  options: { truncateCorruptTail?: boolean } = {},
 ): Promise<CommittedLedgerBatch> {
-  const ledgerPath = getBotLedgerPath(botId, options.baseDir);
+  const ledgerPath = getBotLedgerPath(projectPath);
   const safeOffset = Math.max(0, Math.floor(fromByteOffset));
 
   let handle: fs.FileHandle;
@@ -245,12 +249,12 @@ export async function readCommittedLedgerFromOffset(
         parsed = JSON.parse(line);
       } catch (error) {
         throw new AppError(
-          `Corrupted Bot memory ledger line for "${botId}" at byte offset ${lineByteOffset} (entry #${entryIndex}): invalid JSON.`,
+          `Corrupted Bot memory ledger line in "${projectPath}" at byte offset ${lineByteOffset} (entry #${entryIndex}): invalid JSON.`,
           {
             code: 'BOT_LEDGER_CORRUPTED',
             statusCode: 500,
             details: {
-              botId,
+              projectPath,
               byteOffset: lineByteOffset,
               entryIndex,
               reason: error instanceof Error ? error.message : String(error),
@@ -260,17 +264,17 @@ export async function readCommittedLedgerFromOffset(
         );
       }
 
-      if (!isValidLedgerRecord(parsed) || parsed.botId !== botId) {
+      if (!isValidLedgerRecord(parsed)) {
         throw new AppError(
-          `Corrupted Bot memory ledger line for "${botId}" at byte offset ${lineByteOffset} (entry #${entryIndex}): invalid record shape.`,
+          `Corrupted Bot memory ledger line in "${projectPath}" at byte offset ${lineByteOffset} (entry #${entryIndex}): invalid record shape.`,
           {
             code: 'BOT_LEDGER_CORRUPTED',
             statusCode: 500,
             details: {
-              botId,
+              projectPath,
               byteOffset: lineByteOffset,
               entryIndex,
-              reason: 'Invalid BotMemoryLedgerRecord schema or mismatched botId',
+              reason: 'Invalid BotMemoryLedgerRecord schema',
               excerpt: line.slice(0, 120),
             },
           },
@@ -288,17 +292,4 @@ export async function readCommittedLedgerFromOffset(
   } finally {
     await handle.close();
   }
-}
-
-/**
- * Deletes the entire `~/.cloudcli/bots/<botId>/` directory (ledger and derived indexes).
- * Only called on project force-delete (`force = true`); Bot pause/archive never calls this.
- * Consumed by `bot-memory-manager.service.ts`.
- */
-export async function removeBotStorageDir(
-  botId: string,
-  options: LedgerStoreOptions = {},
-): Promise<void> {
-  const dirPath = getBotDirPath(botId, options.baseDir);
-  await fs.rm(dirPath, { recursive: true, force: true });
 }

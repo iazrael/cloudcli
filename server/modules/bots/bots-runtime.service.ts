@@ -5,8 +5,7 @@
  * - Provides composition-root hooks injected into `websocket`, `scheduled-jobs`,
  *   `providers`, `execution`, and `bots` deactivation without introducing reverse
  *   static imports from those modules into `server/modules/bots/`.
- * - Runs idempotent startup cleanup (`botsService.drainPendingStorageCleanups`)
- *   and orderly shutdown cleanup.
+ * - Attaches active Bot workspace file watchers on startup and handles orderly shutdown cleanup.
  *
  * Consumers: `server/index.ts`, `server/modules/bots/index.ts`, and Batch 2a tests.
  */
@@ -229,7 +228,7 @@ export type BotsRuntime = {
         reason: 'cleared' | 'archived' | 'deleted',
     ): void;
     isSessionBotBusy(sessionId: string): boolean;
-    startup(): Promise<{ cleanedBotIds: string[]; failed: Array<{ botId: string; error: string }> }>;
+    startup(): Promise<void>;
     shutdown(): void;
 };
 
@@ -605,19 +604,8 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         return runRegistry.isBotRunning(session.bot_id);
     };
 
-    const startup = async (): Promise<{
-        cleanedBotIds: string[];
-        failed: Array<{ botId: string; error: string }>;
-    }> => {
-        const result = await botsService.drainPendingStorageCleanups(memoryManager);
-        if (result.cleanedBotIds.length > 0) {
-            console.info(`[Bots] Drained ${result.cleanedBotIds.length} pending Bot storage cleanup(s) on startup.`);
-        }
-        if (result.failed.length > 0) {
-            console.warn('[Bots] Some pending Bot storage cleanups failed on startup and remain queued:', result.failed);
-        }
+    const startup = async (): Promise<void> => {
         workspaceWatcher.syncAllActiveBots();
-        return result;
     };
 
     const shutdown = (): void => {

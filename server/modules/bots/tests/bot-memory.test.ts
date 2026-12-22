@@ -1,32 +1,45 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { appendFile, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
 import Database from 'better-sqlite3';
 
-import { closeConnection } from '@/modules/database/index.js';
-import type { BotMemoryAdapter } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
-import { resolveBotsRootDir } from '../bot-storage-paths.js';
-import { createSqliteFtsMemoryAdapter } from '../sqlite-fts-memory.adapter.js';
+import { getBotLedgerPath } from '../bot-workspace.store.js';
+import {
+  createWorkspaceMarkdownIndex,
+  getBotWorkspaceIndexDbPath,
+} from '../markdown-hybrid-index.service.js';
+import type { BotWorkspaceMarkdownIndex } from '../markdown-hybrid-index.service.js';
 
-async function withTempBotsDir(runTest: (botsDir: string) => void | Promise<void>): Promise<void> {
-  const botsDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-memory-'));
+async function withTempWorkspaceDir(runTest: (rootDir: string) => void | Promise<void>): Promise<void> {
+  const rootDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-memory-'));
   try {
-    await runTest(botsDir);
+    await runTest(rootDir);
   } finally {
-    await rm(botsDir, { recursive: true, force: true });
+    await rm(rootDir, { recursive: true, force: true });
   }
 }
 
-test('SQLite FTS5 recalls Chinese and English memories with strict per-Bot isolation and filters', async () => {
-  await withTempBotsDir(async (botsDir) => {
-    const manager = createBotMemoryManager({ baseDir: botsDir });
+test('SQLite FTS5 recalls Chinese and English memories with strict per-workspace isolation and filters', async () => {
+  await withTempWorkspaceDir(async (rootDir) => {
+    const releaseDir = path.join(rootDir, 'ws-release');
+    const patrolDir = path.join(rootDir, 'ws-patrol');
+    await mkdir(releaseDir, { recursive: true });
+    await mkdir(patrolDir, { recursive: true });
+
+    const workspaces: Record<string, string> = {
+      'bot-release': releaseDir,
+      'bot-patrol': patrolDir,
+    };
+    const manager = createBotMemoryManager({
+      resolveProjectPath: (id) => workspaces[id] ?? null,
+    });
     const nowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
 
     try {
@@ -110,13 +123,14 @@ test('SQLite FTS5 recalls Chinese and English memories with strict per-Bot isola
 });
 
 test('AC-5: invalidated and superseded memories never resurrect after crash, tail corruption, restart, or full rebuild', async () => {
-  await withTempBotsDir(async (botsDir) => {
+  await withTempWorkspaceDir(async (workspaceDir) => {
     const botId = 'bot-ac5';
-    const ledgerPath = path.join(botsDir, botId, 'ledger.jsonl');
-    const indexDbPath = path.join(botsDir, botId, 'index-fts', 'memory.db');
+    const ledgerPath = getBotLedgerPath(workspaceDir);
+    const indexDbPath = getBotWorkspaceIndexDbPath(workspaceDir);
     const nowMs = Date.UTC(2026, 11, 20, 14, 0, 0);
+    const resolveProjectPath = (id: string) => (id === botId ? workspaceDir : null);
 
-    const manager1 = createBotMemoryManager({ baseDir: botsDir });
+    const manager1 = createBotMemoryManager({ resolveProjectPath });
     const v1 = await manager1.retain({
       botId,
       tier: 'semantic',
@@ -160,8 +174,8 @@ test('AC-5: invalidated and superseded memories never resurrect after crash, tai
     manager1.close();
     await appendFile(ledgerPath, '{"opId":"partial-crash-line","botId":"bot-ac5"', 'utf8');
 
-    // Scenario A: Restart with existing memory.db + truncated tail recovery.
-    const manager2 = createBotMemoryManager({ baseDir: botsDir });
+    // Scenario A: Restart with existing .bot/index.db + truncated tail recovery.
+    const manager2 = createBotMemoryManager({ resolveProjectPath });
     const afterCrashHits = await manager2.recall({
       botId,
       query: '冒烟测试',
@@ -187,12 +201,12 @@ test('AC-5: invalidated and superseded memories never resurrect after crash, tai
     });
     manager2.close();
 
-    // Scenario B: Delete memory.db completely (simulating index loss) and restart.
+    // Scenario B: Delete .bot/index.db completely (simulating index loss) and restart.
     await rm(indexDbPath, { force: true });
     await rm(`${indexDbPath}-wal`, { force: true });
     await rm(`${indexDbPath}-shm`, { force: true });
 
-    const manager3 = createBotMemoryManager({ baseDir: botsDir });
+    const manager3 = createBotMemoryManager({ resolveProjectPath });
     try {
       const afterDeleteRecall = await manager3.recall({
         botId,
@@ -239,24 +253,27 @@ test('AC-5: invalidated and superseded memories never resurrect after crash, tai
 });
 
 test('ledger append success followed by index failure deduplicates cleanly on retry with same opId', async () => {
-  await withTempBotsDir(async (botsDir) => {
+  await withTempWorkspaceDir(async (workspaceDir) => {
     const botId = 'bot-retry';
-    const ledgerPath = path.join(botsDir, botId, 'ledger.jsonl');
-    const innerAdapter = createSqliteFtsMemoryAdapter({ baseDir: botsDir });
+    const ledgerPath = getBotLedgerPath(workspaceDir);
+    const innerIndex = createWorkspaceMarkdownIndex({ embeddingProvider: null });
     let failNextBatch = true;
 
-    const flakyAdapter: BotMemoryAdapter = {
-      ...innerAdapter,
-      async applyCommittedBatch(id, records, nextByteOffset) {
+    const flakyIndex: BotWorkspaceMarkdownIndex = {
+      ...innerIndex,
+      async applyCommittedBatch(targetPath, records, nextByteOffset) {
         if (failNextBatch) {
           failNextBatch = false;
           throw new Error('Simulated SQLite index write failure');
         }
-        return innerAdapter.applyCommittedBatch(id, records, nextByteOffset);
+        return innerIndex.applyCommittedBatch(targetPath, records, nextByteOffset);
       },
     };
 
-    const manager = createBotMemoryManager({ baseDir: botsDir, adapter: flakyAdapter });
+    const manager = createBotMemoryManager({
+      workspaceIndex: flakyIndex,
+      resolveProjectPath: (id) => (id === botId ? workspaceDir : null),
+    });
     try {
       // First attempt: ledger append + fsync succeeds, index batch fails.
       await assert.rejects(
@@ -334,13 +351,14 @@ test('ledger append success followed by index failure deduplicates cleanly on re
 });
 
 test('short write / zero-progress ledger append fails explicitly without silently losing commits, while multi-chunk writes succeed', async () => {
-  await withTempBotsDir(async (botsDir) => {
+  await withTempWorkspaceDir(async (workspaceDir) => {
     const botId = 'bot-short-write';
-    const ledgerPath = path.join(botsDir, botId, 'ledger.jsonl');
+    const ledgerPath = getBotLedgerPath(workspaceDir);
+    const resolveProjectPath = (id: string) => (id === botId ? workspaceDir : null);
 
     // 1) Fault-inject a short write: first write call lands half the buffer, second returns 0 bytesWritten.
     const shortWriteManager = createBotMemoryManager({
-      baseDir: botsDir,
+      resolveProjectPath,
       openAppendFile: async (filePath) => {
         const real = await open(filePath, 'a+');
         let calls = 0;
@@ -382,7 +400,7 @@ test('short write / zero-progress ledger append fails explicitly without silentl
 
     // 2) Multi-chunk partial writes that make steady progress must loop until complete and commit cleanly.
     const chunkedManager = createBotMemoryManager({
-      baseDir: botsDir,
+      resolveProjectPath,
       openAppendFile: async (filePath) => {
         const real = await open(filePath, 'a+');
         return {
@@ -414,17 +432,17 @@ test('short write / zero-progress ledger append fails explicitly without silentl
       chunkedManager.close();
     }
 
-    // 3) If an adapter fails to apply the op without throwing, retain rejects as unverified.
-    const baseAdapter = createSqliteFtsMemoryAdapter({ baseDir: botsDir });
-    const silentDropAdapter: BotMemoryAdapter = {
-      ...baseAdapter,
-      async applyCommittedBatch(_id, _records, _nextOffset) {
+    // 3) If the workspace index fails to apply the op without throwing, retain rejects as unverified.
+    const baseIndex = createWorkspaceMarkdownIndex({ embeddingProvider: null });
+    const silentDropIndex: BotWorkspaceMarkdownIndex = {
+      ...baseIndex,
+      async applyCommittedBatch(_targetPath, _records, _nextOffset) {
         return { appliedCount: 0, skippedDuplicateCount: 0 };
       },
     };
     const unverifiedManager = createBotMemoryManager({
-      baseDir: botsDir,
-      adapter: silentDropAdapter,
+      resolveProjectPath,
+      workspaceIndex: silentDropIndex,
     });
     try {
       await assert.rejects(
@@ -443,10 +461,12 @@ test('short write / zero-progress ledger append fails explicitly without silentl
   });
 });
 
-test('concurrent retain, invalidate, and rebuildFromLedger operations serialize cleanly per Bot', async () => {
-  await withTempBotsDir(async (botsDir) => {
+test('concurrent retain, invalidate, and rebuildFromLedger operations serialize cleanly per workspace', async () => {
+  await withTempWorkspaceDir(async (workspaceDir) => {
     const botId = 'bot-concurrent';
-    const manager = createBotMemoryManager({ baseDir: botsDir });
+    const manager = createBotMemoryManager({
+      resolveProjectPath: (id) => (id === botId ? workspaceDir : null),
+    });
 
     try {
       const first = await manager.retain({
@@ -489,10 +509,12 @@ test('concurrent retain, invalidate, and rebuildFromLedger operations serialize 
   });
 });
 
-test('FTS5 v3 ranks CJK 2/3-gram multi-concept matches, tag weights, and semantic vs episodic decay accurately', async () => {
-  await withTempBotsDir(async (botsDir) => {
+test('FTS5 ranks CJK 2/3-gram multi-concept matches, tag weights, and semantic vs episodic decay accurately', async () => {
+  await withTempWorkspaceDir(async (workspaceDir) => {
     const botId = 'bot-fts-v3';
-    const manager = createBotMemoryManager({ baseDir: botsDir });
+    const manager = createBotMemoryManager({
+      resolveProjectPath: (id) => (id === botId ? workspaceDir : null),
+    });
     const nowMs = Date.UTC(2026, 11, 21, 12, 0, 0);
     const dayMs = 24 * 60 * 60 * 1000;
 
@@ -556,11 +578,12 @@ test('FTS5 v3 ranks CJK 2/3-gram multi-concept matches, tag weights, and semanti
   });
 });
 
-test('FTS5 v3 detects legacy schema_version=2 index and automatically rebuilds from ledger without resurrecting invalidated records', async () => {
-  await withTempBotsDir(async (botsDir) => {
+test('unified .bot/index.db detects legacy schema_version=1 and automatically rebuilds from ledger without resurrecting invalidated records', async () => {
+  await withTempWorkspaceDir(async (workspaceDir) => {
     const botId = 'bot-schema-upgrade';
     const nowMs = Date.UTC(2026, 11, 21, 12, 0, 0);
-    const manager1 = createBotMemoryManager({ baseDir: botsDir });
+    const resolveProjectPath = (id: string) => (id === botId ? workspaceDir : null);
+    const manager1 = createBotMemoryManager({ resolveProjectPath });
 
     const kept = await manager1.retain({
       botId,
@@ -585,17 +608,17 @@ test('FTS5 v3 detects legacy schema_version=2 index and automatically rebuilds f
     });
     manager1.close();
 
-    // Downgrade schema_version to '2' and strip 3-gram tokens to simulate a pre-2b index on disk.
-    const indexDbPath = path.join(botsDir, botId, 'index-fts', 'memory.db');
+    // Downgrade schema_version to '1' and strip 3-gram tokens to simulate a pre-v2 index on disk.
+    const indexDbPath = getBotWorkspaceIndexDbPath(workspaceDir);
     const rawDb = new Database(indexDbPath);
-    rawDb.prepare("UPDATE memory_meta SET value = '2' WHERE key = 'schema_version'").run();
+    rawDb.prepare("UPDATE index_meta SET value = '1' WHERE key = 'schema_version'").run();
     rawDb.prepare("UPDATE memory_fts SET search_tokens = '数据 据库' WHERE record_id = ?").run(kept.record.recordId);
     rawDb.close();
 
-    const manager2 = createBotMemoryManager({ baseDir: botsDir });
+    const manager2 = createBotMemoryManager({ resolveProjectPath });
     try {
       const syncResult = await manager2.syncFromCursor(botId);
-      assert.equal(syncResult.rebuilt, true, 'legacy schema_version=2 must trigger automatic atomic rebuild');
+      assert.equal(syncResult.rebuilt, true, 'legacy schema_version=1 must trigger automatic atomic rebuild');
       assert.equal(syncResult.appliedCount, 1);
 
       const hits = await manager2.recall({
@@ -609,24 +632,26 @@ test('FTS5 v3 detects legacy schema_version=2 index and automatically rebuilds f
       );
 
       const secondSync = await manager2.syncFromCursor(botId);
-      assert.equal(secondSync.rebuilt, false, 'upgraded v3 index must not rebuild redundantly');
+      assert.equal(secondSync.rebuilt, false, 'upgraded v2 index must not rebuild redundantly');
     } finally {
       manager2.close();
     }
 
     const verifiedDb = new Database(indexDbPath, { readonly: true });
-    const meta = verifiedDb.prepare("SELECT value FROM memory_meta WHERE key = 'schema_version'").get() as { value: string };
+    const meta = verifiedDb.prepare("SELECT value FROM index_meta WHERE key = 'schema_version'").get() as { value: string };
     verifiedDb.close();
-    assert.equal(meta.value, '3');
+    assert.equal(meta.value, '2');
   });
 });
 
 test('corrupted complete ledger lines fail-stop with BOT_LEDGER_CORRUPTED without advancing cursor or resurrecting invalidated records', async () => {
-  await withTempBotsDir(async (botsDir) => {
+  await withTempWorkspaceDir(async (workspaceDir) => {
     const botId = 'bot-corrupt-line';
-    const ledgerPath = path.join(botsDir, botId, 'ledger.jsonl');
-    const indexDbPath = path.join(botsDir, botId, 'index-fts', 'memory.db');
-    const manager = createBotMemoryManager({ baseDir: botsDir });
+    const ledgerPath = getBotLedgerPath(workspaceDir);
+    const indexDbPath = getBotWorkspaceIndexDbPath(workspaceDir);
+    const manager = createBotMemoryManager({
+      resolveProjectPath: (id) => (id === botId ? workspaceDir : null),
+    });
 
     try {
       const retained = await manager.retain({
@@ -642,7 +667,7 @@ test('corrupted complete ledger lines fail-stop with BOT_LEDGER_CORRUPTED withou
 
       const dbBefore = new Database(indexDbPath, { readonly: true });
       const offsetBefore = (
-        dbBefore.prepare("SELECT value FROM memory_meta WHERE key = 'applied_byte_offset'").get() as { value: string }
+        dbBefore.prepare("SELECT value FROM index_meta WHERE key = 'ledger_applied_byte_offset'").get() as { value: string }
       ).value;
       dbBefore.close();
 
@@ -656,7 +681,7 @@ test('corrupted complete ledger lines fail-stop with BOT_LEDGER_CORRUPTED withou
       // Cursor must NOT advance past the corrupted line.
       const dbAfter = new Database(indexDbPath, { readonly: true });
       const offsetAfter = (
-        dbAfter.prepare("SELECT value FROM memory_meta WHERE key = 'applied_byte_offset'").get() as { value: string }
+        dbAfter.prepare("SELECT value FROM index_meta WHERE key = 'ledger_applied_byte_offset'").get() as { value: string }
       ).value;
       dbAfter.close();
       assert.equal(offsetAfter, offsetBefore);
@@ -675,51 +700,108 @@ test('corrupted complete ledger lines fail-stop with BOT_LEDGER_CORRUPTED withou
   });
 });
 
-test('resolveBotsRootDir isolates alongside file-backed DATABASE_PATH and uses a self-cleaning sandbox for :memory: DB', async () => {
-  const prevBotsDir = process.env.CLOUDCLI_BOTS_DIR;
-  const prevDbPath = process.env.DATABASE_PATH;
-  const scratchRoot = await mkdtemp(path.join(tmpdir(), 'cloudcli-db-isolation-'));
+test('workspace-scoped .bot/ledger.jsonl is inherited cleanly when a workspace Bot is recreated with a new botId', async () => {
+  await withTempWorkspaceDir(async (workspaceDir) => {
+    let activeBotId = 'bot-old-id';
+    const manager = createBotMemoryManager({
+      resolveBotMeta: (id) => (id === activeBotId ? { projectPath: workspaceDir, name: '继承测试 Bot' } : null),
+    });
 
-  try {
-    delete process.env.CLOUDCLI_BOTS_DIR;
-    process.env.DATABASE_PATH = path.join(scratchRoot, 'auth.db');
+    try {
+      const legacyFact = await manager.retain({
+        botId: 'bot-old-id',
+        tier: 'semantic',
+        category: 'decision',
+        content: '工作区跨代继承规则：删旧 Bot 保留 .bot/ 后新建 Bot 必须无报错接管全部记忆',
+        importance: 5,
+      });
+      const legacyObs = await manager.retain({
+        botId: 'bot-old-id',
+        tier: 'episodic',
+        category: 'observation',
+        content: '旧 Bot 阶段排查记录：WAL 日志切分正常',
+        importance: 3,
+      });
+      manager.close('bot-old-id', workspaceDir);
 
-    // Co-locates bots next to file-backed DATABASE_PATH.
-    assert.equal(resolveBotsRootDir(), path.join(scratchRoot, 'bots'));
+      // Simulate deleting the old Bot while keeping `.bot/`, then recreating a new Bot with a new botId.
+      activeBotId = 'bot-new-id';
 
-    // Explicit CLOUDCLI_BOTS_DIR overrides DATABASE_PATH, and explicit baseDir overrides both.
-    const customDir = path.join(scratchRoot, 'custom-bots');
-    process.env.CLOUDCLI_BOTS_DIR = customDir;
-    assert.equal(resolveBotsRootDir(), customDir);
-    assert.equal(resolveBotsRootDir(path.join(scratchRoot, 'explicit-bots')), path.join(scratchRoot, 'explicit-bots'));
+      // Delete `.bot/index.db` as well to force full replay of old-botId ledger lines under the new botId.
+      const indexDbPath = getBotWorkspaceIndexDbPath(workspaceDir);
+      await rm(indexDbPath, { force: true });
+      await rm(`${indexDbPath}-wal`, { force: true });
+      await rm(`${indexDbPath}-shm`, { force: true });
 
-    // In-memory DATABASE_PATH allocates an ephemeral sandbox under os.tmpdir() and cleans it on closeConnection().
-    delete process.env.CLOUDCLI_BOTS_DIR;
-    process.env.DATABASE_PATH = ':memory:';
-    const sandbox1 = resolveBotsRootDir();
-    assert.ok(sandbox1.startsWith(path.resolve(tmpdir())));
-    assert.equal(existsSync(sandbox1), true);
-    assert.equal(resolveBotsRootDir(), sandbox1);
+      const inheritedList = await manager.listRecords('bot-new-id');
+      assert.equal(inheritedList.total, 2);
 
-    closeConnection();
-    assert.equal(existsSync(sandbox1), false);
+      const inheritedHits = await manager.recall({
+        botId: 'bot-new-id',
+        query: '跨代继承规则',
+      });
+      assert.equal(inheritedHits.length, 1);
+      assert.equal(inheritedHits[0]?.recordId, legacyFact.record.recordId);
 
-    const sandbox2 = resolveBotsRootDir();
-    assert.notEqual(sandbox2, sandbox1);
-    assert.equal(existsSync(sandbox2), true);
-    closeConnection();
-    assert.equal(existsSync(sandbox2), false);
-  } finally {
-    if (prevBotsDir === undefined) {
-      delete process.env.CLOUDCLI_BOTS_DIR;
-    } else {
-      process.env.CLOUDCLI_BOTS_DIR = prevBotsDir;
+      // New Bot can invalidate an inherited record and append fresh records cleanly.
+      await manager.invalidate({
+        botId: 'bot-new-id',
+        targetRecordId: legacyObs.record.recordId,
+      });
+      const freshFact = await manager.retain({
+        botId: 'bot-new-id',
+        tier: 'semantic',
+        category: 'preference',
+        content: '新 Bot 追加的偏好：所有命令输出保持精炼',
+      });
+
+      const rebuilt = await manager.rebuildFromLedger('bot-new-id');
+      assert.equal(rebuilt.indexedCount, 2);
+
+      const finalActive = await manager.listRecords('bot-new-id');
+      assert.deepEqual(
+        finalActive.records.map((item) => item.recordId).sort(),
+        [legacyFact.record.recordId, freshFact.record.recordId].sort(),
+      );
+    } finally {
+      manager.close();
     }
-    if (prevDbPath === undefined) {
-      delete process.env.DATABASE_PATH;
-    } else {
-      process.env.DATABASE_PATH = prevDbPath;
+  });
+});
+
+test('memory mutations fail fast with BOT_WORKSPACE_UNAVAILABLE when the workspace directory is missing', async () => {
+  await withTempWorkspaceDir(async (rootDir) => {
+    const missingDir = path.join(rootDir, 'does-not-exist');
+    const manager = createBotMemoryManager({
+      resolveProjectPath: (id) => (id === 'bot-missing-ws' ? missingDir : null),
+    });
+
+    try {
+      await assert.rejects(
+        () => manager.retain({
+          botId: 'bot-missing-ws',
+          tier: 'semantic',
+          category: 'decision',
+          content: '缺失目录时不应静默落盘',
+        }),
+        (error: unknown) => error instanceof AppError && error.code === 'BOT_WORKSPACE_UNAVAILABLE',
+      );
+      await assert.rejects(
+        () => manager.invalidate({
+          botId: 'bot-missing-ws',
+          targetRecordId: 'rec-1',
+        }),
+        (error: unknown) => error instanceof AppError && error.code === 'BOT_WORKSPACE_UNAVAILABLE',
+      );
+      await assert.rejects(
+        () => manager.rebuildFromLedger('bot-missing-ws'),
+        (error: unknown) => error instanceof AppError && error.code === 'BOT_WORKSPACE_UNAVAILABLE',
+      );
+      assert.equal(existsSync(missingDir), false);
+      assert.deepEqual(await manager.recall({ botId: 'bot-missing-ws', query: '任何' }), []);
+      assert.deepEqual(await manager.listRecords('bot-missing-ws'), { records: [], total: 0 });
+    } finally {
+      manager.close();
     }
-    await rm(scratchRoot, { recursive: true, force: true });
-  }
+  });
 });

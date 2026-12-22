@@ -32,7 +32,6 @@ import { botsService } from '../bots.service.js';
 
 type TestEnv = {
   tempDir: string;
-  botsDir: string;
   projectPath: string;
   userId: number;
 };
@@ -41,16 +40,13 @@ async function withIsolatedConsolidatorEnv(
   runTest: (env: TestEnv) => void | Promise<void>,
 ): Promise<void> {
   const previousDatabasePath = process.env.DATABASE_PATH;
-  const previousBotsDir = process.env.CLOUDCLI_BOTS_DIR;
   const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-consolidator-'));
   const databasePath = path.join(tempDir, 'auth.db');
-  const botsDir = path.join(tempDir, 'bots');
   const projectPath = path.join(tempDir, 'bot-workspace');
   mkdirSync(projectPath, { recursive: true });
 
   closeConnection();
   process.env.DATABASE_PATH = databasePath;
-  process.env.CLOUDCLI_BOTS_DIR = botsDir;
   await initializeDatabase();
 
   const user = userDb.createUser('consolidator-tester', 'hashed-password');
@@ -60,7 +56,6 @@ async function withIsolatedConsolidatorEnv(
   try {
     await runTest({
       tempDir,
-      botsDir,
       projectPath: createdProject.project.project_path,
       userId: Number(user.id),
     });
@@ -70,11 +65,6 @@ async function withIsolatedConsolidatorEnv(
       delete process.env.DATABASE_PATH;
     } else {
       process.env.DATABASE_PATH = previousDatabasePath;
-    }
-    if (previousBotsDir === undefined) {
-      delete process.env.CLOUDCLI_BOTS_DIR;
-    } else {
-      process.env.CLOUDCLI_BOTS_DIR = previousBotsDir;
     }
     await rm(tempDir, { recursive: true, force: true });
   }
@@ -124,8 +114,8 @@ async function restoreWorkbenchFile(projectPath: string): Promise<void> {
 }
 
 test('idle debounce uses local Agent structured JSON extraction to clear resolved goals/blockers, write episodes/MEMORY.md, and never mutate AGENTS.md', async () => {
-  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
-    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
     const runRegistry = createBotRunRegistry();
     const fixedNow = new Date(2026, 11, 22, 14, 30, 0);
 
@@ -258,8 +248,8 @@ test('idle debounce uses local Agent structured JSON extraction to clear resolve
 });
 
 test('local Agent error or invalid JSON degrades cleanly to rule-based fallback extraction', async () => {
-  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
-    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
     const runRegistry = createBotRunRegistry();
     const fixedNow = new Date(2026, 11, 22, 14, 45, 0);
 
@@ -304,8 +294,8 @@ test('local Agent error or invalid JSON degrades cleanly to rule-based fallback 
 });
 
 test('preempt aborts in-flight background consolidation immediately with zero partial writes', async () => {
-  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
-    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
     const runRegistry = createBotRunRegistry();
     const fixedNow = new Date(2026, 11, 22, 15, 0, 0);
 
@@ -380,8 +370,8 @@ test('preempt aborts in-flight background consolidation immediately with zero pa
 });
 
 test('runtime wires /clear and scheduled-job session rotation triggers into BotAutoConsolidator', async () => {
-  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir, userId }) => {
-    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  await withIsolatedConsolidatorEnv(async ({ projectPath, userId }) => {
+    const memoryManager = createBotMemoryManager();
     const runRegistry = createBotRunRegistry();
     const fixedNow = new Date(2026, 11, 22, 16, 15, 0);
 
@@ -499,8 +489,8 @@ test('runtime wires /clear and scheduled-job session rotation triggers into BotA
 });
 
 test('P1-4 & P2-1 & P2-2: preemption during persist skips workbench/cursor, multi-session timers survive switches, and cursors persist across restarts', async () => {
-  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
-    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
     const runRegistry = createBotRunRegistry();
     const fixedNow = new Date(2026, 11, 22, 17, 0, 0);
 
@@ -641,8 +631,8 @@ test('P1-4 & P2-1 & P2-2: preemption during persist skips workbench/cursor, mult
 });
 
 test('P1-1: workbench disk write failure aborts without advancing cursor and recovers cleanly across days, trigger changes, and restarts', async () => {
-  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
-    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
     const runRegistry = createBotRunRegistry();
     const day1 = new Date(2026, 11, 22, 18, 0, 0);
     const day2 = new Date(2026, 11, 23, 9, 30, 0);
@@ -739,8 +729,8 @@ test('P1-1: workbench disk write failure aborts without advancing cursor and rec
 });
 
 test('recovery replays a checkpointed batch at its original boundary when history only grew, then consolidates the appended messages in the same run', async () => {
-  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
-    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
     const runRegistry = createBotRunRegistry();
     const day1 = new Date(2026, 11, 22, 18, 0, 0);
     const day2 = new Date(2026, 11, 23, 9, 30, 0);
@@ -846,8 +836,8 @@ test('recovery replays a checkpointed batch at its original boundary when histor
 });
 
 test('a checkpoint whose original batch no longer matches (rewritten or truncated history) is dropped instead of replayed', async () => {
-  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
-    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
     const runRegistry = createBotRunRegistry();
     const day1 = new Date(2026, 11, 22, 18, 0, 0);
     const day2 = new Date(2026, 11, 23, 9, 30, 0);
@@ -943,8 +933,8 @@ test('a checkpoint whose original batch no longer matches (rewritten or truncate
 });
 
 test('manual workbench edits made after a checkpoint survive CAS on recovery while the rest of the plan still lands', async () => {
-  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
-    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
     const runRegistry = createBotRunRegistry();
     const day1 = new Date(2026, 11, 22, 18, 0, 0);
     const day2 = new Date(2026, 11, 23, 9, 30, 0);
@@ -1017,8 +1007,8 @@ test('manual workbench edits made after a checkpoint survive CAS on recovery whi
 });
 
 test('a legacy checkpoint without baselineWorkingState skips its stale statePatch but still restores episode and durable facts', async () => {
-  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
-    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
     const runRegistry = createBotRunRegistry();
     const day1 = new Date(2026, 11, 22, 18, 0, 0);
     const day2 = new Date(2026, 11, 23, 9, 30, 0);
@@ -1093,8 +1083,8 @@ test('a legacy checkpoint without baselineWorkingState skips its stale statePatc
 });
 
 test('a failed final cursor write reports failure without advancing the in-memory cursor, and the retry replays the checkpoint without duplicate writes', async () => {
-  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
-    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
     const runRegistry = createBotRunRegistry();
     const fixedNow = new Date(2026, 11, 22, 18, 0, 0);
     const sessionId = 'sess-cursor-write-error';
@@ -1173,8 +1163,8 @@ test('a failed final cursor write reports failure without advancing the in-memor
 });
 
 test('cursor writes that return false (checkpoint or final commit) fail the run without reporting success or advancing', async () => {
-  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
-    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
     const runRegistry = createBotRunRegistry();
     const fixedNow = new Date(2026, 11, 22, 18, 0, 0);
 
@@ -1242,8 +1232,8 @@ test('cursor writes that return false (checkpoint or final commit) fail the run 
 });
 
 test('a failed checkpoint write leaves zero batch writes and stays retryable', async () => {
-  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
-    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
     const runRegistry = createBotRunRegistry();
     const fixedNow = new Date(2026, 11, 22, 18, 0, 0);
     const cursorsPath = getConsolidationCursorsPath(projectPath);
@@ -1293,10 +1283,10 @@ test('a failed checkpoint write leaves zero batch writes and stays retryable', a
 });
 
 test('lost checkpoint reuses committed operations across days and finishes missing facts', async () => {
-  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
     const bot = botsService.createBot({ projectPath, name: '账本恢复 Bot' });
     const sessionId = 'lost-checkpoint';
-    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+    const memoryManager = createBotMemoryManager();
     const options = {
       runRegistry: createBotRunRegistry(),
       fetchSessionMessages: async () => [makeMessage('lost-1', 'user', '记录这次决定')],
@@ -1372,8 +1362,8 @@ test('cursor positions must be non-negative safe integers', async () => {
 });
 
 test('a corrupt on-disk checkpoint (path-fragment dateKey, malformed plan) is not replayed and never writes outside .bot/episodes', async () => {
-  await withIsolatedConsolidatorEnv(async ({ projectPath, botsDir }) => {
-    const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
     const runRegistry = createBotRunRegistry();
     const day1 = new Date(2026, 11, 22, 18, 0, 0);
     const day2 = new Date(2026, 11, 23, 9, 30, 0);

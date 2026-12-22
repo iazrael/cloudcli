@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -57,22 +57,20 @@ function readBot(body: ApiEnvelope): Record<string, unknown> {
 
 async function withBotsRoutes(runTest: (ctx: RoutesTestContext) => Promise<void>): Promise<void> {
   const previousDatabasePath = process.env.DATABASE_PATH;
-  const previousBotsDir = process.env.CLOUDCLI_BOTS_DIR;
   const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bots-routes-'));
   const databasePath = path.join(tempDir, 'auth.db');
-  const botsDir = path.join(tempDir, 'bots');
   const projectPath = path.join(tempDir, 'workspace-routes');
+  await mkdir(projectPath, { recursive: true });
 
   closeConnection();
   process.env.DATABASE_PATH = databasePath;
-  process.env.CLOUDCLI_BOTS_DIR = botsDir;
   await initializeDatabase();
 
   const user = userDb.createUser('bots-route-tester', 'hash-placeholder');
   const createdProject = projectsDb.createProjectPath(projectPath, 'Bots Route Workspace');
   assert.ok(createdProject.project);
 
-  const memoryManager = createBotMemoryManager({ baseDir: botsDir });
+  const memoryManager = createBotMemoryManager();
   const deactivatedEvents: Array<{ botId: string; reason: string }> = [];
   setBotDeactivationHook((botId, reason) => {
     deactivatedEvents.push({ botId, reason });
@@ -137,11 +135,6 @@ async function withBotsRoutes(runTest: (ctx: RoutesTestContext) => Promise<void>
       delete process.env.DATABASE_PATH;
     } else {
       process.env.DATABASE_PATH = previousDatabasePath;
-    }
-    if (previousBotsDir === undefined) {
-      delete process.env.CLOUDCLI_BOTS_DIR;
-    } else {
-      process.env.CLOUDCLI_BOTS_DIR = previousBotsDir;
     }
     await rm(tempDir, { recursive: true, force: true });
   }

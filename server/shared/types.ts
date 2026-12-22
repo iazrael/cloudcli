@@ -2482,7 +2482,7 @@ export type BotMemoryCategory =
 export type BotMemoryLedgerOp = 'upsert' | 'invalidate';
 
 /**
- * Single append-only JSONL event stored in `~/.cloudcli/bots/<botId>/ledger.jsonl`.
+ * Single append-only JSONL event stored in `<workspace>/.bot/ledger.jsonl`.
  *
  * `opId` acts as the idempotency key for crash/retry deduplication. Replacing an older
  * memory uses a single `upsert` event carrying `supersedesRecordId` so creation and
@@ -2513,21 +2513,7 @@ export type BotMemoryLedgerRecord = {
 };
 
 /**
- * Query parameters for recalling active (non-invalidated) Bot memories from a memory adapter.
- *
- * `nowMs` is passed explicitly so time-decay scoring stays deterministic in unit tests.
- */
-export type BotMemoryRecallInput = {
-  botId: string;
-  query: string;
-  tiers?: BotMemoryTier[];
-  categories?: BotMemoryCategory[];
-  limit?: number;
-  nowMs: number;
-};
-
-/**
- * Ranked active memory item returned by `BotMemoryAdapter.recall`.
+ * Ranked active memory item returned by workspace memory recall (`.bot/index.db` + external providers).
  *
  * Invalidated or superseded records must never appear in recall hits.
  */
@@ -2562,56 +2548,6 @@ export type BotMemoryInspectRecord = {
   invalidated: boolean;
   invalidatedAtMs?: number;
   recordedAtMs: number;
-};
-
-/**
- * Persisted cleanup queue row recording a Bot whose disk directory (`~/.cloudcli/bots/<botId>`)
- * must be purged after project force-delete, enabling idempotent retries across I/O failures or restarts.
- */
-export type BotStorageCleanupRow = {
-  bot_id: string;
-  project_path: string;
-  last_error: string | null;
-  created_at: string;
-  updated_at: string;
-};
-
-/**
- * Pluggable index and recall contract over a Bot's append-only `ledger.jsonl`.
- *
- * V1 ships the in-process `SqliteFtsMemoryAdapter`; future adapters (e.g. vector backends)
- * implement the same cursor-replayed batch and full-rebuild contract.
- */
-export type BotMemoryAdapter = {
-  readonly driver: 'sqlite-fts';
-  /** Returns true when an existing derived index uses an older schema and must be rebuilt from the ledger. */
-  needsRebuild?(botId: string): Promise<boolean>;
-  getAppliedOffset(botId: string): Promise<number>;
-  /** Returns the first committed ledger event for `opId`, or `null` if not yet applied. */
-  getAppliedOp(botId: string, opId: string): Promise<BotMemoryLedgerRecord | null>;
-  applyCommittedBatch(
-    botId: string,
-    records: BotMemoryLedgerRecord[],
-    nextByteOffset: number,
-  ): Promise<{ appliedCount: number; skippedDuplicateCount: number }>;
-  recall(input: BotMemoryRecallInput): Promise<BotMemoryRecallHit[]>;
-  listRecords(
-    botId: string,
-    options?: {
-      query?: string;
-      includeInvalidated?: boolean;
-      tiers?: BotMemoryTier[];
-      categories?: BotMemoryCategory[];
-      limit?: number;
-      offset?: number;
-    },
-  ): Promise<{ records: BotMemoryInspectRecord[]; total: number }>;
-  rebuildFromLedger(
-    botId: string,
-    records: AsyncIterable<BotMemoryLedgerRecord>,
-    finalByteOffset: number,
-  ): Promise<{ indexedCount: number }>;
-  close?(botId?: string): void;
 };
 
 /**

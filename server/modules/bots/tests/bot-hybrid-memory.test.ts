@@ -31,7 +31,6 @@ import type {
 
 type HybridTestEnv = {
   tempDir: string;
-  botsDir: string;
   projectPath: string;
 };
 
@@ -39,16 +38,13 @@ async function withIsolatedHybridEnv(
   runTest: (env: HybridTestEnv) => void | Promise<void>,
 ): Promise<void> {
   const previousDatabasePath = process.env.DATABASE_PATH;
-  const previousBotsDir = process.env.CLOUDCLI_BOTS_DIR;
   const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-hybrid-'));
   const databasePath = path.join(tempDir, 'auth.db');
-  const botsDir = path.join(tempDir, 'bots');
   const projectPath = path.join(tempDir, 'workspace');
   mkdirSync(projectPath, { recursive: true });
 
   closeConnection();
   process.env.DATABASE_PATH = databasePath;
-  process.env.CLOUDCLI_BOTS_DIR = botsDir;
   await initializeDatabase();
 
   const createdProject = projectsDb.createProjectPath(projectPath, 'Hybrid Memory Workspace');
@@ -57,7 +53,6 @@ async function withIsolatedHybridEnv(
   try {
     await runTest({
       tempDir,
-      botsDir,
       projectPath: createdProject.project.project_path,
     });
   } finally {
@@ -66,11 +61,6 @@ async function withIsolatedHybridEnv(
       delete process.env.DATABASE_PATH;
     } else {
       process.env.DATABASE_PATH = previousDatabasePath;
-    }
-    if (previousBotsDir === undefined) {
-      delete process.env.CLOUDCLI_BOTS_DIR;
-    } else {
-      process.env.CLOUDCLI_BOTS_DIR = previousBotsDir;
     }
     await rm(tempDir, { recursive: true, force: true });
   }
@@ -285,7 +275,7 @@ test('hybrid RRF recalls synonym queries via embeddings and gracefully degrades 
 });
 
 test('BotMemoryManager fuses ledger, workspace .bot/index.db, and pluggable external memory providers fail-open', async () => {
-  await withIsolatedHybridEnv(async ({ projectPath, botsDir }) => {
+  await withIsolatedHybridEnv(async ({ projectPath }) => {
     const bot = botsService.createBot({
       projectPath,
       name: '融合检索 Bot',
@@ -340,7 +330,6 @@ test('BotMemoryManager fuses ledger, workspace .bot/index.db, and pluggable exte
 
     const workspaceIndex = createWorkspaceMarkdownIndex({ embeddingProvider: null });
     const manager = createBotMemoryManager({
-      baseDir: botsDir,
       workspaceIndex,
       resolveProjectPath: (id) => (id === bot.botId ? projectPath : null),
       externalProviders: [healthyExternal, brokenExternal],
@@ -382,8 +371,8 @@ test('BotMemoryManager fuses ledger, workspace .bot/index.db, and pluggable exte
   });
 });
 
-test('P1-3 & P2-3: semantic retain mirrors into MEMORY.md, invalidate prunes MEMORY.md & index.db, and legacy ledger exports cleanly', async () => {
-  await withIsolatedHybridEnv(async ({ projectPath, botsDir }) => {
+test('P1-3 & P2-3: semantic retain mirrors into MEMORY.md and invalidate prunes MEMORY.md & index.db', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath }) => {
     const bot = botsService.createBot({
       projectPath,
       name: '一致性 Bot',
@@ -391,7 +380,6 @@ test('P1-3 & P2-3: semantic retain mirrors into MEMORY.md, invalidate prunes MEM
 
     const workspaceIndex = createWorkspaceMarkdownIndex({ embeddingProvider: null });
     const manager = createBotMemoryManager({
-      baseDir: botsDir,
       workspaceIndex,
       resolveBotMeta: (id) => (id === bot.botId ? { projectPath, name: bot.name } : null),
     });
@@ -449,8 +437,8 @@ test('P1-3 & P2-3: semantic retain mirrors into MEMORY.md, invalidate prunes MEM
   });
 });
 
-test('P1-2, P2-1, P2-2: memory sync heals on idempotent retry, exports >200 legacy facts via pagination, and rebinds duplicate-text facts on invalidation', async () => {
-  await withIsolatedHybridEnv(async ({ projectPath, botsDir }) => {
+test('P1-2, P2-1, P2-2: memory sync heals on idempotent retry, rebuild restores >200 semantic facts into MEMORY.md, and rebinds duplicate-text facts on invalidation', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath }) => {
     const fsModule = await import('node:fs');
     const bot = botsService.createBot({
       projectPath,
@@ -458,16 +446,17 @@ test('P1-2, P2-1, P2-2: memory sync heals on idempotent retry, exports >200 lega
     });
     const memoryFile = getBotMemoryFilePath(projectPath);
 
-    // 1. P2-1: Seed 205 distinct semantic records into ledger WITHOUT workspace syncing first,
-    // then run a fresh manager with workspace bound and verify ALL 205 export to MEMORY.md.
-    const seedManager = createBotMemoryManager({
-      baseDir: botsDir,
-      workspaceIndex: null,
-      resolveBotMeta: () => null,
+    const workspaceIndex = createWorkspaceMarkdownIndex({ embeddingProvider: null });
+    const manager = createBotMemoryManager({
+      workspaceIndex,
+      resolveBotMeta: (id) => (id === bot.botId ? { projectPath, name: bot.name } : null),
     });
+
     try {
+      // 1. P2-1: Retain 205 semantic records, wipe MEMORY.md, then verify rebuildFromLedger
+      // restores all 205 entries into MEMORY.md and re-indexes `.bot/index.db` cleanly.
       for (let i = 1; i <= 205; i += 1) {
-        await seedManager.retain({
+        await manager.retain({
           botId: bot.botId,
           tier: 'semantic',
           category: 'decision',
@@ -475,20 +464,9 @@ test('P1-2, P2-1, P2-2: memory sync heals on idempotent retry, exports >200 lega
           importance: 4,
         });
       }
-    } finally {
-      seedManager.close();
-    }
-
-    const workspaceIndex = createWorkspaceMarkdownIndex({ embeddingProvider: null });
-    const manager = createBotMemoryManager({
-      baseDir: botsDir,
-      workspaceIndex,
-      resolveBotMeta: (id) => (id === bot.botId ? { projectPath, name: bot.name } : null),
-    });
-
-    try {
-      const exported = await manager.exportSemanticMemoriesToWorkspace(bot.botId);
-      assert.equal(exported, 205);
+      writeFileSync(memoryFile, '# 长期记忆\n', 'utf8');
+      const rebuilt = await manager.rebuildFromLedger(bot.botId);
+      assert.equal(rebuilt.indexedCount, 205);
       const exportedMd = fsModule.readFileSync(memoryFile, 'utf8');
       assert.match(exportedMd, /存量长期决策条目 #001/);
       assert.match(exportedMd, /存量长期决策条目 #205/);
@@ -594,8 +572,8 @@ test('P1-2, P2-1, P2-2: memory sync heals on idempotent retry, exports >200 lega
   });
 });
 
-test('Round-3 P2: export retry repairs workspace index when written===0, rebuildFromLedger propagates index failures, and retain retry mirrors to external providers once', async () => {
-  await withIsolatedHybridEnv(async ({ projectPath, botsDir }) => {
+test('Round-3 P2: rebuildFromLedger propagates index failures and retain retry heals workspace index & mirrors to external providers once', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath }) => {
     const fsModule = await import('node:fs');
     const bot = botsService.createBot({
       projectPath,
@@ -603,28 +581,12 @@ test('Round-3 P2: export retry repairs workspace index when written===0, rebuild
     });
     const memoryFile = getBotMemoryFilePath(projectPath);
 
-    // Seed 1 legacy semantic record into ledger without workspace mirroring.
-    const seeder = createBotMemoryManager({
-      baseDir: botsDir,
-      workspaceIndex: null,
-      resolveBotMeta: () => null,
-    });
-    try {
-      await seeder.retain({
-        botId: bot.botId,
-        tier: 'semantic',
-        category: 'decision',
-        content: '索引补同步测试条目：首次写完 MEMORY.md 但索引失败。',
-      });
-    } finally {
-      seeder.close();
-    }
-
     const realWorkspaceIndex = createWorkspaceMarkdownIndex({ embeddingProvider: null });
     let syncWorkspaceCalls = 0;
     let failFirstSync = true;
     let failRebuild = false;
     const flakyWorkspaceIndex: typeof realWorkspaceIndex = {
+      ...realWorkspaceIndex,
       async syncWorkspace(targetPath) {
         syncWorkspaceCalls += 1;
         if (failFirstSync) {
@@ -633,14 +595,12 @@ test('Round-3 P2: export retry repairs workspace index when written===0, rebuild
         }
         return realWorkspaceIndex.syncWorkspace(targetPath);
       },
-      async rebuildWorkspace(targetPath) {
+      async rebuildWorkspace(targetPath, ledger) {
         if (failRebuild) {
           throw new Error('EIO: simulated workspace index rebuild failure');
         }
-        return realWorkspaceIndex.rebuildWorkspace(targetPath);
+        return realWorkspaceIndex.rebuildWorkspace(targetPath, ledger);
       },
-      recallWorkspace: (input) => realWorkspaceIndex.recallWorkspace(input),
-      close: (targetPath) => realWorkspaceIndex.close(targetPath),
     };
 
     const externalMirroredOpIds: string[] = [];
@@ -655,25 +615,39 @@ test('Round-3 P2: export retry repairs workspace index when written===0, rebuild
     };
 
     const manager = createBotMemoryManager({
-      baseDir: botsDir,
       workspaceIndex: flakyWorkspaceIndex,
       resolveBotMeta: (id) => (id === bot.botId ? { projectPath, name: bot.name } : null),
       externalProviders: [externalProvider],
     });
 
     try {
-      // 1. Export writes MEMORY.md but fails during index sync; retry MUST still invoke syncWorkspace
-      // even though MEMORY.md already contains the entry (`written === 0`).
+      // 1. Retain writes MEMORY.md but fails during workspace index sync; retrying the same opId
+      // MUST re-invoke syncWorkspace even when MEMORY.md already contains the entry, and mirror once.
+      const syncFailOpId = 'op-sync-fail-1';
       await assert.rejects(
-        () => manager.exportSemanticMemoriesToWorkspace(bot.botId),
+        () => manager.retain({
+          botId: bot.botId,
+          opId: syncFailOpId,
+          tier: 'semantic',
+          category: 'decision',
+          content: '索引补同步测试条目：首次写完 MEMORY.md 但索引失败。',
+        }),
         (error: unknown) => (error as { code?: string }).code === 'BOT_MEMORY_WORKSPACE_SYNC_FAILED',
       );
       assert.equal(syncWorkspaceCalls, 1);
       assert.match(fsModule.readFileSync(memoryFile, 'utf8'), /首次写完 MEMORY\.md 但索引失败/);
+      assert.deepEqual(externalMirroredOpIds, []);
 
-      const secondExportWritten = await manager.exportSemanticMemoriesToWorkspace(bot.botId);
-      assert.equal(secondExportWritten, 0);
+      const healedSync = await manager.retain({
+        botId: bot.botId,
+        opId: syncFailOpId,
+        tier: 'semantic',
+        category: 'decision',
+        content: '索引补同步测试条目：首次写完 MEMORY.md 但索引失败。',
+      });
+      assert.equal(healedSync.deduplicated, true);
       assert.equal(syncWorkspaceCalls, 2);
+      assert.deepEqual(externalMirroredOpIds, [syncFailOpId]);
 
       // 2. rebuildFromLedger MUST throw when workspace index rebuild fails instead of returning success.
       failRebuild = true;
@@ -700,7 +674,7 @@ test('Round-3 P2: export retry repairs workspace index when written===0, rebuild
         }),
         (error: unknown) => (error as { code?: string }).code === 'BOT_MEMORY_WORKSPACE_SYNC_FAILED',
       );
-      assert.deepEqual(externalMirroredOpIds, []);
+      assert.deepEqual(externalMirroredOpIds, [syncFailOpId]);
 
       // Restore MEMORY.md -> idempotent retry heals local Markdown AND mirrors to external provider.
       await rm(memoryFile, { recursive: true, force: true });
@@ -714,7 +688,7 @@ test('Round-3 P2: export retry repairs workspace index when written===0, rebuild
         content: '外部记忆补写验证：本地失败后重试须补写外部提供者。',
       });
       assert.equal(retry1.deduplicated, true);
-      assert.deepEqual(externalMirroredOpIds, [extOpId]);
+      assert.deepEqual(externalMirroredOpIds, [syncFailOpId, extOpId]);
 
       // A subsequent idempotent retry MUST NOT duplicate the external provider retain call.
       const retry2 = await manager.retain({
@@ -725,7 +699,7 @@ test('Round-3 P2: export retry repairs workspace index when written===0, rebuild
         content: '外部记忆补写验证：本地失败后重试须补写外部提供者。',
       });
       assert.equal(retry2.deduplicated, true);
-      assert.deepEqual(externalMirroredOpIds, [extOpId]);
+      assert.deepEqual(externalMirroredOpIds, [syncFailOpId, extOpId]);
     } finally {
       manager.close();
     }
@@ -733,7 +707,7 @@ test('Round-3 P2: export retry repairs workspace index when written===0, rebuild
 });
 
 test('same-opId retain retries never replay invalidated or superseded records to external providers (even after close/reopen), while active records still heal exactly once', async () => {
-  await withIsolatedHybridEnv(async ({ projectPath, botsDir }) => {
+  await withIsolatedHybridEnv(async ({ projectPath }) => {
     const bot = botsService.createBot({ projectPath, name: '外部重放防护 Bot' });
 
     const mirroredOpIds: string[] = [];
@@ -751,11 +725,10 @@ test('same-opId retain retries never replay invalidated or superseded records to
         mirroredOpIds.push(record.opId);
       },
     };
-    // Every manager shares one ledger + index directory, so a fresh instance behaves like a restart.
+    // Every manager shares one workspace `.bot/` directory, so a fresh instance behaves like a restart.
     const buildManager = (): BotMemoryManager => createBotMemoryManager({
-      baseDir: botsDir,
-      workspaceIndex: null,
-      resolveBotMeta: () => null,
+      workspaceIndex: createWorkspaceMarkdownIndex({ embeddingProvider: null }),
+      resolveBotMeta: (id) => (id === bot.botId ? { projectPath, name: bot.name } : null),
       externalProviders: [externalProvider],
     });
 

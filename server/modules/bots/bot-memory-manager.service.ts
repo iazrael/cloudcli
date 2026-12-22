@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 
 import { botsDb } from '@/modules/database/index.js';
 import type {
-  BotMemoryAdapter,
   BotMemoryCategory,
   BotMemoryInspectRecord,
   BotMemoryLedgerRecord,
@@ -15,10 +16,8 @@ import {
   appendLedgerRecord,
   getLedgerSize,
   readCommittedLedgerFromOffset,
-  removeBotStorageDir,
 } from './bot-ledger.store.js';
 import type { LedgerAppendFileHandle } from './bot-ledger.store.js';
-import { assertSafeBotId, setBeforeInMemorySandboxCleanupHook } from './bot-storage-paths.js';
 import { botWorkspaceStore } from './bot-workspace.store.js';
 import type {
   BotExternalMemoryProvider,
@@ -29,7 +28,6 @@ import {
   createEnvExternalMemoryProvider,
   createWorkspaceMarkdownIndex,
 } from './markdown-hybrid-index.service.js';
-import { createSqliteFtsMemoryAdapter } from './sqlite-fts-memory.adapter.js';
 
 const MAX_MEMORY_CONTENT_CHARS = 4096;
 const MAX_MEMORY_TAGS = 16;
@@ -44,12 +42,55 @@ const VALID_CATEGORIES = new Set<BotMemoryCategory>([
   'preference',
 ]);
 
-async function* iterateRecords(
-  records: BotMemoryLedgerRecord[],
-): AsyncIterable<BotMemoryLedgerRecord> {
-  for (const record of records) {
-    yield record;
+function isExistingDirectory(targetPath: string): boolean {
+  try {
+    return fs.statSync(targetPath).isDirectory();
+  } catch {
+    return false;
   }
+}
+
+function assertNonEmptyBotId(botId: string): string {
+  const trimmed = botId.trim();
+  if (!trimmed) {
+    throw new AppError('botId is required.', {
+      code: 'INVALID_BOT_ID',
+      statusCode: 400,
+    });
+  }
+  return trimmed;
+}
+
+/**
+ * Replays committed ledger events in memory to derive the active (non-invalidated)
+ * `semantic` records so `MEMORY.md` can be brought into sync prior to an atomic
+ * `.bot/index.db` rebuild.
+ */
+function foldActiveSemanticRecords(
+  records: readonly BotMemoryLedgerRecord[],
+): BotMemoryLedgerRecord[] {
+  const seenOpIds = new Set<string>();
+  const invalidatedIds = new Set<string>();
+  const byRecordId = new Map<string, BotMemoryLedgerRecord>();
+
+  for (const record of records) {
+    if (seenOpIds.has(record.opId)) {
+      continue;
+    }
+    seenOpIds.add(record.opId);
+    if (record.op === 'invalidate') {
+      invalidatedIds.add(record.targetRecordId ?? record.recordId);
+      continue;
+    }
+    if (record.supersedesRecordId) {
+      invalidatedIds.add(record.supersedesRecordId);
+    }
+    byRecordId.set(record.recordId, record);
+  }
+
+  return Array.from(byRecordId.values()).filter(
+    (record) => record.tier === 'semantic' && !invalidatedIds.has(record.recordId),
+  );
 }
 
 function normalizeImportance(value: number | undefined): 1 | 2 | 3 | 4 | 5 {
@@ -182,15 +223,9 @@ export type BotMemoryManager = {
     appliedOffset: number;
     workspaceChunkCount?: number;
   }>;
-  /**
-   * Idempotently exports active `semantic` records from `ledger.jsonl` into `<workspace>/MEMORY.md`
-   * with `<!-- mem:<recordId> -->` anchors so workspace backups contain all long-term memories.
-   */
-  exportSemanticMemoriesToWorkspace(botId: string): Promise<number>;
   registerExternalProvider(provider: BotExternalMemoryProvider): void;
   unregisterExternalProvider(providerId: string): boolean;
-  purgeBotMemory(botId: string): Promise<void>;
-  close(botId?: string): void;
+  close(botId?: string, projectPath?: string): void;
 };
 
 function tagsEqual(left: string[], right: string[]): boolean {
@@ -280,7 +315,19 @@ function mergeRecallHits(
       }
       const key = normalized.slice(0, 240);
       const existing = byFingerprint.get(key);
-      if (!existing || hit.score > existing.score) {
+      if (!existing) {
+        byFingerprint.set(key, hit);
+        continue;
+      }
+      const existingIsStructured = !existing.recordId.startsWith('md:');
+      const candidateIsDerivedMirror = hit.recordId.startsWith('md:MEMORY.md#');
+      if (existingIsStructured && candidateIsDerivedMirror) {
+        if (hit.score > existing.score) {
+          byFingerprint.set(key, { ...existing, score: hit.score });
+        }
+        continue;
+      }
+      if (hit.score > existing.score) {
         byFingerprint.set(key, hit);
       }
     }
@@ -291,26 +338,23 @@ function mergeRecallHits(
 }
 
 /**
- * Creates the Bot memory manager coordinating `ledger.jsonl`, a pluggable `BotMemoryAdapter`,
- * the workspace Markdown hybrid index (`.bot/index.db`), and optional external memory providers.
+ * Creates the Bot memory manager coordinating `<workspace>/.bot/ledger.jsonl`, the single
+ * derived `<workspace>/.bot/index.db` (ledger FTS5 + Markdown hybrid index), `<workspace>/MEMORY.md`,
+ * and optional fail-open external memory providers.
  *
- * Every mutation, cursor catch-up, recall, and full rebuild for the same `botId` is
- * serialized on a per-Bot async queue so concurrent rebuilds and appends never race.
+ * Every mutation, cursor catch-up, recall, and full rebuild for the same workspace directory is
+ * serialized on a per-workspace async queue so concurrent rebuilds and appends never race.
  * Consumed by `bots.service.ts`, `/mcp/bots`, `/api/bots` routes, and unit tests.
  */
 export function createBotMemoryManager(options: {
-  baseDir?: string;
-  adapter?: BotMemoryAdapter;
-  workspaceIndex?: BotWorkspaceMarkdownIndex | null;
+  workspaceIndex?: BotWorkspaceMarkdownIndex;
   resolveProjectPath?: (botId: string) => string | null;
   resolveBotMeta?: (botId: string) => { projectPath: string; name: string } | null;
   externalProviders?: BotExternalMemoryProvider[];
   openAppendFile?: (filePath: string) => Promise<LedgerAppendFileHandle>;
 } = {}): BotMemoryManager {
-  const adapter = options.adapter ?? createSqliteFtsMemoryAdapter({ baseDir: options.baseDir });
-  const workspaceIndex = options.workspaceIndex === undefined
-    ? createWorkspaceMarkdownIndex({ embeddingProvider: createEnvEmbeddingProvider() })
-    : options.workspaceIndex;
+  const workspaceIndex = options.workspaceIndex
+    ?? createWorkspaceMarkdownIndex({ embeddingProvider: createEnvEmbeddingProvider() });
   const botMetaResolver = options.resolveBotMeta
     ?? ((botId: string) => {
       if (options.resolveProjectPath) {
@@ -337,28 +381,53 @@ export function createBotMemoryManager(options: {
     }
   }
   const queues = new Map<string, Promise<void>>();
-  const exportedLegacyBots = new Set<string>();
+  const lastKnownProjectPathByBotId = new Map<string, string>();
   const mirroredExternalOpsByBot = new Map<string, Set<string>>();
 
-  const enqueueForBot = <T>(botId: string, task: () => Promise<T>): Promise<T> => {
-    const safeId = assertSafeBotId(botId);
-    const previous = queues.get(safeId) ?? Promise.resolve();
+  const resolveTarget = (botId: string): { projectPath: string; name: string } | null => {
+    const resolved = resolveWorkspaceTargetSafely(botMetaResolver, botId);
+    if (resolved) {
+      lastKnownProjectPathByBotId.set(botId, resolved.projectPath);
+    }
+    return resolved;
+  };
+
+  const requireWorkspaceTarget = (botId: string): { projectPath: string; name: string } => {
+    const target = resolveTarget(botId);
+    if (!target) {
+      throw new AppError(`Bot workspace could not be resolved for "${botId}".`, {
+        code: 'BOT_WORKSPACE_UNAVAILABLE',
+        statusCode: 404,
+      });
+    }
+    if (!isExistingDirectory(target.projectPath)) {
+      throw new AppError(`Bot workspace directory does not exist: ${target.projectPath}`, {
+        code: 'BOT_WORKSPACE_UNAVAILABLE',
+        statusCode: 500,
+      });
+    }
+    return target;
+  };
+
+  const enqueueForWorkspace = <T>(projectPath: string, task: () => Promise<T>): Promise<T> => {
+    const key = path.resolve(projectPath);
+    const previous = queues.get(key) ?? Promise.resolve();
     const resultPromise = previous.catch(() => undefined).then(task);
     const tail = resultPromise.then(
       () => undefined,
       () => undefined,
     );
-    queues.set(safeId, tail);
+    queues.set(key, tail);
     void tail.finally(() => {
-      if (queues.get(safeId) === tail) {
-        queues.delete(safeId);
+      if (queues.get(key) === tail) {
+        queues.delete(key);
       }
     });
     return resultPromise;
   };
 
   const listAllRecordsUnlocked = async (
-    botId: string,
+    projectPath: string,
     filter: {
       includeInvalidated: boolean;
       tiers?: BotMemoryTier[];
@@ -368,7 +437,7 @@ export function createBotMemoryManager(options: {
     const all: BotMemoryInspectRecord[] = [];
     let offset = 0;
     while (true) {
-      const page = await adapter.listRecords(botId, {
+      const page = await workspaceIndex.listLedgerRecords(projectPath, {
         includeInvalidated: filter.includeInvalidated,
         tiers: filter.tiers,
         limit: pageSize,
@@ -383,82 +452,63 @@ export function createBotMemoryManager(options: {
     return all;
   };
 
-  const syncSemanticRecordsToMarkdownUnlocked = async (
-    botId: string,
-    workspaceTarget: { projectPath: string; name: string },
-  ): Promise<{ activeCount: number; written: number }> => {
-    const activeSemantic = await listAllRecordsUnlocked(botId, {
-      tiers: ['semantic'],
-      includeInvalidated: false,
-    });
-    if (activeSemantic.length === 0) {
-      return { activeCount: 0, written: 0 };
-    }
-    const written = botWorkspaceStore.appendMemoryFacts(
-      workspaceTarget.projectPath,
-      workspaceTarget.name,
-      activeSemantic.map((rec) => ({
-        content: rec.content,
-        category: rec.category,
-        recordId: rec.recordId,
-        supersedesRecordId: rec.supersedesRecordId,
-      })),
-    );
-    return { activeCount: activeSemantic.length, written };
-  };
-
   const rebuildFromLedgerUnlocked = async (
-    botId: string,
-  ): Promise<{ indexedCount: number; appliedOffset: number; workspaceChunkCount?: number }> => {
-    const batch = await readCommittedLedgerFromOffset(botId, 0, {
-      baseDir: options.baseDir,
+    workspaceTarget: { projectPath: string; name: string },
+  ): Promise<{ indexedCount: number; appliedOffset: number; workspaceChunkCount: number }> => {
+    const { projectPath, name } = workspaceTarget;
+    const batch = await readCommittedLedgerFromOffset(projectPath, 0, {
       truncateCorruptTail: true,
     });
-    const { indexedCount } = await adapter.rebuildFromLedger(
-      botId,
-      iterateRecords(batch.records),
-      batch.nextByteOffset,
-    );
-    let workspaceChunkCount: number | undefined;
-    const workspaceTarget = resolveWorkspaceTargetSafely(botMetaResolver, botId);
-    if (workspaceTarget) {
-      try {
-        await syncSemanticRecordsToMarkdownUnlocked(botId, workspaceTarget);
-        if (workspaceIndex) {
-          const rebuiltWorkspace = await workspaceIndex.rebuildWorkspace(workspaceTarget.projectPath);
-          workspaceChunkCount = rebuiltWorkspace.totalChunks;
-        }
-        exportedLegacyBots.add(botId);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        console.warn('[BotMemoryManager] Failed to rebuild workspace Markdown/index:', {
-          botId,
-          projectPath: workspaceTarget.projectPath,
-          error: message,
-        });
-        throw new AppError(`Failed to rebuild Bot workspace memory index: ${message}`, {
-          code: 'BOT_MEMORY_WORKSPACE_SYNC_FAILED',
-          statusCode: 500,
-        });
+    try {
+      const activeSemantic = foldActiveSemanticRecords(batch.records);
+      if (activeSemantic.length > 0) {
+        botWorkspaceStore.appendMemoryFacts(
+          projectPath,
+          name,
+          activeSemantic.map((rec) => ({
+            content: rec.content,
+            category: rec.category,
+            recordId: rec.recordId,
+            supersedesRecordId: rec.supersedesRecordId,
+          })),
+        );
       }
+      const rebuilt = await workspaceIndex.rebuildWorkspace(projectPath, {
+        records: batch.records,
+        finalByteOffset: batch.nextByteOffset,
+      });
+      return {
+        indexedCount: rebuilt.indexedLedgerCount,
+        appliedOffset: batch.nextByteOffset,
+        workspaceChunkCount: rebuilt.totalChunks,
+      };
+    } catch (error) {
+      if (error instanceof AppError && error.code === 'BOT_LEDGER_CORRUPTED') {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn('[BotMemoryManager] Failed to rebuild workspace Markdown/index:', {
+        projectPath,
+        error: message,
+      });
+      throw new AppError(`Failed to rebuild Bot workspace memory index: ${message}`, {
+        code: 'BOT_MEMORY_WORKSPACE_SYNC_FAILED',
+        statusCode: 500,
+      });
     }
-    return {
-      indexedCount,
-      appliedOffset: batch.nextByteOffset,
-      ...(workspaceChunkCount !== undefined ? { workspaceChunkCount } : {}),
-    };
   };
 
   const syncFromCursorUnlocked = async (
-    botId: string,
+    workspaceTarget: { projectPath: string; name: string },
   ): Promise<{
     appliedCount: number;
     skippedDuplicateCount: number;
     appliedOffset: number;
     rebuilt: boolean;
   }> => {
-    if (await adapter.needsRebuild?.(botId)) {
-      const rebuilt = await rebuildFromLedgerUnlocked(botId);
+    const { projectPath } = workspaceTarget;
+    if (await workspaceIndex.needsRebuild(projectPath)) {
+      const rebuilt = await rebuildFromLedgerUnlocked(workspaceTarget);
       return {
         appliedCount: rebuilt.indexedCount,
         skippedDuplicateCount: 0,
@@ -467,11 +517,11 @@ export function createBotMemoryManager(options: {
       };
     }
 
-    const appliedOffset = await adapter.getAppliedOffset(botId);
-    const ledgerSize = await getLedgerSize(botId, { baseDir: options.baseDir });
+    const appliedOffset = await workspaceIndex.getAppliedOffset(projectPath);
+    const ledgerSize = await getLedgerSize(projectPath);
 
     if (ledgerSize < appliedOffset) {
-      const rebuilt = await rebuildFromLedgerUnlocked(botId);
+      const rebuilt = await rebuildFromLedgerUnlocked(workspaceTarget);
       return {
         appliedCount: rebuilt.indexedCount,
         skippedDuplicateCount: 0,
@@ -489,8 +539,7 @@ export function createBotMemoryManager(options: {
       };
     }
 
-    const batch = await readCommittedLedgerFromOffset(botId, appliedOffset, {
-      baseDir: options.baseDir,
+    const batch = await readCommittedLedgerFromOffset(projectPath, appliedOffset, {
       truncateCorruptTail: true,
     });
 
@@ -503,51 +552,17 @@ export function createBotMemoryManager(options: {
       };
     }
 
-    const applied = await adapter.applyCommittedBatch(botId, batch.records, batch.nextByteOffset);
+    const applied = await workspaceIndex.applyCommittedBatch(
+      projectPath,
+      batch.records,
+      batch.nextByteOffset,
+    );
     return {
       appliedCount: applied.appliedCount,
       skippedDuplicateCount: applied.skippedDuplicateCount,
       appliedOffset: batch.nextByteOffset,
       rebuilt: false,
     };
-  };
-
-  const exportSemanticMemoriesUnlocked = async (
-    botId: string,
-    exportOptions: { force?: boolean; throwOnError?: boolean } = {},
-  ): Promise<number> => {
-    if (!exportOptions.force && exportedLegacyBots.has(botId)) {
-      return 0;
-    }
-    const workspaceTarget = resolveWorkspaceTargetSafely(botMetaResolver, botId);
-    if (!workspaceTarget) {
-      return 0;
-    }
-    try {
-      const { activeCount, written } = await syncSemanticRecordsToMarkdownUnlocked(botId, workspaceTarget);
-      // Always sync `.bot/index.db` when active semantic records exist (even if `written === 0`),
-      // so retrying after a prior Markdown-succeeded / index-failed run repairs the index.
-      if (activeCount > 0 && workspaceIndex) {
-        await workspaceIndex.syncWorkspace(workspaceTarget.projectPath);
-      }
-      // Only mark legacy export complete AFTER every page has been persisted & indexed cleanly.
-      exportedLegacyBots.add(botId);
-      return written;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.warn('[BotMemoryManager] Legacy semantic ledger export to MEMORY.md failed:', {
-        botId,
-        projectPath: workspaceTarget.projectPath,
-        error: message,
-      });
-      if (exportOptions.throwOnError) {
-        throw new AppError(`Failed to sync Bot memories to MEMORY.md: ${message}`, {
-          code: 'BOT_MEMORY_WORKSPACE_SYNC_FAILED',
-          statusCode: 500,
-        });
-      }
-      return 0;
-    }
   };
 
   const removeRecordAndRebindInWorkspace = (
@@ -576,18 +591,16 @@ export function createBotMemoryManager(options: {
 
   const syncRetainedSemanticToWorkspaceUnlocked = async (
     botId: string,
+    workspaceTarget: { projectPath: string; name: string },
     committed: BotMemoryLedgerRecord,
   ): Promise<void> => {
     if (committed.tier !== 'semantic') {
       return;
     }
-    const workspaceTarget = resolveWorkspaceTargetSafely(botMetaResolver, botId);
-    if (!workspaceTarget) {
-      return;
-    }
     try {
-      await exportSemanticMemoriesUnlocked(botId, { throwOnError: true });
-      const allRecords = await listAllRecordsUnlocked(botId, { includeInvalidated: true });
+      const allRecords = await listAllRecordsUnlocked(workspaceTarget.projectPath, {
+        includeInvalidated: true,
+      });
       const currentInspect = allRecords.find((rec) => rec.recordId === committed.recordId);
       if (currentInspect?.invalidated) {
         return;
@@ -601,9 +614,7 @@ export function createBotMemoryManager(options: {
         recordId: committed.recordId,
         supersedesRecordId: committed.supersedesRecordId,
       }]);
-      if (workspaceIndex) {
-        await workspaceIndex.syncWorkspace(workspaceTarget.projectPath);
-      }
+      await workspaceIndex.syncWorkspace(workspaceTarget.projectPath);
     } catch (error) {
       if (error instanceof AppError && error.code === 'BOT_MEMORY_WORKSPACE_SYNC_FAILED') {
         throw error;
@@ -623,18 +634,15 @@ export function createBotMemoryManager(options: {
 
   const syncInvalidatedToWorkspaceUnlocked = async (
     botId: string,
+    workspaceTarget: { projectPath: string; name: string },
     targetRecordId: string,
   ): Promise<void> => {
-    const workspaceTarget = resolveWorkspaceTargetSafely(botMetaResolver, botId);
-    if (!workspaceTarget) {
-      return;
-    }
     try {
-      const allRecords = await listAllRecordsUnlocked(botId, { includeInvalidated: true });
+      const allRecords = await listAllRecordsUnlocked(workspaceTarget.projectPath, {
+        includeInvalidated: true,
+      });
       removeRecordAndRebindInWorkspace(allRecords, workspaceTarget, targetRecordId);
-      if (workspaceIndex) {
-        await workspaceIndex.syncWorkspace(workspaceTarget.projectPath);
-      }
+      await workspaceIndex.syncWorkspace(workspaceTarget.projectPath);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.warn('[BotMemoryManager] Failed to prune invalidated memory from MEMORY.md:', {
@@ -651,6 +659,7 @@ export function createBotMemoryManager(options: {
 
   const mirrorRetainedToExternalProvidersUnlocked = async (
     botId: string,
+    projectPath: string,
     committed: BotMemoryLedgerRecord,
   ): Promise<void> => {
     if (externalProviders.size === 0) {
@@ -661,7 +670,6 @@ export function createBotMemoryManager(options: {
       mirroredSet = new Set<string>();
       mirroredExternalOpsByBot.set(botId, mirroredSet);
     }
-    const projectPath = resolveWorkspaceTargetSafely(botMetaResolver, botId)?.projectPath ?? null;
     for (const provider of externalProviders.values()) {
       if (!provider.retain) {
         continue;
@@ -695,22 +703,30 @@ export function createBotMemoryManager(options: {
    * set above is process-local, so an opId retry after a restart or `close()` relies on this
    * index lookup to keep dead records from being re-pushed to external providers.
    */
-  const isRecordInvalidatedUnlocked = async (botId: string, recordId: string): Promise<boolean> => {
-    const allRecords = await listAllRecordsUnlocked(botId, { includeInvalidated: true });
+  const isRecordInvalidatedUnlocked = async (
+    projectPath: string,
+    recordId: string,
+  ): Promise<boolean> => {
+    const allRecords = await listAllRecordsUnlocked(projectPath, { includeInvalidated: true });
     return allRecords.find((rec) => rec.recordId === recordId)?.invalidated === true;
   };
 
   return {
-    readCommittedBatch(botId, sessionId, baseOpKey) {
-      return enqueueForBot(botId, async () => {
-        await syncFromCursorUnlocked(botId);
+    async readCommittedBatch(botId, sessionId, baseOpKey) {
+      const safeId = assertNonEmptyBotId(botId);
+      const workspaceTarget = resolveTarget(safeId);
+      if (!workspaceTarget || !isExistingDirectory(workspaceTarget.projectPath)) {
+        return null;
+      }
+      return enqueueForWorkspace(workspaceTarget.projectPath, async () => {
+        await syncFromCursorUnlocked(workspaceTarget);
         // Caller-supplied opIds are also accepted by MCP. Never adopt a different
         // session's operation or an invalidation as a consolidation retry.
         const readSlot = async (suffix: string, tier: BotMemoryTier) => {
           const opId = `${baseOpKey}:${suffix}`;
-          const record = await adapter.getAppliedOp(botId, opId);
+          const record = await workspaceIndex.getAppliedOp(workspaceTarget.projectPath, opId);
           if (record && (
-            record.botId !== botId || record.sourceSessionId !== sessionId
+            record.botId !== safeId || record.sourceSessionId !== sessionId
             || record.op !== 'upsert' || record.tier !== tier || record.opId !== opId
           )) {
             throw new AppError(`Conflicting consolidation operation "${opId}".`, {
@@ -736,29 +752,31 @@ export function createBotMemoryManager(options: {
       });
     },
 
-    retain(input: RetainBotMemoryInput) {
-      return enqueueForBot(input.botId, async () => {
-        const botId = assertSafeBotId(input.botId);
-        if (!VALID_TIERS.has(input.tier)) {
-          throw new AppError(`Invalid memory tier: ${String(input.tier)}`, {
-            code: 'INVALID_BOT_MEMORY_INPUT',
-            statusCode: 400,
-          });
-        }
-        if (!VALID_CATEGORIES.has(input.category)) {
-          throw new AppError(`Invalid memory category: ${String(input.category)}`, {
-            code: 'INVALID_BOT_MEMORY_INPUT',
-            statusCode: 400,
-          });
-        }
-        const content = input.content.trim();
-        if (!content || content.length > MAX_MEMORY_CONTENT_CHARS) {
-          throw new AppError(`Memory content must be 1..${MAX_MEMORY_CONTENT_CHARS} characters.`, {
-            code: 'INVALID_BOT_MEMORY_INPUT',
-            statusCode: 400,
-          });
-        }
+    async retain(input: RetainBotMemoryInput) {
+      const botId = assertNonEmptyBotId(input.botId);
+      if (!VALID_TIERS.has(input.tier)) {
+        throw new AppError(`Invalid memory tier: ${String(input.tier)}`, {
+          code: 'INVALID_BOT_MEMORY_INPUT',
+          statusCode: 400,
+        });
+      }
+      if (!VALID_CATEGORIES.has(input.category)) {
+        throw new AppError(`Invalid memory category: ${String(input.category)}`, {
+          code: 'INVALID_BOT_MEMORY_INPUT',
+          statusCode: 400,
+        });
+      }
+      const content = input.content.trim();
+      if (!content || content.length > MAX_MEMORY_CONTENT_CHARS) {
+        throw new AppError(`Memory content must be 1..${MAX_MEMORY_CONTENT_CHARS} characters.`, {
+          code: 'INVALID_BOT_MEMORY_INPUT',
+          statusCode: 400,
+        });
+      }
 
+      const workspaceTarget = requireWorkspaceTarget(botId);
+
+      return enqueueForWorkspace(workspaceTarget.projectPath, async () => {
         const opId = input.opId?.trim() || randomUUID();
         const explicitRecordId = input.recordId?.trim() || undefined;
         const supersedesRecordId = input.supersedesRecordId?.trim() || undefined;
@@ -771,8 +789,8 @@ export function createBotMemoryManager(options: {
         // Catch up any previously appended-but-unindexed ledger events first so
         // idempotent retries return the original committed record (including its real recordId)
         // and reject mismatched payloads for the same opId with 409 conflict.
-        await syncFromCursorUnlocked(botId);
-        const existingOp = await adapter.getAppliedOp(botId, opId);
+        await syncFromCursorUnlocked(workspaceTarget);
+        const existingOp = await workspaceIndex.getAppliedOp(workspaceTarget.projectPath, opId);
         if (existingOp) {
           const matches = retainPayloadMatchesExisting(existingOp, {
             botId,
@@ -798,10 +816,10 @@ export function createBotMemoryManager(options: {
           }
           // Re-run idempotent workspace sync & unmirrored external provider sync on retry so
           // a prior local Markdown/index failure heals cleanly end-to-end.
-          await syncRetainedSemanticToWorkspaceUnlocked(botId, existingOp);
+          await syncRetainedSemanticToWorkspaceUnlocked(botId, workspaceTarget, existingOp);
           if (
             externalProviders.size > 0
-            && await isRecordInvalidatedUnlocked(botId, existingOp.recordId)
+            && await isRecordInvalidatedUnlocked(workspaceTarget.projectPath, existingOp.recordId)
           ) {
             console.info('[BotMemoryManager] Skipped external retain mirror for a memory invalidated after commit:', {
               botId,
@@ -810,7 +828,7 @@ export function createBotMemoryManager(options: {
             });
             return { record: existingOp, deduplicated: true };
           }
-          await mirrorRetainedToExternalProvidersUnlocked(botId, existingOp);
+          await mirrorRetainedToExternalProvidersUnlocked(botId, workspaceTarget.projectPath, existingOp);
           return { record: existingOp, deduplicated: true };
         }
 
@@ -839,13 +857,12 @@ export function createBotMemoryManager(options: {
           recordedAtMs: input.nowMs ?? Date.now(),
         };
 
-        await appendLedgerRecord(botId, record, {
-          baseDir: options.baseDir,
+        await appendLedgerRecord(workspaceTarget.projectPath, record, {
           openAppendFile: options.openAppendFile,
         });
-        await syncFromCursorUnlocked(botId);
+        await syncFromCursorUnlocked(workspaceTarget);
 
-        const committed = await adapter.getAppliedOp(botId, opId);
+        const committed = await workspaceIndex.getAppliedOp(workspaceTarget.projectPath, opId);
         if (!committed) {
           throw new AppError(
             `Memory retain opId "${opId}" could not be verified in the index after append.`,
@@ -856,28 +873,30 @@ export function createBotMemoryManager(options: {
           );
         }
 
-        await syncRetainedSemanticToWorkspaceUnlocked(botId, committed);
-        await mirrorRetainedToExternalProvidersUnlocked(botId, committed);
+        await syncRetainedSemanticToWorkspaceUnlocked(botId, workspaceTarget, committed);
+        await mirrorRetainedToExternalProvidersUnlocked(botId, workspaceTarget.projectPath, committed);
         return { record: committed, deduplicated: false };
       });
     },
 
-    invalidate(input: InvalidateBotMemoryInput) {
-      return enqueueForBot(input.botId, async () => {
-        const botId = assertSafeBotId(input.botId);
-        const targetRecordId = input.targetRecordId.trim();
-        if (!targetRecordId) {
-          throw new AppError('targetRecordId is required.', {
-            code: 'INVALID_BOT_MEMORY_INPUT',
-            statusCode: 400,
-          });
-        }
+    async invalidate(input: InvalidateBotMemoryInput) {
+      const botId = assertNonEmptyBotId(input.botId);
+      const targetRecordId = input.targetRecordId.trim();
+      if (!targetRecordId) {
+        throw new AppError('targetRecordId is required.', {
+          code: 'INVALID_BOT_MEMORY_INPUT',
+          statusCode: 400,
+        });
+      }
 
+      const workspaceTarget = requireWorkspaceTarget(botId);
+
+      return enqueueForWorkspace(workspaceTarget.projectPath, async () => {
         const opId = input.opId?.trim() || randomUUID();
         const sourceSessionId = input.sourceSessionId?.trim() || undefined;
 
-        await syncFromCursorUnlocked(botId);
-        const existingOp = await adapter.getAppliedOp(botId, opId);
+        await syncFromCursorUnlocked(workspaceTarget);
+        const existingOp = await workspaceIndex.getAppliedOp(workspaceTarget.projectPath, opId);
         if (existingOp) {
           const existingTarget = existingOp.targetRecordId ?? existingOp.recordId;
           if (
@@ -895,7 +914,7 @@ export function createBotMemoryManager(options: {
             );
           }
           // Re-run idempotent workspace sync on retry so a prior MEMORY.md / index.db prune failure heals cleanly.
-          await syncInvalidatedToWorkspaceUnlocked(botId, existingTarget);
+          await syncInvalidatedToWorkspaceUnlocked(botId, workspaceTarget, existingTarget);
           return { opId: existingOp.opId, targetRecordId: existingTarget, deduplicated: true };
         }
 
@@ -914,13 +933,12 @@ export function createBotMemoryManager(options: {
           recordedAtMs: input.nowMs ?? Date.now(),
         };
 
-        await appendLedgerRecord(botId, record, {
-          baseDir: options.baseDir,
+        await appendLedgerRecord(workspaceTarget.projectPath, record, {
           openAppendFile: options.openAppendFile,
         });
-        await syncFromCursorUnlocked(botId);
+        await syncFromCursorUnlocked(workspaceTarget);
 
-        const committed = await adapter.getAppliedOp(botId, opId);
+        const committed = await workspaceIndex.getAppliedOp(workspaceTarget.projectPath, opId);
         if (!committed) {
           throw new AppError(
             `Memory invalidate opId "${opId}" could not be verified in the index after append.`,
@@ -931,21 +949,27 @@ export function createBotMemoryManager(options: {
           );
         }
 
-        await syncInvalidatedToWorkspaceUnlocked(botId, targetRecordId);
+        await syncInvalidatedToWorkspaceUnlocked(botId, workspaceTarget, targetRecordId);
 
         return { opId, targetRecordId, deduplicated: false };
       });
     },
 
-    recall(input: RecallBotMemoryInput) {
-      return enqueueForBot(input.botId, async () => {
-        const botId = assertSafeBotId(input.botId);
+    async recall(input: RecallBotMemoryInput) {
+      const botId = assertNonEmptyBotId(input.botId);
+      const workspaceTarget = resolveTarget(botId);
+      if (!workspaceTarget || !isExistingDirectory(workspaceTarget.projectPath)) {
+        return [];
+      }
+
+      return enqueueForWorkspace(workspaceTarget.projectPath, async () => {
         const nowMs = input.nowMs ?? Date.now();
         const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 8)));
-        await syncFromCursorUnlocked(botId);
-        await exportSemanticMemoriesUnlocked(botId);
-        const ledgerHits = await adapter.recall({
-          botId,
+        const { projectPath } = workspaceTarget;
+
+        await syncFromCursorUnlocked(workspaceTarget);
+        const ledgerHits = await workspaceIndex.recallLedger({
+          projectPath,
           query: input.query,
           tiers: input.tiers,
           categories: input.categories,
@@ -953,30 +977,26 @@ export function createBotMemoryManager(options: {
           nowMs,
         });
 
-        const workspaceTarget = resolveWorkspaceTargetSafely(botMetaResolver, botId);
-        const projectPath = workspaceTarget?.projectPath ?? null;
         const hitGroups: BotMemoryRecallHit[][] = [ledgerHits];
 
-        if (workspaceIndex && projectPath) {
-          try {
-            const workspaceHits = await workspaceIndex.recallWorkspace({
-              projectPath,
-              query: input.query,
-              tiers: input.tiers,
-              categories: input.categories,
-              limit,
-              nowMs,
-            });
-            if (workspaceHits.length > 0) {
-              hitGroups.push(workspaceHits);
-            }
-          } catch (error) {
-            console.warn('[BotMemoryManager] Workspace Markdown hybrid recall failed; falling back to ledger FTS5:', {
-              botId,
-              projectPath,
-              error: error instanceof Error ? error.message : String(error),
-            });
+        try {
+          const workspaceHits = await workspaceIndex.recallWorkspace({
+            projectPath,
+            query: input.query,
+            tiers: input.tiers,
+            categories: input.categories,
+            limit,
+            nowMs,
+          });
+          if (workspaceHits.length > 0) {
+            hitGroups.push(workspaceHits);
           }
+        } catch (error) {
+          console.warn('[BotMemoryManager] Workspace Markdown hybrid recall failed; falling back to ledger FTS5:', {
+            botId,
+            projectPath,
+            error: error instanceof Error ? error.message : String(error),
+          });
         }
 
         if (externalProviders.size > 0) {
@@ -1010,29 +1030,31 @@ export function createBotMemoryManager(options: {
       });
     },
 
-    listRecords(botId, listOptions) {
-      return enqueueForBot(botId, async () => {
-        const safeId = assertSafeBotId(botId);
-        await syncFromCursorUnlocked(safeId);
-        await exportSemanticMemoriesUnlocked(safeId);
-        return adapter.listRecords(safeId, listOptions);
+    async listRecords(botId, listOptions) {
+      const safeId = assertNonEmptyBotId(botId);
+      const workspaceTarget = resolveTarget(safeId);
+      if (!workspaceTarget || !isExistingDirectory(workspaceTarget.projectPath)) {
+        return { records: [], total: 0 };
+      }
+      return enqueueForWorkspace(workspaceTarget.projectPath, async () => {
+        await syncFromCursorUnlocked(workspaceTarget);
+        return workspaceIndex.listLedgerRecords(workspaceTarget.projectPath, listOptions);
       });
     },
 
-    syncFromCursor(botId: string) {
-      return enqueueForBot(botId, () => syncFromCursorUnlocked(assertSafeBotId(botId)));
+    async syncFromCursor(botId: string) {
+      const safeId = assertNonEmptyBotId(botId);
+      const workspaceTarget = resolveTarget(safeId);
+      if (!workspaceTarget || !isExistingDirectory(workspaceTarget.projectPath)) {
+        return { appliedCount: 0, skippedDuplicateCount: 0, appliedOffset: 0, rebuilt: false };
+      }
+      return enqueueForWorkspace(workspaceTarget.projectPath, () => syncFromCursorUnlocked(workspaceTarget));
     },
 
-    rebuildFromLedger(botId: string) {
-      return enqueueForBot(botId, () => rebuildFromLedgerUnlocked(assertSafeBotId(botId)));
-    },
-
-    exportSemanticMemoriesToWorkspace(botId: string) {
-      return enqueueForBot(botId, async () => {
-        const safeId = assertSafeBotId(botId);
-        await syncFromCursorUnlocked(safeId);
-        return exportSemanticMemoriesUnlocked(safeId, { force: true, throwOnError: true });
-      });
+    async rebuildFromLedger(botId: string) {
+      const safeId = assertNonEmptyBotId(botId);
+      const workspaceTarget = requireWorkspaceTarget(safeId);
+      return enqueueForWorkspace(workspaceTarget.projectPath, () => rebuildFromLedgerUnlocked(workspaceTarget));
     },
 
     registerExternalProvider(provider: BotExternalMemoryProvider): void {
@@ -1056,50 +1078,35 @@ export function createBotMemoryManager(options: {
       return true;
     },
 
-    purgeBotMemory(botId: string) {
-      return enqueueForBot(botId, async () => {
-        const safeId = assertSafeBotId(botId);
-        exportedLegacyBots.delete(safeId);
-        mirroredExternalOpsByBot.delete(safeId);
-        const projectPath = resolveWorkspaceTargetSafely(botMetaResolver, safeId)?.projectPath ?? null;
-        if (workspaceIndex && projectPath) {
-          workspaceIndex.close(projectPath);
+    close(botId?: string, projectPath?: string): void {
+      if (botId || projectPath) {
+        const resolvedPath = projectPath?.trim()
+          || (botId ? resolveWorkspaceTargetSafely(botMetaResolver, botId)?.projectPath : undefined)
+          || (botId ? lastKnownProjectPathByBotId.get(botId) : undefined);
+        if (botId) {
+          mirroredExternalOpsByBot.delete(botId);
+          lastKnownProjectPathByBotId.delete(botId);
+          for (const provider of externalProviders.values()) {
+            provider.close?.(botId);
+          }
         }
-        adapter.close?.(safeId);
-        await removeBotStorageDir(safeId, { baseDir: options.baseDir });
-      });
-    },
-
-    close(botId?: string): void {
-      if (botId) {
-        exportedLegacyBots.delete(botId);
-        mirroredExternalOpsByBot.delete(botId);
-        const projectPath = resolveWorkspaceTargetSafely(botMetaResolver, botId)?.projectPath ?? null;
-        if (workspaceIndex && projectPath) {
-          workspaceIndex.close(projectPath);
+        if (resolvedPath) {
+          workspaceIndex.close(resolvedPath);
         }
-        for (const provider of externalProviders.values()) {
-          provider.close?.(botId);
-        }
-      } else {
-        exportedLegacyBots.clear();
-        mirroredExternalOpsByBot.clear();
-        workspaceIndex?.close();
-        for (const provider of externalProviders.values()) {
-          provider.close?.();
-        }
+        return;
       }
-      adapter.close?.(botId);
+      mirroredExternalOpsByBot.clear();
+      lastKnownProjectPathByBotId.clear();
+      workspaceIndex.close();
+      for (const provider of externalProviders.values()) {
+        provider.close?.();
+      }
     },
   };
 }
 
 /**
- * Default singleton Bot memory manager backed by `~/.cloudcli/bots`.
- * Consumed by `bots.service.ts` and `server/modules/bots/index.ts`.
+ * Default singleton Bot memory manager backed by each workspace's `.bot/` directory.
+ * Consumed by `bots.service.ts`, `bots.routes.ts`, `bots-mcp.routes.ts`, and `bots-runtime.service.ts`.
  */
 export const botMemoryManager: BotMemoryManager = createBotMemoryManager();
-
-setBeforeInMemorySandboxCleanupHook(() => {
-  botMemoryManager.close();
-});

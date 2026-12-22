@@ -13,7 +13,6 @@ import type {
   BotRecord,
   BotRow,
   BotStatus,
-  BotStorageCleanupRow,
   BotWorkingState,
   PatchBotWorkingStateInput,
 } from '@/shared/types.js';
@@ -1025,12 +1024,13 @@ export const botsService = {
     };
 
     const serialized = serializeValidatedWorkingState(nextState);
+    const sanitizedNextState = parseWorkingStateJson(serialized);
     const latestRowBeforeWrite = botsDb.getById(botId);
     const expectedDbJson = latestRowBeforeWrite?.working_state_json ?? existing.working_state_json;
 
     // Write `.bot/STATE.md` first so a disk I/O error never leaves SQLite ahead of disk.
     try {
-      botWorkspaceStore.writeWorkingState(currentRecord.projectPath, currentRecord.name, nextState);
+      botWorkspaceStore.writeWorkingState(currentRecord.projectPath, currentRecord.name, sanitizedNextState);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new AppError(`Failed to write Bot working state file: ${message}`, {
@@ -1106,9 +1106,10 @@ export const botsService = {
    * - Rejects active Bots with `409 BOT_NOT_ARCHIVED` so deletion stays a safe two-step workflow;
    * - Stops workspace watchers / consolidators / tokens via deactivation hook and releases memory handles;
    * - Atomically unbinds historical sessions (`bot_id = NULL`, keeping chats as regular project sessions),
-   *   removes bound scheduled jobs, deletes the `bots` row (freeing `project_path`), and purges
-   *   `~/.cloudcli/bots/<botId>` via the durable cleanup queue;
-   * - Preserves workspace root `AGENTS.md` and `MEMORY.md`; optionally removes `.bot/` when requested.
+   *   removes bound scheduled jobs, and deletes the `bots` row (freeing `project_path`);
+   * - Preserves workspace root `AGENTS.md` and `MEMORY.md`; optionally removes `.bot/`
+   *   (`STATE.md`, `episodes/`, `knowledge/`, `ledger.jsonl`, `index.db`, `consolidation-cursors.json`)
+   *   when requested.
    */
   async deleteBot(
     botId: string,
@@ -1120,7 +1121,6 @@ export const botsService = {
     unboundSessionCount: number;
     deletedJobCount: number;
     workspaceMetaCleaned: boolean;
-    storageCleanupPending: boolean;
   }> {
     const existing = botsDb.getById(botId);
     if (!existing) {
@@ -1137,7 +1137,7 @@ export const botsService = {
     }
 
     await botDeactivationHook?.(botId, 'deleted');
-    memoryManager.close(botId);
+    memoryManager.close(botId, existing.project_path);
 
     const deleted = botsDb.deleteArchivedBot(botId);
     if (deleted.status === 'not_found') {
@@ -1167,16 +1167,6 @@ export const botsService = {
       });
     }
 
-    const cleanupResult = await this.drainPendingStorageCleanups(memoryManager, {
-      botIds: [botId],
-    });
-    if (cleanupResult.failed.length > 0) {
-      console.warn('[BotsService] Bot disk storage cleanup failed after delete and remains queued for retry:', {
-        botId,
-        failed: cleanupResult.failed,
-      });
-    }
-
     let workspaceMetaCleaned = false;
     if (options.cleanWorkspaceMeta) {
       try {
@@ -1196,7 +1186,6 @@ export const botsService = {
       unboundSessionCount: deleted.unboundSessionIds.length,
       deletedJobCount: deleted.deletedJobCount,
       workspaceMetaCleaned,
-      storageCleanupPending: cleanupResult.failed.length > 0,
     };
   },
 
@@ -1236,61 +1225,12 @@ export const botsService = {
   },
 
   /**
-   * Lists Bot disk directories still queued for cleanup (e.g. after an earlier force-delete I/O failure).
-   */
-  listPendingStorageCleanups(): BotStorageCleanupRow[] {
-    return botsDb.listPendingStorageCleanups();
-  },
-
-  /**
-   * Idempotently drains persisted Bot disk cleanup entries one by one.
-   *
-   * Each entry is removed from `bot_storage_cleanup_queue` only after `purgeBotMemory`
-   * succeeds; failures record `last_error` and leave the entry queued for the next retry
-   * or startup sweep.
-   */
-  async drainPendingStorageCleanups(
-    memoryManager: BotMemoryManager = botMemoryManager,
-    options: { botIds?: string[] } = {},
-  ): Promise<{ cleanedBotIds: string[]; failed: Array<{ botId: string; error: string }> }> {
-    const allowed = options.botIds ? new Set(options.botIds) : null;
-    const pending = botsDb
-      .listPendingStorageCleanups()
-      .filter((entry) => !allowed || allowed.has(entry.bot_id));
-
-    const cleanedBotIds: string[] = [];
-    const failed: Array<{ botId: string; error: string }> = [];
-
-    for (const entry of pending) {
-      // Never purge disk memory for a Bot whose identity row still exists in SQLite
-      // (e.g. a previous project force-delete failed before the project row was deleted).
-      if (botsDb.getById(entry.bot_id)) {
-        botsDb.markStorageCleanupCompleted(entry.bot_id);
-        continue;
-      }
-      try {
-        await memoryManager.purgeBotMemory(entry.bot_id);
-        botsDb.markStorageCleanupCompleted(entry.bot_id);
-        cleanedBotIds.push(entry.bot_id);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        botsDb.recordStorageCleanupFailure(entry.bot_id, message);
-        failed.push({ botId: entry.bot_id, error: message });
-      }
-    }
-
-    return { cleanedBotIds, failed };
-  },
-
-  /**
    * Builds the `ProjectDeleteLifecycleHook` registered at the server composition root:
-   * - Soft archive (`force = false`): keeps Bot rows and disk ledgers, disables all bound
-   *   scheduled jobs, and invokes deactivation hooks for in-flight turns/tokens.
-   * - Force delete (`force = true`): persists all affected Bot ids into
-   *   `bot_storage_cleanup_queue` and deletes bound scheduled jobs BEFORE the project row
-   *   is removed, invokes deactivation hooks, and drains the cleanup queue after the DB
-   *   cascade commits. Any I/O failure leaves the failed Bot id(s) persisted so
-   *   `drainPendingStorageCleanups` can resume cleanly after failure or restart.
+   * - Soft archive (`force = false`): keeps Bot rows and workspace memory files intact, disables
+   *   all bound scheduled jobs, and invokes deactivation hooks for in-flight turns/tokens.
+   * - Force delete (`force = true`): invokes deactivation hooks, closes workspace `.bot/index.db`
+   *   handles, and deletes bound scheduled jobs atomically in the project deletion transaction
+   *   (cascading `bots` rows while leaving user workspace files untouched).
    */
   createProjectDeleteLifecycleHook(
     memoryManager: BotMemoryManager = botMemoryManager,
@@ -1311,9 +1251,9 @@ export const botsService = {
         for (const bot of preDeleteBots) {
           await botDeactivationHook?.(bot.bot_id, 'project_force_deleted');
         }
-        // Close index handles before DB delete so file descriptors do not block disk purge.
+        // Close workspace index handle before DB delete so file descriptors are released cleanly.
         for (const bot of preDeleteBots) {
-          memoryManager.close(bot.bot_id);
+          memoryManager.close(bot.bot_id, projectPath);
         }
 
         let committedBotIds: string[] = [];
@@ -1329,26 +1269,8 @@ export const botsService = {
             if (committedDeletedJobCount > 0) {
               broadcastScheduledJobsChanged();
             }
-            if (committedBotIds.length === 0) {
-              return;
-            }
             for (const botId of committedBotIds) {
-              memoryManager.close(botId);
-            }
-            const result = await botsService.drainPendingStorageCleanups(memoryManager, {
-              botIds: committedBotIds,
-            });
-            if (result.failed.length > 0) {
-              const summary = result.failed
-                .map((item) => `${item.botId}: ${item.error}`)
-                .join('; ');
-              throw new AppError(
-                `Failed to purge Bot storage directories (queued for retry): ${summary}`,
-                {
-                  code: 'BOT_STORAGE_CLEANUP_PENDING',
-                  statusCode: 500,
-                },
-              );
+              memoryManager.close(botId, projectPath);
             }
           },
         };

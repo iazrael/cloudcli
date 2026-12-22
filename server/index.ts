@@ -531,10 +531,9 @@ async function startServer() {
         // Initialize authentication database
         await initializeDatabase();
 
-        // Drain any persisted Bot disk storage cleanups left over from an earlier
-        // project force-delete I/O failure before schedulers or sessions resume.
+        // Attach workspace file watchers for all active Bots before schedulers or sessions resume.
         await botsRuntime.startup().catch((err) => {
-            console.warn('[Bots] Failed to drain pending Bot storage cleanups during startup:', getErrorMessage(err));
+            console.warn('[Bots] Failed to initialize Bot runtime during startup:', getErrorMessage(err));
         });
 
         // Reads the saved "keep this computer awake while agents work" choice

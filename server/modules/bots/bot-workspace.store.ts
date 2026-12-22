@@ -21,6 +21,7 @@ const BOT_DIR_NAME = '.bot';
 const AGENTS_FILENAME = 'AGENTS.md';
 const MEMORY_FILENAME = 'MEMORY.md';
 const STATE_FILENAME = 'STATE.md';
+const LEDGER_FILENAME = 'ledger.jsonl';
 const CONSOLIDATION_CURSORS_FILENAME = 'consolidation-cursors.json';
 const EPISODES_DIR_NAME = 'episodes';
 const KNOWLEDGE_DIR_NAME = 'knowledge';
@@ -52,6 +53,15 @@ export function getBotMemoryFilePath(projectPath: string): string {
  */
 export function getBotStateFilePath(projectPath: string): string {
   return path.join(projectPath, BOT_DIR_NAME, STATE_FILENAME);
+}
+
+/**
+ * Resolves the absolute path to a Bot workspace's `.bot/ledger.jsonl` — the sole
+ * append-only structured memory event ledger for this workspace.
+ * Consumed by `bot-ledger.store.ts` and tests.
+ */
+export function getBotLedgerPath(projectPath: string): string {
+  return path.join(projectPath, BOT_DIR_NAME, LEDGER_FILENAME);
 }
 
 /**
@@ -155,7 +165,12 @@ function resolveGitExcludePath(projectPath: string): string | null {
   return null;
 }
 
-function ensureGitExcludeForBotDir(projectPath: string): void {
+/**
+ * Idempotently appends `.bot/` to the workspace's Git `.git/info/exclude` (when the
+ * workspace is inside a Git repo or linked worktree) so Bot metadata never pollutes `git status`.
+ * Consumed by `bot-workspace.store.ts` and `bot-ledger.store.ts`.
+ */
+export function ensureGitExcludeForBotDir(projectPath: string): void {
   const excludePath = resolveGitExcludePath(projectPath);
   if (!excludePath) {
     return;
@@ -1182,8 +1197,9 @@ export const botWorkspaceStore = {
 
   /**
    * Removes the `<projectPath>/.bot` metadata/cache directory (`STATE.md`, `episodes/`,
-   * `index.db`, `consolidation-cursors.json`) while strictly preserving root `AGENTS.md`
-   * and `MEMORY.md` files. Returns `true` when `.bot` existed and was removed.
+   * `knowledge/`, `ledger.jsonl`, `index.db`, `consolidation-cursors.json`) while strictly
+   * preserving root `AGENTS.md` and `MEMORY.md` files. Returns `true` when `.bot` existed
+   * and was removed.
    */
   removeWorkspaceMetaDir(projectPath: string): boolean {
     if (!isExistingDirectory(projectPath)) {
