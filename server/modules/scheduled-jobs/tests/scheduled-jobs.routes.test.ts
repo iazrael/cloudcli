@@ -326,3 +326,42 @@ test('archived Bot rejects creating/enabling reuse & new jobs (including one-off
     assert.equal(scheduledJobsService.listRuns(userId, onceId).length, 0);
   });
 });
+
+test('PATCH forwards provider for unbound jobs and rejects mismatched provider on bound reuse jobs', async () => {
+  await withRoutes(async (request) => {
+    const session = sessionsDb.getSessionById(SESSION_ID);
+    assert.ok(session?.project_path);
+
+    const createdNew = await request('POST', '/api/scheduled-jobs', {
+      name: 'New switch route test',
+      prompt: 'run checks',
+      sessionMode: 'new',
+      provider: 'claude',
+      projectPath: session.project_path,
+      options: { model: 'claude-sonnet-4', effort: 'high', permissionMode: 'auto' },
+      cronExpression: '0 9 * * *',
+      timezone: TIMEZONE,
+    });
+    assert.equal(createdNew.status, 201);
+    const newJobId = createdNew.body.data?.id as string;
+
+    const switched = await request('PATCH', `/api/scheduled-jobs/${newJobId}`, {
+      provider: 'codex',
+    });
+    assert.equal(switched.status, 200, JSON.stringify(switched.body));
+    assert.equal(switched.body.data?.provider, 'codex');
+    assert.equal((switched.body.data?.options as Record<string, unknown>)?.model, undefined);
+    assert.equal((switched.body.data?.options as Record<string, unknown>)?.effort, undefined);
+    assert.equal((switched.body.data?.options as Record<string, unknown>)?.permissionMode, 'default');
+
+    const createdBound = await request('POST', '/api/scheduled-jobs', JOB_BODY);
+    assert.equal(createdBound.status, 201);
+    const boundJobId = createdBound.body.data?.id as string;
+
+    const rejected = await request('PATCH', `/api/scheduled-jobs/${boundJobId}`, {
+      provider: 'codex',
+    });
+    assert.equal(rejected.status, 400);
+    assert.equal((rejected.body.error as { code?: string }).code, 'INVALID_SCHEDULED_JOB');
+  });
+});

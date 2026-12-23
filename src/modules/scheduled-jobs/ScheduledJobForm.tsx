@@ -161,8 +161,7 @@ export function ScheduledJobForm({
   const effectiveProvider: LLMProvider = isBoundReuse
     ? (boundSession?.provider ?? boundSession?.__provider ?? provider)
     : provider;
-  const allowedProviders = editingJob ? [editingJob.provider] : providers;
-  const { catalog, loading } = useProviderModelCatalog(allowedProviders, !isBoundReuse);
+  const { catalog, loading } = useProviderModelCatalog(providers, !isBoundReuse);
   // Keep automatic selection distinct from a pinned catalog default.
   const [model, setModel] = useState(typeof editingJob?.options.model === 'string' ? editingJob.options.model : '');
   // Preserve the saved depth until the user changes it or picks an incompatible model.
@@ -354,7 +353,7 @@ export function ScheduledJobForm({
         provider={provider}
         model={model}
         providerModelCatalog={catalog}
-        allowedProviders={allowedProviders}
+        allowedProviders={providers}
         loading={loading}
         dialogTitle={t('form.model')}
         onSelect={(nextProvider, nextModel) => {

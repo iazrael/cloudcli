@@ -147,10 +147,13 @@ export default function ScheduledJobsPanel({
         const sessionModeChanged = input.sessionMode !== editingJob.sessionMode;
         const nextSessionId = input.sessionMode === 'reuse' ? (input.sessionId ?? null) : null;
         const sessionIdChanged = input.sessionMode === 'reuse' && nextSessionId !== (editingJob.sessionId ?? null);
+        const isBoundReuse = input.sessionMode === 'reuse' && Boolean(nextSessionId);
+        const providerChanged = !isBoundReuse && input.provider !== editingJob.provider;
         await updateJob(editingJob.id, {
           name: input.name,
           prompt: input.prompt,
           options: input.options,
+          ...(providerChanged ? { provider: input.provider } : {}),
           ...schedule,
           timezone: input.timezone,
           ...(sessionModeChanged ? { sessionMode: input.sessionMode } : {}),

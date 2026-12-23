@@ -306,6 +306,8 @@ export type ScheduledJobCreatePayload = {
 /** Partial patch payload for `PATCH /api/scheduled-jobs/:id`, shared by `api.scheduledJobs.update` and `useScheduledJobs`. */
 export type ScheduledJobUpdatePayload = {
   name?: string;
+  /** Ignored when bound to an existing session; allowed for `new` and unbound `reuse` jobs. */
+  provider?: string;
   prompt?: string;
   options?: unknown;
   cronExpression?: string;

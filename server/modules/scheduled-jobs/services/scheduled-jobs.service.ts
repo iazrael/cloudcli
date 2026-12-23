@@ -528,6 +528,7 @@ export const scheduledJobsService = {
    */
   update(userId: number, id: string, patch: {
     name?: unknown;
+    provider?: unknown;
     prompt?: unknown;
     options?: unknown;
     cronExpression?: unknown;
@@ -603,9 +604,11 @@ export const scheduledJobsService = {
 
     // Provider, workspace, and Bot binding follow a bound session, exactly like at creation.
     let reboundSessionId: string | null = null;
+    let boundProvider: LLMProvider | null = null;
     const rebind = (sessionId: string) => {
       const bound = resolveReuseSession(sessionId);
       reboundSessionId = sessionId;
+      boundProvider = bound.provider;
       update.sessionId = sessionId;
       update.provider = bound.provider;
       update.projectPath = bound.projectPath;
@@ -637,6 +640,25 @@ export const scheduledJobsService = {
       }
     }
 
+    const finalSessionMode = update.sessionMode ?? existing.session_mode;
+    const finalSessionId = update.sessionId !== undefined ? update.sessionId : existing.session_id;
+    const isBoundReuse = finalSessionMode === 'reuse' && finalSessionId !== null;
+
+    if (patch.provider !== undefined) {
+      const requestedProvider = assertKnownProvider(readRequiredText(patch.provider, 'provider', 40));
+      if (isBoundReuse) {
+        const effectiveBoundProvider = boundProvider ?? (existing.provider as LLMProvider);
+        if (requestedProvider !== effectiveBoundProvider) {
+          throw new AppError('Provider cannot be changed while bound to an existing session.', {
+            code: 'INVALID_SCHEDULED_JOB',
+            statusCode: 400,
+          });
+        }
+      } else {
+        update.provider = requestedProvider;
+      }
+    }
+
     const finalProvider = (update.provider ?? existing.provider) as LLMProvider;
     const providerChanged = finalProvider !== existing.provider;
     if (reboundSessionId !== null || update.options !== undefined || providerChanged) {
@@ -645,7 +667,12 @@ export const scheduledJobsService = {
       };
       // Rebinding to an existing session clears stale task-level model/effort so
       // the target session keeps its own model selection instead of being overwritten.
-      if (reboundSessionId !== null && (reboundSessionId !== existing.session_id || providerChanged)) {
+      // Switching engines directly without supplying new options likewise drops the
+      // previous engine's model/effort so they do not leak into the new engine.
+      if (
+        (reboundSessionId !== null && (reboundSessionId !== existing.session_id || providerChanged))
+        || (providerChanged && patch.options === undefined)
+      ) {
         delete mergedOptions.model;
         delete mergedOptions.effort;
       }

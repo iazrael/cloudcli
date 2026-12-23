@@ -118,6 +118,7 @@ router.patch(
       readString(req.params.id, 'id'),
       {
         name: body.name,
+        provider: body.provider,
         prompt: body.prompt,
         options: body.options,
         cronExpression: body.cronExpression,

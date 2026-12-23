@@ -9,6 +9,18 @@ import type { ProjectSession, ScheduledJob, ScheduledJobFormInput } from '@/shar
 import { toLocalDateTimeInputValue } from '@/shared/utils';
 import { ScheduledJobForm } from '@/modules/scheduled-jobs/ScheduledJobForm';
 
+// cmdk relies on ResizeObserver and scrollIntoView when rendering searchable pickers under jsdom.
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  globalThis.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
+if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
+  Element.prototype.scrollIntoView = () => {};
+}
+
 function okResponse(data: unknown): Response {
   return { ok: true, json: async () => ({ success: true, data }) } as unknown as Response;
 }
@@ -370,4 +382,102 @@ test('P2-2: target session picker paginates across three pages using sessionMeta
   assert.equal(saved.sessionMode, 'reuse');
   assert.equal(saved.sessionId, 'sess-41');
   assert.equal(saved.provider, 'codex');
+});
+
+test('editing a new-mode job lets the user switch providers across engines and falls back unsupported permissionMode', async () => {
+  const editingJob: ScheduledJob = {
+    id: 'job-edit-provider',
+    name: 'Claude Patrol',
+    provider: 'claude',
+    projectPath: '/workspace/a',
+    sessionId: null,
+    sessionMode: 'new',
+    rotateAfterDays: null,
+    prompt: 'check workspace',
+    options: { model: 'reasoner', effort: 'high', permissionMode: 'auto' },
+    cronExpression: '0 9 * * *',
+    timezone: 'Asia/Shanghai',
+    runAt: null,
+    enabled: true,
+    nextRunAt: '2027-03-05T01:00:00.000Z',
+    lastRunAt: null,
+    lastStatus: null,
+    createdAt: '2026-12-20T00:00:00.000Z',
+  };
+  const onSave = vi.fn();
+  const { container, findAllByRole } = renderForm(editingJob, onSave);
+
+  await waitFor(() => assert.match(container.textContent ?? '', /Reasoner/));
+
+  // Open the unified model picker and confirm other engines (e.g. OpenAI / Codex) are selectable.
+  const modelButton = Array.from(container.querySelectorAll('button'))
+    .find((btn) => (btn.textContent ?? '').includes('Claude') && (btn.textContent ?? '').includes('Reasoner'));
+  assert.ok(modelButton, 'expected model picker trigger button');
+  assert.equal(modelButton.disabled, false);
+  fireEvent.click(modelButton);
+
+  const plainOptions = await findAllByRole('option', { name: /Plain/i });
+  // Choose the Codex "Plain" model (no effort options -> clears stale effort).
+  const codexPlain = plainOptions.find((node) => node.closest('[cmdk-group]')?.textContent?.includes('OpenAI'));
+  assert.ok(codexPlain, 'expected Codex Plain option inside the picker');
+  fireEvent.click(codexPlain);
+
+  // Codex does not support `auto`, so permissionMode falls back to `default`.
+  const permissionSelect = container.querySelector('select') as HTMLSelectElement;
+  await waitFor(() => assert.equal(permissionSelect.value, 'default'));
+
+  const buttons = Array.from(container.querySelectorAll('button'));
+  fireEvent.click(buttons[buttons.length - 1] as HTMLButtonElement);
+
+  assert.equal(onSave.mock.calls.length, 1);
+  const saved = onSave.mock.calls[0][0] as ScheduledJobFormInput;
+  assert.equal(saved.provider, 'codex');
+  assert.equal(saved.options.model, 'plain');
+  assert.equal('effort' in saved.options, false);
+  assert.equal(saved.options.permissionMode, 'default');
+});
+
+test('editing a bound reuse job keeps the model/provider button disabled while an unbound reuse job allows switching', async () => {
+  const boundJob: ScheduledJob = {
+    id: 'job-bound-locked',
+    name: 'Bound Patrol',
+    provider: 'claude',
+    projectPath: '/workspace/a',
+    sessionId: 'sess-bound',
+    sessionMode: 'reuse',
+    rotateAfterDays: null,
+    prompt: 'check',
+    options: {},
+    cronExpression: '0 9 * * *',
+    timezone: 'Asia/Shanghai',
+    runAt: null,
+    enabled: true,
+    nextRunAt: '2027-03-05T01:00:00.000Z',
+    lastRunAt: null,
+    lastStatus: null,
+    createdAt: '2026-12-20T00:00:00.000Z',
+  };
+  const unboundJob: ScheduledJob = {
+    ...boundJob,
+    id: 'job-unbound-unlocked',
+    sessionId: null,
+  };
+
+  const boundRender = renderForm(boundJob, vi.fn(), [
+    { id: 'sess-bound', summary: 'Bound Thread', provider: 'claude' },
+  ]);
+  const boundTrigger = Array.from(boundRender.container.querySelectorAll('button'))
+    .find((btn) => (btn.textContent ?? '').includes('Claude'));
+  assert.ok(boundTrigger);
+  assert.equal(boundTrigger.disabled, true);
+  boundRender.unmount();
+
+  const unboundRender = renderForm(unboundJob, vi.fn());
+  const unboundTrigger = Array.from(unboundRender.container.querySelectorAll('button'))
+    .find((btn) => (btn.textContent ?? '').includes('Claude'));
+  assert.ok(unboundTrigger);
+  assert.equal(unboundTrigger.disabled, false);
+  fireEvent.click(unboundTrigger);
+  const plainOptions = await unboundRender.findAllByRole('option', { name: /Plain/i });
+  assert.ok(plainOptions.some((node) => node.closest('[cmdk-group]')?.textContent?.includes('OpenAI')));
 });

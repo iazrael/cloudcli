@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+
+import { fireEvent, render, waitFor } from '@testing-library/react';
+import React from 'react';
+import { afterEach, test, vi } from 'vitest';
+
+import { api } from '@/shared/api';
+import type { ProjectSession, ScheduledJob } from '@/shared/types';
+import ScheduledJobsPanel from '@/modules/scheduled-jobs/ScheduledJobsPanel';
+
+// cmdk relies on ResizeObserver and scrollIntoView when rendering searchable pickers under jsdom.
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  globalThis.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
+if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
+  Element.prototype.scrollIntoView = () => {};
+}
+
+vi.mock('@/shared/context/WebSocketContext', () => ({
+  useWebSocket: () => ({ subscribe: () => () => {} }),
+}));
+
+function okResponse(data: unknown): Response {
+  return { ok: true, json: async () => ({ success: true, data }) } as unknown as Response;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+const NEW_JOB: ScheduledJob = {
+  id: 'job-new-panel',
+  name: 'Panel New Job',
+  provider: 'claude',
+  projectPath: '/workspace/a',
+  sessionId: null,
+  sessionMode: 'new',
+  rotateAfterDays: null,
+  prompt: 'check panel',
+  options: { model: 'reasoner', effort: 'high', permissionMode: 'auto' },
+  cronExpression: '0 9 * * *',
+  timezone: 'Asia/Shanghai',
+  runAt: null,
+  enabled: true,
+  nextRunAt: '2027-03-05T01:00:00.000Z',
+  lastRunAt: null,
+  lastStatus: null,
+  createdAt: '2026-12-20T00:00:00.000Z',
+};
+
+const BOUND_JOB: ScheduledJob = {
+  ...NEW_JOB,
+  id: 'job-bound-panel',
+  name: 'Panel Bound Job',
+  sessionMode: 'reuse',
+  sessionId: 'sess-claude',
+  options: { permissionMode: 'default' },
+};
+
+function stubCatalogAndCapabilities() {
+  vi.spyOn(api.providers, 'models').mockImplementation(async () => okResponse({
+    models: {
+      OPTIONS: [
+        { value: 'reasoner', label: 'Reasoner', effort: { values: [{ value: 'low' }, { value: 'high' }] } },
+        { value: 'plain', label: 'Plain' },
+      ],
+    },
+  }));
+  vi.spyOn(api.providers, 'capabilities').mockImplementation(async () => okResponse({
+    providers: [
+      { provider: 'claude', permissionModes: ['default', 'auto', 'bypassPermissions'] },
+      { provider: 'codex', permissionModes: ['default', 'bypassPermissions'] },
+    ],
+  }));
+}
+
+test('editing a new job sends the switched provider to PATCH /api/scheduled-jobs/:id', async () => {
+  stubCatalogAndCapabilities();
+  vi.spyOn(api.scheduledJobs, 'list').mockImplementation(async () => okResponse([NEW_JOB]));
+  const updateSpy = vi.spyOn(api.scheduledJobs, 'update').mockImplementation(async () => okResponse({
+    ...NEW_JOB,
+    provider: 'codex',
+    options: { model: 'plain', permissionMode: 'default' },
+  }));
+
+  const { container, getByRole, findAllByRole } = render(
+    <ScheduledJobsPanel projectPath="/workspace/a" />,
+  );
+
+  await waitFor(() => assert.match(container.textContent ?? '', /Panel New Job/));
+  fireEvent.click(getByRole('button', { name: /job\.edit|edit|编辑/i }));
+
+  await waitFor(() => assert.match(container.textContent ?? '', /Reasoner/));
+  const modelButton = Array.from(container.querySelectorAll('button'))
+    .find((btn) => (btn.textContent ?? '').includes('Claude') && (btn.textContent ?? '').includes('Reasoner'));
+  assert.ok(modelButton);
+  fireEvent.click(modelButton);
+
+  const plainOptions = await findAllByRole('option', { name: /Plain/i });
+  const codexPlain = plainOptions
+    .find((node) => node.closest('[cmdk-group]')?.textContent?.includes('OpenAI'));
+  assert.ok(codexPlain);
+  fireEvent.click(codexPlain);
+
+  const saveButton = getByRole('button', { name: /form\.save|save|保存/i });
+  fireEvent.click(saveButton);
+
+  await waitFor(() => assert.equal(updateSpy.mock.calls.length, 1));
+  const [jobId, patch] = updateSpy.mock.calls[0];
+  assert.equal(jobId, NEW_JOB.id);
+  assert.equal(patch.provider, 'codex');
+  assert.deepEqual(patch.options, { model: 'plain', permissionMode: 'default' });
+});
+
+test('editing a bound reuse job to rebind another engine session omits provider from PATCH payload', async () => {
+  stubCatalogAndCapabilities();
+  const sessions: ProjectSession[] = [
+    { id: 'sess-claude', summary: 'Claude Thread', provider: 'claude' },
+    { id: 'sess-codex', summary: 'Codex Thread', provider: 'codex' },
+  ];
+  vi.spyOn(api.scheduledJobs, 'list').mockImplementation(async () => okResponse([BOUND_JOB]));
+  const updateSpy = vi.spyOn(api.scheduledJobs, 'update').mockImplementation(async () => okResponse({
+    ...BOUND_JOB,
+    provider: 'codex',
+    sessionId: 'sess-codex',
+  }));
+
+  const { container, getByRole } = render(
+    <ScheduledJobsPanel projectPath="/workspace/a" sessions={sessions} />,
+  );
+
+  await waitFor(() => assert.match(container.textContent ?? '', /Panel Bound Job/));
+  fireEvent.click(getByRole('button', { name: /job\.edit|edit|编辑/i }));
+
+  const sessionSelect = Array.from(container.querySelectorAll('select'))
+    .find((candidate) => candidate.querySelector('option[value="sess-codex"]')) as HTMLSelectElement;
+  assert.ok(sessionSelect);
+  fireEvent.change(sessionSelect, { target: { value: 'sess-codex' } });
+
+  const saveButton = getByRole('button', { name: /form\.save|save|保存/i });
+  fireEvent.click(saveButton);
+
+  await waitFor(() => assert.equal(updateSpy.mock.calls.length, 1));
+  const [jobId, patch] = updateSpy.mock.calls[0];
+  assert.equal(jobId, BOUND_JOB.id);
+  assert.equal('provider' in patch, false);
+  assert.equal(patch.sessionId, 'sess-codex');
+});
