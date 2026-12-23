@@ -76,6 +76,8 @@ type UnifiedModelPickerProps = {
   headerAction?: ReactNode;
   /** Optional accessible dialog title override. */
   dialogTitle?: string;
+  /** Raise the portal above a containing modal when needed. */
+  wrapperClassName?: string;
 };
 
 /**
@@ -96,6 +98,7 @@ export function UnifiedModelPicker({
   onSelect,
   headerAction,
   dialogTitle = 'Model Selector',
+  wrapperClassName,
 }: UnifiedModelPickerProps) {
   const { t } = useTranslation('chat');
 
@@ -167,7 +170,7 @@ export function UnifiedModelPicker({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-md overflow-hidden p-0">
+      <DialogContent wrapperClassName={wrapperClassName} className="max-w-md overflow-hidden p-0">
         <DialogTitle>{dialogTitle}</DialogTitle>
         <div className="flex items-center justify-between gap-3 border-b border-border/60 bg-muted/20 px-4 py-3">
           <div>

@@ -378,6 +378,7 @@ export function BotConsolidationSettingsSection() {
       </SettingsCard>
 
       <UnifiedModelPicker
+        wrapperClassName="z-[10000]"
         open={modelPickerOpen}
         onOpenChange={setModelPickerOpen}
         provider={provider}

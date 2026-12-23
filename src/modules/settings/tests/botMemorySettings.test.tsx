@@ -321,6 +321,8 @@ describe('BotMemorySettingsTab', () => {
     fireEvent.click(pickerTrigger);
 
     const codexOption = await screen.findByText('GPT-5.4 Mini');
+    // A portal below Settings (z-9999) still accepts synthetic clicks in jsdom.
+    expect(screen.getByRole('dialog').parentElement?.classList.contains('z-[10000]')).toBe(true);
     fireEvent.click(codexOption);
 
     // Effort pills dynamically reflect Codex GPT-5.4 Mini (`low`, `medium`, `high`).
