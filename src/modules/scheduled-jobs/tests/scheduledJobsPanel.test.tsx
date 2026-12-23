@@ -78,6 +78,20 @@ function stubCatalogAndCapabilities() {
   }));
 }
 
+test('each job row shows the provider logo in front of its name', async () => {
+  vi.spyOn(api.scheduledJobs, 'list').mockImplementation(async () => okResponse([NEW_JOB]));
+
+  const { container } = render(
+    <ScheduledJobsPanel projectPath="/workspace/a" />,
+  );
+
+  await waitFor(() => assert.match(container.textContent ?? '', /Panel New Job/));
+  const row = Array.from(container.querySelectorAll('li'))
+    .find((node) => (node.textContent ?? '').includes('Panel New Job'));
+  assert.ok(row);
+  assert.ok(row.querySelector('svg[aria-label="Claude"]'));
+});
+
 test('editing a new job sends the switched provider to PATCH /api/scheduled-jobs/:id', async () => {
   stubCatalogAndCapabilities();
   vi.spyOn(api.scheduledJobs, 'list').mockImplementation(async () => okResponse([NEW_JOB]));

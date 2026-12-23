@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Folder, History, Loader2, Pencil, Play, Power, Trash2 } from 'lucide-react';
 
 import type { ScheduledJob } from '@/shared/types';
+import { LLMProviderLogo } from '@/shared/ui';
 import { cn } from '@/shared/utils';
 import { describeSchedule } from '@/modules/scheduled-jobs/utils/schedulePresets';
 
@@ -74,6 +75,7 @@ export function ScheduledJobList({
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
+                  <LLMProviderLogo provider={job.provider} className="h-3.5 w-3.5 flex-shrink-0" />
                   <span className="text-sm font-semibold text-foreground">{job.name}</span>
                   {getProjectLabel && (
                     <span
