@@ -1,5 +1,7 @@
 # dev server 自动冒烟
 
+> 已存档：已落地为 `scripts/dev/dev-smoke.mjs`（`npm run smoke:dev`），用法见脚本头注释。现行文档见 scripts/dev/dev-smoke.mjs。
+>
 > 状态：已落地 · 基准：2b64cea4 / 2026-12-23
 
 ## 目标
