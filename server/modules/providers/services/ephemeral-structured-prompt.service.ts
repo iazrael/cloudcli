@@ -675,7 +675,10 @@ async function runRuntimeOneShotPrompt(
           forceNewSession: true,
           cwd: request.projectPath,
           projectPath: request.projectPath,
-          permissionMode: 'plan',
+          // Antigravity's `plan` mode injects `/plan` planning instructions into the prompt;
+          // use `default` + `unattended: true` so any tool permission request is immediately
+          // cancelled without polluting the structured-extraction prompt.
+          permissionMode: provider === 'antigravity' ? 'default' : 'plan',
           residentBetweenTurns: false,
           suppressNotifications: true,
           unattended: true,

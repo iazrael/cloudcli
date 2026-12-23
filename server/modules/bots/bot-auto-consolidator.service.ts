@@ -803,7 +803,7 @@ export function createBotAutoConsolidator(
           ...fact,
           content: fact.content.trim(),
         }))
-        .filter((fact) => fact.content.length > 0);
+        .filter((fact) => fact.content.length > 0 && (fact.importance ?? 4) >= 4);
 
       let durableFactsWritten = 0;
       const factCount = Math.max(durableFacts.length, committed?.facts.length ?? 0);

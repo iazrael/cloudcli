@@ -17,6 +17,7 @@ import type { BotConsolidationPlan, NormalizedMessage } from '@/shared/types.js'
 
 import {
   buildAgentConsolidationPrompts,
+  parseAgentConsolidationOutput,
   resolveConsolidationEffort,
 } from '../bot-agent-extractor.service.js';
 import {
@@ -2177,6 +2178,97 @@ test('idle extraction errors defer without advancing cursor for transient retrie
       assert.doesNotMatch(episodeRaw, /以后发布前务必先执行 typecheck 检查 →/);
     } finally {
       ceilingConsolidator.shutdown();
+      memoryManager.close();
+    }
+  });
+});
+
+test('parseAgentConsolidationOutput drops low-importance (< 4) durableFacts while keeping high-value ones', () => {
+  const plan = parseAgentConsolidationOutput(
+    JSON.stringify({
+      skip: false,
+      episodeSummary: '盘点了外部旧目录，最终决定放弃导入。',
+      episodeBullets: ['外部旧库有 13 个任务', '用户确认不导入'],
+      statePatch: null,
+      durableFacts: [
+        {
+          content: '外部旧库表结构包含 13 个旧任务。',
+          category: 'observation',
+          importance: 3,
+          supersedesRecordId: null,
+        },
+        {
+          content: '所有常驻服务统一交由 PM2 托管，不手工后台启动。',
+          category: 'decision',
+          importance: 4,
+          supersedesRecordId: null,
+        },
+      ],
+      invalidatedRecordIds: [],
+    }),
+    'idle',
+  );
+
+  assert.ok(plan);
+  assert.equal(plan.episodeSummary, '盘点了外部旧目录，最终决定放弃导入。');
+  assert.equal(plan.durableFacts?.length, 1);
+  assert.equal(plan.durableFacts?.[0]?.content, '所有常驻服务统一交由 PM2 托管，不手工后台启动。');
+  assert.equal(plan.durableFacts?.[0]?.importance, 4);
+});
+
+test('BotAutoConsolidator excludes importance < 4 durableFacts from MEMORY.md while preserving episode records', async () => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const bot = botsService.createBot({
+      projectPath,
+      name: '记忆门槛测试 Bot',
+      defaultProvider: 'antigravity',
+      defaultModel: 'gemini-helium',
+    });
+    const runRegistry = createBotRunRegistry();
+    const memoryManager = createBotMemoryManager();
+    const fixedNow = new Date(2026, 11, 23, 19, 45, 0);
+
+    const consolidator = createBotAutoConsolidator({
+      runRegistry,
+      memoryManager,
+      fetchSessionMessages: async () => [
+        makeMessage('m1', 'user', '看一下旧目录，算了不导入了，以后服务统一用 PM2 管。'),
+        makeMessage('m2', 'assistant', '好的，已记下。'),
+      ],
+      extractor: async (): Promise<BotConsolidationPlan> => ({
+        episodeSummary: '确认放弃旧目录导入，并约定服务统一由 PM2 托管。',
+        durableFacts: [
+          {
+            content: '旧目录里有 13 个历史脚本。',
+            category: 'observation',
+            importance: 3,
+          },
+          {
+            content: '常驻服务统一由 PM2 托管。',
+            category: 'decision',
+            importance: 4,
+          },
+        ],
+      }),
+      now: () => fixedNow,
+    });
+
+    try {
+      const result = await consolidator.triggerImmediate(bot.botId, 'sess-importance-gate', 'clear');
+      assert.equal(result.status, 'consolidated');
+      if (result.status === 'consolidated') {
+        assert.equal(result.episodeWritten, true);
+        assert.equal(result.durableFactsWritten, 1);
+      }
+
+      const memoryText = readFileSync(getBotMemoryFilePath(projectPath), 'utf8');
+      assert.doesNotMatch(memoryText, /旧目录里有 13 个历史脚本/);
+      assert.match(memoryText, /常驻服务统一由 PM2 托管/);
+
+      const episodeText = readFileSync(getBotEpisodeFilePath(projectPath, formatEpisodeDateKey(fixedNow)), 'utf8');
+      assert.match(episodeText, /确认放弃旧目录导入/);
+    } finally {
+      consolidator.shutdown();
       memoryManager.close();
     }
   });

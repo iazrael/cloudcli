@@ -1825,8 +1825,12 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
 
       // The permission bridge: agy parks the tool on this JSON-RPC request
       // and waits for the gateway's decision or the card's own expiry.
+      // Unattended runs (e.g. background memory consolidation) never park a
+      // card and immediately cancel any tool approval request.
       handle.client.handleServerRequest('session/request_permission', (request) => {
-        if (cancellation.signal.aborted) return { outcome: { outcome: 'cancel' } };
+        if (cancellation.signal.aborted || options.unattended === true) {
+          return { outcome: { outcome: 'cancel' } };
+        }
         const params = readObjectRecord(request.params);
         const toolCall = readObjectRecord(params?.toolCall) ?? {};
         const toolCallId = readOptionalString(toolCall.toolCallId) ?? `req_${request.id}`;
