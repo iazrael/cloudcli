@@ -475,6 +475,16 @@ export const api = {
       ),
     rebuildMemory: (botId: string) =>
       post(`/api/bots/${encodeURIComponent(botId)}/memory/rebuild`),
+    getEmbeddingSettings: (options: ApiRequestOptions = {}) =>
+      get('/api/bots/settings/embedding', options),
+    updateEmbeddingSettings: (body: Record<string, unknown>) =>
+      put('/api/bots/settings/embedding', body),
+    resetEmbeddingSettings: () =>
+      del('/api/bots/settings/embedding'),
+    testEmbeddingSettings: (body: Record<string, unknown>) =>
+      post('/api/bots/settings/embedding/test', body),
+    fetchEmbeddingModels: (body: Record<string, unknown>) =>
+      post('/api/bots/settings/embedding/models', body),
   },
 
   // Workspace file tree

@@ -38,7 +38,7 @@ import {
 } from './bot-workspace.store.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const WORKSPACE_INDEX_SCHEMA_VERSION = '2';
+const WORKSPACE_INDEX_SCHEMA_VERSION = '3';
 const MAX_CHUNK_CHARS = 1200;
 const RRF_K = 60;
 const DEFAULT_MIN_VECTOR_ONLY_COSINE = 0.3;
@@ -119,7 +119,10 @@ CREATE TABLE IF NOT EXISTS memory_records (
   supersedes_record_id TEXT,
   invalidated INTEGER NOT NULL DEFAULT 0,
   invalidated_at_ms INTEGER,
-  recorded_at_ms INTEGER NOT NULL
+  recorded_at_ms INTEGER NOT NULL,
+  embedding_json TEXT,
+  embedding_dim INTEGER,
+  embedding_model TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_memory_records_active_recent
@@ -205,6 +208,7 @@ type WorkspaceMarkdownRecallInput = {
   categories?: BotMemoryCategory[];
   limit?: number;
   nowMs?: number;
+  precomputedQueryVector?: number[] | null;
 };
 
 type WorkspaceLedgerListOptions = {
@@ -230,6 +234,7 @@ export type BotWorkspaceMarkdownIndex = {
     records: BotMemoryLedgerRecord[],
     nextByteOffset: number,
   ): Promise<{ appliedCount: number; skippedDuplicateCount: number }>;
+  embedQuery?(query: string): Promise<number[] | null>;
   recallLedger(input: WorkspaceMarkdownRecallInput): Promise<BotMemoryRecallHit[]>;
   listLedgerRecords(
     projectPath: string,
@@ -264,6 +269,9 @@ type StoredLedgerRecordRow = {
   invalidated: number;
   invalidated_at_ms: number | null;
   recorded_at_ms: number;
+  embedding_json: string | null;
+  embedding_dim: number | null;
+  embedding_model: string | null;
 };
 
 type FtsLedgerMatchRow = StoredLedgerRecordRow & {
@@ -422,6 +430,23 @@ function buildLedgerSearchTokens(record: BotMemoryLedgerRecord): string {
     record.evidenceNote ?? '',
   ].join(' ');
   return extractSearchTokens(combined).join(' ');
+}
+
+function buildLedgerEmbeddingText(input: {
+  content: string;
+  whenCondition?: string | null;
+  tags: readonly string[];
+}): string {
+  const parts: string[] = [];
+  const when = input.whenCondition?.trim();
+  if (when) {
+    parts.push(`When: ${when}`);
+  }
+  if (input.tags.length > 0) {
+    parts.push(`Tags: ${input.tags.join(', ')}`);
+  }
+  parts.push(input.content.trim());
+  return parts.join('\n');
 }
 
 function computeLedgerTokenCoverage(
@@ -779,6 +804,8 @@ function openWorkspaceIndexDatabase(dbPath: string, options: { wal?: boolean } =
 function applyLedgerRecordInsideTx(
   db: Database.Database,
   record: BotMemoryLedgerRecord,
+  embedding: number[] | null = null,
+  embeddingModel: string | null = null,
 ): boolean {
   const opInsert = db
     .prepare(
@@ -799,7 +826,11 @@ function applyLedgerRecordInsideTx(
     ).run(targetId, atMs);
     db.prepare(
       `UPDATE memory_records
-       SET invalidated = 1, invalidated_at_ms = COALESCE(invalidated_at_ms, ?)
+       SET invalidated = 1,
+           invalidated_at_ms = COALESCE(invalidated_at_ms, ?),
+           embedding_json = NULL,
+           embedding_dim = NULL,
+           embedding_model = NULL
        WHERE record_id = ?`,
     ).run(atMs, targetId);
     db.prepare('DELETE FROM memory_fts WHERE record_id = ?').run(targetId);
@@ -822,14 +853,17 @@ function applyLedgerRecordInsideTx(
 
   const isInvalidated = tombstone !== undefined;
   const tagsJson = JSON.stringify(record.tags);
+  const storedEmbedding = !isInvalidated && embedding ? embedding : null;
+  const storedEmbeddingModel = storedEmbedding ? embeddingModel : null;
 
   db.prepare(
     `INSERT INTO memory_records (
        record_id, bot_id, tier, category, content, importance, tags_json,
        source_session_id, when_condition, evidence_note, supersedes_record_id,
-       invalidated, invalidated_at_ms, recorded_at_ms
+       invalidated, invalidated_at_ms, recorded_at_ms,
+       embedding_json, embedding_dim, embedding_model
      )
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(record_id) DO UPDATE SET
        tier = excluded.tier,
        category = excluded.category,
@@ -842,7 +876,10 @@ function applyLedgerRecordInsideTx(
        supersedes_record_id = excluded.supersedes_record_id,
        invalidated = CASE WHEN memory_records.invalidated = 1 OR excluded.invalidated = 1 THEN 1 ELSE 0 END,
        invalidated_at_ms = COALESCE(memory_records.invalidated_at_ms, excluded.invalidated_at_ms),
-       recorded_at_ms = excluded.recorded_at_ms`,
+       recorded_at_ms = excluded.recorded_at_ms,
+       embedding_json = CASE WHEN memory_records.invalidated = 1 OR excluded.invalidated = 1 THEN NULL ELSE excluded.embedding_json END,
+       embedding_dim = CASE WHEN memory_records.invalidated = 1 OR excluded.invalidated = 1 THEN NULL ELSE excluded.embedding_dim END,
+       embedding_model = CASE WHEN memory_records.invalidated = 1 OR excluded.invalidated = 1 THEN NULL ELSE excluded.embedding_model END`,
   ).run(
     record.recordId,
     record.botId,
@@ -858,6 +895,9 @@ function applyLedgerRecordInsideTx(
     isInvalidated ? 1 : 0,
     tombstone?.invalidated_at_ms ?? null,
     record.recordedAtMs,
+    storedEmbedding ? JSON.stringify(storedEmbedding) : null,
+    storedEmbedding ? storedEmbedding.length : null,
+    storedEmbeddingModel,
   );
 
   db.prepare('DELETE FROM memory_fts WHERE record_id = ?').run(record.recordId);
@@ -955,26 +995,25 @@ function insertFileChunksInsideTx(
   ).run(fileMeta.relPath, fileMeta.mtimeMs, fileMeta.sha256, chunks.length, nowMs);
 }
 
-async function computeChunkEmbeddingsSafely(
+async function computeTextsEmbeddingsSafely(
   embeddingProvider: BotEmbeddingProvider | null | undefined,
-  chunks: MarkdownChunk[],
+  texts: readonly string[],
 ): Promise<{ vectors: Array<number[] | null>; embeddedCount: number }> {
-  if (!embeddingProvider || chunks.length === 0) {
-    return { vectors: chunks.map(() => null), embeddedCount: 0 };
+  if (!embeddingProvider || texts.length === 0) {
+    return { vectors: texts.map(() => null), embeddedCount: 0 };
   }
-  const vectors: Array<number[] | null> = new Array<number[] | null>(chunks.length).fill(null);
+  const vectors: Array<number[] | null> = new Array<number[] | null>(texts.length).fill(null);
   let embeddedCount = 0;
-  const totalBatches = Math.ceil(chunks.length / DEFAULT_EMBEDDING_BATCH_SIZE);
+  const totalBatches = Math.ceil(texts.length / DEFAULT_EMBEDDING_BATCH_SIZE);
 
   // Split into bounded sequential batches (matching oMLX's default embedding_batch_size)
   // so large rebuilds do not hit the per-request timeout; isolate failures per batch so
-  // completed vectors are kept and only missing chunks are retried on the next sync.
-  for (let start = 0; start < chunks.length; start += DEFAULT_EMBEDDING_BATCH_SIZE) {
-    const batch = chunks.slice(start, start + DEFAULT_EMBEDDING_BATCH_SIZE);
+  // completed vectors are kept and only missing items are retried on the next sync.
+  for (let start = 0; start < texts.length; start += DEFAULT_EMBEDDING_BATCH_SIZE) {
+    const batch = texts.slice(start, start + DEFAULT_EMBEDDING_BATCH_SIZE);
     const batchIndex = Math.floor(start / DEFAULT_EMBEDDING_BATCH_SIZE) + 1;
     try {
-      const inputs = batch.map((chunk) => `${chunk.headingPath}\n${chunk.content}`);
-      const result = await embeddingProvider.embed(inputs);
+      const result = await embeddingProvider.embed(batch);
       if (!Array.isArray(result) || result.length !== batch.length) {
         console.warn('[BotWorkspaceIndex] Embedding batch shape mismatch; leaving batch for retry:', {
           model: embeddingProvider.modelId,
@@ -1006,6 +1045,17 @@ async function computeChunkEmbeddingsSafely(
   return { vectors, embeddedCount };
 }
 
+async function computeChunkEmbeddingsSafely(
+  embeddingProvider: BotEmbeddingProvider | null | undefined,
+  chunks: MarkdownChunk[],
+): Promise<{ vectors: Array<number[] | null>; embeddedCount: number }> {
+  if (!embeddingProvider || chunks.length === 0) {
+    return { vectors: chunks.map(() => null), embeddedCount: 0 };
+  }
+  const inputs = chunks.map((chunk) => `${chunk.headingPath}\n${chunk.content}`);
+  return computeTextsEmbeddingsSafely(embeddingProvider, inputs);
+}
+
 function resolveEnvMinVectorCosine(): number {
   const raw = process.env.CLOUDCLI_BOT_EMBEDDING_MIN_COSINE?.trim();
   if (!raw) {
@@ -1021,22 +1071,123 @@ function resolveEnvMinVectorCosine(): number {
 /**
  * Creates a workspace Markdown hybrid retrieval index backed by `<workspace>/.bot/index.db`.
  * Supports incremental mtime/SHA-256 sync, atomic full rebuild, CJK+Latin FTS5 BM25 recall,
- * and optional dense-vector RRF reranking.
+ * and optional dense-vector RRF reranking across both Markdown chunks and ledger records.
  */
 export function createWorkspaceMarkdownIndex(options: {
-  embeddingProvider?: BotEmbeddingProvider | null;
-  minVectorCosine?: number;
+  embeddingProvider?: BotEmbeddingProvider | (() => BotEmbeddingProvider | null) | null;
+  minVectorCosine?: number | (() => number);
 } = {}): BotWorkspaceMarkdownIndex {
-  const embeddingProvider = options.embeddingProvider ?? null;
-  const minVectorCosine = (
-    typeof options.minVectorCosine === 'number'
-    && Number.isFinite(options.minVectorCosine)
-    && options.minVectorCosine >= 0
-    && options.minVectorCosine <= 1
-  )
-    ? options.minVectorCosine
-    : resolveEnvMinVectorCosine();
+  const resolveEmbeddingProvider = (): BotEmbeddingProvider | null => (
+    typeof options.embeddingProvider === 'function'
+      ? options.embeddingProvider()
+      : (options.embeddingProvider ?? null)
+  );
+  const resolveMinVectorCosine = (): number => {
+    const candidate = typeof options.minVectorCosine === 'function'
+      ? options.minVectorCosine()
+      : options.minVectorCosine;
+    if (
+      typeof candidate === 'number'
+      && Number.isFinite(candidate)
+      && candidate >= 0
+      && candidate <= 1
+    ) {
+      return candidate;
+    }
+    return resolveEnvMinVectorCosine();
+  };
   const openDbs = new Map<string, Database.Database>();
+
+  const embedQuery = async (query: string): Promise<number[] | null> => {
+    const embeddingProvider = resolveEmbeddingProvider();
+    const trimmed = query.trim();
+    if (!embeddingProvider || !trimmed) {
+      return null;
+    }
+    try {
+      const queryVectors = await embeddingProvider.embed([trimmed]);
+      const queryVec = queryVectors?.[0];
+      if (
+        Array.isArray(queryVec)
+        && queryVec.length > 0
+        && queryVec.every((n) => typeof n === 'number' && Number.isFinite(n))
+      ) {
+        return queryVec;
+      }
+      return null;
+    } catch (error) {
+      console.warn('[BotWorkspaceIndex] Query embedding failed; degrading to FTS5 only:', {
+        model: embeddingProvider.modelId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  };
+
+  const ensureLedgerEmbeddingsSynced = async (
+    db: Database.Database,
+    embeddingProvider: BotEmbeddingProvider | null,
+  ): Promise<{ embeddedCount: number; pendingCount: number }> => {
+    if (!embeddingProvider) {
+      return { embeddedCount: 0, pendingCount: 0 };
+    }
+    const storedModel = readMetaValue(db, 'ledger_embedding_model') ?? '';
+    if (storedModel === embeddingProvider.modelId) {
+      return { embeddedCount: 0, pendingCount: 0 };
+    }
+
+    const pendingRows = db
+      .prepare(
+        `SELECT record_id, content, tags_json, when_condition
+         FROM memory_records
+         WHERE invalidated = 0
+           AND (embedding_json IS NULL OR embedding_model IS NULL OR embedding_model != ?)
+         ORDER BY recorded_at_ms DESC, rowid DESC`,
+      )
+      .all(embeddingProvider.modelId) as Array<{
+      record_id: string;
+      content: string;
+      tags_json: string;
+      when_condition: string | null;
+    }>;
+
+    if (pendingRows.length === 0) {
+      setMetaValue(db, 'ledger_embedding_model', embeddingProvider.modelId);
+      return { embeddedCount: 0, pendingCount: 0 };
+    }
+
+    const texts = pendingRows.map((row) => buildLedgerEmbeddingText({
+      content: row.content,
+      whenCondition: row.when_condition,
+      tags: parseTagsJson(row.tags_json),
+    }));
+    const { vectors, embeddedCount } = await computeTextsEmbeddingsSafely(embeddingProvider, texts);
+
+    db.transaction(() => {
+      const updateStmt = db.prepare(
+        `UPDATE memory_records
+         SET embedding_json = ?, embedding_dim = ?, embedding_model = ?
+         WHERE record_id = ? AND invalidated = 0`,
+      );
+      for (let i = 0; i < pendingRows.length; i += 1) {
+        const vec = vectors[i];
+        if (!vec) {
+          continue;
+        }
+        updateStmt.run(
+          JSON.stringify(vec),
+          vec.length,
+          embeddingProvider.modelId,
+          pendingRows[i]!.record_id,
+        );
+      }
+      if (embeddedCount === pendingRows.length) {
+        setMetaValue(db, 'ledger_embedding_model', embeddingProvider.modelId);
+      }
+    })();
+
+    return { embeddedCount, pendingCount: pendingRows.length };
+  };
 
   const normalizeKey = (projectPath: string): string => path.resolve(projectPath);
 
@@ -1091,6 +1242,7 @@ export function createWorkspaceMarkdownIndex(options: {
       }>);
     const existingByRel = new Map(existingRows.map((row) => [row.rel_path, row]));
 
+    const embeddingProvider = resolveEmbeddingProvider();
     const currentEmbedModel = embeddingProvider?.modelId ?? '';
     const storedEmbedModel = readMetaValue(db, 'embedding_model') ?? '';
     const embeddingModelChanged = Boolean(currentEmbedModel) && currentEmbedModel !== storedEmbedModel;
@@ -1222,6 +1374,7 @@ export function createWorkspaceMarkdownIndex(options: {
             .get() as { count: number };
           return activeRow.count;
         })();
+        await ensureLedgerEmbeddingsSynced(tempDb, resolveEmbeddingProvider());
       }
       const result = await populateDatabaseFromWorkspace(tempDb, projectPath, true);
       tempDb.close();
@@ -1379,37 +1532,33 @@ export function createWorkspaceMarkdownIndex(options: {
       .sort((left, right) => right.ftsScore - left.ftsScore || right.row.recorded_at_ms - left.row.recorded_at_ms);
 
     // 2. Optional dense-vector cosine similarity leg (gracefully skipped when unconfigured or offline).
+    const embeddingProvider = resolveEmbeddingProvider();
+    const minVectorCosine = resolveMinVectorCosine();
     let vectorRanked: Array<{ row: StoredChunkRow; cosine: number }> = [];
     if (embeddingProvider) {
-      try {
-        const queryVectors = await embeddingProvider.embed([trimmedQuery]);
-        const queryVec = queryVectors?.[0];
-        if (Array.isArray(queryVec) && queryVec.length > 0) {
-          const embeddedRows = db
-            .prepare(
-              `SELECT c.*
-               FROM md_chunks AS c
-               WHERE c.embedding_json IS NOT NULL
-                 AND c.embedding_model = ?
-                 ${whereExtra}`,
-            )
-            .all(embeddingProvider.modelId, ...filterValues) as StoredChunkRow[];
+      const queryVec = input.precomputedQueryVector !== undefined
+        ? input.precomputedQueryVector
+        : await embedQuery(trimmedQuery);
+      if (Array.isArray(queryVec) && queryVec.length > 0) {
+        const embeddedRows = db
+          .prepare(
+            `SELECT c.*
+             FROM md_chunks AS c
+             WHERE c.embedding_json IS NOT NULL
+               AND c.embedding_model = ?
+               ${whereExtra}`,
+          )
+          .all(embeddingProvider.modelId, ...filterValues) as StoredChunkRow[];
 
-          vectorRanked = embeddedRows
-            .map((row) => {
-              const vec = parseEmbeddingJson(row.embedding_json);
-              const cosine = vec ? computeCosineSimilarity(queryVec, vec) : 0;
-              return { row, cosine };
-            })
-            .filter((item) => item.cosine >= minVectorCosine)
-            .sort((left, right) => right.cosine - left.cosine || right.row.recorded_at_ms - left.row.recorded_at_ms)
-            .slice(0, Math.max(limit * 5, 40));
-        }
-      } catch (error) {
-        console.warn('[BotWorkspaceIndex] Query embedding failed; degrading to FTS5 only:', {
-          model: embeddingProvider.modelId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        vectorRanked = embeddedRows
+          .map((row) => {
+            const vec = parseEmbeddingJson(row.embedding_json);
+            const cosine = vec ? computeCosineSimilarity(queryVec, vec) : 0;
+            return { row, cosine };
+          })
+          .filter((item) => item.cosine >= minVectorCosine)
+          .sort((left, right) => right.cosine - left.cosine || right.row.recorded_at_ms - left.row.recorded_at_ms)
+          .slice(0, Math.max(limit * 5, 40));
       }
     }
 
@@ -1565,15 +1714,38 @@ export function createWorkspaceMarkdownIndex(options: {
     nextByteOffset: number,
   ): Promise<{ appliedCount: number; skippedDuplicateCount: number }> => {
     const { db } = getDb(projectPath);
+    const embeddingProvider = resolveEmbeddingProvider();
+    const upsertRecords = records.filter((record) => record.op === 'upsert');
+    const embeddingByOpId = new Map<string, number[] | null>();
+    let missingUpsertEmbedding = false;
+
+    if (embeddingProvider && upsertRecords.length > 0) {
+      const { vectors, embeddedCount } = await computeTextsEmbeddingsSafely(
+        embeddingProvider,
+        upsertRecords.map((record) => buildLedgerEmbeddingText(record)),
+      );
+      for (let i = 0; i < upsertRecords.length; i += 1) {
+        embeddingByOpId.set(upsertRecords[i]!.opId, vectors[i] ?? null);
+      }
+      if (embeddedCount < upsertRecords.length) {
+        missingUpsertEmbedding = true;
+      }
+    }
+
     return db.transaction(() => {
       let appliedCount = 0;
       let skippedDuplicateCount = 0;
       for (const record of records) {
-        if (applyLedgerRecordInsideTx(db, record)) {
+        const embedding = record.op === 'upsert' ? (embeddingByOpId.get(record.opId) ?? null) : null;
+        if (applyLedgerRecordInsideTx(db, record, embedding, embedding ? (embeddingProvider?.modelId ?? null) : null)) {
           appliedCount += 1;
         } else {
           skippedDuplicateCount += 1;
         }
+      }
+      if (missingUpsertEmbedding) {
+        // Clear completion marker so the next recall backfills records whose embedding failed.
+        setMetaValue(db, 'ledger_embedding_model', '');
       }
       setLedgerAppliedOffset(db, nextByteOffset);
       return { appliedCount, skippedDuplicateCount };
@@ -1628,8 +1800,13 @@ export function createWorkspaceMarkdownIndex(options: {
         .slice(0, limit);
     }
 
-    // Column weights match memory_fts: record_id(0), content(2.0), tags(2.5),
-    // when_condition(1.5), evidence_note(1.0), search_tokens(1.5).
+    const embeddingProvider = resolveEmbeddingProvider();
+    const minVectorCosine = resolveMinVectorCosine();
+    if (embeddingProvider) {
+      await ensureLedgerEmbeddingsSynced(db, embeddingProvider);
+    }
+
+    // 1. FTS5 BM25 retrieval leg (column weights match memory_fts).
     const runFtsSearch = (matchQuery: string): FtsLedgerMatchRow[] => db
       .prepare(
         `SELECT r.*, bm25(memory_fts, 0.0, 2.0, 2.5, 1.5, 1.0, 1.5) AS bm25_rank
@@ -1644,31 +1821,124 @@ export function createWorkspaceMarkdownIndex(options: {
 
     const queryTokens = extractSearchTokens(trimmedQuery);
     const strictQuery = buildFtsQuery(queryTokens, 'AND');
-    if (!strictQuery) {
-      return [];
-    }
-
-    let matchedRows = runFtsSearch(strictQuery);
-    if (matchedRows.length === 0) {
-      const relaxedQuery = buildFtsQuery(queryTokens, 'OR');
-      if (relaxedQuery && relaxedQuery !== strictQuery) {
-        matchedRows = runFtsSearch(relaxedQuery);
+    let matchedRows: FtsLedgerMatchRow[] = [];
+    if (strictQuery) {
+      matchedRows = runFtsSearch(strictQuery);
+      if (matchedRows.length === 0) {
+        const relaxedQuery = buildFtsQuery(queryTokens, 'OR');
+        if (relaxedQuery && relaxedQuery !== strictQuery) {
+          matchedRows = runFtsSearch(relaxedQuery);
+        }
       }
     }
 
-    return matchedRows
+    const ftsRanked = matchedRows
       .map((row) => ({
+        row,
+        ftsScore: scoreLedgerFtsRow(row, queryTokens, nowMs),
+      }))
+      .sort((left, right) => right.ftsScore - left.ftsScore || right.row.recorded_at_ms - left.row.recorded_at_ms);
+
+    // 2. Optional dense-vector cosine similarity leg over active ledger rows.
+    let vectorRanked: Array<{ row: StoredLedgerRecordRow; cosine: number }> = [];
+    if (embeddingProvider) {
+      const queryVec = input.precomputedQueryVector !== undefined
+        ? input.precomputedQueryVector
+        : await embedQuery(trimmedQuery);
+      if (Array.isArray(queryVec) && queryVec.length > 0) {
+        const embeddedRows = db
+          .prepare(
+            `SELECT r.*
+             FROM memory_records AS r
+             WHERE ${filters.join(' AND ')}
+               AND r.embedding_json IS NOT NULL
+               AND r.embedding_model = ?`,
+          )
+          .all(...filterValues, embeddingProvider.modelId) as StoredLedgerRecordRow[];
+
+        vectorRanked = embeddedRows
+          .map((row) => {
+            const vec = parseEmbeddingJson(row.embedding_json);
+            const cosine = vec ? computeCosineSimilarity(queryVec, vec) : 0;
+            return { row, cosine };
+          })
+          .filter((item) => item.cosine >= minVectorCosine)
+          .sort((left, right) => right.cosine - left.cosine || right.row.recorded_at_ms - left.row.recorded_at_ms)
+          .slice(0, Math.max(limit * 5, 50));
+      }
+    }
+
+    // Pure FTS5 path when vector leg is unavailable or produced no matches.
+    if (vectorRanked.length === 0) {
+      return ftsRanked.slice(0, limit).map(({ row, ftsScore }) => ({
         recordId: row.record_id,
         tier: row.tier,
         category: row.category,
         content: row.content,
         importance: row.importance,
-        score: scoreLedgerFtsRow(row, queryTokens, nowMs),
+        score: ftsScore,
         ...(row.source_session_id ? { sourceSessionId: row.source_session_id } : {}),
         ...(row.when_condition ? { whenCondition: row.when_condition } : {}),
         ...(row.evidence_note ? { evidenceNote: row.evidence_note } : {}),
         recordedAtMs: row.recorded_at_ms,
-      }))
+      }));
+    }
+
+    // 3. Hybrid Reciprocal Rank Fusion (RRF) preserving ledger importance + recency.
+    const candidates = new Map<string, {
+      row: StoredLedgerRecordRow;
+      ftsRank?: number;
+      vectorRank?: number;
+      cosine?: number;
+    }>();
+
+    ftsRanked.forEach((entry, index) => {
+      candidates.set(entry.row.record_id, {
+        row: entry.row,
+        ftsRank: index + 1,
+      });
+    });
+
+    vectorRanked.forEach((entry, index) => {
+      const existing = candidates.get(entry.row.record_id);
+      if (existing) {
+        existing.vectorRank = index + 1;
+        existing.cosine = entry.cosine;
+      } else {
+        candidates.set(entry.row.record_id, {
+          row: entry.row,
+          vectorRank: index + 1,
+          cosine: entry.cosine,
+        });
+      }
+    });
+
+    const maxPossibleRrf = (1 / (RRF_K + 1)) * 2;
+    return Array.from(candidates.values())
+      .map((entry) => {
+        const rrf = (entry.ftsRank ? 1 / (RRF_K + entry.ftsRank) : 0)
+          + (entry.vectorRank ? 1 / (RRF_K + entry.vectorRank) : 0);
+        const normalizedRrf = rrf / maxPossibleRrf;
+        const cosineBonus = entry.cosine ? Math.max(0, entry.cosine) * 0.25 : 0;
+        const importanceScore = entry.row.importance / 5;
+        const recencyScore = computeRecencyScore(entry.row.recorded_at_ms, nowMs, entry.row.tier);
+        const fused = Math.min(
+          1,
+          normalizedRrf * 0.55 + cosineBonus + importanceScore * 0.12 + recencyScore * 0.08,
+        );
+        return {
+          recordId: entry.row.record_id,
+          tier: entry.row.tier,
+          category: entry.row.category,
+          content: entry.row.content,
+          importance: entry.row.importance,
+          score: Number(fused.toFixed(4)),
+          ...(entry.row.source_session_id ? { sourceSessionId: entry.row.source_session_id } : {}),
+          ...(entry.row.when_condition ? { whenCondition: entry.row.when_condition } : {}),
+          ...(entry.row.evidence_note ? { evidenceNote: entry.row.evidence_note } : {}),
+          recordedAtMs: entry.row.recorded_at_ms,
+        };
+      })
       .sort((left, right) => right.score - left.score || right.recordedAtMs - left.recordedAtMs)
       .slice(0, limit);
   };
@@ -1787,6 +2057,7 @@ export function createWorkspaceMarkdownIndex(options: {
     getAppliedOffset,
     getAppliedOp,
     applyCommittedBatch,
+    embedQuery,
     recallLedger,
     listLedgerRecords,
     syncWorkspace,

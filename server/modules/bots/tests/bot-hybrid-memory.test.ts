@@ -1010,3 +1010,179 @@ test('createEnvEmbeddingProvider honors CLOUDCLI_BOT_EMBEDDING_TIMEOUT_MS and fa
     else process.env.CLOUDCLI_BOT_EMBEDDING_TIMEOUT_MS = prevTimeout;
   }
 });
+
+test('ledger memory_records supports synonym vector recall, excludes invalidated rows, and shares one query embedding per recall()', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath }) => {
+    const botId = 'bot-ledger-vec-1';
+    const queryEmbedCalls: string[] = [];
+    const provider: BotEmbeddingProvider = {
+      modelId: 'ledger-vec-v1',
+      async embed(texts: string[]): Promise<number[][]> {
+        if (texts.length === 1 && texts[0] === '包管理器') {
+          queryEmbedCalls.push(texts[0]);
+        }
+        return texts.map((text) => {
+          if (text.includes('pnpm') || text.includes('包管理器')) {
+            return [1, 0, 0];
+          }
+          if (text.includes('Docker') || text.includes('容器')) {
+            return [0, 1, 0];
+          }
+          return [0, 0, 1];
+        });
+      },
+    };
+
+    const workspaceIndex = createWorkspaceMarkdownIndex({
+      embeddingProvider: provider,
+      minVectorCosine: 0.4,
+    });
+    const manager = createBotMemoryManager({
+      workspaceIndex,
+      resolveProjectPath: (id) => (id === botId ? projectPath : null),
+    });
+
+    try {
+      const retained = await manager.retain({
+        botId,
+        tier: 'semantic',
+        category: 'preference',
+        content: 'JavaScript 项目统一使用 pnpm 安装依赖',
+        whenCondition: '安装前端依赖时',
+        tags: ['tooling'],
+        importance: 5,
+      });
+      const toInvalidate = await manager.retain({
+        botId,
+        tier: 'semantic',
+        category: 'preference',
+        content: '旧规范：使用 pnpm 7 锁文件',
+        importance: 4,
+      });
+      await manager.retain({
+        botId,
+        tier: 'episodic',
+        category: 'experience',
+        content: '线上 Docker 容器日志已切到 stdout',
+        importance: 3,
+      });
+      await manager.invalidate({ botId, targetRecordId: toInvalidate.record.recordId });
+
+      // Synonym query "包管理器" has zero FTS5 token overlap with "pnpm", yet vector recall finds it.
+      const hits = await manager.recall({ botId, query: '包管理器', limit: 5 });
+      assert.equal(hits.length, 1);
+      assert.equal(hits[0]?.recordId, retained.record.recordId);
+      assert.ok(hits.every((hit) => hit.recordId !== toInvalidate.record.recordId));
+      // Query embedding was computed ONCE and shared between recallLedger and recallWorkspace.
+      assert.equal(queryEmbedCalls.length, 1);
+    } finally {
+      manager.close();
+    }
+  });
+});
+
+test('ledger vector backfill batches by 32, survives partial failure, and hot-switches modelId & minVectorCosine dynamically', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath }) => {
+    const botId = 'bot-ledger-vec-2';
+    const batchSizes: number[] = [];
+    let failSecondBatch = true;
+    let activeModel = 'ledger-batch-v1';
+    let activeMinCosine = 0.3;
+
+    const makeProvider = (modelId: string): BotEmbeddingProvider => ({
+      modelId,
+      async embed(texts: string[]): Promise<number[][]> {
+        // Distinguish batch sync from single query probes.
+        if (texts.length > 1) {
+          batchSizes.push(texts.length);
+          if (failSecondBatch && batchSizes.length === 2) {
+            failSecondBatch = false;
+            throw new Error('simulated ledger batch 2 outage');
+          }
+        }
+        return texts.map((text) => {
+          if (text.includes('special-alpha')) {
+            return [0.5, Math.sqrt(1 - 0.5 * 0.5)];
+          }
+          if (text.includes('special-beta')) {
+            return [0.35, Math.sqrt(1 - 0.35 * 0.35)];
+          }
+          return [0, 1];
+        });
+      },
+    });
+
+    let currentProvider: BotEmbeddingProvider | null = null;
+    const workspaceIndex = createWorkspaceMarkdownIndex({
+      embeddingProvider: () => currentProvider,
+      minVectorCosine: () => activeMinCosine,
+    });
+    const manager = createBotMemoryManager({
+      workspaceIndex,
+      resolveProjectPath: (id) => (id === botId ? projectPath : null),
+    });
+
+    try {
+      // Seed 40 ledger records while embedding is disabled (pure FTS5).
+      for (let i = 0; i < 40; i += 1) {
+        const suffix = i === 0 ? 'special-alpha' : i === 1 ? 'special-beta' : `item-${i}`;
+        await manager.retain({
+          botId,
+          tier: 'episodic',
+          category: 'observation',
+          content: `记录编号 ${i} (${suffix})`,
+          importance: 3,
+        });
+      }
+
+      // Hot-enable embedding provider: first recall backfills 40 rows (newest-first) in batches of 32 + 8,
+      // batch 2 (containing items 0..7 including special-alpha & special-beta) fails transiently, so
+      // ledger_embedding_model stays unset and those 8 rows remain unembedded on this call.
+      currentProvider = makeProvider(activeModel);
+      const firstHits = await workspaceIndex.recallLedger({
+        projectPath,
+        query: 'unrelated-probe',
+        precomputedQueryVector: [1, 0],
+        limit: 10,
+      });
+      assert.deepEqual(batchSizes, [32, 8]);
+      assert.equal(firstHits.length, 0);
+
+      // Next recall only backfills the 8 missing rows (not all 40), and both special items now match.
+      const secondHits = await workspaceIndex.recallLedger({
+        projectPath,
+        query: 'unrelated-probe',
+        precomputedQueryVector: [1, 0],
+        limit: 10,
+      });
+      assert.deepEqual(batchSizes, [32, 8, 8]);
+      assert.equal(secondHits.length, 2);
+
+      // Hot-raise minVectorCosine from 0.3 -> 0.42: beta (0.35) is now filtered out immediately.
+      activeMinCosine = 0.42;
+      const stricterHits = await workspaceIndex.recallLedger({
+        projectPath,
+        query: 'unrelated-probe',
+        precomputedQueryVector: [1, 0],
+        limit: 10,
+      });
+      assert.equal(stricterHits.length, 1);
+      assert.ok(stricterHits[0]?.content.includes('special-alpha'));
+      // No extra backfill batches because ledger_embedding_model matched activeModel.
+      assert.deepEqual(batchSizes, [32, 8, 8]);
+
+      // Hot-switch modelId: triggers automatic re-embedding of all 40 rows (32 + 8).
+      activeModel = 'ledger-batch-v2';
+      currentProvider = makeProvider(activeModel);
+      await workspaceIndex.recallLedger({
+        projectPath,
+        query: 'unrelated-probe',
+        precomputedQueryVector: [1, 0],
+        limit: 10,
+      });
+      assert.deepEqual(batchSizes, [32, 8, 8, 32, 8]);
+    } finally {
+      manager.close();
+    }
+  });
+});

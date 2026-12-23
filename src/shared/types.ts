@@ -1582,7 +1582,7 @@ export type AgentContext = {
 };
 
 /** Identifier of a top-level section in the settings dialog; use it whenever a tab is stored, compared or requested so deep links, the sidebar and the command palette all agree on the same set of names. */
-export type SettingsMainTab = 'agents' | 'sessions' | 'appearance' | 'git' | 'api' | 'voice' | 'browser' | 'scheduled' | 'executions' | 'notifications' | 'plugins' | 'diagnostics' | 'about';
+export type SettingsMainTab = 'agents' | 'bots' | 'sessions' | 'appearance' | 'git' | 'api' | 'voice' | 'browser' | 'scheduled' | 'executions' | 'notifications' | 'plugins' | 'diagnostics' | 'about';
 
 /** The coding-agent CLI a settings screen is configuring, aliasing LLMProvider so agent-scoped settings read as being about an agent rather than a chat model. */
 export type AgentProvider = LLMProvider;
@@ -2352,5 +2352,64 @@ export type UpdateBotPayload = {
 
 /** Request body for `PATCH /api/bots/:botId/working-state`. */
 export type BotPatchWorkingStatePayload = Partial<BotWorkingState>;
+
+/** Origin of the active Bot memory embedding configuration (`ui`, `disabled`, `env`, or `none`). */
+export type BotEmbeddingSettingsSource = 'ui' | 'disabled' | 'env' | 'none';
+
+/** Redacted view of Bot memory embedding settings returned by `/api/bots/settings/embedding`. */
+export type BotEmbeddingSettingsView = {
+  enabled: boolean;
+  endpointUrl: string;
+  model: string;
+  timeoutMs: number;
+  minVectorCosine: number;
+  hasApiKey: boolean;
+  apiKeyPreview: string;
+  source: BotEmbeddingSettingsSource;
+  envConfigured: boolean;
+};
+
+/** Payload accepted by `PUT /api/bots/settings/embedding`. */
+export type UpdateBotEmbeddingSettingsPayload = {
+  enabled: boolean;
+  endpointUrl: string;
+  model: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  timeoutMs?: number;
+  minVectorCosine?: number;
+};
+
+/** Payload accepted by `POST /api/bots/settings/embedding/test`. */
+export type TestBotEmbeddingPayload = {
+  endpointUrl: string;
+  model: string;
+  apiKey?: string;
+  useStoredApiKey?: boolean;
+  timeoutMs?: number;
+};
+
+/** Connectivity probe result returned by `POST /api/bots/settings/embedding/test`. */
+export type TestBotEmbeddingResult = {
+  ok: boolean;
+  latencyMs: number;
+  model: string;
+  dimensions?: number;
+  error?: string;
+};
+
+/** Payload accepted by `POST /api/bots/settings/embedding/models`. */
+export type FetchBotEmbeddingModelsPayload = {
+  endpointUrl: string;
+  apiKey?: string;
+  useStoredApiKey?: boolean;
+  timeoutMs?: number;
+};
+
+/** Result returned by `POST /api/bots/settings/embedding/models`. */
+export type FetchBotEmbeddingModelsResult = {
+  models: string[];
+  modelsUrl: string;
+};
 
 // ---------------------------

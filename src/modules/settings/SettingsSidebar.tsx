@@ -1,4 +1,4 @@
-import { Bell, Bot, Clock, GitBranch, Info, Key, MessageSquare, Mic, MonitorPlay, Palette, Puzzle, Stethoscope, Workflow } from 'lucide-react';
+import { Bell, Bot, Brain, Clock, GitBranch, Info, Key, MessageSquare, Mic, MonitorPlay, Palette, Puzzle, Stethoscope, Workflow } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/shared/utils';
@@ -19,6 +19,7 @@ type NavItem = {
 
 const NAV_ITEMS: NavItem[] = [
   { id: 'agents', labelKey: 'mainTabs.agents', fallback: 'Agents', icon: Bot },
+  { id: 'bots', labelKey: 'mainTabs.bots', fallback: 'Bot Memory', icon: Brain },
   { id: 'sessions', labelKey: 'mainTabs.sessions', fallback: 'Sessions', icon: MessageSquare },
   { id: 'appearance', labelKey: 'mainTabs.appearance', fallback: 'Appearance', icon: Palette },
   { id: 'git', labelKey: 'mainTabs.git', fallback: 'Git', icon: GitBranch },

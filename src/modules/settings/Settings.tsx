@@ -6,6 +6,7 @@ import { ProviderLoginModal } from '@/modules/provider-auth';
 import { Button } from '@/shared/ui';
 import SettingsSidebar from '@/modules/settings/SettingsSidebar';
 import AgentsSettingsTab from '@/modules/settings/tabs/agents-settings/AgentsSettingsTab';
+import { BotMemorySettingsTab } from '@/modules/settings/tabs/BotMemorySettingsTab';
 import SessionsSettingsTab from '@/modules/settings/tabs/sessions-settings/SessionsSettingsTab';
 import AppearanceSettingsTab from '@/modules/settings/tabs/AppearanceSettingsTab';
 import CredentialsSettingsTab from '@/modules/settings/tabs/api-settings/CredentialsSettingsTab';
@@ -255,6 +256,8 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
                   projects={projects}
                 />
               )}
+
+              {activeTab === 'bots' && <BotMemorySettingsTab />}
 
               {activeTab === 'sessions' && <SessionsSettingsTab />}
 

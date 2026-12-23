@@ -2700,3 +2700,90 @@ export type NormalizedMcpToolResult = {
  * Shared by `zcode-background-bash-watchdog.ts` and `zcode-runtime.provider.ts`.
  */
 export type ZcodeBashWatchdogCause = 'max-runtime' | 'stall';
+
+// ---------------------------
+
+//----------------- BOT EMBEDDING SETTINGS ------------
+/**
+ * Where the active Bot memory embedding configuration currently comes from:
+ * - `'ui'`: saved explicitly via the Settings UI (`app_config`) and enabled.
+ * - `'disabled'`: explicitly disabled via the Settings UI (overrides any env vars).
+ * - `'env'`: no UI override exists; derived from `CLOUDCLI_BOT_EMBEDDING_*` env vars.
+ * - `'none'`: neither UI nor env vars configure an embedding endpoint.
+ */
+export type BotEmbeddingSettingsSource = 'ui' | 'disabled' | 'env' | 'none';
+
+/**
+ * Redacted view of the Bot memory embedding configuration returned by
+ * `GET /api/bots/settings/embedding` and `PUT/DELETE` mutations.
+ * Never exposes the raw API key; shared across `bot-embedding-settings.service.ts`,
+ * `bots.routes.ts`, and backend tests.
+ */
+export type BotEmbeddingSettingsView = {
+  enabled: boolean;
+  endpointUrl: string;
+  model: string;
+  timeoutMs: number;
+  minVectorCosine: number;
+  hasApiKey: boolean;
+  apiKeyPreview: string;
+  source: BotEmbeddingSettingsSource;
+  envConfigured: boolean;
+};
+
+/**
+ * Typed payload accepted by `updateBotEmbeddingSettings` from `PUT /api/bots/settings/embedding`.
+ * Omitting `apiKey` preserves any previously stored key; setting `clearApiKey: true` removes it.
+ */
+export type UpdateBotEmbeddingSettingsInput = {
+  enabled: boolean;
+  endpointUrl: string;
+  model: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  timeoutMs?: number;
+  minVectorCosine?: number;
+};
+
+/**
+ * Payload accepted by `testBotEmbeddingConnection` (`POST /api/bots/settings/embedding/test`)
+ * to probe an unsaved form draft or the currently persisted API key.
+ */
+export type TestBotEmbeddingInput = {
+  endpointUrl: string;
+  model: string;
+  apiKey?: string;
+  useStoredApiKey?: boolean;
+  timeoutMs?: number;
+};
+
+/**
+ * Result returned by `POST /api/bots/settings/embedding/test` reporting live probe
+ * latency, returned vector dimensions, and any human-readable failure reason.
+ */
+export type TestBotEmbeddingResult = {
+  ok: boolean;
+  latencyMs: number;
+  model: string;
+  dimensions?: number;
+  error?: string;
+};
+
+/**
+ * Payload accepted by `fetchBotEmbeddingModels` (`POST /api/bots/settings/embedding/models`)
+ * to list models exposed by an OpenAI-compatible embedding host (`/v1/models`).
+ */
+export type FetchBotEmbeddingModelsInput = {
+  endpointUrl: string;
+  apiKey?: string;
+  useStoredApiKey?: boolean;
+  timeoutMs?: number;
+};
+
+/**
+ * Result returned by `POST /api/bots/settings/embedding/models`.
+ */
+export type FetchBotEmbeddingModelsResult = {
+  models: string[];
+  modelsUrl: string;
+};

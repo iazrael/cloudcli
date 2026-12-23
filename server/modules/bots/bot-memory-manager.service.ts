@@ -13,6 +13,10 @@ import type {
 import { AppError, isExistingDirectory, normalizeMemoryFactBody } from '@/shared/utils.js';
 
 import {
+  resolveBotEmbeddingMinCosine,
+  resolveBotEmbeddingProvider,
+} from './bot-embedding-settings.service.js';
+import {
   appendLedgerRecord,
   getLedgerSize,
   readCommittedLedgerFromOffset,
@@ -24,7 +28,6 @@ import type {
   BotWorkspaceMarkdownIndex,
 } from './markdown-hybrid-index.service.js';
 import {
-  createEnvEmbeddingProvider,
   createEnvExternalMemoryProvider,
   createWorkspaceMarkdownIndex,
 } from './markdown-hybrid-index.service.js';
@@ -359,7 +362,10 @@ export function createBotMemoryManager(options: {
   openAppendFile?: (filePath: string) => Promise<LedgerAppendFileHandle>;
 } = {}): BotMemoryManager {
   const workspaceIndex = options.workspaceIndex
-    ?? createWorkspaceMarkdownIndex({ embeddingProvider: createEnvEmbeddingProvider() });
+    ?? createWorkspaceMarkdownIndex({
+      embeddingProvider: resolveBotEmbeddingProvider,
+      minVectorCosine: resolveBotEmbeddingMinCosine,
+    });
   const botMetaResolver = options.resolveBotMeta
     ?? ((botId: string) => {
       if (options.resolveProjectPath) {
@@ -1041,6 +1047,9 @@ export function createBotMemoryManager(options: {
         const { projectPath } = currentTarget;
 
         await syncFromCursorUnlocked(currentTarget);
+        const precomputedQueryVector = input.query.trim() && workspaceIndex.embedQuery
+          ? await workspaceIndex.embedQuery(input.query)
+          : undefined;
         const ledgerHits = await workspaceIndex.recallLedger({
           projectPath,
           query: input.query,
@@ -1048,6 +1057,7 @@ export function createBotMemoryManager(options: {
           categories: input.categories,
           limit,
           nowMs,
+          ...(precomputedQueryVector !== undefined ? { precomputedQueryVector } : {}),
         });
 
         const hitGroups: BotMemoryRecallHit[][] = [ledgerHits];
@@ -1060,6 +1070,7 @@ export function createBotMemoryManager(options: {
             categories: input.categories,
             limit,
             nowMs,
+            ...(precomputedQueryVector !== undefined ? { precomputedQueryVector } : {}),
           });
           if (workspaceHits.length > 0) {
             hitGroups.push(workspaceHits);
