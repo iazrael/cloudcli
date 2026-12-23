@@ -5,7 +5,7 @@ import type { TFunction } from 'i18next';
 
 import { Button } from '@/shared/ui';
 import { VersionUpgradeModal } from '@/modules/version-upgrade';
-import type { InstallMode, PendingSidebarDeletion, Project, ReleaseInfo } from '@/shared/types';
+import type { PendingSidebarDeletion, Project, ReleaseInfo } from '@/shared/types';
 import { normalizeProjectForSettings } from '@/modules/sidebar/utils/sidebarProjectFormatting';
 import { ProjectDeleteBotsWarning } from '@/modules/bots';
 import { ProjectCreationWizard } from '@/modules/project-creation-wizard';
@@ -32,7 +32,6 @@ type SidebarModalsProps = {
   releaseInfo: ReleaseInfo | null;
   currentVersion: string;
   latestVersion: string | null;
-  installMode: InstallMode;
   updateAvailable: boolean;
   t: TFunction;
 };
@@ -60,7 +59,6 @@ export default function SidebarModals({
   releaseInfo,
   currentVersion,
   latestVersion,
-  installMode,
   updateAvailable,
   t,
 }: SidebarModalsProps) {
@@ -263,7 +261,6 @@ export default function SidebarModals({
         releaseInfo={releaseInfo}
         currentVersion={currentVersion}
         latestVersion={latestVersion}
-        installMode={installMode}
         updateAvailable={updateAvailable}
       />
     </>

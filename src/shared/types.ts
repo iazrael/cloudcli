@@ -399,9 +399,6 @@ export type ReleaseInfo = {
   publishedAt: string;
 };
 
-/** How this CloudCLI install was obtained; decides whether the UI offers a self-update action. */
-export type InstallMode = 'git' | 'npm';
-
 // ---------------------------
 
 //----------------- SESSION PROCESSING STATE ------------

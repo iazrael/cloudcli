@@ -351,28 +351,16 @@
   },
   "versionUpdate": {
     "title": "有可用更新",
-    "newVersionReady": "新版本已準備就緒",
     "currentVersion": "目前版本",
-    "latestVersion": "最新版本",
     "upToDate": "已是最新版本",
-    "whatsNew": "新功能：",
-    "viewFullRelease": "查看完整發行說明",
-    "updateProgress": "更新進度：",
-    "manualUpgrade": "手動升級：",
-    "npmUpgradeCommand": "npm install -g @cloudcli-ai/cloudcli@latest",
-    "manualUpgradeHint": "或點擊「立即更新」以自動執行更新。",
-    "updateCompleted": "更新成功完成！",
-    "restartServer": "請重新啟動伺服器以套用變更。",
-    "updateFailed": "更新失敗",
+    "viewFullRelease": "查看 GitHub 發行頁",
+    "serverHint": "請在部署 CloudCLI 的伺服器上更新。",
     "buttons": {
       "close": "關閉",
-      "later": "稍後",
-      "copyCommand": "複製指令",
-      "updateNow": "立即更新",
-      "updating": "更新中..."
+      "later": "稍後"
     },
     "ariaLabels": {
-      "closeModal": "關閉版本升級對話框",
+      "closeModal": "關閉",
       "showSidebar": "顯示側邊欄",
       "settings": "設定",
       "updateAvailable": "有可用更新",

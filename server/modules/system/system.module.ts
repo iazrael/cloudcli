@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import spawn from 'cross-spawn';
 import type { Router } from 'express';
 
 import { appConfigDb } from '@/modules/database/index.js';
@@ -11,45 +10,6 @@ import { IS_PLATFORM } from '@/shared/utils.js';
 
 import { createKeepAwakeService } from './keep-awake.service.js';
 import { createSystemRouter } from './system.routes.js';
-import { createSystemUpdateService } from './system.service.js';
-
-type SystemModuleOptions = {
-  appRoot: string;
-  installMode: 'git' | 'npm';
-  isPlatform: boolean;
-};
-
-function runShellCommand(
-  command: string,
-  workingDirectory: string,
-  environment: NodeJS.ProcessEnv,
-  onOutput: (output: string) => void,
-  onErrorOutput: (errorOutput: string) => void,
-): Promise<{ exitCode: number | null; output: string; errorOutput: string }> {
-  return new Promise((resolve, reject) => {
-    const childProcess = spawn('sh', ['-c', command], {
-      cwd: workingDirectory,
-      env: environment,
-    });
-    let output = '';
-    let errorOutput = '';
-
-    childProcess.stdout?.on('data', (data: Buffer) => {
-      const text = data.toString();
-      output += text;
-      onOutput(text);
-    });
-    childProcess.stderr?.on('data', (data: Buffer) => {
-      const text = data.toString();
-      errorOutput += text;
-      onErrorOutput(text);
-    });
-    childProcess.once('error', reject);
-    childProcess.once('close', (exitCode) => {
-      resolve({ exitCode, output, errorOutput });
-    });
-  });
-}
 
 /** app_config key holding the keep-awake setting as `{ "enabled": boolean }`. */
 const KEEP_AWAKE_SETTINGS_KEY = 'keep_awake_settings';
@@ -109,19 +69,7 @@ export const keepAwakeService = createKeepAwakeService({
   logWarn: (message) => console.warn(message),
 });
 
-/**
- * Builds the authenticated system router for the server entrypoint using the
- * installation details it already resolves for health and startup metadata.
- */
-export function createSystemModule(options: SystemModuleOptions): Router {
-  const systemUpdateService = createSystemUpdateService({
-    ...options,
-    homeDirectory: os.homedir(),
-    environment: process.env,
-    runShellCommand,
-    logInfo: (message, detail) => console.log(message, detail ?? ''),
-    logError: (message, detail) => console.error(message, detail ?? ''),
-  });
-
-  return createSystemRouter(systemUpdateService, keepAwakeService);
+/** Mounts the authenticated system routes for the server entrypoint. */
+export function createSystemModule(): Router {
+  return createSystemRouter(keepAwakeService);
 }

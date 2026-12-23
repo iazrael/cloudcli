@@ -1,6 +1,6 @@
 # 系统全景（Overview）
 
-> 基准：76a69a59 / 2026-12-23
+> 基准：c2150c2e / 2026-12-23
 
 > **核心文档**：本文描述整个系统的进程拓扑、目录地图、数据分布与部署方式。
 > 改动 `server/index.ts`、数据库 schema、构建产物结构或部署方式时**必须同步更新本文**。
@@ -119,6 +119,8 @@ docs/
 - **代理的固有代价**：任何已登录用户都能读写服务器本机任意端口的 HTTP 服务；被代理页面运行在 cloudcli 同源下，其脚本能访问本源的 `localStorage`。代理的对象是用户自己机器上的本地服务，以此为前提接受这两点。
 
 ## 构建与部署
+
+Web 端只通知新版本。为兼容旧页面，受保护的 `POST /api/system/update` 返回 HTTP 410 和可读错误，不执行安装或重启命令。
 
 ```bash
 npm run build        # build:client (vite → dist/) + build:server (tsc → dist-server 原子晋升)

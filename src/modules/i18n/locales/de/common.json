@@ -218,27 +218,16 @@
   },
   "versionUpdate": {
     "title": "Update verfügbar",
-    "newVersionReady": "Eine neue Version ist verfügbar",
     "currentVersion": "Aktuelle Version",
-    "latestVersion": "Neueste Version",
-    "whatsNew": "Neuigkeiten:",
-    "viewFullRelease": "Vollständige Version anzeigen",
-    "updateProgress": "Update-Fortschritt:",
-    "manualUpgrade": "Manuelles Upgrade:",
-    "npmUpgradeCommand": "npm install -g @cloudcli-ai/cloudcli@latest",
-    "manualUpgradeHint": "Oder klick auf \"Jetzt aktualisieren\", um das Update automatisch durchzuführen.",
-    "updateCompleted": "Update erfolgreich abgeschlossen!",
-    "restartServer": "Bitte starte den Server neu, um die Änderungen anzuwenden.",
-    "updateFailed": "Update fehlgeschlagen",
+    "upToDate": "Du verwendest die neueste Version",
+    "viewFullRelease": "GitHub Releases",
+    "serverHint": "Aktualisiere CloudCLI auf dem Server, auf dem es läuft.",
     "buttons": {
       "close": "Schließen",
-      "later": "Später",
-      "copyCommand": "Befehl kopieren",
-      "updateNow": "Jetzt aktualisieren",
-      "updating": "Wird aktualisiert..."
+      "later": "Später"
     },
     "ariaLabels": {
-      "closeModal": "Versions-Update-Modal schließen",
+      "closeModal": "Schließen",
       "showSidebar": "Seitenleiste anzeigen",
       "settings": "Einstellungen",
       "updateAvailable": "Update verfügbar",

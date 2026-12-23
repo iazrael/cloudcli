@@ -346,41 +346,22 @@
   },
   "versionUpdate": {
     "title": "アップデートのお知らせ",
-    "newVersionReady": "新しいバージョンが利用可能です",
     "currentVersion": "現在のバージョン",
-    "latestVersion": "最新バージョン",
-    "whatsNew": "変更点:",
-    "viewFullRelease": "リリース全文を見る",
-    "updateProgress": "アップデートの進捗:",
-    "manualUpgrade": "手動アップグレード:",
-    "npmUpgradeCommand": "npm install -g @cloudcli-ai/cloudcli@latest",
-    "manualUpgradeHint": "または「今すぐ更新」をクリックして自動的にアップデートを実行できます。",
-    "updateCompleted": "アップデートが完了しました！",
-    "restartServer": "変更を適用するにはサーバーを再起動してください。",
-    "updateFailed": "アップデートに失敗しました",
+    "upToDate": "最新バージョンです",
+    "viewFullRelease": "GitHub Releases",
+    "serverHint": "CloudCLI が稼働しているサーバーで更新してください。",
     "buttons": {
       "close": "閉じる",
-      "later": "後で",
-      "copyCommand": "コマンドをコピー",
-      "updateNow": "今すぐ更新",
-      "updating": "更新中..."
+      "later": "後で"
     },
     "ariaLabels": {
-      "closeModal": "バージョンアップグレードモーダルを閉じる",
+      "closeModal": "閉じる",
       "showSidebar": "サイドバーを表示",
       "settings": "設定",
       "updateAvailable": "アップデートあり",
       "closeSidebar": "サイドバーを閉じる",
       "resizeSidebar": "サイドバーの幅を変更"
-    },
-    "startingUpdate": "更新を開始しています...",
-    "updateStartedRestarting": "更新を開始しました。反映のためサーバーを再起動しているようです。",
-    "unexpectedResponse": "更新エンドポイントが想定外の応答（HTTP {{status}}）を返しました。下のコマンドで手動で更新してください。",
-    "connectionInterrupted": "サーバーとの接続が中断されました。更新の反映のため再起動中と思われます。",
-    "unknownError": "不明なエラー",
-    "refreshNow": "ウィンドウを更新しています...",
-    "refreshIn_one": "{{count}} 秒後にウィンドウを更新します。更新が反映されない場合は、環境を再起動してください。",
-    "refreshIn_other": "{{count}} 秒後にウィンドウを更新します。更新が反映されない場合は、環境を再起動してください。"
+    }
   },
   "commandPalette": {
     "title": "コマンドパレット",

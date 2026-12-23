@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 
 import { APP_VERSION } from '@/shared/constants';
-import type { InstallMode, ReleaseInfo } from '@/shared/types';
+import type { ReleaseInfo } from '@/shared/types';
 
 /**
  * Compares the numeric `major.minor.patch` cores of two version strings.
@@ -34,7 +34,6 @@ export const useVersionCheck = (owner: string, repo: string) => {
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
   const [releaseInfo, setReleaseInfo] = useState<ReleaseInfo | null>(null);
-  const [installMode, setInstallMode] = useState<InstallMode>('git');
   const [runningVersion, setRunningVersion] = useState<string | null>(null);
   const [restartRequired, setRestartRequired] = useState(false);
 
@@ -43,9 +42,6 @@ export const useVersionCheck = (owner: string, repo: string) => {
       try {
         const response = await fetch('/health');
         const data = await response.json();
-        if (data.installMode === 'npm' || data.installMode === 'git') {
-          setInstallMode(data.installMode);
-        }
         // `data.version` is the version the server process is actually running.
         // This module's `version` is baked into the frontend bundle at build
         // time, so it reflects the installed (on-disk) package. If they differ,
@@ -55,8 +51,8 @@ export const useVersionCheck = (owner: string, repo: string) => {
           setRunningVersion(data.version);
           setRestartRequired(data.version !== APP_VERSION);
         }
-      } catch {
-        // Default to git / no restart hint on error
+      } catch (error) {
+        console.warn('Server version check failed:', error);
       }
     };
     fetchHealth();
@@ -102,5 +98,5 @@ export const useVersionCheck = (owner: string, repo: string) => {
     return () => clearInterval(interval);
   }, [owner, repo]);
 
-  return { updateAvailable, latestVersion, currentVersion: APP_VERSION, releaseInfo, installMode, runningVersion, restartRequired };
+  return { updateAvailable, latestVersion, currentVersion: APP_VERSION, releaseInfo, runningVersion, restartRequired };
 };

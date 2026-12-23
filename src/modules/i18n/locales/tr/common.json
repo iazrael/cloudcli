@@ -251,41 +251,22 @@
   },
   "versionUpdate": {
     "title": "Güncelleme Mevcut",
-    "newVersionReady": "Yeni bir sürüm hazır",
     "currentVersion": "Mevcut Sürüm",
-    "latestVersion": "Son Sürüm",
-    "whatsNew": "Yenilikler:",
-    "viewFullRelease": "Tam sürüm notlarını gör",
-    "updateProgress": "Güncelleme İlerlemesi:",
-    "manualUpgrade": "Manuel yükseltme:",
-    "npmUpgradeCommand": "npm install -g @cloudcli-ai/cloudcli@latest",
-    "manualUpgradeHint": "Veya güncellemeyi otomatik çalıştırmak için \"Şimdi Güncelle\"ye tıkla.",
-    "updateCompleted": "Güncelleme başarıyla tamamlandı!",
-    "restartServer": "Değişikliklerin uygulanması için sunucuyu yeniden başlat.",
-    "updateFailed": "Güncelleme başarısız",
+    "upToDate": "En son sürümü kullanıyorsunuz",
+    "viewFullRelease": "GitHub Releases",
+    "serverHint": "CloudCLI’yi çalıştığı sunucuda güncelleyin.",
     "buttons": {
       "close": "Kapat",
-      "later": "Daha Sonra",
-      "copyCommand": "Komutu Kopyala",
-      "updateNow": "Şimdi Güncelle",
-      "updating": "Güncelleniyor..."
+      "later": "Daha Sonra"
     },
     "ariaLabels": {
-      "closeModal": "Sürüm yükseltme modalını kapat",
+      "closeModal": "Kapat",
       "showSidebar": "Kenar çubuğunu göster",
       "settings": "Ayarlar",
       "updateAvailable": "Güncelleme mevcut",
       "closeSidebar": "Kenar çubuğunu kapat",
       "resizeSidebar": "Kenar çubuğunu yeniden boyutlandır"
-    },
-    "startingUpdate": "Güncelleme başlatılıyor...",
-    "updateStartedRestarting": "Güncelleme başladı. Sunucu, güncellemeyi uygulamak için yeniden başlıyor gibi görünüyor.",
-    "unexpectedResponse": "Güncelleme beklenmeyen bir yanıt döndürdü (HTTP {{status}}). Aşağıdaki komutla elle güncelleyin.",
-    "connectionInterrupted": "Sunucuyla bağlantı kesildi — büyük olasılıkla güncellemeyi uygulamak için yeniden başlıyor.",
-    "unknownError": "Bilinmeyen hata",
-    "refreshNow": "Pencere şimdi yenileniyor...",
-    "refreshIn_one": "Pencere {{count}} saniye içinde yenilenecek. Güncelleme uygulanmazsa ortamı YENİDEN BAŞLATIN.",
-    "refreshIn_other": "Pencere {{count}} saniye içinde yenilenecek. Güncelleme uygulanmazsa ortamı YENİDEN BAŞLATIN."
+    }
   },
   "commandPalette": {
     "title": "Komut paleti",

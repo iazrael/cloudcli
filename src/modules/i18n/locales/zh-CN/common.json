@@ -390,43 +390,23 @@
     }
   },
   "versionUpdate": {
-    "title": "有可用更新",
-    "newVersionReady": "新版本已准备就绪",
+    "title": "发现新版本",
     "currentVersion": "当前版本",
-    "latestVersion": "最新版本",
     "upToDate": "已是最新版本",
-    "whatsNew": "新内容：",
-    "viewFullRelease": "查看完整发布",
-    "updateProgress": "更新进度：",
-    "manualUpgrade": "手动升级：",
-    "npmUpgradeCommand": "npm install -g @cloudcli-ai/cloudcli@latest",
-    "manualUpgradeHint": "或点击'立即更新'以自动运行更新。",
-    "updateCompleted": "更新成功完成！",
-    "restartServer": "请重启服务器以应用更改。",
-    "updateFailed": "更新失败",
+    "viewFullRelease": "查看 GitHub 发布页",
+    "serverHint": "请在部署 CloudCLI 的服务器上更新。",
     "buttons": {
       "close": "关闭",
-      "later": "稍后",
-      "copyCommand": "复制命令",
-      "updateNow": "立即更新",
-      "updating": "更新中..."
+      "later": "稍后"
     },
     "ariaLabels": {
-      "closeModal": "关闭版本升级模态框",
+      "closeModal": "关闭",
       "showSidebar": "显示侧边栏",
       "settings": "设置",
       "updateAvailable": "有可用更新",
       "closeSidebar": "关闭侧边栏",
       "resizeSidebar": "调整侧边栏宽度"
-    },
-    "startingUpdate": "正在启动更新...",
-    "updateStartedRestarting": "更新已启动，服务器似乎正在重启以应用更新。",
-    "unexpectedResponse": "更新接口返回了异常响应（HTTP {{status}}）。请使用下方命令手动更新。",
-    "connectionInterrupted": "与服务器的连接已中断，服务器可能正在重启以应用更新。",
-    "unknownError": "未知错误",
-    "refreshNow": "正在刷新窗口...",
-    "refreshIn_one": "窗口将在 {{count}} 秒后刷新。如果更新未生效，请重启运行环境。",
-    "refreshIn_other": "窗口将在 {{count}} 秒后刷新。如果更新未生效，请重启运行环境。"
+    }
   },
   "folderBrowser": {
     "title": "选择文件夹",
