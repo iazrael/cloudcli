@@ -11,7 +11,6 @@
 
 - [Codex 编辑消息后驻留进程复用旧线程](design/Codex编辑消息后驻留进程复用旧线程.md) 编辑重发换线程后的驻留复用守卫收紧。
 - [前端帧契约收口](design/前端帧契约收口.md) 前端时间线行的 `kind` 收窄谓词（2b）。
-- [Bot 记忆系统支持 `/compact` 触发自动整理](design/Bot记忆系统支持compact触发自动整理.md) 会话压缩成功后按持久化游标即时触发 `BotAutoConsolidator` 增量整理并重置联想去重集。
 - [Bot 记忆系统接入 QMD 外部知识库增强](design/Bot记忆系统接入QMD外部知识库增强.md) 基于 `BotExternalMemoryProvider` 直连本机 `qmd` HTTP daemon 做只读跨仓知识旁路召回、外部子超时隔离与 CLI 增量建索规范。
 
 ## 存档
