@@ -41,7 +41,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const WORKSPACE_INDEX_SCHEMA_VERSION = '2';
 const MAX_CHUNK_CHARS = 1200;
 const RRF_K = 60;
-const MIN_VECTOR_ONLY_COSINE = 0.25;
+const DEFAULT_MIN_VECTOR_ONLY_COSINE = 0.3;
+const DEFAULT_EMBEDDING_BATCH_SIZE = 32;
 const DEFAULT_EMBEDDING_TIMEOUT_MS = 8_000;
 const DEFAULT_EXTERNAL_MEMORY_TIMEOUT_MS = 3_000;
 
@@ -961,28 +962,60 @@ async function computeChunkEmbeddingsSafely(
   if (!embeddingProvider || chunks.length === 0) {
     return { vectors: chunks.map(() => null), embeddedCount: 0 };
   }
-  try {
-    const inputs = chunks.map((chunk) => `${chunk.headingPath}\n${chunk.content}`);
-    const result = await embeddingProvider.embed(inputs);
-    if (!Array.isArray(result) || result.length !== chunks.length) {
-      return { vectors: chunks.map(() => null), embeddedCount: 0 };
-    }
-    let embeddedCount = 0;
-    const vectors = result.map((vec) => {
-      if (Array.isArray(vec) && vec.length > 0 && vec.every((n) => typeof n === 'number' && Number.isFinite(n))) {
-        embeddedCount += 1;
-        return vec;
+  const vectors: Array<number[] | null> = new Array<number[] | null>(chunks.length).fill(null);
+  let embeddedCount = 0;
+  const totalBatches = Math.ceil(chunks.length / DEFAULT_EMBEDDING_BATCH_SIZE);
+
+  // Split into bounded sequential batches (matching oMLX's default embedding_batch_size)
+  // so large rebuilds do not hit the per-request timeout; isolate failures per batch so
+  // completed vectors are kept and only missing chunks are retried on the next sync.
+  for (let start = 0; start < chunks.length; start += DEFAULT_EMBEDDING_BATCH_SIZE) {
+    const batch = chunks.slice(start, start + DEFAULT_EMBEDDING_BATCH_SIZE);
+    const batchIndex = Math.floor(start / DEFAULT_EMBEDDING_BATCH_SIZE) + 1;
+    try {
+      const inputs = batch.map((chunk) => `${chunk.headingPath}\n${chunk.content}`);
+      const result = await embeddingProvider.embed(inputs);
+      if (!Array.isArray(result) || result.length !== batch.length) {
+        console.warn('[BotWorkspaceIndex] Embedding batch shape mismatch; leaving batch for retry:', {
+          model: embeddingProvider.modelId,
+          batchIndex,
+          totalBatches,
+          expected: batch.length,
+          received: Array.isArray(result) ? result.length : typeof result,
+        });
+        continue;
       }
-      return null;
-    });
-    return { vectors, embeddedCount };
-  } catch (error) {
-    console.warn('[BotWorkspaceIndex] Embedding batch failed; continuing with FTS5 fallback:', {
-      model: embeddingProvider.modelId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return { vectors: chunks.map(() => null), embeddedCount: 0 };
+      for (let i = 0; i < batch.length; i += 1) {
+        const vec = result[i];
+        if (Array.isArray(vec) && vec.length > 0 && vec.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+          vectors[start + i] = vec;
+          embeddedCount += 1;
+        }
+      }
+    } catch (error) {
+      console.warn('[BotWorkspaceIndex] Embedding batch failed; keeping prior batches and continuing with FTS5 fallback:', {
+        model: embeddingProvider.modelId,
+        batchIndex,
+        totalBatches,
+        batchSize: batch.length,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
+
+  return { vectors, embeddedCount };
+}
+
+function resolveEnvMinVectorCosine(): number {
+  const raw = process.env.CLOUDCLI_BOT_EMBEDDING_MIN_COSINE?.trim();
+  if (!raw) {
+    return DEFAULT_MIN_VECTOR_ONLY_COSINE;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+    return DEFAULT_MIN_VECTOR_ONLY_COSINE;
+  }
+  return parsed;
 }
 
 /**
@@ -992,8 +1025,17 @@ async function computeChunkEmbeddingsSafely(
  */
 export function createWorkspaceMarkdownIndex(options: {
   embeddingProvider?: BotEmbeddingProvider | null;
+  minVectorCosine?: number;
 } = {}): BotWorkspaceMarkdownIndex {
   const embeddingProvider = options.embeddingProvider ?? null;
+  const minVectorCosine = (
+    typeof options.minVectorCosine === 'number'
+    && Number.isFinite(options.minVectorCosine)
+    && options.minVectorCosine >= 0
+    && options.minVectorCosine <= 1
+  )
+    ? options.minVectorCosine
+    : resolveEnvMinVectorCosine();
   const openDbs = new Map<string, Database.Database>();
 
   const normalizeKey = (projectPath: string): string => path.resolve(projectPath);
@@ -1115,12 +1157,15 @@ export function createWorkspaceMarkdownIndex(options: {
       for (const fileEntry of changedFiles) {
         const fileVectors = vectors.slice(vecCursor, vecCursor + fileEntry.chunks.length);
         vecCursor += fileEntry.chunks.length;
+        // Clear stored sha256 when an active embedding provider left any chunk unembedded so
+        // the next sync retries this file without re-embedding already-complete files.
+        const hasMissingEmbedding = Boolean(currentEmbedModel) && fileVectors.some((vec) => vec === null);
         insertFileChunksInsideTx(
           db,
           {
             relPath: fileEntry.relPath,
             mtimeMs: fileEntry.mtimeMs,
-            sha256: fileEntry.sha256,
+            sha256: hasMissingEmbedding ? '' : fileEntry.sha256,
           },
           fileEntry.chunks,
           fileVectors,
@@ -1129,7 +1174,7 @@ export function createWorkspaceMarkdownIndex(options: {
         );
       }
 
-      if (currentEmbedModel && (embeddedCount > 0 || allChangedChunks.length === 0)) {
+      if (currentEmbedModel && embeddedCount === allChangedChunks.length) {
         setMetaValue(db, 'embedding_model', currentEmbedModel);
       }
     })();
@@ -1356,7 +1401,7 @@ export function createWorkspaceMarkdownIndex(options: {
               const cosine = vec ? computeCosineSimilarity(queryVec, vec) : 0;
               return { row, cosine };
             })
-            .filter((item) => item.cosine >= MIN_VECTOR_ONLY_COSINE)
+            .filter((item) => item.cosine >= minVectorCosine)
             .sort((left, right) => right.cosine - left.cosine || right.row.recorded_at_ms - left.row.recorded_at_ms)
             .slice(0, Math.max(limit * 5, 40));
         }
@@ -1842,10 +1887,12 @@ export function createEnvEmbeddingProvider(): BotEmbeddingProvider | null {
     return null;
   }
   const apiKey = process.env.CLOUDCLI_BOT_EMBEDDING_API_KEY?.trim();
+  const rawTimeout = Number(process.env.CLOUDCLI_BOT_EMBEDDING_TIMEOUT_MS?.trim());
   return createOpenAiCompatibleEmbeddingProvider({
     endpointUrl: url,
     model,
     ...(apiKey ? { apiKey } : {}),
+    ...(Number.isFinite(rawTimeout) && rawTimeout > 0 ? { timeoutMs: rawTimeout } : {}),
   });
 }
 

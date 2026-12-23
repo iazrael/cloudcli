@@ -20,6 +20,7 @@ import {
 import { botsService } from '../bots.service.js';
 import {
   chunkMarkdownDocument,
+  createEnvEmbeddingProvider,
   createWorkspaceMarkdownIndex,
   getBotKnowledgeDirPath,
   getBotWorkspaceIndexDbPath,
@@ -824,4 +825,188 @@ test('same-opId retain retries never replay invalidated or superseded records to
       first.close();
     }
   });
+});
+
+test('embedding sync chunks requests in batches of 32, keeps successful batches on partial failure, and retries missing chunks', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath }) => {
+    const knowledgeDir = getBotKnowledgeDirPath(projectPath);
+    mkdirSync(knowledgeDir, { recursive: true });
+    // Build 40 H2 sections -> 40 chunks (batches of 32 + 8).
+    const sections = Array.from({ length: 40 }, (_, i) => `## 条目 ${i + 1}\n第 ${i + 1} 条测试规范内容。`);
+    writeFileSync(path.join(knowledgeDir, 'batch.md'), `# 批量文档\n\n${sections.join('\n\n')}\n`, 'utf8');
+
+    const batchSizes: number[] = [];
+    let failSecondBatch = true;
+    const provider: BotEmbeddingProvider = {
+      modelId: 'batch-embed-v1',
+      async embed(texts: string[]): Promise<number[][]> {
+        batchSizes.push(texts.length);
+        if (failSecondBatch && batchSizes.length === 2) {
+          failSecondBatch = false;
+          throw new Error('simulated transient batch 2 error');
+        }
+        return texts.map(() => [0.6, 0.8]);
+      },
+    };
+
+    const index = createWorkspaceMarkdownIndex({ embeddingProvider: provider });
+    try {
+      const firstSync = await index.syncWorkspace(projectPath);
+      assert.deepEqual(batchSizes, [32, 8]);
+      assert.equal(firstSync.totalChunks, 40);
+      assert.equal(firstSync.embeddedChunks, 32);
+
+      // Next sync retries because batch 2 left missing embeddings and did not mark embedding_model complete.
+      const secondSync = await index.syncWorkspace(projectPath);
+      assert.deepEqual(batchSizes, [32, 8, 32, 8]);
+      assert.equal(secondSync.totalChunks, 40);
+      assert.equal(secondSync.embeddedChunks, 40);
+
+      // Subsequent sync with no changes skips all embedding calls.
+      const thirdSync = await index.syncWorkspace(projectPath);
+      assert.equal(batchSizes.length, 4);
+      assert.equal(thirdSync.indexedFiles, 0);
+    } finally {
+      index.close();
+    }
+  });
+});
+
+test('vector cosine threshold defaults to 0.3, respects CLOUDCLI_BOT_EMBEDDING_MIN_COSINE, and ignores invalid values', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath }) => {
+    const prevMin = process.env.CLOUDCLI_BOT_EMBEDDING_MIN_COSINE;
+    const knowledgeDir = getBotKnowledgeDirPath(projectPath);
+    mkdirSync(knowledgeDir, { recursive: true });
+    writeFileSync(
+      path.join(knowledgeDir, 'cos.md'),
+      [
+        '# 阈值测试',
+        '',
+        '## 高相关项',
+        'alpha concept document',
+        '',
+        '## 中低相关项',
+        'beta concept document',
+        '',
+        '## 低相关项',
+        'gamma concept document',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    // Query vector is [1, 0]. Doc vectors yield exact cosines:
+    // alpha = 0.50, beta = 0.35, gamma = 0.28.
+    const provider: BotEmbeddingProvider = {
+      modelId: 'cos-embed-v1',
+      async embed(texts: string[]): Promise<number[][]> {
+        return texts.map((text) => {
+          if (text.includes('alpha')) {
+            return [0.5, Math.sqrt(1 - 0.5 * 0.5)];
+          }
+          if (text.includes('beta')) {
+            return [0.35, Math.sqrt(1 - 0.35 * 0.35)];
+          }
+          if (text.includes('gamma')) {
+            return [0.28, Math.sqrt(1 - 0.28 * 0.28)];
+          }
+          return [1, 0];
+        });
+      },
+    };
+
+    try {
+      // Default 0.3: alpha (0.50) and beta (0.35) match; gamma (0.28) is filtered out.
+      delete process.env.CLOUDCLI_BOT_EMBEDDING_MIN_COSINE;
+      const defaultIndex = createWorkspaceMarkdownIndex({ embeddingProvider: provider });
+      const defaultHits = await defaultIndex.recallWorkspace({
+        projectPath,
+        query: 'unrelated token',
+        limit: 10,
+      });
+      assert.deepEqual(
+        defaultHits.map((h) => h.evidenceNote?.split(' > ').pop()),
+        ['高相关项', '中低相关项'],
+      );
+      defaultIndex.close();
+
+      // Custom env 0.42: only alpha (0.50) survives.
+      process.env.CLOUDCLI_BOT_EMBEDDING_MIN_COSINE = '0.42';
+      const customIndex = createWorkspaceMarkdownIndex({ embeddingProvider: provider });
+      const customHits = await customIndex.recallWorkspace({
+        projectPath,
+        query: 'unrelated token',
+        limit: 10,
+      });
+      assert.deepEqual(
+        customHits.map((h) => h.evidenceNote?.split(' > ').pop()),
+        ['高相关项'],
+      );
+      customIndex.close();
+
+      // Invalid env values fall back to default 0.3.
+      for (const bad of ['abc', '-0.1', '1.5', '   ']) {
+        process.env.CLOUDCLI_BOT_EMBEDDING_MIN_COSINE = bad;
+        const fallbackIndex = createWorkspaceMarkdownIndex({ embeddingProvider: provider });
+        const fallbackHits = await fallbackIndex.recallWorkspace({
+          projectPath,
+          query: 'unrelated token',
+          limit: 10,
+        });
+        assert.deepEqual(
+          fallbackHits.map((h) => h.evidenceNote?.split(' > ').pop()),
+          ['高相关项', '中低相关项'],
+        );
+        fallbackIndex.close();
+      }
+    } finally {
+      if (prevMin === undefined) {
+        delete process.env.CLOUDCLI_BOT_EMBEDDING_MIN_COSINE;
+      } else {
+        process.env.CLOUDCLI_BOT_EMBEDDING_MIN_COSINE = prevMin;
+      }
+    }
+  });
+});
+
+test('createEnvEmbeddingProvider honors CLOUDCLI_BOT_EMBEDDING_TIMEOUT_MS and falls back on invalid values', async () => {
+  const prevUrl = process.env.CLOUDCLI_BOT_EMBEDDING_URL;
+  const prevModel = process.env.CLOUDCLI_BOT_EMBEDDING_MODEL;
+  const prevTimeout = process.env.CLOUDCLI_BOT_EMBEDDING_TIMEOUT_MS;
+  const prevFetch = globalThis.fetch;
+
+  try {
+    process.env.CLOUDCLI_BOT_EMBEDDING_URL = 'http://127.0.0.1:9999/v1/embeddings';
+    process.env.CLOUDCLI_BOT_EMBEDDING_MODEL = 'timeout-test-model';
+    process.env.CLOUDCLI_BOT_EMBEDDING_TIMEOUT_MS = '30';
+
+    globalThis.fetch = ((_url, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        reject(new Error('aborted by timeout'));
+      }, { once: true });
+    })) as typeof fetch;
+
+    const timedProvider = createEnvEmbeddingProvider();
+    assert.ok(timedProvider);
+    await assert.rejects(() => timedProvider.embed(['hello']), /aborted by timeout/);
+
+    // Invalid timeout values still yield a working provider (default 8000ms).
+    process.env.CLOUDCLI_BOT_EMBEDDING_TIMEOUT_MS = 'not-a-number';
+    globalThis.fetch = (async () => new Response(
+      JSON.stringify({ data: [{ index: 0, embedding: [0.1, 0.2] }] }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )) as typeof fetch;
+
+    const fallbackProvider = createEnvEmbeddingProvider();
+    assert.ok(fallbackProvider);
+    assert.deepEqual(await fallbackProvider.embed(['hello']), [[0.1, 0.2]]);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevUrl === undefined) delete process.env.CLOUDCLI_BOT_EMBEDDING_URL;
+    else process.env.CLOUDCLI_BOT_EMBEDDING_URL = prevUrl;
+    if (prevModel === undefined) delete process.env.CLOUDCLI_BOT_EMBEDDING_MODEL;
+    else process.env.CLOUDCLI_BOT_EMBEDDING_MODEL = prevModel;
+    if (prevTimeout === undefined) delete process.env.CLOUDCLI_BOT_EMBEDDING_TIMEOUT_MS;
+    else process.env.CLOUDCLI_BOT_EMBEDDING_TIMEOUT_MS = prevTimeout;
+  }
 });
