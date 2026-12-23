@@ -901,8 +901,6 @@ export function isTopEscapeLayer(element: HTMLElement | null): boolean {
 
 // ---------------------------
 
-// ---------------------------
-
 //----------------- PROVIDER MODEL LOOKUP ------------
 
 const ONE_MILLION_CONTEXT_SUFFIX = '[1m]';
@@ -944,7 +942,7 @@ const NON_TEXT_INPUT_TYPES = new Set([
 
 /**
  * Walks through open shadow roots to return the deepest currently focused element.
- * Used by viewport/PWA handlers that need to detect whether an editor owns keyboard focus.
+ * Used by `iosPwaStatusBar` and `useVisualViewportKeyboardOffset` to detect keyboard focus.
  */
 export function getDeepActiveElement(): Element | null {
   if (typeof document === 'undefined') {

@@ -135,9 +135,30 @@ type GitExcludeTarget = {
 };
 
 /**
+ * Escapes Git ignore / fnmatch pattern metacharacters inside a repository-relative
+ * path so directory names containing `[id]`, `*`, `?`, `\`, leading `#`/`!`, or
+ * trailing spaces match literally in `.git/info/exclude`.
+ */
+function escapeGitIgnorePath(repoRelativePath: string): string {
+  return repoRelativePath
+    .split('/')
+    .map((segment, index) => {
+      let escaped = segment.replace(/[\\*?[\]]/g, '\\$&');
+      if (index === 0 && (escaped.startsWith('#') || escaped.startsWith('!'))) {
+        escaped = `\\${escaped}`;
+      }
+      if (escaped.endsWith(' ')) {
+        escaped = escaped.replace(/ +$/, (spaces) => spaces.replace(/ /g, '\\ '));
+      }
+      return escaped;
+    })
+    .join('/');
+}
+
+/**
  * Walks upward from `projectPath` to locate the enclosing Git repository or linked
  * worktree root so Bot workspaces bound to subdirectories still write `.bot/` into
- * `<common-git-dir>/info/exclude` using a repo-relative anchored pattern.
+ * `<common-git-dir>/info/exclude` using a repo-relative anchored literal pattern.
  */
 function resolveGitExcludeTarget(projectPath: string): GitExcludeTarget | null {
   const startDir = path.resolve(projectPath);
@@ -151,6 +172,11 @@ function resolveGitExcludeTarget(projectPath: string): GitExcludeTarget | null {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        console.warn('[BotWorkspaceStore] Failed to stat .git while locating exclude file:', {
+          projectPath,
+          dotGitPath,
+          error: error instanceof Error ? error.message : String(error),
+        });
         return null;
       }
     }
@@ -175,7 +201,12 @@ function resolveGitExcludeTarget(projectPath: string): GitExcludeTarget | null {
               excludePath = path.join(gitDir, 'info', 'exclude');
             }
           }
-        } catch {
+        } catch (error) {
+          console.warn('[BotWorkspaceStore] Failed to read .git file while locating exclude file:', {
+            projectPath,
+            dotGitPath,
+            error: error instanceof Error ? error.message : String(error),
+          });
           return null;
         }
       }
@@ -192,15 +223,16 @@ function resolveGitExcludeTarget(projectPath: string): GitExcludeTarget | null {
           acceptedExistingEntries: new Set(['.bot/', '.bot', '/.bot/', '/.bot']),
         };
       }
-      const anchored = `/${rel}/.bot/`;
+      const escapedRel = escapeGitIgnorePath(rel);
+      const anchored = `/${escapedRel}/.bot/`;
       return {
         excludePath,
         entry: anchored,
         acceptedExistingEntries: new Set([
           anchored,
-          `${rel}/.bot/`,
-          `/${rel}/.bot`,
-          `${rel}/.bot`,
+          `${escapedRel}/.bot/`,
+          `/${escapedRel}/.bot`,
+          `${escapedRel}/.bot`,
           '.bot/',
           '.bot',
         ]),
@@ -1250,11 +1282,13 @@ export const botWorkspaceStore = {
    * Removes the `<projectPath>/.bot` metadata/cache directory (`STATE.md`, `episodes/`,
    * `knowledge/`, `ledger.jsonl`, `index.db`, `consolidation-cursors.json`) while strictly
    * preserving root `AGENTS.md` and `MEMORY.md` files. Returns `true` when `.bot` existed
-   * and was removed.
+   * and was removed, `false` when the workspace exists but has no `.bot` directory, and
+   * throws if the workspace directory itself is offline/inaccessible so deletion surfaces
+   * a clear warning instead of silently claiming cleanup succeeded.
    */
   removeWorkspaceMetaDir(projectPath: string): boolean {
     if (!isExistingDirectory(projectPath)) {
-      return false;
+      throw new Error(`Workspace directory is unavailable or offline: ${projectPath}`);
     }
     const botDirPath = path.join(projectPath, BOT_DIR_NAME);
     if (!fs.existsSync(botDirPath)) {

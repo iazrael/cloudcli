@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Clock, Loader2, Plus, RefreshCw, X } from 'lucide-react';
 
-import type { LLMProvider, Project, ProjectSession, ScheduledJob } from '@/shared/types';
+import type { Project, ProjectSession, ScheduledJob, ScheduledJobFormInput } from '@/shared/types';
 import { formatWorkspaceProjectLabel } from '@/shared/utils';
 import { useScheduledJobs } from '@/modules/scheduled-jobs/hooks/useScheduledJobs';
 import { ScheduledJobForm } from '@/modules/scheduled-jobs/ScheduledJobForm';
@@ -10,6 +10,8 @@ import { ScheduledJobList } from '@/modules/scheduled-jobs/ScheduledJobList';
 import { ScheduledJobRuns } from '@/modules/scheduled-jobs/ScheduledJobRuns';
 
 type ScheduledJobsPanelProps = {
+  /** DB project id used to paginate additional sessions inside the reuse target picker. */
+  projectId?: string;
   /** Workspace path in single-project mode; omitted when `allProjects` is true. */
   projectPath?: string;
   /** Lists and manages jobs across all workspaces (used by the sidebar's global Tasks Hub). */
@@ -24,6 +26,8 @@ type ScheduledJobsPanelProps = {
   paused?: boolean;
   /** Existing conversations in this workspace that a `reuse` job can bind to. */
   sessions?: ProjectSession[];
+  /** Whether more workspace sessions exist on the server beyond `sessions`. */
+  hasMoreSessions?: boolean;
   /** Opens a run's session in the current workspace's chat pane. */
   onNavigateToSession?: (sessionId: string) => void;
   /** Opens a run's session with its owning job metadata so cross-project callers can switch workspaces. */
@@ -51,6 +55,7 @@ function scheduleChanged(editingJob: ScheduledJob, input: { cronExpression?: str
  * their run history.
  */
 export default function ScheduledJobsPanel({
+  projectId,
   projectPath,
   allProjects = false,
   projects = [],
@@ -58,6 +63,7 @@ export default function ScheduledJobsPanel({
   embedded = false,
   paused = false,
   sessions = [],
+  hasMoreSessions,
   onNavigateToSession,
   onNavigateToJobSession,
 }: ScheduledJobsPanelProps) {
@@ -108,18 +114,18 @@ export default function ScheduledJobsPanel({
     [allProjects, jobs, projectFilter],
   );
 
-  const editingSessions = useMemo(() => {
-    if (!allProjects) {
-      return sessions;
+  const editingProject = useMemo(() => {
+    if (!allProjects || !editingJob) {
+      return null;
     }
-    if (!editingJob) {
-      return [];
-    }
-    const matched = projects.find(
+    return projects.find(
       (project) => project.fullPath === editingJob.projectPath || project.path === editingJob.projectPath,
-    );
-    return matched?.sessions ?? [];
-  }, [allProjects, editingJob, projects, sessions]);
+    ) ?? null;
+  }, [allProjects, editingJob, projects]);
+
+  const editingProjectId = allProjects ? editingProject?.projectId : projectId;
+  const editingSessions = allProjects ? (editingProject?.sessions ?? []) : sessions;
+  const editingHasMoreSessions = allProjects ? Boolean(editingProject?.sessionMeta?.hasMore) : hasMoreSessions;
 
   const closeForm = useCallback(() => {
     setIsFormOpen(false);
@@ -127,18 +133,7 @@ export default function ScheduledJobsPanel({
     setFormError(null);
   }, []);
 
-  const handleSave = useCallback(async (input: {
-    name: string;
-    prompt: string;
-    provider: LLMProvider;
-    sessionMode: 'reuse' | 'new';
-    sessionId?: string | null;
-    options: ScheduledJob['options'];
-    cronExpression?: string;
-    runAt?: string;
-    timezone: string;
-    rotateAfterDays?: number | null;
-  }) => {
+  const handleSave = useCallback(async (input: ScheduledJobFormInput) => {
     setSaving(true);
     setFormError(null);
     // Exactly one schedule form goes out — a one-off sends runAt, a recurring
@@ -287,8 +282,10 @@ export default function ScheduledJobsPanel({
         {isFormOpen && (editingJob || allowCreate) && (
           <ScheduledJobForm
             key={editingJob?.id ?? 'new'}
+            projectId={editingProjectId}
             projectPath={formProjectPath}
             sessions={editingSessions}
+            hasMoreSessions={editingHasMoreSessions}
             editingJob={editingJob}
             saving={saving}
             error={formError}

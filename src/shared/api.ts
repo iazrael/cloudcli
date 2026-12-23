@@ -1,4 +1,9 @@
-import type { SignedMediaRequest, PathExistenceRequest } from '@/shared/types';
+import type {
+  PathExistenceRequest,
+  ScheduledJobCreatePayload,
+  ScheduledJobUpdatePayload,
+  SignedMediaRequest,
+} from '@/shared/types';
 import {
   expireAuthSession,
   getStoredAuthToken,
@@ -397,36 +402,8 @@ export const api = {
   scheduledJobs: {
     list: (filter: { projectPath?: string; sessionId?: string; botId?: string } = {}) =>
       get(`/api/scheduled-jobs${query({ projectPath: filter.projectPath, sessionId: filter.sessionId, botId: filter.botId })}`),
-    create: (body: {
-      name: string;
-      prompt: string;
-      sessionMode: 'reuse' | 'new';
-      sessionId?: string;
-      botId?: string;
-      /** Reuse jobs only; omitted or null never rotates. */
-      rotateAfterDays?: number | null;
-      provider?: string;
-      projectPath?: string;
-      options?: unknown;
-      cronExpression?: string;
-      /** ISO instant for a one-off task; mutually exclusive with cronExpression. */
-      runAt?: string;
-      timezone: string;
-    }) => post('/api/scheduled-jobs', body),
-    update: (id: string, body: {
-      name?: string;
-      prompt?: string;
-      options?: unknown;
-      cronExpression?: string;
-      timezone?: string;
-      /** ISO instant to re-arm as a one-off; null returns the job to its cron. */
-      runAt?: string | null;
-      sessionMode?: 'reuse' | 'new';
-      sessionId?: string | null;
-      /** Reuse jobs only; null turns rotation off. */
-      rotateAfterDays?: number | null;
-      enabled?: boolean;
-    }) => patch(`/api/scheduled-jobs/${encodeURIComponent(id)}`, body),
+    create: (body: ScheduledJobCreatePayload) => post('/api/scheduled-jobs', body),
+    update: (id: string, body: ScheduledJobUpdatePayload) => patch(`/api/scheduled-jobs/${encodeURIComponent(id)}`, body),
     remove: (id: string) => del(`/api/scheduled-jobs/${encodeURIComponent(id)}`),
     runNow: (id: string) => post(`/api/scheduled-jobs/${encodeURIComponent(id)}/run`),
     runs: (id: string) => get(`/api/scheduled-jobs/${encodeURIComponent(id)}/runs`),

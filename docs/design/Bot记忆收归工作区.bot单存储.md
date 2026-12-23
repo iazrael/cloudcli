@@ -1,7 +1,7 @@
 # Bot 记忆收归工作区 `.bot/` 单存储
 
-> 状态：已实现并完成评审加固（P1-1 删除在途写竞态、P1-2 删除确认文案与清理失败提示、P1-3 Git 子目录排除、P2-1/P2-2 `useBotsList` 账号域与加载态、P2-3 缺库单次原子重建、目录异常透传与规范收口；Bot 服务端单测 74/74、前端单测 308 文件 / 2355 用例、`typecheck` / `lint` / `build` 全绿）
-> 基准：8ebe5fc7 / 2026-12-23
+> 状态：已实现并完成第三轮评审加固（Git 模式字符转义、离线工作区删除告警、异常日志与队列校验收口，以及定时任务换绑模型保护、跨引擎权限回退与复用会话分页加载；Bots/定时任务服务端单测 127/127、全量前端单测 308 文件 / 2357 用例、`typecheck` / `lint` / `build` 全绿）
+> 基准：68dd5fee / 2026-12-23
 
 ## 目标
 
@@ -84,3 +84,14 @@
 4. **缺库单次原子重建（P2-3）**：`markdown-hybrid-index.service.ts` 的 `needsRebuild` 在 `.bot/index.db` 缺失时返回 `true`，确保首次同步直接通过临时库 + `rename` 一次性完成账本与 Markdown 切片重建，中途失败不留半成品。
 5. **规范收口**：`isExistingDirectory` 上提至 `server/shared/utils.ts` 统一复用，仅对 `ENOENT`/`ENOTDIR` 返回 `false`，权限或磁盘 I/O 异常显式抛出；抽取 `scoreLedgerFtsRow` / `computeTierWeightedFallbackScore` 消除评分重复。
 6. **前序前端提交一并加固（P2-1 / P2-2 / 前端规范）**：`useBotsList` 迁入 `src/shared/hooks/useBotsList.ts`，补充监听 `AUTH_TOKEN_REFRESHED_EVENT` 与统一请求/加载代次绑定，补齐 `useSyncExternalStore` 注释；`getDeepActiveElement` / `isEditableElement` 上提至 `src/shared/utils.ts` 供 `iosPwaStatusBar.ts` 与 `useVisualViewportKeyboardOffset.ts` 共用。
+
+## 评审加固（第三轮）
+
+1. **Git ignore 模式字符转义（P1-2）**：`bot-workspace.store.ts` 对仓库相对路径中的 Git fnmatch 特殊字符（`\`、`*`、`?`、`[`、`]`、首字符 `#`/`!`、尾空格）执行转义（例如 `app/[id]` 写入 `/app/\[id\]/.bot/`），防止含方括号的目录泄露 `.bot/` 或误排除兄弟路径；异常读取分支统一记录 `console.warn`。
+2. **离线工作区清理显式报错（P2-1）**：`removeWorkspaceMetaDir` 区分「工作区存在但 `.bot/` 不存在（返回 `false`）」与「工作区目录本身不可访问/离线（抛错写入 `workspaceMetaCleanupError`）」，避免挂载盘离线时弹窗静默关闭导致恢复后账本复活。
+3. **记忆管理器队列检查去重与规范收口**：`bot-memory-manager.service.ts` 抽取共享的队内外工作区校验 helper；`server/shared/utils.ts` 与 `src/shared/utils.ts` 规范分组注释与消费者说明；`useBotsList.ts` 异常降级补日志。
+4. **定时任务换绑与分页同步加固（`8ebe5fc7`）**：
+   - `ScheduledJobForm` 与 `scheduled-jobs.service.ts` 换绑已有会话时清除旧 `options.model`/`effort`，调度器对已有自身模型的 `reuse` 会话起跑时不透传旧 `model`/`effort`（P1-1）；
+   - `ScheduledJobForm` 支持在 `reuse` 模式下按项目分页拉取更多会话并按名称筛选，突破侧栏首屏 20 条上限（P2-2）；
+   - 跨引擎换绑时将不支持的 `permissionMode` 自动回退到目标引擎可用档位，前后端保持一致（P2-3）；
+   - 定时任务表单/Hook/API 公共入参类型收敛至 `src/shared/types.ts`，并同步更新 `docs/core/chat.md`。

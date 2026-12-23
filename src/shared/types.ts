@@ -268,6 +268,57 @@ export type ScheduledJobRun = {
   finishedAt: string | null;
 };
 
+/** Form submission payload emitted by `ScheduledJobForm` and consumed by `ScheduledJobsPanel`. */
+export type ScheduledJobFormInput = {
+  name: string;
+  prompt: string;
+  provider: LLMProvider;
+  sessionMode: 'reuse' | 'new';
+  /** Only set for `reuse` jobs; `null` creates and binds a fresh session on first run. */
+  sessionId?: string | null;
+  options: ScheduledJob['options'];
+  /** Set for a recurring job; `runAt` is set instead for a one-off. */
+  cronExpression?: string;
+  runAt?: string;
+  timezone: string;
+  /** Only sent for a `reuse` job; `null` turns rotation off. */
+  rotateAfterDays?: number | null;
+};
+
+/** Request payload for `POST /api/scheduled-jobs`, shared by `api.scheduledJobs.create` and `useScheduledJobs`. */
+export type ScheduledJobCreatePayload = {
+  name: string;
+  prompt: string;
+  sessionMode: 'reuse' | 'new';
+  sessionId?: string;
+  botId?: string;
+  /** Reuse jobs only; omitted or null never rotates. */
+  rotateAfterDays?: number | null;
+  provider?: string;
+  projectPath?: string;
+  options?: unknown;
+  /** A cron expression, or `runAt` for a one-off — exactly one of the two. */
+  cronExpression?: string;
+  runAt?: string;
+  timezone: string;
+};
+
+/** Partial patch payload for `PATCH /api/scheduled-jobs/:id`, shared by `api.scheduledJobs.update` and `useScheduledJobs`. */
+export type ScheduledJobUpdatePayload = {
+  name?: string;
+  prompt?: string;
+  options?: unknown;
+  cronExpression?: string;
+  timezone?: string;
+  /** ISO instant to re-arm as a one-off; null returns the job to its cron. */
+  runAt?: string | null;
+  sessionMode?: 'reuse' | 'new';
+  sessionId?: string | null;
+  /** Reuse jobs only; null turns rotation off. */
+  rotateAfterDays?: number | null;
+  enabled?: boolean;
+};
+
 /** A single conversation inside a project, as returned by the sessions API and rendered in the sidebar and chat. */
 export type ProjectSession = {
   id: string;

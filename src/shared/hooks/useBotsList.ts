@@ -41,7 +41,8 @@ let cacheEpoch = 0;
 function readAccountScopeSafely(): string {
   try {
     return getAuthTokenAccountScope();
-  } catch {
+  } catch (error) {
+    console.warn('[Bots] Could not read auth account scope from storage; falling back to anonymous scope:', error);
     return 'anonymous-or-platform';
   }
 }

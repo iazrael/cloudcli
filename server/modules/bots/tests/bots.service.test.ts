@@ -945,6 +945,79 @@ test('P1-3: subdirectory workspaces inside regular Git repos and linked worktree
         encoding: 'utf8',
       });
       assert.doesNotMatch(wtPorcelain, /\.bot\//);
+
+      // 3) Subdirectory containing Git fnmatch metacharacters (e.g. Next.js `app/[id]`):
+      //    must escape `[id]` so `app/[id]/.bot/` is ignored while sibling `app/i/.bot/` is NOT matched.
+      const bracketSubDir = path.join(repoDir, 'app', '[id]');
+      const siblingSubDir = path.join(repoDir, 'app', 'i');
+      mkdirSync(bracketSubDir, { recursive: true });
+      mkdirSync(path.join(siblingSubDir, '.bot'), { recursive: true });
+      writeFileSync(path.join(siblingSubDir, '.bot', 'keep.txt'), 'sibling file\n', 'utf8');
+
+      projectsDb.createProjectPath(bracketSubDir, 'Dynamic Route Bot');
+      const bracketBot = botsService.createBot({
+        projectPath: bracketSubDir,
+        name: '方括号目录 Bot',
+      });
+      await memoryManager.retain({
+        botId: bracketBot.botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: '含方括号路径的账本必须被正确转义排除',
+      });
+
+      const escapedExclude = readFileSync(path.join(repoDir, '.git', 'info', 'exclude'), 'utf8');
+      assert.match(escapedExclude, /^\/app\/\\\[id\\\]\/\.bot\/$/m);
+      const bracketPorcelain = execFileSync('git', ['status', '--porcelain', '-uall'], {
+        cwd: repoDir,
+        encoding: 'utf8',
+      });
+      assert.doesNotMatch(bracketPorcelain, /app\/\[id\]\/\.bot\//);
+      assert.match(bracketPorcelain, /app\/i\/\.bot\/keep\.txt/);
+    } finally {
+      memoryManager.close();
+    }
+  });
+});
+
+test('P2-1: deleting a Bot with cleanWorkspaceMeta=true reports workspaceMetaCleanupError when the workspace directory is offline/missing', async () => {
+  await withIsolatedBotEnv(async ({ tempDir }) => {
+    const workspaceDir = path.join(tempDir, 'offline-mount-ws');
+    const detachedBackupDir = path.join(tempDir, 'offline-mount-backup');
+    mkdirSync(workspaceDir, { recursive: true });
+    projectsDb.createProjectPath(workspaceDir, 'Offline Mount WS');
+
+    const memoryManager = createBotMemoryManager();
+    try {
+      const bot = botsService.createBot({
+        projectPath: workspaceDir,
+        name: '离线挂载盘 Bot',
+      });
+      await memoryManager.retain({
+        botId: bot.botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: '挂载盘离线期间删 Bot 必须告警未清理',
+      });
+      await botsService.archiveBot(bot.botId);
+      memoryManager.close(bot.botId, workspaceDir);
+
+      // Simulate an unmounted/offline external drive by moving the workspace directory away.
+      const fsModule = await import('node:fs');
+      fsModule.renameSync(workspaceDir, detachedBackupDir);
+
+      const deleted = await botsService.deleteBot(
+        bot.botId,
+        { cleanWorkspaceMeta: true },
+        memoryManager,
+      );
+      assert.equal(deleted.workspaceMetaCleaned, false);
+      assert.match(deleted.workspaceMetaCleanupError ?? '', /unavailable|offline/i);
+      assert.equal(botsService.getBotById(bot.botId), null);
+
+      // Re-mount the workspace -> original ledger is still intact on disk.
+      fsModule.renameSync(detachedBackupDir, workspaceDir);
+      assert.equal(existsSync(getBotLedgerPath(workspaceDir)), true);
     } finally {
       memoryManager.close();
     }

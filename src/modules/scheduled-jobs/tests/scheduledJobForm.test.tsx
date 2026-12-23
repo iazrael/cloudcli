@@ -5,7 +5,7 @@ import React from 'react';
 import { afterEach, test, vi } from 'vitest';
 
 import { api } from '@/shared/api';
-import type { ProjectSession, ScheduledJob } from '@/shared/types';
+import type { ProjectSession, ScheduledJob, ScheduledJobFormInput } from '@/shared/types';
 import { toLocalDateTimeInputValue } from '@/shared/utils';
 import { ScheduledJobForm } from '@/modules/scheduled-jobs/ScheduledJobForm';
 
@@ -27,8 +27,9 @@ function scheduleSelect(container: HTMLElement): HTMLSelectElement {
 
 function renderForm(
   editingJob: ScheduledJob | null,
-  onSave: (input: Record<string, unknown>) => void,
+  onSave: (input: ScheduledJobFormInput) => void,
   sessions: ProjectSession[] = [],
+  extraProps: { projectId?: string; hasMoreSessions?: boolean } = {},
 ) {
   vi.spyOn(api.providers, 'models').mockImplementation(async () => okResponse({
     models: { OPTIONS: [
@@ -36,11 +37,19 @@ function renderForm(
       { value: 'plain', label: 'Plain' },
     ] },
   }));
-  vi.spyOn(api.providers, 'capabilities').mockImplementation(async () => okResponse({ providers: [] }));
+  vi.spyOn(api.providers, 'capabilities').mockImplementation(async () => okResponse({
+    providers: [
+      { provider: 'claude', permissionModes: ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'] },
+      { provider: 'codex', permissionModes: ['default', 'acceptEdits', 'bypassPermissions'] },
+      { provider: 'opencode', permissionModes: ['default', 'bypassPermissions'] },
+    ],
+  }));
   return render(
     <ScheduledJobForm
+      projectId={extraProps.projectId}
       projectPath="/workspace/a"
       sessions={sessions}
+      hasMoreSessions={extraProps.hasMoreSessions}
       editingJob={editingJob}
       saving={false}
       error={null}
@@ -215,7 +224,120 @@ test('switching a new job to reuse supports auto-create and binding an existing 
   fireEvent.change(sessionSelect, { target: { value: 'sess-existing' } });
   fireEvent.click(buttons[buttons.length - 1] as HTMLButtonElement);
 
-  const boundSaved = onSave.mock.calls[1][0] as Record<string, unknown>;
+  const boundSaved = onSave.mock.calls[1][0] as ScheduledJobFormInput;
   assert.equal(boundSaved.sessionMode, 'reuse');
   assert.equal(boundSaved.sessionId, 'sess-existing');
+});
+
+test('P1-1 & P2-3: rebinding an edited Claude job to a Codex session clears stale model/effort and falls back unsupported permissionMode', async () => {
+  const editingJob: ScheduledJob = {
+    id: 'job-rebind',
+    name: 'Claude Review',
+    provider: 'claude',
+    projectPath: '/workspace/a',
+    sessionId: null,
+    sessionMode: 'new',
+    rotateAfterDays: null,
+    prompt: 'review code',
+    options: { model: 'claude-sonnet-4', effort: 'high', permissionMode: 'auto', keepFlag: true },
+    cronExpression: '0 9 * * *',
+    timezone: 'Asia/Shanghai',
+    runAt: null,
+    enabled: true,
+    nextRunAt: '2027-03-05T01:00:00.000Z',
+    lastRunAt: null,
+    lastStatus: null,
+    createdAt: '2026-12-20T00:00:00.000Z',
+  };
+  const sessions: ProjectSession[] = [
+    { id: 'sess-codex', summary: 'Codex Refactor Thread', provider: 'codex' },
+  ];
+  const onSave = vi.fn();
+  const { container } = renderForm(editingJob, onSave, sessions);
+
+  // Switch to reuse and select the Codex session.
+  const modeButtons = container.querySelectorAll('[role="group"] button[aria-pressed]');
+  fireEvent.click(modeButtons[1] as HTMLButtonElement);
+
+  const sessionSelect = Array.from(container.querySelectorAll('select'))
+    .find((candidate) => candidate.querySelector('option[value="sess-codex"]')) as HTMLSelectElement;
+  fireEvent.change(sessionSelect, { target: { value: 'sess-codex' } });
+
+  // Wait for capabilities to settle: Codex does not support `auto`, so the select and saved value fall back to `default`.
+  const permissionSelect = container.querySelector('select') as HTMLSelectElement;
+  await waitFor(() => assert.equal(permissionSelect.value, 'default'));
+
+  const buttons = Array.from(container.querySelectorAll('button'));
+  fireEvent.click(buttons[buttons.length - 1] as HTMLButtonElement);
+
+  assert.equal(onSave.mock.calls.length, 1);
+  const saved = onSave.mock.calls[0][0] as ScheduledJobFormInput;
+  assert.equal(saved.provider, 'codex');
+  assert.equal(saved.sessionId, 'sess-codex');
+  assert.equal('model' in saved.options, false);
+  assert.equal('effort' in saved.options, false);
+  assert.equal(saved.options.permissionMode, 'default');
+  assert.equal(saved.options.keepFlag, true);
+});
+
+test('P2-2: target session picker loads additional pages via api.projectSessions and filters sessions', async () => {
+  const initialSessions: ProjectSession[] = Array.from({ length: 20 }, (_, index) => ({
+    id: `sess-${index + 1}`,
+    summary: `Session #${index + 1}`,
+    provider: 'claude',
+  }));
+  const extraPage: ProjectSession[] = [
+    { id: 'sess-21', summary: 'Nightly Release Checklist', provider: 'codex' },
+    { id: 'sess-22', summary: 'Session #22', provider: 'claude' },
+  ];
+  const projectSessionsSpy = vi.spyOn(api, 'projectSessions').mockResolvedValueOnce(
+    new Response(JSON.stringify({ sessions: extraPage, hasMore: false, total: 22 }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }),
+  );
+
+  const onSave = vi.fn();
+  const { container } = renderForm(null, onSave, initialSessions, {
+    projectId: 'proj-1',
+    hasMoreSessions: true,
+  });
+
+  fireEvent.change(container.querySelector('input[type="text"]') as HTMLInputElement, {
+    target: { value: 'Paginated Job' },
+  });
+  fireEvent.change(container.querySelector('textarea') as HTMLTextAreaElement, {
+    target: { value: 'check release' },
+  });
+
+  // Switch to reuse mode.
+  const modeButtons = container.querySelectorAll('[role="group"] button[aria-pressed]');
+  fireEvent.click(modeButtons[1] as HTMLButtonElement);
+
+  // Click the "Load more sessions" button.
+  const loadMoreBtn = Array.from(container.querySelectorAll('button'))
+    .find((btn) => /loadMoreSessions|load more|加载更多/i.test(btn.textContent ?? '')) as HTMLButtonElement | undefined;
+  assert.ok(loadMoreBtn, 'expected Load more sessions button when hasMoreSessions is true');
+  fireEvent.click(loadMoreBtn);
+
+  await waitFor(() => assert.equal(projectSessionsSpy.mock.calls.length, 1));
+  assert.deepEqual(projectSessionsSpy.mock.calls[0], ['proj-1', { limit: 20, offset: 20 }]);
+
+  // Filter for the newly loaded 21st session and bind it.
+  const searchInput = container.querySelector('input[type="search"]') as HTMLInputElement;
+  assert.ok(searchInput);
+  fireEvent.change(searchInput, { target: { value: 'Release Checklist' } });
+
+  const sessionSelect = Array.from(container.querySelectorAll('select'))
+    .find((candidate) => candidate.querySelector('option[value="sess-21"]')) as HTMLSelectElement;
+  assert.ok(sessionSelect, 'session #21 should appear after loading the next page');
+  fireEvent.change(sessionSelect, { target: { value: 'sess-21' } });
+
+  const buttons = Array.from(container.querySelectorAll('button'));
+  fireEvent.click(buttons[buttons.length - 1] as HTMLButtonElement);
+
+  const saved = onSave.mock.calls[0][0] as ScheduledJobFormInput;
+  assert.equal(saved.sessionMode, 'reuse');
+  assert.equal(saved.sessionId, 'sess-21');
+  assert.equal(saved.provider, 'codex');
 });

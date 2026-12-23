@@ -1,8 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, Loader2 } from 'lucide-react';
 
-import type { LLMProvider, ProjectSession, ScheduledJob } from '@/shared/types';
+import { api, readApiErrorMessage } from '@/shared/api';
+import type {
+  LLMProvider,
+  ProjectSession,
+  ScheduledJob,
+  ScheduledJobFormInput,
+} from '@/shared/types';
 import { PROVIDER_FALLBACK_ORDER } from '@/shared/providerCatalogFallback';
 import { useProviderCapabilitiesMap } from '@/shared/hooks/useProviderCapabilities';
 import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog';
@@ -20,32 +26,23 @@ import {
 } from '@/modules/scheduled-jobs/utils/schedulePresets';
 
 type ScheduledJobFormProps = {
+  /** DB project id used to paginate additional sessions inside the reuse target picker. */
+  projectId?: string;
   projectPath: string;
   /** Existing conversations in this workspace that a `reuse` job can bind to. */
   sessions?: ProjectSession[];
+  /** Whether more workspace sessions exist on the server beyond the initial `sessions` slice. */
+  hasMoreSessions?: boolean;
   /** The job being edited, or null when creating a new one. */
   editingJob: ScheduledJob | null;
   saving: boolean;
   error: string | null;
-  onSave: (input: {
-    name: string;
-    prompt: string;
-    provider: LLMProvider;
-    sessionMode: 'reuse' | 'new';
-    /** Only set for `reuse` jobs; `null` creates and binds a fresh session on first run. */
-    sessionId?: string | null;
-    options: ScheduledJob['options'];
-    /** Set for a recurring job; `runAt` is set instead for a one-off. */
-    cronExpression?: string;
-    runAt?: string;
-    timezone: string;
-    /** Only sent for a `reuse` job; `null` turns rotation off. */
-    rotateAfterDays?: number | null;
-  }) => void;
+  onSave: (input: ScheduledJobFormInput) => void;
   onCancel: () => void;
 };
 
 const PRESET_OPTIONS: ScheduleChoiceId[] = ['once', 'daily', 'weekdays', 'weekly', 'hourly', 'custom'];
+const TARGET_SESSIONS_PAGE_SIZE = 20;
 
 /**
  * Rendered by the Scheduled tab to create or edit a job's name, prompt,
@@ -53,8 +50,10 @@ const PRESET_OPTIONS: ScheduleChoiceId[] = ['once', 'daily', 'weekdays', 'weekly
  * rotation), model/effort, permission mode, and schedule.
  */
 export function ScheduledJobForm({
+  projectId,
   projectPath,
   sessions = [],
+  hasMoreSessions = false,
   editingJob,
   saving,
   error,
@@ -84,13 +83,74 @@ export function ScheduledJobForm({
   const [sessionId, setSessionId] = useState<string>(
     editingJob?.sessionMode === 'reuse' ? (editingJob.sessionId ?? '') : '',
   );
+  // Additional session pages loaded on demand beyond the sidebar's initial 20-session slice.
+  const [extraSessions, setExtraSessions] = useState<ProjectSession[]>([]);
+  // Server-reported pagination flag once at least one page has been fetched from the form; null defers to prop.
+  const [hasMoreOverride, setHasMoreOverride] = useState<boolean | null>(null);
+  // True while the target-session picker is fetching the next page from `/api/projects/:id/sessions`.
+  const [loadingMoreSessions, setLoadingMoreSessions] = useState(false);
+  // Inline error shown under the target-session picker if loading another page fails.
+  const [loadMoreSessionsError, setLoadMoreSessionsError] = useState<string | null>(null);
+  // Filter text narrowing the loaded target sessions without requiring the user to scroll the sidebar.
+  const [sessionSearch, setSessionSearch] = useState('');
+
   const isReuseMode = sessionMode === 'reuse';
   const trimmedSessionId = sessionId.trim();
   const isBoundReuse = isReuseMode && Boolean(trimmedSessionId);
-  const availableSessions = useMemo(
-    () => sessions.filter((candidate) => !candidate.isArchived),
-    [sessions],
-  );
+  const availableSessions = useMemo(() => {
+    const seen = new Set<string>();
+    const merged: ProjectSession[] = [];
+    for (const candidate of [...sessions, ...extraSessions]) {
+      if (candidate.isArchived || seen.has(candidate.id)) {
+        continue;
+      }
+      seen.add(candidate.id);
+      merged.push(candidate);
+    }
+    return merged;
+  }, [extraSessions, sessions]);
+  const filteredSessions = useMemo(() => {
+    const queryText = sessionSearch.trim().toLowerCase();
+    if (!queryText) {
+      return availableSessions;
+    }
+    return availableSessions.filter((candidate) => {
+      if (candidate.id === trimmedSessionId) {
+        return true;
+      }
+      const label = (candidate.summary?.trim() || candidate.title?.trim() || candidate.id).toLowerCase();
+      return label.includes(queryText) || candidate.id.toLowerCase().includes(queryText);
+    });
+  }, [availableSessions, sessionSearch, trimmedSessionId]);
+  const canLoadMoreSessions = Boolean(projectId) && (hasMoreOverride ?? hasMoreSessions);
+  const handleLoadMoreSessions = useCallback(async () => {
+    if (!projectId || loadingMoreSessions) {
+      return;
+    }
+    setLoadingMoreSessions(true);
+    setLoadMoreSessionsError(null);
+    try {
+      const response = await api.projectSessions(projectId, {
+        limit: TARGET_SESSIONS_PAGE_SIZE,
+        offset: availableSessions.length,
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        setLoadMoreSessionsError(readApiErrorMessage(body) ?? t('form.loadMoreSessionsError'));
+        return;
+      }
+      const page = (await response.json()) as { sessions?: ProjectSession[]; hasMore?: boolean };
+      const incoming = Array.isArray(page.sessions) ? page.sessions : [];
+      if (incoming.length > 0) {
+        setExtraSessions((current) => [...current, ...incoming]);
+      }
+      setHasMoreOverride(Boolean(page.hasMore));
+    } catch (caught) {
+      setLoadMoreSessionsError(caught instanceof Error ? caught.message : t('form.loadMoreSessionsError'));
+    } finally {
+      setLoadingMoreSessions(false);
+    }
+  }, [availableSessions.length, loadingMoreSessions, projectId, t]);
   const boundSession = useMemo(
     () => (trimmedSessionId ? availableSessions.find((candidate) => candidate.id === trimmedSessionId) ?? null : null),
     [availableSessions, trimmedSessionId],
@@ -146,6 +206,11 @@ export function ScheduledJobForm({
   const capability = capabilities?.[effectiveProvider];
   const permissionModes = capability?.permissionModes ?? ['default'];
   const supportsNativeScheduling = capability?.supportsNativeScheduling ?? false;
+  // When rebinding across engines (e.g. Claude `auto` -> Codex), fall back to the target
+  // engine's default mode whenever the current mode is unsupported so UI and payload match.
+  const effectivePermissionMode = capability && !permissionModes.includes(permissionMode)
+    ? (permissionModes.includes('default') ? 'default' : (permissionModes[0] ?? 'default'))
+    : permissionMode;
   // A period set elsewhere (an agent over MCP) stays selectable instead of
   // silently snapping to a preset on save.
   const rotateOptions = SCHEDULED_JOB_ROTATE_AFTER_DAYS_OPTIONS.includes(rotateAfterDays)
@@ -162,8 +227,16 @@ export function ScheduledJobForm({
       return;
     }
 
-    const options: ScheduledJob['options'] = { ...editingJob?.options, permissionMode };
-    if (!isBoundReuse) {
+    const options: ScheduledJob['options'] = {
+      ...editingJob?.options,
+      permissionMode: effectivePermissionMode,
+    };
+    if (isBoundReuse) {
+      // Bound reuse jobs follow the target conversation's own model and effort;
+      // strip any stale model/effort carried over from an earlier configuration.
+      delete options.model;
+      delete options.effort;
+    } else {
       if (model) options.model = model;
       else delete options.model;
       if (effort) options.effort = effort;
@@ -304,7 +377,7 @@ export function ScheduledJobForm({
         <label className="block">
           <span className="text-xs font-medium text-muted-foreground">{t('form.permissionMode')}</span>
           <select
-            value={permissionMode}
+            value={effectivePermissionMode}
             onChange={(event) => setPermissionMode(event.target.value)}
             className="mt-1 w-full rounded-md border border-border/60 bg-background px-2 py-1.5 text-sm text-foreground"
           >
@@ -390,34 +463,59 @@ export function ScheduledJobForm({
         {isReuseMode ? (
           <div className="space-y-2">
             <div className="grid gap-3 sm:grid-cols-2">
-              <label className="block">
-                <span className="text-xs font-medium text-muted-foreground">{t('form.targetSession')}</span>
-                <select
-                  aria-label={t('form.targetSession')}
-                  value={sessionId}
-                  onChange={(event) => setSessionId(event.target.value)}
-                  className="mt-1 w-full rounded-md border border-border/60 bg-background px-2 py-1.5 text-sm text-foreground"
-                >
-                  <option value="">{t('form.targetSessionAuto')}</option>
-                  {editingJob?.sessionId && !availableSessions.some((candidate) => candidate.id === editingJob.sessionId) && (
-                    <option value={editingJob.sessionId}>
-                      {t('form.targetSessionBoundFallback', { id: editingJob.sessionId.slice(0, 8) })}
-                    </option>
+              <div className="space-y-1.5">
+                <label className="block">
+                  <span className="text-xs font-medium text-muted-foreground">{t('form.targetSession')}</span>
+                  {(availableSessions.length > 5 || canLoadMoreSessions) && (
+                    <input
+                      type="search"
+                      value={sessionSearch}
+                      onChange={(event) => setSessionSearch(event.target.value)}
+                      placeholder={t('form.targetSessionSearchPlaceholder')}
+                      className="mt-1 w-full rounded-md border border-border/60 bg-background px-2 py-1 text-xs text-foreground"
+                    />
                   )}
-                  {availableSessions.map((candidate) => {
-                    const sessionProvider = candidate.provider ?? candidate.__provider;
-                    const baseLabel = candidate.summary?.trim() || candidate.title?.trim() || candidate.id.slice(0, 8);
-                    const label = sessionProvider
-                      ? `${baseLabel} (${getProviderDisplayName(sessionProvider)})`
-                      : baseLabel;
-                    return (
-                      <option key={candidate.id} value={candidate.id}>
-                        {label}
+                  <select
+                    aria-label={t('form.targetSession')}
+                    value={sessionId}
+                    onChange={(event) => setSessionId(event.target.value)}
+                    className="mt-1 w-full rounded-md border border-border/60 bg-background px-2 py-1.5 text-sm text-foreground"
+                  >
+                    <option value="">{t('form.targetSessionAuto')}</option>
+                    {editingJob?.sessionId && !availableSessions.some((candidate) => candidate.id === editingJob.sessionId) && (
+                      <option value={editingJob.sessionId}>
+                        {t('form.targetSessionBoundFallback', { id: editingJob.sessionId.slice(0, 8) })}
                       </option>
-                    );
-                  })}
-                </select>
-              </label>
+                    )}
+                    {filteredSessions.map((candidate) => {
+                      const sessionProvider = candidate.provider ?? candidate.__provider;
+                      const baseLabel = candidate.summary?.trim() || candidate.title?.trim() || candidate.id.slice(0, 8);
+                      const label = sessionProvider
+                        ? `${baseLabel} (${getProviderDisplayName(sessionProvider)})`
+                        : baseLabel;
+                      return (
+                        <option key={candidate.id} value={candidate.id}>
+                          {label}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+                {canLoadMoreSessions && (
+                  <button
+                    type="button"
+                    disabled={loadingMoreSessions}
+                    onClick={() => void handleLoadMoreSessions()}
+                    className="inline-flex items-center gap-1 text-xs text-primary hover:underline disabled:opacity-50"
+                  >
+                    {loadingMoreSessions && <Loader2 className="h-3 w-3 animate-spin" />}
+                    <span>{loadingMoreSessions ? t('form.loadingMoreSessions') : t('form.loadMoreSessions')}</span>
+                  </button>
+                )}
+                {loadMoreSessionsError && (
+                  <p className="text-[11px] text-red-500">{loadMoreSessionsError}</p>
+                )}
+              </div>
 
               <label className="block">
                 <span className="text-xs font-medium text-muted-foreground">{t('form.rotateSession')}</span>

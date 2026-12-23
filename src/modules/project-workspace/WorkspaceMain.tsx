@@ -261,8 +261,10 @@ function WorkspaceMain({
           {scheduledJobsEnabled && activeTab === 'scheduled' && (
             <div className="h-full overflow-hidden">
               <ScheduledJobsPanel
+                projectId={selectedProject.projectId}
                 projectPath={selectedProject.fullPath}
                 sessions={selectedProject.sessions}
+                hasMoreSessions={selectedProject.sessionMeta?.hasMore}
                 onNavigateToSession={onNavigateToSession}
               />
             </div>

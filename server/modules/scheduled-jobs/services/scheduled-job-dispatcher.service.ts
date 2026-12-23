@@ -659,6 +659,13 @@ export async function executeScheduledJobRun(
       return;
     }
 
+    // Snapshot whether this `reuse` session already owns its own model selection
+    // before `ensureRunSessionModel` fills in an empty session, so subsequent runs
+    // (or rebound sessions) never overwrite the conversation's model/effort with
+    // stale task options.
+    const preRunSession = sessionsDb.getSessionById(sessionId);
+    const preserveBoundSessionModel = runJob.session_mode === 'reuse' && Boolean(preRunSession?.model);
+
     // A fresh `new`-mode session (or a reused one that never recorded a
     // selection) starts from the task's last-known model instead of the
     // engine's default.
@@ -673,12 +680,18 @@ export async function executeScheduledJobRun(
       return;
     }
 
+    const turnOptions = readOptions(runJob.options);
+    if (preserveBoundSessionModel) {
+      delete turnOptions.model;
+      delete turnOptions.effort;
+    }
+
     const result = await runDetachedChatTurn(
       {
         sessionId,
         userId: runJob.user_id,
         content: runJob.prompt,
-        options: readOptions(runJob.options),
+        options: turnOptions,
         ...(runJob.bot_id ? { botRunSource: 'scheduled' as const } : {}),
         ...(botLease ? { botRunToken: botLease.runToken } : {}),
         unattendedApprovalTimeoutMs: resolveUnattendedApprovalTimeoutMs(),

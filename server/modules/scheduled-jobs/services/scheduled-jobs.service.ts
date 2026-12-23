@@ -12,7 +12,7 @@ import type {
   ScheduledJobUpdate,
 } from '@/modules/database/index.js';
 import { isProjectForceDeleting } from '@/modules/projects/index.js';
-import { providerRuntimeService } from '@/modules/providers/index.js';
+import { providerCapabilitiesService, providerRuntimeService } from '@/modules/providers/index.js';
 import { broadcastScheduledJobsChanged } from '@/modules/websocket/index.js';
 import type { BotRow, LLMProvider } from '@/shared/types.js';
 import { AppError, normalizeProjectPath } from '@/shared/utils.js';
@@ -86,7 +86,31 @@ function normalizeOptions(value: unknown): Record<string, unknown> {
       statusCode: 400,
     });
   }
-  return value as Record<string, unknown>;
+  return { ...(value as Record<string, unknown>) };
+}
+
+/**
+ * Ensures `options.permissionMode` is supported by the target provider. Only falls back
+ * to the provider's default permission mode when the stored mode is not accepted by the
+ * target engine (for example rebinding a Claude `auto` job to a Codex session).
+ */
+function sanitizePermissionModeForProvider(
+  options: Record<string, unknown>,
+  provider: LLMProvider,
+): Record<string, unknown> {
+  const rawMode = typeof options.permissionMode === 'string' ? options.permissionMode.trim() : '';
+  if (!rawMode) {
+    return options;
+  }
+  const supported = providerCapabilitiesService.getProviderCapabilities(provider).permissionModes;
+  if (supported.length === 0 || supported.includes(rawMode)) {
+    return options;
+  }
+  const fallback = supported.includes('default') ? 'default' : supported[0];
+  return {
+    ...options,
+    permissionMode: fallback,
+  };
 }
 
 function readRequiredText(value: unknown, field: string, maxLength: number): string {
@@ -482,7 +506,7 @@ export const scheduledJobsService = {
       sessionMode,
       rotateAfterDays,
       prompt,
-      options: normalizeOptions(input.options),
+      options: sanitizePermissionModeForProvider(normalizeOptions(input.options), provider),
       cronExpression,
       timezone,
       runAt,
@@ -578,8 +602,10 @@ export const scheduledJobsService = {
     }
 
     // Provider, workspace, and Bot binding follow a bound session, exactly like at creation.
+    let reboundSessionId: string | null = null;
     const rebind = (sessionId: string) => {
       const bound = resolveReuseSession(sessionId);
+      reboundSessionId = sessionId;
       update.sessionId = sessionId;
       update.provider = bound.provider;
       update.projectPath = bound.projectPath;
@@ -609,6 +635,21 @@ export const scheduledJobsService = {
       } else {
         rebind(readRequiredText(patch.sessionId, 'sessionId', 200));
       }
+    }
+
+    const finalProvider = (update.provider ?? existing.provider) as LLMProvider;
+    const providerChanged = finalProvider !== existing.provider;
+    if (reboundSessionId !== null || update.options !== undefined || providerChanged) {
+      const mergedOptions: Record<string, unknown> = {
+        ...((update.options as Record<string, unknown> | undefined) ?? readOptions(existing.options)),
+      };
+      // Rebinding to an existing session clears stale task-level model/effort so
+      // the target session keeps its own model selection instead of being overwritten.
+      if (reboundSessionId !== null && (reboundSessionId !== existing.session_id || providerChanged)) {
+        delete mergedOptions.model;
+        delete mergedOptions.effort;
+      }
+      update.options = sanitizePermissionModeForProvider(mergedOptions, finalProvider);
     }
 
     if (patch.rotateAfterDays !== undefined) {

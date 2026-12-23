@@ -2,7 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api, readApiJson } from '@/shared/api';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
-import type { ScheduledJob } from '@/shared/types';
+import type {
+  ScheduledJob,
+  ScheduledJobCreatePayload,
+  ScheduledJobUpdatePayload,
+} from '@/shared/types';
 
 type ScheduledJobFilter = {
   /** Jobs bound to one conversation, for the composer's banner. */
@@ -12,37 +16,6 @@ type ScheduledJobFilter = {
   /** Jobs across every workspace, for the global Tasks Hub. */
   allProjects?: boolean;
   /** Pause fetching when the consuming panel is closed or inactive. Defaults to true. */
-  enabled?: boolean;
-};
-
-type ScheduledJobDraft = {
-  name: string;
-  prompt: string;
-  sessionMode: 'reuse' | 'new';
-  sessionId?: string;
-  /** Reuse jobs only; omitted or null never rotates. */
-  rotateAfterDays?: number | null;
-  provider?: string;
-  projectPath?: string;
-  options?: unknown;
-  /** A cron expression, or `runAt` for a one-off — exactly one of the two. */
-  cronExpression?: string;
-  runAt?: string;
-  timezone: string;
-};
-
-type ScheduledJobPatch = {
-  name?: string;
-  prompt?: string;
-  options?: unknown;
-  cronExpression?: string;
-  timezone?: string;
-  /** ISO instant to re-arm as a one-off; null returns the job to its cron. */
-  runAt?: string | null;
-  sessionMode?: 'reuse' | 'new';
-  sessionId?: string | null;
-  /** Reuse jobs only; null turns rotation off. */
-  rotateAfterDays?: number | null;
   enabled?: boolean;
 };
 
@@ -128,14 +101,14 @@ export function useScheduledJobs(filter: ScheduledJobFilter) {
     }
   }), [subscribe, refresh]);
 
-  const createJob = useCallback(async (draft: ScheduledJobDraft) => {
+  const createJob = useCallback(async (draft: ScheduledJobCreatePayload) => {
     const response = await api.scheduledJobs.create(draft);
     const payload = await readApiJson<{ data: ScheduledJob }>(response);
     await refresh();
     return payload.data;
   }, [refresh]);
 
-  const updateJob = useCallback(async (id: string, patch: ScheduledJobPatch) => {
+  const updateJob = useCallback(async (id: string, patch: ScheduledJobUpdatePayload) => {
     const response = await api.scheduledJobs.update(id, patch);
     const payload = await readApiJson<{ data: ScheduledJob }>(response);
     await refresh();

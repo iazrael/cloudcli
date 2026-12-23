@@ -3569,12 +3569,15 @@ export function normalizeMemoryFactBody(content: string): string {
     .toLowerCase();
 }
 
+// ---------------------------
+
+//----------------- FILESYSTEM HELPERS ------------
 /**
  * Checks whether `targetPath` exists on disk and is a directory.
  * Returns `false` only for genuine absence (`ENOENT`, `ENOTDIR`) or non-directory targets;
  * rethrows real filesystem errors (`EACCES`, `EIO`, `ELOOP`, etc.) so callers never silently
  * mistake permission or I/O failures for an empty workspace.
- * Consumed by `bot-memory-manager.service.ts`, `bot-workspace.store.ts`, and `markdown-hybrid-index.service.ts`.
+ * Consumed by `bot-memory-manager.service.ts`, `bot-workspace.store.ts`, `markdown-hybrid-index.service.ts`, and tests.
  */
 export function isExistingDirectory(targetPath: string): boolean {
   try {
