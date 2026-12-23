@@ -1264,6 +1264,7 @@ export function createWorkspaceMarkdownIndex(options: {
         !fullSync
         && !embeddingModelChanged
         && prev
+        && prev.sha256 !== ''
         && prev.mtime_ms === file.mtimeMs
         && Math.abs(Date.now() - file.mtimeMs) > 2_000
       ) {

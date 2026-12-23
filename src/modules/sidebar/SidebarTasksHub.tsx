@@ -1,8 +1,11 @@
+import { useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { CalendarClock, Clock, Workflow, X } from 'lucide-react';
 
 import { ExecutionTaskPanel, type useExecutionTasks } from '@/modules/executions';
 import { ScheduledJobsPanel } from '@/modules/scheduled-jobs';
+import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
 import { cn } from '@/shared/utils';
 import type { Project, SidebarTasksHubTab } from '@/shared/types';
 
@@ -33,21 +36,21 @@ export function SidebarTasksHubDialog({
   onNavigateToSession,
 }: SidebarTasksHubDialogProps) {
   const { t } = useTranslation(['sidebar', 'common']);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useTopEscapeLayer(dialogRef, open, onClose);
 
   if (!open) {
     return null;
   }
 
-  return (
-    <dialog
-      ref={(element) => {
-        if (element && !element.open) {
-          element.showModal();
-        }
-      }}
-      onClose={onClose}
+  const modal = (
+    <div
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      data-escape-layer="true"
       aria-label={t('sidebar:tasksHub.title')}
-      className="m-0 h-dvh max-h-none w-screen max-w-none bg-background px-0 pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] text-foreground"
+      className="fixed inset-0 z-50 m-0 h-dvh w-screen bg-background px-0 pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] text-foreground"
     >
       <div className="mx-auto flex h-full max-w-4xl flex-col overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
@@ -139,6 +142,8 @@ export function SidebarTasksHubDialog({
           )}
         </div>
       </div>
-    </dialog>
+    </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
 }

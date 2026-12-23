@@ -139,12 +139,15 @@ export function ScheduledJobForm({
         setLoadMoreSessionsError(readApiErrorMessage(body) ?? t('form.loadMoreSessionsError'));
         return;
       }
-      const page = (await response.json()) as { sessions?: ProjectSession[]; hasMore?: boolean };
+      const page = (await response.json()) as {
+        sessions?: ProjectSession[];
+        sessionMeta?: { hasMore?: boolean };
+      };
       const incoming = Array.isArray(page.sessions) ? page.sessions : [];
       if (incoming.length > 0) {
         setExtraSessions((current) => [...current, ...incoming]);
       }
-      setHasMoreOverride(Boolean(page.hasMore));
+      setHasMoreOverride(Boolean(page.sessionMeta?.hasMore));
     } catch (caught) {
       setLoadMoreSessionsError(caught instanceof Error ? caught.message : t('form.loadMoreSessionsError'));
     } finally {

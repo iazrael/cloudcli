@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -1183,6 +1183,83 @@ test('ledger vector backfill batches by 32, survives partial failure, and hot-sw
       assert.deepEqual(batchSizes, [32, 8, 8, 32, 8]);
     } finally {
       manager.close();
+    }
+  });
+});
+
+test('workspace markdown embeddings automatically recover for unmodified files after a transient embedding outage', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath }) => {
+    const knowledgeDir = getBotKnowledgeDirPath(projectPath);
+    mkdirSync(knowledgeDir, { recursive: true });
+
+    const baselinePath = path.join(knowledgeDir, 'baseline.md');
+    writeFileSync(
+      baselinePath,
+      ['# 基线文档', '', '## 发布流程', '发版前先执行代码评审。', ''].join('\n'),
+      'utf8',
+    );
+    const oldTime = new Date(Date.now() - 10_000);
+    utimesSync(baselinePath, oldTime, oldTime);
+
+    let outage = false;
+    const embeddedTexts: string[] = [];
+    const provider: BotEmbeddingProvider = {
+      modelId: 'recovery-embed-v1',
+      async embed(texts: string[]): Promise<number[][]> {
+        if (outage) {
+          throw new Error('simulated transient embedding outage');
+        }
+        embeddedTexts.push(...texts);
+        return texts.map((text) => {
+          if (text.includes('Docker') || text.includes('k8s')) {
+            return [0.98, 0.05, 0.02];
+          }
+          return [0.05, 0.98, 0.02];
+        });
+      },
+    };
+
+    const index = createWorkspaceMarkdownIndex({ embeddingProvider: provider });
+    try {
+      // 1. Initial healthy sync persists `embedding_model = recovery-embed-v1`.
+      const firstSync = await index.syncWorkspace(projectPath);
+      assert.equal(firstSync.indexedFiles, 1);
+      assert.equal(firstSync.embeddedChunks, 1);
+
+      // 2. Transient outage while indexing a newly added file whose mtime is already > 2s old.
+      outage = true;
+      const outagePath = path.join(knowledgeDir, 'containers.md');
+      writeFileSync(
+        outagePath,
+        ['# 容器规范', '', '## 镜像发布', '服务统一打包为 Docker 镜像。', ''].join('\n'),
+        'utf8',
+      );
+      utimesSync(outagePath, oldTime, oldTime);
+
+      const degradedSync = await index.syncWorkspace(projectPath);
+      assert.equal(degradedSync.indexedFiles, 1);
+      assert.equal(degradedSync.embeddedChunks, 0);
+
+      // 3. Embedding service recovers without touching `containers.md`; next sync must retry it
+      // without re-embedding the already-complete `baseline.md`.
+      outage = false;
+      embeddedTexts.length = 0;
+      const recoveredSync = await index.syncWorkspace(projectPath);
+      assert.equal(recoveredSync.indexedFiles, 1);
+      assert.equal(recoveredSync.embeddedChunks, 1);
+      assert.equal(embeddedTexts.length, 1);
+      assert.match(embeddedTexts[0] ?? '', /Docker/);
+
+      // Synonym semantic recall succeeds now that embeddings recovered.
+      const semanticHits = await index.recallWorkspace({
+        projectPath,
+        query: 'k8s rollout',
+        limit: 5,
+      });
+      assert.equal(semanticHits.length, 1);
+      assert.match(semanticHits[0]?.content ?? '', /Docker 镜像/);
+    } finally {
+      index.close();
     }
   });
 });

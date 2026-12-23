@@ -280,22 +280,42 @@ test('P1-1 & P2-3: rebinding an edited Claude job to a Codex session clears stal
   assert.equal(saved.options.keepFlag, true);
 });
 
-test('P2-2: target session picker loads additional pages via api.projectSessions and filters sessions', async () => {
+test('P2-2: target session picker paginates across three pages using sessionMeta.hasMore and filters sessions', async () => {
   const initialSessions: ProjectSession[] = Array.from({ length: 20 }, (_, index) => ({
     id: `sess-${index + 1}`,
     summary: `Session #${index + 1}`,
     provider: 'claude',
   }));
-  const extraPage: ProjectSession[] = [
-    { id: 'sess-21', summary: 'Nightly Release Checklist', provider: 'codex' },
-    { id: 'sess-22', summary: 'Session #22', provider: 'claude' },
+  const page2: ProjectSession[] = Array.from({ length: 20 }, (_, index) => ({
+    id: `sess-${index + 21}`,
+    summary: `Session #${index + 21}`,
+    provider: 'claude',
+  }));
+  const page3: ProjectSession[] = [
+    { id: 'sess-41', summary: 'Nightly Release Checklist', provider: 'codex' },
+    { id: 'sess-42', summary: 'Session #42', provider: 'claude' },
   ];
-  const projectSessionsSpy = vi.spyOn(api, 'projectSessions').mockResolvedValueOnce(
-    new Response(JSON.stringify({ sessions: extraPage, hasMore: false, total: 22 }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    }),
-  );
+  const projectSessionsSpy = vi.spyOn(api, 'projectSessions')
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({
+        projectId: 'proj-1',
+        sessions: page2,
+        sessionMeta: { hasMore: true, total: 42 },
+      }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({
+        projectId: 'proj-1',
+        sessions: page3,
+        sessionMeta: { hasMore: false, total: 42 },
+      }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
 
   const onSave = vi.fn();
   const { container } = renderForm(null, onSave, initialSessions, {
@@ -314,30 +334,40 @@ test('P2-2: target session picker loads additional pages via api.projectSessions
   const modeButtons = container.querySelectorAll('[role="group"] button[aria-pressed]');
   fireEvent.click(modeButtons[1] as HTMLButtonElement);
 
-  // Click the "Load more sessions" button.
-  const loadMoreBtn = Array.from(container.querySelectorAll('button'))
+  const findLoadMoreBtn = () => Array.from(container.querySelectorAll('button'))
     .find((btn) => /loadMoreSessions|load more|加载更多/i.test(btn.textContent ?? '')) as HTMLButtonElement | undefined;
-  assert.ok(loadMoreBtn, 'expected Load more sessions button when hasMoreSessions is true');
-  fireEvent.click(loadMoreBtn);
+
+  // Load page 2 (items 21..40); sessionMeta.hasMore is true so Load more stays visible.
+  const firstLoadMoreBtn = findLoadMoreBtn();
+  assert.ok(firstLoadMoreBtn, 'expected Load more sessions button when hasMoreSessions is true');
+  fireEvent.click(firstLoadMoreBtn);
 
   await waitFor(() => assert.equal(projectSessionsSpy.mock.calls.length, 1));
   assert.deepEqual(projectSessionsSpy.mock.calls[0], ['proj-1', { limit: 20, offset: 20 }]);
 
-  // Filter for the newly loaded 21st session and bind it.
+  // Load page 3 (items 41..42); sessionMeta.hasMore is false so Load more disappears afterward.
+  await waitFor(() => assert.ok(findLoadMoreBtn(), 'Load more button must stay visible when page 2 reports sessionMeta.hasMore=true'));
+  fireEvent.click(findLoadMoreBtn()!);
+
+  await waitFor(() => assert.equal(projectSessionsSpy.mock.calls.length, 2));
+  assert.deepEqual(projectSessionsSpy.mock.calls[1], ['proj-1', { limit: 20, offset: 40 }]);
+  await waitFor(() => assert.equal(findLoadMoreBtn(), undefined));
+
+  // Filter for the newly loaded 41st session and bind it.
   const searchInput = container.querySelector('input[type="search"]') as HTMLInputElement;
   assert.ok(searchInput);
   fireEvent.change(searchInput, { target: { value: 'Release Checklist' } });
 
   const sessionSelect = Array.from(container.querySelectorAll('select'))
-    .find((candidate) => candidate.querySelector('option[value="sess-21"]')) as HTMLSelectElement;
-  assert.ok(sessionSelect, 'session #21 should appear after loading the next page');
-  fireEvent.change(sessionSelect, { target: { value: 'sess-21' } });
+    .find((candidate) => candidate.querySelector('option[value="sess-41"]')) as HTMLSelectElement;
+  assert.ok(sessionSelect, 'session #41 should appear after loading the third page');
+  fireEvent.change(sessionSelect, { target: { value: 'sess-41' } });
 
   const buttons = Array.from(container.querySelectorAll('button'));
   fireEvent.click(buttons[buttons.length - 1] as HTMLButtonElement);
 
   const saved = onSave.mock.calls[0][0] as ScheduledJobFormInput;
   assert.equal(saved.sessionMode, 'reuse');
-  assert.equal(saved.sessionId, 'sess-21');
+  assert.equal(saved.sessionId, 'sess-41');
   assert.equal(saved.provider, 'codex');
 });

@@ -235,7 +235,7 @@ export function BotMemoryPanel({
   };
 
   const handleInvalidate = async (recordId: string) => {
-    if (isReadOnly) {
+    if (isReadOnly || memoryLoading) {
       return;
     }
     const ok = await invalidateRecord(recordId);
@@ -912,8 +912,9 @@ export function BotMemoryPanel({
                         {record.sourceSessionId && onNavigateToSession ? (
                           <button
                             type="button"
+                            disabled={memoryLoading}
                             onClick={() => handleJumpToSession(record.sourceSessionId as string)}
-                            className="inline-flex min-w-0 items-center gap-1 truncate text-[11px] text-primary hover:underline"
+                            className="inline-flex min-w-0 items-center gap-1 truncate text-[11px] text-primary hover:underline disabled:opacity-50"
                           >
                             <ExternalLink className="h-3 w-3 flex-shrink-0" />
                             <span className="truncate">{t('drawer.sourceSession')}</span>
@@ -925,7 +926,7 @@ export function BotMemoryPanel({
                         {!record.invalidated && !isReadOnly && (
                           <button
                             type="button"
-                            disabled={isInvalidating}
+                            disabled={isInvalidating || memoryLoading}
                             onClick={() => void handleInvalidate(record.recordId)}
                             className="inline-flex items-center gap-1 rounded border border-border/70 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-red-300 hover:bg-red-50 hover:text-red-700 disabled:opacity-50 dark:hover:border-red-800 dark:hover:bg-red-950/40 dark:hover:text-red-300"
                           >
@@ -944,7 +945,7 @@ export function BotMemoryPanel({
                     variant="outline"
                     size="sm"
                     onClick={() => void loadMore()}
-                    disabled={loadingMore}
+                    disabled={loadingMore || memoryLoading}
                     className="w-full text-xs"
                   >
                     {loadingMore ? t('sidebar.loading') : t('drawer.loadMore')}

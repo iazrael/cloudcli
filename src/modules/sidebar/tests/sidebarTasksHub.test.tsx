@@ -105,13 +105,18 @@ function TasksHubHarness({
   );
 }
 
-let originalShowModal: typeof HTMLDialogElement.prototype.showModal;
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  globalThis.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
+if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
+  Element.prototype.scrollIntoView = () => {};
+}
 
 beforeEach(() => {
-  originalShowModal = HTMLDialogElement.prototype.showModal;
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true;
-  };
   vi.spyOn(api.scheduledJobs, 'settings').mockImplementation(
     async () => Response.json({ success: true, data: { settings: { enabled: true } } }),
   );
@@ -147,7 +152,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  HTMLDialogElement.prototype.showModal = originalShowModal;
   vi.restoreAllMocks();
 });
 
@@ -217,4 +221,57 @@ it('keeps the Tasks Hub entry available for retry when both features are disable
 
   render(<TasksHubHarness />);
   expect(await screen.findByTitle('open-tasks-hub')).toBeTruthy();
+});
+
+it('allows opening, navigating, dismissing, and selecting a model in UnifiedModelPicker from the Tasks Hub', async () => {
+  vi.spyOn(api.providers, 'models').mockImplementation(async () => Response.json({
+    success: true,
+    data: {
+      models: {
+        OPTIONS: [
+          { value: 'gemini-neon', label: 'Gemini Neon' },
+          { value: 'gemini-pro', label: 'Gemini Pro' },
+        ],
+      },
+    },
+  }));
+  vi.spyOn(api.providers, 'capabilities').mockImplementation(async () => Response.json({
+    success: true,
+    data: {
+      providers: [
+        { provider: 'antigravity', permissionModes: ['default', 'bypassPermissions'] },
+      ],
+    },
+  }));
+
+  render(<TasksHubHarness />);
+  fireEvent.click(await screen.findByTitle('open-tasks-hub'));
+  expect(await screen.findByText('Weekly docs audit')).toBeTruthy();
+
+  // Rendered as a portal dialog rather than native <dialog>.showModal() so nested portal pickers are not occluded.
+  expect(document.querySelector('dialog')).toBeNull();
+  const hubDialog = screen.getByRole('dialog', { name: 'sidebar:tasksHub.title' });
+
+  const editButtons = screen.getAllByRole('button', { name: 'job.edit' });
+  fireEvent.click(editButtons[0]!);
+
+  const modelTrigger = await screen.findByRole('button', { name: /Antigravity/ });
+  fireEvent.click(modelTrigger);
+
+  // UnifiedModelPicker portal mounts after the hub dialog in document order.
+  const dialogs = await screen.findAllByRole('dialog');
+  expect(dialogs.length).toBe(2);
+  const pickerDialog = dialogs.find((node) => node !== hubDialog)!;
+  expect(Boolean(hubDialog.compareDocumentPosition(pickerDialog) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+  // Pressing Escape closes only the model picker, leaving the Tasks Hub open.
+  fireEvent.keyDown(document, { key: 'Escape' });
+  await waitFor(() => expect(screen.getAllByRole('dialog').length).toBe(1));
+  expect(screen.getByRole('dialog', { name: 'sidebar:tasksHub.title' })).toBeTruthy();
+
+  // Reopen picker and select a model.
+  fireEvent.click(modelTrigger);
+  const option = await screen.findByText('Gemini Neon');
+  fireEvent.click(option);
+  await waitFor(() => expect(modelTrigger.textContent).toContain('Gemini Neon'));
 });

@@ -1591,4 +1591,57 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
     expect(onDeleted).toHaveBeenCalledWith(archivedBot, { deletedJobCount: 2, unboundSessionCount: 1 });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  test('disables stale memory row actions while a filter reload is in flight so keyboard/click cannot invalidate stale rows', async () => {
+    vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }));
+    const invalidateSpy = vi.spyOn(api.bots, 'invalidateMemory');
+
+    let resolveFilteredList!: (response: Response) => void;
+    const pendingFilteredPromise = new Promise<Response>((resolve) => {
+      resolveFilteredList = resolve;
+    });
+
+    vi.spyOn(api.bots, 'listMemory').mockImplementation((_botId, filter = {}) => {
+      if (filter.tier === 'semantic') {
+        return pendingFilteredPromise;
+      }
+      return Promise.resolve(jsonResponse({
+        success: true,
+        data: { records: [SAMPLE_MEMORY], total: 1, limit: 20, offset: 0, hasMore: false },
+      }));
+    });
+
+    render(
+      <BotMemoryPanel
+        botId={SAMPLE_BOT.botId}
+        initialBot={SAMPLE_BOT}
+        onClose={vi.fn()}
+        onNavigateToSession={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: /Mid & Long-term Memory/ }));
+    await waitFor(() => expect(screen.getByText('优先校验数据库增量迁移回滚')).toBeTruthy());
+
+    // Trigger a tier filter switch whose response stays pending.
+    fireEvent.click(screen.getByRole('button', { name: 'Long-term' }));
+
+    const invalidateBtn = await waitFor(() => {
+      const btn = screen.getByRole('button', { name: 'Invalidate' }) as HTMLButtonElement;
+      expect(btn.disabled).toBe(true);
+      return btn;
+    });
+    const sourceSessionBtn = screen.getByRole('button', { name: 'Source session' }) as HTMLButtonElement;
+    expect(sourceSessionBtn.disabled).toBe(true);
+
+    fireEvent.click(invalidateBtn);
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    // Finish the pending filter load so no open handle leaks.
+    resolveFilteredList(jsonResponse({
+      success: true,
+      data: { records: [SAMPLE_MEMORY], total: 1, limit: 20, offset: 0, hasMore: false },
+    }));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Invalidate' }) as HTMLButtonElement).disabled).toBe(false));
+  });
 });
