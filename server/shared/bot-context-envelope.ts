@@ -20,7 +20,7 @@ const ENVELOPE_END_MARKER = '[/CloudCLI Bot Context]';
 const ENVELOPE_REGEX = /^\[CloudCLI Bot Context\s+botId=([^\s\]]+)\s+botName=([^\s\]]+)\s+mode=(interactive|wakeup)\]\r?\n[\s\S]*?\r?\n\[\/CloudCLI Bot Context\](?:\r?\n)*/;
 
 const POLLUTED_TITLE_DIRECT_PATTERN =
-  /\[\/?CloudCLI Bot Context\b|cloudcli-bot\b|bot_(?:state_get|state_patch|memory_recall|memory_retain|profile_propose)\b/i;
+  /\[\/?CloudCLI Bot Context\b|cloudcli-bot\b|bot_(?:state_get|state_patch|memory_recall|memory_retain|memory_invalidate|profile_propose)\b/i;
 
 const POLLUTED_TITLE_CLOUDCLI_CONTEXT_PATTERN =
   /cloudcli[\s\S]{0,24}(?:bot\s*context|机器人|機器人|上下文|工作台|唤醒|喚醒|\bbot\b)/i;

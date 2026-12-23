@@ -940,6 +940,11 @@ const titledAs: Array<[string, string, string | null]> = [
   ['leading whitespace does not hide a command', '  /compact ', null],
   ['a short path that is no command is kept as typed', '/tmp 里面的日志怎么清', '/tmp 里面的日志怎么清'],
   ['an absolute path is kept as typed', '/Users/me/docs/ 看看这里的文档', '/Users/me/docs/ 看看这里的文档'],
+  [
+    'a Bot context envelope is stripped before requesting an engine title',
+    '[CloudCLI Bot Context botId=bot-1 botName=Bot mode=interactive]\nShort-Term Workbench:\nActive Goals: G1\n[/CloudCLI Bot Context]\n\n排查首轮记忆快照',
+    '排查首轮记忆快照',
+  ],
 ];
 
 for (const [name, prompt, expected] of titledAs) {

@@ -30,13 +30,18 @@ import type {
   BotConsolidationFact,
   BotConsolidationPlan,
   BotMemoryCategory,
+  NormalizedMessage,
 } from '@/shared/types.js';
 
 import { botWorkspaceStore } from './bot-workspace.store.js';
 
 const DEFAULT_AGENT_CONSOLIDATION_TIMEOUT_MS = 45_000;
 const MAX_TRANSCRIPT_CHARS = 12_000;
+const HEAD_TRANSCRIPT_BUDGET_CHARS = 2_400;
+const TAIL_TRANSCRIPT_BUDGET_CHARS = 9_400;
 const MAX_MESSAGE_SNIPPET_CHARS = 1_200;
+const MAX_TOOL_INPUT_HINT_CHARS = 80;
+const MAX_TOOL_RESULT_HINT_CHARS = 140;
 const MAX_EXISTING_MEMORY_CHARS = 1_600;
 const MAX_SUMMARY_CHARS = 240;
 const MAX_BULLET_CHARS = 160;
@@ -46,6 +51,17 @@ const MAX_BLOCKERS = 6;
 const MAX_WAKEUP_CHARS = 240;
 const MAX_FACTS = 4;
 const MAX_FACT_CHARS = 240;
+
+const TOOL_INPUT_HINT_KEYS = [
+  'file_path',
+  'path',
+  'command',
+  'query',
+  'pattern',
+  'url',
+  'targetRecordId',
+  'content',
+] as const;
 
 /**
  * JSON Schema passed to engines supporting native structured output (e.g. Codex `outputSchema`).
@@ -178,9 +194,43 @@ function hasSubstantiveConversation(context: BotConsolidationContext): boolean {
   return false;
 }
 
+function summarizeToolInputForConsolidation(toolInput: unknown): string {
+  if (!toolInput || typeof toolInput !== 'object' || Array.isArray(toolInput)) {
+    return '';
+  }
+  const record = toolInput as Record<string, unknown>;
+  for (const key of TOOL_INPUT_HINT_KEYS) {
+    const candidate = record[key];
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return truncateLine(candidate, MAX_TOOL_INPUT_HINT_CHARS);
+    }
+  }
+  for (const value of Object.values(record)) {
+    if (typeof value === 'string' && value.trim()) {
+      return truncateLine(value, MAX_TOOL_INPUT_HINT_CHARS);
+    }
+  }
+  return '';
+}
+
+function formatToolUseForConsolidation(msg: NormalizedMessage): string {
+  const toolName = msg.toolName?.trim();
+  if (!toolName) {
+    return '';
+  }
+  const failed = Boolean(msg.isError || msg.toolResult?.isError);
+  const statusTag = failed ? 'Tool:ERROR' : 'Tool:OK';
+  const inputHint = summarizeToolInputForConsolidation(msg.toolInput);
+  const rawResult = typeof msg.toolResult?.content === 'string'
+    ? stripBotContextEnvelopeText(msg.toolResult.content).trim()
+    : '';
+  const resultHint = rawResult ? truncateLine(rawResult, MAX_TOOL_RESULT_HINT_CHARS) : '';
+  const header = inputHint ? `[${statusTag}] ${toolName} (${inputHint})` : `[${statusTag}] ${toolName}`;
+  return resultHint ? `${header} -> ${resultHint}` : header;
+}
+
 function formatTranscriptForConsolidation(context: BotConsolidationContext): string {
-  const lines: string[] = [];
-  let totalChars = 0;
+  const entries: string[] = [];
 
   for (const msg of context.messages) {
     if (msg.kind === 'thinking') {
@@ -188,7 +238,7 @@ function formatTranscriptForConsolidation(context: BotConsolidationContext): str
     }
     let formatted = '';
     if (msg.kind === 'tool_use' && msg.toolName) {
-      formatted = `[Tool] ${msg.toolName}`;
+      formatted = formatToolUseForConsolidation(msg);
     } else if (msg.role === 'user' && (msg.kind === 'text' || !msg.kind)) {
       const cleaned = stripBotContextEnvelopeText(String(msg.content ?? '')).trim();
       if (cleaned) {
@@ -201,18 +251,69 @@ function formatTranscriptForConsolidation(context: BotConsolidationContext): str
       }
     }
 
-    if (!formatted) {
-      continue;
+    if (formatted) {
+      entries.push(formatted);
     }
-    if (totalChars + formatted.length + 1 > MAX_TRANSCRIPT_CHARS) {
-      lines.push('...(earlier or remaining messages truncated for budget)');
-      break;
-    }
-    lines.push(formatted);
-    totalChars += formatted.length + 1;
   }
 
-  return lines.join('\n');
+  if (entries.length === 0) {
+    return '';
+  }
+
+  const totalChars = entries.reduce((sum, line) => sum + line.length, 0) + (entries.length - 1);
+  if (totalChars <= MAX_TRANSCRIPT_CHARS) {
+    return entries.join('\n');
+  }
+
+  // Head + Tail dual window: retain the initial problem framing at the head while
+  // preserving the latest troubleshooting outcomes, resolutions, and user decisions at the tail.
+  const headLines: string[] = [];
+  let headChars = 0;
+  let headCount = 0;
+  for (let i = 0; i < entries.length; i++) {
+    const line = entries[i]!;
+    const cost = line.length + (headLines.length > 0 ? 1 : 0);
+    if (headChars + cost > HEAD_TRANSCRIPT_BUDGET_CHARS) {
+      if (headLines.length === 0) {
+        headLines.push(truncateLine(line, HEAD_TRANSCRIPT_BUDGET_CHARS));
+        headCount = 1;
+      }
+      break;
+    }
+    headLines.push(line);
+    headChars += cost;
+    headCount = i + 1;
+  }
+
+  const tailLinesReversed: string[] = [];
+  let tailChars = 0;
+  let tailStart = entries.length;
+  for (let i = entries.length - 1; i >= headCount; i--) {
+    const line = entries[i]!;
+    const cost = line.length + (tailLinesReversed.length > 0 ? 1 : 0);
+    if (tailChars + cost > TAIL_TRANSCRIPT_BUDGET_CHARS) {
+      if (tailLinesReversed.length === 0) {
+        tailLinesReversed.push(truncateLine(line, TAIL_TRANSCRIPT_BUDGET_CHARS));
+        tailStart = i;
+      }
+      break;
+    }
+    tailLinesReversed.push(line);
+    tailChars += cost;
+    tailStart = i;
+  }
+
+  const tailLines = tailLinesReversed.reverse();
+  const omittedCount = Math.max(0, tailStart - headCount);
+  if (omittedCount === 0) {
+    return [...headLines, ...tailLines].join('\n');
+  }
+
+  return [
+    ...headLines,
+    `...(${omittedCount} intermediate messages omitted for budget; prioritize the latest outcomes below)...`,
+    ...tailLines,
+  ].join('\n');
 }
 
 /**

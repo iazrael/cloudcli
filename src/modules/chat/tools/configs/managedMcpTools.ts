@@ -128,7 +128,7 @@ function defineManagedTool(spec: Omit<ManagedMcpToolSpec, 'serverKey' | 'default
 }
 
 const MANAGED_MCP_TOOL_SPECS: readonly ManagedMcpToolSpec[] = [
-  // ---- cloudcli-bot (4 tools) ----
+  // ---- cloudcli-bot (6 tools) ----
   defineManagedTool({
     server: 'cloudcli-bot',
     tool: 'bot_state_get',
@@ -189,6 +189,17 @@ const MANAGED_MCP_TOOL_SPECS: readonly ManagedMcpToolSpec[] = [
         return truncateText(content, 56);
       }
       return null;
+    },
+  }),
+  defineManagedTool({
+    server: 'cloudcli-bot',
+    tool: 'bot_memory_invalidate',
+    defaultTitle: 'Invalidate Bot Memory',
+    defaultDescription: 'Mark an outdated or incorrect memory record as invalidated and remove it from active recall.',
+    riskLevel: 'write',
+    summarizeInput: (input) => {
+      const targetId = readString(input, 'targetRecordId');
+      return targetId ? truncateText(targetId, 48) : null;
     },
   }),
   defineManagedTool({

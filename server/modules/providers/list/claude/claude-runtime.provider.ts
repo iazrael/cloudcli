@@ -27,6 +27,7 @@ import {
   buildClaudeUserContent,
   normalizeImageDescriptors
 } from '@/shared/image-attachments.js';
+import { stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
 import {
   CLAUDE_PREDEFINED_MODELS,
   CLAUDE_ULTRACODE_EFFORT
@@ -1386,13 +1387,14 @@ async function buildPromptMessages(command: string, images: unknown, files: unkn
  */
 function sessionTitleSource(command: unknown, slashCommands: Set<string>): string | null {
   if (typeof command !== 'string') return null;
-  const text = command.trimStart();
-  if (!text.startsWith('/')) return command.trim() || null;
+  const text = stripBotContextEnvelopeText(command).trimStart();
+  if (!text) return null;
+  if (!text.startsWith('/')) return text.trim() || null;
   const body = text.slice(1);
   const leadingName = body.match(/^[A-Za-z0-9:_-]+/)?.[0];
   const firstWord = body.split(/\s/, 1)[0];
   const name = [leadingName, firstWord].find((candidate) => candidate && slashCommands.has(candidate));
-  if (!name) return command.trim() || null;
+  if (!name) return text.trim() || null;
   return body.slice(name.length).trim() || null;
 }
 

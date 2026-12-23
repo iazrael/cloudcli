@@ -2,6 +2,7 @@ import path from 'node:path';
 
 
 import { getCodexHome } from '@/shared/index.js';
+import { isBotContextPollutedTitle, stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
 import { sessionsDb } from '@/modules/database/index.js';
 import {
   readJsonlRecords,
@@ -161,10 +162,20 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
     // `thread_name` in the index is Codex's own (re)name for the thread and is
     // followed on every rescan; the trailing agent message is only a
     // content-derived placeholder that fills a nameless row.
-    const threadName = nameMap.get(parsed.sessionId);
+    const sanitizeCandidate = (raw: string | null | undefined): string | undefined => {
+      if (!raw) {
+        return undefined;
+      }
+      const stripped = stripBotContextEnvelopeText(raw).trim();
+      if (!stripped || isBotContextPollutedTitle(stripped)) {
+        return undefined;
+      }
+      return stripped;
+    };
+    const threadName = sanitizeCandidate(nameMap.get(parsed.sessionId));
     let sessionName = threadName;
     if (!sessionName) {
-      sessionName = await this.extractLastAgentMessageFromEnd(filePath);
+      sessionName = sanitizeCandidate(await this.extractLastAgentMessageFromEnd(filePath));
     }
 
     // App-created sessions are keyed by an app id, so disk-discovered provider

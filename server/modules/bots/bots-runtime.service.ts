@@ -53,7 +53,7 @@ import { createBotAutoConsolidator } from './bot-auto-consolidator.service.js';
 import {
     buildDetachedWakeupPrompt,
     buildInteractiveBotContextBody,
-    buildInteractiveFirstTurnPrompt,
+    buildInteractiveFirstTurnCommand,
 } from './bot-context.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
@@ -354,10 +354,34 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 }
             }
 
+            let performedAsyncContextAssembly = false;
             if (input.source === 'scheduled' || input.source === 'callback') {
                 command = await buildDetachedWakeupPrompt(bot, input.command, memoryManager);
-                // Re-verify Bot/project status after async wakeup memory assembly so an
-                // archive or project deletion during recall aborts cleanly before engine takeover.
+                performedAsyncContextAssembly = true;
+            } else if (
+                !input.providerSessionId
+                && ENVELOPE_INTERACTIVE_PROVIDERS.has(input.provider)
+            ) {
+                command = await buildInteractiveFirstTurnCommand(bot, input.command, {
+                    includeL0Guidance: true,
+                    memoryManager,
+                });
+                performedAsyncContextAssembly = true;
+            } else if (
+                !input.providerSessionId
+                && shouldFreezeL0Snapshot
+                && NATIVE_SYSTEM_PROMPT_PROVIDERS.has(input.provider)
+            ) {
+                command = await buildInteractiveFirstTurnCommand(bot, input.command, {
+                    includeL0Guidance: false,
+                    memoryManager,
+                });
+                performedAsyncContextAssembly = true;
+            }
+
+            if (performedAsyncContextAssembly) {
+                // Re-verify Bot/project status after async memory assembly so an archive or
+                // project deletion during recall aborts cleanly before engine takeover.
                 const postWakeupVerification = verifyBotActiveForRun(input.botId);
                 if (!postWakeupVerification.allowed) {
                     authService.revokeSessionToken(input.sessionId);
@@ -369,11 +393,6 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                         error: postWakeupVerification.reason,
                     };
                 }
-            } else if (
-                !input.providerSessionId
-                && ENVELOPE_INTERACTIVE_PROVIDERS.has(input.provider)
-            ) {
-                command = buildInteractiveFirstTurnPrompt(bot, input.command);
             }
 
             if (shouldFreezeL0Snapshot && botSystemPrompt) {

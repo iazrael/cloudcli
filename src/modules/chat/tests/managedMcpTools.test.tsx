@@ -33,6 +33,16 @@ describe('managedMcpTools presentation & PermissionRequestsBanner', () => {
     expect(botRetain.description).toContain('长期记忆账本');
     expect(botRetain.inputSummary).toBe('[偏好] 移动端优先通过对话生成配置');
 
+    const botInvalidate = resolveMcpToolPresentation(
+      'mcp__cloudcli-bot__bot_memory_invalidate',
+      { targetRecordId: 'rec-outdated-001' },
+      t,
+    );
+    expect(botInvalidate.isManaged).toBe(true);
+    expect(botInvalidate.serverLabel).toBe('Bot 记忆');
+    expect(botInvalidate.title).toBe('作废 Bot 记忆');
+    expect(botInvalidate.inputSummary).toBe('rec-outdated-001');
+
     expect(formatToolDisplayName('mcp__cloudcli-execution__task_dispatch', t)).toBe('派发编排任务');
     expect(formatToolDisplayName('mcp__cloudcli-scheduled-tasks__create_scheduled_task', t)).toBe('创建定时任务');
     expect(formatToolDisplayName('mcp__cloudcli-browser__browser_navigate', t)).toBe('打开网页');

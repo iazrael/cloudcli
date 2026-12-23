@@ -43,7 +43,7 @@ import type { AnyRecord, LLMProvider, NormalizedMessage, SessionDynamicMcpServer
 import { createBotAuthService } from '../bot-auth.service.js';
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import { createBotRunRegistry } from '../bot-run-registry.service.js';
-import { getBotLedgerPath } from '../bot-workspace.store.js';
+import { botWorkspaceStore, getBotLedgerPath } from '../bot-workspace.store.js';
 import { BOT_MCP_SERVER_NAME } from '../bots-mcp-forward.js';
 import { createBotsRuntime } from '../bots-runtime.service.js';
 import type { BotsRuntime } from '../bots-runtime.service.js';
@@ -664,7 +664,7 @@ test('E2E vertical loop: two ZCode Bots stay isolated across interactive first t
         assert.equal(runs[0].command, '普通会话你好');
         assert.equal(runs[0].options.sessionMcpServers, undefined);
 
-        // 2. Interactive first turn on ZCode Bot injects L0-only envelope (no mutable L1/L2) + cloudcli-bot MCP
+        // 2. Interactive first turn on ZCode Bot injects L0 + isolated warm memory snapshot + cloudcli-bot MCP
         // and honours the user's live composer permission choice (e.g. bypassPermissions).
         await runDetachedChatTurn(
             {
@@ -685,8 +685,10 @@ test('E2E vertical loop: two ZCode Bots stay isolated across interactive first t
         assert.match(firstBotRun.command, /\[CloudCLI Bot Context /);
         assert.doesNotMatch(firstBotRun.command, /你是发布检查 Bot/);
         assert.match(firstBotRun.command, /AGENTS\.md/);
-        assert.equal(firstBotRun.command.includes('RELEASE_BLOCKER_ONLY'), false, 'interactive first turn must not bake mutable L1');
-        assert.equal(firstBotRun.command.includes('RELEASE_MEMORY_FACT'), false, 'interactive first turn must not bake mutable L2/L3');
+        assert.equal(firstBotRun.command.includes('RELEASE_BLOCKER_ONLY'), true, 'interactive first turn includes own Bot warm workbench');
+        assert.equal(firstBotRun.command.includes('RELEASE_MEMORY_FACT'), true, 'interactive first turn includes own Bot core memory');
+        assert.equal(firstBotRun.command.includes('PATROL_SECRET_BLOCKER'), false, 'interactive first turn must stay strictly isolated from other Bots');
+        assert.equal(firstBotRun.command.includes('PATROL_MEMORY_FACT'), false, 'interactive first turn must never leak other Bots memories');
 
         // Transcript unification strips envelope into structured badge, preserving clean user text.
         const unifiedMessages: NormalizedMessage[] = [
@@ -1478,7 +1480,7 @@ test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPro
         const runs: RecordedRun[] = [];
         const fakeRuntime = createFakeRuntime(runs);
 
-        // 1) Claude interactive turns 1 & 2: raw command (no envelope), native L0 botSystemPrompt (no mutable L1/L2), stable MCP token.
+        // 1) Claude interactive turns 1 & 2: Turn 1 injects a warm memory snapshot envelope while keeping L0 botSystemPrompt strictly free of mutable L1/L2; Turn 2 sends raw command.
         await runDetachedChatTurn(
             { sessionId: claudeSession, userId, content: '请评审模块边界' },
             { runtime: fakeRuntime },
@@ -1488,7 +1490,10 @@ test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPro
             { runtime: fakeRuntime },
         );
 
-        assert.equal(runs[0].command, '请评审模块边界');
+        assert.match(runs[0].command, /\[CloudCLI Bot Context .*mode=interactive\]/);
+        assert.match(runs[0].command, /MUTABLE_L1_GOAL_SHOULD_NOT_BE_IN_L0/);
+        assert.match(runs[0].command, /CLAUDE_MEMORY_FACT/);
+        assert.match(runs[0].command, /请评审模块边界$/);
         assert.doesNotMatch(String(runs[0].options.botSystemPrompt ?? ''), /CLAUDE_L0_SOUL/);
         assert.equal(String(runs[0].options.botSystemPrompt ?? '').includes('MUTABLE_L1_GOAL_SHOULD_NOT_BE_IN_L0'), false);
         assert.equal(String(runs[0].options.botSystemPrompt ?? '').includes('CLAUDE_MEMORY_FACT'), false);
@@ -1842,6 +1847,144 @@ test('interactive first turn seeds an untitled Bot session from the user prompt 
         const updated = sessionsDb.getSessionById(opened.sessionId);
         assert.equal(updated?.custom_name, '帮我梳理本周发版风险，并列出阻塞项');
         assert.equal(updated?.name_locked, 0, 'auto-seeded title must remain unlocked for clean engine titles');
+
+        botsRuntime.shutdown();
+    });
+});
+
+test('P0 warm memory snapshot: injects MEMORY.md, STATE.md, recent episodes, and recalled hits on session start & after /clear while bypassing leading slash commands', async () => {
+    await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId }) => {
+        const botsRuntime = wireBotsRuntime();
+        const agyProjectPath = path.join(tempDir, 'workspace-warm-agy');
+        await mkdir(agyProjectPath, { recursive: true });
+        projectsDb.createProjectPath(agyProjectPath, 'Warm AGY Workspace');
+
+        const claudeBot = botsService.createBot({
+            projectPath,
+            name: '热快照 Claude',
+            defaultProvider: 'claude',
+            soulPrompt: '遵循 TDD 与 4 空格缩进。',
+            workingState: {
+                activeGoals: ['修复首轮失忆问题'],
+                blockers: ['等待热快照验证'],
+                nextWakeupNote: '核对 /clear 后刷新',
+            },
+        });
+        botWorkspaceStore.appendEpisodeEntry(projectPath, claudeBot.name, {
+            opId: 'ep-warm-1',
+            trigger: 'idle',
+            sessionId: 'prev-sess',
+            summary: '昨日完成了 .bot 单存储迁移并通过 74 项单测。',
+        });
+        await botsRuntime.memoryManager.retain({
+            botId: claudeBot.botId,
+            tier: 'semantic',
+            category: 'preference',
+            content: 'TypeScript 严禁使用 any 类型',
+            importance: 5,
+        });
+        await botsRuntime.memoryManager.retain({
+            botId: claudeBot.botId,
+            tier: 'episodic',
+            category: 'experience',
+            content: '鉴权中间件顺序必须在 body parser 之前',
+            whenCondition: '调整 Express 路由或鉴权中间件时',
+            importance: 4,
+        });
+
+        const agyBot = botsService.createBot({
+            projectPath: agyProjectPath,
+            name: '热快照 AGY',
+            defaultProvider: 'antigravity',
+            soulPrompt: '负责端到端回归。',
+            workingState: {
+                activeGoals: ['AGY 首轮携带工作台'],
+                blockers: [],
+                nextWakeupNote: '',
+            },
+        });
+        await botsRuntime.memoryManager.retain({
+            botId: agyBot.botId,
+            tier: 'semantic',
+            category: 'decision',
+            content: 'AGY_CORE_DECISION: 优先验证移动端视口',
+            importance: 5,
+        });
+
+        const runs: RecordedRun[] = [];
+        const fakeRuntime = createFakeRuntime(runs);
+
+        // 1) Leading native slash command on Claude skips envelope wrapping so CLI slash parser works,
+        //    and defers the warm snapshot until the first real conversational prompt if L0 freezes, OR never wraps `/compact`.
+        const slashSession = 'sess-warm-slash';
+        sessionsDb.createAppSession(slashSession, 'claude', projectPath, 'Slash Session');
+        sessionsDb.setSessionBotId(slashSession, claudeBot.botId);
+        await runDetachedChatTurn(
+            { sessionId: slashSession, userId, content: '/compact' },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(runs[0].command, '/compact');
+
+        // 2) Normal Claude new session Turn 1 carries warm snapshot (workbench + MEMORY.md + recent episodes + query recall)
+        //    while keeping `botSystemPrompt` strictly L0-only.
+        const claudeSession = 'sess-warm-claude';
+        sessionsDb.createAppSession(claudeSession, 'claude', projectPath, 'Untitled Session');
+        sessionsDb.setSessionBotId(claudeSession, claudeBot.botId);
+        await runDetachedChatTurn(
+            { sessionId: claudeSession, userId, content: '帮我检查一下鉴权中间件顺序' },
+            { runtime: fakeRuntime },
+        );
+        assert.match(runs[1].command, /\[CloudCLI Bot Context .*mode=interactive\]/);
+        assert.match(runs[1].command, /修复首轮失忆问题/);
+        assert.match(runs[1].command, /等待热快照验证/);
+        assert.match(runs[1].command, /昨日完成了 \.bot 单存储迁移/);
+        assert.match(runs[1].command, /TypeScript 严禁使用 any 类型/);
+        assert.match(runs[1].command, /鉴权中间件顺序必须在 body parser 之前/);
+        assert.equal(String(runs[1].options.botSystemPrompt ?? '').includes('修复首轮失忆问题'), false);
+        assert.equal(sessionsDb.getSessionById(claudeSession)?.custom_name, '帮我检查一下鉴权中间件顺序');
+
+        // Turn 2 on the same session sends raw command without re-wrapping.
+        sessionsDb.assignProviderSessionId(claudeSession, 'native-warm-claude-1');
+        await runDetachedChatTurn(
+            { sessionId: claudeSession, userId, content: '继续看路由挂载' },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(runs[2].command, '继续看路由挂载');
+
+        // 3) Mutate memory & workbench, run `/clear`, and confirm the next turn receives the refreshed warm snapshot.
+        botsService.patchWorkingState(claudeBot.botId, {
+            activeGoals: ['清屏后的新主线目标'],
+            blockers: [],
+        });
+        await botsRuntime.memoryManager.retain({
+            botId: claudeBot.botId,
+            tier: 'semantic',
+            category: 'preference',
+            content: 'POST_CLEAR_FACT: 提交前必须跑 oxlint',
+            importance: 5,
+        });
+        sessionsDb.clearProviderSessionContext(claudeSession);
+        botsRuntime.onSessionInvalidated(claudeSession, 'cleared');
+
+        await runDetachedChatTurn(
+            { sessionId: claudeSession, userId, content: '清屏后重新开始' },
+            { runtime: fakeRuntime },
+        );
+        assert.match(runs[3].command, /清屏后的新主线目标/);
+        assert.match(runs[3].command, /POST_CLEAR_FACT: 提交前必须跑 oxlint/);
+
+        // 4) Envelope provider (Antigravity) first turn includes both L0 guidance and warm snapshot.
+        const agySession = 'sess-warm-agy';
+        sessionsDb.createAppSession(agySession, 'antigravity', agyProjectPath, 'Untitled Session');
+        sessionsDb.setSessionBotId(agySession, agyBot.botId);
+        await runDetachedChatTurn(
+            { sessionId: agySession, userId, content: '开始巡检页面' },
+            { runtime: fakeRuntime },
+        );
+        assert.match(runs[4].command, /AGENTS\.md/);
+        assert.match(runs[4].command, /bot_memory_invalidate/);
+        assert.match(runs[4].command, /AGY 首轮携带工作台/);
+        assert.match(runs[4].command, /AGY_CORE_DECISION: 优先验证移动端视口/);
 
         botsRuntime.shutdown();
     });

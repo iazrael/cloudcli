@@ -1534,3 +1534,94 @@ test('corrupt pending checkpoints (unreal date, bad timestamp, malformed plan/ba
     }
   });
 });
+
+test('P0 head+tail transcript window & tool outcome hints: preserves initial problem AND final conclusions on >12k-char transcripts and prefers latest user rules in fallback', async () => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
+    const runRegistry = createBotRunRegistry();
+    const fixedNow = new Date(2026, 11, 23, 10, 0, 0);
+
+    const bot = botsService.createBot({
+      projectPath,
+      name: '长对话整理 Bot',
+      defaultProvider: 'codex',
+    });
+
+    const longMessages: NormalizedMessage[] = [
+      makeMessage('h1', 'user', 'HEAD_PROBLEM_ANCHOR: 排查生产部署端口偶发 502。默认先保留旧脚本。'),
+      makeMessage('h2', 'assistant', '收到，我先检查 Nginx 与 PM2 配置。'),
+    ];
+    for (let i = 0; i < 18; i++) {
+      longMessages.push(
+        makeMessage(`mid-u-${i}`, 'user', `MIDDLE_NOISE_${i}: ${'排查中间日志输出 '.repeat(55)}`),
+        makeMessage(`mid-a-${i}`, 'assistant', `MIDDLE_REPLY_${i}: ${'继续对比堆栈与环境变量 '.repeat(55)}`),
+      );
+    }
+    longMessages.push(
+      {
+        id: 'tool-err-1',
+        provider: 'codex',
+        sessionId: 'sess-long',
+        kind: 'tool_use',
+        role: 'assistant',
+        toolName: 'Bash',
+        toolInput: { command: 'curl -f http://127.0.0.1:3030/healthz' },
+        toolResult: {
+          content: 'curl: (7) Failed to connect to 127.0.0.1 port 3030: Connection refused',
+          isError: true,
+        },
+        timestamp: new Date().toISOString(),
+      },
+      {
+        id: 'tool-ok-1',
+        provider: 'codex',
+        sessionId: 'sess-long',
+        kind: 'tool_use',
+        role: 'assistant',
+        toolName: 'Edit',
+        toolInput: { file_path: 'docs/nginx-subpath-template.conf' },
+        toolResult: {
+          content: 'Updated upstream keepalive port to 3030 and verified reload.',
+          isError: false,
+        },
+        timestamp: new Date().toISOString(),
+      },
+      makeMessage('t1', 'user', 'TAIL_LATEST_PREFERENCE: 以后反向代理健康检查统一走 /api/health，务必禁止裸连旧端口。'),
+      makeMessage('t2', 'assistant', 'TAIL_FINAL_CONCLUSION: 已将 upstream 修正为 3030 并通过 /api/health 验证，502 彻底消除。'),
+    );
+
+    let capturedUserPrompt = '';
+    const consolidator = createBotAutoConsolidator({
+      idleDelayMs: 60_000,
+      runRegistry,
+      memoryManager,
+      fetchSessionMessages: async () => longMessages,
+      runAgentPrompt: async (req) => {
+        capturedUserPrompt = req.userPrompt;
+        // Force fallback on the first run to also verify fallback tail-first preference extraction!
+        throw new Error('simulate timeout to verify both prompt construction and tail-first fallback');
+      },
+      now: () => fixedNow,
+    });
+
+    try {
+      const res = await consolidator.triggerImmediate(bot.botId, 'sess-long', 'clear');
+      assert.equal(res.status, 'consolidated');
+
+      // 1. Agent prompt kept head context, middle omission marker, tool status/outcomes, and tail resolution.
+      assert.match(capturedUserPrompt, /HEAD_PROBLEM_ANCHOR/);
+      assert.match(capturedUserPrompt, /intermediate messages omitted/);
+      assert.match(capturedUserPrompt, /\[Tool:ERROR\] Bash.*curl -f http:\/\/127\.0\.0\.1:3030\/healthz.*Connection refused/);
+      assert.match(capturedUserPrompt, /\[Tool:OK\] Edit.*docs\/nginx-subpath-template\.conf.*Updated upstream keepalive/);
+      assert.match(capturedUserPrompt, /TAIL_LATEST_PREFERENCE/);
+      assert.match(capturedUserPrompt, /TAIL_FINAL_CONCLUSION/);
+
+      // 2. Fallback extractor prioritized the latest preference at the tail of the conversation.
+      const memoryMd = readFileSync(getBotMemoryFilePath(projectPath), 'utf8');
+      assert.match(memoryMd, /反向代理健康检查统一走 \/api\/health/);
+    } finally {
+      consolidator.shutdown();
+      memoryManager.close();
+    }
+  });
+});

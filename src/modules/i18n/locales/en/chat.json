@@ -775,6 +775,10 @@
         "title": "Save Bot Memory",
         "description": "Save a durable experience, decision, observation, or preference to this Bot’s memory ledger."
       },
+      "bot_memory_invalidate": {
+        "title": "Invalidate Bot Memory",
+        "description": "Mark an outdated or incorrect memory record as invalidated and remove it from core memory and active recall."
+      },
       "bot_profile_propose": {
         "title": "Propose Bot Persona",
         "description": "Submit a draft role persona & rules card for your review (read-only until you click Apply)."

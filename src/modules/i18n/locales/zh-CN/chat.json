@@ -794,6 +794,10 @@
         "title": "写入 Bot 记忆",
         "description": "向当前 Bot 的长期记忆账本记录一条经验、决策、观察或偏好。"
       },
+      "bot_memory_invalidate": {
+        "title": "作废 Bot 记忆",
+        "description": "将当前 Bot 账本中一条过时或错误的记忆标记为失效，并从核心记忆与活跃检索中移除。"
+      },
       "bot_profile_propose": {
         "title": "提交人设提案",
         "description": "向用户提交角色人设与规范草案卡片供审阅确认（严格只读，点击应用后才会落盘）。"

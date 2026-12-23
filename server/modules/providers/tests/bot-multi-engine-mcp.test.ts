@@ -8,6 +8,12 @@ import test from 'node:test';
 import Database from 'better-sqlite3';
 
 import {
+  closeConnection,
+  initializeDatabase,
+  projectsDb,
+  sessionsDb,
+} from '@/modules/database/index.js';
+import {
   AntigravityAcpSessionManager,
   buildAntigravitySessionMcpPayload,
 } from '@/modules/providers/list/antigravity/antigravity-acp-session-manager.js';
@@ -17,6 +23,7 @@ import {
   mergeClaudeSessionMcpServers,
   queryClaudeSDK,
 } from '@/modules/providers/list/claude/claude-runtime.provider.js';
+import { ClaudeSessionSynchronizer } from '@/modules/providers/list/claude/claude-session-synchronizer.provider.js';
 import { CLAUDE_PREDEFINED_MODELS } from '@/modules/providers/list/claude/claude-models.provider.js';
 import {
   codexAppServerTransport,
@@ -26,6 +33,7 @@ import {
   buildCodexSessionMcpOptions,
   codexRuntime,
 } from '@/modules/providers/list/codex/codex-runtime.provider.js';
+import { CodexSessionSynchronizer } from '@/modules/providers/list/codex/codex-session-synchronizer.provider.js';
 import {
   acquireCodexResidentSession,
   closeCodexResidentSessions,
@@ -37,6 +45,8 @@ import type {
   ProviderRuntimeWriter,
   SessionDynamicMcpServer,
 } from '@/shared/types.js';
+
+import { createWorkspaceFixture } from './workspace-fixture.js';
 
 const MOCK_BOT_API_URL = 'https://bot-mcp.invalid';
 
@@ -689,4 +699,93 @@ test('AntigravitySessionSynchronizer strips [CloudCLI Bot Context] envelope when
     name: '请核对本周发布清单',
     generated: true,
   });
+});
+
+test('ClaudeSessionSynchronizer and CodexSessionSynchronizer strip [CloudCLI Bot Context] envelopes and reject polluted generated titles', async () => {
+  const prevDbPath = process.env.DATABASE_PATH;
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-bot-sync-title-'));
+  const workspaceDir = await createWorkspaceFixture();
+
+  closeConnection();
+  process.env.DATABASE_PATH = path.join(tempRoot, 'auth.db');
+  await initializeDatabase();
+  projectsDb.createProjectPath(workspaceDir, 'Sync Title Workspace');
+
+  try {
+    const envelopedPrompt = wrapWithBotContextEnvelope({
+      botId: 'bot-sync',
+      botName: '阿菲',
+      mode: 'interactive',
+      contextBody: 'Short-Term Workbench:\nActive Goals: 核对发版',
+      userPrompt: '排查路由挂载顺序',
+    });
+
+    // 1) Claude synchronizer strips envelope from `last-prompt` and ignores polluted `ai-title`.
+    const claudeSync = new ClaudeSessionSynchronizer() as unknown as {
+      processSessionFile(
+        filePath: string,
+        nameMap: Map<string, string>,
+      ): Promise<{ sessionId: string; sessionName?: string } | null>;
+    };
+    const claudeCleanFile = path.join(tempRoot, 'claude-clean.jsonl');
+    fs.writeFileSync(
+      claudeCleanFile,
+      [
+        JSON.stringify({ sessionId: 'claude-s1', cwd: workspaceDir, timestamp: '2026-12-23T00:00:00.000Z' }),
+        JSON.stringify({ sessionId: 'claude-s1', type: 'last-prompt', lastPrompt: envelopedPrompt }),
+      ].join('\n'),
+      'utf8',
+    );
+    const claudeStripped = await claudeSync.processSessionFile(claudeCleanFile, new Map());
+    assert.equal(claudeStripped?.sessionName, '排查路由挂载顺序');
+
+    sessionsDb.createAppSession('app-claude-s2', 'claude', workspaceDir, '排查路由挂载顺序');
+    sessionsDb.assignProviderSessionId('app-claude-s2', 'claude-s2');
+    const claudePollutedFile = path.join(tempRoot, 'claude-polluted.jsonl');
+    fs.writeFileSync(
+      claudePollutedFile,
+      [
+        JSON.stringify({ sessionId: 'claude-s2', cwd: workspaceDir, timestamp: '2026-12-23T00:00:00.000Z' }),
+        JSON.stringify({ sessionId: 'claude-s2', type: 'ai-title', aiTitle: 'CloudCLI Bot Context Greeting' }),
+      ].join('\n'),
+      'utf8',
+    );
+    const claudeKept = await claudeSync.processSessionFile(claudePollutedFile, new Map());
+    assert.equal(claudeKept?.sessionName, '排查路由挂载顺序');
+
+    // 2) Codex synchronizer strips envelope from `thread_name` and ignores polluted `thread_name`.
+    const codexSync = new CodexSessionSynchronizer() as unknown as {
+      processSessionFile(
+        filePath: string,
+        nameMap: Map<string, string>,
+      ): Promise<{ sessionId: string; sessionName?: string } | null>;
+    };
+    const codexFile = path.join(tempRoot, 'codex-s1.jsonl');
+    fs.writeFileSync(
+      codexFile,
+      JSON.stringify({ type: 'session_meta', payload: { id: 'codex-s1', cwd: workspaceDir } }),
+      'utf8',
+    );
+    const codexStripped = await codexSync.processSessionFile(
+      codexFile,
+      new Map([['codex-s1', envelopedPrompt]]),
+    );
+    assert.equal(codexStripped?.sessionName, '排查路由挂载顺序');
+
+    sessionsDb.createAppSession('app-codex-s1', 'codex', workspaceDir, '修复内存泄漏');
+    sessionsDb.assignProviderSessionId('app-codex-s1', 'codex-s1');
+    const codexKept = await codexSync.processSessionFile(
+      codexFile,
+      new Map([['codex-s1', '调用 bot_memory_invalidate 作废旧记忆']]),
+    );
+    assert.equal(codexKept?.sessionName, '修复内存泄漏');
+  } finally {
+    closeConnection();
+    if (prevDbPath === undefined) {
+      delete process.env.DATABASE_PATH;
+    } else {
+      process.env.DATABASE_PATH = prevDbPath;
+    }
+    await rm(tempRoot, { recursive: true, force: true });
+  }
 });

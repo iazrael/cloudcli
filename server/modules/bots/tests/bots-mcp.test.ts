@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -22,6 +23,7 @@ import { createBotAuthService } from '../bot-auth.service.js';
 import type { BotAuthService } from '../bot-auth.service.js';
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import type { BotMemoryManager } from '../bot-memory-manager.service.js';
+import { getBotMemoryFilePath } from '../bot-workspace.store.js';
 import {
     BOT_MCP_SERVER_NAME,
     buildBotSessionMcpServer,
@@ -322,6 +324,7 @@ test('AC-1 & MCP contract: exposes 4 strict tools without botId/token params, is
         const { tools } = await clientA.listTools();
         const names = tools.map((tool) => tool.name).sort();
         assert.deepEqual(names, [
+            'bot_memory_invalidate',
             'bot_memory_recall',
             'bot_memory_retain',
             'bot_profile_propose',
@@ -526,6 +529,73 @@ test('AC-1 & MCP contract: exposes 4 strict tools without botId/token params, is
             [supersededBody.record.recordId],
         );
 
+        // Derived Markdown chunk IDs (`md:...`) cannot be passed to `bot_memory_invalidate`.
+        const derivedChunkInvalidate = await clientA.callTool({
+            name: 'bot_memory_invalidate',
+            arguments: {
+                targetRecordId: 'md:MEMORY.md#decisions',
+            },
+        });
+        assert.equal(derivedChunkInvalidate.isError, true);
+        assert.equal((parseToolText(derivedChunkInvalidate) as { code?: string }).code, 'VALIDATION_ERROR');
+
+        // Forged botId on `bot_memory_invalidate` is rejected by strict input schema.
+        const forgedInvalidate = await clientA.callTool({
+            name: 'bot_memory_invalidate',
+            arguments: {
+                botId: ctx.botB.botId,
+                targetRecordId: supersededBody.record.recordId,
+            },
+        });
+        assert.equal(forgedInvalidate.isError, true);
+
+        // Legitimate `bot_memory_invalidate` prunes MEMORY.md, removes record from active recall, and supports idempotent opId + 409 conflict.
+        assert.match(readFileSync(getBotMemoryFilePath(ctx.projectPath), 'utf8'), /同时核对 dist-server 与 dist 前端构建产物/);
+        const invFirst = await clientA.callTool({
+            name: 'bot_memory_invalidate',
+            arguments: {
+                opId: 'op-release-inv-001',
+                targetRecordId: supersededBody.record.recordId,
+            },
+        });
+        assert.equal(invFirst.isError, undefined);
+        const invFirstBody = parseToolText(invFirst) as {
+            opId: string;
+            targetRecordId: string;
+            deduplicated: boolean;
+        };
+        assert.equal(invFirstBody.opId, 'op-release-inv-001');
+        assert.equal(invFirstBody.targetRecordId, supersededBody.record.recordId);
+        assert.equal(invFirstBody.deduplicated, false);
+        assert.doesNotMatch(readFileSync(getBotMemoryFilePath(ctx.projectPath), 'utf8'), /同时核对 dist-server 与 dist 前端构建产物/);
+
+        const invRetry = await clientA.callTool({
+            name: 'bot_memory_invalidate',
+            arguments: {
+                opId: 'op-release-inv-001',
+                targetRecordId: supersededBody.record.recordId,
+            },
+        });
+        assert.equal(invRetry.isError, undefined);
+        assert.equal((parseToolText(invRetry) as { deduplicated?: boolean }).deduplicated, true);
+
+        const invConflict = await clientA.callTool({
+            name: 'bot_memory_invalidate',
+            arguments: {
+                opId: 'op-release-inv-001',
+                targetRecordId: 'other-record-id',
+            },
+        });
+        assert.equal(invConflict.isError, true);
+        assert.equal((parseToolText(invConflict) as { code?: string }).code, 'BOT_MEMORY_OP_CONFLICT');
+
+        const recallAfterInvalidate = await clientA.callTool({
+            name: 'bot_memory_recall',
+            arguments: { query: 'dist-server' },
+        });
+        assert.equal(recallAfterInvalidate.isError, undefined);
+        assert.deepEqual((parseToolText(recallAfterInvalidate) as { hits: unknown[] }).hits, []);
+
         // Bot B sees strictly empty state and zero recall hits from Bot A.
         const stateB = await clientB.callTool({ name: 'bot_state_get', arguments: {} });
         assert.equal(stateB.isError, undefined);
@@ -585,6 +655,7 @@ test('stdio bridge forwarder sends only opaque Bearer token and surfaces server 
         assert.ok(response);
         const tools = ((response.result as { tools?: Array<{ name: string }> })?.tools ?? []).map((t) => t.name).sort();
         assert.deepEqual(tools, [
+            'bot_memory_invalidate',
             'bot_memory_recall',
             'bot_memory_retain',
             'bot_profile_propose',

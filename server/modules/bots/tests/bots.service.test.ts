@@ -485,6 +485,7 @@ test('bot context envelope stripping requires botId/botName/mode attributes and 
   assert.equal(isBotContextPollutedTitle('CloudCLI 机器人阿菲上下文问候'), true);
   assert.equal(isBotContextPollutedTitle('CloudCLI Bot Context Greeting'), true);
   assert.equal(isBotContextPollutedTitle('使用 bot_memory_retain 保存记忆'), true);
+  assert.equal(isBotContextPollutedTitle('调用 bot_memory_invalidate 作废旧记忆'), true);
   assert.equal(isBotContextPollutedTitle('排查登录重定向异常'), false);
   assert.equal(isBotContextPollutedTitle('重构 Bot 创建弹窗交互'), false);
 });

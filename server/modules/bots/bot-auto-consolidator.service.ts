@@ -277,11 +277,14 @@ export function defaultExtractConsolidationPlan(
     MAX_SUMMARY_CHARS,
   );
 
-  // Extract explicit durable preferences / rules stated by the user.
-  const durableFacts: BotConsolidationFact[] = [];
+  // Extract explicit durable preferences / rules stated by the user, scanning from the
+  // latest messages backward so updated preferences at the end of a long conversation win.
+  const latestFactsReversed: BotConsolidationFact[] = [];
   const seenFacts = new Set<string>();
-  for (const text of userTexts) {
-    for (const sentence of splitMeaningfulSentences(text)) {
+  for (let textIdx = userTexts.length - 1; textIdx >= 0; textIdx--) {
+    const sentences = splitMeaningfulSentences(userTexts[textIdx] ?? '');
+    for (let sentIdx = sentences.length - 1; sentIdx >= 0; sentIdx--) {
+      const sentence = sentences[sentIdx]!;
       if (sentence.length > MAX_FACT_CHARS || sentence.endsWith('?') || sentence.endsWith('？')) {
         continue;
       }
@@ -293,20 +296,21 @@ export function defaultExtractConsolidationPlan(
         continue;
       }
       seenFacts.add(key);
-      durableFacts.push({
+      latestFactsReversed.push({
         content: truncateInline(sentence, MAX_FACT_CHARS),
         category: 'preference',
         importance: 4,
         tags: ['auto-consolidated', context.trigger],
       });
-      if (durableFacts.length >= 3) {
+      if (latestFactsReversed.length >= 3) {
         break;
       }
     }
-    if (durableFacts.length >= 3) {
+    if (latestFactsReversed.length >= 3) {
       break;
     }
   }
+  const durableFacts = latestFactsReversed.reverse();
 
   // Conservative workbench maintenance: if the Bot already updated its workbench via MCP in this
   // delta, avoid overwriting its curated goals/blockers; otherwise maintain blockers & wakeup note.

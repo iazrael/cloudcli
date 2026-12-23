@@ -8,8 +8,9 @@
  * - Verifies session exists, is unarchived, is not a worker session, matches
  *   `sessions.bot_id === claims.botId`, the Bot is `active`, its project is
  *   unarchived, and `isSessionBusy(sessionId)` is true (401/403 otherwise).
- * - Exposes 5 minimal tools: `bot_state_get`, `bot_state_patch`,
- *   `bot_memory_recall`, `bot_memory_retain`, and `bot_profile_propose`.
+ * - Exposes 6 minimal tools: `bot_state_get`, `bot_state_patch`,
+ *   `bot_memory_recall`, `bot_memory_retain`, `bot_memory_invalidate`,
+ *   and `bot_profile_propose`.
  *
  * Consumers: `bots-runtime.service.ts` and Batch 2a tests.
  */
@@ -63,6 +64,11 @@ const memoryRetainSchema = z.object({
   whenCondition: z.string().max(512).optional(),
   evidenceNote: z.string().max(512).optional(),
   supersedesRecordId: z.string().min(1).max(200).optional(),
+}).strict();
+
+const memoryInvalidateSchema = z.object({
+  targetRecordId: z.string().min(1).max(200),
+  opId: z.string().min(1).max(200).optional(),
 }).strict();
 
 const profileProposeSchema = z.object({
@@ -257,6 +263,44 @@ function registerBotMcpTools(
       });
       broadcastBotsChanged(caller.botId, 'mcp_memory_retain');
       return retained;
+    }),
+  );
+
+  server.registerTool(
+    'bot_memory_invalidate',
+    {
+      title: '作废 Bot 记忆',
+      description: '将当前 Bot 账本中一条过时或错误的记忆标记为失效（自动从 MEMORY.md 与活跃召回中移除；支持 opId 幂等，需传入账本 recordId 而非 md: 派生切片 ID）。',
+      inputSchema: memoryInvalidateSchema,
+      annotations: {
+        title: '作废 Bot 记忆',
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    wrap(async (rawInput) => {
+      assertActiveBot();
+      const parsed = memoryInvalidateSchema.parse(rawInput);
+      const targetRecordId = parsed.targetRecordId.trim();
+      if (!targetRecordId || targetRecordId.startsWith('md:')) {
+        throw new AppError(
+          'targetRecordId must be a ledger memory recordId (not a derived md: chunk ID). Call bot_state_get or bot_memory_recall to inspect the ledger recordId.',
+          {
+            code: 'VALIDATION_ERROR',
+            statusCode: 400,
+          },
+        );
+      }
+      const invalidated = await memoryManager.invalidate({
+        botId: caller.botId,
+        targetRecordId,
+        opId: parsed.opId,
+        sourceSessionId: caller.sessionId,
+      });
+      broadcastBotsChanged(caller.botId, 'mcp_memory_invalidate');
+      return invalidated;
     }),
   );
 
