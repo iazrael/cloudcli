@@ -428,19 +428,14 @@ function stripMarkdownForSnippet(raw: string): string {
     .trim();
 }
 
-function calibrateLexHitScore(
-  rawScore: number,
-  scoreDiscount: number,
-  cleanQuery: string,
-  searchableText: string,
-): number {
-  const base = Math.min(MAX_QMD_DISCOUNTED_SCORE, Math.max(0, Math.min(1, rawScore)) * scoreDiscount);
+function computeQueryTextCoverage(cleanQuery: string, searchableText: string): {
+  termCount: number;
+  coverage: number;
+} {
   const { latinTerms, cjkTerms } = extractSalientQueryTerms(cleanQuery);
   const allTerms = [...latinTerms, ...cjkTerms];
-  // Degenerate single-character / stopword-only queries (e.g. "a", "的") get rank=1 score=1.0
-  // from `qmd` when `rerank: false`; keep them below the 0.50 auto-recall threshold.
   if (allTerms.length === 0) {
-    return Number(Math.min(base, 0.35).toFixed(4));
+    return { termCount: 0, coverage: 0 };
   }
 
   const haystack = searchableText.toLowerCase();
@@ -465,25 +460,52 @@ function calibrateLexHitScore(
     }
   }
 
-  const coverage = Math.min(1, matched / allTerms.length);
+  return {
+    termCount: allTerms.length,
+    coverage: Math.min(1, matched / allTerms.length),
+  };
+}
+
+/**
+ * Calibrates `qmd` scores against `rerank: false` rank-reciprocal (`1 / rank`) inflation:
+ * - `deep` (`rerank: true`) trusts `qmd`'s cross-encoder relevance score directly (still capping
+ *   degenerate single-char queries <= 0.35).
+ * - `lex` (`rerank: false`) scales by lexical term coverage (`0.35..1.0`).
+ * - `hybrid` (`rerank: false`) keeps corroborated `lex + vec` hits above `0.50` (`0.62..1.0`),
+ *   while capping zero-overlap vec-only KNN hits at `<= 0.45` so unrelated chitchat never spams
+ *   `mode=recall` (>= 0.50) yet genuine cross-vocabulary semantic hits stay visible to explicit
+ *   `bot_memory_recall`.
+ */
+function calibrateQmdHitScore(
+  searchMode: QmdSearchMode,
+  rawScore: number,
+  scoreDiscount: number,
+  cleanQuery: string,
+  searchableText: string,
+): number {
+  const base = Math.min(MAX_QMD_DISCOUNTED_SCORE, Math.max(0, Math.min(1, rawScore)) * scoreDiscount);
+  const { termCount, coverage } = computeQueryTextCoverage(cleanQuery, searchableText);
+  if (termCount === 0) {
+    return Number(Math.min(base, 0.35).toFixed(4));
+  }
+
+  if (searchMode === 'deep') {
+    return Number(base.toFixed(4));
+  }
+
+  if (searchMode === 'hybrid') {
+    if (coverage <= 0) {
+      return Number(Math.min(0.45, base * 0.5).toFixed(4));
+    }
+    const factor = 0.62 + 0.38 * coverage;
+    return Number(Math.min(MAX_QMD_DISCOUNTED_SCORE, base * factor).toFixed(4));
+  }
+
   if (coverage <= 0) {
     return Number((base * 0.35).toFixed(4));
   }
   const factor = 0.35 + 0.65 * coverage;
   return Number(Math.min(MAX_QMD_DISCOUNTED_SCORE, base * factor).toFixed(4));
-}
-
-function calibrateNonLexHitScore(
-  rawScore: number,
-  scoreDiscount: number,
-  cleanQuery: string,
-): number {
-  const base = Math.min(MAX_QMD_DISCOUNTED_SCORE, Math.max(0, Math.min(1, rawScore)) * scoreDiscount);
-  const { latinTerms, cjkTerms } = extractSalientQueryTerms(cleanQuery);
-  if (latinTerms.length === 0 && cjkTerms.length === 0) {
-    return Number(Math.min(base, 0.35).toFixed(4));
-  }
-  return Number(base.toFixed(4));
 }
 
 function truncateContent(text: string, maxChars: number): string {
@@ -494,7 +516,76 @@ function truncateContent(text: string, maxChars: number): string {
   return `${trimmed.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
 }
 
-function formatQmdContent(title: string, rawSnippet: string): string {
+function extractFrontmatterFallbackClue(
+  rawSnippet: string,
+  item: Record<string, unknown>,
+): string {
+  const parts: string[] = [];
+  const meta = (
+    item.metadata && typeof item.metadata === 'object' && !Array.isArray(item.metadata)
+      ? (item.metadata as Record<string, unknown>)
+      : item.frontmatter && typeof item.frontmatter === 'object' && !Array.isArray(item.frontmatter)
+        ? (item.frontmatter as Record<string, unknown>)
+        : null
+  );
+
+  const summaryText = meta
+    ? readFirstNonEmptyString(meta, ['summary', 'description'])
+    : '';
+  if (summaryText) {
+    parts.push(summaryText);
+  }
+
+  let typeLabel = meta ? readFirstNonEmptyString(meta, ['type']) : '';
+  const tags: string[] = [];
+  if (meta && Array.isArray(meta.tags)) {
+    for (const tag of meta.tags) {
+      if (typeof tag === 'string' && tag.trim()) {
+        tags.push(tag.trim());
+      }
+    }
+  }
+
+  for (const rawLine of rawSnippet.split(/\r?\n/)) {
+    const line = rawLine.replace(/^\s*\d+:\s?/, '').trim();
+    if (!typeLabel) {
+      const typeMatch = /^type\s*:\s*["']?([^"'\n]+?)["']?\s*$/i.exec(line);
+      if (typeMatch?.[1]) {
+        typeLabel = typeMatch[1].trim();
+      }
+    }
+    if (tags.length === 0) {
+      const inlineTags = /^tags\s*:\s*\[([^\]]+)\]/i.exec(line);
+      if (inlineTags?.[1]) {
+        for (const piece of inlineTags[1].split(',')) {
+          const cleaned = piece.replace(/["']/g, '').trim();
+          if (cleaned) {
+            tags.push(cleaned);
+          }
+        }
+      }
+    }
+  }
+
+  const metaBits: string[] = [];
+  if (typeLabel) {
+    metaBits.push(typeLabel);
+  }
+  if (tags.length > 0) {
+    metaBits.push(`tags: ${tags.slice(0, 5).join(', ')}`);
+  }
+  if (metaBits.length > 0) {
+    parts.push(`(${metaBits.join(' · ')})`);
+  }
+
+  return parts.join(' ').trim();
+}
+
+function formatQmdContent(
+  title: string,
+  rawSnippet: string,
+  item?: Record<string, unknown>,
+): string {
   const cleanTitle = stripMarkdownForSnippet(title);
   const cleanBody = stripMarkdownForSnippet(rawSnippet);
   if (!cleanTitle && !cleanBody) {
@@ -504,7 +595,8 @@ function formatQmdContent(title: string, rawSnippet: string): string {
   if (!cleanTitle) {
     combined = cleanBody;
   } else if (!cleanBody) {
-    combined = `[${cleanTitle}]`;
+    const fallbackClue = item ? extractFrontmatterFallbackClue(rawSnippet, item) : '';
+    combined = fallbackClue ? `[${cleanTitle}] ${fallbackClue}` : `[${cleanTitle}]`;
   } else if (
     cleanBody.startsWith(`[${cleanTitle}]`)
     || cleanBody.toLowerCase().startsWith(cleanTitle.toLowerCase())
@@ -731,7 +823,7 @@ export function createQmdExternalMemoryProvider(
 
           const title = readFirstNonEmptyString(item, ['title', 'heading', 'section', 'headingPath']);
           const rawSnippet = readFirstNonEmptyString(item, ['snippet', 'content', 'body', 'text']);
-          const content = formatQmdContent(title, rawSnippet);
+          const content = formatQmdContent(title, rawSnippet, item);
           if (!content) {
             continue;
           }
@@ -743,14 +835,13 @@ export function createQmdExternalMemoryProvider(
           const recordId = deriveStableQmdRecordId(location.collection, location.relPath, headingSeed);
           const rawScore = extractRawScore(item);
           const clampedRawScore = Math.max(0, Math.min(1, rawScore));
-          const calibratedScore = searchMode === 'lex'
-            ? calibrateLexHitScore(
-                clampedRawScore,
-                scoreDiscount,
-                cleanQuery,
-                `${title} ${content} ${location.relPath}`,
-              )
-            : calibrateNonLexHitScore(clampedRawScore, scoreDiscount, cleanQuery);
+          const calibratedScore = calibrateQmdHitScore(
+            searchMode,
+            clampedRawScore,
+            scoreDiscount,
+            cleanQuery,
+            `${title} ${content} ${location.relPath}`,
+          );
 
           const hit: BotMemoryRecallHit = {
             recordId,

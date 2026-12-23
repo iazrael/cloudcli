@@ -1585,7 +1585,7 @@ test('QmdExternalMemoryProvider: maps qmd /query hits with stable recordId, scor
               },
               {
                 file: 'qmd://shared-specs/arch/api-error.md',
-                title: '统一错误码规范',
+                title: 'QMD 内存预算与错误码规范',
                 snippet: '所有接口错误统一封装为 AppError 并返回结构化 error.code。',
                 score: 0.8,
                 mtimeMs: 1_766_300_000_000,
@@ -1837,6 +1837,52 @@ test('QmdExternalMemoryProvider qmd 2.9+ protocol hardening: sanitizes multiline
   for (const hit of degenerateHits) {
     assert.ok(hit.score <= 0.35, `degenerate query hit should be capped <= 0.35, got ${hit.score}`);
   }
+
+  // 3. Hybrid mode (rerank: false) dampens zero-overlap vec-only KNN chitchat hits below 0.50
+  //    while preserving frontmatter type/tags fallback clues when snippet only contains YAML header.
+  const hybridProvider = createQmdExternalMemoryProvider({
+    baseUrl: 'http://127.0.0.1:8181',
+    collections: ['nexus-kb'],
+    searchMode: 'hybrid',
+    fetchImpl: (async () => new Response(
+      JSON.stringify({
+        results: [
+          {
+            file: 'qmd://nexus-kb/concepts/ProgressiveTokenDisclosure.md',
+            title: '渐进式 Token 披露',
+            score: 1.0,
+            line: 1,
+            snippet: [
+              '1: @@ -1,3 @@ (0 before, 37 after)',
+              '2: ---',
+              '3: id: "wiki-concepts-ProgressiveTokenDisclosure"',
+              '4: title: "渐进式 Token 披露"',
+              '5: type: "concept"',
+              '6: tags: ["token", "context"]',
+            ].join('\n'),
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )) as typeof fetch,
+  });
+
+  const unrelatedHybridHits = await hybridProvider.recall({
+    botId: 'bot-qmd-hardening',
+    projectPath: null,
+    query: '今天晚上吃红烧肉还是清蒸鲈鱼比较好',
+    limit: 3,
+    nowMs: 1_766_500_000_000,
+  });
+  assert.equal(unrelatedHybridHits.length, 1);
+  assert.ok(
+    unrelatedHybridHits[0]!.score < 0.5,
+    `zero-overlap hybrid vec-only hit must stay < 0.50 for auto-recall safety, got ${unrelatedHybridHits[0]!.score}`,
+  );
+  assert.equal(
+    unrelatedHybridHits[0]!.content,
+    '[渐进式 Token 披露] (concept · tags: token, context)',
+  );
 });
 
 test('createExternalHttpMemoryProvider tolerates HTTP 404/501 on /retain for read-only bridges, and BotMemoryManager external recall sub-timeout preserves local hits when external provider is slow', async () => {
