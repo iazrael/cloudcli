@@ -107,12 +107,14 @@ function deriveBotFirstTurnSessionTitle(userPrompt: string): string | null {
 function readJobOptionsObject(raw: string): Record<string, unknown> {
     try {
         const parsed: unknown = JSON.parse(raw);
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-            ? (parsed as Record<string, unknown>)
-            : {};
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return parsed as Record<string, unknown>;
+        }
+        console.warn('[BotsRuntime] Invalid job options, using inherited or default settings.');
     } catch {
-        return {};
+        console.warn('[BotsRuntime] Invalid job options JSON, using inherited or default settings.');
     }
+    return {};
 }
 
 /**

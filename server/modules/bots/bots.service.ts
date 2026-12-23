@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 
 import { botsDb, projectsDb, scheduledJobsDb, sessionsDb } from '@/modules/database/index.js';
 import { isProjectForceDeleting } from '@/modules/projects/index.js';
@@ -16,7 +18,7 @@ import type {
   BotWorkingState,
   PatchBotWorkingStateInput,
 } from '@/shared/types.js';
-import { AppError, normalizeProjectPath } from '@/shared/utils.js';
+import { AppError, getErrorCode, normalizeProjectPath } from '@/shared/utils.js';
 
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
@@ -451,6 +453,18 @@ function hydrateBotFromWorkspace(
   };
 }
 
+// Resolve the existing prefix even for a workspace that has not been created yet.
+// Keep this comparison key separate from the project's path used by foreign keys.
+function workspaceIdentity(directory: string): string {
+  try {
+    return fs.realpathSync.native(directory);
+  } catch (error) {
+    const parent = path.dirname(directory);
+    if (getErrorCode(error) !== 'ENOENT' || parent === directory) throw error;
+    return path.join(workspaceIdentity(parent), path.basename(directory));
+  }
+}
+
 /**
  * Application service managing project-scoped Bots, L1 working state validation,
  * transactional pause/archive cascades, and project lifecycle hooks.
@@ -466,7 +480,7 @@ export const botsService = {
         statusCode: 400,
       });
     }
-    const projectPath = normalizeProjectPath(rawProjectPath);
+    const projectPath = normalizeProjectPath(path.resolve(rawProjectPath));
     if (isProjectForceDeleting(projectPath)) {
       throw new AppError('Cannot create a Bot while its project is being permanently deleted.', {
         code: 'PROJECT_FORCE_DELETING',
@@ -481,10 +495,13 @@ export const botsService = {
       });
     }
 
-    const existingInWorkspace = botsDb.getByProjectPath(projectPath, { includeArchived: true });
+    const identity = workspaceIdentity(projectPath);
+    const existingInWorkspace = botsDb.listBoundWorkspacePaths().find(
+      (bound) => bound === projectPath || workspaceIdentity(bound) === identity,
+    );
     if (existingInWorkspace) {
       throw new AppError(
-        `Workspace "${projectPath}" is already bound to Bot "${existingInWorkspace.name}". Each workspace can only have one Bot.`,
+        `Workspace "${projectPath}" is already bound to another Bot. Each workspace can only have one Bot.`,
         {
           code: 'BOT_PROJECT_CONFLICT',
           statusCode: 409,

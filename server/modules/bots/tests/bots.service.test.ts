@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -82,6 +82,22 @@ async function withIsolatedBotEnv(runTest: (env: TestEnv) => void | Promise<void
     await rm(tempDir, { recursive: true, force: true });
   }
 }
+
+test('relative paths and symlinks cannot rebind an active or archived Bot workspace', async () => {
+  await withIsolatedBotEnv(async ({ projectPath, tempDir }) => {
+    const link = path.join(tempDir, 'alias');
+    symlinkSync(projectPath, link, 'junction');
+    const bot = botsService.createBot({ projectPath: path.relative(process.cwd(), projectPath), name: 'First' });
+    assert.equal(bot.projectPath, projectPath);
+    for (const alias of [projectPath, link]) {
+      assert.throws(
+        () => botsService.createBot({ projectPath: alias, name: 'Second' }),
+        { code: 'BOT_PROJECT_CONFLICT' },
+      );
+      if (alias === projectPath) await botsService.archiveBot(bot.botId);
+    }
+  });
+});
 
 test('createBot enforces 1 workspace <-> 1 Bot, defaults to zcode + acceptEdits, and requires explicit confirmation for bypassPermissions', async () => {
   await withIsolatedBotEnv(({ tempDir, projectPath }) => {

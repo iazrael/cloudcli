@@ -1428,3 +1428,37 @@ test('an edit during ledger commit survives invalidation and superseding of its 
     }
   });
 });
+
+test('an inaccessible MEMORY.md stops the rebuild before restoring files', async () => {
+  await withTempWorkspaceDir(async (projectPath) => {
+    const file = getBotMemoryFilePath(projectPath);
+    fs.symlinkSync(file, file);
+    const manager = createBotMemoryManager({ resolveProjectPath: () => projectPath });
+    try {
+      await assert.rejects(manager.syncFromCursor('unreadable'), { code: 'ELOOP' });
+      assert.ok(fs.lstatSync(file).isSymbolicLink());
+    } finally {
+      manager.close();
+    }
+  });
+});
+
+test('a failed directory scan does not remove indexed Markdown', async () => {
+  await withTempWorkspaceDir(async (projectPath) => {
+    const index = createWorkspaceMarkdownIndex();
+    const dir = getBotKnowledgeDirPath(projectPath);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'test.md'), 'Indexed knowledge');
+    try {
+      await index.syncWorkspace(projectPath);
+      await fs.promises.rename(dir, dir + '-saved');
+      await writeFile(dir, 'not a directory');
+      await assert.rejects(index.syncWorkspace(projectPath), { code: 'ENOTDIR' });
+      await rm(dir);
+      await fs.promises.rename(dir + '-saved', dir);
+      assert.equal((await index.syncWorkspace(projectPath)).indexedFiles, 0);
+    } finally {
+      index.close();
+    }
+  });
+});

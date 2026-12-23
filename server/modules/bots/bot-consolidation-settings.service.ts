@@ -17,7 +17,7 @@ import type {
   BotCoordinatorProvider,
   UpdateBotConsolidationSettingsInput,
 } from '@/shared/types.js';
-import { AppError } from '@/shared/utils.js';
+import { AppError, getErrorCode } from '@/shared/utils.js';
 
 const SETTINGS_KEY = 'bot_consolidation_settings';
 const VALID_PROVIDERS = new Set<BotCoordinatorProvider>(['claude', 'codex', 'zcode', 'antigravity']);
@@ -52,8 +52,8 @@ function readStoredSettings(): StoredConsolidationSettings | null {
   let raw: string | null = null;
   try {
     raw = appConfigDb.get(SETTINGS_KEY);
-  } catch {
-    // Unit tests that exercise the extractor without initializing SQLite fall back to default.
+  } catch (error) {
+    console.warn('[BotConsolidation] Cannot read engine settings, using Bot defaults.', getErrorCode(error));
     return null;
   }
   if (!raw) {
@@ -62,12 +62,10 @@ function readStoredSettings(): StoredConsolidationSettings | null {
 
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object') {
+    if (parsed?.mode === 'bot_default') return { ...DEFAULT_SETTINGS };
+    if (parsed?.mode !== 'custom' || !isCoordinatorProvider(parsed.provider)) {
+      console.warn('[BotConsolidation] Invalid engine settings, using Bot defaults.');
       return null;
-    }
-    const mode: BotConsolidationEngineMode = parsed.mode === 'custom' ? 'custom' : 'bot_default';
-    if (mode !== 'custom' || !isCoordinatorProvider(parsed.provider)) {
-      return { ...DEFAULT_SETTINGS };
     }
     return {
       mode: 'custom',
@@ -76,6 +74,7 @@ function readStoredSettings(): StoredConsolidationSettings | null {
       effort: normalizeOptionalString(parsed.effort),
     };
   } catch {
+    console.warn('[BotConsolidation] Invalid settings JSON, using Bot defaults.');
     return null;
   }
 }

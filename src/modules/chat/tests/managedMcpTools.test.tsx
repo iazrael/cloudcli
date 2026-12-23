@@ -5,7 +5,9 @@ import { i18n, initI18n, switchLanguage } from '@/modules/i18n';
 import type { PendingPermissionRequest } from '@/shared/types';
 import PermissionRequestsBanner from '@/modules/chat/composer/PermissionRequestsBanner';
 import {
+  isBotProfileProposalTool,
   resolveMcpToolPresentation,
+  unwrapBotProfileProposalInput,
   summarizeManagedMcpToolInput,
 } from '@/modules/chat/tools/configs/managedMcpTools';
 import { formatToolDisplayName } from '@/modules/chat/tools/configs/toolConfigs';
@@ -18,6 +20,14 @@ afterEach(async () => {
 });
 
 describe('managedMcpTools presentation & PermissionRequestsBanner', () => {
+  it('uses the same Antigravity wrapper for Bot proposal detection and arguments', () => {
+    const input = { toolName: 'bot_profile_propose', serverName: 'cloudcli-bot', arguments: '{"name":"Demo"}' };
+    expect(isBotProfileProposalTool('call_mcp_tool', input)).toBe(true);
+    expect(unwrapBotProfileProposalInput('call_mcp_tool', input)).toEqual({ name: 'Demo' });
+    expect(isBotProfileProposalTool('call_mcp_tool', { ...input, serverName: 'other' })).toBe(false);
+    expect(unwrapBotProfileProposalInput('call_mcp_tool', 'broken')).toBe('broken');
+  });
+
   it('maps managed MCP tools across all 4 servers to localized readable titles, descriptions, and semantic summaries', async () => {
     await switchLanguage('zh-CN');
     const t = i18n.t.bind(i18n);

@@ -891,15 +891,9 @@ export function createBotMemoryManager(options: {
     rebuilt: boolean;
   }> => {
     const { projectPath } = workspaceTarget;
-    const hasExistingMemoryFile = (): boolean => {
-      try {
-        return fs.statSync(getBotMemoryFilePath(projectPath)).isFile();
-      } catch {
-        return false;
-      }
-    };
-    if (await workspaceIndex.needsRebuild(projectPath)) {
-      const restoreMissingMemory = !hasExistingMemoryFile();
+    const rebuild = async () => {
+      // Only a missing file permits restoration. Surface I/O failures to the caller.
+      const restoreMissingMemory = fs.statSync(getBotMemoryFilePath(projectPath), { throwIfNoEntry: false }) === undefined;
       const rebuilt = await rebuildFromLedgerUnlocked(workspaceTarget, {
         restoreMemoryFile: restoreMissingMemory,
         stampReconciledSha: restoreMissingMemory,
@@ -910,24 +904,12 @@ export function createBotMemoryManager(options: {
         appliedOffset: rebuilt.appliedOffset,
         rebuilt: true,
       };
-    }
+    };
+    if (await workspaceIndex.needsRebuild(projectPath)) return rebuild();
 
     const appliedOffset = await workspaceIndex.getAppliedOffset(projectPath);
     const ledgerSize = await getLedgerSize(projectPath);
-
-    if (ledgerSize < appliedOffset) {
-      const restoreMissingMemory = !hasExistingMemoryFile();
-      const rebuilt = await rebuildFromLedgerUnlocked(workspaceTarget, {
-        restoreMemoryFile: restoreMissingMemory,
-        stampReconciledSha: restoreMissingMemory,
-      });
-      return {
-        appliedCount: rebuilt.indexedCount,
-        skippedDuplicateCount: 0,
-        appliedOffset: rebuilt.appliedOffset,
-        rebuilt: true,
-      };
-    }
+    if (ledgerSize < appliedOffset) return rebuild();
 
     if (ledgerSize === appliedOffset) {
       return {

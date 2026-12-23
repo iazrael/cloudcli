@@ -757,19 +757,8 @@ export function isBotProfileProposalTool(toolName: string, toolInput?: unknown):
   if (toolName === 'bot_profile_propose' || toolName === 'mcp__cloudcli-bot__bot_profile_propose') {
     return true;
   }
-  if (toolName !== 'call_mcp_tool') {
-    return false;
-  }
-  const record = parseInputRecord(toolInput);
-  if (!record) {
-    return false;
-  }
-  const wrappedTool = readString(record, 'ToolName', 'toolName');
-  if (wrappedTool !== 'bot_profile_propose') {
-    return false;
-  }
-  const wrappedServer = readString(record, 'ServerName', 'serverName');
-  return !wrappedServer || wrappedServer === 'cloudcli-bot';
+  const call = unwrapAntigravityMcpCall(toolName, toolInput);
+  return call?.tool === 'bot_profile_propose' && (!call.server || call.server === 'cloudcli-bot');
 }
 
 /**
@@ -778,16 +767,6 @@ export function isBotProfileProposalTool(toolName: string, toolInput?: unknown):
  * Used by `ToolRenderer.tsx`.
  */
 export function unwrapBotProfileProposalInput(toolName: string, toolInput: unknown): unknown {
-  if (toolName !== 'call_mcp_tool') {
-    return toolInput;
-  }
-  const record = parseInputRecord(toolInput);
-  if (!record) {
-    return toolInput;
-  }
-  const wrappedArgs = record.Arguments ?? record.arguments;
-  if (wrappedArgs === undefined) {
-    return toolInput;
-  }
-  return parseInputRecord(wrappedArgs) ?? wrappedArgs;
+  const call = unwrapAntigravityMcpCall(toolName, toolInput);
+  return call?.args === undefined ? toolInput : call.args;
 }

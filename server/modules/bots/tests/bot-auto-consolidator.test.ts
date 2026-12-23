@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  appConfigDb,
   closeConnection,
   initializeDatabase,
   projectsDb,
@@ -2198,6 +2199,16 @@ test('BotAutoConsolidator excludes importance < 4 durableFacts from MEMORY.md wh
       consolidator.shutdown();
       memoryManager.close();
     }
+  });
+});
+
+test('invalid consolidation settings warn without printing the stored payload', async (t) => {
+  await withIsolatedConsolidatorEnv(async () => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    appConfigDb.set('bot_consolidation_settings', 'malformed-payload');
+    assert.equal(getBotConsolidationSettingsView().mode, 'bot_default');
+    assert.match(JSON.stringify(warn.mock.calls), /Invalid settings JSON/);
+    assert.doesNotMatch(JSON.stringify(warn.mock.calls), /malformed-payload/);
   });
 });
 

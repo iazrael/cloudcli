@@ -140,6 +140,11 @@ export const botsDb = {
     return bot ? [bot] : [];
   },
 
+  /** Creation must check aliases even when the Bot or its parent project is archived. */
+  listBoundWorkspacePaths(): string[] {
+    return getConnection().prepare('SELECT project_path FROM bots').pluck().all() as string[];
+  },
+
   /**
    * Lists Bots across all non-archived projects for the global sidebar Bots view.
    */

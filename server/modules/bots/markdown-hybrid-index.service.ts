@@ -36,7 +36,7 @@ import type {
   WorkspaceMarkdownIndexSyncResult,
   WorkspaceMarkdownRecallInput,
 } from '@/shared/types.js';
-import { isExistingDirectory } from '@/shared/utils.js';
+import { getErrorCode, isExistingDirectory } from '@/shared/utils.js';
 
 import {
   ensureGitExcludeForBotDir,
@@ -326,6 +326,7 @@ function parseTagsJson(raw: string): string[] {
       ? parsed.filter((item): item is string => typeof item === 'string')
       : [];
   } catch {
+    console.warn('[BotWorkspaceIndex] Invalid ledger tags, ignoring tags.');
     return [];
   }
 }
@@ -442,6 +443,7 @@ function parseEmbeddingJson(raw: string | null): number[] | null {
     }
     return vector;
   } catch {
+    console.warn('[BotWorkspaceIndex] Invalid stored embedding, skipping vector.');
     return null;
   }
 }
@@ -628,14 +630,12 @@ function collectMarkdownFilesRecursively(
   baseProjectPath: string,
   out: DiscoveredMarkdownFile[],
 ): void {
-  if (!isExistingDirectory(rootDir)) {
-    return;
-  }
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(rootDir, { withFileTypes: true });
-  } catch {
-    return;
+  } catch (error) {
+    if (getErrorCode(error) === 'ENOENT') return;
+    throw error;
   }
   for (const entry of entries) {
     const fullPath = path.join(rootDir, entry.name);
@@ -646,35 +646,26 @@ function collectMarkdownFilesRecursively(
     if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) {
       continue;
     }
-    try {
-      const stat = fs.statSync(fullPath);
-      out.push({
-        absPath: fullPath,
-        relPath: path.relative(baseProjectPath, fullPath).replace(/\\/g, '/'),
-        mtimeMs: Math.floor(stat.mtimeMs),
-      });
-    } catch {
-      // Skip transient vanished files.
-    }
+    const stat = fs.statSync(fullPath, { throwIfNoEntry: false });
+    if (!stat) continue;
+    out.push({
+      absPath: fullPath,
+      relPath: path.relative(baseProjectPath, fullPath).replace(/\\/g, '/'),
+      mtimeMs: Math.floor(stat.mtimeMs),
+    });
   }
 }
 
 function discoverWorkspaceMarkdownFiles(projectPath: string): DiscoveredMarkdownFile[] {
   const files: DiscoveredMarkdownFile[] = [];
   const memoryPath = getBotMemoryFilePath(projectPath);
-  if (fs.existsSync(memoryPath)) {
-    try {
-      const stat = fs.statSync(memoryPath);
-      if (stat.isFile()) {
-        files.push({
-          absPath: memoryPath,
-          relPath: 'MEMORY.md',
-          mtimeMs: Math.floor(stat.mtimeMs),
-        });
-      }
-    } catch {
-      // Ignore unreadable MEMORY.md.
-    }
+  const stat = fs.statSync(memoryPath, { throwIfNoEntry: false });
+  if (stat?.isFile()) {
+    files.push({
+      absPath: memoryPath,
+      relPath: 'MEMORY.md',
+      mtimeMs: Math.floor(stat.mtimeMs),
+    });
   }
 
   collectMarkdownFilesRecursively(getBotEpisodesDirPath(projectPath), projectPath, files);
@@ -690,8 +681,8 @@ function openWorkspaceIndexDatabase(dbPath: string, options: { wal?: boolean } =
   if (options.wal !== false) {
     try {
       db.pragma('journal_mode = WAL');
-    } catch {
-      // Fallback cleanly if WAL is unsupported.
+    } catch (error) {
+      console.warn('[BotWorkspaceIndex] WAL unavailable, using default journal:', error);
     }
   } else {
     db.pragma('journal_mode = DELETE');
@@ -1105,8 +1096,8 @@ export function createWorkspaceMarkdownIndex(options: {
     if (existing) {
       try {
         existing.close();
-      } catch {
-        // Ignore close failures on already-closed handles.
+      } catch (cleanupError) {
+        console.warn('[BotWorkspaceIndex] Failed to close workspace index:', cleanupError);
       }
       openDbs.delete(key);
     }
@@ -1182,8 +1173,9 @@ export function createWorkspaceMarkdownIndex(options: {
       let raw = '';
       try {
         raw = fs.readFileSync(file.absPath, 'utf8');
-      } catch {
-        continue;
+      } catch (error) {
+        if (getErrorCode(error) === 'ENOENT') continue;
+        throw error;
       }
       const sha256 = createHash('sha256').update(raw, 'utf8').digest('hex');
       if (!fullSync && !embeddingModelChanged && prev && prev.sha256 === sha256) {
@@ -1356,16 +1348,16 @@ export function createWorkspaceMarkdownIndex(options: {
       if (tempDb) {
         try {
           tempDb.close();
-        } catch {
-          // Ignore close error on failed rebuild.
+        } catch (cleanupError) {
+          console.warn('[BotWorkspaceIndex] Failed to close temporary index:', cleanupError);
         }
       }
       for (const leftover of [tempDbPath, `${tempDbPath}-wal`, `${tempDbPath}-shm`]) {
         if (fs.existsSync(leftover)) {
           try {
             fs.unlinkSync(leftover);
-          } catch {
-            // Best-effort temp cleanup.
+          } catch (cleanupError) {
+            console.warn('[BotWorkspaceIndex] Failed to remove temporary index file:', cleanupError);
           }
         }
       }
@@ -1661,6 +1653,7 @@ export function createWorkspaceMarkdownIndex(options: {
       }
       return parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
     } catch {
+      console.warn('[BotWorkspaceIndex] Invalid reconciliation IDs, ignoring baseline IDs.');
       return null;
     }
   };
@@ -1697,6 +1690,7 @@ export function createWorkspaceMarkdownIndex(options: {
       try {
         return JSON.parse(row.record_json) as BotMemoryLedgerRecord;
       } catch {
+        console.warn('[BotWorkspaceIndex] Invalid operation JSON, reconstructing record.');
         // Fall through to reconstructing from memory_records below if corrupt JSON.
       }
     }
