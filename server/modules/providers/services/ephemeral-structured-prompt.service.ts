@@ -26,6 +26,7 @@ import { randomUUID } from 'node:crypto';
 
 import { query as claudeSdkQuery } from '@anthropic-ai/claude-agent-sdk';
 
+import { sessionsDb } from '@/modules/database/index.js';
 import { resolveClaudeCodeExecutablePath } from '@/shared/claude-cli-path.js';
 import type {
   AnyRecord,
@@ -51,6 +52,10 @@ import {
   type CodexAuxiliaryThread,
 } from '../list/codex/codex-session-manager.js';
 import { ZCodeSessionsProvider } from '../list/zcode/zcode-sessions.provider.js';
+import {
+  markEphemeralNativeSession,
+  unmarkEphemeralNativeSession,
+} from '../shared/sessions/ephemeral-native-sessions.js';
 
 import { providerRuntimeService } from './provider-runtime.service.js';
 
@@ -107,6 +112,7 @@ export type EphemeralAgentPromptDependencies = {
   abortProviderRuntime: (provider: BotCoordinatorProvider, sessionId: string) => Promise<boolean>;
   purgeZCodeNativeSession: (nativeSessionId: string) => Promise<void>;
   purgeAntigravityNativeSession: (nativeSessionId: string) => Promise<void>;
+  removeShadowedEphemeralSession: (provider: 'zcode' | 'antigravity', nativeSessionId: string) => void;
 };
 
 const defaultDependencies: EphemeralAgentPromptDependencies = {
@@ -127,6 +133,27 @@ const defaultDependencies: EphemeralAgentPromptDependencies = {
   purgeAntigravityNativeSession: async (nativeSessionId: string) => {
     const sessions = new AntigravitySessionsProvider();
     await sessions.cleanupSession(nativeSessionId);
+  },
+  removeShadowedEphemeralSession: (provider: 'zcode' | 'antigravity', nativeSessionId: string) => {
+    try {
+      const existing = sessionsDb.getSessionById(nativeSessionId);
+      // Only remove externally discovered shadow rows (`session_id === provider_session_id`,
+      // unbound to any Bot); never touch user-created app sessions.
+      if (
+        existing
+        && existing.provider === provider
+        && existing.provider_session_id === nativeSessionId
+        && !existing.bot_id
+      ) {
+        sessionsDb.deleteSessionById(existing.session_id);
+      }
+    } catch (error: unknown) {
+      console.warn('[EphemeralPrompt] Failed to remove shadowed ephemeral app session row:', {
+        provider,
+        nativeSessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   },
 };
 
@@ -549,6 +576,21 @@ async function runRuntimeOneShotPrompt(
   };
   controller.signal.addEventListener('abort', onAbort, { once: true });
 
+  const captureNativeSessionId = (rawId: string): void => {
+    const nativeId = rawId.trim();
+    if (!nativeId || nativeId === ephemeralSessionId) {
+      return;
+    }
+    const isNewCapture = capturedNativeSessionId !== nativeId;
+    capturedNativeSessionId ??= nativeId;
+    if (isNewCapture) {
+      markEphemeralNativeSession(provider, nativeId);
+      // Remove any shadow row the filesystem watcher may have indexed before
+      // the runtime announced `nativeId` back to us.
+      deps.removeShadowedEphemeralSession(provider, nativeId);
+    }
+  };
+
   const writer: ProviderRuntimeWriter = {
     send(payload: unknown): void {
       const frame = readObjectRecord(payload);
@@ -556,7 +598,7 @@ async function runRuntimeOneShotPrompt(
         return;
       }
       if (frame.kind === 'session_created' && typeof frame.sessionId === 'string' && frame.sessionId.trim()) {
-        capturedNativeSessionId ??= frame.sessionId.trim();
+        captureNativeSessionId(frame.sessionId);
         return;
       }
       if (frame.kind === 'stream_delta' && typeof frame.content === 'string') {
@@ -579,7 +621,7 @@ async function runRuntimeOneShotPrompt(
     },
     setSessionId(nativeId: string): void {
       if (nativeId && nativeId.trim()) {
-        capturedNativeSessionId = nativeId.trim();
+        captureNativeSessionId(nativeId);
       }
     },
   };
@@ -599,21 +641,28 @@ async function runRuntimeOneShotPrompt(
     }
     purgeScheduled = true;
     const nativeId = capturedNativeSessionId;
-    if (provider === 'zcode') {
-      void deps.purgeZCodeNativeSession(nativeId).catch((error: unknown) => {
-        console.warn('[EphemeralPrompt] Failed to purge temporary ZCode session storage:', {
-          nativeSessionId: nativeId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+    const purgePromise = provider === 'zcode'
+      ? deps.purgeZCodeNativeSession(nativeId)
+      : deps.purgeAntigravityNativeSession(nativeId);
+
+    void purgePromise
+      .then(() => {
+        unmarkEphemeralNativeSession(provider, nativeId);
+      })
+      .catch((error: unknown) => {
+        console.warn(
+          provider === 'zcode'
+            ? '[EphemeralPrompt] Failed to purge temporary ZCode session storage:'
+            : '[EphemeralPrompt] Failed to purge temporary Antigravity session storage:',
+          {
+            nativeSessionId: nativeId,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
+      })
+      .finally(() => {
+        deps.removeShadowedEphemeralSession(provider, nativeId);
       });
-    } else if (provider === 'antigravity') {
-      void deps.purgeAntigravityNativeSession(nativeId).catch((error: unknown) => {
-        console.warn('[EphemeralPrompt] Failed to purge temporary Antigravity session storage:', {
-          nativeSessionId: nativeId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-    }
   };
 
   const runPromise = Promise.resolve()

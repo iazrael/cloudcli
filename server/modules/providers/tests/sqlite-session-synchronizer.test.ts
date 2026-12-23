@@ -7,6 +7,10 @@ import test from 'node:test';
 import Database from 'better-sqlite3';
 
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
+import {
+  markEphemeralNativeSession,
+  unmarkEphemeralNativeSession,
+} from '@/modules/providers/shared/sessions/ephemeral-native-sessions.js';
 import { SqliteSessionSynchronizer } from '@/modules/providers/shared/sessions/sqlite-session-synchronizer.provider.js';
 
 import { workspaceFixturePath } from './workspace-fixture.js';
@@ -397,5 +401,29 @@ test('scan covers secondary databases and the watch target exposes their roots',
   } finally {
     await rm(primaryDir, { recursive: true, force: true });
     await rm(secondaryDir, { recursive: true, force: true });
+  }
+});
+
+test('synchronize skips provider-native ids registered in the ephemeral ignore set', async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'sqlite-synchronizer-ephemeral-'));
+  const dbPath = await createFixtureDatabase(tempDir, [
+    { id: 'ephemeral_1', title: 'Consolidate background memory', updated_ms: 2_000 },
+    { id: 'regular_1', title: 'Normal conversation', updated_ms: 1_000 },
+  ]);
+
+  markEphemeralNativeSession('zcode', 'ephemeral_1');
+  try {
+    await withIsolatedDatabase(async () => {
+      const synchronizer = new FixtureSynchronizer(dbPath);
+      const processed = await synchronizer.synchronize();
+
+      assert.equal(processed, 1);
+      assert.equal(sessionsDb.getSessionByProviderSessionId('ephemeral_1'), null);
+      assert.equal(sessionsDb.getSessionById('ephemeral_1'), null);
+      assert.ok(sessionsDb.getSessionByProviderSessionId('regular_1'));
+    });
+  } finally {
+    unmarkEphemeralNativeSession('zcode', 'ephemeral_1');
+    await rm(tempDir, { recursive: true, force: true });
   }
 });

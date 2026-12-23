@@ -27,6 +27,7 @@ import { normalizeProviderTimestamp, normalizeSessionName, readOptionalString } 
 import { admitsWorkspacePath } from './workspace-admission.js';
 import { applySessionWorktreePlacement } from './session-worktree-placement.js';
 import { canonicalizeSessionProjectPath } from './session-project-path-canonicalization.js';
+import { isEphemeralNativeSession } from './ephemeral-native-sessions.js';
 import { resolveSessionTitle, type DerivedSessionTitle } from './session-title-resolution.js';
 
 /**
@@ -251,6 +252,10 @@ export abstract class SqliteSessionSynchronizer<Row extends SqliteSynchronizerRo
   private async upsertSession(db: Database.Database, row: Row): Promise<string | null> {
     const sessionId = this.getSessionId(row);
     if (!sessionId) {
+      return null;
+    }
+
+    if (isEphemeralNativeSession(this.provider, sessionId)) {
       return null;
     }
 

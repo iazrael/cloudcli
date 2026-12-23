@@ -3,6 +3,10 @@ import test from 'node:test';
 
 import { runEphemeralAgentPrompt } from '@/modules/providers/index.js';
 import type { EphemeralAgentPromptDependencies } from '@/modules/providers/index.js';
+import {
+  isEphemeralNativeSession,
+  unmarkEphemeralNativeSession,
+} from '@/modules/providers/shared/sessions/ephemeral-native-sessions.js';
 import type { AnyRecord } from '@/shared/types.js';
 
 function createStubDeps(
@@ -25,6 +29,7 @@ function createStubDeps(
     abortProviderRuntime: async () => true,
     purgeZCodeNativeSession: async () => undefined,
     purgeAntigravityNativeSession: async () => undefined,
+    removeShadowedEphemeralSession: () => undefined,
     ...overrides,
   };
 }
@@ -393,4 +398,91 @@ test('Antigravity defers native session purge until the aborted runtime promise 
   rejectRun(new Error('engine exited after abort'));
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(purgedNativeIds, ['acp-aborted-temp-789']);
+});
+
+test('Antigravity marks captured native id as ephemeral during run, clears shadowed rows, and unmarks after purge succeeds', async () => {
+  const nativeId = 'acp-ephemeral-guard-101';
+  let trackedDuringRun = false;
+  let trackedDuringPurge = false;
+  const shadowRemovals: Array<{ provider: string; nativeId: string }> = [];
+  const controller = new AbortController();
+
+  await runEphemeralAgentPrompt(
+    {
+      provider: 'antigravity',
+      projectPath: '/tmp/agy-workspace',
+      systemPrompt: 'System',
+      userPrompt: 'Transcript',
+      signal: controller.signal,
+    },
+    createStubDeps({
+      runProviderRuntime: async (_provider, _command, _options, writer) => {
+        writer.setSessionId?.(nativeId);
+        trackedDuringRun = isEphemeralNativeSession('antigravity', nativeId);
+        writer.send({ kind: 'text', role: 'assistant', content: '{"skip":true}' });
+        return { success: true };
+      },
+      purgeAntigravityNativeSession: async (id) => {
+        trackedDuringPurge = isEphemeralNativeSession('antigravity', id);
+      },
+      removeShadowedEphemeralSession: (provider, id) => {
+        shadowRemovals.push({ provider, nativeId: id });
+      },
+    }),
+  );
+
+  // Wait for the async purge promise chain to settle.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.equal(trackedDuringRun, true);
+  assert.equal(trackedDuringPurge, true);
+  assert.equal(isEphemeralNativeSession('antigravity', nativeId), false);
+  assert.deepEqual(shadowRemovals, [
+    { provider: 'antigravity', nativeId },
+    { provider: 'antigravity', nativeId },
+  ]);
+});
+
+test('Antigravity keeps ephemeral native id suppressed and still removes shadowed rows when native purge fails', async () => {
+  const nativeId = 'acp-ephemeral-purge-fail-202';
+  const shadowRemovals: Array<{ provider: string; nativeId: string }> = [];
+  const controller = new AbortController();
+  const originalWarn = console.warn;
+  console.warn = () => undefined;
+
+  try {
+    await runEphemeralAgentPrompt(
+      {
+        provider: 'antigravity',
+        projectPath: '/tmp/agy-workspace',
+        systemPrompt: 'System',
+        userPrompt: 'Transcript',
+        signal: controller.signal,
+      },
+      createStubDeps({
+        runProviderRuntime: async (_provider, _command, _options, writer) => {
+          writer.setSessionId?.(nativeId);
+          writer.send({ kind: 'text', role: 'assistant', content: '{"skip":true}' });
+          return { success: true };
+        },
+        purgeAntigravityNativeSession: async () => {
+          throw new Error('SQLITE_BUSY');
+        },
+        removeShadowedEphemeralSession: (provider, id) => {
+          shadowRemovals.push({ provider, nativeId: id });
+        },
+      }),
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.equal(isEphemeralNativeSession('antigravity', nativeId), true);
+    assert.deepEqual(shadowRemovals, [
+      { provider: 'antigravity', nativeId },
+      { provider: 'antigravity', nativeId },
+    ]);
+  } finally {
+    console.warn = originalWarn;
+    unmarkEphemeralNativeSession('antigravity', nativeId);
+  }
 });

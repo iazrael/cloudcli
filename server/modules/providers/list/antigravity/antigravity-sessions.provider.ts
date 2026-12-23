@@ -1328,6 +1328,14 @@ export class AntigravitySessionsProvider implements IProviderSessions {
         if (res.changes > 0) {
           removed = true;
         }
+        const auxiliaryTables = db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('conversations_fts', 'conversation_parents')",
+          )
+          .all() as Array<{ name: string }>;
+        for (const { name } of auxiliaryTables) {
+          db.prepare(`DELETE FROM ${name} WHERE conversation_id = ?`).run(nativeSessionId);
+        }
       } catch (err) {
         console.warn('[AntigravitySessions] Failed to delete Antigravity summary row:', err);
       } finally {
