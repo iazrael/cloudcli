@@ -1,10 +1,12 @@
-import { Settings, Sparkles, PanelLeftOpen, AlertTriangle } from 'lucide-react';
+import { CalendarClock, Settings, Sparkles, PanelLeftOpen, AlertTriangle } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
-import { ExecutionHub } from '@/modules/executions';
 type SidebarCollapsedProps = {
   onExpand: () => void;
   onShowSettings: () => void;
+  showTasksHub?: boolean;
+  pendingApprovalsCount?: number;
+  onOpenTasksHub?: () => void;
   updateAvailable: boolean;
   restartRequired: boolean;
   onShowVersionModal: () => void;
@@ -15,6 +17,9 @@ type SidebarCollapsedProps = {
 export default function SidebarCollapsed({
   onExpand,
   onShowSettings,
+  showTasksHub = false,
+  pendingApprovalsCount = 0,
+  onOpenTasksHub,
   updateAvailable,
   restartRequired,
   onShowVersionModal,
@@ -34,7 +39,24 @@ export default function SidebarCollapsed({
 
       <div className="nav-divider my-1 w-6" />
 
-      <ExecutionHub collapsed />
+      {showTasksHub && onOpenTasksHub && (
+        <button
+          type="button"
+          onClick={onOpenTasksHub}
+          aria-haspopup="dialog"
+          aria-label={t('tooltips.openTasksHub')}
+          title={t('tooltips.openTasksHub')}
+          className="group relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-accent/80"
+        >
+          <CalendarClock className="h-4 w-4 text-muted-foreground transition-colors group-hover:text-foreground" />
+          {pendingApprovalsCount > 0 && (
+            <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-orange-600 px-1 text-[10px] font-semibold leading-none tabular-nums text-white">
+              <span className="sr-only">{t('common:execution.waiting_approval')}</span>
+              {pendingApprovalsCount}
+            </span>
+          )}
+        </button>
+      )}
       {/* Settings */}
       <button
         onClick={onShowSettings}

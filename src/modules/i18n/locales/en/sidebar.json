@@ -78,6 +78,7 @@
     "cancel": "Cancel",
     "clearSearch": "Clear search",
     "openCommandPalette": "Open command palette",
+    "openTasksHub": "Tasks hub",
     "attentionRequiredIndicator": "Session needs attention",
     "backgroundWorkIndicator": "Background work running",
     "processingSessionIndicator": "Processing session"
@@ -234,5 +235,10 @@
     "restoreAction": "Restore",
     "restore": "Restore session",
     "deletePermanently": "Delete permanently"
+  },
+  "tasksHub": {
+    "title": "Tasks hub",
+    "scheduledTab": "Scheduled tasks",
+    "executionsTab": "Orchestration"
   }
 }

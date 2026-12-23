@@ -1057,4 +1057,15 @@
       background-color: transparent;
     }
   }
+
+  /* Hide desktop sidebar version suffix when there is not enough room so the 4 top-right icons never crush "CloudCLI" */
+  .sidebar-header-desktop {
+    container-type: inline-size;
+  }
+
+  @container (max-width: 310px) {
+    .sidebar-version-tag {
+      display: none;
+    }
+  }
 }

@@ -1712,6 +1712,9 @@ export type SidebarProjectListProps = SessionRowActions & {
   t: TFunction;
 };
 
+/** Active panel tab inside the sidebar's global Tasks Hub dialog (`scheduled` or `executions`). */
+export type SidebarTasksHubTab = 'scheduled' | 'executions';
+
 /** Persistent Bots tab list data and view filters held by `useSidebarController` and consumed by `SidebarBotsList` so tab switches preserve state without re-showing the loading spinner. */
 export type SidebarBotsListState = {
   bots: BotSummary[];
@@ -1720,8 +1723,6 @@ export type SidebarBotsListState = {
   reload: () => Promise<void>;
   includeArchived: boolean;
   onIncludeArchivedChange: (next: boolean) => void;
-  projectFilter: string;
-  onProjectFilterChange: (next: string) => void;
   expandedBotIds: ReadonlySet<string>;
   onExpandedBotIdsChange: (updater: (prev: Set<string>) => Set<string>) => void;
 };

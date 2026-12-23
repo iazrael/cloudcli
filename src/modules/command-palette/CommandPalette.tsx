@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
+  CalendarClock,
   ChevronRight,
   FileText,
   GitCommit,
@@ -30,7 +31,7 @@ import {
 } from '@/shared/ui';
 import { useTheme } from '@/shared/context/ThemeContext';
 import { usePaletteOps } from '@/modules/command-palette/context/PaletteOpsContext';
-import { SETTINGS_MAIN_TABS } from '@/shared/constants';
+import { OPEN_TASKS_HUB_EVENT, SETTINGS_MAIN_TABS } from '@/shared/constants';
 import type { AppTab, Project } from '@/shared/types';
 import { useSessionsSource } from '@/modules/command-palette/hooks/useSessionsSource';
 import { useFilesSource } from '@/modules/command-palette/hooks/useFilesSource';
@@ -213,6 +214,13 @@ function CommandPalette({
                   {startNewChatDisabled && (
                     <span className="text-xs text-muted-foreground">{t('commandPalette.selectProjectFirst')}</span>
                   )}
+                </CommandItem>
+                <CommandItem
+                  value={`${t('commandPalette.openTasksHub')} tasks hub scheduled jobs orchestration 定时任务 编排任务`}
+                  onSelect={() => run(() => window.dispatchEvent(new Event(OPEN_TASKS_HUB_EVENT)))}
+                >
+                  <CalendarClock className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+                  <span className="flex-1">{t('commandPalette.openTasksHub')}</span>
                 </CommandItem>
                 <CommandItem value={`${t('commandPalette.openSettings')} settings`} onSelect={() => run(() => onOpenSettings())}>
                   <Settings className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />

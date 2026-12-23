@@ -152,3 +152,16 @@ test('unrelated frames do not refetch', async () => {
 
   assert.equal(list.mock.calls.length, 1);
 });
+
+test('allProjects loads jobs across workspaces without projectPath/sessionId and respects enabled=false', async () => {
+  const list = vi.spyOn(api.scheduledJobs, 'list').mockImplementation(async () => okResponse([JOB_A]));
+
+  const disabledHook = renderHook(() => useScheduledJobs({ allProjects: true, enabled: false }));
+  await waitFor(() => assert.equal(disabledHook.result.current.loading, false));
+  assert.equal(list.mock.calls.length, 0);
+
+  const { result } = renderHook(() => useScheduledJobs({ allProjects: true }));
+  await waitFor(() => assert.equal(result.current.jobs.length, 1));
+  assert.equal(list.mock.calls.length, 1);
+  assert.deepEqual(list.mock.calls[0][0], { sessionId: undefined, projectPath: undefined });
+});

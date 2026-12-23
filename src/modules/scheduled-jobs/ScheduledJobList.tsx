@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { History, Loader2, Pencil, Play, Power, Trash2 } from 'lucide-react';
+import { Folder, History, Loader2, Pencil, Play, Power, Trash2 } from 'lucide-react';
 
 import type { ScheduledJob } from '@/shared/types';
 import { cn } from '@/shared/utils';
@@ -12,6 +12,8 @@ type ScheduledJobListProps = {
   runningJobId: string | null;
   /** The job whose history is expanded below the list. */
   openHistoryJobId: string | null;
+  /** Optional workspace display-name resolver used in cross-project views to label each job's workspace. */
+  getProjectLabel?: (projectPath: string) => string;
   onToggleEnabled: (job: ScheduledJob) => void;
   onRunNow: (job: ScheduledJob) => void;
   onEdit: (job: ScheduledJob) => void;
@@ -26,11 +28,12 @@ const STATUS_CLASS: Record<string, string> = {
   missed: 'text-muted-foreground',
 };
 
-/** Rendered by the Scheduled tab to list one workspace's jobs and their actions. */
+/** Rendered by ScheduledJobsPanel to list scheduled jobs and their row actions. */
 export function ScheduledJobList({
   jobs,
   runningJobId,
   openHistoryJobId,
+  getProjectLabel,
   onToggleEnabled,
   onRunNow,
   onEdit,
@@ -72,6 +75,15 @@ export function ScheduledJobList({
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-semibold text-foreground">{job.name}</span>
+                  {getProjectLabel && (
+                    <span
+                      className="inline-flex max-w-[180px] items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                      title={job.projectPath}
+                    >
+                      <Folder className="h-2.5 w-2.5 flex-shrink-0" />
+                      <span className="truncate">{getProjectLabel(job.projectPath)}</span>
+                    </span>
+                  )}
                   <span className="max-w-full break-all rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
                     {job.provider} · {isBoundReuse
                       ? t('form.boundModel')

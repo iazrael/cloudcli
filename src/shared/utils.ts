@@ -974,3 +974,32 @@ export function isEditableElement(element: Element | null): boolean {
   }
   return element instanceof HTMLElement && element.isContentEditable;
 }
+
+// ---------------------------
+
+//----------------- WORKSPACE LABELS ------------
+
+/**
+ * Resolves a human-readable label for a workspace path across multi-project panels:
+ * registered display name first, `.worktrees/` paths folded onto their repository's
+ * display name, system temp directories mapped to `temporaryLabel`, otherwise basename.
+ * Used by the executions and scheduled-jobs modules.
+ */
+export function formatWorkspaceProjectLabel(
+  projectPath: string,
+  projectNames: Readonly<Record<string, string>>,
+  temporaryLabel: string,
+): string {
+  const direct = projectNames[projectPath];
+  if (direct) return direct;
+  const marker = '/.worktrees/';
+  const worktreeIndex = projectPath.indexOf(marker);
+  if (worktreeIndex > 0) {
+    const repoName = projectNames[projectPath.slice(0, worktreeIndex)];
+    if (repoName) return `${repoName} · ${projectPath.slice(worktreeIndex + marker.length)}`;
+  }
+  const basename = projectPath.split('/').filter(Boolean).pop() ?? projectPath;
+  return /^\/(private\/)?var\/folders\/.+\/T\//.test(projectPath)
+    ? temporaryLabel
+    : basename;
+}

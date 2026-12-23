@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { GitBranch, GitMerge, X, RefreshCw, Square, Trash2 } from 'lucide-react';
 
@@ -6,11 +6,12 @@ import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks'
 import { api } from '@/shared/api';
 import { DEPTH_TIER_DEFAULTS } from '@/shared/constants';
 import { useConfirmDialog } from '@/shared/ui';
+import { formatWorkspaceProjectLabel } from '@/shared/utils';
 import type { ExecutionTaskView, Project } from '@/shared/types';
 
 type ExecutionsPanelProps = {
   projectPath?: string | null;
-  onSelectSession?: (sessionId: string) => void;
+  onSelectSession?: (sessionId: string, task?: ExecutionTaskView) => void;
 };
 
 /** Used by WorkspaceMain to display and control orchestration tasks for the selected project. */
@@ -19,56 +20,55 @@ export function ExecutionsPanel(props: ExecutionsPanelProps) {
   return <ExecutionTaskPanel {...props} feed={feed} />;
 }
 
-/**
- * Labels a task's project path the way the sidebar names projects: the
- * registered display name, a `.worktrees/` path folded onto its repository's
- * name, or the bare basename. System temp paths (execution probes) read as
- * temporary tasks instead of `/private/var/...` noise.
- */
-function formatProjectLabel(
-  projectPath: string,
-  projectNames: Record<string, string>,
-  t: (key: string) => string,
-): string {
-  const direct = projectNames[projectPath];
-  if (direct) return direct;
-  const marker = '/.worktrees/';
-  const worktreeIndex = projectPath.indexOf(marker);
-  if (worktreeIndex > 0) {
-    const repoName = projectNames[projectPath.slice(0, worktreeIndex)];
-    if (repoName) return `${repoName} · ${projectPath.slice(worktreeIndex + marker.length)}`;
-  }
-  const basename = projectPath.split('/').filter(Boolean).pop() ?? projectPath;
-  return /^\/(private\/)?var\/folders\/.+\/T\//.test(projectPath)
-    ? t('execution.temporaryProject')
-    : basename;
-}
-
 type TaskPanelProps = ExecutionsPanelProps & {
   feed: ReturnType<typeof useExecutionTasks>;
+  /** Enables cross-project filters and workspace labels without requiring a built-in dialog header. */
+  managementMode?: boolean;
+  /** Renders the panel's own top header bar; defaults to true when `onClose` is provided. */
+  showHeader?: boolean;
+  /** Optional registered projects from a parent (e.g. Sidebar) so cross-project labels avoid an extra projects fetch. */
+  projects?: Project[];
   paused?: boolean;
   onClose?: () => void;
 };
 
-/** ExecutionHub and the project panel share task actions and rendering. */
-export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: TaskPanelProps) {
+/** Used by ExecutionsPanel (single project) and the sidebar's global Tasks Hub (cross-project management). */
+export function ExecutionTaskPanel({
+  onSelectSession,
+  feed,
+  managementMode,
+  showHeader,
+  projects,
+  paused,
+  onClose,
+}: TaskPanelProps) {
   const { t } = useTranslation('common');
-  const managementOnly = Boolean(onClose);
+  const managementOnly = managementMode ?? Boolean(onClose);
+  const renderHeader = showHeader ?? Boolean(onClose);
   const { tasks, needsReviewCallbacks, isLoading, refresh } = feed;
   // In-app replacement for window.confirm: every destructive action in this
   // panel awaits `confirm(...)` and renders the returned `dialog` element.
   const { confirm, dialog } = useConfirmDialog();
   // Global filters apply to the same snapshot as the sidebar badge.
   const [filters, setFilters] = useState({ projectPath: '', provider: '', state: '' });
-  // The cross-project hub labels tasks and filter options with the sidebar's
-  // project display names; raw absolute paths are unreadable on a phone.
-  const [projectNames, setProjectNames] = useState<Record<string, string>>({});
+  // Fallback project display-name map fetched when a caller omits `projects`.
+  const [fetchedProjectNames, setFetchedProjectNames] = useState<Record<string, string>>({});
+  const providedProjectNames = useMemo(() => {
+    if (!projects) return null;
+    const names: Record<string, string> = {};
+    for (const project of projects) {
+      if (project.fullPath) names[project.fullPath] = project.displayName;
+      if (project.path) names[project.path] = project.displayName;
+    }
+    return names;
+  }, [projects]);
+  const projectNames = providedProjectNames ?? fetchedProjectNames;
   const visibleTasks = tasks.filter(task =>
     (!filters.projectPath || filters.projectPath === task.projectPath)
     && (!filters.provider || filters.provider === task.provider)
     && (!filters.state || filters.state === (task.approval ? 'waiting_approval' : task.state)));
   useEffect(() => {
-    if (!managementOnly) return;
+    if (!managementOnly || projects) return;
     let current = true;
     void api.projects().then(async (response) => {
       if (!response.ok) return;
@@ -79,12 +79,12 @@ export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: T
         const key = project.fullPath || project.path;
         if (key) names[key] = project.displayName;
       }
-      setProjectNames(names);
+      setFetchedProjectNames(names);
     }).catch((error) => {
       console.warn('[Execution] Could not load project display names', error);
     });
     return () => { current = false; };
-  }, [managementOnly]);
+  }, [managementOnly, projects]);
   // Branch deletion requires an explicit choice per task.
   const [deletions, setDeletions] = useState<Record<string, boolean>>({});
   // Stores the last action feedback or error message surfaced to the operator.
@@ -196,7 +196,7 @@ export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: T
   return (
     <div className="flex h-full flex-col overflow-hidden bg-background text-foreground">
       {dialog}
-      {managementOnly && (
+      {renderHeader && (
         <div className="border-b border-border px-4 py-3">
           <div className="flex items-center justify-between gap-3">
             {onClose && (
@@ -233,12 +233,12 @@ export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: T
                   <option value="">{t(`execution.${label}`)}</option>
                   {filters[key] && !(options as readonly string[]).includes(filters[key]) && (
                     <option value={filters[key]}>
-                      {key === 'projectPath' ? formatProjectLabel(filters[key], projectNames, t) : filters[key]}
+                      {key === 'projectPath' ? formatWorkspaceProjectLabel(filters[key], projectNames, t('execution.temporaryProject')) : filters[key]}
                     </option>
                   )}
                   {options.map(value => <option key={value} value={value}>
                     {key === 'state' ? t(`execution.${value}`)
-                      : key === 'projectPath' ? formatProjectLabel(value, projectNames, t)
+                      : key === 'projectPath' ? formatWorkspaceProjectLabel(value, projectNames, t('execution.temporaryProject'))
                         : value}
                   </option>)}
                 </select>
@@ -287,7 +287,7 @@ export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: T
           <div className="flex items-center justify-between gap-2">
             {!managementOnly && <h3 className="text-sm font-medium">{t('execution.history')}</h3>}
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
-              {!managementOnly && (
+              {!renderHeader && (
                 <button
                   type="button"
                   onClick={() => void refresh()}
@@ -321,7 +321,11 @@ export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: T
               return (
                 <div key={task.taskId} className="rounded-xl border border-border bg-card p-3 text-xs">
                   <p className="mb-2 truncate text-sm font-medium" title={task.promptPreview}>{task.promptPreview}</p>
-                  {managementOnly && <p className="mb-2 break-all" title={task.projectPath}>{formatProjectLabel(task.projectPath, projectNames, t)}</p>}
+                  {managementOnly && (
+                    <p className="mb-2 break-all text-muted-foreground" title={task.projectPath}>
+                      {formatWorkspaceProjectLabel(task.projectPath, projectNames, t('execution.temporaryProject'))}
+                    </p>
+                  )}
                   {task.approval && (
                     <div className="mb-2 rounded-lg bg-amber-500/10 p-3">
                       <strong>{t('execution.waiting_approval')} · {task.approval.action}</strong>
@@ -351,7 +355,7 @@ export function ExecutionTaskPanel({ onSelectSession, feed, paused, onClose }: T
                       {task.workerSessionId && onSelectSession && (
                         <button
                           type="button"
-                          onClick={() => onSelectSession(task.workerSessionId!)}
+                          onClick={() => onSelectSession(task.workerSessionId!, task)}
                           className="rounded border border-border px-2 py-1 hover:bg-accent"
                         >
                           {t('execution.view')}

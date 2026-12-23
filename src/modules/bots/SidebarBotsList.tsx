@@ -3,7 +3,6 @@ import type { ReactNode } from 'react';
 import {
   Archive,
   Bot,
-  Check,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -82,8 +81,8 @@ function resolveFallbackBotSessionLabel(session: SessionWithProvider, fallbackLa
 
 /**
  * Used by SidebarContent when the sidebar's top mode tab is set to `bots`.
- * Renders the dedicated project-grouped Bot list with search, conditional project
- * dropdown filter, compact create/configure modal, status actions, and expandable
+ * Renders the flat Bot list (each workspace binds at most one Bot) with search,
+ * compact create/configure modal, status actions, workspace tags, and expandable
  * Bot-bound sessions.
  */
 export function SidebarBotsList({
@@ -99,8 +98,6 @@ export function SidebarBotsList({
 }: SidebarBotsListProps) {
   const { t } = useTranslation('bots');
 
-  // Local fallback project filter when `botsState` is not provided by a persistent parent.
-  const [localProjectFilter, setLocalProjectFilter] = useState<string>('all');
   // Local fallback archive toggle when `botsState` is not provided by a persistent parent.
   const [localIncludeArchived, setLocalIncludeArchived] = useState(false);
   // Local fallback expanded Bot ids when `botsState` is not provided by a persistent parent.
@@ -144,10 +141,6 @@ export function SidebarBotsList({
   const setIncludeArchived = botsState
     ? botsState.onIncludeArchivedChange
     : setLocalIncludeArchived;
-  const projectFilter = botsState ? botsState.projectFilter : localProjectFilter;
-  const setProjectFilter = botsState
-    ? botsState.onProjectFilterChange
-    : setLocalProjectFilter;
   const expandedBotIds = botsState ? botsState.expandedBotIds : localExpandedBotIds;
   const setExpandedBotIds = botsState
     ? botsState.onExpandedBotIdsChange
@@ -163,29 +156,6 @@ export function SidebarBotsList({
     }
     return map;
   }, [projects]);
-
-  const projectsWithBots = useMemo(() => {
-    const counts = new Map<string, { projectPath: string; displayName: string; count: number }>();
-    for (const bot of bots) {
-      const existing = counts.get(bot.projectPath);
-      if (existing) {
-        existing.count += 1;
-      } else {
-        const project = projectByPath.get(bot.projectPath);
-        counts.set(bot.projectPath, {
-          projectPath: bot.projectPath,
-          displayName: project?.displayName || bot.projectPath.split('/').filter(Boolean).pop() || bot.projectPath,
-          count: 1,
-        });
-      }
-    }
-    return Array.from(counts.values());
-  }, [bots, projectByPath]);
-
-  const effectiveProjectFilter = projectFilter !== 'all'
-    && projectsWithBots.some((entry) => entry.projectPath === projectFilter)
-    ? projectFilter
-    : 'all';
 
   const sessionsByBotId = useMemo(() => {
     const map = new Map<string, SessionWithProvider[]>();
@@ -217,14 +187,11 @@ export function SidebarBotsList({
   }, [projects]);
 
   const filteredBots = useMemo(() => {
-    const scoped = effectiveProjectFilter === 'all'
-      ? bots
-      : bots.filter((bot) => bot.projectPath === effectiveProjectFilter);
     const query = searchFilter.trim().toLowerCase();
     if (!query) {
-      return scoped;
+      return bots;
     }
-    return scoped.filter((bot) => {
+    return bots.filter((bot) => {
       const projectName = projectByPath.get(bot.projectPath)?.displayName ?? '';
       return (
         bot.name.toLowerCase().includes(query)
@@ -233,27 +200,7 @@ export function SidebarBotsList({
         || bot.workingState.blockers.some((blocker) => blocker.toLowerCase().includes(query))
       );
     });
-  }, [bots, effectiveProjectFilter, projectByPath, searchFilter]);
-
-  const groupedByProject = useMemo(() => {
-    const groups = new Map<string, { projectPath: string; displayName: string; project: Project | null; bots: BotSummary[] }>();
-    for (const bot of filteredBots) {
-      const project = projectByPath.get(bot.projectPath) ?? null;
-      const key = bot.projectPath;
-      const existing = groups.get(key);
-      if (existing) {
-        existing.bots.push(bot);
-      } else {
-        groups.set(key, {
-          projectPath: bot.projectPath,
-          displayName: project?.displayName || bot.projectPath.split('/').filter(Boolean).pop() || bot.projectPath,
-          project,
-          bots: [bot],
-        });
-      }
-    }
-    return Array.from(groups.values());
-  }, [filteredBots, projectByPath]);
+  }, [bots, projectByPath, searchFilter]);
 
   const expandBot = useCallback((botId: string) => {
     setExpandedBotIds((prev) => {
@@ -353,57 +300,12 @@ export function SidebarBotsList({
     }
   }, [t]);
 
-  const activeProjectEntry = effectiveProjectFilter === 'all'
-    ? null
-    : projectsWithBots.find((entry) => entry.projectPath === effectiveProjectFilter) ?? null;
-
-  const projectFilterLabel = activeProjectEntry
-    ? `${activeProjectEntry.displayName} (${activeProjectEntry.count})`
-    : t('sidebar.allProjectsCount', {
-        count: bots.length,
-        defaultValue: `${t('sidebar.allProjects')} (${bots.length})`,
-      });
-
-  const showProjectFilter = projectsWithBots.length > 1;
   const untitledSessionLabel = t('sidebar.untitledSession', { defaultValue: 'New conversation' });
 
   return (
     <div className="space-y-2 px-2 pb-3">
-      {/* Compact single-row toolbar: conditional project dropdown + archive toggle + New Bot */}
-      <div className="flex items-center justify-between gap-1.5">
-        <div className="min-w-0 flex-1">
-          {showProjectFilter && (
-            <ActionMenu
-              label={projectFilterLabel}
-              ariaLabel={t('sidebar.filterByProject', { defaultValue: 'Filter Bots by project' })}
-              icon={Folder}
-              align="left"
-              portal
-              variant="outline"
-              size="sm"
-              triggerClassName="h-7 max-w-full gap-1.5 rounded-lg border-border/70 px-2 text-xs font-medium text-foreground"
-              menuClassName="w-56 rounded-xl p-1 shadow-xl"
-              items={[
-                {
-                  key: 'all',
-                  label: t('sidebar.allProjectsCount', {
-                    count: bots.length,
-                    defaultValue: `${t('sidebar.allProjects')} (${bots.length})`,
-                  }),
-                  icon: effectiveProjectFilter === 'all' ? Check : Folder,
-                  onSelect: () => setProjectFilter('all'),
-                },
-                ...projectsWithBots.map((entry) => ({
-                  key: entry.projectPath,
-                  label: `${entry.displayName} (${entry.count})`,
-                  icon: effectiveProjectFilter === entry.projectPath ? Check : Folder,
-                  onSelect: () => setProjectFilter(entry.projectPath),
-                })),
-              ]}
-            />
-          )}
-        </div>
-
+      {/* Compact single-row toolbar: archive toggle + New Bot */}
+      <div className="flex items-center justify-end gap-1">
         <div className="flex flex-shrink-0 items-center gap-1">
           <button
             type="button"
@@ -480,7 +382,7 @@ export function SidebarBotsList({
             {t('sidebar.retry')}
           </Button>
         </div>
-      ) : groupedByProject.length === 0 ? (
+      ) : filteredBots.length === 0 ? (
         <div className="rounded-xl border border-dashed border-border/80 bg-muted/20 px-4 py-7 text-center">
           <div className="mx-auto mb-2.5 flex h-9 w-9 items-center justify-center rounded-lg border border-border/70 bg-background shadow-sm">
             <Bot className="h-4 w-4 text-muted-foreground" />
@@ -493,38 +395,34 @@ export function SidebarBotsList({
           </p>
         </div>
       ) : (
-        <div className="space-y-3">
-          {groupedByProject.map((group) => (
-            <section key={group.projectPath} className="space-y-1.5">
-              <div className="flex items-center justify-between px-1 text-[11px] font-medium text-muted-foreground">
-                <span className="truncate" title={group.projectPath}>{group.displayName}</span>
-                <span className="text-[10px] tabular-nums opacity-70">{group.bots.length}</span>
-              </div>
+        <div className="space-y-1.5">
+          {filteredBots.map((bot) => {
+            const matchedProject = projectByPath.get(bot.projectPath) ?? null;
+            const workspaceDisplayName = matchedProject?.displayName
+              || bot.projectPath.split('/').filter(Boolean).pop()
+              || bot.projectPath;
+            const botSessions = sessionsByBotId.get(bot.botId) ?? [];
+            const isActiveBot = selectedSession?.botId === bot.botId;
+            const isExpanded = expandedBotIds.has(bot.botId);
+            const isBusy = busyBotId === bot.botId;
+            const firstBlocker = bot.workingState.blockers[0];
+            const firstGoal = bot.workingState.activeGoals[0];
+            const summaryLine = firstBlocker
+              ? `${t('sidebar.blockerPrefix')} ${firstBlocker}`
+              : firstGoal
+                ? `${t('sidebar.goalPrefix')} ${firstGoal}`
+                : t('sidebar.noGoal');
 
-              <div className="space-y-1.5">
-                {group.bots.map((bot) => {
-                  const botSessions = sessionsByBotId.get(bot.botId) ?? [];
-                  const isActiveBot = selectedSession?.botId === bot.botId;
-                  const isExpanded = expandedBotIds.has(bot.botId);
-                  const isBusy = busyBotId === bot.botId;
-                  const firstBlocker = bot.workingState.blockers[0];
-                  const firstGoal = bot.workingState.activeGoals[0];
-                  const summaryLine = firstBlocker
-                    ? `${t('sidebar.blockerPrefix')} ${firstBlocker}`
-                    : firstGoal
-                      ? `${t('sidebar.goalPrefix')} ${firstGoal}`
-                      : t('sidebar.noGoal');
-
-                  return (
-                    <div
-                      key={bot.botId}
-                      className={cn(
-                        'overflow-hidden rounded-xl border transition-colors',
-                        isActiveBot
-                          ? 'border-primary/40 bg-primary/[0.04] shadow-sm'
-                          : 'border-border/70 bg-card/60 hover:border-border',
-                      )}
-                    >
+            return (
+              <div
+                key={bot.botId}
+                className={cn(
+                  'overflow-hidden rounded-xl border transition-colors',
+                  isActiveBot
+                    ? 'border-primary/40 bg-primary/[0.04] shadow-sm'
+                    : 'border-border/70 bg-card/60 hover:border-border',
+                )}
+              >
                       <div className="flex items-start gap-2 p-2.5">
                         <button
                           type="button"
@@ -588,6 +486,13 @@ export function SidebarBotsList({
                           <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
                             <span className="rounded bg-muted/70 px-1.5 py-0.5">
                               {getProviderDisplayName(bot.defaultProvider)}
+                            </span>
+                            <span
+                              className="inline-flex max-w-[140px] items-center gap-1 rounded bg-muted/70 px-1.5 py-0.5"
+                              title={bot.projectPath}
+                            >
+                              <Folder className="h-2.5 w-2.5 flex-shrink-0" />
+                              <span className="truncate">{workspaceDisplayName}</span>
                             </span>
                             {bot.scheduledJobCount > 0 && (
                               <span
@@ -692,11 +597,11 @@ export function SidebarBotsList({
                             botSessions.map((session) => {
                               const isCurrentSession = selectedSession?.id === session.id;
                               const isRunning = activeSessions.has(session.id);
-                              const targetProject = group.project ?? {
-                                projectId: session.__projectId || group.projectPath,
-                                displayName: group.displayName,
-                                fullPath: group.projectPath,
-                                path: group.projectPath,
+                              const targetProject = matchedProject ?? {
+                                projectId: session.__projectId || bot.projectPath,
+                                displayName: workspaceDisplayName,
+                                fullPath: bot.projectPath,
+                                path: bot.projectPath,
                               };
                               if (renderSessionItem) {
                                 return (
@@ -737,12 +642,9 @@ export function SidebarBotsList({
                           )}
                         </div>
                       )}
-                    </div>
-                  );
-                })}
               </div>
-            </section>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -751,11 +653,7 @@ export function SidebarBotsList({
         bot={formState.bot}
         projects={projects}
         existingBots={bots}
-        defaultProjectPath={
-          effectiveProjectFilter !== 'all'
-            ? effectiveProjectFilter
-            : selectedProject?.fullPath ?? projects[0]?.fullPath
-        }
+        defaultProjectPath={selectedProject?.fullPath ?? projects[0]?.fullPath}
         onClose={() => setFormState({ open: false, bot: null })}
         onProjectCreated={() => {
           void onProjectsRefresh();

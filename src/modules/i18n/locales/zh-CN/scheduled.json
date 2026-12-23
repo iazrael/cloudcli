@@ -4,7 +4,12 @@
     "description": "按计划在此工作区运行的提示词（循环或仅一次），以及运行历史。",
     "newJob": "新建任务",
     "loading": "正在加载定时任务…",
-    "empty": "此工作区还没有定时任务。"
+    "empty": "此工作区还没有定时任务。",
+    "emptyAll": "还没有任何定时任务。",
+    "noMatches": "当前筛选下没有定时任务。",
+    "allProjects": "全部项目",
+    "paused": "定时任务总开关已关闭，计划运行已暂停。",
+    "temporaryProject": "临时任务"
   },
   "form": {
     "createTitle": "新建定时任务",

@@ -122,7 +122,6 @@ test('Bots tab stays idle on Projects, preserves loaded list and filters across 
   // User changes filters and expands a Bot inside the Bots tab.
   act(() => {
     result.current.botsListState.onIncludeArchivedChange(true);
-    result.current.botsListState.onProjectFilterChange('/repo');
     result.current.botsListState.onExpandedBotIdsChange(() => new Set(['bot-1']));
   });
   await waitFor(() => {
@@ -139,7 +138,6 @@ test('Bots tab stays idle on Projects, preserves loaded list and filters across 
 
   assert.equal(result.current.botsListState.loading, false);
   assert.equal(result.current.botsListState.includeArchived, true);
-  assert.equal(result.current.botsListState.projectFilter, '/repo');
   assert.equal(result.current.botsListState.expandedBotIds.has('bot-1'), true);
   assert.deepEqual(result.current.botsListState.bots.map((b) => b.botId), ['bot-1', 'bot-archived']);
 

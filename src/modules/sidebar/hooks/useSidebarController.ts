@@ -215,8 +215,6 @@ export function useSidebarController({
   const [recentConversationsError, setRecentConversationsError] = useState(false);
   // Persists whether archived Bots are shown across sidebar tab switches.
   const [botsIncludeArchived, setBotsIncludeArchived] = useState(false);
-  // Persists the active project filter inside the Bots tab across sidebar tab switches.
-  const [botsProjectFilter, setBotsProjectFilter] = useState<string>('all');
   // Persists which Bot session groups are expanded across sidebar tab switches.
   const activeBotId = selectedSession?.botId ?? null;
   const [botsExpandedIds, setBotsExpandedIds] = useState<Set<string>>(() => (
@@ -269,8 +267,6 @@ export function useSidebarController({
     reload: reloadBots,
     includeArchived: botsIncludeArchived,
     onIncludeArchivedChange: setBotsIncludeArchived,
-    projectFilter: botsProjectFilter,
-    onProjectFilterChange: setBotsProjectFilter,
     expandedBotIds: botsExpandedIds,
     onExpandedBotIdsChange: setBotsExpandedIds,
   }), [
@@ -278,7 +274,6 @@ export function useSidebarController({
     botsError,
     botsExpandedIds,
     botsIncludeArchived,
-    botsProjectFilter,
     isBotsLoading,
     reloadBots,
   ]);

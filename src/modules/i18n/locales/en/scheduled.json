@@ -4,7 +4,12 @@
     "description": "Prompts this workspace runs on a schedule — recurring or once — with their run history.",
     "newJob": "New task",
     "loading": "Loading scheduled tasks…",
-    "empty": "No scheduled tasks in this workspace yet."
+    "empty": "No scheduled tasks in this workspace yet.",
+    "emptyAll": "No scheduled tasks across projects yet.",
+    "noMatches": "No scheduled tasks match this project filter.",
+    "allProjects": "All projects",
+    "paused": "Scheduled tasks are turned off in settings. Scheduled runs are paused.",
+    "temporaryProject": "Temporary task"
   },
   "form": {
     "createTitle": "New scheduled task",

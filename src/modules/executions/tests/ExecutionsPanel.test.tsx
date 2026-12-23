@@ -1,9 +1,14 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 
-import { ExecutionHub } from '@/modules/executions/ExecutionHub';
-import { ExecutionsPanel } from '@/modules/executions/ExecutionsPanel';
+import { ExecutionsPanel, ExecutionTaskPanel } from '@/modules/executions/ExecutionsPanel';
+import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
 import { api } from '@/shared/api';
+
+function CrossProjectExecutionHarness({ paused = false }: { paused?: boolean }) {
+  const feed = useExecutionTasks({ allProjects: true });
+  return <ExecutionTaskPanel feed={feed} managementMode showHeader paused={paused} />;
+}
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/shared/api', () => ({
@@ -89,22 +94,17 @@ it.each(['{', '{}'])('rejects an invalid merge response %s', async body => {
   expect(screen.queryByText('execution.done')).toBeNull();
 });
 
-it('shows disabled history and filters approvals across projects without offering dispatch', async ({ onTestFinished }) => {
-  // jsdom does not implement the native top layer.
-  const original = HTMLDialogElement.prototype.showModal;
-  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
-  onTestFinished(() => { HTMLDialogElement.prototype.showModal = original; });
+it('shows disabled history and filters approvals across projects without offering dispatch', async () => {
   const snapshot = () => Promise.resolve(Response.json({ tasks: [
     { taskId: 'a', projectPath: '/a', state: 'succeeded', provider: 'codex', promptPreview: 'merge me',
       approval: { id: 'request', action: 'merge', details: 'review' } },
     { taskId: 'b', projectPath: '/b', state: 'running', provider: 'claude', promptPreview: 'other task' },
   ] }));
-  vi.spyOn(api.executions, 'list').mockImplementationOnce(snapshot).mockImplementationOnce(snapshot);
-  render(<ExecutionHub />);
-  fireEvent.click(await screen.findByTitle('execution.heading'));
+  vi.spyOn(api.executions, 'list').mockImplementationOnce(snapshot);
+  render(<CrossProjectExecutionHarness paused />);
+  expect(await screen.findByText('other task')).toBeTruthy();
   expect(screen.getByText('execution.paused')).toBeTruthy();
   expect(screen.queryByText('execution.dispatch')).toBeNull();
-  expect(screen.getByText('other task')).toBeTruthy();
   fireEvent.change(screen.getByLabelText('execution.allStates'), { target: { value: 'waiting_approval' } });
   expect(screen.queryByText('other task')).toBeNull();
   expect(screen.getByText('merge me')).toBeTruthy();
@@ -130,8 +130,7 @@ it('offers record removal only for finished, stop-confirmed tasks and wires the 
     { taskId: 'live', state: 'succeeded', stopConfirmed: true, worktreePath: '/repo/.worktrees/x', workspaceMode: 'worktree', projectPath: '/b', provider: 'codex', promptPreview: 'not yet merged' },
   ] }));
   vi.spyOn(api.executions, 'list').mockImplementation(snapshot);
-  render(<ExecutionHub />);
-  fireEvent.click(await screen.findByTitle('execution.heading'));
+  render(<CrossProjectExecutionHarness />);
   expect(await screen.findByText('old work')).toBeTruthy();
 
   // Only the record without a live worktree offers removal (getByRole is
@@ -162,17 +161,7 @@ it('explains a zero-removal sweep blocked by the eligibility gate', async ({ onT
   expect(await screen.findByText('execution.recordsBlocked')).toBeTruthy();
 });
 
-it('keeps a retry entry when orchestration is off and the list fails', async () => {
-  vi.spyOn(api.executions, 'list').mockResolvedValueOnce(new Response(null, { status: 503 }));
-  render(<ExecutionHub collapsed />);
-  expect(await screen.findByTitle('execution.heading')).toBeTruthy();
-});
-
-it('surfaces callback retry failures through the shared feedback line', async ({ onTestFinished }) => {
-  // jsdom does not implement the native top layer.
-  const original = HTMLDialogElement.prototype.showModal;
-  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
-  onTestFinished(() => { HTMLDialogElement.prototype.showModal = original; });
+it('surfaces callback retry failures through the shared feedback line', async () => {
   // The pending-callback section renders in the cross-project hub; keep the
   // task list empty so only the callback row is on screen.
   vi.spyOn(api.executions, 'list').mockResolvedValue(Response.json({ tasks: [] }));
@@ -180,8 +169,7 @@ it('surfaces callback retry failures through the shared feedback line', async ({
     { callbackId: 'cb-1', status: 'needs_review' },
   ] }));
   vi.mocked(api.executions.retryCallback).mockRejectedValueOnce(new Error('network down'));
-  render(<ExecutionHub />);
-  fireEvent.click(await screen.findByTitle('execution.heading'));
+  render(<CrossProjectExecutionHarness />);
   fireEvent.click(await screen.findByText('execution.retry'));
   expect(await screen.findByText('execution.actionFailed')).toBeTruthy();
 });

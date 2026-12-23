@@ -9,6 +9,10 @@ type ScheduledJobFilter = {
   sessionId?: string | null;
   /** Jobs belonging to one workspace, for the Scheduled tab. */
   projectPath?: string | null;
+  /** Jobs across every workspace, for the global Tasks Hub. */
+  allProjects?: boolean;
+  /** Pause fetching when the consuming panel is closed or inactive. Defaults to true. */
+  enabled?: boolean;
 };
 
 type ScheduledJobDraft = {
@@ -61,19 +65,20 @@ export function useScheduledJobs(filter: ScheduledJobFilter) {
   // empty list that looks like "no jobs".
   const [error, setError] = useState<string | null>(null);
 
-  const scopeKey = `${filter.sessionId ?? ''}|${filter.projectPath ?? ''}`;
-  // A caller with neither a session nor a workspace has no scope to show: an
-  // unfiltered request would return every job the user owns, from every
-  // project, and the composer banner would show another project's tasks on a
-  // brand-new session.
-  const hasScope = Boolean(filter.sessionId || filter.projectPath);
+  const enabled = filter.enabled ?? true;
+  const scopeKey = `${filter.allProjects ? 'all' : ''}|${filter.sessionId ?? ''}|${filter.projectPath ?? ''}`;
+  // A caller with neither a session, a workspace, nor `allProjects` has no scope
+  // to show: an accidental unfiltered request from the composer banner must not
+  // paint another project's tasks onto a brand-new session.
+  const hasScope = Boolean(filter.allProjects || filter.sessionId || filter.projectPath);
+  const canLoad = enabled && hasScope;
   // Which scope the jobs on screen belong to; a fetch that resolves after the
   // user moved on must not paint the old scope's jobs over the new one.
   const activeScopeRef = useRef(scopeKey);
   const { subscribe } = useWebSocket();
 
   const refresh = useCallback(async () => {
-    if (!hasScope) {
+    if (!canLoad) {
       return;
     }
     try {
@@ -100,19 +105,19 @@ export function useScheduledJobs(filter: ScheduledJobFilter) {
     // `scopeKey` encodes the filter's contents, so a caller passing an inline
     // object does not refetch on every render.
     // eslint-disable-next-line react/exhaustive-deps
-  }, [scopeKey, hasScope]);
+  }, [scopeKey, canLoad]);
 
   useEffect(() => {
     activeScopeRef.current = scopeKey;
     setJobs([]);
-    if (!hasScope) {
+    if (!canLoad) {
       setLoading(false);
       setError(null);
       return;
     }
     setLoading(true);
     void refresh();
-  }, [refresh, scopeKey, hasScope]);
+  }, [refresh, scopeKey, canLoad]);
 
   // The frame carries no job data, so every scope just refetches its own list.
   // A reconnect refetches too: changes made while the socket was down were

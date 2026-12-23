@@ -324,3 +324,6 @@ export const BOT_COORDINATOR_PROVIDERS = ['zcode', 'claude', 'codex', 'antigravi
 
 /** Custom browser event dispatched whenever a Bot is created, updated, archived, restored, or its L1 state changes. */
 export const BOTS_CHANGED_EVENT = 'cloudcli:bots-changed';
+
+/** Custom browser event dispatched (e.g. from CommandPalette) to open the sidebar's global Tasks Hub dialog. */
+export const OPEN_TASKS_HUB_EVENT = 'cloudcli:open-tasks-hub';

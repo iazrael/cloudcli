@@ -1,5 +1,5 @@
-// Executions module barrel: exposes coordinator strip, workspace panel, and workspace visibility hook.
+// Executions module barrel: exposes coordinator strip, workspace panel, cross-project task panel, and orchestration hooks.
 export { ExecutionTaskStrip } from '@/modules/executions/ExecutionTaskStrip';
-export { ExecutionsPanel } from '@/modules/executions/ExecutionsPanel';
+export { ExecutionsPanel, ExecutionTaskPanel } from '@/modules/executions/ExecutionsPanel';
 export { useExecutionEnabled } from '@/modules/executions/hooks/useExecutionEnabled';
-export { ExecutionHub } from '@/modules/executions/ExecutionHub';
+export { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';

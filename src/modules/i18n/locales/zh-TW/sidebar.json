@@ -77,6 +77,7 @@
     "cancel": "取消",
     "clearSearch": "清除搜尋",
     "openCommandPalette": "開啟指令面板",
+    "openTasksHub": "任務中心",
     "attentionRequiredIndicator": "工作階段需要處理"
   },
   "navigation": {
@@ -208,5 +209,10 @@
     "deletePermanently": "永久刪除",
     "deleteProjectPermanently": "永久刪除",
     "toggleSessions": "展開或收起工作階段"
+  },
+  "tasksHub": {
+    "title": "任務中心",
+    "scheduledTab": "定時任務",
+    "executionsTab": "編排任務"
   }
 }
