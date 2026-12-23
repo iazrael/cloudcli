@@ -275,3 +275,52 @@ it('allows opening, navigating, dismissing, and selecting a model in UnifiedMode
   fireEvent.click(option);
   await waitFor(() => expect(modelTrigger.textContent).toContain('Gemini Neon'));
 });
+
+it('moves focus to the dialog container on open instead of the close button', async () => {
+  render(<TasksHubHarness />);
+  fireEvent.click(await screen.findByTitle('open-tasks-hub'));
+
+  const hubDialog = await screen.findByRole('dialog', { name: 'sidebar:tasksHub.title' });
+  await waitFor(() => expect(document.activeElement).toBe(hubDialog));
+  expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'common:buttons.close' }));
+});
+
+it('closes on backdrop clicks but not when a drag from the panel ends on the backdrop', async () => {
+  render(<TasksHubHarness />);
+  fireEvent.click(await screen.findByTitle('open-tasks-hub'));
+
+  const hubDialog = await screen.findByRole('dialog', { name: 'sidebar:tasksHub.title' });
+  const backdrop = hubDialog.parentElement;
+  expect(backdrop).toBeTruthy();
+
+  // Text selection starting inside the panel and released on the backdrop must not close.
+  fireEvent.mouseDown(hubDialog);
+  fireEvent.click(backdrop!);
+  expect(screen.getByRole('dialog', { name: 'sidebar:tasksHub.title' })).toBeTruthy();
+
+  // Pressing and releasing both on the backdrop closes the hub.
+  fireEvent.mouseDown(backdrop!);
+  fireEvent.click(backdrop!);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
+it('closes on Escape and defers Escape to a bare dialog portaled after the hub', async () => {
+  render(<TasksHubHarness />);
+  fireEvent.click(await screen.findByTitle('open-tasks-hub'));
+
+  await screen.findByRole('dialog', { name: 'sidebar:tasksHub.title' });
+
+  // A dialog mounted after the hub without data-escape-layer/aria-modal still wins Escape.
+  const bareDialog = document.createElement('div');
+  bareDialog.setAttribute('role', 'dialog');
+  document.body.appendChild(bareDialog);
+  try {
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getByRole('dialog', { name: 'sidebar:tasksHub.title' })).toBeTruthy();
+  } finally {
+    bareDialog.remove();
+  }
+
+  fireEvent.keyDown(document, { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});

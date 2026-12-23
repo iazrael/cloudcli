@@ -1,12 +1,13 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
+import type { MouseEvent as ReactMouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { CalendarClock, Clock, Workflow, X } from 'lucide-react';
 
+import { Button } from '@/shared/ui';
 import { ExecutionTaskPanel, type useExecutionTasks } from '@/modules/executions';
 import { ScheduledJobsPanel } from '@/modules/scheduled-jobs';
-import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
-import { cn } from '@/shared/utils';
+import { cn, isTopEscapeLayer } from '@/shared/utils';
 import type { Project, SidebarTasksHubTab } from '@/shared/types';
 
 type SidebarTasksHubDialogProps = {
@@ -37,80 +38,149 @@ export function SidebarTasksHubDialog({
 }: SidebarTasksHubDialogProps) {
   const { t } = useTranslation(['sidebar', 'common']);
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  useTopEscapeLayer(dialogRef, open, onClose);
+  // Tracks whether the in-flight click's mousedown started on the backdrop, so a
+  // text selection dragged from the panel onto the backdrop never closes the hub.
+  const backdropMouseDownRef = useRef(false);
+
+  // Focus the dialog container itself on open: the container is tabIndex={-1}, so
+  // focus lands on a non-interactive element instead of the close button, and
+  // Escape/Tab keyboard handling keeps working from inside the hub.
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    dialogRef.current?.focus();
+  }, [open]);
+
+  // Escape closes the hub only while it is the topmost layer. Overlays mounted
+  // after it — UnifiedModelPicker, ConfirmDialog, action menus, other portaled
+  // dialogs — claim Escape first, so dismissing them never also closes the hub.
+  useEffect(() => {
+    if (!open) {
+      return undefined;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') {
+        return;
+      }
+      const dialogEl = dialogRef.current;
+      if (!dialogEl || !isTopEscapeLayer(dialogEl)) {
+        return;
+      }
+      // isTopEscapeLayer covers data-escape-layer / aria-modal layers; also defer
+      // to any dialog portaled after this one that carries neither marker.
+      const laterDialogMounted = Array.from(document.querySelectorAll('[role="dialog"]')).some((node) => {
+        if (node === dialogEl || dialogEl.contains(node)) {
+          return false;
+        }
+        return Boolean(dialogEl.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING);
+      });
+      if (laterDialogMounted) {
+        return;
+      }
+      event.stopPropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [open, onClose]);
 
   if (!open) {
     return null;
   }
 
+  const handleBackdropMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
+    backdropMouseDownRef.current = event.target === event.currentTarget;
+  };
+
+  const handleBackdropClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const startedOnBackdrop = backdropMouseDownRef.current;
+    backdropMouseDownRef.current = false;
+    if (startedOnBackdrop && event.target === event.currentTarget) {
+      onClose();
+    }
+  };
+
+  // Same visual language as the Settings modal: blurred backdrop, centered card on
+  // desktop, fullscreen sheet on mobile. Backdrop stays at z-50 so nested portals
+  // (UnifiedModelPicker, ConfirmDialog) that mount after it keep stacking on top.
   const modal = (
     <div
-      ref={dialogRef}
-      role="dialog"
-      aria-modal="true"
-      data-escape-layer="true"
-      aria-label={t('sidebar:tasksHub.title')}
-      className="fixed inset-0 z-50 m-0 h-dvh w-screen bg-background px-0 pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] text-foreground"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm md:p-4"
+      onMouseDown={handleBackdropMouseDown}
+      onClick={handleBackdropClick}
     >
-      <div className="mx-auto flex h-full max-w-4xl flex-col overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        data-escape-layer="true"
+        aria-label={t('sidebar:tasksHub.title')}
+        tabIndex={-1}
+        className="flex h-full w-full flex-col overflow-hidden border border-border bg-background pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] text-foreground shadow-2xl outline-none md:h-[90vh] md:max-w-4xl md:rounded-xl"
+      >
+        <div className="flex flex-shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
           <div className="flex min-w-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={t('common:buttons.close')}
-              className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            >
-              <X className="h-4 w-4" />
-            </button>
             <CalendarClock className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
             <h2 className="truncate text-sm font-semibold">{t('sidebar:tasksHub.title')}</h2>
           </div>
 
-          <div
-            role="tablist"
-            aria-label={t('sidebar:tasksHub.title')}
-            className="inline-flex items-center rounded-lg bg-muted/60 p-0.5"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'scheduled'}
-              onClick={() => onTabChange('scheduled')}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
-                activeTab === 'scheduled'
-                  ? 'bg-background text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
+          <div className="flex flex-shrink-0 items-center gap-1.5">
+            <div
+              role="tablist"
+              aria-label={t('sidebar:tasksHub.title')}
+              className="inline-flex items-center rounded-lg bg-muted/60 p-0.5"
             >
-              <Clock className="h-3.5 w-3.5" />
-              <span>{t('sidebar:tasksHub.scheduledTab')}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'executions'}
-              onClick={() => {
-                onTabChange('executions');
-                void executionFeed.refresh();
-              }}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
-                activeTab === 'executions'
-                  ? 'bg-background text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'scheduled'}
+                onClick={() => onTabChange('scheduled')}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
+                  activeTab === 'scheduled'
+                    ? 'bg-background text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <Clock className="h-3.5 w-3.5" />
+                <span>{t('sidebar:tasksHub.scheduledTab')}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'executions'}
+                onClick={() => {
+                  onTabChange('executions');
+                  void executionFeed.refresh();
+                }}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
+                  activeTab === 'executions'
+                    ? 'bg-background text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <Workflow className="h-3.5 w-3.5" />
+                <span>{t('sidebar:tasksHub.executionsTab')}</span>
+                {pendingApprovalsCount > 0 && (
+                  <span className="rounded-full bg-orange-600 px-1.5 text-[10px] font-semibold leading-4 tabular-nums text-white">
+                    <span className="sr-only">{t('common:execution.waiting_approval')}</span>
+                    {pendingApprovalsCount}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={onClose}
+              aria-label={t('common:buttons.close')}
+              className="h-10 w-10 touch-manipulation p-0 text-muted-foreground hover:text-foreground active:bg-accent/50"
             >
-              <Workflow className="h-3.5 w-3.5" />
-              <span>{t('sidebar:tasksHub.executionsTab')}</span>
-              {pendingApprovalsCount > 0 && (
-                <span className="rounded-full bg-orange-600 px-1.5 text-[10px] font-semibold leading-4 tabular-nums text-white">
-                  <span className="sr-only">{t('common:execution.waiting_approval')}</span>
-                  {pendingApprovalsCount}
-                </span>
-              )}
-            </button>
+              <X className="h-5 w-5" />
+            </Button>
           </div>
         </div>
 
