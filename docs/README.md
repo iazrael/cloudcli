@@ -11,6 +11,7 @@
 
 - [Codex 编辑消息后驻留进程复用旧线程](design/Codex编辑消息后驻留进程复用旧线程.md) 编辑重发换线程后的驻留复用守卫收紧。
 - [前端帧契约收口](design/前端帧契约收口.md) 前端时间线行的 `kind` 收窄谓词（2b）。
+- [Bot 记忆系统 P2：静默联想、自动归档与外部记忆解耦](design/Bot记忆系统P2静默联想与自动归档.md) 回合前按需静默联想、`MEMORY.md` 高低水位归档至 `.bot/knowledge/` 及 `BotExternalMemoryProvider` 作废闭环。
 
 ## 存档
 
