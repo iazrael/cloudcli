@@ -554,7 +554,7 @@ function computeUtf8Sha256(raw: string): string {
   return createHash('sha256').update(raw, 'utf8').digest('hex');
 }
 
-export type ParsedMemoryBullet = {
+type ParsedMemoryBullet = {
   lineIndex: number;
   leadingIndent: string;
   bulletMarker: '-' | '*';
@@ -564,7 +564,7 @@ export type ParsedMemoryBullet = {
   category: 'preference' | 'decision';
 };
 
-export type ParsedMemoryDocument = {
+type ParsedMemoryDocument = {
   sha256: string;
   lines: string[];
   bullets: ParsedMemoryBullet[];
@@ -573,6 +573,7 @@ export type ParsedMemoryDocument = {
 function parseMemoryDocumentContent(raw: string): ParsedMemoryDocument {
   const lines = raw.split(/\r?\n/);
   const bullets: ParsedMemoryBullet[] = [];
+  let h2Category: 'preference' | 'decision' = 'decision';
   let currentCategory: 'preference' | 'decision' = 'decision';
   let activeFenceChar: '`' | '~' | null = null;
   let activeFenceLen = 0;
@@ -604,9 +605,27 @@ function parseMemoryDocumentContent(raw: string): ParsedMemoryDocument {
       continue;
     }
 
-    if (/^#{2,3}\s+/.test(trimmed)) {
-      const isH2 = /^##\s+/.test(trimmed);
-      const headingText = trimmed.replace(/^#{2,3}\s+/, '').trim().toLowerCase();
+    if (/^#\s+/.test(trimmed)) {
+      h2Category = 'decision';
+      currentCategory = 'decision';
+      continue;
+    }
+
+    if (/^##\s+/.test(trimmed)) {
+      const headingText = trimmed.replace(/^##\s+/, '').trim().toLowerCase();
+      h2Category = (
+        headingText.includes('preference')
+        || headingText.includes('偏好')
+        || headingText.includes('习惯')
+      )
+        ? 'preference'
+        : 'decision';
+      currentCategory = h2Category;
+      continue;
+    }
+
+    if (/^###\s+/.test(trimmed)) {
+      const headingText = trimmed.replace(/^###\s+/, '').trim().toLowerCase();
       if (
         headingText.includes('preference')
         || headingText.includes('偏好')
@@ -614,18 +633,19 @@ function parseMemoryDocumentContent(raw: string): ParsedMemoryDocument {
       ) {
         currentCategory = 'preference';
       } else if (
-        isH2
-        || headingText.includes('decision')
-        || headingText.includes('knowledge')
+        headingText.includes('decision')
         || headingText.includes('决策')
-        || headingText.includes('原则')
       ) {
         currentCategory = 'decision';
+      } else {
+        currentCategory = h2Category;
       }
       continue;
     }
 
-    const markerMatch = /^(\s*)([-*])\s+/.exec(rawLine);
+    // Only top-level bullets (0-1 leading space, no tabs) become standalone ledger facts;
+    // indented sub-bullets remain attached to their parent note in MEMORY.md.
+    const markerMatch = /^([ ]{0,1})([-*])\s+/.exec(rawLine);
     if (!markerMatch) {
       continue;
     }
@@ -1238,44 +1258,24 @@ export const botWorkspaceStore = {
 
   /**
    * Reads a compact summary of durable facts from `<projectPath>/MEMORY.md`
-   * (stripping internal `<!-- mem:... -->` anchors).
+   * (stripping internal `<!-- mem:... -->` anchors and skipping fenced code blocks).
    */
   readMemorySummary(projectPath: string, maxChars = 600): string {
-    if (!isExistingDirectory(projectPath)) {
+    const doc = this.parseMemoryDocument(projectPath);
+    if (!doc || doc.bullets.length === 0) {
       return '';
     }
-    const memoryPath = getBotMemoryFilePath(projectPath);
-    if (!fs.existsSync(memoryPath)) {
-      return '';
-    }
-    try {
-      const raw = fs.readFileSync(memoryPath, 'utf8');
-      const items = raw
-        .split(/\r?\n/)
-        .map((line) => parseMemoryBulletLine(line))
-        .filter((parsed) => parsed.isBullet && parsed.body.length > 0)
-        .map((parsed) => parsed.body);
-      if (items.length === 0) {
-        return '';
+    const lines: string[] = [];
+    let total = 0;
+    for (const bullet of doc.bullets) {
+      const formatted = `- ${bullet.body}`;
+      if (total + formatted.length > maxChars && lines.length > 0) {
+        break;
       }
-      const lines: string[] = [];
-      let total = 0;
-      for (const item of items) {
-        const bullet = `- ${item}`;
-        if (total + bullet.length > maxChars && lines.length > 0) {
-          break;
-        }
-        lines.push(bullet);
-        total += bullet.length + 1;
-      }
-      return lines.join('\n');
-    } catch (error) {
-      console.warn('[BotWorkspaceStore] Failed to read MEMORY.md summary:', {
-        memoryPath,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return '';
+      lines.push(formatted);
+      total += formatted.length + 1;
     }
+    return lines.join('\n');
   },
 
   /**

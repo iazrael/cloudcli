@@ -231,6 +231,8 @@ export type BotWorkspaceMarkdownIndex = {
   getAppliedOp(projectPath: string, opId: string): Promise<BotMemoryLedgerRecord | null>;
   getReconciledMemorySha256(projectPath: string): Promise<string | null>;
   setReconciledMemorySha256(projectPath: string, sha256: string): Promise<void>;
+  getReconciledMemoryIds(projectPath: string): Promise<string[] | null>;
+  setReconciledMemoryIds(projectPath: string, recordIds: readonly string[]): Promise<void>;
   applyCommittedBatch(
     projectPath: string,
     records: BotMemoryLedgerRecord[],
@@ -1672,6 +1674,37 @@ export function createWorkspaceMarkdownIndex(options: {
     setMetaValue(db, 'memory_md_reconciled_sha256', trimmed);
   };
 
+  const getReconciledMemoryIds = async (projectPath: string): Promise<string[] | null> => {
+    if (!isExistingDirectory(projectPath)) {
+      return null;
+    }
+    const { db } = getDb(projectPath);
+    const raw = readMetaValue(db, 'memory_md_reconciled_ids')?.trim() || '';
+    if (!raw) {
+      return null;
+    }
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) {
+        return null;
+      }
+      return parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+    } catch {
+      return null;
+    }
+  };
+
+  const setReconciledMemoryIds = async (projectPath: string, recordIds: readonly string[]): Promise<void> => {
+    if (!isExistingDirectory(projectPath)) {
+      return;
+    }
+    const deduplicated = Array.from(
+      new Set(recordIds.map((id) => id.trim()).filter(Boolean)),
+    );
+    const { db } = getDb(projectPath);
+    setMetaValue(db, 'memory_md_reconciled_ids', JSON.stringify(deduplicated));
+  };
+
   const getAppliedOp = async (
     projectPath: string,
     opId: string,
@@ -2082,6 +2115,8 @@ export function createWorkspaceMarkdownIndex(options: {
     getAppliedOp,
     getReconciledMemorySha256,
     setReconciledMemorySha256,
+    getReconciledMemoryIds,
+    setReconciledMemoryIds,
     applyCommittedBatch,
     embedQuery,
     recallLedger,

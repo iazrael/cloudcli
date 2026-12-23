@@ -1026,3 +1026,131 @@ test('P1 bidirectional MEMORY.md reconciliation: imports hand-written bullets, s
     }
   });
 });
+
+test('Review hardening (P1-1, P1-2, P2-3): unmirrored ledger commits survive subsequent MEMORY.md edits, local CAS completes before external mirror, duplicate/sub-bullet/H3/H1 parsing stays accurate, and index.db deletion respects offline MEMORY.md deletes', async () => {
+  await withTempWorkspaceDir(async (workspaceDir) => {
+    const botId = 'bot-review-hardening';
+    const memoryFile = getBotMemoryFilePath(workspaceDir);
+    const indexDbPath = getBotWorkspaceIndexDbPath(workspaceDir);
+
+    let externalMirrorSawAnchoredDiskFile = false;
+    let triggerConcurrentEditDuringExternal = false;
+    const manager = createBotMemoryManager({
+      resolveBotMeta: (id) => (id === botId ? { projectPath: workspaceDir, name: '评审加固 Bot', status: 'active' } : null),
+      externalProviders: [{
+        id: 'slow-external',
+        async recall() {
+          return [];
+        },
+        async retain() {
+          const onDisk = await readFile(memoryFile, 'utf8').catch(() => '');
+          if (onDisk.includes('<!-- mem:')) {
+            externalMirrorSawAnchoredDiskFile = true;
+          }
+          if (triggerConcurrentEditDuringExternal) {
+            triggerConcurrentEditDuringExternal = false;
+            await writeFile(
+              memoryFile,
+              `${onDisk.trimEnd()}\n- 外部镜像期间并发手写的新规则\n`,
+              'utf8',
+            );
+          }
+        },
+      }],
+    });
+
+    try {
+      // 1. P1-1: R1 succeeds and establishes baseline; R2 commits to ledger/index.db but fails before
+      //    writing MEMORY.md. Editing MEMORY.md to add R3 must NOT invalidate R2, and must heal R2 into MEMORY.md!
+      const r1 = await manager.retain({
+        botId,
+        tier: 'semantic',
+        category: 'preference',
+        content: 'R1_MIRRORED: 已落盘的首条核心偏好',
+      });
+      const savedR1Md = await readFile(memoryFile, 'utf8');
+
+      // Block MEMORY.md write with a directory so R2 lands in ledger.jsonl + index.db but fails MEMORY.md mirror.
+      await rm(memoryFile, { force: true });
+      await mkdir(memoryFile, { recursive: true });
+      await assert.rejects(
+        () => manager.retain({
+          botId,
+          opId: 'op-r2-unmirrored',
+          tier: 'semantic',
+          category: 'decision',
+          content: 'R2_UNMIRRORED: 账本已提交但尚未写入 MEMORY.md 的决策',
+        }),
+        (err: unknown) => err instanceof AppError && err.code === 'BOT_MEMORY_WORKSPACE_SYNC_FAILED',
+      );
+
+      // Restore MEMORY.md with R1 AND a brand-new hand-written R3 (changing SHA-256).
+      await rm(memoryFile, { recursive: true, force: true });
+      triggerConcurrentEditDuringExternal = true;
+      await writeFile(
+        memoryFile,
+        `${savedR1Md.trimEnd()}\n- R3_HANDWRITTEN: 用户随后手写的新决策\n`,
+        'utf8',
+      );
+
+      const firstPass = await manager.listRecords(botId);
+      // P1-2 verification: local anchor rewrite completed BEFORE external provider ran, AND the concurrent
+      // edit made during external mirror is picked up cleanly on the next read instead of being lost!
+      assert.equal(externalMirrorSawAnchoredDiskFile, true, 'local MEMORY.md CAS must finish before external HTTP mirror');
+      const afterConcurrentPass = await manager.listRecords(botId);
+      const contentsAfterP1 = afterConcurrentPass.records.map((r) => r.content);
+      assert.ok(contentsAfterP1.some((c) => c.includes('R1_MIRRORED')));
+      assert.ok(contentsAfterP1.some((c) => c.includes('R2_UNMIRRORED')), 'unmirrored active record R2 must NOT be invalidated');
+      assert.ok(contentsAfterP1.some((c) => c.includes('R3_HANDWRITTEN')));
+      assert.ok(contentsAfterP1.some((c) => c.includes('外部镜像期间并发手写的新规则')), 'concurrent edit during external mirror must not be lost');
+      assert.equal(firstPass.records.some((r) => r.recordId === r1.record.recordId), true);
+      assert.match(await readFile(memoryFile, 'utf8'), /R2_UNMIRRORED/);
+
+      // 2. P2-3 (a & b): Duplicate untagged lines deduplicate to 1 record; H3 `编码原则` under Preferences
+      //    stays `preference`; H1 resets to `decision`; indented sub-bullets stay attached without standalone records.
+      await writeFile(
+        memoryFile,
+        [
+          '# Memory — 评审加固 Bot',
+          '',
+          '## Preferences & Principles',
+          '### 编码原则',
+          '- DUP_PREF: 严格使用 4 空格缩进',
+          '  - 嵌套子说明：缩进列表不应拆成独立无上下文账本项',
+          '- DUP_PREF: 严格使用 4 空格缩进',
+          '',
+          '# 附录章节',
+          '- H1_RESET_DECISION: 新一级标题重置为默认决策分类',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+
+      const structuredPass = await manager.listRecords(botId);
+      assert.equal(structuredPass.total, 2, 'duplicate untagged lines and nested sub-bullets must yield exactly 2 records');
+      const dupPrefRec = structuredPass.records.find((r) => r.content.includes('DUP_PREF'));
+      const h1ResetRec = structuredPass.records.find((r) => r.content.includes('H1_RESET_DECISION'));
+      assert.equal(dupPrefRec?.category, 'preference');
+      assert.equal(h1ResetRec?.category, 'decision');
+
+      // 3. P2-3 (c): Deleting `.bot/index.db` AND deleting `H1_RESET_DECISION` from MEMORY.md while offline
+      //    must invalidate `H1_RESET_DECISION` on next read instead of resurrecting it into MEMORY.md!
+      manager.close(botId, workspaceDir);
+      await rm(indexDbPath, { force: true });
+      await rm(`${indexDbPath}-wal`, { force: true });
+      await rm(`${indexDbPath}-shm`, { force: true });
+      const mdWithoutH1Reset = (await readFile(memoryFile, 'utf8'))
+        .split('\n')
+        .filter((line) => !line.includes('H1_RESET_DECISION'))
+        .join('\n');
+      await writeFile(memoryFile, mdWithoutH1Reset, 'utf8');
+
+      const afterOfflineDelete = await manager.listRecords(botId);
+      assert.equal(afterOfflineDelete.total, 1);
+      assert.equal(afterOfflineDelete.records[0]?.recordId, dupPrefRec?.recordId);
+      assert.doesNotMatch(await readFile(memoryFile, 'utf8'), /H1_RESET_DECISION/);
+    } finally {
+      manager.close();
+    }
+  });
+});

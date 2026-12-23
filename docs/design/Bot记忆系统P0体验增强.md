@@ -1,6 +1,6 @@
 # Bot 记忆系统 P0 体验增强（首轮热快照、留头保尾提炼、记忆作废工具）
 
-> 状态：已实现并完成验证（Bot 服务端单测 + 多引擎/驻留回归 183/183、前端受管 MCP 与 Bot 单测 42/42、`typecheck` / `lint` / `build` 全绿）
+> 状态：已实现并完成评审加固（Bot 服务端单测 + 多引擎回归 90/90、前端受管 MCP 与 Bot 单测 42/42、`typecheck` / `lint` / `build` 全绿）
 > 基准：b0e47930 / 2026-12-23
 
 ## 目标
@@ -64,3 +64,8 @@
 
 - **Claude / Codex 首轮信封回显**：实时回显经 `ChatSessionWriter.send`、历史读取经 `prepareTranscriptMessages` 均已对所有 provider 统一剥离 `[CloudCLI Bot Context]` 并转化为 `botContextBadge`，前端不会裸露信封正文。
 - **首轮召回耗时**：本地 SQLite FTS5 查询在毫秒级；若配了外部记忆或远程 Embedding，已有超时与 fail-open 降级保护。
+
+## 评审加固
+
+1. **斜杠命令精确判定与热快照顺延（P2-1）**：以 `isLeadingCliSlashCommand` 区分真实 CLI 斜杠命令（如 `/compact`、`/skill:run`）与路由/Unix 文件路径（如 `/api/bots ...`、`/Users/...`、`/tmp ...`）；首轮输入真实斜杠命令时四家引擎均跳过前置信封，并将首轮热快照顺延至该会话的首个非斜杠交互提问。
+2. **热快照独立预算与对账顺序修正（P2-2）**：将动态热快照正文按独立 `2200` 字预算裁切后再与固定 L0 指引及不可截断的 `Snapshot note` 拼接，避免 ZCode / Antigravity 的固定 L0 指引挤占裁剪近期记录与安全尾注；`buildWarmMemorySnapshotSections` 与 `buildDetachedWakeupPrompt` 在读取 `MEMORY.md` 前先执行 `reconcileWorkspaceMemoryFile`，且 `readMemorySummary` 复用 `parseMemoryDocument` 自动跳过代码块围栏。

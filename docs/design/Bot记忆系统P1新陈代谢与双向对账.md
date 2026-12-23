@@ -1,6 +1,6 @@
 # Bot 记忆系统 P1：后台自动纠错替换与 `MEMORY.md` 双向对账
 
-> 状态：已实现并完成验证（Bot 服务端单测 + 多引擎回归 88/88、`typecheck` / `lint` / `build` 全绿）
+> 状态：已实现并完成评审加固（Bot 服务端单测 + 多引擎回归 90/90、`typecheck` / `lint` / `build` 全绿）
 > 基准：5d04905a / 2026-12-23
 
 ## 目标
@@ -34,13 +34,13 @@
 2. **`MEMORY.md` 双向对账与防自写回声（模块 B）**：
    - `.bot/index.db` 的 `index_meta` 新增 `memory_md_reconciled_sha256`，在 `retain`、`invalidate`、`rebuildFromLedger` 及对账写盘完成后记录当前 `MEMORY.md` 的 SHA-256。
    - `bot-workspace.store.ts` 新增 `parseMemoryDocument`（跳过代码块围栏，按 `##` 标题识别 `preference` / `decision` 分类及行锚点）与 `rewriteMemoryDocumentAnchors`（校验原文件 SHA-256 未并发漂移后原地回填锚点，保留用户原有标题、空行、列表符号与缩进）。
-   - `BotMemoryManager.reconcileWorkspaceMemoryFile(botId)` 在工作区串行队列中执行：
-     - `MEMORY.md` 不存在或 SHA-256 与 `memory_md_reconciled_sha256` 一致时毫秒级短路返回 `{ fileChanged: false }`；
+   - `BotMemoryManager.reconcileWorkspaceMemoryFile(botId, options?)` 在工作区串行队列中执行：
+     - `MEMORY.md` 不存在或 SHA-256 与 `memory_md_reconciled_sha256` 一致时毫秒级短路返回 `{ changed: false }`（watcher 传入 `consumeNotification: true` 时消费读路径抢先对账留下的待广播标记）；
      - 无锚点新行（`recordId === null`）：若正文匹配未认领的活跃语义记录则原地绑定其 `recordId`，否则追加 `semantic` `upsert` 入账本并回填新锚点；
      - 已锚定活跃记录正文被手改：追加带 `supersedesRecordId` 的替换事件并原地更新为新 `recordId`（同 ID 被复制出的第二行若正文不同则按新条目入账）；
      - 已锚定当前账本内失效记录（如用户撤销/Git 恢复）：当已存在历史对账基线时重新作为新有效记录入账并换绑新锚点；不属于当前账本的外来孤儿锚点（如 `cleanWorkspaceMeta=true` 删旧 Bot 后遗留的旧锚点）不自动复活入新账本；
      - 活跃记录从文件中被删除：当 `memory_md_reconciled_sha256` 基线非空且某活跃语义记录的 `recordId` 与规范化正文均不再出现于 `MEMORY.md`（兼容同正文多记录去重行）时，追加 `invalidate` 事件入账本。
-   - 触发入口：`bots-runtime.service.ts` 监听到 `MEMORY.md` 变更时先对账再按 `fileChanged` 广播 `bots_changed`（抑制回填自写回声）；`listRecords`、`recall` 与 `BotAutoConsolidator` 提炼前做轻量读前兜底对账；显式 `rebuildFromLedger` 保持以账本为权威源恢复被清空的 `MEMORY.md`。
+   - 触发入口：`bots-runtime.service.ts` 监听到 `MEMORY.md` 变更时先对账再按 `changed` 广播 `bots_changed`（抑制回填自写回声并在停机后拦截迟到句柄重开）；`listRecords`、`recall`、首轮/唤醒上下文组装与 `BotAutoConsolidator` 提炼前做轻量读前兜底对账；显式 `rebuildFromLedger` 保持以账本为权威源恢复被清空的 `MEMORY.md`。
 
 ## 验证
 
@@ -53,3 +53,11 @@
 ## 风险
 
 - **并发编辑冲突**：`rewriteMemoryDocumentAnchors` 在落盘前复核文件当前 SHA-256 与读取时一致；若用户在对账耗时的几毫秒内再次保存了文件，放弃本次锚点覆写并留待下一次 watcher/读取对账自然收敛，绝不吞用户新敲的字。
+
+## 评审加固
+
+1. **已入账未镜像记录防误作废（P1-1）**：`index_meta` 同步记录 `memory_md_reconciled_ids`（上次基线已镜像至 `MEMORY.md` 的 `recordId` 集合）；对账仅在某活跃记录曾进入 `memory_md_reconciled_ids` 且现从 `MEMORY.md` 消失时才记 `invalidate`，未完成镜像的活跃记录在对账末尾补写至 `MEMORY.md`。
+2. **本地 CAS 先于外部网络推送与全分支 SHA 校验（P1-2）**：在对账落账本前及本地补写/盖基线戳前均复核 `MEMORY.md` 当前磁盘 SHA-256（覆盖 `linePatches.size === 0` 分支），并将 `mirrorRetainedToExternalProvidersUnlocked` 移至本地文件回填与基线盖戳之后。
+3. **读路径抢先对账不丢 Watcher 广播与停机句柄防护（P1-3）**：读路径对账检测到外部编辑时置位待通知标记，由 watcher 的 `reconcileWorkspaceMemoryFile(botId, { consumeNotification: true })` 消费并补发唯一一次 `bots_changed`；`BotsRuntime.shutdown()` 置位停机栅栏并在在途对账结束时确保关闭索引句柄。
+4. **同文档重复手写行去重、标题分类与删索引重建保护（P2-3）**：同批无锚点重复行复用首个 `recordId` 不重复入账；仅将顶层列表项作为独立记忆锚定，修复 H1 重置与 `Preferences` 下 H3 子标题串味；删除 `.bot/index.db` 后的隐式重建不覆盖现有 `MEMORY.md` 中的离线手删操作。
+5. **模块导出收口（P3-1）**：移除无跨文件消费者的内部类型 `export`，对齐 JSDoc 与设计文档字段命名。

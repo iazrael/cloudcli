@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -43,7 +43,7 @@ import type { AnyRecord, LLMProvider, NormalizedMessage, SessionDynamicMcpServer
 import { createBotAuthService } from '../bot-auth.service.js';
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import { createBotRunRegistry } from '../bot-run-registry.service.js';
-import { botWorkspaceStore, getBotLedgerPath } from '../bot-workspace.store.js';
+import { botWorkspaceStore, getBotLedgerPath, getBotMemoryFilePath } from '../bot-workspace.store.js';
 import { BOT_MCP_SERVER_NAME } from '../bots-mcp-forward.js';
 import { createBotsRuntime } from '../bots-runtime.service.js';
 import type { BotsRuntime } from '../bots-runtime.service.js';
@@ -1985,6 +1985,77 @@ test('P0 warm memory snapshot: injects MEMORY.md, STATE.md, recent episodes, and
         assert.match(runs[4].command, /bot_memory_invalidate/);
         assert.match(runs[4].command, /AGY 首轮携带工作台/);
         assert.match(runs[4].command, /AGY_CORE_DECISION: 优先验证移动端视口/);
+
+        // 5) Review hardening (P2-1):
+        //    - Turn 2 on `slashSession` (whose Turn 1 was `/compact`) STILL receives the deferred warm snapshot
+        //      even after the engine assigned `provider_session_id` on Turn 1, and Turn 3 goes raw.
+        sessionsDb.assignProviderSessionId(slashSession, 'native-slash-claude-1');
+        await runDetachedChatTurn(
+            { sessionId: slashSession, userId, content: '现在帮我查一下鉴权中间件' },
+            { runtime: fakeRuntime },
+        );
+        assert.match(runs[5].command, /\[CloudCLI Bot Context .*mode=interactive\]/);
+        assert.match(runs[5].command, /POST_CLEAR_FACT: 提交前必须跑 oxlint/);
+        await runDetachedChatTurn(
+            { sessionId: slashSession, userId, content: '第三轮保持纯文本' },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(runs[6].command, '第三轮保持纯文本');
+
+        //    - Prompts starting with API routes (`/api/bots ...`) or Unix paths (`/tmp ...`) are NOT mistaken
+        //      for CLI slash commands and DO receive the warm snapshot on Turn 1!
+        const routeSession = 'sess-warm-route-path';
+        sessionsDb.createAppSession(routeSession, 'claude', projectPath, 'Untitled Session');
+        sessionsDb.setSessionBotId(routeSession, claudeBot.botId);
+        await runDetachedChatTurn(
+            { sessionId: routeSession, userId, content: '/api/bots 接口为什么返回 403？' },
+            { runtime: fakeRuntime },
+        );
+        assert.match(runs[7].command, /\[CloudCLI Bot Context .*mode=interactive\]/);
+        assert.match(runs[7].command, /POST_CLEAR_FACT: 提交前必须跑 oxlint/);
+
+        // 6) Review hardening (P2-2):
+        //    - Direct MEMORY.md edits (with fenced code block bullets) reconcile BEFORE Turn 1 reads MEMORY.md,
+        //      code-fence bullets never leak into the snapshot, and envelope providers' L0 guidance never clips
+        //      episodes or `Snapshot note` when workbench + core memory are large.
+        botsService.patchWorkingState(agyBot.botId, {
+            activeGoals: Array.from({ length: 6 }, (_, i) => `主线目标条目 #${i + 1}：保持完整移动端与桌面端回归覆盖率核验`),
+            blockers: Array.from({ length: 4 }, (_, i) => `阻塞事项 #${i + 1}：等待沙盒证书与上游回归环境就绪`),
+            nextWakeupNote: '下次唤醒优先核查所有跨工作区挂载权限与构建产物摘要完整性',
+        });
+        botWorkspaceStore.appendEpisodeEntry(agyProjectPath, agyBot.name, {
+            opId: 'ep-agy-budget-1',
+            trigger: 'idle',
+            sessionId: 'agy-prev',
+            summary: 'AGY_RECENT_EPISODE_MUST_SURVIVE: 完成长上下文预算隔离验证。',
+        });
+        writeFileSync(
+            getBotMemoryFilePath(agyProjectPath),
+            [
+                '# Memory — 热快照 AGY',
+                '',
+                '```markdown',
+                '- CODE_FENCE_EXAMPLE_MUST_NOT_LEAK: 代码块示例不能进快照',
+                '```',
+                '',
+                '## Decisions & Knowledge',
+                ...Array.from({ length: 8 }, (_, i) => `- AGY_HAND_DECISION_${i + 1}: 保持独立热快照预算避免被固定工具说明挤占截断`),
+                '',
+            ].join('\n'),
+            'utf8',
+        );
+
+        const agyRichSession = 'sess-warm-agy-rich';
+        sessionsDb.createAppSession(agyRichSession, 'antigravity', agyProjectPath, 'Untitled Session');
+        sessionsDb.setSessionBotId(agyRichSession, agyBot.botId);
+        await runDetachedChatTurn(
+            { sessionId: agyRichSession, userId, content: '核对预算隔离' },
+            { runtime: fakeRuntime },
+        );
+        assert.doesNotMatch(runs[8].command, /CODE_FENCE_EXAMPLE_MUST_NOT_LEAK/);
+        assert.match(runs[8].command, /AGY_HAND_DECISION_1/);
+        assert.match(runs[8].command, /AGY_RECENT_EPISODE_MUST_SURVIVE/);
+        assert.match(runs[8].command, /Snapshot note:/);
 
         botsRuntime.shutdown();
     });

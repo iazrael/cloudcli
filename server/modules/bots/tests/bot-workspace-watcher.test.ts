@@ -202,3 +202,76 @@ test('P1 watcher integration: editing MEMORY.md on disk reconciles into ledger &
     await rm(tempDir, { recursive: true, force: true });
   }
 });
+
+test('Review hardening (P1-3): read-path recall racing ahead of watcher debounce never swallows bots_changed broadcast', async () => {
+  const previousDatabasePath = process.env.DATABASE_PATH;
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-watch-race-'));
+  const databasePath = path.join(tempDir, 'auth.db');
+  const workspaceDir = path.join(tempDir, 'mem-race-ws');
+  mkdirSync(workspaceDir, { recursive: true });
+
+  closeConnection();
+  process.env.DATABASE_PATH = databasePath;
+  await initializeDatabase();
+  const createdProject = projectsDb.createProjectPath(workspaceDir, 'Mem Race WS');
+  assert.ok(createdProject.project);
+
+  const broadcasts: Array<{ botId: string; reason: string }> = [];
+  const memoryManager = createBotMemoryManager();
+  const runtime = createBotsRuntime({
+    isSessionBusy: () => false,
+    abortSessionRun: async () => true,
+    memoryManager,
+    watcherOptions: {
+      debounceMs: 80,
+      onBroadcast: (botId, reason) => {
+        broadcasts.push({ botId, reason });
+      },
+    },
+  });
+
+  try {
+    const bot = botsService.createBot({
+      projectPath: createdProject.project.project_path,
+      name: '并发广播不丢 Bot',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    const memoryPath = getBotMemoryFilePath(bot.projectPath);
+    writeFileSync(
+      memoryPath,
+      [
+        '# Memory — 并发广播不丢 Bot',
+        '',
+        '## 用户偏好与习惯',
+        '- 读路径抢先对账后 Watcher 仍须补发广播',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    // Immediately run `recall` BEFORE the 80ms watcher debounce expires!
+    const hits = await memoryManager.recall({ botId: bot.botId, query: '抢先对账' });
+    assert.equal(hits.length, 1);
+
+    // When the watcher debounce fires afterwards, it MUST still emit the broadcast once!
+    await waitForCondition(
+      () => broadcasts.some((b) => b.botId === bot.botId && b.reason === 'workspace_file:MEMORY.md'),
+      3_000,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    const memoryBroadcasts = broadcasts.filter(
+      (b) => b.botId === bot.botId && b.reason === 'workspace_file:MEMORY.md',
+    );
+    assert.equal(memoryBroadcasts.length, 1, 'watcher must emit exactly one broadcast even after read-path pre-reconcile');
+  } finally {
+    runtime.shutdown();
+    closeConnection();
+    if (previousDatabasePath === undefined) {
+      delete process.env.DATABASE_PATH;
+    } else {
+      process.env.DATABASE_PATH = previousDatabasePath;
+    }
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});

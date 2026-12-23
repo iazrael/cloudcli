@@ -54,6 +54,7 @@ import {
     buildDetachedWakeupPrompt,
     buildInteractiveBotContextBody,
     buildInteractiveFirstTurnCommand,
+    isLeadingCliSlashCommand,
 } from './bot-context.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
@@ -249,6 +250,8 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         memoryManager,
         isSessionBusy: dependencies.isSessionBusy,
     });
+    const deferredWarmSnapshotSessions = new Set<string>();
+    let disposed = false;
     const emitBotsChanged = dependencies.watcherOptions?.onBroadcast
         ?? ((botId: string, reason: string) => {
             broadcastBotsChanged(botId, reason);
@@ -256,14 +259,25 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
     const workspaceWatcher = dependencies.workspaceWatcher ?? createBotWorkspaceWatcher({
         debounceMs: dependencies.watcherOptions?.debounceMs,
         onChanged: (botId, reason) => {
+            if (disposed) {
+                return;
+            }
             if (reason === 'workspace_file:MEMORY.md') {
-                void memoryManager.reconcileWorkspaceMemoryFile(botId)
+                void memoryManager.reconcileWorkspaceMemoryFile(botId, { consumeNotification: true })
                     .then((reconciled) => {
+                        if (disposed) {
+                            memoryManager.close(botId);
+                            return;
+                        }
                         if (reconciled.changed) {
                             emitBotsChanged(botId, reason);
                         }
                     })
                     .catch((error: unknown) => {
+                        if (disposed) {
+                            memoryManager.close(botId);
+                            return;
+                        }
                         console.warn('[BotsRuntime] Failed to reconcile workspace MEMORY.md edit:', {
                             botId,
                             error: error instanceof Error ? error.message : String(error),
@@ -383,12 +397,14 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 }
             }
 
+            const wasDeferredWarmTurn = deferredWarmSnapshotSessions.has(input.sessionId);
+            const isLeadingSlash = input.source === 'interactive' && isLeadingCliSlashCommand(input.command);
             let performedAsyncContextAssembly = false;
             if (input.source === 'scheduled' || input.source === 'callback') {
                 command = await buildDetachedWakeupPrompt(bot, input.command, memoryManager);
                 performedAsyncContextAssembly = true;
             } else if (
-                !input.providerSessionId
+                (!input.providerSessionId || wasDeferredWarmTurn)
                 && ENVELOPE_INTERACTIVE_PROVIDERS.has(input.provider)
             ) {
                 command = await buildInteractiveFirstTurnCommand(bot, input.command, {
@@ -396,9 +412,13 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                     memoryManager,
                 });
                 performedAsyncContextAssembly = true;
+                if (isLeadingSlash) {
+                    deferredWarmSnapshotSessions.add(input.sessionId);
+                } else {
+                    deferredWarmSnapshotSessions.delete(input.sessionId);
+                }
             } else if (
-                !input.providerSessionId
-                && shouldFreezeL0Snapshot
+                ((!input.providerSessionId && shouldFreezeL0Snapshot) || wasDeferredWarmTurn)
                 && NATIVE_SYSTEM_PROMPT_PROVIDERS.has(input.provider)
             ) {
                 command = await buildInteractiveFirstTurnCommand(bot, input.command, {
@@ -406,6 +426,11 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                     memoryManager,
                 });
                 performedAsyncContextAssembly = true;
+                if (isLeadingSlash) {
+                    deferredWarmSnapshotSessions.add(input.sessionId);
+                } else {
+                    deferredWarmSnapshotSessions.delete(input.sessionId);
+                }
             }
 
             if (performedAsyncContextAssembly) {
@@ -430,7 +455,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
 
             // Seed an untitled Bot session from the user's real first prompt before envelope
             // wrapping so sidebar rows distinguish conversations and never stay stuck on a placeholder.
-            if (input.source === 'interactive' && !input.providerSessionId) {
+            if (input.source === 'interactive' && (!input.providerSessionId || wasDeferredWarmTurn) && !isLeadingSlash) {
                 const currentSession = sessionsDb.getSessionById(input.sessionId);
                 const existingTitle = currentSession?.custom_name?.trim() ?? '';
                 if (currentSession && currentSession.name_locked === 0 && PLACEHOLDER_SESSION_NAMES.has(existingTitle)) {
@@ -622,6 +647,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         sessionId: string,
         reason: 'cleared' | 'archived' | 'deleted',
     ): void => {
+        deferredWarmSnapshotSessions.delete(sessionId);
         authService.revokeSessionToken(sessionId);
         const sessionRow = sessionsDb.getSessionById(sessionId);
         if (reason === 'cleared') {
@@ -657,6 +683,8 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
     };
 
     const shutdown = (): void => {
+        disposed = true;
+        deferredWarmSnapshotSessions.clear();
         setBotActivationHook(null);
         workspaceWatcher.close();
         autoConsolidator.shutdown();
