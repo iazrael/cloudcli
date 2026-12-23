@@ -2331,6 +2331,10 @@ export function createExternalHttpMemoryProvider(config: {
 
     async retain(input, signal): Promise<void> {
       const response = await postJson('/retain', input, signal);
+      if (response.status === 404 || response.status === 501) {
+        // Read-only external bridges that only expose `/recall` remain compatible.
+        return;
+      }
       if (!response.ok) {
         throw new Error(`External memory retain HTTP ${response.status}`);
       }

@@ -41,6 +41,7 @@ import { prepareTranscriptMessages } from '@/shared/message-unification.js';
 import type { AnyRecord, LLMProvider, NormalizedMessage, ProviderRuntimeWriter, SessionDynamicMcpServer } from '@/shared/types.js';
 
 import { createBotAuthService } from '../bot-auth.service.js';
+import { buildInteractiveAutoRecallCommand } from '../bot-context.service.js';
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import { createBotRunRegistry } from '../bot-run-registry.service.js';
 import { botWorkspaceStore, getBotLedgerPath, getBotMemoryFilePath } from '../bot-workspace.store.js';
@@ -48,6 +49,7 @@ import { BOT_MCP_SERVER_NAME } from '../bots-mcp-forward.js';
 import { createBotsRuntime } from '../bots-runtime.service.js';
 import type { BotsRuntime } from '../bots-runtime.service.js';
 import { botsService, setBotDeactivationHook } from '../bots.service.js';
+import { createQmdExternalMemoryProvider } from '../qmd-external-memory.provider.js';
 
 type RecordedRun = {
     provider: LLMProvider;
@@ -2171,7 +2173,8 @@ test('P2 pre-turn auto-recall: skips low-signal/slash turns, injects mode=recall
         );
         assert.equal(runs[5].command, '那 Redis 分布式锁续期看门狗失败时怎么降级？');
 
-        // Turn 6: Hang external memory provider >1200ms -> pre-turn auto-recall fails open cleanly without blocking!
+        // Turn 6: Hang external memory provider >1200ms -> external sub-timeout (600ms) degrades external to []
+        // while preserving local high-confidence `KAFKA_REBALANCE_NOTE` in `mode=recall`!
         memoryManager.registerExternalProvider({
             id: 'hung-external',
             recall: (_input, signal) => new Promise((_resolve, reject) => {
@@ -2191,8 +2194,9 @@ test('P2 pre-turn auto-recall: skips low-signal/slash turns, injects mode=recall
             { runtime: fakeRuntime },
         );
         const elapsedMs = Date.now() - startedAt;
-        assert.ok(elapsedMs < 2_500, `expected pre-turn recall hard timeout <2.5s, took ${elapsedMs}ms`);
-        assert.equal(runs[6].command, '排查 Kafka 消费者组会话超时重平衡');
+        assert.ok(elapsedMs < 1_500, `expected external sub-timeout to preserve local recall <1.5s, took ${elapsedMs}ms`);
+        assert.match(runs[6].command, /\[CloudCLI Bot Context .*mode=recall\]/);
+        assert.match(runs[6].command, /KAFKA_REBALANCE_NOTE/);
         memoryManager.unregisterExternalProvider('hung-external');
 
         // Turn 7: After `/clear` + Turn 1 on fresh topic, session deduplication resets so `REDIS_LOCK_LESSON` can recall again!
@@ -2558,6 +2562,123 @@ test('compact consolidation falls back to idle debounce when another Bot run gra
             assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, sessionId)?.processedCount, 2);
         } finally {
             botsRuntime.shutdown();
+            memoryManager.close();
+        }
+    });
+});
+
+test('QMD external recall under buildInteractiveAutoRecallCommand: slow 1500ms external provider degrades at 600ms sub-timeout while preserving local hits, QMD hits include external-ref source tag, and overall recall still fails open at 1200ms', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath }) => {
+        const bot = botsService.createBot({
+            projectPath,
+            name: 'QMD 联想测试 Bot',
+            defaultProvider: 'claude',
+            soulPrompt: '遵循架构规范。',
+        });
+
+        let slowExternalFinished = false;
+        const memoryManager = createBotMemoryManager({
+            externalProviders: [
+                {
+                    id: 'slow-1500ms-external',
+                    recall: (_input, signal) => new Promise((resolve) => {
+                        const timer = setTimeout(() => {
+                            slowExternalFinished = true;
+                            resolve([{
+                                recordId: 'qmd:slow:delayed.md#aaaaaaaa',
+                                tier: 'semantic',
+                                category: 'experience',
+                                content: 'DELAYED_EXTERNAL_FACT',
+                                importance: 3,
+                                score: 0.82,
+                                evidenceNote: 'qmd://slow/delayed.md',
+                                recordedAtMs: Date.now(),
+                            }]);
+                        }, 1_500);
+                        signal?.addEventListener('abort', () => {
+                            clearTimeout(timer);
+                            resolve([]);
+                        }, { once: true });
+                    }),
+                },
+            ],
+        });
+
+        try {
+            await memoryManager.retain({
+                botId: bot.botId,
+                tier: 'episodic',
+                category: 'experience',
+                content: 'LOCAL_GRPC_KEEPALIVE: gRPC 服务端 keepalive 最小间隔设为 30 秒',
+                importance: 5,
+            });
+
+            const injectedKeys = new Set<string>();
+            const startedAt = Date.now();
+            const wrapped = await buildInteractiveAutoRecallCommand(
+                bot,
+                '排查 gRPC 服务端 keepalive 断连问题',
+                {
+                    memoryManager,
+                    injectedMemoryKeys: injectedKeys,
+                    timeoutMs: 1_200,
+                },
+            );
+            const elapsedMs = Date.now() - startedAt;
+            assert.ok(elapsedMs < 1_100, `external sub-timeout must resolve before 1200ms outer timeout, took ${elapsedMs}ms`);
+            assert.equal(slowExternalFinished, false);
+            assert.match(wrapped, /\[CloudCLI Bot Context .*mode=recall\]/);
+            assert.match(wrapped, /LOCAL_GRPC_KEEPALIVE/);
+            assert.doesNotMatch(wrapped, /DELAYED_EXTERNAL_FACT/);
+
+            // Register a fast QMD provider and verify external-ref + qmd:// source annotation in mode=recall.
+            memoryManager.unregisterExternalProvider('slow-1500ms-external');
+            const qmdProvider = createQmdExternalMemoryProvider({
+                baseUrl: 'http://127.0.0.1:8181',
+                collections: ['ingest-kb'],
+                searchMode: 'lex',
+                fetchImpl: (async () => new Response(
+                    JSON.stringify({
+                        results: [
+                            {
+                                file: 'qmd://ingest-kb/runbooks/sqlite-wal.md',
+                                title: 'SQLite WAL 锁排查',
+                                snippet: '开启 busy_timeout 并避免长事务持锁。',
+                                score: 0.9,
+                            },
+                        ],
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                )) as typeof fetch,
+            });
+            memoryManager.registerExternalProvider(qmdProvider);
+
+            const qmdWrapped = await buildInteractiveAutoRecallCommand(
+                bot,
+                'SQLite WAL 锁表报错怎么排查',
+                {
+                    memoryManager,
+                    injectedMemoryKeys: injectedKeys,
+                    timeoutMs: 1_200,
+                },
+            );
+            assert.match(qmdWrapped, /\[CloudCLI Bot Context .*mode=recall\]/);
+            assert.match(qmdWrapped, /external-ref/);
+            assert.match(qmdWrapped, /\[source=qmd:\/\/ingest-kb\/runbooks\/sqlite-wal\.md\]/);
+            assert.match(qmdWrapped, /SQLite WAL 锁排查/);
+
+            // Overall outer fail-open check when manager.recall itself hangs beyond timeoutMs.
+            const hungManager = {
+                ...memoryManager,
+                recall: (_input: Parameters<typeof memoryManager.recall>[0]) => new Promise<never>(() => undefined),
+            };
+            const rawPrompt = '总体召回完全卡住时必须静默放行原消息';
+            const failOpenResult = await buildInteractiveAutoRecallCommand(bot, rawPrompt, {
+                memoryManager: hungManager,
+                timeoutMs: 80,
+            });
+            assert.equal(failOpenResult, rawPrompt);
+        } finally {
             memoryManager.close();
         }
     });

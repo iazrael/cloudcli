@@ -149,11 +149,25 @@ function truncateText(text: string, maxChars: number): string {
   return `${trimmed.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
 }
 
+function isExternalMemoryHit(hit: BotMemoryRecallHit): boolean {
+  return (
+    hit.recordId.startsWith('qmd:')
+    || hit.recordId.startsWith('ext:')
+    || Boolean(hit.evidenceNote?.startsWith('qmd://') || hit.evidenceNote?.startsWith('external:'))
+  );
+}
+
 function formatMemoryBullet(hit: BotMemoryRecallHit): string {
   const metaParts = [hit.tier, hit.category, `imp=${hit.importance}`];
+  if (isExternalMemoryHit(hit)) {
+    metaParts.push('external-ref');
+  }
+  const sourceTag = isExternalMemoryHit(hit) && hit.evidenceNote
+    ? ` [source=${truncateText(hit.evidenceNote, 80)}]`
+    : '';
   const condition = hit.whenCondition ? ` [when: ${truncateText(hit.whenCondition, 60)}]` : '';
   const body = truncateText(hit.content, WAKEUP_MEMORY_ITEM_MAX_CHARS);
-  return `- (${metaParts.join('/')})${condition} ${body}`;
+  return `- (${metaParts.join('/')})${sourceTag}${condition} ${body}`;
 }
 
 function normalizeMemoryLookupKey(text: string): string {
@@ -223,10 +237,16 @@ function extractAutoRecallQuery(userPrompt: string): string | null {
 
 function formatAutoRecallBullet(hit: BotMemoryRecallHit): string {
   const metaParts = [hit.tier, hit.category, `imp=${hit.importance}`];
+  if (isExternalMemoryHit(hit)) {
+    metaParts.push('external-ref');
+  }
   const idTag = !hit.recordId.startsWith('md:') ? ` [id=${hit.recordId}]` : '';
+  const sourceTag = isExternalMemoryHit(hit) && hit.evidenceNote
+    ? ` [source=${truncateText(hit.evidenceNote, 80)}]`
+    : '';
   const condition = hit.whenCondition ? ` [when: ${truncateText(hit.whenCondition, 60)}]` : '';
   const body = truncateText(hit.content, AUTO_RECALL_ITEM_MAX_CHARS);
-  return `- (${metaParts.join('/')})${idTag}${condition} ${body}`;
+  return `- (${metaParts.join('/')})${idTag}${sourceTag}${condition} ${body}`;
 }
 
 async function buildWarmMemorySnapshotSections(
