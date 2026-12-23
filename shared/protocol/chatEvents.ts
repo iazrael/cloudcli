@@ -124,7 +124,7 @@ export type AsyncQuestion = {
 export type BotContextBadge = {
   botId: string;
   botName: string;
-  mode: 'interactive' | 'wakeup';
+  mode: 'interactive' | 'wakeup' | 'recall';
 };
 
 /**

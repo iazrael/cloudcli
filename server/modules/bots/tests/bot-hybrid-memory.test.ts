@@ -21,6 +21,7 @@ import { botsService } from '../bots.service.js';
 import {
   chunkMarkdownDocument,
   createEnvEmbeddingProvider,
+  createExternalHttpMemoryProvider,
   createWorkspaceMarkdownIndex,
   getBotKnowledgeDirPath,
   getBotWorkspaceIndexDbPath,
@@ -469,7 +470,11 @@ test('P1-2, P2-1, P2-2: memory sync heals on idempotent retry, rebuild restores 
       const rebuilt = await manager.rebuildFromLedger(bot.botId);
       assert.equal(rebuilt.indexedCount, 205);
       const exportedMd = fsModule.readFileSync(memoryFile, 'utf8');
-      assert.match(exportedMd, /存量长期决策条目 #001/);
+      const archivePath = path.join(getBotKnowledgeDirPath(projectPath), 'memory-archive.md');
+      const exportedArchiveMd = fsModule.existsSync(archivePath)
+        ? fsModule.readFileSync(archivePath, 'utf8')
+        : '';
+      assert.match(`${exportedMd}\n${exportedArchiveMd}`, /存量长期决策条目 #001/);
       assert.match(exportedMd, /存量长期决策条目 #205/);
 
       // 2. P2-2: Two distinct recordIds sharing identical content — invalidating the first MUST
@@ -1393,6 +1398,123 @@ test('Schema v3 + P0/P1 integration: local MEMORY.md CAS precedes embedding HTTP
       );
       assert.ok(offlineHits.some((h) => h.content.includes('OFFLINE_LEDGER_FACT')));
       assert.ok(offlineHits.some((h) => h.content.includes('OFFLINE_MD_NOTE')));
+    } finally {
+      manager.close();
+    }
+  });
+});
+
+test('P2 external memory decoupling: forwards invalidate & supersede invalidations to external providers, tolerates HTTP 404/501 on /invalidate, filters stale external recall hits via local tombstones, and honors AbortSignal', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath }) => {
+    const botId = 'bot-p2-external-decouple';
+    const invalidatedTargets: string[] = [];
+    const retainedExternal = new Map<string, string>();
+    let simulateOfflineMissedDelete = false;
+    let sawRecallSignal = false;
+
+    const fullExternal = {
+      id: 'graphiti-bridge',
+      async recall(
+        input: { query: string; nowMs: number },
+        signal?: AbortSignal,
+      ) {
+        sawRecallSignal = signal instanceof AbortSignal;
+        const out = [];
+        for (const [recordId, content] of retainedExternal.entries()) {
+          if (content.includes(input.query) || input.query.includes('缓存一致性')) {
+            out.push({
+              recordId,
+              tier: 'semantic' as const,
+              category: 'decision' as const,
+              content,
+              importance: 5,
+              score: 0.94,
+              evidenceNote: 'external:graphiti-bridge',
+              recordedAtMs: input.nowMs,
+            });
+          }
+        }
+        return out;
+      },
+      async retain(input: { record: { recordId: string; content: string } }) {
+        retainedExternal.set(input.record.recordId, input.record.content);
+      },
+      async invalidate(input: { targetRecordId: string }) {
+        invalidatedTargets.push(input.targetRecordId);
+        if (!simulateOfflineMissedDelete) {
+          retainedExternal.delete(input.targetRecordId);
+        }
+      },
+    } as BotExternalMemoryProvider;
+
+    // Also verify HTTP adapter ignores 404/501 on `/invalidate` cleanly.
+    const httpCalls: string[] = [];
+    const minimalHttpBridge = createExternalHttpMemoryProvider({
+      id: 'minimal-mem0-http',
+      baseUrl: 'http://127.0.0.1:19999',
+      fetchImpl: (async (url) => {
+        httpCalls.push(String(url));
+        if (String(url).endsWith('/invalidate')) {
+          return new Response('Not Implemented', { status: 501 });
+        }
+        return new Response(JSON.stringify({ hits: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch,
+    });
+
+    const manager = createBotMemoryManager({
+      workspaceIndex: createWorkspaceMarkdownIndex({ embeddingProvider: null }),
+      resolveBotMeta: (id) => (id === botId ? { projectPath, name: '外部解耦 Bot', status: 'active' } : null),
+      externalProviders: [fullExternal, minimalHttpBridge],
+    });
+
+    try {
+      const r1 = await manager.retain({
+        botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: 'EXT_RULE_V1: 缓存一致性旧策略使用双写延迟双删',
+        importance: 4,
+      });
+
+      // Superseding r1 notifies external `invalidate(r1.recordId)` in addition to `retain(r2)`.
+      const r2 = await manager.retain({
+        botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: 'EXT_RULE_V2: 缓存一致性新策略统一走 Binlog 订阅失效',
+        importance: 5,
+        supersedesRecordId: r1.record.recordId,
+      });
+      assert.ok(
+        invalidatedTargets.includes(r1.record.recordId),
+        'superseding a record must notify external provider invalidate() for the old recordId',
+      );
+      assert.ok(httpCalls.some((u) => u.endsWith('/invalidate')));
+
+      // Simulate external provider missing an explicit delete while offline -> local tombstone MUST block zombie hit!
+      simulateOfflineMissedDelete = true;
+      await manager.invalidate({
+        botId,
+        targetRecordId: r2.record.recordId,
+      });
+      assert.equal(retainedExternal.has(r2.record.recordId), true, 'external map still holds stale record');
+
+      const controller = new AbortController();
+      const hitsAfterTombstone = await manager.recall({
+        botId,
+        query: '缓存一致性',
+        limit: 5,
+        signal: controller.signal,
+      });
+      assert.equal(sawRecallSignal, true, 'recall() must forward AbortSignal to external providers');
+      assert.equal(
+        hitsAfterTombstone.some((h) => h.recordId === r2.record.recordId),
+        false,
+        'local tombstones must filter out stale invalidated records returned by external providers',
+      );
     } finally {
       manager.close();
     }

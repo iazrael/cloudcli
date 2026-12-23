@@ -597,7 +597,8 @@
   },
   "botContextBadge": {
     "interactive": "Bot 角色上下文 · {{name}}",
-    "wakeup": "Bot 自動喚醒 · {{name}}"
+    "wakeup": "Bot 自動喚醒 · {{name}}",
+    "recall": "Bot 記憶聯想 · {{name}}"
   },
   "permissionCard": {
     "title": "需要確認操作",

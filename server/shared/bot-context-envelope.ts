@@ -17,7 +17,7 @@ import type { BotContextBadge } from '@/shared/types.js';
 const ENVELOPE_START_PREFIX = '[CloudCLI Bot Context botId=';
 const ENVELOPE_END_MARKER = '[/CloudCLI Bot Context]';
 
-const ENVELOPE_REGEX = /^\[CloudCLI Bot Context\s+botId=([^\s\]]+)\s+botName=([^\s\]]+)\s+mode=(interactive|wakeup)\]\r?\n[\s\S]*?\r?\n\[\/CloudCLI Bot Context\](?:\r?\n)*/;
+const ENVELOPE_REGEX = /^\[CloudCLI Bot Context\s+botId=([^\s\]]+)\s+botName=([^\s\]]+)\s+mode=(interactive|wakeup|recall)\]\r?\n[\s\S]*?\r?\n\[\/CloudCLI Bot Context\](?:\r?\n)*/;
 
 const POLLUTED_TITLE_DIRECT_PATTERN =
   /\[\/?CloudCLI Bot Context\b|cloudcli-bot\b|bot_(?:state_get|state_patch|memory_recall|memory_retain|memory_invalidate|profile_propose)\b/i;
@@ -44,7 +44,7 @@ function decodeSafeUriComponent(value: string): string {
 export function wrapWithBotContextEnvelope(input: {
   botId: string;
   botName: string;
-  mode: 'interactive' | 'wakeup';
+  mode: 'interactive' | 'wakeup' | 'recall';
   contextBody: string;
   userPrompt: string;
 }): string {
@@ -77,7 +77,7 @@ export function stripBotContextEnvelope(
   const badge: BotContextBadge = {
     botId: match[1] ? decodeSafeUriComponent(match[1]) : '',
     botName: match[2] ? decodeSafeUriComponent(match[2]) : 'Bot',
-    mode: match[3] === 'wakeup' ? 'wakeup' : 'interactive',
+    mode: match[3] === 'wakeup' ? 'wakeup' : match[3] === 'recall' ? 'recall' : 'interactive',
   };
   return { strippedText, badge };
 }

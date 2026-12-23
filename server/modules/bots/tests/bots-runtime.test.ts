@@ -2060,3 +2060,148 @@ test('P0 warm memory snapshot: injects MEMORY.md, STATE.md, recent episodes, and
         botsRuntime.shutdown();
     });
 });
+
+test('P2 pre-turn auto-recall: skips low-signal/slash turns, injects mode=recall envelope on mid-session topic shifts, deduplicates within session until /clear, strips into recall badge, and fails open on slow providers', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId }) => {
+        const memoryManager = createBotMemoryManager();
+        const botsRuntime = wireBotsRuntime({ memoryManager });
+
+        const bot = botsService.createBot({
+            projectPath,
+            name: '静默联想 Bot',
+            defaultProvider: 'claude',
+            soulPrompt: '遵循架构规范。',
+        });
+
+        // Core semantic fact (present in MEMORY.md -> injected on Turn 1 warm snapshot, must NOT re-inject on Turn 2+).
+        await memoryManager.retain({
+            botId: bot.botId,
+            tier: 'semantic',
+            category: 'preference',
+            content: 'CORE_TS_RULE: TypeScript 代码统一采用 4 空格缩进',
+            importance: 5,
+        });
+        // Episodic mid-term fact (NOT in MEMORY.md -> should be auto-recalled when user shifts topic on Turn 3!).
+        await memoryManager.retain({
+            botId: bot.botId,
+            tier: 'episodic',
+            category: 'experience',
+            content: 'REDIS_LOCK_LESSON: Redis 分布式锁续期看门狗间隔必须小于租约的三分之一',
+            whenCondition: '排查 Redis 分布式锁超时或并发重入时',
+            importance: 5,
+        });
+
+        const runs: RecordedRun[] = [];
+        const fakeRuntime = createFakeRuntime(runs);
+
+        const sessionId = 'sess-p2-auto-recall';
+        sessionsDb.createAppSession(sessionId, 'claude', projectPath, 'Auto Recall Session');
+        sessionsDb.setSessionBotId(sessionId, bot.botId);
+
+        // Turn 1: New session warm snapshot (injects CORE_TS_RULE, does NOT match REDIS_LOCK_LESSON).
+        await runDetachedChatTurn(
+            { sessionId, userId, content: '我们先对齐一下 TypeScript 缩进风格' },
+            { runtime: fakeRuntime },
+        );
+        assert.match(runs[0].command, /\[CloudCLI Bot Context .*mode=interactive\]/);
+        assert.match(runs[0].command, /CORE_TS_RULE/);
+        assert.doesNotMatch(runs[0].command, /REDIS_LOCK_LESSON/);
+        sessionsDb.assignProviderSessionId(sessionId, 'native-claude-p2-1');
+
+        // Turn 2: Low-signal acknowledgement ("好的") & CLI slash command ("/compact") -> zero envelope wrapping!
+        await runDetachedChatTurn(
+            { sessionId, userId, content: '好的' },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(runs[1].command, '好的');
+
+        await runDetachedChatTurn(
+            { sessionId, userId, content: '/compact' },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(runs[2].command, '/compact');
+
+        // Turn 3: Re-mentioning Turn 1's already-injected `TypeScript 缩进` -> deduplicated (zero wrapping)!
+        await runDetachedChatTurn(
+            { sessionId, userId, content: '再确认一下 TypeScript 代码 4 空格缩进细则' },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(runs[3].command, '再确认一下 TypeScript 代码 4 空格缩进细则');
+
+        // Turn 4: Mid-session topic shift to `Redis 分布式锁续期看门狗` -> injects `mode=recall` envelope!
+        await runDetachedChatTurn(
+            { sessionId, userId, content: '帮我排查一下 Redis 分布式锁续期看门狗超时问题' },
+            { runtime: fakeRuntime },
+        );
+        assert.match(runs[4].command, /\[CloudCLI Bot Context .*mode=recall\]/);
+        assert.match(runs[4].command, /REDIS_LOCK_LESSON/);
+        assert.doesNotMatch(runs[4].command, /CORE_TS_RULE/, 'already-injected core memory must stay deduplicated');
+
+        // Transcript unification strips `mode=recall` envelope into `botContextBadge.mode === 'recall'`!
+        const unified = prepareTranscriptMessages([
+            {
+                id: 'm-recall-1',
+                provider: 'claude',
+                sessionId,
+                kind: 'text',
+                role: 'user',
+                content: runs[4].command,
+                timestamp: new Date().toISOString(),
+            },
+        ]);
+        assert.equal(unified[0]?.content, '帮我排查一下 Redis 分布式锁续期看门狗超时问题');
+        assert.deepEqual(unified[0]?.botContextBadge, {
+            botId: bot.botId,
+            botName: '静默联想 Bot',
+            mode: 'recall',
+        });
+
+        // Turn 5: Follow-up on the exact same Redis topic -> `REDIS_LOCK_LESSON` is now deduplicated in this session!
+        await runDetachedChatTurn(
+            { sessionId, userId, content: '那 Redis 分布式锁续期看门狗失败时怎么降级？' },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(runs[5].command, '那 Redis 分布式锁续期看门狗失败时怎么降级？');
+
+        // Turn 6: Hang external memory provider >1200ms -> pre-turn auto-recall fails open cleanly without blocking!
+        memoryManager.registerExternalProvider({
+            id: 'hung-external',
+            recall: (_input, signal) => new Promise((_resolve, reject) => {
+                signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+            }),
+        });
+        await memoryManager.retain({
+            botId: bot.botId,
+            tier: 'episodic',
+            category: 'experience',
+            content: 'KAFKA_REBALANCE_NOTE: Kafka 消费者组会话超时需与心跳匹配',
+            importance: 5,
+        });
+        const startedAt = Date.now();
+        await runDetachedChatTurn(
+            { sessionId, userId, content: '排查 Kafka 消费者组会话超时重平衡' },
+            { runtime: fakeRuntime },
+        );
+        const elapsedMs = Date.now() - startedAt;
+        assert.ok(elapsedMs < 2_500, `expected pre-turn recall hard timeout <2.5s, took ${elapsedMs}ms`);
+        assert.equal(runs[6].command, '排查 Kafka 消费者组会话超时重平衡');
+        memoryManager.unregisterExternalProvider('hung-external');
+
+        // Turn 7: After `/clear` + Turn 1 on fresh topic, session deduplication resets so `REDIS_LOCK_LESSON` can recall again!
+        sessionsDb.clearProviderSessionContext(sessionId);
+        botsRuntime.onSessionInvalidated(sessionId, 'cleared');
+        await runDetachedChatTurn(
+            { sessionId, userId, content: '清屏后先聊前端布局' },
+            { runtime: fakeRuntime },
+        );
+        sessionsDb.assignProviderSessionId(sessionId, 'native-claude-p2-2');
+        await runDetachedChatTurn(
+            { sessionId, userId, content: '重新看下 Redis 分布式锁续期看门狗' },
+            { runtime: fakeRuntime },
+        );
+        assert.match(runs[8].command, /\[CloudCLI Bot Context .*mode=recall\]/);
+        assert.match(runs[8].command, /REDIS_LOCK_LESSON/);
+
+        botsRuntime.shutdown();
+    });
+});

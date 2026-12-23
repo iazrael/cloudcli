@@ -723,7 +723,8 @@
   },
   "botContextBadge": {
     "interactive": "Bot context · {{name}}",
-    "wakeup": "Bot wakeup · {{name}}"
+    "wakeup": "Bot wakeup · {{name}}",
+    "recall": "Bot memory recall · {{name}}"
   },
   "permissionCard": {
     "title": "Permission required",

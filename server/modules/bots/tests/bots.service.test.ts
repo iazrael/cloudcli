@@ -472,6 +472,24 @@ test('bot context envelope stripping requires botId/botName/mode attributes and 
   });
   assert.equal(stripBotContextEnvelopeText(wrapped), '请核对迁移脚本');
 
+  // P2 `mode=recall` envelope round-trips cleanly into `badge.mode === 'recall'`.
+  const wrappedRecall = wrapWithBotContextEnvelope({
+    botId: 'bot-release',
+    botName: '发布检查',
+    mode: 'recall',
+    contextBody: 'Recalled Workspace Memories for this turn:\n- 网关限流突发桶容量设为 200',
+    userPrompt: '那网关限流突发桶应该设多少？',
+  });
+  const parsedRecall = stripBotContextEnvelope(wrappedRecall);
+  assert.ok(parsedRecall, 'expected stripBotContextEnvelope to parse mode=recall');
+  assert.equal(parsedRecall.strippedText, '那网关限流突发桶应该设多少？');
+  assert.deepEqual(parsedRecall.badge, {
+    botId: 'bot-release',
+    botName: '发布检查',
+    mode: 'recall',
+  });
+  assert.equal(stripBotContextEnvelopeText(wrappedRecall), '那网关限流突发桶应该设多少？');
+
   // Plain user message starting with `[CloudCLI Bot Context]` without structured attributes must stay untouched.
   const userTypedBlock = '[CloudCLI Bot Context]\n这是用户手打的笔记\n[/CloudCLI Bot Context]\n\n请帮我总结';
   assert.equal(stripBotContextEnvelope(userTypedBlock), null);

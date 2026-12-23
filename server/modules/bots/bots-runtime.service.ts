@@ -52,6 +52,7 @@ import type {
 import { createBotAutoConsolidator } from './bot-auto-consolidator.service.js';
 import {
     buildDetachedWakeupPrompt,
+    buildInteractiveAutoRecallCommand,
     buildInteractiveBotContextBody,
     buildInteractiveFirstTurnCommand,
     isLeadingCliSlashCommand,
@@ -251,6 +252,21 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         isSessionBusy: dependencies.isSessionBusy,
     });
     const deferredWarmSnapshotSessions = new Set<string>();
+    const sessionInjectedMemoryKeys = new Map<string, Set<string>>();
+    const getOrCreateSessionInjectedKeys = (sessionId: string): Set<string> => {
+        let existing = sessionInjectedMemoryKeys.get(sessionId);
+        if (!existing) {
+            if (sessionInjectedMemoryKeys.size >= 512) {
+                const oldestSession = sessionInjectedMemoryKeys.keys().next().value;
+                if (oldestSession !== undefined) {
+                    sessionInjectedMemoryKeys.delete(oldestSession);
+                }
+            }
+            existing = new Set<string>();
+            sessionInjectedMemoryKeys.set(sessionId, existing);
+        }
+        return existing;
+    };
     let disposed = false;
     const emitBotsChanged = dependencies.watcherOptions?.onBroadcast
         ?? ((botId: string, reason: string) => {
@@ -399,6 +415,9 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
 
             const wasDeferredWarmTurn = deferredWarmSnapshotSessions.has(input.sessionId);
             const isLeadingSlash = input.source === 'interactive' && isLeadingCliSlashCommand(input.command);
+            const injectedMemoryKeys = input.source === 'interactive'
+                ? getOrCreateSessionInjectedKeys(input.sessionId)
+                : undefined;
             let performedAsyncContextAssembly = false;
             if (input.source === 'scheduled' || input.source === 'callback') {
                 command = await buildDetachedWakeupPrompt(bot, input.command, memoryManager);
@@ -410,6 +429,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 command = await buildInteractiveFirstTurnCommand(bot, input.command, {
                     includeL0Guidance: true,
                     memoryManager,
+                    injectedMemoryKeys,
                 });
                 performedAsyncContextAssembly = true;
                 if (isLeadingSlash) {
@@ -424,6 +444,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 command = await buildInteractiveFirstTurnCommand(bot, input.command, {
                     includeL0Guidance: false,
                     memoryManager,
+                    injectedMemoryKeys,
                 });
                 performedAsyncContextAssembly = true;
                 if (isLeadingSlash) {
@@ -431,6 +452,12 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 } else {
                     deferredWarmSnapshotSessions.delete(input.sessionId);
                 }
+            } else if (input.source === 'interactive') {
+                command = await buildInteractiveAutoRecallCommand(bot, input.command, {
+                    memoryManager,
+                    injectedMemoryKeys,
+                });
+                performedAsyncContextAssembly = true;
             }
 
             if (performedAsyncContextAssembly) {
@@ -648,6 +675,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         reason: 'cleared' | 'archived' | 'deleted',
     ): void => {
         deferredWarmSnapshotSessions.delete(sessionId);
+        sessionInjectedMemoryKeys.delete(sessionId);
         authService.revokeSessionToken(sessionId);
         const sessionRow = sessionsDb.getSessionById(sessionId);
         if (reason === 'cleared') {
@@ -685,6 +713,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
     const shutdown = (): void => {
         disposed = true;
         deferredWarmSnapshotSessions.clear();
+        sessionInjectedMemoryKeys.clear();
         setBotActivationHook(null);
         workspaceWatcher.close();
         autoConsolidator.shutdown();

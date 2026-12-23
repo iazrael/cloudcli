@@ -1154,3 +1154,169 @@ test('Review hardening (P1-1, P1-2, P2-3): unmirrored ledger commits survive sub
     }
   });
 });
+
+test('P2 MEMORY.md auto-compaction: archives overflow >28 bullets to .bot/knowledge/memory-archive.md down to <=20, protects importance=5 & formatting, coordinates with P1 reconciliation/invalidate/supersede/rebuild, and avoids zombie re-imports', async () => {
+  await withTempWorkspaceDir(async (workspaceDir) => {
+    const botId = 'bot-p2-compaction';
+    const memoryFile = getBotMemoryFilePath(workspaceDir);
+    const archiveFile = path.join(getBotKnowledgeDirPath(workspaceDir), 'memory-archive.md');
+    const baseNowMs = Date.UTC(2026, 11, 23, 12, 0, 0);
+    const threeDaysAgoMs = baseNowMs - 3 * 24 * 60 * 60 * 1000;
+
+    const manager = createBotMemoryManager({
+      resolveBotMeta: (id) => (id === botId ? { projectPath: workspaceDir, name: '自动瘦身 Bot', status: 'active' } : null),
+    });
+
+    try {
+      // Seed custom user quote and code block in MEMORY.md before retaining 29 entries.
+      await writeFile(
+        memoryFile,
+        [
+          '# Memory — 自动瘦身 Bot',
+          '',
+          '> 用户手写的架构前言，自动归档瘦身时必须原样保留。',
+          '',
+          '```markdown',
+          '- 代码块中的演示项绝不能被归档搬走',
+          '```',
+          '',
+          '## 用户偏好与习惯',
+          '',
+          '## 关键决策与原则',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+
+      // Retain 5 critical importance=5 rules (4 days old, must stay protected in MEMORY.md).
+      const criticalRecords = [];
+      for (let i = 1; i <= 5; i += 1) {
+        const res = await manager.retain({
+          botId,
+          tier: 'semantic',
+          category: 'decision',
+          content: `CRITICAL_IMP5_RULE_${i}: 生产数据库变更必须带回滚脚本 #${i}`,
+          importance: 5,
+          nowMs: threeDaysAgoMs - i * 60_000,
+        });
+        criticalRecords.push(res.record);
+      }
+
+      // Retain 20 older importance=3 decisions (3 days old, prime candidates for cold archiving).
+      const coldRecords = [];
+      for (let i = 1; i <= 20; i += 1) {
+        const res = await manager.retain({
+          botId,
+          tier: 'semantic',
+          category: 'decision',
+          content: `COLD_OLD_DECISION_${String(i).padStart(2, '0')}: 历史模块迁移归档记录条目 ${i}`,
+          importance: 3,
+          nowMs: threeDaysAgoMs + i * 1_000,
+        });
+        coldRecords.push(res.record);
+      }
+
+      // Up to 25 items (<= 28 high watermark): archive file must NOT exist yet.
+      assert.equal(existsSync(archiveFile), false, 'hysteresis must not archive while <= 28 items');
+
+      // Retain 4 fresh preferences (total = 29 > 28 high watermark) -> triggers hysteresis compaction down to <= 20!
+      for (let i = 1; i <= 4; i += 1) {
+        await manager.retain({
+          botId,
+          tier: 'semantic',
+          category: 'preference',
+          content: `FRESH_PREF_${i}: 最新交互与代码风格偏好 #${i}`,
+          importance: 4,
+          nowMs: baseNowMs + i * 1_000,
+        });
+      }
+
+      assert.equal(existsSync(archiveFile), true, 'crossing >28 items must create .bot/knowledge/memory-archive.md');
+      const compactedMd = await readFile(memoryFile, 'utf8');
+      const archivedMd = await readFile(archiveFile, 'utf8');
+
+      const hotAnchoredBullets = compactedMd
+        .split('\n')
+        .filter((line) => /^[-*]\s+.*<!--\s*mem:/.test(line.trim()));
+      assert.ok(
+        hotAnchoredBullets.length <= 20,
+        `expected MEMORY.md compacted to <= 20 bullets, got ${hotAnchoredBullets.length}`,
+      );
+
+      // Custom formatting, importance=5 rules, and fresh preferences survived in hot MEMORY.md.
+      assert.match(compactedMd, /> 用户手写的架构前言，自动归档瘦身时必须原样保留。/);
+      assert.match(compactedMd, /- 代码块中的演示项绝不能被归档搬走/);
+      assert.match(compactedMd, /memory-archive\.md/);
+      for (let i = 1; i <= 5; i += 1) {
+        assert.match(compactedMd, new RegExp(`CRITICAL_IMP5_RULE_${i}`));
+      }
+      for (let i = 1; i <= 4; i += 1) {
+        assert.match(compactedMd, new RegExp(`FRESH_PREF_${i}`));
+      }
+
+      // Oldest low-importance decisions moved to memory-archive.md WITH their `<!-- mem:<id> -->` anchors,
+      // and all 29 records remain ACTIVE in the ledger!
+      const oldestCold = coldRecords[0]!;
+      const secondCold = coldRecords[1]!;
+      assert.doesNotMatch(compactedMd, new RegExp(`COLD_OLD_DECISION_01`));
+      assert.match(archivedMd, new RegExp(`COLD_OLD_DECISION_01.*<!-- mem:${oldestCold.recordId} -->`));
+      const listAfterCompact = await manager.listRecords(botId);
+      assert.equal(listAfterCompact.total, 29, 'archived records must remain active in the ledger');
+
+      // P1 reconciliation coordination: hand-editing MEMORY.md after compaction must NEITHER
+      // invalidate archived records NOR re-append archived records back into MEMORY.md!
+      await writeFile(
+        memoryFile,
+        `${compactedMd.trimEnd()}\n- HAND_ADDED_AFTER_COMPACT: 归档后手写的新规则\n`,
+        'utf8',
+      );
+      const listAfterHandEdit = await manager.listRecords(botId);
+      assert.equal(listAfterHandEdit.total, 30, 'hand-edit reconciliation must keep all 29 prior + 1 new active');
+      assert.doesNotMatch(await readFile(memoryFile, 'utf8'), /COLD_OLD_DECISION_01/);
+
+      // Recall finds the cold archived record cleanly as a structured single-fact hit (deduping archive chunk).
+      const coldHits = await manager.recall({
+        botId,
+        query: 'COLD_OLD_DECISION_01 历史模块迁移',
+        limit: 5,
+      });
+      assert.ok(coldHits.some((h) => h.recordId === oldestCold.recordId));
+      assert.equal(
+        coldHits.some((h) => h.recordId.startsWith('md:.bot/knowledge/memory-archive.md#')),
+        false,
+        'structured ledger hit must suppress duplicate concatenated memory-archive.md chunk',
+      );
+
+      // Invalidating or superseding an archived record prunes it from `.bot/knowledge/memory-archive.md` too!
+      await manager.invalidate({
+        botId,
+        targetRecordId: oldestCold.recordId,
+      });
+      await manager.retain({
+        botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: 'REPLACED_COLD_02: 替换已归档旧决策的新规范',
+        importance: 4,
+        supersedesRecordId: secondCold.recordId,
+        nowMs: baseNowMs + 10_000,
+      });
+      const archiveAfterPrune = await readFile(archiveFile, 'utf8');
+      assert.doesNotMatch(archiveAfterPrune, new RegExp(oldestCold.recordId));
+      assert.doesNotMatch(archiveAfterPrune, new RegExp(secondCold.recordId));
+
+      // Wiping MEMORY.md and calling `rebuildFromLedger` restores only non-archived active items into MEMORY.md
+      // without dumping archived cold items back into MEMORY.md!
+      const thirdCold = coldRecords[2]!;
+      assert.match(archiveAfterPrune, new RegExp(thirdCold.recordId));
+      await writeFile(memoryFile, '# Memory — 自动瘦身 Bot\n', 'utf8');
+      const rebuilt = await manager.rebuildFromLedger(botId);
+      assert.equal(rebuilt.indexedCount, 29);
+      const restoredHotMd = await readFile(memoryFile, 'utf8');
+      assert.match(restoredHotMd, /CRITICAL_IMP5_RULE_1/);
+      assert.doesNotMatch(restoredHotMd, new RegExp(`COLD_OLD_DECISION_03`));
+    } finally {
+      manager.close();
+    }
+  });
+});

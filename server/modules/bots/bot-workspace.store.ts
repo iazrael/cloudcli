@@ -25,6 +25,8 @@ const LEDGER_FILENAME = 'ledger.jsonl';
 const CONSOLIDATION_CURSORS_FILENAME = 'consolidation-cursors.json';
 const EPISODES_DIR_NAME = 'episodes';
 const KNOWLEDGE_DIR_NAME = 'knowledge';
+const MEMORY_ARCHIVE_FILENAME = 'memory-archive.md';
+const MEMORY_ARCHIVE_HINT_LINE = '> 更早的长期记忆已自动归档至 .bot/knowledge/memory-archive.md，对话时按语义自动召回。';
 const MEMORY_RECORD_TAG_REGEX = /\s*<!--\s*mem:([^\s>]+)\s*-->\s*$/;
 
 const VALID_PENDING_FACT_CATEGORIES: readonly string[] = ['observation', 'experience', 'decision', 'preference'];
@@ -110,6 +112,24 @@ export function getBotEpisodeFilePath(projectPath: string, dateKey: string): str
 
 function getBotConsolidationCursorsPath(projectPath: string): string {
   return path.join(projectPath, BOT_DIR_NAME, CONSOLIDATION_CURSORS_FILENAME);
+}
+
+function getBotMemoryArchiveFilePath(projectPath: string): string {
+  return path.join(projectPath, BOT_DIR_NAME, KNOWLEDGE_DIR_NAME, MEMORY_ARCHIVE_FILENAME);
+}
+
+function buildInitialMemoryArchiveContent(botName: string): string {
+  const safeName = botName.trim() || 'Bot';
+  return [
+    `# Archived Core Memory — ${safeName}`,
+    '',
+    '> Automatically archived from `MEMORY.md` when core memory exceeds its active budget. Entries remain active in recall.',
+    '',
+    '## 用户偏好与习惯',
+    '',
+    '## 关键决策与原则',
+    '',
+  ].join('\n');
 }
 
 function atomicWriteUtf8(filePath: string, content: string): void {
@@ -1193,10 +1213,11 @@ export const botWorkspaceStore = {
 
   /**
    * Removes an invalidated or superseded semantic memory entry from `<projectPath>/MEMORY.md`
+   * (and from `<projectPath>/.bot/knowledge/memory-archive.md` when present)
    * by matching `<!-- mem:<recordId> -->` (or falling back to exact normalized `fallbackContent`
    * for legacy untagged lines). When `target.replacement` is supplied (another active record
    * shares the exact same fact text), rebinds the line in-place to the surviving `recordId`
-   * instead of deleting it. Returns `true` when `MEMORY.md` was modified.
+   * instead of deleting it. Returns `true` when either file was modified.
    */
   removeMemoryFact(
     projectPath: string,
@@ -1209,11 +1230,6 @@ export const botWorkspaceStore = {
     if (!isExistingDirectory(projectPath)) {
       return false;
     }
-    const memoryPath = getBotMemoryFilePath(projectPath);
-    if (!fs.existsSync(memoryPath)) {
-      return false;
-    }
-    const raw = fs.readFileSync(memoryPath, 'utf8');
 
     const targetId = target.recordId.trim();
     const fallbackNormalized = target.fallbackContent
@@ -1224,24 +1240,123 @@ export const botWorkspaceStore = {
       : '';
     const replacementId = target.replacement?.recordId.trim() || '';
 
-    let mutated = false;
-    let rebound = false;
-    const nextLines: string[] = [];
-    for (const line of raw.split(/\r?\n/)) {
-      const parsed = parseMemoryBulletLine(line);
-      if (parsed.isBullet) {
-        const matchesId = Boolean(targetId && parsed.recordId === targetId);
-        const matchesLegacyBody = Boolean(
-          !parsed.recordId
-          && fallbackNormalized
-          && parsed.body.toLowerCase() === fallbackNormalized,
-        );
-        if (matchesId || matchesLegacyBody) {
-          mutated = true;
-          if (!rebound && replacementCleaned && replacementId) {
-            nextLines.push(formatMemoryBullet(replacementCleaned, replacementId));
-            rebound = true;
+    const pruneSingleMarkdownFile = (filePath: string): boolean => {
+      if (!fs.existsSync(filePath)) {
+        return false;
+      }
+      const raw = fs.readFileSync(filePath, 'utf8');
+      const lines = raw.split(/\r?\n/);
+      let mutated = false;
+      let rebound = false;
+      let skipIndentedSubBullets = false;
+      const nextLines: string[] = [];
+
+      for (const line of lines) {
+        if (skipIndentedSubBullets) {
+          if (/^(?:[ ]{2,}|\t+)[-*]\s+/.test(line)) {
+            mutated = true;
+            continue;
           }
+          skipIndentedSubBullets = false;
+        }
+        const isTopLevelBullet = /^([ ]{0,1})([-*])\s+/.test(line);
+        const parsed = isTopLevelBullet
+          ? parseMemoryBulletLine(line)
+          : { isBullet: false, body: '', recordId: null };
+        if (parsed.isBullet) {
+          const matchesId = Boolean(targetId && parsed.recordId === targetId);
+          const matchesLegacyBody = Boolean(
+            !parsed.recordId
+            && fallbackNormalized
+            && parsed.body.toLowerCase() === fallbackNormalized,
+          );
+          if (matchesId || matchesLegacyBody) {
+            mutated = true;
+            if (!rebound && replacementCleaned && replacementId) {
+              nextLines.push(formatMemoryBullet(replacementCleaned, replacementId));
+              rebound = true;
+            } else {
+              skipIndentedSubBullets = true;
+            }
+            continue;
+          }
+        }
+        nextLines.push(line);
+      }
+
+      if (!mutated) {
+        return false;
+      }
+      const updated = nextLines.join('\n').replace(/\n{3,}/g, '\n\n');
+      atomicWriteUtf8(filePath, updated.endsWith('\n') ? updated : `${updated}\n`);
+      return true;
+    };
+
+    const hotMutated = pruneSingleMarkdownFile(getBotMemoryFilePath(projectPath));
+    const archiveMutated = pruneSingleMarkdownFile(getBotMemoryArchiveFilePath(projectPath));
+    return hotMutated || archiveMutated;
+  },
+
+  /**
+   * Returns all `<!-- mem:<recordId> -->` anchors currently stored in
+   * `<projectPath>/.bot/knowledge/memory-archive.md`.
+   */
+  readArchivedMemoryRecordIds(projectPath: string): Set<string> {
+    const ids = new Set<string>();
+    if (!isExistingDirectory(projectPath)) {
+      return ids;
+    }
+    const archivePath = getBotMemoryArchiveFilePath(projectPath);
+    if (!fs.existsSync(archivePath)) {
+      return ids;
+    }
+    try {
+      const parsed = parseMemoryDocumentContent(fs.readFileSync(archivePath, 'utf8'));
+      for (const bullet of parsed.bullets) {
+        if (bullet.recordId) {
+          ids.add(bullet.recordId);
+        }
+      }
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Failed to read archived memory record IDs:', {
+        archivePath,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return ids;
+  },
+
+  /**
+   * Removes specific anchored `recordId` bullets from `.bot/knowledge/memory-archive.md`
+   * (used when a user manually moves an archived bullet back into `MEMORY.md`).
+   */
+  removeArchivedMemoryFacts(projectPath: string, recordIds: ReadonlySet<string>): boolean {
+    if (!isExistingDirectory(projectPath) || recordIds.size === 0) {
+      return false;
+    }
+    const archivePath = getBotMemoryArchiveFilePath(projectPath);
+    if (!fs.existsSync(archivePath)) {
+      return false;
+    }
+    const raw = fs.readFileSync(archivePath, 'utf8');
+    const lines = raw.split(/\r?\n/);
+    let mutated = false;
+    let skipSubBullets = false;
+    const nextLines: string[] = [];
+
+    for (const line of lines) {
+      if (skipSubBullets) {
+        if (/^(?:[ ]{2,}|\t+)[-*]\s+/.test(line)) {
+          mutated = true;
+          continue;
+        }
+        skipSubBullets = false;
+      }
+      if (/^([ ]{0,1})([-*])\s+/.test(line)) {
+        const parsed = parseMemoryBulletLine(line);
+        if (parsed.isBullet && parsed.recordId && recordIds.has(parsed.recordId)) {
+          mutated = true;
+          skipSubBullets = true;
           continue;
         }
       }
@@ -1252,8 +1367,121 @@ export const botWorkspaceStore = {
       return false;
     }
     const updated = nextLines.join('\n').replace(/\n{3,}/g, '\n\n');
-    atomicWriteUtf8(memoryPath, updated.endsWith('\n') ? updated : `${updated}\n`);
+    atomicWriteUtf8(archivePath, updated.endsWith('\n') ? updated : `${updated}\n`);
     return true;
+  },
+
+  /**
+   * Moves `targetRecordIds` bullets (along with any attached indented sub-bullets) out of
+   * `<projectPath>/MEMORY.md` into `<projectPath>/.bot/knowledge/memory-archive.md`,
+   * preserving `<!-- mem:<recordId> -->` anchors, user blockquotes, headings, and code blocks.
+   */
+  archiveMemoryBulletsToKnowledge(
+    projectPath: string,
+    botName: string,
+    targetRecordIds: ReadonlySet<string>,
+  ): { archivedCount: number; sha256: string | null } {
+    if (!isExistingDirectory(projectPath) || targetRecordIds.size === 0) {
+      return { archivedCount: 0, sha256: this.readMemoryFileSha256(projectPath) };
+    }
+    const memoryPath = getBotMemoryFilePath(projectPath);
+    if (!fs.existsSync(memoryPath)) {
+      return { archivedCount: 0, sha256: null };
+    }
+    const rawMemory = fs.readFileSync(memoryPath, 'utf8');
+    const doc = parseMemoryDocumentContent(rawMemory);
+    const targetBullets = doc.bullets.filter(
+      (bullet): bullet is ParsedMemoryBullet & { recordId: string } => (
+        Boolean(bullet.recordId && targetRecordIds.has(bullet.recordId))
+      ),
+    );
+    if (targetBullets.length === 0) {
+      return { archivedCount: 0, sha256: doc.sha256 };
+    }
+
+    const removedLineIndices = new Set<number>();
+    const archivedPrefBlocks: string[] = [];
+    const archivedDecisionBlocks: string[] = [];
+    const existingArchiveIds = this.readArchivedMemoryRecordIds(projectPath);
+
+    for (const bullet of targetBullets) {
+      removedLineIndices.add(bullet.lineIndex);
+      const blockLines: string[] = [doc.lines[bullet.lineIndex] ?? formatMemoryBullet(bullet.body, bullet.recordId)];
+      for (let subIdx = bullet.lineIndex + 1; subIdx < doc.lines.length; subIdx += 1) {
+        const subLine = doc.lines[subIdx] ?? '';
+        if (/^(?:[ ]{2,}|\t+)[-*]\s+/.test(subLine)) {
+          removedLineIndices.add(subIdx);
+          blockLines.push(subLine);
+        } else {
+          break;
+        }
+      }
+      if (!existingArchiveIds.has(bullet.recordId)) {
+        existingArchiveIds.add(bullet.recordId);
+        const block = blockLines.join('\n');
+        if (bullet.category === 'preference') {
+          archivedPrefBlocks.push(block);
+        } else {
+          archivedDecisionBlocks.push(block);
+        }
+      }
+    }
+
+    // 1. Append newly archived blocks to `.bot/knowledge/memory-archive.md` FIRST so a crash never loses lines.
+    const archivePath = getBotMemoryArchiveFilePath(projectPath);
+    let archiveContent = fs.existsSync(archivePath)
+      ? fs.readFileSync(archivePath, 'utf8')
+      : buildInitialMemoryArchiveContent(botName);
+
+    const insertBlocksUnderHeading = (markdown: string, headingRegex: RegExp, blocks: string[]): string => {
+      if (blocks.length === 0) {
+        return markdown;
+      }
+      const match = headingRegex.exec(markdown);
+      if (!match) {
+        const suffix = markdown.endsWith('\n') ? '' : '\n';
+        return `${markdown}${suffix}\n${blocks.join('\n')}\n`;
+      }
+      const afterHeadingIdx = match.index + match[0].length;
+      const nextHeadingRel = markdown.slice(afterHeadingIdx).search(/\n##\s+/);
+      const insertAt = nextHeadingRel === -1 ? markdown.length : afterHeadingIdx + nextHeadingRel;
+      const before = markdown.slice(0, insertAt).trimEnd();
+      const after = markdown.slice(insertAt);
+      return `${before}\n${blocks.join('\n')}${after.startsWith('\n') ? after : `\n${after}`}`;
+    };
+
+    archiveContent = insertBlocksUnderHeading(
+      archiveContent,
+      /^##\s+(?:Preferences & Principles|用户偏好与习惯).*$/m,
+      archivedPrefBlocks,
+    );
+    archiveContent = insertBlocksUnderHeading(
+      archiveContent,
+      /^##\s+(?:Decisions & Knowledge|关键决策与原则).*$/m,
+      archivedDecisionBlocks,
+    );
+    atomicWriteUtf8(archivePath, archiveContent.endsWith('\n') ? archiveContent : `${archiveContent}\n`);
+
+    // 2. Remove archived lines from `MEMORY.md` and idempotently ensure the archive reference hint exists.
+    const lineBreak = rawMemory.includes('\r\n') ? '\r\n' : '\n';
+    const remainingLines = doc.lines.filter((_line, idx) => !removedLineIndices.has(idx));
+    const alreadyHasArchiveHint = remainingLines.some((line) => line.includes('memory-archive.md'));
+    if (!alreadyHasArchiveHint) {
+      const firstH2Idx = remainingLines.findIndex((line) => /^##\s+/.test(line.trim()));
+      if (firstH2Idx >= 0) {
+        remainingLines.splice(firstH2Idx, 0, MEMORY_ARCHIVE_HINT_LINE, '');
+      } else {
+        remainingLines.push('', MEMORY_ARCHIVE_HINT_LINE);
+      }
+    }
+    const nextMemory = remainingLines.join(lineBreak).replace(/(?:\r?\n){3,}/g, `${lineBreak}${lineBreak}`);
+    const normalizedMemory = nextMemory.endsWith('\n') ? nextMemory : `${nextMemory}${lineBreak}`;
+    atomicWriteUtf8(memoryPath, normalizedMemory);
+
+    return {
+      archivedCount: targetBullets.length,
+      sha256: computeUtf8Sha256(normalizedMemory),
+    };
   },
 
   /**

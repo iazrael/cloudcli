@@ -176,6 +176,15 @@ export type BotExternalMemoryProvider = {
     },
     signal?: AbortSignal,
   ): Promise<void>;
+  invalidate?(
+    input: {
+      botId: string;
+      projectPath: string | null;
+      targetRecordId: string;
+      opId: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<void>;
   close?(botId?: string): void;
 };
 
@@ -233,6 +242,10 @@ export type BotWorkspaceMarkdownIndex = {
   setReconciledMemorySha256(projectPath: string, sha256: string): Promise<void>;
   getReconciledMemoryIds(projectPath: string): Promise<string[] | null>;
   setReconciledMemoryIds(projectPath: string, recordIds: readonly string[]): Promise<void>;
+  getInvalidatedRecordIds?(
+    projectPath: string,
+    candidateIds: readonly string[],
+  ): Promise<Set<string>>;
   applyCommittedBatch(
     projectPath: string,
     records: BotMemoryLedgerRecord[],
@@ -2176,6 +2189,41 @@ export function createWorkspaceMarkdownIndex(options: {
     };
   };
 
+  const getInvalidatedRecordIds = async (
+    projectPath: string,
+    candidateIds: readonly string[],
+  ): Promise<Set<string>> => {
+    const out = new Set<string>();
+    if (!isExistingDirectory(projectPath) || candidateIds.length === 0) {
+      return out;
+    }
+    const cleaned = Array.from(
+      new Set(candidateIds.map((id) => id.trim()).filter(Boolean)),
+    );
+    if (cleaned.length === 0) {
+      return out;
+    }
+    const { db } = getDb(projectPath);
+    const chunkSize = 200;
+    for (let start = 0; start < cleaned.length; start += chunkSize) {
+      const slice = cleaned.slice(start, start + chunkSize);
+      const placeholders = slice.map(() => '?').join(', ');
+      const tombstoneRows = db
+        .prepare(`SELECT record_id FROM invalidated_tombstones WHERE record_id IN (${placeholders})`)
+        .all(...slice) as Array<{ record_id: string }>;
+      for (const row of tombstoneRows) {
+        out.add(row.record_id);
+      }
+      const recordRows = db
+        .prepare(`SELECT record_id FROM memory_records WHERE invalidated = 1 AND record_id IN (${placeholders})`)
+        .all(...slice) as Array<{ record_id: string }>;
+      for (const row of recordRows) {
+        out.add(row.record_id);
+      }
+    }
+    return out;
+  };
+
   return {
     needsRebuild,
     getAppliedOffset,
@@ -2184,6 +2232,7 @@ export function createWorkspaceMarkdownIndex(options: {
     setReconciledMemorySha256,
     getReconciledMemoryIds,
     setReconciledMemoryIds,
+    getInvalidatedRecordIds,
     applyCommittedBatch,
     embedQuery,
     recallLedger,
@@ -2399,6 +2448,17 @@ export function createExternalHttpMemoryProvider(config: {
       const response = await postJson('/retain', input, signal);
       if (!response.ok) {
         throw new Error(`External memory retain HTTP ${response.status}`);
+      }
+    },
+
+    async invalidate(input, signal): Promise<void> {
+      const response = await postJson('/invalidate', input, signal);
+      if (response.status === 404 || response.status === 501) {
+        // Lightweight external bridges that only expose `/recall` and `/retain` remain compatible.
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(`External memory invalidate HTTP ${response.status}`);
       }
     },
   };

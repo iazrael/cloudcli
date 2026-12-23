@@ -37,6 +37,12 @@ const MAX_MEMORY_CONTENT_CHARS = 4096;
 const MAX_MEMORY_TAGS = 16;
 const MAX_TAG_CHARS = 64;
 const MAX_META_NOTE_CHARS = 512;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MEMORY_COMPACT_HIGH_WATERMARK_ITEMS = 28;
+const MEMORY_COMPACT_HIGH_WATERMARK_CHARS = 3_200;
+const MEMORY_COMPACT_LOW_WATERMARK_ITEMS = 20;
+const MEMORY_COMPACT_LOW_WATERMARK_CHARS = 2_200;
+const MEMORY_COMPACT_MAX_PROTECTED_IMP5 = 12;
 
 const VALID_TIERS = new Set<BotMemoryTier>(['episodic', 'semantic']);
 const VALID_CATEGORIES = new Set<BotMemoryCategory>([
@@ -223,6 +229,7 @@ export type RecallBotMemoryInput = {
   categories?: BotMemoryCategory[];
   limit?: number;
   nowMs?: number;
+  signal?: AbortSignal;
 };
 
 type BotMemoryReconcileResult = {
@@ -379,6 +386,40 @@ function normalizeHitFingerprint(content: string): string {
     .toLowerCase();
 }
 
+function isDerivedMemoryMirrorChunkId(recordId: string): boolean {
+  return (
+    recordId.startsWith('md:MEMORY.md#')
+    || recordId.startsWith('md:.bot/knowledge/memory-archive.md#')
+  );
+}
+
+function withAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) {
+    return promise;
+  }
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error ? signal.reason : new Error('Memory recall aborted'),
+    );
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason instanceof Error ? signal.reason : new Error('Memory recall aborted'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 function mergeRecallHits(
   groups: BotMemoryRecallHit[][],
   limit: number,
@@ -390,6 +431,31 @@ function mergeRecallHits(
       if (!normalized) {
         continue;
       }
+      const candidateIsDerivedMirror = isDerivedMemoryMirrorChunkId(hit.recordId);
+      if (candidateIsDerivedMirror) {
+        // `MEMORY.md` and `.bot/knowledge/memory-archive.md` chunks concatenate multiple bullets
+        // under one section heading. When any structured ledger hit in `byFingerprint` already
+        // covers a bullet inside this mirror chunk, boost the clean single-fact ledger hit
+        // instead of emitting the redundant multi-bullet chunk dump.
+        const chunkLineKeys = hit.content
+          .split(/\r?\n/)
+          .map((line) => normalizeHitFingerprint(line).slice(0, 240))
+          .filter(Boolean);
+        let matchedStructured = false;
+        for (const lineKey of chunkLineKeys) {
+          const existingLineHit = byFingerprint.get(lineKey);
+          if (existingLineHit && !existingLineHit.recordId.startsWith('md:')) {
+            matchedStructured = true;
+            if (hit.score > existingLineHit.score) {
+              byFingerprint.set(lineKey, { ...existingLineHit, score: hit.score });
+            }
+          }
+        }
+        if (matchedStructured) {
+          continue;
+        }
+      }
+
       const key = normalized.slice(0, 240);
       const existing = byFingerprint.get(key);
       if (!existing) {
@@ -397,11 +463,15 @@ function mergeRecallHits(
         continue;
       }
       const existingIsStructured = !existing.recordId.startsWith('md:');
-      const candidateIsDerivedMirror = hit.recordId.startsWith('md:MEMORY.md#');
+      const existingIsDerivedMirror = isDerivedMemoryMirrorChunkId(existing.recordId);
       if (existingIsStructured && candidateIsDerivedMirror) {
         if (hit.score > existing.score) {
           byFingerprint.set(key, { ...existing, score: hit.score });
         }
+        continue;
+      }
+      if (existingIsDerivedMirror && !hit.recordId.startsWith('md:')) {
+        byFingerprint.set(key, { ...hit, score: Math.max(hit.score, existing.score) });
         continue;
       }
       if (hit.score > existing.score) {
@@ -652,6 +722,109 @@ export function createBotMemoryManager(options: {
     await workspaceIndex.setReconciledMemoryIds(projectPath, Array.from(mirroredIds));
   };
 
+  const compactWorkspaceMemoryFileUnlocked = (
+    workspaceTarget: { projectPath: string; name: string },
+    recordsMeta?: ReadonlyArray<{
+      recordId: string;
+      importance: number;
+      category: BotMemoryCategory;
+      recordedAtMs: number;
+    }>,
+    nowMs = Date.now(),
+  ): boolean => {
+    const { projectPath, name } = workspaceTarget;
+    const doc = botWorkspaceStore.parseMemoryDocument(projectPath);
+    if (!doc || doc.bullets.length === 0) {
+      return false;
+    }
+
+    const anchoredBullets = doc.bullets.filter(
+      (bullet): bullet is (typeof doc.bullets)[number] & { recordId: string } => Boolean(bullet.recordId),
+    );
+    const totalItems = anchoredBullets.length;
+    const totalChars = anchoredBullets.reduce((sum, bullet) => sum + bullet.body.length, 0);
+    if (
+      totalItems <= MEMORY_COMPACT_HIGH_WATERMARK_ITEMS
+      && totalChars <= MEMORY_COMPACT_HIGH_WATERMARK_CHARS
+    ) {
+      return false;
+    }
+
+    const metaById = new Map(
+      (recordsMeta ?? []).map((rec) => [rec.recordId, rec]),
+    );
+
+    const imp5Bullets = anchoredBullets
+      .filter((bullet) => (metaById.get(bullet.recordId)?.importance ?? 4) >= 5)
+      .sort((left, right) => {
+        const leftTs = metaById.get(left.recordId)?.recordedAtMs ?? 0;
+        const rightTs = metaById.get(right.recordId)?.recordedAtMs ?? 0;
+        return rightTs - leftTs || right.lineIndex - left.lineIndex;
+      });
+    const protectedIds = new Set(
+      imp5Bullets.slice(0, MEMORY_COMPACT_MAX_PROTECTED_IMP5).map((bullet) => bullet.recordId),
+    );
+
+    const hardOverflow = totalItems > 40;
+    const evictionCandidates = anchoredBullets
+      .filter((bullet) => !protectedIds.has(bullet.recordId))
+      .map((bullet) => {
+        const meta = metaById.get(bullet.recordId);
+        const importance = meta?.importance ?? 4;
+        const category = meta?.category ?? bullet.category;
+        const recordedAtMs = meta?.recordedAtMs ?? 0;
+        const ageMs = recordedAtMs > 0 ? Math.max(0, nowMs - recordedAtMs) : DAY_MS * 30;
+        const isRecent24h = !hardOverflow && recordedAtMs > 0 && ageMs < DAY_MS;
+        const categoryBonus = category === 'preference' ? 35 : category === 'decision' ? 15 : 0;
+        const recencyBonus = recordedAtMs > 0
+          ? Math.round(30 * Math.exp(-ageMs / (14 * DAY_MS)))
+          : 0;
+        const keepScore = importance * 100 + categoryBonus + recencyBonus;
+        return {
+          bullet,
+          recordedAtMs,
+          isRecent24h,
+          keepScore,
+        };
+      })
+      .sort((left, right) => {
+        if (left.isRecent24h !== right.isRecent24h) {
+          return left.isRecent24h ? 1 : -1;
+        }
+        return (
+          left.keepScore - right.keepScore
+          || left.recordedAtMs - right.recordedAtMs
+          || left.bullet.lineIndex - right.bullet.lineIndex
+        );
+      });
+
+    let remainingItems = totalItems;
+    let remainingChars = totalChars;
+    const toArchiveIds = new Set<string>();
+    for (const candidate of evictionCandidates) {
+      if (
+        remainingItems <= MEMORY_COMPACT_LOW_WATERMARK_ITEMS
+        && remainingChars <= MEMORY_COMPACT_LOW_WATERMARK_CHARS
+      ) {
+        break;
+      }
+      toArchiveIds.add(candidate.bullet.recordId);
+      remainingItems -= 1;
+      remainingChars -= candidate.bullet.body.length;
+    }
+
+    if (toArchiveIds.size === 0) {
+      return false;
+    }
+
+    const archived = botWorkspaceStore.archiveMemoryBulletsToKnowledge(
+      projectPath,
+      name,
+      toArchiveIds,
+    );
+    return archived.archivedCount > 0;
+  };
+
   const rebuildFromLedgerUnlocked = async (
     workspaceTarget: { projectPath: string; name: string },
     rebuildOptions: { restoreMemoryFile?: boolean; stampReconciledSha?: boolean } = {},
@@ -664,16 +837,21 @@ export function createBotMemoryManager(options: {
     try {
       const activeSemantic = foldActiveSemanticRecords(batch.records);
       if (shouldRestoreMemoryFile && activeSemantic.length > 0) {
-        botWorkspaceStore.appendMemoryFacts(
-          projectPath,
-          name,
-          activeSemantic.map((rec) => ({
-            content: rec.content,
-            category: rec.category,
-            recordId: rec.recordId,
-            supersedesRecordId: rec.supersedesRecordId,
-          })),
-        );
+        const archivedIds = botWorkspaceStore.readArchivedMemoryRecordIds(projectPath);
+        const hotToRestore = activeSemantic.filter((rec) => !archivedIds.has(rec.recordId));
+        if (hotToRestore.length > 0) {
+          botWorkspaceStore.appendMemoryFacts(
+            projectPath,
+            name,
+            hotToRestore.map((rec) => ({
+              content: rec.content,
+              category: rec.category,
+              recordId: rec.recordId,
+              supersedesRecordId: rec.supersedesRecordId,
+            })),
+          );
+          compactWorkspaceMemoryFileUnlocked(workspaceTarget, activeSemantic);
+        }
       }
       const rebuilt = await workspaceIndex.rebuildWorkspace(projectPath, {
         records: batch.records,
@@ -840,6 +1018,8 @@ export function createBotMemoryManager(options: {
         recordId: committed.recordId,
         supersedesRecordId: committed.supersedesRecordId,
       }]);
+      const activeSemantic = allRecords.filter((rec) => !rec.invalidated && rec.tier === 'semantic');
+      compactWorkspaceMemoryFileUnlocked(workspaceTarget, activeSemantic, committed.recordedAtMs);
       await workspaceIndex.syncWorkspace(workspaceTarget.projectPath);
       await stampMemoryFileBaselineUnlocked(workspaceTarget.projectPath);
     } catch (error) {
@@ -919,6 +1099,48 @@ export function createBotMemoryManager(options: {
         console.warn('[BotMemoryManager] External memory retain mirror failed (local commit preserved):', {
           providerId: provider.id,
           botId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  };
+
+  const mirrorInvalidatedToExternalProvidersUnlocked = async (
+    botId: string,
+    projectPath: string,
+    targetRecordId: string,
+    opId: string,
+  ): Promise<void> => {
+    if (externalProviders.size === 0 || !targetRecordId.trim()) {
+      return;
+    }
+    let mirroredSet = mirroredExternalOpsByBot.get(botId);
+    if (!mirroredSet) {
+      mirroredSet = new Set<string>();
+      mirroredExternalOpsByBot.set(botId, mirroredSet);
+    }
+    for (const provider of externalProviders.values()) {
+      if (!provider.invalidate) {
+        continue;
+      }
+      const mirrorKey = `${provider.id}:inv:${opId}:${targetRecordId}`;
+      if (mirroredSet.has(mirrorKey)) {
+        continue;
+      }
+      try {
+        await provider.invalidate({ botId, projectPath, targetRecordId, opId });
+        mirroredSet.add(mirrorKey);
+        if (mirroredSet.size > 2000) {
+          const oldest = mirroredSet.values().next().value;
+          if (oldest !== undefined) {
+            mirroredSet.delete(oldest);
+          }
+        }
+      } catch (error) {
+        console.warn('[BotMemoryManager] External memory invalidate mirror failed (local tombstone preserved):', {
+          providerId: provider.id,
+          botId,
+          targetRecordId,
           error: error instanceof Error ? error.message : String(error),
         });
       }
@@ -1177,8 +1399,15 @@ export function createBotMemoryManager(options: {
       retainedCount += 1;
     }
 
-    // Distinguish user-deleted lines (was in `previouslyMirroredIds`) from unmirrored ledger
-    // commits (committed to ledger before a crash/error prevented mirroring to MEMORY.md).
+    // Distinguish user-deleted lines (was in `previouslyMirroredIds`), cold-archived entries
+    // (living in `.bot/knowledge/memory-archive.md`), and unmirrored ledger commits.
+    const archivedRecordIds = botWorkspaceStore.readArchivedMemoryRecordIds(projectPath);
+    const restoredFromArchiveIds = new Set<string>();
+    for (const claimedId of claimedActiveIds) {
+      if (archivedRecordIds.has(claimedId)) {
+        restoredFromArchiveIds.add(claimedId);
+      }
+    }
     const unmirroredActiveRecords: BotMemoryInspectRecord[] = [];
     for (const activeRec of activeSemantic) {
       if (claimedActiveIds.has(activeRec.recordId)) {
@@ -1203,7 +1432,7 @@ export function createBotMemoryManager(options: {
           recordedAtMs: nowBaseMs + opSeq,
         });
         invalidatedCount += 1;
-      } else {
+      } else if (!archivedRecordIds.has(activeRec.recordId)) {
         unmirroredActiveRecords.push(activeRec);
       }
     }
@@ -1212,6 +1441,10 @@ export function createBotMemoryManager(options: {
     // so slow embedding/external providers never widen the concurrent-edit window or double-embed MEMORY.md.
     if (botWorkspaceStore.readMemoryFileSha256(projectPath) !== doc.sha256) {
       return { ...noChange, changed: true };
+    }
+
+    if (restoredFromArchiveIds.size > 0) {
+      botWorkspaceStore.removeArchivedMemoryFacts(projectPath, restoredFromArchiveIds);
     }
 
     let anchorsRewritten = false;
@@ -1248,6 +1481,19 @@ export function createBotMemoryManager(options: {
             supersedesRecordId: rec.supersedesRecordId,
           })),
         );
+        expectedDiskSha = botWorkspaceStore.readMemoryFileSha256(projectPath) ?? expectedDiskSha;
+      }
+    }
+
+    if (
+      !reconcileOptions.skipWorkspaceSync
+      && botWorkspaceStore.readMemoryFileSha256(projectPath) === expectedDiskSha
+    ) {
+      const combinedMeta = [
+        ...activeSemantic,
+        ...ledgerAppends.filter((rec) => rec.op === 'upsert'),
+      ];
+      if (compactWorkspaceMemoryFileUnlocked(workspaceTarget, combinedMeta, nowBaseMs)) {
         expectedDiskSha = botWorkspaceStore.readMemoryFileSha256(projectPath) ?? expectedDiskSha;
       }
     }
@@ -1296,6 +1542,21 @@ export function createBotMemoryManager(options: {
       for (const record of ledgerAppends) {
         if (record.op === 'upsert') {
           await mirrorRetainedToExternalProvidersUnlocked(botId, projectPath, record);
+          if (record.supersedesRecordId) {
+            await mirrorInvalidatedToExternalProvidersUnlocked(
+              botId,
+              projectPath,
+              record.supersedesRecordId,
+              `${record.opId}:supersede`,
+            );
+          }
+        } else if (record.op === 'invalidate' && record.targetRecordId) {
+          await mirrorInvalidatedToExternalProvidersUnlocked(
+            botId,
+            projectPath,
+            record.targetRecordId,
+            record.opId,
+          );
         }
       }
     }
@@ -1460,6 +1721,14 @@ export function createBotMemoryManager(options: {
             return { record: existingOp, deduplicated: true };
           }
           await mirrorRetainedToExternalProvidersUnlocked(botId, workspaceTarget.projectPath, existingOp);
+          if (existingOp.supersedesRecordId) {
+            await mirrorInvalidatedToExternalProvidersUnlocked(
+              botId,
+              workspaceTarget.projectPath,
+              existingOp.supersedesRecordId,
+              `${existingOp.opId}:supersede`,
+            );
+          }
           return { record: existingOp, deduplicated: true };
         }
 
@@ -1506,6 +1775,14 @@ export function createBotMemoryManager(options: {
 
         await syncRetainedSemanticToWorkspaceUnlocked(botId, workspaceTarget, committed);
         await mirrorRetainedToExternalProvidersUnlocked(botId, workspaceTarget.projectPath, committed);
+        if (committed.supersedesRecordId) {
+          await mirrorInvalidatedToExternalProvidersUnlocked(
+            botId,
+            workspaceTarget.projectPath,
+            committed.supersedesRecordId,
+            `${committed.opId}:supersede`,
+          );
+        }
         return { record: committed, deduplicated: false };
       });
     },
@@ -1544,6 +1821,12 @@ export function createBotMemoryManager(options: {
           }
           // Re-run idempotent workspace sync on retry so a prior MEMORY.md / index.db prune failure heals cleanly.
           await syncInvalidatedToWorkspaceUnlocked(botId, workspaceTarget, existingTarget);
+          await mirrorInvalidatedToExternalProvidersUnlocked(
+            botId,
+            workspaceTarget.projectPath,
+            existingTarget,
+            existingOp.opId,
+          );
           return { opId: existingOp.opId, targetRecordId: existingTarget, deduplicated: true };
         }
 
@@ -1579,6 +1862,12 @@ export function createBotMemoryManager(options: {
         }
 
         await syncInvalidatedToWorkspaceUnlocked(botId, workspaceTarget, targetRecordId);
+        await mirrorInvalidatedToExternalProvidersUnlocked(
+          botId,
+          workspaceTarget.projectPath,
+          targetRecordId,
+          opId,
+        );
 
         return { opId, targetRecordId, deduplicated: false };
       });
@@ -1586,7 +1875,13 @@ export function createBotMemoryManager(options: {
 
     recall(input: RecallBotMemoryInput) {
       const botId = assertNonEmptyBotId(input.botId);
+      if (input.signal?.aborted) {
+        return Promise.resolve([]);
+      }
       return withOptionalWorkspaceQueue(botId, [], async (currentTarget) => {
+        if (input.signal?.aborted) {
+          return [];
+        }
         const nowMs = input.nowMs ?? Date.now();
         const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 8)));
         const { projectPath } = currentTarget;
@@ -1596,9 +1891,51 @@ export function createBotMemoryManager(options: {
         } else {
           await syncFromCursorUnlocked(currentTarget);
         }
+        if (input.signal?.aborted) {
+          return [];
+        }
+
+        // Fan out external memory providers in parallel with local embedding/index lookup,
+        // forwarding `input.signal` so pre-turn auto-recall budgets bound total latency.
+        const externalRecallPromise: Promise<BotMemoryRecallHit[][]> = externalProviders.size > 0
+          ? Promise.all(
+            Array.from(externalProviders.values()).map(async (provider) => {
+              try {
+                return await withAbortSignal(
+                  provider.recall(
+                    {
+                      botId,
+                      projectPath,
+                      query: input.query,
+                      tiers: input.tiers,
+                      categories: input.categories,
+                      limit,
+                      nowMs,
+                    },
+                    input.signal,
+                  ),
+                  input.signal,
+                );
+              } catch (error) {
+                if (!input.signal?.aborted) {
+                  console.warn('[BotMemoryManager] External memory provider recall failed (fail-open):', {
+                    providerId: provider.id,
+                    botId,
+                    error: error instanceof Error ? error.message : String(error),
+                  });
+                }
+                return [];
+              }
+            }),
+          )
+          : Promise.resolve([]);
+
         const precomputedQueryVector = input.query.trim() && workspaceIndex.embedQuery
-          ? await workspaceIndex.embedQuery(input.query)
+          ? await withAbortSignal(workspaceIndex.embedQuery(input.query), input.signal).catch(() => null)
           : undefined;
+        if (input.signal?.aborted) {
+          return [];
+        }
         const ledgerHits = await workspaceIndex.recallLedger({
           projectPath,
           query: input.query,
@@ -1632,27 +1969,21 @@ export function createBotMemoryManager(options: {
           });
         }
 
-        if (externalProviders.size > 0) {
-          for (const provider of externalProviders.values()) {
-            try {
-              const extHits = await provider.recall({
-                botId,
-                projectPath,
-                query: input.query,
-                tiers: input.tiers,
-                categories: input.categories,
-                limit,
-                nowMs,
-              });
-              if (extHits.length > 0) {
-                hitGroups.push(extHits);
-              }
-            } catch (error) {
-              console.warn('[BotMemoryManager] External memory provider recall failed (fail-open):', {
-                providerId: provider.id,
-                botId,
-                error: error instanceof Error ? error.message : String(error),
-              });
+        const externalGroups = await externalRecallPromise;
+        if (input.signal?.aborted) {
+          return [];
+        }
+        if (externalGroups.length > 0) {
+          const extCandidateIds = externalGroups.flatMap((group) => group.map((hit) => hit.recordId));
+          const locallyInvalidated = workspaceIndex.getInvalidatedRecordIds
+            ? await workspaceIndex.getInvalidatedRecordIds(projectPath, extCandidateIds)
+            : new Set<string>();
+          for (const extHits of externalGroups) {
+            const aliveExtHits = locallyInvalidated.size > 0
+              ? extHits.filter((hit) => !locallyInvalidated.has(hit.recordId))
+              : extHits;
+            if (aliveExtHits.length > 0) {
+              hitGroups.push(aliveExtHits);
             }
           }
         }
