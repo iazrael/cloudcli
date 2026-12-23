@@ -205,3 +205,38 @@ describe('locale bundles on disk match what i18n registers', () => {
     }
   });
 });
+
+describe('Chinese locales ship complete Bot memory & consolidation settings sections', () => {
+  const BOT_SETTINGS_SECTIONS = ['botMemory', 'botConsolidation'] as const;
+
+  test.each(CHINESE_LOCALES)('%s translates every English botMemory and botConsolidation key', locale => {
+    const enSettings = i18n.getResourceBundle('en', 'settings') as Record<string, unknown>;
+    const localizedSettings = i18n.getResourceBundle(locale, 'settings') as Record<string, unknown>;
+
+    for (const section of BOT_SETTINGS_SECTIONS) {
+      const enKeys = flatten(enSettings[section]);
+      const localizedKeys = flatten(localizedSettings[section]);
+      expect(enKeys.size, `en settings.${section} must be non-empty`).toBeGreaterThan(0);
+
+      const missing = [...enKeys.keys()].filter(key => !localizedKeys.has(key));
+      expect(missing, `missing ${locale} settings.${section} keys: ${missing.join(', ')}`).toEqual([]);
+
+      const blank = [...localizedKeys.entries()]
+        .filter(([, text]) => text.trim() === '')
+        .map(([key]) => key);
+      expect(blank, `blank ${locale} settings.${section} keys: ${blank.join(', ')}`).toEqual([]);
+
+      const drifted: string[] = [];
+      for (const [key, english] of enKeys) {
+        const translation = localizedKeys.get(key);
+        if (translation === undefined) {
+          continue;
+        }
+        if (placeholdersOf(english).sort().join('|') !== placeholdersOf(translation).sort().join('|')) {
+          drifted.push(key);
+        }
+      }
+      expect(drifted, `placeholder drift in ${locale} settings.${section}: ${drifted.join(', ')}`).toEqual([]);
+    }
+  });
+});

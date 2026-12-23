@@ -191,6 +191,27 @@
     "invalidTimeout": "請求逾時必須介於 1000 到 60000 毫秒之間。",
     "hotReloadNote": "儲存後無需重啟 CloudCLI 即刻生效；切換模型後，現有 Bot 記憶會在下次檢索時自動補算向量。"
   },
+  "botConsolidation": {
+    "sectionTitle": "自動記憶整理引擎",
+    "sectionDescription": "指定背景自動提煉中期記錄、工作台狀態與長期記憶所用的本機引擎與模型；預設跟隨各 Bot 自身設定的引擎。",
+    "customModeLabel": "使用固定整理引擎",
+    "customModeDescription": "開啟後，所有 Bot 的背景記憶整理統一走下方指定的引擎、模型與思考等級；關閉則跟隨各 Bot 自身設定。",
+    "loading": "載入記憶整理引擎設定中…",
+    "loadError": "載入記憶整理引擎設定失敗。",
+    "statusCustom": "目前已固定整理引擎",
+    "statusBotDefault": "目前跟隨各 Bot 自身引擎",
+    "modelLabel": "整理引擎與模型",
+    "modelPlaceholder": "使用引擎預設模型",
+    "effortLabel": "思考等級",
+    "effortAutoHint": "選擇「預設」時背景自動使用輕量思考檔位以控制耗時與成本。",
+    "saveButton": "儲存整理設定",
+    "saveSuccess": "記憶整理引擎設定已儲存並立即生效。",
+    "saveError": "儲存記憶整理引擎設定失敗。",
+    "resetButton": "恢復跟隨 Bot 預設",
+    "resetSuccess": "已恢復為跟隨各 Bot 自身引擎。",
+    "resetError": "恢復預設設定失敗。",
+    "hotReloadNote": "儲存後無需重啟 CloudCLI，下一次背景記憶整理即刻生效。"
+  },
   "scheduledJobsSettings": {
     "sectionTitle": "定時任務",
     "sectionDescription": "依 cron 週期執行的提示詞，可綁定工作階段，也可每次執行建立新工作階段。",
