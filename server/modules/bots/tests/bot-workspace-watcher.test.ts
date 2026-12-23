@@ -13,7 +13,7 @@ import {
 
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import { createBotWorkspaceWatcher } from '../bot-workspace-watcher.service.js';
-import { getBotAgentsFilePath, getBotStateFilePath } from '../bot-workspace.store.js';
+import { getBotAgentsFilePath, getBotMemoryFilePath, getBotStateFilePath } from '../bot-workspace.store.js';
 import { createBotsRuntime } from '../bots-runtime.service.js';
 import { botsService } from '../bots.service.js';
 
@@ -118,6 +118,79 @@ test('P2: createBotsRuntime immediately watches newly created Bots before their 
     );
     await waitForCondition(() => watchedEvents.some((e) => e.botId === bot.botId));
     assert.ok(watchedEvents.some((e) => e.botId === bot.botId));
+  } finally {
+    runtime.shutdown();
+    closeConnection();
+    if (previousDatabasePath === undefined) {
+      delete process.env.DATABASE_PATH;
+    } else {
+      process.env.DATABASE_PATH = previousDatabasePath;
+    }
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('P1 watcher integration: editing MEMORY.md on disk reconciles into ledger & backfills anchors without self-echo broadcast loops', async () => {
+  const previousDatabasePath = process.env.DATABASE_PATH;
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-watch-mem-'));
+  const databasePath = path.join(tempDir, 'auth.db');
+  const workspaceDir = path.join(tempDir, 'mem-sync-ws');
+  mkdirSync(workspaceDir, { recursive: true });
+
+  closeConnection();
+  process.env.DATABASE_PATH = databasePath;
+  await initializeDatabase();
+  const createdProject = projectsDb.createProjectPath(workspaceDir, 'Mem Sync WS');
+  assert.ok(createdProject.project);
+
+  const broadcasts: Array<{ botId: string; reason: string }> = [];
+  const memoryManager = createBotMemoryManager();
+  const runtime = createBotsRuntime({
+    isSessionBusy: () => false,
+    abortSessionRun: async () => true,
+    memoryManager,
+    watcherOptions: {
+      debounceMs: 30,
+      onBroadcast: (botId, reason) => {
+        broadcasts.push({ botId, reason });
+      },
+    },
+  });
+
+  try {
+    const bot = botsService.createBot({
+      projectPath: createdProject.project.project_path,
+      name: '文件监听对账 Bot',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    const memoryPath = getBotMemoryFilePath(bot.projectPath);
+    writeFileSync(
+      memoryPath,
+      [
+        '# Memory — 文件监听对账 Bot',
+        '',
+        '## 用户偏好与习惯',
+        '- 监听自动入账：单测必须先红后绿',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    // Wait for reconciliation to backfill `<!-- mem:... -->` on disk and emit the broadcast.
+    await waitForCondition(() => fs.readFileSync(memoryPath, 'utf8').includes('<!-- mem:'));
+    await waitForCondition(() => broadcasts.some((b) => b.botId === bot.botId && b.reason === 'workspace_file:MEMORY.md'));
+
+    // Wait several debounce intervals to ensure the anchor-backfill write did NOT trigger an echo loop.
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    const memoryBroadcasts = broadcasts.filter(
+      (b) => b.botId === bot.botId && b.reason === 'workspace_file:MEMORY.md',
+    );
+    assert.equal(memoryBroadcasts.length, 1, 'anchor backfill write must not emit a duplicate self-echo broadcast');
+
+    const records = await memoryManager.listRecords(bot.botId);
+    assert.equal(records.total, 1);
+    assert.match(records.records[0]?.content ?? '', /单测必须先红后绿/);
   } finally {
     runtime.shutdown();
     closeConnection();

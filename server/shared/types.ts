@@ -2607,6 +2607,8 @@ export type BotConsolidationFact = {
   category: BotMemoryCategory;
   importance?: number;
   tags?: string[];
+  /** Optional active `MEMORY.md` ledger `recordId` that this updated fact atomically replaces. */
+  supersedesRecordId?: string;
 };
 
 /**
@@ -2618,6 +2620,8 @@ export type BotConsolidationPlan = {
   episodeBullets?: string[];
   statePatch?: PatchBotWorkingStateInput;
   durableFacts?: BotConsolidationFact[];
+  /** Active `MEMORY.md` ledger `recordId`s retired without a replacement fact. */
+  invalidatedRecordIds?: string[];
 };
 
 /**

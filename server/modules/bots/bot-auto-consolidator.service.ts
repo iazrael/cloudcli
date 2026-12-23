@@ -74,6 +74,7 @@ export type BotConsolidationResult =
     episodeWritten: boolean;
     stateUpdated: boolean;
     durableFactsWritten: number;
+    invalidatedFactsCount: number;
   }
   | {
     status: 'skipped' | 'preempted' | 'failed';
@@ -743,6 +744,7 @@ export function createBotAutoConsolidator(
         episodeWritten: boolean;
         stateUpdated: boolean;
         durableFactsWritten: number;
+        invalidatedFactsCount: number;
       }
     > => {
       // Re-extraction can change the summary, tags and facts for the same operation IDs.
@@ -828,23 +830,54 @@ export function createBotAutoConsolidator(
         if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
           return { preempted: true, reason: 'preempted_during_fact_persist' };
         }
-        const fact = durableFacts[idx]!;
+        const committedFact = committed?.facts[idx];
+        const fact = durableFacts[idx];
         // `memoryManager.retain` atomically appends to `ledger.jsonl`, mirrors `semantic` facts
         // into `MEMORY.md` with `<!-- mem:<recordId> -->`, and refreshes `.bot/index.db`.
-        await memoryManager.retain(committed?.facts[idx] ?? {
+        await memoryManager.retain(committedFact ?? {
           botId: freshBot.botId,
           opId: `${baseOpKey}:fact:${idx}`,
           tier: 'semantic',
-          category: fact.category,
-          content: truncateInline(fact.content, 480),
-          importance: fact.importance ?? 4,
-          tags: fact.tags ?? ['auto-consolidated', effectiveTrigger],
+          category: fact!.category,
+          content: truncateInline(fact!.content, 480),
+          importance: fact!.importance ?? 4,
+          tags: fact!.tags ?? ['auto-consolidated', effectiveTrigger],
           sourceSessionId: sessionId,
+          ...(fact!.supersedesRecordId ? { supersedesRecordId: fact!.supersedesRecordId } : {}),
         });
         durableFactsWritten += 1;
       }
 
-      return { preempted: false, bot: freshBot, episodeWritten, stateUpdated, durableFactsWritten };
+      const invalidatedIds = (plan.invalidatedRecordIds ?? [])
+        .map((id) => id.trim())
+        .filter(Boolean);
+      let invalidatedFactsCount = 0;
+      const invalidationCount = Math.max(invalidatedIds.length, committed?.invalidations?.length ?? 0);
+      for (let idx = 0; idx < invalidationCount; idx++) {
+        if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
+          return { preempted: true, reason: 'preempted_during_fact_invalidation' };
+        }
+        const committedInv = committed?.invalidations?.[idx];
+        const targetRecordId = committedInv
+          ? (committedInv.targetRecordId ?? committedInv.recordId)
+          : invalidatedIds[idx]!;
+        await memoryManager.invalidate({
+          botId: freshBot.botId,
+          opId: committedInv?.opId ?? `${baseOpKey}:invalidate:${idx}`,
+          targetRecordId,
+          sourceSessionId: sessionId,
+        });
+        invalidatedFactsCount += 1;
+      }
+
+      return {
+        preempted: false,
+        bot: freshBot,
+        episodeWritten,
+        stateUpdated,
+        durableFactsWritten,
+        invalidatedFactsCount,
+      };
     };
 
     try {
@@ -867,7 +900,12 @@ export function createBotAutoConsolidator(
         return skipped;
       }
 
-      const totals = { episodeWritten: false, stateUpdated: false, durableFactsWritten: 0 };
+      const totals = {
+        episodeWritten: false,
+        stateUpdated: false,
+        durableFactsWritten: 0,
+        invalidatedFactsCount: 0,
+      };
       let extractionBot: BotRecord = bot;
 
       // A stranded checkpoint whose batch is still intact at its original position is replayed
@@ -892,6 +930,7 @@ export function createBotAutoConsolidator(
         totals.episodeWritten = totals.episodeWritten || replayed.episodeWritten;
         totals.stateUpdated = totals.stateUpdated || replayed.stateUpdated;
         totals.durableFactsWritten += replayed.durableFactsWritten;
+        totals.invalidatedFactsCount += replayed.invalidatedFactsCount;
         // The replay may have patched the workbench: re-read the Bot so the next extraction and its
         // CAS baseline start from the state the replayed batch left behind.
         extractionBot = botsService.getBotById(botId) ?? replayed.bot;
@@ -915,6 +954,12 @@ export function createBotAutoConsolidator(
 
       let extracted = false;
       if (nextStartIndex < allMessages.length) {
+        // Ensure any hand-edited MEMORY.md bullets have anchored recordIds before extraction
+        // so the extractor can safely supersede or invalidate them by ID.
+        await memoryManager.reconcileWorkspaceMemoryFile(extractionBot.botId);
+        if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
+          return emitPreempted('preempted_before_extraction');
+        }
         const deltaMessages = allMessages.slice(nextStartIndex);
         const { alreadyPatchedState } = collectToolSummary(deltaMessages);
         const plan = await extractor(
@@ -969,6 +1014,7 @@ export function createBotAutoConsolidator(
           totals.episodeWritten = totals.episodeWritten || persisted.episodeWritten;
           totals.stateUpdated = totals.stateUpdated || persisted.stateUpdated;
           totals.durableFactsWritten += persisted.durableFactsWritten;
+          totals.invalidatedFactsCount += persisted.invalidatedFactsCount;
         }
       }
 
@@ -993,7 +1039,12 @@ export function createBotAutoConsolidator(
         return skipped;
       }
 
-      if (totals.episodeWritten || totals.stateUpdated || totals.durableFactsWritten > 0) {
+      if (
+        totals.episodeWritten
+        || totals.stateUpdated
+        || totals.durableFactsWritten > 0
+        || totals.invalidatedFactsCount > 0
+      ) {
         broadcastBotsChanged(botId, `consolidated:${trigger}`);
       }
 

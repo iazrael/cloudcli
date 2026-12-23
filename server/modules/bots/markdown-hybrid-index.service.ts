@@ -229,6 +229,8 @@ export type BotWorkspaceMarkdownIndex = {
   needsRebuild(projectPath: string): Promise<boolean>;
   getAppliedOffset(projectPath: string): Promise<number>;
   getAppliedOp(projectPath: string, opId: string): Promise<BotMemoryLedgerRecord | null>;
+  getReconciledMemorySha256(projectPath: string): Promise<string | null>;
+  setReconciledMemorySha256(projectPath: string, sha256: string): Promise<void>;
   applyCommittedBatch(
     projectPath: string,
     records: BotMemoryLedgerRecord[],
@@ -1649,6 +1651,27 @@ export function createWorkspaceMarkdownIndex(options: {
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
   };
 
+  const getReconciledMemorySha256 = async (projectPath: string): Promise<string | null> => {
+    if (!isExistingDirectory(projectPath)) {
+      return null;
+    }
+    const { db } = getDb(projectPath);
+    const raw = readMetaValue(db, 'memory_md_reconciled_sha256')?.trim() || '';
+    return raw || null;
+  };
+
+  const setReconciledMemorySha256 = async (projectPath: string, sha256: string): Promise<void> => {
+    if (!isExistingDirectory(projectPath)) {
+      return;
+    }
+    const trimmed = sha256.trim();
+    if (!trimmed) {
+      return;
+    }
+    const { db } = getDb(projectPath);
+    setMetaValue(db, 'memory_md_reconciled_sha256', trimmed);
+  };
+
   const getAppliedOp = async (
     projectPath: string,
     opId: string,
@@ -2057,6 +2080,8 @@ export function createWorkspaceMarkdownIndex(options: {
     needsRebuild,
     getAppliedOffset,
     getAppliedOp,
+    getReconciledMemorySha256,
+    setReconciledMemorySha256,
     applyCommittedBatch,
     embedQuery,
     recallLedger,

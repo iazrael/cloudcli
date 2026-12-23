@@ -29,7 +29,7 @@ import type {
     ScheduledJobBotHook,
     ScheduledJobRotationEvent,
 } from '@/modules/scheduled-jobs/index.js';
-import { broadcastSessionUpserted } from '@/modules/websocket/index.js';
+import { broadcastBotsChanged, broadcastSessionUpserted } from '@/modules/websocket/index.js';
 import type {
     BotSessionTurnHook,
     BotSessionTurnInput,
@@ -191,6 +191,10 @@ export type BotsRuntimeDependencies = {
     memoryManager?: BotMemoryManager;
     autoConsolidator?: BotAutoConsolidator;
     workspaceWatcher?: BotWorkspaceWatcher;
+    watcherOptions?: {
+        debounceMs?: number;
+        onBroadcast?: (botId: string, reason: string) => void;
+    };
     consolidatorOptions?: Omit<BotAutoConsolidatorOptions, 'runRegistry' | 'memoryManager' | 'isSessionBusy'>;
     apiUrl?: string;
     /** Injectable session creator for fail-closed AC-4 regression tests. */
@@ -245,7 +249,32 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         memoryManager,
         isSessionBusy: dependencies.isSessionBusy,
     });
-    const workspaceWatcher = dependencies.workspaceWatcher ?? createBotWorkspaceWatcher();
+    const emitBotsChanged = dependencies.watcherOptions?.onBroadcast
+        ?? ((botId: string, reason: string) => {
+            broadcastBotsChanged(botId, reason);
+        });
+    const workspaceWatcher = dependencies.workspaceWatcher ?? createBotWorkspaceWatcher({
+        debounceMs: dependencies.watcherOptions?.debounceMs,
+        onChanged: (botId, reason) => {
+            if (reason === 'workspace_file:MEMORY.md') {
+                void memoryManager.reconcileWorkspaceMemoryFile(botId)
+                    .then((reconciled) => {
+                        if (reconciled.changed) {
+                            emitBotsChanged(botId, reason);
+                        }
+                    })
+                    .catch((error: unknown) => {
+                        console.warn('[BotsRuntime] Failed to reconcile workspace MEMORY.md edit:', {
+                            botId,
+                            error: error instanceof Error ? error.message : String(error),
+                        });
+                        emitBotsChanged(botId, reason);
+                    });
+                return;
+            }
+            emitBotsChanged(botId, reason);
+        },
+    });
     const activationHook = (bot: BotRecord): void => {
         workspaceWatcher.watchBot(bot.botId, bot.projectPath);
     };

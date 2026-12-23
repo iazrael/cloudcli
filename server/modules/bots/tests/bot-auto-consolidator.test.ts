@@ -1625,3 +1625,153 @@ test('P0 head+tail transcript window & tool outcome hints: preserves initial pro
     }
   });
 });
+
+test('P1 memory metabolism: consolidator injects [id=<recordId>], supersedes conflicting preferences, invalidates obsolete facts, filters hallucinated IDs, and recovers checkpoints idempotently', async () => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
+    const runRegistry = createBotRunRegistry();
+    const fixedNow = new Date(2026, 11, 23, 11, 0, 0);
+
+    const bot = botsService.createBot({
+      projectPath,
+      name: '新陈代谢 Bot',
+      defaultProvider: 'codex',
+    });
+
+    // Seed 3 semantic records:
+    // - oldPkgPref: in MEMORY.md, to be superseded by new rule
+    // - obsoleteTempRule: in MEMORY.md, to be retired via invalidatedRecordIds
+    // - episodicHiddenRecord: NOT in MEMORY.md, must be protected against hallucinated ID deletion!
+    const oldPkgPref = await memoryManager.retain({
+      botId: bot.botId,
+      tier: 'semantic',
+      category: 'preference',
+      content: '依赖安装默认使用 yarn install',
+      importance: 4,
+    });
+    const obsoleteTempRule = await memoryManager.retain({
+      botId: bot.botId,
+      tier: 'semantic',
+      category: 'decision',
+      content: '临时冻结支付模块发版窗口',
+      importance: 4,
+    });
+    const episodicHiddenRecord = await memoryManager.retain({
+      botId: bot.botId,
+      tier: 'episodic',
+      category: 'experience',
+      content: '未在 MEMORY.md 展示的中期经验，绝不能被幻觉 ID 误删',
+      importance: 5,
+    });
+
+    const messages: NormalizedMessage[] = [
+      makeMessage('u1', 'user', '改一下规矩：以后依赖安装统一用 npm ci --include=dev，不再用 yarn；另外支付模块发版冻结已经解除了，那条临时规则直接作废。'),
+      makeMessage('a1', 'assistant', '明白，已切换为 npm ci --include=dev 并解除支付模块发版冻结。'),
+    ];
+
+    let capturedPrompt = '';
+    const consolidator = createBotAutoConsolidator({
+      idleDelayMs: 60_000,
+      runRegistry,
+      memoryManager,
+      fetchSessionMessages: async () => messages,
+      runAgentPrompt: async (req) => {
+        capturedPrompt = req.userPrompt;
+        return {
+          provider: req.provider,
+          mode: 'codex-auxiliary-resident',
+          text: JSON.stringify({
+            skip: false,
+            episodeSummary: '切换依赖安装命令为 npm ci --include=dev 并作废支付模块冻结规则。',
+            episodeBullets: ['替换依赖安装规范', '解除支付发版冻结'],
+            statePatch: null,
+            durableFacts: [
+              {
+                content: '依赖安装统一使用 npm ci --include=dev',
+                category: 'preference',
+                importance: 5,
+                supersedesRecordId: oldPkgPref.record.recordId,
+              },
+              {
+                content: '即使携带幻觉 supersedesRecordId 也应剥离旧 ID 后正常保留新事实',
+                category: 'decision',
+                importance: 4,
+                supersedesRecordId: episodicHiddenRecord.record.recordId,
+              },
+            ],
+            invalidatedRecordIds: [
+              obsoleteTempRule.record.recordId,
+              episodicHiddenRecord.record.recordId,
+              'hallucinated-non-existent-id',
+            ],
+          }),
+        };
+      },
+      now: () => fixedNow,
+    });
+
+    try {
+      const result = await consolidator.triggerImmediate(bot.botId, 'sess-metabolism', 'clear');
+      assert.equal(result.status, 'consolidated');
+      if (result.status === 'consolidated') {
+        assert.equal(result.durableFactsWritten, 2);
+        assert.equal(result.invalidatedFactsCount, 1);
+      }
+
+      // 1. Prompt exposed `[id=<recordId>]` anchors for active MEMORY.md items.
+      assert.match(capturedPrompt, new RegExp(`\\[id=${oldPkgPref.record.recordId}\\]`));
+      assert.match(capturedPrompt, new RegExp(`\\[id=${obsoleteTempRule.record.recordId}\\]`));
+
+      // 2. MEMORY.md removed both superseded yarn rule and invalidated freeze rule, keeping only the 2 active facts.
+      const memoryMd = readFileSync(getBotMemoryFilePath(projectPath), 'utf8');
+      assert.doesNotMatch(memoryMd, /yarn install/);
+      assert.doesNotMatch(memoryMd, /临时冻结支付模块发版窗口/);
+      assert.match(memoryMd, /依赖安装统一使用 npm ci --include=dev/);
+      assert.match(memoryMd, /剥离旧 ID 后正常保留新事实/);
+
+      // 3. Out-of-whitelist episodic record survived untouched (hallucinated ID stripped).
+      const allActive = await memoryManager.listRecords(bot.botId, { includeInvalidated: false });
+      const activeIds = new Set(allActive.records.map((r) => r.recordId));
+      assert.equal(activeIds.has(oldPkgPref.record.recordId), false);
+      assert.equal(activeIds.has(obsoleteTempRule.record.recordId), false);
+      assert.equal(activeIds.has(episodicHiddenRecord.record.recordId), true, 'out-of-whitelist record must never be deleted');
+
+      // 4. Lost cursor/checkpoint recovery: wiping consolidation-cursors.json and re-running on a
+      //    fresh consolidator replays committed facts (with supersedesRecordId) and invalidations
+      //    from the ledger without 409 BOT_MEMORY_OP_CONFLICT.
+      await rm(getConsolidationCursorsPath(projectPath), { force: true });
+      const recoveryConsolidator = createBotAutoConsolidator({
+        idleDelayMs: 60_000,
+        runRegistry,
+        memoryManager,
+        fetchSessionMessages: async () => messages,
+        runAgentPrompt: async (req) => ({
+          provider: req.provider,
+          mode: 'codex-auxiliary-resident',
+          text: JSON.stringify({
+            skip: false,
+            episodeSummary: '重提炼摘要即使不同也必须按已提交账本幂等重放。',
+            episodeBullets: [],
+            statePatch: null,
+            durableFacts: [],
+            invalidatedRecordIds: [],
+          }),
+        }),
+        now: () => fixedNow,
+      });
+      try {
+        const replayed = await recoveryConsolidator.triggerImmediate(bot.botId, 'sess-metabolism', 'clear');
+        assert.equal(replayed.status, 'consolidated');
+        if (replayed.status === 'consolidated') {
+          assert.equal(replayed.durableFactsWritten, 2);
+          assert.equal(replayed.invalidatedFactsCount, 1);
+        }
+      } finally {
+        recoveryConsolidator.shutdown();
+      }
+    } finally {
+      consolidator.shutdown();
+      memoryManager.close();
+    }
+  });
+});

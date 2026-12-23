@@ -924,3 +924,105 @@ test('isExistingDirectory and memory reads propagate real permission/I/O errors 
     }
   });
 });
+
+test('P1 bidirectional MEMORY.md reconciliation: imports hand-written bullets, supersedes edited anchored lines, invalidates deleted lines, ignores fenced code blocks, and preserves rebuildFromLedger recovery', async () => {
+  await withTempWorkspaceDir(async (workspaceDir) => {
+    const botId = 'bot-md-bidirectional';
+    const memoryFile = getBotMemoryFilePath(workspaceDir);
+    const manager = createBotMemoryManager({
+      resolveBotMeta: (id) => (id === botId ? { projectPath: workspaceDir, name: '双向同步 Bot', status: 'active' } : null),
+    });
+
+    try {
+      // 1. Hand-write MEMORY.md before any ledger retain (including custom notes and a fenced code block bullet).
+      await writeFile(
+        memoryFile,
+        [
+          '# Memory — 双向同步 Bot',
+          '',
+          '> 用户手写的顶部说明，对账后必须原样保留。',
+          '',
+          '```markdown',
+          '- 代码块里的示例列表项绝不能被当成真实记忆入账',
+          '```',
+          '',
+          '## 用户偏好与习惯',
+          '- 手写偏好：前端组件导入统一走 @/ 别名',
+          '',
+          '## 关键决策与原则',
+          '* 手写决策：数据库 schema 改动必须同步写增量迁移',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+
+      const initialList = await manager.listRecords(botId);
+      assert.equal(initialList.total, 2, 'both hand-written bullets outside code fences must import into ledger');
+      const prefRecord = initialList.records.find((r) => r.content.includes('@/ 别名'));
+      const decRecord = initialList.records.find((r) => r.content.includes('增量迁移'));
+      assert.ok(prefRecord);
+      assert.ok(decRecord);
+      assert.equal(prefRecord.category, 'preference');
+      assert.equal(decRecord.category, 'decision');
+
+      // Anchors were backfilled in-place while preserving custom quote, `*` marker, and fenced code block untouched.
+      const anchoredMd = await readFile(memoryFile, 'utf8');
+      assert.match(anchoredMd, /> 用户手写的顶部说明，对账后必须原样保留。/);
+      assert.match(anchoredMd, /- 代码块里的示例列表项绝不能被当成真实记忆入账\n```/);
+      assert.match(anchoredMd, new RegExp(`- 手写偏好：前端组件导入统一走 @/ 别名 <!-- mem:${prefRecord.recordId} -->`));
+      assert.match(anchoredMd, new RegExp(`\\* 手写决策：数据库 schema 改动必须同步写增量迁移 <!-- mem:${decRecord.recordId} -->`));
+
+      // 2. Edit prefRecord's text in-place (keeping its anchor), duplicate decRecord's line with new text,
+      //    and later delete a record -> verify supersede + copy-paste split + delete invalidation.
+      const editedAndDuplicatedMd = anchoredMd
+        .replace(
+          `- 手写偏好：前端组件导入统一走 @/ 别名 <!-- mem:${prefRecord.recordId} -->`,
+          `- 手写偏好：前端组件导入统一走 @/ 别名且禁用 interface <!-- mem:${prefRecord.recordId} -->`,
+        )
+        .replace(
+          `* 手写决策：数据库 schema 改动必须同步写增量迁移 <!-- mem:${decRecord.recordId} -->`,
+          [
+            `* 手写决策：数据库 schema 改动必须同步写增量迁移 <!-- mem:${decRecord.recordId} -->`,
+            `* 手写决策：所有路由保持薄层只做参数校验 <!-- mem:${decRecord.recordId} -->`,
+          ].join('\n'),
+        );
+      await writeFile(memoryFile, editedAndDuplicatedMd, 'utf8');
+
+      const afterEditList = await manager.listRecords(botId);
+      assert.equal(afterEditList.total, 3);
+      assert.equal(afterEditList.records.some((r) => r.recordId === prefRecord.recordId), false, 'edited old recordId must be superseded');
+      assert.equal(afterEditList.records.some((r) => r.recordId === decRecord.recordId), true, 'original duplicated line keeps its recordId');
+      const updatedPref = afterEditList.records.find((r) => r.content.includes('禁用 interface'));
+      const splitDecision = afterEditList.records.find((r) => r.content.includes('路由保持薄层'));
+      assert.ok(updatedPref);
+      assert.equal(updatedPref.supersedesRecordId, prefRecord.recordId);
+      assert.ok(splitDecision);
+      assert.notEqual(splitDecision.recordId, decRecord.recordId);
+
+      // 3. Delete `decRecord` line from MEMORY.md -> ledger automatically marks it invalidated.
+      const mdAfterEdit = await readFile(memoryFile, 'utf8');
+      const mdWithDeletedLine = mdAfterEdit
+        .split('\n')
+        .filter((line) => !line.includes('增量迁移'))
+        .join('\n');
+      await writeFile(memoryFile, mdWithDeletedLine, 'utf8');
+
+      const afterDeleteList = await manager.listRecords(botId);
+      assert.equal(afterDeleteList.total, 2);
+      assert.equal(afterDeleteList.records.some((r) => r.recordId === decRecord.recordId), false);
+      const recalledDeleted = await manager.recall({ botId, query: '增量迁移' });
+      assert.equal(recalledDeleted.length, 0);
+
+      // 4. Explicit `rebuildFromLedger` after wiping MEMORY.md still restores active ledger facts from `.bot/ledger.jsonl`.
+      await writeFile(memoryFile, '# Memory — 双向同步 Bot\n', 'utf8');
+      const rebuilt = await manager.rebuildFromLedger(botId);
+      assert.equal(rebuilt.indexedCount, 2);
+      const restoredMd = await readFile(memoryFile, 'utf8');
+      assert.match(restoredMd, /禁用 interface/);
+      assert.match(restoredMd, /路由保持薄层/);
+      assert.doesNotMatch(restoredMd, /增量迁移/);
+    } finally {
+      manager.close();
+    }
+  });
+});

@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -417,7 +417,40 @@ function parsePersistedPendingPlan(raw: unknown): { plan?: BotConsolidationPlan;
         }
         fact.tags = [...tags];
       }
+      const supersedesRecordId = item.supersedesRecordId;
+      if (supersedesRecordId !== undefined && supersedesRecordId !== null) {
+        if (
+          typeof supersedesRecordId !== 'string'
+          || !supersedesRecordId.trim()
+          || supersedesRecordId.trim().length > 200
+        ) {
+          return { rejection: `plan.durableFacts[${index}].supersedesRecordId is not a valid recordId` };
+        }
+        fact.supersedesRecordId = supersedesRecordId.trim();
+      }
       durableFacts.push(fact);
+    }
+  }
+
+  let invalidatedRecordIds: string[] | undefined;
+  if (raw.invalidatedRecordIds !== undefined && raw.invalidatedRecordIds !== null) {
+    if (!isStringArray(raw.invalidatedRecordIds)) {
+      return { rejection: 'plan.invalidatedRecordIds is not a string array' };
+    }
+    const cleanedIds: string[] = [];
+    const seenIds = new Set<string>();
+    for (const [index, rawId] of raw.invalidatedRecordIds.entries()) {
+      const trimmed = rawId.trim();
+      if (!trimmed || trimmed.length > 200) {
+        return { rejection: `plan.invalidatedRecordIds[${index}] is not a valid recordId` };
+      }
+      if (!seenIds.has(trimmed)) {
+        seenIds.add(trimmed);
+        cleanedIds.push(trimmed);
+      }
+    }
+    if (cleanedIds.length > 0) {
+      invalidatedRecordIds = cleanedIds;
     }
   }
 
@@ -427,6 +460,7 @@ function parsePersistedPendingPlan(raw: unknown): { plan?: BotConsolidationPlan;
       ...(episodeBullets ? { episodeBullets } : {}),
       ...(statePatch ? { statePatch } : {}),
       ...(durableFacts ? { durableFacts } : {}),
+      ...(invalidatedRecordIds ? { invalidatedRecordIds } : {}),
     },
   };
 }
@@ -514,6 +548,111 @@ function parseMemoryBulletLine(rawLine: string): { isBullet: boolean; body: stri
 
 function formatMemoryBullet(cleaned: string, recordId?: string): string {
   return recordId?.trim() ? `- ${cleaned} <!-- mem:${recordId.trim()} -->` : `- ${cleaned}`;
+}
+
+function computeUtf8Sha256(raw: string): string {
+  return createHash('sha256').update(raw, 'utf8').digest('hex');
+}
+
+export type ParsedMemoryBullet = {
+  lineIndex: number;
+  leadingIndent: string;
+  bulletMarker: '-' | '*';
+  body: string;
+  normalizedBody: string;
+  recordId: string | null;
+  category: 'preference' | 'decision';
+};
+
+export type ParsedMemoryDocument = {
+  sha256: string;
+  lines: string[];
+  bullets: ParsedMemoryBullet[];
+};
+
+function parseMemoryDocumentContent(raw: string): ParsedMemoryDocument {
+  const lines = raw.split(/\r?\n/);
+  const bullets: ParsedMemoryBullet[] = [];
+  let currentCategory: 'preference' | 'decision' = 'decision';
+  let activeFenceChar: '`' | '~' | null = null;
+  let activeFenceLen = 0;
+
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const rawLine = lines[lineIndex] ?? '';
+    const trimmed = rawLine.trim();
+
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceMatch?.[1]) {
+      const fenceToken = fenceMatch[1];
+      const fenceChar = fenceToken[0] as '`' | '~';
+      if (activeFenceChar === null) {
+        activeFenceChar = fenceChar;
+        activeFenceLen = fenceToken.length;
+        continue;
+      }
+      if (
+        activeFenceChar === fenceChar
+        && fenceToken.length >= activeFenceLen
+        && new RegExp(`^${fenceChar}{${activeFenceLen},}\\s*$`).test(trimmed)
+      ) {
+        activeFenceChar = null;
+        activeFenceLen = 0;
+        continue;
+      }
+    }
+    if (activeFenceChar !== null) {
+      continue;
+    }
+
+    if (/^#{2,3}\s+/.test(trimmed)) {
+      const isH2 = /^##\s+/.test(trimmed);
+      const headingText = trimmed.replace(/^#{2,3}\s+/, '').trim().toLowerCase();
+      if (
+        headingText.includes('preference')
+        || headingText.includes('偏好')
+        || headingText.includes('习惯')
+      ) {
+        currentCategory = 'preference';
+      } else if (
+        isH2
+        || headingText.includes('decision')
+        || headingText.includes('knowledge')
+        || headingText.includes('决策')
+        || headingText.includes('原则')
+      ) {
+        currentCategory = 'decision';
+      }
+      continue;
+    }
+
+    const markerMatch = /^(\s*)([-*])\s+/.exec(rawLine);
+    if (!markerMatch) {
+      continue;
+    }
+    const parsed = parseMemoryBulletLine(rawLine);
+    if (!parsed.isBullet || !parsed.body) {
+      continue;
+    }
+    const normalizedBody = normalizeMemoryFactBody(parsed.body);
+    if (!normalizedBody) {
+      continue;
+    }
+    bullets.push({
+      lineIndex,
+      leadingIndent: markerMatch[1] ?? '',
+      bulletMarker: markerMatch[2] === '*' ? '*' : '-',
+      body: parsed.body,
+      normalizedBody,
+      recordId: parsed.recordId,
+      category: currentCategory,
+    });
+  }
+
+  return {
+    sha256: computeUtf8Sha256(raw),
+    lines,
+    bullets,
+  };
 }
 
 function extractPersonaBlock(raw: string): { found: boolean; value: string } {
@@ -1137,6 +1276,134 @@ export const botWorkspaceStore = {
       });
       return '';
     }
+  },
+
+  /**
+   * Reads core `MEMORY.md` entries formatted with `[id=<recordId>]` anchors (within `maxChars`)
+   * alongside the exact whitelist of `recordId`s included in `formattedText`.
+   * Consumed by `bot-agent-extractor.service.ts` so background consolidation can supersede or
+   * invalidate only records it actually inspected.
+   */
+  readMemoryEntriesWithIds(
+    projectPath: string,
+    maxChars = 1600,
+  ): { formattedText: string; activeRecordIds: Set<string> } {
+    const activeRecordIds = new Set<string>();
+    const doc = this.parseMemoryDocument(projectPath);
+    if (!doc || doc.bullets.length === 0) {
+      return { formattedText: '', activeRecordIds };
+    }
+    const lines: string[] = [];
+    let total = 0;
+    for (const bullet of doc.bullets) {
+      const formatted = bullet.recordId
+        ? `- [id=${bullet.recordId}] ${bullet.body}`
+        : `- ${bullet.body}`;
+      if (total + formatted.length > maxChars && lines.length > 0) {
+        break;
+      }
+      lines.push(formatted);
+      total += formatted.length + 1;
+      if (bullet.recordId) {
+        activeRecordIds.add(bullet.recordId);
+      }
+    }
+    return { formattedText: lines.join('\n'), activeRecordIds };
+  },
+
+  /**
+   * Computes the current UTF-8 SHA-256 of `<projectPath>/MEMORY.md` (or `null` when absent).
+   * Consumed by `bot-memory-manager.service.ts` to track bidirectional reconciliation baselines.
+   */
+  readMemoryFileSha256(projectPath: string): string | null {
+    if (!isExistingDirectory(projectPath)) {
+      return null;
+    }
+    const memoryPath = getBotMemoryFilePath(projectPath);
+    if (!fs.existsSync(memoryPath)) {
+      return null;
+    }
+    try {
+      return computeUtf8Sha256(fs.readFileSync(memoryPath, 'utf8'));
+    } catch {
+      return null;
+    }
+  },
+
+  /**
+   * Parses `<projectPath>/MEMORY.md` outside fenced code blocks into structured bullets
+   * with section category (`preference` vs `decision`), normalized body, and `<!-- mem:id -->` anchors.
+   */
+  parseMemoryDocument(projectPath: string): ParsedMemoryDocument | null {
+    if (!isExistingDirectory(projectPath)) {
+      return null;
+    }
+    const memoryPath = getBotMemoryFilePath(projectPath);
+    if (!fs.existsSync(memoryPath)) {
+      return null;
+    }
+    try {
+      const raw = fs.readFileSync(memoryPath, 'utf8');
+      return parseMemoryDocumentContent(raw);
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Failed to parse MEMORY.md for reconciliation:', {
+        memoryPath,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  },
+
+  /**
+   * Atomically updates `<!-- mem:<recordId> -->` anchors in-place on specific bullet lines of
+   * `<projectPath>/MEMORY.md` if and only if the file on disk still matches `expectedSha256`,
+   * preserving custom headings, notes, bullet markers (`-` / `*`), indentation, and code blocks.
+   */
+  rewriteMemoryDocumentAnchors(
+    projectPath: string,
+    expectedSha256: string,
+    linePatches: ReadonlyMap<number, { body: string; recordId: string | null }>,
+  ): { written: boolean; sha256: string | null } {
+    if (!isExistingDirectory(projectPath)) {
+      return { written: false, sha256: null };
+    }
+    const memoryPath = getBotMemoryFilePath(projectPath);
+    if (!fs.existsSync(memoryPath)) {
+      return { written: false, sha256: null };
+    }
+    const raw = fs.readFileSync(memoryPath, 'utf8');
+    const currentSha = computeUtf8Sha256(raw);
+    if (currentSha !== expectedSha256 || linePatches.size === 0) {
+      return { written: false, sha256: currentSha };
+    }
+
+    const lineBreak = raw.includes('\r\n') ? '\r\n' : '\n';
+    const lines = raw.split(/\r?\n/);
+    for (const [lineIndex, patch] of linePatches.entries()) {
+      if (lineIndex < 0 || lineIndex >= lines.length) {
+        continue;
+      }
+      const origLine = lines[lineIndex] ?? '';
+      const markerMatch = /^(\s*)([-*])\s+/.exec(origLine);
+      const indent = markerMatch?.[1] ?? '';
+      const marker = markerMatch?.[2] === '*' ? '*' : '-';
+      const cleaned = stripHtmlComments(patch.body).replace(/\r?\n+/g, ' ').trim();
+      if (!cleaned) {
+        continue;
+      }
+      const recordId = patch.recordId?.trim() || '';
+      lines[lineIndex] = recordId
+        ? `${indent}${marker} ${cleaned} <!-- mem:${recordId} -->`
+        : `${indent}${marker} ${cleaned}`;
+    }
+
+    const joined = lines.join(lineBreak);
+    const nextContent = joined.endsWith('\n') ? joined : `${joined}${lineBreak}`;
+    if (nextContent === raw) {
+      return { written: false, sha256: currentSha };
+    }
+    atomicWriteUtf8(memoryPath, nextContent);
+    return { written: true, sha256: computeUtf8Sha256(nextContent) };
   },
 
   /**
