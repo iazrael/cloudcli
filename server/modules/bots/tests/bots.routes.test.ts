@@ -491,3 +491,18 @@ test('/api/bots/:botId/memory supports query/filter pagination, manual invalidat
     assert.equal(afterDelete.body.error?.code, 'BOT_NOT_FOUND');
   });
 });
+
+test('/api/bots/settings/embedding/{test,models} reject invalid payloads with 400', async () => {
+  await withBotsRoutes(async ({ request }) => {
+    const badTest = await request('POST', '/api/bots/settings/embedding/test', {
+      endpointUrl: 'ftp://invalid.example.com',
+      model: 'bge-m3',
+    });
+    assert.equal(badTest.status, 400);
+
+    const badModels = await request('POST', '/api/bots/settings/embedding/models', {
+      endpointUrl: 'not-a-url',
+    });
+    assert.equal(badModels.status, 400);
+  });
+});

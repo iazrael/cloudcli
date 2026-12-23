@@ -40,6 +40,18 @@ async function withIsolatedHybridEnv(
   runTest: (env: HybridTestEnv) => void | Promise<void>,
 ): Promise<void> {
   const previousDatabasePath = process.env.DATABASE_PATH;
+  const embeddingEnvKeys = [
+    'CLOUDCLI_BOT_EMBEDDING_URL',
+    'CLOUDCLI_BOT_EMBEDDING_MODEL',
+    'CLOUDCLI_BOT_EMBEDDING_API_KEY',
+    'CLOUDCLI_BOT_EMBEDDING_TIMEOUT_MS',
+    'CLOUDCLI_BOT_EMBEDDING_MIN_COSINE',
+  ] as const;
+  const previousEmbeddingEnv = new Map<string, string | undefined>();
+  for (const key of embeddingEnvKeys) {
+    previousEmbeddingEnv.set(key, process.env[key]);
+    delete process.env[key];
+  }
   const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-hybrid-'));
   const databasePath = path.join(tempDir, 'auth.db');
   const projectPath = path.join(tempDir, 'workspace');
@@ -63,6 +75,13 @@ async function withIsolatedHybridEnv(
       delete process.env.DATABASE_PATH;
     } else {
       process.env.DATABASE_PATH = previousDatabasePath;
+    }
+    for (const [key, value] of previousEmbeddingEnv.entries()) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
     }
     await rm(tempDir, { recursive: true, force: true });
   }

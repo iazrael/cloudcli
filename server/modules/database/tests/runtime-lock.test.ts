@@ -52,7 +52,8 @@ describe('database runtime lock', () => {
       appRoot: '/tmp/cloudcli-app',
     });
 
-    assert.equal(handle.lockPath, `${path.resolve(dbPath)}.runtime.lock`);
+    const canonicalDir = fs.realpathSync(dir);
+    assert.equal(handle.lockPath, `${path.join(canonicalDir, 'nested', 'auth.db')}.runtime.lock`);
     assert.ok(handle.lockPath && fs.existsSync(handle.lockPath));
     assert.equal(handle.owner?.pid, process.pid);
     assert.equal(handle.owner?.port, 3030);

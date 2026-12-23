@@ -239,11 +239,33 @@ function formatCorruptLockMessage(databasePath: string, lockPath: string): strin
  *
  * Consumers: `acquireDatabaseRuntimeLock` and `server/modules/database/tests/runtime-lock.test.ts`.
  */
+function resolveCanonicalDatabasePath(databasePath: string): string {
+  const resolved = path.resolve(databasePath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    let current = resolved;
+    const tail: string[] = [];
+    while (current !== path.dirname(current)) {
+      if (fs.existsSync(current)) {
+        try {
+          return path.join(fs.realpathSync(current), ...tail.reverse());
+        } catch {
+          return resolved;
+        }
+      }
+      tail.push(path.basename(current));
+      current = path.dirname(current);
+    }
+    return resolved;
+  }
+}
+
 export function resolveDatabaseRuntimeLockPath(databasePath = getDatabasePath()): string | null {
   if (isInMemoryDatabasePath(databasePath)) {
     return null;
   }
-  return `${path.resolve(databasePath)}.runtime.lock`;
+  return `${resolveCanonicalDatabasePath(databasePath)}.runtime.lock`;
 }
 
 /**
@@ -271,7 +293,7 @@ export function acquireDatabaseRuntimeLock(
     };
   }
 
-  const databasePath = path.resolve(rawDbPath);
+  const databasePath = resolveCanonicalDatabasePath(rawDbPath);
   const reclaimLockPath = `${lockPath}.reclaim.lock`;
   const isProcessAlive = options.isProcessAlive ?? defaultIsProcessAlive;
   const record: DatabaseRuntimeLockOwner = {

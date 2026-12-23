@@ -276,11 +276,17 @@ export function updateBotEmbeddingSettings(
     minVectorCosine = Number(input.minVectorCosine.toFixed(4));
   }
 
-  let apiKey = previous.apiKey;
+  const stored = readStoredEmbeddingSettings();
+  const env = readEnvEmbeddingConfig();
+  let apiKey = stored ? stored.apiKey : '';
   if (input.clearApiKey === true) {
     apiKey = '';
   } else if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
     apiKey = input.apiKey.trim();
+  } else if (!stored && env.configured && env.apiKey && endpointUrl === env.endpointUrl) {
+    // Only inherit an env key on initial save when targeting the exact same env endpoint;
+    // never copy env credentials into SQLite when switching endpoints.
+    apiKey = '';
   }
 
   const next: StoredBotEmbeddingSettings = {
@@ -341,12 +347,40 @@ export function resolveBotEmbeddingMinCosine(): number {
   return resolveEffectiveRaw().minVectorCosine;
 }
 
-function resolveProbeApiKey(input: { apiKey?: string; useStoredApiKey?: boolean }): string {
+function normalizeOriginForKeyReuse(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.protocol}//${parsed.host}`.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function resolveProbeApiKey(input: {
+  endpointUrl: string;
+  apiKey?: string;
+  useStoredApiKey?: boolean;
+}): string {
   if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
     return input.apiKey.trim();
   }
   if (input.useStoredApiKey !== false) {
-    return resolveEffectiveRaw().apiKey;
+    const stored = readStoredEmbeddingSettings();
+    const targetOrigin = normalizeOriginForKeyReuse(input.endpointUrl);
+    if (stored?.apiKey && stored.endpointUrl) {
+      const storedOrigin = normalizeOriginForKeyReuse(stored.endpointUrl);
+      if (targetOrigin && storedOrigin && targetOrigin === storedOrigin) {
+        return stored.apiKey;
+      }
+      return '';
+    }
+    const env = readEnvEmbeddingConfig();
+    if (env.apiKey && env.endpointUrl) {
+      const envOrigin = normalizeOriginForKeyReuse(env.endpointUrl);
+      if (targetOrigin && envOrigin && targetOrigin === envOrigin) {
+        return env.apiKey;
+      }
+    }
   }
   return '';
 }
@@ -372,7 +406,11 @@ export async function testBotEmbeddingConnection(
     MAX_PROBE_TIMEOUT_MS,
     parseValidTimeoutMs(input.timeoutMs, resolveEffectiveRaw().timeoutMs),
   );
-  const apiKey = resolveProbeApiKey(input);
+  const apiKey = resolveProbeApiKey({
+    endpointUrl,
+    apiKey: input.apiKey,
+    useStoredApiKey: input.useStoredApiKey,
+  });
   const provider = createOpenAiCompatibleEmbeddingProvider({
     endpointUrl,
     model,
@@ -447,7 +485,11 @@ export async function fetchBotEmbeddingModels(
     MAX_PROBE_TIMEOUT_MS,
     parseValidTimeoutMs(input.timeoutMs, resolveEffectiveRaw().timeoutMs),
   );
-  const apiKey = resolveProbeApiKey(input);
+  const apiKey = resolveProbeApiKey({
+    endpointUrl,
+    apiKey: input.apiKey,
+    useStoredApiKey: input.useStoredApiKey,
+  });
   const fetchImpl = options.fetchImpl ?? fetch;
 
   const controller = new AbortController();

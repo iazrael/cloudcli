@@ -40,8 +40,7 @@ const withClient = args.includes('--client');
 const base = `http://127.0.0.1:${port}`;
 
 function fail(message) {
-  console.error(`[smoke] FAIL: ${message}`);
-  process.exit(1);
+  throw new Error(`[smoke] FAIL: ${message}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -238,6 +237,10 @@ try {
   console.log('[smoke] staying alive; Ctrl-C (SIGTERM) stops server+vite and deletes the temp db');
 } catch (caughtError) {
   dumpChildLogs();
+  console.error(caughtError instanceof Error ? caughtError.message : String(caughtError));
+  await cleanup();
+  process.exitCode = 1;
+}
   await cleanup();
   fail(caughtError?.stack ?? String(caughtError));
 }

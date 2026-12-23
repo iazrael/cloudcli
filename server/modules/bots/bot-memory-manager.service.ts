@@ -775,7 +775,7 @@ export function createBotMemoryManager(options: {
         const category = meta?.category ?? bullet.category;
         const recordedAtMs = meta?.recordedAtMs ?? 0;
         const ageMs = recordedAtMs > 0 ? Math.max(0, nowMs - recordedAtMs) : DAY_MS * 30;
-        const isRecent24h = !hardOverflow && recordedAtMs > 0 && ageMs < DAY_MS;
+        const isRecent24h = recordedAtMs > 0 && ageMs < DAY_MS;
         const categoryBonus = category === 'preference' ? 35 : category === 'decision' ? 15 : 0;
         const recencyBonus = recordedAtMs > 0
           ? Math.round(30 * Math.exp(-ageMs / (14 * DAY_MS)))
@@ -788,16 +788,12 @@ export function createBotMemoryManager(options: {
           keepScore,
         };
       })
-      .sort((left, right) => {
-        if (left.isRecent24h !== right.isRecent24h) {
-          return left.isRecent24h ? 1 : -1;
-        }
-        return (
-          left.keepScore - right.keepScore
-          || left.recordedAtMs - right.recordedAtMs
-          || left.bullet.lineIndex - right.bullet.lineIndex
-        );
-      });
+      .filter((candidate) => hardOverflow || !candidate.isRecent24h)
+      .sort((left, right) => (
+        left.keepScore - right.keepScore
+        || left.recordedAtMs - right.recordedAtMs
+        || left.bullet.lineIndex - right.bullet.lineIndex
+      ));
 
     let remainingItems = totalItems;
     let remainingChars = totalChars;
@@ -1050,8 +1046,12 @@ export function createBotMemoryManager(options: {
         includeInvalidated: true,
       });
       removeRecordAndRebindInWorkspace(allRecords, workspaceTarget, targetRecordId);
+      const snapshotShaBeforeSync = botWorkspaceStore.readMemoryFileSha256(workspaceTarget.projectPath);
       await workspaceIndex.syncWorkspace(workspaceTarget.projectPath);
-      await stampMemoryFileBaselineUnlocked(workspaceTarget.projectPath);
+      const currentShaAfterSync = botWorkspaceStore.readMemoryFileSha256(workspaceTarget.projectPath);
+      if (snapshotShaBeforeSync && snapshotShaBeforeSync === currentShaAfterSync) {
+        await stampMemoryFileBaselineUnlocked(workspaceTarget.projectPath);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.warn('[BotMemoryManager] Failed to prune invalidated memory from MEMORY.md:', {
@@ -1197,6 +1197,7 @@ export function createBotMemoryManager(options: {
       return noChange;
     }
 
+    const archivedRecordIds = botWorkspaceStore.readArchivedMemoryRecordIds(projectPath);
     let storedSha: string | null = null;
     let previouslyMirroredIds: Set<string>;
     let allSemantic: BotMemoryInspectRecord[];
@@ -1221,7 +1222,9 @@ export function createBotMemoryManager(options: {
       storedSha = ledgerBatch.records.length > 0 ? 'rebuilt-pending-reconcile' : null;
       allSemantic = foldAllSemanticInspectRecords(ledgerBatch.records);
       previouslyMirroredIds = new Set(
-        allSemantic.filter((rec) => !rec.invalidated).map((rec) => rec.recordId),
+        allSemantic
+          .filter((rec) => !rec.invalidated && !archivedRecordIds.has(rec.recordId))
+          .map((rec) => rec.recordId),
       );
     }
     const allSemanticById = new Map(allSemantic.map((rec) => [rec.recordId, rec]));
@@ -1402,7 +1405,6 @@ export function createBotMemoryManager(options: {
 
     // Distinguish user-deleted lines (was in `previouslyMirroredIds`), cold-archived entries
     // (living in `.bot/knowledge/memory-archive.md`), and unmirrored ledger commits.
-    const archivedRecordIds = botWorkspaceStore.readArchivedMemoryRecordIds(projectPath);
     const restoredFromArchiveIds = new Set<string>();
     for (const claimedId of claimedActiveIds) {
       if (archivedRecordIds.has(claimedId)) {
