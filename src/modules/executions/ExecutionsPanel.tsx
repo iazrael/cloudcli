@@ -217,7 +217,8 @@ export function ExecutionTaskPanel({
         </div>
       )}
 
-      <div className="flex-1 space-y-4 overflow-y-auto overscroll-contain p-4">
+      {/* Mirror the ScheduledJobsPanel workspace-tab layout: cap the column on PC; the Tasks Hub host already constrains width. */}
+      <div className={`flex-1 space-y-4 overflow-y-auto overscroll-contain p-4 ${managementOnly ? '' : 'mx-auto max-w-3xl'}`}>
         {managementOnly && (
           <>
             {paused && <p className="text-xs text-muted-foreground">{t('execution.paused')}</p>}
