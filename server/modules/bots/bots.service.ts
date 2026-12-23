@@ -496,9 +496,19 @@ export const botsService = {
     }
 
     const identity = workspaceIdentity(projectPath);
-    const existingInWorkspace = botsDb.listBoundWorkspacePaths().find(
-      (bound) => bound === projectPath || workspaceIdentity(bound) === identity,
-    );
+    const existingInWorkspace = botsDb.listBoundWorkspacePaths().some((bound) => {
+      if (bound === projectPath) return true;
+      try {
+        return workspaceIdentity(bound) === identity;
+      } catch (error) {
+        // An unavailable mount or broken link must not block unrelated workspaces.
+        // The exact stored path remains reserved even when it cannot be resolved.
+        const code = getErrorCode(error);
+        if (!code || !['ENOTDIR', 'ELOOP', 'EACCES', 'EPERM', 'ESTALE', 'EIO'].includes(code)) throw error;
+        console.warn('[Bots] Cannot resolve existing workspace alias:', { bound, code });
+        return false;
+      }
+    });
     if (existingInWorkspace) {
       throw new AppError(
         `Workspace "${projectPath}" is already bound to another Bot. Each workspace can only have one Bot.`,

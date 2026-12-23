@@ -99,6 +99,19 @@ test('relative paths and symlinks cannot rebind an active or archived Bot worksp
   });
 });
 
+test('a broken archived workspace does not prevent binding another directory', async () => {
+  await withIsolatedBotEnv(async ({ tempDir, projectPath }) => {
+    const parent = path.join(tempDir, 'detached');
+    const child = path.join(parent, 'old');
+    mkdirSync(child, { recursive: true });
+    const bot = botsService.createBot({ projectPath: child, name: 'Old' });
+    await botsService.archiveBot(bot.botId);
+    await rm(parent, { recursive: true });
+    writeFileSync(parent, 'offline');
+    assert.equal(botsService.createBot({ projectPath, name: 'New' }).projectPath, projectPath);
+  });
+});
+
 test('createBot enforces 1 workspace <-> 1 Bot, defaults to zcode + acceptEdits, and requires explicit confirmation for bypassPermissions', async () => {
   await withIsolatedBotEnv(({ tempDir, projectPath }) => {
     const releaseBot = botsService.createBot({
