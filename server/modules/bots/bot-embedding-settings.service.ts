@@ -44,6 +44,7 @@ type StoredBotEmbeddingSettings = {
   endpointUrl: string;
   model: string;
   apiKey: string;
+  apiKeyCleared?: boolean;
   timeoutMs: number;
   minVectorCosine: number;
 };
@@ -157,6 +158,7 @@ function readStoredEmbeddingSettings(): StoredBotEmbeddingSettings | null {
       endpointUrl: typeof obj.endpointUrl === 'string' ? obj.endpointUrl.trim() : '',
       model: typeof obj.model === 'string' ? obj.model.trim() : '',
       apiKey: typeof obj.apiKey === 'string' ? obj.apiKey.trim() : '',
+      ...(obj.apiKeyCleared === true ? { apiKeyCleared: true } : {}),
       timeoutMs: parseValidTimeoutMs(obj.timeoutMs),
       minVectorCosine: parseValidMinCosine(obj.minVectorCosine),
     };
@@ -194,7 +196,7 @@ function resolveEffectiveRaw(): {
       && env.endpointUrl
       && normalizeOriginForKeyReuse(stored.endpointUrl) === normalizeOriginForKeyReuse(env.endpointUrl),
     );
-    const effectiveApiKey = stored.apiKey || (sameEnvOrigin ? env.apiKey : '');
+    const effectiveApiKey = stored.apiKey || (!stored.apiKeyCleared && sameEnvOrigin ? env.apiKey : '');
     return {
       ...stored,
       apiKey: effectiveApiKey,
@@ -293,11 +295,19 @@ export function updateBotEmbeddingSettings(
   }
 
   const stored = readStoredEmbeddingSettings();
-  let apiKey = stored ? stored.apiKey : '';
+  const sameStoredOrigin = Boolean(
+    stored?.endpointUrl
+    && endpointUrl
+    && normalizeOriginForKeyReuse(stored.endpointUrl) === normalizeOriginForKeyReuse(endpointUrl),
+  );
+  let apiKey = stored && sameStoredOrigin ? stored.apiKey : '';
+  let apiKeyCleared = stored?.apiKeyCleared === true;
   if (input.clearApiKey === true) {
     apiKey = '';
+    apiKeyCleared = true;
   } else if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
     apiKey = input.apiKey.trim();
+    apiKeyCleared = false;
   }
 
   const next: StoredBotEmbeddingSettings = {
@@ -305,6 +315,7 @@ export function updateBotEmbeddingSettings(
     endpointUrl,
     model,
     apiKey,
+    ...(apiKeyCleared ? { apiKeyCleared: true } : {}),
     timeoutMs,
     minVectorCosine,
   };

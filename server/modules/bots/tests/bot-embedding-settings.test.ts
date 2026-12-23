@@ -177,7 +177,58 @@ test('bot embedding settings falls back to 5 env vars, supports UI override/disa
     });
     assert.equal(disabled.source, 'disabled');
     assert.equal(disabled.hasApiKey, false);
+    assert.equal(disabled.apiKeyPreview, '');
     assert.equal(resolveBotEmbeddingProvider(), null);
+
+    // 4b. Re-enabling on the same env origin without providing a new apiKey keeps the cleared state
+    //     (never resurrects env.apiKey in views or probes).
+    const reenabledWithoutKey = updateBotEmbeddingSettings({
+      enabled: true,
+      endpointUrl: OMLX_EMBED_URL,
+      model: 'Qwen3-Embedding-0.6B-8bit',
+    });
+    assert.equal(reenabledWithoutKey.source, 'ui');
+    assert.equal(reenabledWithoutKey.hasApiKey, false);
+    assert.equal(reenabledWithoutKey.apiKeyPreview, '');
+
+    let capturedProbeAuth: string | null = 'unset';
+    const probeAfterClear = await testBotEmbeddingConnection(
+      {
+        endpointUrl: OMLX_EMBED_URL,
+        model: 'Qwen3-Embedding-0.6B-8bit',
+      },
+      {
+        fetchImpl: (async (_url, init) => {
+          const headers = new Headers(init?.headers);
+          capturedProbeAuth = headers.get('authorization');
+          return new Response(
+            JSON.stringify({ data: [{ index: 0, embedding: [0.1, 0.2] }] }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }) as typeof fetch,
+      },
+    );
+    assert.equal(probeAfterClear.ok, true);
+    assert.equal(capturedProbeAuth, null);
+
+    // 4c. Setting an explicit UI apiKey restores auth; switching to a different origin drops it
+    //     so credentials never leak across origins.
+    const withUiKey = updateBotEmbeddingSettings({
+      enabled: true,
+      endpointUrl: OMLX_EMBED_URL,
+      model: 'Qwen3-Embedding-0.6B-8bit',
+      apiKey: 'sk-ui-override-5555',
+    });
+    assert.equal(withUiKey.hasApiKey, true);
+    assert.equal(withUiKey.apiKeyPreview, 'sk-••••5555');
+
+    const switchedOrigin = updateBotEmbeddingSettings({
+      enabled: true,
+      endpointUrl: `http://${LOOPBACK_HOST}:9999/v1/embeddings`,
+      model: 'other-host-model',
+    });
+    assert.equal(switchedOrigin.hasApiKey, false);
+    assert.equal(switchedOrigin.apiKeyPreview, '');
 
     // 5. DELETE resets UI override back to env vars.
     const delRes = await request('DELETE', '/api/bots/settings/embedding');
@@ -186,6 +237,8 @@ test('bot embedding settings falls back to 5 env vars, supports UI override/disa
     assert.equal(resetSettings.source, 'env');
     assert.equal(resetSettings.model, 'bge-m3-mlx-8bit');
     assert.equal(resetSettings.minVectorCosine, 0.42);
+    assert.equal(resetSettings.hasApiKey, true);
+    assert.equal(resetSettings.apiKeyPreview, 'sk-••••9876');
     assert.equal(resolveBotEmbeddingProvider()?.modelId, 'bge-m3-mlx-8bit');
 
     assert.equal(resetBotEmbeddingSettings().source, 'env');
