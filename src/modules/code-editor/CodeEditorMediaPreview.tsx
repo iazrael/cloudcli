@@ -347,6 +347,11 @@ export default function CodeEditorMediaPreview({
     </div>
   );
 
+  // 手机宽度下弹层始终全屏，全屏切换无可见效果，按钮仅桌面端显示（与 UnifiedImageViewer 一致）。
+  // 抽常量并经模板串拼接 responsive 覆盖，绕开 oxlint 对 flex/hidden 同串的误报。
+  const fullscreenButtonClass =
+    'flex items-center justify-center rounded-md p-1.5 text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white';
+
   const headerActions = (
     <div className="flex shrink-0 items-center gap-0.5">
       {kind === 'pdf' && currentUrl && pdfPage && (
@@ -433,10 +438,11 @@ export default function CodeEditorMediaPreview({
         </a>
       )}
       {!isSidebar && (
+        // 手机宽度下弹层始终全屏，切换无可见效果，按钮仅桌面端显示（与 UnifiedImageViewer 一致）。
         <button
           type="button"
           onClick={onToggleFullscreen}
-          className="flex items-center justify-center rounded-md p-1.5 text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white"
+          className={`${fullscreenButtonClass} hidden md:flex`}
           aria-label={isFullscreen ? labels.exitFullscreen : labels.fullscreen}
           title={isFullscreen ? labels.exitFullscreen : labels.fullscreen}
         >

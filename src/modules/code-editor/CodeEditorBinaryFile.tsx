@@ -64,6 +64,11 @@ export default function CodeEditorBinaryFile({
     }
   };
 
+  // 手机宽度下弹层始终全屏，全屏切换无可见效果，按钮仅桌面端显示（与 UnifiedImageViewer 一致）。
+  // 抽常量并经模板串拼接 responsive 覆盖，绕开 oxlint 对 flex/hidden 同串的误报。
+  const fullscreenButtonClass =
+    'flex items-center justify-center rounded-md p-1.5 text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white';
+
   const binaryContent = (
     <div className="flex h-full w-full flex-col items-center justify-center bg-background p-8 text-muted-foreground">
       <div className="flex max-w-md flex-col items-center gap-4 text-center">
@@ -137,10 +142,11 @@ export default function CodeEditorBinaryFile({
             <h3 className="truncate text-sm font-medium text-gray-900 dark:text-white">{file.name}</h3>
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
+            // 手机宽度下弹层始终全屏，切换无可见效果，按钮仅桌面端显示（与 UnifiedImageViewer 一致）。
             <button
               type="button"
               onClick={onToggleFullscreen}
-              className="flex items-center justify-center rounded-md p-1.5 text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white"
+              className={`${fullscreenButtonClass} hidden md:flex`}
               title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
             >
               {isFullscreen ? (

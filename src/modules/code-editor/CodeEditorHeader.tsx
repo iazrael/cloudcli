@@ -65,6 +65,9 @@ export default function CodeEditorHeader({
 }: CodeEditorHeaderProps) {
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const copyResetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 抽出常量并用模板串拼接 responsive 覆盖，沿用 UnifiedImageViewer 的写法。
+  const fullscreenButtonClass =
+    'flex items-center justify-center rounded-md p-1.5 text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white';
   const saveTitle = saveSuccess ? labels.saved : saving ? labels.saving : labels.save;
   const pathCopied = copiedPath === file.path;
   const displayPath = formatViewerDisplayPath(file.path, projectPath);
@@ -203,10 +206,12 @@ export default function CodeEditorHeader({
         )}
 
         {!isSidebar && (
+          // Below md the modal is already full-bleed, so the toggle has no visible
+          // effect; only the desktop centered-dialog layout has a real switch.
           <button
             type="button"
             onClick={onToggleFullscreen}
-            className="flex items-center justify-center rounded-md p-1.5 text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white"
+            className={`${fullscreenButtonClass} hidden md:flex`}
             title={isFullscreen ? labels.exitFullscreen : labels.fullscreen}
           >
             {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
