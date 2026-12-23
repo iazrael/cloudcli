@@ -24,6 +24,7 @@ function createStubDeps(
     },
     abortProviderRuntime: async () => true,
     purgeZCodeNativeSession: async () => undefined,
+    purgeAntigravityNativeSession: async () => undefined,
     ...overrides,
   };
 }
@@ -251,10 +252,48 @@ test('ZCode runs unpersisted one-shot prompt, collects streamed text, and purges
   assert.equal(result.provider, 'zcode');
   assert.equal(result.mode, 'zcode-oneshot');
   assert.equal(result.text, '{"skip":false,"episodeSummary":"ZCode 提炼完成"}');
+  assert.equal((capturedRunOptions as AnyRecord | null)?.forceNewSession, true);
   assert.equal((capturedRunOptions as AnyRecord | null)?.residentBetweenTurns, false);
   assert.equal((capturedRunOptions as AnyRecord | null)?.suppressNotifications, true);
   assert.equal((capturedRunOptions as AnyRecord | null)?.permissionMode, 'plan');
   assert.deepEqual(purgedNativeIds, ['sess_zcode_temp_123']);
+});
+
+test('Antigravity runs unpersisted one-shot prompt with forceNewSession and purges its temporary native session', async () => {
+  const purgedNativeIds: string[] = [];
+  let capturedRunOptions: AnyRecord | null = null;
+  const controller = new AbortController();
+
+  const result = await runEphemeralAgentPrompt(
+    {
+      provider: 'antigravity',
+      projectPath: '/tmp/agy-workspace',
+      model: 'gemini-4-neon-high',
+      systemPrompt: 'System',
+      userPrompt: 'Transcript',
+      signal: controller.signal,
+    },
+    createStubDeps({
+      runProviderRuntime: async (_provider, _command, options, writer) => {
+        capturedRunOptions = options;
+        writer.setSessionId?.('acp-temp-conv-456');
+        writer.send({ kind: 'text', role: 'assistant', content: '{"skip":false,"episodeSummary":"AGY 提炼完成"}' });
+        return { success: true };
+      },
+      purgeAntigravityNativeSession: async (nativeId) => {
+        purgedNativeIds.push(nativeId);
+      },
+    }),
+  );
+
+  assert.equal(result.provider, 'antigravity');
+  assert.equal(result.mode, 'antigravity-oneshot');
+  assert.equal(result.text, '{"skip":false,"episodeSummary":"AGY 提炼完成"}');
+  assert.equal((capturedRunOptions as AnyRecord | null)?.forceNewSession, true);
+  assert.equal((capturedRunOptions as AnyRecord | null)?.residentBetweenTurns, false);
+  assert.equal((capturedRunOptions as AnyRecord | null)?.suppressNotifications, true);
+  assert.equal((capturedRunOptions as AnyRecord | null)?.permissionMode, 'plan');
+  assert.deepEqual(purgedNativeIds, ['acp-temp-conv-456']);
 });
 
 test('Antigravity forwards preemption AbortSignal directly to providerRuntimeService.abort', async () => {

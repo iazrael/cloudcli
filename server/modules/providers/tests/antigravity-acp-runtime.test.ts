@@ -1128,3 +1128,47 @@ test('after the engine ended the turn, a silent agent is settled only once it is
     await fs.promises.rm(path.join(brainDir, ABANDONED_AGENT), { recursive: true, force: true });
   }
 });
+
+test('forceNewSession skips resume lookup for synthetic ephemeral session IDs', async () => {
+  delete process.env.AGY_ACP_STUB_MODE;
+  const syntheticSessionId = 'bot-consolidate-antigravity-fresh-1';
+  const fallbackContext: ProviderRuntimeContext = {
+    ...context,
+    // Mirrors sessionsService.resolveProviderSessionId returning unknown IDs verbatim.
+    resolveProviderSessionId: (id: string) => id,
+  };
+
+  // Without forceNewSession, the synthetic ID is treated as a resume target and fails disk lookup.
+  const withoutFlag = createWriter();
+  await assert.rejects(
+    runtime.run(
+      'hello',
+      { sessionId: syntheticSessionId, cwd: workspaceDir, residentBetweenTurns: false, suppressNotifications: true },
+      withoutFlag.writer,
+      fallbackContext,
+    ),
+    /was not found in the Antigravity data directory/,
+  );
+
+  // With forceNewSession, the runtime opens a fresh ACP conversation via session/new instead.
+  const withFlag = createWriter();
+  const capturedIds: string[] = [];
+  withFlag.writer.setSessionId = (nativeId: string) => {
+    capturedIds.push(nativeId);
+  };
+  const result = await runtime.run(
+    'extract summary',
+    {
+      sessionId: syntheticSessionId,
+      forceNewSession: true,
+      cwd: workspaceDir,
+      residentBetweenTurns: false,
+      suppressNotifications: true,
+    },
+    withFlag.writer,
+    fallbackContext,
+  );
+
+  assert.deepEqual(result, { sessionId: 'acp-conv-1', success: true });
+  assert.deepEqual(capturedIds, ['acp-conv-1']);
+});

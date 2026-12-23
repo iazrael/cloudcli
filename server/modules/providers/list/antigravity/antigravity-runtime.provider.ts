@@ -614,7 +614,8 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       const skipPermissions = Boolean(options.skipPermissions || options.toolsSettings?.skipPermissions);
       const sessionSummary = readOptionalString(options.sessionSummary);
 
-      const providerSessionId = sessionId
+      const forceNewSession = options.forceNewSession === true;
+      const providerSessionId = sessionId && !forceNewSession
         ? context.resolveProviderSessionId(sessionId)
         : null;
 
@@ -1530,7 +1531,10 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
     const permissionMode = readOptionalString(options.permissionMode)
       ?? (legacySkipPermissions ? 'bypassPermissions' : 'default');
     const sessionSummary = readOptionalString(options.sessionSummary);
-    const providerSessionId = sessionId ? context.resolveProviderSessionId(sessionId) : null;
+    const forceNewSession = options.forceNewSession === true;
+    const providerSessionId = sessionId && !forceNewSession
+      ? context.resolveProviderSessionId(sessionId)
+      : null;
     const strictResume = options.strictResume === true;
     const residentBetweenTurns = options.residentBetweenTurns !== false;
     const suppressNotifications = options.suppressNotifications === true;

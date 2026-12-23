@@ -1466,7 +1466,7 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     context: ProviderRuntimeContext,
     writer: ProviderRuntimeWriter,
   ): Promise<{ sessionId: string; resumed: boolean; dynamicMcpInjected: boolean }> {
-    const existingSessionId = appSessionId
+    const existingSessionId = appSessionId && options.forceNewSession !== true
       ? context.resolveProviderSessionId(appSessionId)
       : null;
 

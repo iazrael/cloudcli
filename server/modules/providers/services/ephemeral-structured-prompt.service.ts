@@ -14,9 +14,9 @@
  *   `tools: []`, `allowedTools: []`, `permissionMode: 'dontAsk'`, `settingSources: []`,
  *   `strictMcpConfig: true`, `maxTurns: 1`.
  * - `zcode` / `antigravity`: invokes `providerRuntimeService.run` on a synthetic unpersisted
- *   session id (`residentBetweenTurns: false`, `suppressNotifications: true`,
- *   `permissionMode: 'plan'`), aborting via `providerRuntimeService.abort` on preemption;
- *   for `zcode`, also purges the ephemeral native session storage in `finally`.
+ *   session id (`forceNewSession: true`, `residentBetweenTurns: false`, `suppressNotifications: true`,
+ *   `permissionMode: 'plan'`), aborting via `providerRuntimeService.abort` on preemption, and
+ *   purging the ephemeral native session storage in `finally`.
  *
  * Consumers: `server/modules/providers/index.ts`, `server/modules/bots/bot-agent-extractor.service.ts`,
  * and unit tests.
@@ -41,6 +41,7 @@ import {
   readObjectRecord,
 } from '@/shared/utils.js';
 
+import { AntigravitySessionsProvider } from '../list/antigravity/antigravity-sessions.provider.js';
 import {
   borrowCodexAuxiliaryThread,
   createCodexTitleWorker,
@@ -105,6 +106,7 @@ export type EphemeralAgentPromptDependencies = {
   ) => Promise<unknown>;
   abortProviderRuntime: (provider: BotCoordinatorProvider, sessionId: string) => Promise<boolean>;
   purgeZCodeNativeSession: (nativeSessionId: string) => Promise<void>;
+  purgeAntigravityNativeSession: (nativeSessionId: string) => Promise<void>;
 };
 
 const defaultDependencies: EphemeralAgentPromptDependencies = {
@@ -121,6 +123,10 @@ const defaultDependencies: EphemeralAgentPromptDependencies = {
   purgeZCodeNativeSession: async (nativeSessionId: string) => {
     const sessions = new ZCodeSessionsProvider();
     await sessions.purgeSessions([nativeSessionId]);
+  },
+  purgeAntigravityNativeSession: async (nativeSessionId: string) => {
+    const sessions = new AntigravitySessionsProvider();
+    await sessions.cleanupSession(nativeSessionId);
   },
 };
 
@@ -591,6 +597,7 @@ async function runRuntimeOneShotPrompt(
         combinedCommand,
         {
           sessionId: ephemeralSessionId,
+          forceNewSession: true,
           cwd: request.projectPath,
           projectPath: request.projectPath,
           permissionMode: 'plan',
@@ -622,13 +629,22 @@ async function runRuntimeOneShotPrompt(
   } finally {
     controller.signal.removeEventListener('abort', onAbort);
     dispose();
-    if (provider === 'zcode' && capturedNativeSessionId && capturedNativeSessionId !== ephemeralSessionId) {
-      void deps.purgeZCodeNativeSession(capturedNativeSessionId).catch((error: unknown) => {
-        console.warn('[EphemeralPrompt] Failed to purge temporary ZCode session storage:', {
-          nativeSessionId: capturedNativeSessionId,
-          error: error instanceof Error ? error.message : String(error),
+    if (capturedNativeSessionId && capturedNativeSessionId !== ephemeralSessionId) {
+      if (provider === 'zcode') {
+        void deps.purgeZCodeNativeSession(capturedNativeSessionId).catch((error: unknown) => {
+          console.warn('[EphemeralPrompt] Failed to purge temporary ZCode session storage:', {
+            nativeSessionId: capturedNativeSessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
         });
-      });
+      } else if (provider === 'antigravity') {
+        void deps.purgeAntigravityNativeSession(capturedNativeSessionId).catch((error: unknown) => {
+          console.warn('[EphemeralPrompt] Failed to purge temporary Antigravity session storage:', {
+            nativeSessionId: capturedNativeSessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      }
     }
   }
 }
