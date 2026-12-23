@@ -15,7 +15,10 @@ import {
 } from '@/modules/database/index.js';
 import type { BotConsolidationPlan, NormalizedMessage } from '@/shared/types.js';
 
-import { buildAgentConsolidationPrompts } from '../bot-agent-extractor.service.js';
+import {
+  buildAgentConsolidationPrompts,
+  resolveConsolidationEffort,
+} from '../bot-agent-extractor.service.js';
 import {
   createBotAutoConsolidator,
   defaultExtractConsolidationPlan,
@@ -283,12 +286,30 @@ test('local Agent error or invalid JSON degrades cleanly to rule-based fallback 
       const result = await consolidator.triggerImmediate(bot.botId, 'sess-fallback-1', 'clear');
       assert.equal(result.status, 'consolidated');
       if (result.status === 'consolidated') {
-        assert.equal(result.episodeWritten, true);
+        assert.equal(result.episodeWritten, false, 'fallback must not write raw Q → A transcript as an episode');
         assert.equal(result.durableFactsWritten, 1);
       }
+      assert.equal(existsSync(getBotEpisodeFilePath(projectPath, formatEpisodeDateKey(fixedNow))), false);
+      const episodicRecords = await memoryManager.listRecords(bot.botId, { tiers: ['episodic'], includeInvalidated: true });
+      assert.equal(episodicRecords.total, 0);
       assert.match(readFileSync(getBotMemoryFilePath(projectPath), 'utf8'), /默认先跑 typecheck/);
       assert.ok(
         botsService.getBotById(bot.botId)?.workingState.blockers.some((b) => b.includes('等待测试环境恢复')),
+      );
+
+      // Casual Q&A with no explicit preferences or blockers produces null in fallback (zero pollution).
+      assert.equal(
+        defaultExtractConsolidationPlan({
+          bot,
+          sessionId: 'sess-fallback-casual',
+          trigger: 'clear',
+          messages: [
+            makeMessage('q1', 'user', '你有搜索工具可以用吗'),
+            makeMessage('q2', 'assistant', '查到了，以下是今天的国际新闻重点...'),
+          ],
+          alreadyPatchedStateInDelta: false,
+        }),
+        null,
       );
     } finally {
       consolidator.shutdown();
@@ -1960,6 +1981,202 @@ test('compact consolidation: filters /compact, compact notices, and isCompactSum
       assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, 'sess-compact-preempt'), null);
     } finally {
       preemptConsolidator.shutdown();
+      memoryManager.close();
+    }
+  });
+});
+
+test('background consolidation caps high reasoning effort to low and defaults antigravity to low', async () => {
+  assert.equal(resolveConsolidationEffort('codex', 'max'), 'low');
+  assert.equal(resolveConsolidationEffort('codex', 'high'), 'low');
+  assert.equal(resolveConsolidationEffort('codex', 'medium'), 'low');
+  assert.equal(resolveConsolidationEffort('codex', 'xhigh'), 'low');
+  assert.equal(resolveConsolidationEffort('codex', 'minimal'), 'minimal');
+  assert.equal(resolveConsolidationEffort('codex', 'none'), 'none');
+  assert.equal(resolveConsolidationEffort('codex', null), null);
+  assert.equal(resolveConsolidationEffort('claude', 'default'), null);
+  assert.equal(resolveConsolidationEffort('zcode', 'enabled'), 'enabled');
+  assert.equal(resolveConsolidationEffort('zcode', 'disabled'), 'disabled');
+  assert.equal(resolveConsolidationEffort('zcode', null), null);
+  assert.equal(resolveConsolidationEffort('antigravity', null), 'low');
+  assert.equal(resolveConsolidationEffort('antigravity', 'high'), 'low');
+
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
+    const runRegistry = createBotRunRegistry();
+    const fixedNow = new Date(2026, 11, 23, 16, 0, 0);
+
+    const bot = botsService.createBot({
+      projectPath,
+      name: '降档测试 Bot',
+      defaultProvider: 'antigravity',
+      defaultEffort: 'high',
+    });
+
+    let capturedEffort: string | null | undefined;
+    const consolidator = createBotAutoConsolidator({
+      idleDelayMs: 60_000,
+      runRegistry,
+      memoryManager,
+      fetchSessionMessages: async () => [
+        makeMessage('e1', 'user', '核对 tunnel 配置是否恢复'),
+        makeMessage('e2', 'assistant', '已确认 omlX 隧道恢复正常。'),
+      ],
+      runAgentPrompt: async (req) => {
+        capturedEffort = req.effort;
+        return {
+          provider: req.provider,
+          mode: 'antigravity-oneshot',
+          text: JSON.stringify({
+            skip: false,
+            episodeSummary: '确认 oMLX 隧道转发恢复正常。',
+            episodeBullets: [],
+            statePatch: null,
+            durableFacts: [],
+            invalidatedRecordIds: [],
+          }),
+        };
+      },
+      now: () => fixedNow,
+    });
+
+    try {
+      const result = await consolidator.triggerImmediate(bot.botId, 'sess-effort-cap', 'clear');
+      assert.equal(result.status, 'consolidated');
+      assert.equal(capturedEffort, 'low');
+    } finally {
+      consolidator.shutdown();
+      memoryManager.close();
+    }
+  });
+});
+
+test('idle extraction errors defer without advancing cursor for transient retries, then fall back cleanly at the retry ceiling', async () => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
+    const runRegistry = createBotRunRegistry();
+    const fixedNow = new Date(2026, 11, 23, 17, 0, 0);
+
+    const bot = botsService.createBot({
+      projectPath,
+      name: '空闲重试 Bot',
+      defaultProvider: 'antigravity',
+    });
+
+    const messages = [
+      makeMessage('r1', 'user', '排查 tunnel。以后巡检默认跳过桌面托管应用。'),
+      makeMessage('r2', 'assistant', '收到，已核对完成。'),
+    ];
+
+    // Part 1: transient failure on attempt 1 keeps cursor at 0, then attempt 2 succeeds with LLM extraction.
+    let transientCalls = 0;
+    const waitIdleResult = async (
+      consolidator: ReturnType<typeof createBotAutoConsolidator>,
+      sessionId: string,
+      results: Array<{ status: string; trigger: string }>,
+    ): Promise<{ status: string; trigger: string }> => {
+      const beforeCount = results.length;
+      consolidator.scheduleIdleConsolidation(bot.botId, sessionId);
+      const deadline = Date.now() + 2_000;
+      while (results.length <= beforeCount && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.ok(results.length > beforeCount, 'idle consolidation did not finish in time');
+      return results[results.length - 1]!;
+    };
+
+    const transientResults: Array<{ status: string; trigger: string }> = [];
+    const transientConsolidator = createBotAutoConsolidator({
+      idleDelayMs: 5,
+      runRegistry,
+      memoryManager,
+      fetchSessionMessages: async () => messages,
+      runAgentPrompt: async (req) => {
+        transientCalls += 1;
+        if (transientCalls === 1) {
+          throw new Error('simulated transient upstream 503');
+        }
+        return {
+          provider: req.provider,
+          mode: 'antigravity-oneshot',
+          text: JSON.stringify({
+            skip: false,
+            episodeSummary: '完成 tunnel 巡检并沉淀桌面应用巡检规范。',
+            episodeBullets: [],
+            statePatch: null,
+            durableFacts: [{ content: '巡检默认跳过桌面托管应用', category: 'preference', importance: 4, supersedesRecordId: null }],
+            invalidatedRecordIds: [],
+          }),
+        };
+      },
+      now: () => fixedNow,
+      onConsolidated: (res) => {
+        transientResults.push({ status: res.status, trigger: res.trigger });
+      },
+    });
+
+    try {
+      const attempt1 = await waitIdleResult(transientConsolidator, 'sess-idle-recover', transientResults);
+      assert.equal(attempt1.status, 'failed');
+      const cursorAfterFail1 = botWorkspaceStore.readConsolidationCursor(projectPath, 'sess-idle-recover');
+      assert.equal(cursorAfterFail1?.processedCount, 0, 'cursor must not advance on deferred idle failure');
+      assert.equal(cursorAfterFail1?.consecutiveFailures, 1);
+      assert.equal(existsSync(getBotEpisodeFilePath(projectPath, formatEpisodeDateKey(fixedNow))), false);
+
+      const attempt2 = await waitIdleResult(transientConsolidator, 'sess-idle-recover', transientResults);
+      assert.equal(attempt2.status, 'consolidated');
+      const cursorAfterRecover = botWorkspaceStore.readConsolidationCursor(projectPath, 'sess-idle-recover');
+      assert.equal(cursorAfterRecover?.processedCount, 2);
+      assert.equal(cursorAfterRecover?.consecutiveFailures, undefined, 'successful run resets consecutiveFailures');
+      assert.match(
+        readFileSync(getBotEpisodeFilePath(projectPath, formatEpisodeDateKey(fixedNow)), 'utf8'),
+        /完成 tunnel 巡检并沉淀桌面应用巡检规范/,
+      );
+    } finally {
+      transientConsolidator.shutdown();
+    }
+
+    // Part 2: 3 consecutive idle failures hit the ceiling, apply conservative fallback (no raw episode),
+    // and advance the cursor so the session is never wedged permanently.
+    const ceilingResults: Array<{ status: string; trigger: string }> = [];
+    const ceilingConsolidator = createBotAutoConsolidator({
+      idleDelayMs: 5,
+      runRegistry,
+      memoryManager,
+      fetchSessionMessages: async () => [
+        makeMessage('c1', 'user', '以后发布前务必先执行 typecheck 检查。'),
+        makeMessage('c2', 'assistant', '好的，已记下。'),
+      ],
+      runAgentPrompt: async () => {
+        throw new Error('persistent engine outage');
+      },
+      now: () => fixedNow,
+      onConsolidated: (res) => {
+        ceilingResults.push({ status: res.status, trigger: res.trigger });
+      },
+    });
+
+    try {
+      const fail1 = await waitIdleResult(ceilingConsolidator, 'sess-idle-ceiling', ceilingResults);
+      assert.equal(fail1.status, 'failed');
+      assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, 'sess-idle-ceiling')?.processedCount, 0);
+      assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, 'sess-idle-ceiling')?.consecutiveFailures, 1);
+
+      const fail2 = await waitIdleResult(ceilingConsolidator, 'sess-idle-ceiling', ceilingResults);
+      assert.equal(fail2.status, 'failed');
+      assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, 'sess-idle-ceiling')?.processedCount, 0);
+      assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, 'sess-idle-ceiling')?.consecutiveFailures, 2);
+
+      const attempt3 = await waitIdleResult(ceilingConsolidator, 'sess-idle-ceiling', ceilingResults);
+      assert.equal(attempt3.status, 'consolidated');
+      const finalCursor = botWorkspaceStore.readConsolidationCursor(projectPath, 'sess-idle-ceiling');
+      assert.equal(finalCursor?.processedCount, 2, 'cursor advances once retry ceiling falls back');
+      assert.equal(finalCursor?.consecutiveFailures, undefined);
+      assert.match(readFileSync(getBotMemoryFilePath(projectPath), 'utf8'), /务必先执行 typecheck 检查/);
+      const episodeRaw = readFileSync(getBotEpisodeFilePath(projectPath, formatEpisodeDateKey(fixedNow)), 'utf8');
+      assert.doesNotMatch(episodeRaw, /以后发布前务必先执行 typecheck 检查 →/);
+    } finally {
+      ceilingConsolidator.shutdown();
       memoryManager.close();
     }
   });

@@ -44,9 +44,8 @@ import { botWorkspaceStore, formatEpisodeDateKey } from './bot-workspace.store.j
 import { botsService } from './bots.service.js';
 
 export const DEFAULT_BOT_IDLE_CONSOLIDATION_MS = 5 * 60 * 1000;
+export const MAX_IDLE_EXTRACTION_FAILURES_BEFORE_FALLBACK = 3;
 
-const MAX_BULLETS_PER_EPISODE = 4;
-const MAX_SUMMARY_CHARS = 220;
 const MAX_FACT_CHARS = 220;
 const MAX_GOALS_PER_STATE = 8;
 const MAX_BLOCKERS_PER_STATE = 6;
@@ -222,9 +221,11 @@ function collectToolSummary(messages: NormalizedMessage[]): {
 }
 
 /**
- * Default zero-dependency incremental transcript distiller.
- * Extracts a concise mid-term episode summary, conservative workbench updates,
- * and durable user preferences/rules without spawning an extra LLM call.
+ * Conservative zero-dependency fallback transcript distiller used when the local Agent
+ * extractor is unavailable after retries or on immediate lifecycle boundaries (`/clear`,
+ * `/compact`, `rotation`). Intentionally omits raw `Q → A` episodic text so un-distilled
+ * chat transcripts never pollute `.bot/episodes/` or warm snapshots; only preserves explicit
+ * durable user preferences/rules and unresolved blockers.
  */
 export function defaultExtractConsolidationPlan(
   context: BotConsolidationContext,
@@ -250,34 +251,14 @@ export function defaultExtractConsolidationPlan(
     }
   }
 
-  const { toolCalls, distinctTools } = collectToolSummary(context.messages);
+  const { toolCalls } = collectToolSummary(context.messages);
   if (userTexts.length === 0 || (assistantTexts.length === 0 && toolCalls === 0)) {
     return null;
   }
 
-  const firstUser = truncateInline(userTexts[0], 110);
   const lastAssistant = assistantTexts.length > 0
     ? truncateInline(assistantTexts[assistantTexts.length - 1], 140)
     : '';
-
-  const episodeBullets: string[] = [
-    `用户诉求：${firstUser}`,
-  ];
-  if (userTexts.length > 1) {
-    episodeBullets.push(`后续跟进：${truncateInline(userTexts[userTexts.length - 1], 100)}`);
-  }
-  if (lastAssistant) {
-    episodeBullets.push(`阶段结论：${lastAssistant}`);
-  }
-  if (toolCalls > 0) {
-    const sampleTools = distinctTools.slice(0, 4).join(', ');
-    episodeBullets.push(`执行动作：调用工具 ${toolCalls} 次（${sampleTools}）`);
-  }
-
-  const episodeSummary = truncateInline(
-    lastAssistant ? `${firstUser} → ${lastAssistant}` : firstUser,
-    MAX_SUMMARY_CHARS,
-  );
 
   // Extract explicit durable preferences / rules stated by the user, scanning from the
   // latest messages backward so updated preferences at the end of a long conversation win.
@@ -315,14 +296,10 @@ export function defaultExtractConsolidationPlan(
   const durableFacts = latestFactsReversed.reverse();
 
   // Conservative workbench maintenance: if the Bot already updated its workbench via MCP in this
-  // delta, avoid overwriting its curated goals/blockers; otherwise maintain blockers & wakeup note.
+  // delta, avoid overwriting its curated blockers; otherwise only capture explicit unresolved blockers.
   let statePatch: PatchBotWorkingStateInput | undefined;
-  if (!context.alreadyPatchedStateInDelta) {
+  if (!context.alreadyPatchedStateInDelta && lastAssistant) {
     const current = context.bot.workingState;
-    const combinedAssistant = assistantTexts.join('\n');
-    const resolvedDetected = RESOLVED_PATTERNS.some((pattern) => pattern.test(combinedAssistant));
-
-    let nextBlockers = current.blockers;
     const discoveredBlockers: string[] = [];
     for (const sentence of splitMeaningfulSentences(lastAssistant)) {
       if (
@@ -336,38 +313,36 @@ export function defaultExtractConsolidationPlan(
       }
     }
     if (discoveredBlockers.length > 0) {
-      nextBlockers = mergeUniqueTail(current.blockers, discoveredBlockers, MAX_BLOCKERS_PER_STATE);
-    }
-
-    const nextGoals = current.activeGoals.length === 0 && !resolvedDetected
-      ? mergeUniqueTail(current.activeGoals, [truncateInline(firstUser, 90)], MAX_GOALS_PER_STATE)
-      : current.activeGoals;
-
-    const nextWakeupNote = current.nextWakeupNote.trim()
-      ? current.nextWakeupNote
-      : truncateInline(lastAssistant || firstUser, 140);
-
-    const goalsChanged = nextGoals.length !== current.activeGoals.length
-      || nextGoals.some((goal, idx) => goal !== current.activeGoals[idx]);
-    const blockersChanged = nextBlockers.length !== current.blockers.length
-      || nextBlockers.some((item, idx) => item !== current.blockers[idx]);
-    const wakeupChanged = nextWakeupNote !== current.nextWakeupNote;
-
-    if (goalsChanged || blockersChanged || wakeupChanged) {
-      statePatch = {
-        ...(goalsChanged ? { activeGoals: nextGoals } : {}),
-        ...(blockersChanged ? { blockers: nextBlockers } : {}),
-        ...(wakeupChanged ? { nextWakeupNote } : {}),
-      };
+      const nextBlockers = mergeUniqueTail(current.blockers, discoveredBlockers, MAX_BLOCKERS_PER_STATE);
+      const blockersChanged = nextBlockers.length !== current.blockers.length
+        || nextBlockers.some((item, idx) => item !== current.blockers[idx]);
+      if (blockersChanged) {
+        statePatch = { blockers: nextBlockers };
+      }
     }
   }
 
+  if (!statePatch && durableFacts.length === 0) {
+    return null;
+  }
+
   return {
-    episodeSummary,
-    episodeBullets: episodeBullets.slice(0, MAX_BULLETS_PER_EPISODE),
+    episodeSummary: '',
     ...(statePatch ? { statePatch } : {}),
     ...(durableFacts.length > 0 ? { durableFacts } : {}),
   };
+}
+
+function hasPersistablePlanContent(plan: BotConsolidationPlan | null | undefined): plan is BotConsolidationPlan {
+  if (!plan) {
+    return false;
+  }
+  return Boolean(
+    plan.episodeSummary.trim()
+    || plan.statePatch
+    || (plan.durableFacts && plan.durableFacts.length > 0)
+    || (plan.invalidatedRecordIds && plan.invalidatedRecordIds.length > 0),
+  );
 }
 
 function applySafeWorkingStatePatch(
@@ -776,34 +751,39 @@ export function createBotAutoConsolidator(
         );
       }
 
-      const episodeWritten = !committed && botWorkspaceStore.appendEpisodeEntry(
-        freshBot.projectPath,
-        freshBot.name,
-        {
-          opId: `${baseOpKey}:episode`,
-          dateKey: effectiveDateKey,
-          timestamp: effectiveTimestamp,
-          trigger: effectiveTrigger,
-          sessionId,
-          summary: plan.episodeSummary,
-          bullets: plan.episodeBullets ?? [],
-        },
-      );
+      const trimmedEpisodeSummary = plan.episodeSummary.trim();
+      const episodeWritten = Boolean(trimmedEpisodeSummary)
+        && !committed?.episode
+        && botWorkspaceStore.appendEpisodeEntry(
+          freshBot.projectPath,
+          freshBot.name,
+          {
+            opId: `${baseOpKey}:episode`,
+            dateKey: effectiveDateKey,
+            timestamp: effectiveTimestamp,
+            trigger: effectiveTrigger,
+            sessionId,
+            summary: trimmedEpisodeSummary,
+            bullets: plan.episodeBullets ?? [],
+          },
+        );
 
-      await memoryManager.retain(committed?.episode ?? {
-        botId: freshBot.botId,
-        opId: `${baseOpKey}:episodic-ledger`,
-        tier: 'episodic',
-        category: 'experience',
-        content: truncateInline(plan.episodeSummary, 480),
-        importance: effectiveTrigger === 'idle' ? 3 : 4,
-        tags: ['episode', effectiveTrigger, effectiveDateKey],
-        sourceSessionId: sessionId,
-      });
+      if (committed?.episode || trimmedEpisodeSummary) {
+        await memoryManager.retain(committed?.episode ?? {
+          botId: freshBot.botId,
+          opId: `${baseOpKey}:episodic-ledger`,
+          tier: 'episodic',
+          category: 'experience',
+          content: truncateInline(trimmedEpisodeSummary, 480),
+          importance: effectiveTrigger === 'idle' ? 3 : 4,
+          tags: ['episode', effectiveTrigger, effectiveDateKey],
+          sourceSessionId: sessionId,
+        });
 
-      // Re-check preemption immediately after async retain before touching workbench or cursor (P1-4).
-      if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
-        return { preempted: true, reason: 'preempted_after_episodic_retain' };
+        // Re-check preemption immediately after async retain before touching workbench or cursor (P1-4).
+        if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
+          return { preempted: true, reason: 'preempted_after_episodic_retain' };
+        }
       }
 
       // A legacy checkpoint has no CAS baseline; applying its patch unchecked could overwrite manual
@@ -963,16 +943,43 @@ export function createBotAutoConsolidator(
         }
         const deltaMessages = allMessages.slice(nextStartIndex);
         const { alreadyPatchedState } = collectToolSummary(deltaMessages);
-        const plan = await extractor(
-          {
-            bot: extractionBot,
-            sessionId,
-            trigger,
-            messages: deltaMessages,
-            alreadyPatchedStateInDelta: alreadyPatchedState,
-          },
-          controller.signal,
-        );
+        const priorFailures = committedCursor?.consecutiveFailures ?? 0;
+        const allowFallback = trigger !== 'idle'
+          || priorFailures + 1 >= MAX_IDLE_EXTRACTION_FAILURES_BEFORE_FALLBACK;
+
+        let plan: BotConsolidationPlan | null;
+        try {
+          plan = await extractor(
+            {
+              bot: extractionBot,
+              sessionId,
+              trigger,
+              messages: deltaMessages,
+              alreadyPatchedStateInDelta: alreadyPatchedState,
+              allowFallback,
+            },
+            controller.signal,
+          );
+        } catch (extractError) {
+          if (
+            trigger === 'idle'
+            && !allowFallback
+            && !isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)
+          ) {
+            try {
+              persistCursor(extractionBot.projectPath, sessionId, {
+                processedCount: committedCursor?.processedCount ?? 0,
+                lastMessageKey: committedCursor?.lastMessageKey ?? '',
+                updatedAtMs: nowFn().getTime(),
+                ...(committedCursor?.pending ? { pending: committedCursor.pending } : {}),
+                consecutiveFailures: priorFailures + 1,
+              });
+            } catch {
+              // Best-effort retry counter persistence; preserve the original extraction failure.
+            }
+          }
+          throw extractError;
+        }
 
         if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
           return emitPreempted('preempted_after_extraction');
@@ -980,7 +987,7 @@ export function createBotAutoConsolidator(
 
         const effectiveTimestamp = nowFn();
         // Nothing substantive: fall through and still advance the cursor so trivial turns are not re-scanned.
-        if (plan?.episodeSummary.trim()) {
+        if (hasPersistablePlanContent(plan)) {
           extracted = true;
           const effectiveDateKey = formatEpisodeDateKey(effectiveTimestamp);
           const baseOpKey = `consolidate:${botId}:${sessionId}:${nextStartIndex}:${allMessages.length}:${buildDeltaSignature(deltaMessages)}`;

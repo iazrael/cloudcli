@@ -29,6 +29,7 @@ import type {
   BotConsolidationExtractor,
   BotConsolidationFact,
   BotConsolidationPlan,
+  BotCoordinatorProvider,
   BotMemoryCategory,
   NormalizedMessage,
 } from '@/shared/types.js';
@@ -52,6 +53,28 @@ const MAX_BLOCKERS = 6;
 const MAX_WAKEUP_CHARS = 240;
 const MAX_FACTS = 4;
 const MAX_FACT_CHARS = 240;
+
+const HIGH_CONSOLIDATION_EFFORT_TIERS = new Set(['medium', 'high', 'xhigh', 'max']);
+
+/**
+ * Caps reasoning effort for background memory distillation so Bots configured with heavy
+ * foreground reasoning (`high` / `max`) do not burn tokens or hit the 45s ephemeral timeout
+ * during routine transcript summarization.
+ */
+export function resolveConsolidationEffort(
+  provider: BotCoordinatorProvider,
+  defaultEffort: string | null | undefined,
+): string | null {
+  const trimmed = defaultEffort?.trim() ?? '';
+  const normalized = trimmed.toLowerCase();
+  if (!normalized || normalized === 'default') {
+    return provider === 'antigravity' ? 'low' : null;
+  }
+  if (HIGH_CONSOLIDATION_EFFORT_TIERS.has(normalized)) {
+    return 'low';
+  }
+  return trimmed;
+}
 
 const TOOL_INPUT_HINT_KEYS = [
   'file_path',
@@ -538,7 +561,7 @@ export function createAgentConsolidationExtractor(
         projectPath: context.bot.projectPath,
         sourceSessionId: context.sessionId,
         model: context.bot.defaultModel,
-        effort: context.bot.defaultEffort,
+        effort: resolveConsolidationEffort(context.bot.defaultProvider, context.bot.defaultEffort),
         systemPrompt,
         userPrompt,
         outputSchema: BOT_CONSOLIDATION_OUTPUT_SCHEMA,
@@ -554,6 +577,15 @@ export function createAgentConsolidationExtractor(
     } catch (error) {
       if (signal.aborted) {
         return null;
+      }
+      if (context.allowFallback === false) {
+        console.warn('[BotAutoConsolidator] Local agent extraction failed; deferring for retry without fallback:', {
+          botId: context.bot.botId,
+          provider: context.bot.defaultProvider,
+          trigger: context.trigger,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
       }
       console.warn('[BotAutoConsolidator] Local agent extraction failed; falling back to rule extractor:', {
         botId: context.bot.botId,

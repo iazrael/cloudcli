@@ -375,8 +375,8 @@ function parsePersistedPendingPlan(raw: unknown): { plan?: BotConsolidationPlan;
   if (!isPlainRecord(raw)) {
     return { rejection: 'plan is not an object' };
   }
-  if (typeof raw.episodeSummary !== 'string' || !raw.episodeSummary.trim()) {
-    return { rejection: 'plan.episodeSummary is missing or blank' };
+  if (typeof raw.episodeSummary !== 'string') {
+    return { rejection: 'plan.episodeSummary is not a string' };
   }
 
   let episodeBullets: string[] | undefined;
@@ -473,6 +473,16 @@ function parsePersistedPendingPlan(raw: unknown): { plan?: BotConsolidationPlan;
     if (cleanedIds.length > 0) {
       invalidatedRecordIds = cleanedIds;
     }
+  }
+
+  const hasContent = Boolean(
+    raw.episodeSummary.trim()
+    || statePatch
+    || (durableFacts && durableFacts.length > 0)
+    || (invalidatedRecordIds && invalidatedRecordIds.length > 0),
+  );
+  if (!hasContent) {
+    return { rejection: 'plan has no episodeSummary, statePatch, durableFacts, or invalidatedRecordIds' };
   }
 
   return {
@@ -1683,11 +1693,17 @@ export const botWorkspaceStore = {
           reason: parsedPending.rejection,
         });
       }
+      const consecutiveFailures = typeof rec.consecutiveFailures === 'number'
+        && Number.isSafeInteger(rec.consecutiveFailures)
+        && rec.consecutiveFailures > 0
+        ? rec.consecutiveFailures
+        : undefined;
       return {
         processedCount: rec.processedCount,
         lastMessageKey: rec.lastMessageKey,
         updatedAtMs: typeof rec.updatedAtMs === 'number' ? rec.updatedAtMs : 0,
         ...(parsedPending.pending ? { pending: parsedPending.pending } : {}),
+        ...(consecutiveFailures !== undefined ? { consecutiveFailures } : {}),
       };
     } catch (error) {
       console.warn('[BotWorkspaceStore] Failed to read consolidation-cursors.json:', {

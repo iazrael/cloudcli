@@ -250,7 +250,7 @@ type BotMemoryReconcileResult = {
 export type BotMemoryManager = {
   /** Used by the consolidator to recover the committed prefix even if its checkpoint was lost. */
   readCommittedBatch(botId: string, sessionId: string, baseOpKey: string): Promise<{
-    episode: BotMemoryLedgerRecord;
+    episode: BotMemoryLedgerRecord | null;
     facts: BotMemoryLedgerRecord[];
     invalidations: BotMemoryLedgerRecord[];
   } | null>;
@@ -1615,9 +1615,6 @@ export function createBotMemoryManager(options: {
           return record;
         };
         const episode = await readUpsertSlot('episodic-ledger', 'episodic');
-        if (!episode) {
-          return null;
-        }
         // The consolidator writes facts and invalidations serially and stops at the first failure.
         const facts: BotMemoryLedgerRecord[] = [];
         for (let index = 0; ; index++) {
@@ -1634,6 +1631,9 @@ export function createBotMemoryManager(options: {
             break;
           }
           invalidations.push(inv);
+        }
+        if (!episode && facts.length === 0 && invalidations.length === 0) {
+          return null;
         }
         return { episode, facts, invalidations };
       });

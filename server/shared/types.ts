@@ -2633,6 +2633,12 @@ export type BotConsolidationContext = {
   trigger: BotConsolidationTrigger;
   messages: NormalizedMessage[];
   alreadyPatchedStateInDelta: boolean;
+  /**
+   * Whether the extractor may degrade to the rule-based fallback on local Agent errors.
+   * `BotAutoConsolidator` sets this to `false` on early `idle` failures so the cursor stays
+   * put and retries on the next consolidation cycle instead of losing structured extraction.
+   */
+  allowFallback?: boolean;
 };
 
 /**
@@ -2667,6 +2673,8 @@ export type PersistedConsolidationCursor = {
   lastMessageKey: string;
   updatedAtMs: number;
   pending?: PersistedPendingConsolidation;
+  /** Consecutive deferred `idle` extraction failures against this cursor position. */
+  consecutiveFailures?: number;
 };
 
 /**
