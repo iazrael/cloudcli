@@ -2457,3 +2457,105 @@ test('compact lifecycle: triggers immediate compact consolidation on manual/auto
         }
     });
 });
+
+test('compact consolidation falls back to idle debounce when another Bot run grabs the lock before compact triggers', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath }) => {
+        const memoryManager = createBotMemoryManager();
+        const runRegistry = createBotRunRegistry();
+        const consolidationResults: Array<{ status: string; trigger: string; reason?: string }> = [];
+        const fixedNow = new Date(2026, 11, 23, 17, 0, 0);
+
+        const sessionId = 'sess-compact-busy-fallback';
+        const messages: NormalizedMessage[] = [
+            {
+                id: 'u-busy-1',
+                provider: 'claude',
+                sessionId,
+                kind: 'text',
+                role: 'user',
+                content: '记录一下发布流程必须先过 typecheck',
+                timestamp: fixedNow.toISOString(),
+            },
+            {
+                id: 'a-busy-1',
+                provider: 'claude',
+                sessionId,
+                kind: 'text',
+                role: 'assistant',
+                content: '好的，已确认先过 typecheck 再构建。',
+                timestamp: fixedNow.toISOString(),
+            },
+        ];
+
+        let sessionBusy = false;
+        const botsRuntime = wireBotsRuntime({
+            memoryManager,
+            runRegistry,
+            isSessionBusy: () => sessionBusy,
+            consolidatorOptions: {
+                idleDelayMs: 40,
+                fetchSessionMessages: async () => messages,
+                extractor: (ctx) => ({
+                    episodeSummary: `回退整理(${ctx.trigger})`,
+                    episodeBullets: ['发布前必须先过 typecheck'],
+                }),
+                now: () => fixedNow,
+                onConsolidated: (result) => {
+                    consolidationResults.push({
+                        status: result.status,
+                        trigger: result.trigger,
+                        ...('reason' in result ? { reason: result.reason } : {}),
+                    });
+                },
+            },
+        });
+
+        try {
+            const bot = botsService.createBot({
+                projectPath,
+                name: '忙态回退 Bot',
+                defaultProvider: 'claude',
+            });
+            sessionsDb.createAppSession(sessionId, 'claude', projectPath, 'Busy Fallback Session');
+            sessionsDb.setSessionBotId(sessionId, bot.botId);
+
+            const prepared = await botsRuntime.prepareSessionTurn({
+                sessionId,
+                provider: 'claude',
+                botId: bot.botId,
+                providerSessionId: 'native-busy-1',
+                command: '/compact',
+                source: 'interactive',
+            });
+            assert.equal(prepared.allowed, true);
+            if (!prepared.allowed) {
+                return;
+            }
+
+            // Simulate another queued run / busy signal taking over right as release({ compacted: true }) fires.
+            sessionBusy = true;
+            prepared.release({ compacted: true });
+            const busyDeadline = Date.now() + 1_000;
+            while (consolidationResults.length < 1 && Date.now() < busyDeadline) {
+                await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+            assert.equal(consolidationResults[0]?.status, 'skipped');
+            assert.equal(consolidationResults[0]?.trigger, 'compact');
+            assert.equal(consolidationResults[0]?.reason, 'bot_or_session_busy');
+
+            // Once the busy window clears, the fallback idle timer consolidates the delta!
+            sessionBusy = false;
+            const idleDeadline = Date.now() + 2_000;
+            while (consolidationResults.length < 2 && Date.now() < idleDeadline) {
+                await new Promise((resolve) => setTimeout(resolve, 15));
+            }
+            assert.equal(consolidationResults.length, 2, JSON.stringify(consolidationResults));
+            assert.equal(consolidationResults[1]?.status, 'consolidated');
+            assert.equal(consolidationResults[1]?.trigger, 'idle');
+            assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, sessionId)?.processedCount, 2);
+        } finally {
+            botsRuntime.shutdown();
+            memoryManager.close();
+        }
+    });
+});

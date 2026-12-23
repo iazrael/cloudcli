@@ -7,10 +7,20 @@
  */
 
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
-import type { NormalizedMessage } from '@/shared/types.js';
-import { emitRuntimeFailureFallback } from '@/modules/websocket/services/chat-websocket.service.js';
+import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
+import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
+import {
+  emitRuntimeFailureFallback,
+  handleChatConnection,
+} from '@/modules/websocket/services/chat-websocket.service.js';
+import { connectedClients } from '@/modules/websocket/services/websocket-state.service.js';
+import type { AnyRecord, NormalizedMessage } from '@/shared/types.js';
 
 const createRun = (events: Array<Pick<NormalizedMessage, 'kind'>>) => {
   const sent: unknown[] = [];
@@ -51,4 +61,87 @@ test('runtime failure after a self-reported error is not duplicated', () => {
   });
 
   assert.equal(sent.length, 0);
+});
+
+test('chat.send strips server-reserved forceNewSession from client runtime options', async () => {
+  const previousDatabasePath = process.env.DATABASE_PATH;
+  const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'chat-ws-reserved-opts-'));
+
+  closeConnection();
+  process.env.DATABASE_PATH = path.join(tempDirectory, 'auth.db');
+  await initializeDatabase();
+
+  const capturedOptions: AnyRecord[] = [];
+  let runDone!: () => void;
+  const runFinished = new Promise<void>((resolve) => {
+    runDone = resolve;
+  });
+
+  const socket = new EventEmitter() as EventEmitter & {
+    readyState: number;
+    send: (data: string) => void;
+  };
+  socket.readyState = 1;
+  socket.send = () => undefined;
+
+  try {
+    const sessionId = 'sess-reserved-opts-1';
+    sessionsDb.createAppSession(sessionId, 'antigravity', tempDirectory);
+    sessionsDb.assignProviderSessionId(sessionId, 'native-agy-1');
+
+    handleChatConnection(
+      socket as never,
+      { user: { id: 1 } } as never,
+      {
+        runtime: {
+          hasRuntime: () => true,
+          run: async (_provider: string, _command: string, options: AnyRecord) => {
+            capturedOptions.push(options);
+            runDone();
+            return { terminalStatus: 'completed' };
+          },
+          abort: async () => true,
+          stopBackgroundTask: async () => false,
+          steer: async () => false,
+          askSideQuestion: async () => ({ status: 'error', error: 'unused', answer: '' }),
+          hasBackgroundWork: () => false,
+          hasSessionWork: () => false,
+          isBackgroundWorkPending: () => false,
+          resolveToolApproval: () => undefined,
+          getPendingApprovalsForSession: () => [],
+        } as never,
+      },
+    );
+
+    socket.emit('message', JSON.stringify({
+      type: 'chat.send',
+      sessionId,
+      command: 'hello',
+      options: {
+        forceNewSession: true,
+        model: 'gemini-4-neon-high',
+      },
+    }));
+
+    await runFinished;
+    // Wait for dispatchRun's `finally` (completeRunIfCurrent + touchSession) before closing DB.
+    const settleDeadline = Date.now() + 1_000;
+    while (chatRunRegistry.isProcessing(sessionId) && Date.now() < settleDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(capturedOptions.length, 1);
+    assert.equal('forceNewSession' in capturedOptions[0], false);
+    assert.equal(capturedOptions[0].model, 'gemini-4-neon-high');
+  } finally {
+    connectedClients.clear();
+    chatRunRegistry.clearAll();
+    closeConnection();
+    if (previousDatabasePath === undefined) {
+      delete process.env.DATABASE_PATH;
+    } else {
+      process.env.DATABASE_PATH = previousDatabasePath;
+    }
+    await rm(tempDirectory, { recursive: true, force: true });
+  }
 });

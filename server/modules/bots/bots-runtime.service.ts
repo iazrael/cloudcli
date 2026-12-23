@@ -517,7 +517,15 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                     if (input.source === 'interactive') {
                         if (outcome?.compacted === true) {
                             sessionInjectedMemoryKeys.delete(input.sessionId);
-                            void autoConsolidator.triggerImmediate(bot.botId, input.sessionId, 'compact');
+                            void autoConsolidator.triggerImmediate(bot.botId, input.sessionId, 'compact').then((result) => {
+                                if (
+                                    !disposed
+                                    && result.status === 'skipped'
+                                    && result.reason === 'bot_or_session_busy'
+                                ) {
+                                    autoConsolidator.scheduleIdleConsolidation(bot.botId, input.sessionId);
+                                }
+                            });
                         } else {
                             autoConsolidator.scheduleIdleConsolidation(bot.botId, input.sessionId);
                         }

@@ -188,6 +188,7 @@ export function setBotSessionTurnHook(hook: BotSessionTurnHook | null): void {
 const CLIENT_RESERVED_RUNTIME_OPTIONS = new Set([
   'cwd',
   'projectPath',
+  'forceNewSession',
   'residentBetweenTurns',
   'suppressNotifications',
   'toolOutput',

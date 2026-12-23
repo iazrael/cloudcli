@@ -342,3 +342,55 @@ test('Antigravity forwards preemption AbortSignal directly to providerRuntimeSer
   assert.equal(abortedCalls[0]?.provider, 'antigravity');
   assert.match(abortedCalls[0]?.sessionId ?? '', /^bot-consolidate-antigravity-/);
 });
+
+test('Antigravity defers native session purge until the aborted runtime promise actually settles', async () => {
+  const purgedNativeIds: string[] = [];
+  let runEnteredResolve!: () => void;
+  const runEntered = new Promise<void>((resolve) => {
+    runEnteredResolve = resolve;
+  });
+  let rejectRun!: (error: Error) => void;
+  const holdRun = new Promise<void>((_resolve, reject) => {
+    rejectRun = reject;
+  });
+
+  const controller = new AbortController();
+
+  const pending = runEphemeralAgentPrompt(
+    {
+      provider: 'antigravity',
+      projectPath: '/tmp/agy-workspace',
+      systemPrompt: 'System',
+      userPrompt: 'Transcript',
+      signal: controller.signal,
+    },
+    createStubDeps({
+      runProviderRuntime: async (_provider, _command, _options, writer) => {
+        writer.setSessionId?.('acp-aborted-temp-789');
+        runEnteredResolve();
+        await holdRun;
+        return { success: true };
+      },
+      abortProviderRuntime: async () => true,
+      purgeAntigravityNativeSession: async (nativeId) => {
+        purgedNativeIds.push(nativeId);
+      },
+    }),
+  );
+
+  await runEntered;
+  controller.abort();
+
+  await assert.rejects(
+    () => pending,
+    (error: unknown) => (error as { code?: string }).code === 'EPHEMERAL_PROMPT_ABORTED',
+  );
+  // While the engine process is still winding down, purge MUST NOT race ahead of process exit.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(purgedNativeIds, []);
+
+  // Once the runtime promise settles (even via rejection), purge runs cleanly without unhandled rejection.
+  rejectRun(new Error('engine exited after abort'));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(purgedNativeIds, ['acp-aborted-temp-789']);
+});

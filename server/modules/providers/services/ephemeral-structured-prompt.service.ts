@@ -590,8 +590,34 @@ async function runRuntimeOneShotPrompt(
     request.userPrompt.trim(),
   ].join('\n');
 
-  try {
-    await awaitWithAbort(
+  let runSettled = false;
+  let purgeScheduled = false;
+  let deferPurgeUntilRunSettles = false;
+  const triggerPurgeIfCaptured = (): void => {
+    if (purgeScheduled || !capturedNativeSessionId || capturedNativeSessionId === ephemeralSessionId) {
+      return;
+    }
+    purgeScheduled = true;
+    const nativeId = capturedNativeSessionId;
+    if (provider === 'zcode') {
+      void deps.purgeZCodeNativeSession(nativeId).catch((error: unknown) => {
+        console.warn('[EphemeralPrompt] Failed to purge temporary ZCode session storage:', {
+          nativeSessionId: nativeId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    } else if (provider === 'antigravity') {
+      void deps.purgeAntigravityNativeSession(nativeId).catch((error: unknown) => {
+        console.warn('[EphemeralPrompt] Failed to purge temporary Antigravity session storage:', {
+          nativeSessionId: nativeId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
+  };
+
+  const runPromise = Promise.resolve()
+    .then(() =>
       deps.runProviderRuntime(
         provider,
         combinedCommand,
@@ -609,8 +635,18 @@ async function runRuntimeOneShotPrompt(
         },
         writer,
       ),
-      controller.signal,
-    );
+    )
+    .finally(() => {
+      runSettled = true;
+      if (deferPurgeUntilRunSettles) {
+        triggerPurgeIfCaptured();
+      }
+    });
+  // Keep aborted/rejected background runs from raising unhandled rejections after `awaitWithAbort` exits.
+  void runPromise.catch(() => undefined);
+
+  try {
+    await awaitWithAbort(runPromise, controller.signal);
 
     remaining();
     const text = (finalTextBlock || streamedText).trim();
@@ -629,22 +665,10 @@ async function runRuntimeOneShotPrompt(
   } finally {
     controller.signal.removeEventListener('abort', onAbort);
     dispose();
-    if (capturedNativeSessionId && capturedNativeSessionId !== ephemeralSessionId) {
-      if (provider === 'zcode') {
-        void deps.purgeZCodeNativeSession(capturedNativeSessionId).catch((error: unknown) => {
-          console.warn('[EphemeralPrompt] Failed to purge temporary ZCode session storage:', {
-            nativeSessionId: capturedNativeSessionId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        });
-      } else if (provider === 'antigravity') {
-        void deps.purgeAntigravityNativeSession(capturedNativeSessionId).catch((error: unknown) => {
-          console.warn('[EphemeralPrompt] Failed to purge temporary Antigravity session storage:', {
-            nativeSessionId: capturedNativeSessionId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        });
-      }
+    if (runSettled) {
+      triggerPurgeIfCaptured();
+    } else {
+      deferPurgeUntilRunSettles = true;
     }
   }
 }
