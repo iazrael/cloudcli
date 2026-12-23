@@ -1,4 +1,10 @@
 export { initializeDatabase } from '@/modules/database/init-db.js';
+// acquireDatabaseRuntimeLock / DatabaseRuntimeLockError:
+// used by server/bootstrap-runtime-lock.ts to enforce single-instance ownership per DATABASE_PATH before any module opens SQLite.
+export {
+  acquireDatabaseRuntimeLock,
+  DatabaseRuntimeLockError,
+} from '@/modules/database/runtime-lock.js';
 export {
   closeConnection,
   getConnection,

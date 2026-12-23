@@ -3573,6 +3573,19 @@ export function normalizeMemoryFactBody(content: string): string {
 
 //----------------- FILESYSTEM HELPERS ------------
 /**
+ * Extracts a string error code from an unknown thrown value (typically a Node.js
+ * `ErrnoException`), returning `undefined` when no non-nullish `code` property exists.
+ * Consumed by `server/index.ts` and `server/modules/database/runtime-lock.ts`.
+ */
+export function getErrorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) {
+    return undefined;
+  }
+  const code = (error as { code?: unknown }).code;
+  return code === undefined || code === null ? undefined : String(code);
+}
+
+/**
  * Checks whether `targetPath` exists on disk and is a directory.
  * Returns `false` only for genuine absence (`ENOENT`, `ENOTDIR`) or non-directory targets;
  * rethrows real filesystem errors (`EACCES`, `EIO`, `ELOOP`, etc.) so callers never silently

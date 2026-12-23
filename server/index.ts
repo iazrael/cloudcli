@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Load environment variables before other imports execute.
 import './load-env.js';
+// Claim exclusive ownership of DATABASE_PATH before auth or any other module opens SQLite.
+import './bootstrap-runtime-lock.js';
 import fs, { promises as fsPromises } from 'fs';
 import path from 'path';
 import os from 'os';
@@ -10,7 +12,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import cors from 'cors';
 import compression from 'compression';
 
-import { findApplicationRoot, getModuleDirectory, IS_PLATFORM, terminalTextStyles } from '@/shared/utils.js';
+import { findApplicationRoot, getErrorCode, getModuleDirectory, IS_PLATFORM, terminalTextStyles } from '@/shared/utils.js';
 import {
     closeSessionsWatcher,
     initializeSessionsWatcher,
@@ -97,7 +99,11 @@ import {
     browserUseRoutes,
     browserUseService,
 } from './modules/browser-use/index.js';
-import { initializeDatabase, sessionsDb } from './modules/database/index.js';
+import {
+    closeConnection,
+    initializeDatabase,
+    sessionsDb,
+} from './modules/database/index.js';
 import { configureWebPush } from './modules/notifications/index.js';
 import {
     createTaskBridgeCredential,
@@ -481,13 +487,6 @@ const DISPLAY_HOST = getConnectableHost(HOST);
 const VITE_PORT = process.env.VITE_PORT || 5173;
 const LOCAL_SERVER_MARKER_PATH = path.join(os.homedir(), '.cloudcli', 'local-server.json');
 
-function getErrorCode(error: unknown): string | undefined {
-    if (typeof error !== 'object' || error === null || !('code' in error)) {
-        return undefined;
-    }
-    return String(error.code);
-}
-
 function getErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
@@ -527,6 +526,97 @@ async function removeLocalServerMarker() {
 
 // Initialize database and start server
 async function startServer() {
+    let activeContinuationWorker: { stop: () => void } | null = null;
+    let shutdownInProgress = false;
+
+    const shutdownRuntimeServices = async (exitCode = 0) => {
+        if (shutdownInProgress) {
+            return;
+        }
+        shutdownInProgress = true;
+        keepAwakeService.shutdown();
+        activeContinuationWorker?.stop();
+        await executionModule.stop().catch((err) => {
+            console.error('[Execution] Error stopping execution module during shutdown:', getErrorMessage(err));
+        });
+        try {
+            botsRuntime.shutdown();
+        } catch (err) {
+            console.error('[Bots] Error shutting down Bot runtime during shutdown:', getErrorMessage(err));
+        }
+        sessionsAutoArchiveService.stopScheduler();
+        sessionsStorageCleanupService.stopScheduler();
+        try {
+            await closeSessionsWatcher();
+        } catch (err) {
+            console.error('[SessionsWatcher] Error closing watcher during shutdown:', getErrorMessage(err));
+        }
+        try {
+            closeScheduledMessageDispatcher();
+        } catch (err) {
+            console.error('[ScheduledMessages] Error closing dispatcher during shutdown:', getErrorMessage(err));
+        }
+        try {
+            closeScheduledJobDispatcher();
+        } catch (err) {
+            console.error('[ScheduledJobs] Error closing dispatcher during shutdown:', getErrorMessage(err));
+        }
+        try {
+            await browserUseService.stopAllSessions();
+        } catch (err) {
+            console.error('[Browser] Error stopping sessions during shutdown:', getErrorMessage(err));
+        }
+        try {
+            await stopAllPlugins();
+        } catch (err) {
+            console.error('[Plugins] Error stopping plugins during shutdown:', getErrorMessage(err));
+        }
+        try {
+            await removeLocalServerMarker();
+        } catch (err) {
+            console.error('[Local Server] Error removing server marker during shutdown:', getErrorMessage(err));
+        }
+        try {
+            await shutdownZCodeRuntime();
+        } catch (err) {
+            console.error('[ZCode] Error during protocol client shutdown:', getErrorMessage(err));
+        }
+        try {
+            // Wait for ACP children so process.exit cannot skip their SIGKILL fallback.
+            await closeAntigravityAcpSessions();
+        } catch (err) {
+            console.error('[Antigravity] Error closing ACP sessions during shutdown:', getErrorMessage(err));
+        }
+        try {
+            // The Codex processes that stay alive between rounds must not
+            // outlive the host.
+            closeCodexResidentSessions();
+        } catch (err) {
+            console.error('[Codex] Error closing the resident sessions during shutdown:', getErrorMessage(err));
+        }
+        try {
+            // Likewise the Claude processes kept for the next turn or for
+            // background work: closing stdin is the CLI's own signal to
+            // wind down, ahead of the exit below.
+            closeClaudeResidentSessions();
+        } catch (err) {
+            console.error('[Claude] Error closing the resident sessions during shutdown:', getErrorMessage(err));
+        }
+        try {
+            closeConnection();
+        } catch (err) {
+            console.error('[Database] Error closing database connection during shutdown:', getErrorMessage(err));
+        }
+        process.exit(exitCode);
+    };
+
+    process.on('SIGTERM', () => void shutdownRuntimeServices(0));
+    process.on('SIGINT', () => void shutdownRuntimeServices(0));
+    server.once('error', (error) => {
+        console.error('[ERROR] HTTP server failed:', error);
+        void shutdownRuntimeServices(1);
+    });
+
     try {
         // Initialize authentication database
         await initializeDatabase();
@@ -648,85 +738,13 @@ async function startServer() {
                 });
             }
         });
-
-        let activeContinuationWorker: { stop: () => void } | null = null;
-
-        const shutdownRuntimeServices = async () => {
-            keepAwakeService.shutdown();
-            activeContinuationWorker?.stop();
-            await executionModule.stop().catch((err) => {
-                console.error('[Execution] Error stopping execution module during shutdown:', getErrorMessage(err));
-            });
-            try {
-                botsRuntime.shutdown();
-            } catch (err) {
-                console.error('[Bots] Error shutting down Bot runtime during shutdown:', getErrorMessage(err));
-            }
-            sessionsAutoArchiveService.stopScheduler();
-            sessionsStorageCleanupService.stopScheduler();
-            try {
-                await closeSessionsWatcher();
-            } catch (err) {
-                console.error('[SessionsWatcher] Error closing watcher during shutdown:', getErrorMessage(err));
-            }
-            try {
-                closeScheduledMessageDispatcher();
-            } catch (err) {
-                console.error('[ScheduledMessages] Error closing dispatcher during shutdown:', getErrorMessage(err));
-            }
-            try {
-                closeScheduledJobDispatcher();
-            } catch (err) {
-                console.error('[ScheduledJobs] Error closing dispatcher during shutdown:', getErrorMessage(err));
-            }
-            try {
-                await browserUseService.stopAllSessions();
-
-            } catch (err) {
-                console.error('[Browser] Error stopping sessions during shutdown:', getErrorMessage(err));
-            }
-            try {
-                await stopAllPlugins();
-            } catch (err) {
-                console.error('[Plugins] Error stopping plugins during shutdown:', getErrorMessage(err));
-            }
-            try {
-                await removeLocalServerMarker();
-            } catch (err) {
-                console.error('[Local Server] Error removing server marker during shutdown:', getErrorMessage(err));
-            }
-            try {
-                await shutdownZCodeRuntime();
-            } catch (err) {
-                console.error('[ZCode] Error during protocol client shutdown:', getErrorMessage(err));
-            }
-            try {
-                // Wait for ACP children so process.exit cannot skip their SIGKILL fallback.
-                await closeAntigravityAcpSessions();
-            } catch (err) {
-                console.error('[Antigravity] Error closing ACP sessions during shutdown:', getErrorMessage(err));
-            }
-            try {
-                // The Codex processes that stay alive between rounds must not
-                // outlive the host.
-                closeCodexResidentSessions();
-            } catch (err) {
-                console.error('[Codex] Error closing the resident sessions during shutdown:', getErrorMessage(err));
-            }
-            try {
-                // Likewise the Claude processes kept for the next turn or for
-                // background work: closing stdin is the CLI's own signal to
-                // wind down, ahead of the exit below.
-                closeClaudeResidentSessions();
-            } catch (err) {
-                console.error('[Claude] Error closing the resident sessions during shutdown:', getErrorMessage(err));
-            }
-            process.exit(0);
-        };
-        process.on('SIGTERM', () => void shutdownRuntimeServices());
-        process.on('SIGINT', () => void shutdownRuntimeServices());
     } catch (error) {
         console.error('[ERROR] Failed to start server:', error);
+        try {
+            closeConnection();
+        } catch (closeErr) {
+            console.error('[Database] Error closing database connection after startup failure:', getErrorMessage(closeErr));
+        }
         process.exit(1);
     }
 }
