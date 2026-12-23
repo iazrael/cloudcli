@@ -43,6 +43,7 @@ const MEMORY_COMPACT_HIGH_WATERMARK_CHARS = 3_200;
 const MEMORY_COMPACT_LOW_WATERMARK_ITEMS = 20;
 const MEMORY_COMPACT_LOW_WATERMARK_CHARS = 2_200;
 const MEMORY_COMPACT_MAX_PROTECTED_IMP5 = 12;
+const MEMORY_COMPACT_HARD_OVERFLOW_ITEMS = 40;
 
 const VALID_TIERS = new Set<BotMemoryTier>(['episodic', 'semantic']);
 const VALID_CATEGORIES = new Set<BotMemoryCategory>([
@@ -765,7 +766,7 @@ export function createBotMemoryManager(options: {
       imp5Bullets.slice(0, MEMORY_COMPACT_MAX_PROTECTED_IMP5).map((bullet) => bullet.recordId),
     );
 
-    const hardOverflow = totalItems > 40;
+    const hardOverflow = totalItems > MEMORY_COMPACT_HARD_OVERFLOW_ITEMS;
     const evictionCandidates = anchoredBullets
       .filter((bullet) => !protectedIds.has(bullet.recordId))
       .map((bullet) => {
