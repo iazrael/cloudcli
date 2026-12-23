@@ -1,6 +1,6 @@
 # Provider 架构与接入指南
 
-> 基准：74ca229e / 2026-12-22
+> 基准：e7d93019 / 2026-12-23
 > **核心文档**：改动 `server/modules/providers/**` 或 `server/shared/{types,interfaces}.ts` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 > 引用一律给"文件路径 + 符号名"，不用行号。
@@ -314,7 +314,11 @@ opencode 的自动命名由引擎自己做，CloudCLI 只负责不挡路。引�
 | zcode | `~/.zcode`（`zcode-data-root.ts`） | 引擎自有会话存储 |
 | antigravity | `~/.gemini/antigravity-cli`（`antigravity-data-root.ts`） | `~/.gemini/cloudcli-acp` 为已停用的托管目录（2026-11-22 前的 ACP 会话，只读保留；设 `CLOUDCLI_ANTIGRAVITY_DATA_DIR` 时随覆盖根移到 `<覆盖根>/cloudcli-acp`，与模块其余位置一致）；其与旧版 `~/.gemini/antigravity/brain` 的 brain 目录均供文件树只读访问 |
 
-**fork 的两种存储形态决定读法**（`fork` 切面在即能力在，缺省即无 fork 入口）。codex 与 opencode 的 fork 是真复制：新会话名下就有全部行，读法与普通会话无异；opencode 的切点参数 `before` 是排除语义，facet 负责换算成"锚点后一条消息"。zcode 的 fork 是引用：`session/fork` 的新会话在 `session` 表以 `parent_id` 链回父会话，自身只存 fork 之后的行和一条 fork 通知（截断边界记在通知的 `forkContext.targetMessageId`），引擎自己的 `session/messages` RPC 同样不解析链——所以 `fetchHistory` 必须沿 `parent_id` 递归拼接祖先行、按边界（含边界消息）截断再接上自己的行（`selectResolvedHistoryRows`）。fork 前会话须先 `session/resume` 激活；运行中的回合被引擎拒绝。两家历史读取都为真实 user 提示发射 `transcriptAnchorId`（= 该回合最后一条消息的引擎 id），fork 入口据此保住提示与其回答；antigravity 的 `/fork` 被引擎挡在交互模式内，无头不可用。旁问（`askSideQuestion`）建立在同一 fork 机制上：claude 优先把旁问写进驻留进程的原生 stdin（不落盘、不打断在跑回合），引擎不接时回落 SDK 只读 fork 副本；codex 用一次性 off-disk fork，opencode 在 fork 副本上 deny 全部变更动作（denied 动作的工具直接从工具集消失）后提问，走私有 `/api/event` SSE 流收答，答完删除副本。
+**fork 的存储形态决定读法**（`fork` 切面在即能力在，缺省即无 fork 入口）。codex 与 opencode 的 fork 是真复制：新会话名下就有全部行，读法与普通会话无异；opencode 的切点参数 `before` 是排除语义，facet 负责换算成"锚点后一条消息"。zcode 的 fork 是引用：`session/fork` 的新会话在 `session` 表以 `parent_id` 链回父会话，自身只存 fork 之后的行和一条 fork 通知（截断边界记在通知的 `forkContext.targetMessageId`），引擎自己的 `session/messages` RPC 同样不解析链——所以 `fetchHistory` 必须沿 `parent_id` 递归拼接祖先行、按边界（含边界消息）截断再接上自己的行（`selectResolvedHistoryRows`）。fork 前会话须先 `session/resume` 激活；运行中的回合被引擎拒绝。两家历史读取都为真实 user 提示发射 `transcriptAnchorId`（= 该回合最后一条消息的引擎 id），fork 入口据此保住提示与其回答。
+
+Antigravity 通过独立的 `agy acp` 进程执行 `session/fork`。侧栏复制整个会话，消息分叉保留所选轮次的回答（agy ≥ 1.5.28，用户行原生 `step_index` 映射为嵌套字段 `_meta.jetbrains.air.fork.messageId` 的 `step-N`）。引擎复制原生步骤，JSONL 只记录后续对话。CloudCLI 按分支 SQLite 的最后一步截取源转录，在分支日志目录保存 `cloudcli-fork.jsonl`，回读按步骤合并，原生日志优先。外部工具创建的旧分支若缺少继承转录，无法回显缺失部分。
+
+旁问（`askSideQuestion`）建立在同一 fork 机制上：claude 优先把旁问写进驻留进程的原生 stdin（不落盘、不打断在跑回合），引擎不接时回落 SDK 只读 fork 副本；codex 用一次性 off-disk fork，opencode 在 fork 副本上 deny 全部变更动作（denied 动作的工具直接从工具集消失）后提问，走私有 `/api/event` SSE 流收答，答完删除副本。Antigravity 的 `/btw` 使用独立沙箱进程和临时分叉，切换到 plan 模式，拒绝权限申请，收到工具调用就中止。只推送分支文本，结束或取消后回收临时存储和同步器抢先创建的记录。
 
 **fork 出来的会话继承源会话报过的上下文窗口。** Claude 的 fork 由 SDK 复制转录并另起一个原生会话 id，而上下文窗口是按原生 id 记的（见下文「Token 用量口径」）；fork 出的新 id 查不到源会话报过的窗口，只能回落 `CONTEXT_WINDOW` 或默认 200K——一个 1M 窗口的会话在 fork 的第一轮里会按 200K 算占用，画出五倍的占用率。所以 fork 建好时把源会话报过的窗口复制到新原生 id 上，fork 的首次读数就和源会话一致。别的引擎不报这个窗口（口径见「Token 用量口径」），不涉及继承。
 

@@ -26,7 +26,6 @@ import { randomUUID } from 'node:crypto';
 
 import { query as claudeSdkQuery } from '@anthropic-ai/claude-agent-sdk';
 
-import { sessionsDb } from '@/modules/database/index.js';
 import { resolveClaudeCodeExecutablePath } from '@/shared/claude-cli-path.js';
 import type {
   AnyRecord,
@@ -54,6 +53,7 @@ import {
 import { ZCodeSessionsProvider } from '../list/zcode/zcode-sessions.provider.js';
 import {
   markEphemeralNativeSession,
+  removeShadowedEphemeralSession,
   unmarkEphemeralNativeSession,
 } from '../shared/sessions/ephemeral-native-sessions.js';
 
@@ -134,27 +134,7 @@ const defaultDependencies: EphemeralAgentPromptDependencies = {
     const sessions = new AntigravitySessionsProvider();
     await sessions.cleanupSession(nativeSessionId);
   },
-  removeShadowedEphemeralSession: (provider: 'zcode' | 'antigravity', nativeSessionId: string) => {
-    try {
-      const existing = sessionsDb.getSessionById(nativeSessionId);
-      // Only remove externally discovered shadow rows (`session_id === provider_session_id`,
-      // unbound to any Bot); never touch user-created app sessions.
-      if (
-        existing
-        && existing.provider === provider
-        && existing.provider_session_id === nativeSessionId
-        && !existing.bot_id
-      ) {
-        sessionsDb.deleteSessionById(existing.session_id);
-      }
-    } catch (error: unknown) {
-      console.warn('[EphemeralPrompt] Failed to remove shadowed ephemeral app session row:', {
-        provider,
-        nativeSessionId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  },
+  removeShadowedEphemeralSession,
 };
 
 function promptError(code: string, message: string, statusCode = 502): AppError {

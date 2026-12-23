@@ -59,6 +59,7 @@ import { getAntigravityAcpDataRoot, getAntigravityDataRoot, getAntigravityTransc
 import { createApprovalNoteTracker } from './antigravity-approval-notes.js';
 import { listAntigravityApprovalNoteStatuses } from './antigravity-approval-note-history.js';
 import { readAntigravityConversationContextWindow } from './antigravity-context-window.js';
+import { askAntigravitySideQuestion } from './antigravity-fork.provider.js';
 import { tryResolveEnginePath } from './antigravity-engine-path.js';
 import { buildAntigravitySubprocessEnv } from './antigravity-subprocess-env.js';
 import { createAgentTranscriptTail } from './antigravity-agent-tail.js';
@@ -516,6 +517,8 @@ export async function closeAntigravityAcpSessions(): Promise<void> {
 }
 
 export class AntigravityRuntimeProvider implements IProviderRuntime {
+  readonly askSideQuestion = askAntigravitySideQuestion;
+
   /** Supports strictResume (checkResumeSource), full session-work tracking, process cap, and cancel confirmation. */
   readonly supportsTaskExecution = true;
   /** Dedicated `agy acp` process per session supports model-invisible per-session MCP injection. */

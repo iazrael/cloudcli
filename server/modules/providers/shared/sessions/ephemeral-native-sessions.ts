@@ -1,3 +1,4 @@
+import { sessionsDb } from '@/modules/database/index.js';
 import type { LLMProvider } from '@/shared/types.js';
 
 const MAX_TRACKED_EPHEMERAL_SESSIONS = 500;
@@ -69,4 +70,27 @@ export function unmarkEphemeralNativeSession(provider: LLMProvider, nativeSessio
     return;
   }
   trackedEphemeralNativeSessions.delete(key);
+}
+
+/** One-shot prompts and side questions can race the SQLite session watcher. */
+export function removeShadowedEphemeralSession(provider: 'zcode' | 'antigravity', nativeSessionId: string): void {
+  try {
+    const existing = sessionsDb.getSessionById(nativeSessionId);
+    // Only remove externally discovered shadow rows (`session_id === provider_session_id`,
+    // unbound to any Bot); never touch user-created app sessions.
+    if (
+      existing
+      && existing.provider === provider
+      && existing.provider_session_id === nativeSessionId
+      && !existing.bot_id
+    ) {
+      sessionsDb.deleteSessionById(existing.session_id);
+    }
+  } catch (error: unknown) {
+    console.warn('[EphemeralPrompt] Failed to remove shadowed ephemeral app session row:', {
+      provider,
+      nativeSessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }

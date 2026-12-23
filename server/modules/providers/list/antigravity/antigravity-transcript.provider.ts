@@ -16,6 +16,12 @@ function isContentTruncated(entry: AnyRecord): boolean {
   return Array.isArray(entry.truncated_fields) && entry.truncated_fields.includes('content');
 }
 
+// Consumers: fork creation and history lookup. agy copies native steps but
+// starts the child's JSONL at the first new turn.
+export function forkHistoryPath(safeId: string): string {
+  return path.join(path.dirname(getAntigravityTranscriptCandidates(safeId)[0]), 'cloudcli-fork.jsonl');
+}
+
 async function readJsonl(pathname: string): Promise<CanonicalAntigravityTranscriptRow[]> {
   const rows: CanonicalAntigravityTranscriptRow[] = [];
   try {
@@ -48,7 +54,8 @@ export async function readCanonicalAntigravityTranscript(
 ): Promise<CanonicalAntigravityTranscriptRow[]> {
   const safeId = sanitizeLeafDirectoryName(sessionId, 'antigravity session id');
   const compactPath = getAntigravityTranscriptCandidates(safeId).find((candidate) => fs.existsSync(candidate));
-  if (!compactPath) return [];
+  const inherited = await readJsonl(forkHistoryPath(safeId));
+  if (!compactPath) return inherited;
 
   const fullPath = path.join(path.dirname(compactPath), 'transcript_full.jsonl');
   const [compactRows, fullRows] = await Promise.all([
@@ -74,6 +81,10 @@ export async function readCanonicalAntigravityTranscript(
   for (const row of fullRows) {
     const step = row.entry.step_index;
     if (typeof step === 'number' && !compactSteps.has(step)) merged.push(row);
+  }
+  for (const row of inherited) {
+    const step = row.entry.step_index;
+    if (!compactSteps.has(step) && !fullByStep.has(step)) merged.push(row);
   }
   return sortByStepIndex(merged);
 }

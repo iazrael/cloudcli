@@ -213,7 +213,7 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
     supportsAbort: true,
     supportsSteering: false,
     supportsContextClearing: false,
-    supportsSideQuestions: false,
+    supportsSideQuestions: true,
     // ACP runtime bridges session/request_permission onto the pending-card
     // gateway (the print path still cannot ask); the facet is live behind the
     // CLOUDCLI_ANTIGRAVITY_ACP opt-in.
@@ -225,7 +225,7 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
     // Runtime levels; a custom model may only declare from this list.
     effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
     supportsMessageEditing: false,
-    supportsSessionForking: false,
+    supportsSessionForking: true,
     supportsCompaction: true,
     supportsNativeScheduling: false,
     mcp: {

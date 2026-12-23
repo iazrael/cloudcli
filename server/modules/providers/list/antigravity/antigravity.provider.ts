@@ -30,9 +30,11 @@ import { AntigravityMcpProvider } from './antigravity-mcp.provider.js';
 import { AntigravitySkillsProvider } from './antigravity-skills.provider.js';
 import { AntigravitySessionsProvider } from './antigravity-sessions.provider.js';
 import { AntigravitySessionSynchronizer } from './antigravity-session-synchronizer.provider.js';
+import { antigravityFork } from './antigravity-fork.provider.js';
 import { antigravityRuntime } from './antigravity-runtime.provider.js';
 
 export class AntigravityProvider extends AbstractProvider {
+  readonly fork = antigravityFork;
   readonly runtime: IProviderRuntime = antigravityRuntime;
   readonly models: IProviderModels = new AntigravityProviderModels();
   readonly auth: IProviderAuth = new AntigravityProviderAuth();

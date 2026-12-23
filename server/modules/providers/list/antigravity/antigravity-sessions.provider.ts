@@ -72,7 +72,7 @@ import {
   SPAWN_RECEIPT_PATTERN,
 } from './antigravity-subagent.js';
 import { toAskUserQuestionCard } from './antigravity-question.js';
-import { readCanonicalAntigravityTranscript } from './antigravity-transcript.provider.js';
+import { forkHistoryPath, readCanonicalAntigravityTranscript } from './antigravity-transcript.provider.js';
 
 const PROVIDER = 'antigravity';
 
@@ -91,7 +91,7 @@ function buildAntigravityAssistantRowKey(stepIndex: number | undefined): string 
 function findTranscriptPath(sessionId: string): string | null {
   const safeId = sanitizeLeafDirectoryName(sessionId, 'antigravity session id');
 
-  for (const candidate of getAntigravityTranscriptCandidates(safeId)) {
+  for (const candidate of [...getAntigravityTranscriptCandidates(safeId), forkHistoryPath(safeId)]) {
     if (fs.existsSync(candidate)) {
       return candidate;
     }
@@ -930,6 +930,7 @@ export class AntigravitySessionsProvider implements IProviderSessions {
                 kind: 'text',
                 role: 'user',
                 content: parsedFiles.text,
+                transcriptAnchorId: Number.isSafeInteger(nativeStepIndex) && stepIndex >= 0 ? `step-${stepIndex}` : undefined,
                 botContextBadge: envelope?.badge,
                 images: parsedImages.attachments.length > 0 ? parsedImages.attachments : undefined,
                 files: parsedFiles.attachments.length > 0 ? parsedFiles.attachments : undefined,
