@@ -304,21 +304,22 @@ it('closes on backdrop clicks but not when a drag from the panel ends on the bac
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 });
 
-it('closes on Escape and defers Escape to a bare dialog portaled after the hub', async () => {
+it('closes on Escape and defers Escape to a modal layer portaled after the hub', async () => {
   render(<TasksHubHarness />);
   fireEvent.click(await screen.findByTitle('open-tasks-hub'));
 
   await screen.findByRole('dialog', { name: 'sidebar:tasksHub.title' });
 
-  // A dialog mounted after the hub without data-escape-layer/aria-modal still wins Escape.
-  const bareDialog = document.createElement('div');
-  bareDialog.setAttribute('role', 'dialog');
-  document.body.appendChild(bareDialog);
+  // A modal layer mounted after the hub claims Escape first.
+  const nestedModal = document.createElement('div');
+  nestedModal.setAttribute('role', 'dialog');
+  nestedModal.setAttribute('aria-modal', 'true');
+  document.body.appendChild(nestedModal);
   try {
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.getByRole('dialog', { name: 'sidebar:tasksHub.title' })).toBeTruthy();
   } finally {
-    bareDialog.remove();
+    nestedModal.remove();
   }
 
   fireEvent.keyDown(document, { key: 'Escape' });

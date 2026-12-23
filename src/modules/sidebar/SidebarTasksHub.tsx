@@ -7,7 +7,8 @@ import { CalendarClock, Clock, Workflow, X } from 'lucide-react';
 import { Button } from '@/shared/ui';
 import { ExecutionTaskPanel, type useExecutionTasks } from '@/modules/executions';
 import { ScheduledJobsPanel } from '@/modules/scheduled-jobs';
-import { cn, isTopEscapeLayer } from '@/shared/utils';
+import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
+import { cn } from '@/shared/utils';
 import type { Project, SidebarTasksHubTab } from '@/shared/types';
 
 type SidebarTasksHubDialogProps = {
@@ -52,38 +53,9 @@ export function SidebarTasksHubDialog({
     dialogRef.current?.focus();
   }, [open]);
 
-  // Escape closes the hub only while it is the topmost layer. Overlays mounted
-  // after it — UnifiedModelPicker, ConfirmDialog, action menus, other portaled
-  // dialogs — claim Escape first, so dismissing them never also closes the hub.
-  useEffect(() => {
-    if (!open) {
-      return undefined;
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') {
-        return;
-      }
-      const dialogEl = dialogRef.current;
-      if (!dialogEl || !isTopEscapeLayer(dialogEl)) {
-        return;
-      }
-      // isTopEscapeLayer covers data-escape-layer / aria-modal layers; also defer
-      // to any dialog portaled after this one that carries neither marker.
-      const laterDialogMounted = Array.from(document.querySelectorAll('[role="dialog"]')).some((node) => {
-        if (node === dialogEl || dialogEl.contains(node)) {
-          return false;
-        }
-        return Boolean(dialogEl.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING);
-      });
-      if (laterDialogMounted) {
-        return;
-      }
-      event.stopPropagation();
-      onClose();
-    };
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [open, onClose]);
+  // Escape closes the hub only while it is the topmost Escape-dismissible layer
+  // (overlays such as UnifiedModelPicker and ConfirmDialog claim Escape first).
+  useTopEscapeLayer(dialogRef, open, onClose);
 
   if (!open) {
     return null;
@@ -119,68 +91,66 @@ export function SidebarTasksHubDialog({
         tabIndex={-1}
         className="flex h-full w-full flex-col overflow-hidden border border-border bg-background pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)] text-foreground shadow-2xl outline-none md:h-[90vh] md:max-w-4xl md:rounded-xl"
       >
-        <div className="flex flex-shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-          <div className="flex min-w-0 items-center gap-2">
+        <div className="flex flex-shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2.5">
+          <div className="order-1 mr-auto flex min-w-0 items-center gap-2">
             <CalendarClock className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
             <h2 className="truncate text-sm font-semibold">{t('sidebar:tasksHub.title')}</h2>
           </div>
 
-          <div className="flex flex-shrink-0 items-center gap-1.5">
-            <div
-              role="tablist"
-              aria-label={t('sidebar:tasksHub.title')}
-              className="inline-flex items-center rounded-lg bg-muted/60 p-0.5"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'scheduled'}
-                onClick={() => onTabChange('scheduled')}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
-                  activeTab === 'scheduled'
-                    ? 'bg-background text-foreground shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                <Clock className="h-3.5 w-3.5" />
-                <span>{t('sidebar:tasksHub.scheduledTab')}</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'executions'}
-                onClick={() => {
-                  onTabChange('executions');
-                  void executionFeed.refresh();
-                }}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
-                  activeTab === 'executions'
-                    ? 'bg-background text-foreground shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                <Workflow className="h-3.5 w-3.5" />
-                <span>{t('sidebar:tasksHub.executionsTab')}</span>
-                {pendingApprovalsCount > 0 && (
-                  <span className="rounded-full bg-orange-600 px-1.5 text-[10px] font-semibold leading-4 tabular-nums text-white">
-                    <span className="sr-only">{t('common:execution.waiting_approval')}</span>
-                    {pendingApprovalsCount}
-                  </span>
-                )}
-              </button>
-            </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onClose}
+            aria-label={t('common:buttons.close')}
+            className="order-2 h-8 w-8 flex-shrink-0 touch-manipulation p-0 text-muted-foreground hover:text-foreground active:bg-accent/50 sm:order-3"
+          >
+            <X className="h-4 w-4" />
+          </Button>
 
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={onClose}
-              aria-label={t('common:buttons.close')}
-              className="h-10 w-10 touch-manipulation p-0 text-muted-foreground hover:text-foreground active:bg-accent/50"
+          <div
+            role="tablist"
+            aria-label={t('sidebar:tasksHub.title')}
+            className="order-3 grid w-full grid-cols-2 items-center rounded-lg bg-muted/60 p-0.5 sm:order-2 sm:inline-flex sm:w-auto"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'scheduled'}
+              onClick={() => onTabChange('scheduled')}
+              className={cn(
+                'inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
+                activeTab === 'scheduled'
+                  ? 'bg-background text-foreground shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
             >
-              <X className="h-5 w-5" />
-            </Button>
+              <Clock className="h-3.5 w-3.5" />
+              <span>{t('sidebar:tasksHub.scheduledTab')}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'executions'}
+              onClick={() => {
+                onTabChange('executions');
+                void executionFeed.refresh();
+              }}
+              className={cn(
+                'inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
+                activeTab === 'executions'
+                  ? 'bg-background text-foreground shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              <Workflow className="h-3.5 w-3.5" />
+              <span>{t('sidebar:tasksHub.executionsTab')}</span>
+              {pendingApprovalsCount > 0 && (
+                <span className="rounded-full bg-orange-600 px-1.5 text-[10px] font-semibold leading-4 tabular-nums text-white">
+                  <span className="sr-only">{t('common:execution.waiting_approval')}</span>
+                  {pendingApprovalsCount}
+                </span>
+              )}
+            </button>
           </div>
         </div>
 
