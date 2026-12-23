@@ -7,7 +7,7 @@ import SettingsCard from '@/modules/settings/SettingsCard';
 import SettingsRow from '@/modules/settings/SettingsRow';
 import SettingsSection from '@/modules/settings/SettingsSection';
 import SettingsToggle from '@/modules/settings/SettingsToggle';
-import { api } from '@/shared/api';
+import { api, readApiPayload } from '@/shared/api';
 import {
   BOT_COORDINATOR_PROVIDERS,
   DEFAULT_EFFORT_VALUE,
@@ -28,20 +28,6 @@ import { partitionEffortOptions } from '@/shared/ui/composerModelPickerUtils';
 import { cn, findCatalogModelOption } from '@/shared/utils';
 
 const COORDINATOR_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
-
-type ApiEnvelope<T> = {
-  success?: boolean;
-  data?: T;
-  error?: { message?: string };
-};
-
-async function readApiPayload<T>(response: Response, fallbackMessage: string): Promise<T> {
-  const payload = (await response.json().catch(() => ({}))) as ApiEnvelope<T>;
-  if (!response.ok || payload.success === false || !payload.data) {
-    throw new Error(payload.error?.message || fallbackMessage);
-  }
-  return payload.data;
-}
 
 function resolveFallbackCoordinatorProvider(): BotCoordinatorProvider {
   const preferred = readSelectedProvider();

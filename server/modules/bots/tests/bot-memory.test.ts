@@ -7,16 +7,19 @@ import test from 'node:test';
 
 import Database from 'better-sqlite3';
 
+import type { BotWorkspaceMarkdownIndex } from '@/shared/types.js';
 import { AppError, isExistingDirectory } from '@/shared/utils.js';
 
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
-import { getBotLedgerPath, getBotMemoryFilePath } from '../bot-workspace.store.js';
+import { botWorkspaceStore, getBotLedgerPath, getBotMemoryFilePath } from '../bot-workspace.store.js';
 import {
   createWorkspaceMarkdownIndex,
   getBotKnowledgeDirPath,
   getBotWorkspaceIndexDbPath,
 } from '../markdown-hybrid-index.service.js';
-import type { BotWorkspaceMarkdownIndex } from '../markdown-hybrid-index.service.js';
+
+// These tests exercise local recall in an isolated node:test process.
+delete process.env.CLOUDCLI_BOT_EMBEDDING_URL;
 
 async function withTempWorkspaceDir(runTest: (rootDir: string) => void | Promise<void>): Promise<void> {
   const rootDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-memory-'));
@@ -1315,6 +1318,111 @@ test('P2 MEMORY.md auto-compaction: archives overflow >28 bullets to .bot/knowle
       const restoredHotMd = await readFile(memoryFile, 'utf8');
       assert.match(restoredHotMd, /CRITICAL_IMP5_RULE_1/);
       assert.doesNotMatch(restoredHotMd, new RegExp(`COLD_OLD_DECISION_03`));
+    } finally {
+      manager.close();
+    }
+  });
+});
+
+test('MEMORY.md hash distinguishes missing files from read failures', async () => {
+  await withTempWorkspaceDir(async (projectPath) => {
+    assert.equal(botWorkspaceStore.readMemoryFileSha256(projectPath), null);
+    await mkdir(getBotMemoryFilePath(projectPath));
+    assert.throws(() => botWorkspaceStore.readMemoryFileSha256(projectPath), { code: 'EISDIR' });
+  });
+});
+
+test('pending MEMORY.md edits survive retain and invalidate before the watcher fires', async () => {
+  await withTempWorkspaceDir(async (projectPath) => {
+    const botId = 'pending-edits';
+    const manager = createBotMemoryManager({
+      resolveBotMeta: () => ({ projectPath, name: botId, status: 'active' }),
+    });
+    try {
+      const retain = (content: string) => manager.retain({ botId, tier: 'semantic', category: 'decision', content });
+      const first = await retain('original decision');
+      for (const action of ['retain', 'invalidate']) {
+        const manual = `manual decision before ${action}`;
+        await appendFile(getBotMemoryFilePath(projectPath), `\n- ${manual}\n`);
+        if (action === 'retain') {
+          await retain('second decision');
+        } else {
+          await manager.invalidate({ botId, targetRecordId: first.record.recordId });
+        }
+        await manager.reconcileWorkspaceMemoryFile(botId);
+        const ledger = await readFile(getBotLedgerPath(projectPath), 'utf8');
+        assert.equal(ledger.split(manual).length - 1, 1);
+      }
+    } finally {
+      manager.close();
+    }
+  });
+});
+
+test('reconciliation preserves cold records after index sync fails during compaction', async () => {
+  await withTempWorkspaceDir(async (projectPath) => {
+    const botId = 'archive-recovery';
+    const workspaceIndex = createWorkspaceMarkdownIndex();
+    const sync = workspaceIndex.syncWorkspace;
+    const archive = path.join(getBotKnowledgeDirPath(projectPath), 'memory-archive.md');
+    workspaceIndex.syncWorkspace = async (dir) => {
+      if (existsSync(archive)) throw new Error('interrupted archive sync');
+      return sync(dir);
+    };
+    const manager = createBotMemoryManager({
+      workspaceIndex,
+      resolveBotMeta: () => ({ projectPath, name: botId, status: 'active' }),
+    });
+    try {
+      const now = Date.now();
+      const retain = (i: number) => manager.retain({
+        botId, tier: 'semantic', category: 'decision', content: `archive decision ${i}`,
+        importance: 3, nowMs: i < 28 ? now - 3 * 86400000 + i : now,
+      });
+      for (let i = 0; i < 28; i++) await retain(i);
+      await assert.rejects(retain(28), /interrupted archive sync/);
+      workspaceIndex.syncWorkspace = sync;
+      assert.equal((await manager.reconcileWorkspaceMemoryFile(botId)).invalidatedCount, 0);
+      assert.match(await readFile(archive, 'utf8'), /archive decision/);
+    } finally {
+      manager.close();
+    }
+  });
+});
+
+test('an edit during ledger commit survives invalidation and superseding of its old anchor', async () => {
+  await withTempWorkspaceDir(async (projectPath) => {
+    const botId = 'concurrent-edit';
+    const workspaceIndex = createWorkspaceMarkdownIndex();
+    const apply = workspaceIndex.applyCommittedBatch;
+    const file = getBotMemoryFilePath(projectPath);
+    workspaceIndex.applyCommittedBatch = async (dir, records, offset) => {
+      for (const record of records) {
+        if (record.op === 'invalidate' || record.supersedesRecordId) {
+          const text = await readFile(file, 'utf8');
+          await writeFile(file, text.replace('original text', record.op === 'invalidate' ? 'Original Text' : 'manual edit'));
+        }
+      }
+      return apply(dir, records, offset);
+    };
+    const manager = createBotMemoryManager({
+      workspaceIndex,
+      resolveBotMeta: () => ({ projectPath, name: botId, status: 'active' }),
+    });
+    try {
+      for (const op of ['invalidate', 'upsert']) {
+        const input = { botId, tier: 'semantic', category: 'decision' } as const;
+        const { record } = await manager.retain({ ...input, content: op === 'invalidate' ? 'original text' : 'original text two' });
+        if (op === 'invalidate') {
+          await manager.invalidate({ botId, targetRecordId: record.recordId });
+        } else {
+          await manager.retain({ ...input, content: 'replacement', supersedesRecordId: record.recordId });
+        }
+        await manager.reconcileWorkspaceMemoryFile(botId);
+        const expected = op === 'invalidate' ? 'Original Text' : 'manual edit';
+        assert.ok((await readFile(file, 'utf8')).includes(expected));
+        assert.ok((await readFile(getBotLedgerPath(projectPath), 'utf8')).includes(expected));
+      }
     } finally {
       manager.close();
     }

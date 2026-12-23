@@ -25,6 +25,7 @@ import {
   stripBotContextEnvelopeText,
   wrapWithBotContextEnvelope,
 } from '@/shared/bot-context-envelope.js';
+import type { BotWorkspaceMarkdownIndex } from '@/shared/types.js';
 
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import {
@@ -39,7 +40,6 @@ import {
   createWorkspaceMarkdownIndex,
   getBotWorkspaceIndexDbPath,
 } from '../markdown-hybrid-index.service.js';
-import type { BotWorkspaceMarkdownIndex } from '../markdown-hybrid-index.service.js';
 
 type TestEnv = {
   tempDir: string;
@@ -249,6 +249,17 @@ test('archiveBot disables bound scheduled jobs, enforces read-only workbench & m
     assert.equal(botsService.listBotsByProject(projectPath).length, 0);
     assert.equal(botsService.listBotsByProject(projectPath, { includeArchived: true }).length, 1);
 
+    assert.throws(
+      () => botsService.createBot({ projectPath, name: 'Second Bot' }),
+      (error: unknown) => (error as { code?: string }).code === 'BOT_PROJECT_CONFLICT',
+    );
+    assert.throws(
+      () => getConnection().prepare(
+        "INSERT INTO bots (bot_id, project_path, slug, name) VALUES ('other', ?, 'other', 'Other')",
+      ).run(projectPath),
+      /UNIQUE constraint failed: bots.project_path/,
+    );
+
     // Scheduled job is disabled but NOT deleted; session binding and ledger remain intact.
     const jobAfterArchive = scheduledJobsDb.getById(userId, job.id);
     assert.ok(jobAfterArchive);
@@ -302,13 +313,6 @@ test('archiveBot disables bound scheduled jobs, enforces read-only workbench & m
       memory,
     );
     assert.equal(invalidatedAfterRestore.targetRecordId, retained.record.recordId);
-
-    // Legacy `paused` rows in SQLite migrate back to `active` on restart without re-enabling disabled jobs.
-    getConnection().prepare("UPDATE bots SET status = 'paused' WHERE bot_id = ?").run(bot.botId);
-    closeConnection();
-    await initializeDatabase();
-    assert.equal(botsService.getBotById(bot.botId)?.status, 'active');
-    assert.equal(scheduledJobsDb.getById(userId, job.id)?.enabled, 0);
 
     memory.close();
   });

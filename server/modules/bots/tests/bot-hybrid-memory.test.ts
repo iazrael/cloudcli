@@ -10,6 +10,7 @@ import {
   initializeDatabase,
   projectsDb,
 } from '@/modules/database/index.js';
+import type { BotEmbeddingProvider, BotExternalMemoryProvider } from '@/shared/types.js';
 
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import type { BotMemoryManager, RetainBotMemoryInput } from '../bot-memory-manager.service.js';
@@ -25,10 +26,6 @@ import {
   createWorkspaceMarkdownIndex,
   getBotKnowledgeDirPath,
   getBotWorkspaceIndexDbPath,
-} from '../markdown-hybrid-index.service.js';
-import type {
-  BotEmbeddingProvider,
-  BotExternalMemoryProvider,
 } from '../markdown-hybrid-index.service.js';
 
 type HybridTestEnv = {

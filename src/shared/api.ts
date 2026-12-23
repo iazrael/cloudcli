@@ -14,6 +14,26 @@ import { readVoiceConfig, voiceConfigHeaders } from '@/shared/voiceConfig';
 
 export { expireAuthSession, isAuthTokenExpired, TOKEN_EXPIRY_SKEW_MS } from '@/shared/authToken';
 
+type ApiEnvelope<T> = {
+  success?: boolean;
+  data?: T;
+  error?: { message?: string };
+};
+
+/** Settings uses this to unwrap Bot API responses and report server errors. */
+export async function readApiPayload<T>(response: Response, fallbackMessage: string): Promise<T> {
+  let payload: ApiEnvelope<T> | null;
+  try {
+    payload = await response.json();
+  } catch (cause) {
+    throw Object.assign(new Error(fallbackMessage), { cause });
+  }
+  if (!response.ok || !payload || payload.success === false || !payload.data) {
+    throw new Error(payload?.error?.message || fallbackMessage);
+  }
+  return payload.data;
+}
+
 // Headers are a plain record rather than the full `HeadersInit` union so the
 // defaults below can be merged with a caller's headers by spreading.
 export type ApiRequestOptions = Omit<RequestInit, 'headers'> & {

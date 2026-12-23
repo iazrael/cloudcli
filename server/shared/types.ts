@@ -2550,6 +2550,132 @@ export type BotMemoryInspectRecord = {
   recordedAtMs: number;
 };
 
+// ---------------------------
+//----------------- BOT MEMORY INDEX AND PROVIDERS ------------
+
+/**
+ * Pluggable text embedding provider used for hybrid FTS5 + vector RRF recall.
+ * Works with local Ollama / oMLX or cloud OpenAI-compatible embedding endpoints.
+ */
+export type BotEmbeddingProvider = {
+  readonly modelId: string;
+  embed(texts: string[], signal?: AbortSignal): Promise<number[][]>;
+};
+
+/**
+ * Pluggable third-party memory backend contract (e.g. Mem0, OpenMemory, custom MCP/HTTP bridge).
+ * Local Markdown files and ledger always remain the primary source of truth.
+ */
+export type BotExternalMemoryProvider = {
+  readonly id: string;
+  recall(
+    input: {
+      botId: string;
+      projectPath: string | null;
+      query: string;
+      tiers?: BotMemoryTier[];
+      categories?: BotMemoryCategory[];
+      limit: number;
+      nowMs: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<BotMemoryRecallHit[]>;
+  retain?(
+    input: {
+      botId: string;
+      projectPath: string | null;
+      record: BotMemoryLedgerRecord;
+    },
+    signal?: AbortSignal,
+  ): Promise<void>;
+  invalidate?(
+    input: {
+      botId: string;
+      projectPath: string | null;
+      targetRecordId: string;
+      opId: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<void>;
+  close?(botId?: string): void;
+};
+
+/** Counts files and chunks processed by a workspace sync, including full rebuilds. */
+export type WorkspaceMarkdownIndexSyncResult = {
+  indexedFiles: number;
+  removedFiles: number;
+  totalChunks: number;
+  embeddedChunks: number;
+  rebuilt: boolean;
+};
+
+/** Filters and optional precomputed query vector used by both ledger and Markdown recall. */
+export type WorkspaceMarkdownRecallInput = {
+  projectPath: string;
+  query: string;
+  tiers?: BotMemoryTier[];
+  categories?: BotMemoryCategory[];
+  limit?: number;
+  nowMs?: number;
+  precomputedQueryVector?: number[] | null;
+};
+
+/** Filters and pagination for inspecting ledger records, including optional invalidated entries. */
+export type WorkspaceLedgerListOptions = {
+  query?: string;
+  includeInvalidated?: boolean;
+  tiers?: BotMemoryTier[];
+  categories?: BotMemoryCategory[];
+  limit?: number;
+  offset?: number;
+};
+
+/** Committed ledger records and their corresponding byte offset for atomic index rebuilds. */
+export type WorkspaceLedgerRebuildInput = {
+  records: BotMemoryLedgerRecord[];
+  finalByteOffset: number;
+};
+
+/** Workspace index contract used by Bot memory management for ledger replay, recall and reconciliation. */
+export type BotWorkspaceMarkdownIndex = {
+  needsRebuild(projectPath: string): Promise<boolean>;
+  getAppliedOffset(projectPath: string): Promise<number>;
+  getAppliedOp(projectPath: string, opId: string): Promise<BotMemoryLedgerRecord | null>;
+  getReconciledMemorySha256(projectPath: string): Promise<string | null>;
+  setReconciledMemorySha256(projectPath: string, sha256: string): Promise<void>;
+  getReconciledMemoryIds(projectPath: string): Promise<string[] | null>;
+  setReconciledMemoryIds(projectPath: string, recordIds: readonly string[]): Promise<void>;
+  getInvalidatedRecordIds?(
+    projectPath: string,
+    candidateIds: readonly string[],
+  ): Promise<Set<string>>;
+  applyCommittedBatch(
+    projectPath: string,
+    records: BotMemoryLedgerRecord[],
+    nextByteOffset: number,
+  ): Promise<{ appliedCount: number; skippedDuplicateCount: number }>;
+  embedQuery?(query: string): Promise<number[] | null>;
+  recallLedger(input: WorkspaceMarkdownRecallInput): Promise<BotMemoryRecallHit[]>;
+  listLedgerRecords(
+    projectPath: string,
+    options?: WorkspaceLedgerListOptions,
+  ): Promise<{ records: BotMemoryInspectRecord[]; total: number }>;
+  syncWorkspace(projectPath: string): Promise<WorkspaceMarkdownIndexSyncResult>;
+  rebuildWorkspace(
+    projectPath: string,
+    ledger?: WorkspaceLedgerRebuildInput,
+  ): Promise<{
+    indexedFiles: number;
+    totalChunks: number;
+    embeddedChunks: number;
+    indexedLedgerCount: number;
+  }>;
+  recallWorkspace(input: WorkspaceMarkdownRecallInput): Promise<BotMemoryRecallHit[]>;
+  close(projectPath?: string): void;
+};
+
+// ---------------------------
+
 /**
  * A server-injected, per-session dynamic MCP server descriptor handed to a
  * provider runtime without mutating any engine's global user MCP configuration.
@@ -2661,7 +2787,7 @@ export type PersistedPendingConsolidation = {
   trigger: BotConsolidationTrigger;
   plan: BotConsolidationPlan;
   /** Snapshot of the Bot's working state when `plan` was extracted, used for CAS on retry. */
-  baselineWorkingState?: BotWorkingState;
+  baselineWorkingState: BotWorkingState;
 };
 
 /**

@@ -705,8 +705,8 @@ export function createBotAutoConsolidator(
       effectiveTimestamp: Date;
       effectiveDateKey: string;
       effectiveTrigger: BotConsolidationTrigger;
-      /** CAS snapshot taken when the plan was extracted; absent on legacy checkpoints. */
-      baselineWorkingState?: BotWorkingState;
+      /** CAS snapshot taken when the plan was extracted. */
+      baselineWorkingState: BotWorkingState;
       /** Omitted when replaying a batch that was already checkpointed. */
       newCheckpoint?: {
         previousCursor: PersistedConsolidationCursor | null;
@@ -786,15 +786,7 @@ export function createBotAutoConsolidator(
         }
       }
 
-      // A legacy checkpoint has no CAS baseline; applying its patch unchecked could overwrite manual
-      // workbench edits made after extraction, so only the rest of that plan is restored.
-      if (plan.statePatch && !batch.baselineWorkingState) {
-        console.info('[BotAutoConsolidator] Skipped workbench patch from legacy checkpoint without baseline:', {
-          botId,
-          sessionId,
-        });
-      }
-      const stateUpdated = plan.statePatch && batch.baselineWorkingState
+      const stateUpdated = plan.statePatch
         ? applySafeWorkingStatePatch(freshBot, plan.statePatch, batch.baselineWorkingState)
         : false;
 

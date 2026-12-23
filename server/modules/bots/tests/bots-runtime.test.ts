@@ -111,6 +111,9 @@ function createFakeRuntime(
     };
 }
 
+// These tests exercise local recall in an isolated node:test process.
+delete process.env.CLOUDCLI_BOT_EMBEDDING_URL;
+
 async function withIsolatedRuntimeEnv(
     runTest: (env: RuntimeTestEnv) => Promise<void>,
 ): Promise<void> {

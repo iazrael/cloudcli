@@ -4,12 +4,14 @@ import path from 'node:path';
 
 import { botsDb } from '@/modules/database/index.js';
 import type {
+  BotExternalMemoryProvider,
   BotMemoryCategory,
   BotMemoryInspectRecord,
   BotMemoryLedgerRecord,
   BotMemoryRecallHit,
   BotMemoryTier,
   BotStatus,
+  BotWorkspaceMarkdownIndex,
 } from '@/shared/types.js';
 import { AppError, isExistingDirectory, normalizeMemoryFactBody } from '@/shared/utils.js';
 
@@ -24,10 +26,6 @@ import {
 } from './bot-ledger.store.js';
 import type { LedgerAppendFileHandle } from './bot-ledger.store.js';
 import { botWorkspaceStore, getBotMemoryFilePath } from './bot-workspace.store.js';
-import type {
-  BotExternalMemoryProvider,
-  BotWorkspaceMarkdownIndex,
-} from './markdown-hybrid-index.service.js';
 import {
   createEnvExternalMemoryProvider,
   createWorkspaceMarkdownIndex,
@@ -990,6 +988,20 @@ export function createBotMemoryManager(options: {
     });
   };
 
+  // Never mark pending user edits as reconciled. A new workspace may already
+  // contain the empty MEMORY.md template before its first ledger write.
+  const syncMemoryBaselineUnlocked = async (projectPath: string, write: (canCompact: boolean) => void) => {
+    const baseline = await workspaceIndex.getReconciledMemorySha256(projectPath);
+    const before = botWorkspaceStore.parseMemoryDocument(projectPath);
+    const clean = baseline ? baseline === before?.sha256 : !before?.bullets.length;
+    write(clean);
+    const snapshot = clean ? botWorkspaceStore.parseMemoryDocument(projectPath) : null;
+    await workspaceIndex.syncWorkspace(projectPath);
+    if (snapshot && snapshot.sha256 === botWorkspaceStore.readMemoryFileSha256(projectPath)) {
+      await stampMemoryFileBaselineUnlocked(projectPath, undefined, snapshot);
+    }
+  };
+
   const syncRetainedSemanticToWorkspaceUnlocked = async (
     botId: string,
     workspaceTarget: { projectPath: string; name: string },
@@ -1006,23 +1018,22 @@ export function createBotMemoryManager(options: {
       if (currentInspect?.invalidated) {
         return;
       }
-      if (committed.supersedesRecordId) {
-        removeRecordAndRebindInWorkspace(allRecords, workspaceTarget, committed.supersedesRecordId);
-      }
-      botWorkspaceStore.appendMemoryFacts(workspaceTarget.projectPath, workspaceTarget.name, [{
-        content: committed.content,
-        category: committed.category,
-        recordId: committed.recordId,
-        supersedesRecordId: committed.supersedesRecordId,
-      }]);
-      const activeSemantic = allRecords.filter((rec) => !rec.invalidated && rec.tier === 'semantic');
-      compactWorkspaceMemoryFileUnlocked(workspaceTarget, activeSemantic, committed.recordedAtMs);
-      const snapshotShaBeforeSync = botWorkspaceStore.readMemoryFileSha256(workspaceTarget.projectPath);
-      await workspaceIndex.syncWorkspace(workspaceTarget.projectPath);
-      const currentShaAfterSync = botWorkspaceStore.readMemoryFileSha256(workspaceTarget.projectPath);
-      if (snapshotShaBeforeSync && snapshotShaBeforeSync === currentShaAfterSync) {
-        await stampMemoryFileBaselineUnlocked(workspaceTarget.projectPath);
-      }
+      await syncMemoryBaselineUnlocked(workspaceTarget.projectPath, (canCompact) => {
+        if (committed.supersedesRecordId) {
+          removeRecordAndRebindInWorkspace(allRecords, workspaceTarget, committed.supersedesRecordId);
+        }
+        botWorkspaceStore.appendMemoryFacts(workspaceTarget.projectPath, workspaceTarget.name, [{
+          content: committed.content,
+          category: committed.category,
+          recordId: committed.recordId,
+          supersedesRecordId: committed.supersedesRecordId,
+        }]);
+        // Reconciliation will compact pending edits after importing their text.
+        if (canCompact) {
+          const activeSemantic = allRecords.filter((rec) => !rec.invalidated && rec.tier === 'semantic');
+          compactWorkspaceMemoryFileUnlocked(workspaceTarget, activeSemantic, committed.recordedAtMs);
+        }
+      });
     } catch (error) {
       if (error instanceof AppError && error.code === 'BOT_MEMORY_WORKSPACE_SYNC_FAILED') {
         throw error;
@@ -1049,13 +1060,9 @@ export function createBotMemoryManager(options: {
       const allRecords = await listAllRecordsUnlocked(workspaceTarget.projectPath, {
         includeInvalidated: true,
       });
-      removeRecordAndRebindInWorkspace(allRecords, workspaceTarget, targetRecordId);
-      const snapshotShaBeforeSync = botWorkspaceStore.readMemoryFileSha256(workspaceTarget.projectPath);
-      await workspaceIndex.syncWorkspace(workspaceTarget.projectPath);
-      const currentShaAfterSync = botWorkspaceStore.readMemoryFileSha256(workspaceTarget.projectPath);
-      if (snapshotShaBeforeSync && snapshotShaBeforeSync === currentShaAfterSync) {
-        await stampMemoryFileBaselineUnlocked(workspaceTarget.projectPath);
-      }
+      await syncMemoryBaselineUnlocked(workspaceTarget.projectPath, () => {
+        removeRecordAndRebindInWorkspace(allRecords, workspaceTarget, targetRecordId);
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.warn('[BotMemoryManager] Failed to prune invalidated memory from MEMORY.md:', {
@@ -1419,7 +1426,7 @@ export function createBotMemoryManager(options: {
     }
     const unmirroredActiveRecords: BotMemoryInspectRecord[] = [];
     for (const activeRec of activeSemantic) {
-      if (claimedActiveIds.has(activeRec.recordId)) {
+      if (claimedActiveIds.has(activeRec.recordId) || archivedRecordIds.has(activeRec.recordId)) {
         continue;
       }
       const norm = normalizeMemoryFactBody(activeRec.content);
@@ -1441,7 +1448,7 @@ export function createBotMemoryManager(options: {
           recordedAtMs: nowBaseMs + opSeq,
         });
         invalidatedCount += 1;
-      } else if (!archivedRecordIds.has(activeRec.recordId)) {
+      } else {
         unmirroredActiveRecords.push(activeRec);
       }
     }

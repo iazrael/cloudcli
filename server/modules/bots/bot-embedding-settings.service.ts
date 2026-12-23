@@ -14,6 +14,7 @@
 
 import { appConfigDb } from '@/modules/database/index.js';
 import type {
+  BotEmbeddingProvider,
   BotEmbeddingSettingsSource,
   BotEmbeddingSettingsView,
   FetchBotEmbeddingModelsInput,
@@ -24,7 +25,6 @@ import type {
 } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
-import type { BotEmbeddingProvider } from './markdown-hybrid-index.service.js';
 import { createOpenAiCompatibleEmbeddingProvider } from './markdown-hybrid-index.service.js';
 
 const SETTINGS_KEY = 'bot_memory_embedding_settings';

@@ -7,7 +7,7 @@ import SettingsRow from '@/modules/settings/SettingsRow';
 import SettingsSection from '@/modules/settings/SettingsSection';
 import SettingsToggle from '@/modules/settings/SettingsToggle';
 import { BotConsolidationSettingsSection } from '@/modules/settings/tabs/BotConsolidationSettingsSection';
-import { api } from '@/shared/api';
+import { api, readApiPayload } from '@/shared/api';
 import type {
   BotEmbeddingSettingsView,
   FetchBotEmbeddingModelsResult,
@@ -28,20 +28,6 @@ const OLLAMA_PRESET = {
   minVectorCosine: '0.35',
   timeoutMs: '8000',
 };
-
-type ApiEnvelope<T> = {
-  success?: boolean;
-  data?: T;
-  error?: { message?: string };
-};
-
-async function readApiPayload<T>(response: Response, fallbackMessage: string): Promise<T> {
-  const payload = (await response.json().catch(() => ({}))) as ApiEnvelope<T>;
-  if (!response.ok || payload.success === false || !payload.data) {
-    throw new Error(payload.error?.message || fallbackMessage);
-  }
-  return payload.data;
-}
 
 /** Rendered by Settings for the "bots" tab to configure Bot memory vector embedding retrieval. */
 export function BotMemorySettingsTab() {

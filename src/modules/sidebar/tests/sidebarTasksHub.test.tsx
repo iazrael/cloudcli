@@ -7,7 +7,8 @@ import { api } from '@/shared/api';
 import { OPEN_TASKS_HUB_EVENT } from '@/shared/constants';
 import type { Project, ScheduledJob } from '@/shared/types';
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<object>(),
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 

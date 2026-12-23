@@ -1038,82 +1038,6 @@ test('manual workbench edits made after a checkpoint survive CAS on recovery whi
   });
 });
 
-test('a legacy checkpoint without baselineWorkingState skips its stale statePatch but still restores episode and durable facts', async () => {
-  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
-    const memoryManager = createBotMemoryManager();
-    const runRegistry = createBotRunRegistry();
-    const day1 = new Date(2026, 11, 22, 18, 0, 0);
-    const day2 = new Date(2026, 11, 23, 9, 30, 0);
-    const sessionId = 'sess-legacy-checkpoint';
-
-    const bot = botsService.createBot({ projectPath, name: '旧检查点 Bot' });
-    await breakWorkbenchFile(projectPath);
-
-    const messages = [
-      makeMessage('l1', 'user', '推进旧检查点验证'),
-      makeMessage('l2', 'assistant', '验证进行中'),
-    ];
-    const plan: BotConsolidationPlan = {
-      episodeSummary: '旧检查点摘要',
-      statePatch: { activeGoals: ['旧计划的目标：不应覆盖手改'] },
-      durableFacts: [{ content: '旧检查点长期记忆', category: 'decision', importance: 4 }],
-    };
-    const day1Consolidator = createBotAutoConsolidator({
-      idleDelayMs: 60_000,
-      runRegistry,
-      memoryManager,
-      fetchSessionMessages: async () => messages,
-      extractor: async () => plan,
-      now: () => day1,
-    });
-    const day2Consolidator = createBotAutoConsolidator({
-      idleDelayMs: 60_000,
-      runRegistry,
-      memoryManager,
-      fetchSessionMessages: async () => messages,
-      extractor: async () => {
-        throw new Error('recovery must replay the checkpoint instead of re-extracting');
-      },
-      now: () => day2,
-    });
-
-    try {
-      const failedRun = await day1Consolidator.triggerImmediate(bot.botId, sessionId, 'clear');
-      assert.equal(failedRun.status, 'failed');
-
-      // Emulate a checkpoint written before `baselineWorkingState` existed.
-      const cursorsPath = getConsolidationCursorsPath(projectPath);
-      const cursors = JSON.parse(readFileSync(cursorsPath, 'utf8')) as Record<string, { pending: Record<string, unknown> }>;
-      assert.ok(cursors[sessionId]?.pending?.baselineWorkingState, 'sanity: the fresh checkpoint carries a baseline');
-      delete cursors[sessionId]!.pending.baselineWorkingState;
-      writeFileSync(cursorsPath, JSON.stringify(cursors, null, 2));
-
-      await restoreWorkbenchFile(projectPath);
-      botsService.patchWorkingState(bot.botId, { activeGoals: ['用户手改的目标'] });
-
-      const recoveredRun = await day2Consolidator.triggerImmediate(bot.botId, sessionId, 'rotation');
-      assert.equal(recoveredRun.status, 'consolidated');
-      if (recoveredRun.status === 'consolidated') {
-        assert.equal(recoveredRun.stateUpdated, false, 'a patch without a CAS baseline must not be applied');
-        assert.equal(recoveredRun.durableFactsWritten, 1);
-      }
-      assert.deepEqual(botsService.getBotById(bot.botId)?.workingState.activeGoals, ['用户手改的目标']);
-      assert.match(
-        readFileSync(getBotEpisodeFilePath(projectPath, formatEpisodeDateKey(day1)), 'utf8'),
-        /旧检查点摘要/,
-      );
-      assert.match(readFileSync(getBotMemoryFilePath(projectPath), 'utf8'), /旧检查点长期记忆/);
-      const entry = readPersistedCursorEntry(projectPath, sessionId);
-      assert.equal(entry.processedCount, 2);
-      assert.equal(entry.pending, undefined);
-    } finally {
-      day1Consolidator.shutdown();
-      day2Consolidator.shutdown();
-      memoryManager.close();
-    }
-  });
-});
-
 test('a failed final cursor write reports failure without advancing the in-memory cursor, and the retry replays the checkpoint without duplicate writes', async () => {
   await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
     const memoryManager = createBotMemoryManager();
@@ -1505,11 +1429,6 @@ test('corrupt pending checkpoints (unreal date, bad timestamp, malformed plan/ba
       writeCheckpoint(validPending);
       assert.deepEqual(botWorkspaceStore.readConsolidationCursor(projectPath, sessionId)?.pending, validPending);
 
-      // A legacy checkpoint without `baselineWorkingState` is still accepted.
-      const { baselineWorkingState: omittedBaseline, ...legacyPending } = validPending;
-      assert.ok(omittedBaseline);
-      writeCheckpoint(legacyPending);
-      assert.deepEqual(botWorkspaceStore.readConsolidationCursor(projectPath, sessionId)?.pending, legacyPending);
       assert.equal(warnings.length, 0);
 
       const rejectedCases: Array<[string, unknown]> = [
@@ -1529,6 +1448,7 @@ test('corrupt pending checkpoints (unreal date, bad timestamp, malformed plan/ba
         ['durableFact with unknown category', { ...validPending, plan: { ...validPending.plan, durableFacts: [{ content: '事实', category: 'bogus' }] } }],
         ['durableFact importance out of range', { ...validPending, plan: { ...validPending.plan, durableFacts: [{ content: '事实', category: 'preference', importance: 9 }] } }],
         ['durableFact tags not an array', { ...validPending, plan: { ...validPending.plan, durableFacts: [{ content: '事实', category: 'preference', tags: 'auto' }] } }],
+        ['missing baselineWorkingState', { ...validPending, baselineWorkingState: undefined }],
         ['malformed baselineWorkingState', { ...validPending, baselineWorkingState: { activeGoals: 'x', blockers: [], nextWakeupNote: '' } }],
         ['baselineWorkingState missing blockers', { ...validPending, baselineWorkingState: { activeGoals: [], nextWakeupNote: '' } }],
       ];
@@ -1945,6 +1865,7 @@ test('compact consolidation: filters /compact, compact notices, and isCompactSum
           timestampMs: fixedNow.getTime(),
           trigger: 'compact',
           plan: { episodeSummary: '压缩检查点摘要' },
+          baselineWorkingState: { activeGoals: [], blockers: [], nextWakeupNote: '' },
         },
       });
       assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, 'sess-compact-cp')?.pending?.trigger, 'compact');

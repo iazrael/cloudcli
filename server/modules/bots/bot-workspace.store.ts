@@ -11,7 +11,7 @@ import type {
   PersistedConsolidationCursor,
   PersistedPendingConsolidation,
 } from '@/shared/types.js';
-import { isExistingDirectory, normalizeMemoryFactBody } from '@/shared/utils.js';
+import { getErrorCode, isExistingDirectory, normalizeMemoryFactBody } from '@/shared/utils.js';
 
 const PERSONA_START_MARKER = '<!-- cloudcli-bot:persona:start -->';
 const PERSONA_END_MARKER = '<!-- cloudcli-bot:persona:end -->';
@@ -499,9 +499,7 @@ function parsePersistedPendingPlan(raw: unknown): { plan?: BotConsolidationPlan;
 /**
  * Strictly validates one pending-consolidation checkpoint read back from disk. Returns either the
  * normalized `pending` or a `rejection` reason; the caller keeps the cursor position either way
- * and logs the rejection. `baselineWorkingState` may be absent on checkpoints written before it
- * existed — those are accepted, and the consolidator skips their `statePatch` because there is
- * no baseline to CAS against.
+ * and logs the rejection.
  */
 function parsePersistedPendingConsolidation(raw: unknown): {
   pending?: PersistedPendingConsolidation;
@@ -540,23 +538,20 @@ function parsePersistedPendingConsolidation(raw: unknown): {
     return { rejection: parsedPlan.rejection ?? 'plan is missing' };
   }
 
-  let baselineWorkingState: BotWorkingState | undefined;
-  if (raw.baselineWorkingState !== undefined && raw.baselineWorkingState !== null) {
-    const state = raw.baselineWorkingState;
-    if (
-      !isPlainRecord(state)
-      || !isStringArray(state.activeGoals)
-      || !isStringArray(state.blockers)
-      || typeof state.nextWakeupNote !== 'string'
-    ) {
-      return { rejection: 'baselineWorkingState is malformed' };
-    }
-    baselineWorkingState = {
-      activeGoals: [...state.activeGoals],
-      blockers: [...state.blockers],
-      nextWakeupNote: state.nextWakeupNote,
-    };
+  const state = raw.baselineWorkingState;
+  if (
+    !isPlainRecord(state)
+    || !isStringArray(state.activeGoals)
+    || !isStringArray(state.blockers)
+    || typeof state.nextWakeupNote !== 'string'
+  ) {
+    return { rejection: 'baselineWorkingState is malformed' };
   }
+  const baselineWorkingState: BotWorkingState = {
+    activeGoals: [...state.activeGoals],
+    blockers: [...state.blockers],
+    nextWakeupNote: state.nextWakeupNote,
+  };
 
   return {
     pending: {
@@ -565,7 +560,7 @@ function parsePersistedPendingConsolidation(raw: unknown): {
       timestampMs: raw.timestampMs,
       trigger: raw.trigger,
       plan: parsedPlan.plan,
-      ...(baselineWorkingState ? { baselineWorkingState } : {}),
+      baselineWorkingState,
     },
   };
 }
@@ -1233,7 +1228,7 @@ export const botWorkspaceStore = {
    * Removes an invalidated or superseded semantic memory entry from `<projectPath>/MEMORY.md`
    * (and from `<projectPath>/.bot/knowledge/memory-archive.md` when present)
    * by matching `<!-- mem:<recordId> -->` (or falling back to exact normalized `fallbackContent`
-   * for legacy untagged lines). When `target.replacement` is supplied (another active record
+   * for untagged lines). When `target.replacement` is supplied (another active record
    * shares the exact same fact text), rebinds the line in-place to the surviving `recordId`
    * instead of deleting it. Returns `true` when either file was modified.
    */
@@ -1250,8 +1245,8 @@ export const botWorkspaceStore = {
     }
 
     const targetId = target.recordId.trim();
-    const fallbackNormalized = target.fallbackContent
-      ? normalizeMemoryFactBody(target.fallbackContent)
+    const fallbackBody = target.fallbackContent
+      ? stripHtmlComments(target.fallbackContent).replace(/\r?\n+/g, ' ').trim()
       : '';
     const replacementCleaned = target.replacement
       ? stripHtmlComments(target.replacement.content).replace(/\r?\n+/g, ' ').trim()
@@ -1283,12 +1278,19 @@ export const botWorkspaceStore = {
           : { isBullet: false, body: '', recordId: null };
         if (parsed.isBullet) {
           const matchesId = Boolean(targetId && parsed.recordId === targetId);
-          const matchesLegacyBody = Boolean(
+          const matchesUntaggedBody = Boolean(
             !parsed.recordId
-            && fallbackNormalized
-            && parsed.body.toLowerCase() === fallbackNormalized,
+            && fallbackBody
+            && parsed.body.toLowerCase() === fallbackBody.toLowerCase(),
           );
-          if (matchesId || matchesLegacyBody) {
+          // The user changed the text while the old record was being retired.
+          // Detach only its stale anchor so reconciliation can import the edit.
+          if (matchesId && fallbackBody && parsed.body !== fallbackBody) {
+            nextLines.push(line.replace(MEMORY_RECORD_TAG_REGEX, ''));
+            mutated = true;
+            continue;
+          }
+          if (matchesId || matchesUntaggedBody) {
             mutated = true;
             if (!rebound && replacementCleaned && replacementId) {
               nextLines.push(formatMemoryBullet(replacementCleaned, replacementId));
@@ -1562,17 +1564,11 @@ export const botWorkspaceStore = {
    * Consumed by `bot-memory-manager.service.ts` to track bidirectional reconciliation baselines.
    */
   readMemoryFileSha256(projectPath: string): string | null {
-    if (!isExistingDirectory(projectPath)) {
-      return null;
-    }
-    const memoryPath = getBotMemoryFilePath(projectPath);
-    if (!fs.existsSync(memoryPath)) {
-      return null;
-    }
     try {
-      return computeUtf8Sha256(fs.readFileSync(memoryPath, 'utf8'));
-    } catch {
-      return null;
+      return computeUtf8Sha256(fs.readFileSync(getBotMemoryFilePath(projectPath), 'utf8'));
+    } catch (error) {
+      if (getErrorCode(error) === 'ENOENT') return null;
+      throw error;
     }
   },
 
