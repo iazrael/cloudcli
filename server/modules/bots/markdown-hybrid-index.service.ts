@@ -1232,6 +1232,7 @@ export function createWorkspaceMarkdownIndex(options: {
     db: Database.Database,
     projectPath: string,
     fullSync: boolean,
+    skipEmbeddings = false,
   ): Promise<WorkspaceMarkdownIndexSyncResult> => {
     const discovered = discoverWorkspaceMarkdownFiles(projectPath);
     const activeRelPaths = new Set(discovered.map((file) => file.relPath));
@@ -1299,10 +1300,60 @@ export function createWorkspaceMarkdownIndex(options: {
     }
 
     const allChangedChunks = changedFiles.flatMap((entry) => entry.chunks);
-    const { vectors, embeddedCount } = await computeChunkEmbeddingsSafely(
-      embeddingProvider,
-      allChangedChunks,
-    );
+    const vectors: Array<number[] | null> = new Array<number[] | null>(allChangedChunks.length).fill(null);
+    let embeddedCount = 0;
+
+    if (!skipEmbeddings && embeddingProvider && allChangedChunks.length > 0) {
+      // Reuse existing chunk vectors when only HTML anchor comments changed (`stripCommentsAndBoilerplate`
+      // produces identical `headingPath + content`), avoiding duplicate embedding calls after anchor backfill.
+      const reusableVectors = new Map<string, number[]>();
+      if (!fullSync && !embeddingModelChanged) {
+        const existingChunkStmt = db.prepare(
+          `SELECT heading_path, content, embedding_json
+           FROM md_chunks
+           WHERE rel_path = ? AND embedding_model = ? AND embedding_json IS NOT NULL`,
+        );
+        for (const fileEntry of changedFiles) {
+          const rows = existingChunkStmt.all(fileEntry.relPath, currentEmbedModel) as Array<{
+            heading_path: string;
+            content: string;
+            embedding_json: string | null;
+          }>;
+          for (const row of rows) {
+            const parsed = parseEmbeddingJson(row.embedding_json);
+            if (parsed) {
+              reusableVectors.set(`${fileEntry.relPath}\u0000${row.heading_path}\u0000${row.content}`, parsed);
+            }
+          }
+        }
+      }
+
+      const pendingChunks: MarkdownChunk[] = [];
+      const pendingIndices: number[] = [];
+      for (let idx = 0; idx < allChangedChunks.length; idx += 1) {
+        const chunk = allChangedChunks[idx]!;
+        const cacheKey = `${chunk.relPath}\u0000${chunk.headingPath}\u0000${chunk.content}`;
+        const cached = reusableVectors.get(cacheKey);
+        if (cached) {
+          vectors[idx] = cached;
+          embeddedCount += 1;
+        } else {
+          pendingChunks.push(chunk);
+          pendingIndices.push(idx);
+        }
+      }
+
+      if (pendingChunks.length > 0) {
+        const computed = await computeChunkEmbeddingsSafely(embeddingProvider, pendingChunks);
+        for (let i = 0; i < pendingIndices.length; i += 1) {
+          const vec = computed.vectors[i] ?? null;
+          vectors[pendingIndices[i]!] = vec;
+          if (vec) {
+            embeddedCount += 1;
+          }
+        }
+      }
+    }
 
     const nowMs = Date.now();
     db.transaction(() => {
@@ -1326,12 +1377,12 @@ export function createWorkspaceMarkdownIndex(options: {
           },
           fileEntry.chunks,
           fileVectors,
-          embeddingProvider ? embeddingProvider.modelId : null,
+          embeddingProvider && !skipEmbeddings ? embeddingProvider.modelId : null,
           nowMs,
         );
       }
 
-      if (currentEmbedModel && embeddedCount === allChangedChunks.length) {
+      if (currentEmbedModel && !skipEmbeddings && embeddedCount === allChangedChunks.length) {
         setMetaValue(db, 'embedding_model', currentEmbedModel);
       }
     })();
@@ -1418,7 +1469,10 @@ export function createWorkspaceMarkdownIndex(options: {
     }
   };
 
-  const syncWorkspace = async (projectPath: string): Promise<WorkspaceMarkdownIndexSyncResult> => {
+  const syncWorkspaceInternal = async (
+    projectPath: string,
+    syncOptions: { skipEmbeddings?: boolean } = {},
+  ): Promise<WorkspaceMarkdownIndexSyncResult> => {
     if (!isExistingDirectory(projectPath)) {
       return { indexedFiles: 0, removedFiles: 0, totalChunks: 0, embeddedChunks: 0, rebuilt: false };
     }
@@ -1436,19 +1490,32 @@ export function createWorkspaceMarkdownIndex(options: {
       };
     }
 
-    const result = await populateDatabaseFromWorkspace(db, projectPath, recreated);
+    const result = await populateDatabaseFromWorkspace(
+      db,
+      projectPath,
+      recreated,
+      syncOptions.skipEmbeddings === true,
+    );
     return {
       ...result,
       rebuilt: recreated,
     };
   };
 
+  const syncWorkspace = (projectPath: string): Promise<WorkspaceMarkdownIndexSyncResult> => (
+    syncWorkspaceInternal(projectPath)
+  );
+
   const recallWorkspace = async (input: WorkspaceMarkdownRecallInput): Promise<BotMemoryRecallHit[]> => {
     if (!isExistingDirectory(input.projectPath)) {
       return [];
     }
 
-    await syncWorkspace(input.projectPath);
+    // When `precomputedQueryVector === null`, the query embedding probe already failed on this
+    // recall turn: index new/edited Markdown files into FTS5 immediately without a second HTTP timeout.
+    await syncWorkspaceInternal(input.projectPath, {
+      skipEmbeddings: input.precomputedQueryVector === null,
+    });
     const { db } = getDb(input.projectPath);
     const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 8)));
     const nowMs = input.nowMs ?? Date.now();
@@ -1859,7 +1926,7 @@ export function createWorkspaceMarkdownIndex(options: {
 
     const embeddingProvider = resolveEmbeddingProvider();
     const minVectorCosine = resolveMinVectorCosine();
-    if (embeddingProvider) {
+    if (embeddingProvider && input.precomputedQueryVector !== null) {
       await ensureLedgerEmbeddingsSynced(db, embeddingProvider);
     }
 

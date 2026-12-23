@@ -89,6 +89,54 @@ function foldActiveSemanticRecords(
   );
 }
 
+function foldAllSemanticInspectRecords(
+  records: readonly BotMemoryLedgerRecord[],
+): BotMemoryInspectRecord[] {
+  const seenOpIds = new Set<string>();
+  const invalidatedAtById = new Map<string, number>();
+  const byRecordId = new Map<string, BotMemoryLedgerRecord>();
+
+  for (const record of records) {
+    if (seenOpIds.has(record.opId)) {
+      continue;
+    }
+    seenOpIds.add(record.opId);
+    if (record.op === 'invalidate') {
+      const targetId = record.targetRecordId ?? record.recordId;
+      if (!invalidatedAtById.has(targetId)) {
+        invalidatedAtById.set(targetId, record.recordedAtMs);
+      }
+      continue;
+    }
+    if (record.supersedesRecordId && !invalidatedAtById.has(record.supersedesRecordId)) {
+      invalidatedAtById.set(record.supersedesRecordId, record.recordedAtMs);
+    }
+    byRecordId.set(record.recordId, record);
+  }
+
+  return Array.from(byRecordId.values())
+    .filter((record) => record.tier === 'semantic')
+    .map((record) => {
+      const invalidatedAtMs = invalidatedAtById.get(record.recordId);
+      return {
+        recordId: record.recordId,
+        botId: record.botId,
+        tier: record.tier,
+        category: record.category,
+        content: record.content,
+        importance: record.importance,
+        tags: [...record.tags],
+        ...(record.sourceSessionId ? { sourceSessionId: record.sourceSessionId } : {}),
+        ...(record.whenCondition ? { whenCondition: record.whenCondition } : {}),
+        ...(record.evidenceNote ? { evidenceNote: record.evidenceNote } : {}),
+        ...(record.supersedesRecordId ? { supersedesRecordId: record.supersedesRecordId } : {}),
+        invalidated: invalidatedAtMs !== undefined,
+        ...(invalidatedAtMs !== undefined ? { invalidatedAtMs } : {}),
+        recordedAtMs: record.recordedAtMs,
+      };
+    });
+}
+
 function normalizeImportance(value: number | undefined): 1 | 2 | 3 | 4 | 5 {
   const candidate = value ?? 3;
   if (!Number.isInteger(candidate) || candidate < 1 || candidate > 5) {
@@ -568,8 +616,9 @@ export function createBotMemoryManager(options: {
   const stampMemoryFileBaselineUnlocked = async (
     projectPath: string,
     activeSemanticOverride?: ReadonlyArray<{ recordId: string; content: string }>,
+    docOverride?: ReturnType<typeof botWorkspaceStore.parseMemoryDocument>,
   ): Promise<void> => {
-    const doc = botWorkspaceStore.parseMemoryDocument(projectPath);
+    const doc = docOverride ?? botWorkspaceStore.parseMemoryDocument(projectPath);
     if (!doc) {
       return;
     }
@@ -893,7 +942,11 @@ export function createBotMemoryManager(options: {
   const reconcileWorkspaceMemoryFileUnlocked = async (
     botId: string,
     workspaceTarget: ResolvedWorkspaceTarget,
-    reconcileOptions: { skipCursorSync?: boolean; consumeNotification?: boolean } = {},
+    reconcileOptions: {
+      skipCursorSync?: boolean;
+      consumeNotification?: boolean;
+      skipWorkspaceSync?: boolean;
+    } = {},
   ): Promise<BotMemoryReconcileResult> => {
     const noChange: BotMemoryReconcileResult = {
       changed: false,
@@ -908,29 +961,46 @@ export function createBotMemoryManager(options: {
 
     const { projectPath, name } = workspaceTarget;
     const workspaceKey = path.resolve(projectPath);
-    if (!reconcileOptions.skipCursorSync) {
+    const indexNeedsRebuild = await workspaceIndex.needsRebuild(projectPath);
+    if (!indexNeedsRebuild && !reconcileOptions.skipCursorSync) {
       await syncFromCursorUnlocked(workspaceTarget);
     }
 
     const doc = botWorkspaceStore.parseMemoryDocument(projectPath);
     if (!doc) {
+      if (indexNeedsRebuild && !reconcileOptions.skipWorkspaceSync) {
+        await syncFromCursorUnlocked(workspaceTarget);
+      }
       return noChange;
     }
 
-    const storedSha = await workspaceIndex.getReconciledMemorySha256(projectPath);
-    if (storedSha && storedSha === doc.sha256) {
-      const hadPendingNotify = reconcileOptions.consumeNotification === true
-        && pendingExternalSyncNotificationByWorkspace.delete(workspaceKey);
-      return hadPendingNotify ? { ...noChange, changed: true } : noChange;
+    let storedSha: string | null = null;
+    let previouslyMirroredIds: Set<string>;
+    let allSemantic: BotMemoryInspectRecord[];
+
+    if (!indexNeedsRebuild) {
+      storedSha = await workspaceIndex.getReconciledMemorySha256(projectPath);
+      if (storedSha && storedSha === doc.sha256) {
+        const hadPendingNotify = reconcileOptions.consumeNotification === true
+          && pendingExternalSyncNotificationByWorkspace.delete(workspaceKey);
+        return hadPendingNotify ? { ...noChange, changed: true } : noChange;
+      }
+      const storedMirroredIds = await workspaceIndex.getReconciledMemoryIds(projectPath);
+      previouslyMirroredIds = new Set(storedMirroredIds ?? []);
+      allSemantic = await listAllRecordsUnlocked(projectPath, {
+        includeInvalidated: true,
+        tiers: ['semantic'],
+      });
+    } else {
+      const ledgerBatch = await readCommittedLedgerFromOffset(projectPath, 0, {
+        truncateCorruptTail: true,
+      });
+      storedSha = ledgerBatch.records.length > 0 ? 'rebuilt-pending-reconcile' : null;
+      allSemantic = foldAllSemanticInspectRecords(ledgerBatch.records);
+      previouslyMirroredIds = new Set(
+        allSemantic.filter((rec) => !rec.invalidated).map((rec) => rec.recordId),
+      );
     }
-
-    const storedMirroredIds = await workspaceIndex.getReconciledMemoryIds(projectPath);
-    const previouslyMirroredIds = new Set(storedMirroredIds ?? []);
-
-    const allSemantic = await listAllRecordsUnlocked(projectPath, {
-      includeInvalidated: true,
-      tiers: ['semantic'],
-    });
     const allSemanticById = new Map(allSemantic.map((rec) => [rec.recordId, rec]));
     const activeSemantic = allSemantic.filter((rec) => !rec.invalidated);
     const activeById = new Map(activeSemantic.map((rec) => [rec.recordId, rec]));
@@ -1138,63 +1208,73 @@ export function createBotMemoryManager(options: {
       }
     }
 
-    // Abort cleanly before mutating ledger if MEMORY.md changed on disk while scanning records.
+    // Complete local MEMORY.md CAS BEFORE appending to ledger or invoking async HTTP embeddings
+    // so slow embedding/external providers never widen the concurrent-edit window or double-embed MEMORY.md.
     if (botWorkspaceStore.readMemoryFileSha256(projectPath) !== doc.sha256) {
       return { ...noChange, changed: true };
     }
 
-    for (const record of ledgerAppends) {
-      await appendLedgerRecord(projectPath, record, {
-        openAppendFile: options.openAppendFile,
-      });
-    }
-    if (ledgerAppends.length > 0) {
-      await syncFromCursorUnlocked(workspaceTarget);
-    }
-
-    // Complete local MEMORY.md CAS & baseline stamping BEFORE any external network HTTP mirrors
-    // so slow external providers never widen the concurrent-edit window or drop user edits.
     let anchorsRewritten = false;
     let expectedDiskSha = doc.sha256;
-    let concurrentEditDetected = false;
     if (linePatches.size > 0) {
       const rewriteResult = botWorkspaceStore.rewriteMemoryDocumentAnchors(
         projectPath,
         expectedDiskSha,
         linePatches,
       );
+      if (!rewriteResult.written && rewriteResult.sha256 !== expectedDiskSha) {
+        return { ...noChange, changed: true };
+      }
       anchorsRewritten = rewriteResult.written;
       if (rewriteResult.written && rewriteResult.sha256) {
         expectedDiskSha = rewriteResult.sha256;
-      } else if (rewriteResult.sha256 !== expectedDiskSha) {
-        concurrentEditDetected = true;
       }
-    } else if (botWorkspaceStore.readMemoryFileSha256(projectPath) !== expectedDiskSha) {
-      concurrentEditDetected = true;
     }
 
     let healedUnmirroredCount = 0;
-    if (
-      !concurrentEditDetected
-      && unmirroredActiveRecords.length > 0
-      && botWorkspaceStore.readMemoryFileSha256(projectPath) === expectedDiskSha
-    ) {
-      healedUnmirroredCount = botWorkspaceStore.appendMemoryFacts(
-        projectPath,
-        name,
-        unmirroredActiveRecords.map((rec) => ({
-          content: rec.content,
-          category: rec.category,
-          recordId: rec.recordId,
-          supersedesRecordId: rec.supersedesRecordId,
-        })),
-      );
-      expectedDiskSha = botWorkspaceStore.readMemoryFileSha256(projectPath) ?? expectedDiskSha;
+    if (unmirroredActiveRecords.length > 0) {
+      if (botWorkspaceStore.readMemoryFileSha256(projectPath) !== expectedDiskSha) {
+        if (!anchorsRewritten) {
+          return { ...noChange, changed: true };
+        }
+      } else {
+        healedUnmirroredCount = botWorkspaceStore.appendMemoryFacts(
+          projectPath,
+          name,
+          unmirroredActiveRecords.map((rec) => ({
+            content: rec.content,
+            category: rec.category,
+            recordId: rec.recordId,
+            supersedesRecordId: rec.supersedesRecordId,
+          })),
+        );
+        expectedDiskSha = botWorkspaceStore.readMemoryFileSha256(projectPath) ?? expectedDiskSha;
+      }
     }
 
-    await workspaceIndex.syncWorkspace(projectPath);
-    if (!concurrentEditDetected && botWorkspaceStore.readMemoryFileSha256(projectPath) === expectedDiskSha) {
-      await stampMemoryFileBaselineUnlocked(projectPath);
+    const reconciledSnapshotDoc = botWorkspaceStore.parseMemoryDocument(projectPath);
+
+    for (const record of ledgerAppends) {
+      await appendLedgerRecord(projectPath, record, {
+        openAppendFile: options.openAppendFile,
+      });
+    }
+
+    if (!reconcileOptions.skipWorkspaceSync) {
+      if (indexNeedsRebuild) {
+        await rebuildFromLedgerUnlocked(workspaceTarget, {
+          restoreMemoryFile: false,
+          stampReconciledSha: false,
+        });
+      } else {
+        if (ledgerAppends.length > 0) {
+          await syncFromCursorUnlocked(workspaceTarget);
+        }
+        await workspaceIndex.syncWorkspace(projectPath);
+      }
+      if (reconciledSnapshotDoc && reconciledSnapshotDoc.sha256 === expectedDiskSha) {
+        await stampMemoryFileBaselineUnlocked(projectPath, undefined, reconciledSnapshotDoc);
+      }
     }
 
     const hadMutations = retainedCount > 0
@@ -1511,8 +1591,11 @@ export function createBotMemoryManager(options: {
         const limit = Math.max(1, Math.min(50, Math.floor(input.limit ?? 8)));
         const { projectPath } = currentTarget;
 
-        await syncFromCursorUnlocked(currentTarget);
-        await reconcileWorkspaceMemoryFileUnlocked(botId, currentTarget, { skipCursorSync: true });
+        if (currentTarget.status === 'active') {
+          await reconcileWorkspaceMemoryFileUnlocked(botId, currentTarget);
+        } else {
+          await syncFromCursorUnlocked(currentTarget);
+        }
         const precomputedQueryVector = input.query.trim() && workspaceIndex.embedQuery
           ? await workspaceIndex.embedQuery(input.query)
           : undefined;
@@ -1582,8 +1665,11 @@ export function createBotMemoryManager(options: {
 
     listRecords(botId, listOptions) {
       return withOptionalWorkspaceQueue(botId, { records: [], total: 0 }, async (currentTarget) => {
-        await syncFromCursorUnlocked(currentTarget);
-        await reconcileWorkspaceMemoryFileUnlocked(botId, currentTarget, { skipCursorSync: true });
+        if (currentTarget.status === 'active') {
+          await reconcileWorkspaceMemoryFileUnlocked(botId, currentTarget);
+        } else {
+          await syncFromCursorUnlocked(currentTarget);
+        }
         return workspaceIndex.listLedgerRecords(currentTarget.projectPath, listOptions);
       });
     },
@@ -1597,12 +1683,19 @@ export function createBotMemoryManager(options: {
     },
 
     rebuildFromLedger(botId: string) {
-      return withRequiredWorkspaceQueue(botId, false, (workspaceTarget) => (
-        rebuildFromLedgerUnlocked(workspaceTarget, {
+      const safeId = assertNonEmptyBotId(botId);
+      return withRequiredWorkspaceQueue(safeId, false, async (workspaceTarget) => {
+        const existingDoc = botWorkspaceStore.parseMemoryDocument(workspaceTarget.projectPath);
+        if (existingDoc && existingDoc.bullets.length > 0 && workspaceTarget.status === 'active') {
+          await reconcileWorkspaceMemoryFileUnlocked(safeId, workspaceTarget, {
+            skipWorkspaceSync: true,
+          });
+        }
+        return rebuildFromLedgerUnlocked(workspaceTarget, {
           restoreMemoryFile: true,
           stampReconciledSha: true,
-        })
-      ));
+        });
+      });
     },
 
     runWorkspaceExclusive<T>(projectPath: string, task: () => Promise<T> | T): Promise<T> {

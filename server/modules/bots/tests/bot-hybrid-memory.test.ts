@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -1260,6 +1260,141 @@ test('workspace markdown embeddings automatically recover for unmodified files a
       assert.match(semanticHits[0]?.content ?? '', /Docker 镜像/);
     } finally {
       index.close();
+    }
+  });
+});
+
+test('Schema v3 + P0/P1 integration: local MEMORY.md CAS precedes embedding HTTP calls without double-embedding, rebuildFromLedger absorbs hand-written lines, and offline recall fails over after 1 probe', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath }) => {
+    const botId = 'bot-v3-p1-integration';
+    const memoryFile = getBotMemoryFilePath(projectPath);
+    const knowledgeDir = getBotKnowledgeDirPath(projectPath);
+    mkdirSync(knowledgeDir, { recursive: true });
+
+    let embedCalls = 0;
+    let memoryChunkEmbedCalls = 0;
+    let sawAnchoredMemoryFileDuringEmbed = false;
+    let injectConcurrentEditDuringEmbed = false;
+    let providerOffline = false;
+
+    const provider: BotEmbeddingProvider = {
+      modelId: 'v3-p1-embed-model',
+      async embed(texts: string[]): Promise<number[][]> {
+        embedCalls += 1;
+        if (providerOffline) {
+          throw new Error('simulated oMLX connection refused');
+        }
+        if (readFileSync(memoryFile, 'utf8').includes('<!-- mem:')) {
+          sawAnchoredMemoryFileDuringEmbed = true;
+        }
+        if (texts.some((t) => t.includes('HAND_SYNC_RULE'))) {
+          // Track how many times the MEMORY.md chunk (which carries headingPath prefix) is embedded.
+          if (texts.some((t) => t.includes('Preferences') || t.includes('用户偏好'))) {
+            memoryChunkEmbedCalls += 1;
+          }
+        }
+        if (injectConcurrentEditDuringEmbed) {
+          injectConcurrentEditDuringEmbed = false;
+          const currentDisk = readFileSync(memoryFile, 'utf8');
+          writeFileSync(
+            memoryFile,
+            `${currentDisk.trimEnd()}\n- CONCURRENT_DURING_EMBED: 向量请求期间并发追加的新偏好\n`,
+            'utf8',
+          );
+        }
+        return texts.map((text) => {
+          if (text.includes('pnpm') || text.includes('前端包管理')) {
+            return [1, 0, 0];
+          }
+          return [0, 1, 0];
+        });
+      },
+    };
+
+    const workspaceIndex = createWorkspaceMarkdownIndex({
+      embeddingProvider: provider,
+      minVectorCosine: 0.4,
+    });
+    const manager = createBotMemoryManager({
+      workspaceIndex,
+      resolveBotMeta: (id) => (id === botId ? { projectPath, name: '合流验证 Bot', status: 'active' } : null),
+    });
+
+    try {
+      // 1) Coupling Point 1: Hand-edit MEMORY.md -> local anchor CAS finishes BEFORE HTTP embedding starts,
+      //    MEMORY.md chunk is embedded only ONCE (no post-embed anchor rewrite), and concurrent edits during
+      //    slow HTTP embedding are NOT overwritten or stamped over!
+      writeFileSync(
+        memoryFile,
+        [
+          '# Memory — 合流验证 Bot',
+          '',
+          '## 用户偏好与习惯',
+          '- HAND_SYNC_RULE: 统一采用 pnpm 管理依赖',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+      injectConcurrentEditDuringEmbed = true;
+      await manager.listRecords(botId);
+
+      assert.equal(
+        sawAnchoredMemoryFileDuringEmbed,
+        true,
+        'local MEMORY.md anchor CAS must write to disk BEFORE async embedding HTTP requests start',
+      );
+      assert.equal(
+        memoryChunkEmbedCalls,
+        1,
+        'MEMORY.md chunk must be embedded once rather than re-embedded after anchor backfill',
+      );
+
+      // The concurrent edit written while the embedding HTTP call was in flight must be reconciled on the next read!
+      const afterConcurrent = await manager.listRecords(botId);
+      assert.equal(afterConcurrent.total, 2);
+      assert.ok(afterConcurrent.records.some((r) => r.content.includes('CONCURRENT_DURING_EMBED')));
+
+      // 2) Coupling Point 2: User hand-writes a new untagged bullet into MEMORY.md and immediately clicks
+      //    "Rebuild Index" (`rebuildFromLedger`) -> must absorb & anchor the hand-written bullet AND embed it!
+      const currentMd = readFileSync(memoryFile, 'utf8');
+      writeFileSync(
+        memoryFile,
+        `${currentMd.trimEnd()}\n- REBUILD_HANDWRITTEN_PREF: 重建索引前手写的规则绝不能丢失\n`,
+        'utf8',
+      );
+      const rebuilt = await manager.rebuildFromLedger(botId);
+      assert.equal(rebuilt.indexedCount, 3);
+      assert.match(readFileSync(memoryFile, 'utf8'), /REBUILD_HANDWRITTEN_PREF.*<!-- mem:/);
+      const synonymHits = await manager.recall({ botId, query: '前端包管理', limit: 5 });
+      assert.ok(synonymHits.some((h) => h.content.includes('HAND_SYNC_RULE')));
+
+      // 3) Coupling Point 3: Embedding provider goes offline while unembedded ledger & Markdown changes exist ->
+      //    `recall()` must probe `embed()` AT MOST ONCE and immediately return FTS5 hits from both ledger and Markdown!
+      providerOffline = true;
+      await manager.retain({
+        botId,
+        tier: 'episodic',
+        category: 'experience',
+        content: 'OFFLINE_LEDGER_FACT: 离线期间新增的网关限流经验',
+        importance: 4,
+      });
+      writeFileSync(
+        path.join(knowledgeDir, 'offline-note.md'),
+        '# 网关笔记\n\n## 限流策略\nOFFLINE_MD_NOTE: 网关限流突发桶容量设为 200。\n',
+        'utf8',
+      );
+
+      embedCalls = 0;
+      const offlineHits = await manager.recall({ botId, query: '网关限流', limit: 5 });
+      assert.equal(
+        embedCalls,
+        1,
+        'offline recall() must fail over to FTS5 after 1 query probe without redundant ledger/markdown backfill timeouts',
+      );
+      assert.ok(offlineHits.some((h) => h.content.includes('OFFLINE_LEDGER_FACT')));
+      assert.ok(offlineHits.some((h) => h.content.includes('OFFLINE_MD_NOTE')));
+    } finally {
+      manager.close();
     }
   });
 });

@@ -61,3 +61,7 @@
 3. **读路径抢先对账不丢 Watcher 广播与停机句柄防护（P1-3）**：读路径对账检测到外部编辑时置位待通知标记，由 watcher 的 `reconcileWorkspaceMemoryFile(botId, { consumeNotification: true })` 消费并补发唯一一次 `bots_changed`；`BotsRuntime.shutdown()` 置位停机栅栏并在在途对账结束时确保关闭索引句柄。
 4. **同文档重复手写行去重、标题分类与删索引重建保护（P2-3）**：同批无锚点重复行复用首个 `recordId` 不重复入账；仅将顶层列表项作为独立记忆锚定，修复 H1 重置与 `Preferences` 下 H3 子标题串味；删除 `.bot/index.db` 后的隐式重建不覆盖现有 `MEMORY.md` 中的离线手删操作。
 5. **模块导出收口（P3-1）**：移除无跨文件消费者的内部类型 `export`，对齐 JSDoc 与设计文档字段命名。
+6. **Schema v3 账本向量合流加固**：
+   - `reconcileWorkspaceMemoryFileUnlocked` 在触发含 HTTP Embedding 的 `syncFromCursorUnlocked` / `syncWorkspace` 之前先完成本地 `MEMORY.md` 锚点 CAS 落盘与快照捕获，杜绝慢速 Embedding 放大并发覆盖窗口或对 `MEMORY.md` 重复计算两次向量；
+   - `rebuildFromLedger` 在 `MEMORY.md` 非空时先对账吸收手写无锚点/手改行再全量重建 `.bot/index.db` 与双路向量，仅在 `MEMORY.md` 缺失或无有效条目时按灾备语义从账本反向恢复；
+   - `recall()` 在 `embedQuery` 探测失败（`precomputedQueryVector === null`）时同步跳过 `recallLedger` 与 `recallWorkspace` 的批量向量补算请求，单次探测失败即毫秒级降级双路 FTS5，待 Embedding 服务恢复后自动补算。
