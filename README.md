@@ -1,89 +1,163 @@
-![CloudCLI — 多引擎 AI 编码控制台](docs/logo-header.svg)
+<p align="center">
+  <img src="public/logo-128.png" width="64" height="64" alt="">
+</p>
+<h1 align="center">CloudCLI</h1>
+<p align="center"><strong>你的私人 AI 开发工作台</strong></p>
+<p align="center">自托管，支持六种编码引擎。多个 Agent 并行开发，Bot 记住项目决策，手机随时接手。</p>
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#多代理编排">编排</a> ·
+  <a href="#工作区-bot">Bot</a> ·
+  <a href="#引擎能力">引擎</a> ·
+  <a href="https://github.com/iazrael/cloudcli/releases">版本</a>
+</p>
 
-在浏览器、手机 PWA 或桌面端里统一驱动 **Claude Code、Codex、Cursor CLI、OpenCode、ZCode、Antigravity** 六家编码引擎。
-基于 [siteboon/claudecodeui](https://github.com/siteboon/claudecodeui) 深度改造，重点补齐多引擎原生接入、架构统一与长会话稳定性。
+![Claude 总控会话把 Atlas 的邮箱登录分给三个 Agent，输入框上方显示两个任务执行中、一个排队中](docs/screenshots/orchestration.png)
 
----
-
-| 主界面（实时会话） | 引擎与统一模型库 |
-| --- | --- |
-| ![主界面](docs/screenshots/main-chat.png) | ![模型库](docs/screenshots/providers.png) |
-
-| 引擎权限模式 | 移动端 / PWA |
-| --- | --- |
-| ![权限模式](docs/screenshots/settings-permissions.png) | ![移动端](docs/screenshots/mobile-chat.png) |
-
-## 核心功能
-
-- **多引擎同框**：一套界面管理六家引擎的项目与会话，支持分支树（Fork）、置顶、归档/删除分离、双击改名、自动标题与 Worktree 关联；会话原件留在各引擎各自目录。
-- **流式与交互**：WebSocket 实时流式输出与断线补发、子 Agent 折叠面板、旁路提问（`/btw`）、运行中插话引导、草稿与消息排队。
-- **工作台**：内置终端、按需加载的文件树与代码编辑器、Git 状态/分支对比/提交、支持远程操控的浏览器面板。
-- **定时与后台任务**：Cron 循环与一次性定时任务（支持会话定期轮换）、定时消息撤回、Codex 后台任务完成后自动唤醒汇报。
-- **跨端与多语言**：支持 Web、手机 PWA、Electron 桌面端（macOS / Windows）与 15 种语言；内置多引擎配额面板、本机 `localhost` 服务代理与本地诊断报告导出。
-
-## 相对上游的主要增强
-
-1. **新增与升级引擎**：原生接入 **ZCode**（含个人套餐与配额）与 **Antigravity**（长连接保活、子 Agent 追踪与配额），将 **OpenCode** 升级为常驻服务模式，补齐 **Claude / Codex** 的流式引导、`/btw` 与自动标题。
-2. **统一引擎框架**：七切面 `IProvider` 契约 + 能力矩阵驱动前端（零 provider 分支），统一模型目录与前后端线上协议。
-3. **稳定性与性能**：时间线状态隔离、虚拟列表滚动优化、权限批准断线恢复、文件树懒加载与服务端搜索、附件即加即传与上传去重。
-4. **安全与平台**：支持 Windows 平台、JWT 密钥自动入库、只读白名单访问、图片签名直连与可选本机执行 MCP。
+*图中由 Claude Code 实现页面，Codex 编写接口，ZCode 补回归测试。本文截图来自 CloudCLI v2.37.0，项目、对话和运行记录均为演示数据。*
 
 ## 快速开始
 
-```bash
-npm install
-npm run build   # 构建前端 + 后端
-npm run server  # 启动单进程服务 → http://localhost:3001（默认绑 0.0.0.0）
-```
-
-首次打开创建账号即可使用。常用开发与检查命令：
+准备好 Git、Node.js 22 或更高版本，再[接入一个编码引擎](#引擎能力)。从源码启动本机服务只需要以下几步。
 
 ```bash
-npm run dev              # 开发模式：Vite (5173) + 服务端 (3001)
-npm run desktop:dev      # Electron 桌面端开发（需先起 Vite）
-npm run desktop:dist:mac # 打包 macOS DMG（Windows 用 desktop:dist:win）
-npm run typecheck && npm run lint && npm test
+git clone https://github.com/iazrael/cloudcli.git
+cd cloudcli
+npm ci --include=dev
+npm run build
+HOST=127.0.0.1 npm run server
 ```
 
-安装后也可使用 `cloudcli` CLI（`cloudcli start` / `status` / `sandbox` / `help`）。
+打开 [http://127.0.0.1:3001](http://127.0.0.1:3001)，首次访问时创建账号。点击侧栏的 **＋** 添加项目，选择 **新建会话**，挑一个引擎和模型就能开始。
 
-### 引擎依赖
+Windows PowerShell 启动时把最后一行换成以下两行。
 
-| 引擎 | 需要准备 |
+```powershell
+$env:HOST = "127.0.0.1"
+npm run server
+```
+
+## 多代理编排
+
+一个需求涉及多个模块时，可以让一个会话负责分工和汇总。先在 **设置 → 多代理编排** 打开开关，再用[支持总控的引擎](#引擎能力)新建会话。比如，在一个 Git 项目里试试首图中的任务。
+
+> 给 Atlas 加上邮箱验证码登录。先约定接口，再让 Claude Code 做登录页、Codex 做验证码校验、ZCode 补过期和重复提交测试。每个任务用独立的 Git 工作树。完成后汇总测试结果和改动，等我确认再合并。
+
+总控会话输入框上方的任务列表会显示各个 Agent 的模型、推理强度、状态和耗时。你可以打开执行会话补充要求，或在 **任务中心 → 编排任务** 查看其他项目的进度。
+
+独立工作树让各个任务分别修改自己的文件。执行任务的 Agent 继承总控权限，工作树本身不提供系统级隔离。
+
+## 工作区 Bot
+
+邮箱登录准备上线了，谁来跟进邮件延迟和回归测试？在侧栏选择 **Bots → 新建 Bot**，给项目建一个维护助手。你可以和它商量职责，确认后把角色设定写进项目的 `AGENTS.md`。
+
+![Atlas 维护助手的工作台，左侧列出各项目的 Bot，右侧显示当前目标、阻塞项和下次唤醒备忘](docs/screenshots/bot-workbench.png)
+
+**一个工作目录只能绑定一个 Bot。** 归档会停用关联的定时任务，并保留目录绑定。永久删除后才能在原目录创建新的 Bot。
+
+### 新会话也能查到上次的决定
+
+打开 **工作台与记忆**，可以查看当前目标、阻塞项和下次要跟进的事。切到 **中长期记忆**，能搜索之前的决定、偏好和经验，也能把过期的记录标为失效。
+
+![在新会话中询问登录模块的约定，右侧记忆面板列出验证码有效期、移动端交互和回归用例](docs/screenshots/bot-memory.png)
+
+Bot 会在会话空闲、上下文压缩等时机整理记忆。你也可以直接编辑工作区的 `MEMORY.md`。后续对话遇到相关问题时，Bot 会检索已有记录。
+
+默认可用本地全文检索。在 **设置 → Bot 记忆** 里可以指定后台整理用的引擎和模型，或接入兼容 OpenAI 的 Embedding 服务。启用向量检索后，待向量化的记忆、笔记和查询文本会发给你配置的服务。
+
+## 给项目安排例行工作
+
+在 **设置 → 定时任务** 中启用定时任务，然后从侧栏进入 **任务中心**。任务可以只执行一次，也可以按 Cron 重复执行。每条运行记录都能帮你追踪执行结果，有关联会话时可以直接打开查看。
+
+![任务中心列出早间巡检、登录回归测试和每周发布清单，下方展示巡检的运行历史](docs/screenshots/tasks-hub.png)
+
+- **复用会话**适合每天跟进同一件事。可以绑定已有会话，也可以首次运行时自动创建，之后按需定期轮换。
+- **每次新建**适合从干净的上下文开始，比如每周汇总发布清单。可以单独选模型和推理强度。
+
+## 检查改动并交付
+
+在 **源代码管理** 中展开文件，逐行查看改动，再决定暂存、提交或放弃哪些文件。切到 **文件** 可以直接编辑代码，切到 **终端** 可以重新跑测试。需要核对页面效果时，还能在工作区打开浏览器面板。
+
+![Atlas 项目中登录表单的自动填充属性和验证码校验逻辑的 Git 差异](docs/screenshots/git-diff.png)
+
+## 在手机上接手
+
+让手机通过可信网络访问运行 CloudCLI 的机器，在浏览器中打开服务地址，也可以把 PWA 添加到主屏幕。上面的快速开始只监听本机，跨设备使用前需要[调整监听地址](#配置与数据)或配置反向代理。
+
+| 看执行进度 | 确认工具请求 | 读测试结果 |
+| :---: | :---: | :---: |
+| ![手机上查看三个 Agent 的任务状态](docs/screenshots/mobile-tasks.png) | ![手机上核对测试命令并选择拒绝或允许一次](docs/screenshots/mobile-permissions.png) | ![手机上阅读登录流程的测试结果](docs/screenshots/mobile-chat.png) |
+
+## 引擎能力
+
+六种引擎都能独立聊天。你可以在同一项目下切换不同引擎的会话，按需置顶、归档或重命名。**总控**负责分派任务和接收结果，**执行**表示能作为 Worker 接收任务。按需安装即可。
+
+| 引擎 | 总控 | 执行 | Bot |
+| --- | :---: | :---: | :---: |
+| Claude Code | ✓ | ✓ | ✓ |
+| Codex | ✓ | ✓ | ✓ |
+| ZCode | ✓ | ✓ | ✓ |
+| Antigravity | ✓ | ✓ | ✓ |
+| OpenCode | — | ✓ | — |
+| Cursor | — | — | — |
+
+**如何接入**
+
+- **Codex** 已内置 CLI，准备好 `~/.codex` 登录凭据或 API Key 即可。
+- **Claude Code** 需要安装 `claude` 并登录，也可以配置 API Key 或 `CLAUDE_CODE_OAUTH_TOKEN`。
+- **ZCode** 可以使用桌面应用或独立 CLI。
+- **Antigravity**、**OpenCode** 和 **Cursor** 分别使用 `agy`、`opencode` v2 和 Cursor CLI。在运行 CloudCLI 的机器上安装并完成登录。
+
+<details>
+<summary>查看模型选择、权限设置和单引擎对话</summary>
+
+新建会话时可以搜索模型。不同引擎提供的权限模式、推理强度和会话操作各有差异。
+
+| 选择模型 | 设置引擎权限 |
 | --- | --- |
-| Claude | `claude` CLI 并登录（或 API Key / `CLAUDE_CODE_OAUTH_TOKEN`） |
-| Codex | 无需另装 CLI（已内置），准备好 `~/.codex` 登录凭据或 API Key |
-| Cursor | Cursor CLI |
-| OpenCode | `opencode` CLI（v2） |
-| ZCode | ZCode 桌面 App 或独立 CLI |
-| Antigravity | Google Antigravity（`agy` CLI）并登录 |
+| ![按供应商查找模型](docs/screenshots/providers.png) | ![Claude Code 的权限模式选项](docs/screenshots/settings-permissions.png) |
 
-### 常用环境变量（均可省略）
+单个会话也能完成从编码到验证的工作。聊天支持流式输出、断线补发、消息排队和草稿；部分引擎还支持会话分支、运行中插话和 `/btw` 旁路提问。
 
-| 变量 | 默认 | 说明 |
-| --- | --- | --- |
-| `SERVER_PORT` | `3001` | HTTP 与 WebSocket 端口 |
-| `HOST` | `0.0.0.0` | 绑定地址，仅本机访问可设为 `127.0.0.1` |
-| `DATABASE_PATH` | `~/.cloudcli/auth.db` | SQLite 数据库路径 |
-| `WORKSPACES_ROOTS` | 用户主目录 | 允许浏览与创建工作区的根目录（兼容 `WORKSPACES_ROOT`） |
-| `CLOUDCLI_EXTRA_READ_ROOTS` | 空 | 追加聊天 `file:` 链接的只读目录白名单 |
-| `CLAUDE_CLI_PATH` | `claude` | Claude CLI 自定义路径 |
+![Codex 在单个会话中汇报登录页面的改动和验证结果](docs/screenshots/main-chat.png)
 
-运行时数据统一存放在 `~/.cloudcli/`（数据库、上传附件、后台任务产物、插件、运行标记与部署目录）。
+</details>
 
-## 文档与部署
+## 配置与数据
 
-核心架构文档位于 **`docs/core/`**（改动对应模块需同步更新，见 [`AGENTS.md`](AGENTS.md)）：
+- **监听地址**由 `HOST` 和 `SERVER_PORT` 控制，默认是 `0.0.0.0:3001`。只在本机使用时，按快速开始设置 `HOST=127.0.0.1`。
+- **工作区范围**由 `WORKSPACES_ROOTS` 指定，默认是用户主目录，兼容 `WORKSPACES_ROOT`。`CLOUDCLI_EXTRA_READ_ROOTS` 可以为聊天中的文件链接额外指定只读目录。
+- **引擎路径**可通过 `CLAUDE_CLI_PATH` 和 `CODEX_CLI_PATH` 指定。默认自动查找 Claude CLI，使用内置的 Codex CLI。
 
-- [`docs/core/overview.md`](docs/core/overview.md)：系统全景、目录与部署
-- [`docs/core/providers.md`](docs/core/providers.md)：Provider 架构与新增引擎清单
-- [`docs/core/chat.md`](docs/core/chat.md)：聊天链路与时间线状态
-- [`docs/core/frontend.md`](docs/core/frontend.md)：前端架构、性能守则与诊断
+### 备份哪些数据
 
-其余文档：[`docs/archive/`](docs/archive)（已落地过程文档与需求存档）、[`CONTRIBUTING.md`](CONTRIBUTING.md)（贡献指南）、[`docs/architecture/README.md`](docs/architecture/README.md)（上游英文文档），以及 [`docs/README.upstream.md`](docs/README.upstream.md) / `docs/README.*.md`（上游多语言备份）。
+CloudCLI 默认把数据库、附件和任务产物放在 `~/.cloudcli/`。`DATABASE_PATH` 可以更改数据库位置，默认是 `~/.cloudcli/auth.db`。同一个数据库文件只允许一个服务实例使用。
 
-**部署**：单机直接运行 `npm run build && npm run server`；PM2 生产环境使用 `~/.cloudcli/runtime` 固定目录，由人工执行 `pnpm run deploy` 完成打包与平滑切换（详见 [`AGENTS.md`](AGENTS.md)）。
+各引擎保管自己的原始会话。Bot 的角色和记忆保存在项目目录里，备份时记得一起保存下面的文件。
 
-## License
+| 工作区文件 | 内容 |
+| --- | --- |
+| `AGENTS.md` | Bot 的角色设定和项目规范 |
+| `MEMORY.md` | 可以手动编辑的长期记忆 |
+| `.bot/` | 工作台状态、记忆账本、阶段记录、归档与可重建的索引 |
 
-AGPL-3.0-or-later（继承上游）。
+CloudCLI 会把 `.bot/` 加入仓库本地的 Git 排除规则。只备份 Git 提交会漏掉这些内容。
+
+## 开发与部署
+
+```bash
+npm run dev           # Vite 5173 + 服务端 3001
+npm run test:client   # 前端测试
+npm test              # 后端测试
+npm run typecheck
+npm run lint
+```
+
+开发服务与生产服务同时运行时，使用不同的端口和 `DATABASE_PATH`。如果已经安装了 `cloudcli` 命令，可以用 `cloudcli status` 查看配置和数据位置。
+
+Web、手机 PWA 和桌面端共用同一套界面，支持切换语言和深浅主题。桌面端使用 Electron，先启动 Vite，再运行 `npm run desktop:dev`。macOS 和 Windows 打包命令分别为 `npm run desktop:dist:mac` 和 `npm run desktop:dist:win`。
+
+- [文档索引](docs/README.md) · [系统架构与部署](docs/core/overview.md) · [引擎接入](docs/core/providers.md) · [聊天链路](docs/core/chat.md) · [前端架构](docs/core/frontend.md)
+- [贡献指南](CONTRIBUTING.md) · [仓库开发与发布约定](AGENTS.md) · [上游原版说明](docs/README.upstream.md)
+
+CloudCLI 基于 [siteboon/claudecodeui](https://github.com/siteboon/claudecodeui) 开发，沿用 [AGPL-3.0-or-later](LICENSE) 许可。
