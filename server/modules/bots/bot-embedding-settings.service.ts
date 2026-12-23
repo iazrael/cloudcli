@@ -166,6 +166,15 @@ function readStoredEmbeddingSettings(): StoredBotEmbeddingSettings | null {
   }
 }
 
+function normalizeOriginForKeyReuse(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.protocol}//${parsed.host}`.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
 function resolveEffectiveRaw(): {
   enabled: boolean;
   endpointUrl: string;
@@ -180,8 +189,15 @@ function resolveEffectiveRaw(): {
   const stored = readStoredEmbeddingSettings();
   if (stored) {
     const active = stored.enabled && Boolean(stored.endpointUrl && stored.model);
+    const sameEnvOrigin = Boolean(
+      stored.endpointUrl
+      && env.endpointUrl
+      && normalizeOriginForKeyReuse(stored.endpointUrl) === normalizeOriginForKeyReuse(env.endpointUrl),
+    );
+    const effectiveApiKey = stored.apiKey || (sameEnvOrigin ? env.apiKey : '');
     return {
       ...stored,
+      apiKey: effectiveApiKey,
       enabled: stored.enabled,
       source: active ? 'ui' : 'disabled',
       envConfigured: env.configured,
@@ -277,16 +293,11 @@ export function updateBotEmbeddingSettings(
   }
 
   const stored = readStoredEmbeddingSettings();
-  const env = readEnvEmbeddingConfig();
   let apiKey = stored ? stored.apiKey : '';
   if (input.clearApiKey === true) {
     apiKey = '';
   } else if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
     apiKey = input.apiKey.trim();
-  } else if (!stored && env.configured && env.apiKey && endpointUrl === env.endpointUrl) {
-    // Only inherit an env key on initial save when targeting the exact same env endpoint;
-    // never copy env credentials into SQLite when switching endpoints.
-    apiKey = '';
   }
 
   const next: StoredBotEmbeddingSettings = {
@@ -347,15 +358,6 @@ export function resolveBotEmbeddingMinCosine(): number {
   return resolveEffectiveRaw().minVectorCosine;
 }
 
-function normalizeOriginForKeyReuse(rawUrl: string): string | null {
-  try {
-    const parsed = new URL(rawUrl);
-    return `${parsed.protocol}//${parsed.host}`.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
 function resolveProbeApiKey(input: {
   endpointUrl: string;
   apiKey?: string;
@@ -365,20 +367,12 @@ function resolveProbeApiKey(input: {
     return input.apiKey.trim();
   }
   if (input.useStoredApiKey !== false) {
-    const stored = readStoredEmbeddingSettings();
+    const effective = resolveEffectiveRaw();
     const targetOrigin = normalizeOriginForKeyReuse(input.endpointUrl);
-    if (stored?.apiKey && stored.endpointUrl) {
-      const storedOrigin = normalizeOriginForKeyReuse(stored.endpointUrl);
-      if (targetOrigin && storedOrigin && targetOrigin === storedOrigin) {
-        return stored.apiKey;
-      }
-      return '';
-    }
-    const env = readEnvEmbeddingConfig();
-    if (env.apiKey && env.endpointUrl) {
-      const envOrigin = normalizeOriginForKeyReuse(env.endpointUrl);
-      if (targetOrigin && envOrigin && targetOrigin === envOrigin) {
-        return env.apiKey;
+    if (effective.apiKey && effective.endpointUrl) {
+      const effectiveOrigin = normalizeOriginForKeyReuse(effective.endpointUrl);
+      if (targetOrigin && effectiveOrigin && targetOrigin === effectiveOrigin) {
+        return effective.apiKey;
       }
     }
   }

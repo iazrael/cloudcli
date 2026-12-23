@@ -241,6 +241,3 @@ try {
   await cleanup();
   process.exitCode = 1;
 }
-  await cleanup();
-  fail(caughtError?.stack ?? String(caughtError));
-}

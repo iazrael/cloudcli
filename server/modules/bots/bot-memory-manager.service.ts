@@ -1017,8 +1017,12 @@ export function createBotMemoryManager(options: {
       }]);
       const activeSemantic = allRecords.filter((rec) => !rec.invalidated && rec.tier === 'semantic');
       compactWorkspaceMemoryFileUnlocked(workspaceTarget, activeSemantic, committed.recordedAtMs);
+      const snapshotShaBeforeSync = botWorkspaceStore.readMemoryFileSha256(workspaceTarget.projectPath);
       await workspaceIndex.syncWorkspace(workspaceTarget.projectPath);
-      await stampMemoryFileBaselineUnlocked(workspaceTarget.projectPath);
+      const currentShaAfterSync = botWorkspaceStore.readMemoryFileSha256(workspaceTarget.projectPath);
+      if (snapshotShaBeforeSync && snapshotShaBeforeSync === currentShaAfterSync) {
+        await stampMemoryFileBaselineUnlocked(workspaceTarget.projectPath);
+      }
     } catch (error) {
       if (error instanceof AppError && error.code === 'BOT_MEMORY_WORKSPACE_SYNC_FAILED') {
         throw error;
@@ -1197,10 +1201,10 @@ export function createBotMemoryManager(options: {
       return noChange;
     }
 
-    const archivedRecordIds = botWorkspaceStore.readArchivedMemoryRecordIds(projectPath);
     let storedSha: string | null = null;
     let previouslyMirroredIds: Set<string>;
     let allSemantic: BotMemoryInspectRecord[];
+    let archivedRecordIds: Set<string>;
 
     if (!indexNeedsRebuild) {
       storedSha = await workspaceIndex.getReconciledMemorySha256(projectPath);
@@ -1209,6 +1213,7 @@ export function createBotMemoryManager(options: {
           && pendingExternalSyncNotificationByWorkspace.delete(workspaceKey);
         return hadPendingNotify ? { ...noChange, changed: true } : noChange;
       }
+      archivedRecordIds = botWorkspaceStore.readArchivedMemoryRecordIds(projectPath);
       const storedMirroredIds = await workspaceIndex.getReconciledMemoryIds(projectPath);
       previouslyMirroredIds = new Set(storedMirroredIds ?? []);
       allSemantic = await listAllRecordsUnlocked(projectPath, {
@@ -1216,6 +1221,7 @@ export function createBotMemoryManager(options: {
         tiers: ['semantic'],
       });
     } else {
+      archivedRecordIds = botWorkspaceStore.readArchivedMemoryRecordIds(projectPath);
       const ledgerBatch = await readCommittedLedgerFromOffset(projectPath, 0, {
         truncateCorruptTail: true,
       });
@@ -1446,6 +1452,12 @@ export function createBotMemoryManager(options: {
       return { ...noChange, changed: true };
     }
 
+    for (const record of ledgerAppends) {
+      await appendLedgerRecord(projectPath, record, {
+        openAppendFile: options.openAppendFile,
+      });
+    }
+
     if (restoredFromArchiveIds.size > 0) {
       botWorkspaceStore.removeArchivedMemoryFacts(projectPath, restoredFromArchiveIds);
     }
@@ -1502,12 +1514,6 @@ export function createBotMemoryManager(options: {
     }
 
     const reconciledSnapshotDoc = botWorkspaceStore.parseMemoryDocument(projectPath);
-
-    for (const record of ledgerAppends) {
-      await appendLedgerRecord(projectPath, record, {
-        openAppendFile: options.openAppendFile,
-      });
-    }
 
     if (!reconcileOptions.skipWorkspaceSync) {
       if (indexNeedsRebuild) {
