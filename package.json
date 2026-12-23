@@ -52,6 +52,7 @@
     "test": "tsx --tsconfig server/tsconfig.json --test \"server/**/*.test.ts\" \"server/**/*.test.js\"",
     "test:client": "vitest run",
     "test:desktop": "node --test --experimental-test-module-mocks \"electron/**/*.test.js\"",
+    "smoke:dev": "node scripts/dev/dev-smoke.mjs",
     "lint": "oxlint src/ server/",
     "lint:server": "oxlint server/",
     "lint:client": "oxlint src/",

@@ -11,6 +11,7 @@
 
 - [Codex 编辑消息后驻留进程复用旧线程](design/Codex编辑消息后驻留进程复用旧线程.md) 编辑重发换线程后的驻留复用守卫收紧。
 - [前端帧契约收口](design/前端帧契约收口.md) 前端时间线行的 `kind` 收窄谓词（2b）。
+- [dev server 自动冒烟](design/dev_server自动冒烟.md) 一条命令起隔离 dev server、自动拿登录态、跑 API 冒烟。
 
 ## 存档
 
