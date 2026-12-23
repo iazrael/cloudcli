@@ -5,6 +5,7 @@ import path from 'node:path';
 import pty, { type IPty } from 'node-pty';
 import { WebSocket, type RawData } from 'ws';
 
+import { resolveCodexCliLaunchSpec } from '@/modules/providers/index.js';
 import { parseIncomingJsonObject, stripAnsiSequences } from '@/shared/utils.js';
 
 type ShellIncomingMessage = {
@@ -136,12 +137,18 @@ function shouldAutoOpenUrlFromOutput(value: string): boolean {
   );
 }
 
+type CodexCliCommandSpec = {
+  command: string;
+  prefixArgs: string[];
+};
+
 type ShellWebSocketDependencies = {
   resolveProviderSessionId: (
     sessionId: string,
     provider: string,
   ) => string | null | undefined;
   spawnPty?: typeof pty.spawn;
+  resolveCodexCli?: () => CodexCliCommandSpec | null;
 };
 
 /**
@@ -287,6 +294,39 @@ type ShellLaunch = {
 };
 
 /**
+ * Formats a resolved Codex CLI launch spec for execution inside the platform's
+ * shell (`powershell.exe -Command` on Windows, `bash -c` elsewhere). PowerShell
+ * treats a leading quoted string as a string literal unless preceded by `&`.
+ */
+function formatCodexCliInvocation(
+  spec: CodexCliCommandSpec,
+  platform: NodeJS.Platform = os.platform(),
+): string {
+  const quotedTokens = [spec.command, ...spec.prefixArgs].map((token) => quoteShellArgument(token, platform));
+  return platform === 'win32' ? `& ${quotedTokens.join(' ')}` : quotedTokens.join(' ');
+}
+
+/**
+ * Rewrites a leading bare `codex` command (such as `codex login` from the
+ * settings modal) to invoke the resolved bundled or `CODEX_CLI_PATH` CLI so
+ * login works without a global `codex` binary on PATH.
+ */
+function rewriteCodexShellCommand(
+  command: string,
+  resolveCodexCli: () => CodexCliCommandSpec | null,
+): string {
+  const trimmed = command.trimStart();
+  if (!/^codex(?=$|\s)/.test(trimmed)) {
+    return command;
+  }
+  const spec = resolveCodexCli();
+  if (!spec) {
+    return command;
+  }
+  return trimmed.replace(/^codex(?=$|\s)/, () => formatCodexCliInvocation(spec));
+}
+
+/**
  * Resolves provider command line for plain shell and agent-backed shell modes.
  */
 function buildShellCommand(
@@ -298,6 +338,7 @@ function buildShellCommand(
   const initialCommand = readString(message.initialCommand);
   const provider = readString(message.provider, 'claude');
   const resumeSessionId = resolveResumeSessionId(message, dependencies);
+  const resolveCodexCli = dependencies.resolveCodexCli ?? resolveCodexCliLaunchSpec;
   const isPlainShell =
     readBoolean(message.isPlainShell) ||
     (!!initialCommand && !hasSession) ||
@@ -306,7 +347,7 @@ function buildShellCommand(
   const otherProgram = (command: string): ShellLaunch => ({ command, claudeFollowsAppTheme: false });
 
   if (isPlainShell) {
-    return otherProgram(initialCommand);
+    return otherProgram(rewriteCodexShellCommand(initialCommand, resolveCodexCli));
   }
 
   const integration = SHELL_PROVIDER_CLI[provider] ?? SHELL_PROVIDER_CLI.claude;
@@ -316,6 +357,15 @@ function buildShellCommand(
   const bypassFlag = readBoolean(message.bypassPermissions) && provider === 'claude'
     ? ' --dangerously-skip-permissions'
     : '';
+
+  if (provider === 'codex') {
+    if (resumeSessionId) {
+      const codexSpec = resolveCodexCli();
+      const codexCommand = codexSpec ? formatCodexCliInvocation(codexSpec) : 'codex';
+      return otherProgram(withExitFallback(`${codexCommand} resume "${resumeSessionId}"`, codexCommand));
+    }
+    return otherProgram(rewriteCodexShellCommand(initialCommand || integration.launch, resolveCodexCli));
+  }
 
   if (provider !== 'claude') {
     // Non-Claude CLIs have no theme flag to honor; launch as before.
@@ -488,8 +538,8 @@ function ensureClaudeThemeSettingsFile(theme: string): string | null {
  * too, backslashes included; a quote is doubled, and PowerShell also treats
  * the typographic single quotes as quote characters.
  */
-function quoteShellArgument(value: string): string {
-  if (os.platform() === 'win32') {
+function quoteShellArgument(value: string, platform: NodeJS.Platform = os.platform()): string {
+  if (platform === 'win32') {
     return `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, '$&$&')}'`;
   }
   return `'${value.replace(/'/g, `'\\''`)}'`;

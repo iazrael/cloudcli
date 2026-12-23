@@ -831,9 +831,11 @@ test('other shells and initial commands only get the COLORFGBG hint', () => {
     launch(dependencies, { provider: 'codex', colorScheme: 'dark' }, projectPath);
 
     assert.deepEqual(
-      calls.map((call) => call.command),
-      ['npx task-master init', loginCommand, 'codex', 'codex']
+      calls.slice(0, 2).map((call) => call.command),
+      ['npx task-master init', loginCommand]
     );
+    assert.equal(calls[2].command, calls[3].command);
+    assert.doesNotMatch(calls[2].command, /--settings/);
     assert.deepEqual(
       calls.map((call) => call.env.COLORFGBG),
       ['0;15', '0;15', '0;15', '15;0']
@@ -972,4 +974,157 @@ test('reattaching cancels the cleanup and replays what the pty printed meanwhile
   assert.equal(shell.pty.killed, false);
   shell.tick(1);
   assert.equal(shell.pty.killed, true);
+});
+
+test('codex login and interactive codex shells use the resolved Codex CLI instead of bare PATH lookup', () => {
+  const spawned: Array<{ file: string; args: string[] }> = [];
+  const pty = createFakePty();
+  const bundledSpec = {
+    command: 'C:\\Program Files\\nodejs\\node.exe',
+    prefixArgs: ['D:\\Projects\\cloudcli\\node_modules\\@openai\\codex\\bin\\codex.js'],
+  };
+  const expectedInvocation = process.platform === 'win32'
+    ? `& '${bundledSpec.command}' '${bundledSpec.prefixArgs[0]}'`
+    : `'${bundledSpec.command}' '${bundledSpec.prefixArgs[0]}'`;
+
+  const commandFlag = process.platform === 'win32' ? '-Command' : '-c';
+  const readSpawnedCommand = () => {
+    const args = spawned.at(-1)?.args ?? [];
+    return args[args.indexOf(commandFlag) + 1] ?? '';
+  };
+
+  const runInit = (
+    payload: Record<string, unknown>,
+    options: {
+      resolveProviderSessionId?: () => string | null;
+      resolveCodexCli?: () => { command: string; prefixArgs: string[] } | null;
+    } = {},
+  ) => {
+    const socket = createFakeSocket();
+    handleShellConnection(socket as never, {
+      resolveProviderSessionId: options.resolveProviderSessionId ?? (() => null),
+      spawnPty: (file: string, args: string | string[]) => {
+        spawned.push({ file, args: Array.isArray(args) ? args : [args] });
+        return pty as never;
+      },
+      resolveCodexCli: options.resolveCodexCli ?? (() => bundledSpec),
+    });
+    socket.emit('message', JSON.stringify({
+      type: 'init',
+      projectPath: process.cwd(),
+      ...payload,
+    }));
+    const command = readSpawnedCommand();
+    pty.emitExit();
+    return command;
+  };
+
+  // Settings login modal sends a plain-shell `codex login` (or `--device-auth` in platform mode).
+  assert.equal(
+    runInit({
+      sessionId: `codex-login-${Date.now()}`,
+      hasSession: false,
+      provider: 'plain-shell',
+      isPlainShell: true,
+      initialCommand: 'codex login',
+    }),
+    `${expectedInvocation} login`,
+  );
+
+  assert.equal(
+    runInit({
+      sessionId: `codex-device-login-${Date.now()}`,
+      hasSession: false,
+      provider: 'plain-shell',
+      isPlainShell: true,
+      initialCommand: 'codex login --device-auth',
+    }),
+    `${expectedInvocation} login --device-auth`,
+  );
+
+  // Interactive Codex shell tab (fresh and resumed).
+  assert.equal(
+    runInit({
+      sessionId: `codex-fresh-${Date.now()}`,
+      hasSession: false,
+      provider: 'codex',
+      isPlainShell: false,
+      initialCommand: null,
+    }),
+    expectedInvocation,
+  );
+
+  assert.equal(
+    runInit(
+      {
+        sessionId: `codex-resume-${Date.now()}`,
+        hasSession: true,
+        provider: 'codex',
+        isPlainShell: false,
+        initialCommand: null,
+      },
+      { resolveProviderSessionId: () => 'codex-thread-123' },
+    ),
+    process.platform === 'win32'
+      ? `${expectedInvocation} resume "codex-thread-123"; if ($LASTEXITCODE -ne 0) { ${expectedInvocation} }`
+      : `${expectedInvocation} resume "codex-thread-123" || ${expectedInvocation}`,
+  );
+
+  // Commands that merely start with `codex-` or mention `codex` later are left untouched.
+  assert.equal(
+    runInit({
+      sessionId: `codex-prefix-${Date.now()}`,
+      hasSession: false,
+      provider: 'plain-shell',
+      isPlainShell: true,
+      initialCommand: 'codex-helper --version',
+    }),
+    'codex-helper --version',
+  );
+
+  // When no Codex CLI can be resolved, fall back to the bare command.
+  assert.equal(
+    runInit(
+      {
+        sessionId: `codex-fallback-${Date.now()}`,
+        hasSession: false,
+        provider: 'plain-shell',
+        isPlainShell: true,
+        initialCommand: 'codex login',
+      },
+      { resolveCodexCli: () => null },
+    ),
+    'codex login',
+  );
+});
+
+test('bundled codex shell command executes cleanly under the platform shell', () => {
+  const spawned: Array<{ file: string; args: string[] }> = [];
+  const pty = createFakePty();
+  const socket = createFakeSocket();
+
+  handleShellConnection(socket as never, {
+    resolveProviderSessionId: () => null,
+    spawnPty: (file: string, args: string | string[]) => {
+      spawned.push({ file, args: Array.isArray(args) ? args : [args] });
+      return pty as never;
+    },
+  });
+
+  socket.emit('message', JSON.stringify({
+    type: 'init',
+    projectPath: process.cwd(),
+    sessionId: `codex-version-exec-${Date.now()}`,
+    hasSession: false,
+    provider: 'plain-shell',
+    isPlainShell: true,
+    initialCommand: 'codex --version',
+  }));
+  pty.emitExit();
+
+  const launch = spawned.at(-1);
+  assert.ok(launch, 'shell init must spawn a shell command');
+
+  const output = execFileSync(launch.file, launch.args, { encoding: 'utf8' });
+  assert.match(output, /codex-cli\s+\d+\.\d+\.\d+/i);
 });
