@@ -92,6 +92,38 @@ test('each job row shows the provider logo in front of its name', async () => {
   assert.ok(row.querySelector('svg[aria-label="Claude"]'));
 });
 
+test('editing hides the job row and cancel brings it back', async () => {
+  stubCatalogAndCapabilities();
+  vi.spyOn(api.scheduledJobs, 'list').mockImplementation(async () => okResponse([NEW_JOB]));
+
+  const { container, getByRole } = render(
+    <ScheduledJobsPanel projectPath="/workspace/a" />,
+  );
+
+  await waitFor(() => assert.match(container.textContent ?? '', /Panel New Job/));
+  fireEvent.click(getByRole('button', { name: /job\.edit|edit|编辑/i }));
+
+  // The form carries the job's name input; the list must not repeat the row,
+  // and the sole-job case must not show the "no tasks" empty state either.
+  await waitFor(() => {
+    const nameInput = container.querySelector('input') as HTMLInputElement | null;
+    assert.equal(nameInput?.value, 'Panel New Job');
+  });
+  assert.equal(
+    Array.from(container.querySelectorAll('li'))
+      .some((node) => (node.textContent ?? '').includes('Panel New Job')),
+    false,
+  );
+  assert.equal((container.textContent ?? '').includes('panel.empty'), false);
+
+  fireEvent.click(getByRole('button', { name: /form\.cancel|cancel|取消/i }));
+  await waitFor(() => assert.match(container.textContent ?? '', /Panel New Job/));
+  assert.ok(
+    Array.from(container.querySelectorAll('li'))
+      .find((node) => (node.textContent ?? '').includes('Panel New Job')),
+  );
+});
+
 test('editing a new job sends the switched provider to PATCH /api/scheduled-jobs/:id', async () => {
   stubCatalogAndCapabilities();
   vi.spyOn(api.scheduledJobs, 'list').mockImplementation(async () => okResponse([NEW_JOB]));

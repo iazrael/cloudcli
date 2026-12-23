@@ -107,11 +107,18 @@ export default function ScheduledJobsPanel({
     [allProjects, jobs],
   );
 
-  const visibleJobs = useMemo(
+  const filteredJobs = useMemo(
     () => (allProjects && projectFilter
       ? jobs.filter((job) => job.projectPath === projectFilter)
       : jobs),
     [allProjects, jobs, projectFilter],
+  );
+
+  // The open edit form already shows the job in full; keep its row out of
+  // the list so the same task isn't rendered twice.
+  const visibleJobs = useMemo(
+    () => (editingJob ? filteredJobs.filter((job) => job.id !== editingJob.id) : filteredJobs),
+    [editingJob, filteredJobs],
   );
 
   const editingProject = useMemo(() => {
@@ -308,13 +315,13 @@ export default function ScheduledJobsPanel({
             <Loader2 className="h-4 w-4 animate-spin" />
             {t('panel.loading')}
           </div>
-        ) : visibleJobs.length === 0 ? (
+        ) : filteredJobs.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border px-4 py-10 text-center text-sm text-muted-foreground">
             {allProjects
               ? (projectFilter ? t('panel.noMatches') : t('panel.emptyAll'))
               : t('panel.empty')}
           </div>
-        ) : (
+        ) : visibleJobs.length === 0 ? null : (
           <ScheduledJobList
             jobs={visibleJobs}
             runningJobId={runningJobId}
