@@ -208,6 +208,27 @@
     "invalidTimeout": "请求超时必须在 1000 到 60000 毫秒之间。",
     "hotReloadNote": "保存后无需重启 CloudCLI 即刻生效；切换模型后，现有 Bot 记忆会在下次检索时自动补算向量。"
   },
+  "botConsolidation": {
+    "sectionTitle": "自动记忆整理引擎",
+    "sectionDescription": "指定后台自动提炼中期记录、工作台状态与长期记忆所用的本地引擎和模型；默认跟随各 Bot 自身配置的引擎。",
+    "customModeLabel": "使用固定整理引擎",
+    "customModeDescription": "开启后，所有 Bot 的后台记忆整理统一走下方指定的引擎、模型与思考等级；关闭则跟随各 Bot 自身配置。",
+    "loading": "加载记忆整理引擎配置中…",
+    "loadError": "加载记忆整理引擎配置失败。",
+    "statusCustom": "当前已固定整理引擎",
+    "statusBotDefault": "当前跟随各 Bot 自身引擎",
+    "modelLabel": "整理引擎与模型",
+    "modelPlaceholder": "使用引擎默认模型",
+    "effortLabel": "思考等级",
+    "effortAutoHint": "选择「默认」时后台自动使用轻量思考档位以控制耗时与成本。",
+    "saveButton": "保存整理配置",
+    "saveSuccess": "记忆整理引擎配置已保存并立即生效。",
+    "saveError": "保存记忆整理引擎配置失败。",
+    "resetButton": "恢复跟随 Bot 默认",
+    "resetSuccess": "已恢复为跟随各 Bot 自身引擎。",
+    "resetError": "恢复默认配置失败。",
+    "hotReloadNote": "保存后无需重启 CloudCLI，下一次后台记忆整理即刻生效。"
+  },
   "scheduledJobsSettings": {
     "sectionTitle": "定时任务",
     "sectionDescription": "按 cron 周期运行的提示词，可绑定会话，也可每次运行新建会话。",

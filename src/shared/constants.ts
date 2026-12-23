@@ -118,6 +118,17 @@ export const DEPTH_TIER_DEFAULTS: Record<string, string> = {
   max: 'Max',
 };
 
+/**
+ * Fallback display labels for non-depth effort mode strings (e.g. `ultra`, `thinking`).
+ * Shared across `BotFormModal` and `BotConsolidationSettingsSection`.
+ */
+export const EFFORT_MODE_TITLES: Record<string, string> = {
+  ultra: 'Ultra',
+  ultracode: 'Ultracode',
+  persistent: 'Persistent',
+  thinking: 'Thinking',
+};
+
 // ---------------------------
 
 //----------------- LARGE FILE OPEN LIMITS ------------

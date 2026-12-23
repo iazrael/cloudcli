@@ -1,8 +1,10 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import * as providerAuthModule from '@/modules/provider-auth';
 import { BotMemorySettingsTab } from '@/modules/settings/tabs/BotMemorySettingsTab';
 import { api } from '@/shared/api';
+import * as providerModelCatalogHook from '@/shared/hooks/useProviderModelCatalog';
 
 const LOOPBACK = '127.0.0.1';
 const OMLX_URL = `http://${LOOPBACK}:8000/v1/embeddings`;
@@ -18,6 +20,29 @@ function jsonResponse(body: unknown, ok = true, status = 200): Response {
 describe('BotMemorySettingsTab', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    if (typeof globalThis.ResizeObserver === 'undefined') {
+      globalThis.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      };
+    }
+    if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
+      Element.prototype.scrollIntoView = () => undefined;
+    }
+    vi.spyOn(api.bots, 'getConsolidationSettings').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          settings: {
+            mode: 'bot_default',
+            provider: null,
+            model: null,
+            effort: null,
+          },
+        },
+      }),
+    );
   });
 
   it('loads env-backed settings, supports oMLX preset, tests connectivity, saves without overwriting apiKey, and resets', async () => {
@@ -171,5 +196,162 @@ describe('BotMemorySettingsTab', () => {
     fireEvent.click(screen.getByRole('button', { name: /botMemory\.testConnection/i }));
     const statusBanner = await screen.findByRole('status');
     expect(statusBanner.textContent).toContain('botMemory.testErrorDetail');
+  });
+
+  it('configures fixed consolidation engine via UnifiedModelPicker with model-dependent effort pills', async () => {
+    vi.spyOn(api.bots, 'getEmbeddingSettings').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          settings: {
+            enabled: false,
+            endpointUrl: '',
+            model: '',
+            timeoutMs: 8000,
+            minVectorCosine: 0.3,
+            hasApiKey: false,
+            apiKeyPreview: '',
+            source: 'none',
+            envConfigured: false,
+          },
+        },
+      }),
+    );
+
+    const installedAuth = {
+      authenticated: true,
+      email: null,
+      loading: false,
+      error: null,
+      installed: true,
+      method: null,
+      loginCommand: null,
+    };
+    const uninstalledAuth = {
+      authenticated: false,
+      email: null,
+      loading: false,
+      error: null,
+      installed: false,
+      method: null,
+      loginCommand: null,
+    };
+    vi.spyOn(providerAuthModule, 'useProviderAuthStatus').mockReturnValue({
+      providerAuthStatus: {
+        claude: installedAuth,
+        codex: installedAuth,
+        zcode: installedAuth,
+        antigravity: installedAuth,
+        cursor: uninstalledAuth,
+        opencode: uninstalledAuth,
+      },
+      refreshProviderAuthStatuses: async () => undefined,
+      checkProviderAuthStatus: async () => installedAuth,
+    });
+
+    vi.spyOn(providerModelCatalogHook, 'useProviderModelCatalog').mockReturnValue({
+      loading: false,
+      reload: async () => undefined,
+      catalog: {
+        codex: {
+          DEFAULT: 'gpt-5.4-mini',
+          OPTIONS: [
+            {
+              value: 'gpt-5.4-mini',
+              label: 'GPT-5.4 Mini',
+              effort: {
+                values: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
+                default: 'medium',
+              },
+            },
+          ],
+        },
+        claude: {
+          DEFAULT: 'claude-sonnet-4-6',
+          OPTIONS: [
+            {
+              value: 'claude-sonnet-4-6',
+              label: 'Claude Sonnet 4.6',
+              effort: {
+                values: [{ value: 'low' }, { value: 'max' }],
+                default: 'low',
+              },
+            },
+          ],
+        },
+      },
+    });
+
+    const updateSpy = vi.spyOn(api.bots, 'updateConsolidationSettings').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          settings: {
+            mode: 'custom',
+            provider: 'claude',
+            model: 'claude-sonnet-4-6',
+            effort: 'max',
+          },
+        },
+      }),
+    );
+
+    const resetSpy = vi.spyOn(api.bots, 'resetConsolidationSettings').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          settings: {
+            mode: 'bot_default',
+            provider: null,
+            model: null,
+            effort: null,
+          },
+        },
+      }),
+    );
+
+    render(<BotMemorySettingsTab />);
+
+    // Enable fixed consolidation engine mode.
+    const customToggle = await screen.findByRole('switch', { name: /botConsolidation\.customModeLabel/i });
+    fireEvent.click(customToggle);
+
+    // Open shared UnifiedModelPicker and switch to Codex GPT-5.4 Mini first.
+    const pickerTrigger = await screen.findByRole('button', { name: /botConsolidation\.modelLabel/i });
+    fireEvent.click(pickerTrigger);
+
+    const codexOption = await screen.findByText('GPT-5.4 Mini');
+    fireEvent.click(codexOption);
+
+    // Effort pills dynamically reflect Codex GPT-5.4 Mini (`low`, `medium`, `high`).
+    const medPill = await screen.findByRole('button', { name: /effortTier\.medium|Med/i });
+    expect(screen.queryByRole('button', { name: /effortTier\.max|Max/i })).toBeNull();
+    fireEvent.click(medPill);
+
+    // Re-open picker and switch to Claude Sonnet 4.6 -> incompatible `medium` clears, `max` appears.
+    fireEvent.click(screen.getByRole('button', { name: /botConsolidation\.modelLabel/i }));
+    const claudeOption = await screen.findByText('Claude Sonnet 4.6');
+    fireEvent.click(claudeOption);
+
+    const maxPill = await screen.findByRole('button', { name: /effortTier\.max|Max/i });
+    expect(screen.queryByRole('button', { name: /effortTier\.medium|Med/i })).toBeNull();
+    fireEvent.click(maxPill);
+
+    fireEvent.click(screen.getByRole('button', { name: /botConsolidation\.saveButton/i }));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith({
+        mode: 'custom',
+        provider: 'claude',
+        model: 'claude-sonnet-4-6',
+        effort: 'max',
+      });
+    });
+
+    // Reset restores bot_default mode.
+    const resetBtn = await screen.findByRole('button', { name: /botConsolidation\.resetButton/i });
+    fireEvent.click(resetBtn);
+    await waitFor(() => {
+      expect(resetSpy).toHaveBeenCalledTimes(1);
+    });
   });
 });

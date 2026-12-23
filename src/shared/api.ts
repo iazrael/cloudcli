@@ -485,6 +485,12 @@ export const api = {
       post('/api/bots/settings/embedding/test', body),
     fetchEmbeddingModels: (body: Record<string, unknown>) =>
       post('/api/bots/settings/embedding/models', body),
+    getConsolidationSettings: (options: ApiRequestOptions = {}) =>
+      get('/api/bots/settings/consolidation', options),
+    updateConsolidationSettings: (body: Record<string, unknown>) =>
+      put('/api/bots/settings/consolidation', body),
+    resetConsolidationSettings: () =>
+      del('/api/bots/settings/consolidation'),
   },
 
   // Workspace file tree

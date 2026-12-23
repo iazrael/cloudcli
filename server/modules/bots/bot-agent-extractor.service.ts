@@ -29,12 +29,14 @@ import type {
   BotConsolidationExtractor,
   BotConsolidationFact,
   BotConsolidationPlan,
+  BotConsolidationSettingsView,
   BotCoordinatorProvider,
   BotMemoryCategory,
   NormalizedMessage,
 } from '@/shared/types.js';
 import { isBotConsolidationCompactionNoise } from '@/shared/utils.js';
 
+import { getBotConsolidationSettingsView } from './bot-consolidation-settings.service.js';
 import { botWorkspaceStore } from './bot-workspace.store.js';
 
 const DEFAULT_AGENT_CONSOLIDATION_TIMEOUT_MS = 45_000;
@@ -181,6 +183,7 @@ type CreateAgentConsolidationExtractorOptions = {
   runPrompt?: BotAgentPromptRunner;
   fallbackExtractor?: BotConsolidationExtractor;
   timeoutMs?: number;
+  getConsolidationSettings?: () => BotConsolidationSettingsView;
 };
 
 const SYSTEM_PROMPT = [
@@ -546,6 +549,7 @@ export function createAgentConsolidationExtractor(
   const runPrompt: BotAgentPromptRunner = options.runPrompt ?? ((req) => runEphemeralAgentPrompt(req));
   const fallbackExtractor = options.fallbackExtractor;
   const timeoutMs = options.timeoutMs ?? DEFAULT_AGENT_CONSOLIDATION_TIMEOUT_MS;
+  const getSettings = options.getConsolidationSettings ?? getBotConsolidationSettingsView;
 
   return async (
     context: BotConsolidationContext,
@@ -559,14 +563,24 @@ export function createAgentConsolidationExtractor(
     }
 
     const { systemPrompt, userPrompt, allowedRecordIds } = buildAgentConsolidationPrompts(context);
+    const consolidationSettings = getSettings();
+    const useCustomEngine = consolidationSettings.mode === 'custom' && consolidationSettings.provider !== null;
+    const targetProvider = useCustomEngine ? consolidationSettings.provider! : context.bot.defaultProvider;
+    const targetModel = useCustomEngine ? consolidationSettings.model : context.bot.defaultModel;
+    const targetEffort = useCustomEngine
+      ? (consolidationSettings.effort ?? resolveConsolidationEffort(targetProvider, null))
+      : resolveConsolidationEffort(context.bot.defaultProvider, context.bot.defaultEffort);
+    // Only reuse the active conversation's resident process when the consolidation engine
+    // matches the Bot's foreground provider.
+    const sourceSessionId = targetProvider === context.bot.defaultProvider ? context.sessionId : undefined;
 
     try {
       const response = await runPrompt({
-        provider: context.bot.defaultProvider,
+        provider: targetProvider,
         projectPath: context.bot.projectPath,
-        sourceSessionId: context.sessionId,
-        model: context.bot.defaultModel,
-        effort: resolveConsolidationEffort(context.bot.defaultProvider, context.bot.defaultEffort),
+        ...(sourceSessionId ? { sourceSessionId } : {}),
+        model: targetModel,
+        effort: targetEffort,
         systemPrompt,
         userPrompt,
         outputSchema: BOT_CONSOLIDATION_OUTPUT_SCHEMA,
@@ -586,7 +600,7 @@ export function createAgentConsolidationExtractor(
       if (context.allowFallback === false) {
         console.warn('[BotAutoConsolidator] Local agent extraction failed; deferring for retry without fallback:', {
           botId: context.bot.botId,
-          provider: context.bot.defaultProvider,
+          provider: targetProvider,
           trigger: context.trigger,
           error: error instanceof Error ? error.message : String(error),
         });
@@ -594,7 +608,7 @@ export function createAgentConsolidationExtractor(
       }
       console.warn('[BotAutoConsolidator] Local agent extraction failed; falling back to rule extractor:', {
         botId: context.bot.botId,
-        provider: context.bot.defaultProvider,
+        provider: targetProvider,
         trigger: context.trigger,
         error: error instanceof Error ? error.message : String(error),
       });

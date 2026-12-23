@@ -2371,6 +2371,25 @@ export type BotEmbeddingSettingsView = {
   envConfigured: boolean;
 };
 
+/** Mode selecting whether background Bot memory consolidation follows each Bot or uses a fixed engine. */
+export type BotConsolidationEngineMode = 'bot_default' | 'custom';
+
+/** Global Bot memory consolidation engine settings returned by `/api/bots/settings/consolidation`. */
+export type BotConsolidationSettingsView = {
+  mode: BotConsolidationEngineMode;
+  provider: BotCoordinatorProvider | null;
+  model: string | null;
+  effort: string | null;
+};
+
+/** Payload accepted by `PUT /api/bots/settings/consolidation`. */
+export type UpdateBotConsolidationSettingsPayload = {
+  mode: BotConsolidationEngineMode;
+  provider?: BotCoordinatorProvider | null;
+  model?: string | null;
+  effort?: string | null;
+};
+
 /** Payload accepted by `PUT /api/bots/settings/embedding`. */
 export type UpdateBotEmbeddingSettingsPayload = {
   enabled: boolean;

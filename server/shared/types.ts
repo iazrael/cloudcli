@@ -2744,6 +2744,37 @@ export type BotEmbeddingSettingsView = {
 };
 
 /**
+ * Mode controlling which engine runs background Bot memory consolidation:
+ * - `'bot_default'`: follow each Bot's own configured Coordinator provider/model.
+ * - `'custom'`: always use the globally configured consolidation provider/model/effort.
+ */
+export type BotConsolidationEngineMode = 'bot_default' | 'custom';
+
+/**
+ * Effective Bot background memory consolidation engine settings returned by
+ * `GET /api/bots/settings/consolidation` and `PUT/DELETE` mutations.
+ * Shared across `bot-consolidation-settings.service.ts`, `bot-agent-extractor.service.ts`,
+ * `bots.routes.ts`, and backend tests.
+ */
+export type BotConsolidationSettingsView = {
+  mode: BotConsolidationEngineMode;
+  provider: BotCoordinatorProvider | null;
+  model: string | null;
+  effort: string | null;
+};
+
+/**
+ * Typed payload accepted by `updateBotConsolidationSettings` from
+ * `PUT /api/bots/settings/consolidation`.
+ */
+export type UpdateBotConsolidationSettingsInput = {
+  mode: BotConsolidationEngineMode;
+  provider?: BotCoordinatorProvider | null;
+  model?: string | null;
+  effort?: string | null;
+};
+
+/**
  * Typed payload accepted by `updateBotEmbeddingSettings` from `PUT /api/bots/settings/embedding`.
  * Omitting `apiKey` preserves any previously stored key; setting `clearApiKey: true` removes it.
  */

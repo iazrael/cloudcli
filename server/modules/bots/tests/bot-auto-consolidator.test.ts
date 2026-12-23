@@ -17,9 +17,15 @@ import type { BotConsolidationPlan, NormalizedMessage } from '@/shared/types.js'
 
 import {
   buildAgentConsolidationPrompts,
+  createAgentConsolidationExtractor,
   parseAgentConsolidationOutput,
   resolveConsolidationEffort,
 } from '../bot-agent-extractor.service.js';
+import {
+  getBotConsolidationSettingsView,
+  resetBotConsolidationSettings,
+  updateBotConsolidationSettings,
+} from '../bot-consolidation-settings.service.js';
 import {
   createBotAutoConsolidator,
   defaultExtractConsolidationPlan,
@@ -2271,5 +2277,115 @@ test('BotAutoConsolidator excludes importance < 4 durableFacts from MEMORY.md wh
       consolidator.shutdown();
       memoryManager.close();
     }
+  });
+});
+
+test('bot consolidation settings service persists custom engine override, validates provider, and resets to bot_default', async () => {
+  await withIsolatedConsolidatorEnv(async () => {
+    assert.deepEqual(getBotConsolidationSettingsView(), {
+      mode: 'bot_default',
+      provider: null,
+      model: null,
+      effort: null,
+    });
+
+    assert.throws(
+      () => updateBotConsolidationSettings({ mode: 'custom', provider: null }),
+      (error: unknown) => (error as { code?: string }).code === 'INVALID_BOT_CONSOLIDATION_SETTINGS',
+    );
+
+    const saved = updateBotConsolidationSettings({
+      mode: 'custom',
+      provider: 'codex',
+      model: 'gpt-5.4-mini',
+      effort: 'medium',
+    });
+    assert.deepEqual(saved, {
+      mode: 'custom',
+      provider: 'codex',
+      model: 'gpt-5.4-mini',
+      effort: 'medium',
+    });
+    assert.deepEqual(getBotConsolidationSettingsView(), saved);
+
+    const reset = resetBotConsolidationSettings();
+    assert.deepEqual(reset, {
+      mode: 'bot_default',
+      provider: null,
+      model: null,
+      effort: null,
+    });
+    assert.deepEqual(getBotConsolidationSettingsView(), reset);
+  });
+});
+
+test('createAgentConsolidationExtractor honors custom global engine override and omits sourceSessionId across providers', async () => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const bot = botsService.createBot({
+      projectPath,
+      name: '跨引擎整理测试 Bot',
+      defaultProvider: 'antigravity',
+      defaultModel: 'gemini-helium',
+      defaultEffort: 'high',
+    });
+
+    const capturedRequests: Array<{
+      provider: string;
+      model?: string | null;
+      effort?: string | null;
+      sourceSessionId?: string;
+    }> = [];
+
+    const extractor = createAgentConsolidationExtractor({
+      getConsolidationSettings: () => ({
+        mode: 'custom',
+        provider: 'codex',
+        model: 'gpt-5.4-mini',
+        effort: 'medium',
+      }),
+      runPrompt: async (req) => {
+        capturedRequests.push({
+          provider: req.provider,
+          model: req.model,
+          effort: req.effort,
+          sourceSessionId: req.sourceSessionId,
+        });
+        return {
+          text: JSON.stringify({
+            skip: false,
+            episodeSummary: '跨引擎整理完成。',
+            episodeBullets: [],
+            statePatch: null,
+            durableFacts: [],
+            invalidatedRecordIds: [],
+          }),
+          provider: 'codex',
+          mode: 'codex-auxiliary-resident',
+        };
+      },
+    });
+
+    const plan = await extractor(
+      {
+        bot,
+        sessionId: 'app-sess-agy-1',
+        trigger: 'idle',
+        messages: [
+          makeMessage('u1', 'user', '确认发版流程'),
+          makeMessage('a1', 'assistant', '已确认发版流程。'),
+        ],
+        alreadyPatchedStateInDelta: false,
+      },
+      new AbortController().signal,
+    );
+
+    assert.ok(plan);
+    assert.equal(capturedRequests.length, 1);
+    assert.deepEqual(capturedRequests[0], {
+      provider: 'codex',
+      model: 'gpt-5.4-mini',
+      effort: 'medium',
+      sourceSessionId: undefined,
+    });
   });
 });

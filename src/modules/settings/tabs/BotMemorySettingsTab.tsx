@@ -6,6 +6,7 @@ import SettingsCard from '@/modules/settings/SettingsCard';
 import SettingsRow from '@/modules/settings/SettingsRow';
 import SettingsSection from '@/modules/settings/SettingsSection';
 import SettingsToggle from '@/modules/settings/SettingsToggle';
+import { BotConsolidationSettingsSection } from '@/modules/settings/tabs/BotConsolidationSettingsSection';
 import { api } from '@/shared/api';
 import type {
   BotEmbeddingSettingsView,
@@ -285,6 +286,8 @@ export function BotMemorySettingsTab() {
 
   return (
     <div className="space-y-6 text-sm">
+      <BotConsolidationSettingsSection />
+
       <SettingsSection
         title={t('botMemory.sectionTitle')}
         description={t('botMemory.sectionDescription')}

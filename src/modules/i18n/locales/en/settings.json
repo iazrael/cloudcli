@@ -208,6 +208,27 @@
     "invalidTimeout": "Request timeout must be between 1000 and 60000 ms.",
     "hotReloadNote": "Changes take effect immediately without restarting CloudCLI. Switching models automatically backfills embeddings on the next recall."
   },
+  "botConsolidation": {
+    "sectionTitle": "Automatic Memory Consolidation Engine",
+    "sectionDescription": "Choose a dedicated local engine and model for background memory distillation across all Bots, or follow each Bot's own configured engine by default.",
+    "customModeLabel": "Use fixed consolidation engine",
+    "customModeDescription": "When enabled, all Bots run background memory consolidation on the engine, model, and effort selected below instead of each Bot's foreground engine.",
+    "loading": "Loading memory consolidation settings...",
+    "loadError": "Failed to load memory consolidation settings.",
+    "statusCustom": "Using fixed global engine",
+    "statusBotDefault": "Following each Bot's own engine",
+    "modelLabel": "Engine & Model",
+    "modelPlaceholder": "Use provider default model",
+    "effortLabel": "Reasoning Effort",
+    "effortAutoHint": "Choosing Default lets background consolidation use a lightweight effort tier automatically.",
+    "saveButton": "Save Consolidation Settings",
+    "saveSuccess": "Memory consolidation engine settings saved and applied immediately.",
+    "saveError": "Failed to save memory consolidation settings.",
+    "resetButton": "Reset to Bot Defaults",
+    "resetSuccess": "Reset to follow each Bot's own engine.",
+    "resetError": "Failed to reset memory consolidation settings.",
+    "hotReloadNote": "Changes take effect immediately without restarting CloudCLI."
+  },
   "sessions": {
     "title": "Sessions",
     "autoArchive": {

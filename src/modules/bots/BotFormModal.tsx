@@ -22,6 +22,7 @@ import {
   BOT_COORDINATOR_PROVIDERS,
   DEFAULT_EFFORT_VALUE,
   DEPTH_TIER_DEFAULTS,
+  EFFORT_MODE_TITLES,
 } from '@/shared/constants';
 import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog';
 import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
@@ -84,13 +85,6 @@ const PERMISSION_OPTIONS = [
 ] as const;
 
 const COORDINATOR_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
-
-const EFFORT_MODE_TITLES: Record<string, string> = {
-  ultra: 'Ultra',
-  ultracode: 'Ultracode',
-  persistent: 'Persistent',
-  thinking: 'Thinking',
-};
 
 function resolveInitialProvider(bot: BotSummary | null): BotCoordinatorProvider {
   if (bot) {

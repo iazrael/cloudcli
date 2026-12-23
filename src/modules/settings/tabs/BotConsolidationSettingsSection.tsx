@@ -1,0 +1,408 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ChevronDown, Cpu, Loader2, RotateCcw } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+
+import { useProviderAuthStatus } from '@/modules/provider-auth';
+import SettingsCard from '@/modules/settings/SettingsCard';
+import SettingsRow from '@/modules/settings/SettingsRow';
+import SettingsSection from '@/modules/settings/SettingsSection';
+import SettingsToggle from '@/modules/settings/SettingsToggle';
+import { api } from '@/shared/api';
+import {
+  BOT_COORDINATOR_PROVIDERS,
+  DEFAULT_EFFORT_VALUE,
+  DEPTH_TIER_DEFAULTS,
+  EFFORT_MODE_TITLES,
+} from '@/shared/constants';
+import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog';
+import { PROVIDER_FALLBACK_CATALOG } from '@/shared/providerCatalogFallback';
+import { getProviderDisplayName } from '@/shared/providerDisplay';
+import { readSelectedProvider } from '@/shared/selectedProvider';
+import type {
+  BotConsolidationSettingsView,
+  BotCoordinatorProvider,
+  LLMProvider,
+} from '@/shared/types';
+import { Button, LLMProviderLogo, UnifiedModelPicker } from '@/shared/ui';
+import { partitionEffortOptions } from '@/shared/ui/composerModelPickerUtils';
+import { cn, findCatalogModelOption } from '@/shared/utils';
+
+const COORDINATOR_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
+
+type ApiEnvelope<T> = {
+  success?: boolean;
+  data?: T;
+  error?: { message?: string };
+};
+
+async function readApiPayload<T>(response: Response, fallbackMessage: string): Promise<T> {
+  const payload = (await response.json().catch(() => ({}))) as ApiEnvelope<T>;
+  if (!response.ok || payload.success === false || !payload.data) {
+    throw new Error(payload.error?.message || fallbackMessage);
+  }
+  return payload.data;
+}
+
+function resolveFallbackCoordinatorProvider(): BotCoordinatorProvider {
+  const preferred = readSelectedProvider();
+  return COORDINATOR_SET.has(preferred) ? (preferred as BotCoordinatorProvider) : 'codex';
+}
+
+/** Rendered by `BotMemorySettingsTab` to configure the global Bot background consolidation engine. */
+export function BotConsolidationSettingsSection() {
+  const { t } = useTranslation('settings');
+  const { t: tChat } = useTranslation('chat');
+
+  // Persisted server view from `/api/bots/settings/consolidation` to show active mode and reset state.
+  const [serverSettings, setServerSettings] = useState<BotConsolidationSettingsView | null>(null);
+  // Tracks initial fetch spinner while loading saved consolidation engine settings.
+  const [isLoading, setIsLoading] = useState(true);
+  // Draft toggle selecting fixed global consolidation engine (`custom`) vs per-Bot default (`bot_default`).
+  const [useCustomEngine, setUseCustomEngine] = useState(false);
+  // Draft coordinator provider selected via `UnifiedModelPicker`.
+  const [provider, setProvider] = useState<BotCoordinatorProvider>(resolveFallbackCoordinatorProvider);
+  // Draft model identifier selected via `UnifiedModelPicker` (empty means provider default).
+  const [model, setModel] = useState('');
+  // Draft reasoning effort tier (empty means model/auto default).
+  const [effort, setEffort] = useState('');
+  // Controls visibility of the shared `UnifiedModelPicker` dialog.
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  // Disables save and reset actions while a PUT or DELETE request is in flight.
+  const [isSaving, setIsSaving] = useState(false);
+  // Feedback banner shown after load, save, or reset operations.
+  const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+
+  const { catalog: modelCatalog, loading: modelsLoading } = useProviderModelCatalog(
+    BOT_COORDINATOR_PROVIDERS,
+    useCustomEngine,
+  );
+  const { providerAuthStatus, refreshProviderAuthStatuses } = useProviderAuthStatus();
+
+  useEffect(() => {
+    if (useCustomEngine) {
+      void refreshProviderAuthStatuses([...BOT_COORDINATOR_PROVIDERS]);
+    }
+  }, [refreshProviderAuthStatuses, useCustomEngine]);
+
+  const applyServerView = useCallback((view: BotConsolidationSettingsView) => {
+    setServerSettings(view);
+    const isCustom = view.mode === 'custom' && view.provider !== null;
+    setUseCustomEngine(isCustom);
+    if (isCustom && view.provider) {
+      setProvider(view.provider);
+      setModel(view.model ?? '');
+      setEffort(view.effort ?? '');
+    } else {
+      setModel('');
+      setEffort('');
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await api.bots.getConsolidationSettings();
+        const data = await readApiPayload<{ settings: BotConsolidationSettingsView }>(
+          response,
+          t('botConsolidation.loadError'),
+        );
+        if (!cancelled) {
+          applyServerView(data.settings);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setNotice({
+            kind: 'error',
+            text: error instanceof Error ? error.message : t('botConsolidation.loadError'),
+          });
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [applyServerView, t]);
+
+  const providerCatalogEntry = modelCatalog[provider];
+  const effectiveModelId = model.trim()
+    || providerCatalogEntry?.DEFAULT
+    || PROVIDER_FALLBACK_CATALOG[provider]?.defaultModel
+    || '';
+
+  const activeModelOption = useMemo(
+    () => findCatalogModelOption(providerCatalogEntry?.OPTIONS ?? [], effectiveModelId),
+    [effectiveModelId, providerCatalogEntry?.OPTIONS],
+  );
+
+  const displayModelLabel = activeModelOption?.label
+    || effectiveModelId
+    || t('botConsolidation.modelPlaceholder');
+
+  const effortPartition = useMemo(
+    () => partitionEffortOptions(activeModelOption?.effort?.values ?? [], effort || DEFAULT_EFFORT_VALUE),
+    [activeModelOption?.effort?.values, effort],
+  );
+
+  const effortChoices = useMemo(
+    () => [...effortPartition.depthOptions, ...effortPartition.modeOptions],
+    [effortPartition.depthOptions, effortPartition.modeOptions],
+  );
+
+  const formatEffortLabel = useCallback((value: string): string => {
+    if (value === DEFAULT_EFFORT_VALUE) {
+      return tChat('composer.effortDefault', { defaultValue: DEPTH_TIER_DEFAULTS.default });
+    }
+    const depthDefault = DEPTH_TIER_DEFAULTS[value];
+    if (depthDefault) {
+      return tChat(`composer.effortTier.${value}`, { defaultValue: depthDefault });
+    }
+    const modeDefault = EFFORT_MODE_TITLES[value];
+    if (modeDefault) {
+      return tChat(`composer.effortMode.${value}`, { defaultValue: modeDefault });
+    }
+    return value;
+  }, [tChat]);
+
+  const handleModelSelect = useCallback((nextProvider: LLMProvider, nextModel: string) => {
+    const coordinatorProvider = COORDINATOR_SET.has(nextProvider)
+      ? (nextProvider as BotCoordinatorProvider)
+      : provider;
+    setProvider(coordinatorProvider);
+    setModel(nextModel);
+
+    // Clear effort when the newly selected model does not support the previous value.
+    const nextOption = findCatalogModelOption(modelCatalog[coordinatorProvider]?.OPTIONS ?? [], nextModel);
+    const nextEffortValues = new Set((nextOption?.effort?.values ?? []).map((entry) => entry.value));
+    if (effort && !nextEffortValues.has(effort)) {
+      setEffort('');
+    }
+    setNotice(null);
+  }, [effort, modelCatalog, provider]);
+
+  const handleSave = async () => {
+    setIsSaving(true);
+    setNotice(null);
+    try {
+      const payload = useCustomEngine
+        ? {
+            mode: 'custom' as const,
+            provider,
+            model: model.trim() || null,
+            effort: effort.trim() || null,
+          }
+        : {
+            mode: 'bot_default' as const,
+            provider: null,
+            model: null,
+            effort: null,
+          };
+
+      const response = await api.bots.updateConsolidationSettings(payload);
+      const data = await readApiPayload<{ settings: BotConsolidationSettingsView }>(
+        response,
+        t('botConsolidation.saveError'),
+      );
+      applyServerView(data.settings);
+      setNotice({ kind: 'success', text: t('botConsolidation.saveSuccess') });
+    } catch (error) {
+      setNotice({
+        kind: 'error',
+        text: error instanceof Error ? error.message : t('botConsolidation.saveError'),
+      });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleReset = async () => {
+    setIsSaving(true);
+    setNotice(null);
+    try {
+      const response = await api.bots.resetConsolidationSettings();
+      const data = await readApiPayload<{ settings: BotConsolidationSettingsView }>(
+        response,
+        t('botConsolidation.resetError'),
+      );
+      applyServerView(data.settings);
+      setNotice({ kind: 'success', text: t('botConsolidation.resetSuccess') });
+    } catch (error) {
+      setNotice({
+        kind: 'error',
+        text: error instanceof Error ? error.message : t('botConsolidation.resetError'),
+      });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const statusLabel = serverSettings?.mode === 'custom' && serverSettings.provider
+    ? `${t('botConsolidation.statusCustom')} · ${getProviderDisplayName(serverSettings.provider)}`
+    : t('botConsolidation.statusBotDefault');
+
+  return (
+    <SettingsSection
+      title={t('botConsolidation.sectionTitle')}
+      description={t('botConsolidation.sectionDescription')}
+    >
+      <SettingsCard divided>
+        {isLoading ? (
+          <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            <span>{t('botConsolidation.loading')}</span>
+          </div>
+        ) : (
+          <>
+            <SettingsRow
+              label={t('botConsolidation.customModeLabel')}
+              description={t('botConsolidation.customModeDescription')}
+            >
+              <SettingsToggle
+                ariaLabel={t('botConsolidation.customModeLabel')}
+                checked={useCustomEngine}
+                disabled={isSaving}
+                onChange={(checked) => {
+                  setUseCustomEngine(checked);
+                  setNotice(null);
+                }}
+              />
+            </SettingsRow>
+
+            <div className="space-y-4 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
+                  <Cpu className="h-3.5 w-3.5" />
+                  {statusLabel}
+                </span>
+              </div>
+
+              {useCustomEngine && (
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <span className="block text-xs font-medium text-foreground">
+                      {t('botConsolidation.modelLabel')}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isSaving}
+                      onClick={() => setModelPickerOpen(true)}
+                      aria-label={t('botConsolidation.modelLabel')}
+                      className="flex w-full items-center gap-2.5 rounded-lg border border-input bg-background px-3 py-2.5 text-left transition-colors hover:border-border hover:bg-accent/40 focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
+                    >
+                      <LLMProviderLogo provider={provider} className="h-4 w-4 flex-shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 text-sm">
+                          <span className="font-medium text-foreground">
+                            {getProviderDisplayName(provider)}
+                          </span>
+                          <span className="text-muted-foreground">·</span>
+                          <span className="truncate text-foreground">{displayModelLabel}</span>
+                        </div>
+                      </div>
+                      <ChevronDown className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
+                    </button>
+                  </div>
+
+                  {effortChoices.length > 0 && (
+                    <div className="space-y-1.5">
+                      <span className="block text-xs font-medium text-foreground">
+                        {t('botConsolidation.effortLabel')}
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {effortChoices.map((option) => {
+                          const activeValue = effort || DEFAULT_EFFORT_VALUE;
+                          const isSelected = activeValue === option.value;
+                          return (
+                            <button
+                              key={option.value}
+                              type="button"
+                              disabled={isSaving}
+                              aria-pressed={isSelected}
+                              onClick={() => {
+                                setEffort(option.value === DEFAULT_EFFORT_VALUE ? '' : option.value);
+                                setNotice(null);
+                              }}
+                              className={cn(
+                                'rounded-full border px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+                                isSelected
+                                  ? 'border-primary/40 bg-primary/10 text-primary'
+                                  : 'border-border/70 bg-background text-muted-foreground hover:text-foreground',
+                              )}
+                            >
+                              {formatEffortLabel(option.value)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[11px] text-muted-foreground">
+                        {t('botConsolidation.effortAutoHint')}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                {serverSettings?.mode === 'custom' && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={isSaving}
+                    onClick={() => void handleReset()}
+                    className="gap-1.5"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    {t('botConsolidation.resetButton')}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={isSaving}
+                  onClick={() => void handleSave()}
+                  className="gap-1.5"
+                >
+                  {isSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {t('botConsolidation.saveButton')}
+                </Button>
+              </div>
+
+              {notice && (
+                <p
+                  role={notice.kind === 'error' ? 'alert' : 'status'}
+                  className={`text-xs ${
+                    notice.kind === 'error'
+                      ? 'text-destructive'
+                      : 'text-emerald-700 dark:text-emerald-300'
+                  }`}
+                >
+                  {notice.text}
+                </p>
+              )}
+
+              <p className="text-xs text-muted-foreground">{t('botConsolidation.hotReloadNote')}</p>
+            </div>
+          </>
+        )}
+      </SettingsCard>
+
+      <UnifiedModelPicker
+        open={modelPickerOpen}
+        onOpenChange={setModelPickerOpen}
+        provider={provider}
+        model={model}
+        providerModelCatalog={modelCatalog}
+        allowedProviders={BOT_COORDINATOR_PROVIDERS}
+        providerAuthStatus={providerAuthStatus}
+        loading={modelsLoading}
+        onSelect={handleModelSelect}
+        dialogTitle={t('botConsolidation.modelLabel')}
+      />
+    </SettingsSection>
+  );
+}

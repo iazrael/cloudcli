@@ -21,6 +21,11 @@ import type {
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
 
 import {
+  getBotConsolidationSettingsView,
+  resetBotConsolidationSettings,
+  updateBotConsolidationSettings,
+} from './bot-consolidation-settings.service.js';
+import {
   fetchBotEmbeddingModels,
   getBotEmbeddingSettingsView,
   resetBotEmbeddingSettings,
@@ -104,6 +109,13 @@ const fetchEmbeddingModelsBodySchema = z.object({
   apiKey: z.string().max(2048).optional(),
   useStoredApiKey: z.boolean().optional(),
   timeoutMs: z.number().finite().min(1_000).max(60_000).optional(),
+}).strict();
+
+const updateConsolidationSettingsBodySchema = z.object({
+  mode: z.enum(['bot_default', 'custom']),
+  provider: z.enum(['claude', 'codex', 'zcode', 'antigravity']).nullable().optional(),
+  model: z.string().trim().max(200).nullable().optional(),
+  effort: z.string().trim().max(64).nullable().optional(),
 }).strict();
 
 function parseBody<T>(schema: z.ZodType<T>, rawBody: unknown): T {
@@ -296,6 +308,37 @@ export function createBotsRouter(options: {
       const body = parseBody(fetchEmbeddingModelsBodySchema, req.body);
       const result = await fetchBotEmbeddingModels(body);
       res.json(createApiSuccessResponse(result));
+    }),
+  );
+
+  // Static `/settings/consolidation` routes MUST precede `/:botId`.
+  router.get(
+    '/settings/consolidation',
+    asyncHandler(async (_req: Request, res: Response) => {
+      const settings = getBotConsolidationSettingsView();
+      res.json(createApiSuccessResponse({ settings }));
+    }),
+  );
+
+  router.put(
+    '/settings/consolidation',
+    asyncHandler(async (req: Request, res: Response) => {
+      const body = parseBody(updateConsolidationSettingsBodySchema, req.body);
+      const settings = updateBotConsolidationSettings({
+        mode: body.mode,
+        provider: (body.provider ?? null) as BotCoordinatorProvider | null,
+        model: body.model ?? null,
+        effort: body.effort ?? null,
+      });
+      res.json(createApiSuccessResponse({ settings }));
+    }),
+  );
+
+  router.delete(
+    '/settings/consolidation',
+    asyncHandler(async (_req: Request, res: Response) => {
+      const settings = resetBotConsolidationSettings();
+      res.json(createApiSuccessResponse({ settings }));
     }),
   );
 

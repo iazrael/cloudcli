@@ -81,7 +81,8 @@ type UnifiedModelPickerProps = {
 /**
  * Shared multi-provider searchable model picker dialog with collapsible vendor branches.
  *
- * Used by `ProviderSelectionEmptyState` (chat module) and `BotFormModal` (bots module).
+ * Used by `ProviderSelectionEmptyState` (chat module), `BotFormModal` (bots module),
+ * and `BotConsolidationSettingsSection` (settings module).
  */
 export function UnifiedModelPicker({
   open,

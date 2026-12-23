@@ -695,7 +695,7 @@ Codex 的 shell 命令环境排除 `CLOUDCLI_EXECUTION_SESSION` 等受管会话�
 
 ## 无工具临时结构化提炼（`runEphemeralAgentPrompt`）
 
-`server/modules/providers/services/ephemeral-structured-prompt.service.ts` 通过 `providers` 模块导出 `runEphemeralAgentPrompt`，供后台维护链路（如 `BotAutoConsolidator`）直接调用 Bot 自身的本地 Coordinator 引擎完成结构化 JSON 提炼，无需额外云端 API Key 且绝不污染侧栏会话列表：
+`server/modules/providers/services/ephemeral-structured-prompt.service.ts` 通过 `providers` 模块导出 `runEphemeralAgentPrompt`，供后台维护链路（如 `BotAutoConsolidator`）直接调用本地 Coordinator 引擎（默认跟随 Bot 自身配置，也可在「设置 → Bot 记忆」通过 `/api/bots/settings/consolidation` 固定指定全局整理引擎、模型与思考档位）完成结构化 JSON 提炼，无需额外云端 API Key 且绝不污染侧栏会话列表：
 
 - **Codex**：原会话已有常驻进程时经 `borrowCodexAuxiliaryThread` 借出 `ephemeral: true`、`sandbox: 'read-only'`、`approvalPolicy: 'never'`、`dynamicTools: []` 临时线程，无常驻进程时起一次性 `createCodexTitleWorker` 并在 `finally` 销毁；原生下发 `outputSchema` 约束 JSON 形状，抢占取消时立即 `turn/interrupt` + `thread/unsubscribe` + `release()`。
 - **Claude**：直接走 `@anthropic-ai/claude-agent-sdk` 的 `query`，固定 `persistSession: false`、`tools: []`、`allowedTools: []`、`permissionMode: 'dontAsk'`、`settingSources: []`、`strictMcpConfig: true`、`maxTurns: 1`，绑定 `AbortController` 实时中断。

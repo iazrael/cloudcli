@@ -1,0 +1,128 @@
+/**
+ * Persistent global engine override settings for background Bot memory consolidation
+ * (`app_config` key `bot_consolidation_settings`).
+ *
+ * When `mode === 'custom'`, background memory extraction across all Bots uses the
+ * configured Coordinator provider, model, and effort instead of each Bot's own
+ * foreground engine. When `mode === 'bot_default'` (or unconfigured), each Bot
+ * falls back to its own `defaultProvider` / `defaultModel` / `defaultEffort`.
+ *
+ * Consumers: `bot-agent-extractor.service.ts`, `bots.routes.ts`, and backend tests.
+ */
+
+import { appConfigDb } from '@/modules/database/index.js';
+import type {
+  BotConsolidationEngineMode,
+  BotConsolidationSettingsView,
+  BotCoordinatorProvider,
+  UpdateBotConsolidationSettingsInput,
+} from '@/shared/types.js';
+import { AppError } from '@/shared/utils.js';
+
+const SETTINGS_KEY = 'bot_consolidation_settings';
+const VALID_PROVIDERS = new Set<BotCoordinatorProvider>(['claude', 'codex', 'zcode', 'antigravity']);
+
+const DEFAULT_SETTINGS: BotConsolidationSettingsView = {
+  mode: 'bot_default',
+  provider: null,
+  model: null,
+  effort: null,
+};
+
+type StoredConsolidationSettings = {
+  mode: BotConsolidationEngineMode;
+  provider: BotCoordinatorProvider | null;
+  model: string | null;
+  effort: string | null;
+};
+
+function normalizeOptionalString(value: unknown): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function isCoordinatorProvider(value: unknown): value is BotCoordinatorProvider {
+  return typeof value === 'string' && VALID_PROVIDERS.has(value as BotCoordinatorProvider);
+}
+
+function readStoredSettings(): StoredConsolidationSettings | null {
+  let raw: string | null = null;
+  try {
+    raw = appConfigDb.get(SETTINGS_KEY);
+  } catch {
+    // Unit tests that exercise the extractor without initializing SQLite fall back to default.
+    return null;
+  }
+  if (!raw) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') {
+      return null;
+    }
+    const mode: BotConsolidationEngineMode = parsed.mode === 'custom' ? 'custom' : 'bot_default';
+    if (mode !== 'custom' || !isCoordinatorProvider(parsed.provider)) {
+      return { ...DEFAULT_SETTINGS };
+    }
+    return {
+      mode: 'custom',
+      provider: parsed.provider,
+      model: normalizeOptionalString(parsed.model),
+      effort: normalizeOptionalString(parsed.effort),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns the effective global Bot consolidation engine configuration.
+ * Consumers: `bot-agent-extractor.service.ts`, `bots.routes.ts`, and tests.
+ */
+export function getBotConsolidationSettingsView(): BotConsolidationSettingsView {
+  return readStoredSettings() ?? { ...DEFAULT_SETTINGS };
+}
+
+/**
+ * Validates and persists global Bot consolidation engine settings in `app_config`.
+ * Consumers: `bots.routes.ts` and tests.
+ */
+export function updateBotConsolidationSettings(
+  input: UpdateBotConsolidationSettingsInput,
+): BotConsolidationSettingsView {
+  if (input.mode === 'bot_default') {
+    appConfigDb.remove(SETTINGS_KEY);
+    return { ...DEFAULT_SETTINGS };
+  }
+
+  if (!isCoordinatorProvider(input.provider)) {
+    throw new AppError('A valid provider (claude, codex, zcode, or antigravity) is required in custom mode.', {
+      code: 'INVALID_BOT_CONSOLIDATION_SETTINGS',
+      statusCode: 400,
+    });
+  }
+
+  const next: StoredConsolidationSettings = {
+    mode: 'custom',
+    provider: input.provider,
+    model: normalizeOptionalString(input.model),
+    effort: normalizeOptionalString(input.effort),
+  };
+
+  appConfigDb.set(SETTINGS_KEY, JSON.stringify(next));
+  return { ...next };
+}
+
+/**
+ * Clears any saved global Bot consolidation override so Bots follow their own engine.
+ * Consumers: `bots.routes.ts` and tests.
+ */
+export function resetBotConsolidationSettings(): BotConsolidationSettingsView {
+  appConfigDb.remove(SETTINGS_KEY);
+  return { ...DEFAULT_SETTINGS };
+}
