@@ -32,6 +32,7 @@ import type {
   BotMemoryCategory,
   NormalizedMessage,
 } from '@/shared/types.js';
+import { isBotConsolidationCompactionNoise } from '@/shared/utils.js';
 
 import { botWorkspaceStore } from './bot-workspace.store.js';
 
@@ -184,7 +185,7 @@ function hasSubstantiveConversation(context: BotConsolidationContext): boolean {
   let hasUser = false;
   let hasAssistantOrTool = false;
   for (const msg of context.messages) {
-    if (msg.kind === 'thinking') {
+    if (msg.kind === 'thinking' || isBotConsolidationCompactionNoise(msg)) {
       continue;
     }
     if (msg.role === 'user' && (msg.kind === 'text' || !msg.kind)) {
@@ -245,7 +246,7 @@ function formatTranscriptForConsolidation(context: BotConsolidationContext): str
   const entries: string[] = [];
 
   for (const msg of context.messages) {
-    if (msg.kind === 'thinking') {
+    if (msg.kind === 'thinking' || isBotConsolidationCompactionNoise(msg)) {
       continue;
     }
     let formatted = '';

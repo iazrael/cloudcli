@@ -116,6 +116,15 @@ type ChatSessionWriterOptions = {
     requestId: string;
     toolName?: string;
   }) => void;
+  /**
+   * Optional lifecycle observer for compaction status frames (`outbound.compact`)
+   * emitted on this run, used to trigger immediate Bot consolidation once a
+   * manual `/compact` or automatic context compaction finishes cleanly.
+   */
+  onCompactionLifecycle?: (event: {
+    phase: 'running' | 'done' | 'failed';
+    trigger?: 'manual' | 'auto';
+  }) => void;
 };
 
 /**
@@ -310,6 +319,12 @@ export class ChatSessionWriter {
         && hasVisibleText(outbound.content ?? '')
       ) {
         rememberSessionReplyPreview(this.options.appSessionId, outbound.content ?? '');
+      }
+      if (outbound.compact) {
+        this.options.onCompactionLifecycle?.({
+          phase: outbound.compact.phase,
+          ...(outbound.compact.trigger ? { trigger: outbound.compact.trigger } : {}),
+        });
       }
       // Every engine's approval and question cards pass through here, so this
       // is the one place that tells the user something waits for them, whether

@@ -27,6 +27,7 @@ import type { MessageInputForKind, VolatileMessageId } from '../../shared/protoc
 import { VOLATILE_MESSAGE_ID_PREFIX } from '../../shared/protocol/messageKinds.js';
 import { SUBAGENT_TOOL_NAME } from '../../shared/protocol/subagent.js';
 
+import { stripBotContextEnvelopeText } from './bot-context-envelope.js';
 import { parseFrontMatter } from './frontmatter.js';
 import { getGlobalImageAssetsDir } from './image-attachments.js';
 import type {
@@ -3567,6 +3568,25 @@ export function normalizeMemoryFactBody(content: string): string {
     .replace(/\r?\n+/g, ' ')
     .trim()
     .toLowerCase();
+}
+
+/**
+ * Returns true when a transcript message is compaction chrome (`msg.compact`),
+ * an engine-generated compaction summary (`msg.isCompactSummary`), or a user `/compact`
+ * slash command that must be excluded from incremental Bot memory distillation.
+ * Consumed by `bot-auto-consolidator.service.ts` and `bot-agent-extractor.service.ts`.
+ */
+export function isBotConsolidationCompactionNoise(msg: NormalizedMessage): boolean {
+  if (msg.compact || msg.isCompactSummary) {
+    return true;
+  }
+  if (msg.role === 'user' && (msg.kind === 'text' || !msg.kind)) {
+    const cleaned = stripBotContextEnvelopeText(String(msg.content ?? '')).trim();
+    if (/^\/compact(?:\s|$)/i.test(cleaned)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // ---------------------------

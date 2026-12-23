@@ -227,3 +227,64 @@ test('ChatSessionWriter unwraps live standalone MCP tool_result frames uniformly
   assert.equal(resultFrame.isError, true);
   assert.deepEqual(resultFrame.toolUseResult, { error: 'rejected by server', code: 'VALIDATION_ERROR' });
 });
+
+test('ChatSessionWriter reports compaction lifecycle frames via onCompactionLifecycle', () => {
+  const lifecycleEvents: Array<{ phase: string; trigger?: string }> = [];
+  const writer = new ChatSessionWriter({
+    connection: null,
+    userId: 1,
+    provider: 'claude',
+    providerSessionId: 'native-1',
+    onProviderSessionId: () => undefined,
+    decorateOutboundEvent: (msg) => ({ ...msg, sessionId: 'app-compact', seq: 1 }),
+    onCompactionLifecycle: (event) => {
+      lifecycleEvents.push(event);
+    },
+  });
+
+  writer.send({
+    id: 'm-text',
+    sessionId: 'native-1',
+    timestamp: '2026-12-23T08:00:00.000Z',
+    provider: 'claude',
+    kind: 'text',
+    role: 'assistant',
+    content: 'ordinary reply',
+  });
+  writer.send({
+    id: 'm-compact-1',
+    sessionId: 'native-1',
+    timestamp: '2026-12-23T08:00:01.000Z',
+    provider: 'claude',
+    kind: 'text',
+    role: 'assistant',
+    content: 'Compacting conversation…',
+    compact: { phase: 'running', trigger: 'manual' },
+  });
+  writer.send({
+    id: 'm-compact-1',
+    sessionId: 'native-1',
+    timestamp: '2026-12-23T08:00:02.000Z',
+    provider: 'claude',
+    kind: 'text',
+    role: 'assistant',
+    content: 'Compacted · manual',
+    compact: { phase: 'done', trigger: 'manual' },
+  });
+  writer.send({
+    id: 'm-compact-2',
+    sessionId: 'native-1',
+    timestamp: '2026-12-23T08:00:03.000Z',
+    provider: 'claude',
+    kind: 'text',
+    role: 'assistant',
+    content: 'Compaction failed',
+    compact: { phase: 'failed', trigger: 'auto', error: 'quota' },
+  });
+
+  assert.deepEqual(lifecycleEvents, [
+    { phase: 'running', trigger: 'manual' },
+    { phase: 'done', trigger: 'manual' },
+    { phase: 'failed', trigger: 'auto' },
+  ]);
+});

@@ -1,9 +1,10 @@
 /**
  * Background auto-consolidation pipeline (`BotAutoConsolidator`) for dedicated workspace Bots:
- * - Triggered deterministically on 3 lifecycle boundaries without requiring manual user clicks:
+ * - Triggered deterministically on 4 lifecycle boundaries without requiring manual user clicks:
  *   1. Interactive turn idle debounce (default 5 minutes after turn completion);
  *   2. Before/on `/clear` context reset (`onSessionInvalidated(..., 'cleared')`);
- *   3. Scheduled-job session rotation (`setScheduledJobRotationHook`).
+ *   3. Scheduled-job session rotation (`setScheduledJobRotationHook`);
+ *   4. After a successful manual `/compact` or automatic context compaction (`release({ compacted: true })`).
  * - Strictly yields to foreground turns in sub-millisecond time via synchronous `preempt(botId)`
  *   (`AbortController.abort()` + generation fencing), never blocking user chat or mutating `AGENTS.md`.
  * - Persists incremental updates idempotently to `.bot/episodes/YYYY-MM-DD.md`, `.bot/STATE.md`
@@ -31,7 +32,7 @@ import type {
   PersistedConsolidationCursor,
   PersistedPendingConsolidation,
 } from '@/shared/types.js';
-import { AppError } from '@/shared/utils.js';
+import { AppError, isBotConsolidationCompactionNoise } from '@/shared/utils.js';
 
 import type { BotAgentPromptRunner } from './bot-agent-extractor.service.js';
 import { createAgentConsolidationExtractor } from './bot-agent-extractor.service.js';
@@ -102,11 +103,11 @@ export type BotAutoConsolidatorOptions = {
 export type BotAutoConsolidator = {
   /** Schedules (or resets) the post-turn idle debounce consolidation timer for a Bot session. */
   scheduleIdleConsolidation(botId: string, sessionId: string): void;
-  /** Runs an immediate incremental consolidation (e.g. on `/clear` or scheduled session rotation). */
+  /** Runs an immediate incremental consolidation (e.g. on `/clear`, rotation, or post-compaction). */
   triggerImmediate(
     botId: string,
     sessionId: string,
-    trigger: 'clear' | 'rotation',
+    trigger: 'clear' | 'rotation' | 'compact',
     options?: { allowWhileBotLocked?: boolean },
   ): Promise<BotConsolidationResult>;
   /**
@@ -232,7 +233,7 @@ export function defaultExtractConsolidationPlan(
   const assistantTexts: string[] = [];
 
   for (const msg of context.messages) {
-    if (msg.kind === 'thinking') {
+    if (msg.kind === 'thinking' || isBotConsolidationCompactionNoise(msg)) {
       continue;
     }
     const content = typeof msg.content === 'string' ? msg.content.trim() : '';
@@ -1096,7 +1097,7 @@ export function createBotAutoConsolidator(
     triggerImmediate(
       botId: string,
       sessionId: string,
-      trigger: 'clear' | 'rotation',
+      trigger: 'clear' | 'rotation' | 'compact',
       triggerOptions?: { allowWhileBotLocked?: boolean },
     ): Promise<BotConsolidationResult> {
       return runConsolidation(botId, sessionId, trigger, triggerOptions);

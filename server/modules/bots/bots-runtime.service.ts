@@ -512,10 +512,15 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 ...(botSystemPrompt ? { botSystemPrompt } : {}),
                 sessionMcpServers,
                 permissionMode: effectivePermissionMode,
-                release() {
+                release(outcome) {
                     ownedLease?.release();
                     if (input.source === 'interactive') {
-                        autoConsolidator.scheduleIdleConsolidation(bot.botId, input.sessionId);
+                        if (outcome?.compacted === true) {
+                            sessionInjectedMemoryKeys.delete(input.sessionId);
+                            void autoConsolidator.triggerImmediate(bot.botId, input.sessionId, 'compact');
+                        } else {
+                            autoConsolidator.scheduleIdleConsolidation(bot.botId, input.sessionId);
+                        }
                     }
                 },
             };

@@ -38,7 +38,7 @@ import {
 } from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
 import { prepareTranscriptMessages } from '@/shared/message-unification.js';
-import type { AnyRecord, LLMProvider, NormalizedMessage, SessionDynamicMcpServer } from '@/shared/types.js';
+import type { AnyRecord, LLMProvider, NormalizedMessage, ProviderRuntimeWriter, SessionDynamicMcpServer } from '@/shared/types.js';
 
 import { createBotAuthService } from '../bot-auth.service.js';
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
@@ -79,16 +79,21 @@ function createDeferred<T = void>(): {
 function createFakeRuntime(
     runs: RecordedRun[],
     options: {
-        onRun?: (provider: LLMProvider, command: string, runtimeOptions: AnyRecord) => Promise<unknown>;
+        onRun?: (
+            provider: LLMProvider,
+            command: string,
+            runtimeOptions: AnyRecord,
+            writer: ProviderRuntimeWriter,
+        ) => Promise<unknown>;
         onAbort?: (provider: LLMProvider, sessionId: string) => Promise<boolean>;
     } = {},
 ): ProviderRuntimeGateway {
     return {
         hasRuntime: () => true,
-        run: async (provider, command, runtimeOptions) => {
+        run: async (provider, command, runtimeOptions, writer) => {
             runs.push({ provider, command, options: runtimeOptions });
             if (options.onRun) {
-                return options.onRun(provider, command, runtimeOptions);
+                return options.onRun(provider, command, runtimeOptions, writer);
             }
             return { terminalStatus: 'completed' };
         },
@@ -2203,5 +2208,252 @@ test('P2 pre-turn auto-recall: skips low-signal/slash turns, injects mode=recall
         assert.match(runs[8].command, /REDIS_LOCK_LESSON/);
 
         botsRuntime.shutdown();
+    });
+});
+
+test('compact lifecycle: triggers immediate compact consolidation on manual/auto compaction, resets recall dedup keys, ignores failed/running compactions, and preserves first-turn /compact deferral', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId }) => {
+        const memoryManager = createBotMemoryManager();
+        const consolidationResults: Array<{ status: string; trigger: string; sessionId: string; reason?: string }> = [];
+        const messagesBySession = new Map<string, NormalizedMessage[]>();
+        const fixedNow = new Date(2026, 11, 23, 16, 0, 0);
+
+        const waitForConsolidationCount = async (expectedCount: number): Promise<void> => {
+            const deadline = Date.now() + 3_000;
+            while (consolidationResults.length < expectedCount && Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, 15));
+            }
+            assert.equal(consolidationResults.length, expectedCount, JSON.stringify(consolidationResults));
+        };
+
+        const botsRuntime = wireBotsRuntime({
+            memoryManager,
+            consolidatorOptions: {
+                idleDelayMs: 60_000,
+                fetchSessionMessages: async (sid) => messagesBySession.get(sid) ?? [],
+                extractor: (ctx) => {
+                    const hasRealUser = ctx.messages.some(
+                        (msg) => msg.role === 'user' && !msg.compact && !msg.isCompactSummary && !/^\/compact(?:\s|$)/i.test(String(msg.content ?? '').trim()),
+                    );
+                    if (!hasRealUser) {
+                        return null;
+                    }
+                    return {
+                        episodeSummary: `整理完成(${ctx.trigger}): ${ctx.sessionId}`,
+                        episodeBullets: ['沉淀本段会话结论'],
+                    };
+                },
+                now: () => fixedNow,
+                onConsolidated: (result) => {
+                    consolidationResults.push({
+                        status: result.status,
+                        trigger: result.trigger,
+                        sessionId: result.sessionId,
+                        ...('reason' in result ? { reason: result.reason } : {}),
+                    });
+                },
+            },
+        });
+
+        try {
+            const bot = botsService.createBot({
+                projectPath,
+                name: '压缩联调 Bot',
+                defaultProvider: 'claude',
+                soulPrompt: '遵循架构规范。',
+            });
+
+            await memoryManager.retain({
+                botId: bot.botId,
+                tier: 'semantic',
+                category: 'preference',
+                content: 'COMPACT_CORE_RULE: 接口返回必须携带统一错误码',
+                importance: 5,
+            });
+            await memoryManager.retain({
+                botId: bot.botId,
+                tier: 'episodic',
+                category: 'experience',
+                content: 'COMPACT_RECALL_MARKER: 分布式锁看门狗超时必须小于租约三分之一',
+                whenCondition: '排查 Redis 分布式锁续期超时时',
+                importance: 5,
+            });
+
+            let nextCompactionSequence: Array<{ phase: 'running' | 'done' | 'failed'; trigger?: 'manual' | 'auto' }> = [];
+            let throwOnRun = false;
+            const runs: RecordedRun[] = [];
+            const fakeRuntime = createFakeRuntime(runs, {
+                onRun: async (_provider, _command, _runtimeOptions, writer) => {
+                    const frames = nextCompactionSequence;
+                    nextCompactionSequence = [];
+                    for (let idx = 0; idx < frames.length; idx += 1) {
+                        const frame = frames[idx]!;
+                        writer.send({
+                            id: `compact-frame-${runs.length}-${idx}`,
+                            sessionId: 'native-compact-1',
+                            timestamp: fixedNow.toISOString(),
+                            provider: 'claude',
+                            kind: 'text',
+                            role: 'assistant',
+                            content: frame.phase === 'done' ? 'Compacted' : frame.phase === 'failed' ? 'Compaction failed' : 'Compacting…',
+                            compact: frame,
+                        });
+                    }
+                    if (throwOnRun) {
+                        throwOnRun = false;
+                        throw new Error('simulated compaction runtime crash');
+                    }
+                    return { terminalStatus: 'completed' };
+                },
+            });
+
+            // 1. First-turn `/compact` on an empty session: stays zero-envelope passthrough, defers warm snapshot,
+            //    and safely skips consolidation when history has no substantive messages.
+            const emptySessionId = 'sess-compact-empty-first';
+            sessionsDb.createAppSession(emptySessionId, 'claude', projectPath, 'Empty Compact Session');
+            sessionsDb.setSessionBotId(emptySessionId, bot.botId);
+            messagesBySession.set(emptySessionId, []);
+            nextCompactionSequence = [{ phase: 'running', trigger: 'manual' }, { phase: 'done', trigger: 'manual' }];
+            await runDetachedChatTurn(
+                { sessionId: emptySessionId, userId, content: '/compact' },
+                { runtime: fakeRuntime },
+            );
+            assert.equal(runs[0].command, '/compact');
+            await waitForConsolidationCount(1);
+            assert.equal(consolidationResults[0].status, 'skipped');
+            assert.equal(consolidationResults[0].trigger, 'compact');
+
+            // Next real prompt on that session STILL receives the deferred Turn 1 warm snapshot!
+            await runDetachedChatTurn(
+                { sessionId: emptySessionId, userId, content: '请开始检查接口设计' },
+                { runtime: fakeRuntime },
+            );
+            assert.match(runs[1].command, /\[CloudCLI Bot Context .*mode=interactive\]/);
+            assert.match(runs[1].command, /COMPACT_CORE_RULE/);
+
+            // 2. Normal session: Turn 1 -> Turn 2 auto-recall injects COMPACT_RECALL_MARKER -> Turn 3 deduplicated ->
+            //    Failed / running-only compaction does NOT trigger compact consolidation or clear dedup keys!
+            const sessionId = 'sess-compact-main';
+            sessionsDb.createAppSession(sessionId, 'claude', projectPath, 'Main Compact Session');
+            sessionsDb.setSessionBotId(sessionId, bot.botId);
+            messagesBySession.set(sessionId, [
+                {
+                    id: 'u1',
+                    provider: 'claude',
+                    sessionId,
+                    kind: 'text',
+                    role: 'user',
+                    content: '我们讨论 Redis 分布式锁续期看门狗超时如何处理',
+                    timestamp: fixedNow.toISOString(),
+                },
+                {
+                    id: 'a1',
+                    provider: 'claude',
+                    sessionId,
+                    kind: 'text',
+                    role: 'assistant',
+                    content: '已确认看门狗超时应小于租约三分之一。',
+                    timestamp: fixedNow.toISOString(),
+                },
+            ]);
+
+            await runDetachedChatTurn(
+                { sessionId, userId, content: '先对齐一下架构方案' },
+                { runtime: fakeRuntime },
+            );
+            sessionsDb.assignProviderSessionId(sessionId, 'native-compact-main');
+
+            // Auto-recall injects COMPACT_RECALL_MARKER on topic shift.
+            await runDetachedChatTurn(
+                { sessionId, userId, content: '排查 Redis 分布式锁续期看门狗超时问题' },
+                { runtime: fakeRuntime },
+            );
+            assert.match(runs[3].command, /\[CloudCLI Bot Context .*mode=recall\]/);
+            assert.match(runs[3].command, /COMPACT_RECALL_MARKER/);
+
+            // Failed compaction (even after a `done` frame) must NOT trigger compact consolidation or clear dedup keys.
+            nextCompactionSequence = [{ phase: 'done', trigger: 'manual' }, { phase: 'failed', trigger: 'manual' }];
+            await runDetachedChatTurn(
+                { sessionId, userId, content: '/compact' },
+                { runtime: fakeRuntime },
+            );
+            // Running-only compaction (no `done`) must NOT trigger.
+            nextCompactionSequence = [{ phase: 'running', trigger: 'manual' }];
+            await runDetachedChatTurn(
+                { sessionId, userId, content: '/compact' },
+                { runtime: fakeRuntime },
+            );
+            // Runtime crash after `done` must NOT trigger.
+            nextCompactionSequence = [{ phase: 'done', trigger: 'manual' }];
+            throwOnRun = true;
+            await runDetachedChatTurn(
+                { sessionId, userId, content: '/compact' },
+                { runtime: fakeRuntime },
+            );
+            await new Promise((resolve) => setTimeout(resolve, 60));
+            assert.equal(consolidationResults.length, 1, 'failed/running/errored compactions must not trigger consolidation');
+
+            // Dedup key is still intact because none of those compactions succeeded.
+            await runDetachedChatTurn(
+                { sessionId, userId, content: '再确认一下 Redis 分布式锁续期看门狗超时策略' },
+                { runtime: fakeRuntime },
+            );
+            assert.equal(runs[7].command, '再确认一下 Redis 分布式锁续期看门狗超时策略');
+
+            // 3. Successful manual `/compact` triggers immediate `compact` consolidation AND resets recall dedup keys!
+            nextCompactionSequence = [{ phase: 'running', trigger: 'manual' }, { phase: 'done', trigger: 'manual' }];
+            await runDetachedChatTurn(
+                { sessionId, userId, content: '/compact' },
+                { runtime: fakeRuntime },
+            );
+            assert.equal(runs[8].command, '/compact');
+            await waitForConsolidationCount(2);
+            assert.equal(consolidationResults[1].status, 'consolidated');
+            assert.equal(consolidationResults[1].trigger, 'compact');
+            assert.equal(consolidationResults[1].sessionId, sessionId);
+            assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, sessionId)?.processedCount, 2);
+
+            // Recall dedup keys were cleared on successful compaction, so asking about Redis lock recalls it again!
+            await runDetachedChatTurn(
+                { sessionId, userId, content: '压缩后继续排查 Redis 分布式锁续期看门狗超时问题' },
+                { runtime: fakeRuntime },
+            );
+            assert.match(runs[9].command, /\[CloudCLI Bot Context .*mode=recall\]/);
+            assert.match(runs[9].command, /COMPACT_RECALL_MARKER/);
+
+            // 4. Engine auto-compaction during an ordinary interactive turn also triggers immediate `compact` consolidation!
+            messagesBySession.get(sessionId)!.push(
+                {
+                    id: 'u2',
+                    provider: 'claude',
+                    sessionId,
+                    kind: 'text',
+                    role: 'user',
+                    content: '压缩后继续核对部署流水线回滚逻辑',
+                    timestamp: fixedNow.toISOString(),
+                },
+                {
+                    id: 'a2',
+                    provider: 'claude',
+                    sessionId,
+                    kind: 'text',
+                    role: 'assistant',
+                    content: '已核对蓝绿切换与回滚脚本。',
+                    timestamp: fixedNow.toISOString(),
+                },
+            );
+            nextCompactionSequence = [{ phase: 'running', trigger: 'auto' }, { phase: 'done', trigger: 'auto' }];
+            await runDetachedChatTurn(
+                { sessionId, userId, content: '继续分析部署回滚细节' },
+                { runtime: fakeRuntime },
+            );
+            await waitForConsolidationCount(3);
+            assert.equal(consolidationResults[2].status, 'consolidated');
+            assert.equal(consolidationResults[2].trigger, 'compact');
+            assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, sessionId)?.processedCount, 4);
+        } finally {
+            botsRuntime.shutdown();
+            memoryManager.close();
+        }
     });
 });

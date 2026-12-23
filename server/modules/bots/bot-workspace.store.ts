@@ -5,6 +5,7 @@ import path from 'node:path';
 import type {
   BotConsolidationFact,
   BotConsolidationPlan,
+  BotConsolidationTrigger,
   BotWorkingState,
   PatchBotWorkingStateInput,
   PersistedConsolidationCursor,
@@ -515,7 +516,12 @@ function parsePersistedPendingConsolidation(raw: unknown): {
   ) {
     return { rejection: 'timestampMs is not a valid integer epoch time' };
   }
-  if (raw.trigger !== 'idle' && raw.trigger !== 'clear' && raw.trigger !== 'rotation') {
+  if (
+    raw.trigger !== 'idle'
+    && raw.trigger !== 'clear'
+    && raw.trigger !== 'rotation'
+    && raw.trigger !== 'compact'
+  ) {
     return { rejection: 'trigger is not a known consolidation trigger' };
   }
 
@@ -944,7 +950,7 @@ export const botWorkspaceStore = {
       opId: string;
       dateKey?: string;
       timestamp?: Date;
-      trigger: 'idle' | 'clear' | 'rotation';
+      trigger: BotConsolidationTrigger;
       sessionId: string;
       summary: string;
       bullets?: string[];
@@ -984,7 +990,9 @@ export const botWorkspaceStore = {
       ? '上下文清空前整理'
       : entry.trigger === 'rotation'
         ? '定时会话轮转整理'
-        : '对话空闲自动整理';
+        : entry.trigger === 'compact'
+          ? '上下文压缩后整理'
+          : '对话空闲自动整理';
     const bullets = (entry.bullets ?? [])
       .map((item) => item.replace(/\r?\n+/g, ' ').trim())
       .filter(Boolean);

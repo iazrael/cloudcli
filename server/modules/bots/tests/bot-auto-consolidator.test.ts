@@ -15,7 +15,11 @@ import {
 } from '@/modules/database/index.js';
 import type { BotConsolidationPlan, NormalizedMessage } from '@/shared/types.js';
 
-import { createBotAutoConsolidator } from '../bot-auto-consolidator.service.js';
+import { buildAgentConsolidationPrompts } from '../bot-agent-extractor.service.js';
+import {
+  createBotAutoConsolidator,
+  defaultExtractConsolidationPlan,
+} from '../bot-auto-consolidator.service.js';
 import { buildDetachedWakeupPrompt } from '../bot-context.service.js';
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import { createBotRunRegistry } from '../bot-run-registry.service.js';
@@ -1771,6 +1775,191 @@ test('P1 memory metabolism: consolidator injects [id=<recordId>], supersedes con
       }
     } finally {
       consolidator.shutdown();
+      memoryManager.close();
+    }
+  });
+});
+
+test('compact consolidation: filters /compact, compact notices, and isCompactSummary rows, persists compact trigger label/checkpoint, and yields to foreground preempt', async () => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager();
+    const runRegistry = createBotRunRegistry();
+    const fixedNow = new Date(2026, 11, 23, 15, 0, 0);
+
+    const bot = botsService.createBot({
+      projectPath,
+      name: '压缩整理 Bot',
+      defaultProvider: 'claude',
+    });
+
+    // 1. Noise-only delta (pure /compact + compaction boundary notice + engine summary)
+    //    must yield null from rule extractor, empty transcript in Agent prompt, and skip while advancing cursor.
+    const noiseOnlyMessages: NormalizedMessage[] = [
+      makeMessage('c-1', 'user', '/compact'),
+      makeMessage('c-2', 'user', '/compact 保留接口约定'),
+      {
+        ...makeMessage('c-3', 'assistant', 'Compacted · manual · 40k → 8k tokens'),
+        compact: { phase: 'done', trigger: 'manual', preTokens: 40_000, postTokens: 8_000 },
+      },
+      {
+        ...makeMessage('c-4', 'assistant', '这是一段历史全量压缩摘要：以前决定统一使用 yarn install。'),
+        isCompactSummary: true,
+      },
+    ];
+
+    assert.equal(
+      defaultExtractConsolidationPlan({
+        bot,
+        sessionId: 'sess-compact-noise',
+        trigger: 'compact',
+        messages: noiseOnlyMessages,
+        alreadyPatchedStateInDelta: false,
+      }),
+      null,
+      'rule extractor must ignore /compact commands, compact notices, and isCompactSummary rows',
+    );
+
+    const noisePrompt = buildAgentConsolidationPrompts({
+      bot,
+      sessionId: 'sess-compact-noise',
+      trigger: 'compact',
+      messages: noiseOnlyMessages,
+      alreadyPatchedStateInDelta: false,
+    });
+    assert.doesNotMatch(noisePrompt.userPrompt, /历史全量压缩摘要/);
+    assert.doesNotMatch(noisePrompt.userPrompt, /Compacted · manual/);
+    assert.doesNotMatch(noisePrompt.userPrompt, /\[User\] \/compact/);
+
+    const noiseConsolidator = createBotAutoConsolidator({
+      idleDelayMs: 60_000,
+      runRegistry,
+      memoryManager,
+      fetchSessionMessages: async () => noiseOnlyMessages,
+      extractor: (ctx) => defaultExtractConsolidationPlan(ctx),
+      now: () => fixedNow,
+    });
+    try {
+      const skipped = await noiseConsolidator.triggerImmediate(bot.botId, 'sess-compact-noise', 'compact');
+      assert.equal(skipped.status, 'skipped');
+      assert.equal(skipped.trigger, 'compact');
+      assert.equal(skipped.reason, 'not_substantive');
+      assert.equal(readPersistedCursorEntry(projectPath, 'sess-compact-noise').processedCount, 4);
+    } finally {
+      noiseConsolidator.shutdown();
+    }
+
+    // 2. Mixed delta: real conversation + compaction noise -> only real conversation is distilled,
+    //    episode uses `上下文压缩后整理`, and compact checkpoint survives persistence validation.
+    const mixedMessages: NormalizedMessage[] = [
+      makeMessage('m-1', 'user', '以后所有后端接口错误响应统一带 requestId 字段。'),
+      makeMessage('m-2', 'assistant', '明白，已在网关错误处理中间件统一补充 requestId。'),
+      ...noiseOnlyMessages,
+    ];
+    const mixedPrompt = buildAgentConsolidationPrompts({
+      bot,
+      sessionId: 'sess-compact-mixed',
+      trigger: 'compact',
+      messages: mixedMessages,
+      alreadyPatchedStateInDelta: false,
+    });
+    assert.match(mixedPrompt.userPrompt, /requestId/);
+    assert.doesNotMatch(mixedPrompt.userPrompt, /历史全量压缩摘要/);
+    assert.doesNotMatch(mixedPrompt.userPrompt, /Compacted · manual/);
+
+    let capturedAgentPrompt = '';
+    const mixedConsolidator = createBotAutoConsolidator({
+      idleDelayMs: 60_000,
+      runRegistry,
+      memoryManager,
+      fetchSessionMessages: async () => mixedMessages,
+      runAgentPrompt: async (req) => {
+        capturedAgentPrompt = req.userPrompt;
+        return {
+          provider: req.provider,
+          mode: 'claude-ephemeral',
+          text: JSON.stringify({
+            skip: false,
+            episodeSummary: '对齐后端接口错误响应必须携带 requestId。',
+            episodeBullets: ['错误中间件统一附带 requestId'],
+            statePatch: null,
+            durableFacts: [
+              {
+                content: '后端接口错误响应统一带 requestId 字段',
+                category: 'decision',
+                importance: 4,
+                supersedesRecordId: null,
+              },
+            ],
+            invalidatedRecordIds: [],
+          }),
+        };
+      },
+      now: () => fixedNow,
+    });
+    try {
+      const consolidated = await mixedConsolidator.triggerImmediate(bot.botId, 'sess-compact-mixed', 'compact');
+      assert.equal(consolidated.status, 'consolidated');
+      assert.equal(consolidated.trigger, 'compact');
+      assert.doesNotMatch(capturedAgentPrompt, /历史全量压缩摘要/);
+      assert.match(capturedAgentPrompt, /requestId/);
+
+      const episodeMd = readFileSync(getBotEpisodeFilePath(projectPath, formatEpisodeDateKey(fixedNow)), 'utf8');
+      assert.match(episodeMd, /上下文压缩后整理 \(sess-compact-mixed\)/);
+
+      // Checkpoint with `trigger: 'compact'` is accepted by workspace store validation.
+      botWorkspaceStore.writeConsolidationCursor(projectPath, 'sess-compact-cp', {
+        processedCount: 0,
+        lastMessageKey: '',
+        updatedAtMs: fixedNow.getTime(),
+        pending: {
+          baseOpKey: 'consolidate:bot:sess-compact-cp:0:2:abcdef',
+          dateKey: formatEpisodeDateKey(fixedNow),
+          timestampMs: fixedNow.getTime(),
+          trigger: 'compact',
+          plan: { episodeSummary: '压缩检查点摘要' },
+        },
+      });
+      assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, 'sess-compact-cp')?.pending?.trigger, 'compact');
+    } finally {
+      mixedConsolidator.shutdown();
+    }
+
+    // 3. Foreground preemption aborts an in-flight `compact` consolidation cleanly with zero writes.
+    let releaseExtractor!: () => void;
+    let extractorStarted!: () => void;
+    const startedPromise = new Promise<void>((resolve) => { extractorStarted = resolve; });
+    const gatePromise = new Promise<void>((resolve) => { releaseExtractor = resolve; });
+    const preemptConsolidator = createBotAutoConsolidator({
+      idleDelayMs: 60_000,
+      runRegistry,
+      memoryManager,
+      fetchSessionMessages: async () => [
+        makeMessage('p-1', 'user', '排查长会话压缩时的并发抢占保护'),
+        makeMessage('p-2', 'assistant', '确认抢占信号会立刻中止后台整理'),
+      ],
+      extractor: async (_ctx, signal) => {
+        extractorStarted();
+        await Promise.race([
+          gatePromise,
+          new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true })),
+        ]);
+        return { episodeSummary: '不应落盘的被抢占摘要' };
+      },
+      now: () => fixedNow,
+    });
+    try {
+      const inFlight = preemptConsolidator.triggerImmediate(bot.botId, 'sess-compact-preempt', 'compact');
+      await startedPromise;
+      assert.equal(preemptConsolidator.preempt(bot.botId), true);
+      releaseExtractor();
+      const result = await inFlight;
+      assert.equal(result.status, 'preempted');
+      assert.equal(result.trigger, 'compact');
+      const episodeMd = readFileSync(getBotEpisodeFilePath(projectPath, formatEpisodeDateKey(fixedNow)), 'utf8');
+      assert.doesNotMatch(episodeMd, /不应落盘的被抢占摘要/);
+      assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, 'sess-compact-preempt'), null);
+    } finally {
+      preemptConsolidator.shutdown();
       memoryManager.close();
     }
   });

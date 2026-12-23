@@ -149,7 +149,7 @@ export type BotSessionTurnPreparation =
       botSystemPrompt?: string;
       sessionMcpServers: SessionDynamicMcpServer[];
       permissionMode?: string;
-      release(): void;
+      release(outcome?: { compacted?: boolean }): void;
     }
   | {
       allowed: false;
@@ -718,7 +718,7 @@ async function dispatchRun(
   let botSystemPrompt: string | undefined;
   let botSessionMcpServers: SessionDynamicMcpServer[] = [];
   let botPermissionModeOverride: string | undefined;
-  let releaseBotTurn: (() => void) | null = null;
+  let releaseBotTurn: ((outcome?: { compacted?: boolean }) => void) | null = null;
 
   if (session.bot_id && botSessionTurnHook) {
     const rawSource = extraRuntimeOptions.botRunSource;
@@ -810,6 +810,17 @@ async function dispatchRun(
       }
     : undefined;
 
+  let compactedInTurn = false;
+  const onCompactionLifecycle = releaseBotTurn
+    ? (event: { phase: 'running' | 'done' | 'failed'; trigger?: 'manual' | 'auto' }) => {
+        if (event.phase === 'done') {
+          compactedInTurn = true;
+        } else if (event.phase === 'failed') {
+          compactedInTurn = false;
+        }
+      }
+    : undefined;
+
   const run = chatRunRegistry.startRun({
     appSessionId: sessionId,
     provider,
@@ -820,6 +831,7 @@ async function dispatchRun(
     sessionName: readSessionSummary(data.options) ?? session.custom_name,
     ...(baseRowId !== undefined ? { baseRowId } : {}),
     ...(onPermissionLifecycle ? { onPermissionLifecycle } : {}),
+    ...(onCompactionLifecycle ? { onCompactionLifecycle } : {}),
   });
 
   if (!run) {
@@ -1072,19 +1084,33 @@ async function dispatchRun(
     }
   } finally {
     clearPendingApprovalTimers();
-    releaseBotTurn?.();
     if (taskRunToken && revokeTaskCapability) {
       revokeTaskCapability(taskRunToken);
     }
-    // Safety net: a runtime that crashed (or resolved) without emitting its
-    // terminal `complete` would otherwise leave the session stuck in
-    // "processing" forever on every connected client. Scoped to THIS run —
-    // a queued message can start the session's next run before this promise
-    // settles, and the session-keyed completeRun would kill that new run.
-    chatRunRegistry.completeRunIfCurrent(
-      run,
-      deferred || launchRevoked ? { exitCode: 0, reason: 'engine_completed' } : { exitCode: 1, reason: 'dispatch_failed' },
-    );
+    try {
+      // Safety net: a runtime that crashed (or resolved) without emitting its
+      // terminal `complete` would otherwise leave the session stuck in
+      // "processing" forever on every connected client. Scoped to THIS run —
+      // a queued message can start the session's next run before this promise
+      // settles, and the session-keyed completeRun would kill that new run.
+      // Settled BEFORE `releaseBotTurn` so post-compaction consolidation sees
+      // `isSessionBusy(sessionId) === false`.
+      chatRunRegistry.completeRunIfCurrent(
+        run,
+        deferred || launchRevoked ? { exitCode: 0, reason: 'engine_completed' } : { exitCode: 1, reason: 'dispatch_failed' },
+      );
+    } finally {
+      const outcomeRecord = readObjectRecord(runtimeOutcome);
+      const runAborted = run.endReason === 'client_abort' || outcomeRecord?.terminalStatus === 'interrupted';
+      const compacted = compactedInTurn
+        && !failure
+        && !deferred
+        && !launchRevoked
+        && !runAborted
+        && outcomeRecord?.success !== false
+        && outcomeRecord?.terminalStatus !== 'failed';
+      releaseBotTurn?.({ compacted });
+    }
     sessionsDb.touchSession(sessionId);
     if (executionLease) {
       const leaseToSettle = executionLease;

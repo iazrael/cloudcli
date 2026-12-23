@@ -2599,7 +2599,7 @@ export type PatchBotWorkingStateInput = {
 
 //----------------- BOT CONSOLIDATION CONTRACTS ------------
 /** Lifecycle boundary that triggered background memory consolidation for a Bot session. */
-export type BotConsolidationTrigger = 'idle' | 'clear' | 'rotation';
+export type BotConsolidationTrigger = 'idle' | 'clear' | 'rotation' | 'compact';
 
 /** Durable semantic fact extracted during background Bot conversation consolidation. */
 export type BotConsolidationFact = {
