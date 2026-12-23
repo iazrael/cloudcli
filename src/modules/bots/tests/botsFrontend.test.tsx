@@ -312,6 +312,41 @@ describe('BotFormModal', () => {
     expect(submitted.defaultEffort).toBe('high');
   });
 
+  test('hides uninstalled providers in UnifiedModelPicker when auth status reports installed=false', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/providers/codex/auth/status')) {
+        return jsonResponse({ success: true, data: { installed: false, authenticated: false } });
+      }
+      if (url.includes('/auth/status')) {
+        return jsonResponse({ success: true, data: { installed: true, authenticated: true } });
+      }
+      return jsonResponse({
+        success: true,
+        data: { models: { DEFAULT: 'm1', OPTIONS: [{ value: 'm1', label: 'Model One' }] } },
+      });
+    });
+
+    render(
+      <BotFormModal
+        isOpen
+        bot={null}
+        projects={[SAMPLE_PROJECT]}
+        defaultProjectPath={SAMPLE_PROJECT.fullPath}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Default model' }));
+    await waitFor(() => {
+      const groupTexts = Array.from(document.body.querySelectorAll('[cmdk-group]'))
+        .map((node) => node.textContent ?? '');
+      expect(groupTexts.some((text) => text.includes('Anthropic'))).toBe(true);
+      expect(groupTexts.some((text) => text.includes('ZCode'))).toBe(true);
+      expect(groupTexts.some((text) => text.includes('OpenAI'))).toBe(false);
+    });
+  });
+
   test('shows read-only AGENTS.md summary without slug input in edit mode and omits soulPrompt/slug on save', async () => {
     const updateSpy = vi.spyOn(api.bots, 'update').mockResolvedValue(
       jsonResponse({ success: true, data: { bot: { ...SAMPLE_BOT, name: '发布守卫' } } }),

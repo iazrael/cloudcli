@@ -49,6 +49,7 @@ function renderForm(
       { value: 'plain', label: 'Plain' },
     ] },
   }));
+  vi.spyOn(api.providers, 'authStatus').mockImplementation(async () => okResponse({ installed: true }));
   vi.spyOn(api.providers, 'capabilities').mockImplementation(async () => okResponse({
     providers: [
       { provider: 'claude', permissionModes: ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'] },
@@ -480,4 +481,46 @@ test('editing a bound reuse job keeps the model/provider button disabled while a
   fireEvent.click(unboundTrigger);
   const plainOptions = await unboundRender.findAllByRole('option', { name: /Plain/i });
   assert.ok(plainOptions.some((node) => node.closest('[cmdk-group]')?.textContent?.includes('OpenAI')));
+});
+
+test('model picker hides providers reported as not installed', async () => {
+  vi.spyOn(api.providers, 'models').mockImplementation(async () => okResponse({
+    models: { OPTIONS: [{ value: 'plain', label: 'Plain' }] },
+  }));
+  vi.spyOn(api.providers, 'capabilities').mockImplementation(async () => okResponse({
+    providers: [
+      { provider: 'claude', permissionModes: ['default'] },
+      { provider: 'cursor', permissionModes: ['default'] },
+      { provider: 'opencode', permissionModes: ['default'] },
+    ],
+  }));
+  vi.spyOn(api.providers, 'authStatus').mockImplementation(async (provider) => okResponse({
+    installed: provider !== 'cursor' && provider !== 'opencode',
+  }));
+
+  const { container, findAllByRole } = render(
+    <ScheduledJobForm
+      projectPath="/workspace/a"
+      editingJob={null}
+      saving={false}
+      error={null}
+      onSave={() => {}}
+      onCancel={() => {}}
+    />,
+  );
+
+  const modelButton = Array.from(container.querySelectorAll('button'))
+    .find((btn) => (btn.textContent ?? '').includes('Claude'));
+  assert.ok(modelButton);
+  fireEvent.click(modelButton);
+
+  const plainOptions = await findAllByRole('option', { name: /Plain/i });
+  await waitFor(() => {
+    const groupTexts = Array.from(document.body.querySelectorAll('[cmdk-group]'))
+      .map((node) => node.textContent ?? '');
+    assert.ok(groupTexts.some((text) => text.includes('Anthropic')));
+    assert.equal(groupTexts.some((text) => text.includes('Cursor')), false);
+    assert.equal(groupTexts.some((text) => text.includes('OpenCode')), false);
+  });
+  assert.ok(plainOptions.length > 0);
 });

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, Loader2 } from 'lucide-react';
 
@@ -17,6 +17,7 @@ import { LLMProviderLogo, UnifiedModelPicker } from '@/shared/ui';
 import { partitionEffortOptions } from '@/shared/ui/composerModelPickerUtils';
 import { findCatalogModelOption, readLocalDateTimeInputValue, toLocalDateTimeInputValue } from '@/shared/utils';
 import { DEFAULT_EFFORT_VALUE, SCHEDULED_JOB_ROTATE_AFTER_DAYS_OPTIONS } from '@/shared/constants';
+import { useProviderAuthStatus } from '@/modules/provider-auth';
 import {
   buildCronExpression,
   presetForPattern,
@@ -62,6 +63,7 @@ export function ScheduledJobForm({
 }: ScheduledJobFormProps) {
   const { t } = useTranslation('scheduled');
   const { capabilities } = useProviderCapabilitiesMap();
+  const { providerAuthStatus, refreshProviderAuthStatuses } = useProviderAuthStatus();
 
   const providers = useMemo(() => (
     PROVIDER_FALLBACK_ORDER.filter((provider) => !capabilities || capabilities[provider])
@@ -162,6 +164,11 @@ export function ScheduledJobForm({
     ? (boundSession?.provider ?? boundSession?.__provider ?? provider)
     : provider;
   const { catalog, loading } = useProviderModelCatalog(providers, !isBoundReuse);
+  useEffect(() => {
+    if (!isBoundReuse) {
+      void refreshProviderAuthStatuses();
+    }
+  }, [isBoundReuse, refreshProviderAuthStatuses]);
   // Keep automatic selection distinct from a pinned catalog default.
   const [model, setModel] = useState(typeof editingJob?.options.model === 'string' ? editingJob.options.model : '');
   // Preserve the saved depth until the user changes it or picks an incompatible model.
@@ -354,6 +361,7 @@ export function ScheduledJobForm({
         model={model}
         providerModelCatalog={catalog}
         allowedProviders={providers}
+        providerAuthStatus={providerAuthStatus}
         loading={loading}
         dialogTitle={t('form.model')}
         onSelect={(nextProvider, nextModel) => {

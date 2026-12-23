@@ -54,6 +54,7 @@ import type {
   UpdateBotPayload,
 } from '@/shared/types';
 import { dispatchBotsChanged, readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
+import { useProviderAuthStatus } from '@/modules/provider-auth';
 
 type BotFormModalProps = {
   isOpen: boolean;
@@ -207,6 +208,12 @@ function BotFormModalContent({
     BOT_COORDINATOR_PROVIDERS,
     !isReadOnly,
   );
+  const { providerAuthStatus, refreshProviderAuthStatuses } = useProviderAuthStatus();
+  useEffect(() => {
+    if (!isReadOnly) {
+      void refreshProviderAuthStatuses([...BOT_COORDINATOR_PROVIDERS]);
+    }
+  }, [isReadOnly, refreshProviderAuthStatuses]);
 
   const allProjects = useMemo(() => {
     const merged: Project[] = [...projects];
@@ -831,6 +838,7 @@ function BotFormModalContent({
         model={effectiveModelId}
         providerModelCatalog={modelCatalog}
         allowedProviders={BOT_COORDINATOR_PROVIDERS}
+        providerAuthStatus={providerAuthStatus}
         loading={modelsLoading}
         onSelect={handleModelSelect}
         dialogTitle={t('form.modelCardLabel')}
