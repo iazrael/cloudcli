@@ -30,6 +30,7 @@ import {
 import {
   createEnvQmdExternalMemoryProvider,
   createQmdExternalMemoryProvider,
+  sanitizeQmdQueryText,
 } from '../qmd-external-memory.provider.js';
 
 type HybridTestEnv = {
@@ -1737,6 +1738,105 @@ test('QmdExternalMemoryProvider: maps qmd /query hits with stable recordId, scor
     assert.ok(envQmd);
     assert.equal(envQmd.id, 'qmd');
   });
+});
+
+test('QmdExternalMemoryProvider qmd 2.9+ protocol hardening: sanitizes multiline/quote/flag queries, decomposes Chinese sentences into multi-lex searches, strips line numbers/diff hunks/frontmatter, decodes URI paths, reads metadata.type, and dampens low-coverage lex rank-1 noise', async () => {
+  assert.equal(
+    sanitizeQmdQueryText('git branch -d "feat\n--force"  测试'),
+    'git branch d feat force 测试',
+  );
+
+  const capturedBodies: Array<Record<string, unknown>> = [];
+  const lexProvider = createQmdExternalMemoryProvider({
+    baseUrl: 'http://127.0.0.1:8181',
+    collections: ['nexus-kb'],
+    searchMode: 'lex',
+    fetchImpl: (async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      capturedBodies.push(body);
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              docid: '#c9e676',
+              file: 'qmd://nexus-kb/summaries/2026-11-11T0747%2B0800_agent-memory.md',
+              title: 'Agent 记忆系统架构',
+              score: 1.0,
+              line: 21,
+              metadata: { type: 'decision' },
+              snippet: [
+                '21: @@ -20,4 @@ (19 before, 36 after)',
+                '22: ---',
+                '23: id: "wiki-concepts-AgentMemorySystem"',
+                '24: title: "Agent 记忆系统架构"',
+                '25: ## 定义',
+                '26: Agent 通过四层分层记忆与工作区账本实现跨会话延续。',
+              ].join('\n'),
+            },
+            {
+              docid: '#999999',
+              file: 'qmd://nexus-kb/log.md',
+              title: '知识库变更日志',
+              score: 1.0,
+              line: 2,
+              snippet: '2: @@ -1,4 @@ (0 before, 10 after)\n3: - [摄入] 新增一条无关记录',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch,
+  });
+
+  // 1. Natural Chinese sentence with newline/quote/flag -> sanitized & decomposed into 2..4 lex queries.
+  const hits = await lexProvider.recall({
+    botId: 'bot-qmd-hardening',
+    projectPath: null,
+    query: '帮我排查一下 "Agent\n记忆系统架构设计" -v',
+    limit: 5,
+    nowMs: 1_766_500_000_000,
+  });
+
+  assert.equal(capturedBodies.length, 1);
+  const searches = capturedBodies[0]?.searches as Array<{ type: string; query: string }>;
+  assert.ok(Array.isArray(searches) && searches.length >= 2 && searches.length <= 4);
+  for (const s of searches) {
+    assert.equal(s.type, 'lex');
+    assert.doesNotMatch(s.query, /[\r\n"]/);
+    assert.doesNotMatch(s.query, /(^|\s)-/);
+  }
+
+  assert.equal(hits.length, 2);
+  const matched = hits[0]!;
+  assert.equal(matched.category, 'decision', 'metadata.type=decision maps to decision');
+  assert.equal(
+    matched.evidenceNote,
+    'qmd://nexus-kb/summaries/2026-11-11T0747+0800_agent-memory.md',
+    'percent-encoded qmd:// path must be decoded cleanly',
+  );
+  assert.doesNotMatch(matched.content, /@@\s+-\d+/);
+  assert.doesNotMatch(matched.content, /\b21:|25:|26:/);
+  assert.doesNotMatch(matched.content, /wiki-concepts-AgentMemorySystem/);
+  assert.match(matched.content, /^\[Agent 记忆系统架构\] 定义 Agent 通过四层分层记忆与工作区账本实现跨会话延续。$/);
+  assert.ok(matched.score >= 0.5, `relevant hit should stay >= 0.50 for auto-recall, got ${matched.score}`);
+
+  const irrelevant = hits[1]!;
+  assert.ok(
+    irrelevant.score < 0.5,
+    `zero-coverage lex rank-1 noise must be dampened below 0.50, got ${irrelevant.score}`,
+  );
+
+  // 2. Degenerate single-character query ("的") must stay below 0.50 auto-recall threshold.
+  const degenerateHits = await lexProvider.recall({
+    botId: 'bot-qmd-hardening',
+    projectPath: null,
+    query: '的',
+    limit: 3,
+    nowMs: 1_766_500_000_000,
+  });
+  for (const hit of degenerateHits) {
+    assert.ok(hit.score <= 0.35, `degenerate query hit should be capped <= 0.35, got ${hit.score}`);
+  }
 });
 
 test('createExternalHttpMemoryProvider tolerates HTTP 404/501 on /retain for read-only bridges, and BotMemoryManager external recall sub-timeout preserves local hits when external provider is slow', async () => {

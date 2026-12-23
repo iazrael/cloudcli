@@ -51,12 +51,25 @@ export const MAX_QMD_DISCOUNTED_SCORE = 0.88;
 export const MAX_QMD_CONTENT_CHARS = 220;
 
 const WARNING_THROTTLE_MS = 60_000;
+const MAX_QMD_QUERY_CHARS = 400;
+const MAX_LEX_SUBQUERIES = 4;
 const VALID_CATEGORIES = new Set<BotMemoryCategory>([
   'observation',
   'experience',
   'decision',
   'preference',
 ]);
+const CJK_CHAR_REGEX = /[\u3400-\u9FFF\uF900-\uFAFF]/;
+const CJK_FILLER_SPLIT_REGEX = /(?:请帮我|帮我|请问一下|请问|麻烦|能否|可以|能不能|帮忙|排查一下|看一下|查一下|确认一下|分析一下|总结一下|解释一下|告诉我|怎么回事|怎么样|怎么做|怎么|如何|为什么|什么|一下|这个|那个|这些|那些|哪里|哪个|问题|时候|是否|是不是|有没有|需要|想要|应该|进行|关于|以及|或者|还有|并且|但是|不过|已经|现在|目前|这里|那里|完全|不相关|相关|有什么|区别|不同|主要|具体|详细|[的了吗呢啊吧呀哦嘛在和与对把被给让从到中里上下很就也都还又再才要会能])/g;
+const LATIN_STOPWORDS = new Set([
+  'a', 'an', 'the', 'is', 'are', 'was', 'were', 'be', 'been', 'being',
+  'to', 'of', 'in', 'on', 'at', 'by', 'for', 'with', 'from', 'as', 'it',
+  'this', 'that', 'these', 'those', 'and', 'or', 'not', 'do', 'does', 'did',
+  'how', 'what', 'why', 'when', 'where', 'can', 'could', 'should', 'would',
+  'please', 'help', 'me', 'check', 'about',
+]);
+const YAML_FRONTMATTER_LINE_REGEX = /^(?:id|title|type|status|created_at|updated_at|createdAt|updatedAt|derived_from|source|sources|tags|aliases|category|date|author)\s*:/i;
+const DIFF_HUNK_LINE_REGEX = /^@@\s+-\d+(?:,\d+)?(?:\s+\+\d+(?:,\d+)?)?\s+@@.*$/;
 
 function parsePositiveTimeoutMs(raw: string | number | undefined, fallback: number): number {
   const num = typeof raw === 'number'
@@ -145,8 +158,16 @@ function isPathInsideProject(candidatePath: string, projectPath: string): boolea
   return normalizedCandidate.startsWith(prefix);
 }
 
+function safeDecodeUriSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 function normalizeRelPath(rawPath: string): string {
-  return rawPath
+  return safeDecodeUriSegment(rawPath)
     .trim()
     .replace(/\\/g, '/')
     .replace(/^\.\/+/, '')
@@ -211,7 +232,7 @@ function parseQmdLocation(item: Record<string, unknown>): ParsedQmdLocation | nu
     const withoutScheme = rawUri.slice('qmd://'.length).split(/[?#]/, 1)[0] ?? '';
     const slashIndex = withoutScheme.indexOf('/');
     if (slashIndex > 0) {
-      collection = withoutScheme.slice(0, slashIndex).trim() || collection;
+      collection = safeDecodeUriSegment(withoutScheme.slice(0, slashIndex)).trim() || collection;
       relPath = normalizeRelPath(withoutScheme.slice(slashIndex + 1));
     } else if (withoutScheme.trim()) {
       relPath = normalizeRelPath(withoutScheme);
@@ -247,8 +268,153 @@ function parseQmdLocation(item: Record<string, unknown>): ParsedQmdLocation | nu
   };
 }
 
+/**
+ * Sanitizes user query text so `qmd` `POST /query` never rejects it with HTTP 500:
+ * - collapses newlines/tabs into spaces (single-line requirement in `structuredSearch`),
+ * - strips double quotes (prevents unmatched `"` validation failures in `validateLexQuery`),
+ * - strips leading `-` flags on tokens (prevents negation syntax errors in `validateSemanticQuery`).
+ */
+export function sanitizeQmdQueryText(rawQuery: string): string {
+  return rawQuery
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/"+/g, ' ')
+    .replace(/(^|\s)-+(?=\S)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_QMD_QUERY_CHARS)
+    .trim();
+}
+
+function extractSalientQueryTerms(cleanQuery: string): { latinTerms: string[]; cjkTerms: string[] } {
+  const latinTerms: string[] = [];
+  const latinSeen = new Set<string>();
+  for (const match of cleanQuery.matchAll(/[A-Za-z0-9_][A-Za-z0-9_./:-]*/g)) {
+    const raw = match[0].replace(/^[:./-]+|[:./-]+$/g, '');
+    const lower = raw.toLowerCase();
+    if (raw.length < 2 || LATIN_STOPWORDS.has(lower) || latinSeen.has(lower)) {
+      continue;
+    }
+    latinSeen.add(lower);
+    latinTerms.push(raw);
+  }
+
+  const cjkTerms: string[] = [];
+  const cjkSeen = new Set<string>();
+  const addCjkTerm = (term: string) => {
+    const trimmed = term.trim();
+    if (trimmed.length < 2 || cjkSeen.has(trimmed)) {
+      return;
+    }
+    cjkSeen.add(trimmed);
+    cjkTerms.push(trimmed);
+  };
+
+  for (const runMatch of cleanQuery.matchAll(/[\u3400-\u9FFF\uF900-\uFAFF]+/g)) {
+    const fragments = runMatch[0]
+      .replace(CJK_FILLER_SPLIT_REGEX, ' ')
+      .split(/\s+/)
+      .map((part) => part.trim())
+      .filter((part) => part.length >= 2);
+    for (const fragment of fragments) {
+      if (fragment.length <= 4) {
+        addCjkTerm(fragment);
+      } else {
+        // Split longer CJK compound phrases into 2-char core segments plus head/tail bigrams
+        // because `qmd` FTS5 wraps each continuous CJK token as an exact phrase.
+        addCjkTerm(fragment.slice(0, 4));
+        for (let offset = 0; offset + 2 <= fragment.length; offset += 2) {
+          addCjkTerm(fragment.slice(offset, offset + 2));
+        }
+        if (fragment.length % 2 === 1) {
+          addCjkTerm(fragment.slice(-2));
+        }
+      }
+    }
+  }
+
+  return { latinTerms, cjkTerms };
+}
+
+/**
+ * Builds 1..4 protocol-safe `lex` sub-queries for `qmd` `POST /query`:
+ * - concise keyword queries (<= 2 tokens, no long CJK sentence) stay intact as a single `lex` query;
+ * - natural-language / multi-clause Chinese sentences are decomposed into focused `lex` sub-queries
+ *   so `qmd`'s AND-joined FTS5 phrase matching still recalls relevant notes in pure `lex` mode.
+ */
+function buildQmdLexQueries(cleanQuery: string): string[] {
+  const rawTokens = cleanQuery.split(/\s+/).filter(Boolean);
+  const hasLongCjkRun = /[\u3400-\u9FFF\uF900-\uFAFF]{5,}/.test(cleanQuery);
+  const { latinTerms, cjkTerms } = extractSalientQueryTerms(cleanQuery);
+
+  if (rawTokens.length <= 2 && !hasLongCjkRun) {
+    return [cleanQuery];
+  }
+
+  const subQueries: string[] = [];
+  const seen = new Set<string>();
+  const pushQuery = (candidate: string) => {
+    const normalized = candidate.replace(/\s+/g, ' ').trim();
+    const key = normalized.toLowerCase();
+    if (!normalized || seen.has(key) || subQueries.length >= MAX_LEX_SUBQUERIES) {
+      return;
+    }
+    seen.add(key);
+    subQueries.push(normalized);
+  };
+
+  if (latinTerms.length > 0 && cjkTerms.length > 0) {
+    pushQuery(`${latinTerms[0]} ${cjkTerms[0]}`);
+  } else if (cjkTerms.length >= 2) {
+    pushQuery(`${cjkTerms[0]} ${cjkTerms[1]}`);
+  } else if (latinTerms.length >= 2) {
+    pushQuery(`${latinTerms[0]} ${latinTerms[1]}`);
+  }
+
+  for (const term of cjkTerms) {
+    pushQuery(term);
+  }
+  for (const term of latinTerms) {
+    pushQuery(term);
+  }
+
+  if (subQueries.length === 0) {
+    pushQuery(cleanQuery);
+  }
+  return subQueries;
+}
+
+function stripQmdSnippetDecorations(raw: string): string {
+  const lines = raw.split(/\r?\n/);
+  const cleanedLines: string[] = [];
+  let inLeadingFrontmatter = true;
+
+  for (const rawLine of lines) {
+    // Strip `qmd` `addLineNumbers()` prefix (e.g. `22: ## 定义`).
+    const withoutLineNo = rawLine.replace(/^\s*\d+:\s?/, '');
+    const trimmed = withoutLineNo.trim();
+    if (!trimmed) {
+      continue;
+    }
+    // Drop `qmd` unified-diff hunk header (e.g. `@@ -21,4 @@ (20 before, 36 after)`).
+    if (DIFF_HUNK_LINE_REGEX.test(trimmed)) {
+      continue;
+    }
+    // Drop YAML frontmatter delimiters and pure metadata key/value lines at the top of a snippet.
+    if (trimmed === '---' || YAML_FRONTMATTER_LINE_REGEX.test(trimmed)) {
+      continue;
+    }
+    if (inLeadingFrontmatter && /^-\s+["']?[^"'\s]+["']?$/.test(trimmed)) {
+      continue;
+    }
+    inLeadingFrontmatter = false;
+    cleanedLines.push(withoutLineNo);
+  }
+
+  return cleanedLines.join('\n');
+}
+
 function stripMarkdownForSnippet(raw: string): string {
-  return raw
+  return stripQmdSnippetDecorations(raw)
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/~~~[\s\S]*?~~~/g, ' ')
     .replace(/<!--[\s\S]*?-->/g, ' ')
@@ -260,6 +426,64 @@ function stripMarkdownForSnippet(raw: string): string {
     .replace(/[`*_~]+/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function calibrateLexHitScore(
+  rawScore: number,
+  scoreDiscount: number,
+  cleanQuery: string,
+  searchableText: string,
+): number {
+  const base = Math.min(MAX_QMD_DISCOUNTED_SCORE, Math.max(0, Math.min(1, rawScore)) * scoreDiscount);
+  const { latinTerms, cjkTerms } = extractSalientQueryTerms(cleanQuery);
+  const allTerms = [...latinTerms, ...cjkTerms];
+  // Degenerate single-character / stopword-only queries (e.g. "a", "的") get rank=1 score=1.0
+  // from `qmd` when `rerank: false`; keep them below the 0.50 auto-recall threshold.
+  if (allTerms.length === 0) {
+    return Number(Math.min(base, 0.35).toFixed(4));
+  }
+
+  const haystack = searchableText.toLowerCase();
+  let matched = 0;
+  for (const term of allTerms) {
+    const lowerTerm = term.toLowerCase();
+    if (haystack.includes(lowerTerm)) {
+      matched += 1;
+      continue;
+    }
+    if (CJK_CHAR_REGEX.test(term) && term.length > 2) {
+      let bigramMatched = false;
+      for (let i = 0; i + 2 <= term.length; i += 1) {
+        if (haystack.includes(term.slice(i, i + 2).toLowerCase())) {
+          bigramMatched = true;
+          break;
+        }
+      }
+      if (bigramMatched) {
+        matched += 0.7;
+      }
+    }
+  }
+
+  const coverage = Math.min(1, matched / allTerms.length);
+  if (coverage <= 0) {
+    return Number((base * 0.35).toFixed(4));
+  }
+  const factor = 0.35 + 0.65 * coverage;
+  return Number(Math.min(MAX_QMD_DISCOUNTED_SCORE, base * factor).toFixed(4));
+}
+
+function calibrateNonLexHitScore(
+  rawScore: number,
+  scoreDiscount: number,
+  cleanQuery: string,
+): number {
+  const base = Math.min(MAX_QMD_DISCOUNTED_SCORE, Math.max(0, Math.min(1, rawScore)) * scoreDiscount);
+  const { latinTerms, cjkTerms } = extractSalientQueryTerms(cleanQuery);
+  if (latinTerms.length === 0 && cjkTerms.length === 0) {
+    return Number(Math.min(base, 0.35).toFixed(4));
+  }
+  return Number(base.toFixed(4));
 }
 
 function truncateContent(text: string, maxChars: number): string {
@@ -297,10 +521,24 @@ function deriveCategory(item: Record<string, unknown>, collection: string): BotM
   if (typeof direct === 'string' && VALID_CATEGORIES.has(direct as BotMemoryCategory)) {
     return direct as BotMemoryCategory;
   }
-  if (item.frontmatter && typeof item.frontmatter === 'object' && !Array.isArray(item.frontmatter)) {
-    const fmCategory = (item.frontmatter as Record<string, unknown>).category;
-    if (typeof fmCategory === 'string' && VALID_CATEGORIES.has(fmCategory as BotMemoryCategory)) {
-      return fmCategory as BotMemoryCategory;
+  for (const metaKey of ['metadata', 'frontmatter'] as const) {
+    const meta = item[metaKey];
+    if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+      const metaRecord = meta as Record<string, unknown>;
+      const metaCategory = metaRecord.category;
+      if (typeof metaCategory === 'string' && VALID_CATEGORIES.has(metaCategory as BotMemoryCategory)) {
+        return metaCategory as BotMemoryCategory;
+      }
+      const metaType = typeof metaRecord.type === 'string' ? metaRecord.type.trim().toLowerCase() : '';
+      if (metaType === 'decision' || metaType === 'adr' || metaType === 'spec') {
+        return 'decision';
+      }
+      if (metaType === 'preference' || metaType === 'convention') {
+        return 'preference';
+      }
+      if (metaType === 'observation') {
+        return 'observation';
+      }
     }
   }
   const normalizedCollection = collection.toLowerCase();
@@ -393,8 +631,8 @@ export function createQmdExternalMemoryProvider(
   return {
     id,
     async recall(input, signal): Promise<BotMemoryRecallHit[]> {
-      const query = input.query.trim();
-      if (!query || input.limit <= 0) {
+      const cleanQuery = sanitizeQmdQueryText(input.query);
+      if (!cleanQuery || input.limit <= 0) {
         return [];
       }
       if (input.tiers && input.tiers.length > 0 && !input.tiers.includes('semantic')) {
@@ -404,11 +642,12 @@ export function createQmdExternalMemoryProvider(
         return [];
       }
 
+      const lexQueries = buildQmdLexQueries(cleanQuery);
       const searches: Array<{ type: 'lex' | 'vec'; query: string }> = searchMode === 'lex'
-        ? [{ type: 'lex', query }]
+        ? lexQueries.map((q) => ({ type: 'lex', query: q }))
         : [
-            { type: 'lex', query },
-            { type: 'vec', query },
+            ...lexQueries.map((q) => ({ type: 'lex' as const, query: q })),
+            { type: 'vec', query: cleanQuery },
           ];
 
       const requestBody: Record<string, unknown> = {
@@ -499,13 +738,19 @@ export function createQmdExternalMemoryProvider(
 
           const headingSeed = (
             readFirstNonEmptyString(item, ['headingPath', 'section', 'heading', 'title']).toLowerCase()
-            || String(item.chunkIndex ?? item.lineStart ?? 'root')
+            || String(item.chunkIndex ?? item.lineStart ?? item.line ?? 'root')
           );
           const recordId = deriveStableQmdRecordId(location.collection, location.relPath, headingSeed);
-          const clampedRawScore = Math.max(0, Math.min(1, extractRawScore(item)));
-          const calibratedScore = Number(
-            Math.min(MAX_QMD_DISCOUNTED_SCORE, clampedRawScore * scoreDiscount).toFixed(4),
-          );
+          const rawScore = extractRawScore(item);
+          const clampedRawScore = Math.max(0, Math.min(1, rawScore));
+          const calibratedScore = searchMode === 'lex'
+            ? calibrateLexHitScore(
+                clampedRawScore,
+                scoreDiscount,
+                cleanQuery,
+                `${title} ${content} ${location.relPath}`,
+              )
+            : calibrateNonLexHitScore(clampedRawScore, scoreDiscount, cleanQuery);
 
           const hit: BotMemoryRecallHit = {
             recordId,
