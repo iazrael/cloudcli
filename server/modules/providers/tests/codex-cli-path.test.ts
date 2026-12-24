@@ -126,3 +126,22 @@ test('the same CODEX_CLI_PATH is probed once per process', async () => {
     assert.equal((await readFile(probeLog, 'utf8')).trim().split('\n').length, 1);
   });
 });
+
+test('a relative CODEX_CLI_PATH is resolved to an absolute path while bare command names stay on PATH', () => {
+  const relativeJsPath = './node_modules/@openai/codex/bin/codex.js';
+  const relativeSpec = resolveCodexCliLaunchSpec({ CODEX_CLI_PATH: relativeJsPath });
+  assert.ok(relativeSpec);
+  assert.equal(relativeSpec.source, 'override');
+  assert.equal(relativeSpec.command, process.execPath);
+  assert.deepEqual(relativeSpec.prefixArgs, [path.resolve(relativeJsPath)]);
+  assert.equal(path.isAbsolute(relativeSpec.prefixArgs[0]), true);
+
+  // Bare command names (no path separator, not a JS launcher) must remain bare
+  // so spawn resolves them through PATH. `node` is guaranteed on PATH and
+  // reports a higher semver than the bundled Codex build.
+  const bareSpec = resolveCodexCliLaunchSpec({ CODEX_CLI_PATH: 'node' });
+  assert.ok(bareSpec);
+  assert.equal(bareSpec.source, 'override');
+  assert.equal(bareSpec.command, 'node');
+  assert.deepEqual(bareSpec.prefixArgs, []);
+});

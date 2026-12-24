@@ -1128,3 +1128,53 @@ test('bundled codex shell command executes cleanly under the platform shell', ()
   const output = execFileSync(launch.file, launch.args, { encoding: 'utf8' });
   assert.match(output, /codex-cli\s+\d+\.\d+\.\d+/i);
 });
+
+test('a relative CODEX_CLI_PATH still runs when the shell starts in another project directory', () => {
+  const previousOverride = process.env.CODEX_CLI_PATH;
+  process.env.CODEX_CLI_PATH = './node_modules/@openai/codex/bin/codex.js';
+  try {
+    const spawned: Array<{ file: string; args: string[]; cwd?: string }> = [];
+    const pty = createFakePty();
+    const socket = createFakeSocket();
+    const otherProjectDir = path.join(process.cwd(), 'server');
+
+    handleShellConnection(socket as never, {
+      resolveProviderSessionId: () => null,
+      spawnPty: (file: string, args: string | string[], options?: { cwd?: string }) => {
+        spawned.push({
+          file,
+          args: Array.isArray(args) ? args : [args],
+          cwd: options?.cwd,
+        });
+        return pty as never;
+      },
+    });
+
+    socket.emit('message', JSON.stringify({
+      type: 'init',
+      projectPath: otherProjectDir,
+      sessionId: `codex-relative-override-${Date.now()}`,
+      hasSession: false,
+      provider: 'plain-shell',
+      isPlainShell: true,
+      initialCommand: 'codex --version',
+    }));
+    pty.emitExit();
+
+    const launch = spawned.at(-1);
+    assert.ok(launch, 'shell init must spawn a shell command');
+    assert.equal(launch.cwd, otherProjectDir);
+
+    const output = execFileSync(launch.file, launch.args, {
+      cwd: otherProjectDir,
+      encoding: 'utf8',
+    });
+    assert.match(output, /codex-cli\s+\d+\.\d+\.\d+/i);
+  } finally {
+    if (previousOverride === undefined) {
+      delete process.env.CODEX_CLI_PATH;
+    } else {
+      process.env.CODEX_CLI_PATH = previousOverride;
+    }
+  }
+});

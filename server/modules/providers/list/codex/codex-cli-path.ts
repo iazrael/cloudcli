@@ -58,11 +58,12 @@ export function resolveCodexCliLaunchSpec(env: NodeJS.ProcessEnv = process.env):
     return resolveBundledSpec();
   }
 
-  if (overrideSpecs.has(configured)) {
-    return overrideSpecs.get(configured) ?? null;
+  const normalized = normalizeOverrideConfiguredPath(configured);
+  if (overrideSpecs.has(normalized)) {
+    return overrideSpecs.get(normalized) ?? null;
   }
-  const spec = resolveOverrideSpec(configured);
-  overrideSpecs.set(configured, spec);
+  const spec = resolveOverrideSpec(normalized);
+  overrideSpecs.set(normalized, spec);
   return spec;
 }
 
@@ -172,6 +173,21 @@ function isOlderVersion(candidate: string, reference: string): boolean {
 function parseVersion(value: string): [number, number, number] | null {
   const match = /(\d+)\.(\d+)\.(\d+)/.exec(value);
   return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+}
+
+/**
+ * Resolves a relative `CODEX_CLI_PATH` against the server's working directory
+ * once at configuration time so shells and app-servers spawned in another
+ * project directory still launch the exact CLI that was probed. Bare command
+ * names (e.g. `codex`) have no path separator and are not JS script files, so
+ * they stay untouched for PATH lookup.
+ */
+function normalizeOverrideConfiguredPath(configured: string): string {
+  const hasPathSeparator = configured.includes('/') || configured.includes('\\');
+  if (hasPathSeparator || path.isAbsolute(configured) || isCodexScriptLauncher(configured)) {
+    return path.resolve(configured);
+  }
+  return configured;
 }
 
 /** An operator-supplied path is often pasted with quotes from a shell or config file. */
