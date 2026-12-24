@@ -52,12 +52,17 @@ export default function QueuedMessageCard({
 
   return (
     <div className="settings-content-enter mx-auto mb-2 chat-content-width rounded-xl rounded-t-none border border-dashed border-primary/25 bg-primary/[0.04] px-3 py-2">
-      <div className="flex items-start gap-2.5">
-        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary/60" aria-hidden />
+      {/*
+        Mobile: content and actions stack (the action row drops below the text so
+        the header and preview keep the full width instead of feeding the buttons);
+        sm+: side by side.
+      */}
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-2.5">
+        <span className="hidden h-1.5 w-1.5 shrink-0 rounded-full bg-primary/60 sm:mt-1.5 sm:block" aria-hidden />
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-primary/70">
-            <span>{t('input.queue.label', { defaultValue: 'Queued' })}</span>
+            <span className="whitespace-nowrap">{t('input.queue.label', { defaultValue: 'Queued' })}</span>
             <span className="normal-case text-muted-foreground/60">
               ·{' '}
               {isWaitingForBackgroundTasks
@@ -83,7 +88,9 @@ export default function QueuedMessageCard({
             ref={contentRef}
             tabIndex={0}
             className={`mt-0.5 rounded-sm text-sm text-foreground/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-              collapsed ? 'line-clamp-2' : 'max-h-28 overflow-y-auto'
+              // 7.5rem = 6 × text-sm's 1.25rem line height, so the expanded cap
+              // lands on a line boundary instead of slicing the last line in half.
+              collapsed ? 'line-clamp-2' : 'max-h-[7.5rem] overflow-y-auto'
             } whitespace-pre-wrap break-words`}
           >
             {content}
@@ -103,14 +110,14 @@ export default function QueuedMessageCard({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1 self-end sm:self-auto">
           {onForceSend && (
             <button
               type="button"
               onClick={onForceSend}
               aria-label={t('input.queue.forceSend', { defaultValue: 'Send now; background tasks keep running' })}
               title={t('input.queue.forceSend', { defaultValue: 'Send now; background tasks keep running' })}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-amber-600 bg-amber-500/10 hover:bg-amber-500/20 dark:text-amber-400 transition-colors"
+              className="inline-flex items-center gap-1 rounded-md bg-amber-500/10 px-2 py-1.5 text-xs font-medium text-amber-600 transition-colors hover:bg-amber-500/20 dark:text-amber-400 sm:py-1"
             >
               <Zap className="h-3.5 w-3.5" />
               <span>{t('input.queue.forceSendButton', { defaultValue: '立即发送' })}</span>
@@ -121,18 +128,18 @@ export default function QueuedMessageCard({
             onClick={onEdit}
             aria-label={t('input.queue.edit', { defaultValue: 'Edit queued message' })}
             title={t('input.queue.edit', { defaultValue: 'Edit queued message' })}
-            className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="rounded-md p-2 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:p-1.5"
           >
-            <PencilIcon className="h-3.5 w-3.5" />
+            <PencilIcon className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </button>
           <button
             type="button"
             onClick={onDelete}
             aria-label={t('input.queue.delete', { defaultValue: 'Delete queued message' })}
             title={t('input.queue.delete', { defaultValue: 'Delete queued message' })}
-            className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+            className="rounded-md p-2 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive sm:p-1.5"
           >
-            <XIcon className="h-3.5 w-3.5" />
+            <XIcon className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
           </button>
         </div>
       </div>
