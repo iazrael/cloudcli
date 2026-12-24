@@ -502,11 +502,20 @@ test('the prompt field offers the fullscreen editor once its content exceeds two
   fireEvent.click(expandTrigger() as HTMLButtonElement);
   const shell = document.querySelector('[data-fullscreen-shell="true"]');
   assert.ok(shell, 'entering fullscreen mounts the full-viewport editor layer');
+  assert.equal(shell!.parentElement, document.body, 'fullscreen layer portals to document.body');
+  assert.ok(shell!.textContent?.includes('form.prompt'), 'fullscreen header shows the field label');
 
   const exit = Array.from(shell!.querySelectorAll('button'))
     .find((btn) => /input\.collapseEditor|Exit fullscreen|退出全屏/.test(btn.getAttribute('aria-label') ?? ''));
   assert.ok(exit, 'the fullscreen layer carries the exit button');
   fireEvent.click(exit as HTMLButtonElement);
+  assert.equal(document.querySelector('[data-fullscreen-shell="true"]'), null);
+
+  // Clicking the prompt label text must not accidentally trigger the expand button.
+  const promptLabel = Array.from(container.querySelectorAll('label'))
+    .find((label) => label.textContent?.includes('form.prompt'));
+  assert.ok(promptLabel, 'prompt label is rendered');
+  fireEvent.click(promptLabel as HTMLLabelElement);
   assert.equal(document.querySelector('[data-fullscreen-shell="true"]'), null);
 });
 

@@ -30,6 +30,16 @@ function readVerticalPaddingPx(target: HTMLTextAreaElement): number {
   return (Number.isFinite(top) ? top : 0) + (Number.isFinite(bottom) ? bottom : 0);
 }
 
+function readVerticalBorderPx(target: HTMLTextAreaElement): number {
+  const computed = window.getComputedStyle(target);
+  if (computed.boxSizing !== 'border-box') {
+    return 0;
+  }
+  const top = Number.parseFloat(computed.borderTopWidth);
+  const bottom = Number.parseFloat(computed.borderBottomWidth);
+  return (Number.isFinite(top) ? top : 0) + (Number.isFinite(bottom) ? bottom : 0);
+}
+
 function resolveLineHeightPx(target: HTMLTextAreaElement, cachedLineHeight: number | null): number {
   if (cachedLineHeight && Number.isFinite(cachedLineHeight) && cachedLineHeight > 0) {
     return cachedLineHeight;
@@ -56,6 +66,7 @@ export function resizeComposerTextarea(
 ): ComposerTextareaResizeResult {
   const lineHeight = resolveLineHeightPx(target, cachedLineHeight);
   const verticalPadding = readVerticalPaddingPx(target);
+  const verticalBorder = readVerticalBorderPx(target);
   const twoLineThreshold = lineHeight * 2 + EXPANDED_LINE_TOLERANCE_PX;
 
   if (target.dataset.fullscreenEditor === 'true') {
@@ -66,11 +77,13 @@ export function resizeComposerTextarea(
   const maxHeight = readPositiveMaxHeightPx(target);
   if (
     maxHeight !== null
-    && target.clientHeight >= maxHeight - 1
+    && target.clientHeight + verticalBorder >= maxHeight - 1
     && target.scrollHeight > target.clientHeight + 1
   ) {
     return {
-      expanded: target.scrollHeight - verticalPadding > twoLineThreshold || maxHeight - verticalPadding > twoLineThreshold,
+      expanded:
+        target.scrollHeight - verticalPadding > twoLineThreshold
+        || maxHeight - verticalPadding - verticalBorder > twoLineThreshold,
       lineHeight,
       skipped: true,
     };
@@ -78,7 +91,7 @@ export function resizeComposerTextarea(
 
   const prevScrollTop = target.scrollTop;
   target.style.height = 'auto';
-  const rawHeight = Math.max(MIN_TEXTAREA_HEIGHT_PX, target.scrollHeight);
+  const rawHeight = Math.max(MIN_TEXTAREA_HEIGHT_PX, target.scrollHeight + verticalBorder);
   const nextHeight = maxHeight !== null ? Math.min(rawHeight, maxHeight) : rawHeight;
   target.style.height = `${nextHeight}px`;
 
@@ -87,7 +100,7 @@ export function resizeComposerTextarea(
   }
 
   return {
-    expanded: rawHeight - verticalPadding > twoLineThreshold,
+    expanded: rawHeight - verticalPadding - verticalBorder > twoLineThreshold,
     lineHeight,
     skipped: false,
   };

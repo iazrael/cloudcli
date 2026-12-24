@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, test, vi } from 'vitest';
 
+import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
 import { ExpandableTextarea } from '@/shared/ui/ExpandableTextarea';
 
 vi.mock('react-i18next', () => ({
@@ -66,13 +67,15 @@ describe('ExpandableTextarea', () => {
 
     fireEvent.click(expandTrigger() as HTMLButtonElement);
     assert.ok(fullscreenShell(), 'entering fullscreen mounts the overlay shell');
-    assert.equal(textarea.dataset.fullscreenEditor, 'true');
+    const activeFullscreenTextarea = screen.getByRole('textbox', { name: 'prompt' }) as HTMLTextAreaElement;
+    assert.equal(activeFullscreenTextarea.dataset.fullscreenEditor, 'true');
 
     const exit = screen.getByRole('button', { name: 'Exit fullscreen' });
     fireEvent.click(exit);
     assert.equal(fullscreenShell(), null);
-    assert.equal(textarea.dataset.fullscreenEditor, undefined);
-    assert.equal(textarea.value, 'l1\nl2\nl3', 'the draft survives the round trip');
+    const activeCompactTextarea = screen.getByRole('textbox', { name: 'prompt' }) as HTMLTextAreaElement;
+    assert.equal(activeCompactTextarea.dataset.fullscreenEditor, undefined);
+    assert.equal(activeCompactTextarea.value, 'l1\nl2\nl3', 'the draft survives the round trip');
   });
 
   test('Esc leaves fullscreen', () => {
@@ -99,5 +102,61 @@ describe('ExpandableTextarea', () => {
     pinContentLines(textarea, 1);
     fireEvent.change(textarea, { target: { value: 'short' } });
     assert.equal(expandTrigger(), null);
+  });
+
+  test('portals fullscreen layer to document.body and claims Escape inside a host modal', () => {
+    const onCloseModal = vi.fn();
+
+    function ModalHost() {
+      const dialogRef = useRef<HTMLDivElement | null>(null);
+      const [value, setValue] = useState('l1\nl2\nl3');
+      useTopEscapeLayer(dialogRef, true, onCloseModal);
+      return (
+        <div ref={dialogRef} role="dialog" aria-modal="true" data-escape-layer="true">
+          <div className="overflow-hidden">
+            <ExpandableTextarea
+              fullscreenTitle="Prompt"
+              value={value}
+              onChange={(event) => setValue(event.target.value)}
+              aria-label="prompt"
+            />
+          </div>
+        </div>
+      );
+    }
+
+    render(<ModalHost />);
+    const textarea = screen.getByRole('textbox', { name: 'prompt' }) as HTMLTextAreaElement;
+    pinContentLines(textarea, 3);
+    fireEvent.input(textarea);
+
+    fireEvent.click(expandTrigger() as HTMLButtonElement);
+    const shell = fullscreenShell();
+    assert.ok(shell);
+    assert.equal(shell?.parentElement, document.body, 'portals outside modal overflow/backdrop-filter');
+    assert.ok(shell?.textContent?.includes('Prompt'), 'shows custom fullscreen title');
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    assert.equal(fullscreenShell(), null, 'Escape exits fullscreen');
+    assert.equal(onCloseModal.mock.calls.length, 0, 'Escape does not dismiss the host modal');
+  });
+
+  test('preserves caret selection across fullscreen enter and exit', () => {
+    render(<Harness />);
+    const textarea = screen.getByRole('textbox', { name: 'prompt' }) as HTMLTextAreaElement;
+    pinContentLines(textarea, 3);
+    fireEvent.change(textarea, { target: { value: 'line1\nline2\nline3' } });
+    textarea.setSelectionRange(3, 8);
+
+    fireEvent.click(expandTrigger() as HTMLButtonElement);
+    const fullscreenTextarea = screen.getByRole('textbox', { name: 'prompt' }) as HTMLTextAreaElement;
+    assert.equal(fullscreenTextarea.selectionStart, 3);
+    assert.equal(fullscreenTextarea.selectionEnd, 8);
+
+    fullscreenTextarea.setSelectionRange(6, 11);
+    fireEvent.click(screen.getByRole('button', { name: 'Exit fullscreen' }));
+    const compactTextarea = screen.getByRole('textbox', { name: 'prompt' }) as HTMLTextAreaElement;
+    assert.equal(compactTextarea.selectionStart, 6);
+    assert.equal(compactTextarea.selectionEnd, 11);
   });
 });

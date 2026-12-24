@@ -10,6 +10,9 @@ function createMeasuredTextarea(metrics: {
   scrollTop?: number;
   maxHeight?: string;
   lineHeight?: string;
+  borderTopWidth?: string;
+  borderBottomWidth?: string;
+  boxSizing?: string;
   fullscreen?: boolean;
 }) {
   const textarea = document.createElement('textarea');
@@ -39,6 +42,9 @@ function createMeasuredTextarea(metrics: {
     maxHeight: metrics.maxHeight ?? '300px',
     paddingTop: '8px',
     paddingBottom: '8px',
+    borderTopWidth: metrics.borderTopWidth ?? '0px',
+    borderBottomWidth: metrics.borderBottomWidth ?? '0px',
+    boxSizing: metrics.boxSizing ?? 'border-box',
   } as CSSStyleDeclaration);
 
   return textarea;
@@ -117,5 +123,36 @@ describe('resizeComposerTextarea', () => {
     assert.equal(result.skipped, true);
     assert.equal(heightSetter.mock.calls.length, 0);
     assert.equal(textarea.style.height, '');
+  });
+
+  test('includes vertical border in border-box height and maxHeight ceiling check', () => {
+    const shortTextarea = createMeasuredTextarea({
+      scrollHeight: 64,
+      clientHeight: 64,
+      borderTopWidth: '1px',
+      borderBottomWidth: '1px',
+      boxSizing: 'border-box',
+    });
+    const shortResult = resizeComposerTextarea(shortTextarea, 24);
+    assert.equal(shortResult.expanded, false);
+    assert.equal(shortTextarea.style.height, '66px');
+
+    const cappedTextarea = createMeasuredTextarea({
+      scrollHeight: 960,
+      clientHeight: 298,
+      scrollTop: 310,
+      maxHeight: '300px',
+      borderTopWidth: '1px',
+      borderBottomWidth: '1px',
+      boxSizing: 'border-box',
+    });
+    cappedTextarea.style.height = '300px';
+
+    const heightSetter = vi.spyOn(cappedTextarea.style, 'height', 'set');
+    const cappedResult = resizeComposerTextarea(cappedTextarea, 24);
+    assert.equal(cappedResult.skipped, true);
+    assert.equal(cappedResult.expanded, true);
+    assert.equal(heightSetter.mock.calls.length, 0);
+    assert.equal(cappedTextarea.scrollTop, 310);
   });
 });

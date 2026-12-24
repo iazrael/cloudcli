@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, Loader2 } from 'lucide-react';
 
@@ -62,6 +62,7 @@ export function ScheduledJobForm({
   onCancel,
 }: ScheduledJobFormProps) {
   const { t } = useTranslation('scheduled');
+  const promptFieldId = useId();
   const { capabilities } = useProviderCapabilitiesMap();
   const { providerAuthStatus, refreshProviderAuthStatuses } = useProviderAuthStatus();
 
@@ -372,15 +373,19 @@ export function ScheduledJobForm({
         }}
       />
 
-      <label className="block">
-        <span className="text-xs font-medium text-muted-foreground">{t('form.prompt')}</span>
+      <div>
+        <label htmlFor={promptFieldId} className="block text-xs font-medium text-muted-foreground">
+          {t('form.prompt')}
+        </label>
         <ExpandableTextarea
+          id={promptFieldId}
+          fullscreenTitle={t('form.prompt')}
           value={prompt}
           onChange={(event) => setPrompt(event.target.value)}
           placeholder={t('form.promptPlaceholder')}
           className="mt-1"
         />
-      </label>
+      </div>
 
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="block">
