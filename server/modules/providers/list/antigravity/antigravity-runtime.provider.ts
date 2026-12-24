@@ -646,11 +646,13 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       // Managed execution still uses the engine's global config + process env;
       // per-session dynamic servers (e.g. `cloudcli-bot`) travel via ACP `mcpServers`
       // without touching `~/.gemini/config/mcp_config.json`.
+      const disableMcp = options.disableMcp === true;
       const handle = await manager.acquire(sessionKey, {
         cwd,
         resumeProviderSessionId: providerSessionId,
         skipPermissions: permissionMode === 'bypassPermissions',
-        ...(sessionMcpServers && sessionMcpServers.length > 0 ? { sessionMcpServers } : {}),
+        ...(disableMcp ? { disableMcp: true } : {}),
+        ...(!disableMcp && sessionMcpServers && sessionMcpServers.length > 0 ? { sessionMcpServers } : {}),
       });
       release = () => manager.release(sessionKey, handle, { residentBetweenTurns });
       capturedSessionId = handle.sessionId;

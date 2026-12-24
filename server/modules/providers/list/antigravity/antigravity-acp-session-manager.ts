@@ -187,6 +187,12 @@ type AcpAcquireOptions = {
   resumeProviderSessionId?: string | null;
   /** Spawns with `--dangerously-skip-permissions` (bypass modes). */
   skipPermissions?: boolean;
+  /**
+   * Disables default user customizations/MCP servers and omits the managed
+   * execution session env var so ephemeral background prompts never load user
+   * MCPs or trigger ExecutionMCP 401 rejections.
+   */
+  disableMcp?: boolean;
   /** Per-session dynamic MCP servers injected into ACP `session/new` and `session/load`. */
   sessionMcpServers?: SessionDynamicMcpServer[];
 };
@@ -282,6 +288,7 @@ type ManagedSession = {
   client: AntigravityAcpClient;
   cwd: string;
   skipPermissions: boolean;
+  disableMcp: boolean;
   dynamicMcpFingerprint: string;
   handle?: AcpSessionHandle;
   busy: boolean;
@@ -317,11 +324,15 @@ export class AntigravityAcpSessionManager {
     }
 
     const skipPermissions = options.skipPermissions === true;
-    const { mcpServers, fingerprint: dynamicMcpFingerprint } = buildAntigravitySessionMcpPayload(options.sessionMcpServers);
+    const disableMcp = options.disableMcp === true;
+    const { mcpServers, fingerprint: dynamicMcpFingerprint } = disableMcp
+      ? { mcpServers: [], fingerprint: '' }
+      : buildAntigravitySessionMcpPayload(options.sessionMcpServers);
     const resumeId = existing?.handle?.sessionId ?? options.resumeProviderSessionId;
     if (existing && !existing.client.isClosed()) {
       const matching = existing.cwd === options.cwd
         && existing.skipPermissions === skipPermissions
+        && existing.disableMcp === disableMcp
         && existing.dynamicMcpFingerprint === dynamicMcpFingerprint;
 
       if (this.events.hasPendingCards?.(appSessionId)) {
@@ -355,16 +366,23 @@ export class AntigravityAcpSessionManager {
 
       const spawnArgs = ['acp', '--add-dir', options.cwd];
       if (skipPermissions) spawnArgs.push('--dangerously-skip-permissions');
+      if (disableMcp) spawnArgs.push('--include-default-customizations=false');
+      const env: NodeJS.ProcessEnv = { ...buildAntigravitySubprocessEnv() };
+      if (disableMcp) {
+        delete env[EXECUTION_SESSION_ENV];
+      } else {
+        // One process per app session: the managed execution bridge spawned
+        // from agy's own config reads its caller's session id from here.
+        env[EXECUTION_SESSION_ENV] = appSessionId;
+      }
       const client = new AntigravityAcpClient({
         enginePath: this.enginePath,
         args: spawnArgs,
         cwd: options.cwd,
-        // One process per app session: the managed execution bridge spawned
-        // from agy's own config reads its caller's session id from here.
-        env: { ...buildAntigravitySubprocessEnv(), [EXECUTION_SESSION_ENV]: appSessionId },
+        env,
         onDiagnostic: (line) => console.debug(`[AntigravityAcp] ${line}`),
       });
-      const session: ManagedSession = { client, cwd: options.cwd, skipPermissions, dynamicMcpFingerprint, busy: true, backgroundCommands: new Set(), lastUsedAt: Date.now() };
+      const session: ManagedSession = { client, cwd: options.cwd, skipPermissions, disableMcp, dynamicMcpFingerprint, busy: true, backgroundCommands: new Set(), lastUsedAt: Date.now() };
       this.sessions.set(appSessionId, session);
       void client.whenExit().then((info) => {
         if (this.sessions.get(appSessionId) !== session) return;

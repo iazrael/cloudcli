@@ -439,6 +439,7 @@ test('Antigravity runs unpersisted one-shot prompt with forceNewSession and purg
   assert.equal((capturedRunOptions as AnyRecord | null)?.residentBetweenTurns, false);
   assert.equal((capturedRunOptions as AnyRecord | null)?.suppressNotifications, true);
   assert.equal((capturedRunOptions as AnyRecord | null)?.unattended, true);
+  assert.equal((capturedRunOptions as AnyRecord | null)?.disableMcp, true);
   assert.equal((capturedRunOptions as AnyRecord | null)?.permissionMode, 'default');
   assert.deepEqual(purgedNativeIds, ['acp-temp-conv-456']);
 });

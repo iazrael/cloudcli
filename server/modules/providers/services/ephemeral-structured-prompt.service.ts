@@ -666,7 +666,7 @@ async function runRuntimeOneShotPrompt(
           residentBetweenTurns: false,
           suppressNotifications: true,
           unattended: true,
-          ...(provider === 'zcode' ? { disableMcp: true } : {}),
+          disableMcp: true,
           ...(request.model?.trim() ? { model: request.model.trim() } : {}),
           ...(request.effort?.trim() ? { effort: request.effort.trim() } : {}),
         },
