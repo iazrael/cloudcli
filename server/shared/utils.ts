@@ -3312,8 +3312,9 @@ export function isMcpToolName(toolName: string | null | undefined): boolean {
  * Those servers enforce their own server-side auth and isolation boundaries,
  * so provider runtimes auto-approve their calls instead of prompting the user.
  *
- * Consumers: Antigravity, Claude, and ZCode runtime permission bridges, plus
- * unit tests.
+ * Consumers: Antigravity, Claude, and ZCode runtime permission bridges; the
+ * ZCode live-event normalizer, which drops the event copy of such an ask
+ * (`zcode-live-event-normalizer.ts`); plus unit tests.
  */
 export function isAutoApprovedManagedMcpTool(
   toolName: string | null | undefined,

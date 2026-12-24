@@ -1,6 +1,6 @@
 # Provider 架构与接入指南
 
-> 基准：b00a0e5c / 2026-12-24
+> 基准：2fddc4f2 / 2026-12-25
 > **核心文档**：改动 `server/modules/providers/**` 或 `server/shared/{types,interfaces}.ts` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 > 引用一律给"文件路径 + 符号名"，不用行号。
@@ -438,7 +438,7 @@ claude 的窗口与 reset 列表由 `/api/oauth/usage?cedar_ember=1` 直连一�
 由 `provider-catalog-parity.test.ts` 跨树钉住——这正是它此前缺的：
 旧的三张散表没有守卫，Cursor 明明会写 `cwd`，表里却写着不支持，工作目录字段因此对 Cursor 用户一直不可见。
 
-**受管 MCP（CloudCLI 自带的桥）**：`providerMcpService.addMcpServerToAllProviders` 遍历 live registry 向六家写入同一条 stdio/HTTP 条目，逐 provider 收集结果、单家失败不阻塞；`envFor(provider)` 可按引擎追加 env。四个受管 MCP：`cloudcli-browser`（浏览器自动化，见 browser-use 模块）、`cloudcli-scheduled-tasks`（定时任务，`envFor` 注入 `CLOUDCLI_SCHEDULED_JOBS_PROVIDER`，让桥知道自己来自哪个引擎）、`cloudcli-execution`（编排，见下文「本机执行 MCP」）和会话级动态注入的 `cloudcli-bot`（Bot 记忆与提案）。前三个由 Settings 全局开关驱动注册/注销并在启动时幂等对账；权限回调中，`server/shared/utils.ts` 的 `isAutoApprovedManagedMcpTool` 在 Claude / ZCode / Antigravity 自动放行 `cloudcli-bot`、`cloudcli-execution`、`cloudcli-scheduled-tasks`，不含 `cloudcli-browser`。启动对账只在打包安装（`installMode === 'npm'`）时执行；从 git 源码目录启动的开发服默认跳过，免得覆盖与生产实例共用的全局引擎配置（`CLOUDCLI_SYNC_MANAGED_MCP=true|1` 强制执行，`false|0` 强制跳过）。桥的 stdio 侧入口是 `scheduled-jobs-mcp.ts`，与浏览器桥共用 `server/shared/mcp-stdio.ts`。三座桥 spawn 命令里的 node 可执行路径统一经 `server/shared/utils.ts` 的 `resolveStableNodeExecPath` 解析：Homebrew Cellar / Volta 这类随版本变化的 node 路径改写为稳定入口路径（如 `/opt/homebrew/bin/node`），node 升级删掉旧版本目录后桥仍能拉起（见 [受管MCP稳定Node路径](../archive/受管MCP稳定Node路径_2026-12-20.md)）。
+**受管 MCP（CloudCLI 自带的桥）**：`providerMcpService.addMcpServerToAllProviders` 遍历 live registry 向六家写入同一条 stdio/HTTP 条目，逐 provider 收集结果、单家失败不阻塞；`envFor(provider)` 可按引擎追加 env。四个受管 MCP：`cloudcli-browser`（浏览器自动化，见 browser-use 模块）、`cloudcli-scheduled-tasks`（定时任务，`envFor` 注入 `CLOUDCLI_SCHEDULED_JOBS_PROVIDER`，让桥知道自己来自哪个引擎）、`cloudcli-execution`（编排，见下文「本机执行 MCP」）和会话级动态注入的 `cloudcli-bot`（Bot 记忆与提案）。前三个由 Settings 全局开关驱动注册/注销并在启动时幂等对账；权限回调中，`server/shared/utils.ts` 的 `isAutoApprovedManagedMcpTool` 在 Claude / ZCode / Antigravity 自动放行 `cloudcli-bot`、`cloudcli-execution`、`cloudcli-scheduled-tasks`，不含 `cloudcli-browser`。ZCode 对每次询问还会广播一条 `permission.requested` 会话事件：`zcode-live-event-normalizer.ts` 的 `ZCodeLiveEventNormalizer` 用同一判断命中的事件直接丢弃，因为请求侧放行后不发卡，CloudCLI 也不映射引擎配对的 `permission.resolved` 事件，事件若转成卡就永远收不掉。启动对账只在打包安装（`installMode === 'npm'`）时执行；从 git 源码目录启动的开发服默认跳过，免得覆盖与生产实例共用的全局引擎配置（`CLOUDCLI_SYNC_MANAGED_MCP=true|1` 强制执行，`false|0` 强制跳过）。桥的 stdio 侧入口是 `scheduled-jobs-mcp.ts`，与浏览器桥共用 `server/shared/mcp-stdio.ts`。三座桥 spawn 命令里的 node 可执行路径统一经 `server/shared/utils.ts` 的 `resolveStableNodeExecPath` 解析：Homebrew Cellar / Volta 这类随版本变化的 node 路径改写为稳定入口路径（如 `/opt/homebrew/bin/node`），node 升级删掉旧版本目录后桥仍能拉起（见 [受管MCP稳定Node路径](../archive/受管MCP稳定Node路径_2026-12-20.md)）。
 
 **会话压缩（`/compact`）是静态能力 `supportsCompaction`**：前端只在为真时往斜杠菜单里加 `/compact`，
 它和技能一样作为消息文本发给引擎，不走 cloudcli 内置命令。各家怎么压缩的差异收在运行时里：

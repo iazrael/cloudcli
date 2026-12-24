@@ -653,6 +653,36 @@ test('normalizeMessage maps engine 0.16.5 dotted event names onto the 0.16.3 pat
   assert.deepEqual(permission[0].input, { command: 'ls' });
 });
 
+test('normalizeMessage drops the permission event of an auto-approved managed MCP tool', () => {
+  const provider = new ZCodeSessionsProvider();
+
+  // The engine announces one ask twice: as this event and as the
+  // `interaction/requestPermission` request. The request side allows a managed
+  // MCP call with no card, and the engine's paired `permission.resolved`
+  // event is not mapped, so the event copy would be a card nothing ever
+  // retires.
+  const namespaced = provider.normalizeMessage(
+    { method: 'session/event', params: { type: 'permission.requested', sessionId: 'sess_new', payload: { toolName: 'mcp__cloudcli-bot__bot_agenda', requestId: 'perm_2', input: { action: 'list' } } } },
+    'sess_new'
+  );
+  assert.equal(namespaced.length, 0);
+
+  const bareName = provider.normalizeMessage(
+    { method: 'session/event', params: { type: 'permission_request', sessionId: 'sess_new', payload: { toolName: 'bot_agenda', requestId: 'perm_3', input: { action: 'list' } } } },
+    'sess_new'
+  );
+  assert.equal(bareName.length, 0);
+
+  // An MCP server CloudCLI does not manage keeps its card.
+  const external = provider.normalizeMessage(
+    { method: 'session/event', params: { type: 'permission.requested', sessionId: 'sess_new', payload: { toolName: 'mcp__github__create_issue', requestId: 'perm_4', input: {} } } },
+    'sess_new'
+  );
+  assert.equal(external.length, 1);
+  assert.equal(external[0].kind, 'permission_request');
+  assert.equal(external[0].requestId, 'perm_4');
+});
+
 test('normalizeMessage maps error events', () => {
   const provider = new ZCodeSessionsProvider();
   const messages = provider.normalizeMessage(

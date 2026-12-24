@@ -8,6 +8,7 @@ import {
   createCompactionMessage,
   createNormalizedMessage,
   generateMessageId,
+  isAutoApprovedManagedMcpTool,
   normalizeProviderTimestamp,
   readObjectRecord,
   readOptionalString,
@@ -592,13 +593,22 @@ export class ZCodeLiveEventNormalizer {
     }
 
     if (normalizedType === 'permission_request' || normalizedType === 'approval') {
+      const toolName = readOptionalString(payload.tool) ?? readOptionalString(payload.toolName) ?? readOptionalString(payload.action);
+      // The engine announces one ask twice: as this event and as the
+      // `interaction/requestPermission` request `ZCodeRunLifecycle` answers. A
+      // managed MCP call is allowed on the request side with no card, and the
+      // engine's paired `permission.resolved` event is not mapped here, so
+      // this copy would be a card nothing ever retires.
+      if (isAutoApprovedManagedMcpTool(toolName, payload.input)) {
+        return [];
+      }
       return [createNormalizedMessage({
         id: baseId,
         sessionId: eventSessionId,
         timestamp,
         provider: PROVIDER,
         kind: 'permission_request',
-        toolName: readOptionalString(payload.tool) ?? readOptionalString(payload.toolName) ?? readOptionalString(payload.action),
+        toolName,
         requestId: readOptionalString(payload.requestId) ?? baseId,
         toolId: readOptionalString(payload.toolCallId),
         input: payload.input,
