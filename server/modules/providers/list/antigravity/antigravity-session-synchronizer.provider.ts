@@ -169,7 +169,9 @@ export class AntigravitySessionSynchronizer extends SqliteSessionSynchronizer<An
 
   /** Defends against a future query change accidentally reintroducing child rows. */
   protected getSessionId(row: AntigravitySummaryRow): string | null {
-    return isTopLevelConversation(row) ? super.getSessionId(row) : null;
+    const id = isTopLevelConversation(row) ? super.getSessionId(row) : null;
+    // A cleared segment still lives in agy's summaries database.
+    return id && !sessionsDb.isProviderSessionSuperseded(id, 'antigravity') ? id : null;
   }
 
   protected deriveSessionName(_db: Database.Database, row: AntigravitySummaryRow) {

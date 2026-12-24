@@ -328,3 +328,17 @@ test('print-root conversations resume over ACP now that the store is shared', as
     await manager.destroyAll();
   }
 });
+
+test('clearing an idle resident session immediately starts a fresh ACP conversation', async () => {
+  const manager = buildManager('clear');
+  try {
+    const first = await manager.acquire('app-clear', { cwd: stubDir });
+    manager.release('app-clear', first);
+    manager.releaseSession('app-clear');
+    const next = await manager.acquire('app-clear', { cwd: stubDir });
+    assert.notEqual(next.client, first.client);
+    assert.equal(next.continuity, 'started');
+  } finally {
+    await manager.destroyAll();
+  }
+});

@@ -1901,6 +1901,22 @@ test('AntigravitySessionSynchronizer indexes only top-level summaries and archiv
       0,
       'an unrelated provider session with the same provider-native id must stay active',
     );
+
+    summariesDb.prepare(`
+      INSERT INTO conversation_summaries
+        (conversation_id, title, workspace_uris, last_modified_time, status, parent_conversation_id, nesting_depth)
+      VALUES (?, ?, ?, ?, 'ACTIVE', '', 0)
+    `).run('another-conv', 'Other', JSON.stringify([`file://${workspaceDir}`]), new Date().toISOString());
+    // Start a full rescan and clear while the old row awaits worktree placement.
+    summariesDb.prepare("UPDATE conversation_summaries SET last_modified_time = ? WHERE conversation_id = 'fixture-conv-1'")
+      .run(new Date(Date.now() + 5000).toISOString());
+    const scanning = synchronizer.synchronize();
+    assert.equal(sessionsDb.clearProviderSessionContext(synced.session_id), true);
+    await scanning;
+    await synchronizer.synchronizeFileWithLifecycle(getAntigravitySummariesDbPath());
+    assert.equal(sessionsDb.getSessionById(synced.session_id)?.provider_session_id, null);
+    assert.ok(!sessionsDb.getSessionByProviderSessionId('fixture-conv-1'));
+    assert.ok(sessionsDb.getSessionByProviderSessionId('another-conv'));
   } finally {
     summariesDb.close();
     closeConnection();

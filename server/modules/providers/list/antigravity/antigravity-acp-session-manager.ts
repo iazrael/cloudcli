@@ -394,6 +394,9 @@ export class AntigravityAcpSessionManager {
     const session = this.sessions.get(appSessionId);
     if (!session || session.busy || session.backgroundCommands.size > 0) return;
     if (this.events.hasPendingCards?.(appSessionId)) return;
+    // acquire can run before the closing process exits. Only the caller's
+    // persisted mapping may resume a conversation after explicit release.
+    delete session.handle;
     this.destroy(appSessionId);
   }
 

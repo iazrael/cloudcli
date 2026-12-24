@@ -212,7 +212,7 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
     supportsFiles: true,
     supportsAbort: true,
     supportsSteering: false,
-    supportsContextClearing: false,
+    supportsContextClearing: true,
     supportsSideQuestions: true,
     // ACP runtime bridges session/request_permission onto the pending-card
     // gateway (the print path still cannot ask); the facet is live behind the

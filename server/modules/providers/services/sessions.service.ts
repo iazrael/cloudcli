@@ -411,7 +411,12 @@ async function readClearedContextSegment(
     }) ?? await loadFull();
 
   const messages: NormalizedMessage[] = (full?.messages ?? [])
-    .map((message) => ({ ...message, transcriptAnchorId: undefined }));
+    .map((message) => ({
+      ...message,
+      // Antigravity restarts its step indices at zero in each conversation.
+      id: provider === 'antigravity' ? `${segment.providerSessionId}:${message.id}` : message.id,
+      transcriptAnchorId: undefined,
+    }));
   messages.push(createNormalizedMessage({
     // Stable across reads, so the client can tell it already has this row.
     id: `context_cleared_${segment.providerSessionId}`,
@@ -954,9 +959,10 @@ export const sessionsService = {
       });
     }
 
-    const hasBackgroundWork = (providerRegistry.resolveProvider(provider).runtime.listBackgroundWork?.() ?? [])
+    const runtime = providerRegistry.resolveProvider(provider).runtime;
+    const hasBackgroundWork = (runtime.listBackgroundWork?.() ?? [])
       .some((entry) => entry.sessionId === sessionId);
-    if (chatRunRegistry.isProcessing(sessionId) || hasBackgroundWork) {
+    if (chatRunRegistry.isProcessing(sessionId) || hasBackgroundWork || (provider === 'antigravity' && runtime.hasSessionWork?.(sessionId))) {
       throw new AppError('Wait for the session to finish, or stop it, before clearing its context.', {
         code: 'SESSION_BUSY',
         statusCode: 409,
@@ -968,7 +974,9 @@ export const sessionsService = {
     // through. Index what was written since the session began, so the path is
     // on the row before the row lets go of it. Best effort: the indexer also
     // records the path when it meets the file later.
-    if (session.provider_session_id && !session.jsonl_path) {
+    // Antigravity locates transcripts by engine id. Keep its busy check,
+    // detach and resident release synchronous so no new turn can intervene.
+    if (provider !== 'antigravity' && session.provider_session_id && !session.jsonl_path) {
       try {
         await providerRegistry.resolveProvider(provider).sessionSynchronizer
           .synchronize(new Date(session.created_at));
@@ -979,6 +987,7 @@ export const sessionsService = {
 
     const cleared = sessionsDb.clearProviderSessionContext(sessionId);
     if (cleared) {
+      if (provider === 'antigravity') runtime.releaseSession?.(sessionId);
       sessionInvalidationHook?.(sessionId, 'cleared');
       // The cached transcript is the one the session just left.
       sessionHistoryCache.invalidate(sessionId);

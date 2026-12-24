@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -207,5 +207,35 @@ test('a session cleared before its transcript was indexed gets its history once 
 
     const history = await sessionsService.fetchHistory(sessionId);
     assert.deepEqual(history.messages.map((message) => message.content), ['one', 'reply one', 'Context cleared']);
+  });
+});
+
+test('Antigravity keeps repeated step indices distinct across clears', { concurrency: false }, async () => {
+  await withIsolatedSessions(async (directory) => {
+    const previous = process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR;
+    process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR = directory;
+    try {
+      const sessionId = 'agy-clear-app';
+      sessionsDb.createAppSession(sessionId, 'antigravity', PROJECT_PATH);
+      for (const id of ['first', 'second']) {
+        const logs = path.join(directory, 'brain', id, '.system_generated', 'logs');
+        await mkdir(logs, { recursive: true });
+        await writeFile(path.join(logs, 'transcript.jsonl'), JSON.stringify({
+          step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE',
+          created_at: '2026-12-24T00:00:00Z', content: `<USER_REQUEST>\n${id}\n</USER_REQUEST>`,
+        }) + '\n');
+        sessionsDb.assignProviderSessionId(sessionId, id);
+        assert.equal((await sessionsService.clearSessionContext(sessionId)).cleared, true);
+        assert.equal(sessionsService.resolveProviderSessionId(sessionId), null);
+        assert.equal((await sessionsService.clearSessionContext(sessionId)).cleared, false);
+      }
+      const history = await sessionsService.fetchHistory(sessionId);
+      assert.equal(history.tokenUsage, null);
+      assert.deepEqual(history.messages.map(row => row.content), ['first', 'Context cleared', 'second', 'Context cleared']);
+      assert.equal(new Set(history.messages.map(row => row.id)).size, 4);
+    } finally {
+      if (previous === undefined) delete process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR;
+      else process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR = previous;
+    }
   });
 });

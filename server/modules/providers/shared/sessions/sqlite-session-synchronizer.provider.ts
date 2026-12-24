@@ -294,6 +294,11 @@ export abstract class SqliteSessionSynchronizer<Row extends SqliteSynchronizerRo
     const { createdAtMs, updatedAtMs } = this.getRowTimestampsMs(row);
     const placement = await applySessionWorktreePlacement(projectPath);
 
+    // A clear while placement was resolving can supersede the row we read.
+    if (this.provider === 'antigravity' && sessionsDb.isProviderSessionSuperseded(sessionId, this.provider)) {
+      return null;
+    }
+
     return sessionsDb.createSession(
       sessionId,
       this.provider,
@@ -321,6 +326,10 @@ export abstract class SqliteSessionSynchronizer<Row extends SqliteSynchronizerRo
       ?? sessionsDb.findLatestPendingAppSession(this.provider, projectPath);
 
     if (pendingAppSession && !pendingAppSession.provider_session_id) {
+      // Cleared conversations wait for their own runtime to announce a new id.
+      if (this.provider === 'antigravity' && sessionsDb.getClearedContextSegments(pendingAppSession.session_id).length) {
+        return;
+      }
       sessionsDb.assignProviderSessionId(pendingAppSession.session_id, sessionId);
     }
   }

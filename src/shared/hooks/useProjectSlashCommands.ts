@@ -183,13 +183,16 @@ export function useProjectSlashCommands(
   }, [enabled, selectedProject, provider]);
 
   const { capabilities } = useProviderCapabilitiesMap();
+  const supportsContextClearing = Boolean(capabilities?.[provider]?.supportsContextClearing);
   const supportsCompaction = Boolean(capabilities?.[provider]?.supportsCompaction);
   const supportsSideQuestions = Boolean(capabilities?.[provider]?.supportsSideQuestions);
   const { t } = useTranslation('chat');
   // Engine commands sit right after the built-ins. A command of the same name
   // the project or user defined keeps the name, as it did before.
   const commandsWithEngine = useMemo(() => {
-    let result = commands;
+    let result = supportsContextClearing
+      ? commands
+      : commands.filter((command) => command.type !== 'built-in' || command.name !== '/clear');
     if (supportsCompaction && result.length > 0
       && !result.some((command) => command.name === COMPACT_COMMAND.name)) {
       const builtInCount = result.filter((command) => command.type === 'built-in').length;
@@ -206,7 +209,7 @@ export function useProjectSlashCommands(
         ...result.slice(builtInCount)];
     }
     return result;
-  }, [commands, supportsCompaction, supportsSideQuestions, t]);
+  }, [commands, supportsContextClearing, supportsCompaction, supportsSideQuestions, t]);
 
   return { commands: commandsWithEngine, isLoading, error };
 }

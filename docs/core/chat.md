@@ -1,6 +1,6 @@
 # 聊天链路（Chat Pipeline）
 
-> 基准：74ca229e / 2026-12-22
+> 基准：ba33f6b2 / 2026-12-24
 > **核心文档**：改动 `server/modules/websocket/**` 或 `src/modules/chat/**` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -316,11 +316,12 @@ MCP 客户端连接断开不关闭会话。运行记录与查询游标由 execut
 
 ## 清空会话上下文（上游 #1787）
 
-`POST /api/providers/sessions/:id/clear-context`（claude-only，`supportsContextClearing` 能力位）把当前引擎会话记入
+`POST /api/providers/sessions/:id/clear-context`（Claude 和 Antigravity，`supportsContextClearing` 能力位）把当前引擎会话记入
 `superseded_provider_sessions`（`reason='context_cleared'`）并清掉会话行的引擎 id——下一条消息在同一个 app 会话里
 开一个全新的引擎会话。旧段不删：`getClearedContextSegments` 读出各段，历史读取把它们拼成带
 `contextCleared` 标记的分隔行（前端 MessageComponent 渲染为「上下文已清空」分隔条）。同步器在**项目准入之前**
 检查 superseded 并补记转录路径（`recordSupersededTranscriptPath`），所以先清空、后被索引的文件也能回读。
+Antigravity 按引擎会话 ID 读取旧段，旧消息 ID 加上该段的引擎 ID，避免不同段的步骤序号冲突。
 `/clear` 内建命令与 composer 橡皮擦按钮都走同一条客户端链：确认 → 调 API → 清 token 计数 → 重载历史。
 
 总控任务条通过聊天页已有会话导航打开 Worker 审批。任务条和面板分别按会话和项目重新挂载，防止上一范围内尚未完成的操作刷新当前列表。

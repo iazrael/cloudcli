@@ -107,6 +107,7 @@ test('a failed command request yields an empty list and the error flag', async (
 });
 
 test('a failed skills request keeps the server commands', async () => {
+  capabilityMap.mockReturnValue({ capabilities: { claude: { supportsContextClearing: true } }, loaded: true });
   listCommands.mockResolvedValue(jsonResponse({ builtIn: [{ name: '/clear' }], custom: [] }));
   listSkills.mockResolvedValue(jsonResponse({}, false));
 
@@ -180,4 +181,16 @@ test('a project command of the same name keeps /compact and the engine entry is 
 
   await waitFor(() => assert.equal(result.current.isLoading, false));
   assert.deepEqual(result.current.commands.map((command) => [command.name, command.type]), [['/compact', 'custom']]);
+});
+
+test('shows the built-in /clear only when the provider supports it', async () => {
+  const { useProjectSlashCommands } = await import('@/shared/hooks/useProjectSlashCommands');
+  listCommands.mockResolvedValue(jsonResponse({ builtIn: [{ name: '/clear' }, { name: '/help' }] }));
+  listSkills.mockResolvedValue(jsonResponse({ data: { skills: [] } }));
+  const { result, rerender } = renderHook(() => useProjectSlashCommands(project, 'antigravity'));
+  await waitFor(() => assert.ok(result.current.commands.length));
+  assert.deepEqual(result.current.commands.map((command) => command.name), ['/help']);
+  capabilityMap.mockReturnValue({ capabilities: { antigravity: { supportsContextClearing: true } } });
+  rerender();
+  assert.deepEqual(result.current.commands.map((command) => command.name), ['/clear', '/help']);
 });

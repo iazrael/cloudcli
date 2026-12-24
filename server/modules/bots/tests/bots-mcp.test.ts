@@ -828,3 +828,49 @@ test('bot_memory_read reads external qmd:// document slices via MCP, reports mis
         }
     });
 });
+
+test('Antigravity /clear restores Bot guidance and bot_memory_read on the next turn', async (t) => {
+    await withBotMcpServer(async (ctx) => {
+        const sessionId = 'agy-bot-clear';
+        const botId = ctx.botA.botId;
+        sessionsDb.createAppSession(sessionId, 'antigravity', ctx.projectPath);
+        sessionsDb.setSessionBotId(sessionId, botId);
+        sessionsDb.assignProviderSessionId(sessionId, 'agy-old');
+        const runtime = createBotsRuntime({
+            isSessionBusy: (id) => ctx.busySessions.has(id),
+            abortSessionRun: async () => true,
+            authService: ctx.authService,
+            memoryManager: ctx.memoryManager,
+        });
+        setSessionInvalidationHook((id, reason) => runtime.onSessionInvalidated(id, reason));
+        try {
+            await sessionsService.clearSessionContext(sessionId);
+            assert.equal(sessionsDb.getSessionById(sessionId)?.bot_id, botId);
+            const turn = await runtime.prepareSessionTurn({
+                sessionId, botId, provider: 'antigravity', source: 'interactive',
+                providerSessionId: sessionsService.resolveProviderSessionId(sessionId),
+                command: '读取参考资料',
+            });
+            assert.ok(turn.allowed);
+            try {
+                assert.match(turn.command, /bot_memory_read/);
+                ctx.busySessions.add(sessionId);
+                const server = turn.sessionMcpServers?.[0];
+                assert.ok(server?.type === 'stdio');
+                const token = server.env?.CLOUDCLI_BOT_MCP_TOKEN;
+                assert.ok(token);
+                const client = await ctx.connectClient(token);
+                const uri = 'qmd://docs/guide.md';
+                t.mock.method(ctx.memoryManager, 'readExternalDocument', async () => ({
+                    uri, content: 'guide', fromLine: 1, returnedLines: 1, truncated: false,
+                }));
+                const result = await client.callTool({ name: 'bot_memory_read', arguments: { uri } });
+                assert.equal(parseToolText(result).content, 'guide');
+            } finally {
+                turn.release();
+            }
+        } finally {
+            runtime.shutdown();
+        }
+    });
+});
