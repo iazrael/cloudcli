@@ -193,11 +193,13 @@ test('queued Bot turns preserve the resident token only for the same user withou
             onRun: async (_provider, _command, options) => {
                 assert.equal(followupTurns.has(sessionId), false);
                 const servers = options.sessionMcpServers as SessionDynamicMcpServer[];
-                const token = servers.find(server => server.name === BOT_MCP_SERVER_NAME)?.env?.CLOUDCLI_BOT_MCP_TOKEN;
+                const bridge = servers.find(server => server.name === BOT_MCP_SERVER_NAME);
+                assert.ok(bridge?.type === 'stdio');
+                const token = bridge.env?.CLOUDCLI_BOT_MCP_TOKEN;
                 assert.ok(auth.resolveToken(`Bearer ${token}`));
                 const run = chatRunRegistry.getRun(sessionId);
                 assert.ok(run);
-                run.writer.sendComplete({ exitCode: 0, reason: 'engine_completed' });
+                run.writer.sendComplete({ exitCode: 0 });
                 return { terminalStatus: 'completed' };
             },
         });
