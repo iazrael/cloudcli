@@ -6,9 +6,9 @@
     "portStep": 10,
     "share": [],
     "disposable": [".husky/_", "dist-server", "dist-server.next", "dist-server.old", "release", ".desktop-build"],
-    "postCreate": [["npm", "ci", "--include=dev"]],
+    "postCreate": [["node", "scripts/dev/sync-worktree-deps.mjs", "post-create"]],
     "postMerge": [
-      ["npm", "ci", "--include=dev"],
+      ["node", "scripts/dev/sync-worktree-deps.mjs", "post-merge"],
       ["npm", "run", "build"]
     ]
   }
