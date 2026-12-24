@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
@@ -35,7 +36,8 @@ let bundledSpec: CodexCliLaunchSpec | null | undefined;
 /**
  * One entry per `CODEX_CLI_PATH` value. Every app-server open resolves a
  * launch spec, and probing `--version` costs a process start; the entry is
- * keyed by the configured value so a changed variable is resolved afresh.
+ * keyed by the normalized configured value so a changed variable is resolved
+ * afresh.
  */
 const overrideSpecs = new Map<string, CodexCliLaunchSpec | null>();
 
@@ -58,7 +60,7 @@ export function resolveCodexCliLaunchSpec(env: NodeJS.ProcessEnv = process.env):
     return resolveBundledSpec();
   }
 
-  const normalized = normalizeOverrideConfiguredPath(configured);
+  const normalized = normalizeOverrideConfiguredPath(configured, env);
   if (overrideSpecs.has(normalized)) {
     return overrideSpecs.get(normalized) ?? null;
   }
@@ -117,8 +119,8 @@ function buildOverrideSpec(configured: string): CodexCliLaunchSpec {
   if (isCodexScriptLauncher(configured)) {
     return { command: process.execPath, prefixArgs: [configured], source: 'override', version: null };
   }
-  // A bare command name is resolved through PATH by spawn, like the CLIs of
-  // the other providers.
+  // A bare command name that PATH resolution could not pin still resolves
+  // through PATH by spawn, like the CLIs of the other providers.
   return { command: configured, prefixArgs: [], source: 'override', version: null };
 }
 
@@ -177,17 +179,59 @@ function parseVersion(value: string): [number, number, number] | null {
 
 /**
  * Resolves a relative `CODEX_CLI_PATH` against the server's working directory
- * once at configuration time so shells and app-servers spawned in another
- * project directory still launch the exact CLI that was probed. Bare command
- * names (e.g. `codex`) have no path separator and are not JS script files, so
- * they stay untouched for PATH lookup.
+ * and a bare command name against `env.PATH` once at configuration time, so
+ * shells and app-servers spawned in another project directory still launch
+ * the exact CLI that was probed. A bare name must be pinned because the pty
+ * reorders PATH for shells (npm global bin first), so a name left bare could
+ * be detected on one binary and started on another. A name PATH resolution
+ * cannot find stays untouched, and the probe's not-installed fallback applies.
+ *
+ * Consumer: `resolveCodexCliLaunchSpec`, whose `env` defaults to
+ * `process.env` in production.
  */
-function normalizeOverrideConfiguredPath(configured: string): string {
+function normalizeOverrideConfiguredPath(configured: string, env: NodeJS.ProcessEnv): string {
   const hasPathSeparator = configured.includes('/') || configured.includes('\\');
   if (hasPathSeparator || path.isAbsolute(configured) || isCodexScriptLauncher(configured)) {
     return path.resolve(configured);
   }
-  return configured;
+  return resolveCommandOnPath(configured, env) ?? configured;
+}
+
+/**
+ * Resolves a bare command name to the absolute path `spawn` would pick: the
+ * first `env.PATH` entry holding a regular executable file (`PATHEXT`
+ * appended on Windows). Returns null when nothing matches. In production
+ * `env` is `process.env`, so this mirrors the version probe's own lookup;
+ * tests pass a fixture PATH pointing at fake CLIs.
+ *
+ * Consumer: `normalizeOverrideConfiguredPath`, pinning bare `CODEX_CLI_PATH`
+ * names so the probed CLI and the one shells launch cannot diverge.
+ */
+function resolveCommandOnPath(command: string, env: NodeJS.ProcessEnv): string | null {
+  const searchPath = env.PATH ?? '';
+  if (!searchPath) {
+    return null;
+  }
+  const extensions = process.platform === 'win32'
+    ? ['', ...(env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)]
+    : [''];
+  for (const directory of searchPath.split(path.delimiter).filter(Boolean)) {
+    for (const extension of extensions) {
+      const candidate = path.join(directory, `${command}${extension}`);
+      try {
+        if (!fs.statSync(candidate).isFile()) {
+          continue;
+        }
+        if (process.platform !== 'win32') {
+          fs.accessSync(candidate, fs.constants.X_OK);
+        }
+        return candidate;
+      } catch {
+        // Not a file here (or not executable); try the next PATH entry.
+      }
+    }
+  }
+  return null;
 }
 
 /** An operator-supplied path is often pasted with quotes from a shell or config file. */
