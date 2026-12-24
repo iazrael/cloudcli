@@ -409,7 +409,9 @@ CLI 只是挂着等输入，既不会落 transcript，也不会消耗它正在�
 无 GUI 的服务端读不到钥匙串，改读凭据旁的 `credential-secret` 落钥文件：在 GUI 会话跑
 `scripts/zcode-stage-credential-key.mjs` 生成，桌面端重新登录后 key 可能轮换，需重跑。
 `oauth:linked_bigmodel` 与当前 `user_info` 的用户 id 不一致时拒绝使用；回退编码套餐
-`api-key` 时，多份账号并存也不自动挑选（读错账号比没有配额更糟）。
+`api-key` 时，多份账号并存也不自动挑选（读错账号比没有配额更糟）。项目定位键同时兼容
+`project-key-location:v2:*`（ZCode 4.2+）与 `project-key-location:v1:*`，同 selector
+共存时 `v2` 优先。
 
 **重置卡（banked reset）随配额载荷搭车**：`ProviderQuotaData.resetCredits` 由各配额适配器
 在读取时顺带解析（`POST /providers/quota/reset` 花卡）。调用方传的只是 `resetType`，

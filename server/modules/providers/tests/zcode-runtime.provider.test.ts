@@ -2033,7 +2033,7 @@ test('a silent engine still retires the card through the session-store reconcili
     const lastStrip = messages.filter((message) => message.kind === 'status' && message.text === 'background_tasks').at(-1);
     assert.deepEqual(lastStrip?.backgroundTasks, [], 'the strip empties once the store reports');
   } finally {
-    delete process.env.ZCODE_STORAGE_DIR;
+    process.env.ZCODE_STORAGE_DIR = stubDir;
     delete process.env.ZCODE_BASH_RECONCILE_INTERVAL_MS;
     fsSync.rmSync(storageDir, { recursive: true, force: true });
   }

@@ -478,6 +478,40 @@ describe('ZCode Credentials & Quota Provider', () => {
     });
   });
 
+  test('reads project-key-location:v2 and prefers v2 over v1 regardless of key order', async () => {
+    const v2Dir = path.join(tempDir, 'v2');
+    await fs.mkdir(v2Dir, { recursive: true });
+    const osKey = randomBytes(32);
+    await fs.writeFile(path.join(v2Dir, 'credential-secret'), osKey.toString('base64url'), { mode: 0o600 });
+
+    const locationKey = (version: 1 | 2, customerId: string) =>
+      `project-key-location:v${version}:${encodeURIComponent(JSON.stringify(['https://bigmodel.cn', 'bigmodel', customerId, null, 1, 'non-team']))}`;
+
+    await fs.writeFile(path.join(v2Dir, 'credentials.json'), JSON.stringify({
+      'oauth:active_provider': encryptZCodeCredentialValueV2('bigmodel', osKey, 'os'),
+      'oauth:bigmodel:access_token': encryptZCodeCredentialValueV2('direct-bigmodel-jwt', osKey, 'os'),
+      'oauth:bigmodel:user_info': encryptZCodeCredentialValueV2(JSON.stringify({ id: '72411768202983769' }), osKey, 'os'),
+      // Put v2 before v1 to verify a later v1 entry cannot overwrite v2.
+      [locationKey(2, '72411768202983769')]: encryptZCodeCredentialValueV2(JSON.stringify({
+        organizationId: 'org-v2',
+        projectId: 'proj-v2',
+      }), osKey, 'os'),
+      [locationKey(1, '72411768202983769')]: encryptZCodeCredentialValueV2(JSON.stringify({
+        organizationId: 'org-v1',
+        projectId: 'proj-v1',
+      }), osKey, 'os'),
+    }), 'utf8');
+
+    assert.deepEqual(await readZCodeCodingPlanQuotaContext(tempDir), {
+      apiKey: 'direct-bigmodel-jwt',
+      zcodeJwtToken: null,
+      deviceMid: null,
+      planFamily: 'bigmodel',
+      organizationId: 'org-v2',
+      projectId: 'proj-v2',
+    });
+  });
+
   test('returns a context without organization when no key location entry exists', async () => {
     const v2Dir = path.join(tempDir, 'v2');
     await fs.mkdir(v2Dir, { recursive: true });

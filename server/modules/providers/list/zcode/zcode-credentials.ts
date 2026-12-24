@@ -534,15 +534,25 @@ function parseLinkedBigModelCredential(
   }
 }
 
+const PROJECT_KEY_LOCATION_KEY_PATTERN = /^project-key-location:v([12]):(.+)$/;
+
+function parseProjectKeyLocationKey(key: string): { version: 1 | 2; encodedSelector: string } | null {
+  const match = PROJECT_KEY_LOCATION_KEY_PATTERN.exec(key);
+  if (!match) {
+    return null;
+  }
+  return { version: match[1] === '2' ? 2 : 1, encodedSelector: match[2] };
+}
+
 /**
  * Resolves the coding-plan quota auth context: prefers the active OAuth
  * session's quota credential (`oauth:linked_bigmodel` for `zai_cn` login, or
  * direct `oauth:bigmodel:access_token` / `oauth:zai:access_token`), paired by
- * `customerId` with its `project-key-location:v1:*` entry (`org-…`/`proj_…`
- * scoping headers). Falls back to the legacy single stored coding-plan
- * `api-key` entry only when no OAuth quota credential is stored (ZCode 3.18.2+
- * rotates coding-plan keys without updating legacy `account-provider:*:api-key`
- * rows).
+ * `customerId` with its `project-key-location:v2:*` / `v1:*` entry (`org-…`/
+ * `proj_…` scoping headers, with `v2` taking precedence over `v1`). Falls back
+ * to the legacy single stored coding-plan `api-key` entry only when no OAuth
+ * quota credential is stored (ZCode 3.18.2+ rotates coding-plan keys without
+ * updating legacy `account-provider:*:api-key` rows).
  *
  * Returns null — rather than guessing — when no valid credential is stored or
  * several legacy coding-plan accounts coexist.
@@ -573,7 +583,7 @@ export async function readZCodeCodingPlanQuotaContext(
   };
 
   const apiKeyEntries: Array<{ planFamily: string; customerId: string; apiKey: string }> = [];
-  const locations = new Map<string, { organizationId: string | null; projectId: string | null }>();
+  const locations = new Map<string, { version: 1 | 2; organizationId: string | null; projectId: string | null }>();
   let zcodeJwtToken: string | null = null;
 
   // The gateway requires the device UUID as `X-Device-Mid`; the onboarding
@@ -609,8 +619,8 @@ export async function readZCodeCodingPlanQuotaContext(
       continue;
     }
 
-    const locationMatch = /^project-key-location:v1:(.+)$/.exec(key);
-    if (locationMatch) {
+    const locationKey = parseProjectKeyLocationKey(key);
+    if (locationKey) {
       const plain = await decryptCredentialEntry(value, storageDir, env, overrides);
       if (!plain) {
         continue;
@@ -618,13 +628,18 @@ export async function readZCodeCodingPlanQuotaContext(
       try {
         // The key's selector is `[host, family, customerId, …]`; the value is
         // the org/project metadata scoped to that customer.
-        const selector = JSON.parse(decodeURIComponent(locationMatch[1]));
+        const selector = JSON.parse(decodeURIComponent(locationKey.encodedSelector));
         const meta = JSON.parse(plain);
         const customerId = readOptionalString(selector?.[2]);
         if (!customerId) {
           continue;
         }
+        const existing = locations.get(customerId);
+        if (existing && locationKey.version < existing.version) {
+          continue;
+        }
         locations.set(customerId, {
+          version: locationKey.version,
           organizationId: readOptionalString(meta?.organizationId) ?? null,
           projectId: readOptionalString(meta?.projectId) ?? null,
         });
@@ -824,7 +839,7 @@ export function readZCodeIndividualPlanAuthContext():
   const unavailable = { kind: 'unavailable' as const, error: 'ZCode personal project credentials are missing, ambiguous or do not match the active account. Open the personal model in ZCode desktop and sign in again.' };
   let hasModernLogin = 'oauth:linked_bigmodel' in rawMap || activeProvider === 'zai_cn'
     || 'oauth:zai_cn:access_token' in rawMap || 'oauth:zai_cn:user_info' in rawMap
-    || Object.keys(rawMap).some((key) => key.startsWith('project-key-location:v1:'));
+    || Object.keys(rawMap).some((key) => parseProjectKeyLocationKey(key) !== null);
   // BigModel OAuth predates project tokens. Only newer desktop versions require
   // project auth when no explicit modern storage marker has been written yet.
   if (!hasModernLogin && 'oauth:bigmodel:access_token' in rawMap) {
@@ -861,25 +876,45 @@ export function readZCodeIndividualPlanAuthContext():
     loginToken = linked.accessToken;
   }
   if (!accountId || !loginToken) return unavailable;
-  const locations: Array<{ organizationId: string; projectId: string; apiKeyId: string }> = [];
+  const locationsBySelector = new Map<
+    string,
+    { version: 1 | 2; value: { organizationId: string; projectId: string; apiKeyId: string } | null }
+  >();
   for (const key of Object.keys(rawMap)) {
-    if (!key.startsWith('project-key-location:v1:')) continue;
+    const locationKey = parseProjectKeyLocationKey(key);
+    if (!locationKey) continue;
+    let selector: unknown;
     try {
-      const selector = JSON.parse(decodeURIComponent(key.slice('project-key-location:v1:'.length)));
-      if (!Array.isArray(selector) || selector.length !== 6
-          || selector[0] !== 'https://bigmodel.cn' || selector[1] !== 'bigmodel'
-          || selector[2] !== accountId || selector[3] !== null
-          || selector[4] !== 1 || selector[5] !== 'non-team') continue;
+      selector = JSON.parse(decodeURIComponent(locationKey.encodedSelector));
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(selector) || selector.length !== 6
+        || selector[0] !== 'https://bigmodel.cn' || selector[1] !== 'bigmodel'
+        || selector[2] !== accountId || selector[3] !== null
+        || selector[4] !== 1 || selector[5] !== 'non-team') continue;
+    const canonicalSelector = JSON.stringify(selector);
+    const existing = locationsBySelector.get(canonicalSelector);
+    if (existing && locationKey.version < existing.version) continue;
+    let value: { organizationId: string; projectId: string; apiKeyId: string } | null = null;
+    try {
       const location = readObjectRecord(JSON.parse(read(key) ?? 'null'));
       const organizationId = readOptionalString(location?.organizationId);
       const projectId = readOptionalString(location?.projectId);
       const apiKeyId = readOptionalString(location?.apiKeyId);
-      if (organizationId && projectId && apiKeyId) locations.push({ organizationId, projectId, apiKeyId });
+      if (organizationId && projectId && apiKeyId) {
+        value = { organizationId, projectId, apiKeyId };
+      }
     } catch {
-      // Unreadable location metadata cannot authorize a project.
+      // Unreadable location metadata cannot authorize a project and still
+      // blocks a lower-version entry for the same selector.
     }
+    locationsBySelector.set(canonicalSelector, { version: locationKey.version, value });
   }
-  return locations.length === 1
-    ? { kind: 'project', loginToken, accountId, ...locations[0] }
+  const validLocations = Array.from(locationsBySelector.values())
+    .map((entry) => entry.value)
+    .filter((entry): entry is { organizationId: string; projectId: string; apiKeyId: string } => entry !== null);
+  return locationsBySelector.size === 1 && validLocations.length === 1
+    ? { kind: 'project', loginToken, accountId, ...validLocations[0] }
     : unavailable;
 }

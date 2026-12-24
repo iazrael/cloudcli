@@ -10,7 +10,7 @@ import { clearEnginePathCache } from '../list/zcode/zcode-engine-path.js';
 import { buildZCodeSendModelParams } from '../list/zcode/zcode-models.provider.js';
 import { ZCodeRunLifecycle } from '../list/zcode/zcode-run-lifecycle.js';
 
-const locationKey = (accountId = '123') => `project-key-location:v1:${encodeURIComponent(JSON.stringify([
+const locationKey = (accountId = '123', version: 1 | 2 = 1) => `project-key-location:v${version}:${encodeURIComponent(JSON.stringify([
   'https://bigmodel.cn', 'bigmodel', accountId, null, 1, 'non-team',
 ]))}`;
 
@@ -241,3 +241,105 @@ for (const version of ['3.17.2', '3.18.2']) {
     });
   });
 }
+
+test('project-key-location:v2 resolves personal project auth for ZCode 4.2+ bigmodel logins', async (t) => {
+  await withAccount(async (write) => {
+    await write({
+      'oauth:active_provider': 'bigmodel',
+      'oauth:zai_cn:user_info': null,
+      'oauth:linked_bigmodel': null,
+      'oauth:bigmodel:user_info': JSON.stringify({ id: '123' }),
+      'oauth:bigmodel:access_token': 'bigmodel-v2-login',
+      [locationKey('123', 1)]: null,
+      [locationKey('123', 2)]: JSON.stringify({ organizationId: 'org-v2', projectId: 'proj-v2', apiKeyId: 'key-v2' }),
+    });
+    const requests: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      requests.push(url);
+      return Response.json({
+        code: 200,
+        data: { enable: true, accessToken: 'v2-model-token', tokenType: 'Bearer', expiresIn: 3600, expiresAt: Math.floor(Date.now() / 1000) + 3600 },
+      });
+    });
+    assert.deepEqual(buildZCodeSendModelParams('GLM-5.3-Flash'), {
+      modelSelection: { providerId: 'account:bigmodel-individual-coding-plan', modelId: 'GLM-5.3-Flash', options: { reasoningLevel: 'max' } },
+      modelExecution: { selectionScope: 'execution' },
+    });
+    const answer = await new ZCodeRunLifecycle().handleServerRequest({
+      id: 'req-v2',
+      method: 'interaction/requestProviderRuntimeHeaders',
+      params: { providerId: 'account:bigmodel-individual-coding-plan' },
+    });
+    assert.ok('result' in answer);
+    const result = answer.result as { headersApplied: boolean; requestAuth: { apiKey: string } };
+    assert.equal(result.headersApplied, true);
+    assert.equal(result.requestAuth.apiKey, 'v2-model-token');
+    assert.deepEqual(requests, ['https://bigmodel.cn/api/biz/v1/organization/org-v2/projects/proj-v2/api_keys/key-v2/access_tokens']);
+  });
+});
+
+test('project-key-location:v2 takes precedence over v1 regardless of key order and rejects corrupted v2', async (t) => {
+  await withAccount(async (write) => {
+    const requests: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      requests.push(url);
+      return Response.json({
+        code: 200,
+        data: { enable: true, accessToken: 'preferred-v2-token', tokenType: 'Bearer', expiresIn: 3600, expiresAt: Math.floor(Date.now() / 1000) + 3600 },
+      });
+    });
+
+    // v2 before v1: v1 appearing later must not overwrite v2 or cause ambiguity.
+    await write({
+      [locationKey('123', 1)]: null,
+    });
+    const dir = process.env.ZCODE_STORAGE_DIR!;
+    const writeOrdered = async (entries: Array<[string, string]>) => {
+      await writeFile(path.join(dir, 'v2/credentials.json'), JSON.stringify(Object.fromEntries(
+        entries.map(([key, value]) => [key, encryptZCodeCredentialValue(value)]),
+      )));
+    };
+    const baseEntries: Array<[string, string]> = [
+      ['oauth:active_provider', 'zai_cn'],
+      ['oauth:zai_cn:user_info', JSON.stringify({ id: 'user-1' })],
+      ['oauth:linked_bigmodel', JSON.stringify({ userId: 'user-1', customerId: '123', accessToken: 'business-login' })],
+    ];
+    const v1Entry: [string, string] = [
+      locationKey('123', 1),
+      JSON.stringify({ organizationId: 'org-v1', projectId: 'proj-v1', apiKeyId: 'key-v1' }),
+    ];
+    const v2Entry: [string, string] = [
+      locationKey('123', 2),
+      JSON.stringify({ organizationId: 'org-v2', projectId: 'proj-v2', apiKeyId: 'key-v2' }),
+    ];
+
+    await writeOrdered([...baseEntries, v2Entry, v1Entry]);
+    const lifecycle = new ZCodeRunLifecycle();
+    const res1 = await lifecycle.handleServerRequest({
+      id: 'req-v2-first',
+      method: 'interaction/requestProviderRuntimeHeaders',
+      params: { providerId: 'account:bigmodel-individual-coding-plan' },
+    });
+    assert.ok('result' in res1 && (res1.result as { headersApplied: boolean }).headersApplied);
+    assert.equal(requests.at(-1), 'https://bigmodel.cn/api/biz/v1/organization/org-v2/projects/proj-v2/api_keys/key-v2/access_tokens');
+
+    // v1 before v2: v2 must override v1.
+    await writeOrdered([...baseEntries, v1Entry, v2Entry]);
+    const res2 = await lifecycle.handleServerRequest({
+      id: 'req-v1-first',
+      method: 'interaction/requestProviderRuntimeHeaders',
+      params: { providerId: 'account:bigmodel-individual-coding-plan' },
+    });
+    assert.ok('result' in res2 && (res2.result as { headersApplied: boolean }).headersApplied);
+    assert.equal(requests.at(-1), 'https://bigmodel.cn/api/biz/v1/organization/org-v2/projects/proj-v2/api_keys/key-v2/access_tokens');
+
+    // Corrupted v2 alongside valid v1 must refuse auth rather than fall back to stale v1.
+    for (const ordered of [
+      [...baseEntries, [locationKey('123', 2), 'not-json'] as [string, string], v1Entry],
+      [...baseEntries, v1Entry, [locationKey('123', 2), 'not-json'] as [string, string]],
+    ]) {
+      await writeOrdered(ordered);
+      assert.throws(() => buildZCodeSendModelParams('GLM-5.3-Flash'), /credentials.*active account/);
+    }
+  });
+});
