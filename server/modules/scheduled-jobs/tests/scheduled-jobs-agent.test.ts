@@ -202,6 +202,7 @@ test('new tasks inherit only a unique same-workspace caller Bot, independently o
       assert.equal(task.sessionId, null);
       assert.equal(task.sessionMode, 'new');
       assert.equal(task.provider, 'zcode');
+      assert.equal((await create(`${projectPath}${path.sep}`)).botId, bot.bot_id);
       assert.equal((await create(path.join(projectPath, 'other'))).botId, null);
       assert.equal((await create(projectPath, '')).botId, null);
       startCallerRun('claude', SECOND_SESSION_ID, userId);

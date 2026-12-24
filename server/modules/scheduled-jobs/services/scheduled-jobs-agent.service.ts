@@ -3,6 +3,7 @@ import { chatRunRegistry } from '@/modules/websocket/index.js';
 import { scheduledJobsService } from '@/modules/scheduled-jobs/services/scheduled-jobs.service.js';
 import { runScheduledJobNow } from '@/modules/scheduled-jobs/services/scheduled-job-dispatcher.service.js';
 import { scheduledJobsSettingsService } from '@/modules/scheduled-jobs/services/scheduled-jobs-settings.service.js';
+import { normalizeProjectPath } from '@/shared/utils.js';
 
 /**
  * What the MCP bridge tells us about itself: which engine spawned it and the
@@ -73,6 +74,7 @@ type CallerSession = {
  */
 function resolveCallerSession(context: AgentCallContext, projectPath: string | null): CallerSession | null {
   const candidates: CallerSession[] = [];
+  const normalizedTarget = projectPath ? normalizeProjectPath(projectPath) : null;
 
   for (const run of chatRunRegistry.listRunningRuns()) {
     if (context.provider && run.provider !== context.provider) {
@@ -82,7 +84,7 @@ function resolveCallerSession(context: AgentCallContext, projectPath: string | n
     if (!session?.project_path) {
       continue;
     }
-    if (projectPath && session.project_path !== projectPath) {
+    if (normalizedTarget && normalizeProjectPath(session.project_path) !== normalizedTarget) {
       continue;
     }
     candidates.push({
@@ -183,7 +185,11 @@ export const scheduledJobsAgentService = {
     } else if (forceNewSession) {
       // The target workspace is tool input. Never use it to disambiguate concurrent callers.
       const caller = context.provider ? resolveCallerSession(context, null) : null;
-      if (caller && caller.projectPath === explicitProjectPath) {
+      if (
+        caller
+        && explicitProjectPath
+        && normalizeProjectPath(caller.projectPath) === normalizeProjectPath(explicitProjectPath)
+      ) {
         botId = caller.botId;
       }
     } else {

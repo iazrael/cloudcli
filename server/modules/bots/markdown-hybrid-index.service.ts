@@ -2245,7 +2245,12 @@ export function createExternalHttpMemoryProvider(config: {
   const id = config.id?.trim() || 'external-http';
   const baseUrl = config.baseUrl.trim().replace(/\/+$/, '');
   const apiKey = config.apiKey?.trim() || '';
-  const timeoutMs = config.timeoutMs ?? DEFAULT_EXTERNAL_MEMORY_TIMEOUT_MS;
+  const explicitRecallTimeoutMs = config.timeoutMs !== undefined
+    && Number.isFinite(config.timeoutMs)
+    && config.timeoutMs > 0
+    ? Math.max(50, Math.round(config.timeoutMs))
+    : undefined;
+  const timeoutMs = explicitRecallTimeoutMs ?? DEFAULT_EXTERNAL_MEMORY_TIMEOUT_MS;
   const fetchImpl = config.fetchImpl ?? fetch;
 
   const postJson = async (pathname: string, payload: unknown, signal?: AbortSignal): Promise<Response> => {
@@ -2278,6 +2283,7 @@ export function createExternalHttpMemoryProvider(config: {
 
   return {
     id,
+    ...(explicitRecallTimeoutMs !== undefined ? { recallTimeoutMs: explicitRecallTimeoutMs } : {}),
     async recall(input, signal): Promise<BotMemoryRecallHit[]> {
       const response = await postJson('/recall', input, signal);
       if (!response.ok) {

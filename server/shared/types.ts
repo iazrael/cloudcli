@@ -2568,6 +2568,8 @@ export type BotEmbeddingProvider = {
  */
 export type BotExternalMemoryProvider = {
   readonly id: string;
+  /** Optional per-provider recall sub-timeout (ms) honored by `BotMemoryManager.recall()`. */
+  readonly recallTimeoutMs?: number;
   recall(
     input: {
       botId: string;

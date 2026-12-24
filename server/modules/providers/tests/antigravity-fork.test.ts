@@ -26,9 +26,16 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   if (method === 'session/fork') {
     result = {sessionId};
     if (params.sessionId !== sessionId) {
+      fs.mkdirSync('conversations', { recursive: true });
       const db = new DatabaseSync('conversations/'+sessionId+'.db');
-      db.exec('CREATE TABLE steps(idx INTEGER); INSERT INTO steps VALUES ('+
-        (params._meta?.jetbrains?.air?.fork?.messageId === 'step-0' ? 1 : 3)+')');
+      if (process.env.TEST_EMPTY_STEPS) {
+        db.exec('CREATE TABLE steps(idx INTEGER)');
+      } else if (process.env.TEST_BROKEN_DB) {
+        db.exec('CREATE TABLE unrelated(x INTEGER)');
+      } else {
+        db.exec('CREATE TABLE steps(idx INTEGER); INSERT INTO steps VALUES ('+
+          (params._meta?.jetbrains?.air?.fork?.messageId === 'step-0' ? 1 : 3)+')');
+      }
       db.close();
     }
   }
@@ -110,8 +117,43 @@ test('Antigravity forks preserve turn boundaries and isolate side questions', as
   }
   process.env.TEST_CHILD = randomUUID();
   process.env.TEST_TOOL = '1';
-  assert.equal((await ask(new AbortController(), assert.fail)).status, 'error');
+  const toolBlocked = await ask(new AbortController(), assert.fail);
+  assert.equal(toolBlocked.status, 'error');
+  assert.match(toolBlocked.error, /invoke a tool/i);
   assert.ok(!fs.existsSync(path.join(dir, 'conversations', process.env.TEST_CHILD + '.db')));
+  delete process.env.TEST_TOOL;
+
+  // Prerelease / `v`-prefixed semver is accepted for per-turn forks.
+  process.env.TEST_VERSION = 'v1.6.3-beta.1';
+  process.env.TEST_CHILD = randomUUID();
+  const prereleaseBranch = await fork('step-0');
+  assert.deepEqual((await history(prereleaseBranch.providerSessionId)).map(m => m.content), ['one', 'first']);
+
+  // Empty `steps` table (MAX(idx) === NULL) must NOT coerce null <= 0 and leak step-0.
+  process.env.TEST_EMPTY_STEPS = '1';
+  const emptyStepsChild = randomUUID();
+  process.env.TEST_CHILD = emptyStepsChild;
+  await fork();
+  assert.deepEqual(await history(emptyStepsChild), []);
+  delete process.env.TEST_EMPTY_STEPS;
+
+  // Failed post-fork step (broken DB) must roll back and remove the newly created native DB.
+  process.env.TEST_BROKEN_DB = '1';
+  const failedChild = randomUUID();
+  process.env.TEST_CHILD = failedChild;
+  await assert.rejects(fork(), /no such table: steps/);
+  assert.ok(
+    !fs.existsSync(path.join(dir, 'conversations', failedChild + '.db')),
+    'failed regular fork must clean up its orphaned native conversation DB',
+  );
+  delete process.env.TEST_BROKEN_DB;
+
+  // Missing `conversations/` directory (ENOENT) is tolerated cleanly during pre-scan.
+  fs.rmSync(path.join(dir, 'conversations'), { recursive: true, force: true });
+  process.env.TEST_CHILD = randomUUID();
+  const recreatedBranch = await fork('step-0');
+  assert.deepEqual((await history(recreatedBranch.providerSessionId)).map(m => m.content), ['one', 'first']);
+
   const frames = fs.readFileSync(path.join(dir, 'frames'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.equal(frames.filter(f => f.method === 'session/prompt' && f.params.sessionId === source).length, 0);
 });

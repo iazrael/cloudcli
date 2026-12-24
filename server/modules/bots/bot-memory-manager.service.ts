@@ -538,11 +538,12 @@ export function createBotMemoryManager(options: {
       externalProviders.set(envQmd.id, envQmd);
     }
   }
-  const externalRecallTimeoutMs = options.externalRecallTimeoutMs !== undefined
+  const explicitExternalRecallTimeoutMs = options.externalRecallTimeoutMs !== undefined
     && Number.isFinite(options.externalRecallTimeoutMs)
     && options.externalRecallTimeoutMs > 0
     ? Math.max(50, Math.round(options.externalRecallTimeoutMs))
-    : resolveEnvQmdTimeoutMs();
+    : undefined;
+  const defaultExternalRecallTimeoutMs = resolveEnvQmdTimeoutMs();
   const lastExternalRecallWarnAtByProvider = new Map<string, number>();
   const queues = new Map<string, Promise<void>>();
   const deletingWorkspaces = new Map<string, number>();
@@ -1908,29 +1909,35 @@ export function createBotMemoryManager(options: {
           return [];
         }
 
-        // Fan out external memory providers in parallel with local embedding/index lookup,
-        // bounded by an independent sub-timeout so slow external services degrade cleanly to []
-        // without starving or aborting fast local ledger + workspace Markdown hits.
-        let externalRecallPromise: Promise<BotMemoryRecallHit[][]>;
-        if (externalProviders.size > 0) {
-          const externalSubController = new AbortController();
-          const externalTimer = setTimeout(() => {
-            externalSubController.abort(
-              new Error(`External memory recall timed out after ${externalRecallTimeoutMs}ms`),
-            );
-          }, externalRecallTimeoutMs);
-          externalTimer.unref?.();
-          const onParentAbort = () => externalSubController.abort(input.signal?.reason);
-          if (input.signal) {
-            if (input.signal.aborted) {
-              externalSubController.abort(input.signal.reason);
-            } else {
-              input.signal.addEventListener('abort', onParentAbort, { once: true });
-            }
-          }
-
-          externalRecallPromise = Promise.all(
+        // Fan out external memory providers in parallel with local embedding/index lookup.
+        // Each provider gets its own independent sub-timeout controller so a slow provider
+        // degrades cleanly to [] without aborting sibling external providers or starving
+        // fast local ledger + workspace Markdown hits.
+        const externalRecallPromise: Promise<BotMemoryRecallHit[][]> = externalProviders.size > 0
+          ? Promise.all(
             Array.from(externalProviders.values()).map(async (provider) => {
+              const providerTimeoutMs = explicitExternalRecallTimeoutMs
+                ?? (typeof provider.recallTimeoutMs === 'number'
+                  && Number.isFinite(provider.recallTimeoutMs)
+                  && provider.recallTimeoutMs > 0
+                  ? Math.max(50, Math.round(provider.recallTimeoutMs))
+                  : defaultExternalRecallTimeoutMs);
+              const providerController = new AbortController();
+              const providerTimer = setTimeout(() => {
+                providerController.abort(
+                  new Error(`External memory recall timed out after ${providerTimeoutMs}ms`),
+                );
+              }, providerTimeoutMs);
+              providerTimer.unref?.();
+              const onParentAbort = () => providerController.abort(input.signal?.reason);
+              if (input.signal) {
+                if (input.signal.aborted) {
+                  providerController.abort(input.signal.reason);
+                } else {
+                  input.signal.addEventListener('abort', onParentAbort, { once: true });
+                }
+              }
+
               try {
                 return await withAbortSignal(
                   provider.recall(
@@ -1943,9 +1950,9 @@ export function createBotMemoryManager(options: {
                       limit,
                       nowMs,
                     },
-                    externalSubController.signal,
+                    providerController.signal,
                   ),
-                  externalSubController.signal,
+                  providerController.signal,
                 );
               } catch (error) {
                 if (!input.signal?.aborted) {
@@ -1956,21 +1963,19 @@ export function createBotMemoryManager(options: {
                     console.warn('[BotMemoryManager] External memory provider recall failed or timed out (fail-open):', {
                       providerId: provider.id,
                       botId,
-                      timeoutMs: externalRecallTimeoutMs,
+                      timeoutMs: providerTimeoutMs,
                       error: error instanceof Error ? error.message : String(error),
                     });
                   }
                 }
                 return [];
+              } finally {
+                clearTimeout(providerTimer);
+                input.signal?.removeEventListener('abort', onParentAbort);
               }
             }),
-          ).finally(() => {
-            clearTimeout(externalTimer);
-            input.signal?.removeEventListener('abort', onParentAbort);
-          });
-        } else {
-          externalRecallPromise = Promise.resolve([]);
-        }
+          )
+          : Promise.resolve([]);
 
         const precomputedQueryVector = input.query.trim() && workspaceIndex.embedQuery
           ? await withAbortSignal(workspaceIndex.embedQuery(input.query), input.signal).catch(() => null)

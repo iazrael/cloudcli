@@ -84,7 +84,7 @@ export async function readCanonicalAntigravityTranscript(
   }
   for (const row of inherited) {
     const step = row.entry.step_index;
-    if (!compactSteps.has(step) && !fullByStep.has(step)) merged.push(row);
+    if (typeof step === 'number' && !compactSteps.has(step) && !fullByStep.has(step)) merged.push(row);
   }
   return sortByStepIndex(merged);
 }

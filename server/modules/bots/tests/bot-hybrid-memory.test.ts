@@ -2009,3 +2009,81 @@ test('createExternalHttpMemoryProvider tolerates HTTP 404/501 on /retain for rea
     }
   });
 });
+
+test('BotMemoryManager honors per-provider recallTimeoutMs so CLOUDCLI_BOT_EXTERNAL_MEMORY_TIMEOUT_MS is not truncated by the 600ms QMD default', async () => {
+  await withIsolatedHybridEnv(async ({ projectPath }) => {
+    const botId = 'bot-per-provider-timeout';
+    process.env.CLOUDCLI_BOT_QMD_TIMEOUT_MS = '180';
+
+    let slowQmdAborted = false;
+    const slowQmd = createQmdExternalMemoryProvider({
+      baseUrl: 'http://127.0.0.1:8181',
+      timeoutMs: 180,
+      fetchImpl: ((_url, init) => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          slowQmdAborted = true;
+          reject(new Error('qmd aborted'));
+        }, { once: true });
+      })) as typeof fetch,
+    });
+
+    const slowerHttpBridge = createExternalHttpMemoryProvider({
+      id: 'custom-http-bridge',
+      baseUrl: 'http://127.0.0.1:19997',
+      timeoutMs: 900,
+      fetchImpl: ((_url, init) => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          resolve(new Response(JSON.stringify({
+            hits: [{
+              recordId: 'ext:custom-http-bridge:hit-1',
+              tier: 'semantic',
+              category: 'decision',
+              content: 'HTTP_BRIDGE_SURVIVOR_400MS: 显式配置的外部 HTTP 桥超时必须被尊重',
+              importance: 4,
+              score: 0.84,
+              recordedAtMs: Date.now(),
+            }],
+          }), { status: 200, headers: { 'content-type': 'application/json' } }));
+        }, 320);
+        init?.signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(new Error('http bridge aborted'));
+        }, { once: true });
+      })) as typeof fetch,
+    });
+
+    const manager = createBotMemoryManager({
+      workspaceIndex: createWorkspaceMarkdownIndex({ embeddingProvider: null }),
+      resolveBotMeta: (id) => (id === botId ? { projectPath, name: '独立超时 Bot', status: 'active' } : null),
+      externalProviders: [slowQmd, slowerHttpBridge],
+    });
+
+    try {
+      await manager.retain({
+        botId,
+        tier: 'semantic',
+        category: 'decision',
+        content: 'LOCAL_COMPANION_FACT: 本地事实与慢速 HTTP 桥结果共存',
+        importance: 5,
+      });
+
+      const hits = await manager.recall({
+        botId,
+        query: '外部 HTTP 桥超时 本地事实',
+        limit: 5,
+      });
+
+      assert.equal(slowQmdAborted, true, '180ms QMD provider must time out independently');
+      assert.ok(
+        hits.some((h) => h.content.includes('HTTP_BRIDGE_SURVIVOR_400MS')),
+        '900ms HTTP bridge taking 320ms must NOT be aborted by the 180ms QMD timeout',
+      );
+      assert.ok(
+        hits.some((h) => h.content.includes('LOCAL_COMPANION_FACT')),
+        'local ledger hit must also be returned',
+      );
+    } finally {
+      manager.close();
+    }
+  });
+});

@@ -34,6 +34,7 @@ const LOCK_OWNER_GRACE_MS = 5_000;
 const DEFAULT_MAX_DOCS_PER_BATCH = 32;
 const DEFAULT_MAX_BATCH_MB = 8;
 const DEFAULT_NICE_PRIORITY = 10;
+const CHILD_KILL_ESCALATION_MS = 3_000;
 
 function printHelp() {
   process.stdout.write(`Usage: node qmd-reindex.mjs [options]
@@ -332,6 +333,7 @@ function runCommand(bin, args, options) {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: process.env,
     });
+    options.onSpawn?.(child);
 
     if (options.nice > 0 && typeof child.pid === 'number') {
       try {
@@ -360,25 +362,13 @@ function runCommand(bin, args, options) {
       }
     });
 
-    const onSignal = (sig) => {
-      try {
-        child.kill(sig);
-      } catch {
-        // Ignore already-exited child.
-      }
-    };
-    process.once('SIGINT', onSignal);
-    process.once('SIGTERM', onSignal);
-
     child.on('error', (error) => {
-      process.off('SIGINT', onSignal);
-      process.off('SIGTERM', onSignal);
+      options.onExit?.(child);
       reject(error);
     });
 
     child.on('close', (code, signal) => {
-      process.off('SIGINT', onSignal);
-      process.off('SIGTERM', onSignal);
+      options.onExit?.(child);
       resolve({ code: code ?? (signal ? 1 : 0), signal, stdout, stderr });
     });
   });
@@ -476,21 +466,90 @@ async function main() {
     return;
   }
 
-  const cleanupAndExit = (signal) => {
-    lock.release();
-    process.exit(signal === 'SIGINT' ? 130 : 143);
+  let activeChild = null;
+  let terminatingSignal = null;
+  let killEscalationTimer = null;
+
+  const clearEscalationTimer = () => {
+    if (killEscalationTimer) {
+      clearTimeout(killEscalationTimer);
+      killEscalationTimer = null;
+    }
   };
-  process.once('SIGINT', cleanupAndExit);
-  process.once('SIGTERM', cleanupAndExit);
+
+  const forwardTerminationToChild = (child, signal) => {
+    try {
+      child.kill(signal);
+    } catch {
+      return;
+    }
+    clearEscalationTimer();
+    killEscalationTimer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Child already exited.
+      }
+    }, CHILD_KILL_ESCALATION_MS);
+    killEscalationTimer.unref?.();
+  };
+
+  // Hold the single-flight lock until any in-flight `qmd` subprocess actually exits so a
+  // second trigger can never spawn a concurrent `qmd embed` while the first is winding down.
+  const handleTerminationSignal = (signal) => {
+    if (terminatingSignal) {
+      if (activeChild) {
+        try {
+          activeChild.kill('SIGKILL');
+        } catch {
+          // Ignore already-exited child.
+        }
+      }
+      return;
+    }
+    terminatingSignal = signal;
+    log(`received ${signal}; waiting for active qmd process to exit before releasing lock`);
+    if (activeChild) {
+      forwardTerminationToChild(activeChild, signal);
+    }
+  };
+
+  process.on('SIGINT', handleTerminationSignal);
+  process.on('SIGTERM', handleTerminationSignal);
+
+  const runManagedQmd = (args, runOptions) => {
+    if (terminatingSignal) {
+      return Promise.resolve({ code: 1, signal: terminatingSignal, stdout: '', stderr: '' });
+    }
+    return runCommand(qmdBin, args, {
+      ...runOptions,
+      onSpawn: (child) => {
+        activeChild = child;
+        if (terminatingSignal) {
+          forwardTerminationToChild(child, terminatingSignal);
+        }
+      },
+      onExit: (child) => {
+        if (activeChild === child) {
+          activeChild = null;
+        }
+        clearEscalationTimer();
+      },
+    });
+  };
 
   try {
     const startedAt = Date.now();
     log(`running: ${qmdBin} ${updateArgs.join(' ')}`);
-    const updateResult = await runCommand(qmdBin, updateArgs, {
+    const updateResult = await runManagedQmd(updateArgs, {
       nice: options.nice,
       quiet: options.quiet,
       streamOutput: true,
     });
+    if (terminatingSignal) {
+      process.exitCode = terminatingSignal === 'SIGINT' ? 130 : 143;
+      return;
+    }
     if (updateResult.code !== 0) {
       throw new Error(`qmd update exited with code ${updateResult.code}${updateResult.signal ? ` (signal ${updateResult.signal})` : ''}`);
     }
@@ -499,11 +558,15 @@ async function main() {
       let shouldRunEmbed = options.forceEmbed;
       if (!shouldRunEmbed) {
         const statusArgs = buildQmdArgs(['status'], options.indexName);
-        const statusResult = await runCommand(qmdBin, statusArgs, {
+        const statusResult = await runManagedQmd(statusArgs, {
           nice: options.nice,
           quiet: true,
           streamOutput: false,
         });
+        if (terminatingSignal) {
+          process.exitCode = terminatingSignal === 'SIGINT' ? 130 : 143;
+          return;
+        }
         shouldRunEmbed = statusResult.code !== 0
           ? true
           : hasPendingEmbeddingsFromStatus(statusResult.stdout);
@@ -511,11 +574,15 @@ async function main() {
 
       if (shouldRunEmbed) {
         log(`running: ${qmdBin} ${embedArgs.join(' ')}`);
-        const embedResult = await runCommand(qmdBin, embedArgs, {
+        const embedResult = await runManagedQmd(embedArgs, {
           nice: options.nice,
           quiet: options.quiet,
           streamOutput: true,
         });
+        if (terminatingSignal) {
+          process.exitCode = terminatingSignal === 'SIGINT' ? 130 : 143;
+          return;
+        }
         if (embedResult.code !== 0) {
           throw new Error(`qmd embed exited with code ${embedResult.code}${embedResult.signal ? ` (signal ${embedResult.signal})` : ''}`);
         }
@@ -526,11 +593,16 @@ async function main() {
 
     log(`done in ${Date.now() - startedAt}ms`);
   } catch (error) {
-    process.stderr.write(`[qmd-reindex] FAILED: ${error instanceof Error ? error.message : String(error)}\n`);
-    process.exitCode = 1;
+    if (terminatingSignal) {
+      process.exitCode = terminatingSignal === 'SIGINT' ? 130 : 143;
+    } else {
+      process.stderr.write(`[qmd-reindex] FAILED: ${error instanceof Error ? error.message : String(error)}\n`);
+      process.exitCode = 1;
+    }
   } finally {
-    process.off('SIGINT', cleanupAndExit);
-    process.off('SIGTERM', cleanupAndExit);
+    clearEscalationTimer();
+    process.off('SIGINT', handleTerminationSignal);
+    process.off('SIGTERM', handleTerminationSignal);
     lock.release();
   }
 }

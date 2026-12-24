@@ -722,6 +722,7 @@ export function createQmdExternalMemoryProvider(
 
   return {
     id,
+    recallTimeoutMs: timeoutMs,
     async recall(input, signal): Promise<BotMemoryRecallHit[]> {
       const cleanQuery = sanitizeQmdQueryText(input.query);
       if (!cleanQuery || input.limit <= 0) {

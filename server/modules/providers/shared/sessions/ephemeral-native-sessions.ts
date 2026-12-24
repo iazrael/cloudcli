@@ -1,4 +1,4 @@
-import { sessionsDb } from '@/modules/database/index.js';
+import { hasConnection, sessionsDb } from '@/modules/database/index.js';
 import type { LLMProvider } from '@/shared/types.js';
 
 const MAX_TRACKED_EPHEMERAL_SESSIONS = 500;
@@ -74,6 +74,9 @@ export function unmarkEphemeralNativeSession(provider: LLMProvider, nativeSessio
 
 /** One-shot prompts and side questions can race the SQLite session watcher. */
 export function removeShadowedEphemeralSession(provider: 'zcode' | 'antigravity', nativeSessionId: string): void {
+  if (!hasConnection()) {
+    return;
+  }
   try {
     const existing = sessionsDb.getSessionById(nativeSessionId);
     // Only remove externally discovered shadow rows (`session_id === provider_session_id`,
