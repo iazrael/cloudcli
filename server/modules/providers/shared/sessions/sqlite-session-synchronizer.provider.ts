@@ -287,6 +287,7 @@ export abstract class SqliteSessionSynchronizer<Row extends SqliteSynchronizerRo
       ?? sessionsDb.getSessionById(sessionId);
     const nextName = resolveSessionTitle({
       nameLocked: existingSession?.name_locked === 1,
+      isBotSession: Boolean(existingSession?.bot_id),
       existingName: existingSession?.custom_name,
       fallbackTitle: this.fallbackTitle,
       derived: derivedTitle,

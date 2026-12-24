@@ -21,7 +21,7 @@ function eligible(target: CodexSessionTitleTarget, signal: AbortSignal, deadline
   if (signal.aborted || Date.now() >= deadline || !codexSessionTitleService.getSettings().enabled) return false;
   const row = sessionsDb.getSessionById(target.appSessionId);
   return !!row && row.provider === 'codex' && row.provider_session_id === target.nativeThreadId
-    && !row.isArchived && !row.name_locked && !row.forked_from_session_id;
+    && !row.isArchived && !row.name_locked && !row.forked_from_session_id && !row.bot_id;
 }
 
 function readNative(result: unknown, target: CodexSessionTitleTarget) {

@@ -7,6 +7,9 @@
  * decides what belongs in `sessions.custom_name`:
  *
  * - a user rename (`name_locked`) is final — no engine title overwrites it;
+ * - a Bot session (`isBotSession`) owns its title via `BotTitleGenerator` (with
+ *   stripped first-prompt fallback), so no engine auto-title overwrites an
+ *   existing non-placeholder Bot session name;
  * - an engine-generated title follows the engine, replacing even an earlier
  *   synced name;
  * - a content-derived name (first user prompt, rotating last prompt) only
@@ -28,6 +31,7 @@ const GENERIC_PLACEHOLDER_TITLES: ReadonlySet<string> = new Set([
 
 export function resolveSessionTitle(input: {
   nameLocked: boolean;
+  isBotSession?: boolean;
   existingName: string | null | undefined;
   fallbackTitle: string;
   derived: DerivedSessionTitle;
@@ -36,16 +40,22 @@ export function resolveSessionTitle(input: {
     return input.existingName ?? null;
   }
 
+  const existingName = input.existingName ?? null;
+  const hasRealExistingName = Boolean(
+    existingName
+    && existingName !== input.fallbackTitle
+    && !GENERIC_PLACEHOLDER_TITLES.has(existingName),
+  );
+
+  if (input.isBotSession && hasRealExistingName) {
+    return existingName;
+  }
+
   if (input.derived.generated && input.derived.name) {
     return input.derived.name;
   }
 
-  const existingName = input.existingName ?? null;
-  if (
-    existingName
-    && existingName !== input.fallbackTitle
-    && !GENERIC_PLACEHOLDER_TITLES.has(existingName)
-  ) {
+  if (hasRealExistingName) {
     return existingName;
   }
 

@@ -2223,7 +2223,7 @@ async function runClaudeProcess(
     let sessionTitleRequested = false;
     let slashCommands = new Set<string>();
     const requestSessionTitle = () => {
-      if (sessionTitleKnown || sessionTitleRequested) return;
+      if (sessionTitleKnown || sessionTitleRequested || options.botSystemPrompt) return;
       if (!queryInstance || typeof queryInstance.generateSessionTitle !== 'function') return;
       const description = sessionTitleSource(command, slashCommands);
       if (!description) return;

@@ -187,6 +187,7 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
       ?? sessionsDb.getSessionById(parsed.sessionId);
     const resolvedName = resolveSessionTitle({
       nameLocked: existingSession?.name_locked === 1,
+      isBotSession: Boolean(existingSession?.bot_id),
       existingName: existingSession?.custom_name,
       fallbackTitle: 'Untitled Codex Session',
       derived: { name: sessionName ?? null, generated: Boolean(threadName) },
