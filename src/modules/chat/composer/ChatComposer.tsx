@@ -537,6 +537,8 @@ function ChatComposer({
   // sent by this button, so it is Send rather than Stop then.
   const offersStop = isLoading && canAbortSession && !(hasDraftContent && !isBusy);
   const canQueueDraft = isBusy && hasDraftContent;
+  const canSendDraft = hasDraftContent && !isSubmitting && !attachmentBlock;
+  const canOfferSteer = isReplyInFlight && supportsSteering && !hasPendingPermissions && Boolean(onSteerFromComposer);
   const submitHint = canQueueDraft
     ? hasQueuedDraft
       ? sendByCtrlEnter
@@ -883,7 +885,17 @@ function ChatComposer({
               value={input}
               onChange={handleComposerInputChange}
               onClick={onTextareaClick}
-              onKeyDown={onTextareaKeyDown}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && event.shiftKey && !event.altKey && (event.ctrlKey || event.metaKey)) {
+                  if (event.nativeEvent.isComposing) return;
+                  event.preventDefault();
+                  if (!event.repeat && canOfferSteer && canSendDraft) {
+                    handleSendMenuSelect('steer');
+                  }
+                  return;
+                }
+                onTextareaKeyDown(event);
+              }}
               onPaste={onTextareaPaste}
               onScroll={(event) => onTextareaScrollSync(event.target as HTMLTextAreaElement)}
               onFocus={() => onInputFocusChange?.(true)}
@@ -1079,10 +1091,10 @@ function ChatComposer({
               <ComposerSendMenu
                 variant="attached"
                 state={isReplyInFlight ? 'responding' : hasActiveBackgroundTasks ? 'background' : 'idle'}
-                hasInput={hasDraftContent && !isSubmitting && !attachmentBlock}
+                hasInput={canSendDraft}
                 hasText={Boolean(input.trim()) && !isSubmitting && !attachmentBlock}
                 canAbortSession={canAbortSession}
-                supportsSteering={supportsSteering && !hasPendingPermissions && Boolean(onSteerFromComposer)}
+                supportsSteering={canOfferSteer}
                 supportsSideQuestions={supportsSideQuestions && !hasPendingPermissions && Boolean(sideQuestionSessionId) && Boolean(onAskSideQuestion)}
                 sendByCtrlEnter={sendByCtrlEnter}
                 canSchedule={Boolean(input.trim())}

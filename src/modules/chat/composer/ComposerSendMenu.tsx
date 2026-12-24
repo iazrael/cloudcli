@@ -206,6 +206,7 @@ export default function ComposerSendMenu({
                   isSelected={false}
                   label={t('sendMenu.steer.label', { defaultValue: 'Steer' })}
                   description={t('sendMenu.steer.description', { defaultValue: 'Send into this turn; read at the next tool call' })}
+                  trailing={<ShortcutHint>{isApplePlatform ? '⇧⌘↵' : 'Ctrl+Shift+↵'}</ShortcutHint>}
                   onSelect={() => select('steer')}
                 />
               )}

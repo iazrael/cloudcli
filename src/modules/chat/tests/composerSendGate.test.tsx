@@ -85,7 +85,7 @@ const renderComposer = (overrides: Partial<Props> & { attachmentBlock?: Composer
     onTextareaPaste: noop,
     onTextareaScrollSync: noop,
     onTextareaInput: noop,
-    placeholder: '',
+    placeholder: 'Message',
     isTextareaExpanded: false,
     ...overrides,
   } as Props;
@@ -119,6 +119,34 @@ describe('ChatComposer send gate', () => {
     expect(screen.getByText('Side question').closest('button')?.disabled).toBe(Boolean(attachmentBlock));
     fireEvent.click(screen.getByText('Steer'));
     expect(onSteerFromComposer).toHaveBeenCalledTimes(attachmentBlock ? 0 : 1);
+  });
+
+  it.each(['ctrlKey', 'metaKey'])('steers with %s + Shift + Enter only once', (modifier) => {
+    const onSteerFromComposer = vi.fn();
+    const onTextareaKeyDown = vi.fn();
+    renderComposer({ isReplyInFlight: true, supportsSteering: true, onSteerFromComposer, onTextareaKeyDown });
+    const input = screen.getByPlaceholderText('Message');
+    const shortcut = { key: 'Enter', shiftKey: true, [modifier]: true };
+    fireEvent.keyDown(input, { ...shortcut, isComposing: true });
+    fireEvent.keyDown(input, { ...shortcut, repeat: true });
+    expect(onSteerFromComposer).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(input, shortcut)).toBe(false);
+    expect(onSteerFromComposer).toHaveBeenCalledTimes(1);
+    expect(onTextareaKeyDown).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(onTextareaKeyDown).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { isReplyInFlight: false }, { supportsSteering: false }, { isSubmitting: true },
+    { attachmentBlock: 'uploading' as const }, { input: '' },
+  ])('does not send with the steer shortcut when unavailable (%j)', (overrides) => {
+    const onSteerFromComposer = vi.fn();
+    const onTextareaKeyDown = vi.fn();
+    renderComposer({ isReplyInFlight: true, supportsSteering: true, onSteerFromComposer, onTextareaKeyDown, ...overrides });
+    fireEvent.keyDown(screen.getByPlaceholderText('Message'), { key: 'Enter', ctrlKey: true, shiftKey: true });
+    expect(onSteerFromComposer).not.toHaveBeenCalled();
+    expect(onTextareaKeyDown).not.toHaveBeenCalled();
   });
 
   it('disables send while attachments upload and says why', () => {
