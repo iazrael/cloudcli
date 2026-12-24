@@ -1149,7 +1149,11 @@ async function dispatchRun(
     } finally {
       const outcomeRecord = readObjectRecord(runtimeOutcome);
       const runAborted = run.endReason === 'client_abort' || outcomeRecord?.terminalStatus === 'interrupted';
+      const scheduledCompleted = run.endReason !== 'engine_failed'
+        && outcomeRecord?.terminalStatus !== 'unknown'
+        && (run.endReason === 'engine_completed' || outcomeRecord?.terminalStatus === 'completed');
       const successful = !failure
+        && (extraRuntimeOptions.botRunSource !== 'scheduled' || scheduledCompleted)
         && !deferred
         && !launchRevoked
         && !runAborted

@@ -118,9 +118,10 @@ export type BotAutoConsolidator = {
    * Synchronously aborts any in-flight consolidation for `botId` so foreground user/scheduled
    * turns never wait on background maintenance. When `activeSessionId` is provided, only that
    * session's idle timer is cleared while pending idle timers for other sessions of the same
-   * Bot are preserved and re-queued once the Bot returns to idle.
+   * Bot are preserved and re-queued once the Bot returns to idle. Pass null before
+   * session selection to preserve all timers, omit the argument on Bot deactivation.
    */
-  preempt(botId: string, activeSessionId?: string): boolean;
+  preempt(botId: string, activeSessionId?: string | null): boolean;
   /** Cancels any pending idle timer tied to `sessionId` (e.g. on session archive/delete). */
   cancelSession(sessionId: string, projectPath?: string): void;
   /** Returns true when a background consolidation is currently running for `botId`. */
@@ -1272,9 +1273,9 @@ export function createBotAutoConsolidator(
       return runConsolidation(botId, sessionId, trigger, triggerOptions);
     },
 
-    preempt(botId: string, activeSessionId?: string): boolean {
+    preempt(botId: string, activeSessionId?: string | null): boolean {
       let preemptedAny = false;
-      if (clearBotIdleTimers(botId, activeSessionId)) {
+      if (activeSessionId !== null && clearBotIdleTimers(botId, activeSessionId)) {
         preemptedAny = true;
       }
       const active = activeRunsByBotId.get(botId);

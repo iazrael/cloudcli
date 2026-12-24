@@ -1465,6 +1465,95 @@ test('project force-delete failure during disk cleanup releases barrier, preserv
     });
 });
 
+test('scheduled turns keep the full persona and only successful jobs schedule idle consolidation', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath }) => {
+        const runtime = wireBotsRuntime();
+        const queued: string[] = [];
+        runtime.autoConsolidator.scheduleIdleConsolidation = (_, id) => queued.push(id);
+        try {
+            const bot = botsService.createBot({
+                projectPath, slug: 'daily', name: 'Daily', defaultProvider: 'claude',
+                soulPrompt: '人设'.repeat(2000) + 'PERSONA_END',
+            });
+            const sessionId = 'daily-run';
+            sessionsDb.createAppSession(sessionId, 'claude', projectPath, 'Daily');
+            sessionsDb.setSessionBotId(sessionId, bot.botId);
+            await runtime.memoryManager.retain({
+                botId: bot.botId, tier: 'semantic', category: 'preference',
+                content: '发布巡检 DAILY_MEMORY', importance: 5,
+            });
+            const input = {
+                sessionId, botId: bot.botId, provider: 'claude', providerSessionId: 'reused',
+                command: '发布巡检', source: 'scheduled',
+            } as const;
+            for (const successful of [false, true]) {
+                const turn = await runtime.prepareSessionTurn(input);
+                assert.ok(turn.allowed);
+                turn.release({ successful });
+                assert.ok(turn.command.includes('PERSONA_END'));
+                assert.match(turn.command, /AGENTS\.md/);
+                assert.equal(turn.command.split('DAILY_MEMORY').length, 2);
+                assert.match(turn.command, /Auto-maintenance rule/);
+                assert.deepEqual(queued, successful ? [sessionId] : []);
+            }
+            getConnection().prepare('UPDATE bot_agenda_settings SET check_session_id = ? WHERE bot_id = ?')
+                .run(sessionId, bot.botId);
+            const check = await runtime.prepareSessionTurn(input);
+            assert.ok(check.allowed);
+            check.release({ successful: true });
+            assert.deepEqual(queued, [sessionId]);
+        } finally {
+            runtime.shutdown();
+        }
+    });
+});
+
+test('scheduled engine failure skips consolidation and a later job preserves prior pending work', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId }) => {
+        const fetched: string[] = [];
+        const runtime = wireBotsRuntime({
+            consolidatorOptions: {
+                idleDelayMs: 20,
+                fetchSessionMessages: async (sid) => {
+                    fetched.push(sid);
+                    return [];
+                },
+            },
+        });
+        try {
+            const bot = botsService.createBot({ projectPath, slug: 'check', name: 'Check', defaultProvider: 'claude' });
+            for (const exitCode of [1, 0]) {
+                const sessionId = `run-${exitCode}`;
+                sessionsDb.createAppSession(sessionId, 'claude', projectPath, 'Check');
+                sessionsDb.setSessionBotId(sessionId, bot.botId);
+                const engine = createFakeRuntime([], {
+                    onRun: async (_provider, _command, _options, writer) => {
+                        writer.send({ kind: 'complete', provider: 'claude', exitCode });
+                    },
+                });
+                await runDetachedChatTurn(
+                    { sessionId, userId, content: '检查', botRunSource: 'scheduled' },
+                    { runtime: engine },
+                );
+                if (exitCode) {
+                    await new Promise((resolve) => setTimeout(resolve, 80));
+                    assert.deepEqual(fetched, []);
+                }
+            }
+            const lease = runtime.scheduledJobBotHook.tryAcquireBotRun(bot.botId, '');
+            assert.ok(lease);
+            lease.release();
+            const deadline = Date.now() + 1000;
+            while (!fetched.length && Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+            assert.deepEqual(fetched, ['run-0']);
+        } finally {
+            runtime.shutdown();
+        }
+    });
+});
+
 test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPrompt without prompt envelope while Antigravity uses first-turn envelope, and token stays stable across turns', async () => {
     await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId }) => {
         const botsRuntime = wireBotsRuntime();

@@ -8,7 +8,8 @@
  *   attaches a compact dynamic warm memory snapshot (`STATE.md` + `MEMORY.md` + last 2 days
  *   of `episodes/` + top recalled hits) inside `[CloudCLI Bot Context ... mode=interactive]`,
  *   omitting the envelope on empty Bots for Claude/Codex and bypassing leading `/` commands.
- * - Detached wakeups (`buildDetachedWakeupPrompt`, scheduled jobs & execution callbacks):
+ * - Scheduled jobs refresh the full persona and independently bounded memory sections.
+ * - Detached wakeups (`buildDetachedWakeupPrompt`, agenda checks & execution callbacks):
  *   compact per-turn dynamic assembly (~800 tokens budget) combining trimmed L0, latest L1
  *   working state, recent episodes, `MEMORY.md`, and top non-invalidated L2/L3 memories.
  *
@@ -239,14 +240,16 @@ async function buildWarmMemorySnapshotSections(
   userPrompt: string,
   memoryManager: BotMemoryManager,
   injectedMemoryKeys?: Set<string>,
+  mode: 'interactive' | 'scheduled' = 'interactive',
 ): Promise<string[]> {
   await memoryManager.reconcileWorkspaceMemoryFile(bot.botId);
 
+  const scheduled = mode === 'scheduled';
   const dataSections: string[] = [];
 
   const workbenchSection = formatWorkingStateSection(bot);
   if (workbenchSection) {
-    dataSections.push(workbenchSection);
+    dataSections.push(scheduled ? truncateText(workbenchSection, INTERACTIVE_WARM_DATA_MAX_CHARS) : workbenchSection);
   }
 
   const coreMemory = botWorkspaceStore.readMemorySummary(
@@ -277,9 +280,9 @@ async function buildWarmMemorySnapshotSections(
   }
 
   const recentEpisodes = botWorkspaceStore.readRecentEpisodes(bot.projectPath, {
-    days: 2,
-    maxEntries: 3,
-    maxChars: INTERACTIVE_WARM_EPISODES_MAX_CHARS,
+    days: scheduled ? 3 : 2,
+    maxEntries: scheduled ? 5 : 3,
+    maxChars: scheduled ? WAKEUP_EPISODES_MAX_CHARS : INTERACTIVE_WARM_EPISODES_MAX_CHARS,
   });
   if (recentEpisodes.length > 0) {
     const episodeLines = recentEpisodes.map((entry) => {
@@ -289,7 +292,7 @@ async function buildWarmMemorySnapshotSections(
       }
       return `- [${entry.dateKey}] ${truncateText(entry.summary, 180)}`;
     });
-    dataSections.push(`Recent Session Handoffs (last 2 days, reference only):\n${episodeLines.join('\n')}`);
+    dataSections.push(`Recent Session Handoffs (last ${scheduled ? 3 : 2} days, reference only):\n${episodeLines.join('\n')}`);
   }
 
   const trimmedQuery = userPrompt.trim();
@@ -298,7 +301,7 @@ async function buildWarmMemorySnapshotSections(
       botId: bot.botId,
       query: trimmedQuery,
       tiers: ['semantic'],
-      limit: INTERACTIVE_WARM_RECALL_LIMIT,
+      limit: scheduled ? WAKEUP_MEMORY_LIMIT : INTERACTIVE_WARM_RECALL_LIMIT,
     });
     const dedupedHits = hits.filter((hit) => {
       const key = normalizeMemoryLookupKey(hit.content);
@@ -316,6 +319,10 @@ async function buildWarmMemorySnapshotSections(
     }
   }
 
+  // Each scheduled section is bounded separately so a busy agenda cannot displace recall.
+  if (scheduled) {
+    return dataSections;
+  }
   if (dataSections.length === 0) {
     return [];
   }
@@ -540,7 +547,37 @@ export async function buildInteractiveAutoRecallCommand(
 }
 
 /**
- * Dynamically builds a compact (~800 token budget) wakeup context for scheduled runs
+ * Used by bots-runtime for scheduled jobs, including reused sessions. Refresh the
+ * persona and memory without changing the provider's frozen system prompt.
+ */
+export async function buildScheduledJobPrompt(
+  bot: BotRecord,
+  taskPrompt: string,
+  memoryManager: BotMemoryManager,
+): Promise<string> {
+  const sections = [
+    `Bot: ${bot.name} (slug: ${bot.slug})`,
+    'Read the current workspace root AGENTS.md before executing this task and follow its persona and operating rules.',
+  ];
+  if (bot.soulPrompt.trim()) {
+    sections.push(`Persona & Operating Rules:\n${bot.soulPrompt.trim()}`);
+  }
+  sections.push(
+    ...await buildWarmMemorySnapshotSections(bot, taskPrompt, memoryManager, undefined, 'scheduled'),
+    BOT_BEHAVIOR_GUIDANCE,
+    'Use bot_agenda for changes to goals or blockers. Skip routine unchanged results when recording memory.',
+  );
+  return wrapWithBotContextEnvelope({
+    botId: bot.botId,
+    botName: bot.name,
+    mode: 'wakeup',
+    contextBody: sections.join('\n\n'),
+    userPrompt: taskPrompt,
+  });
+}
+
+/**
+ * Dynamically builds a compact (~800 token budget) wakeup context for agenda checks
  * and execution callbacks, reading fresh L1 working state and non-invalidated L2/L3 hits.
  */
 export async function buildDetachedWakeupPrompt(

@@ -15,6 +15,7 @@ import type express from 'express';
 import {
     botsDb,
     executionsDb,
+    getConnection,
     projectsDb,
     scheduledJobsDb,
     sessionsDb,
@@ -56,6 +57,7 @@ import type {
 import { createBotAutoConsolidator } from './bot-auto-consolidator.service.js';
 import {
     buildDetachedWakeupPrompt,
+    buildScheduledJobPrompt,
     buildInteractiveAutoRecallCommand,
     buildInteractiveBotContextBody,
     buildInteractiveFirstTurnCommand,
@@ -466,7 +468,14 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 ? getOrCreateSessionInjectedKeys(input.sessionId)
                 : undefined;
             let performedAsyncContextAssembly = false;
-            if (input.source === 'scheduled' || input.source === 'callback') {
+            // Autonomous agenda checks share the scheduled source but own a dedicated session.
+            const isScheduledJob = input.source === 'scheduled' && !getConnection()
+                .prepare('SELECT 1 FROM bot_agenda_settings WHERE bot_id = ? AND check_session_id = ?')
+                .get(bot.botId, input.sessionId);
+            if (isScheduledJob) {
+                command = await buildScheduledJobPrompt(bot, input.command, memoryManager);
+                performedAsyncContextAssembly = true;
+            } else if (input.source === 'scheduled' || input.source === 'callback') {
                 command = await buildDetachedWakeupPrompt(bot, input.command, memoryManager);
                 performedAsyncContextAssembly = true;
             } else if (
@@ -611,6 +620,9 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                             console.warn('[BotsRuntime] Failed to acknowledge profile receipt, will retry next turn:', error);
                         }
                     }
+                    if (isScheduledJob && outcome?.successful) {
+                        autoConsolidator.scheduleIdleConsolidation(bot.botId, input.sessionId);
+                    }
                     if (isInteractiveLike) {
                         if (outcome?.compacted === true) {
                             sessionInjectedMemoryKeys.delete(input.sessionId);
@@ -707,7 +719,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 registry: runRegistry,
                 isBotAllowed: (id) => verifyBotActiveForRun(id).allowed,
                 preemptConsolidation: (botId) => {
-                    autoConsolidator.preempt(botId);
+                    autoConsolidator.preempt(botId, null);
                 },
                 onCheckSessionRotated: (previousSessionId) => {
                     authService.revokeSessionToken(previousSessionId);
@@ -738,7 +750,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         },
 
         tryAcquireBotRun(botId: string, sessionId: string) {
-            autoConsolidator.preempt(botId);
+            autoConsolidator.preempt(botId, null);
             return runRegistry.tryAcquire(botId, {
                 sessionId,
                 source: 'scheduled',
