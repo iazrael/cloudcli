@@ -256,5 +256,60 @@
         "prompt": "我們一起透過對話設定你的角色。請先問我 2 個簡短問題了解職責邊界與溝通風格，之後呼叫 bot_profile_propose 提交人設草案卡供我一鍵套用。"
       }
     }
+  },
+  "settingsTabs": {
+    "general": "基本與人設",
+    "im": "IM 連線"
+  },
+  "im": {
+    "title": "Slack IM 連線",
+    "subtitle": "將目前 Bot 接入自託管 Slack Socket Mode，私訊直接共用本 Bot 的工作區與記憶。在 Slack 可用「 /指令」（前面加空白）或「!指令」。",
+    "addConnection": "新增 Slack 連線",
+    "empty": "尚未設定 IM 連線。新增 Slack App 憑證並授權 Slack 使用者 ID 後即可在私訊使用本 Bot。",
+    "healthDisabledError": "IM 通道子系統已降級停用（im.db 異常），不影響網頁聊天與排程任務：{{reason}}",
+    "healthDisabledByEnv": "目前環境未開啟 IM 自動連線：{{reason}}",
+    "toggleHint": "開關連線僅影響 IM 入口，不影響網頁聊天與排程任務。",
+    "displayNameLabel": "連線名稱",
+    "displayNamePlaceholder": "例如：團隊 Slack DM",
+    "workspaceIdLabel": "Slack Workspace ID",
+    "workspaceIdPlaceholder": "T0123456789",
+    "botTokenLabel": "Bot Token（xoxb-... 或 env:SLACK_...）",
+    "appTokenLabel": "App-Level Token（xapp-... 或 env:SLACK_...）",
+    "permissionCeilingLabel": "遠端權限上限",
+    "permissionDefault": "default（高風險操作需回 CloudCLI 審批）",
+    "permissionAcceptEdits": "acceptEdits（自動接受編輯，高風險指令需審批）",
+    "codexAcceptEditsWarning": "注意：Codex 引擎的 acceptEdits 對應 approvalPolicy=never，會在工作區內自動執行指令且不彈審批卡；如需逐條確認請選 default。",
+    "approvalTimeoutLabel": "審批逾時（分鐘）",
+    "maxQueueDepthLabel": "排隊上限",
+    "testConnection": "測試連線",
+    "testing": "測試中…",
+    "testSuccess": "連線成功：{{team}}（Bot: {{botUser}}）",
+    "testFailed": "連線失敗：{{error}}",
+    "saveConnection": "儲存連線",
+    "saving": "儲存中…",
+    "enable": "啟用",
+    "disable": "停用",
+    "delete": "刪除",
+    "bindingsTitle": "授權 Slack 使用者 ID 白名單",
+    "bindingsEmpty": "尚未新增授權使用者（預設拒絕所有陌生帳號）。",
+    "bindingPlaceholder": "輸入 Slack User ID，例如 U0123456789",
+    "addBinding": "新增授權",
+    "removeBinding": "移除",
+    "conversationsTitle": "目前活躍會話映射",
+    "conversationsEmpty": "尚未產生 IM 會話。",
+    "resetConversation": "重設會話",
+    "issuesTitle": "待核對 / 投遞異常紀錄",
+    "reconciliationBadge": "執行中斷待核對",
+    "reconciliationDefaultHint": "CloudCLI 在該回合執行中重啟，請先核對結果再確認歸檔。",
+    "failedOutboxBadge": "訊息投遞失敗",
+    "acknowledgeIssue": "確認並歸檔",
+    "status": {
+      "connected": "已連線",
+      "connecting": "連線中",
+      "disconnected": "未連線",
+      "disabled": "已停用",
+      "error": "異常",
+      "unconfigured": "未設定"
+    }
   }
 }

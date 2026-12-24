@@ -513,6 +513,42 @@ export const api = {
       del('/api/bots/settings/consolidation'),
   },
 
+  // Bot IM Channels management (`/api/im-channels`)
+  imChannels: {
+    health: (options: ApiRequestOptions = {}) =>
+      get('/api/im-channels/health', options),
+    listByBot: (botId: string, options: ApiRequestOptions = {}) =>
+      get(`/api/im-channels/bots/${encodeURIComponent(botId)}/connections`, options),
+    create: (botId: string, body: Record<string, unknown>) =>
+      post(`/api/im-channels/bots/${encodeURIComponent(botId)}/connections`, body),
+    update: (connectionId: string, body: Record<string, unknown>) =>
+      patch(`/api/im-channels/connections/${encodeURIComponent(connectionId)}`, body),
+    delete: (connectionId: string) =>
+      del(`/api/im-channels/connections/${encodeURIComponent(connectionId)}`),
+    testConnection: (connectionId: string) =>
+      post(`/api/im-channels/connections/${encodeURIComponent(connectionId)}/test`),
+    testDraft: (body: Record<string, unknown>) =>
+      post('/api/im-channels/test-draft', body),
+    listBindings: (connectionId: string, options: ApiRequestOptions = {}) =>
+      get(`/api/im-channels/connections/${encodeURIComponent(connectionId)}/bindings`, options),
+    createBinding: (connectionId: string, body: Record<string, unknown>) =>
+      post(`/api/im-channels/connections/${encodeURIComponent(connectionId)}/bindings`, body),
+    deleteBinding: (connectionId: string, bindingId: string) =>
+      del(`/api/im-channels/connections/${encodeURIComponent(connectionId)}/bindings/${encodeURIComponent(bindingId)}`),
+    listConversations: (connectionId: string, options: ApiRequestOptions = {}) =>
+      get(`/api/im-channels/connections/${encodeURIComponent(connectionId)}/conversations`, options),
+    resetConversation: (connectionId: string, conversationId: string) =>
+      post(`/api/im-channels/connections/${encodeURIComponent(connectionId)}/conversations/${encodeURIComponent(conversationId)}/reset`),
+    listInbox: (connectionId: string, limit = 30, options: ApiRequestOptions = {}) =>
+      get(`/api/im-channels/connections/${encodeURIComponent(connectionId)}/inbox${query({ limit })}`, options),
+    listIssues: (connectionId: string, limit = 30, options: ApiRequestOptions = {}) =>
+      get(`/api/im-channels/connections/${encodeURIComponent(connectionId)}/issues${query({ limit })}`, options),
+    acknowledgeInboxIssue: (connectionId: string, inboxId: string) =>
+      post(`/api/im-channels/connections/${encodeURIComponent(connectionId)}/inbox/${encodeURIComponent(inboxId)}/acknowledge`),
+    acknowledgeOutboxIssue: (connectionId: string, outboxId: string) =>
+      post(`/api/im-channels/connections/${encodeURIComponent(connectionId)}/outbox/${encodeURIComponent(outboxId)}/acknowledge`),
+  },
+
   // Workspace file tree
   readFile: (projectId: string, filePath: string, options: ApiRequestOptions = {}) =>
     get(`/api/file-tree/projects/${projectId}/file${query({ filePath })}`, options),

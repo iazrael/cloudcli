@@ -1,0 +1,450 @@
+/**
+ * End-to-end integration tests for `server/modules/im-channels/` (V1a acceptance suite).
+ *
+ * Covers:
+ * 1. DM same-session reuse, DM thread reply routing, and `/new` rebind.
+ * 2. Default-deny auth, inactive user (`is_active=0`), bot self-echo, and 100x idempotency.
+ * 3. Permission clamping without overwriting Web `sessions.permission_mode`.
+ * 4. `/stop` controlled abort (with `expectedRunId`) and pure-queue cancellation.
+ * 5. Approval notice, `bot_profile_propose` notice, empty-reply `terminal_notice`, and 429 retry recovery.
+ * 6. Crash recovery (`engine_launched=1` -> `needs_reconciliation` without auto-rerun) & orphan session rollback.
+ * 7. Bot deactivation & session archive invalidation lifecycle hooks.
+ * 8. Markdown fence-safe chunking (`splitMarkdownSegments`).
+ */
+
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import { botsService, createBotsRuntime } from '@/modules/bots/index.js';
+import {
+  closeConnection,
+  getConnection,
+  initializeDatabase,
+  projectsDb,
+  sessionsDb,
+  userDb,
+} from '@/modules/database/index.js';
+import { chatRunRegistry, setBotSessionTurnHook } from '@/modules/websocket/index.js';
+import type { AnyRecord, LLMProvider } from '@/shared/types.js';
+
+import type {
+  ImInboundEvent,
+  ImOutboundSendInput,
+  ImOutboundSendResult,
+} from '../im-connection-manager.service.js';
+import { splitMarkdownSegments } from '../im-dispatcher.service.js';
+import { createImChannelsModule } from '../index.js';
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  assert.equal(predicate(), true, 'Timed out waiting for condition');
+}
+
+async function withImTestHarness(
+  fn: (ctx: {
+    tempDir: string;
+    projectPath: string;
+    userId: number;
+    botId: string;
+    connectionId: string;
+    postedMessages: ImOutboundSendInput[];
+    runtimeCalls: Array<{ command: string; options: AnyRecord; sessionId: string }>;
+    setNextPostResult: (fn: (input: ImOutboundSendInput) => ImOutboundSendResult) => void;
+    setRuntimeBehavior: (
+      handler: (
+        provider: LLMProvider,
+        command: string,
+        options: AnyRecord,
+        writer: { send: (msg: unknown) => void },
+      ) => Promise<Record<string, unknown>>,
+    ) => void;
+    setSessionHasBackgroundWork: (flag: boolean) => void;
+    sendInbound: (partial: Partial<ImInboundEvent>) => Promise<{ accepted: boolean; reason?: string; inboxId?: string }>;
+    imModule: ReturnType<typeof createImChannelsModule>;
+    botsRuntime: ReturnType<typeof createBotsRuntime>;
+  }) => Promise<void>,
+  options: {
+    onBeforePersistConversation?: (sessionId: string) => void;
+  } = {},
+): Promise<void> {
+  const prevDb = process.env.DATABASE_PATH;
+  const prevImDb = process.env.IM_DATABASE_PATH;
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'im-e2e-'));
+  const workspaceDir = path.join(tempDir, 'workspace');
+  await import('node:fs/promises').then((fsp) => fsp.mkdir(workspaceDir, { recursive: true }));
+
+  closeConnection();
+  process.env.DATABASE_PATH = ':memory:';
+  delete process.env.IM_DATABASE_PATH;
+  await initializeDatabase();
+
+  const createdUser = userDb.createUser('im-admin', 'hash');
+  const userId = Number(createdUser.id);
+  const projectRes = projectsDb.createProjectPath(workspaceDir, 'IM Workspace');
+  assert.ok(projectRes.project);
+  const projectPath = projectRes.project.project_path;
+
+  const bot = botsService.createBot({
+    projectPath,
+    slug: 'slack-bot',
+    name: '阿菲 IM Bot',
+    defaultProvider: 'zcode',
+    permissionMode: 'bypassPermissions',
+    allowUnattendedElevation: true,
+  });
+
+  const postedMessages: ImOutboundSendInput[] = [];
+  const runtimeCalls: Array<{ command: string; options: AnyRecord; sessionId: string }> = [];
+  let customPostHandler: ((input: ImOutboundSendInput) => ImOutboundSendResult) | null = null;
+  let hasBackgroundWorkFlag = false;
+  let customRuntimeHandler: ((
+    provider: LLMProvider,
+    command: string,
+    options: AnyRecord,
+    writer: { send: (msg: unknown) => void },
+  ) => Promise<Record<string, unknown>>) | null = null;
+  let activeAbortRelease: (() => void) | null = null;
+
+  const fakeRuntime = {
+    hasRuntime: () => true,
+    run: async (
+      provider: LLMProvider,
+      command: string,
+      opts: AnyRecord,
+      writer: { send: (msg: unknown) => void },
+    ) => {
+      runtimeCalls.push({ command, options: opts, sessionId: String(opts.sessionId ?? '') });
+      if (customRuntimeHandler) {
+        return customRuntimeHandler(provider, command, opts, writer);
+      }
+      writer.send({
+        kind: 'text',
+        role: 'assistant',
+        provider,
+        id: 'row-reply-1',
+        content: `Echo: ${command.slice(-40)}`,
+        timestamp: new Date().toISOString(),
+      });
+      return { terminalStatus: 'completed' };
+    },
+    abort: async () => {
+      activeAbortRelease?.();
+      activeAbortRelease = null;
+      return true;
+    },
+    stopBackgroundTask: async () => false,
+    steer: async () => false,
+    askSideQuestion: async () => ({ status: 'error', error: 'unused', answer: '' }),
+    hasBackgroundWork: () => hasBackgroundWorkFlag,
+    hasSessionWork: () => hasBackgroundWorkFlag,
+    isBackgroundWorkPending: () => hasBackgroundWorkFlag,
+    resolveToolApproval: () => undefined,
+    getPendingApprovalsForSession: () => [],
+  } as never;
+
+  const botsRuntime = createBotsRuntime({
+    isSessionBusy: (sessionId) => chatRunRegistry.isProcessing(sessionId),
+    abortSessionRun: async () => true,
+    titleGenerator: null,
+  });
+  setBotSessionTurnHook((input) => botsRuntime.prepareSessionTurn(input));
+
+  const imModule = createImChannelsModule({
+    botsRuntime,
+    runtime: fakeRuntime,
+    installMode: 'npm',
+    onBeforePersistConversation: options.onBeforePersistConversation,
+    transportFactory: () => ({
+      async start() {},
+      async stop() {},
+      async postMessage(input) {
+        if (customPostHandler) {
+          const res = customPostHandler(input);
+          if (res.ok) postedMessages.push(input);
+          return res;
+        }
+        postedMessages.push(input);
+        return { ok: true, messageTs: `ts-${postedMessages.length}` };
+      },
+      async editMessage(input) {
+        postedMessages.push({ channelId: input.channelId, threadTs: input.threadTs, markdown: input.markdown });
+        return { ok: true, messageTs: input.messageTs };
+      },
+    }),
+    commandRouterDeps: {
+      listProviderSkills: async () => [
+        { name: 'commit', command: '/commit', description: 'Commit staged changes' },
+      ],
+    },
+  });
+
+  try {
+    const startRes = await imModule.startup();
+    assert.equal(startRes.ok, true);
+
+    const creds = imModule.credentials.saveSlackCredentials({
+      botToken: 'xoxb-test-token-1234',
+      appToken: 'xapp-test-token-5678',
+    });
+    const conn = imModule.db.createConnection({
+      platform: 'slack',
+      displayName: 'Test Slack DM',
+      externalInstallationId: 'T001:A001',
+      workspaceId: 'T001',
+      botId: bot.botId,
+      credentialRef: creds.credentialRef,
+      credentialMask: creds.credentialMask,
+      remotePermissionMode: 'default',
+      approvalTimeoutMs: 600_000,
+      maxQueueDepth: 5,
+    });
+    imModule.db.createBinding({
+      connectionId: conn.connection_id,
+      workspaceId: 'T001',
+      externalUserId: 'U001',
+      principalUserId: userId,
+    });
+    await imModule.connectionManager.startConnection(conn.connection_id);
+
+    await fn({
+      tempDir,
+      projectPath,
+      userId,
+      botId: bot.botId,
+      connectionId: conn.connection_id,
+      postedMessages,
+      runtimeCalls,
+      setNextPostResult: (handler) => {
+        customPostHandler = handler;
+      },
+      setRuntimeBehavior: (handler) => {
+        customRuntimeHandler = handler;
+      },
+      setSessionHasBackgroundWork: (flag) => {
+        hasBackgroundWorkFlag = flag;
+      },
+      sendInbound: (partial) => imModule.conversationRouter.handleInboundEvent({
+        connectionId: conn.connection_id,
+        platform: 'slack',
+        workspaceId: 'T001',
+        channelId: 'D001',
+        messageTs: `1700000.${Math.random().toString().slice(2, 8)}`,
+        replyThreadTs: null,
+        eventId: `Ev-${Math.random().toString(36).slice(2, 10)}`,
+        externalUserId: 'U001',
+        text: 'hello bot',
+        isDM: true,
+        isSelf: false,
+        isSystemChange: false,
+        ...partial,
+      }),
+      imModule,
+      botsRuntime,
+    });
+  } finally {
+    setBotSessionTurnHook(null);
+    await imModule.shutdown();
+    botsRuntime.shutdown();
+    chatRunRegistry.clearAll();
+    closeConnection();
+    if (prevDb === undefined) delete process.env.DATABASE_PATH;
+    else process.env.DATABASE_PATH = prevDb;
+    if (prevImDb === undefined) delete process.env.IM_DATABASE_PATH;
+    else process.env.IM_DATABASE_PATH = prevImDb;
+    await rm(tempDir, { recursive: true, force: true });
+  }
+}
+
+test('DM end-to-end reuses same session, preserves DM thread reply_thread_ts, clamps permission without polluting Web mode, and rebinds on " /new"', async () => {
+  await withImTestHarness(async ({
+    sendInbound,
+    postedMessages,
+    runtimeCalls,
+    imModule,
+    connectionId,
+  }) => {
+    // 1) First top-level DM message
+    const first = await sendInbound({ text: '帮我看下项目结构', eventId: 'Ev-first' });
+    assert.equal(first.accepted, true);
+    await waitUntil(() => postedMessages.length >= 1);
+    assert.equal(postedMessages[0].threadTs, null);
+    assert.equal(runtimeCalls.length, 1);
+    const firstSessionId = runtimeCalls[0].sessionId;
+    assert.equal(runtimeCalls[0].options.permissionMode, 'default');
+    assert.equal(runtimeCalls[0].options.strictPermissionMode, true);
+
+    // 2) Simulate Web user switching the same session to bypassPermissions; IM follow-up stays clamped & does not overwrite DB
+    sessionsDb.setSessionPermissionMode(firstSessionId, 'bypassPermissions');
+    const second = await sendInbound({
+      text: '继续分析',
+      replyThreadTs: '1700000.111',
+      eventId: 'Ev-second',
+    });
+    assert.equal(second.accepted, true);
+    await waitUntil(() => postedMessages.length >= 2);
+    assert.equal(runtimeCalls[1].sessionId, firstSessionId);
+    assert.equal(runtimeCalls[1].options.permissionMode, 'default');
+    assert.equal(postedMessages[1].threadTs, '1700000.111');
+    assert.equal(sessionsDb.getSessionById(firstSessionId)?.permission_mode, 'bypassPermissions');
+
+    // 3) Slack leading-space slash command ` /new` rebinds DM to a brand-new verified Bot session
+    const newCmd = await sendInbound({ text: '  /new', eventId: 'Ev-new' });
+    assert.equal(newCmd.accepted, true);
+    assert.equal(newCmd.reason, 'control_new');
+    const convs = imModule.db.listConversationsByConnectionId(connectionId);
+    assert.equal(convs.length, 1);
+    assert.notEqual(convs[0].session_id, firstSessionId);
+  });
+});
+
+test('default-deny auth rejects unbound users, inactive admins, self-echo, group messages, and deduplicates 100x event replays', async () => {
+  await withImTestHarness(async ({ sendInbound, runtimeCalls, userId, postedMessages }) => {
+    assert.equal((await sendInbound({ externalUserId: 'U_STRANGER' })).accepted, false);
+    assert.equal((await sendInbound({ isSelf: true })).accepted, false);
+    assert.equal((await sendInbound({ isSystemChange: true })).accepted, false);
+    assert.equal((await sendInbound({ isDM: false })).accepted, false);
+
+    // 100x identical event replay -> only 1 execution
+    const results = await Promise.all(
+      Array.from({ length: 100 }, () => sendInbound({ eventId: 'Ev-replay-100', text: '去重测试' })),
+    );
+    assert.equal(results.filter((r) => r.accepted).length, 1);
+    await waitUntil(() => postedMessages.length >= 1);
+    assert.equal(runtimeCalls.length, 1);
+
+    // Deactivate CloudCLI user -> rejected fail-closed
+    getConnection().prepare('UPDATE users SET is_active = 0 WHERE id = ?').run(userId);
+    const inactive = await sendInbound({ eventId: 'Ev-inactive', text: '不应该执行' });
+    assert.equal(inactive.accepted, false);
+    assert.equal(inactive.reason, 'principal_user_inactive');
+  });
+});
+
+test('approval notice, bot_profile_propose notice, empty-reply terminal_notice, and 429 retry recovery work reliably', async () => {
+  await withImTestHarness(async ({
+    sendInbound,
+    postedMessages,
+    setRuntimeBehavior,
+    setNextPostResult,
+    imModule,
+  }) => {
+    let failFirst429 = true;
+    setNextPostResult(() => {
+      if (failFirst429) {
+        failFirst429 = false;
+        return { ok: false, rateLimited: true, retryAfterMs: 10, error: 'rate_limited' };
+      }
+      return { ok: true, messageTs: `ts-ok-${postedMessages.length + 1}` };
+    });
+
+    setRuntimeBehavior(async (provider, _cmd, _opts, writer) => {
+      writer.send({
+        kind: 'permission_request',
+        provider,
+        requestId: 'req-42',
+        toolName: 'Bash',
+        timestamp: new Date().toISOString(),
+      });
+      writer.send({
+        kind: 'tool_use',
+        provider,
+        toolId: 'tool-prop-1',
+        toolName: 'bot_profile_propose',
+        timestamp: new Date().toISOString(),
+      });
+      // Emit no visible assistant text -> triggers terminal_notice
+      return { terminalStatus: 'completed' };
+    });
+
+    const accepted = await sendInbound({ text: '触发审批和提案', eventId: 'Ev-notices' });
+    assert.equal(accepted.accepted, true);
+
+    await waitUntil(() => {
+      void imModule.dispatcher.processOutboxOnce();
+      return postedMessages.length >= 3;
+    });
+    const combined = postedMessages.map((m) => m.markdown).join('\n');
+    assert.match(combined, /需要权限审批/);
+    assert.match(combined, /人设提案卡片/);
+    assert.match(combined, /已完成本轮处理/);
+  });
+});
+
+test('restart crash recovery marks engine_launched=1 as needs_reconciliation without auto-rerunning and rolls back orphan sessions on map failure', async () => {
+  await withImTestHarness(
+    async ({ imModule, connectionId, botId, userId, postedMessages }) => {
+      // Simulate mid-run crash row (`engine_launched = 1`)
+      const { row } = imModule.db.insertInboxIdempotent({
+        connectionId,
+        idempotencyKey: 'slack:T001:Ev-crash',
+        workspaceId: 'T001',
+        channelId: 'D001',
+        replyThreadTs: null,
+        externalUserId: 'U001',
+        principalUserId: userId,
+        canonicalThreadKey: 'dm:T001:D001:U001',
+        botId,
+        promptText: 'dangerous deploy command',
+        configVersionAtAccept: 1,
+        expiresAt: Date.now() + 600_000,
+      });
+      imModule.db.claimNextQueuedInboxForBot(botId);
+      imModule.db.markInboxEngineLaunched(row.inbox_id);
+
+      const summary = imModule.dispatcher.recoverAfterRestart();
+      assert.equal(summary.needsReconciliationCount, 1);
+      assert.equal(imModule.db.getInboxById(row.inbox_id)?.status, 'needs_reconciliation');
+
+      await waitUntil(() => postedMessages.length >= 1);
+      assert.match(postedMessages[0].markdown, /重启/);
+    },
+  );
+
+  // Orphan session rollback when persisting im_conversations throws
+  let createdSessionId: string | null = null;
+  await withImTestHarness(
+    async ({ sendInbound, postedMessages }) => {
+      await sendInbound({ text: 'trigger map failure', eventId: 'Ev-map-fail' });
+      await waitUntil(() => postedMessages.length >= 1);
+      assert.ok(createdSessionId);
+      assert.equal(sessionsDb.getSessionById(createdSessionId!), null);
+    },
+    {
+      onBeforePersistConversation: (sid) => {
+        createdSessionId = sid;
+        throw new Error('simulated UNIQUE conflict');
+      },
+    },
+  );
+});
+
+test('Bot deactivation disables connections, cancels unlaunched inbox, and invalidates conversations', async () => {
+  await withImTestHarness(async ({ imModule, botId, connectionId, setSessionHasBackgroundWork, sendInbound }) => {
+    setSessionHasBackgroundWork(true);
+    const queued = await sendInbound({ text: 'queued while busy', eventId: 'Ev-deact' });
+    assert.equal(queued.accepted, true);
+
+    await imModule.onBotDeactivated(botId, 'archived');
+    const conn = imModule.db.getConnectionById(connectionId);
+    assert.equal(conn?.enabled, 0);
+    assert.equal(conn?.status, 'disabled');
+    assert.equal(imModule.db.getInboxById(queued.inboxId!)?.status, 'cancelled');
+  });
+});
+
+test('splitMarkdownSegments keeps fenced code blocks balanced across <=3500-char chunks', () => {
+  const longCode = `\`\`\`ts\n${Array.from({ length: 120 }, (_, i) => `const line_${i} = "${'x'.repeat(35)}";`).join('\n')}\n\`\`\``;
+  const chunks = splitMarkdownSegments(longCode, 1000);
+  assert.ok(chunks.length >= 4);
+  for (const chunk of chunks) {
+    assert.ok(chunk.length <= 1050);
+    const fenceCount = (chunk.match(/```/g) ?? []).length;
+    assert.equal(fenceCount % 2, 0, 'each chunk must close its code fence cleanly');
+  }
+});

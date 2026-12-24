@@ -125,6 +125,12 @@ type ChatSessionWriterOptions = {
     phase: 'running' | 'done' | 'failed';
     trigger?: 'manual' | 'auto';
   }) => void;
+  /**
+   * Optional in-process observer invoked synchronously with every normalized,
+   * sequenced outbound frame emitted for this run (used by IM channels to mirror
+   * replies and permission requests without spoofing a WebSocket connection).
+   */
+  onOutboundEvent?: (message: NormalizedMessage) => void;
 };
 
 /**
@@ -302,6 +308,7 @@ export class ChatSessionWriter {
     const outbound = this.options.decorateOutboundEvent(message);
     if (outbound) {
       this.forward(outbound);
+      this.emitOutboundObserver(outbound);
       // Every engine's reply text crosses this one point, so this is where
       // the notification reply preview stays current for the run's terminal
       // push — whatever the engine, and without each runtime having to track
@@ -380,6 +387,18 @@ export class ChatSessionWriter {
     const outbound = this.options.decorateOutboundEvent(message);
     if (outbound) {
       this.forward(outbound);
+      this.emitOutboundObserver(outbound);
+    }
+  }
+
+  private emitOutboundObserver(outbound: NormalizedMessage): void {
+    if (!this.options.onOutboundEvent) {
+      return;
+    }
+    try {
+      this.options.onOutboundEvent(outbound);
+    } catch (error) {
+      console.warn('[ChatSessionWriter] Outbound observer failed:', error);
     }
   }
 

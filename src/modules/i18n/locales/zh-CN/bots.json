@@ -256,5 +256,60 @@
         "prompt": "我们一起通过对话设定你的角色。请先问我 2 个简短问题了解职责边界和沟通风格，之后调用 bot_profile_propose 提交人设草案卡供我一键应用。"
       }
     }
+  },
+  "settingsTabs": {
+    "general": "基本与人设",
+    "im": "IM 连接"
+  },
+  "im": {
+    "title": "Slack IM 连接",
+    "subtitle": "将当前 Bot 接入自托管 Slack Socket Mode，私聊消息直接复用本 Bot 的工作区与记忆。支持在 Slack 发送「 /指令」（前面加空格）或「!指令」。",
+    "addConnection": "新建 Slack 连接",
+    "empty": "尚未配置 IM 连接。添加 Slack App 凭据并授权 Slack 用户 ID 后即可在私聊中使用本 Bot。",
+    "healthDisabledError": "IM 通道子系统已降级停用（im.db 异常），不影响网页聊天与定时任务：{{reason}}",
+    "healthDisabledByEnv": "当前环境未开启 IM 自动建连：{{reason}}",
+    "toggleHint": "开关连接仅影响 IM 入口，不影响网页聊天与定时任务。",
+    "displayNameLabel": "连接名称",
+    "displayNamePlaceholder": "例如：团队 Slack DM",
+    "workspaceIdLabel": "Slack Workspace ID",
+    "workspaceIdPlaceholder": "T0123456789",
+    "botTokenLabel": "Bot Token（xoxb-... 或 env:SLACK_...）",
+    "appTokenLabel": "App-Level Token（xapp-... 或 env:SLACK_...）",
+    "permissionCeilingLabel": "远程权限上限",
+    "permissionDefault": "default（高危操作需回 CloudCLI 审批）",
+    "permissionAcceptEdits": "acceptEdits（自动接受编辑，高危命令需审批）",
+    "codexAcceptEditsWarning": "注意：Codex 引擎的 acceptEdits 模式对应 approvalPolicy=never，会在工作区内自动执行命令且不弹审批卡；如需逐条确认请选择 default。",
+    "approvalTimeoutLabel": "审批超时（分钟）",
+    "maxQueueDepthLabel": "排队上限",
+    "testConnection": "测试连接",
+    "testing": "测试中…",
+    "testSuccess": "连接成功：{{team}}（Bot: {{botUser}}）",
+    "testFailed": "连接失败：{{error}}",
+    "saveConnection": "保存连接",
+    "saving": "保存中…",
+    "enable": "启用",
+    "disable": "停用",
+    "delete": "删除",
+    "bindingsTitle": "授权 Slack 用户 ID 白名单",
+    "bindingsEmpty": "尚未添加授权用户（默认拒绝所有陌生账号）。",
+    "bindingPlaceholder": "输入 Slack User ID，例如 U0123456789",
+    "addBinding": "添加授权",
+    "removeBinding": "移除",
+    "conversationsTitle": "当前活跃会话映射",
+    "conversationsEmpty": "尚未产生 IM 会话。",
+    "resetConversation": "重置会话",
+    "issuesTitle": "待核对 / 投递异常记录",
+    "reconciliationBadge": "运行中断待核对",
+    "reconciliationDefaultHint": "CloudCLI 在该回合运行中重启，请先核对执行结果再确认归档。",
+    "failedOutboxBadge": "消息投递失败",
+    "acknowledgeIssue": "确认并归档",
+    "status": {
+      "connected": "已连接",
+      "connecting": "连接中",
+      "disconnected": "未连接",
+      "disabled": "已停用",
+      "error": "异常",
+      "unconfigured": "未配置"
+    }
   }
 }

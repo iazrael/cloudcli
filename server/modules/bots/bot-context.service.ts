@@ -210,8 +210,11 @@ function recordSessionInjectedKey(target: Set<string> | undefined, key: string):
   target.add(key);
 }
 
-function extractAutoRecallQuery(userPrompt: string): string | null {
-  if (isLeadingCliSlashCommand(userPrompt)) {
+function extractAutoRecallQuery(
+  userPrompt: string,
+  options: { allowLeadingSlashBypass?: boolean } = {},
+): string | null {
+  if (options.allowLeadingSlashBypass !== false && isLeadingCliSlashCommand(userPrompt)) {
     return null;
   }
   const withoutFences = userPrompt
@@ -378,9 +381,10 @@ export async function buildInteractiveFirstTurnCommand(
     includeL0Guidance: boolean;
     memoryManager?: BotMemoryManager;
     injectedMemoryKeys?: Set<string>;
+    allowLeadingSlashBypass?: boolean;
   },
 ): Promise<string> {
-  if (isLeadingCliSlashCommand(userPrompt)) {
+  if (options.allowLeadingSlashBypass !== false && isLeadingCliSlashCommand(userPrompt)) {
     return userPrompt;
   }
 
@@ -427,9 +431,12 @@ export async function buildInteractiveAutoRecallCommand(
     memoryManager?: BotMemoryManager;
     injectedMemoryKeys?: Set<string>;
     timeoutMs?: number;
+    allowLeadingSlashBypass?: boolean;
   } = {},
 ): Promise<string> {
-  const query = extractAutoRecallQuery(userPrompt);
+  const query = extractAutoRecallQuery(userPrompt, {
+    allowLeadingSlashBypass: options.allowLeadingSlashBypass,
+  });
   if (!query) {
     return userPrompt;
   }

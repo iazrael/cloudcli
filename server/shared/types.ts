@@ -2739,7 +2739,7 @@ export type SessionDynamicMcpServer =
     };
 
 /** Entry channel driving one Bot turn, tracked by `botRunRegistry`. */
-export type BotRunSource = 'interactive' | 'scheduled' | 'callback';
+export type BotRunSource = 'interactive' | 'scheduled' | 'callback' | 'im';
 
 /** Verified identity resolved from a per-session Bot MCP opaque Bearer token. */
 export type BotSessionTokenClaims = {
@@ -2992,4 +2992,150 @@ export type FetchBotEmbeddingModelsInput = {
 export type FetchBotEmbeddingModelsResult = {
   models: string[];
   modelsUrl: string;
+};
+
+// ---------------------------
+
+//----------------- IM CHANNELS ----------------
+/** Supported IM platform identifier for Bot IM channel connections (V1: Slack; extensible to Lark/Weixin). */
+export type ImPlatform = 'slack';
+
+/** Live lifecycle status of one configured IM channel connection. */
+export type ImConnectionStatus = 'unconfigured' | 'disconnected' | 'connecting' | 'connected' | 'error' | 'disabled';
+
+/** Remote permission ceiling allowed for IM-triggered Bot turns (V1 strictly excludes `bypassPermissions`). */
+export type ImRemotePermissionMode = 'default' | 'acceptEdits';
+
+/** Channel-level group messaging policy for an IM connection (`disabled` in V1a/V1b). */
+export type ImGroupMode = 'disabled' | 'allowlist_mention';
+
+/** Authorization scope for an external IM user identity binding. */
+export type ImIdentityScope = 'dm_only' | 'dm_and_allowlisted_channels';
+
+/** Conversation topology kind tracked by `im_conversations`. */
+export type ImConversationKind = 'dm' | 'channel_thread' | 'group_room';
+
+/** Lifecycle status of an IM-to-Bot session mapping in `im_conversations`. */
+export type ImConversationStatus = 'active' | 'invalidated' | 'needs_reconciliation';
+
+/** Durable processing state of an inbound IM message in `im_inbox`. */
+export type ImInboxStatus =
+  | 'received'
+  | 'queued'
+  | 'dispatching'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'needs_reconciliation';
+
+/** Durable delivery state of an outbound IM message segment in `im_outbox`. */
+export type ImOutboxStatus =
+  | 'pending'
+  | 'sending'
+  | 'sent'
+  | 'failed_permanent'
+  | 'cancelled';
+
+/**
+ * Safe public summary of a Bot IM connection returned by `/api/im-channels` routes.
+ * Contains only masked credential summaries and never exposes plaintext tokens.
+ */
+export type ImConnectionSummary = {
+  connectionId: string;
+  platform: ImPlatform;
+  displayName: string;
+  externalInstallationId: string;
+  workspaceId: string;
+  botId: string;
+  enabled: boolean;
+  status: ImConnectionStatus;
+  lastError: string | null;
+  credentialRef: string;
+  credentialMask: string;
+  groupMode: ImGroupMode;
+  allowedChannelIds: string[];
+  remotePermissionMode: ImRemotePermissionMode;
+  approvalTimeoutMs: number;
+  maxQueueDepth: number;
+  inboxTtlMs: number;
+  configVersion: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** Authorized external IM user binding stored in `im_identity_bindings`. */
+export type ImIdentityBindingRecord = {
+  bindingId: string;
+  connectionId: string;
+  workspaceId: string;
+  externalUserId: string;
+  principalUserId: number;
+  scope: ImIdentityScope;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** Active or invalidated IM conversation slot mapped to a CloudCLI Bot session. */
+export type ImConversationRecord = {
+  conversationId: string;
+  connectionId: string;
+  workspaceId: string;
+  channelId: string;
+  conversationKind: ImConversationKind;
+  canonicalThreadKey: string;
+  botId: string;
+  sessionId: string;
+  status: ImConversationStatus;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** Result returned by testing a configured or draft IM connection (`auth.test`). */
+export type ImConnectionTestResult = {
+  ok: boolean;
+  platform: ImPlatform;
+  workspaceId?: string;
+  teamName?: string;
+  botUserId?: string;
+  botId?: string;
+  appId?: string;
+  error?: string;
+};
+
+/** Overall health and auto-connect state of the isolated IM channels subsystem. */
+export type ImModuleHealthStatus = {
+  status: 'ready' | 'disabled_error' | 'disabled_by_env';
+  reason?: string;
+  autoConnectEnabled: boolean;
+};
+
+/** Admin-reviewable `im_inbox` item stuck in `needs_reconciliation`. */
+export type ImInboxIssueRecord = {
+  inboxId: string;
+  connectionId: string;
+  channelId: string;
+  externalUserId: string;
+  sessionId: string | null;
+  runId: string | null;
+  status: ImInboxStatus;
+  errorCode: string | null;
+  errorMessage: string | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
+/** Admin-reviewable `im_outbox` item that failed permanent delivery. */
+export type ImOutboxIssueRecord = {
+  outboxId: string;
+  inboxId: string;
+  connectionId: string;
+  segmentKey: string;
+  channelId: string;
+  status: ImOutboxStatus;
+  attemptCount: number;
+  lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
 };

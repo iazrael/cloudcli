@@ -3,11 +3,13 @@ import path from "path";
 
 import express from "express";
 
-import { parseFrontMatter } from "../../shared/frontmatter.js";
+import { createCommandsService } from "./commands.service.js";
+import type { CommandsService } from "./commands.service.js";
 
 type CommandsRouterDependencies = {
   fileSystem: typeof import('node:fs/promises');
   homeDirectory(): string;
+  commandsService?: CommandsService;
   appRoot: string;
   models: typeof import('../providers/index.js').providerModelsService;
   tokenUsage?: typeof import('../providers/index.js').providerTokenUsageService;
@@ -60,6 +62,10 @@ function readCumulativeBlock(tokenUsage) {
 export function createCommandsRouter(dependencies: CommandsRouterDependencies): express.Router {
 const fs = dependencies.fileSystem;
 const os = { homedir: dependencies.homeDirectory };
+const commandsService = dependencies.commandsService ?? createCommandsService({
+  fileSystem: dependencies.fileSystem,
+  homeDirectory: dependencies.homeDirectory,
+});
 const APP_ROOT = dependencies.appRoot;
 const providerModelsService = dependencies.models;
 const providerTokenUsageService = dependencies.tokenUsage;
@@ -582,41 +588,14 @@ Custom commands can be created in:
 router.post("/list", async (req, res) => {
   try {
     const { projectPath } = req.body;
-    const allCommands = [...builtInCommands];
-
-    // Scan project-level commands (.claude/commands/)
-    if (projectPath) {
-      const projectCommandsDir = path.join(projectPath, ".claude", "commands");
-      const projectCommands = await scanCommandsDirectory(
-        projectCommandsDir,
-        projectCommandsDir,
-        "project",
-      );
-      allCommands.push(...projectCommands);
-    }
-
-    // Scan user-level commands (~/.claude/commands/)
-    const homeDir = os.homedir();
-    const userCommandsDir = path.join(homeDir, ".claude", "commands");
-    const userCommands = await scanCommandsDirectory(
-      userCommandsDir,
-      userCommandsDir,
-      "user",
-    );
-    allCommands.push(...userCommands);
-
-    // Separate built-in and custom commands
-    const customCommands = allCommands.filter(
-      (cmd) => cmd.namespace !== "builtin",
-    );
-
-    // Sort commands alphabetically by name
-    customCommands.sort((a, b) => a.name.localeCompare(b.name));
+    const customCommands = await commandsService.listCustomCommands(projectPath, {
+      deduplicate: false,
+    });
 
     res.json({
       builtIn: builtInCommands,
       custom: customCommands,
-      count: allCommands.length,
+      count: builtInCommands.length + customCommands.length,
     });
   } catch (error) {
     console.error("Error listing commands:", error);
@@ -678,45 +657,29 @@ router.post("/execute", async (req, res) => {
       });
     }
 
-    // Load command content
-    // Security: validate commandPath is within allowed directories
-    {
-      const resolvedPath = path.resolve(commandPath);
-      const userBase = path.resolve(
-        path.join(os.homedir(), ".claude", "commands"),
-      );
-      const projectBase = context?.projectPath
-        ? path.resolve(path.join(context.projectPath, ".claude", "commands"))
-        : null;
-      const isUnder = (base) => {
-        const rel = path.relative(base, resolvedPath);
-        return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
-      };
-      if (!(isUnder(userBase) || (projectBase && isUnder(projectBase)))) {
-        return res.status(403).json({
-          error: "Access denied",
-          message: "Command must be in .claude/commands directory",
-        });
-      }
-    }
-    const content = await fs.readFile(commandPath, "utf8");
-    const { data: metadata, content: commandContent } =
-      parseFrontMatter(content);
-    // `$ARGUMENTS` gets the raw text typed after the command name (line breaks
-    // and spacing kept, as in the Claude Code CLI). Clients that send only the
-    // token list get the tokens joined with spaces.
-    const argumentsText = typeof rawArgs === "string" ? rawArgs : args.join(" ");
-    const processedContent = substituteCommandArguments(commandContent, argumentsText, args);
+    // Load and expand custom command via shared commandsService
+    const expanded = await commandsService.expandCustomCommand({
+      commandPath,
+      rawArgs,
+      args,
+      projectPath: context?.projectPath,
+    });
 
     res.json({
       type: "custom",
       command: commandName,
-      content: processedContent,
-      metadata,
-      hasFileIncludes: processedContent.includes("@"),
-      hasBashCommands: processedContent.includes("!"),
+      content: expanded.content,
+      metadata: expanded.metadata,
+      hasFileIncludes: expanded.hasFileIncludes,
+      hasBashCommands: expanded.hasBashCommands,
     });
   } catch (error) {
+    if (error?.code === "COMMAND_ACCESS_DENIED") {
+      return res.status(403).json({
+        error: "Access denied",
+        message: "Command must be in .claude/commands directory",
+      });
+    }
     if (error.code === "ENOENT") {
       return res.status(404).json({
         error: "Command not found",

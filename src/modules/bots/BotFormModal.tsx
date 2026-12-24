@@ -54,6 +54,7 @@ import type {
   Project,
   UpdateBotPayload,
 } from '@/shared/types';
+import { BotImChannelsTab } from '@/modules/bots/BotImChannelsTab';
 import { dispatchBotsChanged, readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 import { useProviderAuthStatus } from '@/modules/provider-auth';
 
@@ -141,6 +142,9 @@ function BotFormModalContent({
 
   const isEditing = Boolean(bot);
   const isReadOnly = Boolean(bot && bot.status !== 'active');
+
+  // Active settings tab when editing an existing Bot (`general` | `im`).
+  const [activeSettingsTab, setActiveSettingsTab] = useState<'general' | 'im'>('general');
 
   const initialOccupiedPaths = new Set((existingBots ?? []).map((entry) => entry.projectPath));
   const initialProjectPath = bot?.projectPath
@@ -523,7 +527,7 @@ function BotFormModalContent({
           value={permissionMode}
           disabled={isReadOnly}
           onChange={(event) => handlePermissionChange(event.target.value)}
-          className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
+          className="h-9 w-full appearance-none rounded-md border border-input bg-background pl-3 pr-9 text-sm text-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
         >
           {PERMISSION_OPTIONS.map((option) => (
             <option key={option.value} value={option.value}>
@@ -575,7 +579,12 @@ function BotFormModalContent({
         }
       }}
     >
-      <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl">
+      <div
+        className={cn(
+          'flex max-h-[90vh] w-full flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl',
+          isEditing && activeSettingsTab !== 'general' ? 'max-w-2xl' : 'max-w-lg',
+        )}
+      >
         <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
           <div className="flex items-center gap-2">
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
@@ -596,6 +605,40 @@ function BotFormModalContent({
           </button>
         </div>
 
+        {isEditing && bot && (
+          <div
+            role="tablist"
+            aria-label={t('form.editTitle')}
+            className="flex items-center gap-1 border-b border-border/70 bg-muted/20 px-5 pt-2"
+          >
+            {(['general', 'im'] as const).map((tabKey) => {
+              const selected = activeSettingsTab === tabKey;
+              return (
+                <button
+                  key={tabKey}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setActiveSettingsTab(tabKey)}
+                  className={cn(
+                    'border-b-2 px-3 py-2 text-xs font-medium transition-colors',
+                    selected
+                      ? 'border-primary text-primary'
+                      : 'border-transparent text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {t(`settingsTabs.${tabKey}`)}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {isEditing && bot && activeSettingsTab === 'im' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <BotImChannelsTab bot={bot} isReadOnly={isReadOnly} />
+          </div>
+        ) : (
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
           <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
             {isReadOnly && (
@@ -822,6 +865,7 @@ function BotFormModalContent({
             )}
           </div>
         </form>
+        )}
       </div>
 
       {/* Unified multi-provider model picker filtered to Bot coordinator providers */}

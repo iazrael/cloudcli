@@ -256,5 +256,60 @@
         "prompt": "Let's set up your role together. Ask me 2 brief questions about what you should own and how you should communicate, then draft your persona via bot_profile_propose."
       }
     }
+  },
+  "settingsTabs": {
+    "general": "General & Persona",
+    "im": "IM Channels"
+  },
+  "im": {
+    "title": "Slack IM Connections",
+    "subtitle": "Connect this Bot to Slack Socket Mode. Authorized DM users share this Bot's workspace and memory. In Slack DM, use \" /cmd\" (leading space) or \"!cmd\" for commands and Skills.",
+    "addConnection": "Add Slack Connection",
+    "empty": "No IM connections configured yet. Add Slack App credentials and authorize a Slack User ID to start chatting.",
+    "healthDisabledError": "IM channels subsystem is disabled due to an im.db error (Web chat and scheduled jobs remain unaffected): {{reason}}",
+    "healthDisabledByEnv": "IM auto-connect is disabled in this environment: {{reason}}",
+    "toggleHint": "Enabling or disabling only affects the IM channel, not Web chat or scheduled jobs.",
+    "displayNameLabel": "Connection Name",
+    "displayNamePlaceholder": "e.g. Team Slack DM",
+    "workspaceIdLabel": "Slack Workspace ID",
+    "workspaceIdPlaceholder": "T0123456789",
+    "botTokenLabel": "Bot Token (xoxb-... or env:SLACK_...)",
+    "appTokenLabel": "App-Level Token (xapp-... or env:SLACK_...)",
+    "permissionCeilingLabel": "Remote Permission Ceiling",
+    "permissionDefault": "default (requires CloudCLI approval for sensitive tools)",
+    "permissionAcceptEdits": "acceptEdits (auto-accepts edits; shell commands still ask)",
+    "codexAcceptEditsWarning": "Note: On Codex, acceptEdits maps to approvalPolicy=never and executes workspace commands without approval cards. Choose default for explicit approvals.",
+    "approvalTimeoutLabel": "Approval Timeout (minutes)",
+    "maxQueueDepthLabel": "Max Queue Depth",
+    "testConnection": "Test Connection",
+    "testing": "Testing…",
+    "testSuccess": "Connected: {{team}} (Bot: {{botUser}})",
+    "testFailed": "Connection failed: {{error}}",
+    "saveConnection": "Save Connection",
+    "saving": "Saving…",
+    "enable": "Enable",
+    "disable": "Disable",
+    "delete": "Delete",
+    "bindingsTitle": "Authorized Slack User ID Allowlist",
+    "bindingsEmpty": "No authorized users yet (all unknown external users are denied by default).",
+    "bindingPlaceholder": "Enter Slack User ID, e.g. U0123456789",
+    "addBinding": "Authorize",
+    "removeBinding": "Remove",
+    "conversationsTitle": "Active Session Mappings",
+    "conversationsEmpty": "No IM conversations yet.",
+    "resetConversation": "Reset Session",
+    "issuesTitle": "Needs Reconciliation / Delivery Failures",
+    "reconciliationBadge": "Mid-Run Restart",
+    "reconciliationDefaultHint": "CloudCLI restarted while this turn was running. Verify the outcome before retrying.",
+    "failedOutboxBadge": "Delivery Failed",
+    "acknowledgeIssue": "Acknowledge & Archive",
+    "status": {
+      "connected": "Connected",
+      "connecting": "Connecting",
+      "disconnected": "Disconnected",
+      "disabled": "Disabled",
+      "error": "Error",
+      "unconfigured": "Unconfigured"
+    }
   }
 }

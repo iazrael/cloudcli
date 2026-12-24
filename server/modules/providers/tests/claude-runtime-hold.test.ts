@@ -1352,6 +1352,25 @@ test('turning on bypass permissions waits for background work before starting a 
   });
 });
 
+test('downgrading from a bypass-launched held process refuses reuse and starts a fresh process', async () => {
+  await withRun(async ({ script, nextTurn, processes }) => {
+    await holdForBackgroundBash(script);
+    const downgradeOptions = { permissionMode: 'default' };
+    await assert.rejects(nextTurn('im clamped turn', downgradeOptions).done, { code: 'PROVIDER_INPUT_DEFERRED' });
+    script.emit(taskNotification('b1', 'toolu_bg', 'completed'));
+    script.emit(result());
+    await script.drain();
+    const second = nextTurn('im clamped turn', downgradeOptions);
+    await until(() => processes.length >= 2);
+    assert.equal(processes.length, 2);
+    assert.deepEqual(script.switches, [], 'bypass-launched process must not be downgraded in-place');
+    processes[1].emit(init());
+    processes[1].emit(result());
+    processes[1].end();
+    await second.done;
+  }, { permissionMode: 'bypassPermissions' });
+});
+
 test('a held process outlasts 23h59m of silence and is let go after 24 hours', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   // Sealed: the case means the DEFAULT ceiling. An operator's smaller

@@ -1,0 +1,1028 @@
+/**
+ * Durable IM turn dispatcher and Outbox delivery worker.
+ *
+ * Responsibilities:
+ * - Startup crash recovery (`recoverAfterRestart`): requeues unlaunched items,
+ *   marks mid-run (`engine_launched = 1`) items as `needs_reconciliation` without
+ *   auto-rerunning side-effecting prompts, and resumes pending outbox delivery.
+ * - Per-`botId` single-flight scheduling via `botsRuntime.runRegistry.tryAcquire`
+ *   + `onReleased` wakeup (never occupies `runExclusive` wait queues that would
+ *   block Web interactive sends) and checks `hasBackgroundWork`/`hasSessionWork`
+ *   before launching to avoid `PROVIDER_INPUT_DEFERRED` false failures.
+ * - Cross-DB orphan session guard: rolls back newly created Bot sessions if
+ *   persisting `im_conversations` fails.
+ * - Aggregates visible main-timeline assistant text by `outbound.id`, emits
+ *   approval & `bot_profile_propose` notices, chunks replies into fence-safe
+ *   `<= 3500` char segments, and delivers reliably via `im_outbox` with 429 backoff.
+ *
+ * Consumers: `server/modules/im-channels/index.ts` and module tests.
+ */
+
+import { botsService } from '@/modules/bots/index.js';
+import type { BotsRuntime } from '@/modules/bots/index.js';
+import { projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
+import {
+  abortDetachedChatTurn,
+  runDetachedChatTurn,
+} from '@/modules/websocket/index.js';
+import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
+import type { NormalizedMessage } from '@/shared/types.js';
+import { hasVisibleText } from '@/shared/utils.js';
+
+import type { ImConnectionManager } from './im-connection-manager.service.js';
+import type { ImConnectionRow, ImDatabaseService, ImInboxRow } from './im-database.service.js';
+
+const SLACK_SAFE_CHUNK_CHARS = 3500;
+const OUTBOX_MAX_ATTEMPTS = 8;
+const OUTBOX_POLL_INTERVAL_MS = 2000;
+const INBOX_SWEEP_INTERVAL_MS = 3000;
+const DEFAULT_PREVIEW_THROTTLE_MS = 1500;
+const RETENTION_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * Splits Markdown into segments of at most `maxChars` characters while preferring
+ * newline boundaries and keeping fenced code blocks balanced across chunks.
+ * Consumers: `im-dispatcher.service.ts` and unit tests.
+ */
+export function splitMarkdownSegments(
+  markdown: string,
+  maxChars = SLACK_SAFE_CHUNK_CHARS,
+): string[] {
+  const trimmed = markdown.trim();
+  if (!trimmed) {
+    return [];
+  }
+  if (trimmed.length <= maxChars) {
+    return [trimmed];
+  }
+
+  const lines = trimmed.split('\n');
+  const chunks: string[] = [];
+  let currentLines: string[] = [];
+  let currentLength = 0;
+  let openFenceHeader: string | null = null;
+
+  const flushChunk = (reopenFence: boolean): void => {
+    if (currentLines.length === 0) {
+      return;
+    }
+    if (reopenFence && openFenceHeader) {
+      currentLines.push('```');
+    }
+    chunks.push(currentLines.join('\n').trimEnd());
+    currentLines = reopenFence && openFenceHeader ? [openFenceHeader] : [];
+    currentLength = currentLines.reduce((sum, line) => sum + line.length + 1, 0);
+  };
+
+  for (const line of lines) {
+    const fenceMatch = /^```([^\s`]*)/.exec(line.trimStart());
+    const reserveClose = openFenceHeader ? 5 : 0;
+
+    if (line.length > maxChars - 20) {
+      flushChunk(Boolean(openFenceHeader));
+      let remaining = line;
+      const sliceLimit = Math.max(200, maxChars - 20);
+      while (remaining.length > sliceLimit) {
+        currentLines.push(remaining.slice(0, sliceLimit));
+        flushChunk(Boolean(openFenceHeader));
+        remaining = remaining.slice(sliceLimit);
+      }
+      if (remaining) {
+        currentLines.push(remaining);
+        currentLength += remaining.length + 1;
+      }
+      continue;
+    }
+
+    if (currentLines.length > 0 && currentLength + line.length + 1 + reserveClose > maxChars) {
+      flushChunk(Boolean(openFenceHeader));
+    }
+
+    currentLines.push(line);
+    currentLength += line.length + 1;
+
+    if (fenceMatch) {
+      if (openFenceHeader) {
+        openFenceHeader = null;
+      } else {
+        openFenceHeader = `\`\`\`${fenceMatch[1] ?? ''}`;
+      }
+    }
+  }
+
+  flushChunk(false);
+  return chunks.filter((chunk) => chunk.length > 0);
+}
+
+function buildPublicSessionUrl(sessionId: string): string | null {
+  const base = process.env.CLOUDCLI_PUBLIC_URL?.trim();
+  if (!base) {
+    return null;
+  }
+  if (!/^https?:\/\//i.test(base)) {
+    return null;
+  }
+  return `${base.replace(/\/+$/, '')}/session/${encodeURIComponent(sessionId)}`;
+}
+
+/**
+ * Accumulates visible main-timeline assistant prose across all provider streaming
+ * shapes (`stream_delta`, `stream_end`, finalized `text`, and `tool_use` barriers)
+ * without duplicating text when finalized `text` supersedes an in-flight stream.
+ *
+ * Consumers: `im-dispatcher.service.ts` and unit tests.
+ */
+export function createImTurnTextAccumulator() {
+  const segments: Array<{ key: string; text: string; syntheticStream: boolean }> = [];
+  let activeStream = '';
+  let lastClosedStreamKey: string | null = null;
+  let streamSeq = 0;
+
+  const commitActiveStream = (): void => {
+    const trimmed = activeStream.trim();
+    if (!trimmed) {
+      activeStream = '';
+      return;
+    }
+    streamSeq += 1;
+    const key = `__stream_${streamSeq}`;
+    segments.push({ key, text: trimmed, syntheticStream: true });
+    lastClosedStreamKey = key;
+    activeStream = '';
+  };
+
+  return {
+    appendStreamDelta(delta: string): boolean {
+      if (!delta) {
+        return false;
+      }
+      activeStream += delta;
+      return hasVisibleText(activeStream);
+    },
+
+    endStreamSegment(): void {
+      commitActiveStream();
+    },
+
+    upsertFinalText(rowKey: string, content: string): boolean {
+      const trimmed = content.trim();
+      if (!trimmed) {
+        return false;
+      }
+      // Finalized `text` supersedes the live `stream_delta` buffer for this message block.
+      activeStream = '';
+      const existingIndex = segments.findIndex((seg) => seg.key === rowKey);
+      if (existingIndex >= 0) {
+        segments[existingIndex] = { key: rowKey, text: trimmed, syntheticStream: false };
+        lastClosedStreamKey = null;
+        return true;
+      }
+      if (lastClosedStreamKey) {
+        const closedIndex = segments.findIndex(
+          (seg) => seg.key === lastClosedStreamKey && seg.syntheticStream,
+        );
+        if (closedIndex >= 0) {
+          segments[closedIndex] = { key: rowKey, text: trimmed, syntheticStream: false };
+          lastClosedStreamKey = null;
+          return true;
+        }
+      }
+      segments.push({ key: rowKey, text: trimmed, syntheticStream: false });
+      lastClosedStreamKey = null;
+      return true;
+    },
+
+    markNonTextBarrier(): void {
+      commitActiveStream();
+      lastClosedStreamKey = null;
+    },
+
+    getSegmentCount(): number {
+      return segments.length;
+    },
+
+    getAggregatedText(): string {
+      const parts = segments.map((seg) => seg.text).filter((text) => text.length > 0);
+      const live = activeStream.trim();
+      if (live) {
+        parts.push(live);
+      }
+      return parts.join('\n\n').trim();
+    },
+  };
+}
+
+/**
+ * Creates the durable IM turn dispatcher & Outbox delivery worker.
+ * Consumers: `server/modules/im-channels/index.ts` and module tests.
+ */
+export function createImDispatcher(dependencies: {
+  db: ImDatabaseService;
+  connectionManager: ImConnectionManager;
+  botsRuntime: BotsRuntime;
+  runtime: ProviderRuntimeGateway;
+  /** Throttle interval in ms for best-effort in-flight streaming preview edits (default 1500ms; 0 disables). */
+  previewThrottleMs?: number;
+  /** Injectable test hook to simulate crash/conflict while persisting `im_conversations`. */
+  onBeforePersistConversation?: (sessionId: string) => void;
+}) {
+  const previewThrottleMs = dependencies.previewThrottleMs ?? DEFAULT_PREVIEW_THROTTLE_MS;
+  const activeBotDispatchers = new Set<string>();
+  let outboxRunning = false;
+  let outboxTimer: ReturnType<typeof setInterval> | null = null;
+  let inboxSweepTimer: ReturnType<typeof setInterval> | null = null;
+  let retentionTimer: ReturnType<typeof setInterval> | null = null;
+  let unsubscribeBotReleased: (() => void) | null = null;
+  let stopped = false;
+
+  const verifyExecutionPreconditions = (
+    inbox: ImInboxRow,
+  ): { ok: true; connection: ImConnectionRow } | { ok: false; code: string; reason: string } => {
+    const connection = dependencies.db.getConnectionById(inbox.connection_id);
+    if (!connection || connection.enabled !== 1) {
+      return { ok: false, code: 'CONNECTION_DISABLED', reason: 'IM connection was disabled or deleted.' };
+    }
+    if (connection.config_version !== inbox.config_version_at_accept) {
+      return {
+        ok: false,
+        code: 'CONNECTION_CONFIG_CHANGED',
+        reason: 'IM connection configuration changed before this message started; please resend.',
+      };
+    }
+    const binding = dependencies.db.findActiveBinding(
+      connection.connection_id,
+      inbox.workspace_id,
+      inbox.external_user_id,
+    );
+    if (!binding || binding.principal_user_id !== inbox.principal_user_id) {
+      return { ok: false, code: 'USER_UNBOUND', reason: 'External user authorization was revoked.' };
+    }
+    if (!userDb.getUserById(inbox.principal_user_id)) {
+      return { ok: false, code: 'USER_INACTIVE', reason: 'CloudCLI user account is inactive.' };
+    }
+    const bot = botsService.getBotById(inbox.bot_id);
+    if (!bot || bot.status !== 'active') {
+      return { ok: false, code: 'BOT_INACTIVE', reason: 'Target Bot is archived or deleted.' };
+    }
+    const project = projectsDb.getProjectPath(bot.projectPath);
+    if (!project || project.isArchived) {
+      return { ok: false, code: 'PROJECT_INACTIVE', reason: 'Target Bot project is archived or missing.' };
+    }
+    return { ok: true, connection };
+  };
+
+  const resolveOrCreateConversationSession = (
+    inbox: ImInboxRow,
+    connection: ImConnectionRow,
+  ): string => {
+    const existingConv = dependencies.db.getConversationByKey(
+      connection.connection_id,
+      inbox.canonical_thread_key,
+    );
+    if (existingConv && existingConv.status === 'active') {
+      const existingSession = sessionsDb.getSessionById(existingConv.session_id);
+      if (existingSession && !existingSession.isArchived && existingSession.bot_id === inbox.bot_id) {
+        return existingSession.session_id;
+      }
+      dependencies.db.invalidateConversationById(existingConv.conversation_id);
+    }
+
+    const created = dependencies.botsRuntime.createVerifiedBotSession({
+      botId: inbox.bot_id,
+      permissionCeiling: connection.remote_permission_mode,
+      sessionName: `${connection.display_name || 'IM'} · DM`,
+      initialPrompt: (inbox.prompt_text ?? '').slice(0, 120),
+    });
+
+    try {
+      dependencies.onBeforePersistConversation?.(created.sessionId);
+      if (existingConv) {
+        dependencies.db.rebindConversationSession(
+          connection.connection_id,
+          inbox.canonical_thread_key,
+          created.sessionId,
+        );
+      } else {
+        dependencies.db.createConversation({
+          connectionId: connection.connection_id,
+          workspaceId: inbox.workspace_id,
+          channelId: inbox.channel_id,
+          conversationKind: 'dm',
+          canonicalThreadKey: inbox.canonical_thread_key,
+          botId: inbox.bot_id,
+          sessionId: created.sessionId,
+        });
+      }
+      return created.sessionId;
+    } catch (error) {
+      try {
+        sessionsDb.deleteSessionById(created.sessionId);
+      } catch (cleanupError) {
+        console.error('[ImDispatcher] Orphan Bot session cleanup failed (needs_reconciliation):', {
+          sessionId: created.sessionId,
+          inboxId: inbox.inbox_id,
+          cleanupError,
+        });
+      }
+      throw error;
+    }
+  };
+
+  const processOutboxOnce = async (): Promise<void> => {
+    if (stopped || outboxRunning || !dependencies.db.isHealthy()) {
+      return;
+    }
+    outboxRunning = true;
+    try {
+      const batch = dependencies.db.claimDueOutbox(10, Date.now());
+      for (const item of batch) {
+        const connection = dependencies.db.getConnectionById(item.connection_id);
+        if (!connection || connection.enabled !== 1) {
+          dependencies.db.markOutboxFailedPermanent(item.outbox_id, 'Connection disabled or deleted.');
+          continue;
+        }
+        const bot = botsService.getBotById(connection.bot_id);
+        if (!bot || bot.status !== 'active') {
+          dependencies.db.markOutboxFailedPermanent(item.outbox_id, 'Bot is inactive.');
+          continue;
+        }
+
+        const result = item.target_message_ts
+          ? await dependencies.connectionManager.editMessage(item.connection_id, {
+              channelId: item.channel_id,
+              threadTs: item.thread_ts,
+              messageTs: item.target_message_ts,
+              markdown: item.content_markdown,
+            })
+          : await dependencies.connectionManager.postMessage(item.connection_id, {
+              channelId: item.channel_id,
+              threadTs: item.thread_ts,
+              markdown: item.content_markdown,
+            });
+
+        if (result.ok) {
+          dependencies.db.markOutboxSent(item.outbox_id, result.messageTs);
+          continue;
+        }
+
+        // If editing a preview message fails because it was deleted, clear target_message_ts and fall back to posting.
+        if (item.target_message_ts && /message_not_found/i.test(result.error)) {
+          dependencies.db.scheduleOutboxRetry(item.outbox_id, Date.now() + 200, result.error, true);
+          continue;
+        }
+
+        if (result.permanent || item.attempt_count >= OUTBOX_MAX_ATTEMPTS) {
+          dependencies.db.markOutboxFailedPermanent(item.outbox_id, result.error);
+          continue;
+        }
+
+        const backoffMs = result.rateLimited && result.retryAfterMs
+          ? result.retryAfterMs
+          : Math.min(60_000, 1000 * 2 ** Math.min(item.attempt_count, 5));
+        dependencies.db.scheduleOutboxRetry(item.outbox_id, Date.now() + backoffMs, result.error);
+      }
+    } finally {
+      outboxRunning = false;
+    }
+  };
+
+  const pokeOutbox = (): void => {
+    void processOutboxOnce();
+  };
+
+  const executeSingleInbox = async (botId: string): Promise<boolean> => {
+    if (stopped || !dependencies.db.isHealthy()) {
+      return false;
+    }
+
+    // Preempt idle background consolidation before non-blocking tryAcquire so
+    // IM never occupies `runExclusive` wait queues that would block Web sends.
+    dependencies.botsRuntime.autoConsolidator.preempt(botId);
+    const lease = dependencies.botsRuntime.runRegistry.tryAcquire(botId, {
+      sessionId: '',
+      source: 'im',
+    });
+    if (!lease) {
+      return false;
+    }
+
+    let claimed: ImInboxRow | null = null;
+    try {
+      claimed = dependencies.db.claimNextQueuedInboxForBot(botId);
+      if (!claimed) {
+        return false;
+      }
+
+      // Serialized best-effort reaction state machine on the user's original message:
+      // eyes (queued) -> thinking_face (running) -> closed_lock_with_key (approval) -> ok_hand / x / cleared.
+      let currentReaction: string | null = claimed.source_message_ts ? 'eyes' : null;
+      let reactionChain: Promise<void> = Promise.resolve();
+      const transitionReaction = (nextEmoji: string | null): void => {
+        const sourceTs = claimed?.source_message_ts;
+        if (!sourceTs || nextEmoji === currentReaction) {
+          return;
+        }
+        const prevEmoji = currentReaction;
+        currentReaction = nextEmoji;
+        const connId = claimed!.connection_id;
+        const channelId = claimed!.channel_id;
+        const threadTs = claimed!.reply_thread_ts;
+        reactionChain = reactionChain
+          .then(async () => {
+            if (prevEmoji) {
+              await dependencies.connectionManager
+                .removeReaction(connId, { channelId, threadTs, messageTs: sourceTs, emoji: prevEmoji })
+                .catch(() => undefined);
+            }
+            if (nextEmoji) {
+              await dependencies.connectionManager
+                .addReaction(connId, { channelId, threadTs, messageTs: sourceTs, emoji: nextEmoji })
+                .catch(() => undefined);
+            }
+          })
+          .catch(() => undefined);
+      };
+
+      if (claimed.expires_at <= Date.now()) {
+        transitionReaction(null);
+        dependencies.db.markInboxTerminal(claimed.inbox_id, 'cancelled', 'INBOX_EXPIRED', 'Queued message expired before execution.');
+        dependencies.db.enqueueOutboxIdempotent({
+          inboxId: claimed.inbox_id,
+          connectionId: claimed.connection_id,
+          segmentKey: 'terminal_notice',
+          channelId: claimed.channel_id,
+          threadTs: claimed.reply_thread_ts,
+          contentMarkdown: '这条消息在排队期间已超时未执行，请重新发送。',
+        });
+        pokeOutbox();
+        return true;
+      }
+
+      const precheck = verifyExecutionPreconditions(claimed);
+      if (!precheck.ok) {
+        transitionReaction(null);
+        dependencies.db.markInboxTerminal(claimed.inbox_id, 'cancelled', precheck.code, precheck.reason);
+        return true;
+      }
+      const { connection } = precheck;
+
+      let sessionId: string;
+      try {
+        sessionId = resolveOrCreateConversationSession(claimed, connection);
+      } catch (error) {
+        transitionReaction('x');
+        const msg = error instanceof Error ? error.message : String(error);
+        dependencies.db.markInboxTerminal(claimed.inbox_id, 'failed', 'SESSION_INIT_FAILED', msg);
+        dependencies.db.enqueueOutboxIdempotent({
+          inboxId: claimed.inbox_id,
+          connectionId: claimed.connection_id,
+          segmentKey: 'terminal_notice',
+          channelId: claimed.channel_id,
+          threadTs: claimed.reply_thread_ts,
+          contentMarkdown: `无法为该对话初始化 Bot 会话：${msg}`,
+        });
+        pokeOutbox();
+        return true;
+      }
+
+      // Guard against hitting PROVIDER_INPUT_DEFERRED when the session still has
+      // background work or a resident engine turn in flight.
+      const hasEngineWork = dependencies.runtime.hasBackgroundWork(sessionId)
+        || (dependencies.runtime.hasSessionWork?.(sessionId) ?? false);
+      if (hasEngineWork) {
+        dependencies.db.requeueInbox(claimed.inbox_id);
+        return false;
+      }
+
+      lease.updateSessionId(sessionId);
+      dependencies.db.setInboxSessionId(claimed.inbox_id, sessionId);
+
+      const textAccumulator = createImTurnTextAccumulator();
+      let observedRunId: string | null = null;
+      let sawApprovalTimeout = false;
+
+      // V1b best-effort streaming preview state (throttled every `previewThrottleMs`,
+      // overwritten in-place by final:0 via `targetMessageTs`).
+      let previewMessageTs: string | null = null;
+      let lastPreviewText = '';
+      let lastPreviewSentAt = Date.now();
+      let previewTimer: ReturnType<typeof setTimeout> | null = null;
+      let previewInFlight: Promise<void> | null = null;
+      let turnSettled = false;
+
+      const formatPreviewMarkdown = (raw: string): string => {
+        const cap = Math.max(200, SLACK_SAFE_CHUNK_CHARS - 40);
+        const body = raw.length > cap ? `${raw.slice(0, cap)}…` : raw;
+        return `${body}\n\n_✍️ 正在输入…_`;
+      };
+
+      const flushPreviewNow = (): void => {
+        if (turnSettled || stopped || previewThrottleMs <= 0) {
+          return;
+        }
+        const aggregated = textAccumulator.getAggregatedText();
+        if (!aggregated || aggregated === lastPreviewText) {
+          return;
+        }
+        if (previewInFlight) {
+          return;
+        }
+        const snapshot = aggregated;
+        const previewMarkdown = formatPreviewMarkdown(snapshot);
+        lastPreviewText = snapshot;
+        lastPreviewSentAt = Date.now();
+
+        previewInFlight = (async () => {
+          try {
+            if (!previewMessageTs) {
+              const res = await dependencies.connectionManager.postMessage(connection.connection_id, {
+                channelId: claimed!.channel_id,
+                threadTs: claimed!.reply_thread_ts,
+                markdown: previewMarkdown,
+              });
+              if (res.ok) {
+                previewMessageTs = res.messageTs;
+              }
+            } else {
+              const res = await dependencies.connectionManager.editMessage(connection.connection_id, {
+                channelId: claimed!.channel_id,
+                threadTs: claimed!.reply_thread_ts,
+                messageTs: previewMessageTs,
+                markdown: previewMarkdown,
+              });
+              if (!res.ok && /message_not_found/i.test(res.error)) {
+                previewMessageTs = null;
+              }
+            }
+          } catch {
+            // Streaming preview is strictly best-effort and must never disturb the Agent turn.
+          } finally {
+            previewInFlight = null;
+            if (!turnSettled && !stopped && textAccumulator.getAggregatedText() !== lastPreviewText) {
+              schedulePreviewFlush();
+            }
+          }
+        })();
+      };
+
+      const schedulePreviewFlush = (): void => {
+        if (turnSettled || stopped || previewThrottleMs <= 0) {
+          return;
+        }
+        const elapsed = Date.now() - lastPreviewSentAt;
+        if (elapsed >= previewThrottleMs && !previewInFlight) {
+          flushPreviewNow();
+          return;
+        }
+        if (!previewTimer) {
+          const delay = Math.max(10, previewThrottleMs - elapsed);
+          previewTimer = setTimeout(() => {
+            previewTimer = null;
+            flushPreviewNow();
+          }, delay);
+          previewTimer.unref?.();
+        }
+      };
+
+      const onOutboundEvent = (outbound: NormalizedMessage): void => {
+        if (
+          outbound.kind === 'stream_delta'
+          && !outbound.parentToolUseId
+          && !outbound.isCompactSummary
+          && typeof outbound.content === 'string'
+          && outbound.content.length > 0
+        ) {
+          if (currentReaction === 'closed_lock_with_key') {
+            transitionReaction('thinking_face');
+          }
+          if (textAccumulator.appendStreamDelta(outbound.content)) {
+            schedulePreviewFlush();
+          }
+          return;
+        }
+
+        if (outbound.kind === 'stream_end' && !outbound.parentToolUseId) {
+          textAccumulator.endStreamSegment();
+          return;
+        }
+
+        if (
+          outbound.kind === 'text'
+          && outbound.role === 'assistant'
+          && !outbound.parentToolUseId
+          && !outbound.isCompactSummary
+          && hasVisibleText(outbound.content ?? '')
+        ) {
+          if (currentReaction === 'closed_lock_with_key') {
+            transitionReaction('thinking_face');
+          }
+          const rowKey = outbound.id || `seq_${outbound.seq ?? textAccumulator.getSegmentCount()}`;
+          if (textAccumulator.upsertFinalText(rowKey, outbound.content ?? '')) {
+            schedulePreviewFlush();
+          }
+          return;
+        }
+
+        if (outbound.kind === 'permission_request' && outbound.requestId) {
+          textAccumulator.markNonTextBarrier();
+          transitionReaction('closed_lock_with_key');
+          const timeoutMinutes = Math.max(1, Math.round(connection.approval_timeout_ms / 60_000));
+          const toolLabel = outbound.toolName ? `\`${outbound.toolName}\`` : '工具调用';
+          const sessionUrl = buildPublicSessionUrl(sessionId);
+          const linkHint = sessionUrl
+            ? `请前往 CloudCLI 审批：${sessionUrl}`
+            : '请打开 CloudCLI 页面进行审批。';
+          dependencies.db.enqueueOutboxIdempotent({
+            inboxId: claimed!.inbox_id,
+            connectionId: connection.connection_id,
+            runId: observedRunId,
+            segmentKey: `approval:${outbound.requestId}`,
+            channelId: claimed!.channel_id,
+            threadTs: claimed!.reply_thread_ts,
+            contentMarkdown: `需要权限审批：${toolLabel}（超过 ${timeoutMinutes} 分钟未响应将自动拒绝）。${linkHint}`,
+          });
+          pokeOutbox();
+          return;
+        }
+
+        if (outbound.kind === 'tool_use' && !outbound.parentToolUseId) {
+          textAccumulator.markNonTextBarrier();
+        }
+
+        if (
+          outbound.kind === 'tool_use'
+          && outbound.toolName === 'bot_profile_propose'
+          && outbound.toolId
+        ) {
+          const sessionUrl = buildPublicSessionUrl(sessionId);
+          const linkHint = sessionUrl ? `（${sessionUrl}）` : '';
+          dependencies.db.enqueueOutboxIdempotent({
+            inboxId: claimed!.inbox_id,
+            connectionId: connection.connection_id,
+            runId: observedRunId,
+            segmentKey: `proposal_notice:${outbound.toolId}`,
+            channelId: claimed!.channel_id,
+            threadTs: claimed!.reply_thread_ts,
+            contentMarkdown: `Bot 生成了一份人设提案卡片，请前往 CloudCLI 页面查看并一键确认${linkHint}。`,
+          });
+          pokeOutbox();
+          return;
+        }
+
+        if (outbound.kind === 'error' && /timed out waiting for approval/i.test(outbound.text ?? '')) {
+          sawApprovalTimeout = true;
+        }
+      };
+
+      const turnResult = await runDetachedChatTurn(
+        {
+          sessionId,
+          userId: claimed.principal_user_id,
+          content: claimed.prompt_text ?? '',
+          options: { permissionMode: connection.remote_permission_mode },
+          interruptActiveRun: false,
+          botRunSource: 'im',
+          botRunToken: lease.runToken,
+          permissionCeiling: connection.remote_permission_mode,
+          allowSlashPassthrough: claimed.allow_slash_passthrough === 1,
+          unattendedApprovalTimeoutMs: connection.approval_timeout_ms,
+          onRunCreated: ({ runId }) => {
+            observedRunId = runId;
+            dependencies.db.setInboxRunId(claimed!.inbox_id, runId);
+          },
+          onBeforeEngineLaunch: () => {
+            const recheck = verifyExecutionPreconditions(claimed!);
+            if (!recheck.ok) {
+              return { allowed: false, reason: recheck.reason };
+            }
+            const marked = dependencies.db.markInboxEngineLaunched(claimed!.inbox_id);
+            if (!marked) {
+              return { allowed: false, reason: 'Inbox item is no longer active.' };
+            }
+            transitionReaction('thinking_face');
+            return { allowed: true };
+          },
+          onOutboundEvent,
+        },
+        { runtime: dependencies.runtime },
+      );
+
+      turnSettled = true;
+      if (previewTimer) {
+        clearTimeout(previewTimer);
+        previewTimer = null;
+      }
+      const pendingPreview = previewInFlight as Promise<void> | null;
+      if (pendingPreview) {
+        await pendingPreview.catch(() => undefined);
+      }
+
+      if (!turnResult.started && turnResult.busy) {
+        const refreshed = dependencies.db.getInboxById(claimed.inbox_id);
+        if (refreshed && refreshed.engine_launched === 0) {
+          dependencies.db.requeueInbox(claimed.inbox_id);
+        }
+        return false;
+      }
+
+      if (!turnResult.started) {
+        transitionReaction(null);
+        dependencies.db.markInboxTerminal(
+          claimed.inbox_id,
+          'cancelled',
+          'LAUNCH_REVOKED',
+          turnResult.error ?? 'Run did not start.',
+        );
+        return true;
+      }
+
+      const aggregatedMarkdown = textAccumulator.getAggregatedText();
+      const wasAborted = turnResult.terminalStatus === 'interrupted';
+      const failed = Boolean(turnResult.error) || turnResult.terminalStatus === 'failed';
+
+      if (wasAborted) {
+        transitionReaction(null);
+      } else if (failed) {
+        transitionReaction('x');
+      } else {
+        transitionReaction('ok_hand');
+      }
+
+      if (failed) {
+        dependencies.db.markInboxTerminal(
+          claimed.inbox_id,
+          'failed',
+          'ENGINE_FAILED',
+          turnResult.error ?? 'Engine reported failure.',
+        );
+      } else {
+        dependencies.db.markInboxTerminal(claimed.inbox_id, 'completed');
+      }
+
+      if (aggregatedMarkdown) {
+        const chunks = splitMarkdownSegments(aggregatedMarkdown, SLACK_SAFE_CHUNK_CHARS);
+        chunks.forEach((chunk, index) => {
+          dependencies.db.enqueueOutboxIdempotent({
+            inboxId: claimed!.inbox_id,
+            connectionId: connection.connection_id,
+            runId: observedRunId,
+            segmentKey: `final:${index}`,
+            channelId: claimed!.channel_id,
+            threadTs: claimed!.reply_thread_ts,
+            targetMessageTs: index === 0 ? previewMessageTs : null,
+            contentMarkdown: chunk,
+          });
+        });
+      } else {
+        let notice: string;
+        if (wasAborted) {
+          notice = '当前回合已中止。';
+        } else if (sawApprovalTimeout) {
+          notice = '权限审批超时未响应，本次操作已自动拒绝并结束回合。';
+        } else if (failed) {
+          notice = `执行失败：${turnResult.error ?? '请前往 CloudCLI 查看详情。'}`;
+        } else {
+          notice = '已完成本轮处理（无额外正文输出，可在 CloudCLI 查看工具执行记录）。';
+        }
+        dependencies.db.enqueueOutboxIdempotent({
+          inboxId: claimed.inbox_id,
+          connectionId: connection.connection_id,
+          runId: observedRunId,
+          segmentKey: 'terminal_notice',
+          channelId: claimed.channel_id,
+          threadTs: claimed.reply_thread_ts,
+          targetMessageTs: previewMessageTs,
+          contentMarkdown: notice,
+        });
+      }
+
+      pokeOutbox();
+      return true;
+    } catch (error) {
+      if (claimed) {
+        const refreshed = dependencies.db.getInboxById(claimed.inbox_id);
+        const msg = error instanceof Error ? error.message : String(error);
+        if (refreshed && refreshed.engine_launched === 0) {
+          dependencies.db.markInboxTerminal(claimed.inbox_id, 'failed', 'DISPATCH_ERROR', msg);
+        } else {
+          dependencies.db.markInboxTerminal(claimed.inbox_id, 'needs_reconciliation', 'MID_RUN_ERROR', msg);
+        }
+      }
+      console.error('[ImDispatcher] Unexpected error dispatching IM inbox:', error);
+      return false;
+    } finally {
+      lease.release();
+    }
+  };
+
+  const drainBot = async (botId: string): Promise<void> => {
+    if (stopped || activeBotDispatchers.has(botId)) {
+      return;
+    }
+    activeBotDispatchers.add(botId);
+    try {
+      while (!stopped) {
+        const progressed = await executeSingleInbox(botId);
+        if (!progressed) {
+          break;
+        }
+      }
+    } finally {
+      activeBotDispatchers.delete(botId);
+    }
+  };
+
+  const poke = (botId: string): void => {
+    if (stopped) {
+      return;
+    }
+    void drainBot(botId);
+  };
+
+  return {
+    poke,
+    pokeOutbox,
+    drainBot,
+    processOutboxOnce,
+
+    start(): void {
+      stopped = false;
+      if (!unsubscribeBotReleased) {
+        unsubscribeBotReleased = dependencies.botsRuntime.runRegistry.onReleased((botId) => {
+          poke(botId);
+        });
+      }
+      if (!outboxTimer) {
+        outboxTimer = setInterval(() => {
+          void processOutboxOnce();
+        }, OUTBOX_POLL_INTERVAL_MS);
+        outboxTimer.unref?.();
+      }
+      if (!inboxSweepTimer) {
+        inboxSweepTimer = setInterval(() => {
+          if (!dependencies.db.isHealthy()) {
+            return;
+          }
+          for (const botId of dependencies.db.listBotIdsWithQueuedInbox()) {
+            poke(botId);
+          }
+        }, INBOX_SWEEP_INTERVAL_MS);
+        inboxSweepTimer.unref?.();
+      }
+      if (!retentionTimer) {
+        retentionTimer = setInterval(() => {
+          if (!dependencies.db.isHealthy()) {
+            return;
+          }
+          try {
+            dependencies.db.purgeRetentionData();
+          } catch (error) {
+            console.warn('[ImDispatcher] Retention sweep failed:', error);
+          }
+        }, RETENTION_SWEEP_INTERVAL_MS);
+        retentionTimer.unref?.();
+      }
+      if (dependencies.db.isHealthy()) {
+        try {
+          dependencies.db.purgeRetentionData();
+        } catch (error) {
+          console.warn('[ImDispatcher] Initial retention sweep failed:', error);
+        }
+      }
+    },
+
+    stop(): void {
+      stopped = true;
+      if (unsubscribeBotReleased) {
+        unsubscribeBotReleased();
+        unsubscribeBotReleased = null;
+      }
+      if (outboxTimer) {
+        clearInterval(outboxTimer);
+        outboxTimer = null;
+      }
+      if (inboxSweepTimer) {
+        clearInterval(inboxSweepTimer);
+        inboxSweepTimer = null;
+      }
+      if (retentionTimer) {
+        clearInterval(retentionTimer);
+        retentionTimer = null;
+      }
+    },
+
+    recoverAfterRestart(): {
+      requeuedCount: number;
+      expiredCount: number;
+      needsReconciliationCount: number;
+    } {
+      const recovered = dependencies.db.recoverAfterRestart();
+      for (const row of recovered.needsReconciliation) {
+        dependencies.db.enqueueOutboxIdempotent({
+          inboxId: row.inbox_id,
+          connectionId: row.connection_id,
+          runId: row.run_id,
+          segmentKey: 'terminal_notice',
+          channelId: row.channel_id,
+          threadTs: row.reply_thread_ts,
+          contentMarkdown: 'CloudCLI 在该回合运行期间重启，为避免重复执行有副作用的操作已停止自动重跑，请前往 CloudCLI 核对执行结果。',
+        });
+      }
+      for (const row of recovered.expiredCancelled) {
+        dependencies.db.enqueueOutboxIdempotent({
+          inboxId: row.inbox_id,
+          connectionId: row.connection_id,
+          segmentKey: 'terminal_notice',
+          channelId: row.channel_id,
+          threadTs: row.reply_thread_ts,
+          contentMarkdown: 'CloudCLI 重启后该排队消息已超时，未执行，请重新发送。',
+        });
+      }
+      for (const botId of dependencies.db.listBotIdsWithQueuedInbox()) {
+        poke(botId);
+      }
+      pokeOutbox();
+      return {
+        requeuedCount: recovered.requeued.length,
+        expiredCount: recovered.expiredCancelled.length,
+        needsReconciliationCount: recovered.needsReconciliation.length,
+      };
+    },
+
+    async handleStopCommand(input: {
+      connection: ImConnectionRow;
+      canonicalThreadKey: string;
+      channelId: string;
+      replyThreadTs: string | null;
+      principalUserId: number;
+    }): Promise<string> {
+      const cancelledQueued = dependencies.db.cancelQueuedInboxForConversation(
+        input.connection.connection_id,
+        input.canonicalThreadKey,
+        'Cancelled by /stop command.',
+      );
+      for (const cancelled of cancelledQueued) {
+        if (cancelled.source_message_ts) {
+          void dependencies.connectionManager
+            .removeReaction(input.connection.connection_id, {
+              channelId: cancelled.channel_id,
+              threadTs: cancelled.reply_thread_ts,
+              messageTs: cancelled.source_message_ts,
+              emoji: 'eyes',
+            })
+            .catch(() => undefined);
+        }
+      }
+
+      const activeInbox = dependencies.db.findActiveRunningInbox(
+        input.connection.connection_id,
+        input.canonicalThreadKey,
+      );
+
+      if (!activeInbox) {
+        if (cancelledQueued.length > 0) {
+          return `已撤回 ${cancelledQueued.length} 条排队中的消息（当前无运行中的 IM 回合）。`;
+        }
+        return '当前没有正在运行的 IM 回合或排队消息。';
+      }
+
+      if (activeInbox.principal_user_id !== input.principalUserId) {
+        return '无权中止其他账号发起的回合。';
+      }
+
+      if (!activeInbox.session_id || !activeInbox.run_id) {
+        dependencies.db.markInboxTerminal(
+          activeInbox.inbox_id,
+          'cancelled',
+          'CANCELLED_BY_STOP',
+          'Cancelled before engine run started.',
+        );
+        return cancelledQueued.length > 0
+          ? `已取消准备中的回合，并撤回 ${cancelledQueued.length} 条排队消息。`
+          : '已取消准备中的回合。';
+      }
+
+      const abortResult = await abortDetachedChatTurn(
+        { sessionId: activeInbox.session_id, expectedRunId: activeInbox.run_id },
+        { runtime: dependencies.runtime },
+      );
+
+      if (abortResult.aborted) {
+        return cancelledQueued.length > 0
+          ? `已中止当前 IM 回合，并撤回 ${cancelledQueued.length} 条排队消息。`
+          : '已中止当前 IM 回合。';
+      }
+
+      if (abortResult.reason === 'run_id_mismatch') {
+        return '当前会话正在执行非本 IM 请求发起的回合，为避免误杀未执行中止。';
+      }
+
+      if (cancelledQueued.length > 0) {
+        return `当前 IM 回合已结束，已撤回 ${cancelledQueued.length} 条排队消息。`;
+      }
+      return '未能中止当前回合（回合可能已结束）。';
+    },
+  };
+}
+
+export type ImDispatcher = ReturnType<typeof createImDispatcher>;

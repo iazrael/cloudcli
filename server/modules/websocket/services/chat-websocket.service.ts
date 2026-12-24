@@ -139,6 +139,10 @@ export type BotSessionTurnInput = {
   source: BotRunSource;
   existingBotRunToken?: string;
   permissionMode?: string;
+  /** Explicit remote permission ceiling (used by IM turns so stored Web session modes never leak). */
+  permissionCeiling?: string;
+  /** Whitelist flag allowing validated IM slash commands / Skills to bypass Bot Context envelope wrapping. */
+  allowSlashPassthrough?: boolean;
 };
 
 export type BotSessionTurnPreparation =
@@ -204,6 +208,12 @@ const CLIENT_RESERVED_RUNTIME_OPTIONS = new Set([
   'botRunSource',
   'botRunToken',
   'onBeforeEngineLaunch',
+  'unattendedApprovalTimeoutMs',
+  'onRunCreated',
+  'onOutboundEvent',
+  'permissionCeiling',
+  'allowSlashPassthrough',
+  'strictPermissionMode',
 ]);
 
 
@@ -723,12 +733,16 @@ async function dispatchRun(
 
   if (session.bot_id && botSessionTurnHook) {
     const rawSource = extraRuntimeOptions.botRunSource;
-    const source: BotRunSource = rawSource === 'scheduled' || rawSource === 'callback'
+    const source: BotRunSource = rawSource === 'scheduled' || rawSource === 'callback' || rawSource === 'im'
       ? rawSource
       : 'interactive';
     const existingBotRunToken = typeof extraRuntimeOptions.botRunToken === 'string'
       ? extraRuntimeOptions.botRunToken
       : undefined;
+    const permissionCeiling = typeof extraRuntimeOptions.permissionCeiling === 'string'
+      ? extraRuntimeOptions.permissionCeiling
+      : undefined;
+    const allowSlashPassthrough = extraRuntimeOptions.allowSlashPassthrough === true;
 
     const prepared = await botSessionTurnHook({
       sessionId,
@@ -739,6 +753,8 @@ async function dispatchRun(
       source,
       existingBotRunToken,
       permissionMode: initialPermissionMode,
+      ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
+      ...(allowSlashPassthrough ? { allowSlashPassthrough: true } : {}),
     });
     if (!prepared.allowed) {
       if (ws) {
@@ -800,9 +816,12 @@ async function dispatchRun(
             timeoutMs: unattendedApprovalTimeoutMs,
           });
           if (typeof dependencies.runtime.resolveToolApproval === 'function') {
+            const timeoutSourceLabel = extraRuntimeOptions.botRunSource === 'im'
+              ? 'IM run'
+              : 'Unattended scheduled run';
             dependencies.runtime.resolveToolApproval(event.requestId, {
               allow: false,
-              message: `Unattended scheduled run timed out waiting for approval${toolLabel} after ${seconds}s.`,
+              message: `${timeoutSourceLabel} timed out waiting for approval${toolLabel} after ${seconds}s.`,
             });
           }
         }, unattendedApprovalTimeoutMs);
@@ -822,6 +841,10 @@ async function dispatchRun(
       }
     : undefined;
 
+  const onOutboundEvent = typeof extraRuntimeOptions.onOutboundEvent === 'function'
+    ? (extraRuntimeOptions.onOutboundEvent as (message: NormalizedMessage) => void)
+    : undefined;
+
   const run = chatRunRegistry.startRun({
     appSessionId: sessionId,
     provider,
@@ -833,6 +856,7 @@ async function dispatchRun(
     ...(baseRowId !== undefined ? { baseRowId } : {}),
     ...(onPermissionLifecycle ? { onPermissionLifecycle } : {}),
     ...(onCompactionLifecycle ? { onCompactionLifecycle } : {}),
+    ...(onOutboundEvent ? { onOutboundEvent } : {}),
   });
 
   if (!run) {
@@ -846,6 +870,17 @@ async function dispatchRun(
       );
     }
     return { started: false, busy: true, error: 'A run is already in progress for this session.' };
+  }
+
+  if (typeof extraRuntimeOptions.onRunCreated === 'function') {
+    try {
+      (extraRuntimeOptions.onRunCreated as (info: { runId: string; appSessionId: string }) => void)({
+        runId: run.runId,
+        appSessionId: sessionId,
+      });
+    } catch (error) {
+      console.warn('[Chat] onRunCreated observer failed:', error);
+    }
   }
 
   const onInputAccepted = extraRuntimeOptions.onInputAccepted;
@@ -878,7 +913,7 @@ async function dispatchRun(
     // stored mode fills in — a manual rework turn keeps the task's autonomy
     // instead of silently dropping back to asking for every command.
     const permissionMode = botPermissionModeOverride ?? initialPermissionMode;
-    if (permissionMode) {
+    if (permissionMode && extraRuntimeOptions.botRunSource !== 'im') {
       sessionsDb.setSessionPermissionMode(sessionId, permissionMode);
     }
 
@@ -948,11 +983,16 @@ async function dispatchRun(
         ? extraRuntimeOptions.residentBetweenTurns
         : true,
       ...(extraRuntimeOptions.suppressNotifications === true ? { suppressNotifications: true } : {}),
+      ...(extraRuntimeOptions.botRunSource === 'im' ? { strictPermissionMode: true } : {}),
     };
     delete runtimeOptions.botRunSource;
     delete runtimeOptions.botRunToken;
     delete runtimeOptions.onBeforeEngineLaunch;
     delete runtimeOptions.unattendedApprovalTimeoutMs;
+    delete runtimeOptions.onRunCreated;
+    delete runtimeOptions.onOutboundEvent;
+    delete runtimeOptions.permissionCeiling;
+    delete runtimeOptions.allowSlashPassthrough;
 
     if (typeof onInputAccepted === 'function') {
       runtimeOptions.onInputAccepted = () => {
@@ -1539,6 +1579,14 @@ export async function runDetachedChatTurn(
     botRunSource?: BotRunSource;
     /** Pre-acquired per-Bot single-flight token when the caller (e.g. scheduled dispatcher) owns the lease. */
     botRunToken?: string;
+    /** Explicit remote permission ceiling for IM turns (never trusts stored Web session mode). */
+    permissionCeiling?: string;
+    /** Allows validated IM slash commands / Skills to bypass Bot Context envelope wrapping. */
+    allowSlashPassthrough?: boolean;
+    /** Invoked synchronously once `chatRunRegistry.startRun` assigns a `runId`, before engine launch. */
+    onRunCreated?: (info: { runId: string; appSessionId: string }) => void;
+    /** Invoked synchronously with every normalized outbound event emitted during this run. */
+    onOutboundEvent?: (message: NormalizedMessage) => void;
     /** Synchronous last-chance permit check executed immediately before `runtime.run`. */
     onBeforeEngineLaunch?: () => { allowed: true } | { allowed: false; reason?: string };
     /**
@@ -1629,6 +1677,10 @@ export async function runDetachedChatTurn(
       ...(input.suppressNotifications === true ? { suppressNotifications: true } : {}),
       ...(input.botRunSource ? { botRunSource: input.botRunSource } : {}),
       ...(input.botRunToken ? { botRunToken: input.botRunToken } : {}),
+      ...(input.permissionCeiling ? { permissionCeiling: input.permissionCeiling } : {}),
+      ...(input.allowSlashPassthrough === true ? { allowSlashPassthrough: true } : {}),
+      ...(input.onRunCreated ? { onRunCreated: input.onRunCreated } : {}),
+      ...(input.onOutboundEvent ? { onOutboundEvent: input.onOutboundEvent } : {}),
       ...(input.onBeforeEngineLaunch ? { onBeforeEngineLaunch: input.onBeforeEngineLaunch } : {}),
       ...(typeof input.unattendedApprovalTimeoutMs === 'number'
         ? { unattendedApprovalTimeoutMs: input.unattendedApprovalTimeoutMs }
@@ -1636,6 +1688,44 @@ export async function runDetachedChatTurn(
     },
     !waitForInputAcceptance && input.onRunStarted ? () => input.onRunStarted?.() : undefined,
   );
+}
+
+/**
+ * Aborts an active detached chat turn (e.g. triggered by IM `/stop`) through the
+ * gateway so `chatRunRegistry` settles with `client_abort` and never terminates
+ * an unrelated run started by another channel (such as the Web composer).
+ *
+ * Consumers: `server/modules/im-channels/` via `server/modules/websocket/index.ts`.
+ */
+export async function abortDetachedChatTurn(
+  input: {
+    sessionId: string;
+    expectedRunId?: string;
+  },
+  dependencies: ChatWebSocketDependencies,
+): Promise<{
+  aborted: boolean;
+  reason?: 'no_active_run' | 'run_id_mismatch' | 'abort_failed';
+}> {
+  const run = chatRunRegistry.getRun(input.sessionId);
+  if (!run || run.status !== 'running') {
+    return { aborted: false, reason: 'no_active_run' };
+  }
+  if (input.expectedRunId && run.runId !== input.expectedRunId) {
+    return { aborted: false, reason: 'run_id_mismatch' };
+  }
+
+  const success = await dependencies.runtime.abort(run.provider, input.sessionId);
+  if (!success) {
+    return { aborted: false, reason: 'abort_failed' };
+  }
+
+  chatRunRegistry.completeRunIfCurrent(run, {
+    exitCode: 0,
+    aborted: true,
+    reason: 'client_abort',
+  });
+  return { aborted: true };
 }
 
 export function handleChatConnection(

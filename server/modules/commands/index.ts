@@ -1,2 +1,5 @@
 // commandsRoutes: used by the server entrypoint to mount protected slash-command endpoints.
-export { commandsRoutes } from './commands.module.js';
+// commandsService: used by commands routes and im-channels L4 custom Markdown command routing.
+export { commandsRoutes, commandsService } from './commands.module.js';
+export { createCommandsService, substituteCommandArguments } from './commands.service.js';
+export type { CommandsService, CustomCommandEntry, ExpandedCustomCommand } from './commands.service.js';

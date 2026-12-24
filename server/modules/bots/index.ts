@@ -9,6 +9,7 @@ export { botsRoutes } from './bots.routes.js';
 
 // createBotsRuntime: composition root facade wired in `server/index.ts`.
 export { createBotsRuntime } from './bots-runtime.service.js';
+export type { BotsRuntime, CreateVerifiedBotSessionInput } from './bots-runtime.service.js';
 
 /**
  * Lazily starts the per-session Bot MCP stdio bridge (`cloudcli bots-mcp`).

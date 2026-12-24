@@ -2498,8 +2498,10 @@ async function runClaudeProcess(
                 : (startedInPlan && next.sdkOptions.permissionMode !== 'plan') ? 'left plan mode'
                   // Measured: the CLI refuses bypass unless launched with it.
                   : (!startedWithBypass && next.sdkOptions.permissionMode === 'bypassPermissions') ? 'bypass not launched'
-                    : (startedWithEffort && next.sdkOptions.effort === undefined && next.modelTakesEffort) ? 'effort reset'
-                      : null;
+                    // Fail-closed: never reuse a bypass-launched process when a turn downgrades permissions (e.g. IM clamped turn).
+                    : (startedWithBypass && next.sdkOptions.permissionMode !== 'bypassPermissions') ? 'left bypass mode'
+                      : (startedWithEffort && next.sdkOptions.effort === undefined && next.modelTakesEffort) ? 'effort reset'
+                        : null;
       if (refusal) {
         // With background work outstanding a refusal surfaces as a deferred
         // send the user cannot act on, so the reason must be in the log.
