@@ -35,6 +35,7 @@ import type {
   ImOutboundEditInput,
   ImOutboundSendInput,
   ImOutboundSendResult,
+  ImReactionInput,
 } from '../im-connection-manager.service.js';
 import { createImDatabaseService } from '../im-database.service.js';
 import { createImTurnTextAccumulator } from '../im-dispatcher.service.js';
@@ -368,6 +369,7 @@ test('streaming preview posts, edits, overwrites in-place at completion, and fal
 
   const posts: ImOutboundSendInput[] = [];
   const edits: ImOutboundEditInput[] = [];
+  const reactions: ImReactionInput[] = [];
   let failNextEditNotFound = false;
   let postSeq = 0;
 
@@ -467,6 +469,10 @@ test('streaming preview posts, edits, overwrites in-place at completion, and fal
         }
         return { ok: true, messageTs: input.messageTs };
       },
+      addReaction: async (input) => {
+        reactions.push(input);
+        return { ok: true };
+      },
     }),
   });
 
@@ -510,6 +516,26 @@ test('streaming preview posts, edits, overwrites in-place at completion, and fal
       isSystemChange: false,
     });
     assert.equal(r1.accepted, true);
+    assert.ok(reactions.some((r) => r.messageTs === '100.1' && r.emoji === 'eye'));
+
+    // Duplicate replay must NOT emit a second eye reaction.
+    const reactionsBeforeDup = reactions.length;
+    const dup = await imModule.conversationRouter.handleInboundEvent({
+      connectionId: conn.connection_id,
+      platform: 'slack',
+      workspaceId: 'T_V1B',
+      channelId: 'D_V1B',
+      messageTs: '100.1',
+      replyThreadTs: null,
+      eventId: 'ev-stream-1',
+      externalUserId: 'U_V1B',
+      text: 'Stream something',
+      isDM: true,
+      isSelf: false,
+      isSystemChange: false,
+    });
+    assert.equal(dup.accepted, false);
+    assert.equal(reactions.length, reactionsBeforeDup);
     const expectedFinal = 'Preamble.\n\nFirst streamed part + second streamed part';
     await waitUntil(() => edits.some((e) => e.markdown === expectedFinal));
     assert.ok(posts.some((p) => p.markdown.includes('_…生成中_')));
@@ -557,6 +583,7 @@ test('streaming preview posts, edits, overwrites in-place at completion, and fal
     });
     assert.equal(r3.accepted, true);
     assert.equal(r3.reason, 'side_question');
+    assert.ok(reactions.some((r) => r.messageTs === '100.3' && r.emoji === 'eye'));
     await waitUntil(() => posts.some((p) => p.markdown.includes('Side answer for: Which port is used?')));
     assert.deepEqual(sideQuestionsAsked, ['Which port is used?']);
   } finally {

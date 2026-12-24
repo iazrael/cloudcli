@@ -54,6 +54,13 @@ export type ImOutboundEditInput = {
   markdown: string;
 };
 
+export type ImReactionInput = {
+  channelId: string;
+  threadTs: string | null;
+  messageTs: string;
+  emoji: string;
+};
+
 export type ImOutboundSendResult =
   | { ok: true; messageTs: string }
   | { ok: false; rateLimited: boolean; retryAfterMs?: number; permanent?: boolean; error: string };
@@ -63,6 +70,7 @@ export type ImPlatformTransport = {
   stop(): Promise<void>;
   postMessage(input: ImOutboundSendInput): Promise<ImOutboundSendResult>;
   editMessage(input: ImOutboundEditInput): Promise<ImOutboundSendResult>;
+  addReaction?(input: ImReactionInput): Promise<{ ok: boolean; error?: string }>;
 };
 
 export type ImTransportFactory = (input: {
@@ -362,6 +370,22 @@ export function createImConnectionManager(dependencies: {
           };
         }
       },
+      async addReaction(input: ImReactionInput): Promise<{ ok: boolean; error?: string }> {
+        try {
+          const threadId = adapter.encodeThreadId({
+            channel: input.channelId,
+            threadTs: input.threadTs ?? '',
+          });
+          await adapter.addReaction(threadId, input.messageTs, input.emoji);
+          return { ok: true };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (/already_reacted/i.test(message)) {
+            return { ok: true };
+          }
+          return { ok: false, error: message };
+        }
+      },
     };
   };
 
@@ -509,6 +533,17 @@ export function createImConnectionManager(dependencies: {
         };
       }
       return transport.editMessage(input);
+    },
+
+    async addReaction(connectionId: string, input: ImReactionInput): Promise<{ ok: boolean; error?: string }> {
+      const transport = activeTransports.get(connectionId);
+      if (!transport || !transport.addReaction) {
+        return {
+          ok: false,
+          error: `IM connection "${connectionId}" does not support reactions.`,
+        };
+      }
+      return transport.addReaction(input);
     },
 
     async testCredentials(credentials: ResolvedSlackCredentials): Promise<ImConnectionTestResult> {

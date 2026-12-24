@@ -79,6 +79,27 @@ export function createImConversationRouter(dependencies: {
     }
   };
 
+  const reactReceivedBestEffort = (connectionId: string, event: ImInboundEvent): void => {
+    if (!event.messageTs || event.eventId?.startsWith('slash:')) {
+      return;
+    }
+    void dependencies.connectionManager
+      .addReaction(connectionId, {
+        channelId: event.channelId,
+        threadTs: event.replyThreadTs,
+        messageTs: event.messageTs,
+        emoji: 'eye',
+      })
+      .then((res) => {
+        if (!res.ok && /missing_scope/i.test(res.error ?? '')) {
+          console.warn(
+            '[ImConversationRouter] Could not add eye reaction (missing Slack Bot Token Scope `reactions:write`).',
+          );
+        }
+      })
+      .catch(() => undefined);
+  };
+
   const resolveActiveBot = (botId: string): BotRecord | null => {
     const bot = botsService.getBotById(botId);
     if (!bot || bot.status !== 'active') {
@@ -256,6 +277,7 @@ export function createImConversationRouter(dependencies: {
         const askSideQuestion = dependencies.runtime.askSideQuestion;
         const targetSessionId = activeSession.session_id;
         const targetProviderSessionId = activeSession.provider_session_id || activeSession.session_id;
+        reactReceivedBestEffort(connection.connection_id, event);
         void (async () => {
           try {
             const outcome = await askSideQuestion(
@@ -472,6 +494,7 @@ export function createImConversationRouter(dependencies: {
         return { accepted: false, reason: 'duplicate_event', inboxId: row.inbox_id };
       }
 
+      reactReceivedBestEffort(connection.connection_id, event);
       dependencies.dispatcher.poke(bot.botId);
       return { accepted: true, inboxId: row.inbox_id };
     },
