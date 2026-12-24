@@ -616,7 +616,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
     let runCumulative = { used: 0, inputTokens: 0, outputTokens: 0 };
     let lastContextReading: ProviderCumulativeTokenUsage | null = null;
     let unsubscribe: (() => void) | undefined;
-    let release: (() => void) | undefined;
+    let release: (() => Promise<void> | void) | undefined;
     let finishAgentTails: (() => Promise<void>) | undefined;
     let stopAbortedOutput: (() => Promise<void>) | undefined;
     let cleanupApprovalNotes: ((reason: 'cancelled' | 'ended') => void) | undefined;
@@ -1932,7 +1932,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           await finishAgentTails?.();
         }
       } finally {
-        release?.();
+        await release?.();
         acpActiveTurns.delete(sessionKey);
       }
     }

@@ -698,6 +698,49 @@ export function pruneAntigravityConversationPointers(filePath: string, ids: Read
 }
 
 /**
+ * Drops deleted conversation entries from `cache/conversation_metadata.json`
+ * so purged sessions leave no cached metadata behind.
+ *
+ * Exported for tests only.
+ */
+export function pruneAntigravityConversationMetadata(filePath: string, ids: ReadonlySet<string>): boolean {
+  if (ids.size === 0 || !fs.existsSync(filePath)) {
+    return false;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch (error) {
+    console.warn('[AntigravitySessions] Could not parse cache/conversation_metadata.json; leaving it untouched:', error);
+    return false;
+  }
+
+  const record = readObjectRecord(parsed);
+  const conversations = readObjectRecord(record?.conversations);
+  if (!record || !conversations) {
+    return false;
+  }
+
+  let changed = false;
+  for (const id of ids) {
+    if (Object.prototype.hasOwnProperty.call(conversations, id)) {
+      delete conversations[id];
+      changed = true;
+    }
+  }
+
+  if (!changed) {
+    return false;
+  }
+
+  const temporaryPath = `${filePath}.cloudcli-tmp`;
+  fs.writeFileSync(temporaryPath, `${JSON.stringify(record, null, 2)}\n`);
+  fs.renameSync(temporaryPath, filePath);
+  return true;
+}
+
+/**
  * Removes the given conversations from every durable Antigravity store the
  * engine rebuilds `conversation_summaries.db` from. Consumers: `cleanupSession`
  * and `cleanupProjectStorage`.
@@ -712,7 +755,11 @@ function pruneAntigravityDurableStores(ids: ReadonlySet<string>): boolean {
     path.join(dataRoot, 'cache', 'last_conversations.json'),
     ids,
   );
-  return prunedPb || prunedPointers;
+  const prunedMetadata = pruneAntigravityConversationMetadata(
+    path.join(dataRoot, 'cache', 'conversation_metadata.json'),
+    ids,
+  );
+  return prunedPb || prunedPointers || prunedMetadata;
 }
 
 export class AntigravitySessionsProvider implements IProviderSessions {

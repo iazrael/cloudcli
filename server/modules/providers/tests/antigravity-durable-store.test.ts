@@ -16,6 +16,7 @@ import Database from 'better-sqlite3';
 
 import {
   AntigravitySessionsProvider,
+  pruneAntigravityConversationMetadata,
   pruneAntigravityConversationPointers,
   pruneAntigravitySummaryRecords,
 } from '@/modules/providers/list/antigravity/antigravity-sessions.provider.js';
@@ -201,6 +202,43 @@ test('pruning conversation pointers removes only the deleted workspace entries',
 
     // A second pass has nothing left to change.
     assert.equal(pruneAntigravityConversationPointers(filePath, new Set([dropId])), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('pruning conversation metadata removes only deleted conversation entries and tolerates corrupt JSON', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'antigravity-meta-'));
+  try {
+    const filePath = path.join(dir, 'conversation_metadata.json');
+    const dropId = 'a1281365-4008-43d1-a38d-651ff5a10c7e';
+    const keepId = 'd1dc89e8-2b6a-4e3a-b5a9-c9132a6a49e5';
+    await writeFile(filePath, JSON.stringify({
+      conversations: {
+        [keepId]: { summary: { ID: keepId, Title: 'Keep' }, is_internal: false },
+        [dropId]: { summary: { ID: dropId, Title: 'Plan bot follow-ups in JSON' }, is_internal: false },
+      },
+      extra: true,
+    }));
+
+    assert.equal(pruneAntigravityConversationMetadata(filePath, new Set([dropId])), true);
+    const parsed = JSON.parse(await readFile(filePath, 'utf8')) as {
+      conversations: Record<string, unknown>;
+      extra: boolean;
+    };
+    assert.deepEqual(Object.keys(parsed.conversations), [keepId]);
+    assert.equal(parsed.extra, true);
+    assert.equal(pruneAntigravityConversationMetadata(filePath, new Set([dropId])), false);
+
+    // Corrupt JSON fails open without throwing or clobbering the file.
+    const originalWarn = console.warn;
+    console.warn = () => undefined;
+    try {
+      await writeFile(filePath, '{not valid json');
+      assert.equal(pruneAntigravityConversationMetadata(filePath, new Set([dropId])), false);
+    } finally {
+      console.warn = originalWarn;
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

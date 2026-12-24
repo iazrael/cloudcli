@@ -546,6 +546,7 @@ test('Antigravity marks captured native id as ephemeral during run, clears shado
   const nativeId = 'acp-ephemeral-guard-101';
   let trackedDuringRun = false;
   let trackedDuringPurge = false;
+  const trackedDuringShadowRemoval: boolean[] = [];
   const shadowRemovals: Array<{ provider: string; nativeId: string }> = [];
   const controller = new AbortController();
 
@@ -568,6 +569,7 @@ test('Antigravity marks captured native id as ephemeral during run, clears shado
         trackedDuringPurge = isEphemeralNativeSession('antigravity', id);
       },
       removeShadowedEphemeralSession: (provider, id) => {
+        trackedDuringShadowRemoval.push(isEphemeralNativeSession(provider, id));
         shadowRemovals.push({ provider, nativeId: id });
       },
     }),
@@ -578,6 +580,7 @@ test('Antigravity marks captured native id as ephemeral during run, clears shado
 
   assert.equal(trackedDuringRun, true);
   assert.equal(trackedDuringPurge, true);
+  assert.deepEqual(trackedDuringShadowRemoval, [true, true]);
   assert.equal(isEphemeralNativeSession('antigravity', nativeId), false);
   assert.deepEqual(shadowRemovals, [
     { provider: 'antigravity', nativeId },

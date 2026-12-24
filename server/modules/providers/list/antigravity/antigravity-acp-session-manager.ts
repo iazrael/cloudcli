@@ -400,8 +400,16 @@ export class AntigravityAcpSessionManager {
     }
   }
 
-  /** Releases a turn only if this exact handle still owns the resident process. */
-  release(appSessionId: string, handle: AcpSessionHandle, options: { residentBetweenTurns?: boolean } = {}): void {
+  /**
+   * Releases a turn only if this exact handle still owns the resident process.
+   * Non-resident turns wait for the ACP child process to exit so callers that
+   * purge native session storage immediately after `run()` do not race shutdown writes.
+   */
+  release(
+    appSessionId: string,
+    handle: AcpSessionHandle,
+    options: { residentBetweenTurns?: boolean } = {},
+  ): Promise<void> | void {
     const session = this.sessions.get(appSessionId);
     if (!session || session.handle !== handle) return;
     clearTimeout(session.cancelTimer);
@@ -413,8 +421,12 @@ export class AntigravityAcpSessionManager {
       && session.backgroundCommands.size === 0
       && !this.events.hasPendingCards?.(appSessionId)
     ) {
-      this.destroy(appSessionId);
-      return;
+      return this.stopAndWait(session).catch((error: unknown) => {
+        console.warn(
+          `[AntigravityAcp] Non-resident session ${appSessionId} exit wait timed out:`,
+          error instanceof Error ? error.message : String(error),
+        );
+      });
     }
     this.armIdleTimer(appSessionId, session);
   }

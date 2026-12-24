@@ -632,6 +632,7 @@ async function runRuntimeOneShotPrompt(
 
     void purgePromise
       .then(() => {
+        deps.removeShadowedEphemeralSession(provider, nativeId);
         unmarkEphemeralNativeSession(provider, nativeId);
       })
       .catch((error: unknown) => {
@@ -644,8 +645,6 @@ async function runRuntimeOneShotPrompt(
             error: error instanceof Error ? error.message : String(error),
           },
         );
-      })
-      .finally(() => {
         deps.removeShadowedEphemeralSession(provider, nativeId);
       });
   };

@@ -342,3 +342,22 @@ test('clearing an idle resident session immediately starts a fresh ACP conversat
     await manager.destroyAll();
   }
 });
+
+test('non-resident release waits for the ACP child process to exit before resolving', async () => {
+  const manager = buildManager('non-resident');
+  try {
+    const handle = await manager.acquire('app-ephemeral', { cwd: stubDir });
+    let exited = false;
+    void handle.client.whenExit().then(() => {
+      exited = true;
+    });
+
+    await manager.release('app-ephemeral', handle, { residentBetweenTurns: false });
+
+    assert.equal(exited, true);
+    assert.equal(handle.client.isClosed(), true);
+    assert.equal(manager.size, 0);
+  } finally {
+    await manager.destroyAll();
+  }
+});
