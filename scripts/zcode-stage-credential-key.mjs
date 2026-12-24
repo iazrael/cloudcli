@@ -17,19 +17,36 @@
  */
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
 const KEYCHAIN_SERVICE = 'ZCode Credential Encryption';
+const KEYCHAIN_TIMEOUT_MS = 120_000;
 const KEY_BYTES = 32;
 
 const storageDir = process.env.ZCODE_STORAGE_DIR?.trim() || path.join(os.homedir(), '.zcode');
+const credentialsPath = path.join(storageDir, 'v2', 'credentials.json');
 const target = path.join(storageDir, 'v2', 'credential-secret');
 
-execFile('security', ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-w'], { timeout: 5_000 }, async (error, stdout) => {
+const args = ['find-generic-password', '-s', KEYCHAIN_SERVICE];
+try {
+  const account = createHash('sha256').update(realpathSync(credentialsPath)).digest('hex');
+  args.push('-a', account);
+} catch {
+  // credentials.json not present yet; fall back to matching by service only.
+}
+args.push('-w');
+
+console.log(`Reading "${KEYCHAIN_SERVICE}" from macOS Keychain (approve the system prompt if one appears)...`);
+
+execFile('security', args, { timeout: KEYCHAIN_TIMEOUT_MS }, async (error, stdout, stderr) => {
   if (error) {
-    console.error(`Could not read the keychain entry "${KEYCHAIN_SERVICE}" (${error.message}).`);
+    const detail = error.killed
+      ? `Timed out after ${KEYCHAIN_TIMEOUT_MS / 1000}s waiting for Keychain approval`
+      : (stderr?.trim() || error.message);
+    console.error(`Could not read the keychain entry "${KEYCHAIN_SERVICE}" (${detail}).`);
     console.error('Run this script from a GUI session where the login keychain is unlocked.');
     process.exit(1);
   }
