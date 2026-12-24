@@ -183,6 +183,7 @@ test('idle debounce uses local Agent structured JSON extraction to clear resolve
           mode: 'codex-auxiliary-resident',
           text: JSON.stringify({
             skip: false,
+            episodeReason: 'blocker',
             episodeSummary: '已修复发布脚本端口冲突，等待 CI 镜像构建完成后验证。',
             episodeBullets: [
               '定位并修复发布脚本端口冲突',
@@ -443,9 +444,10 @@ test('runtime wires /clear and scheduled-job session rotation triggers into BotA
           mode: 'claude-ephemeral',
           text: JSON.stringify({
             skip: false,
+            episodeReason: 'unfinished_task',
             episodeSummary: req.sourceSessionId === clearSessionId
-              ? '清屏前发版核对完成，无遗留阻塞。'
-              : '本周巡检全部通过，已完成会话轮转归档。',
+              ? '发版核对还需检查 CI。'
+              : '本周巡检还需补交报告。',
             episodeBullets: [],
             statePatch: null,
             durableFacts: [],
@@ -455,12 +457,12 @@ test('runtime wires /clear and scheduled-job session rotation triggers into BotA
           if (sid === clearSessionId) {
             return [
               makeMessage('c1', 'user', '整理清屏前的发版核对结论。'),
-              makeMessage('c2', 'assistant', '清屏前核对已完成，无遗留阻塞。'),
+              makeMessage('c2', 'assistant', '核对还需检查 CI。'),
             ];
           }
           return [
             makeMessage('r1', 'user', '执行每周定时巡检并归档。'),
-            makeMessage('r2', 'assistant', '本周巡检全部通过，默认保留每周五复查习惯。'),
+            makeMessage('r2', 'assistant', '本周巡检还需补交报告。'),
           ];
         },
         onConsolidated: (res) => {
@@ -1635,6 +1637,7 @@ test('P1 memory metabolism: consolidator injects [id=<recordId>], supersedes con
           mode: 'codex-auxiliary-resident',
           text: JSON.stringify({
             skip: false,
+            episodeReason: 'unfinished_task',
             episodeSummary: '切换依赖安装命令为 npm ci --include=dev 并作废支付模块冻结规则。',
             episodeBullets: ['替换依赖安装规范', '解除支付发版冻结'],
             statePatch: null,
@@ -1703,6 +1706,7 @@ test('P1 memory metabolism: consolidator injects [id=<recordId>], supersedes con
           mode: 'codex-auxiliary-resident',
           text: JSON.stringify({
             skip: false,
+            episodeReason: 'unfinished_task',
             episodeSummary: '重提炼摘要即使不同也必须按已提交账本幂等重放。',
             episodeBullets: [],
             statePatch: null,
@@ -1828,6 +1832,7 @@ test('compact consolidation: filters /compact, compact notices, and isCompactSum
           mode: 'claude-ephemeral',
           text: JSON.stringify({
             skip: false,
+            episodeReason: 'unfinished_task',
             episodeSummary: '对齐后端接口错误响应必须携带 requestId。',
             episodeBullets: ['错误中间件统一附带 requestId'],
             statePatch: null,
@@ -1942,7 +1947,7 @@ test('background consolidation caps high reasoning effort to low and defaults an
       defaultEffort: 'high',
     });
 
-    let capturedEffort: string | null | undefined;
+    const capturedEfforts: Array<string | null | undefined> = [];
     const consolidator = createBotAutoConsolidator({
       idleDelayMs: 60_000,
       runRegistry,
@@ -1952,12 +1957,13 @@ test('background consolidation caps high reasoning effort to low and defaults an
         makeMessage('e2', 'assistant', '已确认 omlX 隧道恢复正常。'),
       ],
       runAgentPrompt: async (req) => {
-        capturedEffort = req.effort;
+        capturedEfforts.push(req.effort);
         return {
           provider: req.provider,
           mode: 'antigravity-oneshot',
           text: JSON.stringify({
             skip: false,
+            episodeReason: 'none',
             episodeSummary: '确认 oMLX 隧道转发恢复正常。',
             episodeBullets: [],
             statePatch: null,
@@ -1971,8 +1977,11 @@ test('background consolidation caps high reasoning effort to low and defaults an
 
     try {
       const result = await consolidator.triggerImmediate(bot.botId, 'sess-effort-cap', 'clear');
-      assert.equal(result.status, 'consolidated');
-      assert.equal(capturedEffort, 'low');
+      assert.equal(result.status, 'skipped');
+      assert.equal(existsSync(getBotEpisodeFilePath(projectPath, formatEpisodeDateKey(fixedNow))), false);
+      assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, 'sess-effort-cap')?.processedCount, 2);
+      await consolidator.triggerImmediate(bot.botId, 'sess-effort-cap', 'clear');
+      assert.deepEqual(capturedEfforts, ['low']);
     } finally {
       consolidator.shutdown();
       memoryManager.close();
@@ -2057,10 +2066,8 @@ test('idle extraction errors defer without advancing cursor for transient retrie
       const cursorAfterRecover = botWorkspaceStore.readConsolidationCursor(projectPath, 'sess-idle-recover');
       assert.equal(cursorAfterRecover?.processedCount, 2);
       assert.equal(cursorAfterRecover?.consecutiveFailures, undefined, 'successful run resets consecutiveFailures');
-      assert.match(
-        readFileSync(getBotEpisodeFilePath(projectPath, formatEpisodeDateKey(fixedNow)), 'utf8'),
-        /完成 tunnel 巡检并沉淀桌面应用巡检规范/,
-      );
+      assert.equal(existsSync(getBotEpisodeFilePath(projectPath, formatEpisodeDateKey(fixedNow))), false);
+      assert.match(readFileSync(getBotMemoryFilePath(projectPath), 'utf8'), /巡检默认跳过桌面托管应用/);
     } finally {
       transientConsolidator.shutdown();
     }
@@ -2102,8 +2109,7 @@ test('idle extraction errors defer without advancing cursor for transient retrie
       assert.equal(finalCursor?.processedCount, 2, 'cursor advances once retry ceiling falls back');
       assert.equal(finalCursor?.consecutiveFailures, undefined);
       assert.match(readFileSync(getBotMemoryFilePath(projectPath), 'utf8'), /务必先执行 typecheck 检查/);
-      const episodeRaw = readFileSync(getBotEpisodeFilePath(projectPath, formatEpisodeDateKey(fixedNow)), 'utf8');
-      assert.doesNotMatch(episodeRaw, /以后发布前务必先执行 typecheck 检查 →/);
+      assert.equal(existsSync(getBotEpisodeFilePath(projectPath, formatEpisodeDateKey(fixedNow))), false);
     } finally {
       ceilingConsolidator.shutdown();
       memoryManager.close();
@@ -2138,7 +2144,8 @@ test('parseAgentConsolidationOutput drops low-importance (< 4) durableFacts whil
   );
 
   assert.ok(plan);
-  assert.equal(plan.episodeSummary, '盘点了外部旧目录，最终决定放弃导入。');
+  assert.equal(plan.episodeSummary, '');
+  assert.equal(plan.episodeBullets, undefined);
   assert.equal(plan.durableFacts?.length, 1);
   assert.equal(plan.durableFacts?.[0]?.content, '所有常驻服务统一交由 PM2 托管，不手工后台启动。');
   assert.equal(plan.durableFacts?.[0]?.importance, 4);
@@ -2285,7 +2292,8 @@ test('createAgentConsolidationExtractor honors custom global engine override and
         return {
           text: JSON.stringify({
             skip: false,
-            episodeSummary: '跨引擎整理完成。',
+            episodeReason: 'unfinished_task',
+            episodeSummary: '等待下一次跨引擎验证。',
             episodeBullets: [],
             statePatch: null,
             durableFacts: [],
@@ -2320,4 +2328,35 @@ test('createAgentConsolidationExtractor honors custom global engine override and
       sourceSessionId: undefined,
     });
   });
+});
+
+test('automatic episodes require explicit unfinished work even when the agent returns a summary', () => {
+  for (const episodeReason of [undefined, 'none']) {
+    const output = {
+      skip: false,
+      episodeReason,
+      episodeSummary: '核实了智能审批文档，一次性查询，无决策、无后续跟进。',
+      episodeBullets: ['列出反模式和待验证项'],
+    };
+    assert.equal(parseAgentConsolidationOutput(JSON.stringify(output), 'idle'), null);
+  }
+  assert.equal(parseAgentConsolidationOutput(JSON.stringify({
+    episodeReason: 'pending_decision', episodeSummary: '等待用户选择迁移窗口。',
+  }), 'idle')?.episodeSummary, '等待用户选择迁移窗口。');
+});
+
+test('empty summary preserves independent updates and drops orphan bullets', () => {
+  const parse = (patch: object) => parseAgentConsolidationOutput(JSON.stringify({
+    skip: false, episodeReason: 'none', episodeSummary: '', episodeBullets: ['查询结束'], ...patch,
+  }), 'clear', new Set(['old']));
+  assert.deepEqual(parse({ statePatch: { blockers: [] } }), {
+    episodeSummary: '', statePatch: { blockers: [] },
+  });
+  assert.deepEqual(parse({ invalidatedRecordIds: ['old', 'unknown'] }), {
+    episodeSummary: '', invalidatedRecordIds: ['old'],
+  });
+  const facts = [{ content: '默认用中文回答', importance: 5 }];
+  assert.equal(parse({ durableFacts: facts })?.durableFacts?.length, 1);
+  assert.equal(parse({ durableFacts: [{ content: '查询完毕' }] }), null);
+  assert.equal(parse({ skip: true, durableFacts: facts }), null);
 });
