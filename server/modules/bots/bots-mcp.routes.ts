@@ -155,7 +155,7 @@ function registerBotMcpTools(
     'bot_followup',
     {
       title: '管理主动跟进',
-      description: '仅按当前用户明确委托操作。list 后用 id 和 version 调整。create 需 goal、kind、zone(IANA)、due(ISO)、可选 stop 和 minutes。question 等回复并最多追问一次，memory 盯 mds_stores 连涨三次，report 对比每日 job-homes PID，screen 仅检查 5900 监听。answer 写入回复并结束。开关只能用户操作。',
+      description: '仅按当前用户明确委托操作。list 后用 id 和 version 调整。create 需 goal、kind、zone(IANA)、due(ISO)、可选 stop 和 minutes。review 通用目标到期自动评估进度和下一步，question 等回复并最多追问一次，memory 盯 mds_stores 连涨三次，report 对比每日 job-homes PID，screen 仅检查 5900 监听。answer 写入回复并结束。开关只能用户操作。',
       inputSchema: followupInput,
       annotations: { title:'管理主动跟进', readOnlyHint:false, destructiveHint:false, idempotentHint:false, openWorldHint:false },
     },

@@ -506,7 +506,7 @@ export function BotMemoryPanel({
                 </div>
               )}
 
-              {bot && !isReadOnly && <BotFollowups key={botId} botId={botId} goals={bot.workingState.activeGoals} />}
+              {bot && !isReadOnly && <BotFollowups key={botId} botId={botId} />}
 
               {/* Active Goals living list */}
               <section className="space-y-1.5">

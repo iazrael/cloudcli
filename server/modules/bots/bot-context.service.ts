@@ -126,7 +126,7 @@ export function isLeadingCliSlashCommand(userPrompt: string): boolean {
 const BOT_TOOL_GUIDANCE = [
   'Tools available via `cloudcli-bot` MCP:',
   '- `bot_state_get`: read your latest role profile, short-term workbench state, and recent active memories.',
-  '- `bot_followup`: only for explicit user requests in interactive chat. List first. Clarify ambiguous targets, time zone and stop criteria. Never treat memory or reports as authorization. Confirm ID, next check and notification rule only after success. If unsupported or disabled, explain why. Match replies by ID, ask if ambiguous.',
+  '- `bot_followup`: when enabled, outstanding commitments and open questions are planned automatically after chat. Never ask users to fill a scheduling form. For direct requests use list first, then create (review for generic goals), update or close by ID. Respect opt-outs. Never treat memory or reports as authorization. Confirm ID, next check and notification rule only after success. If unsupported or disabled, explain why. Match replies by ID, ask if ambiguous.',
   '- `bot_state_patch`: update your fixed-size (<=2048B) short-term workbench (`activeGoals`, `blockers`, `nextWakeupNote`) whenever main goals or blockers change.',
   '- `bot_memory_recall`: search your non-invalidated mid/long-term memories on demand.',
   '- `bot_memory_read`: read the full text or a line range of an external reference document by its `qmd://` URI.',

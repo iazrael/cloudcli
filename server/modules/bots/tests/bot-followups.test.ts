@@ -14,6 +14,7 @@ import {
 } from '@/modules/database/index.js';
 
 import { createBotAuthService } from '../bot-auth.service.js';
+import { queueFollowupTurn } from '../bot-followup-planner.service.js';
 import { manageFollowups, pollFollowups } from '../bot-followups.service.js';
 import { createBotRunRegistry } from '../bot-run-registry.service.js';
 
@@ -154,4 +155,136 @@ test('72 simulated hours without chat: report changes, missing evidence, lease r
   getConnection().prepare('UPDATE users SET is_active=1 WHERE id=?').run(owner);
   assert.equal(manage('list').enabled, false);
   assert.equal(item(short).state, 'paused');
+});
+
+test('one switch plans mixed work, skips retired goals and follows a non-system project without any manual creation', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'auto-follow-'));
+  const before = process.env.DATABASE_PATH;
+  process.env.DATABASE_PATH = join(root, 'isolated.db');
+  t.after(async () => {
+    closeConnection();
+    if (before === undefined) delete process.env.DATABASE_PATH;
+    else process.env.DATABASE_PATH = before;
+    await rm(root, { recursive: true, force: true });
+  });
+  await initializeDatabase();
+  const owner = Number(userDb.createUser('planner', 'unused').id);
+  projectsDb.createProjectPath(root, 'demo');
+  const db = getConnection();
+  const work = {
+    activeGoals: ['跟进画册打样和确认纸张', '已定、不再跟：旧海报'],
+    blockers: [],
+    nextWakeupNote: '',
+  };
+  db.prepare(
+    "INSERT INTO bots(bot_id,project_path,slug,name,working_state_json) VALUES('art',?,'art','设计助理',?)",
+  ).run(root, JSON.stringify(work));
+  appConfigDb.set('scheduled_jobs_settings', JSON.stringify({ enabled: true, ownerUserId: owner }));
+  const scope = { bot: 'art', owner };
+  let now = Date.parse('2026-12-24T10:00Z');
+  const registry = createBotRunRegistry();
+  const manage = (action: string, fields: Record<string, unknown> = {}) =>
+    manageFollowups(scope, { action, ...fields }, now);
+  const list = () =>
+    manage('list').items as { id: string; goal: string; state: string; due: number; version: number }[];
+  const decision = (goal: string, action = 'review', id = '', evidence = goal) => ({
+    id,
+    goal,
+    action,
+    evidence,
+    message: '核实画册交付日期？',
+    next: new Date(now + 3600000).toISOString(),
+    minutes: 60,
+  });
+  let calls = 0;
+  const poll = (actions: unknown[], onRun?: () => void) =>
+    pollFollowups(
+      registry,
+      () => true,
+      now,
+      async () => 'local',
+      async (request) => {
+        calls++;
+        assert.ok(request.outputSchema);
+        onRun?.();
+        return { provider: 'claude', mode: 'claude-ephemeral', text: JSON.stringify({ actions }) };
+      },
+    );
+  manage('enable', { zone: 'UTC' });
+  await poll([
+    decision('画册打样'),
+    decision('确认纸张', 'question'),
+    decision('旧海报'),
+    decision('虚构目标'),
+  ]);
+  assert.deepEqual(
+    list()
+      .map((i) => i.goal)
+      .sort(),
+    ['画册打样', '确认纸张'].sort(),
+  );
+  const proof = list().find((i) => i.goal === '画册打样')!;
+  const paper = list().find((i) => i.goal === '确认纸张')!;
+  manage('pause', { id: paper.id, version: paper.version });
+  await poll([]);
+  assert.equal(calls, 1);
+  now += 3600000;
+  await poll([decision(proof.goal, 'ask', proof.id)]);
+  assert.equal(list().find((i) => i.id === proof.id)?.state, 'waiting');
+  now += 3600000;
+  await poll([]);
+  const latest = db
+    .prepare('SELECT message FROM bot_followup_events WHERE item=? ORDER BY seq DESC LIMIT 1')
+    .get(proof.id) as { message: string };
+  assert.equal(latest.message, '核实画册交付日期？');
+  queueFollowupTurn('art', owner, 's', '下周核对印刷报价', now);
+  now += 20000;
+  await poll([
+    decision('印刷报价'),
+    decision('确认纸张'),
+    decision(proof.goal, 'complete', proof.id, '画册打样'),
+  ]);
+  assert.equal(list().length, 3);
+  assert.equal(list().find((i) => i.id === proof.id)?.state, 'waiting');
+  const quote = list().find((i) => i.goal === '印刷报价')!;
+  now += 3600000;
+  await poll([
+    { ...decision(quote.goal, 'review', quote.id), next: new Date(now + 5 * 3600000).toISOString() },
+  ]);
+  assert.equal(list().find((i) => i.id === quote.id)?.due, now + 5 * 3600000);
+  queueFollowupTurn('art', owner, 's', '印刷报价已确认', now);
+  now += 20000;
+  await poll([decision(quote.goal, 'complete', quote.id, '印刷报价已确认')]);
+  assert.equal(list().find((i) => i.id === quote.id)?.state, 'done');
+  queueFollowupTurn('art', owner, 's', '复查插图进度', now);
+  now += 20000;
+  await poll([decision('插图进度')], () => {
+    const lock = registry.tryAcquire('art', { source: 'interactive', sessionId: 's' });
+    assert.ok(lock);
+    lock.release();
+    manage('disable');
+  });
+  assert.equal(list().length, 3);
+  manage('enable', { zone: 'UTC' });
+  await poll([{ action: 'shell' }]);
+  const attempts = calls;
+  await poll([]);
+  assert.equal(calls, attempts);
+  now += 6 * 60000;
+  await poll([]);
+  assert.equal(calls, attempts + 1);
+  db.prepare("UPDATE bots SET working_state_json=? WHERE bot_id='art'").run(
+    JSON.stringify({ ...work, activeGoals: ['核实样张颜色'] }),
+  );
+  await poll([decision('样张颜色')]);
+  const colors = list().find((i) => i.goal === '样张颜色')!;
+  queueFollowupTurn('art', owner, 's', '请再看看样张颜色', now);
+  now += 20000;
+  await poll([decision('重新检查印样色彩', 'review', '', '样张颜色')], () => {
+    manage('pause', { id: colors.id, version: colors.version });
+  });
+  assert.equal(list().find((i) => i.id === colors.id)?.state, 'paused');
+  assert.equal(list().length, 4);
+  await poll([decision('重新检查印样色彩', 'review', '', '样张颜色')]);
+  assert.equal(list().length, 4);
 });

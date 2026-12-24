@@ -600,6 +600,27 @@ CREATE TABLE IF NOT EXISTS bot_followup_settings (
   enabled INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(bot,owner)
 );
+CREATE TABLE IF NOT EXISTS bot_followup_plans (
+  bot TEXT NOT NULL, owner INTEGER NOT NULL, zone TEXT NOT NULL DEFAULT '',
+  due INTEGER, generation INTEGER NOT NULL DEFAULT 1, lease INTEGER NOT NULL DEFAULT 0,
+  context TEXT NOT NULL DEFAULT '', session TEXT, failures INTEGER NOT NULL DEFAULT 0,
+  day TEXT NOT NULL DEFAULT '', runs INTEGER NOT NULL DEFAULT 0, last_run INTEGER,
+  PRIMARY KEY(bot,owner),
+  FOREIGN KEY(bot,owner) REFERENCES bot_followup_settings(bot,owner) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_bot_followup_plans_due ON bot_followup_plans(due) WHERE due IS NOT NULL;
+INSERT OR IGNORE INTO bot_followup_plans(bot,owner,due)
+  SELECT bot,owner,0 FROM bot_followup_settings WHERE enabled=1;
+CREATE TRIGGER IF NOT EXISTS queue_changed_workbench AFTER UPDATE OF working_state_json ON bots
+WHEN NEW.working_state_json <> OLD.working_state_json BEGIN
+  UPDATE bot_followup_plans SET due=0,generation=generation+1,failures=0
+    WHERE bot=NEW.bot_id AND owner IN (SELECT owner FROM bot_followup_settings WHERE bot=NEW.bot_id AND enabled=1);
+END;
+CREATE TRIGGER IF NOT EXISTS suspend_bot_planning AFTER UPDATE OF enabled ON bot_followup_settings
+WHEN NEW.enabled=0 BEGIN
+  UPDATE bot_followup_plans SET due=NULL,context='',session=NULL,generation=generation+1,lease=0
+    WHERE bot=NEW.bot AND owner=NEW.owner;
+END;
 CREATE TABLE IF NOT EXISTS bot_followups (
   id TEXT PRIMARY KEY, bot TEXT NOT NULL, owner INTEGER NOT NULL,
   source TEXT, goal TEXT NOT NULL, kind TEXT NOT NULL, zone TEXT NOT NULL,

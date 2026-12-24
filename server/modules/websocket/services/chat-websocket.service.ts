@@ -154,7 +154,7 @@ export type BotSessionTurnPreparation =
       botSystemPrompt?: string;
       sessionMcpServers: SessionDynamicMcpServer[];
       permissionMode?: string;
-      release(outcome?: { compacted?: boolean }): void;
+      release(outcome?: { compacted?: boolean; successful?: boolean }): void;
     }
   | {
       allowed: false;
@@ -730,7 +730,7 @@ async function dispatchRun(
   let botSystemPrompt: string | undefined;
   let botSessionMcpServers: SessionDynamicMcpServer[] = [];
   let botPermissionModeOverride: string | undefined;
-  let releaseBotTurn: ((outcome?: { compacted?: boolean }) => void) | null = null;
+  let releaseBotTurn: ((outcome?: { compacted?: boolean; successful?: boolean }) => void) | null = null;
 
   if (session.bot_id && botSessionTurnHook) {
     const rawSource = extraRuntimeOptions.botRunSource;
@@ -1145,14 +1145,13 @@ async function dispatchRun(
     } finally {
       const outcomeRecord = readObjectRecord(runtimeOutcome);
       const runAborted = run.endReason === 'client_abort' || outcomeRecord?.terminalStatus === 'interrupted';
-      const compacted = compactedInTurn
-        && !failure
+      const successful = !failure
         && !deferred
         && !launchRevoked
         && !runAborted
         && outcomeRecord?.success !== false
         && outcomeRecord?.terminalStatus !== 'failed';
-      releaseBotTurn?.({ compacted });
+      releaseBotTurn?.({ compacted: compactedInTurn && successful, successful });
     }
     sessionsDb.touchSession(sessionId);
     if (executionLease) {

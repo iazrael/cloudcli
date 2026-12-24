@@ -27,14 +27,21 @@ type Entry = {
   planned: number | null;
   next: number | null;
 };
-type Board = { now: number; enabled: boolean; scheduler: boolean; items: Item[]; events: Entry[] };
+type Board = {
+  plan?: { due: number | null; failures: number; lastRun: number | null };
+  now: number;
+  enabled: boolean;
+  scheduler: boolean;
+  items: Item[];
+  events: Entry[];
+};
 const field = 'w-full min-w-0 rounded-md border bg-background px-2 py-1.5 text-xs';
 const action = 'rounded-md px-1.5 py-1 text-primary hover:bg-muted disabled:opacity-50';
 const format = (time: number, zone: string) =>
   new Date(time).toLocaleString(undefined, { timeZone: zone, dateStyle: 'short', timeStyle: 'short' });
 
 /** Owner-specific follow-up inbox and schedule controls in the Bot workbench. */
-export function BotFollowups({ botId, goals }: { botId: string; goals: string[] }) {
+export function BotFollowups({ botId }: { botId: string }) {
   const { t } = useTranslation('bots', { keyPrefix: 'follow' });
   // The server owns status, records and unread counts.
   const [board, setBoard] = useState<Board>();
@@ -44,8 +51,6 @@ export function BotFollowups({ botId, goals }: { botId: string; goals: string[] 
   const [saving, setSaving] = useState(false);
   // Prevent a late poll from overwriting a newer response.
   const request = useRef(0);
-  // Keep user edits intact while the periodic refresh replaces the server snapshot.
-  const goalField = useRef<HTMLInputElement>(null);
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const send = useCallback(
     async (body: Record<string, unknown>) => {
@@ -73,13 +78,14 @@ export function BotFollowups({ botId, goals }: { botId: string; goals: string[] 
     },
     [botId, t],
   );
+  const pending = board?.enabled && board.plan?.due != null && board.plan.due <= board.now + 60000;
   useEffect(() => {
     if (saving) return;
     const load = () => void send({ action: 'list' });
     load();
-    const timer = window.setInterval(load, 30000);
+    const timer = window.setInterval(load, pending ? 4000 : 30000);
     return () => window.clearInterval(timer);
-  }, [send, saving]);
+  }, [send, saving, pending]);
   const overdue = (item: Item) =>
     item.state === 'active' || item.state === 'waiting' ? !!item.due && item.due < (board?.now ?? 0) : false;
   const messages = board?.events.filter((e) => e.speaker || e.unread) ?? [];
@@ -98,7 +104,7 @@ export function BotFollowups({ botId, goals }: { botId: string; goals: string[] 
             disabled={!board.scheduler && !board.enabled}
             onClick={() => {
               if (!board.enabled || window.confirm(t('confirm')))
-                void send({ action: board.enabled ? 'disable' : 'enable' });
+                void send({ action: board.enabled ? 'disable' : 'enable', zone });
             }}
           >
             {t(board.enabled ? 'disable' : 'enable')}
@@ -125,6 +131,23 @@ export function BotFollowups({ botId, goals }: { botId: string; goals: string[] 
               </span>
             </div>
           )}
+          {board.enabled && board.scheduler && (
+            <p
+              role="status"
+              className="rounded-lg bg-muted/60 px-2.5 py-2 leading-relaxed text-muted-foreground"
+            >
+              {board.plan?.due != null
+                ? board.plan.failures
+                  ? t('retry', { time: format(board.plan.due, zone) })
+                  : board.plan.due > board.now + 60000
+                    ? t('budget', { time: format(board.plan.due, zone) })
+                    : t('planning')
+                : board.plan?.lastRun
+                  ? t('checked', { time: format(board.plan.lastRun, zone) })
+                  : t('automatic')}
+            </p>
+          )}
+          {!board.enabled && board.scheduler && <p className="text-muted-foreground">{t('automatic')}</p>}
           {messages.length > 0 && (
             <details open={unread.length > 0} className="space-y-1 rounded-lg bg-primary/5 p-2">
               <summary className="cursor-pointer font-medium">
@@ -170,94 +193,6 @@ export function BotFollowups({ botId, goals }: { botId: string; goals: string[] 
               </div>
             </details>
           )}
-          {board.enabled && board.scheduler && (
-            <details>
-              <summary className="cursor-pointer py-1 text-primary">＋ {t('add')}</summary>
-              <form
-                className="space-y-2"
-                onSubmit={async (event) => {
-                  event.preventDefault();
-                  const form = event.currentTarget;
-                  const data = Object.fromEntries(new FormData(form));
-                  const ok = await send({
-                    action: 'create',
-                    ...data,
-                    zone,
-                    minutes: Number(data.minutes),
-                    due: new Date(String(data.due)).toISOString(),
-                    stop: data.stop ? new Date(String(data.stop)).toISOString() : undefined,
-                  });
-                  if (ok) {
-                    form.reset();
-                    form.closest('details')?.removeAttribute('open');
-                  }
-                }}
-              >
-                {goals
-                  .filter((goal) => !board.items.some((item) => item.goal === goal))
-                  .map((goal, i) => (
-                    <button
-                      type="button"
-                      key={i}
-                      className="block w-full truncate rounded-md bg-muted px-2 py-1 text-left"
-                      onClick={() => {
-                        if (goalField.current) {
-                          goalField.current.value = goal;
-                          goalField.current.focus();
-                        }
-                      }}
-                    >
-                      ＋ {goal}
-                    </button>
-                  ))}
-                <input
-                  ref={goalField}
-                  className={field}
-                  name="goal"
-                  required
-                  maxLength={500}
-                  list={'goals-' + botId}
-                  placeholder={t('goal')}
-                />
-                <datalist id={'goals-' + botId}>
-                  {goals.map((goal, i) => (
-                    <option key={i} value={goal} />
-                  ))}
-                </datalist>
-                <select name="kind" className={field}>
-                  {['question', 'memory', 'report', 'screen'].map((k) => (
-                    <option key={k} value={k}>
-                      {t(k)}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-muted-foreground">{t('rule')}</p>
-                <label className="block">
-                  {t('due')} · {zone}
-                  <input className={field} name="due" required type="datetime-local" />
-                </label>
-                <label className="block">
-                  {t('minutes')}
-                  <input
-                    className={field}
-                    type="number"
-                    name="minutes"
-                    min={30}
-                    max={43200}
-                    required
-                    defaultValue={1440}
-                  />
-                </label>
-                <label className="block">
-                  {t('stop')}
-                  <input className={field} name="stop" type="datetime-local" />
-                </label>
-                <button className="rounded-md bg-primary px-3 py-2 text-primary-foreground">
-                  {t('save')}
-                </button>
-              </form>
-            </details>
-          )}
           {board.items.map((item) => {
             const { id, version, state } = item;
             const events = board.events.filter((e) => e.item === id);
@@ -279,10 +214,11 @@ export function BotFollowups({ botId, goals }: { botId: string; goals: string[] 
                   </div>
                 )}
                 {!item.due && state === 'waiting' && <div>{t('noMore')}</div>}
-                <div className="text-[11px] text-muted-foreground">
-                  {t('minutes')} {item.minutes}
-                  {item.stop ? ' · ' + t('stop') + ' ' + format(item.stop, item.zone) : ''}
-                </div>
+                {item.stop && (
+                  <div className="text-[11px] text-muted-foreground">
+                    {t('stop')} {format(item.stop, item.zone)}
+                  </div>
+                )}
                 {item.reason && <p className="text-amber-600">{item.reason}</p>}
                 {events[0] && (
                   <p>

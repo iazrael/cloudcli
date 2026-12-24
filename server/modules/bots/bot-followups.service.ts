@@ -13,11 +13,12 @@ import { scheduledJobsSettingsService } from '@/modules/scheduled-jobs/index.js'
 import { broadcastBotsChanged } from '@/modules/websocket/index.js';
 import { AppError } from '@/shared/utils.js';
 
+import { planFollowups, type FollowupRunner } from './bot-followup-planner.service.js';
 import type { BotRunRegistry } from './bot-run-registry.service.js';
 
 const minute = 60000;
 const retries = [5, 15, 60];
-const kinds = ['question', 'memory', 'report', 'screen'] as const;
+const kinds = ['question', 'memory', 'report', 'screen', 'review'] as const;
 type Item = {
   id: string;
   owner: number;
@@ -134,12 +135,26 @@ export function manageFollowups(scope: Scope, raw: unknown, now = Date.now()) {
     const action = input.action;
     let id = input.id;
     if (action === 'enable' || action === 'disable') {
+      if (action === 'enable' && input.zone) {
+        try {
+          new Intl.DateTimeFormat('en', { timeZone: input.zone });
+        } catch (error) {
+          if (error instanceof RangeError) reject('时区无效');
+          throw error;
+        }
+      }
       if (source) reject('请在工作台手动开关主动跟进');
       if (action === 'enable' && !status.scheduler) reject('请先开启定时任务');
       db.prepare(
         `INSERT INTO bot_followup_settings(bot,owner,enabled) VALUES(?,?,?)
         ON CONFLICT(bot,owner) DO UPDATE SET enabled=excluded.enabled`,
       ).run(bot, owner, +(action === 'enable'));
+      if (action === 'enable' && !status.enabled) {
+        db.prepare(
+          `INSERT INTO bot_followup_plans(bot,owner,zone,due) VALUES(?,?,?,?)
+          ON CONFLICT(bot,owner) DO UPDATE SET zone=excluded.zone,due=excluded.due,generation=generation+1,failures=0,lease=0`,
+        ).run(bot, owner, input.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, now);
+      }
     } else if (action !== 'list') {
       if (['create', 'later', 'resume'].includes(action) && !(status.enabled && status.scheduler))
         reject('主动跟进或定时任务未开启');
@@ -215,6 +230,12 @@ export function manageFollowups(scope: Scope, raw: unknown, now = Date.now()) {
         }
       }
     }
+    // Manual changes invalidate any in-flight model snapshot, including proposals without an ID.
+    if (!['list', 'read', 'enable', 'disable'].includes(action)) {
+      db.prepare(
+        'UPDATE bot_followup_plans SET generation=generation+1 WHERE bot=? AND owner=? AND lease>0',
+      ).run(bot, owner);
+    }
     const { enabled, scheduler } = access(scope);
     const items = db
       .prepare(
@@ -229,7 +250,10 @@ export function manageFollowups(scope: Scope, raw: unknown, now = Date.now()) {
       WHERE i.bot=? AND i.owner=? AND (e.speaker IS NOT NULL OR e.seq IN (SELECT seq FROM bot_followup_events WHERE item=i.id ORDER BY seq DESC LIMIT 40)) ORDER BY e.seq DESC`,
       )
       .all(bot, owner);
-    return { enabled, scheduler, now, id, items, events };
+    const plan = db
+      .prepare('SELECT due,failures,last_run AS lastRun FROM bot_followup_plans WHERE bot=? AND owner=?')
+      .get(bot, owner);
+    return { enabled, scheduler, now, id, items, events, plan };
   })();
   if (input.action !== 'list') broadcastBotsChanged(bot, 'followup');
   return board;
@@ -239,7 +263,17 @@ async function observe(item: Item, root: string, now: number): Promise<Outcome> 
   const previous = item.sample ? (JSON.parse(item.sample) as Sample) : null;
   const run = promisify(execFile);
   const options = { timeout: 5000, maxBuffer: 1024 * 1024 };
-  if (item.kind === 'question') return { message: item.goal, notify: true, waiting: true };
+  if (item.kind === 'review') throw new Error('需要模型复查');
+  if (item.kind === 'question') {
+    const question = item.reminders
+      ? (getConnection()
+          .prepare(
+            "SELECT message FROM bot_followup_events WHERE item=? AND speaker='bot' ORDER BY seq DESC LIMIT 1",
+          )
+          .get(item.id) as { message: string } | undefined)
+      : undefined;
+    return { message: question?.message ?? item.goal, notify: true, waiting: true };
+  }
   if (item.kind === 'memory') {
     const { stdout } = await run('/bin/ps', ['-axo', 'rss=,ucomm='], options);
     const values = stdout
@@ -435,12 +469,13 @@ export async function pollFollowups(
   allowed: (id: string) => boolean,
   now = Date.now(),
   send = deliverFollowup,
+  run?: FollowupRunner,
 ) {
   if (!scheduledJobsSettingsService.isEnabled()) return;
   const items = getConnection()
     .prepare(
       `SELECT i.* FROM bot_followups i JOIN bot_followup_settings s USING(bot,owner)
-    JOIN users u ON u.id=i.owner WHERE i.due<=? AND i.lease<=? AND i.state IN ('active','waiting')
+    JOIN users u ON u.id=i.owner WHERE i.kind<>'review' AND i.due<=? AND i.lease<=? AND i.state IN ('active','waiting')
     AND s.enabled=1 AND u.is_active=1 ORDER BY i.due`,
     )
     .all(now, now) as Item[];
@@ -469,5 +504,6 @@ export async function pollFollowups(
       }
     }),
   );
+  await planFollowups(registry, allowed, now, run);
   await deliver(now, send);
 }

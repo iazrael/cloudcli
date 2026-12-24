@@ -44,6 +44,7 @@ import type {
 } from '@/shared/types.js';
 import { AppError, readOptionalString } from '@/shared/utils.js';
 
+import { queueFollowupTurn } from './bot-followup-planner.service.js';
 import { followupTurns, pollFollowups } from './bot-followups.service.js';
 import type { BotAuthService } from './bot-auth.service.js';
 import { botAuthService } from './bot-auth.service.js';
@@ -586,6 +587,9 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 release(outcome) {
                     followupTurns.delete(input.sessionId);
                     ownedLease?.release();
+                    if (input.followupOwner && input.source === 'interactive' && outcome?.successful && !isLeadingSlash) {
+                        queueFollowupTurn(bot.botId, input.followupOwner, input.sessionId, input.command);
+                    }
                     if (isInteractiveLike) {
                         if (outcome?.compacted === true) {
                             sessionInjectedMemoryKeys.delete(input.sessionId);
