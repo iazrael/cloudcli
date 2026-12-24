@@ -72,7 +72,7 @@ Saying "发布/发版本" (release a version) means running this whole pipeline 
 
 ## Parallel development worktrees
 
-Every code change starts in its own worktree under `.worktrees/`, so multiple terminals or AI sessions work without stepping on each other. Do not edit code directly in the main repo, and never hand-run `git worktree add`. The `npm run worktree:*` scripts call the shared `nexus-devflow` CLI from nexus-kit, which must be on `PATH`. The cloudcli settings (directory, ports, recycle whitelist, post-create and post-merge commands) live in `nexus.config.json`.
+Every code change starts in its own worktree under `.worktrees/`, so multiple terminals or AI sessions work without stepping on each other. Do not edit code directly in the main repo, and never hand-run `git worktree add`. The `npm run worktree:*` scripts and `.claude/settings.json` hooks call `nexus-devflow` from `nexus-kit`, pinned in `devDependencies` (installed into `node_modules/.bin/nexus-devflow` by `npm ci`, no global `PATH` install needed). The cloudcli settings (directory, ports, recycle whitelist, post-create and post-merge commands) live in `nexus.config.json`.
 
 1. `npm run worktree:new <branch>` creates the tree, runs `npm ci --include=dev` in it (`--include=dev` because sessions launched from the cloudcli production instance inherit `NODE_ENV=production`), and registers a dev port P. Ignore the `--port P --strictPort` hint the command prints; start this repo's dev servers with `SERVER_PORT=<P> VITE_PORT=<P+1> npm run dev`.
 2. When the work is done and verified, run `git rebase main` in the tree and verify again on the rebased code.

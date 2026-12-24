@@ -254,6 +254,7 @@
     "husky": "^9.1.7",
     "jsdom": "^26.1.0",
     "lint-staged": "^16.3.2",
+    "nexus-kit": "github:iazrael/nexus-kit#v0.16.1",
     "node-gyp": "^12.4.0",
     "oxlint": "^1.79.0",
     "oxlint-tsgolint": "^7.0.2001",
