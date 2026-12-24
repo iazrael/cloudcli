@@ -175,6 +175,24 @@ export class AntigravitySessionSynchronizer extends SqliteSessionSynchronizer<An
   }
 
   protected deriveSessionName(_db: Database.Database, row: AntigravitySummaryRow) {
+    // Antigravity's auto-title model summarizes the entire first prompt including
+    // injected `[CloudCLI Bot Context]` envelopes (such as recent episodes or
+    // workbench notes). For Bot sessions that already have a clean title derived
+    // from the stripped first user turn, ignore the engine summary so it never
+    // overwrites the user's actual topic.
+    const sessionId = readOptionalString(row.id);
+    if (sessionId) {
+      try {
+        const existing = sessionsDb.getSessionByProviderSessionId(sessionId)
+          ?? sessionsDb.getSessionById(sessionId);
+        if (existing?.bot_id && existing.custom_name?.trim() && existing.custom_name.trim() !== this.fallbackTitle) {
+          return { name: null, generated: false };
+        }
+      } catch {
+        // Standalone unit tests invoking `deriveSessionName` without an initialized DB fall through.
+      }
+    }
+
     const rawTitle = readOptionalString(row.title) ?? null;
     const stripped = rawTitle ? stripBotContextEnvelopeText(rawTitle).trim() : '';
     const title = stripped && !isBotContextPollutedTitle(stripped) ? stripped : null;

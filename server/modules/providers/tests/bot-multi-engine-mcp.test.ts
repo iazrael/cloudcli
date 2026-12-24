@@ -701,6 +701,77 @@ test('AntigravitySessionSynchronizer strips [CloudCLI Bot Context] envelope when
   });
 });
 
+test('AntigravitySessionSynchronizer preserves stripped first-turn title for Bot sessions instead of engine auto-summary', async () => {
+  const prevDbPath = process.env.DATABASE_PATH;
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-agy-bot-title-'));
+  const workspaceDir = await createWorkspaceFixture();
+
+  closeConnection();
+  process.env.DATABASE_PATH = path.join(tempRoot, 'auth.db');
+  await initializeDatabase();
+  projectsDb.createProjectPath(workspaceDir, 'Agy Bot Title Workspace');
+
+  try {
+    const synchronizer = new AntigravitySessionSynchronizer() as unknown as {
+      deriveSessionName(
+        db: Database.Database,
+        row: {
+          id: string;
+          title: string | null;
+          workspace_uris: string | null;
+          last_modified_time: string | null;
+          parent_conversation_id: string | null;
+          nesting_depth: number | null;
+        },
+      ): { name: string | null; generated: boolean };
+    };
+
+    // Bot session with an existing clean first-turn title keeps it instead of accepting engine summary.
+    sessionsDb.createAppSession(
+      'app-agy-bot',
+      'antigravity',
+      workspaceDir,
+      '帮我看看「智能审批安全模型」里写的反模式',
+    );
+    sessionsDb.setSessionBotId('app-agy-bot', 'bot-faye');
+    sessionsDb.assignProviderSessionId('app-agy-bot', 'agy-bot-1');
+
+    const botDerived = synchronizer.deriveSessionName({} as Database.Database, {
+      id: 'agy-bot-1',
+      title: '整理每日巡检任务描述',
+      workspace_uris: null,
+      last_modified_time: null,
+      parent_conversation_id: null,
+      nesting_depth: 0,
+    });
+    assert.deepEqual(botDerived, { name: null, generated: false });
+
+    // Non-Bot session still adopts Antigravity's engine-generated title normally.
+    sessionsDb.createAppSession(
+      'app-agy-plain',
+      'antigravity',
+      workspaceDir,
+      '帮我看看部署脚本',
+    );
+    sessionsDb.assignProviderSessionId('app-agy-plain', 'agy-plain-1');
+
+    const plainDerived = synchronizer.deriveSessionName({} as Database.Database, {
+      id: 'agy-plain-1',
+      title: '排查部署脚本超时',
+      workspace_uris: null,
+      last_modified_time: null,
+      parent_conversation_id: null,
+      nesting_depth: 0,
+    });
+    assert.deepEqual(plainDerived, { name: '排查部署脚本超时', generated: true });
+  } finally {
+    closeConnection();
+    if (prevDbPath === undefined) delete process.env.DATABASE_PATH;
+    else process.env.DATABASE_PATH = prevDbPath;
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
 test('ClaudeSessionSynchronizer and CodexSessionSynchronizer strip [CloudCLI Bot Context] envelopes and reject polluted generated titles', async () => {
   const prevDbPath = process.env.DATABASE_PATH;
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-bot-sync-title-'));

@@ -61,6 +61,8 @@ import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
 import type { BotRunLease, BotRunRegistry } from './bot-run-registry.service.js';
 import { botRunRegistry } from './bot-run-registry.service.js';
+import type { BotTitleGenerator } from './bot-title-generator.service.js';
+import { createBotTitleGenerator } from './bot-title-generator.service.js';
 import { createBotWorkspaceWatcher } from './bot-workspace-watcher.service.js';
 import { buildBotSessionMcpServer } from './bots-mcp-forward.js';
 import { createBotMcpRouter } from './bots-mcp.routes.js';
@@ -194,6 +196,7 @@ export type BotsRuntimeDependencies = {
     runRegistry?: BotRunRegistry;
     memoryManager?: BotMemoryManager;
     autoConsolidator?: BotAutoConsolidator;
+    titleGenerator?: BotTitleGenerator | null;
     workspaceWatcher?: BotWorkspaceWatcher;
     watcherOptions?: {
         debounceMs?: number;
@@ -253,6 +256,9 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         memoryManager,
         isSessionBusy: dependencies.isSessionBusy,
     });
+    const titleGenerator = dependencies.titleGenerator === undefined
+        ? createBotTitleGenerator()
+        : dependencies.titleGenerator;
     const deferredWarmSnapshotSessions = new Set<string>();
     const sessionInjectedMemoryKeys = new Map<string, Set<string>>();
     const getOrCreateSessionInjectedKeys = (sessionId: string): Set<string> => {
@@ -483,17 +489,26 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             }
 
             // Seed an untitled Bot session from the user's real first prompt before envelope
-            // wrapping so sidebar rows distinguish conversations and never stay stuck on a placeholder.
+            // wrapping so sidebar rows distinguish conversations and never stay stuck on a placeholder,
+            // then asynchronously refine the title via the Bot consolidation model (effort=low) with
+            // silent fallback to the seeded title on failure.
             if (input.source === 'interactive' && (!input.providerSessionId || wasDeferredWarmTurn) && !isLeadingSlash) {
                 const currentSession = sessionsDb.getSessionById(input.sessionId);
                 const existingTitle = currentSession?.custom_name?.trim() ?? '';
-                if (currentSession && currentSession.name_locked === 0 && PLACEHOLDER_SESSION_NAMES.has(existingTitle)) {
-                    const derivedTitle = deriveBotFirstTurnSessionTitle(input.command);
-                    if (derivedTitle && sessionsDb.applyEngineSessionName(input.sessionId, derivedTitle)) {
-                        void broadcastSessionUpserted(input.sessionId, { metadataOnly: true }).catch((error: unknown) => {
-                            console.warn('[BotsRuntime] Failed to broadcast seeded Bot session title:', error);
-                        });
+                if (currentSession && currentSession.name_locked === 0) {
+                    if (PLACEHOLDER_SESSION_NAMES.has(existingTitle)) {
+                        const derivedTitle = deriveBotFirstTurnSessionTitle(input.command);
+                        if (derivedTitle && sessionsDb.applyEngineSessionName(input.sessionId, derivedTitle)) {
+                            void broadcastSessionUpserted(input.sessionId, { metadataOnly: true }).catch((error: unknown) => {
+                                console.warn('[BotsRuntime] Failed to broadcast seeded Bot session title:', error);
+                            });
+                        }
                     }
+                    titleGenerator?.scheduleTitleGeneration({
+                        sessionId: input.sessionId,
+                        bot,
+                        userPrompt: input.command,
+                    });
                 }
             }
 
@@ -691,6 +706,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
     ): void => {
         deferredWarmSnapshotSessions.delete(sessionId);
         sessionInjectedMemoryKeys.delete(sessionId);
+        titleGenerator?.cancel(sessionId);
         authService.revokeSessionToken(sessionId);
         const sessionRow = sessionsDb.getSessionById(sessionId);
         if (reason === 'cleared') {
@@ -731,6 +747,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         sessionInjectedMemoryKeys.clear();
         setBotActivationHook(null);
         workspaceWatcher.close();
+        titleGenerator?.shutdown();
         autoConsolidator.shutdown();
         authService.clearAll();
         runRegistry.clearAll();

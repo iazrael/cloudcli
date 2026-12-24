@@ -168,6 +168,7 @@ function wireBotsRuntime(
         authService: createBotAuthService(),
         runRegistry: createBotRunRegistry(),
         memoryManager,
+        titleGenerator: null,
         ...overrides,
     });
     setBotDeactivationHook((botId, reason) => runtime.onBotDeactivated(botId, reason));
