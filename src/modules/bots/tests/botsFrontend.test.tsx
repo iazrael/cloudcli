@@ -611,9 +611,12 @@ describe('BotMemoryPanel', () => {
       '[Awaiting reply] 192.168.1.23 是不是你的设备？\n局域网扫描发现新 IP，需确认是否为自有设备',
     );
 
-    // Switch to Mid & Long-term Memory tab and verify source jump, invalidate, rebuild.
-    fireEvent.click(screen.getByRole('tab', { name: /Mid & Long-term Memory/ }));
+    // Switch to Long-term Memory tab and verify absence of mid-term tier pills, source jump, invalidate, rebuild.
+    expect(screen.getByRole('tab', { name: 'Workbench' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: /Long-term Memory/ }));
     await waitFor(() => expect(screen.getByText('优先校验数据库增量迁移回滚')).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'All tiers' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Mid-term' })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Source session' }));
     expect(onNavigateToSession).toHaveBeenCalledWith('sess-bot-1');
@@ -655,8 +658,8 @@ describe('BotMemoryPanel', () => {
     expect(screen.queryByRole('switch', { name: 'Toggle autonomous background checks' })).toBeNull();
     expect(screen.queryByRole('button', { name: /Quote agenda item/ })).toBeNull();
 
-    // Switch to Mid & Long-term Memory tab: records & source jump stay readable, Invalidate button is hidden.
-    fireEvent.click(screen.getByRole('tab', { name: /Mid & Long-term Memory/ }));
+    // Switch to Long-term Memory tab: records & source jump stay readable, Invalidate button is hidden.
+    fireEvent.click(screen.getByRole('tab', { name: /Long-term Memory/ }));
     await waitFor(() => expect(screen.getByText('优先校验数据库增量迁移回滚')).toBeTruthy());
     expect(screen.queryByRole('button', { name: 'Invalidate' })).toBeNull();
 
@@ -680,16 +683,16 @@ describe('BotMemoryPanel', () => {
     const page2Semantic: BotMemoryInspectRecord = { ...SAMPLE_MEMORY, recordId: 'mem-sem-2', content: '语义第 2 页' };
 
     const listSpy = vi.spyOn(api.bots, 'listMemory').mockImplementation((_botId, filter = {}) => {
-      if (!filter.tier && (filter.offset ?? 0) === 0) {
+      if (!filter.category && (filter.offset ?? 0) === 0) {
         return Promise.resolve(jsonResponse({
           success: true,
           data: { records: [page1All], total: 2, limit: 20, offset: 0, hasMore: true },
         }));
       }
-      if (!filter.tier && (filter.offset ?? 0) > 0) {
+      if (!filter.category && (filter.offset ?? 0) > 0) {
         return delayedPage2Promise;
       }
-      if (filter.tier === 'semantic' && (filter.offset ?? 0) === 0) {
+      if (filter.category === 'decision' && (filter.offset ?? 0) === 0) {
         return Promise.resolve(jsonResponse({
           success: true,
           data: { records: [page1Semantic], total: 2, limit: 20, offset: 0, hasMore: true },
@@ -709,15 +712,16 @@ describe('BotMemoryPanel', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: /Mid & Long-term Memory/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /Long-term Memory/ }));
     await waitFor(() => expect(screen.getByText('全部第 1 页')).toBeTruthy());
 
-    // Start delayed loadMore on unfiltered list.
+    // Start delayed loadMore on unfiltered category list.
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
     await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(2));
 
-    // Switch filter while page 2 is still in flight.
-    fireEvent.click(screen.getByRole('button', { name: 'Long-term' }));
+    // Switch category filter while page 2 is still in flight.
+    fireEvent.click(screen.getByRole('button', { name: 'All categories' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Decision' }));
     await waitFor(() => expect(screen.getByText('语义第 1 页')).toBeTruthy());
 
     // Now finish the stale delayed page 2 request from the previous filter.
@@ -726,7 +730,7 @@ describe('BotMemoryPanel', () => {
       data: { records: [page2All], total: 2, limit: 20, offset: 1, hasMore: false },
     }));
 
-    // Load more button on the new filtered list must remain clickable and fetch page 2 of semantic records.
+    // Load more button on the new filtered list must remain clickable and fetch page 2 of decision records.
     const loadMoreBtn = screen.getByRole('button', { name: 'Load more' }) as HTMLButtonElement;
     expect(loadMoreBtn.disabled).toBe(false);
 
@@ -735,27 +739,28 @@ describe('BotMemoryPanel', () => {
     expect(listSpy).toHaveBeenCalledTimes(4);
   });
 
-  test('uses ActionMenu for category filter and shows loading feedback while switching tiers with existing records', async () => {
+  test('queries semantic long-term memories only, uses ActionMenu for category filter, and shows loading feedback while switching categories', async () => {
     vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }));
 
-    let resolveTierSwitch!: (response: Response) => void;
-    const semanticRecord: BotMemoryInspectRecord = {
+    let resolveCategorySwitch!: (response: Response) => void;
+    const prefRecord: BotMemoryInspectRecord = {
       ...SAMPLE_MEMORY,
-      recordId: 'mem-semantic',
+      recordId: 'mem-pref',
       tier: 'semantic',
+      category: 'preference',
       content: '长期偏好：保持简洁直接',
     };
 
     const listSpy = vi.spyOn(api.bots, 'listMemory').mockImplementation((_botId, params) => {
-      if (params?.tier === 'semantic' && !params?.category) {
+      if (params?.category === 'preference') {
         return new Promise<Response>((resolve) => {
-          resolveTierSwitch = resolve;
+          resolveCategorySwitch = resolve;
         });
       }
       return Promise.resolve(jsonResponse({
         success: true,
         data: {
-          records: params?.tier === 'semantic' ? [semanticRecord] : [SAMPLE_MEMORY],
+          records: [SAMPLE_MEMORY],
           total: 1,
           limit: 20,
           offset: 0,
@@ -772,42 +777,37 @@ describe('BotMemoryPanel', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: /Mid & Long-term Memory/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /Long-term Memory/ }));
     await waitFor(() => expect(screen.getByText('优先校验数据库增量迁移回滚')).toBeTruthy());
+    expect(listSpy).toHaveBeenCalledWith(
+      SAMPLE_BOT.botId,
+      expect.objectContaining({ tier: 'semantic' }),
+    );
 
-    // Native <select> is replaced by internal ActionMenu.
+    // Native <select> is replaced by internal ActionMenu and When condition / tier pills are omitted.
     expect(container.querySelector('select')).toBeNull();
+    expect(screen.queryByText(/When:/)).toBeNull();
 
-    // Switching to Long-term with existing records immediately shows status + aria-busy loading feedback.
-    const longTermBtn = screen.getByRole('button', { name: 'Long-term' });
-    fireEvent.click(longTermBtn);
+    // Open internal ActionMenu and select Preference -> shows status + aria-busy loading feedback.
+    const categoryTrigger = screen.getByRole('button', { name: 'All categories' });
+    fireEvent.click(categoryTrigger);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Preference' }));
 
-    expect(longTermBtn.getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('status').textContent).toContain('Loading memories...');
     expect(container.querySelector('[aria-busy="true"]')).toBeTruthy();
 
-    resolveTierSwitch(jsonResponse({
+    resolveCategorySwitch(jsonResponse({
       success: true,
-      data: { records: [semanticRecord], total: 1, limit: 20, offset: 0, hasMore: false },
+      data: { records: [prefRecord], total: 1, limit: 20, offset: 0, hasMore: false },
     }));
 
     await waitFor(() => expect(screen.getByText('长期偏好：保持简洁直接')).toBeTruthy());
     expect(screen.queryByRole('status')).toBeNull();
     expect(container.querySelector('[aria-busy="true"]')).toBeNull();
-
-    // Open internal ActionMenu and select a category.
-    const categoryTrigger = screen.getByRole('button', { name: 'All categories' });
-    fireEvent.click(categoryTrigger);
-    const experienceItem = screen.getByRole('menuitem', { name: 'Experience' });
-    fireEvent.click(experienceItem);
-
-    await waitFor(() => {
-      expect(listSpy).toHaveBeenLastCalledWith(
-        SAMPLE_BOT.botId,
-        expect.objectContaining({ tier: 'semantic', category: 'experience' }),
-      );
-    });
-    expect(categoryTrigger.textContent).toContain('Experience');
+    expect(listSpy).toHaveBeenLastCalledWith(
+      SAMPLE_BOT.botId,
+      expect.objectContaining({ tier: 'semantic', category: 'preference' }),
+    );
   });
 });
 
@@ -1727,7 +1727,7 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
     });
 
     vi.spyOn(api.bots, 'listMemory').mockImplementation((_botId, filter = {}) => {
-      if (filter.tier === 'semantic') {
+      if (filter.category === 'decision') {
         return pendingFilteredPromise;
       }
       return Promise.resolve(jsonResponse({
@@ -1745,11 +1745,12 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: /Mid & Long-term Memory/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /Long-term Memory/ }));
     await waitFor(() => expect(screen.getByText('优先校验数据库增量迁移回滚')).toBeTruthy());
 
-    // Trigger a tier filter switch whose response stays pending.
-    fireEvent.click(screen.getByRole('button', { name: 'Long-term' }));
+    // Trigger a category filter switch whose response stays pending.
+    fireEvent.click(screen.getByRole('button', { name: 'All categories' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Decision' }));
 
     const invalidateBtn = await waitFor(() => {
       const btn = screen.getByRole('button', { name: 'Invalidate' }) as HTMLButtonElement;

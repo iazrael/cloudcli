@@ -794,7 +794,7 @@ export const botsService = {
     const result = await memoryManager.listRecords(botId, {
       query: options.query,
       includeInvalidated: options.includeInvalidated,
-      tiers: options.tiers,
+      tiers: options.tiers ?? ['semantic'],
       categories: options.categories,
       limit,
       offset,

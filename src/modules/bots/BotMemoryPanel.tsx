@@ -25,7 +25,6 @@ import { cn } from '@/shared/utils';
 import type {
   BotAgendaItem,
   BotMemoryCategory,
-  BotMemoryTier,
   BotSummary,
 } from '@/shared/types';
 import { useBotAgenda } from '@/modules/bots/hooks/useBotAgenda';
@@ -87,14 +86,12 @@ export function BotMemoryPanel({
   const { bot: loadedBot } = useBotDetail(botId);
   const bot = loadedBot ?? initialBot;
 
-  // Active sub-tab inside the docked panel (`workbench` for read-only agenda, `memory` for L2/L3 ledger).
+  // Active sub-tab inside the docked panel (`workbench` for read-only agenda, `memory` for long-term memory).
   const [activeTab, setActiveTab] = useState<PanelTab>('workbench');
   // Live text inside the memory search box before submission.
   const [searchDraft, setSearchDraft] = useState('');
   // Committed query sent to `GET /api/bots/:botId/memory`.
   const [committedQuery, setCommittedQuery] = useState('');
-  // Active tier filter (`all`, `semantic`, or `episodic`).
-  const [tierFilter, setTierFilter] = useState<BotMemoryTier | 'all'>('all');
   // Active category filter (`all`, `decision`, `experience`, `preference`, `observation`).
   const [categoryFilter, setCategoryFilter] = useState<BotMemoryCategory | 'all'>('all');
   // Whether invalidated ledger entries should also be displayed for audit.
@@ -133,7 +130,7 @@ export function BotMemoryPanel({
   } = useBotMemory({
     botId,
     query: committedQuery,
-    tier: tierFilter,
+    tier: 'semantic',
     category: categoryFilter,
     includeInvalidated,
     enabled: Boolean(botId),
@@ -594,38 +591,7 @@ export function BotMemoryPanel({
               </Button>
             </form>
 
-            {/* Filters & rebuild */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(['all', 'semantic', 'episodic'] as const).map((tier) => {
-                const isActiveTier = tierFilter === tier;
-                return (
-                  <button
-                    key={tier}
-                    type="button"
-                    aria-pressed={isActiveTier}
-                    onClick={() => setTierFilter(tier)}
-                    className={cn(
-                      'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors',
-                      isActiveTier
-                        ? 'border-primary/40 bg-primary/10 text-primary'
-                        : 'border-border/70 bg-background text-muted-foreground hover:text-foreground',
-                    )}
-                  >
-                    {isActiveTier && memoryLoading && (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    )}
-                    <span>
-                      {tier === 'all'
-                        ? t('drawer.filterAllTiers')
-                        : tier === 'semantic'
-                          ? t('drawer.tierSemantic')
-                          : t('drawer.tierEpisodic')}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
+            {/* Category filter, audit toggle & rebuild */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <ActionMenu
@@ -767,9 +733,6 @@ export function BotMemoryPanel({
                           <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                             {t(`drawer.category${record.category[0].toUpperCase()}${record.category.slice(1)}`)}
                           </span>
-                          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                            {record.tier === 'semantic' ? t('drawer.tierSemantic') : t('drawer.tierEpisodic')}
-                          </span>
                           <span className="text-[10px] text-muted-foreground">
                             {t('drawer.importance', { value: record.importance })}
                           </span>
@@ -788,11 +751,6 @@ export function BotMemoryPanel({
                         {record.content}
                       </p>
 
-                      {record.whenCondition && (
-                        <p className="text-[11px] text-muted-foreground">
-                          {t('drawer.whenCondition', { value: record.whenCondition })}
-                        </p>
-                      )}
                       {record.evidenceNote && (
                         <p className="text-[11px] text-muted-foreground">
                           {t('drawer.evidenceNote', { value: record.evidenceNote })}

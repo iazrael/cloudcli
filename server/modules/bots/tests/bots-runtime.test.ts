@@ -1940,14 +1940,19 @@ test('P0 warm memory snapshot: injects MEMORY.md, STATE.md, recent episodes, and
             content: 'TypeScript 严禁使用 any 类型',
             importance: 5,
         });
-        await botsRuntime.memoryManager.retain({
+        const warmRecallFact = await botsRuntime.memoryManager.retain({
             botId: claudeBot.botId,
-            tier: 'episodic',
+            tier: 'semantic',
             category: 'experience',
             content: '鉴权中间件顺序必须在 body parser 之前',
-            whenCondition: '调整 Express 路由或鉴权中间件时',
             importance: 4,
         });
+        botWorkspaceStore.archiveMemoryBulletsToKnowledge(
+            projectPath,
+            claudeBot.name,
+            new Set([warmRecallFact.record.recordId]),
+        );
+        await botsRuntime.memoryManager.reconcileWorkspaceMemoryFile(claudeBot.botId);
 
         const agyBot = botsService.createBot({
             projectPath: agyProjectPath,
@@ -2138,15 +2143,20 @@ test('P2 pre-turn auto-recall: skips low-signal/slash turns, injects mode=recall
             content: 'CORE_TS_RULE: TypeScript 代码统一采用 4 空格缩进',
             importance: 5,
         });
-        // Episodic mid-term fact (NOT in MEMORY.md -> should be auto-recalled when user shifts topic on Turn 3!).
-        await memoryManager.retain({
+        // Cold-archived long-term fact (evicted from MEMORY.md -> should be auto-recalled when user shifts topic on Turn 4!).
+        const redisArchived = await memoryManager.retain({
             botId: bot.botId,
-            tier: 'episodic',
+            tier: 'semantic',
             category: 'experience',
             content: 'REDIS_LOCK_LESSON: Redis 分布式锁续期看门狗间隔必须小于租约的三分之一',
-            whenCondition: '排查 Redis 分布式锁超时或并发重入时',
             importance: 5,
         });
+        botWorkspaceStore.archiveMemoryBulletsToKnowledge(
+            projectPath,
+            bot.name,
+            new Set([redisArchived.record.recordId]),
+        );
+        await memoryManager.reconcileWorkspaceMemoryFile(bot.botId);
 
         const runs: RecordedRun[] = [];
         const fakeRuntime = createFakeRuntime(runs);
@@ -2227,13 +2237,19 @@ test('P2 pre-turn auto-recall: skips low-signal/slash turns, injects mode=recall
                 signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
             }),
         });
-        await memoryManager.retain({
+        const kafkaArchived = await memoryManager.retain({
             botId: bot.botId,
-            tier: 'episodic',
+            tier: 'semantic',
             category: 'experience',
             content: 'KAFKA_REBALANCE_NOTE: Kafka 消费者组会话超时需与心跳匹配',
             importance: 5,
         });
+        botWorkspaceStore.archiveMemoryBulletsToKnowledge(
+            projectPath,
+            bot.name,
+            new Set([kafkaArchived.record.recordId]),
+        );
+        await memoryManager.reconcileWorkspaceMemoryFile(bot.botId);
         const startedAt = Date.now();
         await runDetachedChatTurn(
             { sessionId, userId, content: '排查 Kafka 消费者组会话超时重平衡' },
@@ -2323,14 +2339,19 @@ test('compact lifecycle: triggers immediate compact consolidation on manual/auto
                 content: 'COMPACT_CORE_RULE: 接口返回必须携带统一错误码',
                 importance: 5,
             });
-            await memoryManager.retain({
+            const compactArchived = await memoryManager.retain({
                 botId: bot.botId,
-                tier: 'episodic',
+                tier: 'semantic',
                 category: 'experience',
                 content: 'COMPACT_RECALL_MARKER: 分布式锁看门狗超时必须小于租约三分之一',
-                whenCondition: '排查 Redis 分布式锁续期超时时',
                 importance: 5,
             });
+            botWorkspaceStore.archiveMemoryBulletsToKnowledge(
+                projectPath,
+                bot.name,
+                new Set([compactArchived.record.recordId]),
+            );
+            await memoryManager.reconcileWorkspaceMemoryFile(bot.botId);
 
             let nextCompactionSequence: Array<{ phase: 'running' | 'done' | 'failed'; trigger?: 'manual' | 'auto' }> = [];
             let throwOnRun = false;
@@ -2653,7 +2674,7 @@ test('QMD external recall under buildInteractiveAutoRecallCommand: slow 1500ms e
         try {
             await memoryManager.retain({
                 botId: bot.botId,
-                tier: 'episodic',
+                tier: 'semantic',
                 category: 'experience',
                 content: 'LOCAL_GRPC_KEEPALIVE: gRPC 服务端 keepalive 最小间隔设为 30 秒',
                 importance: 5,

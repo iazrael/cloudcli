@@ -132,7 +132,7 @@ test('idle debounce uses local Agent structured JSON extraction to clear resolve
   await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
     const memoryManager = createBotMemoryManager({ externalProviders: [] });
     const runRegistry = createBotRunRegistry();
-    const fixedNow = new Date(2026, 11, 22, 14, 30, 0);
+    const fixedNow = new Date();
 
     const bot = botsService.createBot({
       projectPath,
@@ -248,7 +248,7 @@ test('idle debounce uses local Agent structured JSON extraction to clear resolve
 
       // 5. Detached wakeup context automatically incorporates recent episodes & MEMORY.md.
       const wakeupPrompt = await buildDetachedWakeupPrompt(updatedBot, '检查端口与发版进展', memoryManager);
-      assert.match(wakeupPrompt, /Recent Mid-term Episodes/);
+      assert.match(wakeupPrompt, /Recent Session Handoffs/);
       assert.match(wakeupPrompt, /Core Long-term Memory/);
       assert.match(wakeupPrompt, /4 空格缩进/);
 
@@ -551,7 +551,7 @@ test('P1-4 & P2-1 & P2-2: preemption during persist skips workbench/cursor, mult
     const interceptedMemoryManager: typeof memoryManager = {
       ...memoryManager,
       retain: async (input) => {
-        if (input.tier === 'episodic') {
+        if (input.tier === 'semantic' || input.tier === undefined) {
           retainEntered();
           await releaseRetainPromise;
         }
@@ -570,6 +570,7 @@ test('P1-4 & P2-1 & P2-2: preemption during persist skips workbench/cursor, mult
       extractor: async () => ({
         episodeSummary: '后台抢占测试摘要',
         statePatch: { activeGoals: ['旧的后台目标，不应覆盖前台'] },
+        durableFacts: [{ content: '抢占窗口长期事实', category: 'decision', importance: 4 }],
       }),
       now: () => fixedNow,
     });
@@ -849,9 +850,9 @@ test('recovery replays a checkpointed batch at its original boundary when histor
       // Replayed patch lands first, then the appended batch's patch (whose baseline was re-read after the replay).
       assert.deepEqual(botsService.getBotById(bot.botId)?.workingState.activeGoals, ['第二批次目标：跑完回归']);
 
-      // Exactly one episodic ledger record per batch: no duplicate log writes.
+      // Zero episodic ledger pollution: session handoffs live only in `.bot/episodes/YYYY-MM-DD.md`.
       const episodic = await memoryManager.listRecords(bot.botId, { tiers: ['episodic'], includeInvalidated: true });
-      assert.equal(episodic.total, 2);
+      assert.equal(episodic.total, 0);
 
       const finalEntry = readPersistedCursorEntry(projectPath, sessionId);
       assert.equal(finalEntry.processedCount, 4);
@@ -1294,7 +1295,8 @@ test('lost checkpoint reuses committed operations across days and finishes missi
       const result = await retry.triggerImmediate(bot.botId, sessionId, 'rotation');
       assert.equal(result.status, 'consolidated');
       const { records } = await memoryManager.listRecords(bot.botId);
-      assert.deepEqual(records.map((r) => r.content).sort(), ['已提交摘要', '已提交决定', '尚未提交的偏好'].sort());
+      assert.deepEqual(records.map((r) => r.content).sort(), ['已提交决定', '尚未提交的偏好'].sort());
+      assert.match(readFileSync(getBotEpisodeFilePath(projectPath, '2026-12-22'), 'utf8'), /已提交摘要/);
       assert.equal(existsSync(getBotEpisodeFilePath(projectPath, '2026-12-23')), false);
       assert.equal(readPersistedCursorEntry(projectPath, sessionId).processedCount, 1);
       assert.equal((await retry.triggerImmediate(bot.botId, sessionId, 'clear')).status, 'skipped');
@@ -2359,4 +2361,148 @@ test('empty summary preserves independent updates and drops orphan bullets', () 
   assert.equal(parse({ durableFacts: facts })?.durableFacts?.length, 1);
   assert.equal(parse({ durableFacts: [{ content: '查询完毕' }] }), null);
   assert.equal(parse({ skip: true, durableFacts: facts }), null);
+});
+
+test('consolidation preloads persona, scheduled jobs, foreground memory tool ops, and recalled cold-archived recordIds while stripping diary date prefixes', async () => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath, userId }) => {
+    const memoryManager = createBotMemoryManager({ externalProviders: [] });
+    const runRegistry = createBotRunRegistry();
+    const fixedNow = new Date(2026, 11, 25, 10, 0, 0);
+
+    const bot = botsService.createBot({
+      projectPath,
+      slug: 'levy',
+      name: '蕾比',
+      defaultProvider: 'claude',
+      soulPrompt: '你是《妖精的尾巴》公会里的书虫蕾比·马库嘎登，使用立体文字魔法，常负责解读古籍与情报。',
+    });
+
+    scheduledJobsDb.create({
+      userId,
+      name: '每周一 09:00 巡检 Nexus KB',
+      provider: 'claude',
+      projectPath,
+      sessionId: null,
+      sessionMode: 'reuse',
+      rotateAfterDays: null,
+      prompt: '执行六维健康巡检',
+      options: {},
+      cronExpression: '0 9 * * 1',
+      timezone: 'Asia/Singapore',
+      runAt: null,
+      nextRunAt: new Date(Date.now() + 3600_000),
+      botId: bot.botId,
+    });
+
+    // Create a cold-archived semantic fact that was evicted out of MEMORY.md into `.bot/knowledge/memory-archive.md`.
+    const coldArchived = await memoryManager.retain({
+      botId: bot.botId,
+      tier: 'semantic',
+      category: 'preference',
+      content: '家庭记录：老婆的生日纪念日偏好选香水礼盒',
+      importance: 4,
+    });
+    botWorkspaceStore.archiveMemoryBulletsToKnowledge(
+      projectPath,
+      bot.name,
+      new Set([coldArchived.record.recordId]),
+    );
+    await memoryManager.reconcileWorkspaceMemoryFile(bot.botId);
+    assert.doesNotMatch(readFileSync(getBotMemoryFilePath(projectPath), 'utf8'), /香水礼盒/);
+
+    const messages: NormalizedMessage[] = [
+      makeMessage('u-1', 'user', '老婆生日礼物偏好改啦，现在喜欢轻便的户外徒步装备，另外下周一要去山姆买牛肉。'),
+      {
+        ...makeMessage('tool-1', 'assistant', ''),
+        kind: 'tool_use',
+        toolName: 'call_mcp_tool',
+        toolInput: {
+          ServerName: 'cloudcli-bot',
+          ToolName: 'bot_memory_retain',
+          Arguments: JSON.stringify({
+            category: 'decision',
+            content: '巡检只输出报告不自动修改，经用户确认后再执行改动',
+            importance: 4,
+          }),
+        },
+        toolResult: { content: '{"deduplicated":false}' },
+      },
+      makeMessage('a-1', 'assistant', '收到！已经记下新的礼物偏好，并把下周一去山姆买牛肉放进工作台待办。'),
+    ];
+
+    let capturedSystem = '';
+    let capturedUser = '';
+    const consolidator = createBotAutoConsolidator({
+      idleDelayMs: 60_000,
+      runRegistry,
+      memoryManager,
+      fetchSessionMessages: async () => messages,
+      runAgentPrompt: async (req) => {
+        capturedSystem = req.systemPrompt ?? '';
+        capturedUser = req.userPrompt;
+        return {
+          provider: req.provider,
+          mode: 'claude-ephemeral',
+          text: JSON.stringify({
+            skip: false,
+            episodeReason: 'none',
+            episodeSummary: '',
+            episodeBullets: [],
+            statePatch: {
+              activeGoals: ['下周一去山姆买牛肉'],
+              blockers: [],
+              nextWakeupNote: '',
+            },
+            durableFacts: [
+              {
+                content: '用户 2026-12-25 指定家庭记录：老婆生日礼物偏好轻便的户外徒步装备',
+                category: 'preference',
+                importance: 5,
+                supersedesRecordId: coldArchived.record.recordId,
+              },
+              {
+                // Duplicate of AGENTS.md persona without supersedesRecordId -> must be filtered out server-side!
+                content: '《妖精的尾巴》公会里的书虫蕾比·马库嘎登，使用立体文字魔法',
+                category: 'decision',
+                importance: 4,
+              },
+            ],
+            invalidatedRecordIds: [],
+          }),
+        };
+      },
+      now: () => fixedNow,
+    });
+
+    try {
+      const result = await consolidator.triggerImmediate(bot.botId, 'sess-levy-1', 'clear');
+      assert.equal(result.status, 'consolidated');
+
+      // 1. Consolidator saw persona, scheduled jobs, foreground memory ops, and recalled cold-archived recordId.
+      assert.match(capturedSystem, /Four Nevers/);
+      assert.match(capturedUser, /妖精的尾巴/);
+      assert.match(capturedUser, /每周一 09:00 巡检 Nexus KB/);
+      assert.match(capturedUser, /retained\(decision\): 巡检只输出报告不自动修改/);
+      assert.equal(capturedUser.includes(`[id=${coldArchived.record.recordId}]`), true);
+
+      // 2. Cold-archived record was cleanly superseded by ID, diary date prefix was stripped, and AGENTS.md persona duplicate was dropped!
+      const activeSemantic = await memoryManager.listRecords(bot.botId, { includeInvalidated: false });
+      assert.equal(activeSemantic.records.length, 1);
+      assert.equal(activeSemantic.records.some((r) => r.recordId === coldArchived.record.recordId), false);
+      assert.equal(
+        activeSemantic.records.some((r) => r.content === '用户指定家庭记录：老婆生日礼物偏好轻便的户外徒步装备'),
+        true,
+      );
+      const memoryMd = readFileSync(getBotMemoryFilePath(projectPath), 'utf8');
+      assert.doesNotMatch(memoryMd, /2026-12-25/);
+      assert.doesNotMatch(memoryMd, /妖精的尾巴/);
+      assert.match(memoryMd, /用户指定家庭记录：老婆生日礼物偏好轻便的户外徒步装备/);
+
+      // 3. Actionable future errand went into Workbench, NOT long-term memory.
+      assert.deepEqual(botsService.getBotById(bot.botId)?.workingState.activeGoals, ['下周一去山姆买牛肉']);
+    } finally {
+      consolidator.shutdown();
+      memoryManager.close();
+    }
+  });
 });

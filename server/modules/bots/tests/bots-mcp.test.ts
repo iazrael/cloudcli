@@ -475,12 +475,32 @@ test('AC-1 & MCP contract: exposes strict tools without botId/token params, isol
             name: 'bot_memory_retain',
             arguments: {
                 botId: ctx.botB.botId,
-                tier: 'semantic',
                 category: 'decision',
                 content: 'should never land in bot B',
             },
         });
         assert.equal(forgedRetain.isError, true);
+
+        // Legacy `tier` / `whenCondition` params and low importance (< 4) are rejected by strict MCP schema.
+        const legacyTierRetain = await clientA.callTool({
+            name: 'bot_memory_retain',
+            arguments: {
+                tier: 'episodic',
+                category: 'experience',
+                content: '不应接受 tier 参数',
+            },
+        });
+        assert.equal(legacyTierRetain.isError, true);
+
+        const lowImpRetain = await clientA.callTool({
+            name: 'bot_memory_retain',
+            arguments: {
+                category: 'experience',
+                content: '一次性会话令牌报错流水账',
+                importance: 2,
+            },
+        });
+        assert.equal(lowImpRetain.isError, true);
 
         // Legitimate Bot A state patch & memory retain with explicit opId.
         const beforeSoul = botsService.getBotById(ctx.botA.botId)?.soulPrompt;
@@ -542,22 +562,21 @@ test('AC-1 & MCP contract: exposes strict tools without botId/token params, isol
             name: 'bot_memory_retain',
             arguments: {
                 opId: 'op-release-001',
-                tier: 'semantic',
                 category: 'decision',
-                content: '发布前必须核对 dist-server 原子晋升日志',
+                content: '2026-12-24 决定：发布前必须核对 dist-server 原子晋升日志',
                 importance: 5,
                 tags: ['release', 'checklist'],
-                whenCondition: '每次生产发布前',
                 evidenceNote: 'PR #86 评审记录',
             },
         });
         assert.equal(retainFirst.isError, undefined);
         const firstBody = parseToolText(retainFirst) as {
             deduplicated: boolean;
-            record: { recordId: string; botId: string; sourceSessionId?: string; opId: string };
+            record: { recordId: string; botId: string; content: string; sourceSessionId?: string; opId: string };
         };
         assert.equal(firstBody.deduplicated, false);
         assert.equal(firstBody.record.botId, ctx.botA.botId);
+        assert.equal(firstBody.record.content, '发布前必须核对 dist-server 原子晋升日志');
         assert.equal(firstBody.record.sourceSessionId, ctx.sessionA);
         assert.equal(firstBody.record.opId, 'op-release-001');
 
@@ -566,12 +585,10 @@ test('AC-1 & MCP contract: exposes strict tools without botId/token params, isol
             name: 'bot_memory_retain',
             arguments: {
                 opId: 'op-release-001',
-                tier: 'semantic',
                 category: 'decision',
-                content: '发布前必须核对 dist-server 原子晋升日志',
+                content: '2026-12-24 决定：发布前必须核对 dist-server 原子晋升日志',
                 importance: 5,
                 tags: ['release', 'checklist'],
-                whenCondition: '每次生产发布前',
                 evidenceNote: 'PR #86 评审记录',
             },
         });
@@ -583,12 +600,45 @@ test('AC-1 & MCP contract: exposes strict tools without botId/token params, isol
         assert.equal(retryBody.deduplicated, true);
         assert.equal(retryBody.record.recordId, firstBody.record.recordId);
 
+        // Near-duplicate fact without `supersedesRecordId` (different opId) -> 409 BOT_MEMORY_DUPLICATE_FACT with existingRecordId.
+        const nearDuplicate = await clientA.callTool({
+            name: 'bot_memory_retain',
+            arguments: {
+                category: 'decision',
+                content: '发布前必须核对 dist-server 原子晋升日志。',
+                importance: 4,
+            },
+        });
+        assert.equal(nearDuplicate.isError, true);
+        const nearDupBody = parseToolText(nearDuplicate) as {
+            code?: string;
+            statusCode?: number;
+            details?: { existingRecordId?: string };
+        };
+        assert.equal(nearDupBody.code, 'BOT_MEMORY_DUPLICATE_FACT');
+        assert.equal(nearDupBody.statusCode, 409);
+        assert.equal(nearDupBody.details?.existingRecordId, firstBody.record.recordId);
+
+        // Copying AGENTS.md persona into long-term memory is rejected with 409 BOT_MEMORY_DUPLICATES_PERSONA.
+        const currentPersona = botsService.getBotById(ctx.botA.botId)?.soulPrompt ?? '';
+        if (currentPersona.trim().length >= 12) {
+            const personaDup = await clientA.callTool({
+                name: 'bot_memory_retain',
+                arguments: {
+                    category: 'decision',
+                    content: currentPersona.trim(),
+                    importance: 4,
+                },
+            });
+            assert.equal(personaDup.isError, true);
+            assert.equal((parseToolText(personaDup) as { code?: string }).code, 'BOT_MEMORY_DUPLICATES_PERSONA');
+        }
+
         // Same opId + conflicting payload -> 409 BOT_MEMORY_OP_CONFLICT.
         const retainConflict = await clientA.callTool({
             name: 'bot_memory_retain',
             arguments: {
                 opId: 'op-release-001',
-                tier: 'semantic',
                 category: 'decision',
                 content: '篡改后的冲突载荷',
                 importance: 5,
@@ -604,7 +654,6 @@ test('AC-1 & MCP contract: exposes strict tools without botId/token params, isol
             name: 'bot_memory_retain',
             arguments: {
                 opId: 'op-release-002',
-                tier: 'semantic',
                 category: 'decision',
                 content: '发布前必须同时核对 dist-server 与 dist 前端构建产物',
                 importance: 5,

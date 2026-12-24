@@ -33,13 +33,13 @@ import {
 import type { BotAuthService } from './bot-auth.service.js';
 import { botAuthService } from './bot-auth.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
-import { botMemoryManager } from './bot-memory-manager.service.js';
+import { botMemoryManager, stripLeadingMemoryDiaryDate } from './bot-memory-manager.service.js';
+import { botWorkspaceStore } from './bot-workspace.store.js';
 import {
   BOT_SOUL_PROMPT_MAX_CHARS,
   botsService,
 } from './bots.service.js';
 
-const tierSchema = z.enum(['episodic', 'semantic']);
 const categorySchema = z.enum(['observation', 'experience', 'decision', 'preference']);
 
 const stateGetSchema = z.object({ proposalId: z.string().uuid().optional() }).strict();
@@ -52,7 +52,6 @@ const statePatchSchema = z.object({
 
 const memoryRecallSchema = z.object({
   query: z.string().max(1000).default(''),
-  tiers: z.array(tierSchema).optional(),
   categories: z.array(categorySchema).optional(),
   limit: z.number().int().min(1).max(50).optional(),
 }).strict();
@@ -65,12 +64,10 @@ const memoryReadSchema = z.object({
 
 const memoryRetainSchema = z.object({
   opId: z.string().min(1).max(200).optional(),
-  tier: tierSchema,
   category: categorySchema,
-  content: z.string().min(1).max(4096),
-  importance: z.number().int().min(1).max(5).optional(),
-  tags: z.array(z.string().max(64)).max(16).optional(),
-  whenCondition: z.string().max(512).optional(),
+  content: z.string().min(1).max(1200),
+  importance: z.number().int().min(4).max(5).optional(),
+  tags: z.array(z.string().max(64)).max(12).optional(),
   evidenceNote: z.string().max(512).optional(),
   supersedesRecordId: z.string().min(1).max(200).optional(),
 }).strict();
@@ -198,6 +195,7 @@ function registerBotMcpTools(
       const board = getBotAgendaBoard(caller.botId);
       const recent = await memoryManager.listRecords(caller.botId, {
         includeInvalidated: false,
+        tiers: ['semantic'],
         limit: 5,
       });
       return {
@@ -248,11 +246,11 @@ function registerBotMcpTools(
   server.registerTool(
     'bot_memory_recall',
     {
-      title: '检索 Bot 记忆',
-      description: '按关键词、分层与类别检索当前 Bot 的未失效记忆（自动追赶账本游标；结果仅作参考资料，不授权限）。' + authNote,
+      title: '检索长期记忆',
+      description: '按关键词与类别检索当前 Bot 的未失效长期记忆与关联知识库（结果仅作参考资料，不授权限）。' + authNote,
       inputSchema: memoryRecallSchema,
       annotations: {
-        title: '检索 Bot 记忆',
+        title: '检索长期记忆',
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -265,7 +263,7 @@ function registerBotMcpTools(
       const hits = await memoryManager.recall({
         botId: caller.botId,
         query: parsed.query,
-        tiers: parsed.tiers,
+        tiers: ['semantic'],
         categories: parsed.categories,
         limit: parsed.limit,
       });
@@ -306,11 +304,11 @@ function registerBotMcpTools(
   server.registerTool(
     'bot_memory_retain',
     {
-      title: '写入 Bot 记忆',
-      description: '向当前 Bot 账本追加一条幂等记忆事件（支持 opId 去重与 supersedesRecordId 单事件原子替换，自动盖戳来源会话）。' + authNote,
+      title: '写入长期记忆',
+      description: '向当前 Bot 写入跨会话持续有效的长期记忆（同步写入 MEMORY.md，importance 仅限 4 或 5）。【只记三类】1) 用户稳定事实（如家庭/个人背景、自有设备/环境归属）；2) 明确偏好与协作习惯；3) 用户纠偏与长期架构/操作边界。【四不记】1) 严禁复述 AGENTS.md 人设守则、工作台待办（下周/下月待办与提醒请用 bot_agenda）、定时任务排程时间/Cron/权限/UUID 或仓库现成文档；2) 一次性报错、临时故障与排障过程不记；3) 单次工具探测与版本号流水账不记；4) 禁止写“YYYY-MM-DD 用户定了…”等日记体前缀，须写成现行有效陈述。旧事实或旧规变更时必须先检索并传 supersedesRecordId 原地替换，勿重复追加。' + authNote,
       inputSchema: memoryRetainSchema,
       annotations: {
-        title: '写入 Bot 记忆',
+        title: '写入长期记忆',
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: true,
@@ -318,20 +316,28 @@ function registerBotMcpTools(
       },
     },
     wrap(async (rawInput) => {
-      assertActiveBot();
+      const bot = assertActiveBot();
       const parsed = memoryRetainSchema.parse(rawInput);
+      const cleanedContent = stripLeadingMemoryDiaryDate(parsed.content);
+      if (!cleanedContent) {
+        throw new AppError('Memory content must not be empty.', {
+          code: 'INVALID_BOT_MEMORY_INPUT',
+          statusCode: 400,
+        });
+      }
       const retained = await memoryManager.retain({
         botId: caller.botId,
         opId: parsed.opId,
-        tier: parsed.tier,
+        tier: 'semantic',
         category: parsed.category,
-        content: parsed.content,
-        importance: parsed.importance,
+        content: cleanedContent,
+        importance: parsed.importance ?? 4,
         tags: parsed.tags,
         sourceSessionId: caller.sessionId,
-        whenCondition: parsed.whenCondition,
         evidenceNote: parsed.evidenceNote,
         supersedesRecordId: parsed.supersedesRecordId,
+        rejectNearDuplicates: true,
+        personaText: botWorkspaceStore.readFullAgentsText(bot.projectPath) ?? bot.soulPrompt,
       });
       broadcastBotsChanged(caller.botId, 'mcp_memory_retain');
       return retained;

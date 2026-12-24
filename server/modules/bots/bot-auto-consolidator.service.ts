@@ -15,6 +15,7 @@
 
 import { createHash } from 'node:crypto';
 
+import { scheduledJobsDb } from '@/modules/database/index.js';
 import { isProjectForceDeleting } from '@/modules/projects/index.js';
 import { sessionsService } from '@/modules/providers/index.js';
 import { broadcastBotsChanged } from '@/modules/websocket/index.js';
@@ -37,7 +38,11 @@ import { AppError, isBotConsolidationCompactionNoise } from '@/shared/utils.js';
 import type { BotAgentPromptRunner } from './bot-agent-extractor.service.js';
 import { createAgentConsolidationExtractor } from './bot-agent-extractor.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
-import { botMemoryManager } from './bot-memory-manager.service.js';
+import {
+  botMemoryManager,
+  findSemanticMemoryDuplicateReason,
+  stripLeadingMemoryDiaryDate,
+} from './bot-memory-manager.service.js';
 import type { BotRunRegistry } from './bot-run-registry.service.js';
 import { botRunRegistry } from './bot-run-registry.service.js';
 import { botWorkspaceStore, formatEpisodeDateKey } from './bot-workspace.store.js';
@@ -189,21 +194,58 @@ function mergeUniqueTail(existing: string[], additions: string[], maxItems: numb
   return next.slice(-maxItems);
 }
 
+function unwrapConsolidationToolCall(msg: NormalizedMessage): {
+  name: string;
+  inputRec: Record<string, unknown> | null;
+} {
+  const rawName = (msg.toolName || '').trim();
+  const rawInput = msg.toolInput && typeof msg.toolInput === 'object' && !Array.isArray(msg.toolInput)
+    ? (msg.toolInput as Record<string, unknown>)
+    : null;
+  if (rawName === 'call_mcp_tool' && rawInput) {
+    const innerTool = typeof rawInput.ToolName === 'string'
+      ? rawInput.ToolName.trim()
+      : typeof rawInput.toolName === 'string'
+        ? rawInput.toolName.trim()
+        : '';
+    const rawArgs = rawInput.Arguments !== undefined ? rawInput.Arguments : rawInput.arguments;
+    let parsedArgs: Record<string, unknown> | null = null;
+    if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+      parsedArgs = rawArgs as Record<string, unknown>;
+    } else if (typeof rawArgs === 'string' && rawArgs.trim().startsWith('{')) {
+      try {
+        const parsed: unknown = JSON.parse(rawArgs);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          parsedArgs = parsed as Record<string, unknown>;
+        }
+      } catch {
+        parsedArgs = null;
+      }
+    }
+    if (innerTool) {
+      return { name: innerTool, inputRec: parsedArgs };
+    }
+  }
+  return { name: rawName, inputRec: rawInput };
+}
+
 function collectToolSummary(messages: NormalizedMessage[]): {
   toolCalls: number;
   alreadyPatchedState: boolean;
   distinctTools: string[];
+  retainedMemoriesInDelta: string[];
 } {
   let toolCalls = 0;
   let alreadyPatchedState = false;
   const distinctTools: string[] = [];
+  const retainedMemoriesInDelta: string[] = [];
   const seen = new Set<string>();
 
   for (const msg of messages) {
     if (msg.kind !== 'tool_use' && !msg.toolName) {
       continue;
     }
-    const name = (msg.toolName || '').trim();
+    const { name, inputRec } = unwrapConsolidationToolCall(msg);
     if (!name) {
       continue;
     }
@@ -216,13 +258,54 @@ function collectToolSummary(messages: NormalizedMessage[]): {
     ) {
       alreadyPatchedState = true;
     }
+    const failed = Boolean(msg.isError || msg.toolResult?.isError);
+    if (!failed && inputRec) {
+      if (name === 'bot_memory_retain' || name.endsWith('__bot_memory_retain')) {
+        const content = typeof inputRec.content === 'string' ? inputRec.content.trim() : '';
+        const cat = typeof inputRec.category === 'string' ? inputRec.category.trim() : 'fact';
+        if (content && retainedMemoriesInDelta.length < 8) {
+          retainedMemoriesInDelta.push(`retained(${cat}): ${truncateInline(content, 140)}`);
+        }
+      } else if (name === 'bot_memory_invalidate' || name.endsWith('__bot_memory_invalidate')) {
+        const targetId = typeof inputRec.targetRecordId === 'string' ? inputRec.targetRecordId.trim() : '';
+        if (targetId && retainedMemoriesInDelta.length < 8) {
+          retainedMemoriesInDelta.push(`invalidated: ${targetId}`);
+        }
+      }
+    }
     if (!seen.has(name)) {
       seen.add(name);
       distinctTools.push(name);
     }
   }
 
-  return { toolCalls, alreadyPatchedState, distinctTools };
+  return { toolCalls, alreadyPatchedState, distinctTools, retainedMemoriesInDelta };
+}
+
+function buildConsolidationRecallQuery(messages: NormalizedMessage[]): string {
+  const snippets: string[] = [];
+  let total = 0;
+  for (let idx = messages.length - 1; idx >= 0 && snippets.length < 4; idx--) {
+    const msg = messages[idx]!;
+    if (msg.kind === 'thinking' || isBotConsolidationCompactionNoise(msg)) {
+      continue;
+    }
+    if ((msg.role === 'user' || msg.role === 'assistant') && (msg.kind === 'text' || !msg.kind)) {
+      const cleaned = msg.role === 'user'
+        ? cleanUserText(String(msg.content ?? ''))
+        : String(msg.content ?? '').replace(/\s+/g, ' ').trim();
+      if (!cleaned || cleaned.length < 4) {
+        continue;
+      }
+      const clipped = truncateInline(cleaned, 160);
+      snippets.unshift(clipped);
+      total += clipped.length;
+      if (total >= 420) {
+        break;
+      }
+    }
+  }
+  return snippets.join(' ').slice(0, 480);
 }
 
 /**
@@ -758,7 +841,7 @@ export function createBotAutoConsolidator(
 
       const trimmedEpisodeSummary = plan.episodeSummary.trim();
       const episodeWritten = Boolean(trimmedEpisodeSummary)
-        && !committed?.episode
+        && !committed
         && botWorkspaceStore.appendEpisodeEntry(
           freshBot.projectPath,
           freshBot.name,
@@ -773,19 +856,11 @@ export function createBotAutoConsolidator(
           },
         );
 
-      if (committed?.episode || trimmedEpisodeSummary) {
-        await memoryManager.retain(committed?.episode ?? {
-          botId: freshBot.botId,
-          opId: `${baseOpKey}:episodic-ledger`,
-          tier: 'episodic',
-          category: 'experience',
-          content: truncateInline(trimmedEpisodeSummary, 480),
-          importance: effectiveTrigger === 'idle' ? 3 : 4,
-          tags: ['episode', effectiveTrigger, effectiveDateKey],
-          sourceSessionId: sessionId,
-        });
-
-        // Re-check preemption immediately after async retain before touching workbench or cursor (P1-4).
+      // Session handoffs live solely in `.bot/episodes/YYYY-MM-DD.md` for short-window continuity
+      // and never double-write `episodic` entries into the permanent long-term memory ledger.
+      // (Only replay `committed.episode` if a legacy pre-upgrade checkpoint already wrote one.)
+      if (committed?.episode) {
+        await memoryManager.retain(committed.episode);
         if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
           return { preempted: true, reason: 'preempted_after_episodic_retain' };
         }
@@ -939,7 +1014,45 @@ export function createBotAutoConsolidator(
           return emitPreempted('preempted_before_extraction');
         }
         const deltaMessages = allMessages.slice(nextStartIndex);
-        const { alreadyPatchedState } = collectToolSummary(deltaMessages);
+        const { alreadyPatchedState, retainedMemoriesInDelta } = collectToolSummary(deltaMessages);
+        let scheduledJobsSummary: string[] = [];
+        try {
+          scheduledJobsSummary = scheduledJobsDb
+            .listByBotId(extractionBot.botId)
+            .slice(0, 8)
+            .map((job) => `${job.name} (${job.enabled ? 'enabled' : 'disabled'}, ${job.run_at ? `once at ${job.run_at}` : `cron: ${job.cron_expression} ${job.timezone}`})`);
+        } catch {
+          scheduledJobsSummary = [];
+        }
+
+        let recalledMemories: BotConsolidationContext['recalledMemories'] = [];
+        const recallQuery = buildConsolidationRecallQuery(deltaMessages);
+        if (recallQuery) {
+          try {
+            const hits = await memoryManager.recall({
+              botId: extractionBot.botId,
+              query: recallQuery,
+              tiers: ['semantic'],
+              limit: 8,
+              ledgerOnly: true,
+              signal: controller.signal,
+            });
+            recalledMemories = hits
+              .filter((hit) => hit.tier === 'semantic' && !hit.recordId.startsWith('md:'))
+              .map((hit) => ({
+                recordId: hit.recordId,
+                category: hit.category,
+                importance: hit.importance,
+                content: hit.content,
+              }));
+          } catch {
+            recalledMemories = [];
+          }
+        }
+        if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
+          return emitPreempted('preempted_before_extraction');
+        }
+
         const priorFailures = committedCursor?.consecutiveFailures ?? 0;
         const allowFallback = trigger !== 'idle'
           || priorFailures + 1 >= MAX_IDLE_EXTRACTION_FAILURES_BEFORE_FALLBACK;
@@ -953,6 +1066,9 @@ export function createBotAutoConsolidator(
               trigger,
               messages: deltaMessages,
               alreadyPatchedStateInDelta: alreadyPatchedState,
+              retainedMemoriesInDelta,
+              scheduledJobsSummary,
+              recalledMemories,
               allowFallback,
             },
             controller.signal,
@@ -980,6 +1096,55 @@ export function createBotAutoConsolidator(
 
         if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
           return emitPreempted('preempted_after_extraction');
+        }
+
+        // Enforce server-side persona & near-duplicate filtering on extracted `durableFacts` BEFORE
+        // checkpointing so neither LLM oversights nor the rule-based fallback duplicate `AGENTS.md`
+        // or existing long-term memories, while keeping `fact:0..N` ledger opId slots contiguous.
+        if (plan?.durableFacts && plan.durableFacts.length > 0) {
+          const personaText = botWorkspaceStore.readFullAgentsText(extractionBot.projectPath)
+            ?? extractionBot.soulPrompt;
+          const existingPage = await memoryManager.listRecords(extractionBot.botId, {
+            includeInvalidated: false,
+            tiers: ['semantic'],
+            limit: 200,
+          });
+          if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
+            return emitPreempted('preempted_after_extraction');
+          }
+          const acceptedFacts: BotConsolidationFact[] = [];
+          const trackedActive = [...existingPage.records];
+          for (const rawFact of plan.durableFacts) {
+            const cleanedContent = stripLeadingMemoryDiaryDate(rawFact.content);
+            if (!cleanedContent) {
+              continue;
+            }
+            if (!rawFact.supersedesRecordId) {
+              const dup = findSemanticMemoryDuplicateReason(cleanedContent, {
+                personaText,
+                activeRecords: trackedActive,
+              });
+              if (dup) {
+                continue;
+              }
+            }
+            acceptedFacts.push({ ...rawFact, content: cleanedContent });
+            trackedActive.push({
+              recordId: `pending:${acceptedFacts.length}`,
+              botId: extractionBot.botId,
+              tier: 'semantic',
+              category: rawFact.category,
+              content: cleanedContent,
+              importance: rawFact.importance ?? 4,
+              tags: rawFact.tags ?? [],
+              invalidated: false,
+              recordedAtMs: Date.now(),
+            });
+          }
+          plan = {
+            ...plan,
+            durableFacts: acceptedFacts.length > 0 ? acceptedFacts : undefined,
+          };
         }
 
         const effectiveTimestamp = nowFn();

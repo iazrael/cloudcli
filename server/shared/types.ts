@@ -2796,6 +2796,17 @@ export type BotConsolidationContext = {
   trigger: BotConsolidationTrigger;
   messages: NormalizedMessage[];
   alreadyPatchedStateInDelta: boolean;
+  /** Summaries of `bot_memory_retain` / `bot_memory_invalidate` calls already made by the foreground Bot in this delta. */
+  retainedMemoriesInDelta?: string[];
+  /** Summaries of scheduled jobs bound to this Bot so the extractor never copies schedule config or job UUIDs into `MEMORY.md`. */
+  scheduledJobsSummary?: string[];
+  /** Relevant active semantic ledger memories (including cold-archived records) pre-recalled for deduplication and superseding. */
+  recalledMemories?: Array<{
+    recordId: string;
+    category: BotMemoryCategory;
+    importance: number;
+    content: string;
+  }>;
   /**
    * Whether the extractor may degrade to the rule-based fallback on local Agent errors.
    * `BotAutoConsolidator` sets this to `false` on early `idle` failures so the cursor stays

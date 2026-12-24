@@ -427,12 +427,17 @@ test('/api/bots/:botId/memory supports query/filter pagination, manual invalidat
       sourceSessionId: 'sess-src-2',
     });
 
-    // Unfiltered list returns both active records with pagination metadata.
+    // Default list returns only active long-term (`semantic`) records, excluding legacy episodic logs.
     const all = await request('GET', `/api/bots/${botId}/memory?limit=1&offset=0`);
     assert.equal(all.status, 200);
-    assert.equal(readData(all.body).total, 2);
-    assert.equal(readData(all.body).hasMore, true);
-    assert.equal((readData(all.body).records as unknown[]).length, 1);
+    assert.equal(readData(all.body).total, 1);
+    assert.equal(readData(all.body).hasMore, false);
+    assert.equal((readData(all.body).records as Array<Record<string, unknown>>)[0]?.recordId, r1.record.recordId);
+
+    // Explicit `?tier=episodic` still inspects legacy episodic ledger records when needed.
+    const legacyEpisodic = await request('GET', `/api/bots/${botId}/memory?tier=episodic`);
+    assert.equal(legacyEpisodic.status, 200);
+    assert.equal(readData(legacyEpisodic.body).total, 1);
 
     // Query + tier filter finds the matching semantic decision.
     const queried = await request(
@@ -469,7 +474,7 @@ test('/api/bots/:botId/memory supports query/filter pagination, manual invalidat
     assert.equal(readData(activeOnly.body).total, 1);
     const withInvalidated = await request(
       'GET',
-      `/api/bots/${botId}/memory?includeInvalidated=true&query=${encodeURIComponent('构建缓存')}`,
+      `/api/bots/${botId}/memory?includeInvalidated=true&tier=episodic&query=${encodeURIComponent('构建缓存')}`,
     );
     assert.equal(withInvalidated.status, 200);
     const auditRecords = readData(withInvalidated.body).records as Array<Record<string, unknown>>;
