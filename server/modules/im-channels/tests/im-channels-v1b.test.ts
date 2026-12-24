@@ -369,8 +369,10 @@ test('streaming preview posts, edits, overwrites in-place at completion, and fal
 
   const posts: ImOutboundSendInput[] = [];
   const edits: ImOutboundEditInput[] = [];
-  const reactions: ImReactionInput[] = [];
+  const addedReactions: ImReactionInput[] = [];
+  const removedReactions: ImReactionInput[] = [];
   let failNextEditNotFound = false;
+  let simulateFailureAndApproval = false;
   let postSeq = 0;
 
   const sideQuestionsAsked: string[] = [];
@@ -382,6 +384,16 @@ test('streaming preview posts, edits, overwrites in-place at completion, and fal
       _opts: AnyRecord,
       writer: { send: (msg: unknown) => void },
     ) => {
+      if (simulateFailureAndApproval) {
+        writer.send({
+          kind: 'permission_request',
+          requestId: 'req-react-1',
+          toolName: 'Bash',
+          provider,
+          timestamp: new Date().toISOString(),
+        });
+        return { terminalStatus: 'failed', error: 'Denied by test' };
+      }
       writer.send({
         kind: 'text',
         role: 'assistant',
@@ -463,14 +475,18 @@ test('streaming preview posts, edits, overwrites in-place at completion, and fal
       },
       editMessage: async (input): Promise<ImOutboundSendResult> => {
         edits.push(input);
-        if (failNextEditNotFound && !input.markdown.includes('_…生成中_')) {
+        if (failNextEditNotFound && !input.markdown.includes('_✍️ 正在输入…_')) {
           failNextEditNotFound = false;
           return { ok: false, rateLimited: false, permanent: false, error: 'message_not_found' };
         }
         return { ok: true, messageTs: input.messageTs };
       },
       addReaction: async (input) => {
-        reactions.push(input);
+        addedReactions.push(input);
+        return { ok: true };
+      },
+      removeReaction: async (input) => {
+        removedReactions.push(input);
         return { ok: true };
       },
     }),
@@ -516,10 +532,10 @@ test('streaming preview posts, edits, overwrites in-place at completion, and fal
       isSystemChange: false,
     });
     assert.equal(r1.accepted, true);
-    assert.ok(reactions.some((r) => r.messageTs === '100.1' && r.emoji === 'eye'));
+    assert.ok(addedReactions.some((r) => r.messageTs === '100.1' && r.emoji === 'eyes'));
 
-    // Duplicate replay must NOT emit a second eye reaction.
-    const reactionsBeforeDup = reactions.length;
+    // Duplicate replay must NOT emit a second eyes reaction.
+    const reactionsBeforeDup = addedReactions.length;
     const dup = await imModule.conversationRouter.handleInboundEvent({
       connectionId: conn.connection_id,
       platform: 'slack',
@@ -535,13 +551,23 @@ test('streaming preview posts, edits, overwrites in-place at completion, and fal
       isSystemChange: false,
     });
     assert.equal(dup.accepted, false);
-    assert.equal(reactions.length, reactionsBeforeDup);
+    assert.equal(addedReactions.length, reactionsBeforeDup);
     const expectedFinal = 'Preamble.\n\nFirst streamed part + second streamed part';
     await waitUntil(() => edits.some((e) => e.markdown === expectedFinal));
-    assert.ok(posts.some((p) => p.markdown.includes('_…生成中_')));
+    await waitUntil(() => addedReactions.some((r) => r.messageTs === '100.1' && r.emoji === 'ok_hand'));
+    assert.ok(posts.some((p) => p.markdown.includes('_✍️ 正在输入…_')));
     // Verify progressive live preview edits occurred during stream_delta before completion.
-    assert.ok(edits.some((e) => e.markdown.includes('First streamed part') && e.markdown.includes('_…生成中_')));
+    assert.ok(edits.some((e) => e.markdown.includes('First streamed part') && e.markdown.includes('_✍️ 正在输入…_')));
     assert.ok(edits.some((e) => e.messageTs === '1700.1' && e.markdown === expectedFinal));
+    // Verify reaction lifecycle: eyes -> thinking_face -> ok_hand (with prior reactions removed).
+    assert.deepEqual(
+      addedReactions.filter((r) => r.messageTs === '100.1').map((r) => r.emoji),
+      ['eyes', 'thinking_face', 'ok_hand'],
+    );
+    assert.deepEqual(
+      removedReactions.filter((r) => r.messageTs === '100.1').map((r) => r.emoji),
+      ['eyes', 'thinking_face'],
+    );
 
     // 2. If final edit hits message_not_found, outbox clears target_message_ts and posts fresh.
     const postsBefore = posts.length;
@@ -583,9 +609,36 @@ test('streaming preview posts, edits, overwrites in-place at completion, and fal
     });
     assert.equal(r3.accepted, true);
     assert.equal(r3.reason, 'side_question');
-    assert.ok(reactions.some((r) => r.messageTs === '100.3' && r.emoji === 'eye'));
     await waitUntil(() => posts.some((p) => p.markdown.includes('Side answer for: Which port is used?')));
+    await waitUntil(() => addedReactions.some((r) => r.messageTs === '100.3' && r.emoji === 'ok_hand'));
+    assert.deepEqual(
+      addedReactions.filter((r) => r.messageTs === '100.3').map((r) => r.emoji),
+      ['eyes', 'thinking_face', 'ok_hand'],
+    );
     assert.deepEqual(sideQuestionsAsked, ['Which port is used?']);
+
+    // 4. Permission request transitions reaction to closed_lock_with_key, and failure transitions to x.
+    simulateFailureAndApproval = true;
+    const r4 = await imModule.conversationRouter.handleInboundEvent({
+      connectionId: conn.connection_id,
+      platform: 'slack',
+      workspaceId: 'T_V1B',
+      channelId: 'D_V1B',
+      messageTs: '100.4',
+      replyThreadTs: null,
+      eventId: 'ev-fail-4',
+      externalUserId: 'U_V1B',
+      text: 'Run risky command',
+      isDM: true,
+      isSelf: false,
+      isSystemChange: false,
+    });
+    assert.equal(r4.accepted, true);
+    await waitUntil(() => addedReactions.some((r) => r.messageTs === '100.4' && r.emoji === 'x'));
+    assert.deepEqual(
+      addedReactions.filter((r) => r.messageTs === '100.4').map((r) => r.emoji),
+      ['eyes', 'thinking_face', 'closed_lock_with_key', 'x'],
+    );
   } finally {
     await imModule.shutdown();
     setBotSessionTurnHook(null);

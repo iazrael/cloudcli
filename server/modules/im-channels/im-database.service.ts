@@ -94,6 +94,7 @@ export type ImInboxRow = {
   workspace_id: string;
   channel_id: string;
   reply_thread_ts: string | null;
+  source_message_ts: string | null;
   external_user_id: string;
   principal_user_id: number;
   canonical_thread_key: string;
@@ -204,6 +205,7 @@ CREATE TABLE IF NOT EXISTS im_inbox (
   workspace_id TEXT NOT NULL,
   channel_id TEXT NOT NULL,
   reply_thread_ts TEXT,
+  source_message_ts TEXT,
   external_user_id TEXT NOT NULL,
   principal_user_id INTEGER NOT NULL,
   canonical_thread_key TEXT NOT NULL,
@@ -411,6 +413,15 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       if (!existingVersion?.v || existingVersion.v < 1) {
         connection
           .prepare('INSERT OR REPLACE INTO im_schema_migrations (version, applied_at) VALUES (1, ?)')
+          .run(new Date().toISOString());
+      }
+      if (!existingVersion?.v || existingVersion.v < 2) {
+        const inboxCols = connection.pragma('table_info(im_inbox)') as Array<{ name: string }>;
+        if (!inboxCols.some((col) => col.name === 'source_message_ts')) {
+          connection.exec('ALTER TABLE im_inbox ADD COLUMN source_message_ts TEXT');
+        }
+        connection
+          .prepare('INSERT OR REPLACE INTO im_schema_migrations (version, applied_at) VALUES (2, ?)')
           .run(new Date().toISOString());
       }
 
@@ -800,6 +811,7 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       workspaceId: string;
       channelId: string;
       replyThreadTs: string | null;
+      sourceMessageTs?: string | null;
       externalUserId: string;
       principalUserId: number;
       canonicalThreadKey: string;
@@ -817,11 +829,11 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         .prepare(
           `INSERT OR IGNORE INTO im_inbox (
             inbox_id, connection_id, idempotency_key, workspace_id, channel_id,
-            reply_thread_ts, external_user_id, principal_user_id, canonical_thread_key,
+            reply_thread_ts, source_message_ts, external_user_id, principal_user_id, canonical_thread_key,
             bot_id, session_id, run_id, prompt_text, allow_slash_passthrough,
             status, config_version_at_accept, attempt_count, lease_expires_at,
             engine_launched, error_code, error_message, expires_at, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'queued', ?, 0, NULL, 0, NULL, NULL, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'queued', ?, 0, NULL, 0, NULL, NULL, ?, ?, ?)`,
         )
         .run(
           inboxId,
@@ -830,6 +842,7 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
           input.workspaceId,
           input.channelId,
           input.replyThreadTs,
+          input.sourceMessageTs ?? null,
           input.externalUserId,
           input.principalUserId,
           input.canonicalThreadKey,

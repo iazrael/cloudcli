@@ -88,12 +88,12 @@ export function createImConversationRouter(dependencies: {
         channelId: event.channelId,
         threadTs: event.replyThreadTs,
         messageTs: event.messageTs,
-        emoji: 'eye',
+        emoji: 'eyes',
       })
       .then((res) => {
         if (!res.ok && /missing_scope/i.test(res.error ?? '')) {
           console.warn(
-            '[ImConversationRouter] Could not add eye reaction (missing Slack Bot Token Scope `reactions:write`).',
+            '[ImConversationRouter] Could not add eyes reaction (missing Slack Bot Token Scope `reactions:write`).',
           );
         }
       })
@@ -277,9 +277,34 @@ export function createImConversationRouter(dependencies: {
         const askSideQuestion = dependencies.runtime.askSideQuestion;
         const targetSessionId = activeSession.session_id;
         const targetProviderSessionId = activeSession.provider_session_id || activeSession.session_id;
-        reactReceivedBestEffort(connection.connection_id, event);
+        const canReact = Boolean(event.messageTs && !event.eventId?.startsWith('slash:'));
+        const swapBtwReaction = async (fromEmoji: string | null, toEmoji: string | null): Promise<void> => {
+          if (!canReact) return;
+          if (fromEmoji) {
+            await dependencies.connectionManager
+              .removeReaction(connection.connection_id, {
+                channelId: event.channelId,
+                threadTs: replyThreadTs,
+                messageTs: event.messageTs,
+                emoji: fromEmoji,
+              })
+              .catch(() => undefined);
+          }
+          if (toEmoji) {
+            await dependencies.connectionManager
+              .addReaction(connection.connection_id, {
+                channelId: event.channelId,
+                threadTs: replyThreadTs,
+                messageTs: event.messageTs,
+                emoji: toEmoji,
+              })
+              .catch(() => undefined);
+          }
+        };
         void (async () => {
           try {
+            await swapBtwReaction(null, 'eyes');
+            await swapBtwReaction('eyes', 'thinking_face');
             const outcome = await askSideQuestion(
               effectiveProvider,
               {
@@ -297,6 +322,7 @@ export function createImConversationRouter(dependencies: {
               for (const chunk of chunks) {
                 await sendDirectFeedback(connection.connection_id, event.channelId, replyThreadTs, chunk);
               }
+              await swapBtwReaction('thinking_face', 'ok_hand');
             } else {
               const errDetail = outcome.status === 'error' ? outcome.error : '未返回回答。';
               await sendDirectFeedback(
@@ -305,6 +331,7 @@ export function createImConversationRouter(dependencies: {
                 replyThreadTs,
                 `旁问执行失败：${errDetail || '未返回回答。'}`,
               );
+              await swapBtwReaction('thinking_face', 'x');
             }
           } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
@@ -314,6 +341,7 @@ export function createImConversationRouter(dependencies: {
               replyThreadTs,
               `旁问执行异常：${msg}`,
             );
+            await swapBtwReaction('thinking_face', 'x');
           }
         })();
         return { accepted: true, reason: 'side_question' };
@@ -479,6 +507,7 @@ export function createImConversationRouter(dependencies: {
         workspaceId: event.workspaceId,
         channelId: event.channelId,
         replyThreadTs,
+        sourceMessageTs: event.eventId?.startsWith('slash:') ? null : (event.messageTs || null),
         externalUserId: event.externalUserId,
         principalUserId: binding.principal_user_id,
         canonicalThreadKey,

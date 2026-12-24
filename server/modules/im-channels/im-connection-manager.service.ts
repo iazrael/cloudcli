@@ -71,6 +71,7 @@ export type ImPlatformTransport = {
   postMessage(input: ImOutboundSendInput): Promise<ImOutboundSendResult>;
   editMessage(input: ImOutboundEditInput): Promise<ImOutboundSendResult>;
   addReaction?(input: ImReactionInput): Promise<{ ok: boolean; error?: string }>;
+  removeReaction?(input: ImReactionInput): Promise<{ ok: boolean; error?: string }>;
 };
 
 export type ImTransportFactory = (input: {
@@ -386,6 +387,22 @@ export function createImConnectionManager(dependencies: {
           return { ok: false, error: message };
         }
       },
+      async removeReaction(input: ImReactionInput): Promise<{ ok: boolean; error?: string }> {
+        try {
+          const threadId = adapter.encodeThreadId({
+            channel: input.channelId,
+            threadTs: input.threadTs ?? '',
+          });
+          await adapter.removeReaction(threadId, input.messageTs, input.emoji);
+          return { ok: true };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (/no_reaction/i.test(message)) {
+            return { ok: true };
+          }
+          return { ok: false, error: message };
+        }
+      },
     };
   };
 
@@ -544,6 +561,17 @@ export function createImConnectionManager(dependencies: {
         };
       }
       return transport.addReaction(input);
+    },
+
+    async removeReaction(connectionId: string, input: ImReactionInput): Promise<{ ok: boolean; error?: string }> {
+      const transport = activeTransports.get(connectionId);
+      if (!transport || !transport.removeReaction) {
+        return {
+          ok: false,
+          error: `IM connection "${connectionId}" does not support reaction removal.`,
+        };
+      }
+      return transport.removeReaction(input);
     },
 
     async testCredentials(credentials: ResolvedSlackCredentials): Promise<ImConnectionTestResult> {

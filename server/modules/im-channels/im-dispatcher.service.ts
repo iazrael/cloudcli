@@ -413,7 +413,38 @@ export function createImDispatcher(dependencies: {
         return false;
       }
 
+      // Serialized best-effort reaction state machine on the user's original message:
+      // eyes (queued) -> thinking_face (running) -> closed_lock_with_key (approval) -> ok_hand / x / cleared.
+      let currentReaction: string | null = claimed.source_message_ts ? 'eyes' : null;
+      let reactionChain: Promise<void> = Promise.resolve();
+      const transitionReaction = (nextEmoji: string | null): void => {
+        const sourceTs = claimed?.source_message_ts;
+        if (!sourceTs || nextEmoji === currentReaction) {
+          return;
+        }
+        const prevEmoji = currentReaction;
+        currentReaction = nextEmoji;
+        const connId = claimed!.connection_id;
+        const channelId = claimed!.channel_id;
+        const threadTs = claimed!.reply_thread_ts;
+        reactionChain = reactionChain
+          .then(async () => {
+            if (prevEmoji) {
+              await dependencies.connectionManager
+                .removeReaction(connId, { channelId, threadTs, messageTs: sourceTs, emoji: prevEmoji })
+                .catch(() => undefined);
+            }
+            if (nextEmoji) {
+              await dependencies.connectionManager
+                .addReaction(connId, { channelId, threadTs, messageTs: sourceTs, emoji: nextEmoji })
+                .catch(() => undefined);
+            }
+          })
+          .catch(() => undefined);
+      };
+
       if (claimed.expires_at <= Date.now()) {
+        transitionReaction(null);
         dependencies.db.markInboxTerminal(claimed.inbox_id, 'cancelled', 'INBOX_EXPIRED', 'Queued message expired before execution.');
         dependencies.db.enqueueOutboxIdempotent({
           inboxId: claimed.inbox_id,
@@ -429,6 +460,7 @@ export function createImDispatcher(dependencies: {
 
       const precheck = verifyExecutionPreconditions(claimed);
       if (!precheck.ok) {
+        transitionReaction(null);
         dependencies.db.markInboxTerminal(claimed.inbox_id, 'cancelled', precheck.code, precheck.reason);
         return true;
       }
@@ -438,6 +470,7 @@ export function createImDispatcher(dependencies: {
       try {
         sessionId = resolveOrCreateConversationSession(claimed, connection);
       } catch (error) {
+        transitionReaction('x');
         const msg = error instanceof Error ? error.message : String(error);
         dependencies.db.markInboxTerminal(claimed.inbox_id, 'failed', 'SESSION_INIT_FAILED', msg);
         dependencies.db.enqueueOutboxIdempotent({
@@ -480,7 +513,7 @@ export function createImDispatcher(dependencies: {
       const formatPreviewMarkdown = (raw: string): string => {
         const cap = Math.max(200, SLACK_SAFE_CHUNK_CHARS - 40);
         const body = raw.length > cap ? `${raw.slice(0, cap)}…` : raw;
-        return `${body}\n\n_…生成中_`;
+        return `${body}\n\n_✍️ 正在输入…_`;
       };
 
       const flushPreviewNow = (): void => {
@@ -559,6 +592,9 @@ export function createImDispatcher(dependencies: {
           && typeof outbound.content === 'string'
           && outbound.content.length > 0
         ) {
+          if (currentReaction === 'closed_lock_with_key') {
+            transitionReaction('thinking_face');
+          }
           if (textAccumulator.appendStreamDelta(outbound.content)) {
             schedulePreviewFlush();
           }
@@ -577,6 +613,9 @@ export function createImDispatcher(dependencies: {
           && !outbound.isCompactSummary
           && hasVisibleText(outbound.content ?? '')
         ) {
+          if (currentReaction === 'closed_lock_with_key') {
+            transitionReaction('thinking_face');
+          }
           const rowKey = outbound.id || `seq_${outbound.seq ?? textAccumulator.getSegmentCount()}`;
           if (textAccumulator.upsertFinalText(rowKey, outbound.content ?? '')) {
             schedulePreviewFlush();
@@ -586,6 +625,7 @@ export function createImDispatcher(dependencies: {
 
         if (outbound.kind === 'permission_request' && outbound.requestId) {
           textAccumulator.markNonTextBarrier();
+          transitionReaction('closed_lock_with_key');
           const timeoutMinutes = Math.max(1, Math.round(connection.approval_timeout_ms / 60_000));
           const toolLabel = outbound.toolName ? `\`${outbound.toolName}\`` : '工具调用';
           const sessionUrl = buildPublicSessionUrl(sessionId);
@@ -659,6 +699,7 @@ export function createImDispatcher(dependencies: {
             if (!marked) {
               return { allowed: false, reason: 'Inbox item is no longer active.' };
             }
+            transitionReaction('thinking_face');
             return { allowed: true };
           },
           onOutboundEvent,
@@ -685,6 +726,7 @@ export function createImDispatcher(dependencies: {
       }
 
       if (!turnResult.started) {
+        transitionReaction(null);
         dependencies.db.markInboxTerminal(
           claimed.inbox_id,
           'cancelled',
@@ -697,6 +739,14 @@ export function createImDispatcher(dependencies: {
       const aggregatedMarkdown = textAccumulator.getAggregatedText();
       const wasAborted = turnResult.terminalStatus === 'interrupted';
       const failed = Boolean(turnResult.error) || turnResult.terminalStatus === 'failed';
+
+      if (wasAborted) {
+        transitionReaction(null);
+      } else if (failed) {
+        transitionReaction('x');
+      } else {
+        transitionReaction('ok_hand');
+      }
 
       if (failed) {
         dependencies.db.markInboxTerminal(
@@ -911,6 +961,18 @@ export function createImDispatcher(dependencies: {
         input.canonicalThreadKey,
         'Cancelled by /stop command.',
       );
+      for (const cancelled of cancelledQueued) {
+        if (cancelled.source_message_ts) {
+          void dependencies.connectionManager
+            .removeReaction(input.connection.connection_id, {
+              channelId: cancelled.channel_id,
+              threadTs: cancelled.reply_thread_ts,
+              messageTs: cancelled.source_message_ts,
+              emoji: 'eyes',
+            })
+            .catch(() => undefined);
+        }
+      }
 
       const activeInbox = dependencies.db.findActiveRunningInbox(
         input.connection.connection_id,
