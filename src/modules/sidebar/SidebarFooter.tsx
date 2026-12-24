@@ -1,10 +1,11 @@
 import { Settings, ArrowUpCircle, AlertTriangle } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
-import type { ReleaseInfo } from '@/shared/types';
+import type { ReleaseInfo, SystemUpdateController } from '@/shared/types';
 
 type SidebarFooterProps = {
   updateAvailable: boolean;
+  selfUpdate: SystemUpdateController;
   restartRequired: boolean;
   releaseInfo: ReleaseInfo | null;
   latestVersion: string | null;
@@ -16,6 +17,7 @@ type SidebarFooterProps = {
 /** Rendered by SidebarContent at the bottom of the panel for settings and update status. */
 export default function SidebarFooter({
   updateAvailable,
+  selfUpdate,
   restartRequired,
   releaseInfo,
   latestVersion,
@@ -23,6 +25,16 @@ export default function SidebarFooter({
   onShowSettings,
   t,
 }: SidebarFooterProps) {
+  // A checkout that can update itself says what the update does; others name the release.
+  const updateTitle = selfUpdate.isUpdating
+    ? t('version.updating')
+    : selfUpdate.updateAvailable
+      ? selfUpdate.status?.availableMode === 'pull'
+        ? t('version.commitsBehind', { count: selfUpdate.status.behind })
+        : t('version.rebuildAvailable')
+      : releaseInfo?.title || `v${latestVersion}`;
+  const updateHint = t(selfUpdate.isUpdating ? 'version.viewProgress' : 'version.updateAvailable');
+
   return (
     <div className="flex-shrink-0" style={{ paddingBottom: 'var(--safe-area-inset-bottom)' }}>
       {/* Restart-required banner: the running server version differs from the
@@ -57,10 +69,10 @@ export default function SidebarFooter({
               </div>
               <div className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-normal text-blue-600 dark:text-blue-300">
-                  {releaseInfo?.title || `v${latestVersion}`}
+                  {updateTitle}
                 </span>
                 <span className="text-[10px] text-blue-500/70 dark:text-blue-400/60">
-                  {t('version.updateAvailable')}
+                  {updateHint}
                 </span>
               </div>
             </button>
@@ -78,10 +90,10 @@ export default function SidebarFooter({
               </div>
               <div className="min-w-0 flex-1 text-left">
                 <span className="block truncate text-sm font-normal text-blue-600 dark:text-blue-300">
-                  {releaseInfo?.title || `v${latestVersion}`}
+                  {updateTitle}
                 </span>
                 <span className="text-xs text-blue-500/70 dark:text-blue-400/60">
-                  {t('version.updateAvailable')}
+                  {updateHint}
                 </span>
               </div>
             </button>

@@ -5,7 +5,7 @@ import type { TFunction } from 'i18next';
 
 import { Button } from '@/shared/ui';
 import { VersionUpgradeModal } from '@/modules/version-upgrade';
-import type { PendingSidebarDeletion, Project, ReleaseInfo } from '@/shared/types';
+import type { PendingSidebarDeletion, Project, ReleaseInfo, SystemUpdateController } from '@/shared/types';
 import { normalizeProjectForSettings } from '@/modules/sidebar/utils/sidebarProjectFormatting';
 import { ProjectDeleteBotsWarning } from '@/modules/bots';
 import { ProjectCreationWizard } from '@/modules/project-creation-wizard';
@@ -33,6 +33,7 @@ type SidebarModalsProps = {
   currentVersion: string;
   latestVersion: string | null;
   updateAvailable: boolean;
+  selfUpdate: SystemUpdateController;
   t: TFunction;
 };
 
@@ -60,6 +61,7 @@ export default function SidebarModals({
   currentVersion,
   latestVersion,
   updateAvailable,
+  selfUpdate,
   t,
 }: SidebarModalsProps) {
   // Settings expects project identity/path fields to be present for dropdown labels and local-scope MCP config.
@@ -262,6 +264,7 @@ export default function SidebarModals({
         currentVersion={currentVersion}
         latestVersion={latestVersion}
         updateAvailable={updateAvailable}
+        selfUpdate={selfUpdate}
       />
     </>
   );

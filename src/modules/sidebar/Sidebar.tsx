@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useDeviceSettings } from '@/shared/hooks/useDeviceSettings';
+import { useSystemUpdate } from '@/shared/hooks/useSystemUpdate';
 import { useVersionCheck } from '@/shared/hooks/useVersionCheck';
 import { useUiPreferences, useSetUiPreference } from '@/shared/context/UiPreferencesContext';
 import { GITHUB_REPO_NAME, GITHUB_REPO_OWNER } from '@/shared/constants';
@@ -65,6 +66,8 @@ function Sidebar({
     GITHUB_REPO_OWNER,
     GITHUB_REPO_NAME,
   );
+  const selfUpdate = useSystemUpdate();
+  const showUpdateNotice = updateAvailable || selfUpdate.updateAvailable || selfUpdate.isUpdating;
   const preferences = useUiPreferences();
   const setPreference = useSetUiPreference();
   const { sidebarVisible } = preferences;
@@ -283,6 +286,7 @@ function Sidebar({
         currentVersion={currentVersion}
         latestVersion={latestVersion}
         updateAvailable={updateAvailable}
+        selfUpdate={selfUpdate}
         t={t}
       />
 
@@ -306,7 +310,7 @@ function Sidebar({
           showTasksHub={tasksHub.showTasksHub}
           pendingApprovalsCount={tasksHub.pendingApprovalsCount}
           onOpenTasksHub={tasksHub.openTasksHub}
-          updateAvailable={updateAvailable}
+          updateAvailable={showUpdateNotice}
           restartRequired={restartRequired}
           onShowVersionModal={() => setShowVersionModal(true)}
           t={t}
@@ -394,7 +398,8 @@ function Sidebar({
             showTasksHub={tasksHub.showTasksHub}
             pendingApprovalsCount={tasksHub.pendingApprovalsCount}
             onOpenTasksHub={tasksHub.openTasksHub}
-            updateAvailable={updateAvailable}
+            updateAvailable={showUpdateNotice}
+            selfUpdate={selfUpdate}
             restartRequired={restartRequired}
             releaseInfo={releaseInfo}
             latestVersion={latestVersion}

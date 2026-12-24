@@ -124,7 +124,9 @@ docs/
 
 ## 构建与部署
 
-Web 端只通知新版本。为兼容旧页面，受保护的 `POST /api/system/update` 返回 HTTP 410 和可读错误，不执行安装或重启命令。
+Web 端默认只通知新版本。只有"git 仓库目录安装 + PM2 托管"的实例提供一键更新；其他安装（npm 全局、固定运行目录、平台托管等）的 `GET /api/system/update/status` 返回 `supported: false`，`POST /api/system/update` 返回 HTTP 410 和可读错误，不执行安装或重启命令。
+
+**UI 自更新**：`server/modules/system` 定时 `git fetch` 当前分支的上游，与本地 HEAD、运行中构建（`dist/build-info.json`，vite 构建时写入完整 commit）比较——落后上游给「更新并重启」，HEAD 超前于运行构建给「构建并重启」。点击后服务端只写 `~/.cloudcli/update-state.json` 并拉起 `scripts/self-update.mjs`：它先二次 detach 脱离服务进程树（否则 PM2 的 tree-kill 会连带杀掉它），再 ff-only 拉取 → 依赖变了才停服务装依赖 → 前端构建到 `dist.next`、服务端照常原子晋升 → 替换 `dist` → `pm2 restart`，日志 `~/.cloudcli/update.log`。任一步失败则 `git reset --keep` 回原提交、丢弃暂存产物、拉起服务。重启结果由新启动的服务按"启动的构建是否等于目标 commit"判定；判定成功且 `/health` 连续正常后执行 `pm2 save`。工作区有未提交改动或与上游分叉时拒绝执行。
 
 ```bash
 npm run build        # build:client (vite → dist/) + build:server (tsc → dist-server 原子晋升)

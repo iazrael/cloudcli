@@ -1,10 +1,11 @@
 import { ArrowRight, ExternalLink, X } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
-import type { ReleaseInfo } from '@/shared/types';
+import { SelfUpdateDialog } from '@/modules/version-upgrade/SelfUpdateDialog';
+import type { ReleaseInfo, SystemUpdateController } from '@/shared/types';
 
 type VersionUpgradeModalProps = {
     isOpen: boolean;
@@ -13,14 +14,26 @@ type VersionUpgradeModalProps = {
     currentVersion: string;
     latestVersion: string | null;
     updateAvailable: boolean;
+    /** Present when the host wires self-update; installs that cannot update themselves still see the release notice. */
+    selfUpdate?: SystemUpdateController;
 };
 
-/** Used by the sidebar to show the installed version and GitHub release notes. */
+/** Used by the sidebar to show GitHub release notes, or the self-update dialog on a PM2-supervised git checkout. */
 export function VersionUpgradeModal({
-    isOpen, onClose, releaseInfo, currentVersion, latestVersion, updateAvailable,
+    isOpen, onClose, releaseInfo, currentVersion, latestVersion, updateAvailable, selfUpdate,
 }: VersionUpgradeModalProps) {
     const { t } = useTranslation('common');
+    // Id of the update job this page started. Kept above the dialog because a finished
+    // job clears the "update available" flags that would otherwise keep it on screen.
+    const [startedJobId, setStartedJobId] = useState<string | null>(null);
     if (!isOpen) return null;
+
+    if (selfUpdate && (selfUpdate.updateAvailable || selfUpdate.isUpdating || startedJobId)) {
+        return (
+            <SelfUpdateDialog onClose={onClose} selfUpdate={selfUpdate}
+                startedJobId={startedJobId} onJobStarted={setStartedJobId} />
+        );
+    }
 
     const hasUpdate = updateAvailable && Boolean(latestVersion);
     // A local build can be ahead of GitHub. Only show notes for the versions named here.

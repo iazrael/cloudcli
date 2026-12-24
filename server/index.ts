@@ -142,7 +142,11 @@ const RUNNING_VERSION = (() => {
         return null;
     }
 })();
-const systemRoutes = createSystemModule();
+const systemRoutes = createSystemModule({
+    appRoot: APP_ROOT,
+    installMode,
+    isPlatform: IS_PLATFORM,
+});
 const appBranding = createAppBrandingService({
     appRoot: APP_ROOT,
     environment: process.env,
