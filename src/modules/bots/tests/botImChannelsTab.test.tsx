@@ -81,7 +81,7 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
     expect(screen.queryByRole('tab', { name: 'settingsTabs.memory' })).toBeNull();
   });
 
-  test('edit mode of BotFormModal renders 3 tabs and switches to IM tab', async () => {
+  test('edit mode of BotFormModal renders 2 tabs (general + im) and switches to IM tab', async () => {
     vi.spyOn(api.imChannels, 'listByBot').mockResolvedValue(
       jsonResponse({ connections: [], health: { status: 'ready', autoConnectEnabled: true } }),
     );
@@ -96,7 +96,7 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
     );
 
     expect(screen.getByRole('tab', { name: 'settingsTabs.general' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: 'settingsTabs.memory' })).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: 'settingsTabs.memory' })).toBeNull();
     const imTab = screen.getByRole('tab', { name: 'settingsTabs.im' });
     fireEvent.click(imTab);
 

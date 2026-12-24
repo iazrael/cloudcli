@@ -421,21 +421,22 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="space-y-1 sm:col-span-1">
-              <label htmlFor="im-permission-ceiling" className="block text-xs font-medium text-foreground">
-                {t('im.permissionCeilingLabel')}
-              </label>
-              <select
-                id="im-permission-ceiling"
-                value={remotePermissionMode}
-                onChange={(e) => setRemotePermissionMode(e.target.value as ImRemotePermissionMode)}
-                className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
-              >
-                <option value="default">{t('im.permissionDefault')}</option>
-                <option value="acceptEdits">{t('im.permissionAcceptEdits')}</option>
-              </select>
-            </div>
+          <div className="space-y-1">
+            <label htmlFor="im-permission-ceiling" className="block text-xs font-medium text-foreground">
+              {t('im.permissionCeilingLabel')}
+            </label>
+            <select
+              id="im-permission-ceiling"
+              value={remotePermissionMode}
+              onChange={(e) => setRemotePermissionMode(e.target.value as ImRemotePermissionMode)}
+              className="h-9 w-full appearance-none rounded-md border border-input bg-background pl-3 pr-9 text-sm text-foreground focus:border-primary focus:outline-none"
+            >
+              <option value="default">{t('im.permissionDefault')}</option>
+              <option value="acceptEdits">{t('im.permissionAcceptEdits')}</option>
+            </select>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <label htmlFor="im-approval-timeout" className="block text-xs font-medium text-foreground">
                 {t('im.approvalTimeoutLabel')}

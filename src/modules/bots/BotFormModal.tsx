@@ -55,7 +55,6 @@ import type {
   UpdateBotPayload,
 } from '@/shared/types';
 import { BotImChannelsTab } from '@/modules/bots/BotImChannelsTab';
-import { BotMemoryPanel } from '@/modules/bots/BotMemoryPanel';
 import { dispatchBotsChanged, readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 import { useProviderAuthStatus } from '@/modules/provider-auth';
 
@@ -144,8 +143,8 @@ function BotFormModalContent({
   const isEditing = Boolean(bot);
   const isReadOnly = Boolean(bot && bot.status !== 'active');
 
-  // Active settings tab when editing an existing Bot (`general` | `memory` | `im`).
-  const [activeSettingsTab, setActiveSettingsTab] = useState<'general' | 'memory' | 'im'>('general');
+  // Active settings tab when editing an existing Bot (`general` | `im`).
+  const [activeSettingsTab, setActiveSettingsTab] = useState<'general' | 'im'>('general');
 
   const initialOccupiedPaths = new Set((existingBots ?? []).map((entry) => entry.projectPath));
   const initialProjectPath = bot?.projectPath
@@ -528,7 +527,7 @@ function BotFormModalContent({
           value={permissionMode}
           disabled={isReadOnly}
           onChange={(event) => handlePermissionChange(event.target.value)}
-          className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
+          className="h-9 w-full appearance-none rounded-md border border-input bg-background pl-3 pr-9 text-sm text-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
         >
           {PERMISSION_OPTIONS.map((option) => (
             <option key={option.value} value={option.value}>
@@ -612,7 +611,7 @@ function BotFormModalContent({
             aria-label={t('form.editTitle')}
             className="flex items-center gap-1 border-b border-border/70 bg-muted/20 px-5 pt-2"
           >
-            {(['general', 'memory', 'im'] as const).map((tabKey) => {
+            {(['general', 'im'] as const).map((tabKey) => {
               const selected = activeSettingsTab === tabKey;
               return (
                 <button
@@ -635,15 +634,7 @@ function BotFormModalContent({
           </div>
         )}
 
-        {isEditing && bot && activeSettingsTab === 'memory' ? (
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <BotMemoryPanel
-              botId={bot.botId}
-              initialBot={bot}
-              onClose={onClose}
-            />
-          </div>
-        ) : isEditing && bot && activeSettingsTab === 'im' ? (
+        {isEditing && bot && activeSettingsTab === 'im' ? (
           <div className="min-h-0 flex-1 overflow-y-auto">
             <BotImChannelsTab bot={bot} isReadOnly={isReadOnly} />
           </div>

@@ -36,7 +36,7 @@
   - `/stop` 经网关受控中止（按 `expectedRunId` 核验并调用 `completeRunIfCurrent` 结算，支持无在跑 run 时撤回排队消息）；
   - 持久 `im_inbox` / `im_outbox`、Bot 三路单飞（`tryAcquire` + 释放通知 + `hasBackgroundWork`/`hasSessionWork` 防撞）、驻留引擎降权 Fail-Closed（ZCode 严格降权、Claude `startedWithBypass` 强制回收重启、Antigravity 句柄隔离、明示 Codex `acceptEdits` 语义差异）；
   - 终态分段可靠投递（先转平台格式如 Slack `mrkdwn`，再按约 3500 字符闭合代码围栏切分 + 无正文/审批超时/中断/报错 `terminal_notice` 兜底）+ 审批提示回跳 CloudCLI + 空人设提案提示；
-  - 单 Bot 独立设置页基础版（从 `BotFormModal` 拆出编辑态设置面板，分「基本与人设 / 记忆 / IM 连接」三 Tab；不动全局 `Settings.tsx` 的「Bot 记忆」；新建 Bot 保持轻量弹窗、不显示 IM 配置）。
+  - 单 Bot 编辑态设置弹窗（分「基本与人设 / IM 连接」两 Tab；单 Bot 工作台与记忆保留在现有 `BotMemoryPanel` 侧栏入口不重复放置；不动全局 `Settings.tsx` 的「Bot 记忆」；新建 Bot 保持轻量弹窗、不显示 IM 配置）。
 - **阶段 1b（V1b 体验与运维增强）**
   - 1500ms 流式预览（终态第一段通过 `target_message_ts` `edit` 覆盖预览消息，遇到 `message_not_found` 自动降级为新发消息）；
   - L4 自定义 Markdown 命令（从 `commands.routes.ts` 抽取共享 `commandsService` 支持 `.claude/commands/*.md` 模板展开）、可选 `/btw` 旁问（按 `supportsSideQuestions`）与 Slack 单入口 `/bot <cmd>` Slash Command 映射；
@@ -60,7 +60,7 @@
   - `server/modules/providers/list/{zcode/zcode-runtime.provider.ts,claude/claude-runtime.provider.ts}`：补齐驻留引擎降权 Fail-Closed（ZCode 严格降权失败抛错、Claude `startedWithBypass` 降权时拒绝复用并重启进程）；
   - `server/modules/websocket/services/{chat-websocket.service.ts,chat-run-registry.service.ts,chat-session-writer.service.ts}`：补齐 `CLIENT_RESERVED_RUNTIME_OPTIONS`、为 `runDetachedChatTurn` 增加进程内 `onRunCreated` / `onOutboundEvent` 回调、IM 回合跳过回写 `sessions.permission_mode`、按来源区分审批超时文案、暴露按 `(sessionId, expectedRunId)` 的受控中止方法；
   - `server/index.ts`：挂载 `/api/im-channels` 受保护路由，多播 `setBotDeactivationHook` 与 `setSessionInvalidationHook`，处理进程启停清理。
-- **前端模块**：`src/modules/bots/`（拆出单 Bot 独立设置面板，含「基本与人设 / 记忆 / IM 连接」三 Tab；不动全局 `Settings.tsx` 的「Bot 记忆」）、`src/shared/api.ts`（统一收口 IM API 调用）及对应 `src/modules/i18n/locales/` 翻译。
+- **前端模块**：`src/modules/bots/`（单 Bot 编辑态设置弹窗含「基本与人设 / IM 连接」两 Tab；不动全局 `Settings.tsx` 的「Bot 记忆」）、`src/shared/api.ts`（统一收口 IM API 调用）及对应 `src/modules/i18n/locales/` 翻译。
 - **核心架构活文档（代码落地阶段同步更新）**：`docs/core/overview.md`、`docs/core/chat.md`、`docs/core/providers.md`、`docs/core/frontend.md`（按实际触及范围更新）。
 
 ## 方案
@@ -387,10 +387,9 @@ sequenceDiagram
 - **前端 UI 归属（`src/modules/bots/`，遵循 `$frontend-module-standards`）**：
   - **不动全局设置**：全局 `Settings.tsx` 中的「Bot 记忆」（`BotMemorySettingsTab`，管所有 Bot 共用的 Embedding 与后台整理模型）保持原样，不塞入单 Bot 的 IM 连接配置；
   - **新建 Bot**：保持现有轻量弹窗（名称、工作目录、默认引擎/模型、权限档位），**不显示 IM 配置**（必须先创建 Bot 落库，再配置 IM）；
-  - **已有 Bot 独立「Bot 设置」面板/弹窗**：从现网已达 1060 行的 `BotFormModal.tsx` 拆出编辑态设置面板，API 统一收口到 `src/shared/api.ts`，分 3 个 Tab：
+  - **已有 Bot 编辑态「Bot 设置」弹窗**：API 统一收口到 `src/shared/api.ts`，分 2 个 Tab（单 Bot 短期工作台与记忆账本保留在聊天顶栏 `BotMemoryPanel` 独立入口，不在设置弹窗重复嵌入）：
     1. **基本与人设**：名称、头像、默认引擎/模型/推理强度、权限档位、`AGENTS.md` 人设编辑入口；
-    2. **记忆**：复用现有单 Bot 工作台与记忆视图（`BotMemoryPanel` 能力）；
-    3. **IM 连接**：
+    2. **IM 连接**：
        - V1a：Slack 连接配置（显示名、Workspace ID、Token 录入/更新或 `env:` 引用、远程权限上限 `default` / `acceptEdits` 并附 Codex `acceptEdits` 无命令审批提示、审批超时与队列上限）、**测试连接**（`auth.test`）、**启用 / 停用连接**（明确提示仅开关 IM 入口，不影响网页聊天与定时任务）、显式 **授权 Slack 用户 ID 白名单** 增删列表，以及当前绑定的活跃会话查看与重置入口；
        - V1b：补充同 Bot 多连接管理、`needs_reconciliation` 与投递异常记录的查看与确认归档操作。
 
