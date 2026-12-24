@@ -1096,7 +1096,12 @@ test('Antigravity history hides complete and truncated Bot envelopes', async () 
     ].map((row, index) => JSON.stringify({ step_index: index, type: 'USER_INPUT', ...row })).join('\n'));
     const { messages } = await new AntigravitySessionsProvider().fetchHistory(sessionId, {});
     assert.deepEqual(messages.map((row) => row.content), ['巡检', '[CloudCLI Bot Context] 手写笔记']);
-    assert.deepEqual(messages[0]?.botContextBadge, { botId: 'b1', botName: 'Faye', mode: 'interactive' });
+    assert.deepEqual(messages[0]?.botContextBadge, {
+      botId: 'b1',
+      botName: 'Faye',
+      mode: 'interactive',
+      contextBody: 'Bot instructions',
+    });
   } finally {
     restoreDataDir();
     await fs.rm(tempRoot, { recursive: true, force: true });

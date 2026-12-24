@@ -128,6 +128,7 @@ const BOT_TOOL_GUIDANCE = [
   '- `bot_state_get`: read your latest role profile, short-term workbench state, and recent active memories.',
   '- `bot_state_patch`: update your fixed-size (<=2048B) short-term workbench (`activeGoals`, `blockers`, `nextWakeupNote`) whenever main goals or blockers change.',
   '- `bot_memory_recall`: search your non-invalidated mid/long-term memories on demand.',
+  '- `bot_memory_read`: read the full text or a line range of an external reference document by its `qmd://` URI.',
   '- `bot_memory_retain`: record durable observations, experiences, decisions, or preferences (pass `supersedesRecordId` to atomically replace outdated facts).',
   '- `bot_memory_invalidate`: mark an outdated or wrong mid/long-term memory record as invalidated by `targetRecordId` (removes it from `MEMORY.md` and active recall).',
   '- `bot_profile_propose`: propose a complete persona & operating rules draft (`soulPrompt`) and optional initial goals as an approval card for the user to confirm (read-only; never mutates config directly).',

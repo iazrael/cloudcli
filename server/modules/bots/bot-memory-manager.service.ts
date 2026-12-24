@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { botsDb } from '@/modules/database/index.js';
 import type {
+  BotExternalDocumentReadResult,
   BotExternalMemoryProvider,
   BotMemoryCategory,
   BotMemoryInspectRecord,
@@ -235,6 +236,18 @@ export type RecallBotMemoryInput = {
   signal?: AbortSignal;
 };
 
+/**
+ * Input for `BotMemoryManager.readExternalDocument`.
+ */
+export type ReadBotExternalDocumentInput = {
+  botId: string;
+  uri: string;
+  fromLine?: number;
+  maxLines?: number;
+  maxChars?: number;
+  signal?: AbortSignal;
+};
+
 type BotMemoryReconcileResult = {
   changed: boolean;
   retainedCount: number;
@@ -275,6 +288,7 @@ export type BotMemoryManager = {
     deduplicated: boolean;
   }>;
   recall(input: RecallBotMemoryInput): Promise<BotMemoryRecallHit[]>;
+  readExternalDocument(input: ReadBotExternalDocumentInput): Promise<BotExternalDocumentReadResult | null>;
   listRecords(
     botId: string,
     options?: {
@@ -2039,6 +2053,45 @@ export function createBotMemoryManager(options: {
           ? ledgerHits
           : mergeRecallHits(hitGroups, limit);
       });
+    },
+
+    async readExternalDocument(input: ReadBotExternalDocumentInput) {
+      const botId = assertNonEmptyBotId(input.botId);
+      const uri = input.uri.trim();
+      if (!uri) {
+        throw new AppError('uri is required.', {
+          code: 'INVALID_BOT_MEMORY_INPUT',
+          statusCode: 400,
+        });
+      }
+      const readableProviders = Array.from(externalProviders.values()).filter(
+        (provider): provider is BotExternalMemoryProvider & Required<Pick<BotExternalMemoryProvider, 'readDocument'>> =>
+          typeof provider.readDocument === 'function',
+      );
+      if (readableProviders.length === 0) {
+        throw new AppError('No external read-only knowledge base is configured.', {
+          code: 'EXTERNAL_MEMORY_UNAVAILABLE',
+          statusCode: 404,
+        });
+      }
+      const target = resolveTarget(botId);
+      const projectPath = target?.projectPath ?? null;
+      for (const provider of readableProviders) {
+        const doc = await provider.readDocument(
+          {
+            uri,
+            projectPath,
+            fromLine: input.fromLine,
+            maxLines: input.maxLines,
+            maxChars: input.maxChars,
+          },
+          input.signal,
+        );
+        if (doc) {
+          return doc;
+        }
+      }
+      return null;
     },
 
     listRecords(botId, listOptions) {

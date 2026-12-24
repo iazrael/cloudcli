@@ -2,8 +2,8 @@
  * Read-only external memory adapter for a local `tobi/qmd` HTTP daemon
  * (`qmd mcp --http --daemon`, default loopback port `8181`).
  *
- * - Implements `BotExternalMemoryProvider` with `recall()` ONLY (no `retain` / `invalidate`),
- *   so `BotMemoryManager` never fires redundant write requests or warning noise against QMD.
+ * - Implements `BotExternalMemoryProvider` with read-only `recall()` and `readDocument()` ONLY
+ *   (no `retain` / `invalidate`), so `BotMemoryManager` never fires write requests against QMD.
  * - Supports tiered search modes (`lex` pure BM25, `hybrid` lex+vec without reranker, `deep`
  *   with reranker), collection whitelists, score discounting capped at `0.88`, stable path+heading
  *   record IDs (`qmd:<collection>:<relPath>#<hash8>`), Markdown stripping + 220-char truncation,
@@ -18,10 +18,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type {
+  BotExternalDocumentReadResult,
   BotExternalMemoryProvider,
   BotMemoryCategory,
   BotMemoryRecallHit,
 } from '@/shared/types.js';
+import { AppError } from '@/shared/utils.js';
 
 /** Search tier forwarded to `qmd` `POST /query`. Consumed by `qmd-external-memory.provider.ts` and tests. */
 export type QmdSearchMode = 'lex' | 'hybrid' | 'deep';
@@ -53,6 +55,15 @@ export const MAX_QMD_CONTENT_CHARS = 220;
 const WARNING_THROTTLE_MS = 60_000;
 const MAX_QMD_QUERY_CHARS = 400;
 const MAX_LEX_SUBQUERIES = 4;
+const LEAD_BODY_FETCH_LIMIT = 3;
+const LEAD_BODY_FETCH_MAX_LINES = 45;
+const LEAD_BODY_CACHE_TTL_MS = 5 * 60_000;
+const LEAD_BODY_CACHE_MAX_ENTRIES = 128;
+const DEFAULT_READ_MAX_LINES = 120;
+const MAX_READ_LINES = 300;
+const DEFAULT_READ_MAX_CHARS = 8_000;
+const MAX_READ_CHARS = 16_000;
+const MIN_READ_TIMEOUT_MS = 2_000;
 const VALID_CATEGORIES = new Set<BotMemoryCategory>([
   'observation',
   'experience',
@@ -68,7 +79,7 @@ const LATIN_STOPWORDS = new Set([
   'how', 'what', 'why', 'when', 'where', 'can', 'could', 'should', 'would',
   'please', 'help', 'me', 'check', 'about',
 ]);
-const YAML_FRONTMATTER_LINE_REGEX = /^(?:id|title|type|status|created_at|updated_at|createdAt|updatedAt|derived_from|source|sources|tags|aliases|category|date|author)\s*:/i;
+const YAML_FRONTMATTER_LINE_REGEX = /^(?:id|title|type|status|created_at|updated_at|createdAt|updatedAt|derived_from|source|sources|tags|aliases|category|date|author|related_concepts|relatedConcepts)\s*:/i;
 const DIFF_HUNK_LINE_REGEX = /^@@\s+-\d+(?:,\d+)?(?:\s+\+\d+(?:,\d+)?)?\s+@@.*$/;
 
 function parsePositiveTimeoutMs(raw: string | number | undefined, fallback: number): number {
@@ -585,9 +596,10 @@ function formatQmdContent(
   title: string,
   rawSnippet: string,
   item?: Record<string, unknown>,
+  fallbackLeadBody?: string,
 ): string {
   const cleanTitle = stripMarkdownForSnippet(title);
-  const cleanBody = stripMarkdownForSnippet(rawSnippet);
+  const cleanBody = stripMarkdownForSnippet(rawSnippet) || (fallbackLeadBody?.trim() ?? '');
   if (!cleanTitle && !cleanBody) {
     return '';
   }
@@ -606,6 +618,260 @@ function formatQmdContent(
     combined = `[${cleanTitle}] ${cleanBody}`;
   }
   return truncateContent(combined, MAX_QMD_CONTENT_CHARS);
+}
+
+type StrictQmdUri = {
+  collection: string;
+  relPath: string;
+  canonicalUri: string;
+};
+
+const FORBIDDEN_URI_CHAR_REGEX = /[\x00-\x1F\x7F\\?#]/;
+
+function strictDecodeUriSegment(raw: string): string {
+  let current = raw;
+  for (let pass = 0; pass < 3; pass += 1) {
+    if (!current.includes('%')) {
+      return current;
+    }
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(current);
+    } catch {
+      throw new AppError('Malformed percent-encoding in qmd:// URI.', {
+        code: 'INVALID_QMD_URI',
+        statusCode: 400,
+      });
+    }
+    if (decoded === current) {
+      break;
+    }
+    current = decoded;
+  }
+  if (current.includes('%')) {
+    throw new AppError('Excessive percent-encoding in qmd:// URI.', {
+      code: 'INVALID_QMD_URI',
+      statusCode: 400,
+    });
+  }
+  return current;
+}
+
+function parseStrictQmdDocumentUri(
+  rawUri: string,
+  allowedCollections: readonly string[],
+): StrictQmdUri {
+  const trimmed = rawUri.trim();
+  if (!trimmed.startsWith('qmd://')) {
+    throw new AppError('Only qmd://<collection>/<path> URIs are supported.', {
+      code: 'INVALID_QMD_URI',
+      statusCode: 400,
+    });
+  }
+  // Reject control chars, query/hash fragments, and backslashes before decoding.
+  if (FORBIDDEN_URI_CHAR_REGEX.test(trimmed)) {
+    throw new AppError('Invalid characters in qmd:// URI.', {
+      code: 'INVALID_QMD_URI',
+      statusCode: 400,
+    });
+  }
+  const withoutScheme = trimmed.slice('qmd://'.length);
+  const slashIndex = withoutScheme.indexOf('/');
+  if (slashIndex <= 0) {
+    throw new AppError('qmd:// URI must include both collection and document path.', {
+      code: 'INVALID_QMD_URI',
+      statusCode: 400,
+    });
+  }
+  const collection = strictDecodeUriSegment(withoutScheme.slice(0, slashIndex)).trim();
+  const rawRelPath = withoutScheme.slice(slashIndex + 1);
+  if (
+    !collection
+    || !rawRelPath
+    || collection === '.'
+    || collection === '..'
+    || collection.includes('/')
+    || FORBIDDEN_URI_CHAR_REGEX.test(collection)
+  ) {
+    throw new AppError('Invalid collection in qmd:// URI.', {
+      code: 'INVALID_QMD_URI',
+      statusCode: 400,
+    });
+  }
+
+  const rawSegments = rawRelPath.split('/');
+  const cleanSegments: string[] = [];
+  for (const rawSeg of rawSegments) {
+    const decoded = strictDecodeUriSegment(rawSeg).trim();
+    if (
+      !decoded
+      || decoded === '.'
+      || decoded === '..'
+      || decoded.includes('/')
+      || FORBIDDEN_URI_CHAR_REGEX.test(decoded)
+    ) {
+      throw new AppError('Path traversal or invalid segment is not allowed in qmd:// URI.', {
+        code: 'INVALID_QMD_URI',
+        statusCode: 400,
+      });
+    }
+    cleanSegments.push(decoded);
+  }
+  if (cleanSegments.length === 0) {
+    throw new AppError('Document path is required in qmd:// URI.', {
+      code: 'INVALID_QMD_URI',
+      statusCode: 400,
+    });
+  }
+
+  if (allowedCollections.length > 0 && !allowedCollections.includes(collection)) {
+    throw new AppError(`Collection "${collection}" is not in the configured QMD allowlist.`, {
+      code: 'QMD_COLLECTION_FORBIDDEN',
+      statusCode: 403,
+    });
+  }
+
+  const relPath = cleanSegments.join('/');
+  return {
+    collection,
+    relPath,
+    canonicalUri: `qmd://${collection}/${relPath}`,
+  };
+}
+
+function stripLeadingQmdContextComment(rawText: string): string {
+  return rawText.replace(/^<!--\s*Context:[\s\S]*?-->\s*(?:\r?\n)*/i, '');
+}
+
+function extractLeadBodyFromMarkdown(rawMarkdown: string, title: string): string {
+  const withoutContext = stripLeadingQmdContextComment(rawMarkdown).replace(/^\uFEFF/, '');
+  // Strip a full leading YAML frontmatter block (`---\n...\n---` or empty `---\n---`) when present.
+  let body = withoutContext;
+  const fmMatch = /^---\r?\n(?:[\s\S]*?\r?\n)?---(?:\r?\n|$)/.exec(body);
+  if (fmMatch) {
+    body = body.slice(fmMatch[0].length);
+  } else if (body.startsWith('---\n') || body.startsWith('---\r\n')) {
+    // Frontmatter ran past the fetched line window; nothing usable in this slice.
+    return '';
+  }
+
+  const lines = body.split(/\r?\n/);
+  const cleanTitleLower = stripMarkdownForSnippet(title).toLowerCase();
+  const kept: string[] = [];
+  let skippedMatchingH1 = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      continue;
+    }
+    if (!skippedMatchingH1 && /^#\s+/.test(trimmed)) {
+      const headingText = trimmed.replace(/^#\s+/, '').trim().toLowerCase();
+      if (cleanTitleLower && headingText === cleanTitleLower) {
+        skippedMatchingH1 = true;
+        continue;
+      }
+    }
+    kept.push(line);
+  }
+
+  return kept
+    .join('\n')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/~~~[\s\S]*?~~~/g, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, '')
+    .replace(/[`*_~]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseQmdMcpJsonRpcEnvelope(rawText: string, contentType: string): Record<string, unknown> | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (!contentType.includes('text/event-stream') && trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  // Streamable HTTP SSE format: scan `data:` lines for the JSON-RPC response frame.
+  let lastObject: Record<string, unknown> | null = null;
+  for (const line of trimmed.split(/\r?\n/)) {
+    if (!line.startsWith('data:')) {
+      continue;
+    }
+    const payload = line.slice('data:'.length).trim();
+    if (!payload || payload === '[DONE]') {
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(payload);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>;
+        if ('result' in record || 'error' in record) {
+          return record;
+        }
+        lastObject = record;
+      }
+    } catch {
+      // Ignore malformed SSE comment/chunk lines.
+    }
+  }
+  return lastObject;
+}
+
+type QmdMcpFetchedDoc = {
+  title?: string;
+  text: string;
+};
+
+function extractQmdMcpGetPayload(envelope: Record<string, unknown>): QmdMcpFetchedDoc | null {
+  const result = envelope.result;
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    return null;
+  }
+  const resultRecord = result as Record<string, unknown>;
+  if (resultRecord.isError === true) {
+    return null;
+  }
+  const content = resultRecord.content;
+  if (!Array.isArray(content)) {
+    return null;
+  }
+  for (const entry of content) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      continue;
+    }
+    const item = entry as Record<string, unknown>;
+    if (item.type === 'resource' && item.resource && typeof item.resource === 'object' && !Array.isArray(item.resource)) {
+      const resource = item.resource as Record<string, unknown>;
+      if (typeof resource.text === 'string') {
+        const title = typeof resource.title === 'string' && resource.title.trim()
+          ? resource.title.trim()
+          : undefined;
+        return {
+          ...(title ? { title } : {}),
+          text: stripLeadingQmdContextComment(resource.text),
+        };
+      }
+    }
+    if (item.type === 'text' && typeof item.text === 'string') {
+      return {
+        text: stripLeadingQmdContextComment(item.text),
+      };
+    }
+  }
+  return null;
 }
 
 function deriveCategory(item: Record<string, unknown>, collection: string): BotMemoryCategory {
@@ -695,7 +961,8 @@ export function resolveEnvQmdTimeoutMs(): number {
 
 /**
  * Creates a strictly read-only `BotExternalMemoryProvider` talking to a local `qmd` HTTP daemon's
- * `POST /query` endpoint. Never exposes `retain` or `invalidate`.
+ * `POST /query` (search) and stateless `POST /mcp` (`get`, document read / lead-body backfill)
+ * endpoints. Never exposes `retain` or `invalidate`.
  * Consumed by `bot-memory-manager.service.ts`, `markdown-hybrid-index.service.ts`, and tests.
  */
 export function createQmdExternalMemoryProvider(
@@ -710,6 +977,8 @@ export function createQmdExternalMemoryProvider(
   const apiKey = config.apiKey?.trim() || '';
   const fetchImpl = config.fetchImpl ?? fetch;
   let lastWarningAtMs = 0;
+  let mcpRequestId = 0;
+  const leadBodyCache = new Map<string, { body: string; expiresAtMs: number }>();
 
   const warnThrottled = (message: string, details: Record<string, unknown>): void => {
     const now = Date.now();
@@ -718,6 +987,83 @@ export function createQmdExternalMemoryProvider(
     }
     lastWarningAtMs = now;
     console.warn(`[QmdExternalMemoryProvider] ${message}`, details);
+  };
+
+  const fetchQmdMcpGet = async (
+    fileUri: string,
+    fromLine: number,
+    maxLines: number,
+    signal: AbortSignal,
+  ): Promise<QmdMcpFetchedDoc | null> => {
+    const headers: Record<string, string> = {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    };
+    if (apiKey) {
+      headers.authorization = `Bearer ${apiKey}`;
+    }
+    mcpRequestId += 1;
+    const response = await fetchImpl(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: mcpRequestId,
+        method: 'tools/call',
+        params: {
+          name: 'get',
+          arguments: {
+            file: fileUri,
+            fromLine,
+            maxLines,
+            lineNumbers: false,
+          },
+        },
+      }),
+      signal,
+    });
+    if (!response.ok) {
+      return null;
+    }
+    const contentType = response.headers.get('content-type') ?? '';
+    const rawBody = await response.text();
+    const envelope = parseQmdMcpJsonRpcEnvelope(rawBody, contentType);
+    if (!envelope) {
+      return null;
+    }
+    return extractQmdMcpGetPayload(envelope);
+  };
+
+  const fetchLeadBodyWithCache = async (
+    uri: string,
+    title: string,
+    signal: AbortSignal,
+  ): Promise<string> => {
+    const now = Date.now();
+    const cached = leadBodyCache.get(uri);
+    if (cached && cached.expiresAtMs > now) {
+      return cached.body;
+    }
+    if (signal.aborted) {
+      return '';
+    }
+    try {
+      const doc = await fetchQmdMcpGet(uri, 1, LEAD_BODY_FETCH_MAX_LINES, signal);
+      if (!doc?.text) {
+        return '';
+      }
+      const leadBody = extractLeadBodyFromMarkdown(doc.text, title);
+      if (leadBodyCache.size >= LEAD_BODY_CACHE_MAX_ENTRIES) {
+        const oldestKey = leadBodyCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          leadBodyCache.delete(oldestKey);
+        }
+      }
+      leadBodyCache.set(uri, { body: leadBody, expiresAtMs: now + LEAD_BODY_CACHE_TTL_MS });
+      return leadBody;
+    } catch {
+      return '';
+    }
   };
 
   return {
@@ -798,8 +1144,19 @@ export function createQmdExternalMemoryProvider(
         const allowedCategories = input.categories && input.categories.length > 0
           ? new Set(input.categories)
           : null;
-        const byRecordId = new Map<string, BotMemoryRecallHit>();
 
+        type PreparedCandidate = {
+          item: Record<string, unknown>;
+          location: ParsedQmdLocation;
+          uri: string;
+          category: BotMemoryCategory;
+          title: string;
+          rawSnippet: string;
+          cleanSnippetBody: string;
+          rawScore: number;
+        };
+
+        const candidates: PreparedCandidate[] = [];
         for (const rawEntry of rawItems) {
           if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
             continue;
@@ -824,35 +1181,96 @@ export function createQmdExternalMemoryProvider(
 
           const title = readFirstNonEmptyString(item, ['title', 'heading', 'section', 'headingPath']);
           const rawSnippet = readFirstNonEmptyString(item, ['snippet', 'content', 'body', 'text']);
-          const content = formatQmdContent(title, rawSnippet, item);
+          const cleanSnippetBody = stripMarkdownForSnippet(rawSnippet);
+          const rawScore = Math.max(0, Math.min(1, extractRawScore(item)));
+          const uri = `qmd://${location.collection}/${location.relPath}`;
+
+          candidates.push({
+            item,
+            location,
+            uri,
+            category,
+            title,
+            rawSnippet,
+            cleanSnippetBody,
+            rawScore,
+          });
+        }
+
+        // When `qmd` slices a hit inside YAML frontmatter, `cleanSnippetBody` is empty.
+        // Backfill the lead body for the top few such hits within the same timeout budget
+        // so both recall output and coverage-based score calibration see real prose.
+        const leadBodyByUri = new Map<string, string>();
+        const emptyBodyTargets = candidates
+          .filter((candidate) => !candidate.cleanSnippetBody)
+          .sort((a, b) => b.rawScore - a.rawScore);
+        const uniqueTargets: Array<{ uri: string; title: string }> = [];
+        const seenTargetUris = new Set<string>();
+        for (const target of emptyBodyTargets) {
+          if (seenTargetUris.has(target.uri)) {
+            continue;
+          }
+          seenTargetUris.add(target.uri);
+          uniqueTargets.push({ uri: target.uri, title: target.title });
+          if (uniqueTargets.length >= LEAD_BODY_FETCH_LIMIT) {
+            break;
+          }
+        }
+        if (uniqueTargets.length > 0 && !controller.signal.aborted) {
+          const fetchedBodies = await Promise.all(
+            uniqueTargets.map(async (target) => ({
+              uri: target.uri,
+              body: await fetchLeadBodyWithCache(target.uri, target.title, controller.signal),
+            })),
+          );
+          for (const entry of fetchedBodies) {
+            if (entry.body) {
+              leadBodyByUri.set(entry.uri, entry.body);
+            }
+          }
+        }
+
+        const byRecordId = new Map<string, BotMemoryRecallHit>();
+        for (const candidate of candidates) {
+          const fallbackLeadBody = !candidate.cleanSnippetBody
+            ? leadBodyByUri.get(candidate.uri)
+            : undefined;
+          const content = formatQmdContent(
+            candidate.title,
+            candidate.rawSnippet,
+            candidate.item,
+            fallbackLeadBody,
+          );
           if (!content) {
             continue;
           }
 
           const headingSeed = (
-            readFirstNonEmptyString(item, ['headingPath', 'section', 'heading', 'title']).toLowerCase()
-            || String(item.chunkIndex ?? item.lineStart ?? item.line ?? 'root')
+            readFirstNonEmptyString(candidate.item, ['headingPath', 'section', 'heading', 'title']).toLowerCase()
+            || String(candidate.item.chunkIndex ?? candidate.item.lineStart ?? candidate.item.line ?? 'root')
           );
-          const recordId = deriveStableQmdRecordId(location.collection, location.relPath, headingSeed);
-          const rawScore = extractRawScore(item);
-          const clampedRawScore = Math.max(0, Math.min(1, rawScore));
+          const recordId = deriveStableQmdRecordId(
+            candidate.location.collection,
+            candidate.location.relPath,
+            headingSeed,
+          );
           const calibratedScore = calibrateQmdHitScore(
             searchMode,
-            clampedRawScore,
+            candidate.rawScore,
             scoreDiscount,
             cleanQuery,
-            `${title} ${content} ${location.relPath}`,
+            `${candidate.title} ${fallbackLeadBody ?? ''} ${content} ${candidate.location.relPath}`,
           );
 
           const hit: BotMemoryRecallHit = {
             recordId,
             tier: 'semantic',
-            category,
+            category: candidate.category,
             content,
             importance: 3,
             score: calibratedScore,
-            evidenceNote: `qmd://${location.collection}/${location.relPath}`,
-            recordedAtMs: extractRecordedAtMs(item, input.nowMs),
+            evidenceNote: candidate.uri,
+            recordedAtMs: extractRecordedAtMs(candidate.item, input.nowMs),
           };
 
           const existing = byRecordId.get(recordId);
@@ -876,6 +1294,83 @@ export function createQmdExternalMemoryProvider(
         clearTimeout(timer);
         signal?.removeEventListener('abort', onExternalAbort);
       }
+    },
+
+    async readDocument(input, signal): Promise<BotExternalDocumentReadResult | null> {
+      const parsed = parseStrictQmdDocumentUri(input.uri, collections);
+      const fromLine = typeof input.fromLine === 'number' && Number.isFinite(input.fromLine) && input.fromLine >= 1
+        ? Math.floor(input.fromLine)
+        : 1;
+      const maxLines = typeof input.maxLines === 'number' && Number.isFinite(input.maxLines) && input.maxLines >= 1
+        ? Math.min(MAX_READ_LINES, Math.floor(input.maxLines))
+        : DEFAULT_READ_MAX_LINES;
+      const maxChars = typeof input.maxChars === 'number' && Number.isFinite(input.maxChars) && input.maxChars >= 200
+        ? Math.min(MAX_READ_CHARS, Math.floor(input.maxChars))
+        : DEFAULT_READ_MAX_CHARS;
+
+      if (signal?.aborted) {
+        return null;
+      }
+
+      const readTimeoutMs = Math.max(timeoutMs, MIN_READ_TIMEOUT_MS);
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        controller.abort(new Error(`QMD document read timed out after ${readTimeoutMs}ms`));
+      }, readTimeoutMs);
+      timer.unref?.();
+      const onExternalAbort = () => controller.abort(signal?.reason);
+      if (signal) {
+        signal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+
+      try {
+        // Request one extra line so `truncated` accurately reflects whether more lines exist.
+        const doc = await fetchQmdMcpGet(parsed.canonicalUri, fromLine, maxLines + 1, controller.signal);
+        if (!doc) {
+          return null;
+        }
+        const rawLines = doc.text.split(/\r?\n/);
+        let truncated = rawLines.length > maxLines;
+        const lineCandidates = truncated ? rawLines.slice(0, maxLines) : rawLines;
+        const keptLines: string[] = [];
+        let charCount = 0;
+        for (const line of lineCandidates) {
+          const nextLength = keptLines.length === 0 ? line.length : charCount + 1 + line.length;
+          if (nextLength > maxChars) {
+            truncated = true;
+            if (keptLines.length === 0) {
+              keptLines.push(`${line.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`);
+            }
+            break;
+          }
+          keptLines.push(line);
+          charCount = nextLength;
+        }
+        return {
+          uri: parsed.canonicalUri,
+          ...(doc.title ? { title: doc.title } : {}),
+          content: keptLines.join('\n'),
+          fromLine,
+          returnedLines: keptLines.length,
+          truncated,
+        };
+      } catch (error) {
+        if (!signal?.aborted) {
+          warnThrottled('QMD /mcp get failed while reading external document.', {
+            baseUrl,
+            uri: parsed.canonicalUri,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return null;
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onExternalAbort);
+      }
+    },
+
+    close(): void {
+      leadBodyCache.clear();
     },
   };
 }

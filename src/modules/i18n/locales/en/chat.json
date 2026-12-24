@@ -724,7 +724,10 @@
   "botContextBadge": {
     "interactive": "Bot context · {{name}}",
     "wakeup": "Bot wakeup · {{name}}",
-    "recall": "Bot memory recall · {{name}}"
+    "recall": "Bot memory recall · {{name}}",
+    "expandTooltip": "Click to inspect injected Bot context",
+    "collapseTooltip": "Collapse injected context",
+    "panelTitle": "Injected Bot context for this turn"
   },
   "permissionCard": {
     "title": "Permission required",
@@ -771,6 +774,10 @@
       "bot_memory_recall": {
         "title": "Search Bot Memory",
         "description": "Search this Bot’s saved experiences, decisions, and preferences."
+      },
+      "bot_memory_read": {
+        "title": "Read Knowledge Document",
+        "description": "Read an external read-only knowledge base document by its qmd:// URI."
       },
       "bot_memory_retain": {
         "title": "Save Bot Memory",

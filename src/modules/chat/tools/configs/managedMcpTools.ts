@@ -128,7 +128,7 @@ function defineManagedTool(spec: Omit<ManagedMcpToolSpec, 'serverKey' | 'default
 }
 
 const MANAGED_MCP_TOOL_SPECS: readonly ManagedMcpToolSpec[] = [
-  // ---- cloudcli-bot (6 tools) ----
+  // ---- cloudcli-bot (7 tools) ----
   defineManagedTool({
     server: 'cloudcli-bot',
     tool: 'bot_state_get',
@@ -171,6 +171,24 @@ const MANAGED_MCP_TOOL_SPECS: readonly ManagedMcpToolSpec[] = [
       return query
         ? truncateText(query, 56)
         : t('chat:managedMcp.summaries.recentMemories', { defaultValue: 'Recent memories' });
+    },
+  }),
+  defineManagedTool({
+    server: 'cloudcli-bot',
+    tool: 'bot_memory_read',
+    defaultTitle: 'Read Knowledge Document',
+    defaultDescription: 'Read an external read-only knowledge base document by its qmd:// URI.',
+    riskLevel: 'read',
+    summarizeInput: (input) => {
+      const uri = readString(input, 'uri');
+      if (!uri) {
+        return null;
+      }
+      const fromLine = typeof input.fromLine === 'number' && Number.isFinite(input.fromLine)
+        ? Math.floor(input.fromLine)
+        : null;
+      const suffix = fromLine && fromLine > 1 ? ` (L${fromLine}+)` : '';
+      return truncateText(`${uri}${suffix}`, 60);
     },
   }),
   defineManagedTool({

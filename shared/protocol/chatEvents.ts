@@ -125,6 +125,8 @@ export type BotContextBadge = {
   botId: string;
   botName: string;
   mode: 'interactive' | 'wakeup' | 'recall';
+  /** Raw text inside `[CloudCLI Bot Context]`, shown when the user expands the badge. */
+  contextBody?: string;
 };
 
 /**

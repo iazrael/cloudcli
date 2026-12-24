@@ -502,10 +502,11 @@ test('bot context envelope stripping requires botId/botName/mode attributes and 
     botId: 'bot-release',
     botName: '发布检查',
     mode: 'interactive',
+    contextBody: 'L0 instructions here',
   });
   assert.equal(stripBotContextEnvelopeText(wrapped), '请核对迁移脚本');
 
-  // P2 `mode=recall` envelope round-trips cleanly into `badge.mode === 'recall'`.
+  // P2 `mode=recall` envelope round-trips cleanly into `badge.mode === 'recall'` with body preserved.
   const wrappedRecall = wrapWithBotContextEnvelope({
     botId: 'bot-release',
     botName: '发布检查',
@@ -520,8 +521,21 @@ test('bot context envelope stripping requires botId/botName/mode attributes and 
     botId: 'bot-release',
     botName: '发布检查',
     mode: 'recall',
+    contextBody: 'Recalled Workspace Memories for this turn:\n- 网关限流突发桶容量设为 200',
   });
   assert.equal(stripBotContextEnvelopeText(wrappedRecall), '那网关限流突发桶应该设多少？');
+
+  // Escaped closing markers inside contextBody are unescaped cleanly when stripped.
+  const wrappedEscaped = wrapWithBotContextEnvelope({
+    botId: 'bot-release',
+    botName: '发布检查',
+    mode: 'interactive',
+    contextBody: 'Note mentioning [/CloudCLI Bot Context] inside body',
+    userPrompt: '正文内容',
+  });
+  const parsedEscaped = stripBotContextEnvelope(wrappedEscaped);
+  assert.equal(parsedEscaped?.strippedText, '正文内容');
+  assert.equal(parsedEscaped?.badge.contextBody, 'Note mentioning [/CloudCLI Bot Context] inside body');
 
   // Plain user message starting with `[CloudCLI Bot Context]` without structured attributes must stay untouched.
   const userTypedBlock = '[CloudCLI Bot Context]\n这是用户手打的笔记\n[/CloudCLI Bot Context]\n\n请帮我总结';

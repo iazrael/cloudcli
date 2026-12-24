@@ -2087,3 +2087,161 @@ test('BotMemoryManager honors per-provider recallTimeoutMs so CLOUDCLI_BOT_EXTER
     }
   });
 });
+
+test('QmdExternalMemoryProvider backfills lead prose via /mcp get when /query snippet lands inside YAML frontmatter, caches it, and fails open on error', async () => {
+  let mcpGetCalls = 0;
+  const provider = createQmdExternalMemoryProvider({
+    baseUrl: 'http://127.0.0.1:8181',
+    collections: ['nexus-kb'],
+    searchMode: 'hybrid',
+    timeoutMs: 600,
+    fetchImpl: (async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/query')) {
+        return new Response(JSON.stringify({
+          results: [
+            {
+              file: 'qmd://nexus-kb/concepts/AgentMemorySystem.md',
+              title: 'Agent 记忆系统架构',
+              score: 1.0,
+              snippet: '8: @@ -7,4 @@ (6 before, 55 after)\n9: derived_from:\n10:   - "raw/articles/openclaw-vs-hermes.md"\n11: tags:\n12:   - "agent"',
+            },
+            {
+              file: 'qmd://nexus-kb/concepts/BrokenDoc.md',
+              title: '损坏条目',
+              score: 0.7,
+              snippet: '1: ---\n2: type: "concept"\n3: ---',
+            },
+          ],
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.endsWith('/mcp')) {
+        mcpGetCalls += 1;
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          params?: { arguments?: { file?: string } };
+        };
+        const file = body.params?.arguments?.file ?? '';
+        if (file === 'qmd://nexus-kb/concepts/AgentMemorySystem.md') {
+          const md = [
+            '<!-- Context: Nexus KB wiki -->',
+            '',
+            '---',
+            'id: "wiki-concepts-AgentMemorySystem"',
+            'title: "Agent 记忆系统架构"',
+            'type: "concept"',
+            '---',
+            '',
+            '# Agent 记忆系统架构',
+            '',
+            '## 定义',
+            '两种代表性架构：OpenClaw 的插件槽位式 vs Hermes 的三层可编排式。',
+            '',
+            '## 详细对比',
+            'OpenClaw 将记忆抽象为可替换插件，支持 lossless-claw DAG 压缩与 SQLite 持久化存储。',
+            'Hermes 采用内置静态快照、外部 MemoryProvider 与技能自进化三层可编排架构。',
+          ].join('\n');
+          return new Response(
+            `event: message\ndata: ${JSON.stringify({
+              jsonrpc: '2.0',
+              id: 1,
+              result: {
+                content: [{ type: 'resource', resource: { uri: file, text: md } }],
+              },
+            })}\n\n`,
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          );
+        }
+        // Second doc fails to fetch -> must fail-open to frontmatter clue fallback.
+        return new Response('Upstream error', { status: 500 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch,
+  });
+
+  try {
+    const hits1 = await provider.recall({
+      botId: 'bot-1',
+      projectPath: '/tmp/other-workspace',
+      query: 'OpenClaw 和 Hermes 记忆系统差异',
+      limit: 5,
+      nowMs: Date.now(),
+    });
+    assert.equal(hits1.length, 2);
+    assert.equal(mcpGetCalls, 2);
+    assert.match(hits1[0]!.content, /OpenClaw 的插件槽位式 vs Hermes 的三层可编排式/);
+    assert.ok(hits1[0]!.score >= 0.65, `backfilled prose should restore high coverage score, got ${hits1[0]!.score}`);
+    assert.equal(hits1[1]!.content, '[损坏条目] (concept)');
+
+    // Second recall hits lead-body cache for AgentMemorySystem.md (only BrokenDoc retries).
+    const hits2 = await provider.recall({
+      botId: 'bot-1',
+      projectPath: '/tmp/other-workspace',
+      query: 'OpenClaw 和 Hermes 记忆系统差异',
+      limit: 5,
+      nowMs: Date.now(),
+    });
+    assert.equal(mcpGetCalls, 3, 'cached lead body must not trigger a duplicate /mcp get');
+    assert.match(hits2[0]!.content, /OpenClaw 的插件槽位式/);
+
+    // Explicit readDocument enforces allowlist, traversal/encoding checks, and line-aligned maxChars truncation.
+    const doc = await provider.readDocument?.({
+      uri: 'qmd://nexus-kb/concepts/AgentMemorySystem.md',
+      projectPath: '/tmp/other-workspace',
+      fromLine: 1,
+      maxLines: 50,
+      maxChars: 1000,
+    });
+    assert.ok(doc);
+    assert.equal(doc.uri, 'qmd://nexus-kb/concepts/AgentMemorySystem.md');
+    assert.equal(doc.truncated, false);
+    assert.match(doc.content, /OpenClaw 的插件槽位式/);
+
+    const truncatedDoc = await provider.readDocument?.({
+      uri: 'qmd://nexus-kb/concepts/AgentMemorySystem.md',
+      projectPath: '/tmp/other-workspace',
+      fromLine: 1,
+      maxLines: 50,
+      maxChars: 200,
+    });
+    assert.ok(truncatedDoc);
+    assert.equal(truncatedDoc.truncated, true);
+    assert.ok(truncatedDoc.content.length <= 200);
+    assert.equal(truncatedDoc.returnedLines, truncatedDoc.content.split('\n').length);
+    assert.ok(truncatedDoc.returnedLines < doc.returnedLines);
+
+    await assert.rejects(
+      () => provider.readDocument!({ uri: 'file:///etc/passwd', projectPath: null }),
+      /Only qmd:\/\//,
+    );
+    await assert.rejects(
+      () => provider.readDocument!({ uri: 'qmd://nexus-kb/../../secret.md', projectPath: null }),
+      /Path traversal/,
+    );
+    await assert.rejects(
+      () => provider.readDocument!({ uri: 'qmd://nexus-kb/%2e%2e/secret.md', projectPath: null }),
+      /Path traversal/,
+    );
+    await assert.rejects(
+      () => provider.readDocument!({ uri: 'qmd://nexus-kb/%252e%252e/secret.md', projectPath: null }),
+      /Path traversal/,
+    );
+    await assert.rejects(
+      () => provider.readDocument!({ uri: 'qmd://nexus-kb/doc%00.md', projectPath: null }),
+      /Path traversal|Invalid/,
+    );
+    await assert.rejects(
+      () => provider.readDocument!({ uri: 'qmd://nexus%5ckb/doc.md', projectPath: null }),
+      /Invalid collection/,
+    );
+    await assert.rejects(
+      () => provider.readDocument!({ uri: 'qmd://nexus-kb/%ZZ.md', projectPath: null }),
+      /Malformed percent-encoding/,
+    );
+    await assert.rejects(
+      () => provider.readDocument!({ uri: 'qmd://other-kb/doc.md', projectPath: null }),
+      /allowlist/,
+    );
+  } finally {
+    provider.close?.();
+  }
+});

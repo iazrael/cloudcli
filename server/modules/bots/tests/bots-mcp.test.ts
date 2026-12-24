@@ -32,6 +32,7 @@ import {
 import { createBotMcpRouter } from '../bots-mcp.routes.js';
 import { createBotsRuntime } from '../bots-runtime.service.js';
 import { botsService, setBotDeactivationHook } from '../bots.service.js';
+import { createQmdExternalMemoryProvider } from '../qmd-external-memory.provider.js';
 
 type McpTestContext = {
     url: URL;
@@ -325,6 +326,7 @@ test('AC-1 & MCP contract: exposes 4 strict tools without botId/token params, is
         const names = tools.map((tool) => tool.name).sort();
         assert.deepEqual(names, [
             'bot_memory_invalidate',
+            'bot_memory_read',
             'bot_memory_recall',
             'bot_memory_retain',
             'bot_profile_propose',
@@ -656,6 +658,7 @@ test('stdio bridge forwarder sends only opaque Bearer token and surfaces server 
         const tools = ((response.result as { tools?: Array<{ name: string }> })?.tools ?? []).map((t) => t.name).sort();
         assert.deepEqual(tools, [
             'bot_memory_invalidate',
+            'bot_memory_read',
             'bot_memory_recall',
             'bot_memory_retain',
             'bot_profile_propose',
@@ -702,5 +705,126 @@ test('/mcp/bots returns fast JSON-RPC -32601 for agy server/discover probe inste
         assert.ok(elapsedMs < 1_000, `server/discover must fail fast, took ${elapsedMs}ms`);
         const errorObj = (response as { error?: { code?: number } } | undefined)?.error;
         assert.equal(errorObj?.code, -32601);
+    });
+});
+
+test('bot_memory_read reads external qmd:// document slices via MCP, reports missing docs, and rejects forbidden collections', async () => {
+    await withBotMcpServer(async (ctx) => {
+        ctx.busySessions.add(ctx.sessionA);
+        const tokenA = ctx.authService.issueSessionToken(ctx.botA.botId, ctx.sessionA);
+
+        const qmdProvider = createQmdExternalMemoryProvider({
+            id: 'test-qmd-read',
+            baseUrl: 'http://127.0.0.1:8181',
+            collections: ['nexus-kb'],
+            fetchImpl: (async (input, init) => {
+                const url = String(input);
+                if (url.endsWith('/mcp')) {
+                    const body = JSON.parse(String(init?.body ?? '{}')) as {
+                        params?: { arguments?: { file?: string; fromLine?: number; maxLines?: number } };
+                    };
+                    const file = body.params?.arguments?.file ?? '';
+                    if (file === 'qmd://nexus-kb/concepts/AgentMemorySystem.md') {
+                        const fromLine = body.params?.arguments?.fromLine ?? 1;
+                        const maxLines = body.params?.arguments?.maxLines ?? 120;
+                        const allLines = [
+                            '# Agent 记忆系统架构',
+                            '## 定义',
+                            'OpenClaw 插件槽位式 vs Hermes 三层可编排式。',
+                            '## 核心要点',
+                            'lossless-claw DAG 压缩与 SQLite 持久化。',
+                        ];
+                        const slice = allLines.slice(fromLine - 1, fromLine - 1 + maxLines).join('\n');
+                        const sse = `event: message\ndata: ${JSON.stringify({
+                            jsonrpc: '2.0',
+                            id: 1,
+                            result: {
+                                content: [{
+                                    type: 'resource',
+                                    resource: {
+                                        uri: file,
+                                        title: 'Agent 记忆系统架构',
+                                        text: `<!-- Context: wiki -->\n\n${slice}`,
+                                    },
+                                }],
+                            },
+                        })}\n\n`;
+                        return new Response(sse, {
+                            status: 200,
+                            headers: { 'content-type': 'text/event-stream' },
+                        });
+                    }
+                    return new Response(JSON.stringify({
+                        jsonrpc: '2.0',
+                        id: 1,
+                        result: {
+                            isError: true,
+                            content: [{ type: 'text', text: `Document not found: ${file}` }],
+                        },
+                    }), { status: 200, headers: { 'content-type': 'application/json' } });
+                }
+                return new Response('Not Found', { status: 404 });
+            }) as typeof fetch,
+        });
+
+        ctx.memoryManager.registerExternalProvider(qmdProvider);
+        try {
+            const clientA = await ctx.connectClient(tokenA.token);
+
+            // 1. Read slice with truncation flag when more lines exist.
+            const readRes = await clientA.callTool({
+                name: 'bot_memory_read',
+                arguments: {
+                    uri: 'qmd://nexus-kb/concepts/AgentMemorySystem.md',
+                    fromLine: 1,
+                    maxLines: 3,
+                },
+            });
+            assert.notEqual(readRes.isError, true);
+            const parsedDoc = parseToolText(readRes) as {
+                found: boolean;
+                uri: string;
+                title?: string;
+                content: string;
+                fromLine: number;
+                returnedLines: number;
+                truncated: boolean;
+            };
+            assert.equal(parsedDoc.found, true);
+            assert.equal(parsedDoc.uri, 'qmd://nexus-kb/concepts/AgentMemorySystem.md');
+            assert.equal(parsedDoc.title, 'Agent 记忆系统架构');
+            assert.equal(parsedDoc.fromLine, 1);
+            assert.equal(parsedDoc.returnedLines, 3);
+            assert.equal(parsedDoc.truncated, true);
+            assert.match(parsedDoc.content, /OpenClaw 插件槽位式/);
+            assert.doesNotMatch(parsedDoc.content, /Context: wiki/);
+
+            // 2. Missing document returns { found: false }.
+            const missingRes = await clientA.callTool({
+                name: 'bot_memory_read',
+                arguments: { uri: 'qmd://nexus-kb/concepts/DoesNotExist.md' },
+            });
+            assert.notEqual(missingRes.isError, true);
+            assert.deepEqual(parseToolText(missingRes), {
+                found: false,
+                uri: 'qmd://nexus-kb/concepts/DoesNotExist.md',
+            });
+
+            // 3. Collection outside allowlist is rejected cleanly.
+            const forbiddenRes = await clientA.callTool({
+                name: 'bot_memory_read',
+                arguments: { uri: 'qmd://private-vault/secrets.md' },
+            });
+            assert.equal(forbiddenRes.isError, true);
+
+            // 4. Path traversal is rejected cleanly.
+            const traversalRes = await clientA.callTool({
+                name: 'bot_memory_read',
+                arguments: { uri: 'qmd://nexus-kb/../etc/passwd' },
+            });
+            assert.equal(traversalRes.isError, true);
+        } finally {
+            ctx.memoryManager.unregisterExternalProvider(qmdProvider.id);
+        }
     });
 });

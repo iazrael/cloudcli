@@ -743,7 +743,10 @@
   "botContextBadge": {
     "interactive": "Bot 角色上下文 · {{name}}",
     "wakeup": "Bot 自动唤醒 · {{name}}",
-    "recall": "Bot 记忆联想 · {{name}}"
+    "recall": "Bot 记忆联想 · {{name}}",
+    "expandTooltip": "点击查看本轮注入的上下文内容",
+    "collapseTooltip": "收起注入上下文",
+    "panelTitle": "本轮注入的 Bot 上下文"
   },
   "permissionCard": {
     "title": "需要确认操作",
@@ -790,6 +793,10 @@
       "bot_memory_recall": {
         "title": "检索 Bot 记忆",
         "description": "检索当前 Bot 保存的经验、决策与用户偏好。"
+      },
+      "bot_memory_read": {
+        "title": "读取外部知识库文档",
+        "description": "按 qmd:// URI 只读读取外部知识库文档正文，支持按行分段查看。"
       },
       "bot_memory_retain": {
         "title": "写入 Bot 记忆",

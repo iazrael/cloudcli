@@ -598,7 +598,10 @@
   "botContextBadge": {
     "interactive": "Bot 角色上下文 · {{name}}",
     "wakeup": "Bot 自動喚醒 · {{name}}",
-    "recall": "Bot 記憶聯想 · {{name}}"
+    "recall": "Bot 記憶聯想 · {{name}}",
+    "expandTooltip": "點擊查看本輪注入的上下文內容",
+    "collapseTooltip": "收起注入上下文",
+    "panelTitle": "本輪注入的 Bot 上下文"
   },
   "permissionCard": {
     "title": "需要確認操作",
@@ -645,6 +648,10 @@
       "bot_memory_recall": {
         "title": "檢索 Bot 記憶",
         "description": "檢索目前 Bot 儲存的經驗、決策與使用者偏好。"
+      },
+      "bot_memory_read": {
+        "title": "讀取外部知識庫文件",
+        "description": "按 qmd:// URI 唯讀讀取外部知識庫文件正文，支援按行分段查看。"
       },
       "bot_memory_retain": {
         "title": "寫入 Bot 記憶",

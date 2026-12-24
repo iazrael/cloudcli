@@ -714,11 +714,10 @@ test('E2E vertical loop: two ZCode Bots stay isolated across interactive first t
         ];
         prepareTranscriptMessages(unifiedMessages);
         assert.equal(unifiedMessages[0].content, '请开始核对本次发布');
-        assert.deepEqual(unifiedMessages[0].botContextBadge, {
-            botId: releaseBot.botId,
-            botName: '发布检查',
-            mode: 'interactive',
-        });
+        assert.equal(unifiedMessages[0].botContextBadge?.botId, releaseBot.botId);
+        assert.equal(unifiedMessages[0].botContextBadge?.botName, '发布检查');
+        assert.equal(unifiedMessages[0].botContextBadge?.mode, 'interactive');
+        assert.match(unifiedMessages[0].botContextBadge?.contextBody ?? '', /RELEASE_MEMORY_FACT/);
 
         // Live echoed user message through ChatSessionWriter also strips envelope uniformly.
         const liveCaptured: NormalizedMessage[] = [];
@@ -747,11 +746,10 @@ test('E2E vertical loop: two ZCode Bots stay isolated across interactive first t
         chatRunRegistry.completeRunIfCurrent(liveRun, { exitCode: 0, reason: 'engine_completed' });
         const liveEcho = liveCaptured.find((frame) => frame.id === 'live-user-msg-1');
         assert.equal(liveEcho?.content, '请开始核对本次发布');
-        assert.deepEqual(liveEcho?.botContextBadge, {
-            botId: releaseBot.botId,
-            botName: '发布检查',
-            mode: 'interactive',
-        });
+        assert.equal(liveEcho?.botContextBadge?.botId, releaseBot.botId);
+        assert.equal(liveEcho?.botContextBadge?.botName, '发布检查');
+        assert.equal(liveEcho?.botContextBadge?.mode, 'interactive');
+        assert.match(liveEcho?.botContextBadge?.contextBody ?? '', /RELEASE_BLOCKER_ONLY/);
 
         // Creating a reuse scheduled job via scheduledJobsService inherits session.bot_id.
         const serviceCreatedJob = scheduledJobsService.create({
@@ -2160,11 +2158,10 @@ test('P2 pre-turn auto-recall: skips low-signal/slash turns, injects mode=recall
             },
         ]);
         assert.equal(unified[0]?.content, '帮我排查一下 Redis 分布式锁续期看门狗超时问题');
-        assert.deepEqual(unified[0]?.botContextBadge, {
-            botId: bot.botId,
-            botName: '静默联想 Bot',
-            mode: 'recall',
-        });
+        assert.equal(unified[0]?.botContextBadge?.botId, bot.botId);
+        assert.equal(unified[0]?.botContextBadge?.botName, '静默联想 Bot');
+        assert.equal(unified[0]?.botContextBadge?.mode, 'recall');
+        assert.match(unified[0]?.botContextBadge?.contextBody ?? '', /REDIS_LOCK_LESSON/);
 
         // Turn 5: Follow-up on the exact same Redis topic -> `REDIS_LOCK_LESSON` is now deduplicated in this session!
         await runDetachedChatTurn(

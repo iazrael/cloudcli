@@ -17,10 +17,12 @@ import type { BotContextBadge } from '@/shared/types.js';
 const ENVELOPE_START_PREFIX = '[CloudCLI Bot Context botId=';
 const ENVELOPE_END_MARKER = '[/CloudCLI Bot Context]';
 
-const ENVELOPE_REGEX = /^\[CloudCLI Bot Context\s+botId=([^\s\]]+)\s+botName=([^\s\]]+)\s+mode=(interactive|wakeup|recall)\]\r?\n[\s\S]*?\r?\n\[\/CloudCLI Bot Context\](?:\r?\n)*/;
+const ENVELOPE_REGEX = /^\[CloudCLI Bot Context\s+botId=([^\s\]]+)\s+botName=([^\s\]]+)\s+mode=(interactive|wakeup|recall)\]\r?\n([\s\S]*?)\r?\n\[\/CloudCLI Bot Context\](?:\r?\n)*/;
+
+const MAX_BADGE_CONTEXT_BODY_CHARS = 12_000;
 
 const POLLUTED_TITLE_DIRECT_PATTERN =
-  /\[\/?CloudCLI Bot Context\b|cloudcli-bot\b|bot_(?:state_get|state_patch|memory_recall|memory_retain|memory_invalidate|profile_propose)\b/i;
+  /\[\/?CloudCLI Bot Context\b|cloudcli-bot\b|bot_(?:state_get|state_patch|memory_recall|memory_read|memory_retain|memory_invalidate|profile_propose)\b/i;
 
 const POLLUTED_TITLE_CLOUDCLI_CONTEXT_PATTERN =
   /cloudcli[\s\S]{0,24}(?:bot\s*context|机器人|機器人|上下文|工作台|唤醒|喚醒|\bbot\b)/i;
@@ -74,10 +76,17 @@ export function stripBotContextEnvelope(
     return null;
   }
   const strippedText = rawText.slice(match[0].length);
+  const rawContextBody = (match[4] ?? '')
+    .replaceAll('[\\/CloudCLI Bot Context]', ENVELOPE_END_MARKER)
+    .trim();
+  const contextBody = rawContextBody.length > MAX_BADGE_CONTEXT_BODY_CHARS
+    ? `${rawContextBody.slice(0, MAX_BADGE_CONTEXT_BODY_CHARS).trimEnd()}…`
+    : rawContextBody;
   const badge: BotContextBadge = {
     botId: match[1] ? decodeSafeUriComponent(match[1]) : '',
     botName: match[2] ? decodeSafeUriComponent(match[2]) : 'Bot',
     mode: match[3] === 'wakeup' ? 'wakeup' : match[3] === 'recall' ? 'recall' : 'interactive',
+    ...(contextBody ? { contextBody } : {}),
   };
   return { strippedText, badge };
 }

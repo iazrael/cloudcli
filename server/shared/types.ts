@@ -2563,6 +2563,19 @@ export type BotEmbeddingProvider = {
 };
 
 /**
+ * Read-only document slice returned by `BotExternalMemoryProvider.readDocument`.
+ * Consumed by `qmd-external-memory.provider.ts`, `bot-memory-manager.service.ts`, and `/mcp/bots`.
+ */
+export type BotExternalDocumentReadResult = {
+  uri: string;
+  title?: string;
+  content: string;
+  fromLine: number;
+  returnedLines: number;
+  truncated: boolean;
+};
+
+/**
  * Pluggable third-party memory backend contract (e.g. Mem0, OpenMemory, custom MCP/HTTP bridge).
  * Local Markdown files and ledger always remain the primary source of truth.
  */
@@ -2582,6 +2595,17 @@ export type BotExternalMemoryProvider = {
     },
     signal?: AbortSignal,
   ): Promise<BotMemoryRecallHit[]>;
+  /** Optional read-only document fetch by external URI (e.g. `qmd://<collection>/<relPath>`). */
+  readDocument?(
+    input: {
+      uri: string;
+      projectPath: string | null;
+      fromLine?: number;
+      maxLines?: number;
+      maxChars?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<BotExternalDocumentReadResult | null>;
   retain?(
     input: {
       botId: string;

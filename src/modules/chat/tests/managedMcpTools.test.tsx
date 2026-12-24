@@ -281,6 +281,20 @@ describe('managedMcpTools presentation & PermissionRequestsBanner', () => {
     expect(managedWithSummary.title).toBe('写入 Bot 记忆');
     expect(managedWithSummary.inputSummary).toBe('[观察] 定时巡检完成');
 
+    const managedReadDoc = resolveMcpToolPresentation(
+      'call_mcp_tool',
+      {
+        ServerName: 'cloudcli-bot',
+        ToolName: 'bot_memory_read',
+        Arguments: { uri: 'qmd://nexus-kb/concepts/AgentMemorySystem.md', fromLine: 40 },
+      },
+      t,
+    );
+    expect(managedReadDoc.isMcp).toBe(true);
+    expect(managedReadDoc.isManaged).toBe(true);
+    expect(managedReadDoc.title).toBe('读取外部知识库文档');
+    expect(managedReadDoc.inputSummary).toBe('qmd://nexus-kb/concepts/AgentMemorySystem.md (L40+)');
+
     const thirdParty = resolveMcpToolPresentation(
       'call_mcp_tool',
       {

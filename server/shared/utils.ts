@@ -3273,6 +3273,7 @@ const MANAGED_MCP_TOOL_NAMES = new Set([
   'bot_state_patch',
   'bot_memory_retain',
   'bot_memory_recall',
+  'bot_memory_read',
   'bot_memory_search',
   'bot_memory_invalidate',
   'bot_memory_rebuild',
