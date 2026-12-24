@@ -695,6 +695,49 @@ export type ChatMessage = {
   botContextBadge?: BotContextBadge;
 }
 
+//----------------- BOT REPLY MEMORY BADGE ------------
+
+/** Read-only `cloudcli-bot` MCP tool names surfaced on the Bot reply avatar header badge. */
+export type BotMemoryReadOnlyToolName = 'bot_memory_recall' | 'bot_memory_read' | 'bot_state_get';
+
+/** One recalled memory entry parsed from a `bot_memory_recall` tool result for the Bot reply badge. */
+export type BotMemoryRecallBadgeHit = {
+  content: string;
+  source?: string;
+  category?: string;
+  score?: number;
+};
+
+/**
+ * Aggregated read-only memory/knowledge tool call displayed inside the expandable
+ * badge beside the Bot's reply avatar. Consumed by `botMemoryToolBadge.ts`,
+ * `BotMemoryToolsBadge.tsx`, `MessageComponent.tsx`, `ToolGroupContainer.tsx`,
+ * `ChatMessagesPane.tsx`, and `TranscriptExportDocument.tsx`.
+ */
+export type BotMemoryToolEntry = {
+  id: string;
+  tool: BotMemoryReadOnlyToolName;
+  status: 'running' | 'done' | 'error';
+  /** Short human-readable argument preview (e.g. search query or `qmd://...` URI). */
+  query?: string;
+  uri?: string;
+  title?: string;
+  found?: boolean;
+  fromLine?: number;
+  returnedLines?: number;
+  truncated?: boolean;
+  documentContent?: string;
+  hits?: BotMemoryRecallBadgeHit[];
+  activeGoals?: string[];
+  blockers?: string[];
+  nextWakeupNote?: string;
+  totalActiveMemories?: number;
+  /** Fallback text when the tool returned an error or unstructured output. */
+  rawOutput?: string;
+};
+
+// ---------------------------
+
 /** The user's locally persisted Claude preferences (default permission mode and allowed/disallowed tool lists, plus project sort order) read from and written back to browser storage. */
 export type ClaudeSettings = {
   permissionMode: PermissionMode;

@@ -729,6 +729,22 @@
     "collapseTooltip": "Collapse injected context",
     "panelTitle": "Injected Bot context for this turn"
   },
+  "botMemoryToolsBadge": {
+    "label": "Memory lookup · {{count}}",
+    "labelRunning": "Reading memory · {{count}}",
+    "expandTooltip": "Click to inspect memories & knowledge read by Bot",
+    "collapseTooltip": "Collapse lookup details",
+    "panelTitle": "Memories & knowledge read by Bot this turn",
+    "running": "Reading…",
+    "failed": "Failed",
+    "hitsCount": "{{count}} hits",
+    "noHits": "No matching memories found.",
+    "docNotFound": "Document not found.",
+    "goals": "Goals:",
+    "blockers": "Blockers:",
+    "wakeupNote": "Next wakeup:",
+    "totalActiveMemories": "{{count}} active memories"
+  },
   "permissionCard": {
     "title": "Permission required",
     "toolLabel": "Tool:",

@@ -2,7 +2,7 @@ import { memo, useMemo, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import type { ChatMessage, DiffLine, Project, Provider } from '@/shared/types';
+import type { BotMemoryToolEntry, ChatMessage, DiffLine, Project, Provider } from '@/shared/types';
 import type { ToolGroupItem } from '@/modules/chat/utils/toolGrouping';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
 import { canonicalToolName, getToolConfig, isCommandTool, isFilePreviewTool, pickCommandField, pickEditSides, pickWriteContent, unwrapNestedCommand } from '@/modules/chat/tools';
@@ -10,6 +10,7 @@ import { summarizeManagedMcpToolInput } from '@/modules/chat/tools/configs/manag
 import { formatToolDisplayName, getMcpExecHint } from '@/modules/chat/tools/configs/toolConfigs';
 import LLMProviderLogo from '@/shared/ui/LLMProviderLogo';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
+import { BotReplyAvatarHeader } from '@/modules/chat/transcript/BotMemoryToolsBadge';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 
 type ToolGroupContainerProps = {
@@ -22,6 +23,8 @@ type ToolGroupContainerProps = {
   showThinking?: boolean;
   selectedProject?: Project | null;
   provider: Provider | string;
+  /** Read-only Bot memory/knowledge lookups executed during this turn, rendered beside the Bot avatar header. */
+  botMemoryEntries?: readonly BotMemoryToolEntry[];
 }
 
 function parseToolInput(toolInput: unknown): unknown {
@@ -143,6 +146,7 @@ export default memo(function ToolGroupContainer({
   showThinking,
   selectedProject,
   provider,
+  botMemoryEntries,
 }: ToolGroupContainerProps) {
   const { t } = useTranslation();
   const hasError = useMemo(() => {
@@ -278,14 +282,16 @@ export default memo(function ToolGroupContainer({
       <div className={`chat-message tool ${isGrouped ? 'grouped' : ''} px-3 sm:px-0`} data-message-timestamp={group.timestamp || undefined}>
         <div className="w-full">
           {!isGrouped && (
-            <div className="mb-2 flex items-center space-x-3">
-              <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full p-1 text-sm text-foreground">
-                <LLMProviderLogo provider={provider} className="h-full w-full" />
-              </div>
-              <div className="text-sm font-medium text-gray-900 dark:text-white">
-                {getProviderDisplayName(provider)}
-              </div>
-            </div>
+            <BotReplyAvatarHeader
+              avatar={
+                <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full p-1 text-sm text-foreground">
+                  <LLMProviderLogo provider={provider} className="h-full w-full" />
+                </div>
+              }
+              label={getProviderDisplayName(provider)}
+              memoryEntries={botMemoryEntries}
+              isExporting
+            />
           )}
           <details open={hasError}>
             <summary
@@ -304,14 +310,15 @@ export default memo(function ToolGroupContainer({
     <div className={`chat-message tool ${isGrouped ? 'grouped' : ''} px-3 sm:px-0`} data-message-timestamp={group.timestamp || undefined}>
       <div className="w-full">
         {!isGrouped && (
-          <div className="mb-2 flex items-center space-x-3">
-            <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full p-1 text-sm text-foreground">
-              <LLMProviderLogo provider={provider} className="h-full w-full" />
-            </div>
-            <div className="text-sm font-medium text-gray-900 dark:text-white">
-              {getProviderDisplayName(provider)}
-            </div>
-          </div>
+          <BotReplyAvatarHeader
+            avatar={
+              <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full p-1 text-sm text-foreground">
+                <LLMProviderLogo provider={provider} className="h-full w-full" />
+              </div>
+            }
+            label={getProviderDisplayName(provider)}
+            memoryEntries={botMemoryEntries}
+          />
         )}
 
         <button

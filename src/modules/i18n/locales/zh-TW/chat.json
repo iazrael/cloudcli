@@ -603,6 +603,22 @@
     "collapseTooltip": "收起注入上下文",
     "panelTitle": "本輪注入的 Bot 上下文"
   },
+  "botMemoryToolsBadge": {
+    "label": "查閱記憶 · {{count}}",
+    "labelRunning": "正在查閱記憶 · {{count}}",
+    "expandTooltip": "點擊查看 Bot 本輪查閱的記憶與知識庫內容",
+    "collapseTooltip": "收起查閱詳情",
+    "panelTitle": "Bot 本輪查閱的記憶與知識庫",
+    "running": "查詢中…",
+    "failed": "失敗",
+    "hitsCount": "命中 {{count}} 筆",
+    "noHits": "未命中相關記憶。",
+    "docNotFound": "找不到該文件。",
+    "goals": "目標：",
+    "blockers": "阻塞：",
+    "wakeupNote": "下次喚醒：",
+    "totalActiveMemories": "共 {{count}} 筆有效記憶"
+  },
   "permissionCard": {
     "title": "需要確認操作",
     "toolLabel": "工具：",

@@ -5,6 +5,7 @@ import type { ChatMessage, DiffLine, LLMProvider, Project } from '@/shared/types
 import { TranscriptRenderContext } from '@/modules/chat/context/TranscriptRenderContext';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import ToolGroupContainer from '@/modules/chat/transcript/ToolGroupContainer';
+import { buildTurnBotMemoryBadges } from '@/modules/chat/utils/botMemoryToolBadge';
 import { groupConsecutiveTools, isToolGroupItem } from '@/modules/chat/utils/toolGrouping';
 import { collectAsyncQuestions } from '@/modules/chat/utils/asyncQuestions';
 
@@ -42,6 +43,7 @@ export function TranscriptExportDocument({
   // renders as native <details> collapsed by default (failures open), so the
   // record stays complete without burying the dialogue in noise.
   const grouped = groupConsecutiveTools(messages, true);
+  const turnBotMemoryBadges = buildTurnBotMemoryBadges(grouped);
 
   // The live pane derives answered questions from the rows; the export needs
   // the same map so an answered card renders answered (and expanded, via
@@ -75,6 +77,7 @@ export function TranscriptExportDocument({
                   showThinking
                   selectedProject={selectedProject}
                   provider={provider}
+                  botMemoryEntries={turnBotMemoryBadges.get(index)}
                 />
               );
             }
@@ -90,6 +93,7 @@ export function TranscriptExportDocument({
                 selectedProject={selectedProject}
                 provider={provider}
                 asyncQuestionAnswers={asyncQuestionAnswers}
+                botMemoryEntries={turnBotMemoryBadges.get(index)}
               />
             );
           })}

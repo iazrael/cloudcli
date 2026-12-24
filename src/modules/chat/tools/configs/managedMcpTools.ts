@@ -788,3 +788,44 @@ export function unwrapBotProfileProposalInput(toolName: string, toolInput: unkno
   const call = unwrapAntigravityMcpCall(toolName, toolInput);
   return call?.args === undefined ? toolInput : call.args;
 }
+
+const BOT_READ_ONLY_MEMORY_TOOLS = new Set<string>([
+  'bot_memory_recall',
+  'bot_memory_read',
+  'bot_state_get',
+]);
+
+/**
+ * Resolves a read-only `cloudcli-bot` memory/knowledge tool call across bare names,
+ * `mcp__cloudcli-bot__*` names, and Antigravity's `call_mcp_tool` wrapper.
+ * Used by `botMemoryToolBadge.ts` to aggregate Bot-initiated memory lookups per turn.
+ */
+export function resolveBotMemoryReadOnlyTool(
+  toolName: string,
+  toolInput?: unknown,
+): { tool: 'bot_memory_recall' | 'bot_memory_read' | 'bot_state_get'; args: Record<string, unknown> } | null {
+  const unwrapped = unwrapAntigravityMcpCall(toolName, toolInput);
+  if (unwrapped) {
+    if (
+      BOT_READ_ONLY_MEMORY_TOOLS.has(unwrapped.tool)
+      && (!unwrapped.server || unwrapped.server === 'cloudcli-bot')
+    ) {
+      const args = parseInputRecord(unwrapped.args) ?? {};
+      return {
+        tool: unwrapped.tool as 'bot_memory_recall' | 'bot_memory_read' | 'bot_state_get',
+        args,
+      };
+    }
+    return null;
+  }
+
+  const spec = findManagedMcpSpec(toolName);
+  if (!spec || spec.server !== 'cloudcli-bot' || !BOT_READ_ONLY_MEMORY_TOOLS.has(spec.tool)) {
+    return null;
+  }
+  const args = parseInputRecord(toolInput) ?? {};
+  return {
+    tool: spec.tool as 'bot_memory_recall' | 'bot_memory_read' | 'bot_state_get',
+    args,
+  };
+}
