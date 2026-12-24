@@ -103,6 +103,24 @@ describe('ChatComposer send gate', () => {
     expect(screen.getByLabelText(/^input\.send/)).toHaveProperty('disabled', false);
   });
 
+  it.each([null, 'uploading'] as const)('shares send options across widths with attachment state %s', (attachmentBlock) => {
+    const onSteerFromComposer = vi.fn();
+    renderComposer({
+      attachmentBlock, isReplyInFlight: true, supportsSteering: true, onSteerFromComposer,
+      supportsSideQuestions: true, sideQuestionSessionId: 'session', onAskSideQuestion: noop,
+      onScheduleTask: noop,
+    });
+    const trigger = screen.getByLabelText('Send options');
+    expect(trigger.className).not.toContain('sm:hidden');
+    expect(screen.queryByLabelText('Send into the running Claude turn')).toBeNull();
+    expect(screen.queryByLabelText('Side question · not part of the session')).toBeNull();
+    fireEvent.click(trigger);
+    expect(screen.getByText('Schedule send')).toBeTruthy();
+    expect(screen.getByText('Side question').closest('button')?.disabled).toBe(Boolean(attachmentBlock));
+    fireEvent.click(screen.getByText('Steer'));
+    expect(onSteerFromComposer).toHaveBeenCalledTimes(attachmentBlock ? 0 : 1);
+  });
+
   it('disables send while attachments upload and says why', () => {
     renderComposer({ attachmentBlock: 'uploading' });
     expect(screen.getByLabelText('input.attachments.stillUploading')).toHaveProperty('disabled', true);

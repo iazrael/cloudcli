@@ -53,7 +53,7 @@ type ComposerSendMenuProps = {
   supportsNativeScheduling?: boolean;
   /** Whether the scheduled-tasks feature is on; hides the recurring half when off. */
   recurringEnabled?: boolean;
-  /** `attached` renders the trigger as a narrow strip flush with the send button's right edge (the mobile composer joins them into one control); default `standalone` keeps the round icon button. */
+  /** `attached` renders the trigger as a narrow strip flush with the send button's right edge (the composer joins them into one control); default `standalone` keeps the round icon button. */
   variant?: 'standalone' | 'attached';
   /** Extra classes for the trigger, e.g. the caller's responsive visibility. */
   className?: string;
@@ -74,10 +74,7 @@ function ShortcutHint({ children }: { children: string }) {
 }
 
 /**
- * Rendered by chat's ChatComposer beside the send button on phones, where the
- * "how does this draft go out" actions (queue, steer, side question, scheduled
- * send, stop) collect behind one menu instead of separate row buttons; the
- * desktop composer keeps its own standalone buttons and never renders this.
+ * ChatComposer uses this menu beside the send button at every screen width.
  * The destructive choice (Stop, or Send anyway over background work) is last
  * and red, as in the background-send dialog, so a tap on the first row can
  * never stop or override anything; with nothing running (`idle`) there is
@@ -201,8 +198,7 @@ export default function ComposerSendMenu({
               {state === 'responding' && supportsSteering && (
                 // Right under Queue: both send the message to this session, and
                 // differ only in when it is read. The first row stays Queue, so a
-                // tap that lands early still does the safe thing. Same icon as
-                // the desktop steer button.
+                // tap that lands early still does the safe thing.
                 <ComposerMenuItem
                   role="menuitem"
                   icon={<MessageSquarePlusIcon className="h-4 w-4" />}
@@ -214,7 +210,6 @@ export default function ComposerSendMenu({
                 />
               )}
               {supportsSideQuestions && (
-                // Same icon as the desktop side-question button.
                 <ComposerMenuItem
                   role="menuitem"
                   icon={<MessagesSquareIcon className="h-4 w-4" />}

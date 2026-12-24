@@ -10,7 +10,7 @@ import type {
   RefObject,
   TouchEvent,
 } from 'react';
-import { ActivityIcon, PaperclipIcon, SquareSlashIcon, MessageSquarePlusIcon, MessagesSquareIcon, XIcon, Loader2, ArrowUpIcon, PencilIcon, EraserIcon, Maximize2Icon, Minimize2Icon } from 'lucide-react';
+import { ActivityIcon, PaperclipIcon, SquareSlashIcon, XIcon, Loader2, ArrowUpIcon, PencilIcon, EraserIcon, Maximize2Icon, Minimize2Icon } from 'lucide-react';
 
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
@@ -45,7 +45,6 @@ import QueuedMessageCard from '@/modules/chat/composer/QueuedMessageCard';
 import SteeredMessageCard from '@/modules/chat/composer/SteeredMessageCard';
 import { AsyncQuestionBar } from '@/modules/chat/composer/AsyncQuestionBar';
 import type { OpenAsyncQuestion } from '@/modules/chat/utils/asyncQuestions';
-import { ScheduleMessagePopover } from '@/modules/chat/composer/ScheduleMessagePopover';
 import { ScheduledMessageList } from '@/modules/chat/composer/ScheduledMessageList';
 import { ExecutionTaskStrip } from '@/modules/executions';
 import BackgroundTaskIndicator from '@/modules/chat/composer/BackgroundTaskIndicator';
@@ -210,15 +209,6 @@ type ChatComposerProps = {
   /** Sends one answer to a mid-turn question into the conversation. */
   onAnswerAsyncQuestion?: (question: AsyncQuestion, answer: string) => void;
 }
-
-/**
- * Whether the composer offers the "send later" (定时发送) trigger.
- *
- * The popover, the scheduling hook and the server-side dispatcher all live in
- * this same flow, so messages scheduled before any switch-off still show in
- * the list above the input and are still sent on time.
- */
-const SHOW_SCHEDULE_TRIGGER = true;
 
 // A stable empty default, so a composer with no steered messages (every
 // caller but the chat tab) does not get a new array each render.
@@ -547,13 +537,6 @@ function ChatComposer({
   // sent by this button, so it is Send rather than Stop then.
   const offersStop = isLoading && canAbortSession && !(hasDraftContent && !isBusy);
   const canQueueDraft = isBusy && hasDraftContent;
-  // A reply is streaming and the provider can take a message into it: the
-  // composer offers Steer beside the queueing send button (upstream #1760).
-  const canSteerRunningTurn = supportsSteering && isReplyInFlight && hasDraftContent && !hasPendingPermissions;
-  // A side question is worth its button whenever the fork path exists and
-  // there is something to ask about — it does not need a running turn.
-  const canAskSideQuestion = supportsSideQuestions && hasDraftContent && !hasPendingPermissions
-    && Boolean(sideQuestionSessionId) && Boolean(onAskSideQuestion);
   const submitHint = canQueueDraft
     ? hasQueuedDraft
       ? sendByCtrlEnter
@@ -594,11 +577,6 @@ function ChatComposer({
     [attachmentBlock, hasDraftContent, isFullscreen, offersStop, onSubmit],
   );
 
-  // The mobile send-options menu routes every "how this draft goes out"
-  // choice through the same path as its on-row equivalent: queue/send go
-  // through the composer submit (the hook decides queueing vs. the background
-  // confirm), steer and side question mirror their desktop buttons, stop
-  // aborts the session.
   const handleSendMenuSelect = useCallback(
     (choice: ComposerSendMenuChoice) => {
       switch (choice) {
@@ -1032,20 +1010,6 @@ function ChatComposer({
               </div>
             )}
 
-            {/* Scheduled send keeps its desktop trigger; phones reach the same
-                form through the send-options menu beside the submit button. */}
-            {SHOW_SCHEDULE_TRIGGER && (
-              <div className="hidden sm:flex">
-                <ScheduleMessagePopover
-                  disabled={!input.trim()}
-                  onSchedule={onScheduleMessage}
-                  onScheduleTask={onScheduleTask}
-                  supportsNativeScheduling={supportsNativeScheduling}
-                  recurringEnabled={scheduledJobsEnabled}
-                />
-              </div>
-            )}
-
             <ComposerModelMenu
               scopeKey={`${provider}:${sessionId?.trim() || 'new'}`}
               effort={effort}
@@ -1067,52 +1031,6 @@ function ChatComposer({
               providerLabel={providerLabel}
             />
 
-            {canSteerRunningTurn && onSteerFromComposer && (
-              // Desktop-only: on phones the steer action lives in the
-              // send-options menu beside the submit button.
-              <PromptInputButton
-                tooltip={{ content: t('input.steer.button', { provider: providerLabel, defaultValue: 'Send into the running {{provider}} turn' }) }}
-                onClick={(e: MouseEvent<HTMLButtonElement>) => {
-                  e.preventDefault();
-                  onSteerFromComposer();
-                  if (isFullscreen) {
-                    setIsFullscreen(false);
-                  }
-                }}
-                disabled={isSubmitting || Boolean(attachmentBlock)}
-                aria-label={t('input.steer.button', { provider: providerLabel, defaultValue: 'Send into the running {{provider}} turn' })}
-                title={t('input.steer.button', { provider: providerLabel, defaultValue: 'Send into the running {{provider}} turn' })}
-                className="hidden h-10 w-10 sm:inline-flex sm:h-10 sm:w-10"
-              >
-                <MessageSquarePlusIcon className="h-4 w-4" />
-              </PromptInputButton>
-            )}
-
-            {canAskSideQuestion && (
-              // Desktop-only: on phones the side question lives in the
-              // send-options menu beside the submit button.
-              <PromptInputButton
-                tooltip={{ content: t('sideQuestion.label', { defaultValue: 'Side question · not part of the session' }) }}
-                onClick={(e: MouseEvent<HTMLButtonElement>) => {
-                  e.preventDefault();
-                  onAskSideQuestion?.(sideQuestionSessionId, input);
-                  if (isFullscreen) {
-                    setIsFullscreen(false);
-                  }
-                }}
-                disabled={isSubmitting || Boolean(attachmentBlock)}
-                aria-label={t('sideQuestion.label', { defaultValue: 'Side question · not part of the session' })}
-                title={t('sideQuestion.label', { defaultValue: 'Side question · not part of the session' })}
-                className="hidden h-10 w-10 sm:inline-flex sm:h-10 sm:w-10"
-              >
-                <MessagesSquareIcon className="h-4 w-4" />
-              </PromptInputButton>
-            )}
-
-            {/* Mobile split send control: the main zone sends/stops, the strip
-                opens the send-options menu (queue, steer, side question,
-                scheduled send, stop) so those never sit on the row itself.
-                Desktop keeps the plain send button and its standalone rows. */}
             <div className="flex shrink-0 items-center">
               <PromptInputSubmit
                 onClick={
@@ -1149,7 +1067,7 @@ function ChatComposer({
                 }
                 aria-label={submitAriaLabel}
                 title={submitAriaLabel}
-                className="h-10 w-10 rounded-r-none sm:h-10 sm:w-10 sm:rounded-lg"
+                className="h-10 w-10 rounded-r-none"
               >
                 {isSubmitting || isTranscribing ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -1160,10 +1078,9 @@ function ChatComposer({
 
               <ComposerSendMenu
                 variant="attached"
-                className="sm:hidden"
                 state={isReplyInFlight ? 'responding' : hasActiveBackgroundTasks ? 'background' : 'idle'}
-                hasInput={hasDraftContent}
-                hasText={Boolean(input.trim())}
+                hasInput={hasDraftContent && !isSubmitting && !attachmentBlock}
+                hasText={Boolean(input.trim()) && !isSubmitting && !attachmentBlock}
                 canAbortSession={canAbortSession}
                 supportsSteering={supportsSteering && !hasPendingPermissions && Boolean(onSteerFromComposer)}
                 supportsSideQuestions={supportsSideQuestions && !hasPendingPermissions && Boolean(sideQuestionSessionId) && Boolean(onAskSideQuestion)}

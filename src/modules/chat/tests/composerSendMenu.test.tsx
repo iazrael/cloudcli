@@ -374,7 +374,6 @@ test('the attached variant joins the trigger to the send button as a narrow stri
       state="idle"
       hasInput
       variant="attached"
-      className="sm:hidden"
       supportsSideQuestions
       onSelect={onSelect}
     />,
@@ -382,7 +381,6 @@ test('the attached variant joins the trigger to the send button as a narrow stri
 
   const trigger = screen.getByRole('button', { name: 'Send options' });
   assert.match(trigger.className, /rounded-l-none/, 'the left corners square off against the send button');
-  assert.match(trigger.className, /sm:hidden/, 'the strip hides where the desktop buttons take over');
   assert.ok(!trigger.className.includes('w-10'), 'the strip is narrower than a full icon button');
 });
 
