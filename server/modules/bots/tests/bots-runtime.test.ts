@@ -2681,3 +2681,81 @@ test('QMD external recall under buildInteractiveAutoRecallCommand: slow 1500ms e
         }
     });
 });
+
+test('IM Bot source clamps permission ceiling, gates slash passthrough, creates verified sessions, and notifies run release', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath }) => {
+        const botsRuntime = wireBotsRuntime({});
+        try {
+            const bot = botsService.createBot({
+                projectPath,
+                slug: 'im-bot',
+                name: 'IM 测试 Bot',
+                defaultProvider: 'zcode',
+                permissionMode: 'bypassPermissions',
+                allowUnattendedElevation: true,
+            });
+
+            // 1) createVerifiedBotSession binds bot_id and clamps IM ceiling
+            const created = botsRuntime.createVerifiedBotSession({
+                botId: bot.botId,
+                permissionCeiling: 'acceptEdits',
+                permissionMode: 'bypassPermissions',
+                sessionName: 'Slack DM',
+                initialPrompt: 'hi',
+            });
+            const row = sessionsDb.getSessionById(created.sessionId);
+            assert.equal(row?.bot_id, bot.botId);
+            assert.equal(row?.permission_mode, 'acceptEdits');
+
+            // 2) onReleased fires synchronously when a Bot run lease is released
+            const releasedBots: string[] = [];
+            const offReleased = botsRuntime.runRegistry.onReleased((botId) => {
+                releasedBots.push(botId);
+            });
+
+            // 3) source='im' clamps against min(permissionCeiling, bot.permissionMode) and never allows bypassPermissions
+            const turnBlockedSlash = await botsRuntime.prepareSessionTurn({
+                sessionId: created.sessionId,
+                provider: 'zcode',
+                botId: bot.botId,
+                providerSessionId: null,
+                command: '/login',
+                source: 'im',
+                permissionMode: 'bypassPermissions',
+                permissionCeiling: 'default',
+                allowSlashPassthrough: false,
+            });
+            assert.equal(turnBlockedSlash.allowed, true);
+            if (!turnBlockedSlash.allowed) {
+                return;
+            }
+            assert.equal(turnBlockedSlash.permissionMode, 'default');
+            assert.match(turnBlockedSlash.command, /\[CloudCLI Bot Context/);
+            turnBlockedSlash.release();
+            assert.deepEqual(releasedBots, [bot.botId]);
+
+            // 4) allowSlashPassthrough=true bypasses envelope for validated L2/L3 slash commands
+            const turnAllowedSlash = await botsRuntime.prepareSessionTurn({
+                sessionId: created.sessionId,
+                provider: 'zcode',
+                botId: bot.botId,
+                providerSessionId: null,
+                command: '/compact',
+                source: 'im',
+                permissionMode: 'bypassPermissions',
+                permissionCeiling: 'acceptEdits',
+                allowSlashPassthrough: true,
+            });
+            assert.equal(turnAllowedSlash.allowed, true);
+            if (!turnAllowedSlash.allowed) {
+                return;
+            }
+            assert.equal(turnAllowedSlash.permissionMode, 'acceptEdits');
+            assert.equal(turnAllowedSlash.command, '/compact');
+            turnAllowedSlash.release();
+            offReleased();
+        } finally {
+            botsRuntime.shutdown();
+        }
+    });
+});

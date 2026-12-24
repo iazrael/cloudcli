@@ -2474,3 +2474,113 @@ export type FetchBotEmbeddingModelsResult = {
 };
 
 // ---------------------------
+
+//----------------- IM CHANNELS ----------------
+/** Supported IM platform identifier for Bot IM channel connections. */
+export type ImPlatform = 'slack';
+
+/** Live connection status of a configured Bot IM channel. */
+export type ImConnectionStatus = 'unconfigured' | 'disconnected' | 'connecting' | 'connected' | 'error' | 'disabled';
+
+/** Remote permission ceiling allowed for IM-triggered Bot turns. */
+export type ImRemotePermissionMode = 'default' | 'acceptEdits';
+
+/** Safe public summary of a Bot IM connection returned by `/api/im-channels`. */
+export type ImConnectionSummary = {
+  connectionId: string;
+  platform: ImPlatform;
+  displayName: string;
+  externalInstallationId: string;
+  workspaceId: string;
+  botId: string;
+  enabled: boolean;
+  status: ImConnectionStatus;
+  lastError: string | null;
+  credentialRef: string;
+  credentialMask: string;
+  groupMode: 'disabled' | 'allowlist_mention';
+  allowedChannelIds: string[];
+  remotePermissionMode: ImRemotePermissionMode;
+  approvalTimeoutMs: number;
+  maxQueueDepth: number;
+  inboxTtlMs: number;
+  configVersion: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** Authorized external IM user identity binding for a connection. */
+export type ImIdentityBindingRecord = {
+  bindingId: string;
+  connectionId: string;
+  workspaceId: string;
+  externalUserId: string;
+  principalUserId: number;
+  scope: 'dm_only' | 'dm_and_allowlisted_channels';
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** Active or invalidated IM conversation mapped to a CloudCLI Bot session. */
+export type ImConversationRecord = {
+  conversationId: string;
+  connectionId: string;
+  workspaceId: string;
+  channelId: string;
+  conversationKind: 'dm' | 'channel_thread' | 'group_room';
+  canonicalThreadKey: string;
+  botId: string;
+  sessionId: string;
+  status: 'active' | 'invalidated' | 'needs_reconciliation';
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** Result of testing a Slack IM connection (`auth.test`). */
+export type ImConnectionTestResult = {
+  ok: boolean;
+  platform: ImPlatform;
+  workspaceId?: string;
+  teamName?: string;
+  botUserId?: string;
+  botId?: string;
+  appId?: string;
+  error?: string;
+};
+
+/** Overall health and auto-connect state of the isolated IM channels subsystem. */
+export type ImModuleHealthStatus = {
+  status: 'ready' | 'disabled_error' | 'disabled_by_env';
+  reason?: string;
+  autoConnectEnabled: boolean;
+};
+
+/** Request payload for creating a Bot Slack IM connection. */
+export type CreateImConnectionPayload = {
+  platform: ImPlatform;
+  displayName: string;
+  workspaceId: string;
+  botToken: string;
+  appToken: string;
+  signingSecret?: string;
+  enabled?: boolean;
+  remotePermissionMode: ImRemotePermissionMode;
+  approvalTimeoutMs?: number;
+  maxQueueDepth?: number;
+};
+
+/** Request payload for updating an existing Bot IM connection. */
+export type UpdateImConnectionPayload = {
+  displayName?: string;
+  workspaceId?: string;
+  botToken?: string;
+  appToken?: string;
+  signingSecret?: string;
+  enabled?: boolean;
+  remotePermissionMode?: ImRemotePermissionMode;
+  approvalTimeoutMs?: number;
+  maxQueueDepth?: number;
+};
+
+// ---------------------------

@@ -170,6 +170,24 @@ function clampPermissionModeToBotCeiling(
     return trimmed;
 }
 
+/**
+ * Resolves the effective remote permission ceiling for IM turns by intersecting
+ * the connection's remote ceiling (V1 strictly `'default' | 'acceptEdits'`) with
+ * the Bot's configured permission mode, guaranteeing IM can never elevate to `bypassPermissions`.
+ */
+function resolveImPermissionCeiling(
+    botPermissionMode: string,
+    requestedCeiling?: string | null,
+): string {
+    const remoteCeiling = requestedCeiling === 'acceptEdits' ? 'acceptEdits' : 'default';
+    const remoteRank = PERMISSION_MODE_RANK[remoteCeiling] ?? 0;
+    const botRank = PERMISSION_MODE_RANK[botPermissionMode];
+    if (botRank !== undefined && botRank < remoteRank) {
+        return botPermissionMode;
+    }
+    return remoteCeiling;
+}
+
 function verifyBotActiveForRun(botId: string): { allowed: true; bot: BotRecord } | { allowed: false; reason: string } {
     const bot = botsService.getBotById(botId);
     if (!bot) {
@@ -221,6 +239,17 @@ export type BotsRuntimeDependencies = {
     }) => void;
 };
 
+export type CreateVerifiedBotSessionInput = {
+    botId: string;
+    provider?: LLMProvider;
+    model?: string | null;
+    effort?: string | null;
+    permissionMode?: string;
+    permissionCeiling?: string;
+    sessionName?: string;
+    initialPrompt?: string;
+};
+
 export type BotsRuntime = {
     mcpRouter: express.Router;
     authService: BotAuthService;
@@ -228,6 +257,7 @@ export type BotsRuntime = {
     memoryManager: BotMemoryManager;
     autoConsolidator: BotAutoConsolidator;
     prepareSessionTurn: BotSessionTurnHook;
+    createVerifiedBotSession(input: CreateVerifiedBotSessionInput): { sessionId: string; provider: LLMProvider };
     scheduledJobBotHook: ScheduledJobBotHook;
     onScheduledJobRotated(event: ScheduledJobRotationEvent): Promise<void>;
     onBotDeactivated(
@@ -422,8 +452,11 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             }
 
             const wasDeferredWarmTurn = deferredWarmSnapshotSessions.has(input.sessionId);
-            const isLeadingSlash = input.source === 'interactive' && isLeadingCliSlashCommand(input.command);
-            const injectedMemoryKeys = input.source === 'interactive'
+            const isInteractiveLike = input.source === 'interactive' || input.source === 'im';
+            const allowLeadingSlashBypass = input.source === 'interactive'
+                || (input.source === 'im' && input.allowSlashPassthrough === true);
+            const isLeadingSlash = allowLeadingSlashBypass && isLeadingCliSlashCommand(input.command);
+            const injectedMemoryKeys = isInteractiveLike
                 ? getOrCreateSessionInjectedKeys(input.sessionId)
                 : undefined;
             let performedAsyncContextAssembly = false;
@@ -438,6 +471,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                     includeL0Guidance: true,
                     memoryManager,
                     injectedMemoryKeys,
+                    allowLeadingSlashBypass,
                 });
                 performedAsyncContextAssembly = true;
                 if (isLeadingSlash) {
@@ -453,6 +487,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                     includeL0Guidance: false,
                     memoryManager,
                     injectedMemoryKeys,
+                    allowLeadingSlashBypass,
                 });
                 performedAsyncContextAssembly = true;
                 if (isLeadingSlash) {
@@ -460,10 +495,11 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 } else {
                     deferredWarmSnapshotSessions.delete(input.sessionId);
                 }
-            } else if (input.source === 'interactive') {
+            } else if (isInteractiveLike) {
                 command = await buildInteractiveAutoRecallCommand(bot, input.command, {
                     memoryManager,
                     injectedMemoryKeys,
+                    allowLeadingSlashBypass,
                 });
                 performedAsyncContextAssembly = true;
             }
@@ -492,7 +528,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             // wrapping so sidebar rows distinguish conversations and never stay stuck on a placeholder,
             // then asynchronously refine the title via the Bot consolidation model (effort=low) with
             // silent fallback to the seeded title on failure.
-            if (input.source === 'interactive' && (!input.providerSessionId || wasDeferredWarmTurn) && !isLeadingSlash) {
+            if (isInteractiveLike && (!input.providerSessionId || wasDeferredWarmTurn) && !isLeadingSlash) {
                 const currentSession = sessionsDb.getSessionById(input.sessionId);
                 const existingTitle = currentSession?.custom_name?.trim() ?? '';
                 if (currentSession && currentSession.name_locked === 0) {
@@ -513,15 +549,26 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             }
 
             // Interactive turns honour the user's live composer selection directly so switching
-            // to bypassPermissions in the UI takes effect immediately; unattended wakeups
-            // (scheduled jobs & execution callbacks) stay clamped to the Bot's configured ceiling.
-            const effectivePermissionMode = input.source === 'interactive'
-                ? resolveInteractivePermissionMode(input.provider, input.permissionMode, bot.permissionMode)
-                : clampPermissionModeToBotCeiling(
+            // to bypassPermissions in the UI takes effect immediately; IM turns are clamped to
+            // the intersection of the connection's remote ceiling (default/acceptEdits) and the
+            // Bot's configured ceiling; unattended wakeups stay clamped to the Bot's ceiling.
+            let effectivePermissionMode: string;
+            if (input.source === 'interactive') {
+                effectivePermissionMode = resolveInteractivePermissionMode(input.provider, input.permissionMode, bot.permissionMode);
+            } else if (input.source === 'im') {
+                const imCeiling = resolveImPermissionCeiling(bot.permissionMode, input.permissionCeiling);
+                effectivePermissionMode = clampPermissionModeToBotCeiling(
+                    input.provider,
+                    input.permissionMode ?? imCeiling,
+                    imCeiling,
+                );
+            } else {
+                effectivePermissionMode = clampPermissionModeToBotCeiling(
                     input.provider,
                     input.permissionMode,
                     bot.permissionMode,
                 );
+            }
 
             return {
                 allowed: true,
@@ -531,7 +578,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 permissionMode: effectivePermissionMode,
                 release(outcome) {
                     ownedLease?.release();
-                    if (input.source === 'interactive') {
+                    if (isInteractiveLike) {
                         if (outcome?.compacted === true) {
                             sessionInjectedMemoryKeys.delete(input.sessionId);
                             void autoConsolidator.triggerImmediate(bot.botId, input.sessionId, 'compact').then((result) => {
@@ -551,6 +598,70 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             };
         } catch (error) {
             ownedLease?.release();
+            throw error;
+        }
+    };
+
+    const createVerifiedBotSession = (
+        input: CreateVerifiedBotSessionInput,
+    ): { sessionId: string; provider: LLMProvider } => {
+        const verification = verifyBotActiveForRun(input.botId);
+        if (!verification.allowed) {
+            throw new AppError(verification.reason, {
+                code: 'BOT_INACTIVE',
+                statusCode: 403,
+            });
+        }
+
+        const { bot } = verification;
+        const provider = input.provider ?? bot.defaultProvider;
+        const resolvedModel = input.model !== undefined ? input.model : (bot.defaultModel ?? null);
+        const resolvedEffort = input.effort !== undefined ? input.effort : (bot.defaultEffort ?? null);
+        const effectiveCeiling = input.permissionCeiling
+            ? resolveImPermissionCeiling(bot.permissionMode, input.permissionCeiling)
+            : bot.permissionMode;
+        const resolvedPermissionMode = clampPermissionModeToBotCeiling(
+            provider,
+            input.permissionMode ?? effectiveCeiling,
+            effectiveCeiling,
+        );
+        const sessionName = input.sessionName?.trim() || `${bot.name}`;
+        const initialPrompt = input.initialPrompt ?? '';
+
+        let createdSessionId: string | null = null;
+        try {
+            const created = createAppSession(provider, bot.projectPath, initialPrompt);
+            createdSessionId = created.sessionId;
+
+            bindCreatedBotSession({
+                sessionId: createdSessionId,
+                botId: bot.botId,
+                sessionName,
+                model: resolvedModel,
+                effort: resolvedEffort,
+                permissionMode: resolvedPermissionMode,
+            });
+
+            const verified = sessionsDb.getSessionById(createdSessionId);
+            if (!verified || verified.bot_id !== bot.botId) {
+                throw new AppError(
+                    `Bot session initialization failed: session "${createdSessionId}" is not bound to Bot "${bot.botId}".`,
+                    {
+                        code: 'BOT_SESSION_INIT_FAILED',
+                        statusCode: 500,
+                    },
+                );
+            }
+
+            return { sessionId: createdSessionId, provider };
+        } catch (error) {
+            if (createdSessionId) {
+                try {
+                    sessionsDb.deleteSessionById(createdSessionId);
+                } catch (cleanupError) {
+                    console.warn('[BotsRuntime] Failed to clean up residual Bot session after init failure:', cleanupError);
+                }
+            }
             throw error;
         }
     };
@@ -625,42 +736,16 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 bot.permissionMode,
             );
 
-            let createdSessionId: string | null = null;
-            try {
-                const created = createAppSession(provider, input.job.project_path, input.job.prompt);
-                createdSessionId = created.sessionId;
-
-                bindCreatedBotSession({
-                    sessionId: createdSessionId,
-                    botId: bot.botId,
-                    sessionName: input.sessionName,
-                    model: resolvedModel,
-                    effort: resolvedEffort,
-                    permissionMode: resolvedPermissionMode,
-                });
-
-                const verified = sessionsDb.getSessionById(createdSessionId);
-                if (!verified || verified.bot_id !== bot.botId) {
-                    throw new AppError(
-                        `Bot session initialization failed: session "${createdSessionId}" is not bound to Bot "${bot.botId}".`,
-                        {
-                            code: 'BOT_SESSION_INIT_FAILED',
-                            statusCode: 500,
-                        },
-                    );
-                }
-
-                return { sessionId: createdSessionId };
-            } catch (error) {
-                if (createdSessionId) {
-                    try {
-                        sessionsDb.deleteSessionById(createdSessionId);
-                    } catch (cleanupError) {
-                        console.warn('[BotsRuntime] Failed to clean up residual Bot session after init failure:', cleanupError);
-                    }
-                }
-                throw error;
-            }
+            const created = createVerifiedBotSession({
+                botId: bot.botId,
+                provider,
+                model: resolvedModel,
+                effort: resolvedEffort,
+                permissionMode: resolvedPermissionMode,
+                sessionName: input.sessionName,
+                initialPrompt: input.job.prompt,
+            });
+            return { sessionId: created.sessionId };
         },
     };
 
@@ -761,6 +846,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         memoryManager,
         autoConsolidator,
         prepareSessionTurn,
+        createVerifiedBotSession,
         scheduledJobBotHook,
         onScheduledJobRotated,
         onBotDeactivated,

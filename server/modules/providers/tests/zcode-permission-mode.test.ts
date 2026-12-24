@@ -79,6 +79,10 @@ rl.on('line', (line) => {
 
   if (msg.method === 'session/setMode') {
     log('setMode', msg.params);
+    if (process.env.ZCODE_STUB_FAIL_FILE && fs.existsSync(process.env.ZCODE_STUB_FAIL_FILE)) {
+      send({ id: msg.id, error: { code: -32000, message: 'setMode failed' } });
+      return;
+    }
     send({ id: msg.id, result: {} });
     return;
   }
@@ -119,8 +123,10 @@ fsSync.writeFileSync(path.join(cliConfigDir, 'config.json'), JSON.stringify({
   model: 'bigmodel-coding-plan/GLM-5.3-Flash',
 }));
 
+const failFlagPath = path.join(stubDir, 'fail-set-mode');
 process.env.CLOUDCLI_ZCODE_ENGINE = stubPath;
 process.env.ZCODE_STUB_LOG = logFilePath;
+process.env.ZCODE_STUB_FAIL_FILE = failFlagPath;
 process.env.ZCODE_STORAGE_DIR = stubDir;
 
 const modeTestDbPath = path.join(stubDir, 'auth.db');
@@ -205,4 +211,31 @@ test('changing the configured mode pushes the new one', async () => {
   );
 
   assert.deepEqual(pushedModes(), ['yolo', 'plan']);
+});
+
+test('strictPermissionMode re-pushes even when cached and throws fail-closed if setMode fails', async () => {
+  const { writer } = createWriter();
+
+  await runtime.run(
+    'im strict re-push',
+    { sessionId: 'app-sess-mode', cwd: stubDir, permissionMode: 'plan', strictPermissionMode: true },
+    writer,
+    contextFor('sess_stub_mode'),
+  );
+  assert.deepEqual(pushedModes(), ['yolo', 'plan', 'plan']);
+
+  fsSync.writeFileSync(failFlagPath, '1');
+  try {
+    await assert.rejects(
+      runtime.run(
+        'im strict downgrade failure',
+        { sessionId: 'app-sess-mode', cwd: stubDir, permissionMode: 'default', strictPermissionMode: true },
+        writer,
+        contextFor('sess_stub_mode'),
+      ),
+      /setMode failed/,
+    );
+  } finally {
+    fsSync.rmSync(failFlagPath, { force: true });
+  }
 });

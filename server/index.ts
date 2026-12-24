@@ -62,6 +62,7 @@ import {
     createBotsRuntime,
     setBotDeactivationHook,
 } from './modules/bots/index.js';
+import { createImChannelsModule } from './modules/im-channels/index.js';
 import projectModuleRoutes from './modules/projects/projects.routes.js';
 import { setProjectDeleteLifecycleHook } from './modules/projects/index.js';
 import notificationRoutes from './modules/notifications/notifications.routes.js';
@@ -304,9 +305,20 @@ const botsRuntime = createBotsRuntime({
     ),
     abortSessionRun: (provider, sessionId) => providerRuntimeService.abort(provider, sessionId),
 });
-setBotDeactivationHook((botId, reason) => botsRuntime.onBotDeactivated(botId, reason));
+const imChannelsModule = createImChannelsModule({
+    botsRuntime,
+    runtime: providerRuntimeService,
+    installMode,
+});
+setBotDeactivationHook(async (botId, reason) => {
+    await botsRuntime.onBotDeactivated(botId, reason);
+    await imChannelsModule.onBotDeactivated(botId, reason);
+});
 setProjectDeleteLifecycleHook(botsService.createProjectDeleteLifecycleHook());
-setSessionInvalidationHook((sessionId, reason) => botsRuntime.onSessionInvalidated(sessionId, reason));
+setSessionInvalidationHook((sessionId, reason) => {
+    botsRuntime.onSessionInvalidated(sessionId, reason);
+    imChannelsModule.onSessionInvalidated(sessionId, reason);
+});
 setBotSessionTurnHook((input) => botsRuntime.prepareSessionTurn(input));
 setScheduledJobBotHook(botsRuntime.scheduledJobBotHook);
 setScheduledJobRotationHook((event) => botsRuntime.onScheduledJobRotated(event));
@@ -343,6 +355,9 @@ app.use('/api/projects', authenticateToken, parseAuthenticatedBody, projectModul
 
 // Multi-instance Bots REST API Routes (protected)
 app.use('/api/bots', authenticateToken, parseAuthenticatedBody, botsRoutes);
+
+// Bot IM Channels REST API Routes (protected)
+app.use('/api/im-channels', authenticateToken, parseAuthenticatedBody, imChannelsModule.router);
 
 // Chat attachment upload/serving (global ~/.cloudcli/assets store, protected)
 app.use('/api/assets', authenticateToken, parseAuthenticatedBody, assetsRoutes);
@@ -536,6 +551,11 @@ async function startServer() {
             console.error('[Execution] Error stopping execution module during shutdown:', getErrorMessage(err));
         });
         try {
+            await imChannelsModule.shutdown();
+        } catch (err) {
+            console.error('[ImChannels] Error shutting down IM channels module during shutdown:', getErrorMessage(err));
+        }
+        try {
             botsRuntime.shutdown();
         } catch (err) {
             console.error('[Bots] Error shutting down Bot runtime during shutdown:', getErrorMessage(err));
@@ -620,6 +640,11 @@ async function startServer() {
         // Attach workspace file watchers for all active Bots before schedulers or sessions resume.
         await botsRuntime.startup().catch((err) => {
             console.warn('[Bots] Failed to initialize Bot runtime during startup:', getErrorMessage(err));
+        });
+
+        // Initialize isolated im.db and IM channels (fail-closed inside IM domain; never blocks main server startup).
+        await imChannelsModule.startup().catch((err) => {
+            console.warn('[ImChannels] Failed to initialize IM channels during startup:', getErrorMessage(err));
         });
 
         // Reads the saved "keep this computer awake while agents work" choice

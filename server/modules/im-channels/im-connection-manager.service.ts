@@ -1,0 +1,472 @@
+/**
+ * Thin platform connection manager isolating Vercel Chat SDK (`chat` + `@chat-adapter/slack`)
+ * behind a platform-neutral internal transport interface.
+ *
+ * Guarantees:
+ * - Serializes start/stop/reload operations per `connectionId` so old Socket Mode
+ *   clients finish `disconnect()`/`shutdown()` before a replacement starts.
+ * - Forwards `HTTPS_PROXY`/`HTTP_PROXY` via `HttpsProxyAgent` into `webClientOptions.agent`,
+ *   which configures both `@slack/web-api` HTTP calls and `@slack/socket-mode` WebSockets.
+ * - Sets `rejectRateLimitedCalls: true` so 429s fail fast with `retryAfterMs` for
+ *   the persistent Outbox worker instead of blocking up to 30 minutes.
+ * - Enforces `installMode === 'npm'` (or explicit `CLOUDCLI_ENABLE_IM=1`) auto-connect
+ *   guard so local `npm run dev` never steals production Slack Socket Mode shards.
+ *
+ * Consumers: `server/modules/im-channels/` services and tests.
+ */
+
+import { Chat } from 'chat';
+import { createSlackAdapter } from '@chat-adapter/slack';
+import { HttpsProxyAgent } from 'https-proxy-agent';
+
+import type { ImConnectionTestResult, ImPlatform } from '@/shared/types.js';
+
+import type { ImCredentialsService, ResolvedSlackCredentials } from './im-credentials.service.js';
+import type { ImConnectionRow, ImDatabaseService } from './im-database.service.js';
+import { SqliteImStateAdapter } from './im-state-adapter.service.js';
+
+export type ImInboundEvent = {
+  connectionId: string;
+  platform: ImPlatform;
+  workspaceId: string;
+  channelId: string;
+  messageTs: string;
+  /** Null for top-level DM messages; root thread_ts for thread replies. */
+  replyThreadTs: string | null;
+  eventId: string | null;
+  externalUserId: string;
+  text: string;
+  isDM: boolean;
+  isSelf: boolean;
+  isSystemChange: boolean;
+};
+
+export type ImOutboundSendInput = {
+  channelId: string;
+  threadTs: string | null;
+  markdown: string;
+};
+
+export type ImOutboundEditInput = {
+  channelId: string;
+  threadTs: string | null;
+  messageTs: string;
+  markdown: string;
+};
+
+export type ImOutboundSendResult =
+  | { ok: true; messageTs: string }
+  | { ok: false; rateLimited: boolean; retryAfterMs?: number; permanent?: boolean; error: string };
+
+export type ImPlatformTransport = {
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  postMessage(input: ImOutboundSendInput): Promise<ImOutboundSendResult>;
+  editMessage(input: ImOutboundEditInput): Promise<ImOutboundSendResult>;
+};
+
+export type ImTransportFactory = (input: {
+  connection: ImConnectionRow;
+  credentials: ResolvedSlackCredentials;
+  onInbound: (event: ImInboundEvent) => void;
+}) => ImPlatformTransport;
+
+export type ImAuthTester = (
+  credentials: ResolvedSlackCredentials,
+) => Promise<ImConnectionTestResult>;
+
+function resolveProxyAgent(): HttpsProxyAgent<string> | undefined {
+  const proxyUrl = process.env.HTTPS_PROXY?.trim()
+    || process.env.https_proxy?.trim()
+    || process.env.HTTP_PROXY?.trim()
+    || process.env.http_proxy?.trim();
+  if (!proxyUrl) {
+    return undefined;
+  }
+  return new HttpsProxyAgent(proxyUrl);
+}
+
+function classifyPlatformError(error: unknown): {
+  rateLimited: boolean;
+  retryAfterMs?: number;
+  permanent: boolean;
+  message: string;
+} {
+  const message = error instanceof Error ? error.message : String(error);
+  const record = (error && typeof error === 'object') ? (error as Record<string, unknown>) : null;
+  const retryAfterSec = typeof record?.retryAfter === 'number' ? record.retryAfter : undefined;
+  const retryAfterMsField = typeof record?.retryAfterMs === 'number' ? record.retryAfterMs : undefined;
+  const code = typeof record?.code === 'string' ? record.code : '';
+
+  if (
+    retryAfterSec !== undefined
+    || retryAfterMsField !== undefined
+    || code === 'RATE_LIMITED'
+    || /rate.?limit|429/i.test(message)
+  ) {
+    const retryAfterMs = retryAfterMsField
+      ?? (retryAfterSec !== undefined ? Math.max(1000, Math.ceil(retryAfterSec * 1000)) : 5000);
+    return { rateLimited: true, retryAfterMs, permanent: false, message };
+  }
+
+  const permanent = /invalid_auth|account_inactive|token_revoked|channel_not_found|not_in_channel|missing_scope/i.test(message);
+  return { rateLimited: false, permanent, message };
+}
+
+/**
+ * Determines whether external IM connections may auto-connect on server startup.
+ * Local `npm run dev` (`installMode === 'git'`) stays opt-in via `CLOUDCLI_ENABLE_IM=1`
+ * so development instances never steal production Slack Socket Mode shards.
+ */
+export function isImAutoConnectEnabled(installMode: 'git' | 'npm'): boolean {
+  if (process.env.CLOUDCLI_DISABLE_IM === '1' || process.env.CLOUDCLI_DISABLE_IM === 'true') {
+    return false;
+  }
+  if (process.env.NODE_ENV === 'test') {
+    return false;
+  }
+  if (process.env.CLOUDCLI_SMOKE_DEV === '1') {
+    return false;
+  }
+  if (process.env.CLOUDCLI_ENABLE_IM === '1' || process.env.CLOUDCLI_ENABLE_IM === 'true') {
+    return true;
+  }
+  return installMode === 'npm';
+}
+
+/**
+ * Default Slack `auth.test` implementation using `@chat-adapter/slack`.
+ * Consumers: `createImConnectionManager`.
+ */
+export async function defaultTestSlackAuth(
+  credentials: ResolvedSlackCredentials,
+): Promise<ImConnectionTestResult> {
+  try {
+    const agent = resolveProxyAgent();
+    const adapter = createSlackAdapter({
+      mode: 'socket',
+      botToken: credentials.botToken,
+      appToken: credentials.appToken,
+      signingSecret: credentials.signingSecret,
+      webClientOptions: {
+        timeout: 15_000,
+        rejectRateLimitedCalls: true,
+        ...(agent ? { agent } : {}),
+      },
+    });
+    const res = await adapter.webClient.auth.test();
+    if (!res.ok) {
+      return {
+        ok: false,
+        platform: 'slack',
+        error: typeof res.error === 'string' ? res.error : 'Slack auth.test failed',
+      };
+    }
+    return {
+      ok: true,
+      platform: 'slack',
+      workspaceId: typeof res.team_id === 'string' ? res.team_id : undefined,
+      teamName: typeof res.team === 'string' ? res.team : undefined,
+      botUserId: typeof res.user_id === 'string' ? res.user_id : undefined,
+      botId: typeof res.bot_id === 'string' ? res.bot_id : undefined,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      platform: 'slack',
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Creates the per-connection IM lifecycle manager.
+ * Consumers: `server/modules/im-channels/index.ts` and module tests.
+ */
+export function createImConnectionManager(dependencies: {
+  db: ImDatabaseService;
+  credentials: ImCredentialsService;
+  installMode: 'git' | 'npm';
+  transportFactory?: ImTransportFactory;
+  testAuth?: ImAuthTester;
+}) {
+  const activeTransports = new Map<string, ImPlatformTransport>();
+  const lifecycleLocks = new Map<string, Promise<void>>();
+  let inboundListener: ((event: ImInboundEvent) => void) | null = null;
+
+  const createDefaultSlackTransport: ImTransportFactory = ({ connection, credentials, onInbound }) => {
+    const agent = resolveProxyAgent();
+    const adapter = createSlackAdapter({
+      mode: 'socket',
+      botToken: credentials.botToken,
+      appToken: credentials.appToken,
+      signingSecret: credentials.signingSecret,
+      webClientOptions: {
+        timeout: 15_000,
+        rejectRateLimitedCalls: true,
+        ...(agent ? { agent } : {}),
+      },
+    });
+
+    const state = new SqliteImStateAdapter(dependencies.db, connection.connection_id);
+    const chat = new Chat({
+      userName: connection.display_name || 'cloudcli-bot',
+      adapters: { slack: adapter },
+      state,
+    });
+
+    const handleNormalizedMessage = (
+      thread: { id: string; isDM: boolean },
+      message: {
+        id: string;
+        text: string;
+        author: { userId: string; isMe: boolean; isBot?: boolean | 'unknown' };
+        raw?: unknown;
+      },
+    ): void => {
+      const decoded = adapter.decodeThreadId(thread.id);
+      const rawObj = (message.raw && typeof message.raw === 'object')
+        ? (message.raw as Record<string, unknown>)
+        : {};
+      const subtype = typeof rawObj.subtype === 'string' ? rawObj.subtype : '';
+      const rawTeam = typeof rawObj.team === 'string' && rawObj.team
+        ? rawObj.team
+        : connection.workspace_id;
+      const rawThreadTs = typeof rawObj.thread_ts === 'string' && rawObj.thread_ts
+        ? rawObj.thread_ts
+        : null;
+      const rawTs = typeof rawObj.ts === 'string' && rawObj.ts ? rawObj.ts : message.id;
+      const eventId = typeof rawObj.client_msg_id === 'string' && rawObj.client_msg_id
+        ? rawObj.client_msg_id
+        : null;
+      const isThreadReply = Boolean(rawThreadTs && rawThreadTs !== rawTs);
+
+      onInbound({
+        connectionId: connection.connection_id,
+        platform: 'slack',
+        workspaceId: rawTeam,
+        channelId: decoded.channel,
+        messageTs: rawTs,
+        replyThreadTs: isThreadReply ? rawThreadTs : null,
+        eventId,
+        externalUserId: message.author.userId,
+        text: message.text ?? '',
+        isDM: thread.isDM,
+        isSelf: message.author.isMe === true || message.author.isBot === true,
+        isSystemChange: subtype === 'message_changed' || subtype === 'message_deleted',
+      });
+    };
+
+    chat.onDirectMessage(async (thread, message) => {
+      handleNormalizedMessage(thread, message);
+    });
+
+    chat.onNewMention(async (thread, message) => {
+      handleNormalizedMessage(thread, message);
+    });
+
+    return {
+      async start(): Promise<void> {
+        await chat.initialize();
+      },
+      async stop(): Promise<void> {
+        try {
+          await adapter.disconnect();
+        } finally {
+          await chat.shutdown();
+        }
+      },
+      async postMessage(input: ImOutboundSendInput): Promise<ImOutboundSendResult> {
+        try {
+          const threadId = adapter.encodeThreadId({
+            channel: input.channelId,
+            threadTs: input.threadTs ?? '',
+          });
+          const raw = await adapter.postMessage(threadId, { markdown: input.markdown });
+          return { ok: true, messageTs: raw.id };
+        } catch (error) {
+          const classified = classifyPlatformError(error);
+          return {
+            ok: false,
+            rateLimited: classified.rateLimited,
+            ...(classified.retryAfterMs !== undefined ? { retryAfterMs: classified.retryAfterMs } : {}),
+            permanent: classified.permanent,
+            error: classified.message,
+          };
+        }
+      },
+      async editMessage(input: ImOutboundEditInput): Promise<ImOutboundSendResult> {
+        try {
+          const threadId = adapter.encodeThreadId({
+            channel: input.channelId,
+            threadTs: input.threadTs ?? '',
+          });
+          const raw = await adapter.editMessage(threadId, input.messageTs, { markdown: input.markdown });
+          return { ok: true, messageTs: raw.id };
+        } catch (error) {
+          const classified = classifyPlatformError(error);
+          return {
+            ok: false,
+            rateLimited: classified.rateLimited,
+            ...(classified.retryAfterMs !== undefined ? { retryAfterMs: classified.retryAfterMs } : {}),
+            permanent: classified.permanent,
+            error: classified.message,
+          };
+        }
+      },
+    };
+  };
+
+  const transportFactory = dependencies.transportFactory ?? createDefaultSlackTransport;
+  const authTester = dependencies.testAuth ?? defaultTestSlackAuth;
+
+  const runSerialized = async (connectionId: string, task: () => Promise<void>): Promise<void> => {
+    const previous = lifecycleLocks.get(connectionId) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(task);
+    lifecycleLocks.set(connectionId, next);
+    try {
+      await next;
+    } finally {
+      if (lifecycleLocks.get(connectionId) === next) {
+        lifecycleLocks.delete(connectionId);
+      }
+    }
+  };
+
+  const stopTransportUnlocked = async (connectionId: string): Promise<void> => {
+    const existing = activeTransports.get(connectionId);
+    if (!existing) {
+      return;
+    }
+    activeTransports.delete(connectionId);
+    try {
+      await existing.stop();
+    } catch (error) {
+      console.warn('[ImConnectionManager] Error stopping transport:', {
+        connectionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  const startConnection = async (connectionId: string): Promise<void> => {
+    await runSerialized(connectionId, async () => {
+      await stopTransportUnlocked(connectionId);
+      const row = dependencies.db.getConnectionById(connectionId);
+      if (!row || row.enabled !== 1) {
+        if (row) {
+          dependencies.db.setConnectionStatus(connectionId, 'disabled', null);
+        }
+        return;
+      }
+
+      dependencies.db.setConnectionStatus(connectionId, 'connecting', null);
+      try {
+        const creds = dependencies.credentials.resolveSlackCredentials(row.credential_ref);
+        const transport = transportFactory({
+          connection: row,
+          credentials: creds,
+          onInbound: (event) => {
+            try {
+              inboundListener?.(event);
+            } catch (error) {
+              console.error('[ImConnectionManager] Inbound handler threw:', error);
+            }
+          },
+        });
+        await transport.start();
+        activeTransports.set(connectionId, transport);
+        dependencies.db.setConnectionStatus(connectionId, 'connected', null);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        dependencies.db.setConnectionStatus(connectionId, 'error', message);
+        console.warn('[ImConnectionManager] Failed to start connection:', {
+          connectionId,
+          error: message,
+        });
+      }
+    });
+  };
+
+  const stopConnection = async (connectionId: string, markDisabled = false): Promise<void> => {
+    await runSerialized(connectionId, async () => {
+      await stopTransportUnlocked(connectionId);
+      if (dependencies.db.isHealthy() && dependencies.db.getConnectionById(connectionId)) {
+        dependencies.db.setConnectionStatus(
+          connectionId,
+          markDisabled ? 'disabled' : 'disconnected',
+          null,
+        );
+      }
+    });
+  };
+
+  return {
+    setInboundListener(listener: ((event: ImInboundEvent) => void) | null): void {
+      inboundListener = listener;
+    },
+
+    isAutoConnectEnabled(): boolean {
+      return isImAutoConnectEnabled(dependencies.installMode);
+    },
+
+    startConnection,
+    stopConnection,
+
+    async startAllEnabled(): Promise<void> {
+      if (!this.isAutoConnectEnabled()) {
+        console.info(
+          `[ImConnectionManager] Skipping auto-connect (installMode=${dependencies.installMode}, NODE_ENV=${process.env.NODE_ENV ?? ''}); set CLOUDCLI_ENABLE_IM=1 to opt in during local dev.`,
+        );
+        return;
+      }
+      const connections = dependencies.db.listAllConnections();
+      for (const conn of connections) {
+        if (conn.enabled === 1) {
+          await startConnection(conn.connection_id);
+        }
+      }
+    },
+
+    async stopAll(): Promise<void> {
+      const ids = [...activeTransports.keys()];
+      await Promise.all(ids.map((id) => stopConnection(id, false)));
+    },
+
+    getActiveTransport(connectionId: string): ImPlatformTransport | null {
+      return activeTransports.get(connectionId) ?? null;
+    },
+
+    async postMessage(connectionId: string, input: ImOutboundSendInput): Promise<ImOutboundSendResult> {
+      const transport = activeTransports.get(connectionId);
+      if (!transport) {
+        return {
+          ok: false,
+          rateLimited: false,
+          permanent: false,
+          error: `IM connection "${connectionId}" is not currently connected.`,
+        };
+      }
+      return transport.postMessage(input);
+    },
+
+    async editMessage(connectionId: string, input: ImOutboundEditInput): Promise<ImOutboundSendResult> {
+      const transport = activeTransports.get(connectionId);
+      if (!transport) {
+        return {
+          ok: false,
+          rateLimited: false,
+          permanent: false,
+          error: `IM connection "${connectionId}" is not currently connected.`,
+        };
+      }
+      return transport.editMessage(input);
+    },
+
+    async testCredentials(credentials: ResolvedSlackCredentials): Promise<ImConnectionTestResult> {
+      return authTester(credentials);
+    },
+  };
+}
+
+export type ImConnectionManager = ReturnType<typeof createImConnectionManager>;

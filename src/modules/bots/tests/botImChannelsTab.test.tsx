@@ -1,0 +1,247 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+
+import { api } from '@/shared/api';
+import type { BotSummary, ImConnectionSummary } from '@/shared/types';
+import { BotFormModal } from '@/modules/bots/BotFormModal';
+import { BotImChannelsTab } from '@/modules/bots/BotImChannelsTab';
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, opts?: Record<string, unknown>) => {
+      if (opts?.team) return `${key}:${String(opts.team)}`;
+      if (opts?.error) return `${key}:${String(opts.error)}`;
+      return key;
+    },
+  }),
+}));
+
+vi.mock('@/shared/hooks/useProviderModelCatalog', () => ({
+  useProviderModelCatalog: () => ({
+    catalog: {},
+    loading: false,
+    reload: vi.fn(),
+  }),
+}));
+
+vi.mock('@/modules/provider-auth', () => ({
+  useProviderAuthStatus: () => ({
+    providerAuthStatus: {},
+    refreshProviderAuthStatuses: vi.fn(),
+  }),
+}));
+
+const MOCK_BOT: BotSummary = {
+  botId: 'bot-im-1',
+  projectPath: '/tmp/workspace',
+  slug: 'im-bot',
+  name: '阿菲',
+  avatar: null,
+  status: 'active',
+  defaultProvider: 'codex',
+  defaultModel: null,
+  defaultEffort: null,
+  permissionMode: 'acceptEdits',
+  soulPrompt: 'Helper bot',
+  workingState: { activeGoals: [], blockers: [], nextWakeupNote: '' },
+  scheduledJobCount: 0,
+  enabledScheduledJobCount: 0,
+  activeSessionCount: 0,
+  latestSessionId: null,
+  createdAt: '2026-12-24T00:00:00Z',
+  updatedAt: '2026-12-24T00:00:00Z',
+};
+
+const jsonResponse = (body: unknown, ok = true, status = 200) =>
+  new Response(JSON.stringify(body), {
+    status: ok ? status : 400,
+    headers: { 'content-type': 'application/json' },
+  });
+
+describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  test('create mode of BotFormModal does not show settings tabs or IM config', () => {
+    render(
+      <BotFormModal
+        isOpen
+        bot={null}
+        projects={[]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole('tab', { name: 'settingsTabs.im' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'settingsTabs.memory' })).toBeNull();
+  });
+
+  test('edit mode of BotFormModal renders 3 tabs and switches to IM tab', async () => {
+    vi.spyOn(api.imChannels, 'listByBot').mockResolvedValue(
+      jsonResponse({ connections: [], health: { status: 'ready', autoConnectEnabled: true } }),
+    );
+
+    render(
+      <BotFormModal
+        isOpen
+        bot={MOCK_BOT}
+        projects={[]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('tab', { name: 'settingsTabs.general' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'settingsTabs.memory' })).toBeTruthy();
+    const imTab = screen.getByRole('tab', { name: 'settingsTabs.im' });
+    fireEvent.click(imTab);
+
+    await waitFor(() => {
+      expect(screen.getByText('im.title')).toBeTruthy();
+    });
+  });
+
+  test('BotImChannelsTab tests draft, shows Codex acceptEdits warning, creates connection, manages bindings and resets conversation', async () => {
+    const savedConnection: ImConnectionSummary = {
+      connectionId: 'conn-1',
+      platform: 'slack',
+      displayName: 'Team Slack DM',
+      externalInstallationId: 'T001:cred_1',
+      workspaceId: 'T001',
+      botId: MOCK_BOT.botId,
+      enabled: true,
+      status: 'connected',
+      lastError: null,
+      credentialRef: 'cred_1',
+      credentialMask: 'bot:xoxb-…1234 | app:xapp-…5678',
+      groupMode: 'disabled',
+      allowedChannelIds: [],
+      remotePermissionMode: 'default',
+      approvalTimeoutMs: 600_000,
+      maxQueueDepth: 5,
+      inboxTtlMs: 900_000,
+      configVersion: 1,
+      createdAt: '2026-12-24T00:00:00Z',
+      updatedAt: '2026-12-24T00:00:00Z',
+    };
+
+    let connectionsState: ImConnectionSummary[] = [];
+    let bindingsState = [
+      {
+        bindingId: 'bind-1',
+        connectionId: 'conn-1',
+        workspaceId: 'T001',
+        externalUserId: 'U001',
+        principalUserId: 1,
+        scope: 'dm_only' as const,
+        enabled: true,
+        createdAt: '2026-12-24T00:00:00Z',
+        updatedAt: '2026-12-24T00:00:00Z',
+      },
+    ];
+    let convsState = [
+      {
+        conversationId: 'conv-1',
+        connectionId: 'conn-1',
+        workspaceId: 'T001',
+        channelId: 'D001',
+        conversationKind: 'dm' as const,
+        canonicalThreadKey: 'dm:T001:D001:U001',
+        botId: MOCK_BOT.botId,
+        sessionId: 'sess-12345678',
+        status: 'active' as const,
+        createdAt: '2026-12-24T00:00:00Z',
+        updatedAt: '2026-12-24T00:00:00Z',
+      },
+    ];
+
+    vi.spyOn(api.imChannels, 'listByBot').mockImplementation(async () =>
+      jsonResponse({
+        connections: connectionsState,
+        health: { status: 'ready', autoConnectEnabled: true },
+      }),
+    );
+    vi.spyOn(api.imChannels, 'listBindings').mockImplementation(async () =>
+      jsonResponse({ bindings: bindingsState }),
+    );
+    vi.spyOn(api.imChannels, 'listConversations').mockImplementation(async () =>
+      jsonResponse({ conversations: convsState }),
+    );
+    const testDraftSpy = vi.spyOn(api.imChannels, 'testDraft').mockResolvedValue(
+      jsonResponse({
+        result: { ok: true, platform: 'slack', workspaceId: 'T001', teamName: 'Atlas Team', botUserId: 'U_BOT' },
+      }),
+    );
+    const createSpy = vi.spyOn(api.imChannels, 'create').mockImplementation(async () => {
+      connectionsState = [savedConnection];
+      return jsonResponse({ connection: savedConnection }, true, 201);
+    });
+    const createBindingSpy = vi.spyOn(api.imChannels, 'createBinding').mockImplementation(async () => {
+      bindingsState = [
+        ...bindingsState,
+        {
+          bindingId: 'bind-2',
+          connectionId: 'conn-1',
+          workspaceId: 'T001',
+          externalUserId: 'U002',
+          principalUserId: 1,
+          scope: 'dm_only',
+          enabled: true,
+          createdAt: '2026-12-24T00:00:00Z',
+          updatedAt: '2026-12-24T00:00:00Z',
+        },
+      ];
+      return jsonResponse({ binding: bindingsState[1] }, true, 201);
+    });
+    const resetConvSpy = vi.spyOn(api.imChannels, 'resetConversation').mockImplementation(async () => {
+      convsState = [{ ...convsState[0], status: 'invalidated' as never }];
+      return jsonResponse({ reset: true, conversation: convsState[0] });
+    });
+
+    render(<BotImChannelsTab bot={MOCK_BOT} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('im.empty')).toBeTruthy();
+    });
+
+    // Open create form and verify Codex acceptEdits warning appears when selecting acceptEdits
+    fireEvent.click(screen.getByRole('button', { name: 'im.addConnection' }));
+    fireEvent.change(screen.getByLabelText('im.displayNameLabel'), { target: { value: 'Team Slack DM' } });
+    fireEvent.change(screen.getByLabelText('im.botTokenLabel'), { target: { value: 'xoxb-111111-1234' } });
+    fireEvent.change(screen.getByLabelText('im.appTokenLabel'), { target: { value: 'xapp-111111-5678' } });
+    fireEvent.change(screen.getByLabelText('im.permissionCeilingLabel'), { target: { value: 'acceptEdits' } });
+    expect(screen.getByText('im.codexAcceptEditsWarning')).toBeTruthy();
+
+    // Test draft -> auto-fills Workspace ID
+    fireEvent.click(screen.getByRole('button', { name: 'im.testConnection' }));
+    await waitFor(() => {
+      expect(testDraftSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('im.testSuccess:Atlas Team')).toBeTruthy();
+    });
+
+    // Save connection
+    fireEvent.click(screen.getByRole('button', { name: 'im.saveConnection' }));
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('Team Slack DM')).toBeTruthy();
+    });
+
+    // Add authorized Slack user ID
+    fireEvent.change(screen.getByPlaceholderText('im.bindingPlaceholder'), { target: { value: 'U002' } });
+    fireEvent.click(screen.getByRole('button', { name: 'im.addBinding' }));
+    await waitFor(() => {
+      expect(createBindingSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('U002')).toBeTruthy();
+    });
+
+    // Reset active conversation mapping
+    fireEvent.click(screen.getByRole('button', { name: 'im.resetConversation' }));
+    await waitFor(() => {
+      expect(resetConvSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+});

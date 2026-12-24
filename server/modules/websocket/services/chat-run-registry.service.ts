@@ -508,6 +508,8 @@ export const chatRunRegistry = {
       phase: 'running' | 'done' | 'failed';
       trigger?: 'manual' | 'auto';
     }) => void;
+    /** Optional in-process observer for every normalized outbound event emitted on this run. */
+    onOutboundEvent?: (message: NormalizedMessage) => void;
   }): ChatRun | null {
     const existing = runs.get(input.appSessionId);
     if (existing && existing.status === 'running') {
@@ -567,6 +569,7 @@ export const chatRunRegistry = {
       decorateOutboundEvent: (message) => decorateAndRecordEvent(run, message),
       ...(input.onPermissionLifecycle ? { onPermissionLifecycle: input.onPermissionLifecycle } : {}),
       ...(input.onCompactionLifecycle ? { onCompactionLifecycle: input.onCompactionLifecycle } : {}),
+      ...(input.onOutboundEvent ? { onOutboundEvent: input.onOutboundEvent } : {}),
       // Once the round is over, an engine still holding the session's
       // background work reports through this writer: those reports reach every
       // tab watching the session now, including one that reconnected after a

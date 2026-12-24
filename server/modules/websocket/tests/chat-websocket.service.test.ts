@@ -16,8 +16,10 @@ import test from 'node:test';
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
 import {
+  abortDetachedChatTurn,
   emitRuntimeFailureFallback,
   handleChatConnection,
+  runDetachedChatTurn,
 } from '@/modules/websocket/services/chat-websocket.service.js';
 import { connectedClients } from '@/modules/websocket/services/websocket-state.service.js';
 import type { AnyRecord, NormalizedMessage } from '@/shared/types.js';
@@ -135,6 +137,111 @@ test('chat.send strips server-reserved forceNewSession from client runtime optio
     assert.equal(capturedOptions[0].model, 'gemini-4-neon-high');
   } finally {
     connectedClients.clear();
+    chatRunRegistry.clearAll();
+    closeConnection();
+    if (previousDatabasePath === undefined) {
+      delete process.env.DATABASE_PATH;
+    } else {
+      process.env.DATABASE_PATH = previousDatabasePath;
+    }
+    await rm(tempDirectory, { recursive: true, force: true });
+  }
+});
+
+test('runDetachedChatTurn for IM observes runId/outbound events without overwriting session permission_mode and abortDetachedChatTurn enforces expectedRunId', async () => {
+  const previousDatabasePath = process.env.DATABASE_PATH;
+  const tempDirectory = await mkdtemp(path.join(os.tmpdir(), 'chat-ws-im-detached-'));
+
+  closeConnection();
+  process.env.DATABASE_PATH = path.join(tempDirectory, 'auth.db');
+  await initializeDatabase();
+
+  try {
+    const sessionId = 'sess-im-detached-1';
+    sessionsDb.createAppSession(sessionId, 'zcode', tempDirectory);
+    sessionsDb.setSessionPermissionMode(sessionId, 'bypassPermissions');
+
+    const observedRunIds: string[] = [];
+    const observedEvents: NormalizedMessage[] = [];
+    const capturedOptions: AnyRecord[] = [];
+    let releaseRun!: () => void;
+    const holdRun = new Promise<void>((resolve) => {
+      releaseRun = resolve;
+    });
+    let runStarted!: () => void;
+    const waitRunStarted = new Promise<void>((resolve) => {
+      runStarted = resolve;
+    });
+
+    const dependencies = {
+      runtime: {
+        hasRuntime: () => true,
+        run: async (_provider: string, _command: string, options: AnyRecord, writer: { send: (msg: unknown) => void }) => {
+          capturedOptions.push(options);
+          runStarted();
+          writer.send({
+            kind: 'text',
+            role: 'assistant',
+            provider: 'zcode',
+            id: 'msg-1',
+            content: 'hello from im run',
+            timestamp: new Date().toISOString(),
+          });
+          await holdRun;
+          return { terminalStatus: 'interrupted' };
+        },
+        abort: async () => {
+          releaseRun();
+          return true;
+        },
+        stopBackgroundTask: async () => false,
+        steer: async () => false,
+        askSideQuestion: async () => ({ status: 'error', error: 'unused', answer: '' }),
+        hasBackgroundWork: () => false,
+        hasSessionWork: () => false,
+        isBackgroundWorkPending: () => false,
+        resolveToolApproval: () => undefined,
+        getPendingApprovalsForSession: () => [],
+      } as never,
+    };
+
+    const turnPromise = runDetachedChatTurn(
+      {
+        sessionId,
+        userId: 1,
+        content: 'ping',
+        options: { permissionMode: 'default' },
+        botRunSource: 'im',
+        permissionCeiling: 'default',
+        onRunCreated: ({ runId }) => observedRunIds.push(runId),
+        onOutboundEvent: (message) => observedEvents.push(message),
+      },
+      dependencies,
+    );
+
+    await waitRunStarted;
+    assert.equal(observedRunIds.length, 1);
+
+    const mismatch = await abortDetachedChatTurn(
+      { sessionId, expectedRunId: 'wrong-run-id' },
+      dependencies,
+    );
+    assert.deepEqual(mismatch, { aborted: false, reason: 'run_id_mismatch' });
+
+    const aborted = await abortDetachedChatTurn(
+      { sessionId, expectedRunId: observedRunIds[0] },
+      dependencies,
+    );
+    assert.deepEqual(aborted, { aborted: true });
+
+    await turnPromise;
+    assert.equal(capturedOptions[0]?.strictPermissionMode, true);
+    assert.equal('onRunCreated' in capturedOptions[0], false);
+    assert.equal('onOutboundEvent' in capturedOptions[0], false);
+    assert.equal(sessionsDb.getSessionById(sessionId)?.permission_mode, 'bypassPermissions');
+    assert.ok(observedEvents.some((event) => event.kind === 'text' && event.content === 'hello from im run'));
+    assert.ok(observedEvents.some((event) => event.kind === 'complete' && event.aborted === true));
+  } finally {
     chatRunRegistry.clearAll();
     closeConnection();
     if (previousDatabasePath === undefined) {

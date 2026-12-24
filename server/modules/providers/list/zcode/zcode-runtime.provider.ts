@@ -1774,10 +1774,11 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     options: AnyRecord,
   ): Promise<void> {
     const permissionMode = readOptionalString(options.permissionMode) ?? 'default';
+    const strictPermissionMode = options.strictPermissionMode === true;
 
     const zcodeMode = PERMISSION_MODE_MAP[permissionMode] ?? 'build';
 
-    if (appliedPermissionModes.get(sessionId) === zcodeMode) {
+    if (!strictPermissionMode && appliedPermissionModes.get(sessionId) === zcodeMode) {
       return;
     }
 
@@ -1791,7 +1792,13 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
       console.debug(`[ZCodeRuntime] Set mode for session ${sessionId}: ${permissionMode} → ${zcodeMode}`);
     } catch (error) {
       console.warn(`[ZCodeRuntime] Failed to set mode ${zcodeMode} for session ${sessionId}:`, error);
-      if (options.residentBetweenTurns === false || options.strictResume === true) throw error;
+      if (
+        options.residentBetweenTurns === false
+        || options.strictResume === true
+        || strictPermissionMode
+      ) {
+        throw error;
+      }
     }
   }
 

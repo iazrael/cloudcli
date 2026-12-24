@@ -1,0 +1,708 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Loader2,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  UserPlus,
+} from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+
+import { api } from '@/shared/api';
+import type {
+  BotSummary,
+  ImConnectionSummary,
+  ImConnectionTestResult,
+  ImConversationRecord,
+  ImIdentityBindingRecord,
+  ImModuleHealthStatus,
+  ImRemotePermissionMode,
+} from '@/shared/types';
+import { Button, Input } from '@/shared/ui';
+import { cn } from '@/shared/utils';
+import { readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
+
+type BotImChannelsTabProps = {
+  /** Existing persisted Bot whose IM connections are being managed. */
+  bot: BotSummary;
+  /** True when the Bot is archived and mutations must be disabled. */
+  isReadOnly?: boolean;
+};
+
+type ConnectionDetailsMap = Record<
+  string,
+  {
+    bindings: ImIdentityBindingRecord[];
+    conversations: ImConversationRecord[];
+  }
+>;
+
+/**
+ * Used by `BotFormModal` (edit mode "IM Channels" tab) to configure per-Bot
+ * Slack Socket Mode connections, test credentials, manage authorized external
+ * user IDs, and inspect or reset active IM session mappings.
+ */
+export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabProps) {
+  const { t } = useTranslation('bots');
+
+  // Persisted IM connections configured for this Bot.
+  const [connections, setConnections] = useState<ImConnectionSummary[]>([]);
+  // Overall health & auto-connect state of the isolated IM channels subsystem.
+  const [health, setHealth] = useState<ImModuleHealthStatus | null>(null);
+  // Per-connection authorized bindings and active conversation mappings.
+  const [detailsByConn, setDetailsByConn] = useState<ConnectionDetailsMap>({});
+  // Loading flag while fetching the Bot's IM connections.
+  const [loading, setLoading] = useState(true);
+  // Inline error message surfaced for connection CRUD or validation failures.
+  const [error, setError] = useState<string | null>(null);
+
+  // Controls visibility of the inline "Add Slack Connection" form.
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  // Draft connection display name in the create form.
+  const [displayName, setDisplayName] = useState('');
+  // Draft Slack Workspace ID (T...) in the create form.
+  const [workspaceId, setWorkspaceId] = useState('');
+  // Draft Slack Bot token (xoxb-... or env:SLACK_...) in the create form.
+  const [botToken, setBotToken] = useState('');
+  // Draft Slack App-level token (xapp-... or env:SLACK_...) in the create form.
+  const [appToken, setAppToken] = useState('');
+  // Draft remote permission ceiling (`default` | `acceptEdits`, never `bypassPermissions`).
+  const [remotePermissionMode, setRemotePermissionMode] = useState<ImRemotePermissionMode>('default');
+  // Draft approval timeout in minutes.
+  const [approvalTimeoutMinutes, setApprovalTimeoutMinutes] = useState('10');
+  // Draft max queued IM messages per Bot.
+  const [maxQueueDepth, setMaxQueueDepth] = useState('5');
+  // True while submitting a new connection.
+  const [saving, setSaving] = useState(false);
+
+  // True while running a draft or saved Slack `auth.test` probe.
+  const [testingKey, setTestingKey] = useState<string | null>(null);
+  // Latest connectivity probe result keyed by `'draft'` or `connectionId`.
+  const [testResultByKey, setTestResultByKey] = useState<Record<string, ImConnectionTestResult>>({});
+  // Per-connection input state for adding a new authorized Slack User ID.
+  const [newBindingUserByConn, setNewBindingUserByConn] = useState<Record<string, string>>({});
+  // Tracks which connection or action is currently mutating to prevent duplicate clicks.
+  const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
+
+  const loadConnectionDetails = useCallback(async (connectionId: string) => {
+    const [bindingsRes, convsRes] = await Promise.all([
+      api.imChannels.listBindings(connectionId),
+      api.imChannels.listConversations(connectionId),
+    ]);
+    const bindingsData = bindingsRes.ok
+      ? ((await bindingsRes.json()) as { bindings?: ImIdentityBindingRecord[] })
+      : { bindings: [] };
+    const convsData = convsRes.ok
+      ? ((await convsRes.json()) as { conversations?: ImConversationRecord[] })
+      : { conversations: [] };
+
+    setDetailsByConn((prev) => ({
+      ...prev,
+      [connectionId]: {
+        bindings: bindingsData.bindings ?? [],
+        conversations: convsData.conversations ?? [],
+      },
+    }));
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await api.imChannels.listByBot(bot.botId);
+      if (!response.ok) {
+        const message = await readBotApiErrorMessage(response, 'Failed to load IM connections');
+        setError(message);
+        setConnections([]);
+        return;
+      }
+      const data = (await response.json()) as {
+        connections?: ImConnectionSummary[];
+        health?: ImModuleHealthStatus;
+      };
+      const list = data.connections ?? [];
+      setConnections(list);
+      setHealth(data.health ?? null);
+      await Promise.all(list.map((conn) => loadConnectionDetails(conn.connectionId)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load IM connections');
+    } finally {
+      setLoading(false);
+    }
+  }, [bot.botId, loadConnectionDetails]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const handleTestDraft = async () => {
+    if (!botToken.trim() || !appToken.trim()) {
+      setError('Bot Token and App Token are required to test the connection.');
+      return;
+    }
+    setError(null);
+    setTestingKey('draft');
+    try {
+      const res = await api.imChannels.testDraft({
+        platform: 'slack',
+        botToken: botToken.trim(),
+        appToken: appToken.trim(),
+      });
+      const data = (await res.json()) as { result?: ImConnectionTestResult; error?: string };
+      const result: ImConnectionTestResult = data.result ?? {
+        ok: false,
+        platform: 'slack',
+        error: data.error ?? 'Test failed',
+      };
+      setTestResultByKey((prev) => ({ ...prev, draft: result }));
+      if (result.ok && result.workspaceId && !workspaceId.trim()) {
+        setWorkspaceId(result.workspaceId);
+      }
+    } catch (err) {
+      setTestResultByKey((prev) => ({
+        ...prev,
+        draft: {
+          ok: false,
+          platform: 'slack',
+          error: err instanceof Error ? err.message : 'Test failed',
+        },
+      }));
+    } finally {
+      setTestingKey(null);
+    }
+  };
+
+  const handleCreateConnection = async () => {
+    if (isReadOnly) return;
+    setError(null);
+    if (!displayName.trim() || !workspaceId.trim() || !botToken.trim() || !appToken.trim()) {
+      setError('Please fill in Connection Name, Workspace ID, Bot Token, and App Token.');
+      return;
+    }
+    const timeoutMin = Math.max(1, Math.min(60, Number(approvalTimeoutMinutes) || 10));
+    const queueDepth = Math.max(1, Math.min(50, Number(maxQueueDepth) || 5));
+
+    setSaving(true);
+    try {
+      const res = await api.imChannels.create(bot.botId, {
+        platform: 'slack',
+        displayName: displayName.trim(),
+        workspaceId: workspaceId.trim(),
+        botToken: botToken.trim(),
+        appToken: appToken.trim(),
+        remotePermissionMode,
+        approvalTimeoutMs: timeoutMin * 60_000,
+        maxQueueDepth: queueDepth,
+      });
+      if (!res.ok) {
+        setError(await readBotApiErrorMessage(res, 'Failed to create Slack connection'));
+        return;
+      }
+      setDisplayName('');
+      setWorkspaceId('');
+      setBotToken('');
+      setAppToken('');
+      setRemotePermissionMode('default');
+      setShowCreateForm(false);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create Slack connection');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTestSaved = async (connectionId: string) => {
+    setTestingKey(connectionId);
+    try {
+      const res = await api.imChannels.testConnection(connectionId);
+      const data = (await res.json()) as { result?: ImConnectionTestResult; error?: string };
+      setTestResultByKey((prev) => ({
+        ...prev,
+        [connectionId]: data.result ?? {
+          ok: false,
+          platform: 'slack',
+          error: data.error ?? 'Test failed',
+        },
+      }));
+    } catch (err) {
+      setTestResultByKey((prev) => ({
+        ...prev,
+        [connectionId]: {
+          ok: false,
+          platform: 'slack',
+          error: err instanceof Error ? err.message : 'Test failed',
+        },
+      }));
+    } finally {
+      setTestingKey(null);
+    }
+  };
+
+  const handleToggleEnabled = async (conn: ImConnectionSummary) => {
+    if (isReadOnly) return;
+    setBusyActionKey(`toggle:${conn.connectionId}`);
+    setError(null);
+    try {
+      const res = await api.imChannels.update(conn.connectionId, { enabled: !conn.enabled });
+      if (!res.ok) {
+        setError(await readBotApiErrorMessage(res, 'Failed to update connection'));
+        return;
+      }
+      await loadAll();
+    } finally {
+      setBusyActionKey(null);
+    }
+  };
+
+  const handleDeleteConnection = async (connectionId: string) => {
+    if (isReadOnly) return;
+    setBusyActionKey(`delete:${connectionId}`);
+    setError(null);
+    try {
+      const res = await api.imChannels.delete(connectionId);
+      if (!res.ok) {
+        setError(await readBotApiErrorMessage(res, 'Failed to delete connection'));
+        return;
+      }
+      await loadAll();
+    } finally {
+      setBusyActionKey(null);
+    }
+  };
+
+  const handleAddBinding = async (connectionId: string) => {
+    if (isReadOnly) return;
+    const externalUserId = (newBindingUserByConn[connectionId] ?? '').trim();
+    if (!externalUserId) return;
+    setBusyActionKey(`bind:${connectionId}`);
+    setError(null);
+    try {
+      const res = await api.imChannels.createBinding(connectionId, {
+        externalUserId,
+        scope: 'dm_only',
+      });
+      if (!res.ok) {
+        setError(await readBotApiErrorMessage(res, 'Failed to authorize Slack user'));
+        return;
+      }
+      setNewBindingUserByConn((prev) => ({ ...prev, [connectionId]: '' }));
+      await loadConnectionDetails(connectionId);
+    } finally {
+      setBusyActionKey(null);
+    }
+  };
+
+  const handleRemoveBinding = async (connectionId: string, bindingId: string) => {
+    if (isReadOnly) return;
+    setBusyActionKey(`unbind:${bindingId}`);
+    setError(null);
+    try {
+      const res = await api.imChannels.deleteBinding(connectionId, bindingId);
+      if (!res.ok) {
+        setError(await readBotApiErrorMessage(res, 'Failed to remove authorized user'));
+        return;
+      }
+      await loadConnectionDetails(connectionId);
+    } finally {
+      setBusyActionKey(null);
+    }
+  };
+
+  const handleResetConversation = async (connectionId: string, conversationId: string) => {
+    if (isReadOnly) return;
+    setBusyActionKey(`reset:${conversationId}`);
+    setError(null);
+    try {
+      const res = await api.imChannels.resetConversation(connectionId, conversationId);
+      if (!res.ok) {
+        setError(await readBotApiErrorMessage(res, 'Failed to reset conversation'));
+        return;
+      }
+      await loadConnectionDetails(connectionId);
+    } finally {
+      setBusyActionKey(null);
+    }
+  };
+
+  return (
+    <div className="space-y-4 px-5 py-4 text-sm">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="space-y-1">
+          <h3 className="text-sm font-semibold text-foreground">{t('im.title')}</h3>
+          <p className="text-xs leading-relaxed text-muted-foreground">{t('im.subtitle')}</p>
+        </div>
+        {!isReadOnly && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setShowCreateForm((current) => !current)}
+          >
+            <Plus className="mr-1.5 h-3.5 w-3.5" />
+            {t('im.addConnection')}
+          </Button>
+        )}
+      </div>
+
+      {health?.status === 'disabled_error' && (
+        <div className="rounded-lg border border-red-300/80 bg-red-50/80 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
+          {t('im.healthDisabledError', { reason: health.reason ?? '' })}
+        </div>
+      )}
+
+      {health?.status === 'disabled_by_env' && (
+        <div className="rounded-lg border border-amber-300/80 bg-amber-50/80 px-3 py-2 text-xs text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
+          {t('im.healthDisabledByEnv', { reason: health.reason ?? '' })}
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+          {error}
+        </div>
+      )}
+
+      {showCreateForm && !isReadOnly && (
+        <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label htmlFor="im-display-name" className="block text-xs font-medium text-foreground">
+                {t('im.displayNameLabel')}
+              </label>
+              <Input
+                id="im-display-name"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder={t('im.displayNamePlaceholder')}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="im-workspace-id" className="block text-xs font-medium text-foreground">
+                {t('im.workspaceIdLabel')}
+              </label>
+              <Input
+                id="im-workspace-id"
+                value={workspaceId}
+                onChange={(e) => setWorkspaceId(e.target.value)}
+                placeholder={t('im.workspaceIdPlaceholder')}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label htmlFor="im-bot-token" className="block text-xs font-medium text-foreground">
+                {t('im.botTokenLabel')}
+              </label>
+              <Input
+                id="im-bot-token"
+                type="password"
+                value={botToken}
+                onChange={(e) => setBotToken(e.target.value)}
+                placeholder="xoxb-..."
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="im-app-token" className="block text-xs font-medium text-foreground">
+                {t('im.appTokenLabel')}
+              </label>
+              <Input
+                id="im-app-token"
+                type="password"
+                value={appToken}
+                onChange={(e) => setAppToken(e.target.value)}
+                placeholder="xapp-..."
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="space-y-1 sm:col-span-1">
+              <label htmlFor="im-permission-ceiling" className="block text-xs font-medium text-foreground">
+                {t('im.permissionCeilingLabel')}
+              </label>
+              <select
+                id="im-permission-ceiling"
+                value={remotePermissionMode}
+                onChange={(e) => setRemotePermissionMode(e.target.value as ImRemotePermissionMode)}
+                className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
+              >
+                <option value="default">{t('im.permissionDefault')}</option>
+                <option value="acceptEdits">{t('im.permissionAcceptEdits')}</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="im-approval-timeout" className="block text-xs font-medium text-foreground">
+                {t('im.approvalTimeoutLabel')}
+              </label>
+              <Input
+                id="im-approval-timeout"
+                type="number"
+                min={1}
+                max={60}
+                value={approvalTimeoutMinutes}
+                onChange={(e) => setApprovalTimeoutMinutes(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="im-queue-depth" className="block text-xs font-medium text-foreground">
+                {t('im.maxQueueDepthLabel')}
+              </label>
+              <Input
+                id="im-queue-depth"
+                type="number"
+                min={1}
+                max={50}
+                value={maxQueueDepth}
+                onChange={(e) => setMaxQueueDepth(e.target.value)}
+              />
+            </div>
+          </div>
+
+          {bot.defaultProvider === 'codex' && remotePermissionMode === 'acceptEdits' && (
+            <div className="flex items-start gap-2 rounded-md border border-amber-300/80 bg-amber-50/80 px-3 py-2 text-xs text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <span>{t('im.codexAcceptEditsWarning')}</span>
+            </div>
+          )}
+
+          {testResultByKey.draft && (
+            <div
+              className={cn(
+                'rounded-md border px-3 py-2 text-xs',
+                testResultByKey.draft.ok
+                  ? 'border-emerald-300/80 bg-emerald-50/70 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200'
+                  : 'border-red-300/80 bg-red-50/70 text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300',
+              )}
+            >
+              {testResultByKey.draft.ok
+                ? t('im.testSuccess', {
+                    team: testResultByKey.draft.teamName ?? testResultByKey.draft.workspaceId ?? 'Slack',
+                    botUser: testResultByKey.draft.botUserId ?? 'ok',
+                  })
+                : t('im.testFailed', { error: testResultByKey.draft.error ?? 'Unknown error' })}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={testingKey === 'draft'}
+              onClick={() => void handleTestDraft()}
+            >
+              {testingKey === 'draft' ? t('im.testing') : t('im.testConnection')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={saving}
+              onClick={() => void handleCreateConnection()}
+            >
+              {saving ? t('im.saving') : t('im.saveConnection')}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {loading ? (
+        <div className="flex items-center gap-2 py-6 text-xs text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          <span>Loading…</span>
+        </div>
+      ) : connections.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-border/70 px-4 py-6 text-center text-xs text-muted-foreground">
+          <MessageSquare className="mx-auto mb-2 h-5 w-5 opacity-60" />
+          <p>{t('im.empty')}</p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <p className="text-[11px] text-muted-foreground">{t('im.toggleHint')}</p>
+          {connections.map((conn) => {
+            const details = detailsByConn[conn.connectionId] ?? { bindings: [], conversations: [] };
+            const testResult = testResultByKey[conn.connectionId];
+            return (
+              <div
+                key={conn.connectionId}
+                className="space-y-3 rounded-lg border border-border bg-card p-3.5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-foreground">{conn.displayName}</span>
+                      <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                        {t(`im.status.${conn.status}`, { defaultValue: conn.status })}
+                      </span>
+                      <span className="rounded-full border border-border px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
+                        {conn.remotePermissionMode}
+                      </span>
+                    </div>
+                    <p className="font-mono text-[11px] text-muted-foreground">
+                      Workspace: {conn.workspaceId} · {conn.credentialMask}
+                    </p>
+                    {conn.lastError && (
+                      <p className="text-[11px] text-red-600 dark:text-red-400">{conn.lastError}</p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={testingKey === conn.connectionId}
+                      onClick={() => void handleTestSaved(conn.connectionId)}
+                    >
+                      {testingKey === conn.connectionId ? t('im.testing') : t('im.testConnection')}
+                    </Button>
+                    {!isReadOnly && (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={busyActionKey === `toggle:${conn.connectionId}`}
+                          onClick={() => void handleToggleEnabled(conn)}
+                        >
+                          {conn.enabled ? t('im.disable') : t('im.enable')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={busyActionKey === `delete:${conn.connectionId}`}
+                          onClick={() => void handleDeleteConnection(conn.connectionId)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {testResult && (
+                  <div
+                    className={cn(
+                      'flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs',
+                      testResult.ok
+                        ? 'border-emerald-300/80 bg-emerald-50/70 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200'
+                        : 'border-red-300/80 bg-red-50/70 text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300',
+                    )}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {testResult.ok
+                        ? t('im.testSuccess', {
+                            team: testResult.teamName ?? testResult.workspaceId ?? 'Slack',
+                            botUser: testResult.botUserId ?? 'ok',
+                          })
+                        : t('im.testFailed', { error: testResult.error ?? 'Unknown error' })}
+                    </span>
+                  </div>
+                )}
+
+                {/* Authorized Slack User ID allowlist */}
+                <div className="space-y-2 border-t border-border/60 pt-2.5">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                    <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+                    <span>{t('im.bindingsTitle')}</span>
+                  </div>
+                  {details.bindings.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">{t('im.bindingsEmpty')}</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {details.bindings.map((binding) => (
+                        <span
+                          key={binding.bindingId}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1 font-mono text-xs"
+                        >
+                          <span>{binding.externalUserId}</span>
+                          {!isReadOnly && (
+                            <button
+                              type="button"
+                              aria-label={`${t('im.removeBinding')} ${binding.externalUserId}`}
+                              disabled={busyActionKey === `unbind:${binding.bindingId}`}
+                              onClick={() => void handleRemoveBinding(conn.connectionId, binding.bindingId)}
+                              className="text-muted-foreground hover:text-destructive"
+                            >
+                              ×
+                            </button>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {!isReadOnly && (
+                    <div className="flex items-center gap-2">
+                      <Input
+                        value={newBindingUserByConn[conn.connectionId] ?? ''}
+                        onChange={(e) => setNewBindingUserByConn((prev) => ({
+                          ...prev,
+                          [conn.connectionId]: e.target.value,
+                        }))}
+                        placeholder={t('im.bindingPlaceholder')}
+                        className="h-8 text-xs"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busyActionKey === `bind:${conn.connectionId}`}
+                        onClick={() => void handleAddBinding(conn.connectionId)}
+                      >
+                        <UserPlus className="mr-1 h-3.5 w-3.5" />
+                        {t('im.addBinding')}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Active IM conversations */}
+                <div className="space-y-1.5 border-t border-border/60 pt-2.5">
+                  <div className="text-xs font-medium text-foreground">{t('im.conversationsTitle')}</div>
+                  {details.conversations.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">{t('im.conversationsEmpty')}</p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {details.conversations.map((conv) => (
+                        <div
+                          key={conv.conversationId}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-mono text-foreground">{conv.canonicalThreadKey}</span>
+                            <span className="ml-2 font-mono text-[11px] text-muted-foreground">
+                              → {conv.sessionId.slice(0, 8)} ({conv.status})
+                            </span>
+                          </div>
+                          {!isReadOnly && conv.status === 'active' && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={busyActionKey === `reset:${conv.conversationId}`}
+                              onClick={() => void handleResetConversation(conn.connectionId, conv.conversationId)}
+                            >
+                              <RefreshCw className="mr-1 h-3 w-3" />
+                              {t('im.resetConversation')}
+                            </Button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

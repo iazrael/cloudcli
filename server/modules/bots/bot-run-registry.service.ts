@@ -48,6 +48,7 @@ export type BotRunRegistry = {
     getActiveRun(botId: string): ActiveBotRun | null;
     isBotRunning(botId: string): boolean;
     getQueueDepth(botId: string): number;
+    onReleased(listener: (botId: string) => void): () => void;
     clearAll(): void;
 };
 
@@ -62,6 +63,17 @@ type QueuedBotWaiter = {
 export function createBotRunRegistry(): BotRunRegistry {
     const activeByBotId = new Map<string, ActiveBotRun>();
     const waitQueuesByBotId = new Map<string, QueuedBotWaiter[]>();
+    const releaseListeners = new Set<(botId: string) => void>();
+
+    const notifyReleased = (botId: string): void => {
+        for (const listener of releaseListeners) {
+            try {
+                listener(botId);
+            } catch (error) {
+                console.warn('[BotRunRegistry] Release listener failed:', error);
+            }
+        }
+    };
 
     const createLease = (
         botId: string,
@@ -116,6 +128,7 @@ export function createBotRunRegistry(): BotRunRegistry {
                     return;
                 }
                 activeByBotId.delete(botId);
+                notifyReleased(botId);
             },
         };
     };
@@ -172,6 +185,13 @@ export function createBotRunRegistry(): BotRunRegistry {
 
         getQueueDepth(botId) {
             return waitQueuesByBotId.get(botId)?.length ?? 0;
+        },
+
+        onReleased(listener) {
+            releaseListeners.add(listener);
+            return () => {
+                releaseListeners.delete(listener);
+            };
         },
 
         clearAll() {
