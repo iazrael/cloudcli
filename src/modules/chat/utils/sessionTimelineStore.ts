@@ -56,6 +56,7 @@ import {
   isOptimisticPromptRow,
   upsertToolUseRow,
 } from '@/modules/chat/utils/sessionMessageReconciliation';
+import { isPersistedCopyOfUserPrompt } from '@/modules/chat/utils/sessionTimelinePromptHandoff';
 import { isThinkingRowEchoOnServer, upsertThinkingRow } from '@/modules/chat/utils/sessionThinkingRows';
 import {
   claimExactServerToolCall,
@@ -546,7 +547,6 @@ function isSuccessfulTurnPersisted(
   }
 
   const liveTopUsers = overlay.rows.filter(isTopLevelUserRow);
-  const serverTopUsers = serverTurnRows.filter(isTopLevelUserRow);
 
   let serverAfterLastUser = serverTurnRows;
   if (liveTopUsers.length > 0) {
@@ -567,14 +567,24 @@ function isSuccessfulTurnPersisted(
         serverAfterLastUser = serverTurnRows.slice(matchedIndex + 1);
       }
     } else if (!anchorScrolledOut) {
-      if (serverTopUsers.length < liveTopUsers.length) {
-        return false;
+      // Pair the live prompts against their own persisted copies in order.
+      // Engine-injected user rows (task notifications, attachments) do not
+      // correspond to a live prompt and must not satisfy the pairing; keeping
+      // the overlay until the real copy lands keeps the user bubble on screen.
+      let searchFrom = 0;
+      let correspondingIndex = -1;
+      for (const liveUser of liveTopUsers) {
+        const matchIndex = serverTurnRows.findIndex((row, index) => (
+          index >= searchFrom
+          && isTopLevelUserRow(row)
+          && isPersistedCopyOfUserPrompt(liveUser, row)
+        ));
+        if (matchIndex < 0) {
+          return false;
+        }
+        correspondingIndex = matchIndex;
+        searchFrom = matchIndex + 1;
       }
-      // Pair the last live optimistic prompt against its corresponding
-      // persisted user row so a newer turn's user prompt appended afterwards
-      // does not hide this turn's reply.
-      const correspondingServerUser = serverTopUsers[liveTopUsers.length - 1];
-      const correspondingIndex = serverTurnRows.lastIndexOf(correspondingServerUser);
       serverAfterLastUser = serverTurnRows.slice(correspondingIndex + 1);
     }
   }
@@ -819,23 +829,25 @@ function mergeTailAppend(
     }
   }
 
-  // Determine whether the optimistic prompt at the start of this overlay
-  // already has a persisted counterpart after `baseServerRowId`.
-  let hasPersistedUserAfterBase = false;
-  if (overlay.baseServerRowId === null) {
-    hasPersistedUserAfterBase = server.some(isTopLevelUserRow);
-  } else if (typeof overlay.baseServerRowId === 'string') {
+  // Determine which user rows after `baseServerRowId` persist the overlay's
+  // optimistic prompts. Only the same prompt's copy may retire a live row; an
+  // engine-injected user row (task notification, attachment) is not a driver.
+  let persistedPromptCopies = server;
+  if (typeof overlay.baseServerRowId === 'string') {
     const baseIdx = server.findIndex((row) => row.id === overlay.baseServerRowId);
-    if (baseIdx >= 0) {
-      hasPersistedUserAfterBase = server.slice(baseIdx + 1).some(isTopLevelUserRow);
-    }
+    persistedPromptCopies = baseIdx >= 0 ? server.slice(baseIdx + 1) : EMPTY;
   }
 
   const extra = liveRows.filter((row) => {
     if (serverIds.has(row.id)) {
       return false;
     }
-    if (isOptimisticPromptRow(row) && hasPersistedUserAfterBase) {
+    if (
+      isOptimisticPromptRow(row)
+      && persistedPromptCopies.some((candidate) => (
+        isTopLevelUserRow(candidate) && isPersistedCopyOfUserPrompt(row, candidate)
+      ))
+    ) {
       return false;
     }
     if (row.kind === 'thinking' && isThinkingRowEchoOnServer(row, server)) {
@@ -958,7 +970,7 @@ function computeMerged(slot: SessionSlot): NormalizedMessage[] {
         if (
           firstOverlayRow
           && isTopLevelUserRow(firstOverlayRow)
-          && (isOptimisticPromptRow(firstOverlayRow) || firstOverlayRow.id === nextServerRow.id)
+          && isPersistedCopyOfUserPrompt(firstOverlayRow, nextServerRow)
         ) {
           prefixEnd += 1;
           overlayStart = 1;
@@ -2384,14 +2396,24 @@ export class SessionTimelineStore {
     }
 
     if (!nextServerMessages) {
-      console.warn(`[SessionStore] Could not bridge latest history for ${sessionId}; retaining cached suffix.`);
-      return {
-        applied: false,
-        changed,
-        deferred: false,
-        needsSettleRetry: false,
-        settleAttempts: slot.liveOverlay?.settleAttempts ?? 0,
-      };
+      if (latestPage.messages.length === 0) {
+        console.warn(`[SessionStore] Could not bridge latest history for ${sessionId}; retaining cached suffix.`);
+        return {
+          applied: false,
+          changed,
+          deferred: false,
+          needsSettleRetry: false,
+          settleAttempts: slot.liveOverlay?.settleAttempts ?? 0,
+        };
+      }
+      // The overlap vanished (a row was rewritten or filtered since the cached
+      // page). Retaining the stale suffix would leave the view stuck until a
+      // manual session switch; replace it with the authoritative latest page
+      // exactly like the full fetch on switch does. Older pages reload on
+      // scroll.
+      console.warn(`[SessionStore] Could not bridge latest history for ${sessionId}; replacing cached suffix with the latest page.`);
+      nextServerMessages = latestPage.messages;
+      nextHasMore = latestPage.hasMore;
     }
 
     const serverContentUnchanged =
