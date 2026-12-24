@@ -20,6 +20,7 @@ import {
 
 // These tests exercise local recall in an isolated node:test process.
 delete process.env.CLOUDCLI_BOT_EMBEDDING_URL;
+delete process.env.CLOUDCLI_BOT_QMD_URL;
 
 async function withTempWorkspaceDir(runTest: (rootDir: string) => void | Promise<void>): Promise<void> {
   const rootDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-memory-'));

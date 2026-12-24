@@ -13,7 +13,7 @@ type SelectionSnapshot = {
   direction?: 'forward' | 'backward' | 'none';
 };
 
-export type ExpandableTextareaProps = React.TextareaHTMLAttributes<HTMLTextAreaElement> & {
+type ExpandableTextareaProps = React.TextareaHTMLAttributes<HTMLTextAreaElement> & {
   /** Optional heading shown in the fullscreen editor header (e.g. the form field's label). */
   fullscreenTitle?: string;
 };

@@ -1559,7 +1559,7 @@ test('QmdExternalMemoryProvider: maps qmd /query hits with stable recordId, scor
 
     const qmdProvider = createQmdExternalMemoryProvider({
       baseUrl: 'http://127.0.0.1:8181/',
-      collections: ['ingest-kb', 'shared-runbooks'],
+      collections: ['ingest-kb', 'shared-runbooks', 'shared-specs'],
       searchMode: 'hybrid',
       timeoutMs: 600,
       scoreDiscount: 0.95, // Deliberately high to verify hard cap at 0.88.
@@ -1638,7 +1638,7 @@ test('QmdExternalMemoryProvider: maps qmd /query hits with stable recordId, scor
       { type: 'vec', query: 'QMD 内存预算' },
     ]);
     assert.equal(capturedRequests[0]?.body.rerank, false);
-    assert.deepEqual(capturedRequests[0]?.body.collections, ['ingest-kb', 'shared-runbooks']);
+    assert.deepEqual(capturedRequests[0]?.body.collections, ['ingest-kb', 'shared-runbooks', 'shared-specs']);
 
     // Self-loop hit dropped -> 2 hits remain.
     assert.equal(firstHits.length, 2);
@@ -2244,4 +2244,67 @@ test('QmdExternalMemoryProvider backfills lead prose via /mcp get when /query sn
   } finally {
     provider.close?.();
   }
+});
+
+test('QMD filters unexpected collections before backfill and reserves time for local hits', async () => {
+  let reads = 0;
+  const provider = createQmdExternalMemoryProvider({
+    baseUrl: 'http://localhost',
+    collections: ['allowed'],
+    timeoutMs: 1500,
+    fetchImpl: async (url) => {
+      if (!String(url).endsWith('/query')) {
+        reads++;
+        return new Response(null, { status: 404 });
+      }
+      return Response.json([
+        { file: 'qmd://allowed/test.md', title: 'test', snippet: 'test body', score: 1 },
+        { file: 'qmd://other/test.md', title: 'other', snippet: '---\ntype: concept\n---', score: 1 },
+      ]);
+    },
+  });
+  const hits = await provider.recall({ botId: 'test', projectPath: null, query: 'test', limit: 5, nowMs: Date.now() });
+  assert.equal(reads, 0);
+  assert.deepEqual(hits.map(hit => hit.evidenceNote), ['qmd://allowed/test.md']);
+  assert.equal(provider.recallTimeoutMs, 1000);
+});
+
+test('slow QMD backfill preserves complete hits and metadata before the outer deadline', async () => {
+  const provider = createQmdExternalMemoryProvider({
+    baseUrl: 'http://localhost',
+    timeoutMs: 300,
+    fetchImpl: async (url, init) => {
+      if (String(url).endsWith('/query')) {
+        return Response.json([
+          { file: 'qmd://kb/test.md', title: 'test', snippet: 'test body', score: 1 },
+          { file: 'qmd://kb/slow.md', title: 'slow', snippet: '1: ---\n2: type: "concept"\n3: ---', score: 1 },
+        ]);
+      }
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      });
+    },
+  });
+  const outer = new AbortController();
+  const timer = setTimeout(() => outer.abort(), 300);
+  try {
+    const hits = await provider.recall({ botId: 'test', projectPath: null, query: 'test', limit: 5, nowMs: Date.now() }, outer.signal);
+    assert.equal(outer.signal.aborted, false);
+    assert.equal(hits.length, 2);
+    assert.ok(hits.some(hit => hit.content === '[slow] (concept)'));
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+test('QMD caps automatic recall without shortening explicit document reads', async (t) => {
+  const timeout = t.mock.method(AbortSignal, 'timeout');
+  const provider = createQmdExternalMemoryProvider({
+    baseUrl: 'http://localhost',
+    timeoutMs: 5000,
+    fetchImpl: async () => new Response(null, { status: 404 }),
+  });
+  assert.equal(provider.recallTimeoutMs, 1000);
+  await provider.readDocument!({ uri: 'qmd://kb/test.md', projectPath: null });
+  assert.equal(timeout.mock.calls[0]?.arguments[0], 5000);
 });

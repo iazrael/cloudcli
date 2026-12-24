@@ -84,7 +84,7 @@ async function withBotMcpServer(
     assert.ok(createdProjectB.project);
 
     const authService = createBotAuthService();
-    const memoryManager = createBotMemoryManager();
+    const memoryManager = createBotMemoryManager({ externalProviders: [] });
     const busySessions = new Set<string>();
     const workerSessions = new Set<string>();
 

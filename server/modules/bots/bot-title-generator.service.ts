@@ -23,6 +23,7 @@ import type {
   BotConsolidationSettingsView,
   BotCoordinatorProvider,
   BotRecord,
+  BotTitleGenerator,
 } from '@/shared/types.js';
 
 import { getBotConsolidationSettingsView } from './bot-consolidation-settings.service.js';
@@ -126,13 +127,14 @@ function extractRawTitleCandidate(rawOutput: string): string {
   if (jsonStart >= 0 && jsonEnd > jsonStart) {
     try {
       const parsed = JSON.parse(unfenced.slice(jsonStart, jsonEnd + 1)) as { title?: unknown };
-      if (typeof parsed.title === 'string' && parsed.title.trim()) {
-        return parsed.title.trim();
-      }
-    } catch {
-      // Fall through to plain first-line extraction when the engine emits raw text.
+      return typeof parsed.title === 'string' ? parsed.title.trim() : '';
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      console.warn('[BotTitleGenerator] Invalid JSON title response, keeping fallback.');
+      return '';
     }
   }
+  if (unfenced.startsWith('{')) return '';
 
   const firstLine = unfenced
     .split(/\r?\n/)
@@ -219,16 +221,6 @@ export async function generateBotSessionTitle(
     return null;
   }
 }
-
-export type BotTitleGenerator = {
-  scheduleTitleGeneration(input: {
-    sessionId: string;
-    bot: BotRecord;
-    userPrompt: string;
-  }): void;
-  cancel(sessionId: string): void;
-  shutdown(): void;
-};
 
 /**
  * Creates a lifecycle-managed async title generator for `BotsRuntime`.

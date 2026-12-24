@@ -161,7 +161,7 @@ async function withIsolatedRuntimeEnv(
 function wireBotsRuntime(
     overrides: Partial<Parameters<typeof createBotsRuntime>[0]> = {},
 ): BotsRuntime {
-    const memoryManager = overrides.memoryManager ?? createBotMemoryManager();
+    const memoryManager = overrides.memoryManager ?? createBotMemoryManager({ externalProviders: [] });
     const runtime = createBotsRuntime({
         isSessionBusy: (sessionId) => chatRunRegistry.isProcessing(sessionId),
         abortSessionRun: async () => true,
@@ -893,7 +893,7 @@ test('edge cases: manual run on disabled job, archived reuse session recovery, a
 
 test('AC-3 async barrier: archiving Bot during wakeup memory recall invokes engine 0 times and preserves skipped status', async () => {
     await withIsolatedRuntimeEnv(async ({ projectPath, userId }) => {
-        const baseMemory = createBotMemoryManager();
+        const baseMemory = createBotMemoryManager({ externalProviders: [] });
         const recallEntered = createDeferred();
         const releaseRecall = createDeferred();
         let blockedOnce = false;
@@ -969,7 +969,7 @@ test('AC-3 async barrier: archiving Bot during wakeup memory recall invokes engi
 
 test('AC-3 async barrier: manually disabling scheduled job during wakeup memory recall invokes engine 0 times and preserves skipped status (while already-launched runs finish normally)', async () => {
     await withIsolatedRuntimeEnv(async ({ projectPath, userId }) => {
-        const baseMemory = createBotMemoryManager();
+        const baseMemory = createBotMemoryManager({ externalProviders: [] });
         const recallEntered = createDeferred();
         const releaseRecall = createDeferred();
         let gateRecall = true;
@@ -1074,7 +1074,7 @@ test('AC-3 async barrier: manually disabling scheduled job during wakeup memory 
 
 test('project force-delete barrier blocks scheduled claims, in-flight pre-launch runs, manual runs, bot creation, and turns during async disk cleanup, then purges ledger after commit', async () => {
     await withIsolatedRuntimeEnv(async ({ tempDir, projectId, projectPath, userId }) => {
-        const baseMemory = createBotMemoryManager();
+        const baseMemory = createBotMemoryManager({ externalProviders: [] });
         const recallEntered = createDeferred();
         const releaseRecall = createDeferred();
         let gateRecall = true;
@@ -1316,7 +1316,7 @@ test('project force-delete barrier blocks scheduled claims, in-flight pre-launch
 
 test('project force-delete failure during disk cleanup releases barrier, preserves Bot ledger, and restores recurring & one-off scheduled jobs', async () => {
     await withIsolatedRuntimeEnv(async ({ projectId, projectPath, userId }) => {
-        const memory = createBotMemoryManager();
+        const memory = createBotMemoryManager({ externalProviders: [] });
         const botsRuntime = wireBotsRuntime({ memoryManager: memory });
 
         const bot = botsService.createBot({
@@ -2072,7 +2072,7 @@ test('P0 warm memory snapshot: injects MEMORY.md, STATE.md, recent episodes, and
 
 test('P2 pre-turn auto-recall: skips low-signal/slash turns, injects mode=recall envelope on mid-session topic shifts, deduplicates within session until /clear, strips into recall badge, and fails open on slow providers', async () => {
     await withIsolatedRuntimeEnv(async ({ projectPath, userId }) => {
-        const memoryManager = createBotMemoryManager();
+        const memoryManager = createBotMemoryManager({ externalProviders: [] });
         const botsRuntime = wireBotsRuntime({ memoryManager });
 
         const bot = botsService.createBot({
@@ -2218,7 +2218,7 @@ test('P2 pre-turn auto-recall: skips low-signal/slash turns, injects mode=recall
 
 test('compact lifecycle: triggers immediate compact consolidation on manual/auto compaction, resets recall dedup keys, ignores failed/running compactions, and preserves first-turn /compact deferral', async () => {
     await withIsolatedRuntimeEnv(async ({ projectPath, userId }) => {
-        const memoryManager = createBotMemoryManager();
+        const memoryManager = createBotMemoryManager({ externalProviders: [] });
         const consolidationResults: Array<{ status: string; trigger: string; sessionId: string; reason?: string }> = [];
         const messagesBySession = new Map<string, NormalizedMessage[]>();
         const fixedNow = new Date(2026, 11, 23, 16, 0, 0);
@@ -2465,7 +2465,7 @@ test('compact lifecycle: triggers immediate compact consolidation on manual/auto
 
 test('compact consolidation falls back to idle debounce when another Bot run grabs the lock before compact triggers', async () => {
     await withIsolatedRuntimeEnv(async ({ projectPath }) => {
-        const memoryManager = createBotMemoryManager();
+        const memoryManager = createBotMemoryManager({ externalProviders: [] });
         const runRegistry = createBotRunRegistry();
         const consolidationResults: Array<{ status: string; trigger: string; reason?: string }> = [];
         const fixedNow = new Date(2026, 11, 23, 17, 0, 0);

@@ -217,3 +217,13 @@ test('createBotTitleGenerator updates unlocked Bot sessions asynchronously, resp
     await rm(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('invalid structured titles preserve the local fallback', async () => {
+  for (const text of ['{"title":""}', '{"title":42}', '{"error":"busy"}', '{"title":']) {
+    const title = await generateBotSessionTitle({ bot: makeBot(), userPrompt: '保留首句' }, {
+      getConsolidationSettings: () => ({ mode: 'bot_default', provider: null, model: null, effort: null }),
+      runPrompt: async ({ provider }) => ({ text, provider, mode: 'codex-auxiliary-worker' }),
+    });
+    assert.equal(title, null, text);
+  }
+});

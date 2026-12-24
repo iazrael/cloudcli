@@ -235,8 +235,8 @@ function acquireSingleFlightLock(lockDir, staleMs, log) {
             if (!currentOwner || currentOwner.pid === process.pid) {
               fs.rmSync(lockDir, { recursive: true, force: true });
             }
-          } catch {
-            // Best-effort unlock on exit.
+          } catch (error) {
+            log(`failed to release lock ${lockDir}: ${error instanceof Error ? error.message : String(error)}`);
           }
         },
       };

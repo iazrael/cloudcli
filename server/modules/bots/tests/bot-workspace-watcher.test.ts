@@ -86,7 +86,7 @@ test('P2: createBotsRuntime immediately watches newly created Bots before their 
       watchedEvents.push({ botId, reason });
     },
   });
-  const memoryManager = createBotMemoryManager();
+  const memoryManager = createBotMemoryManager({ externalProviders: [] });
   const runtime = createBotsRuntime({
     isSessionBusy: () => false,
     abortSessionRun: async () => true,
@@ -144,7 +144,7 @@ test('P1 watcher integration: editing MEMORY.md on disk reconciles into ledger &
   assert.ok(createdProject.project);
 
   const broadcasts: Array<{ botId: string; reason: string }> = [];
-  const memoryManager = createBotMemoryManager();
+  const memoryManager = createBotMemoryManager({ externalProviders: [] });
   const runtime = createBotsRuntime({
     isSessionBusy: () => false,
     abortSessionRun: async () => true,
@@ -217,7 +217,7 @@ test('Review hardening (P1-3): read-path recall racing ahead of watcher debounce
   assert.ok(createdProject.project);
 
   const broadcasts: Array<{ botId: string; reason: string }> = [];
-  const memoryManager = createBotMemoryManager();
+  const memoryManager = createBotMemoryManager({ externalProviders: [] });
   const runtime = createBotsRuntime({
     isSessionBusy: () => false,
     abortSessionRun: async () => true,

@@ -231,7 +231,7 @@ test('patchWorkingState enforces 2048-byte UTF-8 ceiling and preserves existing 
 
 test('archiveBot disables bound scheduled jobs, enforces read-only workbench & memory, and resumeBot restores without re-enabling schedules', async () => {
   await withIsolatedBotEnv(async ({ projectPath, userId }) => {
-    const memory = createBotMemoryManager();
+    const memory = createBotMemoryManager({ externalProviders: [] });
     const bot = botsService.createBot({
       projectPath,
       slug: 'release-bot',
@@ -349,7 +349,7 @@ test('archiveBot disables bound scheduled jobs, enforces read-only workbench & m
 
 test('project soft-archive preserves bots & workspace ledger while disabling jobs; force-delete removes bots & jobs while keeping workspace files intact', async () => {
   await withIsolatedBotEnv(async ({ projectId, projectPath, userId }) => {
-    const memory = createBotMemoryManager();
+    const memory = createBotMemoryManager({ externalProviders: [] });
     const deactivatedEvents: Array<{ botId: string; reason: string }> = [];
     setBotDeactivationHook((botId, reason) => {
       deactivatedEvents.push({ botId, reason });
@@ -413,7 +413,7 @@ test('project soft-archive preserves bots & workspace ledger while disabling job
 
 test('project force-delete failure before DB commit rolls back cleanly and preserves surviving Bot memory', async () => {
   await withIsolatedBotEnv(async ({ projectId, projectPath, userId }) => {
-    const memory = createBotMemoryManager();
+    const memory = createBotMemoryManager({ externalProviders: [] });
     setProjectDeleteLifecycleHook(botsService.createProjectDeleteLifecycleHook(memory));
 
     const bot = botsService.createBot({
@@ -468,7 +468,7 @@ test('project force-delete failure before DB commit rolls back cleanly and prese
 
     closeConnection();
     await initializeDatabase();
-    const restartedMemory = createBotMemoryManager();
+    const restartedMemory = createBotMemoryManager({ externalProviders: [] });
 
     assert.ok(projectsDb.getProjectById(projectId));
     assert.ok(botsService.getBotById(bot.botId));
@@ -719,7 +719,7 @@ test('deleteBot rejects active Bots, permanently deletes archived Bots while unb
     mkdirSync(workspaceDir, { recursive: true });
     projectsDb.createProjectPath(workspaceDir, 'Delete Bot WS');
 
-    const memoryManager = createBotMemoryManager();
+    const memoryManager = createBotMemoryManager({ externalProviders: [] });
     const deactivatedEvents: Array<{ botId: string; reason: string }> = [];
     setBotDeactivationHook((id, reason) => {
       deactivatedEvents.push({ botId: id, reason });
@@ -855,7 +855,7 @@ test('P1-1: deleting a Bot with cleanWorkspaceMeta=true fences queued in-flight 
         return realIndex.recallWorkspace(input);
       },
     };
-    const memoryManager = createBotMemoryManager({ workspaceIndex: gatedIndex });
+    const memoryManager = createBotMemoryManager({ externalProviders: [], workspaceIndex: gatedIndex });
 
     try {
       const oldBot = botsService.createBot({
@@ -922,7 +922,7 @@ test('P1-2: deleteBot surfaces workspaceMetaCleanupError when removing .bot/ fai
     mkdirSync(workspaceDir, { recursive: true });
     projectsDb.createProjectPath(workspaceDir, 'Cleanup Fail WS');
 
-    const memoryManager = createBotMemoryManager();
+    const memoryManager = createBotMemoryManager({ externalProviders: [] });
     try {
       const bot = botsService.createBot({
         projectPath: workspaceDir,
@@ -961,7 +961,7 @@ test('P1-3: subdirectory workspaces inside regular Git repos and linked worktree
     execFileSync('git', ['add', 'README.md'], { cwd: repoDir, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
 
-    const memoryManager = createBotMemoryManager();
+    const memoryManager = createBotMemoryManager({ externalProviders: [] });
     try {
       // 1) Regular Git repo subdirectory workspace.
       projectsDb.createProjectPath(subDir, 'Sub Bot');
@@ -1053,7 +1053,7 @@ test('P2-1: deleting a Bot with cleanWorkspaceMeta=true reports workspaceMetaCle
     mkdirSync(workspaceDir, { recursive: true });
     projectsDb.createProjectPath(workspaceDir, 'Offline Mount WS');
 
-    const memoryManager = createBotMemoryManager();
+    const memoryManager = createBotMemoryManager({ externalProviders: [] });
     try {
       const bot = botsService.createBot({
         projectPath: workspaceDir,

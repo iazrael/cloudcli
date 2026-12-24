@@ -239,7 +239,7 @@ export type RecallBotMemoryInput = {
 /**
  * Input for `BotMemoryManager.readExternalDocument`.
  */
-export type ReadBotExternalDocumentInput = {
+type ReadBotExternalDocumentInput = {
   botId: string;
   uri: string;
   fromLine?: number;

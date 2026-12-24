@@ -37,6 +37,7 @@ import type {
 } from '@/modules/websocket/index.js';
 import type {
     BotRecord,
+    BotTitleGenerator,
     BotWorkspaceWatcher,
     LLMProvider,
     SessionDynamicMcpServer,
@@ -61,7 +62,6 @@ import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
 import type { BotRunLease, BotRunRegistry } from './bot-run-registry.service.js';
 import { botRunRegistry } from './bot-run-registry.service.js';
-import type { BotTitleGenerator } from './bot-title-generator.service.js';
 import { createBotTitleGenerator } from './bot-title-generator.service.js';
 import { createBotWorkspaceWatcher } from './bot-workspace-watcher.service.js';
 import { buildBotSessionMcpServer } from './bots-mcp-forward.js';

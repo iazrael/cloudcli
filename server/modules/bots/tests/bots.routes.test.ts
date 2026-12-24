@@ -70,7 +70,7 @@ async function withBotsRoutes(runTest: (ctx: RoutesTestContext) => Promise<void>
   const createdProject = projectsDb.createProjectPath(projectPath, 'Bots Route Workspace');
   assert.ok(createdProject.project);
 
-  const memoryManager = createBotMemoryManager();
+  const memoryManager = createBotMemoryManager({ externalProviders: [] });
   const deactivatedEvents: Array<{ botId: string; reason: string }> = [];
   setBotDeactivationHook((botId, reason) => {
     deactivatedEvents.push({ botId, reason });

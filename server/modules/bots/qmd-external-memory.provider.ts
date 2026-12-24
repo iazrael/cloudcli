@@ -26,10 +26,10 @@ import type {
 import { AppError } from '@/shared/utils.js';
 
 /** Search tier forwarded to `qmd` `POST /query`. Consumed by `qmd-external-memory.provider.ts` and tests. */
-export type QmdSearchMode = 'lex' | 'hybrid' | 'deep';
+type QmdSearchMode = 'lex' | 'hybrid' | 'deep';
 
 /** Configuration for `createQmdExternalMemoryProvider`. */
-export type QmdExternalMemoryProviderConfig = {
+type QmdExternalMemoryProviderConfig = {
   id?: string;
   baseUrl: string;
   collections?: string[];
@@ -63,6 +63,8 @@ const DEFAULT_READ_MAX_LINES = 120;
 const MAX_READ_LINES = 300;
 const DEFAULT_READ_MAX_CHARS = 8_000;
 const MAX_READ_CHARS = 16_000;
+// Reserve 200ms of the 1200ms auto-recall deadline for local results.
+const MAX_RECALL_TIMEOUT_MS = 1_000;
 const MIN_READ_TIMEOUT_MS = 2_000;
 const VALID_CATEGORIES = new Set<BotMemoryCategory>([
   'observation',
@@ -956,7 +958,7 @@ function deriveStableQmdRecordId(
  * Consumed by `bot-memory-manager.service.ts` and `qmd-external-memory.provider.ts`.
  */
 export function resolveEnvQmdTimeoutMs(): number {
-  return parsePositiveTimeoutMs(process.env.CLOUDCLI_BOT_QMD_TIMEOUT_MS, DEFAULT_QMD_TIMEOUT_MS);
+  return Math.min(MAX_RECALL_TIMEOUT_MS, parsePositiveTimeoutMs(process.env.CLOUDCLI_BOT_QMD_TIMEOUT_MS, DEFAULT_QMD_TIMEOUT_MS));
 }
 
 /**
@@ -972,7 +974,8 @@ export function createQmdExternalMemoryProvider(
   const baseUrl = config.baseUrl.trim().replace(/\/+$/, '');
   const collections = parseCollectionsList(config.collections);
   const searchMode: QmdSearchMode = config.searchMode ?? 'lex';
-  const timeoutMs = parsePositiveTimeoutMs(config.timeoutMs, DEFAULT_QMD_TIMEOUT_MS);
+  const configuredTimeoutMs = parsePositiveTimeoutMs(config.timeoutMs, DEFAULT_QMD_TIMEOUT_MS);
+  const timeoutMs = Math.min(MAX_RECALL_TIMEOUT_MS, configuredTimeoutMs);
   const scoreDiscount = parseScoreDiscount(config.scoreDiscount);
   const apiKey = config.apiKey?.trim() || '';
   const fetchImpl = config.fetchImpl ?? fetch;
@@ -1061,7 +1064,12 @@ export function createQmdExternalMemoryProvider(
       }
       leadBodyCache.set(uri, { body: leadBody, expiresAtMs: now + LEAD_BODY_CACHE_TTL_MS });
       return leadBody;
-    } catch {
+    } catch (error) {
+      if (!signal.aborted) {
+        warnThrottled('QMD lead-body lookup failed; keeping the original snippet.', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       return '';
     }
   };
@@ -1096,20 +1104,10 @@ export function createQmdExternalMemoryProvider(
         ...(collections.length > 0 ? { collections } : {}),
       };
 
-      const controller = new AbortController();
-      const timer = setTimeout(() => {
-        controller.abort(new Error(`QMD query timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
-      timer.unref?.();
-      const onExternalAbort = () => controller.abort(signal?.reason);
-      if (signal) {
-        if (signal.aborted) {
-          controller.abort(signal.reason);
-        } else {
-          signal.addEventListener('abort', onExternalAbort, { once: true });
-        }
-      }
-
+      const deadline = AbortSignal.timeout(timeoutMs);
+      const querySignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+      // Stop optional reads early so a slow document cannot discard the query results.
+      const backfillDeadline = AbortSignal.timeout(Math.floor(timeoutMs * 0.8));
       try {
         const headers: Record<string, string> = {
           'content-type': 'application/json',
@@ -1122,7 +1120,7 @@ export function createQmdExternalMemoryProvider(
           method: 'POST',
           headers,
           body: JSON.stringify(requestBody),
-          signal: controller.signal,
+          signal: querySignal,
         });
         if (!response.ok) {
           warnThrottled('QMD /query returned non-OK HTTP status; degrading to empty hits.', {
@@ -1163,7 +1161,7 @@ export function createQmdExternalMemoryProvider(
           }
           const item = rawEntry as Record<string, unknown>;
           const location = parseQmdLocation(item);
-          if (!location) {
+          if (!location || (collections.length > 0 && !collections.includes(location.collection))) {
             continue;
           }
 
@@ -1216,11 +1214,12 @@ export function createQmdExternalMemoryProvider(
             break;
           }
         }
-        if (uniqueTargets.length > 0 && !controller.signal.aborted) {
+        if (uniqueTargets.length > 0 && !querySignal.aborted && !backfillDeadline.aborted) {
+          const backfillSignal = AbortSignal.any([querySignal, backfillDeadline]);
           const fetchedBodies = await Promise.all(
             uniqueTargets.map(async (target) => ({
               uri: target.uri,
-              body: await fetchLeadBodyWithCache(target.uri, target.title, controller.signal),
+              body: await fetchLeadBodyWithCache(target.uri, target.title, backfillSignal),
             })),
           );
           for (const entry of fetchedBodies) {
@@ -1290,9 +1289,6 @@ export function createQmdExternalMemoryProvider(
           });
         }
         return [];
-      } finally {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', onExternalAbort);
       }
     },
 
@@ -1312,20 +1308,12 @@ export function createQmdExternalMemoryProvider(
         return null;
       }
 
-      const readTimeoutMs = Math.max(timeoutMs, MIN_READ_TIMEOUT_MS);
-      const controller = new AbortController();
-      const timer = setTimeout(() => {
-        controller.abort(new Error(`QMD document read timed out after ${readTimeoutMs}ms`));
-      }, readTimeoutMs);
-      timer.unref?.();
-      const onExternalAbort = () => controller.abort(signal?.reason);
-      if (signal) {
-        signal.addEventListener('abort', onExternalAbort, { once: true });
-      }
-
+      const readTimeoutMs = Math.max(configuredTimeoutMs, MIN_READ_TIMEOUT_MS);
+      const deadline = AbortSignal.timeout(readTimeoutMs);
+      const readSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
       try {
         // Request one extra line so `truncated` accurately reflects whether more lines exist.
-        const doc = await fetchQmdMcpGet(parsed.canonicalUri, fromLine, maxLines + 1, controller.signal);
+        const doc = await fetchQmdMcpGet(parsed.canonicalUri, fromLine, maxLines + 1, readSignal);
         if (!doc) {
           return null;
         }
@@ -1363,9 +1351,6 @@ export function createQmdExternalMemoryProvider(
           });
         }
         return null;
-      } finally {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', onExternalAbort);
       }
     },
 
@@ -1387,7 +1372,7 @@ export function createEnvQmdExternalMemoryProvider(): BotExternalMemoryProvider 
   }
   const collections = parseCollectionsList(process.env.CLOUDCLI_BOT_QMD_COLLECTIONS);
   const searchMode = parseQmdSearchMode(process.env.CLOUDCLI_BOT_QMD_SEARCH_MODE);
-  const timeoutMs = resolveEnvQmdTimeoutMs();
+  const timeoutMs = parsePositiveTimeoutMs(process.env.CLOUDCLI_BOT_QMD_TIMEOUT_MS, DEFAULT_QMD_TIMEOUT_MS);
   const scoreDiscount = parseScoreDiscount(process.env.CLOUDCLI_BOT_QMD_SCORE_DISCOUNT);
   const apiKey = process.env.CLOUDCLI_BOT_QMD_API_KEY?.trim();
 

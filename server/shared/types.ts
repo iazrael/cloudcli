@@ -2453,6 +2453,17 @@ export type BotRecord = {
   updatedAt: string;
 };
 
+/** Bot runtime schedules one title per session and cancels pending work on invalidation or shutdown. */
+export type BotTitleGenerator = {
+  scheduleTitleGeneration(input: {
+    sessionId: string;
+    bot: BotRecord;
+    userPrompt: string;
+  }): void;
+  cancel(sessionId: string): void;
+  shutdown(): void;
+};
+
 /**
  * Retention tier of a long-term Bot memory record in `ledger.jsonl`.
  *

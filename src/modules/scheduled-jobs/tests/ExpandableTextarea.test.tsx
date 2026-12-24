@@ -5,7 +5,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, test, vi } from 'vitest';
 
 import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
-import { ExpandableTextarea } from '@/shared/ui/ExpandableTextarea';
+import { ExpandableTextarea } from '@/modules/scheduled-jobs/ExpandableTextarea';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
