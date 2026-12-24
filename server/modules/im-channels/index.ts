@@ -30,6 +30,7 @@ export type ImChannelsModuleDependencies = {
   transportFactory?: ImTransportFactory;
   testAuth?: ImAuthTester;
   commandRouterDeps?: ImCommandRouterDependencies;
+  previewThrottleMs?: number;
   onBeforePersistConversation?: (sessionId: string) => void;
 };
 
@@ -58,6 +59,7 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
     connectionManager,
     botsRuntime: dependencies.botsRuntime,
     runtime: dependencies.runtime,
+    previewThrottleMs: dependencies.previewThrottleMs,
     onBeforePersistConversation: dependencies.onBeforePersistConversation,
   });
   const conversationRouter = createImConversationRouter({
@@ -65,6 +67,7 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
     connectionManager,
     commandRouter,
     botsRuntime: dependencies.botsRuntime,
+    runtime: dependencies.runtime,
     dispatcher,
   });
 

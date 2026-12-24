@@ -158,6 +158,35 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
         updatedAt: '2026-12-24T00:00:00Z',
       },
     ];
+    let reconciliationState = [
+      {
+        inboxId: 'inb-rec-1',
+        connectionId: 'conn-1',
+        channelId: 'D001',
+        externalUserId: 'U001',
+        sessionId: 'sess-12345678',
+        runId: 'run-1',
+        status: 'needs_reconciliation',
+        errorCode: 'PROCESS_RESTARTED_MID_RUN',
+        errorMessage: 'Restarted mid-run',
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+    ];
+    let failedOutboxState = [
+      {
+        outboxId: 'out-fail-1',
+        inboxId: 'inb-1',
+        connectionId: 'conn-1',
+        segmentKey: 'final:0',
+        channelId: 'D001',
+        status: 'failed_permanent',
+        attemptCount: 3,
+        lastError: 'channel_not_found',
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+    ];
 
     vi.spyOn(api.imChannels, 'listByBot').mockImplementation(async () =>
       jsonResponse({
@@ -171,6 +200,20 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
     vi.spyOn(api.imChannels, 'listConversations').mockImplementation(async () =>
       jsonResponse({ conversations: convsState }),
     );
+    vi.spyOn(api.imChannels, 'listIssues').mockImplementation(async () =>
+      jsonResponse({
+        reconciliationItems: reconciliationState,
+        failedOutboxItems: failedOutboxState,
+      }),
+    );
+    const ackInboxSpy = vi.spyOn(api.imChannels, 'acknowledgeInboxIssue').mockImplementation(async () => {
+      reconciliationState = [];
+      return jsonResponse({ acknowledged: true, inboxId: 'inb-rec-1' });
+    });
+    const ackOutboxSpy = vi.spyOn(api.imChannels, 'acknowledgeOutboxIssue').mockImplementation(async () => {
+      failedOutboxState = [];
+      return jsonResponse({ acknowledged: true, outboxId: 'out-fail-1' });
+    });
     const testDraftSpy = vi.spyOn(api.imChannels, 'testDraft').mockResolvedValue(
       jsonResponse({
         result: { ok: true, platform: 'slack', workspaceId: 'T001', teamName: 'Atlas Team', botUserId: 'U_BOT' },
@@ -242,6 +285,20 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
     fireEvent.click(screen.getByRole('button', { name: 'im.resetConversation' }));
     await waitFor(() => {
       expect(resetConvSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Acknowledge reconciliation and failed outbox issues
+    expect(screen.getByText('im.issuesTitle')).toBeTruthy();
+    const ackButtons = screen.getAllByRole('button', { name: 'im.acknowledgeIssue' });
+    expect(ackButtons).toHaveLength(2);
+    fireEvent.click(ackButtons[0]);
+    await waitFor(() => {
+      expect(ackInboxSpy).toHaveBeenCalledWith('conn-1', 'inb-rec-1');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'im.acknowledgeIssue' }));
+    await waitFor(() => {
+      expect(ackOutboxSpy).toHaveBeenCalledWith('conn-1', 'out-fail-1');
+      expect(screen.queryByText('im.issuesTitle')).toBeNull();
     });
   });
 });

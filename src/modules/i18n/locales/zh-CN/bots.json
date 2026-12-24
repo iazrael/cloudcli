@@ -298,6 +298,11 @@
     "conversationsTitle": "当前活跃会话映射",
     "conversationsEmpty": "尚未产生 IM 会话。",
     "resetConversation": "重置会话",
+    "issuesTitle": "待核对 / 投递异常记录",
+    "reconciliationBadge": "运行中断待核对",
+    "reconciliationDefaultHint": "CloudCLI 在该回合运行中重启，请先核对执行结果再确认归档。",
+    "failedOutboxBadge": "消息投递失败",
+    "acknowledgeIssue": "确认并归档",
     "status": {
       "connected": "已连接",
       "connecting": "连接中",

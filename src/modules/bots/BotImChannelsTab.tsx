@@ -19,7 +19,9 @@ import type {
   ImConnectionTestResult,
   ImConversationRecord,
   ImIdentityBindingRecord,
+  ImInboxIssueRecord,
   ImModuleHealthStatus,
+  ImOutboxIssueRecord,
   ImRemotePermissionMode,
 } from '@/shared/types';
 import { Button, Input } from '@/shared/ui';
@@ -38,6 +40,8 @@ type ConnectionDetailsMap = Record<
   {
     bindings: ImIdentityBindingRecord[];
     conversations: ImConversationRecord[];
+    reconciliationItems: ImInboxIssueRecord[];
+    failedOutboxItems: ImOutboxIssueRecord[];
   }
 >;
 
@@ -89,9 +93,10 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
   const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
 
   const loadConnectionDetails = useCallback(async (connectionId: string) => {
-    const [bindingsRes, convsRes] = await Promise.all([
+    const [bindingsRes, convsRes, issuesRes] = await Promise.all([
       api.imChannels.listBindings(connectionId),
       api.imChannels.listConversations(connectionId),
+      api.imChannels.listIssues(connectionId),
     ]);
     const bindingsData = bindingsRes.ok
       ? ((await bindingsRes.json()) as { bindings?: ImIdentityBindingRecord[] })
@@ -99,12 +104,20 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
     const convsData = convsRes.ok
       ? ((await convsRes.json()) as { conversations?: ImConversationRecord[] })
       : { conversations: [] };
+    const issuesData = issuesRes.ok
+      ? ((await issuesRes.json()) as {
+          reconciliationItems?: ImInboxIssueRecord[];
+          failedOutboxItems?: ImOutboxIssueRecord[];
+        })
+      : { reconciliationItems: [], failedOutboxItems: [] };
 
     setDetailsByConn((prev) => ({
       ...prev,
       [connectionId]: {
         bindings: bindingsData.bindings ?? [],
         conversations: convsData.conversations ?? [],
+        reconciliationItems: issuesData.reconciliationItems ?? [],
+        failedOutboxItems: issuesData.failedOutboxItems ?? [],
       },
     }));
   }, []);
@@ -329,6 +342,38 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
     }
   };
 
+  const handleAcknowledgeInboxIssue = async (connectionId: string, inboxId: string) => {
+    if (isReadOnly) return;
+    setBusyActionKey(`ack-inbox:${inboxId}`);
+    setError(null);
+    try {
+      const res = await api.imChannels.acknowledgeInboxIssue(connectionId, inboxId);
+      if (!res.ok) {
+        setError(await readBotApiErrorMessage(res, 'Failed to acknowledge reconciliation item'));
+        return;
+      }
+      await loadConnectionDetails(connectionId);
+    } finally {
+      setBusyActionKey(null);
+    }
+  };
+
+  const handleAcknowledgeOutboxIssue = async (connectionId: string, outboxId: string) => {
+    if (isReadOnly) return;
+    setBusyActionKey(`ack-outbox:${outboxId}`);
+    setError(null);
+    try {
+      const res = await api.imChannels.acknowledgeOutboxIssue(connectionId, outboxId);
+      if (!res.ok) {
+        setError(await readBotApiErrorMessage(res, 'Failed to acknowledge delivery failure'));
+        return;
+      }
+      await loadConnectionDetails(connectionId);
+    } finally {
+      setBusyActionKey(null);
+    }
+  };
+
   return (
     <div className="space-y-4 px-5 py-4 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -526,7 +571,12 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
         <div className="space-y-3">
           <p className="text-[11px] text-muted-foreground">{t('im.toggleHint')}</p>
           {connections.map((conn) => {
-            const details = detailsByConn[conn.connectionId] ?? { bindings: [], conversations: [] };
+            const details = detailsByConn[conn.connectionId] ?? {
+              bindings: [],
+              conversations: [],
+              reconciliationItems: [],
+              failedOutboxItems: [],
+            };
             const testResult = testResultByKey[conn.connectionId];
             return (
               <div
@@ -699,6 +749,71 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                     </div>
                   )}
                 </div>
+
+                {/* V1b Reconciliation & Permanent Delivery Failure Review */}
+                {(details.reconciliationItems.length > 0 || details.failedOutboxItems.length > 0) && (
+                  <div className="space-y-2 border-t border-border/60 pt-2.5">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-300">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span>{t('im.issuesTitle')}</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {details.reconciliationItems.map((item) => (
+                        <div
+                          key={item.inboxId}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300/70 bg-amber-50/70 px-2.5 py-1.5 text-xs dark:border-amber-800/60 dark:bg-amber-950/30"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="font-medium text-amber-900 dark:text-amber-200">
+                              {t('im.reconciliationBadge')}
+                              {item.sessionId ? ` · ${item.sessionId.slice(0, 8)}` : ''}
+                            </div>
+                            <p className="text-[11px] text-amber-800/90 dark:text-amber-200/80">
+                              {item.errorMessage || item.errorCode || t('im.reconciliationDefaultHint')}
+                            </p>
+                          </div>
+                          {!isReadOnly && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={busyActionKey === `ack-inbox:${item.inboxId}`}
+                              onClick={() => void handleAcknowledgeInboxIssue(conn.connectionId, item.inboxId)}
+                            >
+                              {t('im.acknowledgeIssue')}
+                            </Button>
+                          )}
+                        </div>
+                      ))}
+                      {details.failedOutboxItems.map((item) => (
+                        <div
+                          key={item.outboxId}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-300/70 bg-red-50/70 px-2.5 py-1.5 text-xs dark:border-red-900/60 dark:bg-red-950/30"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="font-medium text-red-900 dark:text-red-200">
+                              {t('im.failedOutboxBadge')} · {item.segmentKey}
+                            </div>
+                            <p className="text-[11px] text-red-800/90 dark:text-red-300/80">
+                              {item.lastError || 'Delivery failed permanently'}
+                            </p>
+                          </div>
+                          {!isReadOnly && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={busyActionKey === `ack-outbox:${item.outboxId}`}
+                              onClick={() => void handleAcknowledgeOutboxIssue(conn.connectionId, item.outboxId)}
+                            >
+                              {t('im.acknowledgeIssue')}
+                            </Button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}

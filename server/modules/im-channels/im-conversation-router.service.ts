@@ -12,11 +12,13 @@ import { botsService } from '@/modules/bots/index.js';
 import type { BotsRuntime } from '@/modules/bots/index.js';
 import { projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { sessionsService } from '@/modules/providers/index.js';
+import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
 import type { BotRecord, LLMProvider } from '@/shared/types.js';
 
 import type { ImCommandRouter } from './im-command-router.service.js';
 import type { ImConnectionManager, ImInboundEvent } from './im-connection-manager.service.js';
 import type { ImConnectionRow, ImDatabaseService } from './im-database.service.js';
+import { splitMarkdownSegments } from './im-dispatcher.service.js';
 
 export type ImConversationRouterDispatcherBridge = {
   poke(botId: string): void;
@@ -48,6 +50,7 @@ export function createImConversationRouter(dependencies: {
   connectionManager: ImConnectionManager;
   commandRouter: ImCommandRouter;
   botsRuntime: BotsRuntime;
+  runtime?: ProviderRuntimeGateway;
   dispatcher: ImConversationRouterDispatcherBridge;
 }) {
   const sendDirectFeedback = async (
@@ -92,12 +95,15 @@ export function createImConversationRouter(dependencies: {
     bot: BotRecord,
     provider: LLMProvider,
   ): Promise<string> => {
-    const skills = await dependencies.commandRouter.listSkills(provider, bot.projectPath);
+    const [skills, customCommands] = await Promise.all([
+      dependencies.commandRouter.listSkills(provider, bot.projectPath),
+      dependencies.commandRouter.listCustomCommands(bot.projectPath),
+    ]);
     const caps = dependencies.commandRouter.getCapabilities(provider);
     const lines = [
-      `**${bot.name}** 可用指令（Slack 私聊可用 \` /指令\`（前面加空格）或 \`!指令\`）：`,
+      `**${bot.name}** 可用指令（Slack 私聊可用 \` /指令\`（前面加空格）、\`!指令\` 或 \`/bot 指令\`）：`,
       '- `help`：查看本帮助',
-      '- `skills`：列出当前工作区可用 Skills',
+      '- `skills`：列出当前工作区可用 Skills 与自定义命令',
       '- `status`：查看当前绑定会话、引擎与排队状态',
       '- `stop`：中断当前 IM 回合并撤回排队消息',
       '- `new`：原地开启新会话（旧会话保留在 CloudCLI 历史中）',
@@ -107,26 +113,46 @@ export function createImConversationRouter(dependencies: {
       caps.supportsCompaction
         ? '- `compact`：压缩当前会话上下文'
         : '- `compact`：当前引擎不支持',
+      ...(caps.supportsSideQuestions
+        ? ['- `btw <问题>`：只读旁问（不打断主对话，直接基于当前会话回答）']
+        : []),
     ];
     if (skills.length > 0) {
       const preview = skills.slice(0, 10).map((s) => `\`${s.command}\``).join('、');
       lines.push(`- 已发现 ${skills.length} 个 Skills：${preview}${skills.length > 10 ? ' …（发送 ` /skills` 查看全部）' : ''}`);
     }
+    if (customCommands.length > 0) {
+      const preview = customCommands.slice(0, 8).map((c) => `\`${c.name}\``).join('、');
+      lines.push(`- 已发现 ${customCommands.length} 个自定义命令：${preview}${customCommands.length > 8 ? ' …' : ''}`);
+    }
     return lines.join('\n');
   };
 
   const formatSkillsReply = async (bot: BotRecord, provider: LLMProvider): Promise<string> => {
-    const skills = await dependencies.commandRouter.listSkills(provider, bot.projectPath);
-    if (skills.length === 0) {
-      return `当前 Bot（${bot.name} / ${provider}）未发现可用 Skills。`;
+    const [skills, customCommands] = await Promise.all([
+      dependencies.commandRouter.listSkills(provider, bot.projectPath),
+      dependencies.commandRouter.listCustomCommands(bot.projectPath),
+    ]);
+    if (skills.length === 0 && customCommands.length === 0) {
+      return `当前 Bot（${bot.name} / ${provider}）未发现可用 Skills 或自定义命令。`;
     }
-    const lines = [`**${bot.name}**（${provider}）可用 Skills（共 ${skills.length} 个，Slack 私聊可用 \` /skill\` 或 \`!skill\` 调用）：`];
-    for (const skill of skills.slice(0, 30)) {
-      const desc = skill.description?.trim() ? ` — ${skill.description.trim().slice(0, 80)}` : '';
-      lines.push(`- \`${skill.command}\`${desc}`);
+    const lines: string[] = [];
+    if (skills.length > 0) {
+      lines.push(`**${bot.name}**（${provider}）可用 Skills（共 ${skills.length} 个，Slack 私聊可用 \` /skill\` 或 \`!skill\` 调用）：`);
+      for (const skill of skills.slice(0, 30)) {
+        const desc = skill.description?.trim() ? ` — ${skill.description.trim().slice(0, 80)}` : '';
+        lines.push(`- \`${skill.command}\`${desc}`);
+      }
+      if (skills.length > 30) {
+        lines.push(`… 其余 ${skills.length - 30} 个请在 CloudCLI 页面查看。`);
+      }
     }
-    if (skills.length > 30) {
-      lines.push(`… 其余 ${skills.length - 30} 个请在 CloudCLI 页面查看。`);
+    if (customCommands.length > 0) {
+      lines.push(`自定义 Markdown 命令（共 ${customCommands.length} 个）：`);
+      for (const cmd of customCommands.slice(0, 20)) {
+        const desc = cmd.description?.trim() ? ` — ${cmd.description.trim().slice(0, 80)}` : '';
+        lines.push(`- \`${cmd.name}\`${desc}`);
+      }
     }
     return lines.join('\n');
   };
@@ -206,6 +232,69 @@ export function createImConversationRouter(dependencies: {
       if (routed.kind === 'web_only' || routed.kind === 'unknown_command') {
         await sendDirectFeedback(connection.connection_id, event.channelId, replyThreadTs, routed.replyText);
         return { accepted: true, reason: routed.kind };
+      }
+
+      if (routed.kind === 'side_question') {
+        if (!activeSession || activeSession.isArchived) {
+          await sendDirectFeedback(
+            connection.connection_id,
+            event.channelId,
+            replyThreadTs,
+            '当前还没有活跃会话可供 `/btw` 旁问，请先发送一条普通消息建立会话。',
+          );
+          return { accepted: true, reason: 'side_question_no_session' };
+        }
+        if (!dependencies.runtime?.askSideQuestion) {
+          await sendDirectFeedback(
+            connection.connection_id,
+            event.channelId,
+            replyThreadTs,
+            '当前运行环境未启用 `/btw` 旁问服务。',
+          );
+          return { accepted: true, reason: 'side_question_unavailable' };
+        }
+        const askSideQuestion = dependencies.runtime.askSideQuestion;
+        const targetSessionId = activeSession.session_id;
+        const targetProviderSessionId = activeSession.provider_session_id || activeSession.session_id;
+        void (async () => {
+          try {
+            const outcome = await askSideQuestion(
+              effectiveProvider,
+              {
+                appSessionId: targetSessionId,
+                providerSessionId: targetProviderSessionId,
+                projectPath: bot.projectPath,
+                question: routed.question,
+                model: bot.defaultModel ?? null,
+                signal: AbortSignal.timeout(90_000),
+              },
+              { delta: () => {} },
+            );
+            if (outcome.status === 'done' && outcome.answer.trim()) {
+              const chunks = splitMarkdownSegments(outcome.answer.trim());
+              for (const chunk of chunks) {
+                await sendDirectFeedback(connection.connection_id, event.channelId, replyThreadTs, chunk);
+              }
+            } else {
+              const errDetail = outcome.status === 'error' ? outcome.error : '未返回回答。';
+              await sendDirectFeedback(
+                connection.connection_id,
+                event.channelId,
+                replyThreadTs,
+                `旁问执行失败：${errDetail || '未返回回答。'}`,
+              );
+            }
+          } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            await sendDirectFeedback(
+              connection.connection_id,
+              event.channelId,
+              replyThreadTs,
+              `旁问执行异常：${msg}`,
+            );
+          }
+        })();
+        return { accepted: true, reason: 'side_question' };
       }
 
       if (routed.kind === 'control') {
@@ -342,7 +431,9 @@ export function createImConversationRouter(dependencies: {
 
       const promptText = routed.kind === 'plain_prompt'
         ? routed.promptText
-        : routed.canonicalPrompt;
+        : routed.kind === 'custom_command_expanded'
+          ? routed.expandedPrompt
+          : routed.canonicalPrompt;
       const allowSlashPassthrough = routed.kind === 'engine_passthrough' || routed.kind === 'skill_passthrough';
 
       if (!promptText.trim()) {

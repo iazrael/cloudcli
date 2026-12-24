@@ -298,6 +298,11 @@
     "conversationsTitle": "Active Session Mappings",
     "conversationsEmpty": "No IM conversations yet.",
     "resetConversation": "Reset Session",
+    "issuesTitle": "Needs Reconciliation / Delivery Failures",
+    "reconciliationBadge": "Mid-Run Restart",
+    "reconciliationDefaultHint": "CloudCLI restarted while this turn was running. Verify the outcome before retrying.",
+    "failedOutboxBadge": "Delivery Failed",
+    "acknowledgeIssue": "Acknowledge & Archive",
     "status": {
       "connected": "Connected",
       "connecting": "Connecting",

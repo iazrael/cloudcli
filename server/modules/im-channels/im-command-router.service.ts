@@ -17,6 +17,7 @@
  * Consumers: `im-conversation-router.service.ts` and unit tests.
  */
 
+import { commandsService } from '@/modules/commands/index.js';
 import {
   providerCapabilitiesService,
   providerSkillsService,
@@ -28,8 +29,10 @@ export type ImControlCommandName = 'help' | 'skills' | 'status' | 'stop' | 'new'
 export type ImCommandRouteResult =
   | { kind: 'control'; command: ImControlCommandName; args: string }
   | { kind: 'web_only'; command: string; replyText: string }
+  | { kind: 'side_question'; question: string }
   | { kind: 'engine_passthrough'; canonicalPrompt: string; allowSlashPassthrough: true; commandName: string }
   | { kind: 'skill_passthrough'; canonicalPrompt: string; allowSlashPassthrough: true; skillCommand: string }
+  | { kind: 'custom_command_expanded'; expandedPrompt: string; commandName: string }
   | { kind: 'unknown_command'; rawName: string; replyText: string }
   | { kind: 'plain_prompt'; promptText: string };
 
@@ -110,9 +113,18 @@ export type ImCommandRouterDependencies = {
     provider: LLMProvider,
     workspacePath: string,
   ) => Promise<Array<{ name: string; command: string; description?: string }>>;
+  listCustomCommands?: (
+    workspacePath: string,
+  ) => Promise<Array<{ name: string; path: string; description?: string }>>;
+  expandCustomCommand?: (input: {
+    commandPath: string;
+    rawArgs: string;
+    projectPath: string;
+  }) => Promise<{ content: string }>;
   getProviderCapabilities?: (provider: LLMProvider) => {
     supportsCompaction: boolean;
     supportsContextClearing: boolean;
+    supportsSideQuestions?: boolean;
   };
 };
 
@@ -140,17 +152,54 @@ export function createImCommandRouter(dependencies: ImCommandRouterDependencies 
       }
     });
 
-  const getCapabilities = dependencies.getProviderCapabilities
-    ?? ((provider: LLMProvider) => {
-      const caps = providerCapabilitiesService.getProviderCapabilities(provider);
+  const listCustomCommands = dependencies.listCustomCommands
+    ?? (async (workspacePath: string) => {
+      try {
+        const entries = await commandsService.listCustomCommands(workspacePath);
+        return entries.map((entry) => ({
+          name: entry.name,
+          path: entry.path,
+          description: entry.description,
+        }));
+      } catch (error) {
+        console.warn('[ImCommandRouter] Failed to list custom commands:', {
+          workspacePath,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return [];
+      }
+    });
+
+  const expandCustomCommand = dependencies.expandCustomCommand
+    ?? (async (input: { commandPath: string; rawArgs: string; projectPath: string }) => {
+      const expanded = await commandsService.expandCustomCommand({
+        commandPath: input.commandPath,
+        rawArgs: input.rawArgs,
+        projectPath: input.projectPath,
+      });
+      return { content: expanded.content };
+    });
+
+  const getCapabilities = (provider: LLMProvider) => {
+    if (dependencies.getProviderCapabilities) {
+      const caps = dependencies.getProviderCapabilities(provider);
       return {
         supportsCompaction: caps.supportsCompaction,
         supportsContextClearing: caps.supportsContextClearing,
+        supportsSideQuestions: caps.supportsSideQuestions ?? false,
       };
-    });
+    }
+    const caps = providerCapabilitiesService.getProviderCapabilities(provider);
+    return {
+      supportsCompaction: caps.supportsCompaction,
+      supportsContextClearing: caps.supportsContextClearing,
+      supportsSideQuestions: caps.supportsSideQuestions,
+    };
+  };
 
   return {
     listSkills,
+    listCustomCommands,
     getCapabilities,
 
     async route(input: {
@@ -203,7 +252,7 @@ export function createImCommandRouter(dependencies: ImCommandRouterDependencies 
         };
       }
 
-      // L2: Whitelisted engine native commands
+      // L2: Whitelisted engine native commands (`compact`, `btw`)
       if (lowerName === 'compact') {
         const caps = getCapabilities(input.provider);
         if (!caps.supportsCompaction) {
@@ -218,6 +267,28 @@ export function createImCommandRouter(dependencies: ImCommandRouterDependencies 
           canonicalPrompt: args ? `/compact ${args}` : '/compact',
           allowSlashPassthrough: true,
           commandName: 'compact',
+        };
+      }
+
+      if (lowerName === 'btw') {
+        if (!args) {
+          return {
+            kind: 'web_only',
+            command: 'btw',
+            replyText: '请在 `/btw` 后输入旁问内容，例如：` /btw 这个模块的核心入口在哪里？`',
+          };
+        }
+        const caps = getCapabilities(input.provider);
+        if (!caps.supportsSideQuestions) {
+          return {
+            kind: 'web_only',
+            command: 'btw',
+            replyText: `当前引擎 (${input.provider}) 不支持 \`/btw\` 旁问功能。`,
+          };
+        }
+        return {
+          kind: 'side_question',
+          question: args,
         };
       }
 
@@ -237,6 +308,34 @@ export function createImCommandRouter(dependencies: ImCommandRouterDependencies 
           allowSlashPassthrough: true,
           skillCommand: canonicalCmd,
         };
+      }
+
+      // L4: Custom Markdown commands (`.claude/commands/*.md` & `~/.claude/commands/*.md`)
+      const customCommands = await listCustomCommands(input.workspacePath);
+      const matchedCustom = customCommands.find(
+        (cmd) => cmd.name.replace(/^\//, '').toLowerCase() === lowerName,
+      );
+      if (matchedCustom) {
+        try {
+          const expanded = await expandCustomCommand({
+            commandPath: matchedCustom.path,
+            rawArgs: args,
+            projectPath: input.workspacePath,
+          });
+          const expandedPrompt = expanded.content.trim();
+          if (expandedPrompt) {
+            return {
+              kind: 'custom_command_expanded',
+              expandedPrompt,
+              commandName: matchedCustom.name,
+            };
+          }
+        } catch (error) {
+          console.warn('[ImCommandRouter] Failed to expand custom command:', {
+            command: matchedCustom.name,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
 
       return {

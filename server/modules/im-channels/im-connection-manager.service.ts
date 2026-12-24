@@ -180,6 +180,22 @@ export async function defaultTestSlackAuth(
 }
 
 /**
+ * Normalizes the argument text of Slack's single-entry `/bot <cmd>` Slash Command
+ * into our unified command router input (`/`-prefixed command or `/help` when empty).
+ * Consumers: `im-connection-manager.service.ts` and unit tests.
+ */
+export function normalizeSlackBotSlashCommandText(rawText: string): string {
+  const trimmed = rawText.replace(/^[\s\u00a0\u3000]+/, '').trim();
+  if (!trimmed) {
+    return '/help';
+  }
+  if (trimmed.startsWith('/') || trimmed.startsWith('!')) {
+    return trimmed;
+  }
+  return `/${trimmed}`;
+}
+
+/**
  * Creates the per-connection IM lifecycle manager.
  * Consumers: `server/modules/im-channels/index.ts` and module tests.
  */
@@ -263,6 +279,38 @@ export function createImConnectionManager(dependencies: {
 
     chat.onNewMention(async (thread, message) => {
       handleNormalizedMessage(thread, message);
+    });
+
+    chat.onSlashCommand('/bot', async (event) => {
+      const rawObj = (event.raw && typeof event.raw === 'object')
+        ? (event.raw as Record<string, unknown>)
+        : {};
+      const rawTeam = typeof rawObj.team_id === 'string' && rawObj.team_id
+        ? rawObj.team_id
+        : connection.workspace_id;
+      const rawChannelId = typeof rawObj.channel_id === 'string' && rawObj.channel_id
+        ? rawObj.channel_id
+        : adapter.decodeThreadId(event.channel.id).channel;
+      const rawChannelName = typeof rawObj.channel_name === 'string' ? rawObj.channel_name : '';
+      const isDM = rawChannelName === 'directmessage' || rawChannelId.startsWith('D');
+      const triggerId = typeof event.triggerId === 'string' && event.triggerId
+        ? event.triggerId
+        : (typeof rawObj.trigger_id === 'string' && rawObj.trigger_id ? rawObj.trigger_id : null);
+
+      onInbound({
+        connectionId: connection.connection_id,
+        platform: 'slack',
+        workspaceId: rawTeam,
+        channelId: rawChannelId,
+        messageTs: String(Date.now()),
+        replyThreadTs: null,
+        eventId: triggerId ? `slash:${triggerId}` : `slash:${rawChannelId}:${Date.now()}`,
+        externalUserId: event.user.userId,
+        text: normalizeSlackBotSlashCommandText(event.text ?? ''),
+        isDM,
+        isSelf: event.user.isMe === true || event.user.isBot === true,
+        isSystemChange: false,
+      });
     });
 
     return {

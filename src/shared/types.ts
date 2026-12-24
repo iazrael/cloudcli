@@ -2556,6 +2556,35 @@ export type ImModuleHealthStatus = {
   autoConnectEnabled: boolean;
 };
 
+/** Admin-reviewable `im_inbox` item requiring manual reconciliation after a mid-run restart. */
+export type ImInboxIssueRecord = {
+  inboxId: string;
+  connectionId: string;
+  channelId: string;
+  externalUserId: string;
+  sessionId: string | null;
+  runId: string | null;
+  status: string;
+  errorCode: string | null;
+  errorMessage: string | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
+/** Admin-reviewable `im_outbox` item that failed permanent delivery. */
+export type ImOutboxIssueRecord = {
+  outboxId: string;
+  inboxId: string;
+  connectionId: string;
+  segmentKey: string;
+  channelId: string;
+  status: string;
+  attemptCount: number;
+  lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
 /** Request payload for creating a Bot Slack IM connection. */
 export type CreateImConnectionPayload = {
   platform: ImPlatform;

@@ -1202,6 +1202,120 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         .all(inboxId) as ImOutboxRow[];
     },
 
+    // --- V1b Reconciliation, Failed Outbox Review & Retention Cleanup ---
+    listIssuesByConnectionId(
+      connectionId: string,
+      limit = 30,
+    ): { reconciliationInbox: ImInboxRow[]; failedOutbox: ImOutboxRow[] } {
+      const conn = ensureOpen();
+      const reconciliationInbox = conn
+        .prepare(
+          `SELECT * FROM im_inbox
+           WHERE connection_id = ? AND status = 'needs_reconciliation'
+           ORDER BY updated_at DESC LIMIT ?`,
+        )
+        .all(connectionId, limit) as ImInboxRow[];
+      const failedOutbox = conn
+        .prepare(
+          `SELECT * FROM im_outbox
+           WHERE connection_id = ? AND status = 'failed_permanent'
+           ORDER BY updated_at DESC LIMIT ?`,
+        )
+        .all(connectionId, limit) as ImOutboxRow[];
+      return { reconciliationInbox, failedOutbox };
+    },
+
+    acknowledgeReconciliationInbox(connectionId: string, inboxId: string): ImInboxRow | null {
+      const conn = ensureOpen();
+      const now = Date.now();
+      const result = conn
+        .prepare(
+          `UPDATE im_inbox
+           SET status = 'cancelled', error_code = 'RECONCILED_BY_ADMIN',
+               error_message = COALESCE(error_message, 'Acknowledged and archived by administrator.'),
+               updated_at = ?
+           WHERE connection_id = ? AND inbox_id = ? AND status = 'needs_reconciliation'`,
+        )
+        .run(now, connectionId, inboxId);
+      if (result.changes === 0) {
+        return null;
+      }
+      return this.getInboxById(inboxId);
+    },
+
+    acknowledgeFailedOutbox(connectionId: string, outboxId: string): boolean {
+      const result = ensureOpen()
+        .prepare(
+          `UPDATE im_outbox
+           SET status = 'cancelled', updated_at = ?
+           WHERE connection_id = ? AND outbox_id = ? AND status = 'failed_permanent'`,
+        )
+        .run(Date.now(), connectionId, outboxId);
+      return result.changes > 0;
+    },
+
+    purgeRetentionData(
+      now = Date.now(),
+      options: { contentRetentionMs?: number; metadataRetentionMs?: number } = {},
+    ): {
+      redactedInboxCount: number;
+      redactedOutboxCount: number;
+      deletedInboxCount: number;
+      deletedOutboxCount: number;
+    } {
+      const contentRetentionMs = options.contentRetentionMs ?? 7 * 24 * 60 * 60 * 1000;
+      const metadataRetentionMs = options.metadataRetentionMs ?? 30 * 24 * 60 * 60 * 1000;
+      const contentCutoff = now - contentRetentionMs;
+      const metadataCutoff = now - metadataRetentionMs;
+      const conn = ensureOpen();
+
+      const tx = conn.transaction(() => {
+        const redactedInbox = conn
+          .prepare(
+            `UPDATE im_inbox
+             SET prompt_text = NULL
+             WHERE status IN ('completed', 'failed', 'cancelled')
+               AND prompt_text IS NOT NULL
+               AND updated_at <= ?`,
+          )
+          .run(contentCutoff);
+
+        const redactedOutbox = conn
+          .prepare(
+            `UPDATE im_outbox
+             SET content_markdown = ''
+             WHERE status IN ('sent', 'cancelled')
+               AND content_markdown <> ''
+               AND updated_at <= ?`,
+          )
+          .run(contentCutoff);
+
+        const deletedOutbox = conn
+          .prepare(
+            `DELETE FROM im_outbox
+             WHERE status IN ('sent', 'cancelled')
+               AND updated_at <= ?`,
+          )
+          .run(metadataCutoff);
+
+        const deletedInbox = conn
+          .prepare(
+            `DELETE FROM im_inbox
+             WHERE status IN ('completed', 'failed', 'cancelled')
+               AND updated_at <= ?`,
+          )
+          .run(metadataCutoff);
+
+        return {
+          redactedInboxCount: redactedInbox.changes,
+          redactedOutboxCount: redactedOutbox.changes,
+          deletedInboxCount: deletedInbox.changes,
+          deletedOutboxCount: deletedOutbox.changes,
+        };
+      });
+      return tx();
+    },
+
     // --- SDK State (`im_sdk_state`) ---
     sdkStateGet(namespace: string, key: string, now = Date.now()): string | null {
       const conn = ensureOpen();

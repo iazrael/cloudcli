@@ -541,6 +541,12 @@ export const api = {
       post(`/api/im-channels/connections/${encodeURIComponent(connectionId)}/conversations/${encodeURIComponent(conversationId)}/reset`),
     listInbox: (connectionId: string, limit = 30, options: ApiRequestOptions = {}) =>
       get(`/api/im-channels/connections/${encodeURIComponent(connectionId)}/inbox${query({ limit })}`, options),
+    listIssues: (connectionId: string, limit = 30, options: ApiRequestOptions = {}) =>
+      get(`/api/im-channels/connections/${encodeURIComponent(connectionId)}/issues${query({ limit })}`, options),
+    acknowledgeInboxIssue: (connectionId: string, inboxId: string) =>
+      post(`/api/im-channels/connections/${encodeURIComponent(connectionId)}/inbox/${encodeURIComponent(inboxId)}/acknowledge`),
+    acknowledgeOutboxIssue: (connectionId: string, outboxId: string) =>
+      post(`/api/im-channels/connections/${encodeURIComponent(connectionId)}/outbox/${encodeURIComponent(outboxId)}/acknowledge`),
   },
 
   // Workspace file tree

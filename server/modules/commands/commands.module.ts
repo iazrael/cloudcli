@@ -5,11 +5,19 @@ import { providerModelsService, providerTokenUsageService } from '@/modules/prov
 import { findApplicationRoot, getModuleDirectory } from '@/shared/utils.js';
 
 import { createCommandsRouter } from './commands.routes.js';
+import { createCommandsService } from './commands.service.js';
+
+/** Shared custom Markdown command discovery & template expansion service. */
+export const commandsService = createCommandsService({
+  fileSystem: fs,
+  homeDirectory: os.homedir,
+});
 
 /** Commands router assembled for the authenticated server mount. */
 export const commandsRoutes = createCommandsRouter({
   fileSystem: fs,
   homeDirectory: os.homedir,
+  commandsService,
   appRoot: findApplicationRoot(getModuleDirectory(import.meta.url)),
   models: providerModelsService,
   tokenUsage: providerTokenUsageService,

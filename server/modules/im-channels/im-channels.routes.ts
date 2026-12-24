@@ -467,5 +467,79 @@ export function createImChannelsRouter(dependencies: {
     }
   });
 
+  router.get('/connections/:connectionId/issues', (req, res, next) => {
+    try {
+      assertImHealthy();
+      const connectionId = String(req.params.connectionId || '').trim();
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
+      const { reconciliationInbox, failedOutbox } = dependencies.db.listIssuesByConnectionId(connectionId, limit);
+      res.json({
+        reconciliationItems: reconciliationInbox.map((row) => ({
+          inboxId: row.inbox_id,
+          connectionId: row.connection_id,
+          channelId: row.channel_id,
+          externalUserId: row.external_user_id,
+          sessionId: row.session_id,
+          runId: row.run_id,
+          status: row.status,
+          errorCode: row.error_code,
+          errorMessage: row.error_message,
+          createdAt: row.created_at,
+          updatedAt: row.updated_at,
+        })),
+        failedOutboxItems: failedOutbox.map((row) => ({
+          outboxId: row.outbox_id,
+          inboxId: row.inbox_id,
+          connectionId: row.connection_id,
+          segmentKey: row.segment_key,
+          channelId: row.channel_id,
+          status: row.status,
+          attemptCount: row.attempt_count,
+          lastError: row.last_error,
+          createdAt: row.created_at,
+          updatedAt: row.updated_at,
+        })),
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/connections/:connectionId/inbox/:inboxId/acknowledge', (req, res, next) => {
+    try {
+      assertImHealthy();
+      const connectionId = String(req.params.connectionId || '').trim();
+      const inboxId = String(req.params.inboxId || '').trim();
+      const updated = dependencies.db.acknowledgeReconciliationInbox(connectionId, inboxId);
+      if (!updated) {
+        throw new AppError('Reconciliation item not found or already archived.', {
+          code: 'IM_ISSUE_NOT_FOUND',
+          statusCode: 404,
+        });
+      }
+      res.json({ acknowledged: true, inboxId });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/connections/:connectionId/outbox/:outboxId/acknowledge', (req, res, next) => {
+    try {
+      assertImHealthy();
+      const connectionId = String(req.params.connectionId || '').trim();
+      const outboxId = String(req.params.outboxId || '').trim();
+      const ok = dependencies.db.acknowledgeFailedOutbox(connectionId, outboxId);
+      if (!ok) {
+        throw new AppError('Failed outbox item not found or already archived.', {
+          code: 'IM_ISSUE_NOT_FOUND',
+          statusCode: 404,
+        });
+      }
+      res.json({ acknowledged: true, outboxId });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   return router;
 }

@@ -56,7 +56,7 @@ server/
     assets/                聊天上传资产（~/.cloudcli/assets）的上传与读取
     agent/                 无头 Agent API（API key / 平台模式鉴权）；回合生命周期端点：abort、状态查询、按 `sessionId` 单独续聊、`wait:false` 异步提交与结果查询（`agent.routes.ts`）
     bots/                  项目级多实例 Bot 服务（L0/L1 校验、归档/删除级联、项目归档/强删生命周期钩子）与崩溃一致账本/FTS5 记忆内核
-    im-channels/           Bot IM 通道适配层（Vercel Chat SDK · Slack Socket Mode 优先，独立 `im.db` + 独立运行时锁、`0600` 凭据存储、默认拒绝白名单、Slash/Skills 路由、持久收发件箱与重启对账）
+    im-channels/           Bot IM 通道适配层（Vercel Chat SDK · Slack Socket Mode 优先，独立 `im.db` + 独立运行时锁、`0600` 凭据存储、默认拒绝白名单、四层 Slash/Skills/L4/`/btw` 路由、1500ms 流式预览、持久收发件箱、7/30 天保留期脱敏与重启对账）
     execution/             统一任务执行与多代理编排内核（SQLite 五表、全局并发队列、工作树与受控合并、非抢断回调发件箱、MCP + REST API）
     notifications/         Web Push（VAPID）+ 桌面通知 WS + 出站 Webhook（用户配置 URL + 签名密钥，密钥仅创建时展示；只发 run 生命周期事件，接收方按事件 id 去重；主动停止 `aborted` 不推 Web Push/桌面通知，权限推送正文改用短操作摘要）
     plugins/               插件注册表、插件子进程、WS 代理

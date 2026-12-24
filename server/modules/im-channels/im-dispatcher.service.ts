@@ -36,6 +36,8 @@ const SLACK_SAFE_CHUNK_CHARS = 3500;
 const OUTBOX_MAX_ATTEMPTS = 8;
 const OUTBOX_POLL_INTERVAL_MS = 2000;
 const INBOX_SWEEP_INTERVAL_MS = 3000;
+const DEFAULT_PREVIEW_THROTTLE_MS = 1500;
+const RETENTION_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 /**
  * Splits Markdown into segments of at most `maxChars` characters while preferring
@@ -132,13 +134,17 @@ export function createImDispatcher(dependencies: {
   connectionManager: ImConnectionManager;
   botsRuntime: BotsRuntime;
   runtime: ProviderRuntimeGateway;
+  /** Throttle interval in ms for best-effort in-flight streaming preview edits (default 1500ms; 0 disables). */
+  previewThrottleMs?: number;
   /** Injectable test hook to simulate crash/conflict while persisting `im_conversations`. */
   onBeforePersistConversation?: (sessionId: string) => void;
 }) {
+  const previewThrottleMs = dependencies.previewThrottleMs ?? DEFAULT_PREVIEW_THROTTLE_MS;
   const activeBotDispatchers = new Set<string>();
   let outboxRunning = false;
   let outboxTimer: ReturnType<typeof setInterval> | null = null;
   let inboxSweepTimer: ReturnType<typeof setInterval> | null = null;
+  let retentionTimer: ReturnType<typeof setInterval> | null = null;
   let unsubscribeBotReleased: (() => void) | null = null;
   let stopped = false;
 
@@ -375,6 +381,86 @@ export function createImDispatcher(dependencies: {
       let observedRunId: string | null = null;
       let sawApprovalTimeout = false;
 
+      // V1b best-effort streaming preview state (throttled every `previewThrottleMs`,
+      // overwritten in-place by final:0 via `targetMessageTs`).
+      let previewMessageTs: string | null = null;
+      let lastPreviewText = '';
+      let lastPreviewSentAt = Date.now();
+      let previewTimer: ReturnType<typeof setTimeout> | null = null;
+      let previewInFlight: Promise<void> | null = null;
+      let turnSettled = false;
+
+      const formatPreviewMarkdown = (raw: string): string => {
+        const cap = Math.max(200, SLACK_SAFE_CHUNK_CHARS - 40);
+        const body = raw.length > cap ? `${raw.slice(0, cap)}…` : raw;
+        return `${body}\n\n_…生成中_`;
+      };
+
+      const flushPreviewNow = (): void => {
+        if (turnSettled || stopped || previewThrottleMs <= 0) {
+          return;
+        }
+        const aggregated = [...textSegmentsByRowId.values()].join('\n\n').trim();
+        if (!aggregated || aggregated === lastPreviewText) {
+          return;
+        }
+        if (previewInFlight) {
+          return;
+        }
+        const snapshot = aggregated;
+        const previewMarkdown = formatPreviewMarkdown(snapshot);
+        lastPreviewText = snapshot;
+        lastPreviewSentAt = Date.now();
+
+        previewInFlight = (async () => {
+          try {
+            if (!previewMessageTs) {
+              const res = await dependencies.connectionManager.postMessage(connection.connection_id, {
+                channelId: claimed!.channel_id,
+                threadTs: claimed!.reply_thread_ts,
+                markdown: previewMarkdown,
+              });
+              if (res.ok) {
+                previewMessageTs = res.messageTs;
+              }
+            } else {
+              const res = await dependencies.connectionManager.editMessage(connection.connection_id, {
+                channelId: claimed!.channel_id,
+                threadTs: claimed!.reply_thread_ts,
+                messageTs: previewMessageTs,
+                markdown: previewMarkdown,
+              });
+              if (!res.ok && /message_not_found/i.test(res.error)) {
+                previewMessageTs = null;
+              }
+            }
+          } catch {
+            // Streaming preview is strictly best-effort and must never disturb the Agent turn.
+          } finally {
+            previewInFlight = null;
+          }
+        })();
+      };
+
+      const schedulePreviewFlush = (): void => {
+        if (turnSettled || stopped || previewThrottleMs <= 0) {
+          return;
+        }
+        const elapsed = Date.now() - lastPreviewSentAt;
+        if (elapsed >= previewThrottleMs && !previewInFlight) {
+          flushPreviewNow();
+          return;
+        }
+        if (!previewTimer) {
+          const delay = Math.max(10, previewThrottleMs - elapsed);
+          previewTimer = setTimeout(() => {
+            previewTimer = null;
+            flushPreviewNow();
+          }, delay);
+          previewTimer.unref?.();
+        }
+      };
+
       const onOutboundEvent = (outbound: NormalizedMessage): void => {
         if (
           outbound.kind === 'text'
@@ -385,6 +471,7 @@ export function createImDispatcher(dependencies: {
         ) {
           const rowKey = outbound.id || `seq_${outbound.seq ?? textSegmentsByRowId.size}`;
           textSegmentsByRowId.set(rowKey, (outbound.content ?? '').trim());
+          schedulePreviewFlush();
           return;
         }
 
@@ -465,6 +552,16 @@ export function createImDispatcher(dependencies: {
         { runtime: dependencies.runtime },
       );
 
+      turnSettled = true;
+      if (previewTimer) {
+        clearTimeout(previewTimer);
+        previewTimer = null;
+      }
+      const pendingPreview = previewInFlight as Promise<void> | null;
+      if (pendingPreview) {
+        await pendingPreview.catch(() => undefined);
+      }
+
       if (!turnResult.started && turnResult.busy) {
         const refreshed = dependencies.db.getInboxById(claimed.inbox_id);
         if (refreshed && refreshed.engine_launched === 0) {
@@ -508,6 +605,7 @@ export function createImDispatcher(dependencies: {
             segmentKey: `final:${index}`,
             channelId: claimed!.channel_id,
             threadTs: claimed!.reply_thread_ts,
+            targetMessageTs: index === 0 ? previewMessageTs : null,
             contentMarkdown: chunk,
           });
         });
@@ -529,6 +627,7 @@ export function createImDispatcher(dependencies: {
           segmentKey: 'terminal_notice',
           channelId: claimed.channel_id,
           threadTs: claimed.reply_thread_ts,
+          targetMessageTs: previewMessageTs,
           contentMarkdown: notice,
         });
       }
@@ -606,6 +705,26 @@ export function createImDispatcher(dependencies: {
         }, INBOX_SWEEP_INTERVAL_MS);
         inboxSweepTimer.unref?.();
       }
+      if (!retentionTimer) {
+        retentionTimer = setInterval(() => {
+          if (!dependencies.db.isHealthy()) {
+            return;
+          }
+          try {
+            dependencies.db.purgeRetentionData();
+          } catch (error) {
+            console.warn('[ImDispatcher] Retention sweep failed:', error);
+          }
+        }, RETENTION_SWEEP_INTERVAL_MS);
+        retentionTimer.unref?.();
+      }
+      if (dependencies.db.isHealthy()) {
+        try {
+          dependencies.db.purgeRetentionData();
+        } catch (error) {
+          console.warn('[ImDispatcher] Initial retention sweep failed:', error);
+        }
+      }
     },
 
     stop(): void {
@@ -621,6 +740,10 @@ export function createImDispatcher(dependencies: {
       if (inboxSweepTimer) {
         clearInterval(inboxSweepTimer);
         inboxSweepTimer = null;
+      }
+      if (retentionTimer) {
+        clearInterval(retentionTimer);
+        retentionTimer = null;
       }
     },
 

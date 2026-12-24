@@ -3110,3 +3110,32 @@ export type ImModuleHealthStatus = {
   reason?: string;
   autoConnectEnabled: boolean;
 };
+
+/** Admin-reviewable `im_inbox` item stuck in `needs_reconciliation`. */
+export type ImInboxIssueRecord = {
+  inboxId: string;
+  connectionId: string;
+  channelId: string;
+  externalUserId: string;
+  sessionId: string | null;
+  runId: string | null;
+  status: ImInboxStatus;
+  errorCode: string | null;
+  errorMessage: string | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
+/** Admin-reviewable `im_outbox` item that failed permanent delivery. */
+export type ImOutboxIssueRecord = {
+  outboxId: string;
+  inboxId: string;
+  connectionId: string;
+  segmentKey: string;
+  channelId: string;
+  status: ImOutboxStatus;
+  attemptCount: number;
+  lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
+};
