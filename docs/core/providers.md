@@ -1,6 +1,6 @@
 # Provider 架构与接入指南
 
-> 基准：ba33f6b2 / 2026-12-24
+> 基准：374287fb / 2026-12-24
 > **核心文档**：改动 `server/modules/providers/**` 或 `server/shared/{types,interfaces}.ts` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 > 引用一律给"文件路径 + 符号名"，不用行号。
@@ -220,7 +220,7 @@ ZCode 的 `SendMessage` 能把已结束的 agent 复活到后台。引擎把这�
 
 `server/modules/providers/services/provider-capabilities.service.ts`：
 
-- `deriveCapabilities` 从注册表里的切面**推导**能力——`runtime.permissions` 存在 ⇒ `supportsPermissionRequests`；`sessions.resolveEditAnchor` 存在 ⇒ `supportsMessageEditing`；`fork` 存在 ⇒ `supportsSessionForking`；`sessions.getTokenUsage` 存在 ⇒ `supportsTokenUsage`；`runtime.steer` 存在 ⇒ `supportsSteering`（`chat.steer` 把消息送进在途回合）；`runtime.askSideQuestion` 存在 ⇒ `supportsSideQuestions`；`supportsContextClearing` 对 Claude 和 Antigravity 为真（清空上下文 #1787：同一条 app 会话换一个全新引擎会话，旧段留作可读历史）。Antigravity 清除时同步释放空闲 ACP 句柄。SQLite 同步器跳过已清除的引擎会话，等待运行时为清除后的会话分配新 ID。
+- `deriveCapabilities` 从注册表里的切面**推导**能力——`runtime.permissions` 存在 ⇒ `supportsPermissionRequests`；`sessions.resolveEditAnchor` 存在 ⇒ `supportsMessageEditing`；`fork` 存在 ⇒ `supportsSessionForking`；`sessions.getTokenUsage` 存在 ⇒ `supportsTokenUsage`；`runtime.steer` 存在 ⇒ `supportsSteering`（`chat.steer` 把消息送进在途回合）；`runtime.askSideQuestion` 存在 ⇒ `supportsSideQuestions`；`supportsContextClearing` 对 Claude、Codex 和 Antigravity 为真（清空上下文 #1787：同一条 app 会话换一个全新引擎会话，旧段留作可读历史）。Codex 清除时释放常驻 app-server，下一轮通过 `thread/start` 新建线程。索引器在写入前复查旧线程是否已被替换。Antigravity 清除时同步释放空闲 ACP 句柄。SQLite 同步器跳过已清除的引擎会话，等待运行时为清除后的会话分配新 ID。
 - 静态部分（权限模式列表、图片/文件/中止/effort/压缩、引擎是否自带会话内调度 `supportsNativeScheduling`）来自 `provider-capabilities.catalog.ts` 的 `PROVIDER_CATALOG`。
 - `provider-capabilities.test.ts` 把推导结果钉在显式基线上：切面增删会以"评审过的测试差异"呈现，而不是静默改能力。
 - **`supportsNativeScheduling` 只是提示位，不参与启停**：CloudCLI 的循环定时任务（`scheduled-jobs`）对所有引擎可用；该位为 true（目前仅 claude 的 CronCreate/ScheduleWakeup）时，任务表单与 composer 重复入口提示"引擎自身也有会话内定时、冲突回合会被跳过"，行为不变。

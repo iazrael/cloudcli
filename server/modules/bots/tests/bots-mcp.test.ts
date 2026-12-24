@@ -829,13 +829,13 @@ test('bot_memory_read reads external qmd:// document slices via MCP, reports mis
     });
 });
 
-test('Antigravity /clear restores Bot guidance and bot_memory_read on the next turn', async (t) => {
+async function verifyBotAfterClear(t: test.TestContext, provider: 'antigravity' | 'codex') {
     await withBotMcpServer(async (ctx) => {
-        const sessionId = 'agy-bot-clear';
+        const sessionId = `${provider}-bot-clear`;
         const botId = ctx.botA.botId;
-        sessionsDb.createAppSession(sessionId, 'antigravity', ctx.projectPath);
+        sessionsDb.createAppSession(sessionId, provider, ctx.projectPath);
         sessionsDb.setSessionBotId(sessionId, botId);
-        sessionsDb.assignProviderSessionId(sessionId, 'agy-old');
+        sessionsDb.assignProviderSessionId(sessionId, `${provider}-old`);
         const runtime = createBotsRuntime({
             isSessionBusy: (id) => ctx.busySessions.has(id),
             abortSessionRun: async () => true,
@@ -847,13 +847,13 @@ test('Antigravity /clear restores Bot guidance and bot_memory_read on the next t
             await sessionsService.clearSessionContext(sessionId);
             assert.equal(sessionsDb.getSessionById(sessionId)?.bot_id, botId);
             const turn = await runtime.prepareSessionTurn({
-                sessionId, botId, provider: 'antigravity', source: 'interactive',
+                sessionId, botId, provider, source: 'interactive',
                 providerSessionId: sessionsService.resolveProviderSessionId(sessionId),
                 command: '读取参考资料',
             });
             assert.ok(turn.allowed);
             try {
-                assert.match(turn.command, /bot_memory_read/);
+                assert.match(turn.botSystemPrompt ?? turn.command, /bot_memory_read/);
                 ctx.busySessions.add(sessionId);
                 const server = turn.sessionMcpServers?.[0];
                 assert.ok(server?.type === 'stdio');
@@ -873,4 +873,7 @@ test('Antigravity /clear restores Bot guidance and bot_memory_read on the next t
             runtime.shutdown();
         }
     });
-});
+}
+
+test('Antigravity /clear restores Bot guidance and bot_memory_read on the next turn', (t) => verifyBotAfterClear(t, 'antigravity'));
+test('Codex /clear restores Bot guidance and bot_memory_read on the next turn', (t) => verifyBotAfterClear(t, 'codex'));

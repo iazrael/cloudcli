@@ -10,6 +10,7 @@ import { AppError } from '@/shared/utils.js';
 import { codexBackgroundWork } from '@/modules/providers/list/codex/codex-background-work.js';
 import { CodexSessionsProvider } from '@/modules/providers/list/codex/codex-sessions.provider.js';
 import { readCodexProposedPlan } from '@/modules/providers/list/codex/codex-thread-items.js';
+import { sessionsService } from '@/modules/providers/services/sessions.service.js';
 import { liftMemoryCitations } from '@/modules/providers/shared/memory-citations.js';
 
 import { createWorkspaceFixture } from './workspace-fixture.js';
@@ -1561,5 +1562,52 @@ test('Codex history restores each child of a multi-agent spawn', { concurrency: 
   } finally {
     restoreHomeDir();
     await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('Codex /clear reads each rollout once even across late indexing and repeated item ids', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'codex-clear-'));
+  const workspace = await createWorkspaceFixture();
+  const previous = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = path.join(home, '.codex');
+  try {
+    await withIsolatedDatabase(async () => {
+      const appId = 'app-clear';
+      const sync = new CodexSessionSynchronizer();
+      sessionsDb.createAppSession(appId, 'codex', workspace, 'Keep this title');
+      for (const id of ['thread-first', 'thread-second']) {
+        const file = await writeCodexTranscript(home, id, workspace);
+        await appendFile(file, JSON.stringify({
+          type: 'event_msg',
+          payload: {
+            type: 'item_completed', turn_id: 'turn-1',
+            item: { type: 'UserMessage', id: 'item-1', content: [{ type: 'text', text: id }] },
+          },
+        }) + '\n');
+        sessionsDb.assignProviderSessionId(appId, id);
+        if (id === 'thread-second') {
+          await sync.synchronizeFile(file);
+          const active = await sessionsService.fetchHistory(appId);
+          assert.deepEqual(active.messages.map((row) => row.content), ['thread-first', 'Context cleared', id]);
+        }
+        assert.equal((await sessionsService.clearSessionContext(appId)).cleared, true);
+        assert.equal(sessionsService.resolveProviderSessionId(appId), null);
+        assert.equal((await sessionsService.fetchHistory(appId)).messages.at(-2)?.content, id);
+        assert.equal(await sync.synchronizeFile(file), null);
+        assert.equal(sessionsDb.getClearedContextSegments(appId).at(-1)?.jsonlPath, file);
+      }
+      await sync.synchronize();
+      const history = await sessionsService.fetchHistory(appId);
+      assert.deepEqual(history.messages.map((row) => row.content), ['thread-first', 'Context cleared', 'thread-second', 'Context cleared']);
+      assert.equal(new Set(history.messages.map((row) => row.id)).size, 4);
+      assert.equal(history.tokenUsage, null);
+      assert.equal(sessionsDb.getSessionById(appId)?.custom_name, 'Keep this title');
+      assert.equal(sessionsDb.getAllSessions().length, 1);
+      assert.equal((await sessionsService.clearSessionContext(appId)).cleared, false);
+    });
+  } finally {
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
+    await rm(home, { recursive: true, force: true });
   }
 });

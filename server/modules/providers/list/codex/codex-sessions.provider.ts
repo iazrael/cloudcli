@@ -1197,18 +1197,16 @@ async function findCodexSessionFile(
  * `task_complete` that closes a failed turn with the cause the engine
  * reports.
  */
-async function getCodexSessionMessages(sessionId: string): Promise<CodexHistoryResult> {
-  // The indexed `jsonl_path` wins while it still exists; when the row lost it
-  // but kept the provider id — a detach that was never re-announced, or a
-  // mapping recorded without a path — the rollout is located on disk the same
-  // way `getTokenUsage` finds it. Without either, the conversation is empty.
+async function getCodexSessionMessages(sessionId: string, options: FetchHistoryOptions): Promise<CodexHistoryResult> {
   const session = sessionsDb.getSessionById(sessionId);
-  const indexedFilePath = session?.jsonl_path && fsSync.existsSync(session.jsonl_path)
-    ? session.jsonl_path
-    : null;
-  const sessionFilePath = indexedFilePath ?? (session?.provider_session_id
-    ? await findCodexSessionFile(path.join(getCodexHome(), 'sessions'), session.provider_session_id)
-    : null);
+  const threadId = options.providerSessionId ?? session?.provider_session_id;
+  // A cleared segment may still be awaiting indexing. Never substitute
+  // the active rollout when looking up a different thread.
+  const indexedPath = options.transcriptPath
+    ?? (threadId === session?.provider_session_id ? session?.jsonl_path : null);
+  const sessionFilePath = indexedPath && fsSync.existsSync(indexedPath)
+    ? indexedPath
+    : threadId ? await findCodexSessionFile(path.join(getCodexHome(), 'sessions'), threadId) : null;
 
   if (!sessionFilePath) {
     console.warn(`Codex session file not found for session ${sessionId}`);
@@ -1851,7 +1849,7 @@ export class CodexSessionsProvider implements IProviderSessions {
 
     let result: CodexHistoryResult;
     try {
-      result = await getCodexSessionMessages(sessionId);
+      result = await getCodexSessionMessages(sessionId, options);
     } catch (error) {
       if (error instanceof ProviderDisplayAssetError) throw error;
       // A broken inherited snapshot must not masquerade as an empty thread.

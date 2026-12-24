@@ -112,7 +112,7 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
     // The runtime writes into the running turn with `turn/steer`, which is
     // how the answer to an async question reaches the turn that asked it.
     supportsSteering: true,
-    supportsContextClearing: false,
+    supportsContextClearing: true,
     supportsSideQuestions: true,
     // `app-server` asks for sandbox escalations as JSON-RPC requests and
     // blocks the turn until one is answered, so they reach the same approval

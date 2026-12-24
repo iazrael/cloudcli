@@ -67,6 +67,7 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
 
       const timestamps = await readFileTimestamps(filePath);
       const placement = await applySessionWorktreePlacement(parsed.projectPath);
+      if (this.isSuperseded(parsed.sessionId, filePath)) continue;
       sessionsDb.createSession(
         parsed.sessionId,
         this.provider,
@@ -99,6 +100,7 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
 
     const timestamps = await readFileTimestamps(filePath);
     const placement = await applySessionWorktreePlacement(parsed.projectPath);
+    if (this.isSuperseded(parsed.sessionId, filePath)) return null;
     return sessionsDb.createSession(
       parsed.sessionId,
       this.provider,
@@ -109,6 +111,14 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
       filePath,
       placement.worktree
     );
+  }
+
+  // Check both before reading titles and after the final await. A clear
+  // during indexing must never bind the old thread back to the app row.
+  private isSuperseded(threadId: string, filePath: string): boolean {
+    if (!sessionsDb.isProviderSessionSuperseded(threadId, this.provider)) return false;
+    sessionsDb.recordSupersededTranscriptPath(threadId, this.provider, filePath);
+    return true;
   }
 
   /**
@@ -150,14 +160,7 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
       return null;
     }
 
-    // A thread a session was edited off is left on disk on purpose, but it is
-    // nobody's conversation any more. Re-indexing it would add a sidebar entry
-    // for the version the user edited away from — and for a session that was
-    // itself discovered from disk, whose app id is its original thread id, it
-    // would hand the row back to that thread.
-    if (sessionsDb.isProviderSessionSuperseded(parsed.sessionId, this.provider)) {
-      return null;
-    }
+    if (this.isSuperseded(parsed.sessionId, filePath)) return null;
 
     // `thread_name` in the index is Codex's own (re)name for the thread and is
     // followed on every rescan; the trailing agent message is only a

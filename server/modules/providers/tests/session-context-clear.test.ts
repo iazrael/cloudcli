@@ -179,14 +179,14 @@ test('clearing context is refused while the session is working', { concurrency: 
 
 test('clearing context is refused for a provider that cannot do it, and for an unknown session', { concurrency: false }, async () => {
   await withIsolatedSessions(async () => {
-    sessionsDb.createAppSession('codex-session', 'codex', PROJECT_PATH);
-    sessionsDb.assignProviderSessionId('codex-session', 'codex-thread');
+    sessionsDb.createAppSession('cursor-session', 'cursor', PROJECT_PATH);
+    sessionsDb.assignProviderSessionId('cursor-session', 'cursor-thread');
 
     await assert.rejects(
-      sessionsService.clearSessionContext('codex-session'),
+      sessionsService.clearSessionContext('cursor-session'),
       isAppError('CONTEXT_CLEAR_NOT_SUPPORTED', 409),
     );
-    assert.equal(sessionsDb.getSessionById('codex-session')?.provider_session_id, 'codex-thread');
+    assert.equal(sessionsDb.getSessionById('cursor-session')?.provider_session_id, 'cursor-thread');
 
     await assert.rejects(sessionsService.clearSessionContext('missing'), isAppError('SESSION_NOT_FOUND', 404));
   });

@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import {
   codexAppServerTransport,
   type CodexAppServerHandlers,
@@ -31,6 +32,7 @@ import {
   steerCodexResidentRound,
   submitCodexResidentRound,
 } from '@/modules/providers/list/codex/codex-session-manager.js';
+import { sessionsService } from '@/modules/providers/services/sessions.service.js';
 
 const THREAD_ID = '01a0c4d2-a3c3-7510-8e3f-c36245fa5d9d';
 const AUX_THREAD_ID = '01a0c4d2-a3c3-7510-8e3f-c36245fa5e11';
@@ -2163,5 +2165,38 @@ test('a compaction round is refused while the engine is still reporting', async 
     assert.ok(!server.calls.some((call) => call.method === 'thread/compact/start'));
   } finally {
     closeCodexResidentSessions();
+  }
+});
+
+test('Codex /clear refuses reserved rounds and starts a new thread after release', async (t) => {
+  const server = installFakeAppServer(t);
+  const previous = process.env.DATABASE_PATH;
+  process.env.DATABASE_PATH = ':memory:';
+  const appSessionId = 'codex-clear-resident';
+  const options = {
+    appSessionId, workingDirectory: '/tmp', approvalPolicy: 'never', sandbox: 'workspace-write',
+    sandboxPolicy: { type: 'workspaceWrite', networkAccess: false },
+  } as const;
+  try {
+    await initializeDatabase();
+    sessionsDb.createAppSession(appSessionId, 'codex', '/tmp');
+    sessionsDb.assignProviderSessionId(appSessionId, THREAD_ID);
+    const first = await acquireCodexResidentSession({ ...options, nativeThreadId: THREAD_ID, reserveForRound: true });
+    await assert.rejects(sessionsService.clearSessionContext(appSessionId), { code: 'SESSION_BUSY' });
+    assert.equal(sessionsService.resolveProviderSessionId(appSessionId), THREAD_ID);
+    releaseCodexResidentSession(appSessionId);
+    assert.equal((await sessionsService.clearSessionContext(appSessionId)).cleared, true);
+    assert.ok(server.closed);
+    const next = await acquireCodexResidentSession({
+      ...options, nativeThreadId: sessionsService.resolveProviderSessionId(appSessionId),
+    });
+    assert.notEqual(first.connection, next.connection);
+    assert.deepEqual(server.calls.map(call => call.method).filter(method => /^thread\/(start|resume)$/.test(method)),
+      ['thread/resume', 'thread/start']);
+  } finally {
+    closeCodexResidentSessions();
+    closeConnection();
+    if (previous === undefined) delete process.env.DATABASE_PATH;
+    else process.env.DATABASE_PATH = previous;
   }
 });
