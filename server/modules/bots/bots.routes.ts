@@ -71,6 +71,7 @@ const createBotBodySchema = z.object({
 }).strict();
 
 const updateBotBodySchema = z.object({
+  proposalId: z.string().uuid().optional(),
   slug: z.string().optional(),
   name: z.string().optional(),
   avatar: z.string().max(256).nullable().optional(),

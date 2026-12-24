@@ -20,6 +20,7 @@ import type { UpdateBotPayload } from '@/shared/types';
 import { dispatchBotsChanged, readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 
 type ProposalPayload = {
+  tracksConfirmation: boolean;
   proposalId: string | null;
   botId: string | null;
   botName: string | null;
@@ -149,6 +150,7 @@ function resolveProposalPayload(
 
   return {
     proposalId,
+    tracksConfirmation: resultObj?.tracksConfirmation === true,
     botId,
     botName,
     soulPrompt,
@@ -304,6 +306,7 @@ export function BotProfileProposalCard({
       // so validation (including the 2048-byte ceiling) and pending-proposal blocker cleanup commit together.
       const patch: UpdateBotPayload = {
         soulPrompt: proposal.soulPrompt,
+        ...(proposal.tracksConfirmation && proposal.proposalId ? { proposalId: proposal.proposalId } : {}),
       };
       if (syncGoals && hasSuggestedWorkbench) {
         patch.workingState = {

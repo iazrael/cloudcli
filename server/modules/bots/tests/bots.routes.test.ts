@@ -10,6 +10,7 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 
 import {
+  botsDb,
   closeConnection,
   initializeDatabase,
   projectsDb,
@@ -229,6 +230,13 @@ test('/api/bots covers CRUD, cross-project listing, permission elevation guard, 
     const globalBots = readData(globalListed.body).bots as Array<Record<string, unknown>>;
     assert.equal(globalBots.length, 1);
     assert.equal(globalBots[0].botId, botId);
+
+    const proposalId = botsDb.createProfileProposal(botId, 'test-session', 'Updated persona');
+    const invalid = await request('PUT', `/api/bots/${botId}`, { proposalId: 'bad', soulPrompt: 'Updated persona' });
+    assert.equal(invalid.status, 400);
+    const confirmed = await request('PUT', `/api/bots/${botId}`, { proposalId, soulPrompt: 'Updated persona' });
+    assert.equal(confirmed.status, 200);
+    assert.ok(botsDb.getProfileProposal(botId, proposalId)?.appliedAt);
 
     // Update Bot with explicit elevation confirmation.
     const updated = await request('PUT', `/api/bots/${botId}`, {

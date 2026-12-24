@@ -578,20 +578,12 @@ function ChatInterface({
     recallContentToComposer(message.content, currentSessionId || selectedSession?.id || '');
   }, [cancelScheduledMessage, recallContentToComposer, addMessage, t, currentSessionId, selectedSession?.id]);
 
-  const {
-    jobs: scheduledJobs,
-    createJob: createScheduledJob,
-    removeJob: removeScheduledJob,
-    refresh: refreshScheduledJobs,
-  } = useScheduledJobs({ sessionId: currentSessionId || selectedSession?.id || null });
+  const { createJob: createScheduledJob } = useScheduledJobs({ enabled: false });
 
-  // Both banners are plain fetches, so a run ending is when they can be stale:
-  // a one-off task disables itself after firing and a sent message stops being
-  // pending, and neither would leave the composer until the next scope change.
+  // Refresh pending messages after a run sends them.
   const wasProcessingRef = useRef(isProcessing);
   useEffect(() => {
     if (wasProcessingRef.current && !isProcessing) {
-      void refreshScheduledJobs();
       void refreshScheduledMessages();
       // Refresh docked Bot workbench & memory panels after a Bot turn settles
       // so MCP tool writes (`bot_state_patch` / `bot_memory_retain`) show immediately.
@@ -600,7 +592,7 @@ function ChatInterface({
       }
     }
     wasProcessingRef.current = isProcessing;
-  }, [activeBotId, isProcessing, refreshScheduledJobs, refreshScheduledMessages]);
+  }, [activeBotId, isProcessing, refreshScheduledMessages]);
 
   const { capabilities: providerCapabilities } = useProviderCapabilitiesMap();
   // Informational only: engines that schedule inside their own session get a
@@ -684,13 +676,6 @@ function ChatInterface({
     selectedSession?.id,
     setInput,
   ]);
-
-  const handleDeleteScheduledJob = useCallback((id: string) => {
-    void removeScheduledJob(id).catch((error) => {
-      console.error('Failed to delete scheduled task:', error);
-    });
-  }, [removeScheduledJob]);
-
 
   const handleForkFromMessage = useCallback(async (message: ChatMessage) => {
     const anchorId = message.transcriptAnchorId;
@@ -959,13 +944,11 @@ function ChatInterface({
           isEditingSentMessage={Boolean(editingAnchorId)}
           onCancelEditMessage={cancelEditMessage}
           scheduledMessages={scheduledMessages}
-          scheduledJobs={scheduledJobsEnabled ? scheduledJobs : []}
           scheduledJobsEnabled={scheduledJobsEnabled}
           onScheduleMessage={handleScheduleMessage}
           onScheduleTask={handleScheduleTask}
           onRecallScheduledMessage={recallScheduledMessage}
           onCancelScheduledMessage={cancelScheduledMessage}
-          onDeleteScheduledJob={handleDeleteScheduledJob}
           supportsNativeScheduling={supportsNativeScheduling}
           onInputFocusChange={handleInputFocusChange}
           placeholder={t('input.placeholder', { provider: selectedProviderLabel })}

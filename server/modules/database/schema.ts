@@ -590,6 +590,19 @@ CREATE TABLE IF NOT EXISTS bots (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (project_path) REFERENCES projects(project_path) ON DELETE CASCADE ON UPDATE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS bot_profile_proposals (
+    seq INTEGER PRIMARY KEY,
+    proposal_id TEXT NOT NULL UNIQUE,
+    bot_id TEXT NOT NULL REFERENCES bots(bot_id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL,
+    persona_hash TEXT NOT NULL,
+    applied_at TEXT,
+    notified INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_bot_profile_proposals_bot ON bot_profile_proposals(bot_id, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_profile_proposals_pending_notice
+  ON bot_profile_proposals(bot_id, session_id) WHERE applied_at IS NOT NULL AND notified = 0;
 `;
 
 /** Unified single-source-of-truth workbench agenda & autonomous check schema for Bots. */

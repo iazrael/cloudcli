@@ -2441,6 +2441,7 @@ export type CreateBotPayload = {
 
 /** Request body for `PUT /api/bots/:botId`. */
 export type UpdateBotPayload = {
+  proposalId?: string;
   slug?: string;
   name?: string;
   avatar?: string | null;

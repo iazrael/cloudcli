@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -109,6 +109,7 @@ export type CreateBotInput = {
  * Input payload for `botsService.updateBot`.
  */
 export type UpdateBotInput = {
+  proposalId?: string;
   slug?: string;
   name?: string;
   avatar?: string | null;
@@ -863,6 +864,15 @@ export const botsService = {
     return memoryManager.rebuildFromLedger(botId);
   },
 
+  getProfileProposalStatus(botId: string, proposalId?: string) {
+    const row = botsDb.getProfileProposal(botId, proposalId);
+    return {
+      proposalId: row?.proposalId ?? proposalId ?? null,
+      status: !row ? 'unknown' : row.appliedAt ? 'applied' : 'pending',
+      appliedAt: row?.appliedAt ?? null,
+    };
+  },
+
   updateBot(botId: string, patch: UpdateBotInput): BotRecord {
     const existing = botsDb.getById(botId);
     if (!existing) {
@@ -907,6 +917,16 @@ export const botsService = {
       ? validateSoulPrompt(patch.soulPrompt)
       : undefined;
 
+    if (patch.proposalId) {
+      const proposal = botsDb.getProfileProposal(botId, patch.proposalId);
+      if (!proposal || !nextSoulPrompt || proposal.personaHash !== createHash('sha256').update(nextSoulPrompt).digest('hex')) {
+        throw new AppError('Profile proposal does not match this Bot or persona.', {
+          code: 'BOT_PROFILE_PROPOSAL_MISMATCH', statusCode: 409,
+        });
+      }
+      if (proposal.appliedAt) return mapBotRow(existing);
+    }
+
     let nextWorkingStateJson: string | undefined;
     const currentWorking = parseWorkingStateJson(existing.working_state_json);
     const shouldPruneProposalBlockers =
@@ -930,25 +950,28 @@ export const botsService = {
       ? parseWorkingStateJson(nextWorkingStateJson)
       : undefined;
 
-    // Persist workspace Markdown files BEFORE mutating SQLite so a disk write failure
-    // never leaves the database diverged from the workspace source of truth.
+    let wrotePersona = false;
+    let wroteState = false;
+    let mapped: BotRecord;
     try {
-      if (nextSoulPrompt !== undefined) {
-        botWorkspaceStore.writePersona(existing.project_path, targetName, nextSoulPrompt);
+      try {
+        if (nextSoulPrompt !== undefined) {
+          wrotePersona = botWorkspaceStore.writePersona(existing.project_path, targetName, nextSoulPrompt);
+          if (patch.proposalId && !wrotePersona) throw new Error('Persona file unavailable.');
+        }
+        if (nextWorkingStateObj !== undefined) {
+          wroteState = botWorkspaceStore.writeWorkingState(existing.project_path, targetName, nextWorkingStateObj);
+          if (patch.proposalId && !wroteState) throw new Error('Workbench file unavailable.');
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new AppError(`Failed to persist Bot workspace files: ${message}`, {
+          code: 'BOT_WORKSPACE_WRITE_FAILED',
+          statusCode: 500,
+        });
       }
-      if (nextWorkingStateObj !== undefined) {
-        botWorkspaceStore.writeWorkingState(existing.project_path, targetName, nextWorkingStateObj);
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new AppError(`Failed to persist Bot workspace files: ${message}`, {
-        code: 'BOT_WORKSPACE_WRITE_FAILED',
-        statusCode: 500,
-      });
-    }
 
-    try {
-      const updated = botsDb.update(botId, {
+      const dbPatch = {
         ...(nextSlug !== undefined ? { slug: nextSlug } : {}),
         ...(nextName !== undefined ? { name: nextName } : {}),
         ...(patch.avatar !== undefined ? { avatar: patch.avatar } : {}),
@@ -958,30 +981,33 @@ export const botsService = {
         ...(nextPermissionMode !== undefined ? { permissionMode: nextPermissionMode } : {}),
         ...(nextSoulPrompt !== undefined ? { soulPrompt: nextSoulPrompt } : {}),
         ...(nextWorkingStateJson !== undefined ? { workingStateJson: nextWorkingStateJson } : {}),
-      });
-      if (!updated) {
-        throw new AppError(`Bot not found: ${botId}`, {
-          code: 'BOT_NOT_FOUND',
-          statusCode: 404,
-        });
-      }
-      const mapped = mapBotRow(updated);
-      if (nextWorkingStateObj !== undefined) {
-        reconcileAgendaWithWorkingState(mapped.botId, mapped.workingState);
-      }
-      broadcastBotsChanged(mapped.botId, 'updated');
-      return mapped;
+      };
+      const save = () => {
+        const updated = botsDb.update(botId, dbPatch);
+        if (!updated) {
+          throw new AppError(`Bot not found: ${botId}`, {
+            code: 'BOT_NOT_FOUND',
+            statusCode: 404,
+          });
+        }
+        const record = mapBotRow(updated);
+        if (nextWorkingStateObj !== undefined) {
+          reconcileAgendaWithWorkingState(record.botId, record.workingState);
+        }
+        return record;
+      };
+      mapped = patch.proposalId ? botsDb.applyProfileProposal(botId, patch.proposalId, save) : save();
     } catch (error) {
       // Best-effort rollback of workspace files if the subsequent DB update failed (e.g. slug conflict).
       try {
-        if (nextSoulPrompt !== undefined) {
+        if (wrotePersona) {
           botWorkspaceStore.writePersona(existing.project_path, existing.name, existing.soul_prompt);
         }
-        if (nextWorkingStateObj !== undefined) {
+        if (wroteState) {
           botWorkspaceStore.writeWorkingState(existing.project_path, existing.name, currentWorking);
         }
       } catch (rollbackError) {
-        console.warn('[BotsService] Failed to roll back workspace files after DB update error:', {
+        console.warn('[BotsService] Failed to roll back workspace files after update error:', {
           botId,
           error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
         });
@@ -994,6 +1020,8 @@ export const botsService = {
       }
       throw error;
     }
+    broadcastBotsChanged(mapped.botId, 'updated');
+    return mapped;
   },
 
   /**

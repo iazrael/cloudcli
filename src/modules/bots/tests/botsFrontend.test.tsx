@@ -1613,6 +1613,7 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
           content: JSON.stringify({
             status: 'proposed',
             proposalId: 'prop-new-goals-2',
+            tracksConfirmation: true,
             botId: SAMPLE_BOT.botId,
             botName: SAMPLE_BOT.name,
             soulPrompt: SAMPLE_BOT.soulPrompt,
@@ -1632,6 +1633,7 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
     fireEvent.click(applyButton);
     await waitFor(() => expect(updateSpy).toHaveBeenCalledWith(SAMPLE_BOT.botId, {
       soulPrompt: SAMPLE_BOT.soulPrompt,
+      proposalId: 'prop-new-goals-2',
       workingState: {
         activeGoals: ['新的阶段目标 B'],
         nextWakeupNote: '明早核对新目标',

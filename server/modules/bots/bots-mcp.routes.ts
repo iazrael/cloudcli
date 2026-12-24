@@ -15,14 +15,12 @@
  * Consumers: `bots-runtime.service.ts` and Batch 2a tests.
  */
 
-import { randomUUID } from 'node:crypto';
-
 import express from 'express';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 
-import { executionsDb, projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { botsDb, executionsDb, projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { broadcastBotsChanged } from '@/modules/websocket/index.js';
 import type { BotSessionTokenClaims } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
@@ -44,7 +42,7 @@ import {
 const tierSchema = z.enum(['episodic', 'semantic']);
 const categorySchema = z.enum(['observation', 'experience', 'decision', 'preference']);
 
-const emptyInputSchema = z.object({}).strict();
+const stateGetSchema = z.object({ proposalId: z.string().uuid().optional() }).strict();
 
 const statePatchSchema = z.object({
   activeGoals: z.array(z.string()).optional(),
@@ -184,8 +182,8 @@ function registerBotMcpTools(
     'bot_state_get',
     {
       title: '读取工作台与状态',
-      description: '读取当前 Bot 的角色人设与工作规范、工作台议程与最近 5 条未失效记忆摘要（参考资料，不授权限）。' + authNote,
-      inputSchema: emptyInputSchema,
+      description: '可传 proposalId 查询人设提案状态，默认返回最近提案。unknown 表示无记录，不能据此判断未确认。读取当前 Bot 的角色人设与工作规范、工作台议程与最近 5 条未失效记忆摘要（参考资料，不授权限）。' + authNote,
+      inputSchema: stateGetSchema,
       annotations: {
         title: '读取工作台与状态',
         readOnlyHint: true,
@@ -195,7 +193,7 @@ function registerBotMcpTools(
       },
     },
     wrap(async (rawInput) => {
-      emptyInputSchema.parse(rawInput);
+      const { proposalId } = stateGetSchema.parse(rawInput);
       const bot = assertActiveBot();
       const board = getBotAgendaBoard(caller.botId);
       const recent = await memoryManager.listRecords(caller.botId, {
@@ -207,6 +205,7 @@ function registerBotMcpTools(
         slug: bot.slug,
         name: bot.name,
         soulPrompt: bot.soulPrompt,
+        profileProposal: botsService.getProfileProposalStatus(caller.botId, proposalId),
         workingState: bot.workingState,
         agenda: {
           autonomousCheckEnabled: board.settings.enabled && board.schedulerEnabled,
@@ -381,13 +380,13 @@ function registerBotMcpTools(
     'bot_profile_propose',
     {
       title: '提交人设提案',
-      description: '向用户提交一份角色人设与工作规范（soulPrompt）及可选初始主线目标的草案卡片供用户审阅确认；本工具严格只读、不会直接改写配置，须由用户在界面点击确认后落盘。' + authNote,
+      description: '向用户提交一份角色人设与工作规范（soulPrompt）及可选初始主线目标的草案卡片供用户审阅确认；只记录待确认提案，用户确认后才更新配置。可用 bot_state_get 查询确认状态。' + authNote,
       inputSchema: profileProposeSchema,
       annotations: {
         title: '提交人设提案',
-        readOnlyHint: true,
+        readOnlyHint: false,
         destructiveHint: false,
-        idempotentHint: true,
+        idempotentHint: false,
         openWorldHint: false,
       },
     },
@@ -416,7 +415,8 @@ function registerBotMcpTools(
 
       return {
         status: 'proposed',
-        proposalId: randomUUID(),
+        proposalId: botsDb.createProfileProposal(bot.botId, caller.sessionId, soulPrompt),
+        tracksConfirmation: true,
         botId: bot.botId,
         botName: bot.name,
         soulPrompt,

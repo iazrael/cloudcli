@@ -14,6 +14,7 @@ import {
     appConfigDb,
     userDb,
     closeConnection,
+    getConnection,
     initializeDatabase,
     projectsDb,
     sessionsDb,
@@ -26,7 +27,7 @@ import { createBotAuthService } from '../bot-auth.service.js';
 import type { BotAuthService } from '../bot-auth.service.js';
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import type { BotMemoryManager } from '../bot-memory-manager.service.js';
-import { getBotMemoryFilePath } from '../bot-workspace.store.js';
+import { botWorkspaceStore, getBotMemoryFilePath } from '../bot-workspace.store.js';
 import {
     BOT_MCP_SERVER_NAME,
     buildBotSessionMcpServer,
@@ -977,3 +978,84 @@ async function verifyBotAfterClear(t: test.TestContext, provider: 'antigravity' 
 
 test('Antigravity /clear restores Bot guidance and bot_memory_read on the next turn', (t) => verifyBotAfterClear(t, 'antigravity'));
 test('Codex /clear restores Bot guidance and bot_memory_read on the next turn', (t) => verifyBotAfterClear(t, 'codex'));
+
+test('profile receipts are scoped, idempotent and delivered once on an ordinary turn', async (t) => {
+    await withBotMcpServer(async (ctx) => {
+        const botId = ctx.botA.botId;
+        const sessionId = ctx.sessionA;
+        ctx.busySessions.add(sessionId);
+        const client = await ctx.connectClient(ctx.authService.issueSessionToken(botId, sessionId).token);
+        const soulPrompt = 'Track my tasks';
+        const draft = parseToolText(await client.callTool({
+            name: 'bot_profile_propose', arguments: { soulPrompt, summary: 'tasks' },
+        }));
+        const proposalId = String(draft.proposalId);
+        const state = async (id?: string) => parseToolText(await client.callTool({
+            name: 'bot_state_get', arguments: id ? { proposalId: id } : {},
+        })).profileProposal;
+        assert.deepEqual(await state('5982e4bf-d921-4318-acd4-fac10a52f265'), {
+            proposalId: '5982e4bf-d921-4318-acd4-fac10a52f265', status: 'unknown', appliedAt: null,
+        });
+        const before = botsService.getBotById(botId)?.soulPrompt;
+        const failedWrite = t.mock.method(botWorkspaceStore, 'writeWorkingState', () => {
+            throw new Error('workbench unavailable');
+        });
+        assert.throws(() => botsService.updateBot(botId, {
+            proposalId, soulPrompt, workingState: { activeGoals: ['new goal'] },
+        }), /workbench unavailable/);
+        failedWrite.mock.restore();
+        assert.equal(botsService.getBotById(botId)?.soulPrompt, before);
+        const pending = { proposalId, status: 'pending', appliedAt: null };
+        assert.deepEqual(await state(), pending);
+        assert.throws(() => botsService.updateBot(ctx.botB.botId, { proposalId, soulPrompt }), /proposal/i);
+        assert.throws(() => botsService.updateBot(botId, { proposalId, soulPrompt: 'different' }), /proposal/i);
+        assert.throws(() => botsService.updateBot(botId, {
+            proposalId, soulPrompt, workingState: { activeGoals: ['x'.repeat(3000)] },
+        }));
+        assert.deepEqual(await state(proposalId), pending);
+        // Reject the agenda write after the SQL updates to test rollback of the entire confirmation.
+        getConnection().exec(`
+            CREATE TEMP TRIGGER fail_profile_agenda BEFORE INSERT ON bot_agenda_items
+            BEGIN SELECT RAISE(ABORT, 'agenda unavailable'); END;
+        `);
+        assert.throws(() => botsService.updateBot(botId, {
+            proposalId, soulPrompt, workingState: { activeGoals: ['new goal'] },
+        }), /agenda unavailable/);
+        assert.deepEqual(await state(proposalId), pending);
+        assert.equal(botsService.getBotById(botId)?.soulPrompt, before);
+
+        botsService.updateBot(botId, { proposalId, soulPrompt });
+        const applied = await state(proposalId) as { status: string; appliedAt: string };
+        assert.equal(applied.status, 'applied');
+        assert.ok(Date.parse(applied.appliedAt));
+        botsService.updateBot(botId, { soulPrompt: 'later edit' });
+        botsService.updateBot(botId, { proposalId, soulPrompt });
+        assert.equal(botsService.getBotById(botId)?.soulPrompt, 'later edit');
+        assert.deepEqual(await state(), applied);
+        const otherSession = 'same-bot-other-session';
+        sessionsDb.createAppSession(otherSession, 'zcode', ctx.projectPath);
+        sessionsDb.setSessionBotId(otherSession, botId);
+        ctx.busySessions.add(otherSession);
+        const otherClient = await ctx.connectClient(ctx.authService.issueSessionToken(botId, otherSession).token);
+        const result = await otherClient.callTool({ name: 'bot_state_get', arguments: { proposalId } });
+        assert.deepEqual(parseToolText(result).profileProposal, applied);
+        ctx.busySessions.delete(sessionId);
+        const runtime = createBotsRuntime({
+            titleGenerator: null, isSessionBusy: () => false, abortSessionRun: async () => true,
+            authService: ctx.authService, memoryManager: ctx.memoryManager,
+        });
+        try {
+            for (const command of ['/compact', 'busy', 'failed', 'first', 'second']) {
+                const turn = await runtime.prepareSessionTurn({
+                    sessionId, botId, provider: 'zcode', source: 'interactive', command,
+                    providerSessionId: 'existing',
+                });
+                assert.ok(turn.allowed);
+                assert.equal(turn.command.includes(proposalId), ['busy', 'failed', 'first'].includes(command));
+                turn.release(command === 'busy' ? undefined : { successful: command !== 'failed' });
+            }
+        } finally {
+            runtime.shutdown();
+        }
+    });
+});

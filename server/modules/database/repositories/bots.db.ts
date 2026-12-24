@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { getConnection } from '@/modules/database/connection.js';
 import { projectsDb } from '@/modules/database/repositories/projects.db.js';
 import type {
   BotCoordinatorProvider,
+  BotRecord,
   BotRow,
   BotStatus,
 } from '@/shared/types.js';
@@ -164,6 +165,50 @@ export const botsDb = {
       )
       .all() as BotRow[];
     return rows.map((row) => normalizeBotRow(row));
+  },
+
+  // The Bots MCP records a receipt without storing a second copy of the persona.
+  createProfileProposal(botId: string, sessionId: string, soulPrompt: string) {
+    const proposalId = randomUUID();
+    getConnection().prepare(`
+      INSERT INTO bot_profile_proposals (proposal_id, bot_id, session_id, persona_hash)
+      VALUES (?, ?, ?, ?)
+    `).run(proposalId, botId, sessionId, createHash('sha256').update(soulPrompt).digest('hex'));
+    return proposalId;
+  },
+
+  getProfileProposal(botId: string, proposalId?: string) {
+    return getConnection().prepare(`
+      SELECT proposal_id AS proposalId, applied_at AS appliedAt, persona_hash AS personaHash
+      FROM bot_profile_proposals WHERE bot_id = ? AND (? IS NULL OR proposal_id = ?)
+      ORDER BY seq DESC LIMIT 1
+    `).get(botId, proposalId ?? null, proposalId ?? null) as
+      { proposalId: string; appliedAt: string | null; personaHash: string } | undefined;
+  },
+
+  pendingProfileNotices(botId: string, sessionId: string) {
+    return getConnection().prepare(`
+      SELECT proposal_id AS proposalId FROM bot_profile_proposals
+      WHERE bot_id = ? AND session_id = ? AND applied_at IS NOT NULL AND notified = 0
+      ORDER BY applied_at, seq
+    `).all(botId, sessionId) as { proposalId: string }[];
+  },
+
+  markProfileNotified(botId: string, proposalId: string) {
+    getConnection().prepare('UPDATE bot_profile_proposals SET notified = 1 WHERE bot_id = ? AND proposal_id = ?')
+      .run(botId, proposalId);
+  },
+
+  applyProfileProposal(botId: string, proposalId: string, save: () => BotRecord) {
+    const db = getConnection();
+    return db.transaction(() => {
+      const result = db.prepare(`
+        UPDATE bot_profile_proposals SET applied_at = ?
+        WHERE bot_id = ? AND proposal_id = ? AND applied_at IS NULL
+      `).run(new Date().toISOString(), botId, proposalId);
+      if (!result.changes) throw new Error('Profile proposal is no longer pending.');
+      return save();
+    })();
   },
 
   update(botId: string, patch: BotDbUpdate): BotRow | null {

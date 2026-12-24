@@ -13,6 +13,7 @@
 import type express from 'express';
 
 import {
+    botsDb,
     executionsDb,
     projectsDb,
     scheduledJobsDb,
@@ -42,6 +43,7 @@ import type {
     LLMProvider,
     SessionDynamicMcpServer,
 } from '@/shared/types.js';
+import { wrapWithBotContextEnvelope } from '@/shared/bot-context-envelope.js';
 import { AppError, readOptionalString } from '@/shared/utils.js';
 
 import { pollAgendaChecks, touchBotAgendaNotifyUser } from './bot-agenda.service.js';
@@ -574,6 +576,21 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 );
             }
 
+            const notices = isInteractiveLike && !isLeadingSlash && !isWorkerSession(input.sessionId)
+                ? botsDb.pendingProfileNotices(bot.botId, input.sessionId)
+                : [];
+            if (notices.length) {
+                const ids = notices.map(({ proposalId }) => proposalId).join(', ');
+                const receipt = `The user confirmed and applied profile proposal(s) ${ids}. Do not ask again. Read the current workspace AGENTS.md for the latest persona and rules.`;
+                // Preserve the existing context envelope and the original user message.
+                command = command === input.command
+                    ? wrapWithBotContextEnvelope({
+                        botId: bot.botId, botName: bot.name, mode: 'interactive',
+                        contextBody: receipt, userPrompt: input.command,
+                    })
+                    : command.replace('\n', `\n${receipt}\n`);
+            }
+
             if (input.userId && input.source === 'interactive') {
                 touchBotAgendaNotifyUser(bot.botId, input.userId);
             }
@@ -585,6 +602,15 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 permissionMode: effectivePermissionMode,
                 release(outcome) {
                     ownedLease?.release();
+                    if (outcome?.successful && notices.length) {
+                        try {
+                            for (const { proposalId } of notices) {
+                                botsDb.markProfileNotified(bot.botId, proposalId);
+                            }
+                        } catch (error) {
+                            console.warn('[BotsRuntime] Failed to acknowledge profile receipt, will retry next turn:', error);
+                        }
+                    }
                     if (isInteractiveLike) {
                         if (outcome?.compacted === true) {
                             sessionInjectedMemoryKeys.delete(input.sessionId);
