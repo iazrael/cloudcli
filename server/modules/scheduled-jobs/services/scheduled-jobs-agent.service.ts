@@ -57,6 +57,7 @@ function deriveName(prompt: string): string {
 
 /** The conversation a tool call is running in, as far as it can be inferred. */
 type CallerSession = {
+  botId: string | null;
   sessionId: string;
   provider: string;
   projectPath: string;
@@ -85,6 +86,7 @@ function resolveCallerSession(context: AgentCallContext, projectPath: string | n
       continue;
     }
     candidates.push({
+      botId: session.bot_id ?? null,
       sessionId: session.session_id,
       provider: session.provider,
       projectPath: session.project_path,
@@ -172,12 +174,19 @@ export const scheduledJobsAgentService = {
     const forceNewSession = readOptionalText(input.sessionMode) === 'new';
 
     let sessionId: string | null = null;
+    let botId: string | null = null;
     let provider = readOptionalText(input.provider) ?? context.provider;
     let projectPath = explicitProjectPath;
 
     if (explicitSessionId) {
       sessionId = explicitSessionId;
-    } else if (!forceNewSession) {
+    } else if (forceNewSession) {
+      // The target workspace is tool input. Never use it to disambiguate concurrent callers.
+      const caller = context.provider ? resolveCallerSession(context, null) : null;
+      if (caller && caller.projectPath === explicitProjectPath) {
+        botId = caller.botId;
+      }
+    } else {
       const caller = resolveCallerSession(context, explicitProjectPath);
       if (caller) {
         sessionId = caller.sessionId;
@@ -203,6 +212,7 @@ export const scheduledJobsAgentService = {
       provider: provider ?? undefined,
       projectPath: projectPath ?? undefined,
       sessionId: sessionId ?? undefined,
+      botId: botId ?? undefined,
       sessionMode: sessionId ? 'reuse' : 'new',
       rotateAfterDays: readRotateAfterDays(input.rotateAfterDays),
       prompt,

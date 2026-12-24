@@ -6,6 +6,7 @@ import path from 'node:path';
 import test, { mock } from 'node:test';
 
 import {
+  botsDb,
   closeConnection,
   initializeDatabase,
   sessionsDb,
@@ -174,6 +175,37 @@ test('create_scheduled_task binds to the calling session when its run is active'
       assert.equal(result.task.projectPath, projectPath);
       assert.equal(result.task.options.permissionMode, 'bypassPermissions');
       assert.ok(new Date(result.task.nextRunAt).getTime() > Date.now());
+    } finally {
+      restoreMcp();
+    }
+  });
+});
+
+test('new tasks inherit only a unique same-workspace caller Bot, independently of the target provider', async () => {
+  await withIsolatedDatabase(async (userId, projectPath) => {
+    const restoreMcp = await enableScheduledTasks(userId);
+    try {
+      const bot = botsDb.create({ projectPath, slug: 'audit', name: 'Audit', defaultProvider: 'claude' });
+      startCallerRun('claude', SESSION_ID, userId);
+      const create = async (workspace = projectPath, provider = 'claude') => {
+        const result = await scheduledJobsAgentService.executeTool('create_scheduled_task', {
+          prompt: 'audit', cron: '0 5 * * *', sessionMode: 'new', projectPath: workspace,
+          provider: 'zcode', context: { provider, timezone: TIMEZONE }, botId: 'untrusted',
+        }) as { task: { botId: string | null; sessionId: string | null; sessionMode: string; provider: string } };
+        return result.task;
+      };
+
+      assert.equal((await create()).botId, null);
+      sessionsDb.setSessionBotId(SESSION_ID, bot.bot_id);
+      const task = await create();
+      assert.equal(task.botId, bot.bot_id);
+      assert.equal(task.sessionId, null);
+      assert.equal(task.sessionMode, 'new');
+      assert.equal(task.provider, 'zcode');
+      assert.equal((await create(path.join(projectPath, 'other'))).botId, null);
+      assert.equal((await create(projectPath, '')).botId, null);
+      startCallerRun('claude', SECOND_SESSION_ID, userId);
+      assert.equal((await create()).botId, null);
     } finally {
       restoreMcp();
     }
