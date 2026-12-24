@@ -18,6 +18,8 @@
  * Consumers: `server/modules/im-channels/index.ts` and module tests.
  */
 
+import { randomUUID } from 'node:crypto';
+
 import { botsService } from '@/modules/bots/index.js';
 import type { BotsRuntime } from '@/modules/bots/index.js';
 import { projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
@@ -271,6 +273,35 @@ export function createImDispatcher(dependencies: {
     return { ok: true, connection };
   };
 
+  const isUserAuthorizedForDelivery = (
+    connectionId: string,
+    externalUserId: string | null,
+    principalUserId: number | null,
+  ): { ok: true; connection: ImConnectionRow } | { ok: false; reason: string } => {
+    const connection = dependencies.db.getConnectionById(connectionId);
+    if (!connection || connection.enabled !== 1) {
+      return { ok: false, reason: 'Connection disabled or deleted.' };
+    }
+    const bot = botsService.getBotById(connection.bot_id);
+    if (!bot || bot.status !== 'active') {
+      return { ok: false, reason: 'Bot is inactive.' };
+    }
+    if (externalUserId) {
+      const binding = dependencies.db.findActiveBinding(
+        connection.connection_id,
+        connection.workspace_id,
+        externalUserId,
+      );
+      if (!binding || (principalUserId !== null && binding.principal_user_id !== principalUserId)) {
+        return { ok: false, reason: 'External user authorization was revoked.' };
+      }
+      if (!userDb.getUserById(binding.principal_user_id)) {
+        return { ok: false, reason: 'CloudCLI user account is inactive.' };
+      }
+    }
+    return { ok: true, connection };
+  };
+
   const resolveOrCreateConversationSession = (
     inbox: ImInboxRow,
     connection: ImConnectionRow,
@@ -287,42 +318,53 @@ export function createImDispatcher(dependencies: {
       dependencies.db.invalidateConversationById(existingConv.conversation_id);
     }
 
-    const created = dependencies.botsRuntime.createVerifiedBotSession({
+    // Durable creation-intent before creating the Bot session (P2-4) so a hard crash
+    // between `createVerifiedBotSession` and `im_conversations` commit can be cleaned up on restart.
+    const plannedSessionId = randomUUID();
+    dependencies.db.createSessionIntent({
+      sessionId: plannedSessionId,
+      connectionId: connection.connection_id,
+      canonicalThreadKey: inbox.canonical_thread_key,
       botId: inbox.bot_id,
-      permissionCeiling: connection.remote_permission_mode,
-      sessionName: `${connection.display_name || 'IM'} · DM`,
-      initialPrompt: (inbox.prompt_text ?? '').slice(0, 120),
+      inboxId: inbox.inbox_id,
     });
 
+    let createdSessionId: string | null = null;
     try {
+      const created = dependencies.botsRuntime.createVerifiedBotSession({
+        botId: inbox.bot_id,
+        sessionId: plannedSessionId,
+        permissionCeiling: connection.remote_permission_mode,
+        sessionName: `${connection.display_name || 'IM'} · DM`,
+        initialPrompt: (inbox.prompt_text ?? '').slice(0, 120),
+      });
+      createdSessionId = created.sessionId;
       dependencies.onBeforePersistConversation?.(created.sessionId);
-      if (existingConv) {
-        dependencies.db.rebindConversationSession(
-          connection.connection_id,
-          inbox.canonical_thread_key,
-          created.sessionId,
-        );
-      } else {
-        dependencies.db.createConversation({
-          connectionId: connection.connection_id,
-          workspaceId: inbox.workspace_id,
-          channelId: inbox.channel_id,
-          conversationKind: 'dm',
-          canonicalThreadKey: inbox.canonical_thread_key,
-          botId: inbox.bot_id,
-          sessionId: created.sessionId,
-        });
-      }
+      dependencies.db.commitSessionIntentWithConversation({
+        sessionId: created.sessionId,
+        connectionId: connection.connection_id,
+        workspaceId: inbox.workspace_id,
+        channelId: inbox.channel_id,
+        conversationKind: 'dm',
+        canonicalThreadKey: inbox.canonical_thread_key,
+        botId: inbox.bot_id,
+        existingConversation: Boolean(existingConv),
+      });
       return created.sessionId;
     } catch (error) {
-      try {
-        sessionsDb.deleteSessionById(created.sessionId);
-      } catch (cleanupError) {
-        console.error('[ImDispatcher] Orphan Bot session cleanup failed (needs_reconciliation):', {
-          sessionId: created.sessionId,
-          inboxId: inbox.inbox_id,
-          cleanupError,
-        });
+      if (createdSessionId) {
+        try {
+          sessionsDb.deleteSessionById(createdSessionId);
+          dependencies.db.deleteSessionIntent(plannedSessionId);
+        } catch (cleanupError) {
+          console.error('[ImDispatcher] Orphan Bot session cleanup failed (retained intent for restart recovery):', {
+            sessionId: createdSessionId,
+            inboxId: inbox.inbox_id,
+            cleanupError,
+          });
+        }
+      } else {
+        dependencies.db.deleteSessionIntent(plannedSessionId);
       }
       throw error;
     }
@@ -334,52 +376,72 @@ export function createImDispatcher(dependencies: {
     }
     outboxRunning = true;
     try {
-      const batch = dependencies.db.claimDueOutbox(10, Date.now());
-      for (const item of batch) {
-        const connection = dependencies.db.getConnectionById(item.connection_id);
-        if (!connection || connection.enabled !== 1) {
-          dependencies.db.markOutboxFailedPermanent(item.outbox_id, 'Connection disabled or deleted.');
-          continue;
+      // Loop up to 20 passes so multi-segment replies deliver back-to-back in strict order
+      // once segment 0 succeeds, while remaining blocked behind a 429-backed-off segment 0 (P2-3).
+      for (let pass = 0; pass < 20 && !stopped; pass += 1) {
+        const batch = dependencies.db.claimDueOutbox(10, Date.now());
+        if (batch.length === 0) {
+          break;
         }
-        const bot = botsService.getBotById(connection.bot_id);
-        if (!bot || bot.status !== 'active') {
-          dependencies.db.markOutboxFailedPermanent(item.outbox_id, 'Bot is inactive.');
-          continue;
+        let anyProgressed = false;
+        for (const item of batch) {
+          const parentInbox = (!item.external_user_id && !item.inbox_id.startsWith('ctrl_'))
+            ? dependencies.db.getInboxById(item.inbox_id)
+            : null;
+          const externalUserId = item.external_user_id ?? parentInbox?.external_user_id ?? null;
+          const principalUserId = item.principal_user_id ?? parentInbox?.principal_user_id ?? null;
+
+          // Re-verify connection, Bot, and external user authorization before every delivery (P1-2).
+          const authCheck = isUserAuthorizedForDelivery(
+            item.connection_id,
+            externalUserId,
+            principalUserId,
+          );
+          if (!authCheck.ok) {
+            dependencies.db.cancelOutboxItem(item.outbox_id, authCheck.reason);
+            anyProgressed = true;
+            continue;
+          }
+
+          const result = item.target_message_ts
+            ? await dependencies.connectionManager.editMessage(item.connection_id, {
+                channelId: item.channel_id,
+                threadTs: item.thread_ts,
+                messageTs: item.target_message_ts,
+                markdown: item.content_markdown,
+              })
+            : await dependencies.connectionManager.postMessage(item.connection_id, {
+                channelId: item.channel_id,
+                threadTs: item.thread_ts,
+                markdown: item.content_markdown,
+              });
+
+          if (result.ok) {
+            dependencies.db.markOutboxSent(item.outbox_id, result.messageTs);
+            anyProgressed = true;
+            continue;
+          }
+
+          // If editing a preview message fails because it was deleted, clear target_message_ts and fall back to posting.
+          if (item.target_message_ts && /message_not_found/i.test(result.error)) {
+            dependencies.db.scheduleOutboxRetry(item.outbox_id, Date.now() + 200, result.error, true);
+            continue;
+          }
+
+          if (result.permanent || item.attempt_count >= OUTBOX_MAX_ATTEMPTS) {
+            dependencies.db.markOutboxFailedPermanent(item.outbox_id, result.error);
+            anyProgressed = true;
+            continue;
+          }
+
+          const backoffMs = result.rateLimited && result.retryAfterMs
+            ? result.retryAfterMs
+            : Math.min(60_000, 1000 * 2 ** Math.min(item.attempt_count, 5));
+          dependencies.db.scheduleOutboxRetry(item.outbox_id, Date.now() + backoffMs, result.error);
         }
-
-        const result = item.target_message_ts
-          ? await dependencies.connectionManager.editMessage(item.connection_id, {
-              channelId: item.channel_id,
-              threadTs: item.thread_ts,
-              messageTs: item.target_message_ts,
-              markdown: item.content_markdown,
-            })
-          : await dependencies.connectionManager.postMessage(item.connection_id, {
-              channelId: item.channel_id,
-              threadTs: item.thread_ts,
-              markdown: item.content_markdown,
-            });
-
-        if (result.ok) {
-          dependencies.db.markOutboxSent(item.outbox_id, result.messageTs);
-          continue;
+        if (!anyProgressed) {
+          break;
         }
-
-        // If editing a preview message fails because it was deleted, clear target_message_ts and fall back to posting.
-        if (item.target_message_ts && /message_not_found/i.test(result.error)) {
-          dependencies.db.scheduleOutboxRetry(item.outbox_id, Date.now() + 200, result.error, true);
-          continue;
-        }
-
-        if (result.permanent || item.attempt_count >= OUTBOX_MAX_ATTEMPTS) {
-          dependencies.db.markOutboxFailedPermanent(item.outbox_id, result.error);
-          continue;
-        }
-
-        const backoffMs = result.rateLimited && result.retryAfterMs
-          ? result.retryAfterMs
-          : Math.min(60_000, 1000 * 2 ** Math.min(item.attempt_count, 5));
-        dependencies.db.scheduleOutboxRetry(item.outbox_id, Date.now() + backoffMs, result.error);
       }
     } finally {
       outboxRunning = false;
@@ -427,8 +489,13 @@ export function createImDispatcher(dependencies: {
         const connId = claimed!.connection_id;
         const channelId = claimed!.channel_id;
         const threadTs = claimed!.reply_thread_ts;
+        const extUserId = claimed!.external_user_id;
+        const principalUserId = claimed!.principal_user_id;
         reactionChain = reactionChain
           .then(async () => {
+            if (nextEmoji && !isUserAuthorizedForDelivery(connId, extUserId, principalUserId).ok) {
+              return;
+            }
             if (prevEmoji) {
               await dependencies.connectionManager
                 .removeReaction(connId, { channelId, threadTs, messageTs: sourceTs, emoji: prevEmoji })
@@ -445,14 +512,26 @@ export function createImDispatcher(dependencies: {
 
       if (claimed.expires_at <= Date.now()) {
         transitionReaction(null);
-        dependencies.db.markInboxTerminal(claimed.inbox_id, 'cancelled', 'INBOX_EXPIRED', 'Queued message expired before execution.');
-        dependencies.db.enqueueOutboxIdempotent({
+        dependencies.db.completeInboxWithOutbox({
           inboxId: claimed.inbox_id,
-          connectionId: claimed.connection_id,
-          segmentKey: 'terminal_notice',
-          channelId: claimed.channel_id,
-          threadTs: claimed.reply_thread_ts,
-          contentMarkdown: '这条消息在排队期间已超时未执行，请重新发送。',
+          status: 'cancelled',
+          errorCode: 'INBOX_EXPIRED',
+          errorMessage: 'Queued message expired before execution.',
+          outboxItems: isUserAuthorizedForDelivery(
+            claimed.connection_id,
+            claimed.external_user_id,
+            claimed.principal_user_id,
+          ).ok
+            ? [{
+                connectionId: claimed.connection_id,
+                segmentKey: 'terminal_notice',
+                channelId: claimed.channel_id,
+                threadTs: claimed.reply_thread_ts,
+                externalUserId: claimed.external_user_id,
+                principalUserId: claimed.principal_user_id,
+                contentMarkdown: '这条消息在排队期间已超时未执行，请重新发送。',
+              }]
+            : [],
         });
         pokeOutbox();
         return true;
@@ -472,14 +551,26 @@ export function createImDispatcher(dependencies: {
       } catch (error) {
         transitionReaction('x');
         const msg = error instanceof Error ? error.message : String(error);
-        dependencies.db.markInboxTerminal(claimed.inbox_id, 'failed', 'SESSION_INIT_FAILED', msg);
-        dependencies.db.enqueueOutboxIdempotent({
+        dependencies.db.completeInboxWithOutbox({
           inboxId: claimed.inbox_id,
-          connectionId: claimed.connection_id,
-          segmentKey: 'terminal_notice',
-          channelId: claimed.channel_id,
-          threadTs: claimed.reply_thread_ts,
-          contentMarkdown: `无法为该对话初始化 Bot 会话：${msg}`,
+          status: 'failed',
+          errorCode: 'SESSION_INIT_FAILED',
+          errorMessage: msg,
+          outboxItems: isUserAuthorizedForDelivery(
+            claimed.connection_id,
+            claimed.external_user_id,
+            claimed.principal_user_id,
+          ).ok
+            ? [{
+                connectionId: claimed.connection_id,
+                segmentKey: 'terminal_notice',
+                channelId: claimed.channel_id,
+                threadTs: claimed.reply_thread_ts,
+                externalUserId: claimed.external_user_id,
+                principalUserId: claimed.principal_user_id,
+                contentMarkdown: `无法为该对话初始化 Bot 会话：${msg}`,
+              }]
+            : [],
         });
         pokeOutbox();
         return true;
@@ -518,6 +609,16 @@ export function createImDispatcher(dependencies: {
 
       const flushPreviewNow = (): void => {
         if (turnSettled || stopped || previewThrottleMs <= 0) {
+          return;
+        }
+        // Re-verify user authorization before every live streaming preview send/edit (P1-2).
+        if (
+          !isUserAuthorizedForDelivery(
+            connection.connection_id,
+            claimed!.external_user_id,
+            claimed!.principal_user_id,
+          ).ok
+        ) {
           return;
         }
         const aggregated = textAccumulator.getAggregatedText();
@@ -625,6 +726,15 @@ export function createImDispatcher(dependencies: {
 
         if (outbound.kind === 'permission_request' && outbound.requestId) {
           textAccumulator.markNonTextBarrier();
+          if (
+            !isUserAuthorizedForDelivery(
+              connection.connection_id,
+              claimed!.external_user_id,
+              claimed!.principal_user_id,
+            ).ok
+          ) {
+            return;
+          }
           transitionReaction('closed_lock_with_key');
           const timeoutMinutes = Math.max(1, Math.round(connection.approval_timeout_ms / 60_000));
           const toolLabel = outbound.toolName ? `\`${outbound.toolName}\`` : '工具调用';
@@ -639,6 +749,8 @@ export function createImDispatcher(dependencies: {
             segmentKey: `approval:${outbound.requestId}`,
             channelId: claimed!.channel_id,
             threadTs: claimed!.reply_thread_ts,
+            externalUserId: claimed!.external_user_id,
+            principalUserId: claimed!.principal_user_id,
             contentMarkdown: `需要权限审批：${toolLabel}（超过 ${timeoutMinutes} 分钟未响应将自动拒绝）。${linkHint}`,
           });
           pokeOutbox();
@@ -654,6 +766,15 @@ export function createImDispatcher(dependencies: {
           && outbound.toolName === 'bot_profile_propose'
           && outbound.toolId
         ) {
+          if (
+            !isUserAuthorizedForDelivery(
+              connection.connection_id,
+              claimed!.external_user_id,
+              claimed!.principal_user_id,
+            ).ok
+          ) {
+            return;
+          }
           const sessionUrl = buildPublicSessionUrl(sessionId);
           const linkHint = sessionUrl ? `（${sessionUrl}）` : '';
           dependencies.db.enqueueOutboxIdempotent({
@@ -663,6 +784,8 @@ export function createImDispatcher(dependencies: {
             segmentKey: `proposal_notice:${outbound.toolId}`,
             channelId: claimed!.channel_id,
             threadTs: claimed!.reply_thread_ts,
+            externalUserId: claimed!.external_user_id,
+            principalUserId: claimed!.principal_user_id,
             contentMarkdown: `Bot 生成了一份人设提案卡片，请前往 CloudCLI 页面查看并一键确认${linkHint}。`,
           });
           pokeOutbox();
@@ -740,6 +863,24 @@ export function createImDispatcher(dependencies: {
       const wasAborted = turnResult.terminalStatus === 'interrupted';
       const failed = Boolean(turnResult.error) || turnResult.terminalStatus === 'failed';
 
+      // Re-verify user authorization before persisting final reply segments (P1-2).
+      const finalAuth = isUserAuthorizedForDelivery(
+        connection.connection_id,
+        claimed.external_user_id,
+        claimed.principal_user_id,
+      );
+      if (!finalAuth.ok) {
+        transitionReaction(null);
+        dependencies.db.completeInboxWithOutbox({
+          inboxId: claimed.inbox_id,
+          status: 'cancelled',
+          errorCode: 'USER_UNBOUND',
+          errorMessage: finalAuth.reason,
+          outboxItems: [],
+        });
+        return true;
+      }
+
       if (wasAborted) {
         transitionReaction(null);
       } else if (failed) {
@@ -748,53 +889,44 @@ export function createImDispatcher(dependencies: {
         transitionReaction('ok_hand');
       }
 
-      if (failed) {
-        dependencies.db.markInboxTerminal(
-          claimed.inbox_id,
-          'failed',
-          'ENGINE_FAILED',
-          turnResult.error ?? 'Engine reported failure.',
-        );
-      } else {
-        dependencies.db.markInboxTerminal(claimed.inbox_id, 'completed');
-      }
-
-      if (aggregatedMarkdown) {
-        const chunks = splitMarkdownSegments(aggregatedMarkdown, SLACK_SAFE_CHUNK_CHARS);
-        chunks.forEach((chunk, index) => {
-          dependencies.db.enqueueOutboxIdempotent({
-            inboxId: claimed!.inbox_id,
+      // Atomically commit terminal inbox status + all final outbox segments in one transaction (P2-1).
+      const outboxItems = aggregatedMarkdown
+        ? splitMarkdownSegments(aggregatedMarkdown, SLACK_SAFE_CHUNK_CHARS).map((chunk, index) => ({
             connectionId: connection.connection_id,
             runId: observedRunId,
             segmentKey: `final:${index}`,
             channelId: claimed!.channel_id,
             threadTs: claimed!.reply_thread_ts,
             targetMessageTs: index === 0 ? previewMessageTs : null,
+            externalUserId: claimed!.external_user_id,
+            principalUserId: claimed!.principal_user_id,
             contentMarkdown: chunk,
-          });
-        });
-      } else {
-        let notice: string;
-        if (wasAborted) {
-          notice = '当前回合已中止。';
-        } else if (sawApprovalTimeout) {
-          notice = '权限审批超时未响应，本次操作已自动拒绝并结束回合。';
-        } else if (failed) {
-          notice = `执行失败：${turnResult.error ?? '请前往 CloudCLI 查看详情。'}`;
-        } else {
-          notice = '已完成本轮处理（无额外正文输出，可在 CloudCLI 查看工具执行记录）。';
-        }
-        dependencies.db.enqueueOutboxIdempotent({
-          inboxId: claimed.inbox_id,
-          connectionId: connection.connection_id,
-          runId: observedRunId,
-          segmentKey: 'terminal_notice',
-          channelId: claimed.channel_id,
-          threadTs: claimed.reply_thread_ts,
-          targetMessageTs: previewMessageTs,
-          contentMarkdown: notice,
-        });
-      }
+          }))
+        : [{
+            connectionId: connection.connection_id,
+            runId: observedRunId,
+            segmentKey: 'terminal_notice',
+            channelId: claimed.channel_id,
+            threadTs: claimed.reply_thread_ts,
+            targetMessageTs: previewMessageTs,
+            externalUserId: claimed.external_user_id,
+            principalUserId: claimed.principal_user_id,
+            contentMarkdown: wasAborted
+              ? '当前回合已中止。'
+              : sawApprovalTimeout
+                ? '权限审批超时未响应，本次操作已自动拒绝并结束回合。'
+                : failed
+                  ? `执行失败：${turnResult.error ?? '请前往 CloudCLI 查看详情。'}`
+                  : '已完成本轮处理（无额外正文输出，可在 CloudCLI 查看工具执行记录）。',
+          }];
+
+      dependencies.db.completeInboxWithOutbox({
+        inboxId: claimed.inbox_id,
+        status: failed ? 'failed' : 'completed',
+        errorCode: failed ? 'ENGINE_FAILED' : null,
+        errorMessage: failed ? (turnResult.error ?? 'Engine reported failure.') : null,
+        outboxItems,
+      });
 
       pokeOutbox();
       return true;
@@ -915,9 +1047,35 @@ export function createImDispatcher(dependencies: {
       requeuedCount: number;
       expiredCount: number;
       needsReconciliationCount: number;
+      cleanedOrphanSessionsCount: number;
     } {
+      // Reconcile leftover session-creation intents from a hard crash before `im_conversations` commit (P2-4).
+      let cleanedOrphanSessionsCount = 0;
+      for (const intent of dependencies.db.listPendingSessionIntents()) {
+        if (dependencies.db.isSessionReferencedByActiveConversation(intent.session_id)) {
+          dependencies.db.deleteSessionIntent(intent.session_id);
+          continue;
+        }
+        try {
+          const orphan = sessionsDb.getSessionById(intent.session_id);
+          if (orphan) {
+            sessionsDb.deleteSessionById(intent.session_id);
+            cleanedOrphanSessionsCount += 1;
+          }
+          dependencies.db.deleteSessionIntent(intent.session_id);
+        } catch (error) {
+          console.error('[ImDispatcher] Failed to clean orphan session during restart recovery:', {
+            sessionId: intent.session_id,
+            error,
+          });
+        }
+      }
+
       const recovered = dependencies.db.recoverAfterRestart();
       for (const row of recovered.needsReconciliation) {
+        if (!isUserAuthorizedForDelivery(row.connection_id, row.external_user_id, row.principal_user_id).ok) {
+          continue;
+        }
         dependencies.db.enqueueOutboxIdempotent({
           inboxId: row.inbox_id,
           connectionId: row.connection_id,
@@ -925,16 +1083,23 @@ export function createImDispatcher(dependencies: {
           segmentKey: 'terminal_notice',
           channelId: row.channel_id,
           threadTs: row.reply_thread_ts,
+          externalUserId: row.external_user_id,
+          principalUserId: row.principal_user_id,
           contentMarkdown: 'CloudCLI 在该回合运行期间重启，为避免重复执行有副作用的操作已停止自动重跑，请前往 CloudCLI 核对执行结果。',
         });
       }
       for (const row of recovered.expiredCancelled) {
+        if (!isUserAuthorizedForDelivery(row.connection_id, row.external_user_id, row.principal_user_id).ok) {
+          continue;
+        }
         dependencies.db.enqueueOutboxIdempotent({
           inboxId: row.inbox_id,
           connectionId: row.connection_id,
           segmentKey: 'terminal_notice',
           channelId: row.channel_id,
           threadTs: row.reply_thread_ts,
+          externalUserId: row.external_user_id,
+          principalUserId: row.principal_user_id,
           contentMarkdown: 'CloudCLI 重启后该排队消息已超时，未执行，请重新发送。',
         });
       }
@@ -946,6 +1111,7 @@ export function createImDispatcher(dependencies: {
         requeuedCount: recovered.requeued.length,
         expiredCount: recovered.expiredCancelled.length,
         needsReconciliationCount: recovered.needsReconciliation.length,
+        cleanedOrphanSessionsCount,
       };
     },
 

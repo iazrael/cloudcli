@@ -71,10 +71,8 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
     dispatcher,
   });
 
-  connectionManager.setInboundListener((event) => {
-    void conversationRouter.handleInboundEvent(event).catch((error) => {
-      console.error('[ImChannels] Unhandled inbound routing error:', error);
-    });
+  connectionManager.setInboundListener(async (event) => {
+    await conversationRouter.handleInboundEvent(event);
   });
 
   const getHealthStatus = (): ImModuleHealthStatus => {
