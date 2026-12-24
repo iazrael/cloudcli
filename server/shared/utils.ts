@@ -3556,6 +3556,22 @@ export function normalizeMcpToolResult(
   );
 }
 
+/** Providers and Bots only accept successful profile proposals from the managed Bot tool. */
+export function readBotProfileProposal(message: NormalizedMessage) {
+  const result = message.toolResult;
+  if (!result || result.isError || message.kind !== 'tool_use') return null;
+  let tool = message.toolName;
+  if (tool === 'call_mcp_tool') {
+    const input = readObjectRecord(message.toolInput);
+    const server = input?.ServerName ?? input?.serverName;
+    if (server && server !== 'cloudcli-bot') return null;
+    tool = input?.ToolName ?? input?.toolName;
+  }
+  if (tool !== 'bot_profile_propose' && tool !== 'mcp__cloudcli-bot__bot_profile_propose') return null;
+  return readObjectRecord(result.toolUseResult)
+    ?? readObjectRecord(normalizeMcpToolResult(result.content).toolUseResult);
+}
+
 // ---------------------------
 
 //----------------- BOT MEMORY TEXT NORMALIZATION ------------

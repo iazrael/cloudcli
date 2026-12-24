@@ -72,6 +72,7 @@ const createBotBodySchema = z.object({
 
 const updateBotBodySchema = z.object({
   proposalId: z.string().uuid().optional(),
+  legacyProposalSessionId: z.string().trim().min(1).max(512).optional(),
   slug: z.string().optional(),
   name: z.string().optional(),
   avatar: z.string().max(256).nullable().optional(),
@@ -385,7 +386,13 @@ export function createBotsRouter(options: {
     '/:botId',
     asyncHandler(async (req: Request, res: Response) => {
       const botId = readRequiredParam(req.params.botId, 'botId');
-      const body = parseBody(updateBotBodySchema, req.body);
+      const { legacyProposalSessionId, ...body } = parseBody(updateBotBodySchema, req.body);
+      if (legacyProposalSessionId) {
+        if (!body.proposalId || !body.soulPrompt) {
+          throw new AppError('Missing proposal ID or persona.', { code: 'VALIDATION_ERROR', statusCode: 400 });
+        }
+        await botsService.registerLegacyProposal(botId, legacyProposalSessionId, body.proposalId, body.soulPrompt);
+      }
       botsService.updateBot(botId, {
         ...body,
         defaultProvider: body.defaultProvider as BotCoordinatorProvider | undefined,

@@ -785,6 +785,13 @@ function parseInputRecord(input: unknown): Record<string, unknown> | null {
   return null;
 }
 
+/** Chat grouping and rendering keep managed task creation receipts in their own row. */
+export function isScheduledTaskCreation(name: string, input?: unknown): boolean {
+  const call = unwrapAntigravityMcpCall(name, input);
+  const spec = call ? findManagedMcpSpecByParts(call.server, call.tool) : findManagedMcpSpec(name);
+  return spec?.server === 'cloudcli-scheduled-tasks' && spec.tool === 'create_scheduled_task';
+}
+
 /**
  * Returns true when a tool call invokes `bot_profile_propose`, including bare names,
  * `mcp__cloudcli-bot__bot_profile_propose`, and Antigravity's `call_mcp_tool` wrapper.

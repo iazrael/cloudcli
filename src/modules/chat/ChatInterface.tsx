@@ -56,6 +56,7 @@ function ChatInterface({
   externalMessageUpdate,
   newSessionTrigger,
   scheduledJobsEnabled = false,
+  onViewTasks,
 }: ChatInterfaceProps) {
   const { subscribe, isConnected } = useWebSocket();
   const { t } = useTranslation('chat');
@@ -732,7 +733,12 @@ function ChatInterface({
     onNavigateToSession?.(opened.sessionId);
   }, [onNavigateToSession]);
 
+  // Keep successful PUTs visible when virtualized cards remount before history is fetched again.
+  const [appliedProposalIds, setAppliedProposalIds] = useState<ReadonlySet<string>>(() => new Set());
   const botProposalActionsValue = useMemo(() => ({
+    appliedProposalIds,
+    onApplied: (id: string) => setAppliedProposalIds(previous => new Set(previous).add(id)),
+    onViewTasks: scheduledJobsEnabled ? onViewTasks : undefined,
     activeBotId,
     activeBotSoulPrompt: activeBot?.soulPrompt ?? null,
     onContinueTuning: activeBotId
@@ -745,6 +751,9 @@ function ChatInterface({
       ? handleStartNewBotSession
       : undefined,
   }), [
+    appliedProposalIds,
+    onViewTasks,
+    scheduledJobsEnabled,
     activeBot?.soulPrompt,
     activeBotId,
     confirmClearContext,

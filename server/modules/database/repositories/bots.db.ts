@@ -168,8 +168,7 @@ export const botsDb = {
   },
 
   // The Bots MCP records a receipt without storing a second copy of the persona.
-  createProfileProposal(botId: string, sessionId: string, soulPrompt: string) {
-    const proposalId = randomUUID();
+  createProfileProposal(botId: string, sessionId: string, soulPrompt: string, proposalId: string = randomUUID()) {
     getConnection().prepare(`
       INSERT INTO bot_profile_proposals (proposal_id, bot_id, session_id, persona_hash)
       VALUES (?, ?, ?, ?)
@@ -184,6 +183,15 @@ export const botsDb = {
       ORDER BY seq DESC LIMIT 1
     `).get(botId, proposalId ?? null, proposalId ?? null) as
       { proposalId: string; appliedAt: string | null; personaHash: string } | undefined;
+  },
+
+  // Session history joins these receipts after paging, outside the provider transcript cache.
+  appliedProfileProposals(botId: string, sessionId: string) {
+    const rows = getConnection().prepare(`
+      SELECT proposal_id, applied_at FROM bot_profile_proposals
+      WHERE bot_id = ? AND session_id = ? AND applied_at IS NOT NULL
+    `).all(botId, sessionId) as { proposal_id: string; applied_at: string }[];
+    return new Map(rows.map(row => [row.proposal_id, row.applied_at]));
   },
 
   pendingProfileNotices(botId: string, sessionId: string) {

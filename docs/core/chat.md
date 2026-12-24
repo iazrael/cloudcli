@@ -1,6 +1,6 @@
 # 聊天链路（Chat Pipeline）
 
-> 基准：8171d0df / 2026-12-24
+> 基准：b00a0e5c / 2026-12-24
 > **核心文档**：改动 `server/modules/websocket/**` 或 `src/modules/chat/**` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -15,6 +15,7 @@
 | 会话先创建（REST） | `POST /api/providers/sessions` → `sessionsService.createAppSession` → `sessionsDb`；app session id 是服务端生成的 `randomUUID`，URL/帧/store 全用它 |
 | `chat.send` 入口 | `server/modules/websocket/services/chat-websocket.service.ts` 的 `handleChatSend`：`resolveSendTarget`（会话行以 DB 为准，不信任客户端）→ `dispatchRun`（`readClientRuntimeOptions` 剥离 `cwd`/`projectPath`/`forceNewSession` 等服务端保留字段；附件过滤只放行 `~/.cloudcli/assets` 直接子文件、记录 model/effort；`beforeRun` 准入前先做缺目录诊断 `describeMissingWorkingDirectory`——仅 ENOENT/ENOTDIR，报「文件夹不存在于本机」并发 `notifyRunFailed`，排程轮同路径受益） |
 | 运行登记 | `chat-run-registry.service.ts`：`startRun` / `replayEvents` / `completeRunIfCurrent`；**run 属于服务端不属于 socket**——断线存活、多端同看、无观察者也能跑；每个 run 有稳定 `runId`，Agent API 的 `GET /api/agent/runs/:runId/events?after=seq` 用会话 `seq` 水位续读；完成后事件缓冲保留约 5 分钟供补发，过期后只有持久化历史/结果可用 |
+| 工具回执 | 人设提案和创建定时任务的消息独立显示，不参与工具分组。已应用的人设折叠显示。任务卡片展示创建时的计划，当前状态以任务管理页为准。 |
 | Bot 人设确认 | `bot_state_get` 默认返回最近创建的提案状态，传 `proposalId` 可查本 Bot 的指定提案。确认后在来源会话下一次普通交互中附带回执，跳过斜杠命令，不主动发消息、不改冻结快照。 |
 | Bot 工具发现 | 引擎通过会话级 `cloudcli-bot` MCP 获取工具说明和参数，通用提示词只保留身份和行为规则。桥接进程从环境变量读取会话令牌，未授权请求由服务端拒绝。Claude 和 Codex 沿用已冻结的提示词快照，新会话或 `/clear` 后重新生成。 |
 | Bot 工作台议程与复查 | Bot MCP 会话令牌绑定 `(botId, sessionId, generation)`（交互会话同一用户直接发送与排队发送复用常驻令牌，切换用户或转为非交互身份时轮换），对 Web 交互、IM 通道、定时任务与复查回合开放统一的 `bot_agenda`（禁止工具修改总开关）。到期复查由调度轮询复用 Bot 单飞锁，在专用复查复用会话上经 `runDetachedChatTurn`（受 Bot 无人值守权限上限钳制 + 只读取证提示词）执行并写回议程与事件历史。 |

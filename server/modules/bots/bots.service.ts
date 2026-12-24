@@ -18,7 +18,7 @@ import type {
   BotWorkingState,
   PatchBotWorkingStateInput,
 } from '@/shared/types.js';
-import { AppError, getErrorCode, normalizeProjectPath } from '@/shared/utils.js';
+import { AppError, getErrorCode, normalizeProjectPath, readBotProfileProposal } from '@/shared/utils.js';
 
 import { reconcileAgendaWithWorkingState } from './bot-agenda.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
@@ -862,6 +862,25 @@ export const botsService = {
       });
     }
     return memoryManager.rebuildFromLedger(botId);
+  },
+
+  // A legacy card has an ID but no receipt. Only an explicit apply may register it.
+  async registerLegacyProposal(botId: string, sessionId: string, proposalId: string, soulPrompt: string) {
+    const mismatch = new AppError('Profile proposal does not match this session.', {
+      code: 'BOT_PROFILE_PROPOSAL_MISMATCH', statusCode: 409,
+    });
+    if (sessionsDb.getSessionById(sessionId)?.bot_id !== botId) throw mismatch;
+    const history = await sessionsService.fetchHistory(sessionId);
+    const found = history.messages.some(message => {
+      const proposal = readBotProfileProposal(message);
+      return proposal?.legacyProposalSessionId === sessionId && proposal.botId === botId
+        && proposal.proposalId === proposalId && proposal.soulPrompt === soulPrompt
+        && proposal.status === 'proposed';
+    });
+    if (!found || sessionsDb.getSessionById(sessionId)?.bot_id !== botId) throw mismatch;
+    if (!botsDb.getProfileProposal(botId, proposalId)) {
+      botsDb.createProfileProposal(botId, sessionId, validateSoulPrompt(soulPrompt), proposalId);
+    }
   },
 
   getProfileProposalStatus(botId: string, proposalId?: string) {

@@ -202,7 +202,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   clearProviderModelCatalogCache();
   clearBotsListCache();
-  localStorage.removeItem('cloudcli:appliedBotProposals');
 });
 
 describe('workingStateBytes', () => {
@@ -1770,4 +1769,31 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
     }));
     await waitFor(() => expect((screen.getByRole('button', { name: 'Invalidate' }) as HTMLButtonElement).disabled).toBe(false));
   });
+});
+
+test('profile receipts collapse from the history result without browser storage', () => {
+  render(<BotProfileProposalCard toolInput={{}} toolResult={{ toolUseResult: {
+    status: 'proposed', proposalId: 'history-id', botId: 'bot-a', soulPrompt: 'draft',
+    appliedAt: '2026-12-24T12:00:00Z', tracksConfirmation: true,
+  } }} />);
+  expect(screen.getByText('Applied')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Apply persona' })).toBeNull();
+});
+
+test('explicitly applying an older proposal includes its original session for verification', async () => {
+  const update = vi.spyOn(api.bots, 'update').mockResolvedValue(
+    jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }),
+  );
+  const legacy = {
+    proposalId: 'ae004df4-2aba-4184-bf20-a98efeac2dbc',
+    legacyProposalSessionId: 'session-legacy',
+    soulPrompt: 'legacy draft',
+  };
+  render(<BotProfileProposalCard toolInput={{}} toolResult={{ toolUseResult: {
+    status: 'proposed', botId: SAMPLE_BOT.botId, ...legacy,
+  } }} />);
+  expect(update).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Apply persona' }));
+  await waitFor(() => expect(update).toHaveBeenCalledWith(SAMPLE_BOT.botId, legacy));
+  expect(await screen.findByText('Applied')).toBeTruthy();
 });

@@ -3,6 +3,9 @@ import { createContext, useContext } from 'react';
 type BotProposalActionsContextValue = {
   /** Owning Bot id of the open session, used as fallback while streaming. */
   activeBotId: string | null;
+  appliedProposalIds?: ReadonlySet<string>;
+  onApplied?: (proposalId: string) => void;
+  onViewTasks?: () => void;
   /** Currently saved persona prompt of the active Bot so applied proposal cards stay collapsed across reloads. */
   activeBotSoulPrompt?: string | null;
   /** Sends a follow-up prompt so the user can keep refining a drafted persona. */

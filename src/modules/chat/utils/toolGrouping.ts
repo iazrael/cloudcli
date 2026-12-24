@@ -1,6 +1,6 @@
 import type { ChatMessage } from '@/shared/types';
 import { canonicalToolName } from '@/modules/chat/tools/toolTaxonomy';
-import { isBotProfileProposalTool } from '@/modules/chat/tools/configs/managedMcpTools';
+import { isBotProfileProposalTool, isScheduledTaskCreation } from '@/modules/chat/tools/configs/managedMcpTools';
 import { getToolConfig } from '@/modules/chat/tools/configs/toolConfigs';
 
 export const TOOL_GROUP_THRESHOLD = 2;
@@ -76,6 +76,7 @@ function isGroupableToolMessage(message: ChatMessage): message is ChatMessage & 
     && message.toolName
     && !message.isSubagentContainer
     && message.toolName !== 'Workflow'
+    && !isScheduledTaskCreation(message.toolName, message.toolInput)
     && !isBotProfileProposalTool(message.toolName, message.toolInput),
   );
 }

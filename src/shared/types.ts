@@ -2056,6 +2056,7 @@ export type ChatInterfaceProps = {
   newSessionTrigger?: number;
   /** Whether the scheduled-tasks feature is on; gates the composer's repeat entry. */
   scheduledJobsEnabled?: boolean;
+  onViewTasks?: () => void;
 }
 
 export type Provider = LLMProvider;
@@ -2441,6 +2442,7 @@ export type CreateBotPayload = {
 
 /** Request body for `PUT /api/bots/:botId`. */
 export type UpdateBotPayload = {
+  legacyProposalSessionId?: string;
   proposalId?: string;
   slug?: string;
   name?: string;
