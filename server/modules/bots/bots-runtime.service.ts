@@ -431,7 +431,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         try {
             const sessionMcpServers: SessionDynamicMcpServer[] = [];
             if (!isWorkerSession(input.sessionId)) {
-                const issued = authService.issueSessionToken(bot.botId, input.sessionId, input.followupOwner ?? undefined);
+                const issued = authService.issueSessionToken(bot.botId, input.sessionId, input.mcpOwner ?? input.followupOwner ?? undefined);
                 sessionMcpServers.push(buildBotSessionMcpServer({
                     token: issued.token,
                     apiUrl: dependencies.apiUrl,

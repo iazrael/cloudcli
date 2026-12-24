@@ -42,6 +42,7 @@ import type { AnyRecord, LLMProvider, NormalizedMessage, ProviderRuntimeWriter, 
 
 import { createBotAuthService } from '../bot-auth.service.js';
 import { buildInteractiveAutoRecallCommand } from '../bot-context.service.js';
+import { followupTurns } from '../bot-followups.service.js';
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import { createBotRunRegistry } from '../bot-run-registry.service.js';
 import { botWorkspaceStore, getBotLedgerPath, getBotMemoryFilePath } from '../bot-workspace.store.js';
@@ -178,6 +179,42 @@ function wireBotsRuntime(
     setProjectDeleteLifecycleHook(botsService.createProjectDeleteLifecycleHook(memoryManager));
     return runtime;
 }
+
+test('queued Bot turns preserve the resident token only for the same user without granting followup access', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath, userId }) => {
+        const bots = wireBotsRuntime();
+        const bot = botsService.createBot({ projectPath, slug: 'queue', name: 'Queue', defaultProvider: 'zcode' });
+        const sessionId = 'sess-zcode-queue';
+        sessionsDb.createAppSession(sessionId, 'zcode', projectPath, 'Queue');
+        sessionsDb.setSessionBotId(sessionId, bot.botId);
+        const auth = bots.authService;
+        const original = auth.issueSessionToken(bot.botId, sessionId, userId);
+        const runtime = createFakeRuntime([], {
+            onRun: async (_provider, _command, options) => {
+                assert.equal(followupTurns.has(sessionId), false);
+                const servers = options.sessionMcpServers as SessionDynamicMcpServer[];
+                const token = servers.find(server => server.name === BOT_MCP_SERVER_NAME)?.env?.CLOUDCLI_BOT_MCP_TOKEN;
+                assert.ok(auth.resolveToken(`Bearer ${token}`));
+                const run = chatRunRegistry.getRun(sessionId);
+                assert.ok(run);
+                run.writer.sendComplete({ exitCode: 0, reason: 'engine_completed' });
+                return { terminalStatus: 'completed' };
+            },
+        });
+        try {
+            const queued = await runDetachedChatTurn({ sessionId, userId, content: '继续' }, { runtime });
+            assert.equal(queued.terminalStatus, 'completed');
+            assert.ok(auth.resolveToken(`Bearer ${original.token}`));
+            assert.equal(auth.issueSessionToken(bot.botId, sessionId, userId).generation, original.generation);
+
+            const other = await runDetachedChatTurn({ sessionId, userId: userId + 1, content: '切换用户' }, { runtime });
+            assert.equal(other.terminalStatus, 'completed');
+            assert.equal(auth.resolveToken(`Bearer ${original.token}`), null);
+        } finally {
+            bots.shutdown();
+        }
+    });
+});
 
 test('botRunRegistry serializes same-botId runs in FIFO order while allowing distinct botIds to run concurrently', async () => {
     const registry = createBotRunRegistry();
