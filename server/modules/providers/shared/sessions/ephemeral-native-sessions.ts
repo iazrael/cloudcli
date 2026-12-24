@@ -72,10 +72,10 @@ export function unmarkEphemeralNativeSession(provider: LLMProvider, nativeSessio
   trackedEphemeralNativeSessions.delete(key);
 }
 
-/** One-shot prompts and side questions can race the SQLite session watcher. */
-export function removeShadowedEphemeralSession(provider: 'zcode' | 'antigravity', nativeSessionId: string): void {
+/** One-shot prompts and side questions can race the SQLite session watcher. Returns true when a shadow row was removed. */
+export function removeShadowedEphemeralSession(provider: 'zcode' | 'antigravity', nativeSessionId: string): boolean {
   if (!hasConnection()) {
-    return;
+    return false;
   }
   try {
     const existing = sessionsDb.getSessionById(nativeSessionId);
@@ -87,13 +87,15 @@ export function removeShadowedEphemeralSession(provider: 'zcode' | 'antigravity'
       && existing.provider_session_id === nativeSessionId
       && !existing.bot_id
     ) {
-      sessionsDb.deleteSessionById(existing.session_id);
+      return sessionsDb.deleteSessionById(existing.session_id);
     }
+    return false;
   } catch (error: unknown) {
     console.warn('[EphemeralPrompt] Failed to remove shadowed ephemeral app session row:', {
       provider,
       nativeSessionId,
       error: error instanceof Error ? error.message : String(error),
     });
+    return false;
   }
 }

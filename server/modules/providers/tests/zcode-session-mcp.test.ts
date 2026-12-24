@@ -27,6 +27,7 @@ import {
 } from '../list/zcode/zcode-protocol.client.js';
 import {
   buildZCodeSessionMcpPayload,
+  idleSessions,
   ZCodeRuntimeProvider,
   type ZCodeSessionExtraMcpServer,
 } from '../list/zcode/zcode-runtime.provider.js';
@@ -441,5 +442,51 @@ test('degrades cleanly and still sends session/send when v4/conversation/context
       harness.calls.some((call) => call.method === 'session/send'),
       true,
     );
+  }
+});
+
+test('disableMcp sends empty mcpServers without reading user MCP config and residentBetweenTurns=false archives idle tracking', async (t) => {
+  let listServersCalled = false;
+  t.mock.method(ZCodeMcpProvider.prototype, 'listServers', async () => {
+    listServersCalled = true;
+    return { user: [stdioServer({ name: 'cloudcli-execution' })], project: [] };
+  });
+
+  const archivedAppIds: string[] = [];
+  t.mock.method(idleSessions, 'archive', async (appId: string) => {
+    archivedAppIds.push(appId);
+  });
+
+  const harness = createRuntimeHarness({ sessionId: 'zcode-ephemeral-nomcp' });
+  t.mock.method(protocolClient, 'addSessionListener', harness.addListener);
+  t.mock.method(protocolClient, 'removeSessionListener', harness.removeListener);
+  t.mock.method(protocolClient, 'sendRequest', harness.sendRequest as typeof protocolClient.sendRequest);
+
+  const runtime = new ZCodeRuntimeProvider();
+  try {
+    const outcome = await runtime.run(
+      'consolidate memory JSON',
+      {
+        sessionId: 'bot-consolidate-zcode-test-1',
+        forceNewSession: true,
+        residentBetweenTurns: false,
+        disableMcp: true,
+        cwd: '/tmp/bot-workspace',
+        projectPath: '/tmp/bot-workspace',
+        suppressNotifications: true,
+      },
+      harness.writer,
+      harness.context,
+    ) as { sessionId: string; success: boolean };
+
+    assert.deepEqual(outcome, { sessionId: 'zcode-ephemeral-nomcp', success: true });
+    assert.equal(listServersCalled, false, 'disableMcp must skip reading configured MCP servers');
+
+    const createCall = harness.calls.find((call) => call.method === 'session/create');
+    assert.ok(createCall, 'expected session/create call');
+    assert.deepEqual(createCall.params.mcpServers, [], 'disableMcp must send explicit empty mcpServers list');
+    assert.deepEqual(archivedAppIds, ['bot-consolidate-zcode-test-1']);
+  } finally {
+    idleSessions.forget('zcode-ephemeral-nomcp');
   }
 });

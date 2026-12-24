@@ -1,13 +1,20 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
 import test from 'node:test';
+
+import Database from 'better-sqlite3';
 
 import { runEphemeralAgentPrompt } from '@/modules/providers/index.js';
 import type { EphemeralAgentPromptDependencies } from '@/modules/providers/index.js';
+import { ZCodeSessionSynchronizer } from '@/modules/providers/list/zcode/zcode-session-synchronizer.provider.js';
 import {
   isEphemeralNativeSession,
   unmarkEphemeralNativeSession,
 } from '@/modules/providers/shared/sessions/ephemeral-native-sessions.js';
 import type { AnyRecord } from '@/shared/types.js';
+
+import { withZCodeStorage } from './zcode-storage-fixture.js';
 
 function createStubDeps(
   overrides: Partial<EphemeralAgentPromptDependencies>,
@@ -261,7 +268,141 @@ test('ZCode runs unpersisted one-shot prompt, collects streamed text, and purges
   assert.equal((capturedRunOptions as AnyRecord | null)?.residentBetweenTurns, false);
   assert.equal((capturedRunOptions as AnyRecord | null)?.suppressNotifications, true);
   assert.equal((capturedRunOptions as AnyRecord | null)?.permissionMode, 'plan');
+  assert.equal((capturedRunOptions as AnyRecord | null)?.disableMcp, true);
   assert.deepEqual(purgedNativeIds, ['sess_zcode_temp_123']);
+});
+
+test('ZCode keeps ephemeral native id suppressed when native cleanup fails', async () => {
+  const nativeId = 'sess_zcode_cleanup_fail_303';
+  const shadowRemovals: Array<{ provider: string; nativeId: string }> = [];
+  const controller = new AbortController();
+  const originalWarn = console.warn;
+  console.warn = () => undefined;
+
+  try {
+    await runEphemeralAgentPrompt(
+      {
+        provider: 'zcode',
+        projectPath: '/tmp/zcode-workspace',
+        systemPrompt: 'System',
+        userPrompt: 'Transcript',
+        signal: controller.signal,
+      },
+      createStubDeps({
+        runProviderRuntime: async (_provider, _command, _options, writer) => {
+          writer.setSessionId?.(nativeId);
+          writer.send({ kind: 'text', role: 'assistant', content: '{"skip":true}' });
+          return { success: true };
+        },
+        purgeZCodeNativeSession: async () => {
+          throw new Error('SQLITE_BUSY');
+        },
+        removeShadowedEphemeralSession: (provider, id) => {
+          shadowRemovals.push({ provider, nativeId: id });
+        },
+      }),
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.equal(isEphemeralNativeSession('zcode', nativeId), true);
+    assert.deepEqual(shadowRemovals, [
+      { provider: 'zcode', nativeId },
+      { provider: 'zcode', nativeId },
+    ]);
+  } finally {
+    console.warn = originalWarn;
+    unmarkEphemeralNativeSession('zcode', nativeId);
+  }
+});
+
+test('ZCode default native cleanup deletes SQLite session row even with active runtime presence so synchronizer never imports it', async () => {
+  await withZCodeStorage(async (storageDir) => {
+    const nativeId = 'sess_zcode_e2e_presence_404';
+    const dbDir = path.join(storageDir, 'cli', 'db');
+    await mkdir(dbDir, { recursive: true });
+    const dbPath = path.join(dbDir, 'db.sqlite');
+
+    const db = new Database(dbPath);
+    try {
+      db.exec(`
+        CREATE TABLE session (
+          id TEXT PRIMARY KEY,
+          parent_id TEXT,
+          directory TEXT,
+          title TEXT,
+          title_source TEXT,
+          time_created INTEGER,
+          time_updated INTEGER,
+          time_title_updated INTEGER
+        );
+        CREATE TABLE session_runtime_presence (
+          session_id TEXT NOT NULL,
+          owner_id TEXT NOT NULL,
+          process_id INTEGER NOT NULL,
+          PRIMARY KEY (session_id, owner_id)
+        );
+      `);
+    } finally {
+      db.close();
+    }
+
+    const controller = new AbortController();
+    // Intentionally omit `purgeZCodeNativeSession` override so the real default cleanup executes.
+    const deps = createStubDeps({
+      runProviderRuntime: async (_provider, _command, _options, writer) => {
+        const writeDb = new Database(dbPath);
+        try {
+          writeDb.prepare(
+            'INSERT INTO session (id, parent_id, directory, title, title_source, time_created, time_updated, time_title_updated) VALUES (?, NULL, ?, ?, ?, ?, ?, NULL)',
+          ).run(nativeId, '/tmp/faye', 'Bot Memory Consolidator', 'first_input', 1_000, 2_000);
+          writeDb.prepare(
+            'INSERT INTO session_runtime_presence (session_id, owner_id, process_id) VALUES (?, ?, ?)',
+          ).run(nativeId, '12345:owner', 12345);
+        } finally {
+          writeDb.close();
+        }
+        writer.setSessionId?.(nativeId);
+        writer.send({ kind: 'text', role: 'assistant', content: '{"skip":true}' });
+        return { success: true };
+      },
+    });
+    delete deps.purgeZCodeNativeSession;
+
+    await runEphemeralAgentPrompt(
+      {
+        provider: 'zcode',
+        projectPath: '/tmp/faye',
+        systemPrompt: 'System',
+        userPrompt: 'Transcript',
+        signal: controller.signal,
+      },
+      deps,
+    );
+
+    // Wait for async cleanup in finally to finish.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    // Simulate ZCode's async turn-0 title update arriving 1.5s after turn completion:
+    // because the row was deleted, UPDATE touches 0 rows and synchronizer sees nothing.
+    const lateTitleDb = new Database(dbPath);
+    try {
+      const updateResult = lateTitleDb.prepare(
+        'UPDATE session SET title = ?, title_source = ?, time_title_updated = ? WHERE id = ?',
+      ).run('Bot Memory Consolidator Instruction Review', 'generated', 3_500, nativeId);
+      assert.equal(updateResult.changes, 0);
+      assert.equal(
+        (lateTitleDb.prepare('SELECT COUNT(*) AS c FROM session WHERE id = ?').get(nativeId) as { c: number }).c,
+        0,
+      );
+    } finally {
+      lateTitleDb.close();
+    }
+
+    assert.equal(isEphemeralNativeSession('zcode', nativeId), false);
+    const synchronizer = new ZCodeSessionSynchronizer();
+    assert.equal(await synchronizer.synchronize(), 0);
+  });
 });
 
 test('Antigravity runs unpersisted one-shot prompt with forceNewSession and purges its temporary native session', async () => {

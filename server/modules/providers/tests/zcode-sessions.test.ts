@@ -1836,3 +1836,98 @@ test('fetchHistory resolves a forked session through its parent chain', async ()
     assert.equal(result.messages.some((message) => message.kind === 'tool_use'), false);
   });
 });
+
+test('cleanupEphemeralSession deletes session row with foreign-key cascade and rollout/artifact files', async () => {
+  await withZCodeStorage(async (storageDir) => {
+    const nativeId = 'sess_ephemeral_cleanup_1';
+    const dbDir = path.join(storageDir, 'cli', 'db');
+    await mkdir(dbDir, { recursive: true });
+    const dbPath = path.join(dbDir, 'db.sqlite');
+
+    const db = new Database(dbPath);
+    try {
+      db.exec(`
+        PRAGMA foreign_keys = ON;
+        CREATE TABLE session (
+          id TEXT PRIMARY KEY,
+          directory TEXT,
+          title TEXT,
+          time_created INTEGER,
+          time_updated INTEGER
+        );
+        CREATE TABLE message (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE,
+          time_created INTEGER NOT NULL,
+          time_updated INTEGER NOT NULL,
+          data TEXT NOT NULL
+        );
+        CREATE TABLE part (
+          id TEXT PRIMARY KEY,
+          message_id TEXT NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+          session_id TEXT NOT NULL,
+          time_created INTEGER NOT NULL,
+          time_updated INTEGER NOT NULL,
+          data TEXT NOT NULL
+        );
+        CREATE TABLE session_runtime_presence (
+          session_id TEXT NOT NULL,
+          owner_id TEXT NOT NULL,
+          process_id INTEGER NOT NULL,
+          PRIMARY KEY (session_id, owner_id)
+        );
+      `);
+      db.prepare('INSERT INTO session (id, directory, title, time_created, time_updated) VALUES (?, ?, ?, ?, ?)')
+        .run(nativeId, '/tmp/faye', 'Bot Memory Consolidator', 1000, 2000);
+      db.prepare('INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)')
+        .run('msg_e1', nativeId, 1000, 1000, JSON.stringify({ role: 'user' }));
+      db.prepare('INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?)')
+        .run('part_e1', 'msg_e1', nativeId, 1000, 1000, JSON.stringify({ type: 'text', text: 'consolidate' }));
+      // Simulates the live engine still holding presence on the session right after turn completion.
+      db.prepare('INSERT INTO session_runtime_presence (session_id, owner_id, process_id) VALUES (?, ?, ?)')
+        .run(nativeId, '999:owner', 999);
+    } finally {
+      db.close();
+    }
+
+    const rolloutFile = path.join(storageDir, 'cli', 'rollout', `model-io-${nativeId}.jsonl`);
+    const debugFile = path.join(storageDir, 'cli', 'debug', `model-io-${nativeId}.jsonl`);
+    const cacheDir = path.join(storageDir, 'cli', 'image-cache', nativeId);
+    await mkdir(path.dirname(rolloutFile), { recursive: true });
+    await mkdir(path.dirname(debugFile), { recursive: true });
+    await mkdir(cacheDir, { recursive: true });
+    await writeFile(rolloutFile, '{"io":1}\n');
+    await writeFile(debugFile, '{"io":2}\n');
+    await writeFile(path.join(cacheDir, 'img.png'), 'png');
+
+    const provider = new ZCodeSessionsProvider();
+    await provider.cleanupEphemeralSession(nativeId);
+
+    const verifyDb = new Database(dbPath, { readonly: true });
+    try {
+      assert.equal(verifyDb.prepare('SELECT COUNT(*) AS c FROM session WHERE id = ?').get(nativeId)?.['c' as never], 0);
+      assert.equal(verifyDb.prepare('SELECT COUNT(*) AS c FROM message WHERE session_id = ?').get(nativeId)?.['c' as never], 0);
+      assert.equal(verifyDb.prepare('SELECT COUNT(*) AS c FROM part WHERE session_id = ?').get(nativeId)?.['c' as never], 0);
+    } finally {
+      verifyDb.close();
+    }
+
+    assert.equal(existsSync(rolloutFile), false);
+    assert.equal(existsSync(debugFile), false);
+    assert.equal(existsSync(cacheDir), false);
+  });
+});
+
+test('cleanupEphemeralSession throws when ZCode SQLite database cannot be modified', async () => {
+  await withZCodeStorage(async (storageDir) => {
+    const dbDir = path.join(storageDir, 'cli', 'db');
+    await mkdir(dbDir, { recursive: true });
+    // Corrupt/non-SQLite database triggers a real SQLite failure so caller keeps the ignore-set entry armed.
+    await writeFile(path.join(dbDir, 'db.sqlite'), 'not a valid sqlite database');
+
+    const provider = new ZCodeSessionsProvider();
+    await assert.rejects(
+      () => provider.cleanupEphemeralSession('sess_ephemeral_corrupt'),
+    );
+  });
+});

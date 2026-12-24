@@ -26,6 +26,7 @@ import { randomUUID } from 'node:crypto';
 
 import { query as claudeSdkQuery } from '@anthropic-ai/claude-agent-sdk';
 
+import { broadcastSessionRemoved } from '@/modules/websocket/index.js';
 import { resolveClaudeCodeExecutablePath } from '@/shared/claude-cli-path.js';
 import type {
   AnyRecord,
@@ -128,13 +129,17 @@ const defaultDependencies: EphemeralAgentPromptDependencies = {
   abortProviderRuntime: (provider, sessionId) => providerRuntimeService.abort(provider, sessionId),
   purgeZCodeNativeSession: async (nativeSessionId: string) => {
     const sessions = new ZCodeSessionsProvider();
-    await sessions.purgeSessions([nativeSessionId]);
+    await sessions.cleanupEphemeralSession(nativeSessionId);
   },
   purgeAntigravityNativeSession: async (nativeSessionId: string) => {
     const sessions = new AntigravitySessionsProvider();
     await sessions.cleanupSession(nativeSessionId);
   },
-  removeShadowedEphemeralSession,
+  removeShadowedEphemeralSession: (provider, nativeSessionId) => {
+    if (removeShadowedEphemeralSession(provider, nativeSessionId)) {
+      broadcastSessionRemoved([nativeSessionId]);
+    }
+  },
 };
 
 function promptError(code: string, message: string, statusCode = 502): AppError {
@@ -662,6 +667,7 @@ async function runRuntimeOneShotPrompt(
           residentBetweenTurns: false,
           suppressNotifications: true,
           unattended: true,
+          ...(provider === 'zcode' ? { disableMcp: true } : {}),
           ...(request.model?.trim() ? { model: request.model.trim() } : {}),
           ...(request.effort?.trim() ? { effort: request.effort.trim() } : {}),
         },

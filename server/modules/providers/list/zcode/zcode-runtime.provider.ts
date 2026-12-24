@@ -789,6 +789,9 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
       if (handle.owner === 'run') {
         context.resetLiveMessageState?.(zcodeSessionId);
         runLifecycle.dispose(handle);
+        if (options.residentBetweenTurns === false) {
+          void idleSessions.archive(appSessionId ?? zcodeSessionId);
+        }
       }
     }
   }
@@ -1480,10 +1483,13 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     const extraMcpServers = Array.isArray(options.sessionMcpServers)
       ? (options.sessionMcpServers as ZCodeSessionExtraMcpServer[])
       : [];
-    const mcpServers = mcpWorkspacePath
-      ? await this.buildSessionMcpServers(appSessionId, mcpWorkspacePath, extraMcpServers)
-      : undefined;
-    const dynamicMcpInjected = extraMcpServers.length > 0 && Boolean(mcpServers);
+    const disableMcp = options.disableMcp === true;
+    const mcpServers = disableMcp
+      ? []
+      : mcpWorkspacePath
+        ? await this.buildSessionMcpServers(appSessionId, mcpWorkspacePath, extraMcpServers)
+        : undefined;
+    const dynamicMcpInjected = !disableMcp && extraMcpServers.length > 0 && Boolean(mcpServers);
 
     if (existingSessionId) {
       const resumed = await this.tryResumeSession(existingSessionId, mcpServers);

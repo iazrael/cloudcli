@@ -1307,6 +1307,8 @@ export class ZCodeSessionsProvider implements IProviderSessions {
       let db: Database.Database | null = null;
       try {
         db = new Database(zcodeDbPath);
+        db.pragma('busy_timeout = 3000');
+        db.pragma('foreign_keys = ON');
         const res = db.prepare('DELETE FROM session WHERE id = ?').run(nativeSessionId);
         if (res.changes > 0) {
           removed = true;
@@ -1320,6 +1322,45 @@ export class ZCodeSessionsProvider implements IProviderSessions {
       }
     }
     return removed;
+  }
+
+  /**
+   * Deletes an ephemeral one-shot ZCode session directly from SQLite and removes
+   * its rollout/derived files without invoking `v4/storage/sessionData/purge`
+   * (which skips active `session_runtime_presence` sessions into `kept` and
+   * stalls the shared engine scanning `part`). Throws on SQLite failure so the
+   * caller keeps the ephemeral ignore-set entry armed.
+   *
+   * Consumers: `ephemeral-structured-prompt.service.ts` and unit tests.
+   */
+  async cleanupEphemeralSession(nativeSessionId: string): Promise<void> {
+    const zcodeDbPath = getZCodeDatabasePath();
+    if (fsSync.existsSync(zcodeDbPath)) {
+      const db = new Database(zcodeDbPath);
+      try {
+        db.pragma('busy_timeout = 3000');
+        db.pragma('foreign_keys = ON');
+        db.prepare('DELETE FROM session WHERE id = ?').run(nativeSessionId);
+      } finally {
+        db.close();
+      }
+    }
+
+    if (ZCODE_SESSION_ID_PATTERN.test(nativeSessionId)) {
+      await this.cleanupSessionArtifacts(nativeSessionId).catch((error: unknown) => {
+        console.warn('[ZCodeSessions] Failed to clean up ephemeral ZCode artifacts:', {
+          nativeSessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+      const cliRoot = path.join(getZCodeStorageDir(), 'cli');
+      for (const filePath of [
+        path.join(cliRoot, 'rollout', `model-io-${nativeSessionId}.jsonl`),
+        path.join(cliRoot, 'debug', `model-io-${nativeSessionId}.jsonl`),
+      ]) {
+        await removePathIfExists(filePath);
+      }
+    }
   }
 
   /**
