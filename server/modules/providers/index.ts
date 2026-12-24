@@ -37,6 +37,11 @@ export type {
 // independent command/exec endpoint while keeping the original sandbox.
 export { executeCodexSandboxCommand } from './list/codex/codex-runtime.provider.js';
 export { listCodexThreadTurns } from './list/codex/codex-app-server.client.js';
+// resolveCodexCliLaunchSpec: used by the WebSocket shell service so Codex
+// login and interactive shell sessions run the same bundled (or CODEX_CLI_PATH)
+// CLI as the provider runtime instead of requiring a global `codex` on PATH.
+export { resolveCodexCliLaunchSpec } from './list/codex/codex-cli-path.js';
+export type { CodexCliLaunchSpec } from './list/codex/codex-cli-path.js';
 
 // setCodexHostTaskSource and createBackgroundTasksStatusMessage: the server
 // entrypoint connects the commands the host runs for a Codex chat
