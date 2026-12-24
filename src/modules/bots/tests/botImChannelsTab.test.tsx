@@ -301,4 +301,66 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
       expect(screen.queryByText('im.issuesTitle')).toBeNull();
     });
   });
+
+  test('BotImChannelsTab allows saving with only Bot Token and App Token (connection name and Workspace ID blank)', async () => {
+    const autoConnection: ImConnectionSummary = {
+      connectionId: 'conn-auto',
+      platform: 'slack',
+      displayName: 'Auto Team Slack',
+      externalInstallationId: 'T_AUTO:cred_auto',
+      workspaceId: 'T_AUTO',
+      botId: MOCK_BOT.botId,
+      enabled: true,
+      status: 'connected',
+      lastError: null,
+      credentialRef: 'cred_auto',
+      credentialMask: 'bot:xoxb-…1234 | app:xapp-…5678',
+      groupMode: 'disabled',
+      allowedChannelIds: [],
+      remotePermissionMode: 'default',
+      approvalTimeoutMs: 600_000,
+      maxQueueDepth: 5,
+      inboxTtlMs: 900_000,
+      configVersion: 1,
+      createdAt: '2026-12-24T00:00:00Z',
+      updatedAt: '2026-12-24T00:00:00Z',
+    };
+
+    let connectionsState: ImConnectionSummary[] = [];
+    vi.spyOn(api.imChannels, 'listByBot').mockImplementation(async () =>
+      jsonResponse({
+        connections: connectionsState,
+        health: { status: 'ready', autoConnectEnabled: true },
+      }),
+    );
+    vi.spyOn(api.imChannels, 'listBindings').mockResolvedValue(jsonResponse({ bindings: [] }));
+    vi.spyOn(api.imChannels, 'listConversations').mockResolvedValue(jsonResponse({ conversations: [] }));
+    vi.spyOn(api.imChannels, 'listIssues').mockResolvedValue(
+      jsonResponse({ reconciliationItems: [], failedOutboxItems: [] }),
+    );
+    const createSpy = vi.spyOn(api.imChannels, 'create').mockImplementation(async () => {
+      connectionsState = [autoConnection];
+      return jsonResponse({ connection: autoConnection }, true, 201);
+    });
+
+    render(<BotImChannelsTab bot={MOCK_BOT} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('im.empty')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'im.addConnection' }));
+    fireEvent.change(screen.getByLabelText('im.botTokenLabel'), { target: { value: 'xoxb-111111-1234' } });
+    fireEvent.change(screen.getByLabelText('im.appTokenLabel'), { target: { value: 'xapp-111111-5678' } });
+    fireEvent.click(screen.getByRole('button', { name: 'im.saveConnection' }));
+
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledTimes(1);
+      expect(createSpy).toHaveBeenCalledWith(
+        MOCK_BOT.botId,
+        expect.not.objectContaining({ displayName: expect.anything(), workspaceId: expect.anything() }),
+      );
+      expect(screen.getByText('Auto Team Slack')).toBeTruthy();
+    });
+  });
 });

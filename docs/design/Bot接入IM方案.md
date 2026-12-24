@@ -390,7 +390,7 @@ sequenceDiagram
   - **已有 Bot 编辑态「Bot 设置」弹窗**：API 统一收口到 `src/shared/api.ts`，分 2 个 Tab（单 Bot 短期工作台与记忆账本保留在聊天顶栏 `BotMemoryPanel` 独立入口，不在设置弹窗重复嵌入）：
     1. **基本与人设**：名称、头像、默认引擎/模型/推理强度、权限档位、`AGENTS.md` 人设编辑入口；
     2. **IM 连接**：
-       - V1a：Slack 连接配置（显示名、Workspace ID、Token 录入/更新或 `env:` 引用、远程权限上限 `default` / `acceptEdits` 并附 Codex `acceptEdits` 无命令审批提示、审批超时与队列上限）、**测试连接**（`auth.test`）、**启用 / 停用连接**（明确提示仅开关 IM 入口，不影响网页聊天与定时任务）、显式 **授权 Slack 用户 ID 白名单** 增删列表，以及当前绑定的活跃会话查看与重置入口；
+       - V1a：Slack 连接配置（Token 录入/更新或 `env:` 引用；显示名与 Workspace ID 均为选填，保存时留空由后端调用 `auth.test` 自动补齐并生成默认名；远程权限上限 `default` / `acceptEdits` 并附 Codex `acceptEdits` 无命令审批提示、审批超时与队列上限）、**测试连接**（`auth.test`）、**启用 / 停用连接**（明确提示仅开关 IM 入口，不影响网页聊天与定时任务）、显式 **授权 Slack 用户 ID 白名单** 增删列表，以及当前绑定的活跃会话查看与重置入口；
        - V1b：补充同 Bot 多连接管理、`needs_reconciliation` 与投递异常记录的查看与确认归档操作。
 
 ## 验证

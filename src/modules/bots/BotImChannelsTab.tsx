@@ -192,8 +192,8 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
   const handleCreateConnection = async () => {
     if (isReadOnly) return;
     setError(null);
-    if (!displayName.trim() || !workspaceId.trim() || !botToken.trim() || !appToken.trim()) {
-      setError('Please fill in Connection Name, Workspace ID, Bot Token, and App Token.');
+    if (!botToken.trim() || !appToken.trim()) {
+      setError('Please fill in Bot Token and App Token.');
       return;
     }
     const timeoutMin = Math.max(1, Math.min(60, Number(approvalTimeoutMinutes) || 10));
@@ -201,10 +201,12 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
 
     setSaving(true);
     try {
+      const trimmedDisplayName = displayName.trim();
+      const trimmedWorkspaceId = workspaceId.trim();
       const res = await api.imChannels.create(bot.botId, {
         platform: 'slack',
-        displayName: displayName.trim(),
-        workspaceId: workspaceId.trim(),
+        ...(trimmedDisplayName ? { displayName: trimmedDisplayName } : {}),
+        ...(trimmedWorkspaceId ? { workspaceId: trimmedWorkspaceId } : {}),
         botToken: botToken.trim(),
         appToken: appToken.trim(),
         remotePermissionMode,
@@ -416,31 +418,6 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
         <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
-              <label htmlFor="im-display-name" className="block text-xs font-medium text-foreground">
-                {t('im.displayNameLabel')}
-              </label>
-              <Input
-                id="im-display-name"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder={t('im.displayNamePlaceholder')}
-              />
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="im-workspace-id" className="block text-xs font-medium text-foreground">
-                {t('im.workspaceIdLabel')}
-              </label>
-              <Input
-                id="im-workspace-id"
-                value={workspaceId}
-                onChange={(e) => setWorkspaceId(e.target.value)}
-                placeholder={t('im.workspaceIdPlaceholder')}
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
               <label htmlFor="im-bot-token" className="block text-xs font-medium text-foreground">
                 {t('im.botTokenLabel')}
               </label>
@@ -462,6 +439,31 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                 value={appToken}
                 onChange={(e) => setAppToken(e.target.value)}
                 placeholder="xapp-..."
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label htmlFor="im-display-name" className="block text-xs font-medium text-foreground">
+                {t('im.displayNameLabel')}
+              </label>
+              <Input
+                id="im-display-name"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder={t('im.displayNamePlaceholder')}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="im-workspace-id" className="block text-xs font-medium text-foreground">
+                {t('im.workspaceIdLabel')}
+              </label>
+              <Input
+                id="im-workspace-id"
+                value={workspaceId}
+                onChange={(e) => setWorkspaceId(e.target.value)}
+                placeholder={t('im.workspaceIdPlaceholder')}
               />
             </div>
           </div>

@@ -28,8 +28,8 @@ import type { ImDatabaseService } from './im-database.service.js';
 
 const createConnectionSchema = z.object({
   platform: z.literal('slack').default('slack'),
-  displayName: z.string().trim().min(1).max(80),
-  workspaceId: z.string().trim().min(1).max(64),
+  displayName: z.string().trim().max(80).optional(),
+  workspaceId: z.string().trim().max(64).optional(),
   externalInstallationId: z.string().trim().min(1).max(128).optional(),
   botToken: z.string().trim().min(1).max(512),
   appToken: z.string().trim().min(1).max(512),
@@ -149,6 +149,40 @@ export function createImChannelsRouter(dependencies: {
       }
 
       const payload = parseBody(createConnectionSchema, req.body);
+      let resolvedWorkspaceId = payload.workspaceId?.trim() || '';
+      let resolvedDisplayName = payload.displayName?.trim() || '';
+
+      if (!resolvedWorkspaceId) {
+        const draftCreds = dependencies.credentials.resolveDraftSlackCredentials({
+          botToken: payload.botToken,
+          appToken: payload.appToken,
+          signingSecret: payload.signingSecret,
+        });
+        const probe = await dependencies.connectionManager.testCredentials(draftCreds);
+        if (!probe.ok || !probe.workspaceId) {
+          throw new AppError(
+            probe.error
+              ? `Failed to detect Slack Workspace ID: ${probe.error}`
+              : 'Failed to detect Slack Workspace ID from Slack auth.test. Please verify your Bot Token and App Token, or enter Workspace ID manually.',
+            {
+              code: 'IM_WORKSPACE_DETECTION_FAILED',
+              statusCode: 400,
+            },
+          );
+        }
+        resolvedWorkspaceId = probe.workspaceId;
+        if (!resolvedDisplayName) {
+          const teamName = probe.teamName?.trim();
+          const fallbackName = teamName
+            ? `${teamName} Slack`
+            : (bot.name.trim() ? `${bot.name.trim()} Slack` : 'Slack');
+          resolvedDisplayName = fallbackName.slice(0, 80);
+        }
+      } else if (!resolvedDisplayName) {
+        const fallbackName = bot.name.trim() ? `${bot.name.trim()} Slack` : 'Slack';
+        resolvedDisplayName = fallbackName.slice(0, 80);
+      }
+
       const savedCreds = dependencies.credentials.saveSlackCredentials({
         botToken: payload.botToken,
         appToken: payload.appToken,
@@ -156,15 +190,15 @@ export function createImChannelsRouter(dependencies: {
       });
 
       const externalInstallationId = payload.externalInstallationId
-        ?? `${payload.workspaceId}:${savedCreds.credentialRef}`;
+        ?? `${resolvedWorkspaceId}:${savedCreds.credentialRef}`;
 
       let createdRow;
       try {
         createdRow = dependencies.db.createConnection({
           platform: payload.platform,
-          displayName: payload.displayName,
+          displayName: resolvedDisplayName,
           externalInstallationId,
-          workspaceId: payload.workspaceId,
+          workspaceId: resolvedWorkspaceId,
           botId: bot.botId,
           enabled: payload.enabled ?? true,
           credentialRef: savedCreds.credentialRef,
