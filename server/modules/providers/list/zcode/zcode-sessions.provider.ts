@@ -1331,7 +1331,7 @@ export class ZCodeSessionsProvider implements IProviderSessions {
    * stalls the shared engine scanning `part`). Throws on SQLite failure so the
    * caller keeps the ephemeral ignore-set entry armed.
    *
-   * Consumers: `ephemeral-structured-prompt.service.ts` and unit tests.
+   * Consumers: `ephemeral-structured-prompt.service.ts`, `zcode-side-question.ts`, and unit tests.
    */
   async cleanupEphemeralSession(nativeSessionId: string): Promise<void> {
     const zcodeDbPath = getZCodeDatabasePath();

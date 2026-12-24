@@ -705,7 +705,8 @@ export function resolveZCodeModelRef(
  * own default model), so an incomplete local config degrades to a plain send
  * instead of blocking the turn.
  *
- * Consumer: zcode-runtime.provider.ts (per-turn model resolution).
+ * Consumers: `zcode-runtime.provider.ts` (per-turn model resolution) and
+ * `zcode-side-question.ts` (`/btw` model forwarding).
  */
 export function buildZCodeSendModelParams(
   modelKey: string,

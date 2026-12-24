@@ -340,7 +340,7 @@ const BACKGROUND_LAUNCH_ACK = /\bbackground\S*\s.*\bID:\s*(exec_[0-9a-f]{8}-[0-9
  */
 const sessionsAwaitingFirstPrompt = new Set<string>();
 
-/** Shared by the runtime and fork provider so a directory release cannot race activation. */
+/** Shared by the runtime, fork provider, and `zcode-side-question.ts` (via `deps`) so a directory release cannot race activation. */
 export const idleSessions = new ZCodeIdleSessions(
   (id, appId) => sessionsAwaitingFirstPrompt.has(id)
     || !!runLifecycle.handleOf(appId)

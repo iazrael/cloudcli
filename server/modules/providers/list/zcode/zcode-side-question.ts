@@ -21,7 +21,11 @@ import {
 import { SESSION_LOST_METHOD, type SessionEventListener } from './zcode-codec.js';
 import { forgetZCodeEngineTurn } from './zcode-engine-turns.js';
 import type { ZCodeIdleSessions } from './zcode-idle-sessions.js';
-import { readZCodeSessionEvent } from './zcode-live-event-normalizer.js';
+import {
+  extractZCodeText,
+  readZCodeEngineErrorText,
+  readZCodeSessionEvent,
+} from './zcode-live-event-normalizer.js';
 import { buildZCodeSendModelParams } from './zcode-models.provider.js';
 import { protocolClient } from './zcode-protocol.client.js';
 import { ZCodeSessionsProvider } from './zcode-sessions.provider.js';
@@ -92,24 +96,27 @@ type ZCodeSideQuestionDeps = {
   turnTimeoutMs?: number;
 };
 
-function readDeltaText(value: unknown): string {
-  if (typeof value === 'string') {
-    return value;
-  }
-  const record = readObjectRecord(value);
-  return readOptionalString(record?.text)
-    ?? readOptionalString(record?.content)
-    ?? readOptionalString(record?.delta)
-    ?? '';
+function abortedOutcome(answer: string): SideQuestionOutcome {
+  return {
+    status: 'error',
+    error: 'The side question was aborted.',
+    answer,
+  };
 }
 
-function readEngineErrorText(payload: AnyRecord): string {
-  const errorRecord = readObjectRecord(payload.error);
-  return readOptionalString(errorRecord?.message)
-    ?? readOptionalString(readObjectRecord(errorRecord?.data)?.message)
-    ?? readOptionalString(payload.error)
-    ?? readOptionalString(payload.message)
-    ?? 'Unknown ZCode error';
+function assertCommandAccepted(
+  type: 'createSelectionSideSession' | 'sendText',
+  ack: AnyRecord | undefined,
+  fallbackReason: string,
+): void {
+  const status = readOptionalString(ack?.status);
+  if (status === 'accepted') {
+    return;
+  }
+  const reason = readOptionalString(ack?.message)
+    ?? readOptionalString(ack?.reasonCode)
+    ?? fallbackReason;
+  throw new Error(`ZCode ${type} ${status ?? 'unacknowledged'}: ${reason}`);
 }
 
 function defaultReadSessionEffort(appSessionId: string): string | null {
@@ -152,11 +159,7 @@ export async function askZCodeSideQuestion(
     };
   }
   if (request.signal.aborted) {
-    return {
-      status: 'error',
-      error: 'The side question was aborted.',
-      answer: '',
-    };
+    return abortedOutcome('');
   }
 
   const sendRequest = deps.sendRequest ?? protocolClient.sendRequest.bind(protocolClient);
@@ -175,30 +178,40 @@ export async function askZCodeSideQuestion(
   let childId: string | null = null;
   let answer = '';
   let aborted = false;
-  let stopSent = false;
+  let turnDispatched = false;
+  let stopPromise: Promise<void> | null = null;
   let sessionListener: SessionEventListener | null = null;
   let abortListener: (() => void) | null = null;
   let turnTimer: NodeJS.Timeout | null = null;
 
-  const issueStop = async (sessionId: string): Promise<void> => {
-    if (stopSent) return;
-    stopSent = true;
-    try {
-      await sendRequest(
-        'v4/command',
-        {
-          commandId: randomUUID(),
-          clientId: ZCODE_COMMAND_CLIENT_ID,
-          sessionId,
-          type: 'stop',
-          payload: {},
-          issuedAt: Date.now(),
-        },
-        STOP_TIMEOUT_MS,
-      );
-    } catch {
-      // Best effort: the turn may already have ended or the engine exited.
+  const sendV4Command = (
+    sessionId: string,
+    type: 'createSelectionSideSession' | 'sendText' | 'stop',
+    payload: AnyRecord,
+    timeoutMs: number,
+  ): Promise<AnyRecord> => sendRequest<AnyRecord>(
+    'v4/command',
+    {
+      commandId: randomUUID(),
+      clientId: ZCODE_COMMAND_CLIENT_ID,
+      sessionId,
+      type,
+      payload,
+      issuedAt: Date.now(),
+    },
+    timeoutMs,
+  );
+
+  const issueStop = (sessionId: string): Promise<void> => {
+    if (stopPromise) {
+      return stopPromise;
     }
+    stopPromise = sendV4Command(sessionId, 'stop', {}, STOP_TIMEOUT_MS)
+      .then(() => undefined)
+      .catch(() => {
+        // Best effort: the turn may already have ended or the engine exited.
+      });
+    return stopPromise;
   };
 
   incrementParentRef(parentId);
@@ -224,30 +237,16 @@ export async function askZCodeSideQuestion(
 
     if (request.signal.aborted) {
       aborted = true;
-      return { status: 'error', error: 'The side question was aborted.', answer };
+      return abortedOutcome(answer);
     }
 
     // 2. Create a native selection_side_chat branch without sending firstInput
     //    yet so we can strip its toolset before prompting.
-    const createAck = await sendRequest<AnyRecord>(
-      'v4/command',
-      {
-        commandId: randomUUID(),
-        clientId: ZCODE_COMMAND_CLIENT_ID,
-        sessionId: parentId,
-        type: 'createSelectionSideSession',
-        payload: {},
-        issuedAt: Date.now(),
-      },
-      COMMAND_TIMEOUT_MS,
-    );
-    const createStatus = readOptionalString(createAck?.status);
+    const createAck = await sendV4Command(parentId, 'createSelectionSideSession', {}, COMMAND_TIMEOUT_MS);
+    assertCommandAccepted('createSelectionSideSession', createAck, 'no session id returned');
     const createdSessionId = readOptionalString(readObjectRecord(createAck?.result)?.sessionId);
-    if (createStatus !== 'accepted' || !createdSessionId) {
-      const reason = readOptionalString(createAck?.message)
-        ?? readOptionalString(createAck?.reasonCode)
-        ?? 'no session id returned';
-      throw new Error(`ZCode createSelectionSideSession ${createStatus ?? 'unacknowledged'}: ${reason}`);
+    if (!createdSessionId) {
+      throw new Error('ZCode createSelectionSideSession accepted: no session id returned');
     }
 
     childId = createdSessionId;
@@ -272,7 +271,7 @@ export async function askZCodeSideQuestion(
 
     if (request.signal.aborted) {
       aborted = true;
-      return { status: 'error', error: 'The side question was aborted.', answer };
+      return abortedOutcome(answer);
     }
 
     // 4. Resolve explicit model/effort if requested; let credential errors
@@ -290,6 +289,7 @@ export async function askZCodeSideQuestion(
     const activeChildId = childId;
     let sawToolSinceLastText = false;
 
+    let settleRejectTurn: ((error: Error) => void) | null = null;
     const turnDone = new Promise<void>((resolve, reject) => {
       let settled = false;
       const settleResolve = () => {
@@ -302,17 +302,13 @@ export async function askZCodeSideQuestion(
         settled = true;
         reject(error);
       };
-
-      turnTimer = setTimeout(() => {
-        aborted = true;
-        void issueStop(activeChildId);
-        settleReject(new Error(`ZCode side question timed out after ${turnTimeoutMs}ms.`));
-      }, turnTimeoutMs);
-      turnTimer.unref?.();
+      settleRejectTurn = settleReject;
 
       abortListener = () => {
         aborted = true;
-        void issueStop(activeChildId);
+        if (turnDispatched) {
+          void issueStop(activeChildId);
+        }
         settleReject(new Error('The side question was aborted.'));
       };
       if (request.signal.aborted) {
@@ -338,7 +334,7 @@ export async function askZCodeSideQuestion(
         if (type === 'model_streaming') {
           const kind = readOptionalString(payload.kind);
           if (kind === 'text_delta') {
-            const delta = readDeltaText(payload.delta);
+            const delta = extractZCodeText(payload.delta);
             if (!delta) return;
             if (
               sawToolSinceLastText
@@ -391,7 +387,7 @@ export async function askZCodeSideQuestion(
         }
 
         if (type === 'error' || type === 'fatal' || type === 'turn.failed') {
-          settleReject(new Error(readEngineErrorText(payload)));
+          settleReject(new Error(readZCodeEngineErrorText(payload)));
         }
       };
 
@@ -406,36 +402,37 @@ export async function askZCodeSideQuestion(
       CLOSE_TIMEOUT_MS,
     );
 
-    const sendAck = await sendRequest<AnyRecord>(
-      'v4/command',
+    if (request.signal.aborted) {
+      aborted = true;
+      return abortedOutcome(answer);
+    }
+
+    turnTimer = setTimeout(() => {
+      aborted = true;
+      void issueStop(activeChildId);
+      settleRejectTurn?.(new Error(`ZCode side question timed out after ${turnTimeoutMs}ms.`));
+    }, turnTimeoutMs);
+    turnTimer.unref?.();
+
+    turnDispatched = true;
+    const sendAck = await sendV4Command(
+      activeChildId,
+      'sendText',
       {
-        commandId: randomUUID(),
-        clientId: ZCODE_COMMAND_CLIENT_ID,
-        sessionId: activeChildId,
-        type: 'sendText',
-        payload: {
-          text: `${SIDE_QUESTION_PREAMBLE}\n\n${request.question}`,
-          requestedDelivery: 'startNow',
-          heldQueueDisposition: 'keepQueueAndSend',
-          ...(modelParams ?? {}),
-        },
-        issuedAt: Date.now(),
+        text: `${SIDE_QUESTION_PREAMBLE}\n\n${request.question}`,
+        requestedDelivery: 'startNow',
+        heldQueueDisposition: 'keepQueueAndSend',
+        ...(modelParams ?? {}),
       },
       COMMAND_TIMEOUT_MS,
     );
-    const sendStatus = readOptionalString(sendAck?.status);
-    if (sendStatus !== 'accepted') {
-      const reason = readOptionalString(sendAck?.message)
-        ?? readOptionalString(sendAck?.reasonCode)
-        ?? 'no reason given';
-      throw new Error(`ZCode sendText ${sendStatus ?? 'unacknowledged'}: ${reason}`);
-    }
+    assertCommandAccepted('sendText', sendAck, 'no reason given');
 
     await turnDone;
 
     if (request.signal.aborted) {
       aborted = true;
-      return { status: 'error', error: 'The side question was aborted.', answer };
+      return abortedOutcome(answer);
     }
     if (!answer.trim()) {
       return { status: 'error', error: 'ZCode returned no answer.', answer: '' };
@@ -444,7 +441,7 @@ export async function askZCodeSideQuestion(
   } catch (error) {
     if (request.signal.aborted) {
       aborted = true;
-      return { status: 'error', error: 'The side question was aborted.', answer };
+      return abortedOutcome(answer);
     }
     return { status: 'error', error: errorMessage(error), answer };
   } finally {
@@ -462,7 +459,9 @@ export async function askZCodeSideQuestion(
     }
 
     if (childId) {
-      if (aborted && !stopSent) {
+      if (stopPromise) {
+        await stopPromise;
+      } else if (aborted && turnDispatched) {
         await issueStop(childId);
       }
       try {

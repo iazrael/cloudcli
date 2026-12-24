@@ -31,6 +31,8 @@ function createHarness(options: {
   purgeResult?: unknown;
   purgeError?: Error;
   cleanupError?: Error;
+  onSubscribe?: () => Promise<void> | void;
+  onStop?: () => Promise<void> | void;
   onSendText?: (emit: (notification: ProtocolNotification) => void, params: Record<string, unknown>) => void;
 } = {}) {
   const childId = options.childId ?? 'sess_side_1';
@@ -80,11 +82,17 @@ function createHarness(options: {
         return { status: 'accepted' } as T;
       }
       if (type === 'stop') {
+        await options.onStop?.();
         return { status: 'accepted' } as T;
       }
     }
 
-    if (method === 'session/close' || method === 'session/setMode' || method === 'session/subscribe') {
+    if (method === 'session/subscribe') {
+      await options.onSubscribe?.();
+      return { ok: true } as T;
+    }
+
+    if (method === 'session/close' || method === 'session/setMode') {
       return { ok: true } as T;
     }
 
@@ -461,4 +469,137 @@ test('tracks concurrent side questions per parent session so directory release s
   emitSecond(sessionEvent('sess_side_b', 'turn.completed', { resultType: 'success' }));
   assert.equal((await p2).status, 'done');
   assert.equal(hasActiveZCodeSideQuestionForParent('sess_shared_parent'), false);
+});
+
+test('mid-turn abort awaits v4/command stop before closing and purging the child session', async () => {
+  const controller = new AbortController();
+  let stopStarted!: () => void;
+  let releaseStop!: () => void;
+  const stopStartedPromise = new Promise<void>((resolve) => {
+    stopStarted = resolve;
+  });
+  const stopGate = new Promise<void>((resolve) => {
+    releaseStop = resolve;
+  });
+
+  const harness = createHarness({
+    onSendText: (emit) => {
+      emit(sessionEvent('sess_side_1', 'model.streaming', { kind: 'text_delta', delta: 'partial' }));
+      controller.abort();
+    },
+    onStop: async () => {
+      stopStarted();
+      await stopGate;
+    },
+  });
+
+  const pendingOutcome = askZCodeSideQuestion(
+    makeRequest({ signal: controller.signal }),
+    { delta: () => {} },
+    harness.deps,
+  );
+
+  await stopStartedPromise;
+  // Let microtasks flush so any premature close/purge in finally would already have fired.
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(harness.calls.filter((c) => c.method === 'session/close').length, 1);
+  assert.equal(harness.calls.filter((c) => c.method === 'v4/storage/sessionData/purge').length, 0);
+
+  releaseStop();
+  const outcome = await pendingOutcome;
+
+  assert.equal(outcome.status, 'error');
+  assert.match(outcome.error, /aborted/i);
+  assert.equal(outcome.answer, 'partial');
+  assert.equal(harness.calls.filter((c) => c.method === 'session/close').length, 2);
+  assert.equal(harness.calls.filter((c) => c.method === 'v4/storage/sessionData/purge').length, 1);
+  assert.deepEqual(harness.unmarked, ['sess_side_1']);
+});
+
+test('abort during session/subscribe skips sendText and stop while still cleaning up child session', async () => {
+  const controller = new AbortController();
+  const harness = createHarness({
+    onSubscribe: () => {
+      controller.abort();
+    },
+  });
+
+  const outcome = await askZCodeSideQuestion(
+    makeRequest({ signal: controller.signal }),
+    { delta: () => {} },
+    harness.deps,
+  );
+
+  assert.equal(outcome.status, 'error');
+  assert.match(outcome.error, /aborted/i);
+  assert.equal(outcome.answer, '');
+  assert.equal(harness.calls.filter((c) => c.method === 'v4/command' && c.params.type === 'sendText').length, 0);
+  assert.equal(harness.calls.filter((c) => c.method === 'v4/command' && c.params.type === 'stop').length, 0);
+  assert.equal(harness.calls.filter((c) => c.method === 'session/close').length, 2);
+  assert.equal(harness.calls.filter((c) => c.method === 'v4/storage/sessionData/purge').length, 1);
+  assert.deepEqual(harness.unmarked, ['sess_side_1']);
+});
+
+test('turnTimeoutMs stops child session, awaits stop before close/purge, and returns timeout error', async () => {
+  let stopStarted!: () => void;
+  let releaseStop!: () => void;
+  const stopStartedPromise = new Promise<void>((resolve) => {
+    stopStarted = resolve;
+  });
+  const stopGate = new Promise<void>((resolve) => {
+    releaseStop = resolve;
+  });
+
+  const harness = createHarness({
+    onSendText: () => {
+      // Intentionally never emit turn.completed so turnTimeoutMs triggers.
+    },
+    onStop: async () => {
+      stopStarted();
+      await stopGate;
+    },
+  });
+
+  const pendingOutcome = askZCodeSideQuestion(
+    makeRequest(),
+    { delta: () => {} },
+    { ...harness.deps, turnTimeoutMs: 25 },
+  );
+
+  await stopStartedPromise;
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(harness.calls.filter((c) => c.method === 'session/close').length, 1);
+  assert.equal(harness.calls.filter((c) => c.method === 'v4/storage/sessionData/purge').length, 0);
+
+  releaseStop();
+  const outcome = await pendingOutcome;
+
+  assert.equal(outcome.status, 'error');
+  assert.match(outcome.error, /timed out/i);
+  assert.doesNotMatch(outcome.error, /aborted/i);
+  assert.equal(harness.calls.filter((c) => c.method === 'v4/command' && c.params.type === 'stop').length, 1);
+  assert.equal(harness.calls.filter((c) => c.method === 'session/close').length, 2);
+  assert.equal(harness.calls.filter((c) => c.method === 'v4/storage/sessionData/purge').length, 1);
+  assert.deepEqual(harness.unmarked, ['sess_side_1']);
+});
+
+test('surfaces buildModelParams credential errors without falling back and cleans up child session', async () => {
+  const harness = createHarness();
+  const outcome = await askZCodeSideQuestion(
+    makeRequest({ model: 'GLM-5.3' }),
+    { delta: () => {} },
+    {
+      ...harness.deps,
+      buildModelParams: () => {
+        throw new Error('ZCode individual plan credential is missing or ambiguous');
+      },
+    },
+  );
+
+  assert.equal(outcome.status, 'error');
+  assert.match(outcome.error, /credential is missing or ambiguous/i);
+  assert.equal(harness.calls.filter((c) => c.method === 'v4/command' && c.params.type === 'sendText').length, 0);
+  assert.equal(harness.calls.filter((c) => c.method === 'session/close').length, 2);
+  assert.equal(harness.calls.filter((c) => c.method === 'v4/storage/sessionData/purge').length, 1);
+  assert.deepEqual(harness.unmarked, ['sess_side_1']);
 });

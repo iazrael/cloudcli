@@ -24,7 +24,7 @@ function buildTrackingKey(provider: LLMProvider, nativeSessionId: string): strin
  * Registers a provider-native session id as ephemeral so SQLite synchronizers
  * skip it before native storage purge completes.
  *
- * Consumers: `ephemeral-structured-prompt.service.ts` and unit tests.
+ * Consumers: `ephemeral-structured-prompt.service.ts`, `zcode-side-question.ts`, and unit tests.
  */
 export function markEphemeralNativeSession(provider: LLMProvider, nativeSessionId: string): void {
   const key = buildTrackingKey(provider, nativeSessionId);
@@ -62,7 +62,7 @@ export function isEphemeralNativeSession(provider: LLMProvider, nativeSessionId:
  * Removes a tracked ephemeral native session id after its native storage has
  * been purged.
  *
- * Consumers: `ephemeral-structured-prompt.service.ts` and unit tests.
+ * Consumers: `ephemeral-structured-prompt.service.ts`, `zcode-side-question.ts`, and unit tests.
  */
 export function unmarkEphemeralNativeSession(provider: LLMProvider, nativeSessionId: string): void {
   const key = buildTrackingKey(provider, nativeSessionId);

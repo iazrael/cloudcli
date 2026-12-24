@@ -212,7 +212,12 @@ export function readZCodeTokenUsedCount(value: unknown): number | undefined {
   return used > 0 ? used : undefined;
 }
 
-function extractText(value: unknown): string {
+/**
+ * Extracts text from a ZCode streaming delta or message-part payload.
+ *
+ * Consumers: `zcode-live-event-normalizer.ts` and `zcode-side-question.ts`.
+ */
+export function extractZCodeText(value: unknown): string {
   if (typeof value === 'string') {
     return value;
   }
@@ -222,6 +227,22 @@ function extractText(value: unknown): string {
     ?? readOptionalString(record?.content)
     ?? readOptionalString(record?.delta)
     ?? '';
+}
+
+/**
+ * Extracts a human-readable error message from a ZCode `error` / `fatal` /
+ * `turn.failed` event payload. Serialized adapter errors carry their message
+ * nested in `error.data.message`; flat records keep top-level fields.
+ *
+ * Consumers: `zcode-live-event-normalizer.ts` and `zcode-side-question.ts`.
+ */
+export function readZCodeEngineErrorText(payload: AnyRecord): string {
+  const errorRecord = readObjectRecord(payload.error);
+  return readOptionalString(errorRecord?.message)
+    ?? readOptionalString(readObjectRecord(errorRecord?.data)?.message)
+    ?? readOptionalString(payload.error)
+    ?? readOptionalString(payload.message)
+    ?? 'Unknown ZCode error';
 }
 
 function tryParseJsonObject(text: string): Record<string, unknown> | null {
@@ -259,8 +280,9 @@ type ZCodeSessionEvent = {
  *
  * Consumers: this normalizer's `normalize`; the runtime's run listener,
  * which reads the turn id and `inputId` to tell its own turn's terminal events
- * from those of turns the engine started itself; and the runtime's subagent
- * lifecycle watcher, which reads the same envelope outside a run.
+ * from those of turns the engine started itself; the runtime's subagent
+ * lifecycle watcher, which reads the same envelope outside a run; and
+ * `zcode-side-question.ts`, which streams `/btw` answers from `session/event`.
  */
 export function readZCodeSessionEvent(rawMessage: unknown, fallbackSessionId: string | null): ZCodeSessionEvent | null {
   const raw = readObjectRecord(compactProviderPayload(rawMessage));
@@ -591,15 +613,7 @@ export class ZCodeLiveEventNormalizer {
     }
 
     if (normalizedType === 'error' || normalizedType === 'fatal' || normalizedType === 'turn.failed') {
-      const errorRecord = readObjectRecord(payload.error);
-      // Serialized adapter errors carry their message nested in `data`
-      // (`{ name, data: { message, code, ... } }`); flat records keep the
-      // top-level fields.
-      const errorText = readOptionalString(errorRecord?.message)
-        ?? readOptionalString(readObjectRecord(errorRecord?.data)?.message)
-        ?? readOptionalString(payload.error)
-        ?? readOptionalString(payload.message)
-        ?? 'Unknown ZCode error';
+      const errorText = readZCodeEngineErrorText(payload);
       return [createNormalizedMessage({
         id: baseId,
         sessionId: eventSessionId,
@@ -811,7 +825,7 @@ export class ZCodeLiveEventNormalizer {
     }
 
     if (kind === 'reasoning_delta') {
-      const content = extractText(payload.delta);
+      const content = extractZCodeText(payload.delta);
       if (!content) {
         return [];
       }
@@ -856,7 +870,7 @@ export class ZCodeLiveEventNormalizer {
     }
 
     if (kind === 'text_delta') {
-      const content = extractText(payload.delta);
+      const content = extractZCodeText(payload.delta);
       if (!content) {
         return [];
       }
