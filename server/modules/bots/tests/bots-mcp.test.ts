@@ -837,6 +837,7 @@ async function verifyBotAfterClear(t: test.TestContext, provider: 'antigravity' 
         sessionsDb.setSessionBotId(sessionId, botId);
         sessionsDb.assignProviderSessionId(sessionId, `${provider}-old`);
         const runtime = createBotsRuntime({
+            titleGenerator: null,
             isSessionBusy: (id) => ctx.busySessions.has(id),
             abortSessionRun: async () => true,
             authService: ctx.authService,
