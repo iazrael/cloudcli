@@ -3,7 +3,13 @@ import { stat } from 'node:fs/promises';
 import readline from 'node:readline';
 
 import type { AnyRecord } from '@/shared/types.js';
-import { AppError, SIDE_CONVERSATION_BOUNDARY_PROMPT, SIDE_CONVERSATION_DEVELOPER_INSTRUCTIONS, SIDE_QUESTION_ANSWER_SEPARATOR } from '@/shared/utils.js';
+import {
+  AppError,
+  SIDE_CONVERSATION_BOUNDARY_PROMPT,
+  SIDE_CONVERSATION_DEVELOPER_INSTRUCTIONS,
+  SIDE_QUESTION_ANSWER_SEPARATOR,
+  readObjectRecord,
+} from '@/shared/utils.js';
 
 import { isCodexScriptLauncher, resolveCodexCliLaunchSpec } from './codex-cli-path.js';
 
@@ -252,8 +258,17 @@ export async function openCodexAppServer(
 
   let markExited!: () => void;
   const exited = new Promise<void>((resolve) => { markExited = resolve; });
-  child.on('error', (error) => failPending(error.message));
+  let killTimer: NodeJS.Timeout | undefined;
+  const clearKillTimer = () => {
+    clearTimeout(killTimer);
+    killTimer = undefined;
+  };
+  child.on('error', (error) => {
+    clearKillTimer();
+    failPending(error.message);
+  });
   child.on('exit', (code, signal) => {
+    clearKillTimer();
     markExited();
     console.log(
       `[Codex] app-server exited (code ${code ?? 'null'}, signal ${signal ?? 'null'}, `
@@ -326,7 +341,15 @@ export async function openCodexAppServer(
       options.signal.removeEventListener('abort', onAbortSignal);
     }
     reader.close();
-    child.kill();
+    child.kill('SIGTERM');
+    killTimer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Process already exited.
+      }
+    }, 1_000);
+    killTimer.unref();
   };
 
   // One registered handler in the common cases; a side question stacks one
@@ -743,7 +766,15 @@ export const codexAppServer = {
               mcp_servers: mcpServers,
               web_search: 'disabled',
               apps,
-              features: { plugins: false },
+              features: {
+                plugins: false,
+                hooks: false,
+                multi_agent: false,
+                multi_agent_v2: false,
+                image_generation: false,
+              },
+              'tools.experimental_request_user_input.enabled': false,
+              'tools.update_plan.enabled': false,
             },
           });
         }).then((forkResult) => {
@@ -752,11 +783,20 @@ export const codexAppServer = {
             return;
           }
 
-          const typedForkResult = forkResult as { thread?: { id?: unknown } } | undefined;
-          const forkThreadId = typeof typedForkResult?.thread?.id === 'string' ? typedForkResult.thread.id : '';
+          const typedForkResult = readObjectRecord(forkResult);
+          const forkThread = readObjectRecord(typedForkResult?.thread);
+          const forkSandbox = readObjectRecord(typedForkResult?.sandbox);
+          const forkThreadId = typeof forkThread?.id === 'string' ? forkThread.id : '';
           if (!forkThreadId) {
             settle(() => reject(new AppError('Codex reported a side-question fork without a thread id.', {
               code: 'FORK_FAILED',
+              statusCode: 502,
+            })));
+            return;
+          }
+          if (forkSandbox?.type !== 'readOnly' || forkThread?.ephemeral !== true) {
+            settle(() => reject(new AppError('Codex side-question fork did not satisfy read-only ephemeral isolation.', {
+              code: 'CODEX_SIDE_QUESTION_ISOLATION',
               statusCode: 502,
             })));
             return;
@@ -814,6 +854,13 @@ export const codexAppServer = {
             if (method === 'turn/completed') {
               const status = notificationParams.turn?.status;
               if (status === 'completed') {
+                if (!text.trim()) {
+                  settle(() => reject(new AppError('Codex returned no answer.', {
+                    code: 'CODEX_SIDE_QUESTION_EMPTY',
+                    statusCode: 502,
+                  })));
+                  return;
+                }
                 settle(() => resolve(text));
                 return;
               }

@@ -9,7 +9,7 @@
  * 3. `AntigravitySessionsProvider.fetchHistory` and `getTokenUsage` overriding
  *    stale `1048576` snapshots, preserving modern near-threshold snapshots,
  *    and populating `total` on transcript fallback.
- * 4. `AntigravityRuntimeProvider` print and ACP paths (Turn 1 DB commit, Turn 2
+ * 4. `AntigravityRuntimeProvider` ACP path (Turn 1 DB commit, Turn 2
  *    same-model live reading, Turn 3 mid-session model switch).
  */
 
@@ -269,7 +269,7 @@ test('AntigravitySessionsProvider overrides stale 1048576 snapshots and fills tr
   }
 });
 
-//----------------- RUNTIME (PRINT + ACP) TESTS ------------
+//----------------- RUNTIME (ACP) TESTS ------------
 
 const sharedStubDir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'agy-ctx-shared-stub-'));
 const sharedStubPath = path.join(sharedStubDir, 'agy');
@@ -280,14 +280,6 @@ fsSync.writeFileSync(
 const fs = require('fs');
 const path = require('path');
 const Database = require(${JSON.stringify(betterSqlitePath)});
-
-if (process.argv[2] !== 'acp') {
-  const sid = process.env.AGY_PRINT_CONV_ID;
-  console.log(JSON.stringify({ event: 'init', conversation_id: sid, init: { cwd: '/tmp' } }));
-  console.log(JSON.stringify({ event: 'step_update', step_update: { step_index: 1, type: 'PLANNER_RESPONSE', content: 'ok', usage: { input_tokens: 1000, output_tokens: 50, total_tokens: 1050 } } }));
-  console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', usage: { input_tokens: 1000, output_tokens: 50, total_tokens: 1050 } } }));
-  process.exit(0);
-}
 
 const dbPath = process.env.AGY_TEST_DB_PATH;
 const convId = process.env.AGY_TEST_CONV_ID;

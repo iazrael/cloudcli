@@ -46,8 +46,9 @@ type RuntimeSideQuestion = {
 const appServer = codexAppServer as unknown as AppServerSideQuestion;
 const runtime = codexRuntime as unknown as RuntimeSideQuestion;
 
-type Mode = 'complete' | 'failed' | 'fork-error' | 'hang' | 'server-request' | 'plugin-list-error'
-  | 'initialize-hang' | 'completed-only' | 'two-streamed' | 'streamed-then-completed-only';
+type Mode = 'complete' | 'failed' | 'fork-error' | 'hang' | 'sigterm-ignore' | 'server-request' | 'plugin-list-error'
+  | 'initialize-hang' | 'completed-only' | 'two-streamed' | 'streamed-then-completed-only'
+  | 'empty-completed' | 'non-readonly-fork' | 'non-ephemeral-fork';
 
 /**
  * The fake app-server. `mode` decides how the turn goes; everything received
@@ -77,6 +78,9 @@ const APPS_CONFIG = ${JSON.stringify(appsConfig)};
 // project — this is what the "cwd-aware config/read" tests are checking for.
 const PROJECT_ONLY_MCP_SERVER_NAMES = ${JSON.stringify(projectOnlyMcpServerNames)};
 fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+if (MODE === 'sigterm-ignore') {
+  process.on('SIGTERM', () => {});
+}
 setTimeout(() => process.exit(0), 15000);
 const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
 const notify = (method, params) => send({ jsonrpc: '2.0', method, params });
@@ -87,9 +91,13 @@ const FORK = ${JSON.stringify(FORK_THREAD)};
 let serverRequestId = null;
 
 function runTurn() {
-  if (MODE === 'hang') {
+  if (MODE === 'hang' || MODE === 'sigterm-ignore') {
     delta(FORK, 'Partial');
     setInterval(() => {}, 1000);
+    return;
+  }
+  if (MODE === 'empty-completed') {
+    notify('turn/completed', { threadId: FORK, turn: turn('completed', null) });
     return;
   }
   if (MODE === 'failed') {
@@ -165,7 +173,15 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       send({ jsonrpc: '2.0', id: message.id, error: { code: -32600, message: 'thread not found: ${PARENT_THREAD}' } });
       return;
     }
-    send({ jsonrpc: '2.0', id: message.id, result: { thread: { id: FORK, path: null, ephemeral: true }, model: 'gpt-5.6', cwd: '/' } });
+    if (MODE === 'non-readonly-fork') {
+      send({ jsonrpc: '2.0', id: message.id, result: { thread: { id: FORK, path: null, ephemeral: true }, sandbox: { type: 'workspaceWrite', networkAccess: false }, model: 'gpt-5.6', cwd: '/' } });
+      return;
+    }
+    if (MODE === 'non-ephemeral-fork') {
+      send({ jsonrpc: '2.0', id: message.id, result: { thread: { id: FORK, path: null, ephemeral: false }, sandbox: { type: 'readOnly', networkAccess: false }, model: 'gpt-5.6', cwd: '/' } });
+      return;
+    }
+    send({ jsonrpc: '2.0', id: message.id, result: { thread: { id: FORK, path: null, ephemeral: true }, sandbox: { type: 'readOnly', networkAccess: false }, model: 'gpt-5.6', cwd: '/' } });
   } else if (message.method === 'turn/start') {
     if (MODE === 'server-request') {
       // A server request whose id collides with the pending turn/start id.
@@ -252,7 +268,15 @@ test('the fork is ephemeral, read-only and carries the side-conversation instruc
         mcp_servers: {},
         web_search: 'disabled',
         apps: { _default: { enabled: false } },
-        features: { plugins: false },
+        features: {
+          plugins: false,
+          hooks: false,
+          multi_agent: false,
+          multi_agent_v2: false,
+          image_generation: false,
+        },
+        'tools.experimental_request_user_input.enabled': false,
+        'tools.update_plan.enabled': false,
       },
     });
   });
@@ -273,7 +297,15 @@ test('the fork disables every MCP server config/read names, by name, instead of 
       mcp_servers: { github: { enabled: false }, filesystem: { enabled: false } },
       web_search: 'disabled',
       apps: { _default: { enabled: false } },
-      features: { plugins: false },
+      features: {
+        plugins: false,
+        hooks: false,
+        multi_agent: false,
+        multi_agent_v2: false,
+        image_generation: false,
+      },
+      'tools.experimental_request_user_input.enabled': false,
+      'tools.update_plan.enabled': false,
     });
   }, ['github', 'filesystem']);
 });
@@ -368,7 +400,13 @@ test('the fork switches plugins off with features.plugins, whether or not plugin
     await withFakeAppServer(mode, async ({ received }) => {
       await appServer.askSideQuestion!(askInput(), () => {});
       const fork = (await received()).find((line) => line.method === 'thread/fork');
-      assert.deepEqual(fork?.params.config.features, { plugins: false }, `features override in ${mode} mode`);
+      assert.deepEqual(fork?.params.config.features, {
+        plugins: false,
+        hooks: false,
+        multi_agent: false,
+        multi_agent_v2: false,
+        image_generation: false,
+      }, `features override in ${mode} mode`);
     }, [], ['github@openai-api-curated']);
   }
 });
@@ -448,6 +486,44 @@ test('an agent message that arrives only as item/completed after a streamed one 
 test('a failed turn rejects with the turn\'s error message',{ concurrency: false }, async () => {
   await withFakeAppServer('failed', async () => {
     await assert.rejects(appServer.askSideQuestion!(askInput(), () => {}), /model overloaded/);
+  });
+});
+
+test('a completed turn with no assistant text rejects instead of returning an empty answer', { concurrency: false }, async () => {
+  await withFakeAppServer('empty-completed', async () => {
+    await assert.rejects(appServer.askSideQuestion!(askInput(), () => {}), /Codex returned no answer/);
+  });
+});
+
+test('a fork whose returned sandbox or ephemeral flag violates read-only isolation rejects without starting a turn', { concurrency: false }, async () => {
+  for (const mode of ['non-readonly-fork', 'non-ephemeral-fork'] as const) {
+    await withFakeAppServer(mode, async ({ received }) => {
+      await assert.rejects(appServer.askSideQuestion!(askInput(), () => {}), /read-only ephemeral isolation/);
+      const lines = await received();
+      assert.equal(lines.some((line) => line.method === 'turn/start'), false);
+    });
+  }
+});
+
+test('an aborted child that ignores SIGTERM is terminated by SIGKILL fallback', { concurrency: false }, async () => {
+  await withFakeAppServer('sigterm-ignore', async ({ pidFile }) => {
+    const controller = new AbortController();
+    let sawDelta = false;
+    const pending = appServer.askSideQuestion!(askInput({ signal: controller.signal }), () => { sawDelta = true; });
+    for (let attempt = 0; attempt < 200 && !sawDelta; attempt += 1) {
+      await settle();
+    }
+    assert.ok(sawDelta, 'the turn was under way before the abort');
+    const pid = Number(await readFile(pidFile, 'utf8'));
+
+    controller.abort();
+    await assert.rejects(pending);
+
+    let alive = true;
+    for (let attempt = 0; attempt < 120 && alive; attempt += 1) {
+      try { process.kill(pid, 0); await settle(); } catch { alive = false; }
+    }
+    assert.equal(alive, false, 'the SIGTERM-ignoring child is killed by SIGKILL fallback');
   });
 });
 
