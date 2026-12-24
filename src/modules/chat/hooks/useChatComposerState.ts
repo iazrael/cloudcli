@@ -62,7 +62,7 @@ import type {
 } from '@/shared/types';
 import { describeBackgroundTask, ownBackgroundTasks } from '@/modules/chat/utils/backgroundTasks';
 import { escapeRegExp } from '@/modules/chat/utils/chatFormatting';
-import { resizeComposerTextarea } from '@/modules/chat/utils/composerTextareaResize';
+import { resizeComposerTextarea } from '@/shared/composerTextareaResize';
 
 import { useFileMentions } from '@/modules/chat/hooks/useFileMentions';
 import type { SlashCommand } from '@/shared/types';

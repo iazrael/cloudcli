@@ -1,3 +1,8 @@
+/**
+ * Auto-size measurement shared by the chat composer textarea and the
+ * `ExpandableTextarea` form primitive (moved here from the chat module when
+ * the latter became the second consumer).
+ */
 export type ComposerTextareaResizeResult = {
   /** Whether the textarea content currently spans more than two lines. */
   expanded: boolean;
@@ -34,7 +39,7 @@ function resolveLineHeightPx(target: HTMLTextAreaElement, cachedLineHeight: numb
 }
 
 /**
- * Auto-sizes the chat composer textarea without jittering long drafts.
+ * Auto-sizes a textarea without jittering long drafts.
  *
  * - In fullscreen mode (`data-fullscreen-editor="true"`), height is owned by flex layout.
  * - When the textarea is already pinned to its CSS `max-height` ceiling and still

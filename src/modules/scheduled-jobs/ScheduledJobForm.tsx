@@ -13,7 +13,7 @@ import { PROVIDER_FALLBACK_ORDER } from '@/shared/providerCatalogFallback';
 import { useProviderCapabilitiesMap } from '@/shared/hooks/useProviderCapabilities';
 import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
-import { LLMProviderLogo, UnifiedModelPicker } from '@/shared/ui';
+import { ExpandableTextarea, LLMProviderLogo, UnifiedModelPicker } from '@/shared/ui';
 import { partitionEffortOptions } from '@/shared/ui/composerModelPickerUtils';
 import { findCatalogModelOption, readLocalDateTimeInputValue, toLocalDateTimeInputValue } from '@/shared/utils';
 import { DEFAULT_EFFORT_VALUE, SCHEDULED_JOB_ROTATE_AFTER_DAYS_OPTIONS } from '@/shared/constants';
@@ -374,12 +374,11 @@ export function ScheduledJobForm({
 
       <label className="block">
         <span className="text-xs font-medium text-muted-foreground">{t('form.prompt')}</span>
-        <textarea
+        <ExpandableTextarea
           value={prompt}
           onChange={(event) => setPrompt(event.target.value)}
           placeholder={t('form.promptPlaceholder')}
-          rows={3}
-          className="mt-1 w-full resize-y rounded-md border border-border/60 bg-background px-2 py-1.5 text-sm text-foreground"
+          className="mt-1"
         />
       </label>
 

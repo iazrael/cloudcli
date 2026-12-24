@@ -142,6 +142,7 @@
           "src/shared/providerCatalogFallback.ts",
             "src/shared/mcpCapabilitiesFallback.ts",
           "src/shared/chatFont.ts",
+          "src/shared/composerTextareaResize.ts",
           "src/shared/authToken.ts",
           "src/shared/voiceConfig.ts",
           "src/shared/codeEditorSettings.ts",

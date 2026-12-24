@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 import { afterEach, describe, test, vi } from 'vitest';
 
-import { resizeComposerTextarea } from '@/modules/chat/utils/composerTextareaResize';
+import { resizeComposerTextarea } from '@/shared/composerTextareaResize';
 
 function createMeasuredTextarea(metrics: {
   scrollHeight: number;

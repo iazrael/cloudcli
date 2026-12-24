@@ -483,6 +483,33 @@ test('editing a bound reuse job keeps the model/provider button disabled while a
   assert.ok(plainOptions.some((node) => node.closest('[cmdk-group]')?.textContent?.includes('OpenAI')));
 });
 
+test('the prompt field offers the fullscreen editor once its content exceeds two lines', () => {
+  const onSave = vi.fn();
+  const { container } = renderForm(null, onSave);
+
+  const prompt = container.querySelector('textarea') as HTMLTextAreaElement;
+  // jsdom measures textareas at zero height; pin three lines to cross the expand threshold.
+  Object.defineProperty(prompt, 'scrollHeight', { get: () => 72, configurable: true });
+  Object.defineProperty(prompt, 'clientHeight', { get: () => 24, configurable: true });
+
+  const expandTrigger = () => Array.from(container.querySelectorAll('button'))
+    .find((btn) => /input\.expandEditor|Fullscreen editor|全屏编辑/.test(btn.getAttribute('aria-label') ?? ''));
+
+  assert.equal(expandTrigger(), undefined, 'short prompts keep the field compact');
+  fireEvent.change(prompt, { target: { value: 'line1\nline2\nline3' } });
+  assert.ok(expandTrigger(), 'the expand trigger appears above two lines');
+
+  fireEvent.click(expandTrigger() as HTMLButtonElement);
+  const shell = document.querySelector('[data-fullscreen-shell="true"]');
+  assert.ok(shell, 'entering fullscreen mounts the full-viewport editor layer');
+
+  const exit = Array.from(shell!.querySelectorAll('button'))
+    .find((btn) => /input\.collapseEditor|Exit fullscreen|退出全屏/.test(btn.getAttribute('aria-label') ?? ''));
+  assert.ok(exit, 'the fullscreen layer carries the exit button');
+  fireEvent.click(exit as HTMLButtonElement);
+  assert.equal(document.querySelector('[data-fullscreen-shell="true"]'), null);
+});
+
 test('model picker hides providers reported as not installed', async () => {
   vi.spyOn(api.providers, 'models').mockImplementation(async () => okResponse({
     models: { OPTIONS: [{ value: 'plain', label: 'Plain' }] },
