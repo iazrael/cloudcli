@@ -138,6 +138,16 @@ export function listZCodeEngineTurns(): ActiveEngineTurn[] {
   return turns.sort((left, right) => left.startedAt - right.startedAt);
 }
 
+/**
+ * Removes one engine session's tracked turn immediately.
+ *
+ * Consumer: `zcode-side-question.ts`, so a closed disposable side-question
+ * session never leaves a stale entry in `openTurns`.
+ */
+export function forgetZCodeEngineTurn(engineSessionId: string): void {
+  openTurns.delete(engineSessionId);
+}
+
 /** Forgets every open turn; used by tests and when the engine process dies. */
 export function clearZCodeEngineTurns(): void {
   openTurns.clear();

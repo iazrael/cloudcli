@@ -1,6 +1,6 @@
 # Provider 架构与接入指南
 
-> 基准：374287fb / 2026-12-24
+> 基准：1d94542b / 2026-12-24
 > **核心文档**：改动 `server/modules/providers/**` 或 `server/shared/{types,interfaces}.ts` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 > 引用一律给"文件路径 + 符号名"，不用行号。
@@ -57,7 +57,7 @@ Codex 的聊天、认证状态里的版本探测和额度读取共用一个启�
 
 ## ZCode 空闲会话回收
 
-CloudCLI 通过 `session/subscribe` 持续接收后台事件，ZCode 自带的回收池会跳过这些订阅。Provider 每 5 分钟检查一次，空闲满 30 分钟或归档时尝试 `session/releaseUnderDirectory`。它会释放整个目录树中的运行时，所以同目录或子目录还有未到期会话、未发送首条消息的新会话、运行中的对话、后台任务、子代理或待处理交互时都要等。引擎也会检查是否忙碌。释放时创建、恢复和分叉会等待请求结束。只清理引擎确认释放的会话，保留历史和 ID 映射，下次发送走 `session/resume`。
+CloudCLI 通过 `session/subscribe` 持续接收后台事件，ZCode 自带的回收池会跳过这些订阅。Provider 每 5 分钟检查一次，空闲满 30 分钟或归档时尝试 `session/releaseUnderDirectory`。它会释放整个目录树中的运行时，所以同目录或子目录还有未到期会话、未发送首条消息的新会话、运行中的对话、活跃旁问（`hasActiveZCodeSideQuestionForParent`）、后台任务、子代理或待处理交互时都要等。引擎也会检查是否忙碌。释放时创建、恢复和分叉会等待请求结束。只清理引擎确认释放的会话，保留历史和 ID 映射，下次发送走 `session/resume`。
 
 ## Codex 自动标题
 
@@ -318,7 +318,7 @@ opencode 的自动命名由引擎自己做，CloudCLI 只负责不挡路。引�
 
 Antigravity 通过独立的轻量 `agy acp --include-default-customizations=false` 进程执行 `session/fork`，启动前先用 `checkResumeSource` 确认源会话在主数据根中。侧栏复制整个会话，消息分叉保留所选轮次的回答（agy ≥ 1.5.28，用户行原生 `step_index` 映射为嵌套字段 `_meta.jetbrains.air.fork.messageId` 的 `step-N`）。引擎复制原生步骤，JSONL 只记录后续对话。CloudCLI 先经 `session/close` + 关闭 `stdin`（`AntigravityAcpClient.shutdown`）等进程正常退出落盘，再按分支 SQLite 的最后一步截取源转录，在分支日志目录保存 `cloudcli-fork.jsonl`，回读按步骤合并，原生日志优先；分叉收尾若在落盘阶段失败会自动回滚清理新创建的原生分支，避免残留孤儿会话。外部工具创建的旧分支若缺少继承转录，无法回显缺失部分。
 
-旁问（`askSideQuestion`）建立在同一 fork 机制上：claude 优先把旁问写进驻留进程的原生 stdin（不落盘、不打断在跑回合），引擎不接时回落 SDK 只读 fork 副本；codex 用一次性 off-disk fork，opencode 在 fork 副本上 deny 全部变更动作（denied 动作的工具直接从工具集消失）后提问，走私有 `/api/event` SSE 流收答，答完删除副本。Antigravity 的 `/btw` 使用独立 ACP 进程（`--cli_dir_name cloudcli-side-question --sandbox --include-default-customizations=false`）和临时分叉：`ensureSideQuestionSettingsPinned` 在 `<dataRoot>/cloudcli-side-question/settings.json` 锁定 `toolPermission: 'strict'`（不改用户主 `settings.json`），保持 `default` 模式（不切 `plan`），通过 `session/fork` 的 `_meta.antigravity.systemPrompt.append` 注入旁路边界，并按 `request.model` 经 `session/set_model` 同步模型；`session/request_permission` 仅放行只读工具白名单（`read_file` / `view_file*` / `find_by_name` / `grep_search` / `list_dir` / `code_search`），其余一律 `reject_once`（兜底 `cancel`）前置拦截而不杀进程。取消走 `session/cancel`，结束走 `session/close` + 关闭 `stdin` 优雅退出，随后回收临时存储并在清理影子行时广播 `broadcastSessionRemoved`。
+旁问（`askSideQuestion`）建立在同一 fork 机制上：claude 优先把旁问写进驻留进程的原生 stdin（不落盘、不打断在跑回合），引擎不接时回落 SDK 只读 fork 副本；codex 用一次性 off-disk fork，opencode 在 fork 副本上 deny 全部变更动作（denied 动作的工具直接从工具集消失）后提问，走私有 `/api/event` SSE 流收答，答完删除副本。Antigravity 的 `/btw` 使用独立 ACP 进程（`--cli_dir_name cloudcli-side-question --sandbox --include-default-customizations=false`）和临时分叉：`ensureSideQuestionSettingsPinned` 在 `<dataRoot>/cloudcli-side-question/settings.json` 锁定 `toolPermission: 'strict'`（不改用户主 `settings.json`），保持 `default` 模式（不切 `plan`），通过 `session/fork` 的 `_meta.antigravity.systemPrompt.append` 注入旁路边界，并按 `request.model` 经 `session/set_model` 同步模型；`session/request_permission` 仅放行只读工具白名单（`read_file` / `view_file*` / `find_by_name` / `grep_search` / `list_dir` / `code_search`），其余一律 `reject_once`（兜底 `cancel`）前置拦截而不杀进程。取消走 `session/cancel`，结束走 `session/close` + 关闭 `stdin` 优雅退出，随后回收临时存储并在清理影子行时广播 `broadcastSessionRemoved`。ZCode 的 `/btw`（`zcode-side-question.ts`）复用共享 `app-server`：先 `session/resume` 激活父会话并用活跃引用计数挡住同目录空闲回收，通过 `v4/command` `createSelectionSideSession`（空 payload）在父会话运行中也可安全创建 `selection_side_chat` 临时分支（`parent_id` 非空，同步器天然忽略，同时加 `markEphemeralNativeSession` 双保险）；随后 `session/close` 卸载自动激活的副本，再以 `session/resume` 传入 `toolAllowlist: ['Read', 'Glob', 'Grep']`、`mcpServers: []`、`dynamicWorkflowEnabled: false`、`offPeakToolEnabled: false` 从工具注册表裁剪掉全部变更/子代理/MCP 工具，并 `session/setMode('build')`（未登记进 `runLifecycle`，任何意外权限回调默认 `deny`）；`session/subscribe` 后走 `v4/command` `sendText` 流式收答，取消时仅对临时分支发 `v4/command` `stop`；结束时 `session/close`、`forgetZCodeEngineTurn` 并优先经 `v4/storage/sessionData/purge` 清理（未命中或失败时回退 `ZCodeSessionsProvider.cleanupEphemeralSession`），仅在清理成功后解除 ephemeral 标记。
 
 **fork 出来的会话继承源会话报过的上下文窗口。** Claude 的 fork 由 SDK 复制转录并另起一个原生会话 id，而上下文窗口是按原生 id 记的（见下文「Token 用量口径」）；fork 出的新 id 查不到源会话报过的窗口，只能回落 `CONTEXT_WINDOW` 或默认 200K——一个 1M 窗口的会话在 fork 的第一轮里会按 200K 算占用，画出五倍的占用率。所以 fork 建好时把源会话报过的窗口复制到新原生 id 上，fork 的首次读数就和源会话一致。别的引擎不报这个窗口（口径见「Token 用量口径」），不涉及继承。
 

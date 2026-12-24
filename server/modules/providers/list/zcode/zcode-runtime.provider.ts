@@ -45,6 +45,9 @@ import type {
   ProviderMcpServer,
   ProviderRuntimeContext,
   ProviderRuntimeWriter,
+  SideQuestionOutcome,
+  SideQuestionRequest,
+  SideQuestionSink,
   ZcodeBashWatchdogCause,
 } from '@/shared/types.js';
 import { createCompleteMessage, createNormalizedMessage, generateMessageId, readObjectRecord, readOptionalString } from '@/shared/utils.js';
@@ -72,6 +75,7 @@ import {
 import { readZCodeBackgroundSettlements } from './zcode-bash-settle-reader.js';
 import { createZcodeBashWatchdog } from './zcode-background-bash-watchdog.js';
 import { buildZCodeSendModelParams } from './zcode-models.provider.js';
+import { askZCodeSideQuestion, hasActiveZCodeSideQuestionForParent } from './zcode-side-question.js';
 import { EngineSilenceTimeoutError, ZCodeRunLifecycle, resolveSilenceTimeoutMs } from './zcode-run-lifecycle.js';
 import type { RunHandle, RunSettle } from './zcode-run-lifecycle.js';
 
@@ -342,7 +346,8 @@ export const idleSessions = new ZCodeIdleSessions(
     || !!runLifecycle.handleOf(appId)
     || zcodeBackgroundWork.hasSession(appId)
     || runLifecycle.hasPendingPermissionsForSession(id)
-    || listZCodeEngineTurns().some((turn) => turn.engineSessionId === id),
+    || listZCodeEngineTurns().some((turn) => turn.engineSessionId === id)
+    || hasActiveZCodeSideQuestionForParent(id),
   (id) => {
     appliedPermissionModes.delete(id);
     sessionsAwaitingFirstPrompt.delete(id);
@@ -522,6 +527,11 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
   readonly supportsTaskExecution = true;
   /** Phase 1.0 probe confirmed ZCode supports session-isolated HTTP MCP headers on session/create & resume. */
   readonly supportsCoordinator = true;
+  /** Answers `/btw` side questions on a disposable read-only `selection_side_chat` branch. */
+  readonly askSideQuestion = (
+    request: SideQuestionRequest,
+    sink: SideQuestionSink,
+  ): Promise<SideQuestionOutcome> => askZCodeSideQuestion(request, sink, { idleSessions });
   /**
    * Cancels leaked background Bash tasks: one running past its max-runtime
    * budget, or one whose engine output has gone quiet for the stall budget.

@@ -180,7 +180,9 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
     supportsAbort: true,
     supportsSteering: false,
     supportsContextClearing: false,
-    supportsSideQuestions: false,
+    // The runtime answers on a disposable selection_side_chat branch resumed
+    // with a read-only toolAllowlist and empty mcpServers, then purged on exit.
+    supportsSideQuestions: true,
     // The zcode runtime carries the engine permission bridge (interaction/
     // requestPermission → chat cards), so its runtime.permissions facet is
     // present even though permission MODES are the primary gate.
