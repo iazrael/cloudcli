@@ -1,4 +1,4 @@
-import { Loader2, MessageSquare, Pin } from 'lucide-react';
+import { Bot, Loader2, MessageSquare, Pin } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { MouseEvent } from 'react';
 import type { TFunction } from 'i18next';
@@ -228,7 +228,17 @@ export default function SidebarRecentConversations({
                     <span className="truncate">{conversation.sessionTitle}</span>
                   </span>
                   <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[10px] leading-3 text-muted-foreground">
-                    <span className="truncate">{conversation.projectDisplayName}</span>
+                    {conversation.botId ? (
+                      <span
+                        data-testid="recent-conversation-bot-badge"
+                        className="inline-flex min-w-0 items-center gap-1 rounded bg-primary/10 px-1 py-0.5 font-medium text-primary"
+                      >
+                        <Bot aria-label="Bot" className="h-2.5 w-2.5 flex-shrink-0" />
+                        <span className="truncate">{conversation.projectDisplayName}</span>
+                      </span>
+                    ) : (
+                      <span className="truncate">{conversation.projectDisplayName}</span>
+                    )}
                     {isProcessing ? (
                       <>
                         <span className="flex-shrink-0 text-muted-foreground/40">·</span>

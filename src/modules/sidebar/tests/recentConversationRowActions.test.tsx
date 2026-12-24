@@ -160,3 +160,19 @@ test('a session needing attention gets the amber dot', () => {
   const rows = container.querySelectorAll('[data-testid="recent-conversation-row"]');
   assert.equal(rows.length, 2);
 });
+
+test('a bot conversation renders a bot badge around its project name while plain sessions do not', () => {
+  const { container } = renderList(
+    [
+      conversation('s-bot', { projectDisplayName: 'Faye', botId: 'bot-faye' }),
+      conversation('s-plain', { projectDisplayName: 'cloudcli', botId: null }),
+      conversation('s-empty-bot', { projectDisplayName: 'other', botId: '' }),
+    ],
+    makeActions(),
+  );
+
+  const badges = container.querySelectorAll('[data-testid="recent-conversation-bot-badge"]');
+  assert.equal(badges.length, 1);
+  assert.equal(badges[0].textContent, 'Faye');
+  assert.ok(badges[0].querySelector('[aria-label="Bot"]'));
+});
