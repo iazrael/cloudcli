@@ -8,7 +8,7 @@
  * - Verifies session exists, is unarchived, is not a worker session, matches
  *   `sessions.bot_id === claims.botId`, the Bot is `active`, its project is
  *   unarchived, and `isSessionBusy(sessionId)` is true (401/403 otherwise).
- * - Exposes 7 minimal tools: `bot_state_get`, `bot_state_patch`,
+ * - Exposes 8 tools: `bot_followup`, `bot_state_get`, `bot_state_patch`,
  *   `bot_memory_recall`, `bot_memory_read`, `bot_memory_retain`,
  *   `bot_memory_invalidate`, and `bot_profile_propose`.
  *
@@ -27,6 +27,7 @@ import { broadcastBotsChanged } from '@/modules/websocket/index.js';
 import type { BotSessionTokenClaims } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
+import { followupInput, followupTurns, manageFollowups } from './bot-followups.service.js';
 import type { BotAuthService } from './bot-auth.service.js';
 import { botAuthService } from './bot-auth.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
@@ -149,6 +150,22 @@ function registerBotMcpTools(
     }
     return bot;
   };
+
+  server.registerTool(
+    'bot_followup',
+    {
+      title: '管理主动跟进',
+      description: '仅按当前用户明确委托操作。list 后用 id 和 version 调整。create 需 goal、kind、zone(IANA)、due(ISO)、可选 stop 和 minutes。question 等回复并最多追问一次，memory 盯 mds_stores 连涨三次，report 对比每日 job-homes PID，screen 仅检查 5900 监听。answer 写入回复并结束。开关只能用户操作。',
+      inputSchema: followupInput,
+      annotations: { title:'管理主动跟进', readOnlyHint:false, destructiveHint:false, idempotentHint:false, openWorldHint:false },
+    },
+    wrap(raw => {
+      assertActiveBot();
+      const scope = followupTurns.get(caller.sessionId);
+      if (!scope || scope.bot !== caller.botId || scope.generation !== caller.generation) throw new AppError('仅可在交互会话中跟进',{code:'FORBIDDEN',statusCode:403});
+      return manageFollowups(scope,raw);
+    }),
+  );
 
   server.registerTool(
     'bot_state_get',

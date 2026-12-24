@@ -1,4 +1,5 @@
 export {
+  deliverFollowup,
   // Used by notification tests and delivery workflows to create channel payloads.
   buildNotificationPayload,
   // Used by provider runtimes and Settings to create normalized notification events.

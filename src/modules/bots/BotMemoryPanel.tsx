@@ -29,6 +29,7 @@ import type {
   BotPatchWorkingStatePayload,
   BotSummary,
 } from '@/shared/types';
+import { BotFollowups } from '@/modules/bots/BotFollowups';
 import { useBotDetail } from '@/modules/bots/hooks/useBotDetail';
 import { useBotMemory } from '@/modules/bots/hooks/useBotMemory';
 import {
@@ -504,6 +505,8 @@ export function BotMemoryPanel({
                   </div>
                 </div>
               )}
+
+              {bot && !isReadOnly && <BotFollowups key={botId} botId={botId} goals={bot.workingState.activeGoals} />}
 
               {/* Active Goals living list */}
               <section className="space-y-1.5">

@@ -176,6 +176,11 @@ test('/api/bots covers CRUD, cross-project listing, permission elevation guard, 
     const bot = readBot(created.body);
     const botId = bot.botId as string;
     assert.ok(botId);
+    const board = await request('POST', `/api/bots/${botId}/followups`, { action: 'list' });
+    assert.equal(board.status, 200);
+    assert.equal(readData(board.body).enabled, false);
+    const spoof = await request('POST', `/api/bots/${botId}/followups`, { action: 'list', owner: userId });
+    assert.equal(spoof.status, 400);
     assert.equal(bot.permissionMode, 'acceptEdits');
     assert.equal(bot.defaultProvider, 'claude');
     assert.equal(bot.scheduledJobCount, 0);

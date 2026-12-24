@@ -6,7 +6,7 @@
  * lifetime (not rotated on every turn) so resident provider sessions keep reusing
  * their engine processes cleanly, and are immediately invalidated with a monotonic
  * `generation` bump when the Bot archives, the session archives, `/clear`
- * detaches the provider session, or an explicit revocation occurs.
+ * detaches the provider session, interactive ownership changes, or an explicit revocation occurs.
  *
  * Consumers: `bots-mcp.routes.ts`, `bots-runtime.service.ts`, and Batch 2a tests.
  */
@@ -17,10 +17,11 @@ import type { BotSessionTokenClaims } from '@/shared/types.js';
 
 export type IssuedBotSessionToken = BotSessionTokenClaims & {
   token: string;
+  owner?: number;
 };
 
 export type BotAuthService = {
-  issueSessionToken(botId: string, sessionId: string): IssuedBotSessionToken;
+  issueSessionToken(botId: string, sessionId: string, owner?: number): IssuedBotSessionToken;
   resolveToken(authorizationHeader: string | undefined): BotSessionTokenClaims | null;
   revokeSessionToken(sessionId: string): boolean;
   revokeBotTokens(botId: string): number;
@@ -66,9 +67,9 @@ export function createBotAuthService(): BotAuthService {
   };
 
   return {
-    issueSessionToken(botId: string, sessionId: string): IssuedBotSessionToken {
+    issueSessionToken(botId: string, sessionId: string, owner?: number): IssuedBotSessionToken {
       const existing = bySessionId.get(sessionId);
-      if (existing && existing.botId === botId) {
+      if (existing && existing.botId === botId && existing.owner === owner) {
         return existing;
       }
 
@@ -79,6 +80,7 @@ export function createBotAuthService(): BotAuthService {
 
       const generation = bumpGeneration(sessionId);
       const issued: IssuedBotSessionToken = {
+        ...(owner ? { owner } : {}),
         token: randomBytes(32).toString('hex'),
         botId,
         sessionId,

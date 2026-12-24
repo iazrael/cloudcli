@@ -425,7 +425,7 @@ export function buildNotificationPayload(event: NotificationEventInput): Notific
 
 //----------------- DELIVERY ------------
 
-function sendWebPushPayload(userId: string | number, payload: NotificationPayload): Promise<unknown> {
+function sendWebPushPayload(userId: string | number, payload: NotificationPayload): Promise<{ attempted: number; sent: number } | void> {
   const subscriptions = pushSubscriptionsDb.getSubscriptions(userId);
   if (!subscriptions.length) return Promise.resolve();
 
@@ -461,7 +461,24 @@ function sendWebPushPayload(userId: string | number, payload: NotificationPayloa
         }
       }
     });
+    return { attempted: results.length, sent: results.filter(r => r.status === 'fulfilled').length };
   });
+}
+
+/** Sends a redacted workbench update through the owner's configured interactive channels. */
+export async function deliverFollowup(userId: number) {
+  const event = createNotificationEvent({
+    provider: 'bot',
+    code: 'agent.notification',
+    meta: { message: '主动跟进有新消息，请查看 Bot 工作台' },
+  });
+  const preferences = notificationPreferencesDb.getPreferences(userId);
+  if (!isNotificationEventEnabled(preferences, event)) return 'local';
+  const payload = buildNotificationPayload(event);
+  const desktop = preferences?.channels?.desktop ? sendDesktopNotificationToClients(userId, payload) : null;
+  const push = preferences?.channels?.webPush ? await sendWebPushPayload(userId, payload) : null;
+  if (desktop?.sent || push?.sent) return 'accepted';
+  return desktop?.attempted || push?.attempted ? 'failed' : 'local';
 }
 
 function isUserAbortedStop(event: NotificationEvent): boolean {

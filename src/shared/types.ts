@@ -2299,6 +2299,8 @@ export type BotWorkingState = {
 
 /** Bot summary served by `/api/bots` list, detail, and mutation endpoints. */
 export type BotSummary = {
+  /** Owner-scoped unread badge on the Bot list and session toolbar. */
+  followupUnread?: number;
   botId: string;
   projectPath: string;
   slug: string;

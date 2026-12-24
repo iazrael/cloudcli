@@ -131,6 +131,7 @@ export type ExecutionSessionLease = {
 };
 
 export type BotSessionTurnInput = {
+  followupOwner?: number | null;
   sessionId: string;
   provider: LLMProvider;
   botId: string;
@@ -745,6 +746,7 @@ async function dispatchRun(
     const allowSlashPassthrough = extraRuntimeOptions.allowSlashPassthrough === true;
 
     const prepared = await botSessionTurnHook({
+      followupOwner: ws && source === 'interactive' ? readTaskOwnerId(userId) : null,
       sessionId,
       provider,
       botId: session.bot_id,

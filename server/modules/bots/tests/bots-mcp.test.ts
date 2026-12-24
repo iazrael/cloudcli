@@ -11,6 +11,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 import {
+    appConfigDb,
+    userDb,
     closeConnection,
     initializeDatabase,
     projectsDb,
@@ -19,6 +21,7 @@ import {
 import { sessionsService, setSessionInvalidationHook } from '@/modules/providers/index.js';
 import type { BotRecord } from '@/shared/types.js';
 
+import { manageFollowups } from '../bot-followups.service.js';
 import { createBotAuthService } from '../bot-auth.service.js';
 import type { BotAuthService } from '../bot-auth.service.js';
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
@@ -311,7 +314,42 @@ test('AC-1: /mcp/bots enforces localhost non-browser origin, opaque token bindin
     });
 });
 
-test('AC-1 & MCP contract: exposes 4 strict tools without botId/token params, isolates bots, and preserves opId idempotency + 409 BOT_MEMORY_OP_CONFLICT', async () => {
+test('bot_followup accepts only the authenticated interactive turn and cannot enable itself', async () => {
+    await withBotMcpServer(async ctx => {
+        const owner = Number(userDb.createUser('followup-tester', 'unused').id);
+        appConfigDb.set('scheduled_jobs_settings', JSON.stringify({ enabled: true, ownerUserId: owner }));
+        const runtime = createBotsRuntime({
+            titleGenerator: null,
+            isSessionBusy: id => ctx.busySessions.has(id),
+            abortSessionRun: async () => true,
+            authService: ctx.authService,
+            memoryManager: ctx.memoryManager,
+        });
+        const scope = { bot: ctx.botA.botId, owner };
+        const turn = await runtime.prepareSessionTurn({
+            sessionId: ctx.sessionA, provider: 'zcode', botId: scope.bot, providerSessionId: null,
+            command: '请提醒我确认设备', source: 'interactive', followupOwner: owner,
+        });
+        assert.ok(turn.allowed);
+        ctx.busySessions.add(ctx.sessionA);
+        const client = await ctx.connectClient(ctx.authService.issueSessionToken(scope.bot, ctx.sessionA, owner).token);
+        const call = (args: Record<string, unknown>) => client.callTool({ name: 'bot_followup', arguments: args });
+        try {
+            assert.equal((await call({ action: 'enable' })).isError, true);
+            manageFollowups(scope, { action: 'enable' });
+            const response = await call({ action: 'create', kind: 'question', goal: '确认设备', zone: 'UTC',
+                due: new Date(Date.now()+3600000).toISOString() });
+            assert.ok(response.structuredContent && typeof response.structuredContent === 'object'
+                && 'id' in response.structuredContent && typeof response.structuredContent.id === 'string');
+            assert.equal(manageFollowups(scope, { action: 'list' }).items.length, 1);
+        } finally {
+            turn.release();
+            runtime.shutdown();
+        }
+    });
+});
+
+test('AC-1 & MCP contract: exposes strict tools without botId/token params, isolates bots, and preserves opId idempotency + 409 BOT_MEMORY_OP_CONFLICT', async () => {
     await withBotMcpServer(async (ctx) => {
         ctx.busySessions.add(ctx.sessionA);
         ctx.busySessions.add(ctx.sessionB);
@@ -325,6 +363,7 @@ test('AC-1 & MCP contract: exposes 4 strict tools without botId/token params, is
         const { tools } = await clientA.listTools();
         const names = tools.map((tool) => tool.name).sort();
         assert.deepEqual(names, [
+            'bot_followup',
             'bot_memory_invalidate',
             'bot_memory_read',
             'bot_memory_recall',
@@ -657,6 +696,7 @@ test('stdio bridge forwarder sends only opaque Bearer token and surfaces server 
         assert.ok(response);
         const tools = ((response.result as { tools?: Array<{ name: string }> })?.tools ?? []).map((t) => t.name).sort();
         assert.deepEqual(tools, [
+            'bot_followup',
             'bot_memory_invalidate',
             'bot_memory_read',
             'bot_memory_recall',

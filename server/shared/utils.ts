@@ -3271,6 +3271,7 @@ const MANAGED_MCP_TOOL_NAMES = new Set([
   'bot_profile_propose',
   'bot_state_get',
   'bot_state_patch',
+  'bot_followup',
   'bot_memory_retain',
   'bot_memory_recall',
   'bot_memory_read',

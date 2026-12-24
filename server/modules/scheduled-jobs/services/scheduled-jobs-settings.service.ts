@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { appConfigDb } from '@/modules/database/index.js';
+import { appConfigDb, getConnection } from '@/modules/database/index.js';
 import { providerMcpService } from '@/modules/providers/index.js';
 import type { LLMProvider } from '@/shared/types.js';
 import { getModuleDirectory, resolveStableNodeExecPath } from '@/shared/utils.js';
@@ -141,6 +141,7 @@ export const scheduledJobsSettingsService = {
     if (next.enabled) {
       await this.registerAgentMcp();
     } else if (current.enabled) {
+      getConnection().prepare("UPDATE bot_followup_settings SET enabled=0 WHERE enabled=1").run();
       await this.unregisterAgentMcp();
     }
 

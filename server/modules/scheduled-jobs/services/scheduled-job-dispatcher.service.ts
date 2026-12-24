@@ -40,6 +40,7 @@ export type ScheduledJobBotRunLease = {
  *   throws on any failure so a Bot job never degrades into a plain session (AC-4).
  */
 export type ScheduledJobBotHook = {
+  pollFollowups?(): void;
   verifyBotRunAllowed(botId: string): ScheduledJobBotAuthorizationResult;
   tryAcquireBotRun(botId: string, sessionId: string): ScheduledJobBotRunLease | null;
   createBoundBotSession(input: {
@@ -852,6 +853,7 @@ export function initializeScheduledJobDispatcher(
     claimInFlight = true;
     try {
       claimAndLaunchDueScheduledJobs(runtime);
+      scheduledJobBotHook?.pollFollowups?.();
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       console.error('[ScheduledJobs] Dispatch pass failed', { error: message });

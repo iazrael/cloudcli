@@ -6,6 +6,8 @@
 
 模块规范（目录职责、命名、API 访问层）见 `.agents/skills/frontend-module-standards/SKILL.md`；聊天链路的服务端侧见 [chat.md](./chat.md)。
 
+Bot 列表和会话栏通过当前账户的 Bot 摘要读取跟进未读数，`bots_changed` 只触发刷新。工作台按 Bot 请求个人跟进消息与检查历史，回复和改期提交事项编号与版本。
+
 聊天输入框和快捷设置共用 `useProjectSlashCommands`，仅在当前引擎声明 `supportsContextClearing` 时显示内建 `/clear`。
 
 ## 技术栈与入口

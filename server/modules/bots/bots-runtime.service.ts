@@ -44,6 +44,7 @@ import type {
 } from '@/shared/types.js';
 import { AppError, readOptionalString } from '@/shared/utils.js';
 
+import { followupTurns, pollFollowups } from './bot-followups.service.js';
 import type { BotAuthService } from './bot-auth.service.js';
 import { botAuthService } from './bot-auth.service.js';
 import type {
@@ -426,7 +427,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         try {
             const sessionMcpServers: SessionDynamicMcpServer[] = [];
             if (!isWorkerSession(input.sessionId)) {
-                const issued = authService.issueSessionToken(bot.botId, input.sessionId);
+                const issued = authService.issueSessionToken(bot.botId, input.sessionId, input.followupOwner ?? undefined);
                 sessionMcpServers.push(buildBotSessionMcpServer({
                     token: issued.token,
                     apiUrl: dependencies.apiUrl,
@@ -570,6 +571,9 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 );
             }
 
+            if (input.followupOwner && input.source === 'interactive') {
+                followupTurns.set(input.sessionId, { bot: bot.botId, owner: input.followupOwner, source: input.sessionId, generation: authService.getSessionGeneration(input.sessionId) });
+            }
             return {
                 allowed: true,
                 command,
@@ -577,6 +581,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 sessionMcpServers,
                 permissionMode: effectivePermissionMode,
                 release(outcome) {
+                    followupTurns.delete(input.sessionId);
                     ownedLease?.release();
                     if (isInteractiveLike) {
                         if (outcome?.compacted === true) {
@@ -667,6 +672,10 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
     };
 
     const scheduledJobBotHook: ScheduledJobBotHook = {
+        pollFollowups() {
+            void pollFollowups(runRegistry, id => verifyBotActiveForRun(id).allowed)
+                .catch(error => console.error('[Bot followup] polling failed', error));
+        },
         verifyBotRunAllowed(botId: string): ScheduledJobBotAuthorizationResult {
             const verification = verifyBotActiveForRun(botId);
             if (!verification.allowed) {

@@ -20,6 +20,7 @@ import type {
 } from '@/shared/types.js';
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
 
+import { manageFollowups, withFollowupCounts } from './bot-followups.service.js';
 import {
   getBotConsolidationSettingsView,
   resetBotConsolidationSettings,
@@ -240,6 +241,14 @@ export function createBotsRouter(options: {
 } = {}): express.Router {
   const memoryManager = options.memoryManager ?? botMemoryManager;
   const router = express.Router();
+  const ownerId = (req: Request) => Number((req as Request & { user?: { id?: number } }).user?.id);
+
+  router.post('/:botId/followups', asyncHandler(async (req: Request, res: Response) => {
+    const owner = ownerId(req);
+    if (!Number.isSafeInteger(owner) || owner <= 0) throw new AppError('需要登录', { code: 'UNAUTHORIZED', statusCode: 401 });
+    const bot = readRequiredParam(req.params.botId, 'botId');
+    res.json(createApiSuccessResponse(manageFollowups({ bot, owner }, req.body)));
+  }));
 
   router.get(
     '/',
@@ -250,7 +259,7 @@ export function createBotsRouter(options: {
         rawProjectPath || undefined,
         { includeArchived },
       );
-      res.json(createApiSuccessResponse({ bots }));
+      res.json(createApiSuccessResponse({ bots: withFollowupCounts(bots, ownerId(req)) }));
     }),
   );
 
@@ -346,7 +355,7 @@ export function createBotsRouter(options: {
     '/:botId',
     asyncHandler(async (req: Request, res: Response) => {
       const botId = readRequiredParam(req.params.botId, 'botId');
-      const bot = botsService.getBotSummaryById(botId);
+      const [bot] = withFollowupCounts([botsService.getBotSummaryById(botId)], ownerId(req));
       res.json(createApiSuccessResponse({ bot }));
     }),
   );

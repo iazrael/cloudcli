@@ -592,6 +592,52 @@ CREATE TABLE IF NOT EXISTS bots (
 );
 `;
 
+/** Applied after the Bots migration to existing and fresh databases. */
+export const BOT_FOLLOWUPS_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS bot_followup_settings (
+  bot TEXT NOT NULL REFERENCES bots(bot_id) ON DELETE CASCADE,
+  owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(bot,owner)
+);
+CREATE TABLE IF NOT EXISTS bot_followups (
+  id TEXT PRIMARY KEY, bot TEXT NOT NULL, owner INTEGER NOT NULL,
+  source TEXT, goal TEXT NOT NULL, kind TEXT NOT NULL, zone TEXT NOT NULL,
+  due INTEGER, anchor INTEGER, stop INTEGER, minutes INTEGER NOT NULL, state TEXT NOT NULL,
+  version INTEGER DEFAULT 1, failures INTEGER DEFAULT 0, reminders INTEGER DEFAULT 0,
+  lease INTEGER DEFAULT 0, sample TEXT, reason TEXT DEFAULT '',
+  FOREIGN KEY(bot,owner) REFERENCES bot_followup_settings(bot,owner) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_bot_followups_due ON bot_followups(due) WHERE due IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_bot_followups_owner ON bot_followups(bot,owner);
+CREATE TABLE IF NOT EXISTS bot_followup_events (
+  seq INTEGER PRIMARY KEY, item TEXT NOT NULL REFERENCES bot_followups(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL, planned INTEGER, at INTEGER NOT NULL, message TEXT NOT NULL,
+  next INTEGER, speaker TEXT, unread INTEGER DEFAULT 0, delivery TEXT NOT NULL, retry INTEGER, attempts INTEGER DEFAULT 0,
+  UNIQUE(item,version)
+);
+CREATE INDEX IF NOT EXISTS idx_bot_followup_retry ON bot_followup_events(retry) WHERE retry IS NOT NULL;
+CREATE TRIGGER IF NOT EXISTS suspend_project_followups AFTER UPDATE OF isArchived ON projects
+WHEN NEW.isArchived=1 BEGIN
+  UPDATE bot_followup_settings SET enabled=0 WHERE bot IN (SELECT bot_id FROM bots WHERE project_path=NEW.project_path);
+END;
+CREATE TRIGGER IF NOT EXISTS suspend_user_followups AFTER UPDATE OF is_active ON users
+WHEN NEW.is_active=0 BEGIN
+  UPDATE bot_followup_settings SET enabled=0 WHERE owner=NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS suspend_bot_followups AFTER UPDATE OF status ON bots
+WHEN NEW.status <> 'active' BEGIN
+  UPDATE bot_followup_settings SET enabled=0 WHERE bot=NEW.bot_id;
+END;
+CREATE TRIGGER IF NOT EXISTS pause_bot_followups AFTER UPDATE OF enabled ON bot_followup_settings
+WHEN NEW.enabled=0 BEGIN
+  UPDATE bot_followups SET state='paused',reason='已停用，请确认后恢复',version=version+1,lease=0
+    WHERE bot=NEW.bot AND owner=NEW.owner AND state IN ('active','waiting');
+  UPDATE bot_followup_events SET retry=NULL,delivery='cancelled'
+    WHERE retry IS NOT NULL AND item IN (SELECT id FROM bot_followups WHERE bot=NEW.bot AND owner=NEW.owner);
+END;
+`;
+
 export const INIT_SCHEMA_SQL = `
 -- Initialize authentication database
 PRAGMA foreign_keys = ON;
