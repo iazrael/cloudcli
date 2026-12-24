@@ -15,8 +15,9 @@
  *   `strictMcpConfig: true`, `maxTurns: 1`.
  * - `zcode` / `antigravity`: invokes `providerRuntimeService.run` on a synthetic unpersisted
  *   session id (`forceNewSession: true`, `residentBetweenTurns: false`, `suppressNotifications: true`,
- *   `permissionMode: 'plan'`), aborting via `providerRuntimeService.abort` on preemption, and
- *   purging the ephemeral native session storage in `finally`.
+ *   `permissionMode: 'default'`, `unattended: true`, `disableMcp: true`, plus `toolAllowlist: []` for
+ *   ZCode), aborting via `providerRuntimeService.abort` on preemption, and purging the ephemeral
+ *   native session storage in `finally`.
  *
  * Consumers: `server/modules/providers/index.ts`, `server/modules/bots/bot-agent-extractor.service.ts`,
  * and unit tests.
@@ -659,14 +660,16 @@ async function runRuntimeOneShotPrompt(
           forceNewSession: true,
           cwd: request.projectPath,
           projectPath: request.projectPath,
-          // Antigravity's `plan` mode injects `/plan` planning instructions into the prompt;
-          // use `default` + `unattended: true` so any tool permission request is immediately
-          // cancelled without polluting the structured-extraction prompt.
-          permissionMode: provider === 'antigravity' ? 'default' : 'plan',
+          // Use `default` + `unattended: true` so neither engine injects `/plan`
+          // planning instructions into structured-extraction prompts; ZCode also
+          // strips built-in tools via `toolAllowlist: []` and both runtimes reject
+          // any interactive permission/input request while unattended.
+          permissionMode: 'default',
           residentBetweenTurns: false,
           suppressNotifications: true,
           unattended: true,
           disableMcp: true,
+          ...(provider === 'zcode' ? { toolAllowlist: [] } : {}),
           ...(request.model?.trim() ? { model: request.model.trim() } : {}),
           ...(request.effort?.trim() ? { effort: request.effort.trim() } : {}),
         },

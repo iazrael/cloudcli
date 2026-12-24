@@ -108,6 +108,8 @@ export type RunStart = {
   sessionId: string;
   appSessionId: string | null;
   writer: ProviderRuntimeWriter;
+  /** Non-interactive background run: immediately deny tool approvals and user-input prompts. */
+  unattended?: boolean;
 };
 
 /**
@@ -120,6 +122,7 @@ export type RunHandle = {
   readonly sessionId: string;
   readonly appSessionId: string | null;
   readonly writer: ProviderRuntimeWriter;
+  readonly unattended?: boolean;
   /** Set when a delivered v4 stop confirmed the user's abort. */
   abortRequested: boolean;
   /**
@@ -253,6 +256,7 @@ const SESSION_TARGET_CACHE_LIMIT = 500;
 type PermissionTarget = {
   writer: ProviderRuntimeWriter;
   appSessionId: string | null;
+  unattended?: boolean;
 };
 
 /**
@@ -307,6 +311,7 @@ export class ZCodeRunLifecycle {
       sessionId: start.sessionId,
       appSessionId: start.appSessionId,
       writer: start.writer,
+      unattended: start.unattended === true,
       abortRequested: false,
       stopSent: false,
       promptDispatched: false,
@@ -617,6 +622,9 @@ export class ZCodeRunLifecycle {
     if (!sessionId || !target) {
       return { result: { decision: 'deny', reason: 'No active chat stream for this session' } };
     }
+    if (target.unattended) {
+      return { result: { decision: 'deny', reason: 'Unattended background run denies interactive tool approval' } };
+    }
 
     const toolName = readOptionalString(params.toolName) ?? 'Tool';
     if (isAutoApprovedManagedMcpTool(toolName, params.input)) {
@@ -738,6 +746,9 @@ export class ZCodeRunLifecycle {
     const target = sessionId ? this.requestTargetFor(sessionId) : undefined;
     if (!sessionId || !target) {
       return { result: { action: 'cancel', reason: 'No active chat stream for this session' } };
+    }
+    if (target.unattended) {
+      return { result: { action: 'cancel', reason: 'Unattended background run denies interactive user input' } };
     }
 
     const toolName = readOptionalString(params.toolName) ?? 'Tool';

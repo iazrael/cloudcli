@@ -471,6 +471,8 @@ test('disableMcp sends empty mcpServers without reading user MCP config and resi
         forceNewSession: true,
         residentBetweenTurns: false,
         disableMcp: true,
+        unattended: true,
+        toolAllowlist: [],
         cwd: '/tmp/bot-workspace',
         projectPath: '/tmp/bot-workspace',
         suppressNotifications: true,
@@ -485,6 +487,9 @@ test('disableMcp sends empty mcpServers without reading user MCP config and resi
     const createCall = harness.calls.find((call) => call.method === 'session/create');
     assert.ok(createCall, 'expected session/create call');
     assert.deepEqual(createCall.params.mcpServers, [], 'disableMcp must send explicit empty mcpServers list');
+    assert.deepEqual(createCall.params.toolAllowlist, [], 'toolAllowlist must be forwarded to session/create');
+    assert.equal(createCall.params.dynamicWorkflowEnabled, false);
+    assert.equal(createCall.params.offPeakToolEnabled, false);
     assert.deepEqual(archivedAppIds, ['bot-consolidate-zcode-test-1']);
   } finally {
     idleSessions.forget('zcode-ephemeral-nomcp');

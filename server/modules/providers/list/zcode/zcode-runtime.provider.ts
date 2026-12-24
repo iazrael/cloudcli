@@ -685,7 +685,13 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     const abortKey = appSessionId ?? zcodeSessionId;
     const notifySessionId = appSessionId ?? zcodeSessionId;
     const silenceTimeoutMs = resolveSilenceTimeoutMs();
-    const handle = runLifecycle.startRun({ abortKey, sessionId: zcodeSessionId, appSessionId, writer });
+    const handle = runLifecycle.startRun({
+      abortKey,
+      sessionId: zcodeSessionId,
+      appSessionId,
+      writer,
+      unattended: options.unattended === true,
+    });
 
     try {
       // The run's listener owns the whole stream from the moment the run
@@ -1559,6 +1565,10 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
     // engine validates the value against the model's own level list and just
     // logs `session_create.thought_level_skipped` for unsupported levels.
     const createThoughtLevel = createModelSelection?.modelSelection?.options?.reasoningLevel;
+    const toolAllowlist = Array.isArray(options.toolAllowlist)
+      ? options.toolAllowlist.filter((entry): entry is string => typeof entry === 'string')
+      : undefined;
+    const unattended = options.unattended === true;
 
     try {
       const result = await protocolClient.sendRequest<AnyRecord>(
@@ -1573,6 +1583,8 @@ export class ZCodeRuntimeProvider implements IProviderRuntime {
             : {}),
           ...(createThoughtLevel ? { thoughtLevel: createThoughtLevel } : {}),
           ...(mcpServers ? { mcpServers } : {}),
+          ...(toolAllowlist !== undefined ? { toolAllowlist } : {}),
+          ...(unattended ? { dynamicWorkflowEnabled: false, offPeakToolEnabled: false } : {}),
         }
       );
 

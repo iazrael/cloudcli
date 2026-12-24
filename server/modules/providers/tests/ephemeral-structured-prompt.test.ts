@@ -267,8 +267,10 @@ test('ZCode runs unpersisted one-shot prompt, collects streamed text, and purges
   assert.equal((capturedRunOptions as AnyRecord | null)?.forceNewSession, true);
   assert.equal((capturedRunOptions as AnyRecord | null)?.residentBetweenTurns, false);
   assert.equal((capturedRunOptions as AnyRecord | null)?.suppressNotifications, true);
-  assert.equal((capturedRunOptions as AnyRecord | null)?.permissionMode, 'plan');
+  assert.equal((capturedRunOptions as AnyRecord | null)?.unattended, true);
+  assert.equal((capturedRunOptions as AnyRecord | null)?.permissionMode, 'default');
   assert.equal((capturedRunOptions as AnyRecord | null)?.disableMcp, true);
+  assert.deepEqual((capturedRunOptions as AnyRecord | null)?.toolAllowlist, []);
   assert.deepEqual(purgedNativeIds, ['sess_zcode_temp_123']);
 });
 

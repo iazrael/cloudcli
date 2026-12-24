@@ -623,3 +623,32 @@ test('retractAllPermissions and releaseSessionTarget() clear every session on en
   assert.ok(ch1.messages.some((msg) => msg.kind === 'permission_cancelled' && msg.requestId === 'perm_lost_1'));
   assert.ok(ch2.messages.some((msg) => msg.kind === 'permission_cancelled' && msg.requestId === 'perm_lost_2'));
 });
+
+test('unattended runs immediately deny permission requests and cancel user-input requests without emitting cards', async () => {
+  const lifecycle = new ZCodeRunLifecycle();
+  const sink = createWriter();
+
+  lifecycle.startRun({
+    abortKey: 'bot-consolidate-zcode-1',
+    sessionId: 'sess_unattended_1',
+    appSessionId: 'bot-consolidate-zcode-1',
+    writer: sink.writer,
+    unattended: true,
+  });
+
+  const permAnswer = await lifecycle.handleServerRequest(
+    permissionRequest(1, { requestId: 'perm_bg_1', sessionId: 'sess_unattended_1' }),
+  );
+  const inputAnswer = await lifecycle.handleServerRequest(
+    userInputRequest(2, { requestId: 'input_bg_1', sessionId: 'sess_unattended_1', toolCallId: 'call_bg_1' }),
+  );
+
+  assert.deepEqual(permAnswer, {
+    result: { decision: 'deny', reason: 'Unattended background run denies interactive tool approval' },
+  });
+  assert.deepEqual(inputAnswer, {
+    result: { action: 'cancel', reason: 'Unattended background run denies interactive user input' },
+  });
+  assert.deepEqual(sink.messages, []);
+  assert.equal(lifecycle.hasPendingPermissionsForSession('sess_unattended_1'), false);
+});
