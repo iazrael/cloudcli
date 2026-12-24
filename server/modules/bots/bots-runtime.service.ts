@@ -228,6 +228,7 @@ export type BotsRuntimeDependencies = {
         provider: LLMProvider,
         projectPath: string,
         initialPrompt: string,
+        options?: { sessionId?: string | null },
     ) => { sessionId: string };
     /** Injectable post-create binder override for fail-closed AC-4 regression tests. */
     bindCreatedBotSession?: (input: {
@@ -242,6 +243,8 @@ export type BotsRuntimeDependencies = {
 
 export type CreateVerifiedBotSessionInput = {
     botId: string;
+    /** Optional caller-allocated session ID for durable creation-intent recovery (e.g. IM channels). */
+    sessionId?: string;
     provider?: LLMProvider;
     model?: string | null;
     effort?: string | null;
@@ -351,8 +354,8 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
     const isWorkerSession = dependencies.isWorkerSession
         ?? ((sessionId: string) => executionsDb.getTaskByWorkerSessionId(sessionId) !== null);
     const createAppSession = dependencies.createAppSession
-        ?? ((provider: LLMProvider, projectPath: string, initialPrompt: string) => (
-            sessionsService.createAppSession(provider, projectPath, initialPrompt)
+        ?? ((provider: LLMProvider, projectPath: string, initialPrompt: string, options?: { sessionId?: string | null }) => (
+            sessionsService.createAppSession(provider, projectPath, initialPrompt, options)
         ));
     const bindCreatedBotSession = dependencies.bindCreatedBotSession
         ?? ((input) => {
@@ -635,7 +638,9 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
 
         let createdSessionId: string | null = null;
         try {
-            const created = createAppSession(provider, bot.projectPath, initialPrompt);
+            const created = createAppSession(provider, bot.projectPath, initialPrompt, {
+                sessionId: input.sessionId ?? null,
+            });
             createdSessionId = created.sessionId;
 
             bindCreatedBotSession({

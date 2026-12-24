@@ -124,6 +124,8 @@ export type ImOutboxRow = {
   channel_id: string;
   thread_ts: string | null;
   target_message_ts: string | null;
+  external_user_id: string | null;
+  principal_user_id: number | null;
   content_markdown: string;
   status: ImOutboxStatus;
   attempt_count: number;
@@ -131,6 +133,16 @@ export type ImOutboxRow = {
   last_error: string | null;
   created_at: number;
   updated_at: number;
+};
+
+export type ImSessionIntentRow = {
+  session_id: string;
+  connection_id: string;
+  canonical_thread_key: string;
+  bot_id: string;
+  inbox_id: string | null;
+  status: 'creating';
+  created_at: number;
 };
 
 export type ImDatabaseOptions = {
@@ -237,6 +249,8 @@ CREATE TABLE IF NOT EXISTS im_outbox (
   channel_id TEXT NOT NULL,
   thread_ts TEXT,
   target_message_ts TEXT,
+  external_user_id TEXT,
+  principal_user_id INTEGER,
   content_markdown TEXT NOT NULL,
   status TEXT NOT NULL,
   attempt_count INTEGER NOT NULL DEFAULT 0,
@@ -247,6 +261,16 @@ CREATE TABLE IF NOT EXISTS im_outbox (
   UNIQUE (inbox_id, segment_key)
 );
 CREATE INDEX IF NOT EXISTS idx_im_outbox_pending ON im_outbox (status, next_retry_at);
+
+CREATE TABLE IF NOT EXISTS im_session_intents (
+  session_id TEXT PRIMARY KEY,
+  connection_id TEXT NOT NULL,
+  canonical_thread_key TEXT NOT NULL,
+  bot_id TEXT NOT NULL,
+  inbox_id TEXT,
+  status TEXT NOT NULL DEFAULT 'creating',
+  created_at INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS im_sdk_state (
   namespace TEXT NOT NULL,
@@ -422,6 +446,29 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         }
         connection
           .prepare('INSERT OR REPLACE INTO im_schema_migrations (version, applied_at) VALUES (2, ?)')
+          .run(new Date().toISOString());
+      }
+      if (!existingVersion?.v || existingVersion.v < 3) {
+        const outboxCols = connection.pragma('table_info(im_outbox)') as Array<{ name: string }>;
+        if (!outboxCols.some((col) => col.name === 'external_user_id')) {
+          connection.exec('ALTER TABLE im_outbox ADD COLUMN external_user_id TEXT');
+        }
+        if (!outboxCols.some((col) => col.name === 'principal_user_id')) {
+          connection.exec('ALTER TABLE im_outbox ADD COLUMN principal_user_id INTEGER');
+        }
+        connection.exec(`
+          CREATE TABLE IF NOT EXISTS im_session_intents (
+            session_id TEXT PRIMARY KEY,
+            connection_id TEXT NOT NULL,
+            canonical_thread_key TEXT NOT NULL,
+            bot_id TEXT NOT NULL,
+            inbox_id TEXT,
+            status TEXT NOT NULL DEFAULT 'creating',
+            created_at INTEGER NOT NULL
+          );
+        `);
+        connection
+          .prepare('INSERT OR REPLACE INTO im_schema_migrations (version, applied_at) VALUES (3, ?)')
           .run(new Date().toISOString());
       }
 
@@ -699,15 +746,50 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
 
     deleteBinding(connectionId: string, bindingId: string): boolean {
       const conn = ensureOpen();
-      const result = conn
-        .prepare('DELETE FROM im_identity_bindings WHERE connection_id = ? AND binding_id = ?')
-        .run(connectionId, bindingId);
-      if (result.changes > 0) {
-        conn
-          .prepare('UPDATE im_connections SET config_version = config_version + 1, updated_at = ? WHERE connection_id = ?')
-          .run(new Date().toISOString(), connectionId);
-      }
-      return result.changes > 0;
+      const tx = conn.transaction(() => {
+        const existing = conn
+          .prepare('SELECT external_user_id FROM im_identity_bindings WHERE connection_id = ? AND binding_id = ?')
+          .get(connectionId, bindingId) as { external_user_id: string } | undefined;
+        if (!existing) {
+          return false;
+        }
+        const result = conn
+          .prepare('DELETE FROM im_identity_bindings WHERE connection_id = ? AND binding_id = ?')
+          .run(connectionId, bindingId);
+        if (result.changes > 0) {
+          const nowIso = new Date().toISOString();
+          const nowMs = Date.now();
+          conn
+            .prepare('UPDATE im_connections SET config_version = config_version + 1, updated_at = ? WHERE connection_id = ?')
+            .run(nowIso, connectionId);
+          // Cancel unlaunched inbox items and pending outbox deliveries for this revoked external user.
+          conn
+            .prepare(
+              `UPDATE im_inbox
+               SET status = 'cancelled', error_code = 'USER_UNBOUND',
+                   error_message = 'External user authorization was revoked.', updated_at = ?
+               WHERE connection_id = ? AND external_user_id = ?
+                 AND engine_launched = 0 AND status IN ('received', 'queued', 'dispatching')`,
+            )
+            .run(nowMs, connectionId, existing.external_user_id);
+          conn
+            .prepare(
+              `UPDATE im_outbox
+               SET status = 'cancelled', last_error = 'External user authorization was revoked.', updated_at = ?
+               WHERE connection_id = ? AND status IN ('pending', 'sending')
+                 AND (
+                   external_user_id = ?
+                   OR inbox_id IN (
+                     SELECT inbox_id FROM im_inbox
+                     WHERE connection_id = ? AND external_user_id = ?
+                   )
+                 )`,
+            )
+            .run(nowMs, connectionId, existing.external_user_id, connectionId, existing.external_user_id);
+        }
+        return result.changes > 0;
+      });
+      return tx();
     },
 
     // --- Conversations ---
@@ -1099,6 +1181,8 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       channelId: string;
       threadTs: string | null;
       targetMessageTs?: string | null;
+      externalUserId?: string | null;
+      principalUserId?: number | null;
       contentMarkdown: string;
     }): { inserted: boolean; row: ImOutboxRow } {
       const conn = ensureOpen();
@@ -1108,9 +1192,9 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         .prepare(
           `INSERT OR IGNORE INTO im_outbox (
             outbox_id, inbox_id, connection_id, run_id, segment_key,
-            channel_id, thread_ts, target_message_ts, content_markdown,
-            status, attempt_count, next_retry_at, last_error, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, 0, NULL, ?, ?)`,
+            channel_id, thread_ts, target_message_ts, external_user_id, principal_user_id,
+            content_markdown, status, attempt_count, next_retry_at, last_error, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, 0, NULL, ?, ?)`,
         )
         .run(
           outboxId,
@@ -1121,6 +1205,8 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
           input.channelId,
           input.threadTs,
           input.targetMessageTs ?? null,
+          input.externalUserId ?? null,
+          input.principalUserId ?? null,
           input.contentMarkdown,
           now,
           now,
@@ -1131,18 +1217,97 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       return { inserted: result.changes > 0, row };
     },
 
+    /**
+     * Atomically marks an `im_inbox` row terminal AND inserts all final `im_outbox`
+     * segments in one SQLite transaction so a crash cannot leave a completed turn
+     * without its queued reply segments (P2-1).
+     */
+    completeInboxWithOutbox(input: {
+      inboxId: string;
+      status: 'completed' | 'failed' | 'cancelled' | 'needs_reconciliation';
+      errorCode?: string | null;
+      errorMessage?: string | null;
+      outboxItems: Array<{
+        outboxId?: string;
+        connectionId: string;
+        runId?: string | null;
+        segmentKey: string;
+        channelId: string;
+        threadTs: string | null;
+        targetMessageTs?: string | null;
+        externalUserId?: string | null;
+        principalUserId?: number | null;
+        contentMarkdown: string;
+      }>;
+    }): void {
+      const conn = ensureOpen();
+      const now = Date.now();
+      const tx = conn.transaction(() => {
+        conn
+          .prepare(
+            `UPDATE im_inbox
+             SET status = ?, lease_expires_at = NULL, error_code = ?, error_message = ?, updated_at = ?
+             WHERE inbox_id = ?`,
+          )
+          .run(input.status, input.errorCode ?? null, input.errorMessage ?? null, now, input.inboxId);
+
+        const insertStmt = conn.prepare(
+          `INSERT OR IGNORE INTO im_outbox (
+            outbox_id, inbox_id, connection_id, run_id, segment_key,
+            channel_id, thread_ts, target_message_ts, external_user_id, principal_user_id,
+            content_markdown, status, attempt_count, next_retry_at, last_error, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, 0, NULL, ?, ?)`,
+        );
+
+        for (const item of input.outboxItems) {
+          insertStmt.run(
+            item.outboxId ?? randomUUID(),
+            input.inboxId,
+            item.connectionId,
+            item.runId ?? null,
+            item.segmentKey,
+            item.channelId,
+            item.threadTs,
+            item.targetMessageTs ?? null,
+            item.externalUserId ?? null,
+            item.principalUserId ?? null,
+            item.contentMarkdown,
+            now,
+            now,
+          );
+        }
+      });
+      tx();
+    },
+
     claimDueOutbox(limit = 10, now = Date.now()): ImOutboxRow[] {
       const conn = ensureOpen();
       const tx = conn.transaction(() => {
-        const rows = conn
+        // Enforce strict per-inbox head-of-line ordering (P2-3): never claim a later
+        // segment while an earlier segment for the same `inbox_id` is still pending/sending.
+        const candidates = conn
           .prepare(
-            `SELECT * FROM im_outbox
-             WHERE status = 'pending' AND next_retry_at <= ?
-             ORDER BY created_at ASC, rowid ASC
+            `SELECT o.* FROM im_outbox o
+             WHERE o.status = 'pending'
+               AND o.next_retry_at <= ?
+               AND NOT EXISTS (
+                 SELECT 1 FROM im_outbox prev
+                 WHERE prev.inbox_id = o.inbox_id
+                   AND prev.rowid < o.rowid
+                   AND prev.status IN ('pending', 'sending')
+               )
+             ORDER BY o.created_at ASC, o.rowid ASC
              LIMIT ?`,
           )
           .all(now, limit) as ImOutboxRow[];
-        for (const row of rows) {
+
+        const claimed: ImOutboxRow[] = [];
+        const seenInboxIds = new Set<string>();
+        for (const row of candidates) {
+          if (seenInboxIds.has(row.inbox_id)) {
+            continue;
+          }
+          seenInboxIds.add(row.inbox_id);
           conn
             .prepare(
               `UPDATE im_outbox
@@ -1150,10 +1315,21 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
                WHERE outbox_id = ?`,
             )
             .run(now, row.outbox_id);
+          claimed.push({ ...row, status: 'sending' as const, attempt_count: row.attempt_count + 1 });
         }
-        return rows.map((row) => ({ ...row, status: 'sending' as const, attempt_count: row.attempt_count + 1 }));
+        return claimed;
       });
       return tx();
+    },
+
+    cancelOutboxItem(outboxId: string, reason: string): void {
+      ensureOpen()
+        .prepare(
+          `UPDATE im_outbox
+           SET status = 'cancelled', last_error = ?, updated_at = ?
+           WHERE outbox_id = ?`,
+        )
+        .run(reason, Date.now(), outboxId);
     },
 
     markOutboxSent(outboxId: string, sentMessageTs?: string | null): void {
@@ -1390,6 +1566,113 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       ensureOpen()
         .prepare('DELETE FROM im_sdk_state WHERE namespace = ? AND state_key = ?')
         .run(namespace, key);
+    },
+
+    // --- Control Command Idempotency (P2-2) ---
+    claimControlIdempotency(
+      connectionId: string,
+      idempotencyKey: string,
+      ttlMs = 30 * 24 * 60 * 60 * 1000,
+    ): boolean {
+      const now = Date.now();
+      return this.sdkStateSetIfNotExists(
+        `control_dedupe:${connectionId}`,
+        idempotencyKey,
+        '1',
+        now + ttlMs,
+        now,
+      );
+    },
+
+    // --- Durable Session Creation Intents (P2-4) ---
+    createSessionIntent(input: {
+      sessionId: string;
+      connectionId: string;
+      canonicalThreadKey: string;
+      botId: string;
+      inboxId?: string | null;
+    }): void {
+      ensureOpen()
+        .prepare(
+          `INSERT OR REPLACE INTO im_session_intents (
+            session_id, connection_id, canonical_thread_key, bot_id, inbox_id, status, created_at
+          ) VALUES (?, ?, ?, ?, ?, 'creating', ?)`,
+        )
+        .run(
+          input.sessionId,
+          input.connectionId,
+          input.canonicalThreadKey,
+          input.botId,
+          input.inboxId ?? null,
+          Date.now(),
+        );
+    },
+
+    commitSessionIntentWithConversation(input: {
+      sessionId: string;
+      connectionId: string;
+      workspaceId: string;
+      channelId: string;
+      conversationKind: ImConversationKind;
+      canonicalThreadKey: string;
+      botId: string;
+      existingConversation: boolean;
+    }): void {
+      const conn = ensureOpen();
+      const nowIso = new Date().toISOString();
+      const tx = conn.transaction(() => {
+        if (input.existingConversation) {
+          conn
+            .prepare(
+              `UPDATE im_conversations
+               SET session_id = ?, status = 'active', updated_at = ?
+               WHERE connection_id = ? AND canonical_thread_key = ?`,
+            )
+            .run(input.sessionId, nowIso, input.connectionId, input.canonicalThreadKey);
+        } else {
+          conn
+            .prepare(
+              `INSERT INTO im_conversations (
+                conversation_id, connection_id, workspace_id, channel_id,
+                conversation_kind, canonical_thread_key, bot_id, session_id,
+                status, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+            )
+            .run(
+              randomUUID(),
+              input.connectionId,
+              input.workspaceId,
+              input.channelId,
+              input.conversationKind,
+              input.canonicalThreadKey,
+              input.botId,
+              input.sessionId,
+              nowIso,
+              nowIso,
+            );
+        }
+        conn.prepare('DELETE FROM im_session_intents WHERE session_id = ?').run(input.sessionId);
+      });
+      tx();
+    },
+
+    deleteSessionIntent(sessionId: string): void {
+      ensureOpen()
+        .prepare('DELETE FROM im_session_intents WHERE session_id = ?')
+        .run(sessionId);
+    },
+
+    listPendingSessionIntents(): ImSessionIntentRow[] {
+      return ensureOpen()
+        .prepare('SELECT * FROM im_session_intents ORDER BY created_at ASC')
+        .all() as ImSessionIntentRow[];
+    },
+
+    isSessionReferencedByActiveConversation(sessionId: string): boolean {
+      const row = ensureOpen()
+        .prepare(`SELECT 1 as ok FROM im_conversations WHERE session_id = ? AND status = 'active' LIMIT 1`)
+        .get(sessionId) as { ok: number } | undefined;
+      return Boolean(row);
     },
   };
 }

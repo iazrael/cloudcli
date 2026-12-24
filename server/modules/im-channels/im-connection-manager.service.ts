@@ -77,7 +77,7 @@ export type ImPlatformTransport = {
 export type ImTransportFactory = (input: {
   connection: ImConnectionRow;
   credentials: ResolvedSlackCredentials;
-  onInbound: (event: ImInboundEvent) => void;
+  onInbound: (event: ImInboundEvent) => void | Promise<void>;
 }) => ImPlatformTransport;
 
 export type ImAuthTester = (
@@ -205,6 +205,74 @@ export function normalizeSlackBotSlashCommandText(rawText: string): string {
 }
 
 /**
+ * Wraps `@chat-adapter/slack`'s `routeSocketEvent` so Socket Mode `events_api`
+ * and `slash_commands` envelopes are ACKed ONLY AFTER all `waitUntil` tasks
+ * (including CloudCLI's durable `im_inbox` SQLite write) succeed.
+ *
+ * If persistence fails before ACK, clears the SDK's in-flight dedupe markers
+ * (`slack:event-delivered:*` and `dedupe:slack:*`) and skips `ack()` so Slack
+ * can cleanly redeliver the event.
+ *
+ * Consumers: `im-connection-manager.service.ts` and reliability tests.
+ */
+export function installPersistBeforeAckSocketHook(
+  adapter: unknown,
+  state: { delete(key: string): Promise<void> },
+): void {
+  const target = adapter as {
+    routeSocketEvent?: (
+      body: Record<string, unknown>,
+      eventType: string,
+      ack: (...args: unknown[]) => Promise<void>,
+      options?: { waitUntil?: (task: Promise<unknown>) => void; propagateHandlerErrors?: boolean },
+      retryNum?: number,
+    ) => Promise<void>;
+  };
+  if (typeof target?.routeSocketEvent !== 'function') {
+    return;
+  }
+  const originalRouteSocketEvent = target.routeSocketEvent.bind(target);
+  target.routeSocketEvent = async (body, eventType, ack, options, retryNum) => {
+    if (eventType !== 'events_api' && eventType !== 'slash_commands') {
+      await originalRouteSocketEvent(body, eventType, ack, options, retryNum);
+      return;
+    }
+
+    const pendingTasks: Array<Promise<unknown>> = [];
+    const deferredAck = async () => undefined;
+    const wrappedOptions = {
+      ...(options ?? {}),
+      propagateHandlerErrors: true,
+      waitUntil: (task: Promise<unknown>) => {
+        pendingTasks.push(task);
+      },
+    };
+
+    try {
+      await originalRouteSocketEvent(body, eventType, deferredAck, wrappedOptions, retryNum);
+      if (pendingTasks.length > 0) {
+        await Promise.all(pendingTasks);
+      }
+      await ack();
+    } catch (error) {
+      // Clear SDK dedupe markers so Slack redelivery (`retry_num > 0`) is not dropped.
+      const eventId = typeof body?.event_id === 'string' ? body.event_id : '';
+      const rawEvent = (body?.event && typeof body.event === 'object')
+        ? (body.event as Record<string, unknown>)
+        : null;
+      const msgTs = typeof rawEvent?.ts === 'string' ? rawEvent.ts : '';
+      if (eventId) {
+        await state.delete(`slack:event-delivered:${eventId}`).catch(() => undefined);
+      }
+      if (msgTs) {
+        await state.delete(`dedupe:slack:${msgTs}`).catch(() => undefined);
+      }
+      throw error;
+    }
+  };
+}
+
+/**
  * Creates the per-connection IM lifecycle manager.
  * Consumers: `server/modules/im-channels/index.ts` and module tests.
  */
@@ -217,7 +285,7 @@ export function createImConnectionManager(dependencies: {
 }) {
   const activeTransports = new Map<string, ImPlatformTransport>();
   const lifecycleLocks = new Map<string, Promise<void>>();
-  let inboundListener: ((event: ImInboundEvent) => void) | null = null;
+  let inboundListener: ((event: ImInboundEvent) => void | Promise<void>) | null = null;
 
   const createDefaultSlackTransport: ImTransportFactory = ({ connection, credentials, onInbound }) => {
     const agent = resolveProxyAgent();
@@ -234,13 +302,17 @@ export function createImConnectionManager(dependencies: {
     });
 
     const state = new SqliteImStateAdapter(dependencies.db, connection.connection_id);
+    // Use `concurrency: 'concurrent'` so rapid back-to-back DM messages never drop on
+    // SDK thread locks; CloudCLI's own `im_inbox` + `botRunRegistry` owns single-flight execution.
     const chat = new Chat({
       userName: connection.display_name || 'cloudcli-bot',
       adapters: { slack: adapter },
       state,
+      concurrency: 'concurrent',
     });
+    installPersistBeforeAckSocketHook(adapter, state);
 
-    const handleNormalizedMessage = (
+    const handleNormalizedMessage = async (
       thread: { id: string; isDM: boolean },
       message: {
         id: string;
@@ -248,7 +320,7 @@ export function createImConnectionManager(dependencies: {
         author: { userId: string; isMe: boolean; isBot?: boolean | 'unknown' };
         raw?: unknown;
       },
-    ): void => {
+    ): Promise<void> => {
       const decoded = adapter.decodeThreadId(thread.id);
       const rawObj = (message.raw && typeof message.raw === 'object')
         ? (message.raw as Record<string, unknown>)
@@ -266,7 +338,7 @@ export function createImConnectionManager(dependencies: {
         : null;
       const isThreadReply = Boolean(rawThreadTs && rawThreadTs !== rawTs);
 
-      onInbound({
+      await onInbound({
         connectionId: connection.connection_id,
         platform: 'slack',
         workspaceId: rawTeam,
@@ -283,11 +355,11 @@ export function createImConnectionManager(dependencies: {
     };
 
     chat.onDirectMessage(async (thread, message) => {
-      handleNormalizedMessage(thread, message);
+      await handleNormalizedMessage(thread, message);
     });
 
     chat.onNewMention(async (thread, message) => {
-      handleNormalizedMessage(thread, message);
+      await handleNormalizedMessage(thread, message);
     });
 
     chat.onSlashCommand('/bot', async (event) => {
@@ -305,17 +377,20 @@ export function createImConnectionManager(dependencies: {
       const triggerId = typeof event.triggerId === 'string' && event.triggerId
         ? event.triggerId
         : (typeof rawObj.trigger_id === 'string' && rawObj.trigger_id ? rawObj.trigger_id : null);
+      const normalizedText = normalizeSlackBotSlashCommandText(event.text ?? '');
 
-      onInbound({
+      await onInbound({
         connectionId: connection.connection_id,
         platform: 'slack',
         workspaceId: rawTeam,
         channelId: rawChannelId,
         messageTs: String(Date.now()),
         replyThreadTs: null,
-        eventId: triggerId ? `slash:${triggerId}` : `slash:${rawChannelId}:${Date.now()}`,
+        eventId: triggerId
+          ? `slash:${triggerId}`
+          : `slash:${rawChannelId}:${event.user.userId}:${normalizedText}`,
         externalUserId: event.user.userId,
-        text: normalizeSlackBotSlashCommandText(event.text ?? ''),
+        text: normalizedText,
         isDM,
         isSelf: event.user.isMe === true || event.user.isBot === true,
         isSystemChange: false,
@@ -455,12 +530,11 @@ export function createImConnectionManager(dependencies: {
         const transport = transportFactory({
           connection: row,
           credentials: creds,
-          onInbound: (event) => {
-            try {
-              inboundListener?.(event);
-            } catch (error) {
-              console.error('[ImConnectionManager] Inbound handler threw:', error);
+          onInbound: async (event) => {
+            if (!inboundListener) {
+              return;
             }
+            await inboundListener(event);
           },
         });
         await transport.start();
@@ -491,7 +565,7 @@ export function createImConnectionManager(dependencies: {
   };
 
   return {
-    setInboundListener(listener: ((event: ImInboundEvent) => void) | null): void {
+    setInboundListener(listener: ((event: ImInboundEvent) => void | Promise<void>) | null): void {
       inboundListener = listener;
     },
 

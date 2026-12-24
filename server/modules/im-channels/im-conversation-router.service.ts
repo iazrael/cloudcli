@@ -58,6 +58,7 @@ export function createImConversationRouter(dependencies: {
     channelId: string,
     threadTs: string | null,
     markdown: string,
+    recipient?: { externalUserId?: string | null; principalUserId?: number | null },
   ): Promise<void> => {
     const result = await dependencies.connectionManager.postMessage(connectionId, {
       channelId,
@@ -73,10 +74,32 @@ export function createImConversationRouter(dependencies: {
         segmentKey: 'control_reply',
         channelId,
         threadTs,
+        externalUserId: recipient?.externalUserId ?? null,
+        principalUserId: recipient?.principalUserId ?? null,
         contentMarkdown: markdown,
       });
       dependencies.dispatcher.pokeOutbox();
     }
+  };
+
+  const isStillAuthorized = (
+    connectionId: string,
+    workspaceId: string,
+    externalUserId: string,
+    principalUserId: number,
+  ): boolean => {
+    const conn = dependencies.db.getConnectionById(connectionId);
+    if (!conn || conn.enabled !== 1) {
+      return false;
+    }
+    const activeBinding = dependencies.db.findActiveBinding(connectionId, workspaceId, externalUserId);
+    if (!activeBinding || activeBinding.principal_user_id !== principalUserId) {
+      return false;
+    }
+    if (!userDb.getUserById(principalUserId)) {
+      return false;
+    }
+    return Boolean(resolveActiveBot(conn.bot_id));
   };
 
   const reactReceivedBestEffort = (connectionId: string, event: ImInboundEvent): void => {
@@ -228,7 +251,12 @@ export function createImConversationRouter(dependencies: {
         event.channelId,
         event.externalUserId,
       );
+      const idempotencyKey = buildIdempotencyKey(event);
       const replyThreadTs = event.replyThreadTs;
+      const recipientMeta = {
+        externalUserId: event.externalUserId,
+        principalUserId: binding.principal_user_id,
+      };
 
       const existingConv = dependencies.db.getConversationByKey(
         connection.connection_id,
@@ -256,12 +284,16 @@ export function createImConversationRouter(dependencies: {
       }
 
       if (routed.kind === 'side_question') {
+        if (!dependencies.db.claimControlIdempotency(connection.connection_id, idempotencyKey)) {
+          return { accepted: false, reason: 'duplicate_event' };
+        }
         if (!activeSession || activeSession.isArchived) {
           await sendDirectFeedback(
             connection.connection_id,
             event.channelId,
             replyThreadTs,
             '当前还没有活跃会话可供 `/btw` 旁问，请先发送一条普通消息建立会话。',
+            recipientMeta,
           );
           return { accepted: true, reason: 'side_question_no_session' };
         }
@@ -271,6 +303,7 @@ export function createImConversationRouter(dependencies: {
             event.channelId,
             replyThreadTs,
             '当前运行环境未启用 `/btw` 旁问服务。',
+            recipientMeta,
           );
           return { accepted: true, reason: 'side_question_unavailable' };
         }
@@ -280,6 +313,9 @@ export function createImConversationRouter(dependencies: {
         const canReact = Boolean(event.messageTs && !event.eventId?.startsWith('slash:'));
         const swapBtwReaction = async (fromEmoji: string | null, toEmoji: string | null): Promise<void> => {
           if (!canReact) return;
+          if (!isStillAuthorized(connection.connection_id, event.workspaceId, event.externalUserId, binding.principal_user_id)) {
+            return;
+          }
           if (fromEmoji) {
             await dependencies.connectionManager
               .removeReaction(connection.connection_id, {
@@ -317,10 +353,14 @@ export function createImConversationRouter(dependencies: {
               },
               { delta: () => {} },
             );
+            // Re-verify user authorization before sending the async `/btw` answer (P1-2).
+            if (!isStillAuthorized(connection.connection_id, event.workspaceId, event.externalUserId, binding.principal_user_id)) {
+              return;
+            }
             if (outcome.status === 'done' && outcome.answer.trim()) {
               const chunks = splitMarkdownSegments(outcome.answer.trim());
               for (const chunk of chunks) {
-                await sendDirectFeedback(connection.connection_id, event.channelId, replyThreadTs, chunk);
+                await sendDirectFeedback(connection.connection_id, event.channelId, replyThreadTs, chunk, recipientMeta);
               }
               await swapBtwReaction('thinking_face', 'ok_hand');
             } else {
@@ -330,16 +370,21 @@ export function createImConversationRouter(dependencies: {
                 event.channelId,
                 replyThreadTs,
                 `旁问执行失败：${errDetail || '未返回回答。'}`,
+                recipientMeta,
               );
               await swapBtwReaction('thinking_face', 'x');
             }
           } catch (error) {
+            if (!isStillAuthorized(connection.connection_id, event.workspaceId, event.externalUserId, binding.principal_user_id)) {
+              return;
+            }
             const msg = error instanceof Error ? error.message : String(error);
             await sendDirectFeedback(
               connection.connection_id,
               event.channelId,
               replyThreadTs,
               `旁问执行异常：${msg}`,
+              recipientMeta,
             );
             await swapBtwReaction('thinking_face', 'x');
           }
@@ -375,6 +420,9 @@ export function createImConversationRouter(dependencies: {
           return { accepted: true, reason: 'control_status' };
         }
         if (routed.command === 'stop') {
+          if (!dependencies.db.claimControlIdempotency(connection.connection_id, idempotencyKey)) {
+            return { accepted: false, reason: 'duplicate_event' };
+          }
           const reply = await dependencies.dispatcher.handleStopCommand({
             connection,
             canonicalThreadKey,
@@ -382,10 +430,14 @@ export function createImConversationRouter(dependencies: {
             replyThreadTs,
             principalUserId: binding.principal_user_id,
           });
-          await sendDirectFeedback(connection.connection_id, event.channelId, replyThreadTs, reply);
+          await sendDirectFeedback(connection.connection_id, event.channelId, replyThreadTs, reply, recipientMeta);
           return { accepted: true, reason: 'control_stop' };
         }
         if (routed.command === 'new') {
+          // Deduplicate redelivered `/new` or `/bot new` events before creating a new Session (P2-2).
+          if (!dependencies.db.claimControlIdempotency(connection.connection_id, idempotencyKey)) {
+            return { accepted: false, reason: 'duplicate_event' };
+          }
           const activeInbox = dependencies.db.findActiveRunningInbox(
             connection.connection_id,
             canonicalThreadKey,
@@ -396,33 +448,46 @@ export function createImConversationRouter(dependencies: {
               event.channelId,
               replyThreadTs,
               '当前 Bot 正在运行中，请等待当前回合结束或先发送 ` /stop` 后再开启新会话。',
+              recipientMeta,
             );
             return { accepted: true, reason: 'control_new_busy' };
           }
 
           const previousSessionId = activeSession?.session_id ?? null;
-          const created = dependencies.botsRuntime.createVerifiedBotSession({
+          const plannedSessionId = randomUUID();
+          dependencies.db.createSessionIntent({
+            sessionId: plannedSessionId,
+            connectionId: connection.connection_id,
+            canonicalThreadKey,
             botId: bot.botId,
-            permissionCeiling: connection.remote_permission_mode,
-            sessionName: `${bot.name} (IM)`,
-            initialPrompt: '',
           });
-          if (existingConv) {
-            dependencies.db.rebindConversationSession(
-              connection.connection_id,
-              canonicalThreadKey,
-              created.sessionId,
-            );
-          } else {
-            dependencies.db.createConversation({
+          let created: { sessionId: string; provider: LLMProvider };
+          try {
+            created = dependencies.botsRuntime.createVerifiedBotSession({
+              botId: bot.botId,
+              sessionId: plannedSessionId,
+              permissionCeiling: connection.remote_permission_mode,
+              sessionName: `${bot.name} (IM)`,
+              initialPrompt: '',
+            });
+            dependencies.db.commitSessionIntentWithConversation({
+              sessionId: created.sessionId,
               connectionId: connection.connection_id,
               workspaceId: event.workspaceId,
               channelId: event.channelId,
               conversationKind: 'dm',
               canonicalThreadKey,
               botId: bot.botId,
-              sessionId: created.sessionId,
+              existingConversation: Boolean(existingConv),
             });
+          } catch (error) {
+            try {
+              sessionsDb.deleteSessionById(plannedSessionId);
+              dependencies.db.deleteSessionIntent(plannedSessionId);
+            } catch {
+              // Keep intent row so restart recovery can clean up the orphan session.
+            }
+            throw error;
           }
           if (previousSessionId) {
             dependencies.botsRuntime.autoConsolidator.scheduleIdleConsolidation(bot.botId, previousSessionId);
@@ -432,10 +497,14 @@ export function createImConversationRouter(dependencies: {
             event.channelId,
             replyThreadTs,
             `已为 **${bot.name}** 开启新会话（\`${created.provider}\`），后续消息将发送至新会话；旧会话已保留在 CloudCLI 历史记录中。`,
+            recipientMeta,
           );
           return { accepted: true, reason: 'control_new' };
         }
         if (routed.command === 'clear') {
+          if (!dependencies.db.claimControlIdempotency(connection.connection_id, idempotencyKey)) {
+            return { accepted: false, reason: 'duplicate_event' };
+          }
           if (!activeSession || activeSession.isArchived) {
             await sendDirectFeedback(
               connection.connection_id,
@@ -503,7 +572,7 @@ export function createImConversationRouter(dependencies: {
 
       const { inserted, row } = dependencies.db.insertInboxIdempotent({
         connectionId: connection.connection_id,
-        idempotencyKey: buildIdempotencyKey(event),
+        idempotencyKey,
         workspaceId: event.workspaceId,
         channelId: event.channelId,
         replyThreadTs,
