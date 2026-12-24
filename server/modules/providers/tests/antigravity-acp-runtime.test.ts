@@ -2,7 +2,7 @@
  * Antigravity ACP Runtime Tests
  *
  * Drives `AntigravityRuntimeProvider.run()` through the resident-ACP path
- * (`CLOUDCLI_ANTIGRAVITY_ACP=1`) against a stub `agy acp` engine, covering the
+ * against a stub `agy acp` engine, covering the
  * turn lifecycle end to end: session identity rows, streamed updates, the
  * complete frame, abort-via-cancel, a mid-turn engine crash, and both user
  * interrupts — the permission card and the parked question card. HOME is
@@ -25,7 +25,6 @@ import type {
 
 import { AntigravityRuntimeProvider, closeAntigravityAcpSessions } from '../list/antigravity/antigravity-runtime.provider.js';
 
-process.env.CLOUDCLI_ANTIGRAVITY_ACP = '1';
 // os.homedir() reads HOME on POSIX and USERPROFILE on Windows: point both at
 // the fixture, or the runtime pins settings and writes transcripts in the
 // developer's real ~/.gemini.

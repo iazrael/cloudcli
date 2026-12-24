@@ -2,7 +2,7 @@
  * Antigravity Provider
  *
  * Main provider class integrating all Antigravity provider facets:
- * - Runtime: CLI subprocess execution and stream-json normalization
+ * - Runtime: Resident `agy acp` subprocess execution and event translation
  * - Models: Model catalog and active model detection
  * - Auth: Installation and authentication detection
  * - MCP: mcp_config.json management

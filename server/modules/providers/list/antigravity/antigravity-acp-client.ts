@@ -153,7 +153,7 @@ export class AntigravityAcpClient {
 
   /** Sends a client->server request and resolves with the result frame. */
   request(method: string, params: unknown, timeoutMs = method === 'session/prompt' ? undefined : 30_000): Promise<unknown> {
-    if (this.closed || !this.child.stdin || this.exitInfo) {
+    if (this.closed || !this.child.stdin || this.child.stdin.writableEnded || this.exitInfo) {
       return Promise.reject(new AcpConnectionClosedError(`agy acp is not running (method: ${method})`, -32000));
     }
     const id = this.nextId++;
@@ -178,7 +178,7 @@ export class AntigravityAcpClient {
 
   /** Sends a notification (no id, no reply). */
   notify(method: string, params: unknown): void {
-    if (this.closed || !this.child.stdin || this.exitInfo) return;
+    if (this.closed || !this.child.stdin || this.child.stdin.writableEnded || this.exitInfo) return;
     this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
   }
 
@@ -190,6 +190,40 @@ export class AntigravityAcpClient {
     this.child.kill('SIGTERM');
     this.killTimer = setTimeout(() => this.child.kill('SIGKILL'), 1000);
     this.killTimer.unref();
+  }
+
+  /**
+   * Gracefully ends stdin and waits for the engine to exit cleanly before
+   * falling back to `close()` (SIGTERM -> SIGKILL). Consumed by
+   * `antigravity-fork.provider.ts` after `session/close`.
+   */
+  async shutdown(timeoutMs = 3_000): Promise<void> {
+    if (this.exitInfo !== null) return;
+    if (this.closed) {
+      await this.whenExit();
+      return;
+    }
+    try {
+      this.child.stdin?.end();
+    } catch {
+      // Stream may already be closed; fall through to wait/fallback.
+    }
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const exited = await Promise.race([
+        this.whenExit().then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), timeoutMs);
+          timer.unref();
+        }),
+      ]);
+      if (!exited) {
+        this.close();
+        await this.whenExit();
+      }
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** True once close() ran or the engine process exited. */
@@ -275,7 +309,7 @@ export class AntigravityAcpClient {
   }
 
   private replyToServer(id: number | string, result?: unknown, error?: { code: number; message: string }): void {
-    if (this.closed || !this.child.stdin || this.exitInfo) return;
+    if (this.closed || !this.child.stdin || this.child.stdin.writableEnded || this.exitInfo) return;
     const frame: AcpFrame = { jsonrpc: '2.0', id };
     if (error) frame.error = error;
     else frame.result = result;

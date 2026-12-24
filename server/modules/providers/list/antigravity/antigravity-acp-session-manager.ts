@@ -38,7 +38,16 @@ import {
 } from './antigravity-acp-client.js';
 
 const TRUSTED_WORKSPACES_LIMIT = 40;
+/**
+ * Isolated CLI settings subdirectory under `<dataRoot>` used by disposable
+ * Antigravity side-question (`--cli_dir_name`) processes so `toolPermission:
+ * 'strict'` can be enforced without mutating the user's main `settings.json`.
+ * Consumed by `antigravity-fork.provider.ts` and tests.
+ */
+export const SIDE_QUESTION_CLI_DIR_NAME = 'cloudcli-side-question';
+
 let settingsWrite = Promise.resolve();
+let sideQuestionSettingsWrite = Promise.resolve();
 
 /** Updates the native settings pin before spawn. Also used by the settings tests. */
 export function ensureAcpPermissionsPinned(cwd: string): Promise<void> {
@@ -47,6 +56,42 @@ export function ensureAcpPermissionsPinned(cwd: string): Promise<void> {
   // One failed update must not poison the queue for later sessions.
   settingsWrite = write.catch(() => {});
   return write;
+}
+
+/**
+ * Ensures the isolated side-question CLI directory has `toolPermission:
+ * 'strict'` and trusts `cwd`, without touching the user's main
+ * `settings.json`. Consumed by `antigravity-fork.provider.ts` and tests.
+ */
+export function ensureSideQuestionSettingsPinned(cwd: string): Promise<void> {
+  const dir = path.join(getAntigravityDataRoot(), SIDE_QUESTION_CLI_DIR_NAME);
+  const write = sideQuestionSettingsWrite.then(() => updateSideQuestionSettings(dir, cwd));
+  sideQuestionSettingsWrite = write.catch(() => {});
+  return write;
+}
+
+async function updateSideQuestionSettings(dir: string, cwd: string): Promise<void> {
+  await fsp.mkdir(dir, { recursive: true });
+  const settingsPath = path.join(dir, 'settings.json');
+  let settings: Record<string, unknown> = {};
+  try {
+    const current = readObjectRecord(JSON.parse(await fsp.readFile(settingsPath, 'utf8')));
+    if (current) settings = current;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  settings.toolPermission = 'strict';
+  const trusted = Array.isArray(settings.trustedWorkspaces)
+    ? settings.trustedWorkspaces.filter((entry): entry is string => typeof entry === 'string')
+    : [];
+  settings.trustedWorkspaces = [...trusted.filter((entry) => entry !== cwd), cwd].slice(-TRUSTED_WORKSPACES_LIMIT);
+  const temporaryPath = path.join(dir, `.settings-${randomUUID()}.tmp`);
+  try {
+    await fsp.writeFile(temporaryPath, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+    await fsp.rename(temporaryPath, settingsPath);
+  } finally {
+    await fsp.rm(temporaryPath, { force: true });
+  }
 }
 
 async function updatePinnedSettings(dir: string, cwd: string): Promise<void> {
@@ -96,7 +141,12 @@ async function hasNativeConversation(dataRoot: string, sessionId: string): Promi
   }
 }
 
-async function checkResumeSource(sessionId: string): Promise<void> {
+/**
+ * Verifies that `sessionId` exists in the active Antigravity data root before
+ * spawning an ACP process. Consumed by `antigravity-acp-session-manager.ts`
+ * and `antigravity-fork.provider.ts`.
+ */
+export async function checkResumeSource(sessionId: string): Promise<void> {
   const safeId = sanitizeLeafDirectoryName(sessionId, 'Antigravity session ID');
   if (safeId === '.') throw new Error('Invalid Antigravity session ID.');
   // agy 1.5.14 acknowledges loads for missing IDs. The session is only

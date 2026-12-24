@@ -2,17 +2,14 @@
  * Antigravity Chat End-to-End Test
  *
  * Boots the REAL server (server/index.ts) as a child process with a fully
- * isolated environment (temp HOME, temp database, stub `agy` binary), then
+ * isolated environment (temp HOME, temp database, stub `agy acp` binary), then
  * exercises the exact path the WebUI uses:
  *
  *   register (REST) → create app session (REST) → WebSocket /ws →
  *   chat.send → stream_delta/complete → chat.abort
  *
- * The stub `agy` records its argv and replays canned stream-json events in
- * the real wire format, so no login or network access is needed. Provider
- * runtime unit tests live in antigravity-runtime.test.ts; this file guards
- * the integration seams around it (auth, session gateway, WS protocol,
- * provider-id remapping, resume mapping persistence).
+ * The stub `agy` records its argv and speaks the ACP JSON-RPC wire protocol,
+ * so no login or network access is needed.
  */
 
 import assert from 'node:assert/strict';
@@ -27,24 +24,16 @@ import { after, before, test } from 'node:test';
 
 import WebSocket from 'ws';
 
-// This file exercises the print runtime; pin the fallback explicitly so the
-// ACP default flip does not reroute these runs (docs/archive/agyACP运行时_2026-12-22.md).
-process.env.CLOUDCLI_ANTIGRAVITY_ACP = '0';
-
 const require = createRequire(import.meta.url);
 const tsxCliPath = require.resolve('tsx/cli');
 const thisDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(thisDir, '..', '..', '..', '..');
 
-// --------------- stub `agy` binary ---------------
-// The stub replays the same event sequence as a real logged-in `agy -p ... --
-// output-format stream-json` run (see antigravity-runtime.test.ts for the
-// unit-level variant). Sleep mode is toggled at invocation time via a marker
-// file because the stub inherits the server child's fixed environment.
+// --------------- stub `agy acp` binary ---------------
 const stubDir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'agy-e2e-stub-'));
 const stubPath = path.join(stubDir, 'agy');
 const argsFilePath = path.join(stubDir, 'args.txt');
-const stdinFilePath = path.join(stubDir, 'stdin.txt');
+const promptLogPath = path.join(stubDir, 'prompts.jsonl');
 const cwdFilePath = path.join(stubDir, 'cwd.txt');
 const sleepModeMarkerPath = path.join(stubDir, 'sleep-mode');
 const failModeMarkerPath = path.join(stubDir, 'fail-mode');
@@ -54,44 +43,90 @@ const stubScript = `#!/usr/bin/env node
 const fs = require('fs');
 fs.writeFileSync(process.env.AGY_ARGS_FILE, process.argv.slice(2).join('\\n') + '\\n');
 if (process.env.AGY_CWD_FILE) fs.writeFileSync(process.env.AGY_CWD_FILE, process.cwd() + '\\n');
-if (process.env.AGY_FAIL_FILE && fs.existsSync(process.env.AGY_FAIL_FILE)) {
-  console.error('agy: quota exceeded for project');
-  process.exit(1);
-}
-if (process.env.AGY_MODE_FILE && fs.existsSync(process.env.AGY_MODE_FILE)) {
-  process.on('SIGTERM', () => process.exit(0));
-  setInterval(() => {}, 1000);
-} else {
-  // --input-format stream-json: the turn arrives as one NDJSON line on stdin
-  // and the process stays alive until stdin closes, mirroring the real CLI.
-  let stdinBuffer = '';
-  let replayed = false;
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', (chunk) => {
-    stdinBuffer += chunk;
-    if (replayed || !stdinBuffer.includes('\\n')) return;
-    replayed = true;
-    fs.writeFileSync(process.env.AGY_STDIN_FILE, stdinBuffer.split('\\n')[0] + '\\n');
-    replay();
-  });
-  process.stdin.on('end', () => process.exit(0));
-}
 
-function replay() {
-  if (process.env.AGY_MULTI_FILE && fs.existsSync(process.env.AGY_MULTI_FILE)) {
-    // One turn with two pure-text segments separated by a tool call — the
-    // transcript shape behind the "reply shows twice" bug: history stores each
-    // PLANNER_RESPONSE segment as its own text row.
-    console.log(JSON.stringify({ event: 'init', conversation_id: 'stub-conv-multi', init: { cwd: '/tmp' } }));
-    console.log(JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'stub-conv-multi', step_index: 2, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'First segment.' } }));
-    console.log(JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'stub-conv-multi', step_index: 3, state: 'ACTIVE', step_type: 'tool', tool_name: 'shell', tool_info: { parameters: { command: 'pwd' } } } }));
-    console.log(JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'stub-conv-multi', step_index: 3, state: 'DONE', step_type: 'tool', tool_info: { output: '/tmp' } } }));
-    console.log(JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'stub-conv-multi', step_index: 4, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'Second segment.' } }));
-    console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'stub-conv-multi', status: 'SUCCESS', usage: { total_tokens: 7 } } }));
-  } else {
-    console.log(JSON.stringify({ event: 'init', conversation_id: 'stub-conv-1', init: { cwd: '/tmp' } }));
-    console.log(JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'stub-conv-1', step_index: 2, state: 'DONE', step_type: 'agent_response', text_delta: 'OK' } }));
-    console.log(JSON.stringify({ event: 'result', result: { conversation_id: 'stub-conv-1', status: 'SUCCESS', usage: { total_tokens: 42 } } }));
+const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\\n');
+let sessionId = 'stub-conv-1';
+let pendingPromptId = null;
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf('\\n')) >= 0) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (line) handle(JSON.parse(line));
+  }
+});
+process.on('SIGTERM', () => process.exit(0));
+
+function handle(frame) {
+  const { id, method, params } = frame;
+  if (method === 'initialize') {
+    send({ id, result: { protocolVersion: 1 } });
+    return;
+  }
+  if (method === 'session/new') {
+    if (process.env.AGY_MULTI_FILE && fs.existsSync(process.env.AGY_MULTI_FILE)) {
+      sessionId = 'stub-conv-multi';
+    } else {
+      sessionId = 'stub-conv-1';
+    }
+    send({
+      id,
+      result: {
+        sessionId,
+        modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] },
+        models: { currentModelId: 'gemini-4-neon-high', availableModels: [{ modelId: 'gemini-4-neon-high' }] },
+      },
+    });
+    return;
+  }
+  if (method === 'session/load') {
+    sessionId = params.sessionId;
+    send({
+      id,
+      result: {
+        sessionId,
+        modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] },
+        models: { currentModelId: 'gemini-4-neon-high', availableModels: [{ modelId: 'gemini-4-neon-high' }] },
+      },
+    });
+    return;
+  }
+  if (method === 'session/set_mode' || method === 'session/set_model') {
+    send({ id, result: {} });
+    return;
+  }
+  if (method === 'session/cancel') {
+    if (pendingPromptId !== null) {
+      const pid = pendingPromptId;
+      pendingPromptId = null;
+      send({ id: pid, result: { stopReason: 'cancelled' } });
+    }
+    return;
+  }
+  if (method === 'session/prompt') {
+    const text = params?.prompt?.[0]?.text ?? '';
+    fs.appendFileSync(process.env.AGY_PROMPT_LOG, JSON.stringify({ sessionId: params.sessionId, text }) + '\\n');
+    if (process.env.AGY_FAIL_FILE && fs.existsSync(process.env.AGY_FAIL_FILE)) {
+      send({ id, error: { code: -32000, message: 'agy: quota exceeded for project' } });
+      return;
+    }
+    if (process.env.AGY_MODE_FILE && fs.existsSync(process.env.AGY_MODE_FILE)) {
+      pendingPromptId = id;
+      return;
+    }
+    if (process.env.AGY_MULTI_FILE && fs.existsSync(process.env.AGY_MULTI_FILE)) {
+      send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'First segment.' } } } });
+      send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'call_1', name: 'run_command', args: { CommandLine: 'pwd' }, status: 'in_progress' } } });
+      send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'call_1', name: 'run_command', status: 'completed', content: [{ type: 'text', text: '/tmp' }] } } });
+      send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Second segment.' } } } });
+      send({ id, result: { stopReason: 'end_turn', usage: { totalTokens: 7 } } });
+      return;
+    }
+    send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OK' } } } });
+    send({ id, result: { stopReason: 'end_turn', usage: { totalTokens: 42 } } });
   }
 }
 `;
@@ -125,7 +160,6 @@ async function waitForServerHealth(timeoutMs = 60_000): Promise<void> {
   throw new Error(`server did not become healthy within ${timeoutMs}ms:\n${serverOutput.join('')}`);
 }
 
-/** Resolves the child's OS-assigned port from its listening log line. */
 async function readBoundServerPort(timeoutMs = 60_000): Promise<number> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -140,17 +174,10 @@ async function readBoundServerPort(timeoutMs = 60_000): Promise<number> {
 }
 
 before(async () => {
-  // SERVER_PORT=0 lets the child bind an OS-assigned port and report it, so
-  // no parallel test can take the port during the ~15s tsx cold start; the
-  // probe-then-spawn dance used to serve /health from whichever process won
-  // the race, pointing the whole file at a foreign server.
   serverProcess = spawn(process.execPath, [tsxCliPath, 'server/index.ts'], {
     cwd: repoRoot,
     env: {
       ...process.env,
-      // Point HOME at a temp dir so the server's local-server marker,
-      // watcher roots and any other home-relative state stay isolated from
-      // the developer's real environment.
       HOME: e2eHome,
       SERVER_PORT: '0',
       HOST: '127.0.0.1',
@@ -159,7 +186,7 @@ before(async () => {
       CLOUDCLI_ANTIGRAVITY_PATH: stubPath,
       CLOUDCLI_ANTIGRAVITY_DATA_DIR: agyDataDir,
       AGY_ARGS_FILE: argsFilePath,
-      AGY_STDIN_FILE: stdinFilePath,
+      AGY_PROMPT_LOG: promptLogPath,
       AGY_CWD_FILE: cwdFilePath,
       AGY_MODE_FILE: sleepModeMarkerPath,
       AGY_FAIL_FILE: failModeMarkerPath,
@@ -199,8 +226,6 @@ after(async () => {
       });
     });
   }
-  // Windows releases the terminated child's SQLite file handles a moment
-  // after the exit event, so the cleanup retries instead of failing with EBUSY.
   await fs.rm(stubDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   await fs.rm(e2eHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
@@ -233,9 +258,6 @@ async function waitFor(
   ws: WebSocket,
   predicate: (message: WireMessage) => boolean,
   label: string,
-  /** When given, frames belonging to any other session never match: the
-   * socket receives the gateway's unfiltered broadcasts, and a hosted
-   * session's live traffic must not satisfy this file's assertions. */
   sessionId?: string,
 ): Promise<WireMessage> {
   const messages = (ws as WebSocket & { messages: WireMessage[] }).messages;
@@ -271,13 +293,22 @@ async function readRecordedArgs(): Promise<string[]> {
   return content.split('\n').filter((line) => line.length > 0);
 }
 
-/** The NDJSON turn the stub received on stdin, or null before it arrived. */
-async function readRecordedStdinTurn(): Promise<{ event: string; message: { content: string } } | null> {
+async function readRecordedPrompts(): Promise<Array<{ sessionId: string; text: string }>> {
   try {
-    return JSON.parse(await fs.readFile(stdinFilePath, 'utf8'));
+    const content = await fs.readFile(promptLogPath, 'utf8');
+    return content.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as { sessionId: string; text: string });
   } catch {
-    return null;
+    return [];
   }
+}
+
+async function waitForPromptText(expected: string): Promise<void> {
+  for (let i = 0; i < 100; i += 1) {
+    const prompts = await readRecordedPrompts();
+    if (prompts.some((entry) => entry.text.includes(expected))) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`stub agy did not receive prompt "${expected}" in time`);
 }
 
 async function readRecordedCwd(): Promise<string> {
@@ -285,21 +316,13 @@ async function readRecordedCwd(): Promise<string> {
   return content.trim();
 }
 
-async function waitForArgsFile(): Promise<void> {
-  for (let i = 0; i < 100; i += 1) {
-    try {
-      await fs.access(argsFilePath);
-      return;
-    } catch {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-  }
-  throw new Error('stub agy did not record args in time');
+function messagesHaveKind(ws: WebSocket, kind: string): boolean {
+  return (ws as WebSocket & { messages: WireMessage[] }).messages.some((msg) => msg.kind === kind);
 }
 
 // --------------- tests ---------------
 
-test('chat.send drives the full WebUI path: REST session → WS stream → remapped terminal events', async () => {
+test('chat.send drives the full WebUI path over ACP: REST session → WS stream → remapped terminal events', async () => {
   const ws = await connectWebSocket();
   try {
     const appSessionId = await createAppSession('hello from e2e');
@@ -308,7 +331,6 @@ test('chat.send drives the full WebUI path: REST session → WS stream → remap
     const delta = await waitFor(ws, (msg) => msg.kind === 'stream_delta', 'stream_delta', appSessionId);
     assert.equal(delta.content, 'OK');
     assert.equal(delta.sessionId, appSessionId, 'stream deltas must carry the stable app session id');
-    assert.equal(delta.providerRowKey, 'assistant-step:2', 'provider row identity must survive the WebSocket path');
 
     const upsert = await waitFor(ws, (msg) => msg.kind === 'session_upserted', 'session_upserted', appSessionId);
     assert.equal(upsert.sessionId, appSessionId);
@@ -320,9 +342,6 @@ test('chat.send drives the full WebUI path: REST session → WS stream → remap
     assert.equal(complete.tokens, 42);
     assert.equal(complete.exitCode, 0);
 
-    // The gateway writer swallows session_created; the client must never see
-    // it (only the canonical session_upserted broadcast may reference the
-    // provider-native id).
     assert.equal(
       messagesHaveKind(ws, 'session_created'),
       false,
@@ -330,20 +349,7 @@ test('chat.send drives the full WebUI path: REST session → WS stream → remap
     );
 
     const args = await readRecordedArgs();
-    for (const expected of ['-p=', '--input-format', '--output-format', 'stream-json']) {
-      assert.ok(args.includes(expected), `expected ${expected} in stub argv: ${JSON.stringify(args)}`);
-    }
-    // The prompt rides stdin, not argv: one-shot `-p "<prompt>"` lets agy kill
-    // the turn's subagents and background commands seconds after the root
-    // agent goes idle.
-    assert.equal((await readRecordedStdinTurn())?.message.content, 'hello from e2e');
-    assert.ok(
-      args.every((arg) => !arg.includes('hello from e2e')),
-      `prompt must not reach argv: ${JSON.stringify(args)}`,
-    );
-    // The agy CLI (≤1.1.24) registers the spawn cwd as workspace metadata but
-    // still runs its shell tool in ~/.gemini/antigravity-cli/scratch; only an
-    // explicit --add-dir makes the agent actually operate in the project.
+    assert.equal(args[0], 'acp', `expected acp subcommand in stub argv: ${JSON.stringify(args)}`);
     assert.equal(await readRecordedCwd(), repoRoot, 'agy must be spawned with the session project as its cwd');
     const addDirIndex = args.indexOf('--add-dir');
     assert.notEqual(addDirIndex, -1, `agy must receive an explicit workspace: ${JSON.stringify(args)}`);
@@ -352,10 +358,6 @@ test('chat.send drives the full WebUI path: REST session → WS stream → remap
     ws.close();
   }
 });
-
-function messagesHaveKind(ws: WebSocket, kind: string): boolean {
-  return (ws as WebSocket & { messages: WireMessage[] }).messages.some((msg) => msg.kind === kind);
-}
 
 test('a multi-segment turn emits stream_end at each text segment boundary', async () => {
   const ws = await connectWebSocket();
@@ -366,11 +368,6 @@ test('a multi-segment turn emits stream_end at each text segment boundary', asyn
 
     await waitFor(ws, (msg) => msg.kind === 'complete' && msg.sessionId === appSessionId, 'complete for multi-segment run');
 
-    // Live rendering must segment the turn exactly like the persisted
-    // transcript does (one text row per PLANNER_RESPONSE segment): without
-    // stream_end markers the client concatenates all deltas into one bubble
-    // that no per-segment echo-dedupe can ever match, and the reply renders
-    // twice once history loads.
     const timeline = (ws as WebSocket & { messages: WireMessage[] }).messages
       .filter((msg) => (
         msg.sessionId === appSessionId
@@ -393,52 +390,38 @@ test('a multi-segment turn emits stream_end at each text segment boundary', asyn
   }
 });
 
-test('a second chat.send resumes the provider conversation via the persisted id mapping', async () => {
+test('a second chat.send continues the resident ACP conversation on the same provider session id', async () => {
   const ws = await connectWebSocket();
   try {
-    // The first turn of this file's previous test already mapped the app
-    // session to stub-conv-1; this new session starts fresh, so run two turns.
     const appSessionId = await createAppSession('first turn');
     sendChat(ws, appSessionId, 'first turn');
     await waitFor(ws, (msg) => msg.kind === 'complete' && msg.sessionId === appSessionId, 'first complete');
 
     sendChat(ws, appSessionId, 'second turn');
-    // The stub overwrites the args file per invocation, so wait for the second
-    // turn's argv specifically before asserting the resume flag.
-    for (let i = 0; i < 100; i += 1) {
-      try {
-        const content = await fs.readFile(stdinFilePath, 'utf8');
-        if (content.includes('second turn')) break;
-      } catch {
-        // stub has not run yet
-      }
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    await waitFor(ws, (msg) => msg.kind === 'complete' && msg.sessionId === appSessionId, 'second complete');
+    await waitForPromptText('second turn');
+    const secondComplete = await waitFor(
+      ws,
+      (msg) => msg.kind === 'complete' && msg.sessionId === appSessionId && (ws as WebSocket & { messages: WireMessage[] }).messages.filter((m) => m.kind === 'complete' && m.sessionId === appSessionId).length >= 2,
+      'second complete',
+    );
+    assert.equal(secondComplete.exitCode, 0);
 
-    const args = await readRecordedArgs();
-    assert.equal((await readRecordedStdinTurn())?.message.content, 'second turn');
-    const conversationIndex = args.indexOf('--conversation');
-    assert.ok(conversationIndex !== -1, `resume must pass --conversation: ${JSON.stringify(args)}`);
-    assert.equal(args[conversationIndex + 1], 'stub-conv-1', 'resume must use the provider-native conversation id from the DB');
+    const prompts = await readRecordedPrompts();
+    const secondPrompt = prompts.find((entry) => entry.text.includes('second turn'));
+    assert.ok(secondPrompt, 'second turn prompt must be delivered to ACP session');
+    assert.equal(secondPrompt.sessionId, 'stub-conv-1');
   } finally {
     ws.close();
   }
 });
 
-test('chat.abort stops a running agy process and emits exactly one aborted complete', async () => {
+test('chat.abort cancels a running ACP turn and emits exactly one aborted complete', async () => {
   const ws = await connectWebSocket();
   try {
     await fs.writeFile(sleepModeMarkerPath, 'sleep');
-    // The args file is shared across this file's tests and still holds the
-    // previous turn's argv; clear it so the wait below blocks until THIS run's
-    // stub process exists. Aborting before the runtime spawned its child makes
-    // the abort find no process and answer with ABORT_FAILED instead of a
-    // complete.
-    await fs.rm(argsFilePath, { force: true });
     const appSessionId = await createAppSession('abort me');
     sendChat(ws, appSessionId, 'abort me');
-    await waitForArgsFile(); // stub process spawned and registered
+    await waitForPromptText('abort me');
 
     ws.send(JSON.stringify({ type: 'chat.abort', sessionId: appSessionId }));
 
@@ -457,8 +440,6 @@ test('chat.abort stops a running agy process and emits exactly one aborted compl
       if (completions.size > 0) break;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    // Give the runtime's own exit-driven complete (if buggy: a duplicate) a
-    // moment to arrive before asserting the exactly-one contract.
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     collectCompletions();
 
@@ -472,7 +453,7 @@ test('chat.abort stops a running agy process and emits exactly one aborted compl
   }
 });
 
-test('a failing agy run surfaces stderr to the WebUI client and still completes', async () => {
+test('a failing ACP turn surfaces the error to the WebUI client and still completes', async () => {
   const ws = await connectWebSocket();
   try {
     await fs.writeFile(failModeMarkerPath, 'fail');
@@ -482,7 +463,7 @@ test('a failing agy run surfaces stderr to the WebUI client and still completes'
     await waitFor(ws, (msg) => (
       msg.kind === 'error' && msg.sessionId === appSessionId
         && String(msg.content).includes('quota exceeded')
-    ), 'error carrying the stderr tail');
+    ), 'error carrying the ACP failure message');
 
     const completions = new Map<string, WireMessage>();
     const messages = (ws as WebSocket & { messages: WireMessage[] }).messages;

@@ -216,7 +216,7 @@ const BASELINE: Record<string, Omit<ProviderCapabilities, 'provider'>> = {
     supportsSideQuestions: true,
     // ACP runtime bridges session/request_permission onto the pending-card
     // gateway (the print path still cannot ask); the facet is live behind the
-    // CLOUDCLI_ANTIGRAVITY_ACP opt-in.
+    // ACP runtime is the sole Antigravity runtime.
     supportsPermissionRequests: true,
     supportsTokenUsage: true,
     supportsQuota: true,
