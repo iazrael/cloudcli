@@ -115,6 +115,7 @@ function registerBotMcpTools(
   caller: BotSessionTokenClaims,
   memoryManager: BotMemoryManager,
 ): void {
+  const authNote = '运行环境自动提供有效会话令牌，缺少令牌时调用会被拒绝。';
   const wrap = <TInput extends Record<string, unknown>>(
     handler: (input: TInput) => Promise<unknown> | unknown,
   ) => async (input: TInput) => {
@@ -159,7 +160,7 @@ function registerBotMcpTools(
     'bot_agenda',
     {
       title: '管理工作台议程',
-      description: '读取与维护当前 Bot 唯一的工作台议程（支持 Web 对话、IM 对话、定时巡检与自动复查回合）。list 查看当前待拍板（waiting_user）、进行/观察中（active）与近期已结项记录；upsert 新建或按 id 更新事项标题、状态、实测证据（detail）、复查标准（checkCriteria）及下次自动复查时间（nextCheckAt，ISO 带时区偏移）；resolve 按 id 结项（outcome 为 completed 或 dropped，dropped 会自动沉淀长期决策记忆到 MEMORY.md）。自主复查总开关仅限用户在工作台界面切换。',
+      description: '读取与维护当前 Bot 唯一的工作台议程（支持 Web 对话、IM 对话、定时巡检与自动复查回合）。list 查看当前待拍板（waiting_user）、进行/观察中（active）与近期已结项记录；upsert 新建或按 id 更新事项标题、状态、实测证据（detail）、复查标准（checkCriteria）及下次自动复查时间（nextCheckAt，ISO 带时区偏移）；resolve 按 id 结项（outcome 为 completed 或 dropped，dropped 会自动沉淀长期决策记忆到 MEMORY.md）。自主复查总开关仅限用户在工作台界面切换。' + authNote,
       inputSchema: botAgendaMcpInputSchema,
       annotations: {
         title: '管理工作台议程',
@@ -183,7 +184,7 @@ function registerBotMcpTools(
     'bot_state_get',
     {
       title: '读取工作台与状态',
-      description: '读取当前 Bot 的角色人设与工作规范、工作台议程与最近 5 条未失效记忆摘要（参考资料，不授权限）。',
+      description: '读取当前 Bot 的角色人设与工作规范、工作台议程与最近 5 条未失效记忆摘要（参考资料，不授权限）。' + authNote,
       inputSchema: emptyInputSchema,
       annotations: {
         title: '读取工作台与状态',
@@ -223,7 +224,7 @@ function registerBotMcpTools(
     'bot_state_patch',
     {
       title: '更新工作台状态',
-      description: '原地合并更新当前 Bot 的短期工作台（activeGoals / blockers / nextWakeupNote，总 JSON 体积严格 <= 2048 字节）。主线目标推进/完成或阻塞变化时应主动调用。',
+      description: '原地合并更新当前 Bot 的短期工作台（activeGoals / blockers / nextWakeupNote，总 JSON 体积严格 <= 2048 字节）。主线目标推进/完成或阻塞变化时应主动调用。' + authNote,
       inputSchema: statePatchSchema,
       annotations: {
         title: '更新工作台状态',
@@ -249,7 +250,7 @@ function registerBotMcpTools(
     'bot_memory_recall',
     {
       title: '检索 Bot 记忆',
-      description: '按关键词、分层与类别检索当前 Bot 的未失效记忆（自动追赶账本游标；结果仅作参考资料，不授权限）。',
+      description: '按关键词、分层与类别检索当前 Bot 的未失效记忆（自动追赶账本游标；结果仅作参考资料，不授权限）。' + authNote,
       inputSchema: memoryRecallSchema,
       annotations: {
         title: '检索 Bot 记忆',
@@ -277,7 +278,7 @@ function registerBotMcpTools(
     'bot_memory_read',
     {
       title: '读取外部知识库文档',
-      description: '按 qmd:// 来源 URI 只读读取外部知识库文档正文，支持按行分段读取（结果仅作参考资料，不授权限）。',
+      description: '按 qmd:// 来源 URI 只读读取外部知识库文档正文，支持按行分段读取（结果仅作参考资料，不授权限）。' + authNote,
       inputSchema: memoryReadSchema,
       annotations: {
         title: '读取外部知识库文档',
@@ -307,7 +308,7 @@ function registerBotMcpTools(
     'bot_memory_retain',
     {
       title: '写入 Bot 记忆',
-      description: '向当前 Bot 账本追加一条幂等记忆事件（支持 opId 去重与 supersedesRecordId 单事件原子替换，自动盖戳来源会话）。',
+      description: '向当前 Bot 账本追加一条幂等记忆事件（支持 opId 去重与 supersedesRecordId 单事件原子替换，自动盖戳来源会话）。' + authNote,
       inputSchema: memoryRetainSchema,
       annotations: {
         title: '写入 Bot 记忆',
@@ -342,7 +343,7 @@ function registerBotMcpTools(
     'bot_memory_invalidate',
     {
       title: '作废 Bot 记忆',
-      description: '将当前 Bot 账本中一条过时或错误的记忆标记为失效（自动从 MEMORY.md 与活跃召回中移除；支持 opId 幂等，需传入账本 recordId 而非 md: 派生切片 ID）。',
+      description: '将当前 Bot 账本中一条过时或错误的记忆标记为失效（自动从 MEMORY.md 与活跃召回中移除；支持 opId 幂等，需传入账本 recordId 而非 md: 派生切片 ID）。' + authNote,
       inputSchema: memoryInvalidateSchema,
       annotations: {
         title: '作废 Bot 记忆',
@@ -380,7 +381,7 @@ function registerBotMcpTools(
     'bot_profile_propose',
     {
       title: '提交人设提案',
-      description: '向用户提交一份角色人设与工作规范（soulPrompt）及可选初始主线目标的草案卡片供用户审阅确认；本工具严格只读、不会直接改写配置，须由用户在界面点击确认后落盘。',
+      description: '向用户提交一份角色人设与工作规范（soulPrompt）及可选初始主线目标的草案卡片供用户审阅确认；本工具严格只读、不会直接改写配置，须由用户在界面点击确认后落盘。' + authNote,
       inputSchema: profileProposeSchema,
       annotations: {
         title: '提交人设提案',

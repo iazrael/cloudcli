@@ -1588,6 +1588,17 @@ test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPro
         assert.equal(runs[4].options.botSystemPrompt, undefined);
         assert.equal((runs[4].options.sessionMcpServers as SessionDynamicMcpServer[]).length, 1);
 
+        for (const run of [runs[3], runs[4]]) {
+            const prompt = String(run.options.botSystemPrompt ?? '') + run.command;
+            assert.match(prompt, /Auto-maintenance rule/);
+            assert.doesNotMatch(prompt, /Tools available via|bot_state_patch|bot_memory_read/);
+            const [server] = run.options.sessionMcpServers as SessionDynamicMcpServer[];
+            assert.equal(server.type, 'stdio');
+            const token = server.env?.CLOUDCLI_BOT_MCP_TOKEN;
+            assert.ok(token);
+            assert.equal(prompt.includes(token), false);
+        }
+
         // 5) Plain session strips any client-supplied botSystemPrompt via CLIENT_RESERVED_RUNTIME_OPTIONS.
         await runDetachedChatTurn(
             {
@@ -2028,7 +2039,7 @@ test('P0 warm memory snapshot: injects MEMORY.md, STATE.md, recent episodes, and
             { runtime: fakeRuntime },
         );
         assert.match(runs[4].command, /AGENTS\.md/);
-        assert.match(runs[4].command, /bot_memory_invalidate/);
+        assert.doesNotMatch(runs[4].command, /bot_memory_invalidate/);
         assert.match(runs[4].command, /AGY 首轮携带工作台/);
         assert.match(runs[4].command, /AGY_CORE_DECISION: 优先验证移动端视口/);
 

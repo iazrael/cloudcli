@@ -440,6 +440,8 @@ test('AC-1 & MCP contract: exposes strict tools without botId/token params, isol
                 'boolean',
                 `Tool ${tool.name} must declare annotations.readOnlyHint`,
             );
+            assert.match(tool.description ?? '', /有效会话令牌/);
+            assert.equal(tool.inputSchema.type, 'object');
             const schema = tool.inputSchema as {
                 properties?: Record<string, unknown>;
                 additionalProperties?: boolean;
@@ -947,13 +949,17 @@ async function verifyBotAfterClear(t: test.TestContext, provider: 'antigravity' 
             });
             assert.ok(turn.allowed);
             try {
-                assert.match(turn.botSystemPrompt ?? turn.command, /bot_memory_read/);
+                const guidance = turn.botSystemPrompt ?? turn.command;
+                assert.match(guidance, /Auto-maintenance rule/);
+                assert.doesNotMatch(guidance, /bot_memory_read/);
                 ctx.busySessions.add(sessionId);
                 const server = turn.sessionMcpServers?.[0];
                 assert.ok(server?.type === 'stdio');
                 const token = server.env?.CLOUDCLI_BOT_MCP_TOKEN;
                 assert.ok(token);
                 const client = await ctx.connectClient(token);
+                const { tools } = await client.listTools();
+                assert.ok(tools.some((tool) => tool.name === 'bot_memory_read'));
                 const uri = 'qmd://docs/guide.md';
                 t.mock.method(ctx.memoryManager, 'readExternalDocument', async () => ({
                     uri, content: 'guide', fromLine: 1, returnedLines: 1, truncated: false,
