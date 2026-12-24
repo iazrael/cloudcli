@@ -676,22 +676,21 @@ test('only string project IDs are restored from browser storage', () => {
 
 test('unavailable browser storage does not prevent opening projects', () => {
   const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  // Spy on the live global object rather than `Storage.prototype`: under
-  // Node >= 26 the vitest setup installs an in-memory stand-in that is a
-  // plain object, not a Storage instance, so a prototype spy never fires;
-  // and on Windows the jsdom realm hands the hook a different Storage
-  // instance than the one a module binds at import time. The object
-  // `globalThis.localStorage` names at call time is the only handle the
-  // hook and this test are guaranteed to share.
-  const localStorage = globalThis.localStorage;
-  vi.spyOn(localStorage, 'getItem').mockImplementation(() => { throw new Error('Storage disabled'); });
-  vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('Storage disabled'); });
+  // jsdom treats method overrides on a Storage instance as stored keys.
+  // Replace the global so both jsdom and the Node 26 fallback throw on access.
+  const writeError = new Error('Storage write disabled');
+  const getItem = vi.fn(() => { throw new Error('Storage read disabled'); });
+  vi.stubGlobal('localStorage', {
+    getItem,
+    setItem: () => { throw writeError; },
+  });
   const { result } = renderController(vi.fn(), { ...IDLE, keepProjectsExpanded: true });
   act(() => result.current.toggleProject('project-1'));
   act(() => result.current.toggleProject('project-2'));
   assert.equal(result.current.isProjectExpanded('project-1'), true);
   assert.equal(result.current.isProjectExpanded('project-2'), true);
-  assert.ok(warning.mock.calls.length > 0);
+  assert.ok(getItem.mock.calls.length > 0);
+  assert.ok(warning.mock.calls.some(([, error]) => error === writeError));
 });
 
 test('Running groups keep their independent collapse state in multi-open mode', () => {
