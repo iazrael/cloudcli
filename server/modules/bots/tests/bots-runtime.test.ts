@@ -42,7 +42,6 @@ import type { AnyRecord, LLMProvider, NormalizedMessage, ProviderRuntimeWriter, 
 
 import { createBotAuthService } from '../bot-auth.service.js';
 import { buildInteractiveAutoRecallCommand } from '../bot-context.service.js';
-import { followupTurns } from '../bot-followups.service.js';
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import { createBotRunRegistry } from '../bot-run-registry.service.js';
 import { botWorkspaceStore, getBotLedgerPath, getBotMemoryFilePath } from '../bot-workspace.store.js';
@@ -180,7 +179,7 @@ function wireBotsRuntime(
     return runtime;
 }
 
-test('queued Bot turns preserve the resident token only for the same user without granting followup access', async () => {
+test('queued Bot turns preserve the resident token only for the same user and rotate when user changes', async () => {
     await withIsolatedRuntimeEnv(async ({ projectPath, userId }) => {
         const bots = wireBotsRuntime();
         const bot = botsService.createBot({ projectPath, slug: 'queue', name: 'Queue', defaultProvider: 'zcode' });
@@ -191,7 +190,6 @@ test('queued Bot turns preserve the resident token only for the same user withou
         const original = auth.issueSessionToken(bot.botId, sessionId, userId);
         const runtime = createFakeRuntime([], {
             onRun: async (_provider, _command, options) => {
-                assert.equal(followupTurns.has(sessionId), false);
                 const servers = options.sessionMcpServers as SessionDynamicMcpServer[];
                 const bridge = servers.find(server => server.name === BOT_MCP_SERVER_NAME);
                 assert.ok(bridge?.type === 'stdio');

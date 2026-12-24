@@ -5,7 +5,7 @@ import { api } from '@/shared/api';
 import { AUTH_ACCOUNT_CHANGED_EVENT, BOT_WORKING_STATE_MAX_BYTES } from '@/shared/constants';
 import { clearBotsListCache } from '@/shared/hooks/useBotsList';
 import { clearProviderModelCatalogCache } from '@/shared/hooks/useProviderModelCatalog';
-import type { BotMemoryInspectRecord, BotSummary, Project } from '@/shared/types';
+import type { BotAgendaBoard, BotMemoryInspectRecord, BotSummary, Project } from '@/shared/types';
 import { i18n, initI18n } from '@/modules/i18n';
 import { BotBootstrapEmptyState } from '@/modules/bots/BotBootstrapEmptyState';
 import { BotDeleteConfirmDialog } from '@/modules/bots/BotDeleteConfirmDialog';
@@ -94,8 +94,108 @@ const SAMPLE_MEMORY: BotMemoryInspectRecord = {
   invalidated: false,
 };
 
+const SAMPLE_AGENDA_BOARD: BotAgendaBoard = {
+  schedulerEnabled: true,
+  now: Date.UTC(2026, 11, 24, 12, 0, 0),
+  settings: {
+    enabled: false,
+    timezone: 'Asia/Shanghai',
+    checkSessionId: null,
+    dailyDay: '2026-12-24',
+    dailyRuns: 0,
+    dailyLimit: 12,
+    lastCheckAt: null,
+    nextDueAt: Date.UTC(2026, 11, 25, 1, 0, 0),
+  },
+  waitingItems: [
+    {
+      id: 'item-wait-1',
+      botId: 'bot-release',
+      title: '192.168.1.23 是不是你的设备？',
+      status: 'waiting_user',
+      detail: '局域网扫描发现新 IP，需确认是否为自有设备',
+      checkCriteria: '',
+      nextCheckAt: null,
+      checkIntervalMinutes: 120,
+      stopAt: null,
+      resolutionNote: '',
+      decisionMemoryId: null,
+      sourceSessionId: 'sess-bot-1',
+      version: 1,
+      failureCount: 0,
+      lastError: '',
+      createdAt: Date.UTC(2026, 11, 24, 10, 0, 0),
+      updatedAt: Date.UTC(2026, 11, 24, 10, 0, 0),
+      resolvedAt: null,
+      events: [
+        {
+          seq: 1,
+          itemId: 'item-wait-1',
+          version: 1,
+          at: Date.UTC(2026, 11, 24, 10, 0, 0),
+          kind: 'waiting_user',
+          summary: '巡检发现陌生设备待确认',
+          nextCheckAt: null,
+          sessionId: 'sess-bot-1',
+          unread: false,
+          delivery: 'local',
+        },
+      ],
+    },
+  ],
+  activeItems: [
+    {
+      id: 'item-active-1',
+      botId: 'bot-release',
+      title: '补量 ~/Library/Caches 目录磁盘占用',
+      status: 'active',
+      detail: '明日早间只读测量前三大缓存目录',
+      checkCriteria: 'du -sh Top 3',
+      nextCheckAt: Date.UTC(2026, 11, 25, 1, 0, 0),
+      checkIntervalMinutes: 120,
+      stopAt: null,
+      resolutionNote: '',
+      decisionMemoryId: null,
+      sourceSessionId: 'sess-bot-1',
+      version: 1,
+      failureCount: 0,
+      lastError: '',
+      createdAt: Date.UTC(2026, 11, 24, 10, 0, 0),
+      updatedAt: Date.UTC(2026, 11, 24, 10, 0, 0),
+      resolvedAt: null,
+      events: [],
+    },
+  ],
+  resolvedItems: [
+    {
+      id: 'item-drop-1',
+      botId: 'bot-release',
+      title: '系统防火墙是否开启',
+      status: 'dropped',
+      detail: '',
+      checkCriteria: '',
+      nextCheckAt: null,
+      checkIntervalMinutes: 120,
+      stopAt: null,
+      resolutionNote: '用户决定保持关闭，已写入长期决策记忆',
+      decisionMemoryId: 'mem-fw-1',
+      sourceSessionId: 'sess-bot-1',
+      version: 2,
+      failureCount: 0,
+      lastError: '',
+      createdAt: Date.UTC(2026, 11, 24, 9, 0, 0),
+      updatedAt: Date.UTC(2026, 11, 24, 11, 0, 0),
+      resolvedAt: Date.UTC(2026, 11, 24, 11, 0, 0),
+      events: [],
+    },
+  ],
+};
+
 beforeEach(async () => {
   await i18n.changeLanguage('en');
+  vi.spyOn(api.bots, 'getAgenda').mockResolvedValue(
+    jsonResponse({ success: true, data: SAMPLE_AGENDA_BOARD }),
+  );
 });
 
 afterEach(() => {
@@ -444,20 +544,21 @@ describe('BotFormModal', () => {
 });
 
 describe('BotMemoryPanel', () => {
-  test('renders read-only living dashboard by default, supports one-click goal/blocker actions, AI refresh, manual 2048-byte editing, and ledger controls', async () => {
-    const botWithBlocker: BotSummary = {
-      ...SAMPLE_BOT,
-      workingState: {
-        activeGoals: ['核对发版前迁移脚本', '跟进 PR #86'],
-        blockers: ['等待 CI 镜像'],
-        nextWakeupNote: '明日 9 点巡检',
-      },
-    };
+  test('renders strictly read-only workbench agenda monitor (no mutation buttons/forms), supports master auto-check circuit breaker, quote-to-composer, collapsed resolved items, and ledger controls', async () => {
     vi.spyOn(api.bots, 'get').mockImplementation(() =>
-      Promise.resolve(jsonResponse({ success: true, data: { bot: botWithBlocker } })),
+      Promise.resolve(jsonResponse({ success: true, data: { bot: SAMPLE_BOT } })),
     );
-    const patchSpy = vi.spyOn(api.bots, 'patchWorkingState').mockImplementation(() =>
-      Promise.resolve(jsonResponse({ success: true, data: { bot: botWithBlocker } })),
+    const patchSpy = vi.spyOn(api.bots, 'patchWorkingState');
+    const toggleSettingsSpy = vi.spyOn(api.bots, 'updateAgendaSettings').mockImplementation((_botId, body) =>
+      Promise.resolve(
+        jsonResponse({
+          success: true,
+          data: {
+            ...SAMPLE_AGENDA_BOARD,
+            settings: { ...SAMPLE_AGENDA_BOARD.settings, enabled: body.enabled },
+          },
+        }),
+      ),
     );
     vi.spyOn(api.bots, 'listMemory').mockImplementation(() =>
       Promise.resolve(jsonResponse({
@@ -472,54 +573,44 @@ describe('BotMemoryPanel', () => {
       Promise.resolve(jsonResponse({ success: true, data: { indexedCount: 1, appliedOffset: 256 } })),
     );
     const onNavigateToSession = vi.fn();
-    const onAskBotUpdateWorkbench = vi.fn();
+    const onQuoteAgendaItem = vi.fn();
     const onClose = vi.fn();
 
     render(
       <BotMemoryPanel
-        botId={botWithBlocker.botId}
-        initialBot={botWithBlocker}
+        botId={SAMPLE_BOT.botId}
+        initialBot={SAMPLE_BOT}
         onClose={onClose}
         onNavigateToSession={onNavigateToSession}
-        onAskBotUpdateWorkbench={onAskBotUpdateWorkbench}
+        onQuoteAgendaItem={onQuoteAgendaItem}
       />,
     );
 
-    // Default view is read-only living dashboard without raw textareas.
-    expect(screen.queryByLabelText('Active goals (one per line)')).toBeNull();
-    expect(screen.getByText('核对发版前迁移脚本')).toBeTruthy();
-    expect(screen.getByText('等待 CI 镜像')).toBeTruthy();
-    expect(screen.getByText('明日 9 点巡检')).toBeTruthy();
+    // Unified read-only agenda sections render without manual edit buttons or per-item mutation buttons.
+    await waitFor(() => expect(screen.getByText('192.168.1.23 是不是你的设备？')).toBeTruthy());
+    expect(screen.getByText('补量 ~/Library/Caches 目录磁盘占用')).toBeTruthy();
+    expect(screen.getByText('系统防火墙是否开启')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sync now' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Complete goal/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Resolve blocker/ })).toBeNull();
+    expect(patchSpy).not.toHaveBeenCalled();
 
-    // One-click complete goal & resolve blocker send partial field-only patches so concurrent
-    // MCP updates to untouched fields (blockers / nextWakeupNote) are never overwritten.
-    fireEvent.click(screen.getByRole('button', { name: 'Complete goal: 核对发版前迁移脚本' }));
-    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(botWithBlocker.botId, {
-      activeGoals: ['跟进 PR #86'],
-    }));
+    // Master autonomous check circuit breaker toggles cleanly.
+    const autoSwitch = screen.getByRole('switch', { name: 'Toggle autonomous background checks' });
+    expect(autoSwitch.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(autoSwitch);
+    await waitFor(() => expect(toggleSettingsSpy).toHaveBeenCalledWith(
+      SAMPLE_BOT.botId,
+      expect.objectContaining({ enabled: true }),
+    ));
+    await waitFor(() => expect(autoSwitch.getAttribute('aria-checked')).toBe('true'));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Resolve blocker: 等待 CI 镜像' }));
-    await waitFor(() => expect(patchSpy).toHaveBeenNthCalledWith(2, botWithBlocker.botId, {
-      blockers: [],
-    }));
-
-    // Secondary manual sync button triggers callback and closes drawer.
-    expect(screen.getByText('Auto-updated by Bot during chat')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Sync now' }));
-    expect(onAskBotUpdateWorkbench).toHaveBeenCalledTimes(1);
-    expect(onClose).toHaveBeenCalledTimes(1);
-
-    // Switching to manual edit mode reveals textareas and enforces 2048-byte limit.
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
-    const wakeupInput = screen.getByLabelText('Next wakeup note');
-    fireEvent.change(wakeupInput, { target: { value: '阻'.repeat(700) } });
-    expect((screen.getByRole('button', { name: 'Save workbench' }) as HTMLButtonElement).disabled).toBe(true);
-
-    // Valid workbench state saves cleanly and returns to dashboard view.
-    fireEvent.change(wakeupInput, { target: { value: 'Check PR #86' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save workbench' }));
-    await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(3));
-    await waitFor(() => expect(screen.queryByLabelText('Next wakeup note')).toBeNull());
+    // Quoting an item forwards formatted title + detail into the chat composer without mutating DB directly.
+    fireEvent.click(screen.getByRole('button', { name: 'Quote agenda item: 192.168.1.23 是不是你的设备？' }));
+    expect(onQuoteAgendaItem).toHaveBeenCalledWith(
+      '[Awaiting reply] 192.168.1.23 是不是你的设备？\n局域网扫描发现新 IP，需确认是否为自有设备',
+    );
 
     // Switch to Mid & Long-term Memory tab and verify source jump, invalidate, rebuild.
     fireEvent.click(screen.getByRole('tab', { name: /Mid & Long-term Memory/ }));
@@ -537,7 +628,7 @@ describe('BotMemoryPanel', () => {
     expect(screen.getByText('Index rebuilt from ledger (1 active records).')).toBeTruthy();
   });
 
-  test('keeps workbench and memory read-only for archived Bot while preserving inspection and source jump', async () => {
+  test('keeps workbench and memory read-only for archived Bot (hides auto-check switch and quote action) while preserving inspection and source jump', async () => {
     const archivedBot: BotSummary = { ...SAMPLE_BOT, status: 'archived' };
     vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: archivedBot } }));
     const patchSpy = vi.spyOn(api.bots, 'patchWorkingState');
@@ -556,16 +647,14 @@ describe('BotMemoryPanel', () => {
         initialBot={archivedBot}
         onClose={vi.fn()}
         onNavigateToSession={onNavigateToSession}
-        onAskBotUpdateWorkbench={vi.fn()}
+        onQuoteAgendaItem={vi.fn()}
       />,
     );
 
     expect(screen.getByText(/Archived Bot: workbench and memory ledger are read-only/)).toBeTruthy();
-    expect(screen.getByText('核对发版前迁移脚本')).toBeTruthy();
-    expect(screen.getByText('明日 9 点巡检')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Sync now' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Complete goal/ })).toBeNull();
+    await waitFor(() => expect(screen.getByText('192.168.1.23 是不是你的设备？')).toBeTruthy());
+    expect(screen.queryByRole('switch', { name: 'Toggle autonomous background checks' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Quote agenda item/ })).toBeNull();
 
     // Switch to Mid & Long-term Memory tab: records & source jump stay readable, Invalidate button is hidden.
     fireEvent.click(screen.getByRole('tab', { name: /Mid & Long-term Memory/ }));

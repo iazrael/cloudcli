@@ -653,6 +653,10 @@
       "formFieldsCount": "填寫 {{count}} 個欄位"
     },
     "tools": {
+      "bot_agenda": {
+        "title": "管理工作台議程",
+        "description": "讀取、更新、安排到期複查或結項目前 Bot 唯一的工作台議程（不再跟進會自動沉澱為長期決策記憶）。"
+      },
       "bot_state_get": {
         "title": "讀取工作台與狀態",
         "description": "讀取目前 Bot 的角色設定、工作台進展與近期有效記憶。"

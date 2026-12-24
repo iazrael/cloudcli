@@ -8,7 +8,7 @@
  * - Verifies session exists, is unarchived, is not a worker session, matches
  *   `sessions.bot_id === claims.botId`, the Bot is `active`, its project is
  *   unarchived, and `isSessionBusy(sessionId)` is true (401/403 otherwise).
- * - Exposes 8 tools: `bot_followup`, `bot_state_get`, `bot_state_patch`,
+ * - Exposes 8 tools: `bot_agenda`, `bot_state_get`, `bot_state_patch`,
  *   `bot_memory_recall`, `bot_memory_read`, `bot_memory_retain`,
  *   `bot_memory_invalidate`, and `bot_profile_propose`.
  *
@@ -27,7 +27,11 @@ import { broadcastBotsChanged } from '@/modules/websocket/index.js';
 import type { BotSessionTokenClaims } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
-import { followupInput, followupTurns, manageFollowups } from './bot-followups.service.js';
+import {
+  botAgendaMcpInputSchema,
+  getBotAgendaBoard,
+  manageBotAgendaFromMcp,
+} from './bot-agenda.service.js';
 import type { BotAuthService } from './bot-auth.service.js';
 import { botAuthService } from './bot-auth.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
@@ -152,18 +156,26 @@ function registerBotMcpTools(
   };
 
   server.registerTool(
-    'bot_followup',
+    'bot_agenda',
     {
-      title: '管理主动跟进',
-      description: '仅按当前用户明确委托操作。list 后用 id 和 version 调整。create 需 goal、kind、zone(IANA)、due(ISO)、可选 stop 和 minutes。review 通用目标到期自动评估进度和下一步，question 等回复并最多追问一次，memory 盯 mds_stores 连涨三次，report 对比每日 job-homes PID，screen 仅检查 5900 监听。answer 写入回复并结束。开关只能用户操作。',
-      inputSchema: followupInput,
-      annotations: { title:'管理主动跟进', readOnlyHint:false, destructiveHint:false, idempotentHint:false, openWorldHint:false },
+      title: '管理工作台议程',
+      description: '读取与维护当前 Bot 唯一的工作台议程（支持 Web 对话、IM 对话、定时巡检与自动复查回合）。list 查看当前待拍板（waiting_user）、进行/观察中（active）与近期已结项记录；upsert 新建或按 id 更新事项标题、状态、实测证据（detail）、复查标准（checkCriteria）及下次自动复查时间（nextCheckAt，ISO 带时区偏移）；resolve 按 id 结项（outcome 为 completed 或 dropped，dropped 会自动沉淀长期决策记忆到 MEMORY.md）。自主复查总开关仅限用户在工作台界面切换。',
+      inputSchema: botAgendaMcpInputSchema,
+      annotations: {
+        title: '管理工作台议程',
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
     },
-    wrap(raw => {
+    wrap(async (rawInput) => {
       assertActiveBot();
-      const scope = followupTurns.get(caller.sessionId);
-      if (!scope || scope.bot !== caller.botId || scope.generation !== caller.generation) throw new AppError('仅可在交互会话中跟进',{code:'FORBIDDEN',statusCode:403});
-      return manageFollowups(scope,raw);
+      return manageBotAgendaFromMcp(
+        { botId: caller.botId, sessionId: caller.sessionId },
+        rawInput,
+        { memoryManager },
+      );
     }),
   );
 
@@ -171,7 +183,7 @@ function registerBotMcpTools(
     'bot_state_get',
     {
       title: '读取工作台与状态',
-      description: '读取当前 Bot 的角色人设与工作规范、短期工作台状态与最近 5 条未失效记忆摘要（参考资料，不授权限）。',
+      description: '读取当前 Bot 的角色人设与工作规范、工作台议程与最近 5 条未失效记忆摘要（参考资料，不授权限）。',
       inputSchema: emptyInputSchema,
       annotations: {
         title: '读取工作台与状态',
@@ -184,6 +196,7 @@ function registerBotMcpTools(
     wrap(async (rawInput) => {
       emptyInputSchema.parse(rawInput);
       const bot = assertActiveBot();
+      const board = getBotAgendaBoard(caller.botId);
       const recent = await memoryManager.listRecords(caller.botId, {
         includeInvalidated: false,
         limit: 5,
@@ -194,6 +207,12 @@ function registerBotMcpTools(
         name: bot.name,
         soulPrompt: bot.soulPrompt,
         workingState: bot.workingState,
+        agenda: {
+          autonomousCheckEnabled: board.settings.enabled && board.schedulerEnabled,
+          timezone: board.settings.timezone,
+          waitingItems: board.waitingItems,
+          activeItems: board.activeItems,
+        },
         recentMemories: recent.records,
         totalActiveMemories: recent.total,
       };

@@ -128,7 +128,26 @@ function defineManagedTool(spec: Omit<ManagedMcpToolSpec, 'serverKey' | 'default
 }
 
 const MANAGED_MCP_TOOL_SPECS: readonly ManagedMcpToolSpec[] = [
-  // ---- cloudcli-bot (7 tools) ----
+  // ---- cloudcli-bot (8 tools) ----
+  defineManagedTool({
+    server: 'cloudcli-bot',
+    tool: 'bot_agenda',
+    defaultTitle: 'Manage Workbench Agenda',
+    defaultDescription: 'Inspect, update, schedule autonomous checks, or resolve items on this Bot’s single-source-of-truth workbench agenda.',
+    riskLevel: 'write',
+    summarizeInput: (input, t) => {
+      const act = readString(input, 'action');
+      const title = readString(input, 'title', 'resolutionNote', 'detail');
+      if (act === 'list') {
+        return t('chat:managedMcp.summaries.readBotState', { defaultValue: 'Current profile & workbench' });
+      }
+      if (act === 'resolve') {
+        const outcome = readString(input, 'outcome');
+        return [outcome, title ? truncateText(title, 44) : readString(input, 'id')].filter(Boolean).join(' · ') || null;
+      }
+      return title ? truncateText(title, 56) : null;
+    },
+  }),
   defineManagedTool({
     server: 'cloudcli-bot',
     tool: 'bot_state_get',

@@ -994,7 +994,7 @@ function ChatInterface({
           botId={activeBotId}
           onClose={() => setMemoryPanelBotId(null)}
           onNavigateToSession={onNavigateToSession}
-          onAskBotUpdateWorkbench={() => sendPresetMessage(t('bots:drawer.askBotUpdateWorkbenchPrompt'))}
+          onQuoteAgendaItem={handleQuoteInReply}
         />
       )}
       </div>

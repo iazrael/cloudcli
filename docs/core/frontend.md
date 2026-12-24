@@ -6,7 +6,7 @@
 
 模块规范（目录职责、命名、API 访问层）见 `.agents/skills/frontend-module-standards/SKILL.md`；聊天链路的服务端侧见 [chat.md](./chat.md)。
 
-Bot 列表和会话栏通过当前账户的 Bot 摘要读取跟进未读数，`bots_changed` 只触发刷新。工作台按 Bot 请求个人跟进消息与检查历史，回复和改期提交事项编号与版本。
+Bot 列表和会话栏通过 Bot 摘要读取议程未读提醒数（`agendaUnread`），`bots_changed` 触发刷新。短期工作台定位为纯只读透明观察窗（仅保留顶栏「自主复查」硬熔断开关、展开检查记录/跳转会话，以及将卡片引用到聊天输入框由对话驱动更新）。
 
 聊天输入框和快捷设置共用 `useProjectSlashCommands`，仅在当前引擎声明 `supportsContextClearing` 时显示内建 `/clear`。
 

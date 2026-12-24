@@ -176,11 +176,13 @@ test('/api/bots covers CRUD, cross-project listing, permission elevation guard, 
     const bot = readBot(created.body);
     const botId = bot.botId as string;
     assert.ok(botId);
-    const board = await request('POST', `/api/bots/${botId}/followups`, { action: 'list' });
+    const board = await request('GET', `/api/bots/${botId}/agenda`);
     assert.equal(board.status, 200);
-    assert.equal(readData(board.body).enabled, false);
-    const spoof = await request('POST', `/api/bots/${botId}/followups`, { action: 'list', owner: userId });
-    assert.equal(spoof.status, 400);
+    const boardData = readData(board.body) as { settings: { enabled: boolean }; activeItems: Array<{ title: string }> };
+    assert.equal(boardData.settings.enabled, false);
+    assert.equal(boardData.activeItems[0]?.title, '核对发版清单');
+    const badSettings = await request('PUT', `/api/bots/${botId}/agenda/settings`, { enabled: false, extraField: 1 });
+    assert.equal(badSettings.status, 400);
     assert.equal(bot.permissionMode, 'acceptEdits');
     assert.equal(bot.defaultProvider, 'claude');
     assert.equal(bot.scheduledJobCount, 0);

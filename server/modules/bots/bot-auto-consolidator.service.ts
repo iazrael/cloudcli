@@ -208,7 +208,12 @@ function collectToolSummary(messages: NormalizedMessage[]): {
       continue;
     }
     toolCalls += 1;
-    if (name === 'bot_state_patch' || name.endsWith('__bot_state_patch')) {
+    if (
+      name === 'bot_agenda'
+      || name.endsWith('__bot_agenda')
+      || name === 'bot_state_patch'
+      || name.endsWith('__bot_state_patch')
+    ) {
       alreadyPatchedState = true;
     }
     if (!seen.has(name)) {

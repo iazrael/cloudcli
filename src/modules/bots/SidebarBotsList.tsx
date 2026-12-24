@@ -453,7 +453,7 @@ export function SidebarBotsList({
                             <span className="truncate text-xs font-semibold text-foreground">
                               {bot.name}
                             </span>
-                            {bot.followupUnread && <span className="rounded-full bg-primary px-1.5 text-[11px] text-primary-foreground">{bot.followupUnread}</span>}
+                            {Boolean(bot.agendaUnread) && <span className="rounded-full bg-primary px-1.5 text-[11px] text-primary-foreground">{bot.agendaUnread}</span>}
                             <span
                               className={cn(
                                 'inline-flex items-center gap-1 rounded-full px-1.5 py-0.2 text-[10px] font-medium',

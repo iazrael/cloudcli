@@ -81,6 +81,8 @@ export function resolveConsolidationEffort(
 }
 
 const TOOL_INPUT_HINT_KEYS = [
+  'title',
+  'resolutionNote',
   'file_path',
   'path',
   'command',

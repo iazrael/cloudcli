@@ -133,7 +133,7 @@ export type ExecutionSessionLease = {
 export type BotSessionTurnInput = {
   /** User bound to the resident MCP bridge, including queued sends without a socket. */
   mcpOwner?: number | null;
-  followupOwner?: number | null;
+  userId?: number | null;
   sessionId: string;
   provider: LLMProvider;
   botId: string;
@@ -750,7 +750,7 @@ async function dispatchRun(
     const mcpOwner = source === 'interactive' ? readTaskOwnerId(userId) : null;
     const prepared = await botSessionTurnHook({
       mcpOwner,
-      followupOwner: ws ? mcpOwner : null,
+      userId: ws ? mcpOwner : null,
       sessionId,
       provider,
       botId: session.bot_id,

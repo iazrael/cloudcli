@@ -1,8 +1,9 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   AlertTriangle,
   Ban,
+  BellRing,
   Bot,
   Check,
   CheckCircle2,
@@ -10,7 +11,7 @@ import {
   ExternalLink,
   Info,
   Loader2,
-  Pencil,
+  MessageSquareQuote,
   RefreshCw,
   Search,
   Target,
@@ -18,27 +19,18 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { api } from '@/shared/api';
-import { BOT_WORKING_STATE_MAX_BYTES } from '@/shared/constants';
 import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
 import { ActionMenu, Button, Input } from '@/shared/ui';
 import { cn } from '@/shared/utils';
 import type {
+  BotAgendaItem,
   BotMemoryCategory,
   BotMemoryTier,
-  BotPatchWorkingStatePayload,
   BotSummary,
 } from '@/shared/types';
-import { BotFollowups } from '@/modules/bots/BotFollowups';
+import { useBotAgenda } from '@/modules/bots/hooks/useBotAgenda';
 import { useBotDetail } from '@/modules/bots/hooks/useBotDetail';
 import { useBotMemory } from '@/modules/bots/hooks/useBotMemory';
-import {
-  dispatchBotsChanged,
-  formatMultilineList,
-  measureWorkingStateBytes,
-  parseMultilineList,
-  readBotApiErrorMessage,
-} from '@/modules/bots/utils/workingStateBytes';
 
 type BotMemoryPanelProps = {
   botId: string;
@@ -46,8 +38,8 @@ type BotMemoryPanelProps = {
   initialBot?: BotSummary | null;
   onClose: () => void;
   onNavigateToSession?: (sessionId: string) => void;
-  /** Sends a structured workbench-refresh prompt into the active conversation so the Bot updates L1 via MCP. */
-  onAskBotUpdateWorkbench?: () => void;
+  /** Quotes a read-only agenda item directly into the chat composer so the user can instruct the Bot in conversation. */
+  onQuoteAgendaItem?: (quoteText: string) => void;
 };
 
 type PanelTab = 'workbench' | 'memory';
@@ -65,40 +57,38 @@ function formatMemoryTimestamp(recordedAtMs: number): string {
   }
 }
 
+function formatAgendaTime(epochMs: number, timezone: string): string {
+  try {
+    return new Date(epochMs).toLocaleString(undefined, {
+      timeZone: timezone || undefined,
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return new Date(epochMs).toLocaleString();
+  }
+}
+
 /**
- * Used by ChatInterface to dock the Bot's L1 Workbench and L2/L3 Memory Ledger
- * alongside the active conversation (collapsible inline side panel on wide viewports,
- * slide-over drawer on narrow viewports).
+ * Used by ChatInterface to dock the Bot's read-only Workbench Agenda monitor and
+ * L2/L3 Memory Ledger alongside the active conversation (collapsible inline side
+ * panel on wide viewports, slide-over drawer on narrow viewports).
  */
 export function BotMemoryPanel({
   botId,
   initialBot = null,
   onClose,
   onNavigateToSession,
-  onAskBotUpdateWorkbench,
+  onQuoteAgendaItem,
 }: BotMemoryPanelProps) {
   const { t } = useTranslation('bots');
-  const { bot: loadedBot, reload: reloadBot } = useBotDetail(botId);
+  const { bot: loadedBot } = useBotDetail(botId);
   const bot = loadedBot ?? initialBot;
 
-  // Active sub-tab inside the docked panel (`workbench` for L1, `memory` for L2/L3 ledger).
+  // Active sub-tab inside the docked panel (`workbench` for read-only agenda, `memory` for L2/L3 ledger).
   const [activeTab, setActiveTab] = useState<PanelTab>('workbench');
-  // Toggles between the default read-only living dashboard and low-frequency manual textarea editing.
-  const [isEditingWorkbench, setIsEditingWorkbench] = useState(false);
-  // Local unsaved L1 draft keyed by `${bot.botId}:${bot.updatedAt}`; resets automatically when server state advances.
-  const [workbenchDraft, setWorkbenchDraft] = useState<{
-    key: string;
-    goalsText: string;
-    blockersText: string;
-    wakeupNote: string;
-  } | null>(null);
-  // True while persisting L1 workbench changes via `PATCH /api/bots/:botId/working-state`.
-  const [savingWorkbench, setSavingWorkbench] = useState(false);
-  // Error banner for workbench save failures.
-  const [workbenchError, setWorkbenchError] = useState<string | null>(null);
-  // Transient confirmation badge after saving the L1 workbench.
-  const [workbenchSaved, setWorkbenchSaved] = useState(false);
-
   // Live text inside the memory search box before submission.
   const [searchDraft, setSearchDraft] = useState('');
   // Committed query sent to `GET /api/bots/:botId/memory`.
@@ -113,101 +103,20 @@ export function BotMemoryPanel({
   const [memoryNotice, setMemoryNotice] = useState<string | null>(null);
 
   const isReadOnly = Boolean(bot && bot.status !== 'active');
-  const serverDraftKey = bot ? `${bot.botId}:${bot.updatedAt}` : '';
-  const baseGoalsText = bot ? formatMultilineList(bot.workingState.activeGoals) : '';
-  const baseBlockersText = bot ? formatMultilineList(bot.workingState.blockers) : '';
-  const baseWakeupNote = bot ? bot.workingState.nextWakeupNote : '';
-  const activeDraft = workbenchDraft?.key === serverDraftKey ? workbenchDraft : null;
-  const goalsText = activeDraft ? activeDraft.goalsText : baseGoalsText;
-  const blockersText = activeDraft ? activeDraft.blockersText : baseBlockersText;
-  const wakeupNote = activeDraft ? activeDraft.wakeupNote : baseWakeupNote;
-
-  const updateWorkbenchField = (patch: Partial<{ goalsText: string; blockersText: string; wakeupNote: string }>) => {
-    if (isReadOnly) {
-      return;
-    }
-    setWorkbenchError(null);
-    setWorkbenchDraft({
-      key: serverDraftKey,
-      goalsText: patch.goalsText ?? goalsText,
-      blockersText: patch.blockersText ?? blockersText,
-      wakeupNote: patch.wakeupNote ?? wakeupNote,
-    });
-  };
 
   const panelRef = useRef<HTMLElement | null>(null);
   useTopEscapeLayer(panelRef, true, onClose);
 
-  const draftWorkingState = useMemo(() => ({
-    activeGoals: parseMultilineList(goalsText),
-    blockers: parseMultilineList(blockersText),
-    nextWakeupNote: wakeupNote.trim(),
-  }), [blockersText, goalsText, wakeupNote]);
-
-  const usedBytes = useMemo(
-    () => measureWorkingStateBytes(draftWorkingState),
-    [draftWorkingState],
-  );
-  const byteRatio = Math.min(100, Math.round((usedBytes / BOT_WORKING_STATE_MAX_BYTES) * 100));
-  const isOverByteLimit = usedBytes > BOT_WORKING_STATE_MAX_BYTES;
-  const isNearByteLimit = !isOverByteLimit && usedBytes >= Math.floor(BOT_WORKING_STATE_MAX_BYTES * 0.8);
-
-  const persistWorkingState = useCallback(async (
-    patch: BotPatchWorkingStatePayload,
-    options: { closeEditOnSuccess?: boolean } = {},
-  ) => {
-    if (isReadOnly) {
-      return;
-    }
-    setSavingWorkbench(true);
-    setWorkbenchError(null);
-    setWorkbenchSaved(false);
-    try {
-      const response = await api.bots.patchWorkingState(botId, patch);
-      if (!response.ok) {
-        setWorkbenchError(await readBotApiErrorMessage(response, `HTTP ${response.status}`));
-        return;
-      }
-      dispatchBotsChanged(botId);
-      setWorkbenchDraft(null);
-      await reloadBot();
-      if (options.closeEditOnSuccess) {
-        setIsEditingWorkbench(false);
-      }
-      setWorkbenchSaved(true);
-      window.setTimeout(() => setWorkbenchSaved(false), 2500);
-    } catch (err) {
-      setWorkbenchError(err instanceof Error ? err.message : 'Failed to save workbench.');
-    } finally {
-      setSavingWorkbench(false);
-    }
-  }, [botId, isReadOnly, reloadBot]);
-
-  const handleSaveWorkbench = useCallback(async (event: FormEvent) => {
-    event.preventDefault();
-    if (isReadOnly || isOverByteLimit) {
-      return;
-    }
-    await persistWorkingState(draftWorkingState, { closeEditOnSuccess: true });
-  }, [draftWorkingState, isOverByteLimit, isReadOnly, persistWorkingState]);
-
-  const handleCompleteGoal = useCallback((indexToRemove: number) => {
-    if (!bot || isReadOnly || savingWorkbench) {
-      return;
-    }
-    const nextGoals = bot.workingState.activeGoals.filter((_, idx) => idx !== indexToRemove);
-    // Patch only `activeGoals` so concurrent MCP updates to blockers or wakeup notes are never overwritten.
-    void persistWorkingState({ activeGoals: nextGoals });
-  }, [bot, isReadOnly, persistWorkingState, savingWorkbench]);
-
-  const handleResolveBlocker = useCallback((indexToRemove: number) => {
-    if (!bot || isReadOnly || savingWorkbench) {
-      return;
-    }
-    const nextBlockers = bot.workingState.blockers.filter((_, idx) => idx !== indexToRemove);
-    // Patch only `blockers` so concurrent MCP updates to goals or wakeup notes are never overwritten.
-    void persistWorkingState({ blockers: nextBlockers });
-  }, [bot, isReadOnly, persistWorkingState, savingWorkbench]);
+  const {
+    board: agendaBoard,
+    loading: agendaLoading,
+    toggling: agendaToggling,
+    error: agendaError,
+    toggleAutonomousChecks,
+  } = useBotAgenda(botId, {
+    enabled: Boolean(botId) && activeTab === 'workbench',
+    markRead: activeTab === 'workbench',
+  });
 
   const {
     records,
@@ -254,6 +163,204 @@ export function BotMemoryPanel({
 
   const handleJumpToSession = (targetSessionId: string) => {
     onNavigateToSession?.(targetSessionId);
+  };
+
+  const handleQuoteItem = (label: string, title: string, detail?: string) => {
+    if (!onQuoteAgendaItem) {
+      return;
+    }
+    const cleanDetail = detail?.trim();
+    const snippet = cleanDetail
+      ? `[${label}] ${title}\n${cleanDetail}`
+      : `[${label}] ${title}`;
+    onQuoteAgendaItem(snippet);
+    if (typeof window !== 'undefined' && window.matchMedia?.('(max-width: 1023px)').matches) {
+      onClose();
+    }
+  };
+
+  const timezone = agendaBoard?.settings.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const waitingItems: BotAgendaItem[] = agendaBoard
+    ? agendaBoard.waitingItems
+    : (bot?.workingState.blockers ?? []).map((blocker, index) => ({
+        id: `fallback-waiting-${index}`,
+        botId,
+        title: blocker,
+        status: 'waiting_user',
+        detail: '',
+        checkCriteria: '',
+        nextCheckAt: null,
+        checkIntervalMinutes: 120,
+        stopAt: null,
+        resolutionNote: '',
+        decisionMemoryId: null,
+        sourceSessionId: null,
+        version: 1,
+        failureCount: 0,
+        lastError: '',
+        createdAt: 0,
+        updatedAt: 0,
+        resolvedAt: null,
+        events: [],
+      }));
+  const activeItems: BotAgendaItem[] = agendaBoard
+    ? agendaBoard.activeItems
+    : (bot?.workingState.activeGoals ?? []).map((goal, index) => ({
+        id: `fallback-active-${index}`,
+        botId,
+        title: goal,
+        status: 'active',
+        detail: index === 0 ? (bot?.workingState.nextWakeupNote ?? '') : '',
+        checkCriteria: '',
+        nextCheckAt: null,
+        checkIntervalMinutes: 120,
+        stopAt: null,
+        resolutionNote: '',
+        decisionMemoryId: null,
+        sourceSessionId: null,
+        version: 1,
+        failureCount: 0,
+        lastError: '',
+        createdAt: 0,
+        updatedAt: 0,
+        resolvedAt: null,
+        events: [],
+      }));
+  const resolvedItems: BotAgendaItem[] = agendaBoard?.resolvedItems ?? [];
+
+  const renderAgendaCard = (item: BotAgendaItem) => {
+    const isWaiting = item.status === 'waiting_user';
+    const isClosed = item.status === 'completed' || item.status === 'dropped';
+    const badgeLabel = isWaiting
+      ? t('agenda.statusWaiting')
+      : item.status === 'completed'
+        ? t('agenda.statusCompleted')
+        : item.status === 'dropped'
+          ? t('agenda.statusDropped')
+          : item.nextCheckAt
+            ? t('agenda.statusMonitoring')
+            : t('agenda.statusActive');
+
+    const latestSessionId = item.events.find((entry) => Boolean(entry.sessionId))?.sessionId ?? item.sourceSessionId;
+
+    return (
+      <li
+        key={item.id}
+        className={cn(
+          'space-y-1.5 rounded-lg border px-3 py-2.5 text-xs transition-colors',
+          isWaiting
+            ? 'border-amber-300/70 bg-amber-50/60 text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/25 dark:text-amber-100'
+            : isClosed
+              ? 'border-border/50 bg-muted/25 text-muted-foreground'
+              : 'border-border/75 bg-card/80 text-foreground',
+        )}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <span className="min-w-0 flex-1 font-medium leading-relaxed break-words">
+            {item.title}
+          </span>
+          <div className="flex flex-shrink-0 items-center gap-1">
+            <span
+              className={cn(
+                'rounded-full px-1.5 py-0.5 text-[10px] font-medium',
+                isWaiting
+                  ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                  : item.status === 'dropped'
+                    ? 'bg-muted text-muted-foreground'
+                    : item.status === 'completed'
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-primary/10 text-primary',
+              )}
+            >
+              {badgeLabel}
+            </span>
+            {!isReadOnly && onQuoteAgendaItem && (
+              <button
+                type="button"
+                onClick={() => handleQuoteItem(badgeLabel, item.title, isClosed ? item.resolutionNote : item.detail)}
+                aria-label={t('agenda.quoteAria', { title: item.title })}
+                title={t('agenda.quoteTooltip')}
+                className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-primary/10 hover:text-primary"
+              >
+                <MessageSquareQuote className="h-3.5 w-3.5" />
+                <span>{t('agenda.quoteAction')}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {!isClosed && item.detail && (
+          <p className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-muted-foreground">
+            {item.detail}
+          </p>
+        )}
+
+        {isClosed && item.resolutionNote && (
+          <p className="whitespace-pre-wrap break-words text-[11px] leading-relaxed">
+            {item.resolutionNote}
+          </p>
+        )}
+
+        {!isClosed && item.nextCheckAt && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+            <Clock className="h-3 w-3 flex-shrink-0" />
+            <span>
+              {t('agenda.nextCheckAt', { time: formatAgendaTime(item.nextCheckAt, timezone) })}
+            </span>
+          </div>
+        )}
+
+        {item.lastError && !isClosed && (
+          <p className="text-[11px] text-amber-700 dark:text-amber-300">
+            {item.lastError}
+          </p>
+        )}
+
+        {(item.events.length > 0 || (latestSessionId && onNavigateToSession)) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+            {item.events.length > 0 ? (
+              <details className="w-full">
+                <summary className="cursor-pointer select-none text-muted-foreground hover:text-foreground">
+                  {t('agenda.historyCount', { count: item.events.length })}
+                </summary>
+                <div className="mt-1.5 space-y-1.5">
+                  {item.events.map((entry) => (
+                    <div
+                      key={entry.seq}
+                      className="rounded-md bg-muted/50 px-2 py-1.5 text-[11px] text-muted-foreground"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="tabular-nums">{formatAgendaTime(entry.at, timezone)}</span>
+                        {entry.sessionId && onNavigateToSession && (
+                          <button
+                            type="button"
+                            onClick={() => handleJumpToSession(entry.sessionId as string)}
+                            className="inline-flex items-center gap-0.5 text-primary hover:underline"
+                          >
+                            <span>{t('drawer.sourceSession')}</span>
+                            <ExternalLink className="h-2.5 w-2.5" />
+                          </button>
+                        )}
+                      </div>
+                      <p className="mt-0.5 break-words text-foreground/90">{entry.summary}</p>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            ) : latestSessionId && onNavigateToSession ? (
+              <button
+                type="button"
+                onClick={() => handleJumpToSession(latestSessionId)}
+                className="inline-flex items-center gap-1 text-primary hover:underline"
+              >
+                <ExternalLink className="h-3 w-3" />
+                <span>{t('drawer.sourceSession')}</span>
+              </button>
+            ) : null}
+          </div>
+        )}
+      </li>
+    );
   };
 
   return (
@@ -345,324 +452,118 @@ export function BotMemoryPanel({
         )}
 
         {activeTab === 'workbench' ? (
-          isEditingWorkbench && !isReadOnly ? (
-            <form onSubmit={handleSaveWorkbench} className="space-y-4">
-              {/* Live 2048-byte budget bar while manually editing */}
-              <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/25 p-3">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium tabular-nums text-foreground">
-                    {t('drawer.byteUsage', { used: usedBytes, max: BOT_WORKING_STATE_MAX_BYTES })}
-                  </span>
-                  <span
+          <div className="space-y-4">
+            {/* Read-only monitor status card + master autonomous check circuit breaker */}
+            <div className="space-y-2 rounded-xl border border-border/70 bg-muted/20 p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+                  <BellRing className="h-3.5 w-3.5 flex-shrink-0 text-primary" />
+                  <span className="truncate">{t('agenda.monitorTitle')}</span>
+                  {agendaLoading && <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />}
+                </div>
+                {!isReadOnly && agendaBoard && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={agendaBoard.settings.enabled}
+                    aria-label={t('agenda.autonomousSwitchAria')}
+                    disabled={agendaToggling || (!agendaBoard.schedulerEnabled && !agendaBoard.settings.enabled)}
+                    onClick={() => void toggleAutonomousChecks(!agendaBoard.settings.enabled)}
                     className={cn(
-                      'font-medium tabular-nums',
-                      isOverByteLimit
-                        ? 'text-red-600 dark:text-red-400'
-                        : isNearByteLimit
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-emerald-600 dark:text-emerald-400',
+                      'inline-flex h-6 flex-shrink-0 items-center rounded-full border px-2.5 text-[11px] font-medium transition-colors disabled:opacity-50',
+                      agendaBoard.settings.enabled
+                        ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
+                        : 'border-border bg-background text-muted-foreground hover:text-foreground',
                     )}
                   >
-                    {byteRatio}%
-                  </span>
-                </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                  <div
-                    role="progressbar"
-                    aria-valuenow={usedBytes}
-                    aria-valuemin={0}
-                    aria-valuemax={BOT_WORKING_STATE_MAX_BYTES}
-                    className={cn(
-                      'h-full rounded-full transition-all duration-150',
-                      isOverByteLimit
-                        ? 'bg-red-500'
-                        : isNearByteLimit
-                          ? 'bg-amber-500'
-                          : 'bg-emerald-500',
-                    )}
-                    style={{ width: `${byteRatio}%` }}
-                  />
-                </div>
-                {isOverByteLimit && (
-                  <p className="text-[11px] text-red-600 dark:text-red-400">
-                    {t('drawer.byteOverLimit', { max: BOT_WORKING_STATE_MAX_BYTES })}
-                  </p>
+                    {agendaBoard.settings.enabled
+                      ? t('agenda.autonomousOn')
+                      : t('agenda.autonomousOff')}
+                  </button>
                 )}
               </div>
 
-              <div className="space-y-1.5">
-                <label htmlFor="bot-l1-goals" className="block text-xs font-medium text-foreground">
-                  {t('drawer.activeGoalsLabel')}
-                </label>
-                <textarea
-                  id="bot-l1-goals"
-                  value={goalsText}
-                  disabled={isReadOnly}
-                  onChange={(event) => updateWorkbenchField({ goalsText: event.target.value })}
-                  placeholder={t('drawer.activeGoalsPlaceholder')}
-                  rows={4}
-                  className="w-full resize-y rounded-md border border-input bg-muted/35 px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70 dark:bg-muted/30"
-                />
-              </div>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                {agendaBoard && !agendaBoard.schedulerEnabled
+                  ? t('agenda.schedulerDisabledHint')
+                  : agendaBoard?.settings.enabled
+                    ? agendaBoard.settings.nextDueAt
+                      ? t('agenda.nextSummary', {
+                          time: formatAgendaTime(agendaBoard.settings.nextDueAt, timezone),
+                          used: agendaBoard.settings.dailyRuns,
+                          limit: agendaBoard.settings.dailyLimit,
+                        })
+                      : t('agenda.enabledIdleHint')
+                    : t('agenda.readOnlyHint')}
+              </p>
 
-              <div className="space-y-1.5">
-                <label htmlFor="bot-l1-blockers" className="block text-xs font-medium text-foreground">
-                  {t('drawer.blockersLabel')}
-                </label>
-                <textarea
-                  id="bot-l1-blockers"
-                  value={blockersText}
-                  disabled={isReadOnly}
-                  onChange={(event) => updateWorkbenchField({ blockersText: event.target.value })}
-                  placeholder={t('drawer.blockersPlaceholder')}
-                  rows={3}
-                  className="w-full resize-y rounded-md border border-input bg-muted/35 px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70 dark:bg-muted/30"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="bot-l1-wakeup" className="block text-xs font-medium text-foreground">
-                  {t('drawer.nextWakeupNoteLabel')}
-                </label>
-                <textarea
-                  id="bot-l1-wakeup"
-                  value={wakeupNote}
-                  disabled={isReadOnly}
-                  onChange={(event) => updateWorkbenchField({ wakeupNote: event.target.value })}
-                  placeholder={t('drawer.nextWakeupNotePlaceholder')}
-                  rows={3}
-                  className="w-full resize-y rounded-md border border-input bg-muted/35 px-2.5 py-2 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70 dark:bg-muted/30"
-                />
-              </div>
-
-              {workbenchError && (
-                <div className="rounded-md border border-red-200 bg-red-50 px-2.5 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
-                  {workbenchError}
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={savingWorkbench}
-                  onClick={() => {
-                    setWorkbenchDraft(null);
-                    setWorkbenchError(null);
-                    setIsEditingWorkbench(false);
-                  }}
-                >
-                  {t('actions.cancel')}
-                </Button>
-                <Button
-                  type="submit"
-                  size="sm"
-                  disabled={isReadOnly || savingWorkbench || isOverByteLimit}
-                >
-                  {savingWorkbench ? t('actions.saving') : t('drawer.saveWorkbench')}
-                </Button>
-              </div>
-            </form>
-          ) : (
-            <div className="space-y-4">
-              {/* Auto-maintenance caption + low-frequency secondary actions */}
-              {!isReadOnly && (
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-muted/25 px-2.5 py-1.5">
-                  <span className="min-w-0 truncate text-[11px] text-muted-foreground">
-                    {t('drawer.autoSyncHint')}
-                  </span>
-                  <div className="flex flex-shrink-0 items-center gap-1">
-                    {onAskBotUpdateWorkbench && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={savingWorkbench}
-                        onClick={() => {
-                          onAskBotUpdateWorkbench();
-                          onClose();
-                        }}
-                        className="h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
-                      >
-                        <RefreshCw className="h-3 w-3" />
-                        <span>{t('drawer.askBotUpdateWorkbench')}</span>
-                      </Button>
-                    )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setWorkbenchError(null);
-                        setIsEditingWorkbench(true);
-                      }}
-                      className="h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
-                    >
-                      <Pencil className="h-3 w-3" />
-                      <span>{t('drawer.manualEditAction')}</span>
-                    </Button>
-                  </div>
-                </div>
-              )}
-
-              {bot && !isReadOnly && <BotFollowups key={botId} botId={botId} />}
-
-              {/* Active Goals living list */}
-              <section className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs font-medium text-foreground">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Target className="h-3.5 w-3.5 text-primary" />
-                    {t('drawer.dashboardGoalsTitle')}
-                  </span>
-                  <span className="text-[11px] tabular-nums text-muted-foreground">
-                    {bot?.workingState.activeGoals.length ?? 0}
-                  </span>
-                </div>
-                {(bot?.workingState.activeGoals.length ?? 0) === 0 ? (
-                  <p className="rounded-lg border border-dashed border-border/70 bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
-                    {t('drawer.emptyGoals')}
-                  </p>
-                ) : (
-                  <ul className="space-y-1.5">
-                    {bot?.workingState.activeGoals.map((goal, index) => (
-                      <li
-                        key={`${index}-${goal}`}
-                        className="flex items-start justify-between gap-2 rounded-lg border border-border/70 bg-card/70 px-3 py-2 text-xs text-foreground"
-                      >
-                        <span className="min-w-0 flex-1 leading-relaxed">{goal}</span>
-                        {!isReadOnly && (
-                          <button
-                            type="button"
-                            disabled={savingWorkbench}
-                            onClick={() => handleCompleteGoal(index)}
-                            aria-label={t('drawer.completeGoalAria', { goal })}
-                            title={t('drawer.completeGoalTooltip')}
-                            className="mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-emerald-500/15 hover:text-emerald-600 disabled:opacity-40 dark:hover:text-emerald-400"
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-
-              {/* Blockers list */}
-              <section className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs font-medium text-foreground">
-                  <span className="inline-flex items-center gap-1.5">
-                    <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
-                    {t('drawer.dashboardBlockersTitle')}
-                  </span>
-                  <span className="text-[11px] tabular-nums text-muted-foreground">
-                    {bot?.workingState.blockers.length ?? 0}
-                  </span>
-                </div>
-                {(bot?.workingState.blockers.length ?? 0) === 0 ? (
-                  <p className="rounded-lg border border-dashed border-border/70 bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
-                    {t('drawer.emptyBlockers')}
-                  </p>
-                ) : (
-                  <ul className="space-y-1.5">
-                    {bot?.workingState.blockers.map((blocker, index) => (
-                      <li
-                        key={`${index}-${blocker}`}
-                        className="flex items-start justify-between gap-2 rounded-lg border border-amber-300/60 bg-amber-50/60 px-3 py-2 text-xs text-amber-900 dark:border-amber-800/50 dark:bg-amber-950/25 dark:text-amber-200"
-                      >
-                        <span className="min-w-0 flex-1 leading-relaxed">{blocker}</span>
-                        {!isReadOnly && (
-                          <button
-                            type="button"
-                            disabled={savingWorkbench}
-                            onClick={() => handleResolveBlocker(index)}
-                            aria-label={t('drawer.resolveBlockerAria', { blocker })}
-                            title={t('drawer.resolveBlockerTooltip')}
-                            className="flex-shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-amber-700 transition-colors hover:bg-amber-500/20 disabled:opacity-40 dark:text-amber-300"
-                          >
-                            {t('drawer.resolveBlockerAction')}
-                          </button>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-
-              {/* Next Wakeup Note */}
-              <section className="space-y-1.5">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                  <Clock className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>{t('drawer.nextWakeupNoteLabel')}</span>
-                </div>
-                {bot?.workingState.nextWakeupNote ? (
-                  <blockquote className="rounded-lg border-l-2 border-primary/50 bg-muted/30 px-3 py-2 text-xs leading-relaxed text-foreground">
-                    {bot.workingState.nextWakeupNote}
-                  </blockquote>
-                ) : (
-                  <p className="rounded-lg border border-dashed border-border/70 bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
-                    {t('drawer.emptyWakeupNote')}
-                  </p>
-                )}
-              </section>
-
-              {workbenchError && (
-                <div className="rounded-md border border-red-200 bg-red-50 px-2.5 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
-                  {workbenchError}
-                </div>
-              )}
-
-              {workbenchSaved && (
-                <div className="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
-                  <Check className="h-3.5 w-3.5" />
-                  {t('drawer.workbenchSaved')}
-                </div>
-              )}
-
-              {/* Subtle 2048-byte footer; expands to prominent warning bar only at >= 80% */}
-              {isNearByteLimit || isOverByteLimit ? (
-                <div className="space-y-1.5 rounded-lg border border-amber-300/70 bg-amber-50/60 p-2.5 dark:border-amber-800/60 dark:bg-amber-950/25">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-medium tabular-nums text-foreground">
-                      {t('drawer.byteUsage', { used: usedBytes, max: BOT_WORKING_STATE_MAX_BYTES })}
-                    </span>
-                    <span
-                      className={cn(
-                        'font-medium tabular-nums',
-                        isOverByteLimit
-                          ? 'text-red-600 dark:text-red-400'
-                          : 'text-amber-600 dark:text-amber-400',
-                      )}
-                    >
-                      {byteRatio}%
-                    </span>
-                  </div>
-                  <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                    <div
-                      role="progressbar"
-                      aria-valuenow={usedBytes}
-                      aria-valuemin={0}
-                      aria-valuemax={BOT_WORKING_STATE_MAX_BYTES}
-                      className={cn(
-                        'h-full rounded-full transition-all duration-150',
-                        isOverByteLimit ? 'bg-red-500' : 'bg-amber-500',
-                      )}
-                      style={{ width: `${byteRatio}%` }}
-                    />
-                  </div>
-                </div>
-              ) : (
-                <p className="pt-1 text-right text-[11px] tabular-nums text-muted-foreground/75">
-                  {t('drawer.byteFooterCompact', {
-                    percent: byteRatio,
-                    used: usedBytes,
-                    max: BOT_WORKING_STATE_MAX_BYTES,
-                  })}
+              {agendaError && (
+                <p role="alert" className="text-[11px] text-destructive">
+                  {agendaError}
                 </p>
               )}
             </div>
-          )
+
+            {/* 1. Waiting for User Decision / Blockers */}
+            <section className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs font-medium text-foreground">
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
+                  {t('agenda.waitingSectionTitle')}
+                </span>
+                <span className="text-[11px] tabular-nums text-muted-foreground">
+                  {waitingItems.length}
+                </span>
+              </div>
+              {waitingItems.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-border/70 bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
+                  {t('drawer.emptyBlockers')}
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {waitingItems.map(renderAgendaCard)}
+                </ul>
+              )}
+            </section>
+
+            {/* 2. Active & Monitored Goals */}
+            <section className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs font-medium text-foreground">
+                <span className="inline-flex items-center gap-1.5">
+                  <Target className="h-3.5 w-3.5 text-primary" />
+                  {t('drawer.dashboardGoalsTitle')}
+                </span>
+                <span className="text-[11px] tabular-nums text-muted-foreground">
+                  {activeItems.length}
+                </span>
+              </div>
+              {activeItems.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-border/70 bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
+                  {t('drawer.emptyGoals')}
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {activeItems.map(renderAgendaCard)}
+                </ul>
+              )}
+            </section>
+
+            {/* 3. Recently Resolved / Dropped (collapsed by default so closed items never clutter the main view) */}
+            {resolvedItems.length > 0 && (
+              <details className="rounded-xl border border-border/60 bg-muted/15 px-3 py-2">
+                <summary className="flex cursor-pointer select-none items-center justify-between text-xs font-medium text-muted-foreground hover:text-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>{t('agenda.resolvedSectionTitle')}</span>
+                  </span>
+                  <span className="text-[11px] tabular-nums">{resolvedItems.length}</span>
+                </summary>
+                <ul className="mt-2.5 space-y-2">
+                  {resolvedItems.map(renderAgendaCard)}
+                </ul>
+              </details>
+            )}
+          </div>
         ) : (
           <div className="space-y-3">
             {/* Search & rebuild row */}

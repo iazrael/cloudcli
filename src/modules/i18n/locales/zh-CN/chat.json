@@ -798,6 +798,10 @@
       "formFieldsCount": "填写 {{count}} 个字段"
     },
     "tools": {
+      "bot_agenda": {
+        "title": "管理工作台议程",
+        "description": "读取、更新、安排到期复查或结项当前 Bot 唯一的工作台议程（不再跟进会自动沉淀为长期决策记忆）。"
+      },
       "bot_state_get": {
         "title": "读取工作台与状态",
         "description": "读取当前 Bot 的角色设定、工作台进展与近期有效记忆。"

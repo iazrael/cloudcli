@@ -21,7 +21,7 @@ import {
 import { sessionsService, setSessionInvalidationHook } from '@/modules/providers/index.js';
 import type { BotRecord } from '@/shared/types.js';
 
-import { manageFollowups } from '../bot-followups.service.js';
+import { getBotAgendaBoard, updateBotAgendaSettings } from '../bot-agenda.service.js';
 import { createBotAuthService } from '../bot-auth.service.js';
 import type { BotAuthService } from '../bot-auth.service.js';
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
@@ -314,36 +314,89 @@ test('AC-1: /mcp/bots enforces localhost non-browser origin, opaque token bindin
     });
 });
 
-test('bot_followup accepts only the authenticated interactive turn and cannot enable itself', async () => {
-    await withBotMcpServer(async ctx => {
-        const owner = Number(userDb.createUser('followup-tester', 'unused').id);
+test('bot_agenda works across interactive, IM, and scheduled turns, forbids self-enabling, and writes durable decision memory on dropped items', async () => {
+    await withBotMcpServer(async (ctx) => {
+        const owner = Number(userDb.createUser('agenda-tester', 'unused').id);
         appConfigDb.set('scheduled_jobs_settings', JSON.stringify({ enabled: true, ownerUserId: owner }));
         const runtime = createBotsRuntime({
             titleGenerator: null,
-            isSessionBusy: id => ctx.busySessions.has(id),
+            isSessionBusy: (id) => ctx.busySessions.has(id),
             abortSessionRun: async () => true,
             authService: ctx.authService,
             memoryManager: ctx.memoryManager,
         });
-        const scope = { bot: ctx.botA.botId, owner };
-        const turn = await runtime.prepareSessionTurn({
-            sessionId: ctx.sessionA, provider: 'zcode', botId: scope.bot, providerSessionId: null,
-            command: '请提醒我确认设备', source: 'interactive', followupOwner: owner,
-        });
-        assert.ok(turn.allowed);
+
+        for (const source of ['interactive', 'im', 'scheduled'] as const) {
+            const turn = await runtime.prepareSessionTurn({
+                sessionId: ctx.sessionA,
+                provider: 'zcode',
+                botId: ctx.botA.botId,
+                providerSessionId: null,
+                command: `测试 ${source} 回合议程更新`,
+                source,
+                ...(source === 'interactive' ? { userId: owner } : {}),
+            });
+            assert.ok(turn.allowed);
+            ctx.busySessions.add(ctx.sessionA);
+            const client = await ctx.connectClient(
+                ctx.authService.issueSessionToken(ctx.botA.botId, ctx.sessionA).token,
+            );
+            try {
+                // Master enable action is strictly absent from MCP schema.
+                const forbiddenEnable = await client.callTool({
+                    name: 'bot_agenda',
+                    arguments: { action: 'enable' },
+                });
+                assert.equal(forbiddenEnable.isError, true);
+
+                const upserted = await client.callTool({
+                    name: 'bot_agenda',
+                    arguments: {
+                        action: 'upsert',
+                        title: `确认设备归属 (${source})`,
+                        status: 'waiting_user',
+                        detail: '192.168.1.23 是否为自有设备？',
+                    },
+                });
+                assert.equal(upserted.isError, undefined);
+            } finally {
+                ctx.busySessions.delete(ctx.sessionA);
+                turn.release();
+            }
+        }
+
+        updateBotAgendaSettings(ctx.botA.botId, owner, { enabled: true, timezone: 'Asia/Shanghai' });
+        const beforeResolve = getBotAgendaBoard(ctx.botA.botId);
+        assert.equal(beforeResolve.settings.enabled, true);
+        assert.equal(beforeResolve.waitingItems.length, 3);
+
+        // Resolving as dropped ("不再跟进") closes the agenda item AND persists a durable decision in MEMORY.md.
         ctx.busySessions.add(ctx.sessionA);
-        const client = await ctx.connectClient(ctx.authService.issueSessionToken(scope.bot, ctx.sessionA, owner).token);
-        const call = (args: Record<string, unknown>) => client.callTool({ name: 'bot_followup', arguments: args });
+        const client = await ctx.connectClient(
+            ctx.authService.issueSessionToken(ctx.botA.botId, ctx.sessionA).token,
+        );
         try {
-            assert.equal((await call({ action: 'enable' })).isError, true);
-            manageFollowups(scope, { action: 'enable' });
-            const response = await call({ action: 'create', kind: 'question', goal: '确认设备', zone: 'UTC',
-                due: new Date(Date.now()+3600000).toISOString() });
-            assert.ok(response.structuredContent && typeof response.structuredContent === 'object'
-                && 'id' in response.structuredContent && typeof response.structuredContent.id === 'string');
-            assert.equal(manageFollowups(scope, { action: 'list' }).items.length, 1);
+            const targetId = beforeResolve.waitingItems[0]!.id;
+            const resolved = await client.callTool({
+                name: 'bot_agenda',
+                arguments: {
+                    action: 'resolve',
+                    id: targetId,
+                    outcome: 'dropped',
+                    resolutionNote: '用户确认是自己的手机，无需跟进',
+                    decisionFact: '192.168.1.23 是用户自有手机，后续网络巡检不再告警或追问。',
+                },
+            });
+            assert.equal(resolved.isError, undefined);
+            const afterBoard = getBotAgendaBoard(ctx.botA.botId);
+            assert.equal(afterBoard.waitingItems.length, 2);
+            assert.equal(afterBoard.resolvedItems[0]?.status, 'dropped');
+            assert.ok(afterBoard.resolvedItems[0]?.decisionMemoryId);
+
+            const memoryMd = readFileSync(getBotMemoryFilePath(ctx.botA.projectPath), 'utf8');
+            assert.match(memoryMd, /192\.168\.1\.23 是用户自有手机/);
         } finally {
-            turn.release();
+            ctx.busySessions.delete(ctx.sessionA);
             runtime.shutdown();
         }
     });
@@ -363,7 +416,7 @@ test('AC-1 & MCP contract: exposes strict tools without botId/token params, isol
         const { tools } = await clientA.listTools();
         const names = tools.map((tool) => tool.name).sort();
         assert.deepEqual(names, [
-            'bot_followup',
+            'bot_agenda',
             'bot_memory_invalidate',
             'bot_memory_read',
             'bot_memory_recall',
@@ -696,7 +749,7 @@ test('stdio bridge forwarder sends only opaque Bearer token and surfaces server 
         assert.ok(response);
         const tools = ((response.result as { tools?: Array<{ name: string }> })?.tools ?? []).map((t) => t.name).sort();
         assert.deepEqual(tools, [
-            'bot_followup',
+            'bot_agenda',
             'bot_memory_invalidate',
             'bot_memory_read',
             'bot_memory_recall',

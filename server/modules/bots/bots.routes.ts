@@ -20,7 +20,12 @@ import type {
 } from '@/shared/types.js';
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
 
-import { manageFollowups, withFollowupCounts } from './bot-followups.service.js';
+import {
+  botAgendaSettingsUpdateSchema,
+  getBotAgendaBoard,
+  updateBotAgendaSettings,
+  withAgendaUnreadCounts,
+} from './bot-agenda.service.js';
 import {
   getBotConsolidationSettingsView,
   resetBotConsolidationSettings,
@@ -243,11 +248,26 @@ export function createBotsRouter(options: {
   const router = express.Router();
   const ownerId = (req: Request) => Number((req as Request & { user?: { id?: number } }).user?.id);
 
-  router.post('/:botId/followups', asyncHandler(async (req: Request, res: Response) => {
-    const owner = ownerId(req);
-    if (!Number.isSafeInteger(owner) || owner <= 0) throw new AppError('需要登录', { code: 'UNAUTHORIZED', statusCode: 401 });
-    const bot = readRequiredParam(req.params.botId, 'botId');
-    res.json(createApiSuccessResponse(manageFollowups({ bot, owner }, req.body)));
+  router.get('/:botId/agenda', asyncHandler(async (req: Request, res: Response) => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const markRead = parseBooleanQuery(req.query.markRead, 'markRead');
+    const userId = ownerId(req);
+    const board = getBotAgendaBoard(botId, {
+      userId: Number.isSafeInteger(userId) && userId > 0 ? userId : null,
+      markRead,
+    });
+    res.json(createApiSuccessResponse(board));
+  }));
+
+  router.put('/:botId/agenda/settings', asyncHandler(async (req: Request, res: Response) => {
+    const userId = ownerId(req);
+    if (!Number.isSafeInteger(userId) || userId <= 0) {
+      throw new AppError('需要登录', { code: 'UNAUTHORIZED', statusCode: 401 });
+    }
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const body = parseBody(botAgendaSettingsUpdateSchema, req.body);
+    const board = updateBotAgendaSettings(botId, userId, body);
+    res.json(createApiSuccessResponse(board));
   }));
 
   router.get(
@@ -259,7 +279,7 @@ export function createBotsRouter(options: {
         rawProjectPath || undefined,
         { includeArchived },
       );
-      res.json(createApiSuccessResponse({ bots: withFollowupCounts(bots, ownerId(req)) }));
+      res.json(createApiSuccessResponse({ bots: withAgendaUnreadCounts(bots) }));
     }),
   );
 
@@ -355,7 +375,7 @@ export function createBotsRouter(options: {
     '/:botId',
     asyncHandler(async (req: Request, res: Response) => {
       const botId = readRequiredParam(req.params.botId, 'botId');
-      const [bot] = withFollowupCounts([botsService.getBotSummaryById(botId)], ownerId(req));
+      const [bot] = withAgendaUnreadCounts([botsService.getBotSummaryById(botId)]);
       res.json(createApiSuccessResponse({ bot }));
     }),
   );

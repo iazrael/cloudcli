@@ -20,6 +20,7 @@ import type {
 } from '@/shared/types.js';
 import { AppError, getErrorCode, normalizeProjectPath } from '@/shared/utils.js';
 
+import { reconcileAgendaWithWorkingState } from './bot-agenda.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
 import { botWorkspaceStore } from './bot-workspace.store.js';
@@ -438,6 +439,9 @@ function hydrateBotFromWorkspace(
   if (dbPatch.soulPrompt !== undefined || dbPatch.workingStateJson !== undefined) {
     const updated = botsDb.update(base.botId, dbPatch);
     if (updated) {
+      if (dbPatch.workingStateJson !== undefined) {
+        reconcileAgendaWithWorkingState(base.botId, workingState);
+      }
       return {
         ...mapBotRow(updated),
         ...(workspaceSyncError ? { workspaceSyncError } : {}),
@@ -548,6 +552,12 @@ export const botsService = {
       });
       createdBotId = created.bot_id;
       const hydrated = hydrateBotFromWorkspace(created, { throwOnWorkspaceError: true });
+      if (
+        hydrated.workingState.activeGoals.length > 0
+        || hydrated.workingState.blockers.length > 0
+      ) {
+        reconcileAgendaWithWorkingState(hydrated.botId, hydrated.workingState);
+      }
       botActivationHook?.(hydrated);
       broadcastBotsChanged(hydrated.botId, 'created');
       return hydrated;
@@ -956,6 +966,9 @@ export const botsService = {
         });
       }
       const mapped = mapBotRow(updated);
+      if (nextWorkingStateObj !== undefined) {
+        reconcileAgendaWithWorkingState(mapped.botId, mapped.workingState);
+      }
       broadcastBotsChanged(mapped.botId, 'updated');
       return mapped;
     } catch (error) {
@@ -1090,6 +1103,7 @@ export const botsService = {
       });
     }
     const mapped = mapBotRow(updated);
+    reconcileAgendaWithWorkingState(mapped.botId, mapped.workingState);
     broadcastBotsChanged(mapped.botId, 'working_state_patched');
     return mapped;
   },

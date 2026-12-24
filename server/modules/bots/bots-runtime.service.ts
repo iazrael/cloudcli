@@ -44,8 +44,7 @@ import type {
 } from '@/shared/types.js';
 import { AppError, readOptionalString } from '@/shared/utils.js';
 
-import { queueFollowupTurn } from './bot-followup-planner.service.js';
-import { followupTurns, pollFollowups } from './bot-followups.service.js';
+import { pollAgendaChecks, touchBotAgendaNotifyUser } from './bot-agenda.service.js';
 import type { BotAuthService } from './bot-auth.service.js';
 import { botAuthService } from './bot-auth.service.js';
 import type {
@@ -431,7 +430,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         try {
             const sessionMcpServers: SessionDynamicMcpServer[] = [];
             if (!isWorkerSession(input.sessionId)) {
-                const issued = authService.issueSessionToken(bot.botId, input.sessionId, input.mcpOwner ?? input.followupOwner ?? undefined);
+                const issued = authService.issueSessionToken(bot.botId, input.sessionId, input.mcpOwner ?? input.userId ?? undefined);
                 sessionMcpServers.push(buildBotSessionMcpServer({
                     token: issued.token,
                     apiUrl: dependencies.apiUrl,
@@ -575,8 +574,8 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 );
             }
 
-            if (input.followupOwner && input.source === 'interactive') {
-                followupTurns.set(input.sessionId, { bot: bot.botId, owner: input.followupOwner, source: input.sessionId, generation: authService.getSessionGeneration(input.sessionId) });
+            if (input.userId && input.source === 'interactive') {
+                touchBotAgendaNotifyUser(bot.botId, input.userId);
             }
             return {
                 allowed: true,
@@ -585,11 +584,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 sessionMcpServers,
                 permissionMode: effectivePermissionMode,
                 release(outcome) {
-                    followupTurns.delete(input.sessionId);
                     ownedLease?.release();
-                    if (input.followupOwner && input.source === 'interactive' && outcome?.successful && !isLeadingSlash) {
-                        queueFollowupTurn(bot.botId, input.followupOwner, input.sessionId, input.command);
-                    }
                     if (isInteractiveLike) {
                         if (outcome?.compacted === true) {
                             sessionInjectedMemoryKeys.delete(input.sessionId);
@@ -681,9 +676,32 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
     };
 
     const scheduledJobBotHook: ScheduledJobBotHook = {
-        pollFollowups() {
-            void pollFollowups(runRegistry, id => verifyBotActiveForRun(id).allowed)
-                .catch(error => console.error('[Bot followup] polling failed', error));
+        pollAgendaChecks(runtime) {
+            void pollAgendaChecks({
+                registry: runRegistry,
+                isBotAllowed: (id) => verifyBotActiveForRun(id).allowed,
+                preemptConsolidation: (botId) => {
+                    autoConsolidator.preempt(botId);
+                },
+                onCheckSessionRotated: (previousSessionId) => {
+                    authService.revokeSessionToken(previousSessionId);
+                },
+                runtime,
+                createCheckSession: (botId, previousSessionId) => {
+                    const currentBot = botsService.getBotById(botId);
+                    const prev = previousSessionId ? sessionsDb.getSessionById(previousSessionId) : null;
+                    return createVerifiedBotSession({
+                        botId,
+                        provider: currentBot?.defaultProvider,
+                        model: prev?.model ?? currentBot?.defaultModel ?? null,
+                        effort: prev?.effort ?? currentBot?.defaultEffort ?? null,
+                        permissionMode: currentBot?.permissionMode,
+                        sessionName: `${currentBot?.name ?? 'Bot'} · 自动复查`,
+                    });
+                },
+            }).catch((error: unknown) => {
+                console.error('[BotAgenda] Autonomous check polling failed:', error);
+            });
         },
         verifyBotRunAllowed(botId: string): ScheduledJobBotAuthorizationResult {
             const verification = verifyBotActiveForRun(botId);
