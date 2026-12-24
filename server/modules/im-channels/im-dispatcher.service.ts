@@ -126,6 +126,93 @@ function buildPublicSessionUrl(sessionId: string): string | null {
 }
 
 /**
+ * Accumulates visible main-timeline assistant prose across all provider streaming
+ * shapes (`stream_delta`, `stream_end`, finalized `text`, and `tool_use` barriers)
+ * without duplicating text when finalized `text` supersedes an in-flight stream.
+ *
+ * Consumers: `im-dispatcher.service.ts` and unit tests.
+ */
+export function createImTurnTextAccumulator() {
+  const segments: Array<{ key: string; text: string; syntheticStream: boolean }> = [];
+  let activeStream = '';
+  let lastClosedStreamKey: string | null = null;
+  let streamSeq = 0;
+
+  const commitActiveStream = (): void => {
+    const trimmed = activeStream.trim();
+    if (!trimmed) {
+      activeStream = '';
+      return;
+    }
+    streamSeq += 1;
+    const key = `__stream_${streamSeq}`;
+    segments.push({ key, text: trimmed, syntheticStream: true });
+    lastClosedStreamKey = key;
+    activeStream = '';
+  };
+
+  return {
+    appendStreamDelta(delta: string): boolean {
+      if (!delta) {
+        return false;
+      }
+      activeStream += delta;
+      return hasVisibleText(activeStream);
+    },
+
+    endStreamSegment(): void {
+      commitActiveStream();
+    },
+
+    upsertFinalText(rowKey: string, content: string): boolean {
+      const trimmed = content.trim();
+      if (!trimmed) {
+        return false;
+      }
+      // Finalized `text` supersedes the live `stream_delta` buffer for this message block.
+      activeStream = '';
+      const existingIndex = segments.findIndex((seg) => seg.key === rowKey);
+      if (existingIndex >= 0) {
+        segments[existingIndex] = { key: rowKey, text: trimmed, syntheticStream: false };
+        lastClosedStreamKey = null;
+        return true;
+      }
+      if (lastClosedStreamKey) {
+        const closedIndex = segments.findIndex(
+          (seg) => seg.key === lastClosedStreamKey && seg.syntheticStream,
+        );
+        if (closedIndex >= 0) {
+          segments[closedIndex] = { key: rowKey, text: trimmed, syntheticStream: false };
+          lastClosedStreamKey = null;
+          return true;
+        }
+      }
+      segments.push({ key: rowKey, text: trimmed, syntheticStream: false });
+      lastClosedStreamKey = null;
+      return true;
+    },
+
+    markNonTextBarrier(): void {
+      commitActiveStream();
+      lastClosedStreamKey = null;
+    },
+
+    getSegmentCount(): number {
+      return segments.length;
+    },
+
+    getAggregatedText(): string {
+      const parts = segments.map((seg) => seg.text).filter((text) => text.length > 0);
+      const live = activeStream.trim();
+      if (live) {
+        parts.push(live);
+      }
+      return parts.join('\n\n').trim();
+    },
+  };
+}
+
+/**
  * Creates the durable IM turn dispatcher & Outbox delivery worker.
  * Consumers: `server/modules/im-channels/index.ts` and module tests.
  */
@@ -377,7 +464,7 @@ export function createImDispatcher(dependencies: {
       lease.updateSessionId(sessionId);
       dependencies.db.setInboxSessionId(claimed.inbox_id, sessionId);
 
-      const textSegmentsByRowId = new Map<string, string>();
+      const textAccumulator = createImTurnTextAccumulator();
       let observedRunId: string | null = null;
       let sawApprovalTimeout = false;
 
@@ -400,7 +487,7 @@ export function createImDispatcher(dependencies: {
         if (turnSettled || stopped || previewThrottleMs <= 0) {
           return;
         }
-        const aggregated = [...textSegmentsByRowId.values()].join('\n\n').trim();
+        const aggregated = textAccumulator.getAggregatedText();
         if (!aggregated || aggregated === lastPreviewText) {
           return;
         }
@@ -438,6 +525,9 @@ export function createImDispatcher(dependencies: {
             // Streaming preview is strictly best-effort and must never disturb the Agent turn.
           } finally {
             previewInFlight = null;
+            if (!turnSettled && !stopped && textAccumulator.getAggregatedText() !== lastPreviewText) {
+              schedulePreviewFlush();
+            }
           }
         })();
       };
@@ -463,19 +553,39 @@ export function createImDispatcher(dependencies: {
 
       const onOutboundEvent = (outbound: NormalizedMessage): void => {
         if (
+          outbound.kind === 'stream_delta'
+          && !outbound.parentToolUseId
+          && !outbound.isCompactSummary
+          && typeof outbound.content === 'string'
+          && outbound.content.length > 0
+        ) {
+          if (textAccumulator.appendStreamDelta(outbound.content)) {
+            schedulePreviewFlush();
+          }
+          return;
+        }
+
+        if (outbound.kind === 'stream_end' && !outbound.parentToolUseId) {
+          textAccumulator.endStreamSegment();
+          return;
+        }
+
+        if (
           outbound.kind === 'text'
           && outbound.role === 'assistant'
           && !outbound.parentToolUseId
           && !outbound.isCompactSummary
           && hasVisibleText(outbound.content ?? '')
         ) {
-          const rowKey = outbound.id || `seq_${outbound.seq ?? textSegmentsByRowId.size}`;
-          textSegmentsByRowId.set(rowKey, (outbound.content ?? '').trim());
-          schedulePreviewFlush();
+          const rowKey = outbound.id || `seq_${outbound.seq ?? textAccumulator.getSegmentCount()}`;
+          if (textAccumulator.upsertFinalText(rowKey, outbound.content ?? '')) {
+            schedulePreviewFlush();
+          }
           return;
         }
 
         if (outbound.kind === 'permission_request' && outbound.requestId) {
+          textAccumulator.markNonTextBarrier();
           const timeoutMinutes = Math.max(1, Math.round(connection.approval_timeout_ms / 60_000));
           const toolLabel = outbound.toolName ? `\`${outbound.toolName}\`` : '工具调用';
           const sessionUrl = buildPublicSessionUrl(sessionId);
@@ -493,6 +603,10 @@ export function createImDispatcher(dependencies: {
           });
           pokeOutbox();
           return;
+        }
+
+        if (outbound.kind === 'tool_use' && !outbound.parentToolUseId) {
+          textAccumulator.markNonTextBarrier();
         }
 
         if (
@@ -580,7 +694,7 @@ export function createImDispatcher(dependencies: {
         return true;
       }
 
-      const aggregatedMarkdown = [...textSegmentsByRowId.values()].join('\n\n').trim();
+      const aggregatedMarkdown = textAccumulator.getAggregatedText();
       const wasAborted = turnResult.terminalStatus === 'interrupted';
       const failed = Boolean(turnResult.error) || turnResult.terminalStatus === 'failed';
 

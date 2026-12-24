@@ -37,6 +37,7 @@ import type {
   ImOutboundSendResult,
 } from '../im-connection-manager.service.js';
 import { createImDatabaseService } from '../im-database.service.js';
+import { createImTurnTextAccumulator } from '../im-dispatcher.service.js';
 import { createImChannelsModule } from '../index.js';
 
 async function waitUntil(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
@@ -54,6 +55,35 @@ test('normalizeSlackBotSlashCommandText maps /bot <cmd> inputs cleanly', () => {
   assert.equal(normalizeSlackBotSlashCommandText('commit fix login'), '/commit fix login');
   assert.equal(normalizeSlackBotSlashCommandText('/new'), '/new');
   assert.equal(normalizeSlackBotSlashCommandText('!stop'), '!stop');
+});
+
+test('createImTurnTextAccumulator aggregates stream_delta across Codex, Claude, and ZCode/Antigravity without duplication', () => {
+  // 1. Codex pattern: preamble text -> stream_delta chunks -> finalized text
+  const codexAcc = createImTurnTextAccumulator();
+  codexAcc.upsertFinalText('item-preamble', '我会分五节展开。');
+  codexAcc.appendStreamDelta('## 1. HTTP/1.1\n');
+  assert.equal(codexAcc.getAggregatedText(), '我会分五节展开。\n\n## 1. HTTP/1.1');
+  codexAcc.appendStreamDelta('持久连接与管线化。');
+  assert.equal(codexAcc.getAggregatedText(), '我会分五节展开。\n\n## 1. HTTP/1.1\n持久连接与管线化。');
+  codexAcc.upsertFinalText('item-essay', '## 1. HTTP/1.1\n持久连接与管线化。');
+  assert.equal(codexAcc.getAggregatedText(), '我会分五节展开。\n\n## 1. HTTP/1.1\n持久连接与管线化。');
+
+  // 2. Claude/OpenCode pattern: stream_delta -> stream_end -> finalized text
+  const claudeAcc = createImTurnTextAccumulator();
+  claudeAcc.appendStreamDelta('Hello ');
+  claudeAcc.appendStreamDelta('world');
+  claudeAcc.endStreamSegment();
+  claudeAcc.upsertFinalText('msg-1', 'Hello world');
+  assert.equal(claudeAcc.getAggregatedText(), 'Hello world');
+
+  // 3. ZCode/Antigravity pattern: stream_delta -> stream_end -> tool barrier -> stream_delta -> stream_end (no text rows)
+  const agyAcc = createImTurnTextAccumulator();
+  agyAcc.appendStreamDelta('Checking files...');
+  agyAcc.endStreamSegment();
+  agyAcc.markNonTextBarrier();
+  agyAcc.appendStreamDelta('All done.');
+  agyAcc.endStreamSegment();
+  assert.equal(agyAcc.getAggregatedText(), 'Checking files...\n\nAll done.');
 });
 
 test('L4 custom Markdown command discovery, $ARGUMENTS/$1 expansion, and path-traversal guard', async () => {
@@ -354,20 +384,35 @@ test('streaming preview posts, edits, overwrites in-place at completion, and fal
         kind: 'text',
         role: 'assistant',
         provider,
-        id: 'row-stream',
-        content: 'First partial chunk',
+        id: 'row-preamble',
+        content: 'Preamble.',
         timestamp: new Date().toISOString(),
       });
-      await new Promise((r) => setTimeout(r, 35));
+      await new Promise((r) => setTimeout(r, 30));
+      writer.send({
+        kind: 'stream_delta',
+        role: 'assistant',
+        provider,
+        content: 'First streamed part ',
+        timestamp: new Date().toISOString(),
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      writer.send({
+        kind: 'stream_delta',
+        role: 'assistant',
+        provider,
+        content: '+ second streamed part',
+        timestamp: new Date().toISOString(),
+      });
+      await new Promise((r) => setTimeout(r, 30));
       writer.send({
         kind: 'text',
         role: 'assistant',
         provider,
         id: 'row-stream',
-        content: 'First partial chunk + final complete text',
+        content: 'First streamed part + second streamed part',
         timestamp: new Date().toISOString(),
       });
-      await new Promise((r) => setTimeout(r, 35));
       return { terminalStatus: 'completed' };
     },
     abort: async () => true,
@@ -416,7 +461,7 @@ test('streaming preview posts, edits, overwrites in-place at completion, and fal
       },
       editMessage: async (input): Promise<ImOutboundSendResult> => {
         edits.push(input);
-        if (failNextEditNotFound) {
+        if (failNextEditNotFound && !input.markdown.includes('_…生成中_')) {
           failNextEditNotFound = false;
           return { ok: false, rateLimited: false, permanent: false, error: 'message_not_found' };
         }
@@ -465,9 +510,12 @@ test('streaming preview posts, edits, overwrites in-place at completion, and fal
       isSystemChange: false,
     });
     assert.equal(r1.accepted, true);
-    await waitUntil(() => edits.some((e) => e.markdown === 'First partial chunk + final complete text'));
+    const expectedFinal = 'Preamble.\n\nFirst streamed part + second streamed part';
+    await waitUntil(() => edits.some((e) => e.markdown === expectedFinal));
     assert.ok(posts.some((p) => p.markdown.includes('_…生成中_')));
-    assert.ok(edits.some((e) => e.messageTs === '1700.1' && e.markdown === 'First partial chunk + final complete text'));
+    // Verify progressive live preview edits occurred during stream_delta before completion.
+    assert.ok(edits.some((e) => e.markdown.includes('First streamed part') && e.markdown.includes('_…生成中_')));
+    assert.ok(edits.some((e) => e.messageTs === '1700.1' && e.markdown === expectedFinal));
 
     // 2. If final edit hits message_not_found, outbox clears target_message_ts and posts fresh.
     const postsBefore = posts.length;
@@ -489,7 +537,7 @@ test('streaming preview posts, edits, overwrites in-place at completion, and fal
     assert.equal(r2.accepted, true);
     await waitUntil(() => {
       void imModule.dispatcher.processOutboxOnce();
-      return posts.slice(postsBefore).some((p) => p.markdown === 'First partial chunk + final complete text');
+      return posts.slice(postsBefore).some((p) => p.markdown === expectedFinal);
     });
 
     // 3. /btw side question calls askSideQuestion and posts answer directly.
