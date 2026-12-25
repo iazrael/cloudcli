@@ -537,6 +537,7 @@ test('the result route returns only the last turn of a continued session, and 40
       createNormalizedMessage({ kind: 'text', id: 'history-assistant-one', provider: 'claude', sessionId: 'native-1', role: 'assistant', content: 'one' }),
       createNormalizedMessage({ kind: 'text', id: 'history-user-second', provider: 'claude', sessionId: 'native-1', role: 'user', content: 'Second' }),
       createNormalizedMessage({ kind: 'text', id: 'history-assistant-two', provider: 'claude', sessionId: 'native-1', role: 'assistant', content: 'two' }),
+      createNormalizedMessage({ kind: 'text', id: 'history-compact', provider: 'claude', sessionId: 'native-1', role: 'assistant', content: 'Compacted · auto', compact: { phase: 'done' } }),
     ];
     const runtime = createHeldRuntime();
     runtime.release();

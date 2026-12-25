@@ -381,6 +381,28 @@ test('approval notice, bot_profile_propose notice, empty-reply terminal_notice, 
   });
 });
 
+test('an automatic compaction around a reply stays out of the delivered IM message', async () => {
+  await withImTestHarness(async ({ sendInbound, postedMessages, setRuntimeBehavior, imModule }) => {
+    setRuntimeBehavior(async (provider, _cmd, _opts, writer) => {
+      const row = (id: string, content: string, fields = {}) => writer.send({
+        id, kind: 'text', role: 'assistant', provider, content, timestamp: new Date().toISOString(), ...fields,
+      });
+      row('compact-1', 'Compacting conversation…', { compact: { phase: 'running' } });
+      row('reply-1', 'Tests passed');
+      row('compact-2', 'Compacted · auto · 180k tokens', { compact: { phase: 'done', trigger: 'auto' } });
+      return { terminalStatus: 'completed' };
+    });
+
+    const accepted = await sendInbound({ text: '跑一下测试', eventId: 'Ev-auto-compact' });
+    assert.equal(accepted.accepted, true);
+    await waitUntil(() => {
+      void imModule.dispatcher.processOutboxOnce();
+      return postedMessages.some((message) => message.markdown.includes('Tests passed'));
+    });
+    assert.doesNotMatch(postedMessages.map((message) => message.markdown).join('\n'), /Compact/);
+  });
+});
+
 test('restart crash recovery marks engine_launched=1 as needs_reconciliation without auto-rerunning and rolls back orphan sessions on map failure', async () => {
   await withImTestHarness(
     async ({ imModule, connectionId, botId, userId, postedMessages }) => {
