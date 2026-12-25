@@ -109,8 +109,8 @@ export const PromptInputTextarea = React.forwardRef<
       fullscreen
         ? 'h-full flex-1 px-4 py-3'
         : reserveTopRightAction
-          ? 'max-h-[40vh] py-2 pl-4 pr-10 sm:max-h-[300px]'
-          : 'max-h-[40vh] px-4 py-2 sm:max-h-[300px]',
+          ? 'max-h-[5.5rem] py-2 pl-4 pr-10 sm:max-h-[10rem]'
+          : 'max-h-[5.5rem] px-4 py-2 sm:max-h-[10rem]',
       className
     )}
     {...props}

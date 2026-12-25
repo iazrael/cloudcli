@@ -155,4 +155,42 @@ describe('resizeComposerTextarea', () => {
     assert.equal(heightSetter.mock.calls.length, 0);
     assert.equal(cappedTextarea.scrollTop, 310);
   });
+
+  test('clamps mobile 3-line ceiling (88px) and desktop 6-line ceiling (160px) while keeping expanded true', () => {
+    // Mobile 3-line ceiling: 3 * 24px + 16px vertical padding = 88px.
+    // Entering line 4 clamps to 88px and keeps the fullscreen trigger visible.
+    const mobileTextarea = createMeasuredTextarea({
+      scrollHeight: 112,
+      clientHeight: 64,
+      maxHeight: '88px',
+    });
+    const mobileResult = resizeComposerTextarea(mobileTextarea, 24);
+    assert.equal(mobileResult.expanded, true);
+    assert.equal(mobileResult.skipped, false);
+    assert.equal(mobileTextarea.style.height, '88px');
+
+    // Once pinned at 88px on mobile, further input takes the fast path without dropping expanded.
+    const mobilePinned = createMeasuredTextarea({
+      scrollHeight: 240,
+      clientHeight: 88,
+      scrollTop: 96,
+      maxHeight: '88px',
+    });
+    mobilePinned.style.height = '88px';
+    const mobilePinnedResult = resizeComposerTextarea(mobilePinned, 24);
+    assert.equal(mobilePinnedResult.skipped, true);
+    assert.equal(mobilePinnedResult.expanded, true);
+    assert.equal(mobilePinned.scrollTop, 96);
+
+    // Desktop 6-line ceiling: 6 * 24px + 16px vertical padding = 160px.
+    const desktopTextarea = createMeasuredTextarea({
+      scrollHeight: 208,
+      clientHeight: 136,
+      maxHeight: '160px',
+    });
+    const desktopResult = resizeComposerTextarea(desktopTextarea, 24);
+    assert.equal(desktopResult.expanded, true);
+    assert.equal(desktopResult.skipped, false);
+    assert.equal(desktopTextarea.style.height, '160px');
+  });
 });

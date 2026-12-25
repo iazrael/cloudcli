@@ -139,6 +139,17 @@ describe('ChatComposer fullscreen editor', () => {
     assert.equal(screen.queryByRole('button', { name: 'Fullscreen editor' }), null);
   });
 
+  test('applies 3-line mobile and 6-line desktop max-height classes in compact mode and drops them in fullscreen', () => {
+    renderComposer({ isTextareaExpanded: true });
+    const textarea = screen.getByPlaceholderText('Type a message...');
+    assert.ok(textarea.className.includes('max-h-[5.5rem]'));
+    assert.ok(textarea.className.includes('sm:max-h-[10rem]'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fullscreen editor' }));
+    assert.equal(textarea.className.includes('max-h-[5.5rem]'), false);
+    assert.equal(textarea.className.includes('sm:max-h-[10rem]'), false);
+  });
+
   test('toggles fullscreen in-place while preserving the same textarea node and re-measuring on exit', () => {
     const onTextareaInput = vi.fn();
     const { container } = renderComposer({ isTextareaExpanded: true, onTextareaInput });

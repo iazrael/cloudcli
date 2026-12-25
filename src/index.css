@@ -204,10 +204,10 @@
   }
 
   /* While the virtual keyboard shrinks the viewport on iOS, cap the compact
-     composer textarea against the live visual viewport height instead of full
-     40vh so the header and footer (send bar) stay visible on screen. */
+     composer textarea against the live visual viewport height without exceeding
+     the 3-line (5.5rem) mobile ceiling so header and footer stay visible. */
   html[data-keyboard-open="true"] textarea[data-slot="prompt-input-textarea"]:not([data-fullscreen-editor="true"]) {
-    max-height: min(40vh, max(120px, calc(var(--visual-viewport-height, 400px) * 0.35)));
+    max-height: min(5.5rem, calc(var(--visual-viewport-height, 400px) * 0.35));
   }
   
   /* WebKit 可从顶边超过 10px 高的固定色带取样。裁剪到空文本让色带不实际绘制。 */
