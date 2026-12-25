@@ -385,12 +385,14 @@
       "start": "啟動中…",
       "fetch": "拉取遠端…",
       "merge": "快轉合併…",
+      "backup-dependencies": "備份目前的相依套件…",
       "stop": "停止服務以安裝相依套件…",
       "install": "安裝相依套件…",
       "build-client": "建置前端…",
       "build-server": "建置服務端…",
       "promote-client": "替換為新建置…",
-      "restart": "重新啟動服務…"
+      "restart": "重新啟動服務…",
+      "rollback": "更新失敗，正在還原先前的版本…"
     },
     "waitingForServer": "等待服務重新啟動…",
     "updateSucceeded": "更新完成，正在重新整理頁面…",

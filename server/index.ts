@@ -50,7 +50,7 @@ import {
 } from './modules/auth/index.js';
 import { commandsRoutes } from './modules/commands/index.js';
 import { settingsRoutes } from './modules/settings/index.js';
-import { createAppBrandingService, createSystemModule, keepAwakeService } from './modules/system/index.js';
+import { createAppBrandingService, createSystemModule, keepAwakeService, readBuiltCommit } from './modules/system/index.js';
 import {
     createExecutionModule,
     syncManagedMcpRegistration,
@@ -142,6 +142,15 @@ const RUNNING_VERSION = (() => {
         return null;
     }
 })();
+// The commit of the running build, captured at startup for the same reason. The
+// self-updater asks `/health` for it to tell which build a restart brought up.
+const RUNNING_COMMIT = readBuiltCommit(APP_ROOT, (filePath) => {
+    try {
+        return fs.readFileSync(filePath, 'utf8');
+    } catch {
+        return null;
+    }
+});
 const systemRoutes = createSystemModule({
     appRoot: APP_ROOT,
     installMode,
@@ -290,7 +299,8 @@ app.get('/health', (req, res) => {
         status: 'ok',
         timestamp: new Date().toISOString(),
         installMode,
-        version: RUNNING_VERSION
+        version: RUNNING_VERSION,
+        commit: RUNNING_COMMIT
     });
 });
 

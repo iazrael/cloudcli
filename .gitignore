@@ -13,6 +13,8 @@ dist.old/
 dist-server/
 dist-server.next/
 dist-server.old/
+node_modules.next/
+node_modules.old/
 dist-ssr/
 build/
 out/

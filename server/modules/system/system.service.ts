@@ -26,6 +26,10 @@ type SystemUpdateDependencies = {
   readTextFile(filePath: string): string | null;
   writeTextFile(filePath: string, content: string): void;
   isProcessAlive(pid: number): boolean;
+  /** Claims this installation for one update; false while another one holds it. Must be synchronous. */
+  claimUpdateLock(): boolean;
+  /** Gives the claim back unless the updater has taken it over. */
+  releaseUpdateLock(): void;
   /** Starts the detached updater; it takes over the job state from here. */
   launchUpdater(mode: SystemUpdateMode): void;
   now(): Date;
@@ -43,29 +47,35 @@ const MAX_LISTED_DIRTY_FILES = 20;
 const LOG_TAIL_LINES = 40;
 
 /**
+ * The commit the build under `appRoot` was made from, or null when it predates
+ * build-info. Read once at startup, because an update replaces the file while
+ * the old server still runs. Used by the server entrypoint, whose `/health`
+ * answer tells the updater which build came up, and by the service below.
+ */
+export function readBuiltCommit(appRoot: string, readTextFile: (filePath: string) => string | null): string | null {
+  const raw = readTextFile(path.join(appRoot, 'dist', 'build-info.json'));
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { commit?: unknown };
+    return typeof parsed.commit === 'string' && parsed.commit ? parsed.commit : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Creates the self-update service used by the system module: it reports whether
  * this git checkout is behind its upstream (or ahead of its running build) and
  * hands a confirmed update to the detached `scripts/self-update.mjs` runner.
+ * The runner alone decides and records the outcome; this service only steps in
+ * for a runner that died without one.
  * All process, file and git access is injected so the tests can drive it.
  */
 export function createSystemUpdateService(dependencies: SystemUpdateDependencies) {
-  const builtCommit = readBuiltCommit();
+  const builtCommit = readBuiltCommit(dependencies.appRoot, dependencies.readTextFile);
   let lastFetchedAt: Date | null = null;
   let fetchError: string | null = null;
   let inflightFetch: Promise<void> | null = null;
-
-  settleJobAfterRestart();
-
-  function readBuiltCommit(): string | null {
-    const raw = dependencies.readTextFile(path.join(dependencies.appRoot, 'dist', 'build-info.json'));
-    if (!raw) return null;
-    try {
-      const parsed = JSON.parse(raw) as { commit?: unknown };
-      return typeof parsed.commit === 'string' && parsed.commit ? parsed.commit : null;
-    } catch {
-      return null;
-    }
-  }
 
   function readJob(): PersistedJob | null {
     const raw = dependencies.readTextFile(dependencies.statePath);
@@ -93,30 +103,23 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
     return failed;
   }
 
-  // Only the restarted server knows which build it booted, so it records the
-  // outcome. The runner waits for this verdict before it runs `pm2 save`.
-  function settleJobAfterRestart(): void {
-    const job = readJob();
-    if (!job || job.state !== 'restarting') return;
-    if (job.targetCommit && builtCommit === job.targetCommit) {
-      writeJob({ ...job, state: 'succeeded', step: null, finishedAt: dependencies.now().toISOString() });
-      return;
-    }
-    failJob(job, `The server restarted on build ${builtCommit ?? 'unknown'} instead of ${job.targetCommit ?? 'unknown'}.`);
-  }
-
   // A runner that died without recording an outcome would otherwise block
-  // every later update behind a job that never finishes.
+  // every later update behind a job that never finishes. After the restart that
+  // is a failure too, even when this server runs the target build: nothing
+  // confirmed that it stays up, and the process list was not saved.
   function currentJob(): PersistedJob | null {
     const job = readJob();
-    if (!job || job.state !== 'running') return job;
+    if (!job || (job.state !== 'running' && job.state !== 'restarting')) return job;
     if (job.pid !== null) {
-      return dependencies.isProcessAlive(job.pid)
-        ? job
-        : failJob(job, 'The updater exited without reporting a result. See the log below.');
+      if (dependencies.isProcessAlive(job.pid)) return job;
+      return failJob(job, job.state === 'restarting'
+        ? `The updater stopped before it could confirm the restarted server, which runs build ${builtCommit ?? 'unknown'}.`
+        : 'The updater exited without reporting a result. See the log below.');
     }
     const queuedFor = dependencies.now().getTime() - Date.parse(job.startedAt);
-    return queuedFor > LAUNCH_GRACE_MS ? failJob(job, 'The updater never started.') : job;
+    if (queuedFor <= LAUNCH_GRACE_MS) return job;
+    dependencies.releaseUpdateLock();
+    return failJob(job, 'The updater never started.');
   }
 
   function readLogTail(): string[] {
@@ -239,6 +242,22 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
   }
 
   async function startUpdate(): Promise<{ jobId: string; mode: SystemUpdateMode }> {
+    // A job whose updater never started still holds the claim until it is read.
+    currentJob();
+    // Claimed before anything is awaited: two requests that both looked at the
+    // recorded job first would both find none and start two updaters.
+    if (!dependencies.claimUpdateLock()) {
+      refuse('already-running', 'An update is already running.');
+    }
+    try {
+      return await launchClaimedUpdate();
+    } catch (error) {
+      dependencies.releaseUpdateLock();
+      throw error;
+    }
+  }
+
+  async function launchClaimedUpdate(): Promise<{ jobId: string; mode: SystemUpdateMode }> {
     const status = await getStatus({ refresh: true });
     if (!status.supported) {
       refuse(status.reason ?? 'not-git', `This installation cannot update itself (${status.reason}).`);

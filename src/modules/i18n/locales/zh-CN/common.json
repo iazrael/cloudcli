@@ -425,12 +425,14 @@
       "start": "启动中…",
       "fetch": "拉取远端…",
       "merge": "快进合并…",
+      "backup-dependencies": "备份当前依赖…",
       "stop": "停止服务以安装依赖…",
       "install": "安装依赖…",
       "build-client": "构建前端…",
       "build-server": "构建服务端…",
       "promote-client": "替换为新构建…",
-      "restart": "重启服务…"
+      "restart": "重启服务…",
+      "rollback": "更新失败，正在恢复之前的版本…"
     },
     "waitingForServer": "等待服务重启…",
     "updateSucceeded": "更新完成，正在刷新页面…",

@@ -427,12 +427,14 @@
       "start": "Starting…",
       "fetch": "Fetching the remote…",
       "merge": "Fast-forwarding…",
+      "backup-dependencies": "Keeping a copy of the current dependencies…",
       "stop": "Stopping the server to install dependencies…",
       "install": "Installing dependencies…",
       "build-client": "Building the frontend…",
       "build-server": "Building the server…",
       "promote-client": "Swapping in the new build…",
-      "restart": "Restarting…"
+      "restart": "Restarting…",
+      "rollback": "Update failed; restoring the previous version…"
     },
     "waitingForServer": "Waiting for the server to come back…",
     "updateSucceeded": "Updated. Reloading the page…",

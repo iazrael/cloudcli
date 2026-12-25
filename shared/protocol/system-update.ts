@@ -27,10 +27,10 @@ export type SystemUpdateCommit = {
  */
 export type SystemUpdateMode = 'pull' | 'rebuild';
 
-/** Where a started update currently is. `restarting` hands off to the new server, which settles it. */
+/** Where a started update currently is. `restarting` lasts until the updater has confirmed the new server, or gone back. */
 export type SystemUpdateJobState = 'running' | 'restarting' | 'succeeded' | 'failed';
 
-/** The most recent update run on this machine, persisted across the restart it causes. */
+/** The most recent update run of this installation, persisted across the restart it causes. */
 export type SystemUpdateJob = {
   id: string;
   mode: SystemUpdateMode;

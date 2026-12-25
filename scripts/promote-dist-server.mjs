@@ -47,4 +47,8 @@ try {
   }
   throw error;
 }
-fs.rmSync(OLD, { recursive: true, force: true });
+// A self-update keeps the previous build until the new server has proven
+// itself, and removes it then.
+if (!process.env.CLOUDCLI_KEEP_PREVIOUS_BUILD) {
+  fs.rmSync(OLD, { recursive: true, force: true });
+}

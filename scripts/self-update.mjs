@@ -9,13 +9,13 @@
 // server's tree and survives the `pm2 stop` / `pm2 restart` it issues itself.
 //
 // Failure policy: the running installation must never be left broken. The
-// client build is staged into dist.next and only promoted once the server
-// build (which stages and promotes itself) has also succeeded; a failed run
-// resets the checkout to where it started and brings the server back.
+// commit, the dependencies and both builds the update replaces are kept until
+// the restarted server has proven itself on the new build. Any failure before
+// that, a restart that cannot be verified included, puts them back.
 //
-// After the restart the runner stays until the new server has proven itself,
-// then runs `pm2 save` so a reboot resurrects this process list. A restart
-// that cannot be verified keeps the previous dump.
+// Only this runner records the outcome. The server claims the installation's
+// `update.lock` before it launches the runner, which takes the lock over, and
+// `deploy.lock` keeps an update and `scripts/deploy.mjs` apart.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -24,18 +24,21 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { getConnectableHost } from '../shared/networkHosts.js';
+import { claimProcessLock, releaseProcessLock, takeOverProcessLock } from '../shared/processLock.js';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 // A stalled install or build must fail the update, not leave it "running"
 // forever. The default is generous for a cold npm install on Windows; tests
 // and unusual hosts can override it with SELF_UPDATE_COMMAND_TIMEOUT_MS.
 const COMMAND_TIMEOUT_MS = durationFromEnv('SELF_UPDATE_COMMAND_TIMEOUT_MS', 30 * 60 * 1000);
-// How long the restarted server may take to prove itself before the PM2 dump
-// is left alone, and how often it is asked.
-const VERIFY_TIMEOUT_MS = durationFromEnv('SELF_UPDATE_VERIFY_TIMEOUT_MS', 2 * 60 * 1000);
+// How long the restarted server may take to prove itself before the update is
+// rolled back, and how often it is asked.
+const VERIFY_TIMEOUT_MS = durationFromEnv('SELF_UPDATE_VERIFY_TIMEOUT_MS', 3 * 60 * 1000);
 const VERIFY_INTERVAL_MS = durationFromEnv('SELF_UPDATE_VERIFY_INTERVAL_MS', 2000);
 // One answer is not enough: a server in a crash loop also answers briefly.
 const VERIFY_HEALTHY_CHECKS = 3;
+// What an update replaces; the previous one waits under `<name>.old`.
+const REPLACED_DIRECTORIES = ['node_modules', 'dist-server', 'dist'];
 const [phase, ...rawOptions] = process.argv.slice(2);
 const options = parseOptions(rawOptions);
 
@@ -79,15 +82,32 @@ for (const key of ['name', 'namespace', 'NODE_APP_INSTANCE']) {
   delete childEnvironment[key];
 }
 
-const progress = { merged: false, depsChanged: false, stopped: false, serverPromoted: false };
-let fromCommit = null;
-let restarted = false;
+const updateLockPath = path.join(path.dirname(options.state), 'update.lock');
+const deployLockPath = options['deploy-lock'] || path.join(os.homedir(), '.cloudcli', 'deploy.lock');
+takeOverProcessLock(updateLockPath);
+process.on('exit', () => {
+  releaseProcessLock(updateLockPath);
+  releaseProcessLock(deployLockPath);
+});
 
-const jobId = readState().id;
+const progress = {
+  merged: false,
+  depsChanged: false,
+  stopped: false,
+  restarted: false,
+  /** Names from REPLACED_DIRECTORIES whose `.old` copy this run made. */
+  replaced: [],
+};
+let fromCommit = null;
+
 writeState({ pid: process.pid, state: 'running', step: 'start' });
 log(`self-update ${options.mode} started (pid ${process.pid}) in ${root}`);
 
 try {
+  if (!claimProcessLock(deployLockPath)) {
+    throw new Error(`a deployment or another update is running (${deployLockPath})`);
+  }
+  await removePreviousVersion();
   fromCommit = capture('git', ['rev-parse', 'HEAD']);
 
   if (options.mode === 'pull') {
@@ -101,6 +121,9 @@ try {
   }
 
   if (progress.depsChanged) {
+    // Taken while the server still runs, so it does not add to the downtime.
+    step('backup-dependencies');
+    await linkTree(path.join(root, 'node_modules'), path.join(root, 'node_modules.old'));
     // Windows keeps a running server's native modules locked, so dependencies
     // are only reinstalled with the server stopped. Dev dependencies are
     // forced in: the build needs vite and tsc even when PM2 sets NODE_ENV.
@@ -108,6 +131,7 @@ try {
     await runShell(`pm2 stop ${appName}`);
     progress.stopped = true;
     step('install');
+    progress.replaced.push('node_modules');
     await runShell('npm install --include=dev');
   }
 
@@ -116,75 +140,78 @@ try {
   await runShell('npm run build:client -- --outDir dist.next --emptyOutDir');
 
   step('build-server');
-  await runShell('npm run build:server');
-  progress.serverPromoted = true;
+  // Read by scripts/promote-dist-server.mjs. Only for this command: the restart
+  // below hands its environment to the server.
+  await runShell('npm run build:server', { CLOUDCLI_KEEP_PREVIOUS_BUILD: '1' });
+  progress.replaced.push('dist-server');
 
   step('promote-client');
   promoteClientBuild();
+  progress.replaced.push('dist');
 
   const targetCommit = capture('git', ['rev-parse', 'HEAD']);
-  // The new server settles this state on boot; see the system module.
   writeState({ state: 'restarting', step: 'restart', targetCommit });
   log(`build ready at ${targetCommit}; restarting ${appName}`);
+  progress.restarted = true;
   await runShell(pm2RestartCommand());
   log('restart issued');
-  restarted = true;
+  const problem = await findRestartProblem(targetCommit);
+  if (problem) throw new Error(problem);
+
+  writeState({ state: 'succeeded', step: null, finishedAt: new Date().toISOString() });
+  log('update succeeded');
 } catch (error) {
-  const message = error instanceof Error ? error.message : String(error);
+  let message = error instanceof Error ? error.message : String(error);
   log(`FAILED: ${message}`);
-  await rollBack();
+  if (fromCommit) {
+    writeState({ state: 'running', step: 'rollback' });
+    const problem = await rollBack();
+    if (problem) message += ` Rolling back failed too: ${problem}`;
+  }
   writeState({ state: 'failed', step: null, error: message, finishedAt: new Date().toISOString() });
 }
 
-// Outside the try block on purpose: the update itself is done, so nothing here
-// may roll it back or overwrite the outcome the new server recorded.
-if (restarted) {
-  await persistProcessList();
+// The outcome is recorded; nothing below may change it.
+if (readState().state === 'succeeded') {
+  await attempt('save the pm2 process list', async () => {
+    await runShell('pm2 save');
+    log('pm2 process list saved');
+  });
+  await attempt('remove the previous version', removePreviousVersion);
 }
 fs.closeSync(logFd);
 
-async function persistProcessList() {
-  try {
-    const problem = await findRestartProblem();
-    if (problem) {
-      log(`pm2 process list NOT saved, the previous dump is kept: ${problem}`);
-      return;
-    }
-    await runShell('pm2 save');
-    log('pm2 process list saved');
-  } catch (error) {
-    log(`pm2 save failed, the update itself is unaffected: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
-// Returns null once the restarted server has settled this job as succeeded
-// (it booted the target build) and keeps answering, else why it did not.
-async function findRestartProblem() {
+// Returns null once the restarted server answers from the expected build and
+// keeps doing so, else why it does not. Without a commit any healthy answer
+// counts: a build from before `/health` named its commit cannot say more.
+async function findRestartProblem(expectedCommit) {
   const healthUrl = restartedServerHealthUrl();
   const deadline = Date.now() + VERIFY_TIMEOUT_MS;
-  log(`waiting for the new server at ${healthUrl}`);
+  log(`waiting for the server at ${healthUrl}`);
   let healthyChecks = 0;
+  let otherCommit = null;
   while (Date.now() < deadline) {
-    const healthy = await isHealthy(healthUrl);
-    // Read after the request, so the job is still ours right before saving.
-    const job = readState();
-    if (job.id !== jobId) return 'another update has started';
-    if (job.state === 'failed') return job.error || 'the new server reported a failure';
-    healthyChecks = healthy && job.state === 'succeeded' ? healthyChecks + 1 : 0;
+    const answer = await readHealth(healthUrl);
+    const expected = answer && (!expectedCommit || answer.commit === expectedCommit);
+    otherCommit = answer && !expected ? answer.commit ?? 'an unknown build' : null;
+    healthyChecks = expected ? healthyChecks + 1 : 0;
     if (healthyChecks >= VERIFY_HEALTHY_CHECKS) return null;
     await new Promise((resolve) => setTimeout(resolve, VERIFY_INTERVAL_MS));
   }
-  return `the new server was not confirmed healthy within ${formatDuration(VERIFY_TIMEOUT_MS)}`;
+  return otherCommit
+    ? `The server restarted on ${otherCommit} instead of ${expectedCommit}.`
+    : `The server was not healthy within ${formatDuration(VERIFY_TIMEOUT_MS)} after the restart.`;
 }
 
-async function isHealthy(url) {
+/** What `/health` answers, or null while the server is down or unhealthy. */
+async function readHealth(url) {
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
-    await response.arrayBuffer();
-    return response.ok;
+    const body = await response.json();
+    return response.ok ? body : null;
   } catch {
-    // Not listening yet.
-    return false;
+    // Not listening yet, or not our server.
+    return null;
   }
 }
 
@@ -196,20 +223,98 @@ function restartedServerHealthUrl() {
   return `http://${host.includes(':') ? `[${host}]` : host}:${environment.SERVER_PORT || 3001}/health`;
 }
 
+// Puts back everything this run replaced. Returns null, or why the previous
+// version is not running again.
 async function rollBack() {
+  const problems = [];
+  const restore = async (label, action) => {
+    try {
+      await action();
+    } catch (error) {
+      const message = `${label}: ${error instanceof Error ? error.message : String(error)}`;
+      log(`rollback step failed: ${message}`);
+      problems.push(message);
+    }
+  };
+
+  if (progress.restarted && !progress.stopped) {
+    // It may be crash-looping on the files that are about to be replaced.
+    await attempt(`stop ${appName}`, () => runShell(`pm2 stop ${appName}`));
+    progress.stopped = true;
+  }
   fs.rmSync(path.join(root, 'dist.next'), { recursive: true, force: true });
-  if (progress.merged && fromCommit) {
-    await attempt('reset checkout', () => run('git', ['reset', '--keep', fromCommit]));
-    if (progress.depsChanged) {
-      await attempt('reinstall previous dependencies', () => runShell('npm install --include=dev'));
-    }
-    if (progress.serverPromoted) {
-      // The new server build already replaced dist-server; rebuild the old code.
-      await attempt('rebuild previous version', () => runShell('npm run build'));
-    }
+  if (progress.merged) {
+    await restore('reset the checkout', () => {
+      // npm may have rewritten the lockfile, which would block the reset.
+      if (progress.depsChanged) run('git', ['checkout', 'HEAD', '--', 'package.json', 'package-lock.json']);
+      run('git', ['reset', '--keep', fromCommit]);
+    });
+  }
+  for (const name of progress.replaced) {
+    await restore(`restore ${name}`, async () => {
+      try {
+        swapInPrevious(name);
+      } catch (error) {
+        log(`cannot move ${name}.old back, rebuilding it: ${error instanceof Error ? error.message : String(error)}`);
+        const rebuild = { node_modules: 'npm install --include=dev', 'dist-server': 'npm run build:server', dist: 'npm run build:client' };
+        await runShell(rebuild[name]);
+      }
+    });
   }
   if (progress.stopped) {
-    await attempt(`restart ${appName}`, () => runShell(pm2RestartCommand()));
+    await restore(`restart ${appName}`, async () => {
+      await runShell(pm2RestartCommand());
+      const problem = await findRestartProblem(null);
+      if (problem) throw new Error(problem);
+    });
+  }
+  return problems.length > 0 ? problems.join(' ') : null;
+}
+
+function swapInPrevious(name) {
+  const live = path.join(root, name);
+  const old = path.join(root, `${name}.old`);
+  const failed = path.join(root, `${name}.next`);
+  if (!fs.existsSync(old)) throw new Error(`${name}.old is missing`);
+  fs.rmSync(failed, { recursive: true, force: true });
+  if (fs.existsSync(live)) renameWithRetry(live, failed);
+  try {
+    renameWithRetry(old, live);
+  } catch (error) {
+    if (!fs.existsSync(live) && fs.existsSync(failed)) renameWithRetry(failed, live);
+    throw error;
+  }
+  fs.rmSync(failed, { recursive: true, force: true });
+}
+
+async function removePreviousVersion() {
+  for (const name of REPLACED_DIRECTORIES) {
+    // A missing live directory means the `.old` one is all there is.
+    if (fs.existsSync(path.join(root, name))) {
+      await fs.promises.rm(path.join(root, `${name}.old`), { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
+}
+
+// Mirrors a directory with hard links, which takes no space and no copying.
+// npm replaces the files of a package instead of writing into them, so the
+// links keep the content they had.
+async function linkTree(from, to) {
+  if (!fs.existsSync(from)) return;
+  await fs.promises.mkdir(to);
+  const entries = await fs.promises.readdir(from, { withFileTypes: true });
+  await Promise.all(entries.filter((entry) => !entry.isDirectory()).map(async (entry) => {
+    const source = path.join(from, entry.name);
+    const target = path.join(to, entry.name);
+    if (entry.isSymbolicLink()) {
+      await fs.promises.symlink(await fs.promises.readlink(source), target);
+      return;
+    }
+    // Not every file system has hard links.
+    await fs.promises.link(source, target).catch(() => fs.promises.copyFile(source, target));
+  }));
+  for (const entry of entries) {
+    if (entry.isDirectory()) await linkTree(path.join(from, entry.name), path.join(to, entry.name));
   }
 }
 
@@ -261,7 +366,6 @@ function promoteClientBuild() {
     }
     throw error;
   }
-  fs.rmSync(old, { recursive: true, force: true });
 }
 
 // A request being served from dist can briefly hold a handle on Windows.
@@ -284,7 +388,7 @@ async function attempt(label, action) {
   try {
     await action();
   } catch (error) {
-    log(`rollback step "${label}" failed: ${error instanceof Error ? error.message : String(error)}`);
+    log(`could not ${label}: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -311,12 +415,12 @@ function run(command, args) {
 // npm and pm2 are .cmd shims on Windows, which only a shell can launch.
 // spawnSync cannot run a timer while it waits, so this uses async spawn. On
 // timeout the whole tree must die: killing cmd.exe alone would orphan npm.
-function runShell(commandLine) {
+function runShell(commandLine, extraEnvironment = {}) {
   log(`$ ${commandLine}`);
   return new Promise((resolve, reject) => {
     const child = spawn(commandLine, {
       cwd: root,
-      env: childEnvironment,
+      env: { ...childEnvironment, ...extraEnvironment },
       stdio: ['ignore', logFd, logFd],
       shell: true,
       windowsHide: true,

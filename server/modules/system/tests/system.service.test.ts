@@ -18,6 +18,7 @@ type Harness = {
   files: Map<string, string>;
   gitCalls: string[];
   launched: string[];
+  lock: { held: boolean };
 };
 
 /**
@@ -49,6 +50,7 @@ function createHarness({
   }));
   const gitCalls: string[] = [];
   const launched: string[] = [];
+  const lock = { held: false };
 
   const dependencies: SystemUpdateDependencies = {
     appRoot: APP_ROOT,
@@ -70,6 +72,14 @@ function createHarness({
       fileMap.set(filePath, content);
     },
     isProcessAlive: () => true,
+    claimUpdateLock: () => {
+      const claimed = !lock.held;
+      lock.held = true;
+      return claimed;
+    },
+    releaseUpdateLock: () => {
+      lock.held = false;
+    },
     launchUpdater: (mode) => {
       launched.push(mode);
     },
@@ -77,7 +87,7 @@ function createHarness({
     ...overrides,
   };
 
-  return { dependencies, files: fileMap, gitCalls, launched };
+  return { dependencies, files: fileMap, gitCalls, launched, lock };
 }
 
 function readState(harness: Harness) {
@@ -230,6 +240,32 @@ test('starting an update records the job before launching the runner', async () 
   await assertRefused(service.startUpdate(), 'already-running');
 });
 
+test('two requests at once start one update', async () => {
+  const harness = createHarness({ git: { 'rev-parse HEAD': 'dddd', 'rev-parse @{u}': 'dddd' } });
+  const service = createSystemUpdateService(harness.dependencies);
+
+  const results = await Promise.allSettled([service.startUpdate(), service.startUpdate()]);
+
+  assert.deepEqual(results.map((result) => result.status), ['fulfilled', 'rejected']);
+  assert.deepEqual(harness.launched, ['rebuild']);
+  assert.equal(harness.lock.held, true, 'the updater takes the claim over');
+});
+
+test('a refused or failed start gives the claim back', async () => {
+  const upToDate = createHarness();
+  await assertRefused(createSystemUpdateService(upToDate.dependencies).startUpdate(), 'up-to-date');
+  assert.equal(upToDate.lock.held, false);
+
+  // An updater that never started cannot give it back itself.
+  const lost = createHarness({
+    git: { 'rev-parse HEAD': 'dddd', 'rev-parse @{u}': 'dddd' },
+    files: { [STATE_PATH]: JSON.stringify({ id: '1', state: 'running', pid: null, startedAt: '2026-09-24T11:50:00Z' }) },
+  });
+  lost.lock.held = true;
+  await createSystemUpdateService(lost.dependencies).startUpdate();
+  assert.deepEqual(lost.launched, ['rebuild']);
+});
+
 test('a dirty checkout, diverged history or nothing to do refuse to start', async () => {
   await assertRefused(
     createSystemUpdateService(createHarness({
@@ -271,20 +307,34 @@ test('a launcher that cannot spawn fails the job instead of leaving it running',
 
   await assert.rejects(createSystemUpdateService(harness.dependencies).startUpdate(), /spawn ENOENT/);
   assert.equal(readState(harness).state, 'failed');
+  assert.equal(harness.lock.held, false);
 });
 
-test('the restarted server settles a restarting job by the build it booted', async () => {
-  const succeeded = createHarness({
-    files: { [STATE_PATH]: JSON.stringify({ id: '1', state: 'restarting', targetCommit: 'aaaa', pid: 5 }) },
-  });
-  createSystemUpdateService(succeeded.dependencies);
-  assert.equal(readState(succeeded).state, 'succeeded');
+test('a server that starts leaves the outcome of a restart to the updater', async () => {
+  const job = { id: '1', state: 'restarting', targetCommit: 'aaaa', pid: 5, startedAt: '2026-09-24T11:59:00Z' };
+  const harness = createHarness({ files: { [STATE_PATH]: JSON.stringify(job) } });
 
-  const mismatched = createHarness({
-    files: { [STATE_PATH]: JSON.stringify({ id: '1', state: 'restarting', targetCommit: 'ffff', pid: 5 }) },
+  const status = await createSystemUpdateService(harness.dependencies).getStatus();
+
+  // The build matches, but nothing has confirmed yet that the server stays up.
+  assert.equal(status.job?.state, 'restarting');
+  assert.deepEqual(readState(harness), job);
+});
+
+test('an updater that died during the restart does not block the next update', async () => {
+  const harness = createHarness({
+    git: { 'rev-parse HEAD': 'dddd', 'rev-parse @{u}': 'dddd' },
+    files: { [STATE_PATH]: JSON.stringify({ id: '1', state: 'restarting', targetCommit: 'aaaa', pid: 42, startedAt: '2026-09-24T11:59:00Z' }) },
+    overrides: { isProcessAlive: () => false },
   });
-  createSystemUpdateService(mismatched.dependencies);
-  assert.equal(readState(mismatched).state, 'failed');
+  const service = createSystemUpdateService(harness.dependencies);
+
+  const { job } = await service.getStatus();
+  assert.equal(job?.state, 'failed', 'the matching build alone is no success');
+  assert.match(job?.error ?? '', /before it could confirm.*aaaa/);
+
+  await service.startUpdate();
+  assert.deepEqual(harness.launched, ['rebuild']);
 });
 
 test('a runner that died mid-update no longer blocks the next one', async () => {
