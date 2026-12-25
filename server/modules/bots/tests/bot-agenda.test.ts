@@ -492,3 +492,17 @@ test('check rotation attempts token revocation even if archiving fails and repor
     assert.deepEqual(launched, ['new-check']);
   });
 });
+
+test('removing a visible unabridged title closes its agenda item', async () => {
+  await withAgendaEnv(async ({ projectPath }) => {
+    const title = 'a'.repeat(180);
+    const { botId } = botsService.createBot({
+      projectPath, name: 'Long title',
+      workingState: { activeGoals: [title, 'keep'], blockers: [], nextWakeupNote: '' },
+    });
+    botsService.patchWorkingState(botId, { activeGoals: ['keep'] });
+    const board = getBotAgendaBoard(botId);
+    assert.deepEqual(board.activeItems.map((item) => item.title), ['keep']);
+    assert.equal(board.resolvedItems[0]?.title, title);
+  });
+});

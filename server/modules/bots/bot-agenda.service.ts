@@ -584,19 +584,11 @@ export function reconcileAgendaWithWorkingState(
       if (matchedIds.has(row.id)) {
         continue;
       }
-      const truncatedKey = normalizeTitleLookupKey(truncateChars(row.title, AGENDA_TITLE_MAX_CHARS));
-      if (
-        row.status === 'active'
-        && desiredGoals.length > 0
-        && !previouslyVisibleGoalKeys.has(truncatedKey)
-      ) {
-        continue;
-      }
-      if (
-        row.status === 'waiting_user'
-        && desiredBlockers.length > 0
-        && !previouslyVisibleBlockerKeys.has(truncatedKey)
-      ) {
+      const wasVisible = row.status === 'active'
+        ? matchesDesired(row.title, previouslyVisibleGoalKeys)
+        : matchesDesired(row.title, previouslyVisibleBlockerKeys);
+      const cleared = row.status === 'active' ? desiredGoals.length === 0 : desiredBlockers.length === 0;
+      if (!wasVisible && !cleared) {
         continue;
       }
       const nextVersion = row.version + 1;
