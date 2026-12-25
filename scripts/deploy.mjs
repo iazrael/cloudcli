@@ -180,6 +180,8 @@ process.on('SIGHUP', () => handleTerminationSignal('SIGHUP'));
 // ── 0. 版本号（默认沿用 package.json；--bump 自增第三位 patch 并提交） ──
 const pkgJsonPath = path.join(REPO_ROOT, 'package.json');
 const pkgData = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf-8'));
+const PKG_NAME = pkgData.name || APP_NAME;
+const PKG_DIR_SEGMENTS = PKG_NAME.split('/');
 if (shouldBump) {
   const semverParts = (pkgData.version || '1.0.0').split('.');
   if (semverParts.length >= 3) {
@@ -220,7 +222,7 @@ fs.mkdirSync(deployDir, { recursive: true });
 // 直接判成安装失败。这里沿用 v10 语义：白名单只放行本包和 better-sqlite3，
 // 其余构建脚本静默跳过（better-sqlite3 与 node-pty 另有兜底检查）。
 // 白名单写进 staging 自己的 pnpm-workspace.yaml，不碰共享的全局 pnpm 配置。
-const BUILD_ALLOWLIST = [APP_NAME, 'better-sqlite3'];
+const BUILD_ALLOWLIST = [PKG_NAME, 'better-sqlite3'];
 
 const packOut = capture('pnpm', ['pack', '--pack-destination', deployDir]);
 const packLine = packOut?.split('\n').map((l) => l.trim()).filter(Boolean).pop();
@@ -237,13 +239,13 @@ fs.rmSync(NEXT_RUNTIME_DIR, { recursive: true, force: true });
 fs.mkdirSync(NEXT_RUNTIME_DIR, { recursive: true });
 fs.writeFileSync(path.join(NEXT_RUNTIME_DIR, 'package.json'), JSON.stringify({
   private: true,
-  dependencies: { [APP_NAME]: `file:${tarball}` },
+  dependencies: { [PKG_NAME]: `file:${tarball}` },
 }, null, 2) + '\n');
 // pnpm 12 起只读 pnpm-workspace.yaml 里的构建脚本白名单，写进 package.json
 // 的 `pnpm` 字段会被静默忽略，better-sqlite3 等原生依赖就永远走不上兜底路径。
 fs.writeFileSync(
   path.join(NEXT_RUNTIME_DIR, 'pnpm-workspace.yaml'),
-  `allowBuilds:\n${BUILD_ALLOWLIST.map((name) => `  ${name}: true`).join('\n')}\nstrictDepBuilds: false\n`,
+  `allowBuilds:\n${BUILD_ALLOWLIST.map((name) => `  ${JSON.stringify(name)}: true`).join('\n')}\nstrictDepBuilds: false\n`,
 );
 // staging 安装按档回退：
 // ① 默认源直连——剥掉全部代理环境变量走直连。默认源来自 ~/.npmrc（2026-11-09
@@ -282,7 +284,7 @@ for (const attempt of installAttempts) {
 }
 if (!installed) fail(`staging 安装失败（镜像直连与官方源走代理均尝试过）：${NEXT_RUNTIME_DIR}`);
 
-let pkgDir = path.join(NEXT_RUNTIME_DIR, 'node_modules', APP_NAME);
+let pkgDir = path.join(NEXT_RUNTIME_DIR, 'node_modules', ...PKG_DIR_SEGMENTS);
 const serverEntry = path.join(pkgDir, 'dist-server', 'server', 'index.js');
 if (!fs.existsSync(serverEntry)) fail(`安装后未找到服务入口：${serverEntry}`);
 
@@ -342,7 +344,7 @@ if (ptyProbe) {
 // 部署锁保证同一时间只有一个切换者。每次 rename 在同一文件系统内是原子的；两次
 // rename 之间固定路径会短暂不存在，因此 PM2 只在整个目录切换完成后才会重启。
 if (!fs.existsSync(ECOSYSTEM)) fail(`pm2 配置不存在：${ECOSYSTEM}`);
-const expectedRuntimePath = path.join(RUNTIME_DIR, 'node_modules', APP_NAME);
+const expectedRuntimePath = path.join(RUNTIME_DIR, 'node_modules', ...PKG_DIR_SEGMENTS);
 const expectedServerEntry = path.join(expectedRuntimePath, 'dist-server', 'server', 'index.js');
 let configuredApp;
 try {
@@ -385,7 +387,7 @@ try {
   }
   fail(`切换固定运行目录失败：${error instanceof Error ? error.message : String(error)}`);
 }
-pkgDir = path.join(RUNTIME_DIR, 'node_modules', APP_NAME);
+pkgDir = path.join(RUNTIME_DIR, 'node_modules', ...PKG_DIR_SEGMENTS);
 console.log(`[deploy] 已切换固定运行目录：${pkgDir}`);
 
 // ── 4. 切换 pm2 服务 ────────────────────────────────────────
@@ -490,11 +492,13 @@ if (globalBinDir) {
     const globalManifest = globalRoot && path.join(path.dirname(globalRoot), 'package.json');
     if (globalManifest && fs.existsSync(globalManifest)) {
       const manifest = JSON.parse(fs.readFileSync(globalManifest, 'utf8'));
-      if (manifest.dependencies?.[APP_NAME]) {
-        try {
-          runChecked('pnpm', ['remove', '-g', APP_NAME]);
-        } catch (error) {
-          console.warn(`[deploy] ! 清理旧全局安装失败，将只覆盖 CLI 入口：${error instanceof Error ? error.message : String(error)}`);
+      for (const legacyPkg of new Set([APP_NAME, PKG_NAME])) {
+        if (manifest.dependencies?.[legacyPkg]) {
+          try {
+            runChecked('pnpm', ['remove', '-g', legacyPkg]);
+          } catch (error) {
+            console.warn(`[deploy] ! 清理旧全局安装 ${legacyPkg} 失败，将只覆盖 CLI 入口：${error instanceof Error ? error.message : String(error)}`);
+          }
         }
       }
     }

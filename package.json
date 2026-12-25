@@ -1,31 +1,34 @@
 {
-  "name": "cloudcli",
+  "name": "@azrael/cloudcli",
   "version": "2.38.0",
   "productName": "CloudCLI",
   "description": "A web-based UI for Claude Code CLI",
   "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "dist-server/server/index.js",
   "bin": {
     "cloudcli": "dist-server/server/modules/cli/cli.js"
   },
   "files": [
-    "electron/",
-    "!electron/**/*.test.js",
-    "server/",
-    "shared/",
     "public/api-docs.html",
     "dist/",
+    "!dist/**/*.map",
     "dist-server/",
-    "scripts/",
+    "!dist-server/**/*.map",
+    "!dist-server/**/*.test.js",
+    "!dist-server/**/tests/**",
+    "scripts/fix-node-pty.js",
     "README.md"
   ],
   "homepage": "https://cloudcli.ai",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/siteboon/claudecodeui.git"
+    "url": "git+https://github.com/iazrael/cloudcli.git"
   },
   "bugs": {
-    "url": "https://github.com/siteboon/claudecodeui/issues"
+    "url": "https://github.com/iazrael/cloudcli/issues"
   },
   "scripts": {
     "dev": "concurrently --kill-others \"npm run server:dev\" \"npm run client\"",
