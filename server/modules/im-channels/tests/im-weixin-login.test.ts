@@ -50,3 +50,61 @@ test('abandoned challenge cannot persist a late grant; missing owner never becom
   assert.equal(missing.service.status('b',1,c.id).phase,'failed'); await assert.rejects(missing.service.commit('b',1,c.id));
   missing.service.cancel('b',1,c.id);
 });
+
+test('Bot settings HTTP flow rejects absent identity, isolates QR, and consumes verification once', async () => {
+  const {default:express} = await import('express');
+  const {closeConnection,initializeDatabase,userDb}=await import('@/modules/database/index.js');
+  const previous=process.env.DATABASE_PATH;
+  process.env.DATABASE_PATH=':memory:'; closeConnection(); await initializeDatabase();
+  const installOwner=Number(userDb.createUser('installation-owner','test-hash').id);
+  const other=Number(userDb.createUser('other-web-user','test-hash').id);
+  assert.notEqual(installOwner,other);
+  const {createImChannelsRouter} = await import('../im-channels.routes.js');
+  const login:Login = async opts => {
+    opts.onQRCode('local-qr-fixture');
+    await new Promise<void>(r => { release = r; });
+    await opts.onVerifyCode({signal:opts.signal,retry:false});
+    return owner;
+  };
+  let release!:()=>void;
+  let saves=0;
+  const app=express(); app.use(express.json());
+  // Represents the already authenticated web principal supplied by the production router mount.
+  app.use((req,_res,next) => { if(req.headers['x-test-principal']) Object.assign(req,{user:{id:Number(req.headers['x-test-principal'])}}); next(); });
+  app.use('/api/im-channels',createImChannelsRouter({
+    getHealthStatus:()=>({status:'enabled'}), db:{getConnectionById:()=>({platform:'weixin'}),listConnectionsByBotId:()=>[{platform:'weixin'}],createWeixinOwnerConnection:()=>({connection_id:'created',enabled:0})},
+    credentials:{saveWeixinCredentials:()=>{saves++; return {credentialRef:'private',credentialMask:'***'};}},
+    connectionManager:{}, weixinLogin:{loadLogin:async()=>login,canManage:()=>true},
+  } as unknown as Parameters<typeof createImChannelsRouter>[0]));
+  app.use((err:{statusCode?:number},_req: import('express').Request,res: import('express').Response,_next: import('express').NextFunction) => {
+    res.status(err.statusCode ?? 500).json({error:'request failed'});
+  });
+  const server=app.listen(0,'127.0.0.1'); await new Promise<void>(resolve=>server.once('listening',resolve));
+  const port=(server.address() as {port:number}).port;
+  const url='http://127.0.0.1:'+port+'/api/im-channels/bots/b/weixin/login';
+  const call=(path:string,method:string,who?:number,body?:unknown)=>fetch(url+path,{method,headers:{'content-type':'application/json',...(who?{'x-test-principal':String(who)}:{})},body:body===undefined?undefined:JSON.stringify(body)});
+  try {
+    assert.equal((await call('','POST')).status,401);
+    // A synthetic/platform-style request has no independently authenticated principal.
+    const prefix=url.split('/bots/')[0];
+    assert.equal((await fetch(prefix+'/connections/example/issues')).status,404);
+    assert.deepEqual((await (await fetch(prefix+'/bots/b/connections')).json()).connections,[]);
+    const stranger={headers:{'x-test-principal':String(other)}};
+    assert.equal((await fetch(prefix+'/connections/example/issues',stranger)).status,404);
+    assert.equal((await fetch(prefix+'/connections/example',{...stranger,method:'DELETE'})).status,404);
+    assert.deepEqual((await (await fetch(prefix+'/bots/b/connections',stranger)).json()).connections,[]);
+
+    const start=await call('','POST',1,{}); assert.equal(start.status,201);
+    const {id}=await start.json(); const path='/'+id;
+    const qr=await call(path,'GET',1); assert.match(qr.headers.get('cache-control')!,/no-store/); assert.equal((await qr.json()).qr,'local-qr-fixture');
+    assert.equal((await call(path,'GET',2)).status,404);
+    release(); await flush(); assert.equal((await (await call(path,'GET',1)).json()).phase,'pin');
+    assert.equal((await call(path+'/pin','POST',1,{pin:'1234'})).status,200);
+    assert.equal((await call(path+'/pin','POST',1,{pin:'1234'})).status,409); assert.equal(saves,0);
+    assert.equal((await call(path+'/commit','POST',1)).status,200); assert.equal(saves,1);
+    assert.equal((await call(path+'/commit','POST',1)).status,404);
+  } finally {
+    await new Promise<void>(resolve=>server.close(()=>resolve())); closeConnection();
+    if(previous===undefined) delete process.env.DATABASE_PATH; else process.env.DATABASE_PATH=previous;
+  }
+});

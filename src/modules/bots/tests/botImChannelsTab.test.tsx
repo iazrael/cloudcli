@@ -390,4 +390,20 @@ describe('owner WeChat QR flow from Bot IM settings', () => {
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
     expect(screen.queryByAltText('im.wxQrAlt')).toBeNull();
   });
+  test('delayed confirmation does not poll a consumed challenge or strand the start button', async () => {
+    vi.spyOn(api.imChannels,'listByBot').mockResolvedValue(jsonResponse({connections:[]}));
+    vi.spyOn(api.imChannels,'startWeixin').mockResolvedValue(jsonResponse({id:'one',phase:'verified'}));
+    const poll=vi.spyOn(api.imChannels,'pollWeixin').mockResolvedValue(new Response(null,{status:404}));
+    let finish!:(res:Response)=>void;
+    vi.spyOn(api.imChannels,'commitWeixin').mockReturnValue(new Promise(r=>{finish=r;}));
+    render(<BotImChannelsTab bot={MOCK_BOT} />);
+    fireEvent.click(await screen.findByRole('button',{name:'im.wxAdd'}));
+    fireEvent.click(await screen.findByRole('button',{name:'im.wxConfirm'}));
+    await new Promise(r=>setTimeout(r,1100));
+    expect(poll).not.toHaveBeenCalled();
+    finish(jsonResponse({connectionId:'saved'}));
+    await waitFor(()=>expect((screen.getByRole('button',{name:'im.wxAdd'}) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
 });

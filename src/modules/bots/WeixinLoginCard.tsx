@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import qrcode from 'qrcode-generator';
 
@@ -31,44 +31,44 @@ export function WeixinLoginCard({ botId, connectionId, onSaved }: Props) {
   const [error, setError] = useState('');
   const gen = useRef(0);
   const active = useRef<string | undefined>(undefined);
-  function clear() {
+  const mutation = useRef(false);
+  const clear = useCallback(() => {
     gen.current++;
+    mutation.current = false;
     const old = active.current; active.current = undefined;
     if (old) void api.imChannels.cancelWeixin(botId, old).catch(() => {});
-  }
-  useEffect(() => {
-    return () => {
-      gen.current++;
-      const old = active.current; active.current = undefined;
-      if (old) void api.imChannels.cancelWeixin(botId, old).catch(() => {});
-    };
-  }, [botId, connectionId]);
+  }, [botId]);
+  useEffect(() => clear, [clear, connectionId]);
   const id = snap?.id;
   const phase = snap?.phase;
   useEffect(() => {
-    if (!id || phase === 'failed') return;
+    if (!id || busy || phase === 'verified' || phase === 'failed') return;
+    const generation = gen.current;
+    const obsolete = () => disposed || mutation.current || generation !== gen.current || active.current !== id;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     async function update() {
       try {
         const res = await api.imChannels.pollWeixin(botId, id!);
-        if (disposed || active.current !== id) return;
+        if (obsolete()) return;
         if (!res.ok) throw new Error();
         const next = await res.json() as Snapshot;
-        if (disposed || active.current !== id) return;
+        if (obsolete()) return;
         setSnap(next);
         timer = setTimeout(() => void update(), 1000);
       } catch {
-        if (!disposed && active.current === id) {
-          clear(); setSnap(undefined); setPin(''); setError('wxExpired');
+        if (!obsolete()) {
+          clear(); setBusy(false); setSnap(undefined); setPin(''); setError('wxExpired');
         }
       }
     }
     timer = setTimeout(() => void update(), 700);
     return () => { disposed = true; clearTimeout(timer); };
-  }, [id, phase, botId]);
+  }, [id, phase, botId, busy, clear]);
   async function run(action: 'start'|'pin'|'commit') {
-    const generation = gen.current;
+    if (mutation.current) return;
+    mutation.current = true;
+    const generation = ++gen.current;
     setBusy(true); setError('');
     try {
       const value = pin;
@@ -91,7 +91,7 @@ export function WeixinLoginCard({ botId, connectionId, onSaved }: Props) {
         active.current = data.id; setSnap(data);
       }
     } catch { if (gen.current === generation) setError('wxError'); }
-    finally { if (gen.current === generation) setBusy(false); }
+    finally { if (gen.current === generation) { mutation.current = false; setBusy(false); } }
   }
   const image = phase === 'qr' ? qrImage(snap?.qr) : undefined;
   return <section className="space-y-2 rounded-md border border-border p-3">
