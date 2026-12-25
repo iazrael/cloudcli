@@ -405,5 +405,22 @@ describe('owner WeChat QR flow from Bot IM settings', () => {
     await waitFor(()=>expect((screen.getByRole('button',{name:'im.wxAdd'}) as HTMLButtonElement).disabled).toBe(false));
     expect(screen.queryByRole('alert')).toBeNull();
   });
+  test('commit failure clears consumed challenge and shows specific error key', async () => {
+    vi.spyOn(api.imChannels, 'listByBot').mockImplementation(async () => jsonResponse({ connections: [] }));
+    vi.spyOn(api.imChannels, 'startWeixin').mockImplementation(async () => jsonResponse({ id: 'one', phase: 'verified' }));
+    vi.spyOn(api.imChannels, 'commitWeixin').mockImplementation(async () =>
+      new Response(JSON.stringify({ code: 'IM_WEIXIN_OWNER_MISMATCH' }), {
+        status: 409,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    render(<BotImChannelsTab bot={MOCK_BOT} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'im.wxAdd' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'im.wxConfirm' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe('im.wxOwnerMismatch');
+    expect(screen.queryByRole('button', { name: 'im.wxConfirm' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'im.wxAdd' }).length).toBeGreaterThanOrEqual(1);
+  });
 
 });

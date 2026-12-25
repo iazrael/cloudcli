@@ -15,7 +15,7 @@ type Phase = 'starting' | 'qr' | 'scanned' | 'pin' | 'verified' | 'failed';
 type Challenge = {
   id: string; bot: string; principal: number; expiresAt: number; controller: AbortController;
   connectionId?: string; configVersion?: number; phase: Phase; qr?: string; result?: Identity;
-  pin?: (pin: string) => void; error?: string; timer?: NodeJS.Timeout;
+  pin?: (pin: string) => void; pinRetry?: boolean; error?: string; timer?: NodeJS.Timeout;
 };
 type Login = (opts: {
   bindOwnerMode: 'self'; verifyPin: boolean; signal: AbortSignal; timeoutMs: number;
@@ -27,8 +27,12 @@ function fail(code: string, statusCode: number): never {
   throw new AppError(code, { code, statusCode });
 }
 
-/** IM routes use a bounded, ephemeral login coordinator. Only an explicit authenticated
- * commit writes a credential, never an asynchronous completion from an abandoned tab. */
+/**
+ * Bounded, ephemeral Weixin QR/PIN login coordinator. Only an explicit authenticated
+ * commit writes a credential, never an asynchronous completion from an abandoned tab.
+ *
+ * Consumers: `im-channels.routes.ts` and `im-weixin-login.test.ts`.
+ */
 export function createWeixinLoginService(deps: {
   db: ImDatabaseService; credentials: ImCredentialsService; connectionManager: ImConnectionManager;
   loadLogin?: () => Promise<Login>;
@@ -69,7 +73,9 @@ export function createWeixinLoginService(deps: {
     return { row, owner };
   }
   const view = (c: Challenge) => ({ id: c.id, phase: c.phase, expiresAt: c.expiresAt,
-    ...(c.phase === 'qr' ? { qr: c.qr } : {}), ...(c.error ? { error: c.error } : {}) });
+    ...(c.phase === 'qr' ? { qr: c.qr } : {}),
+    ...(c.phase === 'pin' && c.pinRetry ? { pinRetry: true } : {}),
+    ...(c.error ? { error: c.error } : {}) });
   return {
     async start(bot: string, principal: number, connectionId?: string) {
       assertAccess(bot, principal);
@@ -86,8 +92,8 @@ export function createWeixinLoginService(deps: {
       // normally does not need the separate real-name QR supplied by the SDK.
       function displayQr(content: string) {
         if (!alive(c)) return;
-        if (typeof content !== 'string' || !content || Buffer.byteLength(content) > 2048) fail('IM_WEIXIN_QR_INVALID', 400);
-        c.qr = content; c.phase = 'qr'; c.pin = undefined;
+        if (typeof content !== 'string' || !content || Buffer.byteLength(content) > 8192) fail('IM_WEIXIN_QR_INVALID', 400);
+        c.qr = content; c.phase = 'qr'; c.pin = undefined; c.pinRetry = undefined;
       }
       void Promise.resolve().then(() => login({
         signal: c.controller.signal, bindOwnerMode: 'self', verifyPin: true, timeoutMs: ttlMs,
@@ -96,9 +102,9 @@ export function createWeixinLoginService(deps: {
         onStatus: status => {
           if (alive(c) && (status === 'scaned' || status === 'scaned_but_redirect')) { c.qr = undefined; c.phase = 'scanned'; }
         },
-        onVerifyCode: ({ signal }) => new Promise<string>((resolve, reject) => {
+        onVerifyCode: ({ signal, retry }) => new Promise<string>((resolve, reject) => {
           if (!alive(c) || signal.aborted) return reject(new Error('cancelled'));
-          c.qr = undefined; c.phase = 'pin';
+          c.qr = undefined; c.phase = 'pin'; c.pinRetry = Boolean(retry);
           const aborted = () => reject(new Error('cancelled'));
           signal.addEventListener('abort', aborted, { once: true });
           c.pin = pin => { signal.removeEventListener('abort', aborted); resolve(pin); };
@@ -117,7 +123,7 @@ export function createWeixinLoginService(deps: {
     pin(bot: string, principal: number, id: string, value: string) {
       const c = challenge(bot, principal, id);
       if (c.phase !== 'pin' || !c.pin || !/^\d{1,16}$/.test(value)) fail('IM_WEIXIN_PIN_INVALID', 409);
-      const resolve = c.pin; c.pin = undefined; c.phase = 'scanned'; resolve(value); return view(c);
+      const resolve = c.pin; c.pin = undefined; c.pinRetry = undefined; c.phase = 'scanned'; resolve(value); return view(c);
     },
     cancel(bot: string, principal: number, id: string) { forget(challenge(bot, principal, id)); },
     async commit(bot: string, principal: number, id: string) {
@@ -136,8 +142,13 @@ export function createWeixinLoginService(deps: {
           : deps.db.createWeixinOwnerConnection({ ...secret, displayName: 'WeChat', accountId: result.accountId,
             ownerId: result.userId, principalUserId: principal, botId: bot });
         if (!row) throw new Error('missing');
-      } catch {
+      } catch (error) {
         deps.credentials.deleteCredentials(secret.credentialRef);
+        console.warn('[ImWeixinLogin] Failed to persist Weixin connection:', {
+          botId: bot,
+          connectionId: c.connectionId ?? null,
+          error: error instanceof Error ? error.message : String(error),
+        });
         return fail('IM_WEIXIN_CONNECTION_CONFLICT', 409);
       }
       if (prev) deps.credentials.deleteCredentials(prev.row.credential_ref);

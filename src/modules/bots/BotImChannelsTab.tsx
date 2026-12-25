@@ -4,13 +4,13 @@ import {
   CheckCircle2,
   Loader2,
   MessageSquare,
-  Plus,
   RefreshCw,
   ShieldCheck,
   Trash2,
   UserPlus,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { ImPlatformIcon } from '@/modules/bots/ImPlatformIcon';
 import { WeixinLoginCard } from '@/modules/bots/WeixinLoginCard';
 
 import { api } from '@/shared/api';
@@ -67,6 +67,10 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
 
   // Controls visibility of the inline "Add Slack Connection" form.
   const [showCreateForm, setShowCreateForm] = useState(false);
+  // Controls visibility of the inline "Connect WeChat" QR authorization panel.
+  const [showWeixinPanel, setShowWeixinPanel] = useState(false);
+  // Tracks which existing WeChat connection currently has its inline reauthorization panel expanded.
+  const [reauthConnectionId, setReauthConnectionId] = useState<string | null>(null);
   // Draft connection display name in the create form.
   const [displayName, setDisplayName] = useState('');
   // Draft Slack Workspace ID (T...) in the create form.
@@ -381,19 +385,46 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
     <div className="space-y-4 px-5 py-4 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="space-y-1">
-          <h3 className="text-sm font-semibold text-foreground">{t('im.title')}</h3>
+          <h3 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+            <MessageSquare className="h-4 w-4 text-primary" />
+            <span>{t('im.title')}</span>
+          </h3>
           <p className="text-xs leading-relaxed text-muted-foreground">{t('im.subtitle')}</p>
         </div>
         {!isReadOnly && (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => setShowCreateForm((current) => !current)}
-          >
-            <Plus className="mr-1.5 h-3.5 w-3.5" />
-            {t('im.addConnection')}
-          </Button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={cn(
+                showCreateForm && 'border-violet-300 bg-violet-50 text-violet-700 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-300',
+              )}
+              onClick={() => {
+                setShowWeixinPanel(false);
+                setShowCreateForm((current) => !current);
+              }}
+            >
+              <ImPlatformIcon platform="slack" className="mr-1.5 h-3.5 w-3.5" />
+              {t('im.addConnection')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={cn(
+                showWeixinPanel && 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300',
+              )}
+              onClick={() => {
+                setShowCreateForm(false);
+                setReauthConnectionId(null);
+                setShowWeixinPanel((current) => !current);
+              }}
+            >
+              <ImPlatformIcon platform="weixin" className="mr-1.5 h-3.5 w-3.5" />
+              {t('im.wxAdd')}
+            </Button>
+          </div>
         )}
       </div>
 
@@ -415,9 +446,35 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
         </div>
       )}
 
-      {!isReadOnly && <WeixinLoginCard key={bot.botId} botId={bot.botId} onSaved={loadAll} />}
+      {showWeixinPanel && !isReadOnly && (
+        <WeixinLoginCard
+          key={bot.botId}
+          botId={bot.botId}
+          autoStart
+          onClose={() => setShowWeixinPanel(false)}
+          onSaved={async () => {
+            setShowWeixinPanel(false);
+            await loadAll();
+          }}
+        />
+      )}
       {showCreateForm && !isReadOnly && (
-        <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5">
+        <div className="space-y-3 rounded-lg border border-violet-200/80 bg-violet-50/20 p-3.5 dark:border-violet-900/50 dark:bg-violet-950/15">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+              <ImPlatformIcon platform="slack" />
+              <span>{t('im.addConnection')}</span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={saving}
+              onClick={() => setShowCreateForm(false)}
+            >
+              {t('actions.cancel')}
+            </Button>
+          </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <label htmlFor="im-bot-token" className="block text-xs font-medium text-foreground">
@@ -589,34 +646,87 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                 className="space-y-3 rounded-lg border border-border bg-card p-3.5"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-foreground">{conn.displayName}</span>
-                      <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                        {t(`im.status.${conn.status}`, { defaultValue: conn.status })}
-                      </span>
-                      <span className="rounded-full border border-border px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
-                        {conn.remotePermissionMode}
-                      </span>
+                  <div className="flex items-start gap-2.5">
+                    <div
+                      className={cn(
+                        'mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border',
+                        weixin
+                          ? 'border-emerald-200/80 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-emerald-950/30'
+                          : 'border-violet-200/80 bg-violet-50/70 dark:border-violet-900/60 dark:bg-violet-950/30',
+                      )}
+                    >
+                      <ImPlatformIcon platform={conn.platform} className="h-4 w-4" />
                     </div>
-                    <p className="font-mono text-[11px] text-muted-foreground">
-                      {weixin ? t('im.wxAccount') : 'Workspace'}: {conn.workspaceId} · {conn.credentialMask}
-                    </p>
-                    {conn.lastError && (
-                      <p className="text-[11px] text-red-600 dark:text-red-400">{conn.lastError}</p>
-                    )}
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-foreground">{conn.displayName}</span>
+                        <span
+                          className={cn(
+                            'rounded-full border px-2 py-0.5 text-[10px] font-medium',
+                            weixin
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
+                              : 'border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-900 dark:bg-violet-950/40 dark:text-violet-300',
+                          )}
+                        >
+                          {t(weixin ? 'im.platformWeixin' : 'im.platformSlack')}
+                        </span>
+                        <span
+                          className={cn(
+                            'rounded-full px-2 py-0.5 text-[10px] font-medium',
+                            conn.status === 'connected'
+                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                              : conn.status === 'error'
+                                ? 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+                                : 'bg-muted text-muted-foreground',
+                          )}
+                        >
+                          {t(`im.status.${conn.status}`, { defaultValue: conn.status })}
+                        </span>
+                        {!weixin && (
+                          <span className="rounded-full border border-border px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
+                            {conn.remotePermissionMode}
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-mono text-[11px] text-muted-foreground">
+                        {weixin ? t('im.wxAccount') : 'Workspace'}: {conn.workspaceId} · {conn.credentialMask}
+                      </p>
+                      {conn.lastError && (
+                        <p className="text-[11px] text-red-600 dark:text-red-400">{conn.lastError}</p>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {!weixin && <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={testingKey === conn.connectionId}
-                      onClick={() => void handleTestSaved(conn.connectionId)}
-                    >
-                      {testingKey === conn.connectionId ? t('im.testing') : t('im.testConnection')}
-                    </Button>}
+                    {!weixin && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={testingKey === conn.connectionId}
+                        onClick={() => void handleTestSaved(conn.connectionId)}
+                      >
+                        {testingKey === conn.connectionId ? t('im.testing') : t('im.testConnection')}
+                      </Button>
+                    )}
+                    {weixin && !isReadOnly && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className={cn(
+                          conn.status === 'error' && 'border-amber-300 text-amber-700 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-300',
+                        )}
+                        onClick={() => {
+                          setShowWeixinPanel(false);
+                          setReauthConnectionId((current) =>
+                            current === conn.connectionId ? null : conn.connectionId,
+                          );
+                        }}
+                      >
+                        {t('im.wxReauth')}
+                      </Button>
+                    )}
                     {!isReadOnly && (
                       <>
                         <Button
@@ -651,7 +761,11 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                         : 'border-red-300/80 bg-red-50/70 text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300',
                     )}
                   >
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    {testResult.ok ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    )}
                     <span>
                       {testResult.ok
                         ? t('im.testSuccess', {
@@ -663,7 +777,18 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                   </div>
                 )}
 
-                {weixin && !isReadOnly && <WeixinLoginCard botId={bot.botId} connectionId={conn.connectionId} onSaved={loadAll} />}
+                {weixin && !isReadOnly && reauthConnectionId === conn.connectionId && (
+                  <WeixinLoginCard
+                    botId={bot.botId}
+                    connectionId={conn.connectionId}
+                    autoStart
+                    onClose={() => setReauthConnectionId(null)}
+                    onSaved={async () => {
+                      setReauthConnectionId(null);
+                      await loadAll();
+                    }}
+                  />
+                )}
                 <div className="space-y-2 border-t border-border/60 pt-2.5">
                   <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                     <ShieldCheck className="h-3.5 w-3.5 text-primary" />
@@ -790,32 +915,54 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                           )}
                         </div>
                       ))}
-                      {details.failedOutboxItems.map((item) => (
-                        <div
-                          key={item.outboxId}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-300/70 bg-red-50/70 px-2.5 py-1.5 text-xs dark:border-red-900/60 dark:bg-red-950/30"
-                        >
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="font-medium text-red-900 dark:text-red-200">
-                              {t('im.failedOutboxBadge')} · {item.segmentKey}
+                      {details.failedOutboxItems.map((item) => {
+                        const isUncertain = item.status === 'uncertain';
+                        return (
+                          <div
+                            key={item.outboxId}
+                            className={cn(
+                              'flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs',
+                              isUncertain
+                                ? 'border-amber-300/70 bg-amber-50/70 dark:border-amber-800/60 dark:bg-amber-950/30'
+                                : 'border-red-300/70 bg-red-50/70 dark:border-red-900/60 dark:bg-red-950/30',
+                            )}
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div
+                                className={cn(
+                                  'font-medium',
+                                  isUncertain
+                                    ? 'text-amber-900 dark:text-amber-200'
+                                    : 'text-red-900 dark:text-red-200',
+                                )}
+                              >
+                                {t(isUncertain ? 'im.uncertainOutboxBadge' : 'im.failedOutboxBadge')} · {item.segmentKey}
+                              </div>
+                              <p
+                                className={cn(
+                                  'text-[11px]',
+                                  isUncertain
+                                    ? 'text-amber-800/90 dark:text-amber-200/80'
+                                    : 'text-red-800/90 dark:text-red-300/80',
+                                )}
+                              >
+                                {item.lastError || (isUncertain ? t('im.uncertainOutboxHint') : 'Delivery failed permanently')}
+                              </p>
                             </div>
-                            <p className="text-[11px] text-red-800/90 dark:text-red-300/80">
-                              {item.lastError || 'Delivery failed permanently'}
-                            </p>
+                            {!isReadOnly && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busyActionKey === `ack-outbox:${item.outboxId}`}
+                                onClick={() => void handleAcknowledgeOutboxIssue(conn.connectionId, item.outboxId)}
+                              >
+                                {t(isUncertain ? 'im.discardUncertainReply' : 'im.acknowledgeIssue')}
+                              </Button>
+                            )}
                           </div>
-                          {!isReadOnly && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={busyActionKey === `ack-outbox:${item.outboxId}`}
-                              onClick={() => void handleAcknowledgeOutboxIssue(conn.connectionId, item.outboxId)}
-                            >
-                              {t('im.acknowledgeIssue')}
-                            </Button>
-                          )}
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}

@@ -60,7 +60,10 @@ function readAuthenticatedUserId(req: express.Request): number {
   return resolveDefaultImUserId();
 }
 
-// Access checks and handlers must refer to the exact same canonical connection identifier.
+/**
+ * Normalizes route connection IDs so access checks and handlers target the exact same key.
+ * Consumers: `im-channels.routes.ts` and `im-weixin-login.test.ts`.
+ */
 export const normalizeImConnectionId = (raw: unknown): string => typeof raw === 'string' ? raw.trim() : '';
 const connectionKey = (req: express.Request): string => normalizeImConnectionId(req.params.connectionId);
 
@@ -255,6 +258,13 @@ export function createImChannelsRouter(dependencies: {
       assertImHealthy();
       const connectionId = connectionKey(req);
       const bindingId = String(req.params.bindingId || '').trim();
+      const connection = dependencies.db.getConnectionById(connectionId);
+      if (connection?.platform === 'weixin') {
+        throw new AppError('微信本人绑定不可手动删除，请直接删除该微信连接。', {
+          code: 'IM_WEIXIN_VERIFIED_IDENTITY_REQUIRED',
+          statusCode: 400,
+        });
+      }
       const deleted = dependencies.db.deleteBinding(connectionId, bindingId);
       if (!deleted) {
         throw new AppError('Identity binding not found.', {

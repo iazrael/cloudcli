@@ -530,6 +530,9 @@ export function createImConnectionManager(dependencies: {
           ? await createWeixinTransport({
               connection:row, credentials:dependencies.credentials.resolveWeixinCredentials(row.credential_ref),
               db:dependencies.db, onInbound, load:dependencies.loadWeixin,
+              onUnexpectedDisconnect: () => {
+                if (activeTransports.get(connectionId) === transport) activeTransports.delete(connectionId);
+              },
             })
           : transportFactory({connection:row,credentials:dependencies.credentials.resolveSlackCredentials(row.credential_ref),onInbound});
         await transport.start();

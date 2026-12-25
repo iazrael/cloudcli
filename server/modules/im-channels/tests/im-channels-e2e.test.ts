@@ -639,3 +639,90 @@ test('published adapter → durable inbox → Bot turn → final owner DM (offli
     return adapter;
   }})});
 });
+
+test('Weixin pre-flight validation errors and unexpected disconnect do not falsely mark sends uncertain', async () => {
+  const pkg = await loadWeixinPackage();
+  let triggerState!: (state: { status: string }) => void;
+  let postError: Error | null = null;
+  await withImTestHarness(async ({ imModule: m, userId, botId }) => {
+    const saved = m.credentials.saveWeixinCredentials({
+      accountId: 'acct',
+      ownerId: 'owner',
+      token: 'tok',
+      baseUrl: 'https://ilinkai.weixin.qq.com',
+    });
+    const conn = m.db.createWeixinOwnerConnection({
+      botId,
+      displayName: 'wx',
+      accountId: 'acct',
+      ownerId: 'owner',
+      principalUserId: userId,
+      ...saved,
+    });
+    await m.connectionManager.startConnection(conn.connection_id);
+    const channelId = 'weixin:' + Buffer.from('acct').toString('base64url') + ':' + Buffer.from('owner').toString('base64url');
+    // Empty plain text after markdown conversion -> permanent failure, not uncertain.
+    const emptyRes = await m.connectionManager.postMessage(conn.connection_id, {
+      channelId,
+      threadTs: null,
+      markdown: '   ',
+      sendId: 'out-empty',
+    });
+    assert.equal(emptyRes.ok, false);
+    if (!emptyRes.ok) {
+      assert.equal(emptyRes.permanent, true);
+      assert.equal(emptyRes.uncertain, undefined);
+    }
+    // Adapter pre-flight ValidationError (e.g. missing context_token) -> permanent failure, not uncertain.
+    const validationErr = new Error('No valid conversation context');
+    validationErr.name = 'ValidationError';
+    postError = validationErr;
+    const ctxRes = await m.connectionManager.postMessage(conn.connection_id, {
+      channelId,
+      threadTs: null,
+      markdown: 'hello',
+      sendId: 'out-ctx',
+    });
+    assert.equal(ctxRes.ok, false);
+    if (!ctxRes.ok) {
+      assert.equal(ctxRes.permanent, true);
+      assert.equal(ctxRes.uncertain, undefined);
+    }
+    // Adapter lease lost / stale session -> retryable, not uncertain.
+    postError = new Error('Weixin connection lease lost');
+    const leaseRes = await m.connectionManager.postMessage(conn.connection_id, {
+      channelId,
+      threadTs: null,
+      markdown: 'hello',
+      sendId: 'out-lease',
+    });
+    assert.equal(leaseRes.ok, false);
+    if (!leaseRes.ok) {
+      assert.equal(leaseRes.permanent, false);
+      assert.equal(leaseRes.uncertain, undefined);
+    }
+    // Unexpected disconnect removes dead transport and records an actionable error.
+    assert.ok(m.connectionManager.getActiveTransport(conn.connection_id));
+    triggerState({ status: 'disconnected' });
+    assert.equal(m.connectionManager.getActiveTransport(conn.connection_id), null);
+    assert.equal(m.db.getConnectionById(conn.connection_id)?.status, 'error');
+    assert.ok(m.db.getConnectionById(conn.connection_id)?.last_error);
+  }, {
+    loadWeixin: async () => ({
+      ...pkg,
+      createWeixinAdapter(options) {
+        triggerState = options.onConnectionState;
+        return {
+          name: 'weixin',
+          userName: 'weixin-bot',
+          initialize: async () => { options.onConnectionState({ status: 'connected' }); },
+          disconnect: async () => {},
+          postText: async () => {
+            if (postError) throw postError;
+            return { id: 'msg-1' };
+          },
+        } as unknown as ReturnType<typeof pkg.createWeixinAdapter>;
+      },
+    }),
+  });
+});

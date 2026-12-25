@@ -35,7 +35,11 @@ type WxModule = {
   markdownToPlainText(text: string): string;
 };
 
-/** Fixed-name ESM load at first use only; also used by the QR login service. Never install or fetch packages at runtime. */
+/**
+ * Fixed-name ESM load at first use only. Never install or fetch packages at runtime.
+ *
+ * Consumers: `im-weixin-login.service.ts`, `im-weixin-transport.service.ts`, and IM e2e tests.
+ */
 export async function loadWeixinPackage(): Promise<WxModule> {
   const packageName: string = '@azrael/chat-adapter-weixin';
   let pkg: Partial<WxModule>;
@@ -50,10 +54,15 @@ export async function loadWeixinPackage(): Promise<WxModule> {
   return pkg as WxModule;
 }
 
-/** Creates one self-only DM transport for the connection manager. The host owns inbox and outbox durability. */
+/**
+ * Creates one self-only DM transport for the connection manager. The host owns inbox and outbox durability.
+ *
+ * Consumers: `im-connection-manager.service.ts`.
+ */
 export async function createWeixinTransport(input: {
   connection: ImConnectionRow; credentials: WeixinCredentials; db: ImDatabaseService;
   onInbound(event: ImInboundEvent): Promise<void>;
+  onUnexpectedDisconnect?: () => void;
   load?: typeof loadWeixinPackage;
 }): Promise<ImPlatformTransport> {
   const { connection, credentials, db } = input;
@@ -82,6 +91,14 @@ export async function createWeixinTransport(input: {
     },
     onConnectionState({status}) {
       if (!db.isHealthy() || !isCurrent()) return;
+      if (status === 'disconnected') {
+        console.warn('[ImWeixinTransport] Weixin connection disconnected unexpectedly:', {
+          connectionId: connection.connection_id,
+        });
+        db.setConnectionStatus(connection.connection_id, 'error', '微信连接已断开，请重新启用或重新授权。');
+        input.onUnexpectedDisconnect?.();
+        return;
+      }
       const mapped: ImConnectionStatus = status === 'connected' ? 'connected'
         : status === 'connecting' || status === 'retrying' ? 'connecting'
         : status === 'reauthorization-required' ? 'error' : 'disconnected';
@@ -101,12 +118,22 @@ export async function createWeixinTransport(input: {
         if (peer.accountId !== credentials.accountId || peer.userId !== credentials.ownerId) throw new Error();
         plain = pkg.markdownToPlainText(markdown);
       } catch {return {ok:false,rateLimited:false,permanent:true,error:'微信收件人或内容无效。'};}
+      if (!plain.trim()) {
+        return {ok:false,rateLimited:false,permanent:true,error:'微信回复内容为空。'};
+      }
       try {
         const result = await adapter.postText(channelId,plain,{sendId});
         return {ok:true,messageTs:result.id};
       } catch (e) {
-        // Unknown exceptions after entering the adapter cannot prove that no segment was accepted.
-        const error = e as {outcome?:string;acceptedSegments?:number} | null;
+        const error = e as {name?:string;message?:string;outcome?:string;acceptedSegments?:number} | null;
+        // Errors thrown by adapter pre-flight checks occur strictly before any HTTP sendMessage call.
+        if (error?.name === 'ValidationError') {
+          return {ok:false,rateLimited:false,permanent:true,error:'微信会话上下文不可用或内容无效，请重新发消息后再试。'};
+        }
+        if (typeof error?.message === 'string' && /^(WeixinAdapter is not initialized|Weixin session stale|Weixin connection lease lost)/.test(error.message)) {
+          return {ok:false,rateLimited:false,permanent:false,error:'微信连接暂不可用，请检查连接状态或重新授权。'};
+        }
+        // Unknown exceptions after entering the send path cannot prove that no segment was accepted.
         const rejected = error?.outcome === 'rejected' && error.acceptedSegments === 0;
         return {ok:false,rateLimited:false,permanent:rejected,uncertain:!rejected,
           error:rejected?'微信拒绝了此次发送。':'微信投递结果未知，需核对，不自动重发。'};

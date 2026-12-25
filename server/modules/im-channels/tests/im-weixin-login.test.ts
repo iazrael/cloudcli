@@ -112,8 +112,34 @@ test('Bot settings HTTP flow rejects absent identity, isolates QR, and consumes 
     assert.equal((await call(path+'/pin','POST',1,{pin:'1234'})).status,409); assert.equal(saves,0);
     assert.equal((await call(path+'/commit','POST',1)).status,200); assert.equal(saves,1);
     assert.equal((await call(path+'/commit','POST',1)).status,404);
+    // Deleting the verified owner binding of a Weixin connection must be rejected even for the owner.
+    const ownerHeaders = { headers: { 'x-test-principal': String(installOwner) } };
+    assert.equal((await fetch(prefix+'/connections/example/bindings/b1', { ...ownerHeaders, method: 'DELETE' })).status, 400);
   } finally {
     await new Promise<void>(resolve=>server.close(()=>resolve())); closeConnection();
     if(previous===undefined) delete process.env.DATABASE_PATH; else process.env.DATABASE_PATH=previous;
   }
+});
+
+test('PIN retry flag is surfaced to caller and cleared after resubmission', async () => {
+  const { service } = fixture(async opts => {
+    const first = await opts.onVerifyCode({ signal: opts.signal, retry: false });
+    assert.equal(first, '1111');
+    const second = await opts.onVerifyCode({ signal: opts.signal, retry: true });
+    assert.equal(second, '2222');
+    return owner;
+  });
+  const { id } = await service.start('b', 1);
+  await flush();
+  assert.equal(service.status('b', 1, id).phase, 'pin');
+  assert.equal(service.status('b', 1, id).pinRetry, undefined);
+  service.pin('b', 1, id, '1111');
+  await flush();
+  const retryView = service.status('b', 1, id);
+  assert.equal(retryView.phase, 'pin');
+  assert.equal(retryView.pinRetry, true);
+  service.pin('b', 1, id, '2222');
+  await flush();
+  assert.equal(service.status('b', 1, id).phase, 'verified');
+  service.cancel('b', 1, id);
 });

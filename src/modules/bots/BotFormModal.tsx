@@ -12,6 +12,7 @@ import {
   FolderPlus,
   Info,
   Loader2,
+  MessageSquare,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -621,12 +622,13 @@ function BotFormModalContent({
                   aria-selected={selected}
                   onClick={() => setActiveSettingsTab(tabKey)}
                   className={cn(
-                    'border-b-2 px-3 py-2 text-xs font-medium transition-colors',
+                    'inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors',
                     selected
                       ? 'border-primary text-primary'
                       : 'border-transparent text-muted-foreground hover:text-foreground',
                   )}
                 >
+                  {tabKey === 'im' && <MessageSquare className="h-3.5 w-3.5" />}
                   {t(`settingsTabs.${tabKey}`)}
                 </button>
               );
