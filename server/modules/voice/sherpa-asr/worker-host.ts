@@ -13,6 +13,14 @@ type Call = {
 };
 type Session = { onSubtitle: (e: Subtitle) => void; onError: (code: string) => void; pending: number };
 
+/** Resolve the npm packages without evaluating native code in the server. */
+export function installedNativeDirectory(): string {
+  const resolve = createRequire(import.meta.url).resolve;
+  resolve('sherpa-onnx-node/package.json');
+  const platform = process.platform === 'win32' ? 'win' : process.platform;
+  return path.dirname(resolve('sherpa-onnx-' + platform + '-' + process.arch + '/package.json'));
+}
+
 /** Isolates native failures from chat; public methods service the voice coordinator and model administrator. */
 export class WorkerHost {
   private child?: ChildProcess;
@@ -45,9 +53,7 @@ export class WorkerHost {
     const last = this.failures.at(-1);
     if (last && Date.now() - last < 250 * 2 ** this.failures.length) throw new Error('worker-backoff');
     const generation = (this.generation = randomUUID());
-    const platform = process.platform === 'win32' ? 'win' : process.platform;
-    const pkg = 'sherpa-onnx-' + platform + '-' + process.arch;
-    const loader = path.dirname(createRequire(import.meta.url).resolve(pkg + '/package.json'));
+    const loader = installedNativeDirectory();
     const env: NodeJS.ProcessEnv = {};
     if (process.platform === 'win32') {
       env.PATH = loader;

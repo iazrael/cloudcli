@@ -1,11 +1,11 @@
-import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import { installModel, verifyModel } from './model-cache.js';
 import { modelId, modelRevision, source, totalBytes } from './model-manifest.js';
-import { WorkerHost } from './worker-host.js';
+import { WorkerHost, installedNativeDirectory } from './worker-host.js';
 
 type Stage = 'disabled' | 'missing' | 'downloading' | 'warming' | 'ready' | 'error' | 'unsupported';
 const knownErrors = new Set([
@@ -61,6 +61,14 @@ export class LocalAsrService {
     return (this.initialized ??= (async () => {
       if (!this.supported) {
         this.stage = 'unsupported';
+        this.code = 'unsupported-platform';
+        return;
+      }
+      try {
+        installedNativeDirectory();
+      } catch {
+        this.stage = 'unsupported';
+        this.code = 'native-addon-missing';
         return;
       }
       try {
@@ -89,6 +97,9 @@ export class LocalAsrService {
   }
   private begin(allowDownload: boolean, importing: boolean) {
     const ctl = (this.aborter = new AbortController());
+    // macOS /tmp and some HOME roots are legitimate parent symlinks. Resolve
+    // only the cache root; the version directory and every file must NOT be links.
+    const canonicalDirectory = async () => path.join(await realpath(this.root), modelRevision);
     this.bytes = 0;
     this.code = undefined;
     this.stage = 'warming';
@@ -102,7 +113,7 @@ export class LocalAsrService {
       let verified = false;
       if (exists && !importing) {
         try {
-          await verifyModel(this.directory);
+          await verifyModel(await canonicalDirectory());
           verified = true;
         } catch (error) {
           if (!allowDownload) throw error;
@@ -118,11 +129,11 @@ export class LocalAsrService {
         });
       }
       ctl.signal.throwIfAborted();
-      if (!verified) await verifyModel(this.directory);
+      if (!verified) await verifyModel(await canonicalDirectory());
       ctl.signal.throwIfAborted();
       this.stage = 'warming';
       this.bytes = totalBytes;
-      await this.host.warmup(this.directory);
+      await this.host.warmup(await canonicalDirectory());
       ctl.signal.throwIfAborted();
       await mkdir(this.root, { recursive: true, mode: 0o700 });
       const tmp = this.marker + '.' + randomUUID();
@@ -149,7 +160,7 @@ export class LocalAsrService {
   private acting = false;
   async command(action: string) {
     await this.init();
-    if (!this.supported) throw new Error('unsupported');
+    if (this.stage === 'unsupported') throw new Error('unsupported');
     if (this.acting) throw new Error('busy');
     this.acting = true;
     try {
