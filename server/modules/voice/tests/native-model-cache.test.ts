@@ -6,6 +6,7 @@ import test from 'node:test';
 
 import { installModel, verifyModel } from '../sherpa-asr/model-cache.js';
 import { files, modelRevision } from '../sherpa-asr/model-manifest.js';
+import { installedNativeDirectory } from '../sherpa-asr/worker-host.js';
 import { LocalAsrService } from '../sherpa-asr/local-asr.service.js';
 
 async function sandbox(t: { after: (fn: () => Promise<void>) => unknown }) {
@@ -82,4 +83,18 @@ test('wrong digest/size leaves no promoted model', async (t) => {
     /invalid-model/,
   );
   await assert.rejects(verifyModel(path.join(root, modelRevision)));
+});
+
+test('native binary is found beside its owning package even in a non-hoisted install', async (t) => {
+  const root = await sandbox(t);
+  const wrapper = path.join(root, 'node_modules', 'sherpa-onnx-node');
+  const binary = path.join(
+    wrapper,
+    'node_modules',
+    'sherpa-onnx-' + (process.platform === 'win32' ? 'win' : process.platform) + '-' + process.arch,
+  );
+  await mkdir(binary, { recursive: true });
+  await writeFile(path.join(wrapper, 'package.json'), '{"name":"sherpa-onnx-node"}');
+  await writeFile(path.join(binary, 'package.json'), '{}');
+  assert.equal(installedNativeDirectory(path.join(root, 'entry.js')), binary);
 });
