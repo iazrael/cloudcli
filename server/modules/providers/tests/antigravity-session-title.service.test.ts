@@ -6,7 +6,7 @@ import test from 'node:test';
 
 import Database from 'better-sqlite3';
 
-import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
+import { closeConnection, getConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import { connectedClients } from '@/modules/websocket/index.js';
 import type { AntigravitySessionTitleTarget } from '@/shared/types.js';
 
@@ -277,7 +277,7 @@ test('enqueue respects name lock, archive, fork, and disabled settings', async (
   assert.equal(sessionsDb.getSessionById('app-off')?.custom_name, '首句');
 });
 
-test('AntigravitySessionSynchronizer downgrades native title to fallback-only when local title generator is enabled', () => {
+test('AntigravitySessionSynchronizer allows native title before Chinese title lands, then suppresses it after generated/legacy', async (t) => {
   const synchronizer = new AntigravitySessionSynchronizer() as unknown as {
     deriveSessionName(
       db: Database.Database,
@@ -292,6 +292,9 @@ test('AntigravitySessionSynchronizer downgrades native title to fallback-only wh
     ): { name: string | null; generated: boolean };
   };
 
+  sessionsDb.createAppSession('app-native-1', 'antigravity', directory, '首句');
+  sessionsDb.assignProviderSessionId('app-native-1', 'agy-native-1');
+
   const row = {
     id: 'agy-native-1',
     title: 'Investigate WebSocket Reconnect',
@@ -302,7 +305,44 @@ test('AntigravitySessionSynchronizer downgrades native title to fallback-only wh
   };
 
   antigravitySessionTitleService.updateSettings(true);
+  // While local Chinese title has not landed yet (auto_title_status IS NULL),
+  // let Antigravity's native title display first.
   assert.deepEqual(synchronizer.deriveSessionName({} as Database.Database, row), {
+    name: 'Investigate WebSocket Reconnect',
+    generated: true,
+  });
+
+  // Simulate the synchronizer applying the native title before local generation finishes.
+  sessionsDb.applyEngineSessionName('app-native-1', 'Investigate WebSocket Reconnect');
+  assert.equal(sessionsDb.getSessionById('app-native-1')?.custom_name, 'Investigate WebSocket Reconnect');
+
+  // Once Chinese title generation succeeds, it overwrites the native title and
+  // subsequent sync passes downgrade the native title to fallback-only.
+  t.mock.method(antigravitySessionTitleService, 'generateTitle', async () => '排查 WebSocket 重连');
+  await antigravitySessionTitleService.enqueue({
+    appSessionId: 'app-native-1',
+    nativeSessionId: 'agy-native-1',
+    workingDirectory: directory,
+    isNewSession: true,
+    models: CATALOG_WITH_HELIUM,
+    initialPrompt: '帮我查一下 WebSocket 重连问题',
+  });
+  assert.equal(sessionsDb.getSessionById('app-native-1')?.custom_name, '排查 WebSocket 重连');
+  assert.equal(sessionsDb.getSessionById('app-native-1')?.auto_title_status, 'generated');
+
+  assert.deepEqual(synchronizer.deriveSessionName({} as Database.Database, row), {
+    name: 'Investigate WebSocket Reconnect',
+    generated: false,
+  });
+
+  // Pre-existing legacy sessions also keep suppressing native overwrite.
+  sessionsDb.createAppSession('app-legacy-1', 'antigravity', directory, 'Legacy Title');
+  sessionsDb.assignProviderSessionId('app-legacy-1', 'agy-legacy-1');
+  getConnection().prepare(`UPDATE sessions SET auto_title_status = 'legacy' WHERE session_id = ?`).run('app-legacy-1');
+  assert.deepEqual(synchronizer.deriveSessionName({} as Database.Database, {
+    ...row,
+    id: 'agy-legacy-1',
+  }), {
     name: 'Investigate WebSocket Reconnect',
     generated: false,
   });
@@ -420,8 +460,12 @@ test('when title generation fails once, it does not retry, persists across resta
     name: 'Fix Build Pipeline',
     generated: true,
   });
+  sessionsDb.createAppSession('app-generated-other', 'antigravity', directory, '已生成中文标题');
+  sessionsDb.assignProviderSessionId('app-generated-other', 'native-generated-other');
+  sessionsDb.markAutoTitleStatus('app-generated-other', 'antigravity', 'native-generated-other', 'generated');
+
   assert.deepEqual(synchronizer.deriveSessionName({} as Database.Database, {
-    id: 'native-other',
+    id: 'native-generated-other',
     title: 'Other Session Title',
     workspace_uris: null,
     last_modified_time: null,

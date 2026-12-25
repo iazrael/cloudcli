@@ -712,6 +712,21 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       if (catalog) {
         antigravitySessionTitleService.syncModelAvailability(catalog);
       }
+      const enqueueSessionTitle = () => {
+        if (!options.unattended && !suppressNotifications && sessionId && capturedSessionId) {
+          void antigravitySessionTitleService.enqueue({
+            appSessionId: sessionId,
+            nativeSessionId: capturedSessionId,
+            workingDirectory: cwd,
+            isNewSession: !providerSessionId,
+            ...(catalog ? { models: catalog } : {}),
+            ...(!providerSessionId ? { initialPrompt: command } : {}),
+          });
+        }
+      };
+      // Start Chinese title generation in parallel as soon as the native
+      // session id is bound so it does not wait for the entire first turn.
+      enqueueSessionTitle();
       const resolvedModel = model && catalog
         ? findCatalogOptionForModelString(model, catalog.OPTIONS)
         : null;
@@ -1889,16 +1904,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           stopReason: 'completed',
         });
       }
-      if (!options.unattended && !suppressNotifications && sessionId && capturedSessionId) {
-        void antigravitySessionTitleService.enqueue({
-          appSessionId: sessionId,
-          nativeSessionId: capturedSessionId,
-          workingDirectory: cwd,
-          isNewSession: !providerSessionId,
-          ...(catalog ? { models: catalog } : {}),
-          ...(!providerSessionId ? { initialPrompt: command } : {}),
-        });
-      }
+      enqueueSessionTitle();
       settled = true;
       return {
         sessionId: capturedSessionId,

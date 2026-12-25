@@ -291,9 +291,12 @@ export const antigravitySessionTitleService = {
 
   /**
    * Returns true only when the local Chinese title generator is active, the
-   * title model is not known to be unavailable, and the given native session
-   * has not failed local title generation. When false, the synchronizer lets
-   * Antigravity's native auto-generated title apply untouched.
+   * title model is not known to be unavailable, and this session already has a
+   * settled local/legacy title (`'generated'` or `'legacy'`). Before local
+   * generation finishes (`NULL`), or when disabled / unavailable / `'failed'`,
+   * the synchronizer lets Antigravity's native title display immediately; once
+   * the Chinese title lands, `applyAutomaticSessionName` overwrites it and
+   * marks `'generated'` so subsequent sync passes keep the Chinese title.
    */
   shouldSuppressEngineTitle(nativeSessionId?: string | null): boolean {
     if (!this.getSettings().enabled) {
@@ -303,13 +306,11 @@ export const antigravitySessionTitleService = {
       return false;
     }
     const normalizedId = nativeSessionId?.trim();
-    if (normalizedId && hasConnection()) {
-      const status = sessionsDb.getAutoTitleStatusByProviderSessionId('antigravity', normalizedId);
-      if (status === 'failed') {
-        return false;
-      }
+    if (!normalizedId || !hasConnection()) {
+      return false;
     }
-    return true;
+    const status = sessionsDb.getAutoTitleStatusByProviderSessionId('antigravity', normalizedId);
+    return status === 'generated' || status === 'legacy';
   },
 
   async generateTitle(input: {
