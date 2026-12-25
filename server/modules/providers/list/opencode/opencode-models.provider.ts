@@ -13,6 +13,7 @@ import {
   readOpenCodeConfiguredModels,
   readOpenCodeConfigs,
   type OpenCodeConfiguredModel,
+  type OpenCodeConfigSource,
 } from '@/modules/providers/list/opencode/opencode-config.js';
 import { readLocalModelCatalog } from '@/modules/providers/services/model-context-window.service.js';
 import type { IProviderModels } from '@/shared/interfaces.js';
@@ -383,27 +384,73 @@ const buildOpenCodeModelOption = (
   };
 };
 
+/** How far back to look for a session whose model the account can still run. */
+const RECENT_SESSION_MODEL_LIMIT = 50;
+
+/**
+ * Models of the user's latest OpenCode sessions, newest first. Subagent
+ * sessions are left out: their model is the agent's choice, not the user's.
+ */
+const readRecentOpenCodeSessionModels = (): string[] => {
+  try {
+    const db = new Database(getOpenCodeDatabasePath(), { readonly: true, fileMustExist: true });
+    try {
+      const table = resolveOpenCodeSessionTableName(db);
+      if (!table) {
+        return [];
+      }
+      const rows = db.prepare(`
+        SELECT model FROM ${table}
+        WHERE parent_id IS NULL AND model IS NOT NULL
+        ORDER BY COALESCE(time_updated, time_created, 0) DESC
+        LIMIT ?
+      `).all(RECENT_SESSION_MODEL_LIMIT) as Array<{ model: unknown }>;
+      return rows.flatMap((row) => parseOpenCodeSessionModelValue(row.model)?.model ?? []);
+    } finally {
+      db.close();
+    }
+  } catch {
+    // No database, or a layout without these columns: there is no history to use.
+    return [];
+  }
+};
+
+/**
+ * Models that say what this user wants by default, best first: `model` from
+ * their OpenCode config (later sources override earlier ones, as in the
+ * engine), then what their latest sessions ran on.
+ */
+const readPreferredOpenCodeModels = (configs: OpenCodeConfigSource[]): string[] => {
+  const configured = configs.flatMap(
+    // The short form may carry a reasoning variant: `provider/model#high`.
+    ({ config }) => parseOpenCodeSessionModelValue(config.model)?.model.split('#')[0] ?? [],
+  );
+  return [...configured.slice(-1), ...readRecentOpenCodeSessionModels()];
+};
+
 /**
  * Builds the account-scoped catalog from the ids `opencode models` reported.
  *
- * The curated default survives when the account has that model enabled;
- * otherwise the first reported model takes over, so the picker never opens on
- * a model the CLI would refuse to run.
+ * The default is what a run gets when nobody names a model (an Agent API call,
+ * an orchestration worker, a new Bot), so it follows the user's own choices
+ * first and the curated anchor second. The first reported model is only the
+ * last resort: the CLI sorts by name, so it can be any kind of model. Every
+ * candidate must be in the reported list, so the default is never a model the
+ * CLI would refuse to run.
  */
 const buildAccountScopedOpenCodeCatalog = (
   modelIds: string[],
   catalogEntries: Map<string, OpenCodeCatalogModelEntry>,
   configuredModels: Map<string, OpenCodeConfiguredModel>,
+  preferredModelIds: string[],
 ): ProviderModelsDefinition => {
   const options = modelIds.map(
     (modelId) => buildOpenCodeModelOption(modelId, catalogEntries, configuredModels),
   );
-  const curatedDefault = OPENCODE_PREDEFINED_MODELS.DEFAULT;
   return {
     OPTIONS: options,
-    DEFAULT: options.some((option) => option.value === curatedDefault)
-      ? curatedDefault
-      : options[0].value,
+    DEFAULT: [...preferredModelIds, OPENCODE_PREDEFINED_MODELS.DEFAULT]
+      .find((modelId) => modelIds.includes(modelId)) ?? modelIds[0],
   };
 };
 
@@ -505,11 +552,13 @@ const loadOpenCodeCatalog = async (): Promise<OpenCodeCatalogLoad> => {
   // covers the fallback path (CLI missing, failing, or answering empty).
   const cliModelIds = await readOpenCodeCliModelIds();
   if (cliModelIds.length > 0) {
+    const configs = await readOpenCodeConfigs();
     return {
       models: buildAccountScopedOpenCodeCatalog(
         cliModelIds,
         readOpenCodeCatalogEntries(),
-        readOpenCodeConfiguredModels(await readOpenCodeConfigs()),
+        readOpenCodeConfiguredModels(configs),
+        readPreferredOpenCodeModels(configs),
       ),
       fromCli: true,
     };
