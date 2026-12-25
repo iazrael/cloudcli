@@ -396,10 +396,6 @@ export function buildAgentConsolidationPrompts(
     }
   }
 
-  const rawPersona = botWorkspaceStore.readFullAgentsText(context.bot.projectPath, 1600)
-    || context.bot.soulPrompt?.trim()
-    || '';
-  const personaSummary = rawPersona ? truncateLine(rawPersona, 1200) : '(empty)';
   const scheduledLines = (context.scheduledJobsSummary ?? []).map((line) => `- ${truncateLine(line, 180)}`);
   const retainedInTurnLines = (context.retainedMemoriesInDelta ?? []).map((line) => `- ${truncateLine(line, 180)}`);
 
@@ -413,9 +409,6 @@ export function buildAgentConsolidationPrompts(
     `Bot: ${context.bot.name} (${context.bot.slug})`,
     `Trigger: ${context.trigger}`,
     `Bot already updated workbench via MCP during this delta: ${context.alreadyPatchedStateInDelta ? 'yes' : 'no'}`,
-    '',
-    'Persona & operating rules (AGENTS.md — reference only, NEVER copy into durableFacts):',
-    personaSummary,
     '',
     'Current workbench (.bot/STATE.md):',
     currentWorkbench,

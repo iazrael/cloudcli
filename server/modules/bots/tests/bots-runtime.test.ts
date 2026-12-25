@@ -1465,7 +1465,45 @@ test('project force-delete failure during disk cleanup releases barrier, preserv
     });
 });
 
-test('scheduled turns keep the full persona and only successful jobs schedule idle consolidation', async () => {
+test('first turn, scheduled checks and callbacks share bounded fresh memory without persona text', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath }) => {
+        const runtime = wireBotsRuntime();
+        try {
+            const bot = botsService.createBot({
+                projectPath, slug: 'shared', name: 'Shared', defaultProvider: 'zcode', soulPrompt: 'PRIVATE_PERSONA',
+            });
+            for (let i = 0; i < 6; i++) {
+                botWorkspaceStore.appendEpisodeEntry(projectPath, bot.name, {
+                    opId: `shared-${i}`, trigger: 'idle', sessionId: 'prev', summary: `HANDOFF_${i}`,
+                });
+            }
+            runtime.memoryManager.recall = async (input) => {
+                assert.equal(input.limit, 5);
+                assert.equal(input.query, '检查进度');
+                return [];
+            };
+            for (const source of ['interactive', 'scheduled', 'callback'] as const) {
+                const sessionId = `shared-${source}`;
+                sessionsDb.createAppSession(sessionId, 'zcode', projectPath, 'Shared');
+                sessionsDb.setSessionBotId(sessionId, bot.botId);
+                const turn = await runtime.prepareSessionTurn({
+                    sessionId, botId: bot.botId, provider: 'zcode', providerSessionId: null,
+                    command: '检查进度', source,
+                });
+                assert.ok(turn.allowed);
+                turn.release({ successful: false });
+                assert.doesNotMatch(turn.command, /PRIVATE_PERSONA/);
+                assert.match(turn.command, /last 3 days/);
+                assert.equal(turn.command.match(/HANDOFF_/g)?.length, 5);
+                assert.match(turn.command, /Auto-maintenance rule/);
+            }
+        } finally {
+            runtime.shutdown();
+        }
+    });
+});
+
+test('scheduled turns omit persona text and only successful jobs schedule idle consolidation', async () => {
     await withIsolatedRuntimeEnv(async ({ projectPath }) => {
         const runtime = wireBotsRuntime();
         const queued: string[] = [];
@@ -1490,7 +1528,7 @@ test('scheduled turns keep the full persona and only successful jobs schedule id
                 const turn = await runtime.prepareSessionTurn(input);
                 assert.ok(turn.allowed);
                 turn.release({ successful });
-                assert.ok(turn.command.includes('PERSONA_END'));
+                assert.doesNotMatch(turn.command, /人设人设|PERSONA_END/);
                 assert.match(turn.command, /AGENTS\.md/);
                 assert.equal(turn.command.split('DAILY_MEMORY').length, 2);
                 assert.match(turn.command, /Auto-maintenance rule/);
@@ -1654,7 +1692,7 @@ test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPro
         );
         assert.equal(runs[2].options.botSystemPrompt, runs[0].options.botSystemPrompt);
         assert.match(runs[2].command, /mode=wakeup\]/);
-        assert.match(runs[2].command, /CLAUDE_L0_SOUL/);
+        assert.doesNotMatch(runs[2].command, /CLAUDE_L0_SOUL/);
         assert.match(runs[2].command, /MUTABLE_L1_GOAL_SHOULD_NOT_BE_IN_L0/);
         assert.match(runs[2].command, /CLAUDE_MEMORY_FACT/);
 

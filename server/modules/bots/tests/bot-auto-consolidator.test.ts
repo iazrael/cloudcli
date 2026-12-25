@@ -2363,7 +2363,7 @@ test('empty summary preserves independent updates and drops orphan bullets', () 
   assert.equal(parse({ skip: true, durableFacts: facts }), null);
 });
 
-test('consolidation preloads persona, scheduled jobs, foreground memory tool ops, and recalled cold-archived recordIds while stripping diary date prefixes', async () => {
+test('consolidation omits persona and preloads scheduled jobs, foreground memory tool ops, and recalled cold-archived recordIds while stripping diary date prefixes', async () => {
   await withIsolatedConsolidatorEnv(async ({ projectPath, userId }) => {
     const memoryManager = createBotMemoryManager({ externalProviders: [] });
     const runRegistry = createBotRunRegistry();
@@ -2478,9 +2478,9 @@ test('consolidation preloads persona, scheduled jobs, foreground memory tool ops
       const result = await consolidator.triggerImmediate(bot.botId, 'sess-levy-1', 'clear');
       assert.equal(result.status, 'consolidated');
 
-      // 1. Consolidator saw persona, scheduled jobs, foreground memory ops, and recalled cold-archived recordId.
+      // 1. Consolidator saw scheduled jobs, foreground memory ops, and recalled cold-archived recordId.
       assert.match(capturedSystem, /Four Nevers/);
-      assert.match(capturedUser, /妖精的尾巴/);
+      assert.doesNotMatch(capturedUser, /妖精的尾巴|Recent Session Handoffs/);
       assert.match(capturedUser, /每周一 09:00 巡检 Nexus KB/);
       assert.match(capturedUser, /retained\(decision\): 巡检只输出报告不自动修改/);
       assert.equal(capturedUser.includes(`[id=${coldArchived.record.recordId}]`), true);

@@ -57,7 +57,6 @@ import type {
 import { createBotAutoConsolidator } from './bot-auto-consolidator.service.js';
 import {
     buildDetachedWakeupPrompt,
-    buildScheduledJobPrompt,
     buildInteractiveAutoRecallCommand,
     buildInteractiveBotContextBody,
     buildInteractiveFirstTurnCommand,
@@ -472,10 +471,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             const isScheduledJob = input.source === 'scheduled' && !getConnection()
                 .prepare('SELECT 1 FROM bot_agenda_settings WHERE bot_id = ? AND check_session_id = ?')
                 .get(bot.botId, input.sessionId);
-            if (isScheduledJob) {
-                command = await buildScheduledJobPrompt(bot, input.command, memoryManager);
-                performedAsyncContextAssembly = true;
-            } else if (input.source === 'scheduled' || input.source === 'callback') {
+            if (input.source === 'scheduled' || input.source === 'callback') {
                 command = await buildDetachedWakeupPrompt(bot, input.command, memoryManager);
                 performedAsyncContextAssembly = true;
             } else if (
