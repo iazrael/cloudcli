@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Clock, Loader2, Plus, RefreshCw, X } from 'lucide-react';
 
@@ -86,6 +86,10 @@ export default function ScheduledJobsPanel({
   const [openHistoryJobId, setOpenHistoryJobId] = useState<string | null>(null);
   // Bumped after "Run now" so the open history refetches and shows the run.
   const [historyToken, setHistoryToken] = useState(0);
+  // Preserves the list scroll offset across subview transitions so returning
+  // from editing lands back on the card the user tapped.
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const listScrollTopRef = useRef(0);
 
   const projectNames = useMemo(() => {
     const names: Record<string, string> = {};
@@ -114,13 +118,6 @@ export default function ScheduledJobsPanel({
     [allProjects, jobs, projectFilter],
   );
 
-  // The open edit form already shows the job in full; keep its row out of
-  // the list so the same task isn't rendered twice.
-  const visibleJobs = useMemo(
-    () => (editingJob ? filteredJobs.filter((job) => job.id !== editingJob.id) : filteredJobs),
-    [editingJob, filteredJobs],
-  );
-
   const editingProject = useMemo(() => {
     if (!allProjects || !editingJob) {
       return null;
@@ -133,6 +130,13 @@ export default function ScheduledJobsPanel({
   const editingProjectId = allProjects ? editingProject?.projectId : projectId;
   const editingSessions = allProjects ? (editingProject?.sessions ?? []) : sessions;
   const editingHasMoreSessions = allProjects ? Boolean(editingProject?.sessionMeta?.hasMore) : hasMoreSessions;
+
+  const openForm = useCallback((job: ScheduledJob | null) => {
+    listScrollTopRef.current = listScrollRef.current?.scrollTop ?? 0;
+    setEditingJob(job);
+    setFormError(null);
+    setIsFormOpen(true);
+  }, []);
 
   const closeForm = useCallback(() => {
     setIsFormOpen(false);
@@ -226,11 +230,37 @@ export default function ScheduledJobsPanel({
     }
   }, [openHistoryJobId, removeJob]);
 
-  const historyJob = visibleJobs.find((job) => job.id === openHistoryJobId) ?? null;
+  const isFormView = isFormOpen && Boolean(editingJob || allowCreate);
+  const historyJob = filteredJobs.find((job) => job.id === openHistoryJobId) ?? null;
   const formProjectPath = editingJob?.projectPath ?? projectPath ?? '';
 
+  useLayoutEffect(() => {
+    if (!isFormView && listScrollRef.current) {
+      listScrollRef.current.scrollTop = listScrollTopRef.current;
+    }
+  }, [isFormView]);
+
+  if (isFormView) {
+    return (
+      <ScheduledJobForm
+        key={editingJob?.id ?? 'new'}
+        projectId={editingProjectId}
+        projectPath={formProjectPath}
+        sessions={editingSessions}
+        hasMoreSessions={editingHasMoreSessions}
+        editingJob={editingJob}
+        embedded={embedded}
+        projectLabel={allProjects && editingJob ? getProjectLabel(editingJob.projectPath) : undefined}
+        saving={saving}
+        error={formError}
+        onSave={(input) => void handleSave(input)}
+        onCancel={closeForm}
+      />
+    );
+  }
+
   return (
-    <div className="h-full overflow-y-auto overscroll-contain p-4">
+    <div ref={listScrollRef} className="h-full overflow-y-auto overscroll-contain p-4">
       <div className={embedded ? 'space-y-4' : 'mx-auto max-w-3xl space-y-4'}>
         {!embedded && (
           <div className="flex items-start justify-between gap-3">
@@ -244,11 +274,7 @@ export default function ScheduledJobsPanel({
             {allowCreate && (
               <button
                 type="button"
-                onClick={() => {
-                  setEditingJob(null);
-                  setFormError(null);
-                  setIsFormOpen(true);
-                }}
+                onClick={() => openForm(null)}
                 className="flex flex-shrink-0 items-center gap-1.5 rounded-md bg-foreground px-3 py-2 text-sm font-medium text-background transition-opacity hover:opacity-90"
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -289,21 +315,6 @@ export default function ScheduledJobsPanel({
           </div>
         )}
 
-        {isFormOpen && (editingJob || allowCreate) && (
-          <ScheduledJobForm
-            key={editingJob?.id ?? 'new'}
-            projectId={editingProjectId}
-            projectPath={formProjectPath}
-            sessions={editingSessions}
-            hasMoreSessions={editingHasMoreSessions}
-            editingJob={editingJob}
-            saving={saving}
-            error={formError}
-            onSave={(input) => void handleSave(input)}
-            onCancel={closeForm}
-          />
-        )}
-
         {(actionError || error) && (
           <p className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-500">
             {actionError ?? error}
@@ -321,19 +332,15 @@ export default function ScheduledJobsPanel({
               ? (projectFilter ? t('panel.noMatches') : t('panel.emptyAll'))
               : t('panel.empty')}
           </div>
-        ) : visibleJobs.length === 0 ? null : (
+        ) : (
           <ScheduledJobList
-            jobs={visibleJobs}
+            jobs={filteredJobs}
             runningJobId={runningJobId}
             openHistoryJobId={openHistoryJobId}
             getProjectLabel={allProjects ? getProjectLabel : undefined}
             onToggleEnabled={(job) => void handleToggleEnabled(job)}
             onRunNow={(job) => void handleRunNow(job)}
-            onEdit={(job) => {
-              setEditingJob(job);
-              setFormError(null);
-              setIsFormOpen(true);
-            }}
+            onEdit={openForm}
             onDelete={(job) => void handleDelete(job)}
             onToggleHistory={(job) => {
               setOpenHistoryJobId((current) => (current === job.id ? null : job.id));

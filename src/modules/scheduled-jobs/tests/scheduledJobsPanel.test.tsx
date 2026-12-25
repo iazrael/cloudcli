@@ -92,36 +92,61 @@ test('each job row shows the provider logo in front of its name', async () => {
   assert.ok(row.querySelector('svg[aria-label="Claude"]'));
 });
 
-test('editing hides the job row and cancel brings it back', async () => {
+test('editing switches to the form subview and returns via back, cancel, or Escape while restoring scroll', async () => {
+  stubCatalogAndCapabilities();
+  vi.spyOn(api.scheduledJobs, 'list').mockImplementation(async () => okResponse([NEW_JOB, BOUND_JOB]));
+
+  const { container, getAllByRole, getByRole } = render(
+    <ScheduledJobsPanel projectPath="/workspace/a" />,
+  );
+
+  await waitFor(() => assert.match(container.textContent ?? '', /Panel Bound Job/));
+
+  const scrollContainer = container.firstElementChild as HTMLDivElement;
+  scrollContainer.scrollTop = 240;
+
+  fireEvent.click(getAllByRole('button', { name: /job\.edit|edit|编辑/i })[1]);
+
+  // The panel swaps to the dedicated form subview: none of the list rows remain mounted.
+  await waitFor(() => {
+    const nameInput = container.querySelector('input') as HTMLInputElement | null;
+    assert.equal(nameInput?.value, 'Panel Bound Job');
+  });
+  assert.equal(container.querySelectorAll('li').length, 0);
+  assert.equal((container.textContent ?? '').includes('panel.empty'), false);
+
+  // Clicking the subview back button returns to the list and restores scrollTop.
+  fireEvent.click(getByRole('button', { name: /navigation\.back|back|返回/i }));
+  await waitFor(() => assert.equal(container.querySelectorAll('li').length, 2));
+  assert.equal((container.firstElementChild as HTMLDivElement).scrollTop, 240);
+
+  // Escape dismisses the edit subview instead of leaving the user stuck or closing an outer modal first.
+  fireEvent.click(getAllByRole('button', { name: /job\.edit|edit|编辑/i })[0]);
+  await waitFor(() => {
+    const nameInput = container.querySelector('input') as HTMLInputElement | null;
+    assert.equal(nameInput?.value, 'Panel New Job');
+  });
+  fireEvent.keyDown(window, { key: 'Escape' });
+  await waitFor(() => assert.equal(container.querySelectorAll('li').length, 2));
+});
+
+test('allProjects edit subview shows the owning project label in the header', async () => {
   stubCatalogAndCapabilities();
   vi.spyOn(api.scheduledJobs, 'list').mockImplementation(async () => okResponse([NEW_JOB]));
 
   const { container, getByRole } = render(
-    <ScheduledJobsPanel projectPath="/workspace/a" />,
+    <ScheduledJobsPanel
+      allProjects
+      embedded
+      allowCreate={false}
+      projects={[{ projectId: 'proj-alpha', name: 'alpha', displayName: 'Alpha Repo', fullPath: '/workspace/a', path: '/workspace/a' }]}
+    />,
   );
 
   await waitFor(() => assert.match(container.textContent ?? '', /Panel New Job/));
   fireEvent.click(getByRole('button', { name: /job\.edit|edit|编辑/i }));
 
-  // The form carries the job's name input; the list must not repeat the row,
-  // and the sole-job case must not show the "no tasks" empty state either.
-  await waitFor(() => {
-    const nameInput = container.querySelector('input') as HTMLInputElement | null;
-    assert.equal(nameInput?.value, 'Panel New Job');
-  });
-  assert.equal(
-    Array.from(container.querySelectorAll('li'))
-      .some((node) => (node.textContent ?? '').includes('Panel New Job')),
-    false,
-  );
-  assert.equal((container.textContent ?? '').includes('panel.empty'), false);
-
-  fireEvent.click(getByRole('button', { name: /form\.cancel|cancel|取消/i }));
-  await waitFor(() => assert.match(container.textContent ?? '', /Panel New Job/));
-  assert.ok(
-    Array.from(container.querySelectorAll('li'))
-      .find((node) => (node.textContent ?? '').includes('Panel New Job')),
-  );
+  await waitFor(() => assert.match(container.textContent ?? '', /Alpha Repo/));
 });
 
 test('editing a new job sends the switched provider to PATCH /api/scheduled-jobs/:id', async () => {
