@@ -40,7 +40,7 @@ export function createWeixinLoginService(deps: {
     if (!Number.isSafeInteger(principal) || principal <= 0) fail('AUTH_USER_REQUIRED', 401);
     const allowed = deps.canManage ? deps.canManage(bot, principal) : (() => {
       // This server has one installation owner. Never substitute that user for a missing principal.
-      if (userDb.getFirstUser()?.id !== principal || !userDb.getUserById(principal)) return false;
+      if (!userDb.isActiveInstallationOwner(principal)) return false;
       const target = botsService.getBotById(bot);
       const project = target && projectsDb.getProjectPath(target.projectPath);
       return target?.status === 'active' && !!project && !project.isArchived;

@@ -60,6 +60,10 @@ function readAuthenticatedUserId(req: express.Request): number {
   return resolveDefaultImUserId();
 }
 
+// Access checks and handlers must refer to the exact same canonical connection identifier.
+export const normalizeImConnectionId = (raw: unknown): string => typeof raw === 'string' ? raw.trim() : '';
+const connectionKey = (req: express.Request): string => normalizeImConnectionId(req.params.connectionId);
+
 function parseBody<T>(schema: z.ZodSchema<T>, body: unknown): T {
   const parsed = schema.safeParse(body);
   if (!parsed.success) {
@@ -103,14 +107,14 @@ export function createImChannelsRouter(dependencies: {
     if (IS_PLATFORM) return false; // platform mode synthesizes a principal instead of verifying a web login
     const id = (req as express.Request & {user?: {id?: number}}).user?.id;
     return typeof id === 'number' && Number.isSafeInteger(id) && id > 0
-      && id === userDb.getFirstUser()?.id;
+      && userDb.isActiveInstallationOwner(id);
   }
   // Apply the same owner boundary to all existing connection actions, including future ones.
   // Unlike QR enrollment, revocation must remain available to the owner of an archived Bot.
   router.use('/connections/:connectionId', (req, _res, next) => {
     try {
       assertImHealthy();
-      const row = dependencies.db.getConnectionById(String(req.params.connectionId));
+      const row = dependencies.db.getConnectionById(connectionKey(req));
       if (row?.platform === 'weixin' && !isWeixinManager(req)) throw new AppError('Connection not found.', {code:'IM_CONNECTION_NOT_FOUND',statusCode:404});
       next();
     } catch (err) { next(err); }
@@ -182,7 +186,7 @@ export function createImChannelsRouter(dependencies: {
   router.patch('/connections/:connectionId', async (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const payload = parseBody(updateConnectionSchema, req.body);
       const latest = await connections.update(connectionId, payload);
       res.json({ connection: mapImConnectionRow(latest) });
@@ -194,7 +198,7 @@ export function createImChannelsRouter(dependencies: {
   router.delete('/connections/:connectionId', async (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       await connections.remove(connectionId);
       res.json({ deleted: true, connectionId });
     } catch (error) {
@@ -205,7 +209,7 @@ export function createImChannelsRouter(dependencies: {
   router.post('/connections/:connectionId/test', async (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const result = await connections.test(connectionId);
       res.json({ result });
     } catch (error) {
@@ -226,7 +230,7 @@ export function createImChannelsRouter(dependencies: {
   router.get('/connections/:connectionId/bindings', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const rows = dependencies.db.listBindingsByConnectionId(connectionId);
       res.json({ bindings: rows.map(mapImIdentityBindingRow) });
     } catch (error) {
@@ -237,7 +241,7 @@ export function createImChannelsRouter(dependencies: {
   router.post('/connections/:connectionId/bindings', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const payload = parseBody(createBindingSchema, req.body);
       const created = connections.bind(connectionId, readAuthenticatedUserId(req), payload);
       res.status(201).json({ binding: mapImIdentityBindingRow(created) });
@@ -249,7 +253,7 @@ export function createImChannelsRouter(dependencies: {
   router.delete('/connections/:connectionId/bindings/:bindingId', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const bindingId = String(req.params.bindingId || '').trim();
       const deleted = dependencies.db.deleteBinding(connectionId, bindingId);
       if (!deleted) {
@@ -267,7 +271,7 @@ export function createImChannelsRouter(dependencies: {
   router.get('/connections/:connectionId/conversations', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const rows = dependencies.db.listConversationsByConnectionId(connectionId);
       res.json({ conversations: rows.map(mapImConversationRow) });
     } catch (error) {
@@ -278,7 +282,7 @@ export function createImChannelsRouter(dependencies: {
   router.post('/connections/:connectionId/conversations/:conversationId/reset', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const conversationId = String(req.params.conversationId || '').trim();
       const updated = connections.reset(connectionId, conversationId);
       res.json({
@@ -293,7 +297,7 @@ export function createImChannelsRouter(dependencies: {
   router.get('/connections/:connectionId/inbox', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
       const rows = dependencies.db.listRecentInboxByConnection(connectionId, limit);
       res.json({
@@ -307,7 +311,7 @@ export function createImChannelsRouter(dependencies: {
   router.get('/connections/:connectionId/issues', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
       const { reconciliationInbox, failedOutbox } = dependencies.db.listIssuesByConnectionId(connectionId, limit);
       res.json({
@@ -333,7 +337,7 @@ export function createImChannelsRouter(dependencies: {
   router.post('/connections/:connectionId/inbox/:inboxId/acknowledge', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const inboxId = String(req.params.inboxId || '').trim();
       const updated = dependencies.db.acknowledgeReconciliationInbox(connectionId, inboxId);
       if (!updated) {
@@ -351,7 +355,7 @@ export function createImChannelsRouter(dependencies: {
   router.post('/connections/:connectionId/outbox/:outboxId/acknowledge', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const outboxId = String(req.params.outboxId || '').trim();
       const ok = dependencies.db.acknowledgeFailedOutbox(connectionId, outboxId);
       if (!ok) {

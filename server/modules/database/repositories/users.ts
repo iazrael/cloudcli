@@ -89,6 +89,14 @@ export const userDb = {
       .get(userId) as UserPublicRow | undefined;
   },
 
+  /** The original installation owner only; deactivation never transfers this authority to the next active user. */
+  isActiveInstallationOwner(userId: number): boolean {
+    if (!Number.isSafeInteger(userId) || userId <= 0) return false;
+    const first = getConnection().prepare('SELECT id, is_active FROM users ORDER BY id ASC LIMIT 1')
+      .get() as {id:number; is_active:number} | undefined;
+    return first?.id === userId && first.is_active === 1;
+  },
+
   /** Returns the first active user. Used for single-user mode lookups. */
   getFirstUser(): UserPublicRow | undefined {
     const db = getConnection();
