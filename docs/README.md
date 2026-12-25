@@ -2,7 +2,7 @@
 
 ## 使用指南
 
-- [使用指南（中文）](guide.zh-CN.md) 多代理编排、工作区 Bot、Slack 接入、定时任务、手机远程预览、配置与备份。
+- [使用指南（中文）](guide.zh-CN.md) 多代理编排、工作区 Bot、Slack / 微信接入、定时任务、手机远程预览、配置与备份。
 - [User Guide (EN)](guide.md) English edition of the CloudCLI user and configuration guide.
 
 ## 核心架构（活文档，只写已实现事实）
@@ -22,7 +22,7 @@
 
 ## 设计（未完成方案，落地后移入 archive/）
 
-- [工作区 Bot 接入微信私聊](design/微信私聊接入.md)：独立适配器、宿主权限与离线验收，尚待真机验证。
+（当前无未完成设计）
 
 
 ## 存档（按模块合并）

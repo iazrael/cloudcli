@@ -75,24 +75,16 @@
 - **自动连接守卫（`isImAutoConnectEnabled`）**：`CLOUDCLI_DISABLE_IM=1|true` 优先级最高（任意模式强制禁用），`NODE_ENV=test` 与 `CLOUDCLI_SMOKE_DEV=1` 下同样禁用；`installMode === 'git'` 默认不自动连接，需设 `CLOUDCLI_ENABLE_IM=1|true`。
 - **安全与投递语义**：默认拒绝白名单 + 出站二次鉴权；先落库再 ACK；控制回复首发、失败入队与重试前复核用户绑定（缺失身份的旧控制回复取消投递）；首次 429 按 `Retry-After` 入队并调度补发；原子保序收发件箱、`im_session_intents` 孤儿会话回收、7/30 天保留期脱敏与重启对账。
 - **命令路由（`im-command-router.service.ts`）**：兼容 `!` / `/` 前缀（含 Slack 绕过斜杠拦截）；L1 控制命令 `help` / `skills` / `status` / `stop` / `new` / `clear`；L2 引擎原生命令白名单 `compact` / `btw`；网页端专用命令直接返回提示；未匹配显式命令即时报错不透传 CLI；运行中 1500ms 流式预览（终态 `edit` 覆盖，删消息则降级新发）。
-- **REST 端点 `/api/im-channels`**（`authenticateToken` + `parseAuthenticatedBody`，只返回掩码凭据摘要）：连接 CRUD 与探测（`/bots/:botId/connections`、`/connections/:connectionId`、`/test`、`/test-draft`）、白名单绑定（`/bindings`）、会话重置（`/conversations/:conversationId/reset`）、异常与收发件箱对账确认（`/inbox`、`/issues`、`/:inboxId/acknowledge`、`/:outboxId/acknowledge`）。Bot/项目失活通过 `setBotDeactivationHook` 与 `setSessionInvalidationHook` 自动停用连接并取消未启动任务。
+- **REST 端点 `/api/im-channels`**（`authenticateToken` + `parseAuthenticatedBody`，只返回掩码凭据摘要）：连接 CRUD 与探测（`/bots/:botId/connections`、`/connections/:connectionId`、`/test`、`/test-draft`）、白名单绑定（`/bindings`）、会话重置（`/conversations/:conversationId/reset`）、异常与收发件箱对账确认（`/inbox`、`/issues`、`/:inboxId/acknowledge`、`/:outboxId/acknowledge`）及微信本人扫码登录流（`/bots/:botId/weixin/login` 的启动、轮询、PIN 提交、取消与显式确认）。Bot/项目失活通过 `setBotDeactivationHook` 与 `setSessionInvalidationHook` 自动停用连接并取消未启动任务。
+- **微信私聊适配（`im-weixin-transport.service.ts` / `im-weixin-login.service.ts`）**：
+  - 精确锁定公开 npm 包 `@azrael/chat-adapter-weixin@0.2.0-beta.1`（`ILINK_PROTOCOL_VERSION === '3.0.0-beta-1'`）并仅在启用微信时懒加载；包缺失或损坏只影响微信，不阻断 Slack 与主进程启动。
+  - **所有者与身份边界**：微信连接的扫码、列表、修改、绑定、会话、对账与删除接口仅向首位且仍启用的安装所有者开放（禁用 `IS_PLATFORM` 默认用户回退，首位失活不移交权限；Bot 归档后仍允许所有者删除连接）。本人绑定随扫码确认原子创建，禁止手动增删微信绑定或修改微信身份/凭据，重新授权不得更换微信账号或本人身份；凭据仅存于 `0600` 专用凭证文件（不接受 `env:` 插值，Windows 暂不落盘），协议续传上下文等私有状态保存在 `im.db`。
+  - **收发与崩溃恢复语义**：首版仅接收扫码本人私聊纯文本，屏蔽命令、群聊、附件、编辑、表情与流式预览；事件落库或明确永久拒绝后才允许协议游标前进。下一次取得独占 `im.db` 运行锁后、启动连接前仅释放微信遗留 SDK 租约锁，保留游标、回执与 Slack 锁；意外断链（如租约失效）标记 `error` 并清理失效 transport。出件以持久 `outbox_id` 为 `sendId` 只投递最终纯文本，发前校验失败或会话不可用按永久失败/可重试区分，仅真正投递结果不明（含发送中进程退出）进入 `uncertain` 待核对并阻塞同回复后续分段，人工放弃后一并取消余段。已知缺口：已完成离线端到端验收，尚未经真机微信扫码实测。
 
 ## 前端模块（`src/modules/bots/`）
 
 - **共享契约与缓存**：类型与常量收口于 `src/shared/types.ts`、`src/shared/constants.ts`（`BOT_COORDINATOR_PROVIDERS`、`BOTS_CHANGED_EVENT`、`BOT_SOUL_PROMPT_MAX_CHARS`、`BOT_WORKING_STATE_MAX_BYTES`），API 收口于 `src/shared/api.ts`（`api.bots.*`、`api.imChannels.*`）；`useBotsList` 提供按 `projectPath + includeArchived` 键控的 SWR 内存缓存并在账号变更/失效时清空代次。
 - **侧栏 `Bots` Tab（`SidebarBotsList`）**：平铺卡片展示所属工作区与引擎图标、`agendaUnread` 未读提醒数（由 `bots_changed` 刷新）；普通「项目」列表中的 Bot 会话显示轻量徽章。
 - **聊天融合与停靠工作台**：`BotSessionBar`（身份、权限上限、归档只读/恢复/删除、配置入口）+ `BotMemoryPanel`（只读「工作台」议程观察窗：顶栏自主复查开关、展开检查记录、引用到输入框；以及 `semantic`「长期记忆」面板：搜索、分类筛选、显示已失效、来源跳转、标失效与原子重建索引；窄屏切抽屉）。`MessageComponent` 渲染可展开的 `botContextBadge`；`BotReplyAvatarHeader` 按回合聚合展示 `bot_memory_recall` / `bot_memory_read` / `bot_state_get` 查阅徽章。
-- **配置弹窗与安全护栏**：`BotFormModal` 创建态轻量弹窗，编辑态为「基本与人设 / IM 连接」双标签（`BotImChannelsTab`），展示 `AGENTS.md` 只读摘要与打开编辑器入口，开启 `bypassPermissions` 须显式确认，对 Codex `acceptEdits` 提示无命令审批；`BotDeleteConfirmDialog` 区分默认保留 `.bot/` 与勾选清理 `.bot/`；`ProjectDeleteBotsWarning` 提示项目删除影响范围。
+- **配置弹窗与安全护栏**：`BotFormModal` 创建态轻量弹窗，编辑态为「基本与人设 / IM 连接」双标签（`BotImChannelsTab` + `ImPlatformIcon` + `WeixinLoginCard`：顶栏平级互斥展开 Slack 表单与微信扫码流、连接卡片带平台图标与状态色标、微信重授权收进卡片操作栏、`uncertain` 出件以琥珀色「待手机核对 / 放弃此回复」与永久失败区分），展示 `AGENTS.md` 只读摘要与打开编辑器入口，开启 `bypassPermissions` 须显式确认，对 Codex `acceptEdits` 提示无命令审批；`BotDeleteConfirmDialog` 区分默认保留 `.bot/` 与勾选清理 `.bot/`；`ProjectDeleteBotsWarning` 提示项目删除影响范围。
 - **全局设置**：设置页「Bot 记忆」（`BotMemorySettingsTab` + `BotConsolidationSettingsSection`）配置 Embedding 服务与全局后台整理引擎/模型（`UnifiedModelPicker` Portal 层级须高于设置弹窗 `z-[9999]`）。
-
-### 微信私聊（开发分支、可选适配器）
-
-宿主将公开 npm 包 `@azrael/chat-adapter-weixin@0.2.0-beta.1` 作为精确版本的生产依赖安装，仅使用微信时才加载。未安装时仅微信不可用，Slack 和服务启动不依赖这个包。首版仅接收扫码本人 DM 文本；命令、群聊、附件、编辑与表情均不进入执行路径。事件必须持久写进 im.db，或确认重复/被策略拒绝才允许协议侧前移游标。使用原 Bot 与权限检查，不转发永久授权给引擎。
-
-进程意外退出时，下一次**取得独占 im.db 运行锁**后、启动连接前，仅释放微信连接遗留的 SDK 临时锁；游标、收发回执及其他平台均保留。普通重连不抢锁。
-
-只投递最终文本，以持久出件编号作发送 ID。若失去确认、部分分段已投递、发送中进程退出，出件进入“待核对”；不会自动重发或继续其余分段。放弃该次出件会一起取消余段。主登录凭证在 0600 的 IM 专用凭证文件中，而非 im.db；协议续传上下文和短期应答标记属于 im.db 的私有运行状态，亦不可对外分享。Windows 未提供安全凭证存储时不保存微信凭证。
-
-开发验收：在隔离 checkout 执行 npm ci 后，直接运行 IM 测试；默认覆盖 registry 安装包。测试经网页使用的实际扫码、PIN、确认路由到 SDK、SQLite 和终态回包；仅微信服务与大模型引擎为替身；不验证真人扫码、账号资质或手机实收。
-微信连接须由实际登录的安装所有者扫码确认。本人的绑定随连接建立，不手填身份；重新授权不得更换微信账号或本人身份。详见 [微信扫码设置](../design/微信扫码设置.md)。
-微信连接的列表、绑定、对话、对账和删除接口同样只向已登录的安装所有者开放；按统一连接标识取同一权限对象，不使用平台模式的默认用户作为凭证。首位安装用户失活不使下一位用户自动成为微信管理员。归档后仍可由所有者撤销连接。
