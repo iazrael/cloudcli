@@ -80,7 +80,7 @@ test('isolated ticket to document, assets, API, form and redirects over real loo
   const reservation = http.createServer();
   const p = await start(reservation);
   await close(reservation);
-  const grants = new PreviewGrants(origin, String(p));
+  const grants = new PreviewGrants(origin, String(p), 'https://app.test');
   const listener = createPreviewListener(grants);
   const app = express();
   app.use((req, res, next) => {
@@ -166,6 +166,7 @@ test('isolated ticket to document, assets, API, form and redirects over real loo
     assert.equal(data.headers[k], undefined);
   for (const k of ['set-cookie', 'clear-site-data', 'refresh', 'service-worker-allowed'])
     assert.equal(r.headers[k], undefined);
+  assert.equal(r.headers['referrer-policy'], 'same-origin');
   assert.equal(r.headers['content-security-policy'], "default-src 'self'");
   for (const origin of ['https://app.test', 'https://preview.test:444', 'null', '']) {
     assert.equal(
@@ -192,7 +193,7 @@ test('isolated ticket to document, assets, API, form and redirects over real loo
   assert.equal((await request(p, '/form', h, 'POST')).status, 403);
   assert.equal((await request(p, '/move', h)).headers.location, '/' + encodeURI('中文'));
   assert.equal((await request(p, '/move-other', h)).headers.location, undefined);
-  const second = createPreviewListener(new PreviewGrants(origin, String(p)));
+  const second = createPreviewListener(new PreviewGrants(origin, String(p), 'https://app.test'));
   assert.equal(await second.start(mainPort, 5173), false);
   second.close();
   listener.close();

@@ -18,11 +18,13 @@ const invalid = () =>
 type Grant = { userId: string; port: number; path: string; authDeadline: number };
 type Entry = { grant: Grant; until: number };
 
-function configuredOrigin(raw: string | undefined): URL | null {
-  if (!raw || !/^https:\/\/[^/?#@\\\s]+\/?$/i.test(raw)) return null;
+function configuredOrigin(raw: string | undefined, allowHttp = false): URL | null {
+  if (!raw || !/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(raw)) return null;
   try {
     const url = new URL(raw);
-    return url.hostname.endsWith('.') || !url.hostname ? null : url;
+    return (!allowHttp && url.protocol !== 'https:') || url.hostname.endsWith('.') || !url.hostname
+      ? null
+      : url;
   } catch {
     return null;
   }
@@ -49,9 +51,13 @@ export class PreviewGrants {
   constructor(
     origin: string | undefined,
     port: string | undefined,
+    mainPublicUrl: string | undefined,
     private readonly now = Date.now,
   ) {
-    this.origin = configuredOrigin(origin);
+    const preview = configuredOrigin(origin);
+    const main = configuredOrigin(mainPublicUrl?.trim(), true);
+    // Fail closed without disabling the main application on a bad deployment config.
+    this.origin = preview && main && preview.hostname !== main.hostname ? preview : null;
     this.listenPort = /^\d{1,5}$/.test(port ?? '3032') ? Number(port ?? '3032') : 0;
   }
 

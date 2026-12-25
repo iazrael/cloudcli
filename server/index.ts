@@ -216,7 +216,7 @@ setTaskActivityListener((sessionId) => {
     ));
 });
 
-const previewGrants = new PreviewGrants(process.env.CLOUDCLI_PREVIEW_ORIGIN, process.env.CLOUDCLI_PREVIEW_PORT);
+const previewGrants = new PreviewGrants(process.env.CLOUDCLI_PREVIEW_ORIGIN, process.env.CLOUDCLI_PREVIEW_PORT, process.env.CLOUDCLI_PUBLIC_URL);
 const previewListener = createPreviewListener(previewGrants);
 createWebSocketServer(server, {
     verifyClient: {

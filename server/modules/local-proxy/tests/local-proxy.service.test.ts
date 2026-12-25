@@ -14,15 +14,19 @@ test('configuration requires HTTPS bare origin and a free non-control port', () 
     'https://a/#',
     'https://a./',
   ]) {
-    assert.equal(new PreviewGrants(value, '3032').configurePorts(3030, 5173), false, value);
+    assert.equal(new PreviewGrants(value, '3032', 'https://app.test').configurePorts(3030, 5173), false, value);
   }
   for (const port of ['-1', '0', '65536', '1e3', '3032x', '3030', '5173']) {
-    assert.equal(new PreviewGrants('https://preview.test', port).configurePorts(3030, 5173), false, port);
+    assert.equal(
+      new PreviewGrants('https://preview.test', port, 'https://app.test').configurePorts(3030, 5173),
+      false,
+      port,
+    );
   }
 });
 
 test('only the real host/origin identifies preview traffic even before readiness', () => {
-  const g = new PreviewGrants('https://preview.test', undefined);
+  const g = new PreviewGrants('https://preview.test', undefined, 'https://app.test');
   for (const headers of [{ host: 'PREVIEW.test.:443' }, { origin: 'https://preview.test:444' }])
     assert.ok(g.isPreviewTraffic(headers));
   assert.equal(g.isPreviewTraffic({ host: 'app.test', 'x-forwarded-host': 'preview.test' }), false);
@@ -30,7 +34,7 @@ test('only the real host/origin identifies preview traffic even before readiness
 
 test('one-use ticket binds the entire target; maximum session life is min(8h, JWT expiry)', () => {
   let now = 50_000;
-  const g = new PreviewGrants('https://preview.test', '3032', () => now);
+  const g = new PreviewGrants('https://preview.test', '3032', 'http://app.test', () => now);
   const upstream = 'http://localhost:5174/%E8%AF%95/%2525?q=a%2Bb&q=2#top';
   const mint = (deadline: number) =>
     new URL(g.mint(upstream, 'u1', deadline).previewUrl).searchParams.get('t')!;
@@ -69,7 +73,7 @@ test('one-use ticket binds the entire target; maximum session life is min(8h, JW
 });
 
 test('exchange in same browser revokes old session without granting arbitrary ports', () => {
-  const g = new PreviewGrants('https://preview.test', '3032');
+  const g = new PreviewGrants('https://preview.test', '3032', 'https://app.test');
   g.configurePorts(3030, 5173);
   g.setListening(true);
   const mint = (port: number) =>
@@ -82,4 +86,24 @@ test('exchange in same browser revokes old session without granting arbitrary po
   assert.equal(g.target(b.session), 4302);
   g.setListening(false);
   assert.equal(g.target(b.session), null);
+});
+
+test('missing or invalid main public URL, or shared hostname, disables both preview and main guard', () => {
+  for (const main of [
+    undefined,
+    '',
+    'invalid',
+    'https://user@app.test',
+    'https://preview.test:444',
+    'http://PREVIEW.TEST',
+    'https://preview.test.',
+  ]) {
+    const g = new PreviewGrants('https://preview.test', '3032', main);
+    assert.equal(g.configurePorts(3030, 5173), false, main);
+    assert.equal(g.isPreviewTraffic({ host: 'preview.test', origin: 'https://preview.test' }), false, main);
+    assert.throws(() => g.mint('http://localhost:4100', '1', Date.now() + 10000), /unavailable/);
+  }
+  const g = new PreviewGrants('https://preview.test', '3030', 'http://app.test');
+  assert.equal(g.configurePorts(3030, 5173), false);
+  assert.ok(g.isPreviewTraffic({ host: 'preview.test' }));
 });

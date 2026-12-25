@@ -38,7 +38,7 @@ function safeResponseHeaders(
 ): http.OutgoingHttpHeaders {
   // Allowlist representation metadata only, not ambient authority (cookies,
   // service workers, reporting endpoints, Alt-Svc, Refresh, CORS, auth challenges).
-  const headers: http.OutgoingHttpHeaders = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' };
+  const headers: http.OutgoingHttpHeaders = { 'cache-control': 'no-store', 'referrer-policy': 'same-origin' };
   for (const key of [
     'content-type',
     'content-length',
