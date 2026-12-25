@@ -570,7 +570,7 @@ const writeOpenCodeSessionDatabase = async (homeDir: string, rows: Array<Record<
   }
 };
 
-test('OpenCode defaults to the model the user configured or last used', async () => {
+test('OpenCode defaults to the model the user configured or last used', async (t) => {
   // Sorted by name, as the CLI prints them: the first entry is no coding model.
   const reported = [
     'google/deep-research-preview',
@@ -607,11 +607,36 @@ test('OpenCode defaults to the model the user configured or last used', async ()
       sessions: history,
       expected: 'opencode-go/glm-5.3',
     },
+    { name: 'config from the environment', config: '{env:TEST_OPENCODE_MODEL}', sessions: history, expected: 'opencode-go/glm-5.3' },
+    {
+      name: 'config composed from the environment',
+      config: '{env:TEST_OPENCODE_PROVIDER}/glm-5.3#high',
+      sessions: history,
+      expected: 'opencode-go/glm-5.3',
+    },
+    {
+      name: 'config from an unset variable',
+      config: '{env:TEST_OPENCODE_UNSET}',
+      sessions: history,
+      expected: 'opencode-go/deepseek-v4.1-flash',
+    },
+    {
+      name: 'config partly from an unset variable',
+      config: 'opencode-go/glm-5.3{env:TEST_OPENCODE_UNSET}',
+      sessions: history,
+      expected: 'opencode-go/deepseek-v4.1-flash',
+    },
     { name: 'unavailable config model', config: 'openai/not-connected', sessions: history, expected: 'opencode-go/deepseek-v4.1-flash' },
     { name: 'no config and no history', expected: 'opencode/gpt-5.6-terra' },
     { name: 'nothing usable at all', models: reported.slice(0, 2), expected: 'google/deep-research-preview' },
   ];
 
+  process.env.TEST_OPENCODE_MODEL = 'opencode-go/glm-5.3#high';
+  process.env.TEST_OPENCODE_PROVIDER = 'opencode-go';
+  t.after(() => {
+    delete process.env.TEST_OPENCODE_MODEL;
+    delete process.env.TEST_OPENCODE_PROVIDER;
+  });
   for (const { name, config, sessions, models = reported, expected } of cases) {
     await withOpenCodeHome(
       async (homeDir) => {

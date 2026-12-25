@@ -416,15 +416,31 @@ const readRecentOpenCodeSessionModels = (): string[] => {
 };
 
 /**
+ * Replaces the `{env:NAME}` references in a configured model id, as the engine
+ * does; null when a variable is unset or empty, because what remains then names
+ * no model. Only ever given the config's `model`: credentials are not expanded.
+ */
+const resolveConfiguredModelId = (modelId: string): string | null => {
+  let unresolved = false;
+  const resolved = modelId.replace(/\{env:([^}]+)\}/g, (_reference, name: string) => {
+    const value = process.env[name.trim()]?.trim();
+    unresolved ||= !value;
+    return value ?? '';
+  });
+  return unresolved ? null : resolved;
+};
+
+/**
  * Models that say what this user wants by default, best first: `model` from
  * their OpenCode config (later sources override earlier ones, as in the
  * engine), then what their latest sessions ran on.
  */
 const readPreferredOpenCodeModels = (configs: OpenCodeConfigSource[]): string[] => {
-  const configured = configs.flatMap(
+  const configured = configs.flatMap(({ config }) => {
+    const model = parseOpenCodeSessionModelValue(config.model)?.model;
     // The short form may carry a reasoning variant: `provider/model#high`.
-    ({ config }) => parseOpenCodeSessionModelValue(config.model)?.model.split('#')[0] ?? [],
-  );
+    return (model && resolveConfiguredModelId(model)?.split('#')[0]) || [];
+  });
   return [...configured.slice(-1), ...readRecentOpenCodeSessionModels()];
 };
 
