@@ -74,7 +74,8 @@ export class SqliteImStateAdapter implements StateAdapter {
       if (current.token === lock.token) {
         this.db.sdkStateDelete(this.ns('lock'), lock.threadId);
       }
-    } catch {
+    } catch (error) {
+      console.warn('[IM] Cannot read lock during release', this.namespacePrefix, error instanceof Error ? error.name : 'unknown');
       this.db.sdkStateDelete(this.ns('lock'), lock.threadId);
     }
   }
@@ -93,7 +94,8 @@ export class SqliteImStateAdapter implements StateAdapter {
       const updated: Lock = { ...current, expiresAt: nextExpiresAt };
       this.db.sdkStateSet(this.ns('lock'), lock.threadId, JSON.stringify(updated), nextExpiresAt);
       return true;
-    } catch {
+    } catch (error) {
+      console.warn('[IM] Could not renew lock', this.namespacePrefix, error instanceof Error ? error.name : 'unknown');
       return false;
     }
   }
@@ -109,7 +111,8 @@ export class SqliteImStateAdapter implements StateAdapter {
     }
     try {
       return JSON.parse(raw) as T;
-    } catch {
+    } catch (error) {
+      console.warn('[IM] Invalid cached SDK state', this.namespacePrefix, error instanceof Error ? error.name : 'unknown');
       return null;
     }
   }
@@ -152,7 +155,8 @@ export class SqliteImStateAdapter implements StateAdapter {
     try {
       const parsed: unknown = JSON.parse(raw);
       return Array.isArray(parsed) ? (parsed as T[]) : [];
-    } catch {
+    } catch (error) {
+      console.warn('[IM] Invalid cached list', this.namespacePrefix, error instanceof Error ? error.name : 'unknown');
       return [];
     }
   }
@@ -199,7 +203,8 @@ export class SqliteImStateAdapter implements StateAdapter {
     try {
       const parsed: unknown = JSON.parse(raw);
       return Array.isArray(parsed) ? (parsed as QueueEntry[]) : [];
-    } catch {
+    } catch (error) {
+      console.warn('[IM] Invalid cached queue', this.namespacePrefix, error instanceof Error ? error.name : 'unknown');
       return [];
     }
   }

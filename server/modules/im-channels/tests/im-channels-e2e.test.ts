@@ -448,3 +448,52 @@ test('splitMarkdownSegments keeps fenced code blocks balanced across <=3500-char
     assert.equal(fenceCount % 2, 0, 'each chunk must close its code fence cleanly');
   }
 });
+
+test('Slack control retries retain both identities and are cancelled on unbind', async (t) => {
+  await withImTestHarness(async ({ imModule, userId, connectionId, sendInbound, setNextPostResult }) => {
+    const enqueue = t.mock.method(imModule.db, 'enqueueOutboxIdempotent');
+    setNextPostResult(() => ({ ok: false, rateLimited: true, retryAfterMs: 60000, error: 'rate limited' }));
+    for (const text of ['!help', '!skills', '!status']) {
+      await sendInbound({ text });
+    }
+    assert.equal(enqueue.mock.calls.length, 3);
+    const binding = imModule.db.findActiveBinding(connectionId, 'T001', 'U001')!;
+    imModule.db.deleteBinding(connectionId, binding.binding_id);
+    for (const call of enqueue.mock.calls) {
+      const [input] = call.arguments;
+      assert.equal(input.externalUserId, 'U001');
+      assert.equal(input.principalUserId, userId);
+      assert.equal(imModule.db.listOutboxByInboxId(input.inboxId)[0]?.status, 'cancelled');
+    }
+  });
+});
+
+test('Slack status includes the engine and model, and unowned legacy control replies never send', async () => {
+  await withImTestHarness(async ({ imModule, connectionId, postedMessages, sendInbound }) => {
+    await sendInbound({ text: '!status' });
+    assert.match(postedMessages[0]!.markdown, /引擎.*zcode/);
+    assert.match(postedMessages[0]!.markdown, /模型/);
+    const inboxId = 'ctrl_legacy';
+    imModule.db.enqueueOutboxIdempotent({
+      connectionId, inboxId, segmentKey: 'control_reply', channelId: 'D001', threadTs: null,
+      contentMarkdown: 'legacy',
+    });
+    await imModule.dispatcher.processOutboxOnce();
+    assert.equal(imModule.db.listOutboxByInboxId(inboxId)[0]?.status, 'cancelled');
+    assert.equal(postedMessages.length, 1);
+  });
+});
+
+test('unbinding during a failed Slack send prevents a new pending retry', async (t) => {
+  await withImTestHarness(async ({ imModule, connectionId, sendInbound, setNextPostResult }) => {
+    const enqueue = t.mock.method(imModule.db, 'enqueueOutboxIdempotent');
+    const binding = imModule.db.findActiveBinding(connectionId, 'T001', 'U001')!;
+    setNextPostResult(() => {
+      imModule.db.deleteBinding(connectionId, binding.binding_id);
+      return { ok: false, rateLimited: true, error: 'rate limited' };
+    });
+    await sendInbound({ text: '!status' });
+    assert.equal(enqueue.mock.callCount(), 0);
+    assert.equal(imModule.db.findActiveBinding(connectionId, 'T001', 'U001'), null);
+  });
+});

@@ -10,6 +10,8 @@ Bot 列表和会话栏通过 Bot 摘要读取议程未读提醒数（`agendaUnre
 
 聊天输入框和快捷设置共用 `useProjectSlashCommands`，仅在当前引擎声明 `supportsContextClearing` 时显示内建 `/clear`。
 
+聊天和定时任务的多行输入框共用 `src/shared/utils.ts` 中的 `resizeComposerTextarea`，按行高、内边距和最大高度计算尺寸，保留滚动位置。
+
 ## 技术栈与入口
 
 React 18 + TypeScript + Vite 7（`vite.config.js`，别名 `@` → `src/`，`@shared` → 仓库根 `shared/`），测试 vitest，i18n 用 react-i18next。入口 `src/main.tsx` → `src/App.tsx`：两个工作区路由 `/` 与 `/session/:sessionId`，Context 挂载顺序也在 `App.tsx`。

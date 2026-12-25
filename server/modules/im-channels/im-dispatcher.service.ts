@@ -28,11 +28,11 @@ import {
   runDetachedChatTurn,
 } from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
-import type { NormalizedMessage } from '@/shared/types.js';
+import type { ImConnectionRow, ImInboxRow, NormalizedMessage } from '@/shared/types.js';
 import { hasVisibleText } from '@/shared/utils.js';
 
 import type { ImConnectionManager } from './im-connection-manager.service.js';
-import type { ImConnectionRow, ImDatabaseService, ImInboxRow } from './im-database.service.js';
+import type { ImDatabaseService } from './im-database.service.js';
 
 const SLACK_SAFE_CHUNK_CHARS = 3500;
 const OUTBOX_MAX_ATTEMPTS = 8;
@@ -391,6 +391,12 @@ export function createImDispatcher(dependencies: {
           const externalUserId = item.external_user_id ?? parentInbox?.external_user_id ?? null;
           const principalUserId = item.principal_user_id ?? parentInbox?.principal_user_id ?? null;
 
+          // Legacy synthetic replies have no parent inbox from which to recover the recipient.
+          if (item.inbox_id.startsWith('ctrl_') && (!externalUserId || principalUserId === null)) {
+            dependencies.db.cancelOutboxItem(item.outbox_id, 'Missing control reply identity.');
+            anyProgressed = true;
+            continue;
+          }
           // Re-verify connection, Bot, and external user authorization before every delivery (P1-2).
           const authCheck = isUserAuthorizedForDelivery(
             item.connection_id,

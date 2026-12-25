@@ -3,9 +3,8 @@ import { createPortal } from 'react-dom';
 import { Maximize2Icon, Minimize2Icon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { resizeComposerTextarea } from '@/shared/composerTextareaResize';
 import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
-import { cn } from '@/shared/utils';
+import { cn, resizeComposerTextarea } from '@/shared/utils';
 
 type SelectionSnapshot = {
   start: number;

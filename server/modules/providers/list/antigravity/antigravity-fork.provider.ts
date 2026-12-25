@@ -149,7 +149,9 @@ async function withFork<T>(
     clearTimeout(abortFallbackTimer);
     abortFallbackTimer = undefined;
     if (child && !client.isClosed()) {
-      await client.request('session/close', { sessionId: child }, GRACEFUL_CLOSE_TIMEOUT_MS).catch(() => undefined);
+      await client.request('session/close', { sessionId: child }, GRACEFUL_CLOSE_TIMEOUT_MS).catch((error: unknown) => {
+        console.warn('[Antigravity] Fork session close failed, shutting down client:', error instanceof Error ? error.name : 'unknown');
+      });
     }
     await client.shutdown(GRACEFUL_CLOSE_TIMEOUT_MS);
   };
@@ -288,7 +290,10 @@ async function resolveSideQuestionModelTarget(
   if (availableModelIds.includes(requestedModel)) {
     return requestedModel;
   }
-  const catalog = await new AntigravityProviderModels().getSupportedModels().catch(() => null);
+  const catalog = await new AntigravityProviderModels().getSupportedModels().catch((error: unknown) => {
+    console.warn('[Antigravity] Model catalog unavailable, using requested model:', error instanceof Error ? error.name : 'unknown');
+    return null;
+  });
   const resolved = catalog ? findCatalogOptionForModelString(requestedModel, catalog.OPTIONS) : null;
   const modelArgs = resolveAntigravityModelArgs(
     requestedModel,
