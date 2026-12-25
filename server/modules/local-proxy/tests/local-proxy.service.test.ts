@@ -88,14 +88,33 @@ test('exchange in same browser revokes old session without granting arbitrary po
   assert.equal(g.target(b.session), null);
 });
 
-test('missing or invalid main public URL, or shared hostname, disables both preview and main guard', () => {
+test('one hostname on two HTTPS ports keeps the preview and the main site apart', () => {
+  for (const [main, preview, mainHost, previewHost] of [
+    ['https://app.test', 'https://app.test:8444', 'app.test', 'app.test:8444'],
+    ['https://app.test:8444', 'https://app.test', 'app.test:8444', 'app.test'],
+  ]) {
+    const g = new PreviewGrants(preview, '3032', main);
+    assert.ok(g.configurePorts(3030, 5173), preview);
+    for (const headers of [{ host: previewHost }, { host: previewHost.replace('app.test', 'APP.test.') }, { host: mainHost, origin: preview }])
+      assert.ok(g.isPreviewTraffic(headers), JSON.stringify(headers));
+    for (const headers of [{ host: mainHost }, { host: mainHost, origin: main }, { host: 'localhost:3030' }])
+      assert.equal(g.isPreviewTraffic(headers), false, JSON.stringify(headers));
+    g.setListening(true);
+    const { previewUrl } = g.mint('http://localhost:4100', '1', Date.now() + 10000);
+    assert.equal(new URL(previewUrl).origin, preview);
+  }
+});
+
+test('missing or invalid main public URL, or an address shared with the main site, disables both preview and main guard', () => {
   for (const main of [
     undefined,
     '',
     'invalid',
     'https://user@app.test',
-    'https://preview.test:444',
+    'https://preview.test',
+    'https://preview.test:443',
     'http://PREVIEW.TEST',
+    'http://preview.test:8080',
     'https://preview.test.',
   ]) {
     const g = new PreviewGrants('https://preview.test', '3032', main);

@@ -42,6 +42,15 @@ it('offers an ordinary external link when popups are denied, including Electron'
   expect(link.getAttribute('rel')).toBe('noopener noreferrer');
 });
 
+it('accepts a preview on another port of the same hostname', async () => {
+  const otherPort = 'https://app.test:8444/_cloudcli-preview/redeem?t=test';
+  vi.spyOn(window, 'open').mockReturnValue(null);
+  vi.spyOn(api.localProxy, 'createTicket').mockResolvedValue(Response.json({ data: { previewUrl: otherPort } }));
+  clickLink();
+  await waitFor(() => expect(screen.getAllByRole('link')).toHaveLength(2));
+  expect(screen.getAllByRole('link')[1].getAttribute('href')).toBe(otherPort);
+});
+
 it('never navigates back to the control origin and retains the copyable original', async () => {
   vi.spyOn(window, 'open').mockReturnValue(null);
   vi.spyOn(api.localProxy, 'createTicket').mockResolvedValue(

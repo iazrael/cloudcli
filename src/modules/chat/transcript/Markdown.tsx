@@ -120,7 +120,7 @@ function PreviewLink({ href, children }: { href: string; children: React.ReactNo
       const { data } = await readApiJson<{ data: { previewUrl: string } }>(response);
       const url = new URL(data.previewUrl);
       if (url.protocol !== 'https:' || url.username || url.password ||
-        url.hostname.toLowerCase().replace(/\.$/, '') === location.hostname.toLowerCase().replace(/\.$/, '') ||
+        url.origin === location.origin ||
         url.pathname !== '/_cloudcli-preview/redeem') throw new Error();
       if (popup && !popup.closed) popup.location.replace(url.href);
       else setFallback(url.href);

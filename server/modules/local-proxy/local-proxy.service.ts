@@ -30,12 +30,14 @@ function configuredOrigin(raw: string | undefined, allowHttp = false): URL | nul
   }
 }
 
-// Compare DNS names independent of port/case/final dot (never forwarded headers).
-function hostname(value: string): string {
+// Compare DNS names independent of case/final dot (never forwarded headers).
+// The port is '' for HTTPS on 443, as it is in a Host header.
+function address(value: string): { name: string; port: string } | null {
   try {
-    return new URL(value).hostname.toLowerCase().replace(/\.$/, '');
+    const url = new URL(value);
+    return { name: url.hostname.toLowerCase().replace(/\.$/, ''), port: url.port };
   } catch {
-    return '';
+    return null;
   }
 }
 
@@ -43,6 +45,8 @@ function hostname(value: string): string {
 export class PreviewGrants {
   readonly origin: URL | null;
   readonly listenPort: number;
+  /** The main site has the same hostname, so only the port tells the two apart. */
+  private readonly sharesHostname: boolean;
   private active = false;
   private blockedPorts = new Set<number>();
   private tickets = new Map<string, Entry>();
@@ -57,7 +61,12 @@ export class PreviewGrants {
     const preview = configuredOrigin(origin);
     const main = configuredOrigin(mainPublicUrl?.trim(), true);
     // Fail closed without disabling the main application on a bad deployment config.
-    this.origin = preview && main && preview.hostname !== main.hostname ? preview : null;
+    // The hostname may be shared when both URLs are HTTPS on different ports: a
+    // browser keeps storage per origin, port included, and the login is a bearer
+    // token in the main origin's storage, never a cookie, which ignores ports.
+    this.sharesHostname = !!preview && !!main && address(preview.href)?.name === address(main.href)?.name;
+    const separate = !this.sharesHostname || (main?.protocol === 'https:' && preview?.port !== main.port);
+    this.origin = preview && main && separate ? preview : null;
     this.listenPort = /^\d{1,5}$/.test(port ?? '3032') ? Number(port ?? '3032') : 0;
   }
 
@@ -82,8 +91,10 @@ export class PreviewGrants {
 
   isPreviewTraffic(headers: IncomingHttpHeaders): boolean {
     if (!this.origin) return false;
-    const name = this.origin.hostname;
-    return hostname('http://' + (headers.host ?? '')) === name || hostname(headers.origin ?? '') === name;
+    const preview = address(this.origin.href);
+    return [address('https://' + (headers.host ?? '')), address(headers.origin ?? '')].some(
+      (source) => source?.name === preview?.name && (!this.sharesHostname || source?.port === preview?.port),
+    );
   }
 
   mint(rawUrl: unknown, userId: string, authDeadline: number) {

@@ -1,4 +1,5 @@
 // Run after npm run build. Optional PLAYWRIGHT_MODULE_PATH and CHROMIUM_EXECUTABLE.
+// --same-host serves the preview on another HTTPS port of the main hostname.
 // Uses openssl, throwaway TLS certificate, home, database, listeners and browser context.
 import { createServer, request } from 'node:http';
 import { createServer as tlsServer } from 'node:https';
@@ -61,10 +62,12 @@ try {
   const previewPort = await listen(reservation);
   await new Promise((r) => reservation.close(r));
   let mainPort;
-  const proxy = tlsServer({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
+  const sameHost = process.argv.includes('--same-host');
+  const previewName = sameHost ? 'app.localhost' : 'preview.localhost';
+  let appHost, previewHost;
+  const front = (req, res) => {
     console.log('front', req.method, req.headers.host, req.url.split('?')[0]);
-    const host = req.headers.host.split(':')[0];
-    const port = host === 'preview.localhost' ? previewPort : host === 'app.localhost' ? mainPort : 0;
+    const port = req.headers.host === previewHost ? previewPort : req.headers.host === appHost ? mainPort : 0;
     if (!port) {
       res.writeHead(404).end();
       return;
@@ -78,12 +81,16 @@ try {
     );
     dest.on('error', () => res.writeHead(502).end());
     req.pipe(dest);
-  });
+  };
+  const tls = { key: readFileSync(key), cert: readFileSync(cert) };
+  const proxy = tlsServer(tls, front);
   proxy.on('tlsClientError', (e) => console.log('tls:', e.code));
   proxy.on('secureConnection', (s) => console.log('TLS OK', s.servername));
   const tlsPort = await listen(proxy);
-  const appOrigin = 'https://app.localhost:' + tlsPort;
-  const origin = 'https://preview.localhost:' + tlsPort;
+  appHost = 'app.localhost:' + tlsPort;
+  previewHost = previewName + ':' + (sameHost ? await listen(tlsServer(tls, front)) : tlsPort);
+  const appOrigin = 'https://' + appHost;
+  const origin = 'https://' + previewHost;
   const badConfig = process.argv.includes('--misconfigured');
   const env = {
     PATH: process.env.PATH,
@@ -122,7 +129,7 @@ try {
   assert.ok(token, 'real registration issued a JWT');
   if (badConfig) {
     const get = await new Promise((resolve, reject) => {
-      const req = request(root + '/health', { headers: { host: 'preview.localhost:' + tlsPort } }, (r) => {
+      const req = request(root + '/health', { headers: { host: previewHost } }, (r) => {
         r.resume();
         resolve(r.statusCode);
       });
@@ -186,6 +193,24 @@ try {
     assert.equal(await p.title(), 'Isolated project');
     assert.equal(await p.evaluate(() => document.cookie), '');
     assert.equal(await p.evaluate(() => localStorage.getItem('fixture-main-marker')), null);
+    // The project cannot reach into the main site through a window or frame either.
+    assert.equal(await p.evaluate(() => window.opener), null);
+    assert.equal(
+      await p.evaluate(async (src) => {
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const loaded = new Promise((done) => frame.addEventListener('load', done, { once: true }));
+        frame.src = src;
+        await loaded;
+        try {
+          return frame.contentWindow.localStorage.getItem('fixture-main-marker');
+        } catch (error) {
+          return error.name;
+        } finally {
+          frame.remove();
+        }
+      }, appOrigin + '/health'),
+      'SecurityError',
+    );
     assert.equal(
       await p.evaluate(async () =>
         (
@@ -202,7 +227,7 @@ try {
     assert.equal(await p.locator('body').innerText(), 'value=native');
     assert.equal((await p.goto(url)).status(), 401);
     const cookie = (await ctx.cookies()).find((c) => c.name === '__Host-cloudcli_preview');
-    assert.ok(cookie?.secure && cookie.httpOnly && cookie.domain === 'preview.localhost');
+    assert.ok(cookie?.secure && cookie.httpOnly && cookie.domain === previewName);
     const another = await mintInBrowser(loginToken);
     assert.equal((await p.goto(another)).status(), 200);
     assert.notEqual(
@@ -210,7 +235,7 @@ try {
       cookie.value,
     );
     const wrong = await new Promise((resolve, reject) => {
-      const req = request(root + '/health', { headers: { host: 'preview.localhost:' + tlsPort } }, (r) => {
+      const req = request(root + '/health', { headers: { host: previewHost } }, (r) => {
         r.resume();
         resolve(r.statusCode);
       });
@@ -223,7 +248,7 @@ try {
         root + '/ws',
         {
           headers: {
-            host: 'preview.localhost:' + tlsPort,
+            host: previewHost,
             connection: 'Upgrade',
             upgrade: 'websocket',
             'sec-websocket-version': '13',
