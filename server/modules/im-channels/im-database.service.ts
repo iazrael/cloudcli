@@ -422,6 +422,13 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
           .run(new Date().toISOString());
       }
 
+      // Only after gaining exclusive ownership of this physical DB, before any transport starts.
+      // A process which crashed cannot release its SDK lease. Do not reset replay/cursor data or Slack locks.
+      if (runtimeLock) {
+        connection.prepare(`DELETE FROM im_sdk_state WHERE namespace IN (
+          SELECT 'conn:' || connection_id || ':lock' FROM im_connections WHERE platform='weixin'
+        )`).run();
+      }
       db = connection;
       initError = null;
 

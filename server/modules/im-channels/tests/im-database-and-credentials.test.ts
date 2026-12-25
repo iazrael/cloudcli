@@ -167,3 +167,36 @@ test('isImAutoConnectEnabled disables auto-connect in git dev mode unless explic
     else process.env.CLOUDCLI_DISABLE_IM = prevDisable;
   }
 });
+
+test('after a crash only the new exclusive im.db owner can retire abandoned Weixin leases', async () => {
+  const root=await mkdtemp(path.join(os.tmpdir(),'im-crash-lease-'));
+  const file=path.join(root,'im.db');
+  let db=createImDatabaseService({imDatabasePath:file});
+  try {
+    assert.equal(db.initialize().ok,true);
+    const {connection_id:id}=db.createWeixinOwnerConnection({botId:'bot',displayName:'wx',accountId:'acc',ownerId:'owner',
+      principalUserId:1,credentialRef:'ref',credentialMask:'mask'});
+    const wx=new SqliteImStateAdapter(db,id);
+    assert.ok(await wx.acquireLock('adapter-poll',180_000));
+    await wx.set('cursor','checkpoint');
+    await wx.set('sent:stable-id','accepted');
+    const slack=new SqliteImStateAdapter(db,'slack-fixture');
+    assert.ok(await slack.acquireLock('unrelated',180_000));
+    // Closing the physical DB without calling the adapter stop leaves the same state as a crash.
+    db.close();
+    db=createImDatabaseService({imDatabasePath:file,skipRuntimeLock:true});
+    assert.ok(db.initialize().ok);
+    assert.equal(await new SqliteImStateAdapter(db,id).acquireLock('adapter-poll',180_000),null);
+    db.close();
+    db=createImDatabaseService({imDatabasePath:file});
+    assert.ok(db.initialize().ok);
+    const recovered=new SqliteImStateAdapter(db,id);
+    assert.ok(await recovered.acquireLock('adapter-poll',180_000));
+    assert.equal(await recovered.get('cursor'),'checkpoint');
+    assert.equal(await recovered.get('sent:stable-id'),'accepted');
+    assert.equal(await new SqliteImStateAdapter(db,'slack-fixture').acquireLock('unrelated',180_000),null);
+    // Repeated initialize of a live DB must never steal the active lease.
+    assert.ok(db.initialize().ok);
+    assert.equal(await recovered.acquireLock('adapter-poll',180_000),null);
+  } finally {db.close();await rm(root,{recursive:true,force:true});}
+});

@@ -541,10 +541,11 @@ test('Weixin startup failure is isolated from Slack; ambiguous sends stay blocke
 // Opt in only with the separately built candidate installed; no real account or socket.
 test('packed adapter → durable inbox → Bot turn → final owner DM (offline)', {
   skip: process.env.CLOUDCLI_TEST_WEIXIN_PACKAGE !== '1',
-}, async () => {
+}, async (t) => {
   const pkg = await loadWeixinPackage();
   let poll: (() => Promise<void>) | undefined;
   const sent: Array<{to_user_id:string;item_list:{text_item:{text:string}}[]}> = [];
+  let loseReplyAfterSending = false;
   const peers = [['stranger','unauthorized'],['owner','/new'],['owner','hello from Weixin']];
   const fetchFn:typeof fetch = async (url, init) => {
     const pathname = new URL(String(url)).pathname;
@@ -554,6 +555,7 @@ test('packed adapter → durable inbox → Bot turn → final owner DM (offline)
     }))});
     if(pathname.endsWith('/sendmessage')) {
       sent.push(JSON.parse(String(init?.body)).msg);
+      if (loseReplyAfterSending) throw new TypeError('synthetic lost response');
       return Response.json({ret:0});
     }
     throw new Error('Unexpected network method in fixture');
@@ -609,6 +611,12 @@ test('packed adapter → durable inbox → Bot turn → final owner DM (offline)
     assert.equal(m.credentials.resolveWeixinCredentials(conn.credential_ref).ownerId,'owner');
     await m.connectionManager.startConnection(conn.connection_id);
     assert.ok(poll);
+    // Capacity failure is not a receipt; the adapter must replay this batch.
+    const full = t.mock.method(m.db,'countPendingInboxForBot',()=>Number.MAX_SAFE_INTEGER);
+    await assert.rejects(poll);
+    assert.equal(m.db.listRecentInboxByConnection(conn.connection_id).length,0);
+    assert.equal(sent.length,0);
+    full.mock.restore();
     await poll();
     await poll();
     await waitUntil(()=>sent.length===1);
@@ -618,6 +626,14 @@ test('packed adapter → durable inbox → Bot turn → final owner DM (offline)
     assert.match(sent[0].item_list[0].text_item.text,/hello from Weixin/);
     const inbox = m.db.listRecentInboxByConnection(conn.connection_id)[0];
     assert.ok(m.db.listOutboxByInboxId(inbox.inbox_id).every(r=>r.status==='sent'));
+    loseReplyAfterSending = true;
+    peers.push(['owner','ack-loss scenario']);
+    await poll();
+    await waitUntil(()=>m.db.listIssuesByConnectionId(conn.connection_id).failedOutbox.some(r=>r.status==='uncertain'));
+    await m.dispatcher.processOutboxOnce();
+    await poll();
+    assert.equal(runtimeCalls.length,2);
+    assert.equal(sent.length,2,'the same final reply must not be automatically posted again');
   },{loadWeixin:async()=>({...pkg,createWeixinAdapter(options){
     const overrides={...options,fetchFn,polling:{enabled:false}};
     const adapter=pkg.createWeixinAdapter(overrides) as ReturnType<typeof pkg.createWeixinAdapter> & {pollOnce():Promise<void>};
