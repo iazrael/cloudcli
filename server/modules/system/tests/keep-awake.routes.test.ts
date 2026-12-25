@@ -10,9 +10,11 @@ import { AppError } from '@/shared/utils.js';
 
 import { createKeepAwakeService } from '../keep-awake.service.js';
 import { createSystemRouter } from '../system.routes.js';
+import type { createSystemUpdateService } from '../system.service.js';
 
 async function withSystemServer(
   run: (baseUrl: string, savedValues: boolean[]) => Promise<void>,
+  canSelfUpdate = false,
 ): Promise<void> {
   const savedValues: boolean[] = [];
   const keepAwakeService = createKeepAwakeService({
@@ -32,7 +34,17 @@ async function withSystemServer(
   });
   keepAwakeService.initialize();
 
-  const app = express().use(express.json()).use('/api/system', createSystemRouter(keepAwakeService));
+  const systemUpdateService = {
+    getStatus: async () => ({ supported: canSelfUpdate }),
+    startUpdate: async () => {
+      assert.ok(canSelfUpdate, 'an unsupported install must never start an update');
+      return { jobId: 'job-1' };
+    },
+  } as unknown as ReturnType<typeof createSystemUpdateService>;
+
+  const app = express()
+    .use(express.json())
+    .use('/api/system', createSystemRouter(systemUpdateService, keepAwakeService));
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     const appError = error instanceof AppError ? error : new AppError('Internal server error');
     res.status(appError.statusCode).json({ success: false, error: { code: appError.code, message: appError.message } });
@@ -87,7 +99,18 @@ test('keep-awake route rejects anything but a boolean', async () => {
   });
 });
 
-test('legacy clients cannot trigger an installation', async () => {
+test('a PM2-supervised git checkout accepts an update request', async () => {
+  await withSystemServer(async (baseUrl) => {
+    const status = await fetch(`${baseUrl}/api/system/update/status`);
+    assert.deepEqual(await status.json(), { supported: true });
+
+    const response = await fetch(`${baseUrl}/api/system/update`, { method: 'POST' });
+    assert.equal(response.status, 202);
+    assert.deepEqual(await response.json(), { success: true, jobId: 'job-1' });
+  }, true);
+});
+
+test('installs that cannot update themselves refuse an update request', async () => {
   await withSystemServer(async (baseUrl) => {
     const response = await fetch(`${baseUrl}/api/system/update`, { method: 'POST' });
     assert.equal(response.status, 410);

@@ -397,7 +397,54 @@
     "serverHint": "Update CloudCLI on the server where it runs.",
     "buttons": {
       "close": "Close",
-      "later": "Later"
+      "later": "Later",
+      "checkNow": "Check now",
+      "checking": "Checking…",
+      "pullAndRestart": "Update & restart",
+      "rebuildAndRestart": "Rebuild & restart"
+    },
+    "rebuildTitle": "Local code changed",
+    "updatingTitle": "Updating",
+    "succeededTitle": "Update complete",
+    "failedTitle": "Update failed",
+    "commitsBehind_one": "{{count}} new commit on {{upstream}}",
+    "commitsBehind_other": "{{count}} new commits on {{upstream}}",
+    "rebuildHint": "This checkout has commits the running build doesn't include yet.",
+    "runningBuild": "Running build",
+    "localHead": "Local HEAD",
+    "remote": "Remote",
+    "lastChecked": "Last checked: {{time}}",
+    "fetchFailed": "Could not reach the remote: {{error}}",
+    "incomingCommits": "Commits to pull",
+    "blocked": {
+      "dirty": "The checkout has uncommitted changes. Commit or stash them before updating:"
+    },
+    "runningSessionsWarning_one": "{{count}} session is running; restarting will interrupt it.",
+    "runningSessionsWarning_other": "{{count}} sessions are running; restarting will interrupt them.",
+    "restartWarning": "The server restarts when the build is ready. This page disconnects briefly and reloads itself.",
+    "steps": {
+      "queued": "Preparing…",
+      "start": "Starting…",
+      "fetch": "Fetching the remote…",
+      "merge": "Fast-forwarding…",
+      "backup-dependencies": "Keeping a copy of the current dependencies…",
+      "stop": "Stopping the server to install dependencies…",
+      "install": "Installing dependencies…",
+      "build-client": "Building the frontend…",
+      "build-server": "Building the server…",
+      "promote-client": "Swapping in the new build…",
+      "restart": "Restarting…",
+      "rollback": "Update failed; restoring the previous version…"
+    },
+    "waitingForServer": "Waiting for the server to come back…",
+    "updateSucceeded": "Updated. Reloading the page…",
+    "failedWith": "Update failed: {{error}}",
+    "refusal": {
+      "dirty": "The checkout has uncommitted changes.",
+      "diverged": "Local and remote history have diverged.",
+      "up-to-date": "Already up to date.",
+      "already-running": "An update is already running.",
+      "unknown": "The update could not start (HTTP {{status}})."
     },
     "ariaLabels": {
       "closeModal": "Close",

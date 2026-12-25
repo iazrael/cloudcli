@@ -35,6 +35,7 @@ import type {
 } from '@shared/protocol/chatEvents';
 
 import type { ProviderQuotaData } from '@shared/protocol/quota';
+import type { SystemUpdateRefusal, SystemUpdateStatus } from '@shared/protocol/system-update';
 
 /**
  * The sessions ticked for a bulk action, scoped to the one project whose list
@@ -387,6 +388,27 @@ export type Project = {
   [key: string]: unknown;
 }
 
+
+// ---------------------------
+
+//----------------- SELF-UPDATE ------------
+
+/**
+ * Self-update shapes served by `/api/system/update*`, rendered by the sidebar
+ * update banner and the version modal. Defined once in
+ * `shared/protocol/system-update.ts` for both sides.
+ */
+export type { SystemUpdateRefusal, SystemUpdateStatus };
+
+/** What `useSystemUpdate` hands to the sidebar and the version modal. */
+export type SystemUpdateController = {
+  status: SystemUpdateStatus | null;
+  updateAvailable: boolean;
+  isUpdating: boolean;
+  isChecking: boolean;
+  checkNow: () => Promise<SystemUpdateStatus | null>;
+  reload: (refresh?: boolean) => Promise<SystemUpdateStatus | null>;
+};
 
 // ---------------------------
 
