@@ -34,7 +34,7 @@ type Scenario = {
   /** The port only the ecosystem file knows, as after an edited env block. */
   portFromEcosystem?: boolean;
   /** Leaves `.old` directories of an earlier run, with the server on this build. */
-  leftoversWithServerOn?: 'the installed build' | 'another build' | 'no build';
+  leftoversWithServerOn?: 'the installed build' | 'the installed build, crash-looping' | 'another build' | 'no build';
   /** Holds the deployment lock with this process's pid. */
   deploying?: boolean;
 };
@@ -124,12 +124,17 @@ async function runUpdate(context: TestContext, scenario: Scenario) {
   writeFileSync(callsPath, '');
   const pm2Calls = () => readFileSync(callsPath, 'utf8').split('\n').filter(Boolean);
   let healthRequests = 0;
+  let leftoverChecks = 0;
   const statuses = scenario.healthStatuses ?? [200];
   const server = createServer((request, response) => {
     assert.equal(request.url, '/health');
     const calls = pm2Calls();
     if (calls.length === 0 && scenario.leftoversWithServerOn) {
-      response.statusCode = scenario.leftoversWithServerOn === 'no build' ? 503 : 200;
+      // A crash-looping server answers now and then, but never three times in a row.
+      const isDown = scenario.leftoversWithServerOn === 'no build'
+        || (scenario.leftoversWithServerOn === 'the installed build, crash-looping' && leftoverChecks % 3 === 2);
+      leftoverChecks += 1;
+      response.statusCode = isDown ? 503 : 200;
       response.end(JSON.stringify({ commit: scenario.leftoversWithServerOn === 'another build' ? 'ffff' : fromCommit }));
       return;
     }
@@ -265,7 +270,7 @@ test('replaces nothing under a new server that cannot be stopped', async (contex
 });
 
 test('keeps what an earlier rollback left behind until the installed build is proven', async (context) => {
-  for (const leftoversWithServerOn of ['another build', 'no build'] as const) {
+  for (const leftoversWithServerOn of ['another build', 'no build', 'the installed build, crash-looping'] as const) {
     const result = await runUpdate(context, { pull: true, leftoversWithServerOn });
     assert.deepEqual(result.pm2Calls, [], leftoversWithServerOn);
     assert.equal(result.state.state, 'failed');

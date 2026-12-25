@@ -38,6 +38,9 @@ const VERIFY_INTERVAL_MS = durationFromEnv('SELF_UPDATE_VERIFY_INTERVAL_MS', 200
 // One answer is not enough: a server in a crash loop also answers briefly.
 const VERIFY_HEALTHY_CHECKS = 3;
 const STOP_ATTEMPTS = 3;
+// How long the server that runs before the update may take to prove itself. It
+// has been up for a while, so it gets less time than one that just started.
+const LEFTOVER_CHECK_TIMEOUT_MS = Math.min(VERIFY_TIMEOUT_MS, 30 * 1000);
 // What an update replaces; the previous one waits under `<name>.old`.
 const REPLACED_DIRECTORIES = ['node_modules', 'dist-server', 'dist'];
 const [phase, ...rawOptions] = process.argv.slice(2);
@@ -189,9 +192,9 @@ fs.closeSync(logFd);
 // Returns null once the restarted server answers from the expected build and
 // keeps doing so, else why it does not. Without a commit any healthy answer
 // counts: a build from before `/health` named its commit cannot say more.
-async function findRestartProblem(expectedCommit) {
+async function findRestartProblem(expectedCommit, timeoutMs = VERIFY_TIMEOUT_MS) {
   const healthUrl = restartedServerHealthUrl();
-  const deadline = Date.now() + VERIFY_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
   log(`waiting for the server at ${healthUrl}`);
   let healthyChecks = 0;
   let otherCommit = null;
@@ -331,12 +334,13 @@ function swapInPrevious(name) {
 
 // An earlier run leaves `.old` directories behind when it could not roll back
 // or died. They may be the only version that works, so they are only removed
-// once the installed build is proven to run.
+// once the installed build is proven to run, by the same measure as after an
+// update: a crash-looping server can answer once.
 async function clearLeftoverVersion() {
   const leftovers = REPLACED_DIRECTORIES.map((name) => `${name}.old`).filter((name) => fs.existsSync(path.join(root, name)));
   if (leftovers.length === 0) return;
-  const answer = await readHealth(restartedServerHealthUrl());
-  if (!answer?.commit || answer.commit !== readInstalledCommit()) {
+  const installedCommit = readInstalledCommit();
+  if (!installedCommit || await findRestartProblem(installedCommit, LEFTOVER_CHECK_TIMEOUT_MS)) {
     throw new Error(`An earlier update left the previous version in ${leftovers.join(', ')}, and the installed one is not confirmed to work. `
       + 'Put these directories back, or delete them if they are not needed, before updating again.');
   }
