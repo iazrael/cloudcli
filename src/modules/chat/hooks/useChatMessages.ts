@@ -362,8 +362,20 @@ function foldCompactionRows(rows: ChatMessage[]): ChatMessage[] {
     return rows;
   }
 
+  // A running row exists only in the live stream, so a merge that appends live
+  // rows after history can leave it below the row that ended it.
+  const lastEndedAt = Math.max(
+    ...rows
+      .filter((row) => row.compact && row.compact.phase !== 'running')
+      .map((row) => new Date(row.timestamp).getTime()),
+  );
+
   const folded: ChatMessage[] = [];
   for (const row of rows) {
+    if (row.compact?.phase === 'running' && new Date(row.timestamp).getTime() < lastEndedAt) {
+      continue;
+    }
+
     const text = (row.content || '').trim();
     const isPlainAssistant = row.type === 'assistant' && !row.compact && !row.isCompactSummary;
     if (isPlainAssistant && (summaryTexts.has(text) || (hasCompactionRow && COMPACTION_NOTICE.test(text)))) {

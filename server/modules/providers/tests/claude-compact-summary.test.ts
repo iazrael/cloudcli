@@ -49,7 +49,9 @@ test('the persisted summary row is relabeled as assistant-authored summary text'
 test('the live summary is relabeled from the compact_boundary event, not a marker it lacks', () => {
   const provider = new ClaudeSessionsProvider();
 
-  assert.deepEqual(provider.normalizeMessage(compactBoundaryEvent, SESSION_ID), []);
+  const [boundary] = provider.normalizeMessage(compactBoundaryEvent, SESSION_ID);
+  assert.equal(boundary.content, 'Compacted · auto · 180k tokens');
+  assert.equal(boundary.compact?.phase, 'done');
   const messages = provider.normalizeMessage(liveSummaryMessage, SESSION_ID);
 
   assert.equal(messages.length, 1);

@@ -85,6 +85,25 @@ describe('compaction rows', () => {
       .toMatchObject([{ compact: { phase: 'failed' } }]);
   });
 
+  it('drops a running row that a history merge left below the row that ended it', () => {
+    const at = (second: number) => ({ timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString() });
+    const running = (second: number) => row({
+      content: 'Compacting conversation…', compact: { phase: 'running' }, ...at(second),
+    });
+    const persisted = [
+      { ...boundary(), ...at(20) },
+      { ...summary(), ...at(20) },
+      row({ content: 'on with the work', ...at(30) }),
+    ];
+
+    expect(normalizedToChatMessages([...persisted, running(10)])).toMatchObject([
+      { compact: { phase: 'done' }, compactSummary: 'The summary body' },
+      { content: 'on with the work' },
+    ]);
+    // The next compaction, still under way, is not mistaken for the ended one.
+    expect(normalizedToChatMessages([...persisted, running(40)])[2].compact?.phase).toBe('running');
+  });
+
   it('keeps the summary when it folded into a running row the boundary then replaced', () => {
     const converted = normalizedToChatMessages([
       row({ content: 'Compacting conversation…', compact: { phase: 'running' } }),
