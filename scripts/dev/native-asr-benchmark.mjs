@@ -7,8 +7,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-const [runtimeArg, modelArg, corpusArg, workerArg] = process.argv.slice(2);
-if (!workerArg) throw new Error('Usage: node native-asr-benchmark.mjs <installed package root> <verified model dir> <corpus dir containing manifest.json> <compiled worker.js>');
+const [runtimeArg, modelArg, corpusArg, workerArg, mode] = process.argv.slice(2);
+if (!workerArg) throw new Error('Usage: node native-asr-benchmark.mjs <installed package root> <verified model dir> <corpus dir containing manifest.json> <compiled worker.js> [warm-only]');
 const runtime = path.resolve(runtimeArg);
 const model = path.resolve(modelArg);
 const corpus = path.resolve(corpusArg);
@@ -17,7 +17,7 @@ const require = createRequire(path.join(runtime, 'package.json'));
 const nodePkg = require('sherpa-onnx-node');
 const platform = process.platform === 'win32' ? 'win' : process.platform;
 const platformPkg = 'sherpa-onnx-' + platform + '-' + process.arch;
-const loader = path.dirname(require.resolve(platformPkg + '/package.json'));
+const loader = path.dirname(createRequire(require.resolve('sherpa-onnx-node/package.json')).resolve(platformPkg + '/package.json'));
 const env = process.platform === 'darwin' ? { DYLD_LIBRARY_PATH: loader }
   : process.platform === 'win32' ? { PATH:loader, SystemRoot:process.env.SystemRoot }
     : { LD_LIBRARY_PATH:loader };
@@ -106,7 +106,7 @@ class Worker {
       // Virtual audio time + processing latency for the frame triggering the first subtitle; not a live-RTT measurement.
       firstPartialEstimateMs:firstPartialAudioMs===null?null:firstPartialAudioMs+firstPartialFrameMs, RTF:totalFrameMs/(file.wave.samples.length/16),maxFrameMs};
   }
-  async close(){const exit=new Promise(resolve=>this.child.once('exit',resolve));this.child.kill();await exit;}
+  async close(){if(this.child.exitCode!==null||this.child.signalCode!==null)return;const exit=new Promise(resolve=>this.child.once('exit',resolve));this.child.kill();await exit;}
 }
 function editDist(a,b){
   let prev=Array.from({length:b.length+1},(_,i)=>i);
@@ -123,7 +123,7 @@ function units(text,language){
 }
 const baseline=new nodePkg.OnlineRecognizer(config);
 const results=[];
-for(const file of files){
+if(mode!=='warm-only')for(const file of files){
   const expected=direct(baseline,file);
   const coldWorker=new Worker();
   try {
@@ -136,7 +136,7 @@ try {
   await warmWorker.ready;
   for(const file of files){
     const metrics=await warmWorker.recognize(file);
-    const expected=results.find(row=>row.wav===file.wav&&row.mode==='cold').expected;
+    const expected=results.find(row=>row.wav===file.wav&&row.mode==='cold')?.expected??direct(baseline,file);
     results.push({wav:file.wav,language:file.language,mode:'warm',reference:file.reference,expected,...metrics});
   }
 } finally {await warmWorker.close();}
@@ -148,6 +148,7 @@ function describe(values){
 const summary={};
 for(const mode of ['cold','warm']){
   const rows=results.filter(r=>r.mode===mode);
+  if(!rows.length) continue;
   summary[mode]=Object.fromEntries(['startMs','openMs','finishMs','firstPartialEstimateMs','RTF','maxFrameMs','rssKiB'].map(k=>[k,describe(rows.map(r=>r[k]))]));
   for(const language of ['en','zh','mix']){
     const subset=rows.filter(r=>r.language===language);

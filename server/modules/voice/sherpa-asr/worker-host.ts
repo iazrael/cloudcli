@@ -14,9 +14,11 @@ type Call = {
 type Session = { onSubtitle: (e: Subtitle) => void; onError: (code: string) => void; pending: number };
 
 /** Resolve the npm packages without evaluating native code in the server. */
-export function installedNativeDirectory(): string {
-  const resolve = createRequire(import.meta.url).resolve;
-  resolve('sherpa-onnx-node/package.json');
+export function installedNativeDirectory(entry = import.meta.url): string {
+  const wrapper = createRequire(entry).resolve('sherpa-onnx-node/package.json');
+  // The optional binary belongs to sherpa, NOT to CloudCLI. In npm nested
+  // or pnpm layouts the wrapper's own resolution is the only correct anchor.
+  const resolve = createRequire(wrapper).resolve;
   const platform = process.platform === 'win32' ? 'win' : process.platform;
   return path.dirname(resolve('sherpa-onnx-' + platform + '-' + process.arch + '/package.json'));
 }
