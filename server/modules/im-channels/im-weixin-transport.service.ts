@@ -21,6 +21,8 @@ type Peer = {accountId: string; userId: string};
 type WxAdapter = Adapter<Peer, unknown> & {
   postText(threadId: string, text: string, options: {sendId: string}): Promise<{id: string}>;
   disconnect(): Promise<void>;
+  startTyping?(threadId: string): Promise<void>;
+  stopTyping?(threadId: string): Promise<void>;
 };
 type Inbound = {accountId: string; eventId: string; threadId: string; message: Message};
 type WxModule = {
@@ -109,6 +111,14 @@ export async function createWeixinTransport(input: {
   return {
     async start() { try { await chat.initialize(); } catch (e) { stopped = true; await adapter.disconnect(); throw e; } },
     async stop() { stopped = true; try {await adapter.disconnect();} finally {await chat.shutdown();} },
+    async startTyping(channelId) {
+      if (!isCurrent() || typeof adapter.startTyping !== 'function') return;
+      try { await adapter.startTyping(channelId); } catch { /* best-effort typing indicator */ }
+    },
+    async stopTyping(channelId) {
+      if (!isCurrent() || typeof adapter.stopTyping !== 'function') return;
+      try { await adapter.stopTyping(channelId); } catch { /* best-effort typing indicator */ }
+    },
     async editMessage() {return {ok:false,rateLimited:false,permanent:true,error:'微信不支持编辑消息。'};},
     async postMessage({channelId,threadTs,markdown,sendId}) {
       if (!sendId || threadTs || !isCurrent()) return {ok:false,rateLimited:false,permanent:true,error:'无效的微信出件。'};

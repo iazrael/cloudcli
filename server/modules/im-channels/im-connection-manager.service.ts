@@ -60,6 +60,8 @@ export type ImPlatformTransport = {
   editMessage(input: ImOutboundEditInput): Promise<ImOutboundSendResult>;
   addReaction?(input: ImReactionInput): Promise<{ ok: boolean; error?: string }>;
   removeReaction?(input: ImReactionInput): Promise<{ ok: boolean; error?: string }>;
+  startTyping?(channelId: string): Promise<void>;
+  stopTyping?(channelId: string): Promise<void>;
 };
 
 export type ImTransportFactory = (input: {
@@ -654,6 +656,18 @@ export function createImConnectionManager(dependencies: {
         };
       }
       return transport.removeReaction(input);
+    },
+
+    async startTyping(connectionId: string, channelId: string): Promise<void> {
+      const transport = activeTransports.get(connectionId);
+      if (!transport?.startTyping) return;
+      await transport.startTyping(channelId);
+    },
+
+    async stopTyping(connectionId: string, channelId: string): Promise<void> {
+      const transport = activeTransports.get(connectionId);
+      if (!transport?.stopTyping) return;
+      await transport.stopTyping(channelId);
     },
 
     async testCredentials(credentials: ResolvedSlackCredentials): Promise<ImConnectionTestResult> {

@@ -877,39 +877,76 @@ export function createImDispatcher(dependencies: {
       const targetBot = botsService.getBotById(claimed.bot_id);
       const inheritedPermissionMode = targetBot?.permissionMode ?? 'default';
 
-      const turnResult = await runDetachedChatTurn(
-        {
-          sessionId,
-          userId: claimed.principal_user_id,
-          content: claimed.prompt_text ?? '',
-          options: { permissionMode: inheritedPermissionMode },
-          interruptActiveRun: false,
-          botRunSource: 'im',
-          botRunToken: lease.runToken,
-          allowSlashPassthrough: claimed.allow_slash_passthrough === 1,
-          unattendedApprovalTimeoutMs: connection.approval_timeout_ms,
-          onRunCreated: ({ runId }) => {
-            observedRunId = runId;
-            dependencies.db.setInboxRunId(claimed!.inbox_id, runId);
-          },
-          onBeforeEngineLaunch: () => {
-            const recheck = verifyExecutionPreconditions(claimed!);
-            if (!recheck.ok) {
-              return { allowed: false, reason: recheck.reason };
-            }
-            const marked = dependencies.db.markInboxEngineLaunched(claimed!.inbox_id);
-            if (!marked) {
-              return { allowed: false, reason: 'Inbox item is no longer active.' };
-            }
-            transitionReaction('thinking_face');
-            return { allowed: true };
-          },
-          onOutboundEvent,
-        },
-        { runtime: dependencies.runtime },
-      );
+      const WEIXIN_TYPING_KEEPALIVE_MS = 5_000;
+      let typingTimer: ReturnType<typeof setInterval> | null = null;
+      let typingStarted = false;
+      let typingInFlight = false;
+      const sendTypingPulse = () => {
+        if (turnSettled || stopped || typingInFlight || connection.platform !== 'weixin') return;
+        typingInFlight = true;
+        void dependencies.connectionManager
+          .startTyping(connection.connection_id, claimed!.channel_id)
+          .catch(() => undefined)
+          .finally(() => { typingInFlight = false; });
+      };
+      const beginWeixinTyping = () => {
+        if (connection.platform !== 'weixin' || typingStarted) return;
+        typingStarted = true;
+        sendTypingPulse();
+        typingTimer = setInterval(sendTypingPulse, WEIXIN_TYPING_KEEPALIVE_MS);
+        typingTimer.unref();
+      };
+      const endWeixinTyping = () => {
+        if (typingTimer) {
+          clearInterval(typingTimer);
+          typingTimer = null;
+        }
+        if (typingStarted) {
+          typingStarted = false;
+          void dependencies.connectionManager
+            .stopTyping(connection.connection_id, claimed!.channel_id)
+            .catch(() => undefined);
+        }
+      };
 
-      turnSettled = true;
+      let turnResult;
+      try {
+        turnResult = await runDetachedChatTurn(
+          {
+            sessionId,
+            userId: claimed.principal_user_id,
+            content: claimed.prompt_text ?? '',
+            options: { permissionMode: inheritedPermissionMode },
+            interruptActiveRun: false,
+            botRunSource: 'im',
+            botRunToken: lease.runToken,
+            allowSlashPassthrough: claimed.allow_slash_passthrough === 1,
+            unattendedApprovalTimeoutMs: connection.approval_timeout_ms,
+            onRunCreated: ({ runId }) => {
+              observedRunId = runId;
+              dependencies.db.setInboxRunId(claimed!.inbox_id, runId);
+            },
+            onBeforeEngineLaunch: () => {
+              const recheck = verifyExecutionPreconditions(claimed!);
+              if (!recheck.ok) {
+                return { allowed: false, reason: recheck.reason };
+              }
+              const marked = dependencies.db.markInboxEngineLaunched(claimed!.inbox_id);
+              if (!marked) {
+                return { allowed: false, reason: 'Inbox item is no longer active.' };
+              }
+              transitionReaction('thinking_face');
+              beginWeixinTyping();
+              return { allowed: true };
+            },
+            onOutboundEvent,
+          },
+          { runtime: dependencies.runtime },
+        );
+      } finally {
+        turnSettled = true;
+        endWeixinTyping();
+      }
       if (previewTimer) {
         clearTimeout(previewTimer);
         previewTimer = null;

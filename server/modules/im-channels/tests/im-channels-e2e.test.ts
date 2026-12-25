@@ -544,6 +544,7 @@ test('published adapter → durable inbox → Bot turn → final owner DM (offli
   const pkg = await loadWeixinPackage();
   let poll: (() => Promise<void>) | undefined;
   const sent: Array<{to_user_id:string;item_list:{text_item:{text:string}}[]}> = [];
+  const typingStatuses: number[] = [];
   let loseReplyAfterSending = false;
   const peers = [['stranger','unauthorized'],['owner','/new'],['owner','hello from Weixin']];
   const fetchFn:typeof fetch = async (url, init) => {
@@ -552,6 +553,14 @@ test('published adapter → durable inbox → Bot turn → final owner DM (offli
       message_type:1,from_user_id:peer,to_user_id:'acct',message_id:i+1,context_token:'fixture-context',
       item_list:[{type:1,text_item:{text}}],
     }))});
+    if (pathname.endsWith('/getconfig')) {
+      return Response.json({ ret: 0, typing_ticket: 'fixture-typing-ticket' });
+    }
+    if (pathname.endsWith('/sendtyping')) {
+      const payload = JSON.parse(String(init?.body)) as { status?: number };
+      if (typeof payload.status === 'number') typingStatuses.push(payload.status);
+      return Response.json({ ret: 0 });
+    }
     if(pathname.endsWith('/sendmessage')) {
       sent.push(JSON.parse(String(init?.body)).msg);
       if (loseReplyAfterSending) throw new TypeError('synthetic lost response');
@@ -620,6 +629,8 @@ test('published adapter → durable inbox → Bot turn → final owner DM (offli
     await poll();
     await waitUntil(()=>sent.length===1);
     assert.equal(runtimeCalls.length,1);
+    assert.ok(typingStatuses.includes(1), 'Weixin turn should emit typing start (status=1)');
+    assert.ok(typingStatuses.includes(2), 'Weixin turn should emit typing cancel (status=2)');
     assert.equal(m.db.listRecentInboxByConnection(conn.connection_id).length,1);
     assert.equal(sent[0].to_user_id,'owner');
     assert.match(sent[0].item_list[0].text_item.text,/hello from Weixin/);
