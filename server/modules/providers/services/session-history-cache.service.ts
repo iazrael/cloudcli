@@ -53,8 +53,13 @@ type GetFullHistoryArgs = {
  * into many rows, while a large image-heavy source becomes small references.
  * UTF-16 strings and per-row objects are conservatively charged in addition
  * to the serialized shape. An oversized entry is served without retaining it.
+ *
+ * Sized to keep one very long session resident (~40 MB for a 1,200-message
+ * transcript): the total budget is also the per-entry ceiling, so the largest
+ * single entry fits while the LRU still evicts the previous giant to stay
+ * within budget.
  */
-const MAX_CACHED_HISTORY_BYTES = 32 * 1024 * 1024;
+const MAX_CACHED_HISTORY_BYTES = 64 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 8;
 
 export function createSessionHistoryCache(

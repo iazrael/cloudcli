@@ -56,6 +56,7 @@ import {
   isOptimisticPromptRow,
   upsertToolUseRow,
 } from '@/modules/chat/utils/sessionMessageReconciliation';
+import { isPersistedCopyOfUserPrompt } from '@/modules/chat/utils/sessionTimelinePromptHandoff';
 import { isThinkingRowEchoOnServer, upsertThinkingRow } from '@/modules/chat/utils/sessionThinkingRows';
 import {
   claimExactServerToolCall,
@@ -104,6 +105,10 @@ export type LiveTurnOverlay = {
   baseServerRowId: string | null | undefined;
   /** Whether `serverMessages` was non-empty when the overlay started. */
   hadServerHistoryAtStart: boolean;
+  /** Server timestamp of the anchor row, when this page had loaded it. */
+  baseServerTimestamp?: string;
+  /** Rows the session's persisted history held when the anchor was its last. */
+  baseServerTotal?: number;
   phase: LiveTurnPhase;
   completeOutcome?: { success: boolean; aborted: boolean };
   /** Bounded retry counter while waiting for disk persistence after `complete`. */
@@ -377,6 +382,35 @@ function compactText(text: string | undefined): string {
 }
 
 /**
+ * Index of the last row persisted before the turn, for a history page that no
+ * longer contains the anchor row; -1 when the page lies entirely inside the
+ * turn, so the anchor was paged out.
+ *
+ * An anchor also disappears when its row was rewritten under another id. Such
+ * a page still reaches back before the turn: one of its rows is as old as the
+ * anchor, or it holds more rows than history has gained since. Without telling
+ * the two apart, a prompt that is not persisted yet looks like one that was
+ * paged out together with the anchor, and would be dropped from the screen.
+ */
+function findRewrittenAnchorIndex(
+  serverMessages: NormalizedMessage[],
+  overlay: LiveTurnOverlay,
+  total: number,
+): number {
+  const anchorTime = Date.parse(overlay.baseServerTimestamp ?? '');
+  for (let index = serverMessages.length - 1; index >= 0; index -= 1) {
+    if (Date.parse(serverMessages[index].timestamp) <= anchorTime) {
+      return index;
+    }
+  }
+  if (overlay.baseServerTotal === undefined) {
+    return -1;
+  }
+  const rowsGained = Math.max(0, total - overlay.baseServerTotal);
+  return Math.max(-1, serverMessages.length - rowsGained - 1);
+}
+
+/**
  * Resolves the server slice index (`cutIdx`) for a `full_turn` overlay.
  * Returns `{ mode: 'full_turn', cutIdx }` when the boundary is valid, or
  * `{ mode: 'tail_append' }` when the anchor is unknown or was rewritten away.
@@ -385,6 +419,7 @@ function resolveFullTurnCut(
   serverMessages: NormalizedMessage[],
   overlay: LiveTurnOverlay,
   hasMore: boolean,
+  total: number,
 ): { mode: 'full_turn'; cutIdx: number } | { mode: 'tail_append' } {
   if (overlay.ownership !== 'full_turn') {
     return { mode: 'tail_append' };
@@ -402,9 +437,10 @@ function resolveFullTurnCut(
   }
   // A long turn can push the anchor out of the newest page window. When we
   // know history was loaded at turn start and older pages exist, the current
-  // newest page sits entirely after the anchor.
+  // newest page sits entirely after the anchor, unless the anchor row was
+  // merely rewritten.
   if (hasMore && overlay.hadServerHistoryAtStart) {
-    return { mode: 'full_turn', cutIdx: -1 };
+    return { mode: 'full_turn', cutIdx: findRewrittenAnchorIndex(serverMessages, overlay, total) };
   }
   return { mode: 'tail_append' };
 }
@@ -417,6 +453,7 @@ function resolveServerTurnRows(
   serverMessages: NormalizedMessage[],
   overlay: LiveTurnOverlay,
   hasMore: boolean,
+  total: number,
 ): { rows: NormalizedMessage[]; anchorScrolledOut: boolean } {
   if (serverMessages.length === 0) {
     return { rows: EMPTY, anchorScrolledOut: false };
@@ -432,7 +469,10 @@ function resolveServerTurnRows(
       return { rows: serverMessages.slice(anchorIndex + 1), anchorScrolledOut: false };
     }
     if (hasMore && overlay.hadServerHistoryAtStart) {
-      return { rows: serverMessages, anchorScrolledOut: true };
+      const rewrittenIndex = findRewrittenAnchorIndex(serverMessages, overlay, total);
+      return rewrittenIndex >= 0
+        ? { rows: serverMessages.slice(rewrittenIndex + 1), anchorScrolledOut: false }
+        : { rows: serverMessages, anchorScrolledOut: true };
     }
   }
 
@@ -546,7 +586,6 @@ function isSuccessfulTurnPersisted(
   }
 
   const liveTopUsers = overlay.rows.filter(isTopLevelUserRow);
-  const serverTopUsers = serverTurnRows.filter(isTopLevelUserRow);
 
   let serverAfterLastUser = serverTurnRows;
   if (liveTopUsers.length > 0) {
@@ -567,14 +606,24 @@ function isSuccessfulTurnPersisted(
         serverAfterLastUser = serverTurnRows.slice(matchedIndex + 1);
       }
     } else if (!anchorScrolledOut) {
-      if (serverTopUsers.length < liveTopUsers.length) {
-        return false;
+      // Pair the live prompts against their own persisted copies in order.
+      // Engine-injected user rows (task notifications, attachments) do not
+      // correspond to a live prompt and must not satisfy the pairing; keeping
+      // the overlay until the real copy lands keeps the user bubble on screen.
+      let searchFrom = 0;
+      let correspondingIndex = -1;
+      for (const liveUser of liveTopUsers) {
+        const matchIndex = serverTurnRows.findIndex((row, index) => (
+          index >= searchFrom
+          && isTopLevelUserRow(row)
+          && isPersistedCopyOfUserPrompt(liveUser, row)
+        ));
+        if (matchIndex < 0) {
+          return false;
+        }
+        correspondingIndex = matchIndex;
+        searchFrom = matchIndex + 1;
       }
-      // Pair the last live optimistic prompt against its corresponding
-      // persisted user row so a newer turn's user prompt appended afterwards
-      // does not hide this turn's reply.
-      const correspondingServerUser = serverTopUsers[liveTopUsers.length - 1];
-      const correspondingIndex = serverTurnRows.lastIndexOf(correspondingServerUser);
       serverAfterLastUser = serverTurnRows.slice(correspondingIndex + 1);
     }
   }
@@ -819,23 +868,25 @@ function mergeTailAppend(
     }
   }
 
-  // Determine whether the optimistic prompt at the start of this overlay
-  // already has a persisted counterpart after `baseServerRowId`.
-  let hasPersistedUserAfterBase = false;
-  if (overlay.baseServerRowId === null) {
-    hasPersistedUserAfterBase = server.some(isTopLevelUserRow);
-  } else if (typeof overlay.baseServerRowId === 'string') {
+  // Determine which user rows after `baseServerRowId` persist the overlay's
+  // optimistic prompts. Only the same prompt's copy may retire a live row; an
+  // engine-injected user row (task notification, attachment) is not a driver.
+  let persistedPromptCopies = server;
+  if (typeof overlay.baseServerRowId === 'string') {
     const baseIdx = server.findIndex((row) => row.id === overlay.baseServerRowId);
-    if (baseIdx >= 0) {
-      hasPersistedUserAfterBase = server.slice(baseIdx + 1).some(isTopLevelUserRow);
-    }
+    persistedPromptCopies = baseIdx >= 0 ? server.slice(baseIdx + 1) : EMPTY;
   }
 
   const extra = liveRows.filter((row) => {
     if (serverIds.has(row.id)) {
       return false;
     }
-    if (isOptimisticPromptRow(row) && hasPersistedUserAfterBase) {
+    if (
+      isOptimisticPromptRow(row)
+      && persistedPromptCopies.some((candidate) => (
+        isTopLevelUserRow(candidate) && isPersistedCopyOfUserPrompt(row, candidate)
+      ))
+    ) {
       return false;
     }
     if (row.kind === 'thinking' && isThinkingRowEchoOnServer(row, server)) {
@@ -934,13 +985,13 @@ function shedNestedOverlayRows(rows: NormalizedMessage[]): NormalizedMessage[] {
 }
 
 function computeMerged(slot: SessionSlot): NormalizedMessage[] {
-  const { serverMessages, liveOverlay, ephemeralNotices, hasMore } = slot;
+  const { serverMessages, liveOverlay, ephemeralNotices, hasMore, total } = slot;
   let core: NormalizedMessage[];
 
   if (!liveOverlay || liveOverlay.rows.length === 0) {
     core = serverMessages;
   } else {
-    const cut = resolveFullTurnCut(serverMessages, liveOverlay, hasMore);
+    const cut = resolveFullTurnCut(serverMessages, liveOverlay, hasMore, total);
     if (cut.mode === 'full_turn') {
       let prefixEnd = cut.cutIdx + 1;
       let overlayStart = 0;
@@ -958,7 +1009,7 @@ function computeMerged(slot: SessionSlot): NormalizedMessage[] {
         if (
           firstOverlayRow
           && isTopLevelUserRow(firstOverlayRow)
-          && (isOptimisticPromptRow(firstOverlayRow) || firstOverlayRow.id === nextServerRow.id)
+          && isPersistedCopyOfUserPrompt(firstOverlayRow, nextServerRow)
         ) {
           prefixEnd += 1;
           overlayStart = 1;
@@ -1307,11 +1358,16 @@ export class SessionTimelineStore {
       opts.ownership === 'full_turn' && opts.baseServerRowId === undefined
         ? 'tail_append'
         : opts.ownership;
+    const anchorIndex = slot.serverMessages.findIndex((row) => row.id === opts.baseServerRowId);
     return {
       rows: opts.rows ?? EMPTY,
       ownership,
       baseServerRowId: opts.baseServerRowId,
       hadServerHistoryAtStart: opts.anchorPersistedAtStart === true || slot.serverMessages.length > 0,
+      ...(anchorIndex >= 0 ? {
+        baseServerTimestamp: slot.serverMessages[anchorIndex].timestamp,
+        baseServerTotal: slot.total - (slot.serverMessages.length - 1 - anchorIndex),
+      } : {}),
       phase: 'running',
       settleAttempts: 0,
       isBackgroundReport: opts.isBackgroundReport,
@@ -1409,7 +1465,7 @@ export class SessionTimelineStore {
       if (slot.liveOverlay.phase === 'settling') {
         this.trySettleLiveOverlay(sessionId, slot, false);
       } else if (!slot.liveOverlay.isBackgroundReport && slot.liveOverlay.rows.some(isTopLevelUserRow)) {
-        const prior = resolveServerTurnRows(slot.serverMessages, slot.liveOverlay, slot.hasMore);
+        const prior = resolveServerTurnRows(slot.serverMessages, slot.liveOverlay, slot.hasMore, slot.total);
         if (isSuccessfulTurnPersisted(slot.liveOverlay, prior.rows, prior.anchorScrolledOut)) {
           this.clearLiveOverlay(sessionId, slot);
         }
@@ -1537,7 +1593,7 @@ export class SessionTimelineStore {
       if (this.hasPendingBackgroundWork(sessionId) || !fromServerRefresh) {
         return { settled: false, needsRetry: false, attempts: overlay.settleAttempts };
       }
-      const resolved = resolveServerTurnRows(slot.serverMessages, overlay, slot.hasMore);
+      const resolved = resolveServerTurnRows(slot.serverMessages, overlay, slot.hasMore, slot.total);
       const hasTopLevelOutput = overlay.rows.some(isSubstantiveOutputRow);
       const ready = hasTopLevelOutput
         ? isSuccessfulTurnPersisted(overlay, resolved.rows, resolved.anchorScrolledOut)
@@ -1627,7 +1683,7 @@ export class SessionTimelineStore {
 
     // Settling turn (`complete` received):
     const outcome = overlay.completeOutcome ?? { success: true, aborted: false };
-    const resolved = resolveServerTurnRows(slot.serverMessages, overlay, slot.hasMore);
+    const resolved = resolveServerTurnRows(slot.serverMessages, overlay, slot.hasMore, slot.total);
     const serverTurnRows = resolved.rows;
 
     if (!outcome.success || outcome.aborted) {
@@ -2384,14 +2440,24 @@ export class SessionTimelineStore {
     }
 
     if (!nextServerMessages) {
-      console.warn(`[SessionStore] Could not bridge latest history for ${sessionId}; retaining cached suffix.`);
-      return {
-        applied: false,
-        changed,
-        deferred: false,
-        needsSettleRetry: false,
-        settleAttempts: slot.liveOverlay?.settleAttempts ?? 0,
-      };
+      if (latestPage.messages.length === 0) {
+        console.warn(`[SessionStore] Could not bridge latest history for ${sessionId}; retaining cached suffix.`);
+        return {
+          applied: false,
+          changed,
+          deferred: false,
+          needsSettleRetry: false,
+          settleAttempts: slot.liveOverlay?.settleAttempts ?? 0,
+        };
+      }
+      // The overlap vanished (a row was rewritten or filtered since the cached
+      // page). Retaining the stale suffix would leave the view stuck until a
+      // manual session switch; replace it with the authoritative latest page
+      // exactly like the full fetch on switch does. Older pages reload on
+      // scroll.
+      console.warn(`[SessionStore] Could not bridge latest history for ${sessionId}; replacing cached suffix with the latest page.`);
+      nextServerMessages = latestPage.messages;
+      nextHasMore = latestPage.hasMore;
     }
 
     const serverContentUnchanged =
