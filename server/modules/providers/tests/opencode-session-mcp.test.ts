@@ -58,14 +58,19 @@ const createFakeClient = () => {
 
 test('every session hides all per-session servers and only its owner sees them again', () => {
   const plain = resolveOpenCodeSessionMcpRules('app-plain', []);
-  assert.deepEqual(plain, [{ action: 'ccs-*', resource: '*', effect: 'deny' }]);
+  // The shared execution bridge carries no session identity, so it stays hidden
+  // even from a session that has no copy of its own.
+  assert.deepEqual(plain, [
+    { action: 'ccs-*', resource: '*', effect: 'deny' },
+    { action: 'cloudcli-execution_*', resource: '*', effect: 'deny' },
+  ]);
 
   const first = resolveOpenCodeSessionMcpRules('app-1', [botServer()]);
   const second = resolveOpenCodeSessionMcpRules('app-2', [botServer()]);
   // The engine applies the last matching rule, so the allow has to come last.
-  assert.deepEqual(first.map((rule) => rule.effect), ['deny', 'allow']);
-  assert.match(first[1].action, /^ccs-[0-9a-f]{10}-\*$/);
-  assert.notEqual(first[1].action, second[1].action);
+  assert.deepEqual(first.map((rule) => rule.effect), ['deny', 'deny', 'allow']);
+  assert.match(first[2].action, /^ccs-[0-9a-f]{10}-\*$/);
+  assert.notEqual(first[2].action, second[2].action);
 });
 
 test('the execution bridge is bound to the session and replaces the shared one', () => {
@@ -74,9 +79,6 @@ test('the execution bridge is bound to the session and replaces the shared one',
   const bridge = servers[1];
   assert.ok(bridge.type === 'stdio');
   assert.deepEqual(bridge.env, { CLOUDCLI_EXECUTION_MANAGED_TOKEN: 'managed', CLOUDCLI_EXECUTION_SESSION: 'app-1' });
-  assert.deepEqual(resolveOpenCodeSessionMcpRules('app-1', servers).at(-1), {
-    action: 'cloudcli-execution_*', resource: '*', effect: 'deny',
-  });
 
   assert.deepEqual(buildOpenCodeSessionMcpServers('app-1', [], []), [], 'orchestration is off: nothing to bind');
 });
@@ -136,6 +138,50 @@ test('a turn waits for a connecting server and goes on without one that never co
 
   await manager.apply(fake.client, 'app-2', '/p', [botServer()]);
   assert.equal(fake.statuses.get(fake.calls[1][2]), 'pending', 'the wait ended at its limit');
+  manager.reset();
+});
+
+test('a turn fails without a server it needs, and the next one starts it again', async () => {
+  const fake = createFakeClient();
+  const manager = new OpenCodeSessionMcpManager({ isSessionBusy: () => false, requiredReadyTimeoutMs: 150 });
+  const apply = () => manager.apply(fake.client, 'app-1', '/p', [botServer()], ['cloudcli-bot']);
+
+  fake.startAs('failed');
+  await assert.rejects(apply(), /cloudcli-bot: failed.*not sent/);
+  fake.startAs('pending');
+  await assert.rejects(apply(), /cloudcli-bot: pending/);
+  fake.statuses.clear();
+  const listMcpServers = fake.client.listMcpServers;
+  fake.client.listMcpServers = async () => [];
+  await assert.rejects(apply(), /cloudcli-bot: no state reported/);
+
+  // The service lost the server; registering it again connects it.
+  fake.client.listMcpServers = listMcpServers;
+  fake.statuses.clear();
+  fake.startAs('connected');
+  await apply();
+  assert.equal(fake.statuses.size, 1);
+  manager.reset();
+});
+
+test('a server the turn can do without does not take a needed one down', async () => {
+  const fake = createFakeClient();
+  const manager = new OpenCodeSessionMcpManager({ isSessionBusy: () => false });
+  const servers = buildOpenCodeSessionMcpServers('app-1', [botServer()], [executionBridge]);
+  const putMcpServer = fake.client.putMcpServer;
+  let refused = 'cloudcli-execution';
+  fake.client.putMcpServer = async (directory, name, config) => {
+    if (name.endsWith(refused)) {
+      throw new Error('refused');
+    }
+    await putMcpServer(directory, name, config);
+  };
+
+  await manager.apply(fake.client, 'app-1', '/p', servers, ['cloudcli-bot']);
+  assert.deepEqual([...fake.configs.keys()].map((name) => name.slice(15)), ['cloudcli-bot']);
+
+  refused = 'cloudcli-bot';
+  await assert.rejects(manager.apply(fake.client, 'app-2', '/p', servers, ['cloudcli-bot']), /refused/);
   manager.reset();
 });
 

@@ -37,6 +37,9 @@ import {
 /** Prefix of every server cloudcli registers for a single session. */
 const SESSION_SERVER_PREFIX = 'ccs';
 
+/** `ccs-<hash>-`, in front of the name the caller gave the server. */
+const SESSION_SERVER_NAME_PREFIX = new RegExp(`^${SESSION_SERVER_PREFIX}-[0-9a-f]{10}-`);
+
 /** `ccs-<hash>-<server>_<tool>`; managed server names never contain an underscore. */
 const SESSION_TOOL_PATTERN = new RegExp(`^${SESSION_SERVER_PREFIX}-[0-9a-f]{10}-([^_]+)_(.+)$`);
 
@@ -48,21 +51,29 @@ const EXECUTION_SESSION_ENV = 'CLOUDCLI_EXECUTION_SESSION';
 
 /** How long the servers of an idle session stay registered. */
 const DEFAULT_IDLE_MS = 10 * 60_000;
-/** How long a turn waits for freshly registered servers to connect. */
+/** How long a turn waits for a server it can do without. */
 const DEFAULT_READY_TIMEOUT_MS = 10_000;
+/** How long a turn waits for a server it needs; the turn fails afterwards. */
+const DEFAULT_REQUIRED_READY_TIMEOUT_MS = 30_000;
 const READY_POLL_MS = 100;
 
 /**
- * Hides every per-session server. Part of the rules of every session, so a
- * chat never sees the tools of a Bot working in the same directory.
+ * Hides the servers a session may only use as its own copy. Part of the rules
+ * of every session:
+ *
+ * - the per-session servers, so a chat never sees the tools of a Bot working
+ *   in the same directory;
+ * - the execution bridge of the user's configuration. It carries no session
+ *   identity, so the server would take its calls for an external orchestrator
+ *   and skip the checks on the session. A session whose own copy could not be
+ *   registered therefore has no orchestration tools at all.
  *
  * Consumers: `resolveOpenCodeSessionMcpRules` and the side question's fork.
  */
-export const DENY_SESSION_MCP_RULE: OpenCodePermissionRule = {
-  action: `${SESSION_SERVER_PREFIX}-*`,
-  resource: '*',
-  effect: 'deny',
-};
+export const DENY_SHARED_MCP_RULES: readonly OpenCodePermissionRule[] = [
+  { action: `${SESSION_SERVER_PREFIX}-*`, resource: '*', effect: 'deny' },
+  { action: `${EXECUTION_MCP_SERVER_NAME}_*`, resource: '*', effect: 'deny' },
+];
 
 /** The part of a server name that identifies one app session. */
 function sessionServerPrefix(appSessionId: string): string {
@@ -81,14 +92,9 @@ export function resolveOpenCodeSessionMcpRules(
   appSessionId: string,
   servers: readonly SessionDynamicMcpServer[],
 ): OpenCodePermissionRule[] {
-  const rules = [DENY_SESSION_MCP_RULE];
+  const rules = [...DENY_SHARED_MCP_RULES];
   if (servers.length > 0) {
     rules.push({ action: `${sessionServerPrefix(appSessionId)}-*`, resource: '*', effect: 'allow' });
-  }
-  if (servers.some((server) => server.name === EXECUTION_MCP_SERVER_NAME)) {
-    // The bridge in the user's configuration carries no session identity; the
-    // session's own copy replaces it.
-    rules.push({ action: `${EXECUTION_MCP_SERVER_NAME}_*`, resource: '*', effect: 'deny' });
   }
   return rules;
 }
@@ -162,6 +168,7 @@ type ManagerDependencies = {
   isSessionBusy: (appSessionId: string) => boolean;
   idleMs?: number;
   readyTimeoutMs?: number;
+  requiredReadyTimeoutMs?: number;
 };
 
 /**
@@ -176,16 +183,22 @@ export class OpenCodeSessionMcpManager {
   private readonly removals = new Map<string, Promise<void>>();
   private readonly idleMs: number;
   private readonly readyTimeoutMs: number;
+  private readonly requiredReadyTimeoutMs: number;
 
   constructor(private readonly dependencies: ManagerDependencies) {
     this.idleMs = dependencies.idleMs ?? DEFAULT_IDLE_MS;
     this.readyTimeoutMs = dependencies.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+    this.requiredReadyTimeoutMs = dependencies.requiredReadyTimeoutMs ?? DEFAULT_REQUIRED_READY_TIMEOUT_MS;
   }
 
   /**
    * Makes the service run exactly these servers for the session and waits, for
-   * a bounded time, until they are connected. A server that does not connect is
-   * logged and the turn goes on without it.
+   * a bounded time, until they are connected.
+   *
+   * Rejects when a server named in `requiredNames` cannot be registered or does
+   * not connect: a Bot that answers without its tools looks like one that
+   * works. The next turn tries again. Any other server is logged and the turn
+   * goes on without it.
    *
    * Servers that are already registered with the same configuration are left
    * alone, unless the service lost or failed them since.
@@ -195,6 +208,7 @@ export class OpenCodeSessionMcpManager {
     appSessionId: string,
     directory: string,
     servers: readonly SessionDynamicMcpServer[],
+    requiredNames: readonly string[] = [],
   ): Promise<void> {
     await this.removals.get(appSessionId);
     if (this.bindings.has(appSessionId) && this.bindings.get(appSessionId)?.directory !== directory) {
@@ -209,10 +223,9 @@ export class OpenCodeSessionMcpManager {
     binding.client = client;
     this.clearIdleTimer(binding);
 
-    const wanted = new Map(servers.map((server) => [
-      `${sessionServerPrefix(appSessionId)}-${server.name}`,
-      toEngineConfig(server),
-    ]));
+    const toEngineName = (serverName: string) => `${sessionServerPrefix(appSessionId)}-${serverName}`;
+    const wanted = new Map(servers.map((server) => [toEngineName(server.name), toEngineConfig(server)]));
+    const required = requiredNames.map(toEngineName);
     for (const name of [...binding.servers.keys()]) {
       if (!wanted.has(name)) {
         await this.removeServer(binding, name);
@@ -231,10 +244,23 @@ export class OpenCodeSessionMcpManager {
       if (binding.servers.get(name) === serialized && status !== undefined && status !== 'failed') {
         continue;
       }
-      await client.putMcpServer(directory, name, config);
-      binding.servers.set(name, serialized);
+      try {
+        await client.putMcpServer(directory, name, config);
+        binding.servers.set(name, serialized);
+      } catch (error) {
+        binding.servers.delete(name);
+        if (required.includes(name)) {
+          throw error;
+        }
+        console.warn(`[OpenCode] failed to register the session MCP server "${name}":`, errorMessage(error));
+      }
     }
-    await this.waitUntilConnected(client, directory, [...wanted.keys()]);
+    await this.waitUntilConnected(
+      client,
+      directory,
+      required,
+      [...binding.servers.keys()].filter((name) => !required.includes(name)),
+    );
   }
 
   /**
@@ -297,13 +323,32 @@ export class OpenCodeSessionMcpManager {
     }
   }
 
-  private async waitUntilConnected(client: OpenCodeApiClient, directory: string, names: string[]): Promise<void> {
-    const deadline = Date.now() + this.readyTimeoutMs;
+  /** Resolves once every server has settled; rejects unless all of `required` are connected. */
+  private async waitUntilConnected(
+    client: OpenCodeApiClient,
+    directory: string,
+    required: readonly string[],
+    optional: readonly string[],
+  ): Promise<void> {
+    const startedAt = Date.now();
     for (;;) {
       const statuses = await this.readStatuses(client, directory);
-      const pending = names.filter((name) => statuses.get(name) === 'pending');
-      if (pending.length === 0 || Date.now() >= deadline) {
-        const missing = names.filter((name) => statuses.get(name) !== 'connected');
+      const elapsed = Date.now() - startedAt;
+      const unavailable = required.filter((name) => statuses.get(name) !== 'connected');
+      // A state the service could not report yet may still turn out connected.
+      const canStillConnect = unavailable.every((name) => ['pending', undefined].includes(statuses.get(name)));
+      if (unavailable.length > 0 && (!canStillConnect || elapsed >= this.requiredReadyTimeoutMs)) {
+        const states = unavailable.map((name) => (
+          `${name.replace(SESSION_SERVER_NAME_PREFIX, '')}: ${statuses.get(name) ?? 'no state reported'}`
+        ));
+        throw new Error(
+          `OpenCode could not connect the tools this session needs (${states.join(', ')}). `
+          + 'The message was not sent. Please try again.',
+        );
+      }
+      const waiting = optional.filter((name) => statuses.get(name) === 'pending');
+      if (unavailable.length === 0 && (waiting.length === 0 || elapsed >= this.readyTimeoutMs)) {
+        const missing = optional.filter((name) => statuses.get(name) !== 'connected');
         if (missing.length > 0) {
           console.warn('[OpenCode] session MCP servers are not connected; continuing the turn without them:', missing);
         }

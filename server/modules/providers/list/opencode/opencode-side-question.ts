@@ -9,7 +9,7 @@ import type {
 import type { OpenCodeApiClient, OpenCodePermissionRule } from './opencode-api.client.js';
 import type { OpenCodeEventEnvelope } from './opencode-event-stream.js';
 import { ensureOpenCodeClient } from './opencode-runtime.provider.js';
-import { DENY_SESSION_MCP_RULE } from './opencode-session-mcp.js';
+import { DENY_SHARED_MCP_RULES } from './opencode-session-mcp.js';
 
 /**
  * Answers one side question on an ephemeral, read-only fork of an OpenCode
@@ -30,11 +30,11 @@ import { DENY_SESSION_MCP_RULE } from './opencode-session-mcp.js';
 /**
  * Actions a side question denies on its fork; the mirror of claude's
  * Read/Grep/Glob. The rules replace the parent's, so the per-session MCP
- * servers have to be hidden again.
+ * servers and the shared execution bridge have to be hidden again.
  */
 const SIDE_QUESTION_DENY_RULES: OpenCodePermissionRule[] = [
   ...['shell', 'edit', 'write', 'patch'].map((action) => ({ action, resource: '*', effect: 'deny' as const })),
-  DENY_SESSION_MCP_RULE,
+  ...DENY_SHARED_MCP_RULES,
 ];
 
 /** A short preamble so the fork answers the side question, not the conversation. */

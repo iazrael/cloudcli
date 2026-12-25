@@ -248,9 +248,9 @@ export function createOpenCodeRuntime(dependencies: RuntimeDependencies = {}): I
 
   /**
    * Registers the servers only this session may use and returns the rules that
-   * expose them. The injected ones (a Bot's tools) are required. The execution
-   * bridge is not: without its own copy the session keeps the one the user's
-   * configuration registers.
+   * expose them. The injected ones (a Bot's tools) are required: the turn fails
+   * without them. The execution bridge is not: without its own copy the session
+   * runs without orchestration tools, never with the shared bridge.
    */
   const applySessionMcp = async (
     activeClient: OpenCodeApiClient,
@@ -264,15 +264,7 @@ export function createOpenCodeRuntime(dependencies: RuntimeDependencies = {}): I
     } catch (error) {
       console.warn('[OpenCode] failed to read the configured MCP servers:', error);
     }
-    try {
-      await sessionMcp.apply(activeClient, appSessionId, directory, servers);
-    } catch (error) {
-      if (injected.length > 0) {
-        throw error;
-      }
-      console.warn('[OpenCode] failed to register the session MCP servers:', error);
-      servers = [];
-    }
+    await sessionMcp.apply(activeClient, appSessionId, directory, servers, injected.map((server) => server.name));
     return resolveOpenCodeSessionMcpRules(appSessionId, servers);
   };
 

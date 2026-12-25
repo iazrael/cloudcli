@@ -47,8 +47,8 @@ after(async () => {
   await rm(databaseDirectory, { recursive: true, force: true });
 });
 
-/** Part of every session's rules: the tools of Bots in the same directory stay hidden. */
-const HIDE_SESSION_SERVERS = { action: 'ccs-*', resource: '*', effect: 'deny' };
+/** Part of every session's rules: Bots' tools and the shared execution bridge stay hidden. */
+const HIDE_SHARED_SERVERS = ['ccs-*', 'cloudcli-execution_*'].map((action) => ({ action, resource: '*', effect: 'deny' }));
 
 type RecordedRequest = { method: string; path: string; body: unknown };
 
@@ -67,6 +67,8 @@ type FakeService = {
   interruptResult: boolean;
   /** Plays an engine that predates the experimental endpoints. */
   lacksExperimentalApi: boolean;
+  /** The state the service reports for every registered MCP server. */
+  mcpStatus: string;
   waitForRequest: (predicate: (request: RecordedRequest) => boolean) => Promise<RecordedRequest>;
   close: () => void;
 };
@@ -91,6 +93,7 @@ const startFakeService = async (): Promise<FakeService> => {
     },
     interruptResult: true,
     lacksExperimentalApi: false,
+    mcpStatus: 'connected',
     waitForRequest: (predicate) => new Promise((resolve) => {
       const existing = requests.find(predicate);
       if (existing) {
@@ -136,7 +139,7 @@ const startFakeService = async (): Promise<FakeService> => {
         const names = requests
           .filter((entry) => entry.method === 'PUT' && entry.path.startsWith('/api/experimental/mcp/'))
           .map((entry) => entry.path.split('/').at(-1)?.split('?')[0]);
-        reply(200, { data: [...new Set(names)].map((name) => ({ name, status: { status: 'connected' } })) });
+        reply(200, { data: [...new Set(names)].map((name) => ({ name, status: { status: service.mcpStatus } })) });
       } else if (request.method === 'POST' && url === '/api/session') {
         reply(200, { data: { id: 'ses_new' } });
       } else if (request.method === 'POST' && url.endsWith('/prompt')) {
@@ -286,7 +289,7 @@ test('first send creates the session in the project directory, applies mode and 
     assert.deepEqual(service.requests[2].body, {
       permissions: [
         ...['shell', 'edit', 'write', 'patch'].map((action) => ({ action, resource: '*', effect: 'ask' })),
-        HIDE_SESSION_SERVERS,
+        ...HIDE_SHARED_SERVERS,
       ],
     });
     assert.deepEqual(service.requests[3].body, { model: { providerID: 'opencode-go', id: 'glm-5.3', variant: 'high' } });
@@ -402,14 +405,14 @@ test('a resumed session skips creation and only re-applies settings that changed
       ['', {
         permissions: [
           ...['shell', 'edit', 'write', 'patch'].map((action) => ({ action, resource: '*', effect: 'ask' })),
-          HIDE_SESSION_SERVERS,
+          ...HIDE_SHARED_SERVERS,
         ],
       }],
       // A Bot this session belonged to may have been deleted since.
       [`/api/experimental/session/ses_new/instructions/entries/cloudcli-bot`, undefined],
       ['/prompt', { text: 'one' }],
       ['/agent', { agent: 'build' }],
-      ['', { permissions: [{ action: 'shell', resource: '*', effect: 'ask' }, HIDE_SESSION_SERVERS] }],
+      ['', { permissions: [{ action: 'shell', resource: '*', effect: 'ask' }, ...HIDE_SHARED_SERVERS] }],
       ['/prompt', { text: 'two' }],
     ]);
     assert.equal(first.sessionIds.length, 0, 'no session_created on resume');
@@ -424,7 +427,7 @@ test('bypassPermissions leaves no mode rules so the engine default (allow all) a
     await service.waitForRequest((request) => request.path.endsWith('/prompt'));
     service.emit(session('session.execution.succeeded', {}));
     await running;
-    assert.deepEqual(service.requests.find((request) => request.method === 'PATCH')?.body, { permissions: [HIDE_SESSION_SERVERS] });
+    assert.deepEqual(service.requests.find((request) => request.method === 'PATCH')?.body, { permissions: [...HIDE_SHARED_SERVERS] });
   });
 });
 
@@ -459,15 +462,44 @@ test('a Bot turn gets its own tools and instructions before the prompt is sent',
     });
     assert.deepEqual(writes.find((request) => request.method === 'PATCH')?.body, {
       permissions: [
-        HIDE_SESSION_SERVERS,
+        ...HIDE_SHARED_SERVERS,
         { action: `${prefix}-*`, resource: '*', effect: 'allow' },
-        { action: 'cloudcli-execution_*', resource: '*', effect: 'deny' },
       ],
     });
     const instruction = writes.findIndex((request) => request.path.endsWith('/instructions/entries/cloudcli-bot'));
     assert.deepEqual(writes[instruction].body, { value: 'You are the project steward.' });
     assert.ok(instruction < writes.findIndex((request) => request.path.endsWith('/prompt')));
     assert.equal(frames.at(-1)?.kind, 'complete');
+  }, [{
+    provider: 'opencode', name: 'cloudcli-execution', scope: 'user', transport: 'stdio', command: 'node', args: ['execution-mcp.js'],
+  }]);
+});
+
+test('a Bot whose tools do not connect fails before the prompt is sent', async () => {
+  await withRuntime(async ({ service, runtime }) => {
+    service.mcpStatus = 'failed';
+    const { writer, frames } = makeWriter();
+    await assert.rejects(runtime.run('status?', BOT_OPTIONS, writer, makeContext(null)), /cloudcli-bot: failed/);
+    assert.ok(!service.requests.some((request) => request.path.endsWith('/prompt')), 'a Bot without its tools must not answer');
+    assert.match(String(frames.find((frame) => frame.kind === 'error')?.content), /try again/);
+    assert.equal(frames.at(-1)?.success, false);
+  });
+});
+
+test('a chat that cannot get its own execution bridge runs without the shared one', async () => {
+  await withRuntime(async ({ service, runtime }) => {
+    service.lacksExperimentalApi = true;
+    const { writer, frames } = makeWriter();
+    const running = runtime.run('hi', { sessionId: 'app-1', projectPath: '/tmp/p', permissionMode: 'bypassPermissions' }, writer, makeContext('ses_new'));
+    await service.waitForRequest((request) => request.path.endsWith('/prompt'));
+    service.emit(session('session.execution.succeeded', {}));
+    await running;
+
+    const { permissions } = service.requests.find((request) => request.method === 'PATCH')?.body as {
+      permissions: Array<{ action: string; effect: string }>;
+    };
+    assert.equal(permissions.filter((rule) => rule.action === 'cloudcli-execution_*').at(-1)?.effect, 'deny');
+    assert.equal(frames.at(-1)?.success, true);
   }, [{
     provider: 'opencode', name: 'cloudcli-execution', scope: 'user', transport: 'stdio', command: 'node', args: ['execution-mcp.js'],
   }]);
