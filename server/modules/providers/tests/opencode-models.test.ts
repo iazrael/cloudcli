@@ -543,6 +543,7 @@ const writeOpenCodeSessionDatabase = async (homeDir: string, rows: Array<Record<
     db.exec(`
       CREATE TABLE session (
         id text PRIMARY KEY,
+        parent_id text,
         model text,
         agent text,
         directory text,
@@ -551,11 +552,12 @@ const writeOpenCodeSessionDatabase = async (homeDir: string, rows: Array<Record<
       );
     `);
     const insert = db.prepare(
-      'INSERT INTO session (id, model, agent, directory, time_created, time_updated) VALUES (?, ?, ?, ?, ?, ?)',
+      'INSERT INTO session (id, parent_id, model, agent, directory, time_created, time_updated) VALUES (?, ?, ?, ?, ?, ?, ?)',
     );
     for (const [index, row] of rows.entries()) {
       insert.run(
         row.id,
+        row.parentId ?? null,
         row.model,
         row.agent ?? null,
         row.directory ?? '/tmp/project',
@@ -567,6 +569,91 @@ const writeOpenCodeSessionDatabase = async (homeDir: string, rows: Array<Record<
     db.close();
   }
 };
+
+test('OpenCode defaults to the model the user configured or last used', async (t) => {
+  // Sorted by name, as the CLI prints them: the first entry is no coding model.
+  const reported = [
+    'google/deep-research-preview',
+    'opencode-go/deepseek-v4.1-flash',
+    'opencode-go/glm-5.3',
+    'opencode/gpt-5.6-terra',
+  ];
+  const session = (id: string, providerID: string, modelId: string, parentId?: string) => ({
+    id,
+    parentId,
+    model: JSON.stringify({ id: modelId, providerID, variant: 'max' }),
+  });
+  // Rows are inserted oldest first.
+  const history = [
+    session('ses_old', 'opencode-go', 'glm-5.3'),
+    session('ses_latest', 'opencode-go', 'deepseek-v4.1-flash'),
+    // Neither a subagent's model nor one the account lost may become the default.
+    session('ses_subagent', 'opencode-go', 'glm-5.3', 'ses_latest'),
+    session('ses_removed_model', 'opencode', 'retired-model'),
+  ];
+  const cases: Array<{
+    name: string;
+    config?: unknown;
+    sessions?: Array<Record<string, unknown>>;
+    models?: string[];
+    expected: string;
+  }> = [
+    { name: 'latest usable session', sessions: history, expected: 'opencode-go/deepseek-v4.1-flash' },
+    { name: 'config beats history', config: 'opencode-go/glm-5.3', sessions: history, expected: 'opencode-go/glm-5.3' },
+    { name: 'config with a variant', config: 'opencode-go/glm-5.3#high', sessions: history, expected: 'opencode-go/glm-5.3' },
+    {
+      name: 'config object form',
+      config: { providerID: 'opencode-go', model: 'glm-5.3', variant: 'high' },
+      sessions: history,
+      expected: 'opencode-go/glm-5.3',
+    },
+    { name: 'config from the environment', config: '{env:TEST_OPENCODE_MODEL}', sessions: history, expected: 'opencode-go/glm-5.3' },
+    {
+      name: 'config composed from the environment',
+      config: '{env:TEST_OPENCODE_PROVIDER}/glm-5.3#high',
+      sessions: history,
+      expected: 'opencode-go/glm-5.3',
+    },
+    {
+      name: 'config from an unset variable',
+      config: '{env:TEST_OPENCODE_UNSET}',
+      sessions: history,
+      expected: 'opencode-go/deepseek-v4.1-flash',
+    },
+    {
+      name: 'config partly from an unset variable',
+      config: 'opencode-go/glm-5.3{env:TEST_OPENCODE_UNSET}',
+      sessions: history,
+      expected: 'opencode-go/deepseek-v4.1-flash',
+    },
+    { name: 'unavailable config model', config: 'openai/not-connected', sessions: history, expected: 'opencode-go/deepseek-v4.1-flash' },
+    { name: 'no config and no history', expected: 'opencode/gpt-5.6-terra' },
+    { name: 'nothing usable at all', models: reported.slice(0, 2), expected: 'google/deep-research-preview' },
+  ];
+
+  process.env.TEST_OPENCODE_MODEL = 'opencode-go/glm-5.3#high';
+  process.env.TEST_OPENCODE_PROVIDER = 'opencode-go';
+  t.after(() => {
+    delete process.env.TEST_OPENCODE_MODEL;
+    delete process.env.TEST_OPENCODE_PROVIDER;
+  });
+  for (const { name, config, sessions, models = reported, expected } of cases) {
+    await withOpenCodeHome(
+      async (homeDir) => {
+        process.env.CLOUDCLI_OPENCODE_CLI = await writeFakeOpenCodeCli(homeDir, models.join('\n'));
+        if (config) {
+          process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ model: config });
+        }
+        if (sessions) {
+          await writeOpenCodeSessionDatabase(homeDir, sessions);
+        }
+      },
+      async (adapter) => {
+        assert.equal((await adapter.getSupportedModels()).DEFAULT, expected, name);
+      },
+    );
+  }
+});
 
 test('OpenCode composes the provider prefix into session model ids', async () => {
   // The lookup translates the app session id through the sessions database,
