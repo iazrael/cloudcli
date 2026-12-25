@@ -41,6 +41,51 @@ const INBOX_SWEEP_INTERVAL_MS = 3000;
 const DEFAULT_PREVIEW_THROTTLE_MS = 1500;
 const RETENTION_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
+const APPROVAL_SUMMARY_MAX_CHARS = 160;
+const APPROVAL_PRIMARY_KEYS = [
+  'command',
+  'CommandLine',
+  'cmd',
+  'file_path',
+  'path',
+  'TargetFile',
+  'filePath',
+  'url',
+  'query',
+  'description',
+] as const;
+
+function formatApprovalInputSummary(input: unknown): string | null {
+  let raw = '';
+  if (typeof input === 'string') {
+    raw = input;
+  } else if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const record = input as Record<string, unknown>;
+    for (const key of APPROVAL_PRIMARY_KEYS) {
+      const value = record[key];
+      if (typeof value === 'string' && value.trim()) {
+        raw = value;
+        break;
+      }
+    }
+    if (!raw) {
+      const keys = Object.keys(record);
+      if (keys.length > 0) {
+        try {
+          raw = JSON.stringify(record);
+        } catch {
+          raw = '';
+        }
+      }
+    }
+  }
+  const compact = raw.replace(/\s+/g, ' ').replace(/`/g, "'").trim();
+  if (!compact) return null;
+  return compact.length > APPROVAL_SUMMARY_MAX_CHARS
+    ? `${compact.slice(0, APPROVAL_SUMMARY_MAX_CHARS - 1)}…`
+    : compact;
+}
+
 /**
  * Splits Markdown into segments of at most `maxChars` characters while preferring
  * newline boundaries and keeping fenced code blocks balanced across chunks.
@@ -340,7 +385,6 @@ export function createImDispatcher(dependencies: {
       const created = dependencies.botsRuntime.createVerifiedBotSession({
         botId: inbox.bot_id,
         sessionId: plannedSessionId,
-        permissionCeiling: connection.remote_permission_mode,
         sessionName: `${connection.display_name || 'IM'} · DM`,
         initialPrompt: (inbox.prompt_text ?? '').slice(0, 120),
       });
@@ -769,6 +813,8 @@ export function createImDispatcher(dependencies: {
           transitionReaction('closed_lock_with_key');
           const timeoutMinutes = Math.max(1, Math.round(connection.approval_timeout_ms / 60_000));
           const toolLabel = outbound.toolName ? `\`${outbound.toolName}\`` : '工具调用';
+          const inputSummary = formatApprovalInputSummary(outbound.input);
+          const detailSuffix = inputSummary ? `（\`${inputSummary}\`）` : '';
           const sessionUrl = buildPublicSessionUrl(sessionId);
           const linkHint = sessionUrl
             ? `请前往 CloudCLI 审批：${sessionUrl}`
@@ -782,7 +828,7 @@ export function createImDispatcher(dependencies: {
             threadTs: claimed!.reply_thread_ts,
             externalUserId: claimed!.external_user_id,
             principalUserId: claimed!.principal_user_id,
-            contentMarkdown: `需要权限审批：${toolLabel}（超过 ${timeoutMinutes} 分钟未响应将自动拒绝）。${linkHint}`,
+            contentMarkdown: `需要权限审批：${toolLabel}${detailSuffix}（超过 ${timeoutMinutes} 分钟未响应将自动拒绝）。${linkHint}`,
           });
           pokeOutbox();
           return;
@@ -828,16 +874,18 @@ export function createImDispatcher(dependencies: {
         }
       };
 
+      const targetBot = botsService.getBotById(claimed.bot_id);
+      const inheritedPermissionMode = targetBot?.permissionMode ?? 'default';
+
       const turnResult = await runDetachedChatTurn(
         {
           sessionId,
           userId: claimed.principal_user_id,
           content: claimed.prompt_text ?? '',
-          options: { permissionMode: connection.remote_permission_mode },
+          options: { permissionMode: inheritedPermissionMode },
           interruptActiveRun: false,
           botRunSource: 'im',
           botRunToken: lease.runToken,
-          permissionCeiling: connection.remote_permission_mode,
           allowSlashPassthrough: claimed.allow_slash_passthrough === 1,
           unattendedApprovalTimeoutMs: connection.approval_timeout_ms,
           onRunCreated: ({ runId }) => {

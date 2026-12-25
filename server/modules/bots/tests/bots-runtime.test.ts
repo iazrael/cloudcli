@@ -2971,6 +2971,23 @@ test('IM Bot source clamps permission ceiling, gates slash passthrough, creates 
             assert.equal(turnAllowedSlash.permissionMode, 'acceptEdits');
             assert.equal(turnAllowedSlash.command, '/compact');
             turnAllowedSlash.release();
+
+            // 5) source='im' without an explicit permissionCeiling inherits the Bot's configured permissionMode
+            const turnInherited = await botsRuntime.prepareSessionTurn({
+                sessionId: created.sessionId,
+                provider: 'zcode',
+                botId: bot.botId,
+                providerSessionId: null,
+                command: 'run tests',
+                source: 'im',
+                permissionMode: 'bypassPermissions',
+            });
+            assert.equal(turnInherited.allowed, true);
+            if (!turnInherited.allowed) {
+                return;
+            }
+            assert.equal(turnInherited.permissionMode, 'bypassPermissions');
+            turnInherited.release();
             offReleased();
         } finally {
             botsRuntime.shutdown();

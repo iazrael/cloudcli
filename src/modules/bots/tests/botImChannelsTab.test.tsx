@@ -252,13 +252,11 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
       expect(screen.getByText('im.empty')).toBeTruthy();
     });
 
-    // Open create form and verify Codex acceptEdits warning appears when selecting acceptEdits
+    // Open create form and fill Slack credentials
     fireEvent.click(screen.getByRole('button', { name: 'im.addConnection' }));
     fireEvent.change(screen.getByLabelText('im.displayNameLabel'), { target: { value: 'Team Slack DM' } });
     fireEvent.change(screen.getByLabelText('im.botTokenLabel'), { target: { value: 'xoxb-111111-1234' } });
     fireEvent.change(screen.getByLabelText('im.appTokenLabel'), { target: { value: 'xapp-111111-5678' } });
-    fireEvent.change(screen.getByLabelText('im.permissionCeilingLabel'), { target: { value: 'acceptEdits' } });
-    expect(screen.getByText('im.codexAcceptEditsWarning')).toBeTruthy();
 
     // Test draft -> auto-fills Workspace ID
     fireEvent.click(screen.getByRole('button', { name: 'im.testConnection' }));

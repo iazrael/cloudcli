@@ -280,11 +280,11 @@ test('DM end-to-end reuses same session, preserves DM thread reply_thread_ts, cl
     assert.equal(postedMessages[0].threadTs, null);
     assert.equal(runtimeCalls.length, 1);
     const firstSessionId = runtimeCalls[0].sessionId;
-    assert.equal(runtimeCalls[0].options.permissionMode, 'default');
+    assert.equal(runtimeCalls[0].options.permissionMode, 'bypassPermissions');
     assert.equal(runtimeCalls[0].options.strictPermissionMode, true);
 
-    // 2) Simulate Web user switching the same session to bypassPermissions; IM follow-up stays clamped & does not overwrite DB
-    sessionsDb.setSessionPermissionMode(firstSessionId, 'bypassPermissions');
+    // 2) Simulate Web user switching the same session to default; IM follow-up still inherits Bot's permissionMode & does not overwrite DB
+    sessionsDb.setSessionPermissionMode(firstSessionId, 'default');
     const second = await sendInbound({
       text: '继续分析',
       replyThreadTs: '1700000.111',
@@ -293,9 +293,9 @@ test('DM end-to-end reuses same session, preserves DM thread reply_thread_ts, cl
     assert.equal(second.accepted, true);
     await waitUntil(() => postedMessages.length >= 2);
     assert.equal(runtimeCalls[1].sessionId, firstSessionId);
-    assert.equal(runtimeCalls[1].options.permissionMode, 'default');
+    assert.equal(runtimeCalls[1].options.permissionMode, 'bypassPermissions');
     assert.equal(postedMessages[1].threadTs, '1700000.111');
-    assert.equal(sessionsDb.getSessionById(firstSessionId)?.permission_mode, 'bypassPermissions');
+    assert.equal(sessionsDb.getSessionById(firstSessionId)?.permission_mode, 'default');
 
     // 3) Slack leading-space slash command ` /new` rebinds DM to a brand-new verified Bot session
     const newCmd = await sendInbound({ text: '  /new', eventId: 'Ev-new' });
@@ -353,6 +353,7 @@ test('approval notice, bot_profile_propose notice, empty-reply terminal_notice, 
         provider,
         requestId: 'req-42',
         toolName: 'Bash',
+        input: { command: 'git status --short' },
         timestamp: new Date().toISOString(),
       });
       writer.send({
@@ -374,7 +375,7 @@ test('approval notice, bot_profile_propose notice, empty-reply terminal_notice, 
       return postedMessages.length >= 3;
     });
     const combined = postedMessages.map((m) => m.markdown).join('\n');
-    assert.match(combined, /需要权限审批/);
+    assert.match(combined, /需要权限审批.*`Bash`.*`git status --short`/);
     assert.match(combined, /人设提案卡片/);
     assert.match(combined, /已完成本轮处理/);
   });

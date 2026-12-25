@@ -388,7 +388,7 @@ export function createImConversationRouter(dependencies: {
             `**${bot.name}** 状态：`,
             `- 当前会话：${sessionDesc}`,
             `- 引擎：${effectiveProvider} · 模型：${(current ? current.model : bot.defaultModel) || '引擎默认'}`,
-            `- 远程权限上限：\`${connection.remote_permission_mode}\``,
+            `- 权限模式：\`${bot.permissionMode}\``,
             `- 运行状态：${running ? `运行中（来源: ${running.source}）` : '空闲'}`,
             `- 排队消息数：${queuedCount}`,
           ].join('\n');
@@ -436,7 +436,6 @@ export function createImConversationRouter(dependencies: {
             created = dependencies.botsRuntime.createVerifiedBotSession({
               botId: bot.botId,
               sessionId: plannedSessionId,
-              permissionCeiling: connection.remote_permission_mode,
               sessionName: `${bot.name} (IM)`,
               initialPrompt: '',
             });

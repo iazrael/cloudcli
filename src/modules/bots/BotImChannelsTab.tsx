@@ -23,7 +23,6 @@ import type {
   ImInboxIssueRecord,
   ImModuleHealthStatus,
   ImOutboxIssueRecord,
-  ImRemotePermissionMode,
 } from '@/shared/types';
 import { Button, Input } from '@/shared/ui';
 import { cn } from '@/shared/utils';
@@ -79,8 +78,6 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
   const [botToken, setBotToken] = useState('');
   // Draft Slack App-level token (xapp-... or env:SLACK_...) in the create form.
   const [appToken, setAppToken] = useState('');
-  // Draft remote permission ceiling (`default` | `acceptEdits`, never `bypassPermissions`).
-  const [remotePermissionMode, setRemotePermissionMode] = useState<ImRemotePermissionMode>('default');
   // Draft approval timeout in minutes.
   const [approvalTimeoutMinutes, setApprovalTimeoutMinutes] = useState('10');
   // Draft max queued IM messages per Bot.
@@ -214,7 +211,6 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
         ...(trimmedWorkspaceId ? { workspaceId: trimmedWorkspaceId } : {}),
         botToken: botToken.trim(),
         appToken: appToken.trim(),
-        remotePermissionMode,
         approvalTimeoutMs: timeoutMin * 60_000,
         maxQueueDepth: queueDepth,
       });
@@ -226,7 +222,6 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
       setWorkspaceId('');
       setBotToken('');
       setAppToken('');
-      setRemotePermissionMode('default');
       setShowCreateForm(false);
       await loadAll();
     } catch (err) {
@@ -527,21 +522,6 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
             </div>
           </div>
 
-          <div className="space-y-1">
-            <label htmlFor="im-permission-ceiling" className="block text-xs font-medium text-foreground">
-              {t('im.permissionCeilingLabel')}
-            </label>
-            <select
-              id="im-permission-ceiling"
-              value={remotePermissionMode}
-              onChange={(e) => setRemotePermissionMode(e.target.value as ImRemotePermissionMode)}
-              className="h-9 w-full appearance-none rounded-md border border-input bg-background pl-3 pr-9 text-sm text-foreground focus:border-primary focus:outline-none"
-            >
-              <option value="default">{t('im.permissionDefault')}</option>
-              <option value="acceptEdits">{t('im.permissionAcceptEdits')}</option>
-            </select>
-          </div>
-
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <label htmlFor="im-approval-timeout" className="block text-xs font-medium text-foreground">
@@ -570,13 +550,6 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
               />
             </div>
           </div>
-
-          {bot.defaultProvider === 'codex' && remotePermissionMode === 'acceptEdits' && (
-            <div className="flex items-start gap-2 rounded-md border border-amber-300/80 bg-amber-50/80 px-3 py-2 text-xs text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-200">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-              <span>{t('im.codexAcceptEditsWarning')}</span>
-            </div>
-          )}
 
           {testResultByKey.draft && (
             <div
@@ -682,11 +655,6 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                         >
                           {t(`im.status.${conn.status}`, { defaultValue: conn.status })}
                         </span>
-                        {!weixin && (
-                          <span className="rounded-full border border-border px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
-                            {conn.remotePermissionMode}
-                          </span>
-                        )}
                       </div>
                       <p className="font-mono text-[11px] text-muted-foreground">
                         {weixin ? t('im.wxAccount') : 'Workspace'}: {conn.workspaceId} · {conn.credentialMask}

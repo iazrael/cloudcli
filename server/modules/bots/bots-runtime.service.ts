@@ -184,13 +184,15 @@ function resolveImPermissionCeiling(
     botPermissionMode: string,
     requestedCeiling?: string | null,
 ): string {
-    const remoteCeiling = requestedCeiling === 'acceptEdits' ? 'acceptEdits' : 'default';
-    const remoteRank = PERMISSION_MODE_RANK[remoteCeiling] ?? 0;
+    if (!requestedCeiling || !(requestedCeiling in PERMISSION_MODE_RANK)) {
+        return botPermissionMode;
+    }
+    const remoteRank = PERMISSION_MODE_RANK[requestedCeiling];
     const botRank = PERMISSION_MODE_RANK[botPermissionMode];
     if (botRank !== undefined && botRank < remoteRank) {
         return botPermissionMode;
     }
-    return remoteCeiling;
+    return requestedCeiling;
 }
 
 function verifyBotActiveForRun(botId: string): { allowed: true; bot: BotRecord } | { allowed: false; reason: string } {
@@ -562,14 +564,16 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             }
 
             // Interactive turns honour the user's live composer selection directly so switching
-            // to bypassPermissions in the UI takes effect immediately; IM turns are clamped to
-            // the intersection of the connection's remote ceiling (default/acceptEdits) and the
-            // Bot's configured ceiling; unattended wakeups stay clamped to the Bot's ceiling.
+            // to bypassPermissions in the UI takes effect immediately; IM turns inherit the
+            // Bot's configured permissionMode (or min(bot, permissionCeiling) when explicitly
+            // constrained); unattended wakeups stay clamped to the Bot's ceiling.
             let effectivePermissionMode: string;
             if (input.source === 'interactive') {
                 effectivePermissionMode = resolveInteractivePermissionMode(input.provider, input.permissionMode, bot.permissionMode);
             } else if (input.source === 'im') {
-                const imCeiling = resolveImPermissionCeiling(bot.permissionMode, input.permissionCeiling);
+                const imCeiling = input.permissionCeiling
+                    ? resolveImPermissionCeiling(bot.permissionMode, input.permissionCeiling)
+                    : bot.permissionMode;
                 effectivePermissionMode = clampPermissionModeToBotCeiling(
                     input.provider,
                     input.permissionMode ?? imCeiling,

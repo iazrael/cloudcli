@@ -73,7 +73,7 @@
 - **物理隔离与故障降级**：独立 `im.db`（`IM_DATABASE_PATH` 或 `DATABASE_PATH` 同目录）+ 独立 `<imDbPath>.runtime.lock` + `im-credentials.json`（`0600`，支持受白名单前缀 `CLOUDCLI_IM_*`/`SLACK_*` 约束的 `env:` 引用）。损坏或被锁时 Fail-Closed 停用 IM 而不影响主站。
 - **表结构（`im.db`）**：`im_schema_migrations`、`im_connections`、`im_identity_bindings`、`im_conversations`、`im_inbox`、`im_outbox`、`im_session_intents`、`im_sdk_state`。
 - **自动连接守卫（`isImAutoConnectEnabled`）**：`CLOUDCLI_DISABLE_IM=1|true` 优先级最高（任意模式强制禁用），`NODE_ENV=test` 与 `CLOUDCLI_SMOKE_DEV=1` 下同样禁用；`installMode === 'git'` 默认不自动连接，需设 `CLOUDCLI_ENABLE_IM=1|true`。
-- **安全与投递语义**：默认拒绝白名单 + 出站二次鉴权；先落库再 ACK；控制回复首发、失败入队与重试前复核用户绑定（缺失身份的旧控制回复取消投递）；首次 429 按 `Retry-After` 入队并调度补发；原子保序收发件箱、`im_session_intents` 孤儿会话回收、7/30 天保留期脱敏与重启对账。
+- **安全与投递语义**：默认拒绝白名单 + 出站二次鉴权；Slack 与微信回合均直接继承所在 Bot 配置的 `permissionMode` 权限档位，触发权限审批时在通知中附带脱敏截断后的命令/参数摘要；先落库再 ACK；控制回复首发、失败入队与重试前复核用户绑定（缺失身份的旧控制回复取消投递）；首次 429 按 `Retry-After` 入队并调度补发；原子保序收发件箱、`im_session_intents` 孤儿会话回收、7/30 天保留期脱敏与重启对账。
 - **命令路由（`im-command-router.service.ts`）**：兼容 `!` / `/` 前缀（含 Slack 绕过斜杠拦截）；L1 控制命令 `help` / `skills` / `status` / `stop` / `new` / `clear`；L2 引擎原生命令白名单 `compact` / `btw`；网页端专用命令直接返回提示；未匹配显式命令即时报错不透传 CLI；运行中 1500ms 流式预览（终态 `edit` 覆盖，删消息则降级新发）。
 - **REST 端点 `/api/im-channels`**（`authenticateToken` + `parseAuthenticatedBody`，只返回掩码凭据摘要）：连接 CRUD 与探测（`/bots/:botId/connections`、`/connections/:connectionId`、`/test`、`/test-draft`）、白名单绑定（`/bindings`）、会话重置（`/conversations/:conversationId/reset`）、异常与收发件箱对账确认（`/inbox`、`/issues`、`/:inboxId/acknowledge`、`/:outboxId/acknowledge`）及微信本人扫码登录流（`/bots/:botId/weixin/login` 的启动、轮询、PIN 提交、取消与显式确认）。Bot/项目失活通过 `setBotDeactivationHook` 与 `setSessionInvalidationHook` 自动停用连接并取消未启动任务。
 - **微信私聊适配（`im-weixin-transport.service.ts` / `im-weixin-login.service.ts`）**：

@@ -177,7 +177,7 @@ export function createImConnectionService(dependencies: {
       const existing = requireConnection(connectionId);
 
       if (existing.platform === 'weixin' && (payload.botToken || payload.appToken || payload.signingSecret
-        || payload.workspaceId || payload.externalInstallationId || payload.remotePermissionMode === 'acceptEdits')) {
+        || payload.workspaceId || payload.externalInstallationId)) {
         throw new AppError('微信身份和凭证只能通过本人扫码绑定。', { code: 'IM_WEIXIN_VERIFIED_IDENTITY_REQUIRED', statusCode: 400 });
       }
       let credentialRef = existing.credential_ref;
