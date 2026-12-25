@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real-engine probe for the Claude resident process (docs/archive/Claude会话常驻_2026-12-20.md).
+ * Real-engine probe for the Claude resident process (docs/archive/引擎-Claude_2026-12-25.md).
  *
  * Runs in a throwaway project directory and never touches a real session. It
  * keeps one CLI process alive across turns, as the runtime does, and checks:

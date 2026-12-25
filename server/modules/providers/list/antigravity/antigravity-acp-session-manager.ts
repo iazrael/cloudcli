@@ -3,7 +3,7 @@
  *
  * One resident `agy acp` process per antigravity session, kept alive across
  * turns so the engine can push question/permission requests and background
- * task completions while no turn is in flight (docs/archive/agyACP运行时_2026-12-22.md).
+ * task completions while no turn is in flight (docs/archive/引擎-Antigravity_2026-12-25.md).
  *
  * Processes spawn against the user's own Antigravity data directory
  * (`~/.gemini/antigravity-cli`), so conversations stay resumable from the

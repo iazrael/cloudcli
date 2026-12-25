@@ -1,6 +1,6 @@
 # 聊天链路（Chat Pipeline）
 
-> 基准：784e5930 / 2026-12-25
+> 基准：c482b358 / 2026-12-25
 > **核心文档**：改动 `server/modules/websocket/**` 或 `src/modules/chat/**` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -234,7 +234,7 @@ flowchart LR
 - **Zone 1 `serverMessages`**：来自 REST 的持久化权威历史，支撑分页前插与尾部桥接刷新。
 - **Zone 2 `liveOverlay`**：仅承载**当前在途或待结算这一轮**（或一次后台自发汇报段）的实时行；`phase` 区分 `'running'` 与 `'settling'`，`ownership` 区分两种模式：
   - **`'full_turn'`（常态）**：发送页、编辑重发页、以及 `chat_subscribed` 携带完整回放（`replayCompleteForCurrentRun: true`）且具备 `activeRunBaseRowId` 的旁观页，独占 `baseServerRowId` 之后的整个当前回合。`computeMerged` 仅取 `serverMessages[0..cutIdx]`（若 `serverMessages[cutIdx + 1]` 已落盘为本轮首条 `user` 行且与叠加层首条用户行同源——稳定引擎 id / `providerRowKey` 相同，或 `local_*` 乐观行正文一致，则无缝延展前缀接管该用户行以立刻获得真 ID、附件 URL 与 `transcriptAnchorId`，并跳过叠加层对应行；正文不等的引擎注入 user 行如 `<task-notification>` 不能顶替乐观气泡）拼接 `liveOverlay.rows`——`prefixEnd` 之后的同回合半截持久化步骤在运行中绝不混入视图，数学上消除切标签、后台挂起、中途刷新导致的双份并排；当刷新仅变更被遮蔽的同回合服务端行时，`merged` 复用原数组引用避免无效重渲染。当长回合把 `baseServerRowId` 挤出最新分页窗口（`hasMore === true` 且开启时已有历史）时，整页视作本轮之后；但锚点行只是换了 id 时，页里仍有不晚于锚点时间的行，或行数多于开启后新增的总数，此时从最后一条旧行之后切开，尚未落盘的提示词才不会消失——锚点来自 `chat_subscribed` 时即视为"开启时已有历史"，因为刷新页的补发常先于历史页到达，按当时还空着的 slot 判断会在历史页落地后退回 `tail_append`，把补发的整轮再画一遍；若锚点未知（`undefined`）或已被外部重写，降级走 `'tail_append'`。
-  - **`'tail_append'`（降级路径）**：仅用于 `stale` 断线缺口恢复（`closeTransportStream` 会自动把既有 `full_turn` 降级）、无 `turnBaseRowId` 的 detached run 旁观页（定时任务/排队消息/Agent API）、或后台自发汇报段。以 `serverMessages` 为基线，按精确 `id`、`toolId`、最新回合内工具指纹、`providerRowKey`、已结算 `tool_result`、`thinking` 内容与无 key 开放流末行精确相等过滤增量，回合结束后同样走统一原子切权整体清零。该路径下没有行身份的流式段（`isOpenStreamRow` / `isStreamedTextPlaceholder` 且无 `providerRowKey`）由 `reconcileTailAppendUnkeyedStream` 对最新落盘回合裁决保留/顶替：正文按 compact 后尾 24 字命中落盘正文、工具/思考按引擎稳定 id 或 toolId 对认，重试耗尽后按收敛规则兜底——引擎静默等待后台命令时回复已落盘而直播段收不到终帧，不对账就会画两遍（见 [agy未收尾直播段重复显示](../archive/agy未收尾直播段重复显示_2026-12-20.md)）。
+  - **`'tail_append'`（降级路径）**：仅用于 `stale` 断线缺口恢复（`closeTransportStream` 会自动把既有 `full_turn` 降级）、无 `turnBaseRowId` 的 detached run 旁观页（定时任务/排队消息/Agent API）、或后台自发汇报段。以 `serverMessages` 为基线，按精确 `id`、`toolId`、最新回合内工具指纹、`providerRowKey`、已结算 `tool_result`、`thinking` 内容与无 key 开放流末行精确相等过滤增量，回合结束后同样走统一原子切权整体清零。该路径下没有行身份的流式段（`isOpenStreamRow` / `isStreamedTextPlaceholder` 且无 `providerRowKey`）由 `reconcileTailAppendUnkeyedStream` 对最新落盘回合裁决保留/顶替：正文按 compact 后尾 24 字命中落盘正文、工具/思考按引擎稳定 id 或 toolId 对认，重试耗尽后按收敛规则兜底——引擎静默等待后台命令时回复已落盘而直播段收不到终帧，不对账就会画两遍（见 [引擎 · Antigravity（存档汇总）](../archive/引擎-Antigravity_2026-12-25.md)）。
   - **容量只限可裁的嵌套行**：叠加层只对挂在本回合某个调用下的可裁行计容量——子代理步骤（带 `parentToolUseId`）与 `task_status` 事件；每个任务每类事件的最新一条始终保留且不计入 500 上限，卡片靠它读状态，所以受保护事件很多时保留的嵌套行总数（500 条可裁嵌套行 + 全部受保护事件）可以超过 500。可裁嵌套行超过 `MAX_LIVE_NESTED_ROWS`（500）时从最旧开始丢弃，因此每条被丢的行后面至少有 500 条更新的嵌套行，旧的整体 500 行上限同样会丢掉它。本回合自己的行切权前一律保留：`full_turn` 下只有叠加层画它们，按条数裁头会把长回合的开头整段切掉（跑 workflow 的回合，子代理步骤与进度事件成千上万）。
 - **Zone 3 `ephemeralNotices`**：所有永不落盘的本地消息（`protocol_error_*`、`__replay_recovery_error_*`、`/memory`、`/clear` 等本地命令提示、composer 校验失败错误、以及失败/中止回合在磁盘无记录时迁出的终态 `error` 卡），不创建 `liveOverlay`、不参与历史对账。
 - **原子切权与落盘延迟保护**：

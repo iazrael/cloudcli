@@ -10,7 +10,9 @@
 - [系统全景](core/overview.md) 进程拓扑、目录地图、数据与持久化、认证边界、构建与部署。
 - [Provider 架构](core/providers.md) 六家引擎接入框架、能力矩阵、各引擎协议细节。
 - [聊天链路](core/chat.md) 发送侧 run 旅程、断线恢复、时间线 store 与渲染契约。
-- [前端架构](core/frontend.md) 状态分层、性能守则、i18n、PWA、多代理编排监管。
+- [前端架构](core/frontend.md) 状态分层、性能守则、i18n、PWA、文件树与编辑器。
+- [工作区 Bot、记忆与 IM 通道](core/bots.md) 多实例 Bot 控制面、工作区记忆与双向对账、工作台议程复查、后台整理与 IM 适配。
+- [统一任务执行与异步接续](core/execution.md) `/mcp/execution` 多代理编排、工作树生命周期、回调发件箱与 Codex 异步任务接续。
 
 ## 需求
 
@@ -20,10 +22,26 @@
 
 ## 设计（未完成方案，落地后移入 archive/）
 
-- [Bot 主动跟进](design/Bot主动跟进.md) 工作台事项的自主复查、提醒、回复和无人值守验收。
-- [Codex 编辑消息后驻留进程复用旧线程](design/Codex编辑消息后驻留进程复用旧线程.md) 编辑重发换线程后的驻留复用守卫收紧。
-- [前端帧契约收口](design/前端帧契约收口.md) 前端时间线行的 `kind` 收窄谓词（2b）。
+- [Codex 编辑消息后驻留进程复用旧线程](design/Codex编辑消息后驻留进程复用旧线程.md) 编辑重发换线程后的驻留复用守卫收紧（第 2 项未落地）。
+- [前端帧契约收口](design/前端帧契约收口.md) 前端时间线行的 `kind` 收窄谓词（2b 待实施）。
 
-## 存档
+## 存档（按模块合并）
 
-[archive/](archive/) 收纳已落地或已退役的过程文档原稿（命名 `主题_YYYY-MM-DD.md`，头部注明归档原因与现行文档指引），机制事实以 `docs/core/` 四篇为准，不再逐篇列出。
+原 184 篇已落地设计/归档原稿已按功能模块合并至 [archive/](archive/) 下 16 篇汇总文档（现行机制以 `docs/core/` 六篇为准）：
+
+- [Bot与记忆](archive/Bot与记忆_2026-12-25.md)
+- [Bot-IM通道](archive/Bot-IM通道_2026-12-25.md)
+- [多代理编排与异步任务](archive/多代理编排与异步任务_2026-12-25.md)
+- [定时任务](archive/定时任务_2026-12-25.md)
+- [引擎-Antigravity](archive/引擎-Antigravity_2026-12-25.md)
+- [引擎-Codex](archive/引擎-Codex_2026-12-25.md)
+- [引擎-Claude](archive/引擎-Claude_2026-12-25.md)
+- [引擎-ZCode](archive/引擎-ZCode_2026-12-25.md)
+- [引擎-OpenCode与通用能力](archive/引擎-OpenCode与通用能力_2026-12-25.md)
+- [聊天链路与协议](archive/聊天链路与协议_2026-12-25.md)
+- [聊天界面与输入](archive/聊天界面与输入_2026-12-25.md)
+- [工作区-文件编辑器与预览](archive/工作区-文件编辑器与预览_2026-12-25.md)
+- [通知与权限](archive/通知与权限_2026-12-25.md)
+- [侧栏-Git-插件-PWA与移动端](archive/侧栏-Git-插件-PWA与移动端_2026-12-25.md)
+- [平台运维-安全与开发工具](archive/平台运维-安全与开发工具_2026-12-25.md)
+- [上游同步记录](archive/上游同步记录_2026-12-25.md)

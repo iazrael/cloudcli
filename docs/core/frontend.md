@@ -1,6 +1,6 @@
 # 前端架构（Frontend）
 
-> 基准：784e5930 / 2026-12-25
+> 基准：c482b358 / 2026-12-25
 > **核心文档**：改动 `src/shared/**` 或聊天渲染/性能相关代码时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -181,7 +181,7 @@ MCP 服务器表单按 `useProviderMcpCapabilities()` 渲染。首屏与请求�
 
 11. **高频进度不走 React state**：聊天附件的上传百分比存在上传队列里，缩略图用 `useSyncExternalStore` 单独订阅，只在整数百分比变化时通知。进度变化不能重渲染输入框和 `ChatInterface`。
 
-12. **文件树按目录按需加载，按名找文件只走服务端搜索**：打开项目只读根目录一层，目录第一次展开时才请求（`useLazyFileTree`，批量接口 `api.listDirectories`）；刷新只重读根目录和当前展开链，收起的目录标为过期，下次展开再读。文件树搜索框、聊天 `@` 提及、命令面板、聊天文件引用解析统一调 `api.searchFiles`，由服务端用 ripgrep 列文件、排序后只返回前几十条。前端不得再拉整个项目的文件列表：大项目会把服务端内存、网络和手机渲染一起拖垮。
+12. **文件树按目录按需加载，按名找文件只走服务端搜索**：打开项目只读根目录一层，目录第一次展开时才请求（`useLazyFileTree`，批量接口 `api.listDirectories`）；刷新只重读根目录和当前展开链，收起的目录标为过期，下次展开再读。工具栏提供按项目记住的「显示隐藏与忽略文件」开关（浏览器本地 `cloudcli-file-tree-show-hidden`，跳过 ignore 规则但常驻排除 `.git`/`.svn`/`.hg`），移动端支持长按上下文菜单。文件树搜索框、聊天 `@` 提及、命令面板、聊天文件引用解析统一调 `api.searchFiles`，由服务端用 ripgrep 列文件、排序后只返回前几十条。前端不得再拉整个项目的文件列表：大项目会把服务端内存、网络和手机渲染一起拖垮。
 
 13. **点击先出界面，回包绑定这次打开**：用户经外网隧道访问时，一个往返可能要几秒。打开弹窗、面板这类操作要在点击当下就显示，已有的本地数据先填上，其余显示加载状态，后续请求在挂载时并行发出，不能等前一个请求回来再打开。回包只填充发起它的那一次打开：用户关掉后，迟到的回包不得重新弹出界面，也不得改写其他状态。聊天内置命令弹窗（`/cost` `/help` `/models` `/status`）按此实现，见 `useChatComposerState.executeCommand`。
 
@@ -226,7 +226,7 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 
 工作区的服务端文件通过 `DownloadContext` 把来源和显示名交给登录态内的 `DownloadHost`，预览或 Tab 卸载不会销毁任务。桌面浏览器走签名附件直连原生下载；移动端 / iOS PWA 自动入队串行下载，支持 OPFS 时流式写入私有文件系统（优先可写流，旧 WebKit 由 Worker 逐块写入），完成后通过非阻塞提示和底部抽屉提供统一的「保存」入口（支持文件分享时唤起系统分享面板，否则回退 Blob 链接，保存后保留任务供重复操作），并为大文件与失败态提供「浏览器直接下载」兜底。移除任务、清空已完成或退出时释放临时文件，启动时通过 Web Locks 跳过其他窗口仍在使用的文件。
 
-上传前本地预览、导出嵌入图片以及 PDF 预览保留各自的 Blob 生命周期；编辑器里的音视频预览不走 Blob，由签名 URL 直读。媒体 URL 不持久化；注销不能清除已下载的媒体字节。
+上传前本地预览、导出嵌入图片保留各自 Blob 生命周期；PDF 内嵌预览在应用内按 `React.lazy` 懒加载 `CodeEditorPdfViewer`（基于 `pdfjs-dist` 连续滚动、视口按需绘制与页码导航，解决 WebKit iframe 只渲染首页的问题），不再使用同源 iframe；Markdown 预览支持 YAML 文章头、HTTPS MP4 按需播放与 `<details>` 折叠节点（直接构建 disclosure 节点避免 Markdown 与 KaTeX 打包成环）；编辑器里的音视频预览不走 Blob，由签名 URL 直读。媒体 URL 不持久化；注销不能清除已下载的媒体字节。
 
 全站图片预览（聊天、Markdown 预览、流程图、文件树、下载管理与代码编辑器）统一使用 `UnifiedImageViewer` 的主题化外壳（`bg-background`），支持弹窗（`createPortal`、`z-[9999]`、桌面居中/可全屏）与编辑器侧栏 `inline` 两种挂载方式。头部展示文件名、精简路径、复制按钮和统一工具栏（缩放、下载、非 SVG/非 `data:` 新标签页打开、桌面弹窗全屏、关闭）；`ImageViewerSurface` 以 `hideFooterPath` 仅在底部保留分辨率行。分辨率来自浏览器解码后的 `naturalWidth`、`naturalHeight`，按图片源隔离，缩放不改变它。入口单独传入原始路径与 `projectPath`，不把临时签名地址、`blob:` 或 `data:` 当文件路径；代码编辑器、音视频/PDF 预览与图片查看器头部共用 `formatViewerDisplayPath` 精简展示（项目内显示相对路径、段数 ≥ 4 时同样按「首段/…/末2级」折叠；项目外本地路径折算家目录，段数 ≥ 4 折叠；远程 URL 去协议，段数 ≥ 3 折叠），悬停 `title`、复制按钮写入内容及复制失败状态条始终保持完整原始路径。
 
@@ -236,16 +236,8 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 
 ## 多代理编排监管（`src/modules/executions/`）
 
-- API 与类型集中放在 `src/shared/api.ts`（`api.executions.*`）和 `src/shared/types.ts`（全部使用 `type`）；`execution_tasks_changed` 轻量信号已纳入 `shared/protocol/{chatEvents,frames,frameNarrowing}.ts`，在 `SessionTimelineStore` 与 `useProjectsState` 中作为非时间线信号转发为 `executionTasksChanged` 窗口事件。
-- `ExecutionTaskStrip` 挂载在总控会话输入框上方，显示活跃、近期失败或中断、工作树未清理的 Worker，终态按总控、任务和更新时间在本机收起（含 `waiting_approval` 高亮、点击跳转、停止按钮）以及崩溃重启后滞留的 `needs_review` 回调（`重投 / 忽略`）。
-- 侧栏 `buildProjectSessionTree` 除同引擎 `forkedFromSessionId` 外，还按 `orchestrationParentSessionId` 将跨引擎 worker 折叠挂在总控会话下。
-- `useExecutionEnabled` 在设置保存后刷新工作区标签页。开启时 `ExecutionsPanel` 按项目展示任务和审批；面板没有手动派发表单，派发由总控模型或外部编排器经 MCP / REST 完成，面板只在已结束、已确认停止且工作树还在的任务卡上提供续跑输入（能力接口只由设置页的引擎徽章使用）。关闭后隐藏项目编排页。跨项目入口已收口至侧边栏的 `SidebarTasksHubDialog` + `useSidebarTasksHub`（挂载于 `Sidebar`，触发器位于 `SidebarHeader` 右上角、`SidebarCollapsed` 图标栏及 `CommandPalette` 的 `OPEN_TASKS_HUB_EVENT`，侧栏底部仅保留设置），将全项目定时任务总览管理（`ScheduledJobsPanel` 的 `allProjects` + `allowCreate={false}` 模式，按项目筛选、展示工作区标签、支持编辑与运行历史跨项目跳会话）与跨项目编排任务（复用 `executions` 导出的 `ExecutionTaskPanel` + `useExecutionTasks`）合并在同一弹窗双标签内；有待审批编排任务时在入口与编排标签显示橙色角标且打开时自动切至编排标签，否则默认进入定时任务标签。定时任务面板的新建/编辑采用面板内全高二级视图（固定顶栏与底栏、Escape 优先退回列表、退出后恢复滚动位置），运行历史在每张任务卡片底部以手风琴单开方式内联展开。跨模块工作区路径显示折算逻辑统一在 `src/shared/utils.ts` 的 `formatWorkspaceProjectLabel`。设置仅保留总开关、初始化脚本开关、全局并发和单轮超时。任务卡提供「移除记录」，面板提供批量「清除已结束记录」，可否移除由服务端判定（见 [providers.md](./providers.md)「本机执行 MCP」）；终态未确认停机改为状态文字琥珀色标识，不再显示「已确认停机 / 未确认停机」文案。
-
-任务摘要中的提交数与未提交文件数允许为 `null`，表示 Git 状态未知，界面不能显示为零。
+详见 [execution.md](./execution.md)。`SidebarTasksHubDialog` 将全项目定时任务总览（`ScheduledJobsPanel` 的 `allProjects` + `allowCreate={false}` 模式）与跨项目编排任务合并在同一弹窗双标签内，有待审批编排任务时在入口与编排标签显示橙色角标并自动切至编排标签；定时任务面板的新建/编辑采用面板内全高二级视图（固定顶栏与底栏、Escape 优先退回列表、退出后恢复滚动位置），运行历史在每张任务卡片底部以手风琴单开方式内联展开。跨模块工作区路径显示折算统一在 `src/shared/utils.ts` 的 `formatWorkspaceProjectLabel`。
 
 ## 多实例 Bot 前端体验（`src/modules/bots/`）
 
-- **集中契约与 API**：全部 Bot 类型与常量位于 `src/shared/types.ts`（`BotSummary`、`BotWorkingState`、`BotMemoryInspectRecord`、`BotContextBadge`、`BotConsolidationSettingsView`、`BotEmbeddingSettingsView` 等）和 `src/shared/constants.ts`（`BOT_WORKING_STATE_MAX_BYTES`、`BOT_SOUL_PROMPT_MAX_CHARS`、`BOT_COORDINATOR_PROVIDERS`（转出自 `shared/protocol/capabilities.ts`，与服务端同一份）、`BOTS_CHANGED_EVENT`、`EFFORT_MODE_TITLES`），API 客户端集中于 `src/shared/api.ts`（`api.bots.*` 含 `/api/bots/settings/{embedding*,consolidation}` 与 `api.scheduledJobs` 的 `botId` 参数）；三语命名空间 `bots` 在 `src/modules/i18n/config.ts` 与 `locales/{en,zh-CN,zh-TW}/bots.json` 同步登记，设置页「Bot 记忆」（`BotMemorySettingsTab` + `BotConsolidationSettingsSection`）文案登记在三语 `settings.json` 的 `botMemory` / `botConsolidation`。
-- **左侧独立导航列表（`SidebarBotsList`）与列表缓存（`useBotsList`）**：`SidebarModeTabs` 扩展 `SidebarSearchMode` 新增一等模式 `bots`（`[ 项目 | Bots | 对话 | 运行中 | 归档 ]`，右侧工作区顶栏 5 个 Tab 保持不变）。跨模块共享 Hook `useBotsList`（`src/shared/hooks/useBotsList.ts`）按 `projectPath + includeArchived` 维护模块级 stale-while-revalidate 内存缓存，命中缓存时首帧直接渲染并在后台静默刷新，后台刷新失败保留旧列表不覆盖界面，手动重试与自动拉取共用统一请求路径并按 `requestKey` 绑定 loading 状态，监听 `BOTS_CHANGED_EVENT` 同步更新，并在 `AUTH_ACCOUNT_CHANGED_EVENT` / `AUTH_SESSION_EXPIRED_EVENT` / `AUTH_TOKEN_REFRESHED_EVENT` / `storage(auth-token)` 触发且账号域变化时清空缓存并递增代次丢弃旧账号在途回包。`useSidebarController` 常驻持有 Bots 列表数据与视图状态（`includeArchived`、`expandedBotIds`，仅在 `searchMode === 'bots'` 时激活拉取，顶部刷新按钮联动 `reloadBots`），切换侧栏 Tab 不再重复转圈或丢失展开状态；`SidebarBotsList` 接收可选 `botsState`（独立渲染时回退内置 `useBotsList`），鉴于后端强制 1 工作区 ↔ 1 Bot，列表直接平铺展示 Bot 卡片并在卡片底部标签行显示所属工作区名（不再按项目分组或提供项目下拉筛选）。普通「项目」列表中的 Bot 会话行亦展示轻量 Bot 图标徽章。
-- **聊天融合与右侧停靠工作台（`BotSessionBar` + `BotMemoryPanel`）**：`useProjectsState` 在深链与实时 `session_upserted` 合并中保留 `botId`；`ChatInterface` 在 Bot 会话顶部挂载 `BotSessionBar`（身份徽章、权限上限、归档只读提示与一键恢复/删除、配置弹窗与工作台切换），右侧并排停靠 `BotMemoryPanel`（窄屏自动切为遮罩抽屉），分为只读「工作台」（顶栏自主复查总开关、三段议程观察与一键引用到输入框）与「长期记忆」（固定拉取 `semantic` 长期记忆，支持关键词搜索、分类筛选、显示已失效、来源会话跳转、标失效与原子重建索引，已移除中期层级筛选与适用条件展示）；`useChatMessages` 与 `MessageComponent` 消费后端剥离的 `NormalizedMessage.botContextBadge`（区分 `interactive`、`wakeup` 与 `recall` 模式，存在 `contextBody` 时点击徽章展开只读上下文面板）；`ChatMessagesPane` / `TranscriptExportDocument` 则按回复轮次聚合 Bot 主动调用的只读记忆查询工具（`bot_memory_recall`、`bot_memory_read`、`bot_state_get`），在 Bot 回复顶部头像旁经 `BotReplyAvatarHeader` 渲染可点击展开的对称徽章。
-- **安全护栏与单 Bot 设置双标签**：`BotFormModal` 创建态保持轻量弹窗（不展示 IM 配置），编辑态扩展为「基本与人设 / IM 连接」两标签（新增 `BotImChannelsTab`，API 收口于 `src/shared/api.ts` 的 `api.imChannels.*`，支持连接管理、白名单、活跃会话重置及 `needs_reconciliation`/投递失败记录确认归档，单 Bot 记忆保留在 `BotMemoryPanel` 侧栏不重复嵌入，不动全局设置页「Bot 记忆」；对 Codex 的 `acceptEdits` 档位给出无命令审批提示）；默认审批档 `acceptEdits`，开启 `bypassPermissions` 需显式勾选确认（说明 Worker 权限传导风险），已移除人设 textarea 与 slug UI，改为 `AGENTS.md` 摘要只读展示与打开编辑器入口；`BotDeleteConfirmDialog` 负责已归档 Bot 的永久删除确认（准确区分默认保留 `.bot/` 与勾选永久删除 `.bot/` 记忆目录，且在 `.bot/` 清理失败时保留弹窗展示告警）；`ProjectDeleteBotsWarning` 在 `SidebarModals` 的项目删除确认框中列出将被移除的 Bot 配置与定时任务（并说明工作区磁盘文件保留）。
+详见 [bots.md](./bots.md)（共享契约与 `useBotsList` SWR 缓存、侧栏 `Bots` Tab、`BotSessionBar` + 只读议程/长期记忆 `BotMemoryPanel`、双标签 `BotFormModal` 与 IM 配置、安全护栏及全局「Bot 记忆」设置页）。

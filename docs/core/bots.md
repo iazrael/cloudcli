@@ -1,0 +1,86 @@
+# 工作区 Bot、记忆系统与 IM 通道
+
+> 基准：c482b358 / 2026-12-25
+> **核心文档**：本文描述多实例 Bot 控制面、工作区记忆与双向对账、工作台议程与自主复查、后台整理以及 IM 通道。改动 `server/modules/bots/**`、`server/modules/im-channels/**` 或 `src/modules/bots/**` 时**必须同步更新本文**。
+> 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
+
+相关文档：[overview.md](./overview.md)（全景与数据库）· [providers.md](./providers.md)（引擎接入）· [chat.md](./chat.md)（聊天链路）· [frontend.md](./frontend.md)（前端架构）
+
+## 定位与不变式
+
+- **一工作目录一专属 Bot**：`bots.project_path UNIQUE`（按真实目录查重，项目仍用原绝对路径关联）。归档后仍占用原目录；永久删除后才能重新绑定，前端目录选择器置灰已绑定目录。
+- **控制面与记忆分层**：`auth.db` 只保存控制面元数据，记忆全部落在工作区，不保存 `~/.cloudcli/bots/` 宿主副本。
+- **权限默认安全**：默认权限档 `acceptEdits`（自动接受编辑），`bypassPermissions` 须按 Bot 显式授权（并提示 Worker 权限传导风险）。
+- **引擎清单单一来源**：`shared/protocol/capabilities.ts` 的 `BOT_COORDINATOR_PROVIDERS`（当前覆盖 `zcode` / `claude` / `codex` / `antigravity` / `opencode`），前后端校验与选择器共用。
+
+## 数据分布与工作区布局
+
+### `auth.db` 控制面表
+
+| 表 / 列 | 用途 |
+| --- | --- |
+| `bots` | Bot 元数据（`bot_id`、`project_path`、`slug`、`name`、`default_provider`/`model`/`effort`、`permission_mode`、`soul_prompt`、`working_state_json`、`status`） |
+| `bot_profile_proposals` | 人设提案记录（`proposal_id`、来源会话、人设摘要哈希、`applied_at`、`notified`）；更新 Bot 时带 `proposalId` 在同一事务中写人设与确认记录，重复确认不重写，旧卡缺记录时状态为 `unknown` |
+| `bot_agenda_settings` / `bot_agenda_items` / `bot_agenda_events` | 工作台议程与自主复查单一事实源（含触发器：项目归档、Bot 失活、用户停用或 `enabled=0` 时自动停用并撤销待发重试） |
+| `sessions.{bot_id, bot_l0_snapshot}` | 会话与 Bot 的绑定及冻结的交互指引快照 |
+| `scheduled_jobs.bot_id` / `scheduled_job_runs.launched_at` | Bot 定时任务归属与启动许可盖戳 |
+| `app_config` 键 `bot_memory_embedding_settings` / `bot_consolidation_settings` | 全局 Embedding 检索与后台整理引擎配置 |
+
+### 工作区文件（`<projectPath>/`）
+
+| 路径 | 职责 |
+| --- | --- |
+| `AGENTS.md` | Bot 角色设定与项目规范（受控标记块，幂等初始化，不覆盖已有规范） |
+| `MEMORY.md` | 可人工编辑的长期记忆（带 `<!-- mem:<recordId> -->` 锚点） |
+| `.bot/STATE.md` | 与 `bots.working_state_json` 同源派生与对账的工作台状态 |
+| `.bot/episodes/` | 近 3 天未完会话交接摘要（`YYYY-MM-DD.md`） |
+| `.bot/knowledge/memory-archive.md` | 超出高水位（28 条或 3200 字）滞回归档至 20 条 / 2200 字以内的冷记忆 |
+| `.bot/ledger.jsonl` | 追加式事件原件（幂等 `opId`、`supersedesRecordId` 单事件替换、循环写满 `fsync`、崩溃尾行截断恢复与 Fail-Stop 损坏检测；不按 `botId` 拒收旧条目，删 Bot 保留 `.bot/` 后新建 Bot 可无缝继承） |
+| `.bot/index.db` | schema v3 唯一派生 SQLite 索引（账本混合视图 + 工作区 Markdown H1/H2/H3 增量切片，含 CJK 2/3-gram FTS5 与可选向量余弦 RRF 重排） |
+| `.bot/consolidation-cursors.json` | 按 `sessionId` 持久化的后台整理增量游标与重试检查点 |
+
+`.bot/`（子目录工作区写入 `/<rel>/.bot/`）自动加入真实 Git 仓库根的 `.git/info/exclude`（兼容普通仓与 linked worktree）。创建写盘失败自动回滚 `bots` 行；读取/列表按单 Bot 隔离文件系统异常并通过 `workspaceSyncError` 报告；更新先写 Markdown 再刷 DB 镜像。
+
+## 记忆内核、检索与外部知识库
+
+- **串行与删除栅栏**：`BotMemoryManager` 按规范化工作区路径串行加锁，所有写操作在队内复核 Bot 归属、活跃态与删除栅栏；目录缺失报 `BOT_WORKSPACE_UNAVAILABLE`，权限/I/O 异常显式透传。
+- **重建与双向对账**：缺失或旧版 `.bot/index.db` 时走临时库 + `rename` 原子全量重建。手改 `MEMORY.md` 新增无锚点行、修改正文或删除行时，按 `index_meta.memory_md_reconciled_sha256` + `memory_md_reconciled_ids` 基线双向对账入 `.bot/ledger.jsonl` 并回填锚点，抑制自写回声并与冷归档防回灌联动。
+- **向量检索（Embedding）**：配置 Embedding 后账本与工作区 Markdown 双路均启用 FTS5 + 向量余弦相似度 RRF 重排；单次 `recall()` 只计算一次 query 向量双路共享，探测失败单次快速降级 FTS5；嵌入按 32 条切批串行发送。设置页「Bot 记忆」（`/api/bots/settings/embedding*`）热生效并覆盖 `CLOUDCLI_BOT_EMBEDDING_{URL,MODEL,API_KEY,TIMEOUT_MS,MIN_COSINE}`；显式 `clearApiKey` 持久化 `apiKeyCleared` 标记阻止同源回退读 env Key，跨 origin 变更自动丢弃旧 UI Key。
+- **外部记忆提供者（`BotExternalMemoryProvider`）**：
+  - 通用 HTTP 桥：`CLOUDCLI_BOT_EXTERNAL_MEMORY_URL`（`/retain` 与 `/invalidate` 兼容只读桥 `404`/`501`）。
+  - 内置只读 `QmdExternalMemoryProvider`：`CLOUDCLI_BOT_QMD_{URL,COLLECTIONS,SEARCH_MODE,TIMEOUT_MS,SCORE_DISCOUNT,API_KEY}` 直连本机 `qmd` HTTP daemon `POST /query` 与无状态 `POST /mcp` `get`，支持 `lex`/`hybrid`/`deep` 档位、集合白名单过滤、frontmatter 空片段补读、受白名单与路径穿越守卫约束的 `readDocument()` 只读分段读取、分数折扣封顶 `0.88`、同路径防自环与 `external-ref` 来源标注。
+  - `recall()` 外部召回带独立子超时软预算（QMD 默认 `600ms`，最高 `1000ms`，低于续轮 `1200ms` 总上限），超时或故障仅降级外部结果为 `[]`，不影响本地命中。
+
+## 运行时接线、上下文信封与 MCP
+
+- **MCP 端点 `/mcp/bots`**：在通用 `/api` 鉴权之外挂载（`parsePublicBody` 1MB），仅接受本机非浏览器直连请求；使用绑定 `(botId, sessionId, generation)` 的内存态不透明 Bearer 令牌（同一交互用户直接发送与排队发送复用常驻令牌，切换用户或非交互身份轮换）与三合一忙态校验。
+- **8 个受管工具**（入参严格模式，不接受 `botId` 或令牌）：`bot_agenda`、`bot_state_get`、`bot_state_patch`、`bot_memory_recall`、`bot_memory_read`、`bot_memory_retain`（仅 `semantic`、`importance` 4/5、剥离前导日记日期并拦截人设副本与近似重复）、`bot_memory_invalidate`、`bot_profile_propose`。`cloudcli-bot` 仅在活跃 Bot 会话动态注入（经 `cloudcli bots-mcp` stdio 桥转发），在 Claude / ZCode / Antigravity 自动放行。
+- **REST 端点 `/api/bots`**（`authenticateToken` + `parseAuthenticatedBody`）：含 Bot CRUD、`/:botId/working-state`、`/:botId/resume`、`/:botId/archive`、`DELETE /:botId`（仅允许删除已归档 Bot，默认保留 `AGENTS.md`/`MEMORY.md`，`cleanWorkspaceMeta=true` 才删 `.bot/`）、`/:botId/sessions`、`/:botId/memory`（默认 `semantic`）、`/:botId/memory/rebuild`、`/:botId/memory/:recordId/invalidate`、`GET /:botId/agenda`、`PUT /:botId/agenda/settings`、`/settings/embedding*`、`/settings/consolidation`。已无 `/pause` 路由。
+- **上下文信封与动态 MCP 透传**：
+  - `Claude`（`sdkOptions.systemPrompt` append）、`Codex`（`developerInstructions`）与 `OpenCode`（会话指令条目 `cloudcli-bot`）经服务端保留字段 `options.botSystemPrompt` 透传冻结的静态指引快照（首轮写入 `sessions.bot_l0_snapshot`，`/clear` 后刷新，绝不固化易变的工作台、交接与记忆快照）。
+  - `ZCode` 与 `Antigravity` 交互首轮、各引擎续轮按需联想（`mode=recall`：`1200ms` 超时、去重、`score >= 0.50`）与定时/回调唤醒（`mode=wakeup`）附加 `[CloudCLI Bot Context]` 信封；`server/shared/bot-context-envelope.ts` 在实时出站、历史读取与标题提取边界统一剥离为 `NormalizedMessage.botContextBadge`（含可选 `contextBody`），前端零引擎分支。
+  - 五家引擎的会话级动态 MCP（`options.sessionMcpServers`）均不写全局用户配置，具体注入机制见 [providers.md](./providers.md)。
+- **生命周期钩子**：组合根在启动时调用 `botsRuntime.startup()` 挂接工作区文件监听（变更推送 `bots_changed` WS 帧），并通过 `setBotSessionTurnHook`、`setScheduledJobBotHook`、`setScheduledJobRotationHook`、`setBotDeactivationHook`、`setSessionInvalidationHook`、`setProjectDeleteLifecycleHook` 完成单 Bot 互斥、起跑前二次校验、原子会话初始化与归档/强删清理。
+
+## 工作台议程、自主复查、标题与后台整理
+
+- **工作台议程与自主复查**：自主复查默认关闭，仅用户可在工作台顶栏切换总开关；Web 对话、IM 通道、定时巡检与复查回合共用 `bot_agenda`（禁止工具改总开关）。`resolve(outcome='dropped')` 自动联动 `BotMemoryManager.retain` 沉淀 `decision` 记忆。到期项合并到专用复查复用会话（7 天自动轮转），经 `runDetachedChatTurn` 在无人值守权限上限内只读取证，支持每日 12 次配额、忙时退让、5/15/60 分钟失败退避熔断与 22:00–08:00 免打扰通知重试。
+- **自动标题（`BotTitleGenerator`）**：交互首轮同步以剥离信封后的首句种好回落标题；后台复用 `bot_consolidation_settings` 整理模型且强制 `effort=low` 经 `runEphemeralAgentPrompt` 生成短标题，尊重 `name_locked`，失败静默保留回落标题。
+- **后台自动整理（`BotAutoConsolidator`）**：按 `sessionId` 维护 5 分钟空闲队列，在空闲、`/clear`、定时轮转、上下文压缩完成（手动 `/compact` 与自动压缩）四处触发（跳过压缩噪声与纯 `/compact`，压缩成功后重置联想去重集）；经 `runEphemeralAgentPrompt` 按留头保尾双窗口分别判断未完交接（仅写入 `.bot/episodes/`，不双写 `episodic` 账本）、工作台与长期事实（支持按白名单 `recordId` 替换冲突旧记忆与作废过期规则）。待重试计划必须带提取时工作台快照；前台抢占通过同步 `preempt` + 每步 `await` 代次复核 + 工作台 CAS 比对保证零脏写且绝不改写 `AGENTS.md`。
+
+## IM 通道（`server/modules/im-channels/`）
+
+- **物理隔离与故障降级**：独立 `im.db`（`IM_DATABASE_PATH` 或 `DATABASE_PATH` 同目录）+ 独立 `<imDbPath>.runtime.lock` + `im-credentials.json`（`0600`，支持受白名单前缀 `CLOUDCLI_IM_*`/`SLACK_*` 约束的 `env:` 引用）。损坏或被锁时 Fail-Closed 停用 IM 而不影响主站。
+- **表结构（`im.db`）**：`im_schema_migrations`、`im_connections`、`im_identity_bindings`、`im_conversations`、`im_inbox`、`im_outbox`、`im_session_intents`、`im_sdk_state`。
+- **自动连接守卫（`isImAutoConnectEnabled`）**：`CLOUDCLI_DISABLE_IM=1|true` 优先级最高（任意模式强制禁用），`NODE_ENV=test` 与 `CLOUDCLI_SMOKE_DEV=1` 下同样禁用；`installMode === 'git'` 默认不自动连接，需设 `CLOUDCLI_ENABLE_IM=1|true`。
+- **安全与投递语义**：默认拒绝白名单 + 出站二次鉴权；先落库再 ACK；控制回复首发、失败入队与重试前复核用户绑定（缺失身份的旧控制回复取消投递）；首次 429 按 `Retry-After` 入队并调度补发；原子保序收发件箱、`im_session_intents` 孤儿会话回收、7/30 天保留期脱敏与重启对账。
+- **命令路由（`im-command-router.service.ts`）**：兼容 `!` / `/` 前缀（含 Slack 绕过斜杠拦截）；L1 控制命令 `help` / `skills` / `status` / `stop` / `new` / `clear`；L2 引擎原生命令白名单 `compact` / `btw`；网页端专用命令直接返回提示；未匹配显式命令即时报错不透传 CLI；运行中 1500ms 流式预览（终态 `edit` 覆盖，删消息则降级新发）。
+- **REST 端点 `/api/im-channels`**（`authenticateToken` + `parseAuthenticatedBody`，只返回掩码凭据摘要）：连接 CRUD 与探测（`/bots/:botId/connections`、`/connections/:connectionId`、`/test`、`/test-draft`）、白名单绑定（`/bindings`）、会话重置（`/conversations/:conversationId/reset`）、异常与收发件箱对账确认（`/inbox`、`/issues`、`/:inboxId/acknowledge`、`/:outboxId/acknowledge`）。Bot/项目失活通过 `setBotDeactivationHook` 与 `setSessionInvalidationHook` 自动停用连接并取消未启动任务。
+
+## 前端模块（`src/modules/bots/`）
+
+- **共享契约与缓存**：类型与常量收口于 `src/shared/types.ts`、`src/shared/constants.ts`（`BOT_COORDINATOR_PROVIDERS`、`BOTS_CHANGED_EVENT`、`BOT_SOUL_PROMPT_MAX_CHARS`、`BOT_WORKING_STATE_MAX_BYTES`），API 收口于 `src/shared/api.ts`（`api.bots.*`、`api.imChannels.*`）；`useBotsList` 提供按 `projectPath + includeArchived` 键控的 SWR 内存缓存并在账号变更/失效时清空代次。
+- **侧栏 `Bots` Tab（`SidebarBotsList`）**：平铺卡片展示所属工作区与引擎图标、`agendaUnread` 未读提醒数（由 `bots_changed` 刷新）；普通「项目」列表中的 Bot 会话显示轻量徽章。
+- **聊天融合与停靠工作台**：`BotSessionBar`（身份、权限上限、归档只读/恢复/删除、配置入口）+ `BotMemoryPanel`（只读「工作台」议程观察窗：顶栏自主复查开关、展开检查记录、引用到输入框；以及 `semantic`「长期记忆」面板：搜索、分类筛选、显示已失效、来源跳转、标失效与原子重建索引；窄屏切抽屉）。`MessageComponent` 渲染可展开的 `botContextBadge`；`BotReplyAvatarHeader` 按回合聚合展示 `bot_memory_recall` / `bot_memory_read` / `bot_state_get` 查阅徽章。
+- **配置弹窗与安全护栏**：`BotFormModal` 创建态轻量弹窗，编辑态为「基本与人设 / IM 连接」双标签（`BotImChannelsTab`），展示 `AGENTS.md` 只读摘要与打开编辑器入口，开启 `bypassPermissions` 须显式确认，对 Codex `acceptEdits` 提示无命令审批；`BotDeleteConfirmDialog` 区分默认保留 `.bot/` 与勾选清理 `.bot/`；`ProjectDeleteBotsWarning` 提示项目删除影响范围。
+- **全局设置**：设置页「Bot 记忆」（`BotMemorySettingsTab` + `BotConsolidationSettingsSection`）配置 Embedding 服务与全局后台整理引擎/模型（`UnifiedModelPicker` Portal 层级须高于设置弹窗 `z-[9999]`）。

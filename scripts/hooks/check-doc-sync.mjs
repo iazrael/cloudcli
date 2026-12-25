@@ -32,6 +32,18 @@ const RULES = [
       'server/modules/database/migrations.ts',
     ],
   },
+  {
+    doc: 'docs/core/bots.md',
+    code: ['server/modules/bots/', 'server/modules/im-channels/', 'src/modules/bots/'],
+  },
+  {
+    doc: 'docs/core/execution.md',
+    code: [
+      'server/modules/execution/',
+      'server/modules/task-continuations/',
+      'src/modules/executions/',
+    ],
+  },
 ];
 
 function stagedFiles() {

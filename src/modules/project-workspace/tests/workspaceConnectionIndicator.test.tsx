@@ -7,7 +7,7 @@ import '@/modules/i18n';
 import type { AppTab, Project } from '@/shared/types';
 import { initI18n } from '@/modules/i18n';
 
-// Copy assertions need real translations; bundles load per language (see docs/archive/i18n按语言懒加载_2026-12-20.md).
+// Copy assertions need real translations; bundles load per language (see docs/archive/侧栏-Git-插件-PWA与移动端_2026-12-25.md).
 await initI18n();
 
 /**

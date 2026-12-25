@@ -7,7 +7,7 @@ import AccountContent from '@/modules/settings/tabs/agents-settings/sections/con
 import type { ProviderAuthStatus } from '@/shared/types';
 import { initI18n } from '@/modules/i18n';
 
-// Copy assertions need real translations; bundles load per language (see docs/archive/i18n按语言懒加载_2026-12-20.md).
+// Copy assertions need real translations; bundles load per language (see docs/archive/侧栏-Git-插件-PWA与移动端_2026-12-25.md).
 await initI18n();
 
 // Issue #568: Claude Code prefers ANTHROPIC_API_KEY over the `claude /login`

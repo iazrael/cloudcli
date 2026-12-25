@@ -16,6 +16,8 @@ This fork's core architecture guides live in `docs/core/` (written in Chinese). 
 | `docs/core/providers.md` | Engine integration framework & capability matrix | `server/modules/providers/**`, `server/shared/{types,interfaces}.ts` |
 | `docs/core/chat.md` | Chat pipeline & the frontend timeline store | `server/modules/websocket/**`, `src/modules/chat/**` |
 | `docs/core/frontend.md` | Frontend state layering, performance rules, i18n, PWA | `src/shared/**`, chat rendering/perf code |
+| `docs/core/bots.md` | Workspace Bots, memory system, agenda review, and IM channels | `server/modules/bots/**`, `server/modules/im-channels/**`, `src/modules/bots/**` |
+| `docs/core/execution.md` | Multi-agent orchestration, worktree execution, and async task continuations | `server/modules/execution/**`, `server/modules/task-continuations/**`, `src/modules/executions/**` |
 
 Rules:
 
@@ -79,7 +81,7 @@ Every code change starts in its own worktree under `.worktrees/`, so multiple te
 3. `cd` back to the main repo and run `npm run worktree:merge <branch>` on its own. It fast-forwards only, then runs `scripts/dev/sync-worktree-deps.mjs post-merge` (skips `npm ci` when `package-lock.json` is unchanged) and `npm run build` in the main repo; a non-zero exit means merged but not validated, so keep fixing.
 4. After the merge succeeds, run `npm run worktree:rm <name>` from the main repo. It refuses to run while your shell sits inside that tree. It stops the tree's servers and pm2 apps, and it refuses to drop uncommitted or unrecoverable files unless you pass `-- --force`.
 
-`worktree:ls` lists trees, and `worktree:isolate` detaches a shared item. `.claude/settings.json` wires the WorktreeCreate and WorktreeRemove hooks to the same CLI, so `claude --worktree` and subagents with `isolation: "worktree"` get the same tree setup. Details: `docs/archive/并行开发工作树_2026-12-20.md`.
+`worktree:ls` lists trees, and `worktree:isolate` detaches a shared item. `.claude/settings.json` wires the WorktreeCreate and WorktreeRemove hooks to the same CLI, so `claude --worktree` and subagents with `isolation: "worktree"` get the same tree setup. Details: `docs/archive/平台运维-安全与开发工具_2026-12-25.md`.
 
 ## Frontend code
 

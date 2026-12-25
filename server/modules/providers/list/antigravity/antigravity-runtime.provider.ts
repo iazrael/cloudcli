@@ -669,7 +669,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
       // model's fresh output. A global substring match used to misclassify a
       // short first real chunk that happened to occur anywhere in the tail,
       // dropping it and leaving the client's streamed placeholder unable to
-      // reconcile with the persisted row (docs/archive/agy回放守卫游标判定_2026-12-20.md).
+      // reconcile with the persisted row (docs/archive/引擎-Antigravity_2026-12-25.md).
       let replayGuard: {
         tailText: string | null;
         tailReady: boolean;

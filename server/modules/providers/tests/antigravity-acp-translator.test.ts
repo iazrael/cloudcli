@@ -1,7 +1,7 @@
 /**
  * Antigravity ACP Step Translator Unit Tests
  *
- * Frames mirror live agy 1.5.14 captures (docs/archive/agyACP运行时_2026-12-22.md 现场与
+ * Frames mirror live agy 1.5.14 captures (docs/archive/引擎-Antigravity_2026-12-25.md 现场与
  * 证据): one text chunk, a tool call with its pending/completed updates, the
  * ask_question card, an invoke_subagent spawn, usage and thought frames.
  */
