@@ -1340,9 +1340,14 @@ function resolveOrRotateCheckSession(
       const rotated = createCheckSession(botId, existingId);
       try {
         sessionsDb.updateSessionIsArchived(existingId, true);
+      } catch (error) {
+        console.error('[BotAgenda] Failed to archive previous check session:', botId, existingId, error);
+      }
+      // Revocation is independent of the archive write. Never log token material.
+      try {
         onCheckSessionRotated?.(existingId, rotated.sessionId);
       } catch {
-        // Best-effort archive and token revocation of rotated check session.
+        console.error('[BotAgenda] Failed to revoke previous check session token:', botId, existingId);
       }
       getConnection()
         .prepare('UPDATE bot_agenda_settings SET check_session_id = ? WHERE bot_id = ?')

@@ -458,3 +458,37 @@ test('session creation errors identify the Bot, release its lock and delay the n
     assert.equal(createCheckSession.mock.callCount(), 2);
   });
 });
+
+test('check rotation attempts token revocation even if archiving fails and reports both failures', async (t) => {
+  await withAgendaEnv(async ({ projectPath, userId }) => {
+    const { botId } = botsService.createBot({ projectPath, name: 'Rotate' });
+    const now = Date.now() + 8 * 86_400_000;
+    updateBotAgendaSettings(botId, userId, { enabled: true, timezone: 'UTC' }, now);
+    sessionsDb.createAppSession('old-check', 'zcode', projectPath, 'Old');
+    sessionsDb.setSessionBotId('old-check', botId);
+    getConnection().prepare('UPDATE bot_agenda_settings SET check_session_id = ? WHERE bot_id = ?')
+      .run('old-check', botId);
+    await manageBotAgendaFromMcp(
+      { botId, sessionId: 'old-check' },
+      { action: 'upsert', title: 'Rotate', nextCheckAt: new Date(now + 60_000).toISOString() },
+      { now },
+    );
+    const log = t.mock.method(console, 'error', (..._args: unknown[]) => undefined);
+    t.mock.method(sessionsDb, 'updateSessionIsArchived', () => { throw new Error('archive failed'); });
+    const revoke = t.mock.fn((_oldId: string, _newId: string) => { throw new Error('revoke failed'); });
+    const launched: string[] = [];
+    await pollAgendaChecks({
+      registry: createBotRunRegistry(), isBotAllowed: () => true,
+      createCheckSession: () => ({ sessionId: 'new-check', provider: 'zcode' }),
+      onCheckSessionRotated: revoke,
+      now: now + 60_000,
+      runTurn: async ({ sessionId }) => {
+        launched.push(sessionId);
+        return { started: true, error: null, terminalStatus: 'completed' };
+      },
+    });
+    assert.deepEqual(revoke.mock.calls[0]?.arguments, ['old-check', 'new-check']);
+    assert.equal(log.mock.callCount(), 2);
+    assert.deepEqual(launched, ['new-check']);
+  });
+});
