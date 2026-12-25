@@ -1,6 +1,6 @@
 # 前端架构（Frontend）
 
-> 基准：b00a0e5c / 2026-12-24
+> 基准：784e5930 / 2026-12-25
 > **核心文档**：改动 `src/shared/**` 或聊天渲染/性能相关代码时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -10,7 +10,7 @@ Bot 列表和会话栏通过 Bot 摘要读取议程未读提醒数（`agendaUnre
 
 聊天输入框和快捷设置共用 `useProjectSlashCommands`，仅在当前引擎声明 `supportsContextClearing` 时显示内建 `/clear`。
 
-聊天和定时任务的多行输入框共用 `src/shared/utils.ts` 中的 `resizeComposerTextarea`，按行高、内边距和最大高度计算尺寸，保留滚动位置。
+聊天和定时任务的多行输入框共用 `src/shared/utils.ts` 中的 `resizeComposerTextarea`，按行高、内边距和最大高度计算尺寸，保留滚动位置。聊天输入框紧凑态高度上限为移动端 3 行（`5.5rem`）/ 桌面端 6 行（`10rem`），iOS 虚拟键盘态不超过 `5.5rem`，超过 2 行时显示全屏编辑按钮。
 
 ## 技术栈与入口
 
@@ -24,7 +24,7 @@ React 18 + TypeScript + Vite 7（`vite.config.js`，别名 `@` → `src/`，`@sh
 | --- | --- | --- |
 | `WebSocketContext` | `src/shared/context/WebSocketContext.tsx` | WS 单例；帧同步分发给订阅者，**帧不进 React state**；帧类型 `ServerEvent` 定义在 `src/shared/types.ts`，此处只 re-export |
 | `AuthContext` | `src/modules/auth/context/AuthContext.tsx` | token、登录态 |
-| `ThemeContext` / `UiPreferencesContext` | `src/shared/context/` | 主题与 UI 偏好（`userSettings.ts` 统一读写：服务端 `auth.db` 是 source of truth，localStorage 只做首屏镜像；主题、语言、六家引擎权限、代码编辑器设置、`uiPreferences` 开关包都归它） |
+| `ThemeContext` / `UiPreferencesContext` | `src/shared/context/` | 主题与 UI 偏好（`userSettings.ts` 统一读写：服务端 `auth.db` 是 source of truth，localStorage 只做首屏镜像；主题、语言、六家引擎权限、代码编辑器设置、`uiPreferences` 开关包、聊天消息字体偏好 `chatFontFamily` 都归它） |
 | `SessionProtectionContext` | `src/shared/context/SessionProtectionContext.tsx` | 会话保护 / PWA 冷启动恢复 |
 | `ProjectsStateContext` | `src/modules/project-workspace/context/ProjectsStateContext.tsx` | 项目/会话列表（消费 `session_upserted` 等侧边栏 WS 帧） |
 | `PermissionContext` | `src/modules/chat/context/PermissionContext.tsx` | 聊天权限批准 |
@@ -239,7 +239,7 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 - API 与类型集中放在 `src/shared/api.ts`（`api.executions.*`）和 `src/shared/types.ts`（全部使用 `type`）；`execution_tasks_changed` 轻量信号已纳入 `shared/protocol/{chatEvents,frames,frameNarrowing}.ts`，在 `SessionTimelineStore` 与 `useProjectsState` 中作为非时间线信号转发为 `executionTasksChanged` 窗口事件。
 - `ExecutionTaskStrip` 挂载在总控会话输入框上方，显示活跃、近期失败或中断、工作树未清理的 Worker，终态按总控、任务和更新时间在本机收起（含 `waiting_approval` 高亮、点击跳转、停止按钮）以及崩溃重启后滞留的 `needs_review` 回调（`重投 / 忽略`）。
 - 侧栏 `buildProjectSessionTree` 除同引擎 `forkedFromSessionId` 外，还按 `orchestrationParentSessionId` 将跨引擎 worker 折叠挂在总控会话下。
-- `useExecutionEnabled` 在设置保存后刷新工作区标签页。开启时 `ExecutionsPanel` 按项目展示任务和审批；面板没有手动派发表单，派发由总控模型或外部编排器经 MCP / REST 完成，面板只在已结束、已确认停止且工作树还在的任务卡上提供续跑输入（能力接口只由设置页的引擎徽章使用）。关闭后隐藏项目编排页。跨项目入口已收口至侧边栏的 `SidebarTasksHubDialog` + `useSidebarTasksHub`（挂载于 `Sidebar`，触发器位于 `SidebarHeader` 右上角、`SidebarCollapsed` 图标栏及 `CommandPalette` 的 `OPEN_TASKS_HUB_EVENT`，侧栏底部仅保留设置），将全项目定时任务总览管理（`ScheduledJobsPanel` 的 `allProjects` + `allowCreate={false}` 模式，按项目筛选、展示工作区标签、支持编辑与运行历史跨项目跳会话）与跨项目编排任务（复用 `executions` 导出的 `ExecutionTaskPanel` + `useExecutionTasks`）合并在同一弹窗双标签内；有待审批编排任务时在入口与编排标签显示橙色角标且打开时自动切至编排标签，否则默认进入定时任务标签。跨模块工作区路径显示折算逻辑统一在 `src/shared/utils.ts` 的 `formatWorkspaceProjectLabel`。设置仅保留总开关、初始化脚本开关、全局并发和单轮超时。任务卡提供「移除记录」，面板提供批量「清除已结束记录」，可否移除由服务端判定（见 [providers.md](./providers.md)「本机执行 MCP」）；终态未确认停机改为状态文字琥珀色标识，不再显示「已确认停机 / 未确认停机」文案。
+- `useExecutionEnabled` 在设置保存后刷新工作区标签页。开启时 `ExecutionsPanel` 按项目展示任务和审批；面板没有手动派发表单，派发由总控模型或外部编排器经 MCP / REST 完成，面板只在已结束、已确认停止且工作树还在的任务卡上提供续跑输入（能力接口只由设置页的引擎徽章使用）。关闭后隐藏项目编排页。跨项目入口已收口至侧边栏的 `SidebarTasksHubDialog` + `useSidebarTasksHub`（挂载于 `Sidebar`，触发器位于 `SidebarHeader` 右上角、`SidebarCollapsed` 图标栏及 `CommandPalette` 的 `OPEN_TASKS_HUB_EVENT`，侧栏底部仅保留设置），将全项目定时任务总览管理（`ScheduledJobsPanel` 的 `allProjects` + `allowCreate={false}` 模式，按项目筛选、展示工作区标签、支持编辑与运行历史跨项目跳会话）与跨项目编排任务（复用 `executions` 导出的 `ExecutionTaskPanel` + `useExecutionTasks`）合并在同一弹窗双标签内；有待审批编排任务时在入口与编排标签显示橙色角标且打开时自动切至编排标签，否则默认进入定时任务标签。定时任务面板的新建/编辑采用面板内全高二级视图（固定顶栏与底栏、Escape 优先退回列表、退出后恢复滚动位置），运行历史在每张任务卡片底部以手风琴单开方式内联展开。跨模块工作区路径显示折算逻辑统一在 `src/shared/utils.ts` 的 `formatWorkspaceProjectLabel`。设置仅保留总开关、初始化脚本开关、全局并发和单轮超时。任务卡提供「移除记录」，面板提供批量「清除已结束记录」，可否移除由服务端判定（见 [providers.md](./providers.md)「本机执行 MCP」）；终态未确认停机改为状态文字琥珀色标识，不再显示「已确认停机 / 未确认停机」文案。
 
 任务摘要中的提交数与未提交文件数允许为 `null`，表示 Git 状态未知，界面不能显示为零。
 

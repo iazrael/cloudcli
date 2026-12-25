@@ -16,7 +16,6 @@
 
 - [Markdown 预览](requirements/Markdown预览.md) 文件预览中的文章信息和视频链接。
 - [Bot 自动记忆](requirements/Bot自动记忆.md) 自动整理时保留和跳过哪些内容。
-- [Bot 自动记忆筛选设计存档](archive/Bot自动记忆筛选_2026-12-24.md) 提取器的写入判断和验证方式。
 - [定时任务](requirements/定时任务.md) Bot 创建独立会话任务时的身份继承规则。
 
 ## 设计（未完成方案，落地后移入 archive/）

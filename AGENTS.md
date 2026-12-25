@@ -61,8 +61,8 @@ Saying "发布/发版本" (release a version) means running this whole pipeline 
 
 0. **Code review first, every release.** Run the `$code-review` skill over `<last-tag>..HEAD` before drafting notes; hard findings block the release until fixed. No release skips this step. **Any finding — hard violation or judgement-call smell — stops the pipeline**: present the findings and ask the user how to proceed (fix in this release, defer, or proceed as-is) before bumping, tagging, or building. Do not auto-fix and continue.
 1. Draft release notes from `git log <last-tag>..HEAD`: user-facing changes grouped under 新功能/问题修复 (内部 only when notable), drop internal refactors/tests/chore, append the compare link. Bump minor when features landed, patch otherwise.
-2. Bump three places: `npm version X.Y.Z --no-git-tag-version` (package.json + lock) and hand-edit `redirect-package/package.json`.
-3. `git commit --no-verify -m "chore(release): bump version to X.Y.Z"`, scoped to exactly those three files.
+2. Bump two places: `npm version X.Y.Z --no-git-tag-version` (updates `package.json` and `package-lock.json`).
+3. `git commit --no-verify -m "chore(release): bump version to X.Y.Z"`, scoped to exactly those two files.
 4. `git tag -a vX.Y.Z -m "CloudCLI X.Y.Z"` (annotated, before any build).
 5. Build and deploy **from a clean worktree of the tag** — the main tree is routinely dirtied by parallel sessions, which bakes `-dirty` into the build fingerprint: `git worktree add --detach /tmp/rel-vX.Y.Z vX.Y.Z`, `cp -Rc node_modules /tmp/rel-vX.Y.Z/` (the repo has no pnpm-lock, so `pnpm install` there fails), then build in the worktree and verify the fingerprint is `vX.Y.Z-<hash>` without `-dirty`.
 6. `git push origin main --follow-tags`, then `gh release create vX.Y.Z -R iazrael/cloudcli --title "CloudCLI X.Y.Z" --notes-file ...` — always pass `-R`; gh defaults to the upstream repo. Pushing the `vX.Y.Z` tag automatically triggers `.github/workflows/publish-npm.yml` to publish `@azrael/cloudcli` to npm.

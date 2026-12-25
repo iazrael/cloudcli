@@ -72,7 +72,7 @@ function formatAgendaTime(epochMs: number, timezone: string): string {
 
 /**
  * Used by ChatInterface to dock the Bot's read-only Workbench Agenda monitor and
- * L2/L3 Memory Ledger alongside the active conversation (collapsible inline side
+ * semantic long-term memory panel alongside the active conversation (collapsible inline side
  * panel on wide viewports, slide-over drawer on narrow viewports).
  */
 export function BotMemoryPanel({

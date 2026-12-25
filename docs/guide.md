@@ -1,6 +1,6 @@
 # CloudCLI User Guide
 
-> Baseline: 1852105f / 2026-12-25 · English | [简体中文](guide.zh-CN.md)
+> Baseline: 784e5930 / 2026-12-25 · English | [简体中文](guide.zh-CN.md)
 
 ## Multi-Agent Orchestration
 
@@ -50,7 +50,7 @@ Continue working with a workspace bot from Slack using the same workspace and lo
 
 DM commands: `!help`, `!status`, `!stop`, `!new` (starting a new session keeps long-term memory intact).
 
-> When running from a Git checkout, set `CLOUDCLI_ENABLE_IM=1` to auto-connect IM channels. Start with `default` as the remote permission ceiling; Codex `acceptEdits` allows commands inside the workspace without per-command prompts.
+> When running from a Git checkout, set `CLOUDCLI_ENABLE_IM=1` to auto-connect IM channels (set `CLOUDCLI_DISABLE_IM=1` to force-disable auto-connect in any install mode). Start with `default` as the remote permission ceiling; Codex `acceptEdits` allows commands inside the workspace without per-command prompts.
 
 ## Scheduled Tasks
 
@@ -61,15 +61,17 @@ Enable Scheduled Tasks in **Settings → Scheduled Tasks**, then manage jobs in 
 - **Reuse session**: ideal for recurring follow-ups, with optional periodic rotation.
 - **New session each run**: ideal for clean-context checklists, with per-job model and reasoning effort.
 
+Creating or editing a job opens a dedicated subview inside the panel (returning restores scroll position), and run history expands inline inside each job card.
+
 ## Review, Edit & Mobile PWA
 
-Review diffs line by line, stage/commit/discard changes in **Source Control**, edit files in **Files**, run tests in **Terminal**, or inspect pages in the built-in browser panel.
+Review diffs line by line, stage/commit/discard changes in **Source Control**, edit files in **Files**, run tests in **Terminal**, or inspect pages in the built-in browser panel. Markdown previews render YAML article headers (title, source, publish date, tags, and expandable raw YAML) and offer on-demand playback for standalone HTTPS MP4 links while keeping the original link.
 
 ![Git diff view](screenshots/git-diff.png)
 
 ### Mobile Access & Remote Localhost Preview
 
-Access CloudCLI over a trusted network (or VPN/tunnel) from your phone browser and install it as a PWA. By default, the quick start binds to `127.0.0.1`; update `HOST` or place it behind a reverse proxy for cross-device access.
+Access CloudCLI over a trusted network (or VPN/tunnel) from your phone browser and install it as a PWA. By default, the quick start binds to `127.0.0.1`; update `HOST` or place it behind a reverse proxy for cross-device access. The compact chat composer caps at 3 lines on mobile and 6 lines on desktop, with a fullscreen editor button appearing after 2 lines.
 
 To open localhost previews remotely, configure a dedicated HTTPS preview origin:
 
