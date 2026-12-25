@@ -1467,11 +1467,14 @@ test('project force-delete failure during disk cleanup releases barrier, preserv
     });
 });
 
-test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPrompt without prompt envelope while Antigravity uses first-turn envelope, and token stays stable across turns', async () => {
+test('Batch 2b multi-engine routing: Claude, Codex & OpenCode carry native L0 botSystemPrompt without prompt envelope while Antigravity uses first-turn envelope, and token stays stable across turns', async () => {
     await withIsolatedRuntimeEnv(async ({ tempDir, projectPath, userId }) => {
         const botsRuntime = wireBotsRuntime();
         const codexProjectPath = path.join(tempDir, 'workspace-codex');
         const agyProjectPath = path.join(tempDir, 'workspace-agy');
+        const openCodeProjectPath = path.join(tempDir, 'workspace-opencode');
+        await mkdir(openCodeProjectPath, { recursive: true });
+        projectsDb.createProjectPath(openCodeProjectPath, 'OpenCode Workspace');
         await mkdir(codexProjectPath, { recursive: true });
         await mkdir(agyProjectPath, { recursive: true });
         projectsDb.createProjectPath(codexProjectPath, 'Codex Workspace');
@@ -1602,6 +1605,25 @@ test('Batch 2b multi-engine routing: Claude & Codex carry native L0 botSystemPro
         );
         assert.equal(runs[5].options.botSystemPrompt, undefined);
         assert.equal(runs[5].options.sessionMcpServers, undefined);
+
+        // 6) OpenCode freezes the L0 prompt like Claude and Codex and receives the same session MCP server.
+        const openCodeBot = botsService.createBot({
+            projectPath: openCodeProjectPath,
+            slug: 'opencode-bot',
+            name: 'OpenCode 助手',
+            defaultProvider: 'opencode',
+        });
+        const openCodeSession = 'sess-bot-opencode';
+        sessionsDb.createAppSession(openCodeSession, 'opencode', openCodeProjectPath, 'OpenCode Bot Chat');
+        sessionsDb.setSessionBotId(openCodeSession, openCodeBot.botId);
+        await runDetachedChatTurn(
+            { sessionId: openCodeSession, userId, content: '整理本周进展' },
+            { runtime: fakeRuntime },
+        );
+        assert.equal(runs[6].command, '整理本周进展');
+        assert.match(String(runs[6].options.botSystemPrompt ?? ''), /OpenCode 助手/);
+        assert.equal(sessionsDb.getSessionById(openCodeSession)?.bot_l0_snapshot, runs[6].options.botSystemPrompt);
+        assert.equal((runs[6].options.sessionMcpServers as SessionDynamicMcpServer[])[0].name, 'cloudcli-bot');
 
         botsRuntime.shutdown();
     });

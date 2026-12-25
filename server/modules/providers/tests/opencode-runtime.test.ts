@@ -10,7 +10,7 @@ import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/datab
 import { connectedClients } from '@/modules/websocket/index.js';
 import { createOpenCodeRuntime } from '@/modules/providers/list/opencode/opencode-runtime.provider.js';
 import { BackgroundWorkRegistry } from '@/modules/providers/shared/background-work/background-work-registry.js';
-import type { NormalizedMessage, ProviderModelsDefinition, ProviderRuntimeContext } from '@/shared/types.js';
+import type { NormalizedMessage, ProviderMcpServer, ProviderModelsDefinition, ProviderRuntimeContext } from '@/shared/types.js';
 
 // Run notifications consult the app database, and token budget reads the model's
 // declared context window; isolate both from the host machine's local state.
@@ -47,6 +47,9 @@ after(async () => {
   await rm(databaseDirectory, { recursive: true, force: true });
 });
 
+/** Part of every session's rules: the tools of Bots in the same directory stay hidden. */
+const HIDE_SESSION_SERVERS = { action: 'ccs-*', resource: '*', effect: 'deny' };
+
 type RecordedRequest = { method: string; path: string; body: unknown };
 
 /**
@@ -62,6 +65,8 @@ type FakeService = {
   emitBatch: (events: Array<Record<string, unknown>>) => void;
   /** What `/interrupt` answers: false says nothing was running. */
   interruptResult: boolean;
+  /** Plays an engine that predates the experimental endpoints. */
+  lacksExperimentalApi: boolean;
   waitForRequest: (predicate: (request: RecordedRequest) => boolean) => Promise<RecordedRequest>;
   close: () => void;
 };
@@ -85,6 +90,7 @@ const startFakeService = async (): Promise<FakeService> => {
       }
     },
     interruptResult: true,
+    lacksExperimentalApi: false,
     waitForRequest: (predicate) => new Promise((resolve) => {
       const existing = requests.find(predicate);
       if (existing) {
@@ -124,7 +130,14 @@ const startFakeService = async (): Promise<FakeService> => {
         response.writeHead(status, payload === undefined ? {} : { 'content-type': 'application/json' });
         response.end(payload === undefined ? undefined : JSON.stringify(payload));
       };
-      if (request.method === 'POST' && url === '/api/session') {
+      if (url.startsWith('/api/experimental/') && service.lacksExperimentalApi) {
+        reply(404);
+      } else if (request.method === 'GET' && url.startsWith('/api/mcp')) {
+        const names = requests
+          .filter((entry) => entry.method === 'PUT' && entry.path.startsWith('/api/experimental/mcp/'))
+          .map((entry) => entry.path.split('/').at(-1)?.split('?')[0]);
+        reply(200, { data: [...new Set(names)].map((name) => ({ name, status: { status: 'connected' } })) });
+      } else if (request.method === 'POST' && url === '/api/session') {
         reply(200, { data: { id: 'ses_new' } });
       } else if (request.method === 'POST' && url.endsWith('/prompt')) {
         reply(200, { data: { id: 'msg_1' } });
@@ -213,7 +226,10 @@ type RuntimeHarness = {
   exitService: () => void;
 };
 
-const withRuntime = async (run: (input: RuntimeHarness) => Promise<void>) => {
+const withRuntime = async (
+  run: (input: RuntimeHarness) => Promise<void>,
+  userMcpServers: ProviderMcpServer[] = [],
+) => {
   const service = await startFakeService();
   const endpoint = { url: service.url, authorization: 'Basic dGVzdA==' };
   const exitListeners: Array<() => void> = [];
@@ -231,6 +247,7 @@ const withRuntime = async (run: (input: RuntimeHarness) => Promise<void>) => {
     },
     abortSettleGraceMs: 300,
     backgroundWork,
+    listUserMcpServers: async () => userMcpServers,
   });
   try {
     await run({ service, runtime, backgroundWork, exitService: () => exitListeners.forEach((listener) => listener()) });
@@ -267,7 +284,10 @@ test('first send creates the session in the project directory, applies mode and 
     // here would occupy that placeholder for good.
     assert.deepEqual(service.requests[1].body, { agent: 'build' });
     assert.deepEqual(service.requests[2].body, {
-      permissions: ['shell', 'edit', 'write', 'patch'].map((action) => ({ action, resource: '*', effect: 'ask' })),
+      permissions: [
+        ...['shell', 'edit', 'write', 'patch'].map((action) => ({ action, resource: '*', effect: 'ask' })),
+        HIDE_SESSION_SERVERS,
+      ],
     });
     assert.deepEqual(service.requests[3].body, { model: { providerID: 'opencode-go', id: 'glm-5.3', variant: 'high' } });
     assert.deepEqual(service.requests[4].body, { text: 'hello there' });
@@ -379,10 +399,17 @@ test('a resumed session skips creation and only re-applies settings that changed
     const writes = service.requests.filter((request) => request.method !== 'GET').map((request) => [request.path.replace('/api/session/ses_new', ''), request.body]);
     assert.deepEqual(writes, [
       ['/agent', { agent: 'plan' }],
-      ['', { permissions: ['shell', 'edit', 'write', 'patch'].map((action) => ({ action, resource: '*', effect: 'ask' })) }],
+      ['', {
+        permissions: [
+          ...['shell', 'edit', 'write', 'patch'].map((action) => ({ action, resource: '*', effect: 'ask' })),
+          HIDE_SESSION_SERVERS,
+        ],
+      }],
+      // A Bot this session belonged to may have been deleted since.
+      [`/api/experimental/session/ses_new/instructions/entries/cloudcli-bot`, undefined],
       ['/prompt', { text: 'one' }],
       ['/agent', { agent: 'build' }],
-      ['', { permissions: [{ action: 'shell', resource: '*', effect: 'ask' }] }],
+      ['', { permissions: [{ action: 'shell', resource: '*', effect: 'ask' }, HIDE_SESSION_SERVERS] }],
       ['/prompt', { text: 'two' }],
     ]);
     assert.equal(first.sessionIds.length, 0, 'no session_created on resume');
@@ -390,14 +417,75 @@ test('a resumed session skips creation and only re-applies settings that changed
   });
 });
 
-test('bypassPermissions clears the rule list so the engine default (allow all) applies', async () => {
+test('bypassPermissions leaves no mode rules so the engine default (allow all) applies', async () => {
   await withRuntime(async ({ service, runtime }) => {
     const { writer } = makeWriter();
     const running = runtime.run('go', { sessionId: 'app-1', projectPath: '/tmp/p', permissionMode: 'bypassPermissions' }, writer, makeContext('ses_new'));
     await service.waitForRequest((request) => request.path.endsWith('/prompt'));
     service.emit(session('session.execution.succeeded', {}));
     await running;
-    assert.deepEqual(service.requests.find((request) => request.method === 'PATCH')?.body, { permissions: [] });
+    assert.deepEqual(service.requests.find((request) => request.method === 'PATCH')?.body, { permissions: [HIDE_SESSION_SERVERS] });
+  });
+});
+
+const BOT_OPTIONS = {
+  sessionId: 'app-bot',
+  projectPath: '/tmp/p',
+  permissionMode: 'bypassPermissions',
+  botSystemPrompt: 'You are the project steward.',
+  sessionMcpServers: [{
+    type: 'stdio', name: 'cloudcli-bot', command: 'node', args: ['bots-mcp.js'], env: { CLOUDCLI_BOT_MCP_TOKEN: 'secret' },
+  }],
+};
+
+test('a Bot turn gets its own tools and instructions before the prompt is sent', async () => {
+  await withRuntime(async ({ service, runtime }) => {
+    const { writer, frames } = makeWriter();
+    const running = runtime.run('status?', BOT_OPTIONS, writer, makeContext(null));
+    await service.waitForRequest((request) => request.path.endsWith('/prompt'));
+    service.emit(session('session.execution.succeeded', {}));
+    await running;
+
+    const writes = service.requests.filter((request) => request.method !== 'GET');
+    const registered = writes.filter((request) => request.path.startsWith('/api/experimental/mcp/'));
+    const names = registered.map((request) => request.path.split('/').at(-1)?.split('?')[0] ?? '');
+    const prefix = names[0].slice(0, 'ccs-0123456789'.length);
+    assert.deepEqual(names, [`${prefix}-cloudcli-bot`, `${prefix}-cloudcli-execution`]);
+    assert.deepEqual((registered[1].body as { config: unknown }).config, {
+      type: 'local',
+      command: ['node', 'execution-mcp.js'],
+      environment: { CLOUDCLI_EXECUTION_SESSION: 'app-bot' },
+      codemode: false,
+    });
+    assert.deepEqual(writes.find((request) => request.method === 'PATCH')?.body, {
+      permissions: [
+        HIDE_SESSION_SERVERS,
+        { action: `${prefix}-*`, resource: '*', effect: 'allow' },
+        { action: 'cloudcli-execution_*', resource: '*', effect: 'deny' },
+      ],
+    });
+    const instruction = writes.findIndex((request) => request.path.endsWith('/instructions/entries/cloudcli-bot'));
+    assert.deepEqual(writes[instruction].body, { value: 'You are the project steward.' });
+    assert.ok(instruction < writes.findIndex((request) => request.path.endsWith('/prompt')));
+    assert.equal(frames.at(-1)?.kind, 'complete');
+  }, [{
+    provider: 'opencode', name: 'cloudcli-execution', scope: 'user', transport: 'stdio', command: 'node', args: ['execution-mcp.js'],
+  }]);
+});
+
+test('an engine without the per-session endpoints refuses a Bot by name of the fix and still chats', async () => {
+  await withRuntime(async ({ service, runtime }) => {
+    service.lacksExperimentalApi = true;
+    const bot = makeWriter();
+    await assert.rejects(runtime.run('status?', BOT_OPTIONS, bot.writer, makeContext(null)), /opencode upgrade/);
+    assert.ok(!service.requests.some((request) => request.path.endsWith('/prompt')), 'a Bot without its tools must not answer');
+
+    const chat = makeWriter();
+    const running = runtime.run('hi', { sessionId: 'app-1', projectPath: '/tmp/p' }, chat.writer, makeContext('ses_new'));
+    await service.waitForRequest((request) => request.path.endsWith('/prompt'));
+    service.emit(session('session.execution.succeeded', {}));
+    await running;
+    assert.equal(chat.frames.at(-1)?.success, true);
   });
 });
 

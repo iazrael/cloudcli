@@ -3,7 +3,7 @@
  *
  * Feeds the Bot's current short-term workbench (`.bot/STATE.md`), existing core long-term
  * memory (`MEMORY.md`), and the incremental conversation delta to the Bot's own local
- * Coordinator engine (`codex` / `claude` / `zcode` / `antigravity`) via
+ * Coordinator engine (`codex` / `claude` / `zcode` / `antigravity` / `opencode`) via
  * `runEphemeralAgentPrompt` (tool-less, unpersisted, abortable).
  *
  * - Produces structured `{ episodeSummary, episodeBullets, statePatch, durableFacts }`
@@ -548,7 +548,7 @@ export function parseAgentConsolidationOutput(
 
 /**
  * Creates a local-Agent-powered `BotConsolidationExtractor` that invokes the Bot's
- * configured Coordinator engine (`codex` / `claude` / `zcode` / `antigravity`) for
+ * configured Coordinator engine (`codex` / `claude` / `zcode` / `antigravity` / `opencode`) for
  * structured JSON distillation, aborting immediately on foreground preemption and
  * degrading cleanly to `fallbackExtractor` on engine errors or invalid JSON.
  */

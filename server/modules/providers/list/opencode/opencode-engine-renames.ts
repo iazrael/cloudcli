@@ -1,4 +1,22 @@
 import { sessionsDb } from '@/modules/database/index.js';
+import { isBotContextPollutedTitle, stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
+
+import { resolveSessionTitle } from '../../shared/sessions/session-title-resolution.js';
+
+/** The name a session shows until OpenCode or the first message provides one. */
+export const OPENCODE_FALLBACK_TITLE = 'Untitled OpenCode Session';
+
+/**
+ * Reads the title a user can be shown out of the title the engine stores: a
+ * Bot's first message carries injected context, which must not become a name.
+ * Null when nothing usable is left.
+ *
+ * Consumers: this module and the OpenCode session synchronizer.
+ */
+export function cleanEngineTitle(title: string): string | null {
+  const stripped = stripBotContextEnvelopeText(title).trim();
+  return stripped && !isBotContextPollutedTitle(stripped) ? stripped : null;
+}
 
 /**
  * The names OpenCode gives its sessions, and what the app does with them.
@@ -64,6 +82,9 @@ export function noteEngineSessionEvent(providerSessionId: string, engineUpdatedA
  * so an event the app has not synced yet means the scan still has something
  * to announce.
  *
+ * A Bot session keeps the name the app gave it, as the synchronizer rules it
+ * (`resolveSessionTitle`).
+ *
  * Returns whether the name was written and whether the engine's state was
  * recorded as applied.
  */
@@ -83,7 +104,15 @@ export function applyEngineRename(input: {
   const appIsBehind = (lastSessionEventAt.get(input.providerSessionId) ?? 0)
     > (Number.isFinite(lastSyncedAtMs) ? lastSyncedAtMs : 0);
 
-  const applied = sessionsDb.applyEngineSessionName(row.session_id, input.title);
+  const title = cleanEngineTitle(input.title);
+  const resolved = title === null ? null : resolveSessionTitle({
+    nameLocked: row.name_locked === 1,
+    isBotSession: Boolean(row.bot_id),
+    existingName: row.custom_name,
+    fallbackTitle: OPENCODE_FALLBACK_TITLE,
+    derived: { name: title, generated: true },
+  });
+  const applied = title !== null && resolved === title && sessionsDb.applyEngineSessionName(row.session_id, title);
   if (!appIsBehind) {
     const now = Date.now();
     dropExpiredRecords(now);

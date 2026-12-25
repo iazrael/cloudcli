@@ -67,7 +67,7 @@ export type AuthenticatedWebSocketRequest = IncomingMessage & {
  * cannot declare a second, drifting copy of it. Imported as well as re-exported
  * because the declarations below refer to these types by name.
  */
-import type { McpScope, McpTransport } from '../../shared/protocol/capabilities.js';
+import type { BotCoordinatorProvider, McpScope, McpTransport } from '../../shared/protocol/capabilities.js';
 import type {
   ProviderQuotaBucket as QuotaBucketShape,
   ProviderQuotaData as QuotaDataShape,
@@ -157,6 +157,7 @@ export type SessionBackgroundWork = {
 };
 
 export type {
+  BotCoordinatorProvider,
   McpScope,
   McpTransport,
   ProviderCapabilities,
@@ -2389,12 +2390,6 @@ export type WorkerPermissionMode = 'default' | 'acceptEdits' | 'bypassPermission
 export type BotStatus = 'active' | 'archived';
 
 /**
- * Provider identifiers that support acting as a Bot coordinator session
- * (aligned with the provider runtime `supportsCoordinator` capability bit).
- */
-export type BotCoordinatorProvider = 'claude' | 'codex' | 'zcode' | 'antigravity';
-
-/**
  * Fixed-size short-term working memory (L1) persisted per Bot in `bots.working_state_json`.
  *
  * Serialized UTF-8 JSON is strictly capped at 2048 bytes by `bots.service.ts` so every
@@ -2716,7 +2711,7 @@ export type BotWorkspaceMarkdownIndex = {
 /**
  * A server-injected, per-session dynamic MCP server descriptor handed to a
  * provider runtime without mutating any engine's global user MCP configuration.
- * Consumed by `bots`, `websocket`, and Coordinator `providers` (ZCode, Claude, Codex, Antigravity).
+ * Consumed by `bots`, `websocket`, and Coordinator `providers` (ZCode, Claude, Codex, Antigravity, OpenCode).
  */
 export type SessionDynamicMcpServer =
   | {

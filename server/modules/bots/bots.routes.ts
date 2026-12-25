@@ -20,6 +20,8 @@ import type {
 } from '@/shared/types.js';
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
 
+import { BOT_COORDINATOR_PROVIDERS } from '../../../shared/protocol/capabilities.js';
+
 import { manageFollowups, withFollowupCounts } from './bot-followups.service.js';
 import {
   getBotConsolidationSettingsView,
@@ -114,7 +116,7 @@ const fetchEmbeddingModelsBodySchema = z.object({
 
 const updateConsolidationSettingsBodySchema = z.object({
   mode: z.enum(['bot_default', 'custom']),
-  provider: z.enum(['claude', 'codex', 'zcode', 'antigravity']).nullable().optional(),
+  provider: z.enum(BOT_COORDINATOR_PROVIDERS).nullable().optional(),
   model: z.string().trim().max(200).nullable().optional(),
   effort: z.string().trim().max(64).nullable().optional(),
 }).strict();

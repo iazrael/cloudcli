@@ -19,8 +19,10 @@ import type {
 } from '@/shared/types.js';
 import { AppError, getErrorCode } from '@/shared/utils.js';
 
+import { BOT_COORDINATOR_PROVIDERS } from '../../../shared/protocol/capabilities.js';
+
 const SETTINGS_KEY = 'bot_consolidation_settings';
-const VALID_PROVIDERS = new Set<BotCoordinatorProvider>(['claude', 'codex', 'zcode', 'antigravity']);
+const VALID_PROVIDERS: ReadonlySet<BotCoordinatorProvider> = new Set(BOT_COORDINATOR_PROVIDERS);
 
 const DEFAULT_SETTINGS: BotConsolidationSettingsView = {
   mode: 'bot_default',
@@ -100,7 +102,7 @@ export function updateBotConsolidationSettings(
   }
 
   if (!isCoordinatorProvider(input.provider)) {
-    throw new AppError('A valid provider (claude, codex, zcode, or antigravity) is required in custom mode.', {
+    throw new AppError(`A valid provider (${BOT_COORDINATOR_PROVIDERS.join(', ')}) is required in custom mode.`, {
       code: 'INVALID_BOT_CONSOLIDATION_SETTINGS',
       statusCode: 400,
     });

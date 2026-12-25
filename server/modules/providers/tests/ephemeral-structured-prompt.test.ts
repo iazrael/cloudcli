@@ -7,6 +7,8 @@ import Database from 'better-sqlite3';
 
 import { runEphemeralAgentPrompt } from '@/modules/providers/index.js';
 import type { EphemeralAgentPromptDependencies } from '@/modules/providers/index.js';
+import type { OpenCodeApiClient } from '@/modules/providers/list/opencode/opencode-api.client.js';
+import { runOpenCodeEphemeralPrompt } from '@/modules/providers/list/opencode/opencode-ephemeral-prompt.js';
 import { ZCodeSessionSynchronizer } from '@/modules/providers/list/zcode/zcode-session-synchronizer.provider.js';
 import {
   isEphemeralNativeSession,
@@ -34,6 +36,9 @@ function createStubDeps(
       throw new Error('unexpected runProviderRuntime call');
     },
     abortProviderRuntime: async () => true,
+    runOpenCodePrompt: async () => {
+      throw new Error('unexpected runOpenCodePrompt call');
+    },
     purgeZCodeNativeSession: async () => undefined,
     purgeAntigravityNativeSession: async () => undefined,
     removeShadowedEphemeralSession: () => undefined,
@@ -633,4 +638,74 @@ test('Antigravity keeps ephemeral native id suppressed and still removes shadowe
     console.warn = originalWarn;
     unmarkEphemeralNativeSession('antigravity', nativeId);
   }
+});
+
+test('OpenCode answers a one-shot prompt from a hidden session and aborts with the caller', async () => {
+  const removed: string[] = [];
+  let hiddenWhileRunning = false;
+  const request = {
+    provider: 'opencode' as const,
+    projectPath: '/tmp/bot-workspace',
+    model: 'zai/glm-5.3',
+    effort: 'low',
+    systemPrompt: 'Return JSON.',
+    userPrompt: 'Transcript',
+  };
+  const result = await runEphemeralAgentPrompt(
+    { ...request, signal: new AbortController().signal },
+    createStubDeps({
+      runOpenCodePrompt: async (input) => {
+        assert.equal(input.prompt, 'Return JSON.\n\nTranscript');
+        input.onSessionCreated('ses_tmp');
+        hiddenWhileRunning = isEphemeralNativeSession('opencode', 'ses_tmp');
+        return ' {"ok":true} ';
+      },
+      removeShadowedEphemeralSession: (_provider, id) => { removed.push(id); },
+    }),
+  );
+  assert.deepEqual(result, { text: '{"ok":true}', provider: 'opencode', mode: 'opencode-generate' });
+  assert.equal(hiddenWhileRunning, true);
+  assert.deepEqual(removed, ['ses_tmp']);
+  assert.equal(isEphemeralNativeSession('opencode', 'ses_tmp'), false);
+
+  const controller = new AbortController();
+  const aborted = runEphemeralAgentPrompt(
+    { ...request, signal: controller.signal },
+    createStubDeps({ runOpenCodePrompt: () => new Promise<string>(() => {}) }),
+  );
+  controller.abort();
+  await assert.rejects(aborted);
+});
+
+test('the OpenCode one-shot session has no tools, only efforts the model offers, and is always deleted', async () => {
+  const created: AnyRecord[] = [];
+  const deleted: string[] = [];
+  let failure: Error | null = null;
+  const client = {
+    createSession: async (input: AnyRecord) => { created.push(input); return { id: 'ses_tmp' }; },
+    generateText: async () => {
+      if (failure) {
+        throw failure;
+      }
+      return 'answer';
+    },
+    deleteSession: async (id: string) => { deleted.push(id); },
+  } as unknown as OpenCodeApiClient;
+  const getModels = async () => ({
+    OPTIONS: [{ value: 'zai/glm-5.3', label: 'GLM', effort: { values: [{ value: 'high' }] } }],
+    DEFAULT: 'zai/glm-5.3',
+  });
+  const ask = (effort: string) => runOpenCodeEphemeralPrompt({
+    directory: '/tmp/p', prompt: 'q', model: 'zai/glm-5.3', effort, signal: new AbortController().signal, onSessionCreated: () => {},
+  }, { client, getModels });
+
+  assert.equal(await ask('low'), 'answer');
+  assert.deepEqual(created[0].model, { providerID: 'zai', id: 'glm-5.3' });
+  assert.deepEqual(created[0].permissions, [{ action: '*', resource: '*', effect: 'deny' }]);
+  await ask('high');
+  assert.deepEqual(created[1].model, { providerID: 'zai', id: 'glm-5.3', variant: 'high' });
+
+  failure = new Error('model refused');
+  await assert.rejects(ask('high'), /model refused/);
+  assert.deepEqual(deleted, ['ses_tmp', 'ses_tmp', 'ses_tmp']);
 });

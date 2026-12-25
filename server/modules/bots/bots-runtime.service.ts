@@ -84,6 +84,7 @@ const ENVELOPE_INTERACTIVE_PROVIDERS: ReadonlySet<LLMProvider> = new Set([
 const NATIVE_SYSTEM_PROMPT_PROVIDERS: ReadonlySet<LLMProvider> = new Set([
     'claude',
     'codex',
+    'opencode',
 ]);
 
 const PLACEHOLDER_SESSION_NAMES: ReadonlySet<string> = new Set([
@@ -439,7 +440,8 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             }
 
             let command = input.command;
-            // Claude (`systemPrompt.append`) and Codex (`developerInstructions`) carry a
+            // Claude (`systemPrompt.append`), Codex (`developerInstructions`) and OpenCode
+            // (a session instruction entry) carry a
             // session-frozen L0 snapshot stored on `sessions.bot_l0_snapshot` on first use
             // so later Bot L0 edits only take effect on new sessions or after `/clear`
             // (preserving resident compatibility keys and the §4.2 snapshot contract).

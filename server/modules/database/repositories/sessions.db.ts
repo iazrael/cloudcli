@@ -1174,7 +1174,7 @@ export const sessionsDb = {
 
   /**
    * Persists or clears the session-frozen L0 Bot system prompt snapshot (used by
-   * Claude/Codex native system-instruction injection so Bot L0 edits only affect
+   * Claude/Codex/OpenCode native system-instruction injection so Bot L0 edits only affect
    * new sessions or sessions after `/clear`).
    */
   setSessionBotL0Snapshot(sessionId: string, snapshot: string | null): void {

@@ -83,6 +83,11 @@ export type OpenCodePermissionRule = {
   effect: 'allow' | 'deny' | 'ask';
 };
 
+/** An MCP server as the service registers it (`PUT /api/experimental/mcp/:server`). */
+export type OpenCodeMcpServerConfig =
+  | { type: 'local'; command: string[]; cwd?: string; environment: Record<string, string>; codemode: boolean }
+  | { type: 'remote'; url: string; headers: Record<string, string>; oauth: false; codemode: boolean };
+
 /** One attachment on a prompt; `uri` is a `data:` or `file:` URI. */
 export type OpenCodePromptFile = {
   uri: string;
@@ -133,6 +138,25 @@ export class OpenCodeApiError extends Error {
   }
 }
 
+/**
+ * True when the service does not know the endpoint at all, as opposed to an
+ * endpoint that reports a missing session or server: the engine tags its own
+ * errors with `_tag`, and an unknown route answers without one.
+ *
+ * Consumers: opencode session MCP servers and session settings (features an
+ * older engine lacks).
+ */
+export function isMissingOpenCodeRoute(error: unknown): boolean {
+  return error instanceof OpenCodeApiError
+    && (error.status === 404 || error.status === 405)
+    && !(typeof error.body === 'object' && error.body !== null && '_tag' in error.body);
+}
+
+/** The query that addresses one project directory of the service. */
+const locationQuery = (directory: string): string => (
+  `?${new URLSearchParams({ 'location[directory]': directory }).toString()}`
+);
+
 type FetchLike = typeof fetch;
 
 /**
@@ -152,10 +176,21 @@ export class OpenCodeApiClient {
   }
 
   /** `POST /api/session` — anchored to `directory`; returns the new session id. */
-  async createSession(input: { directory: string; title?: string }): Promise<{ id: string }> {
+  async createSession(input: {
+    directory: string;
+    title?: string;
+    model?: OpenCodeModelRef;
+    permissions?: OpenCodePermissionRule[];
+  }): Promise<{ id: string }> {
     const body: Record<string, unknown> = { location: { directory: input.directory } };
     if (input.title) {
       body.title = input.title;
+    }
+    if (input.model) {
+      body.model = input.model;
+    }
+    if (input.permissions) {
+      body.permissions = input.permissions;
     }
     const result = await this.request<{ data?: { id?: unknown } }>('POST', '/api/session', body);
     const id = result?.data?.id;
@@ -342,7 +377,71 @@ export class OpenCodeApiClient {
     };
   }
 
-  private async request<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+  /**
+   * `POST /api/session/:id/generate` — one model answer to `prompt` that is
+   * not written into the session. Takes as long as the model does, so the
+   * caller's signal bounds it instead of the round-trip timeout.
+   */
+  async generateText(sessionId: string, prompt: string, signal: AbortSignal): Promise<string> {
+    const result = await this.request<{ data?: { text?: unknown } }>(
+      'POST',
+      `/api/session/${encodeURIComponent(sessionId)}/generate`,
+      { prompt },
+      signal,
+    );
+    return typeof result?.data?.text === 'string' ? result.data.text : '';
+  }
+
+  /**
+   * `PUT /api/experimental/session/:id/instructions/entries/:key` — attaches
+   * or replaces one durable block of the session's instructions. It survives
+   * compaction and is not a message of the conversation.
+   */
+  async putInstruction(sessionId: string, key: string, value: string): Promise<void> {
+    await this.request(
+      'PUT',
+      `/api/experimental/session/${encodeURIComponent(sessionId)}/instructions/entries/${encodeURIComponent(key)}`,
+      { value },
+    );
+  }
+
+  /** `DELETE` of the same entry; removing one that does not exist succeeds. */
+  async removeInstruction(sessionId: string, key: string): Promise<void> {
+    await this.request(
+      'DELETE',
+      `/api/experimental/session/${encodeURIComponent(sessionId)}/instructions/entries/${encodeURIComponent(key)}`,
+    );
+  }
+
+  /**
+   * `PUT /api/experimental/mcp/:server` — registers or replaces an MCP server
+   * for one directory until the service exits; connecting starts at once.
+   */
+  async putMcpServer(directory: string, name: string, config: OpenCodeMcpServerConfig): Promise<void> {
+    await this.request('PUT', `/api/experimental/mcp/${encodeURIComponent(name)}${locationQuery(directory)}`, { config });
+  }
+
+  /** `DELETE /api/experimental/mcp/:server` — stops a registered server and removes it. */
+  async removeMcpServer(directory: string, name: string): Promise<void> {
+    await this.request('DELETE', `/api/experimental/mcp/${encodeURIComponent(name)}${locationQuery(directory)}`);
+  }
+
+  /** `GET /api/mcp` — the directory's MCP servers and their connection state. */
+  async listMcpServers(directory: string): Promise<Array<{ name: string; status: string }>> {
+    const result = await this.request<{ data?: unknown }>('GET', `/api/mcp${locationQuery(directory)}`);
+    const rows = Array.isArray(result?.data) ? result.data as Array<Record<string, unknown>> : [];
+    return rows.flatMap((row) => {
+      const status = (row?.status as { status?: unknown } | undefined)?.status;
+      return typeof row?.name === 'string' && typeof status === 'string' ? [{ name: row.name, status }] : [];
+    });
+  }
+
+  private async request<T = unknown>(
+    method: string,
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+  ): Promise<T> {
     const response = await this.fetchImpl(`${this.endpoint.url}${path}`, {
       method,
       headers: {
@@ -352,7 +451,7 @@ export class OpenCodeApiClient {
       body: body === undefined ? undefined : JSON.stringify(body),
       // A half-dead service must not hold a chat send for the network stack's
       // default (~5 min) timeout; every call here is a short API round trip.
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     const text = await response.text();
     let parsed: unknown = text;

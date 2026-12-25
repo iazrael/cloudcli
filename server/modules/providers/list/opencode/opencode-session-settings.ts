@@ -14,7 +14,15 @@
  * @module opencode-session-settings
  */
 
-import type { OpenCodeApiClient, OpenCodeModelRef, OpenCodePermissionRule } from './opencode-api.client.js';
+import {
+  isMissingOpenCodeRoute,
+  type OpenCodeApiClient,
+  type OpenCodeModelRef,
+  type OpenCodePermissionRule,
+} from './opencode-api.client.js';
+
+/** The instruction entry that carries a Bot's persona and rules. */
+const BOT_INSTRUCTION_KEY = 'cloudcli-bot';
 
 /** Actions a permission mode gates. */
 const MUTATING_ACTIONS = ['shell', 'edit', 'write', 'patch'] as const;
@@ -60,6 +68,8 @@ export class OpenCodeSessionSettingsApplier {
   private readonly agents = new Map<string, string>();
   private readonly permissions = new Map<string, string>();
   private readonly models = new Map<string, string>();
+  /** The Bot instructions each session carries; null when it is known to carry none. */
+  private readonly instructions = new Map<string, string | null>();
 
   async apply(client: OpenCodeApiClient, providerSessionId: string, settings: OpenCodeSessionSettings): Promise<void> {
     if (this.agents.get(providerSessionId) !== settings.agent) {
@@ -82,9 +92,40 @@ export class OpenCodeSessionSettingsApplier {
     this.models.set(providerSessionId, modelKey);
   }
 
+  /**
+   * Gives the session a Bot's instructions, or takes them away with null.
+   *
+   * A session this process has not seen yet may still carry the instructions
+   * of a Bot that was deleted since, so the first null is sent as well; an
+   * engine that has no instructions endpoint has nothing to take away.
+   */
+  async applyInstructions(client: OpenCodeApiClient, providerSessionId: string, text: string | null): Promise<void> {
+    if (this.instructions.get(providerSessionId) === text) {
+      return;
+    }
+    if (text !== null) {
+      await client.putInstruction(providerSessionId, BOT_INSTRUCTION_KEY, text);
+    } else {
+      try {
+        await client.removeInstruction(providerSessionId, BOT_INSTRUCTION_KEY);
+      } catch (error) {
+        if (!isMissingOpenCodeRoute(error)) {
+          throw error;
+        }
+      }
+    }
+    this.instructions.set(providerSessionId, text);
+  }
+
+  /** Notes that a session was just created, so nothing has to be taken away from it. */
+  noteCreated(providerSessionId: string): void {
+    this.instructions.set(providerSessionId, null);
+  }
+
   reset(): void {
     this.agents.clear();
     this.permissions.clear();
     this.models.clear();
+    this.instructions.clear();
   }
 }
