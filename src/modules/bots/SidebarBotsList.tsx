@@ -23,7 +23,7 @@ import { useTranslation } from 'react-i18next';
 import { api } from '@/shared/api';
 import { useBotsList } from '@/shared/hooks/useBotsList';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
-import { ActionMenu, Button } from '@/shared/ui';
+import { ActionMenu, Button, LLMProviderLogo } from '@/shared/ui';
 import { cn, getSessionOwnName } from '@/shared/utils';
 import type {
   BotSummary,
@@ -485,8 +485,11 @@ export function SidebarBotsList({
                           </p>
 
                           <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
-                            <span className="rounded bg-muted/70 px-1.5 py-0.5">
-                              {getProviderDisplayName(bot.defaultProvider)}
+                            <span
+                              className="inline-flex items-center justify-center rounded bg-muted/70 p-[3px] text-foreground"
+                              title={getProviderDisplayName(bot.defaultProvider)}
+                            >
+                              <LLMProviderLogo provider={bot.defaultProvider} className="h-3 w-3 flex-shrink-0" />
                             </span>
                             <span
                               className="inline-flex max-w-[140px] items-center gap-1 rounded bg-muted/70 px-1.5 py-0.5"

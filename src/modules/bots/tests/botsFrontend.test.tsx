@@ -1124,6 +1124,13 @@ describe('BotSessionBar & SidebarBotsList & ProjectDeleteBotsWarning', () => {
     expect(screen.getByText('cloudcli')).toBeTruthy();
     expect(screen.getByText('Tasks')).toBeTruthy();
     expect(screen.queryByText('1')).toBeNull();
+    // Default provider is shown as a compact brand icon with tooltip instead of a text pill.
+    expect(screen.getByRole('img', { name: 'Claude' })).toBeTruthy();
+    expect(screen.getByRole('img', { name: 'ZCode' })).toBeTruthy();
+    expect(screen.getByTitle('Claude')).toBeTruthy();
+    expect(screen.getByTitle('ZCode')).toBeTruthy();
+    expect(screen.queryByText('Claude')).toBeNull();
+    expect(screen.queryByText('ZCode')).toBeNull();
 
     // Active Bot is auto-expanded and renders via renderSessionItem so delete controls work.
     expect(screen.getByTestId('custom-bot-session-sess-afei-1')).toBeTruthy();
