@@ -13,6 +13,8 @@
  */
 
 import assert from 'node:assert/strict';
+import express from 'express';
+import type { AddressInfo } from 'node:net';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -557,8 +559,54 @@ test('packed adapter → durable inbox → Bot turn → final owner DM (offline)
     throw new Error('Unexpected network method in fixture');
   };
   await withImTestHarness(async ({imModule:m,userId,botId,runtimeCalls}) => {
-    const saved = m.credentials.saveWeixinCredentials({accountId:'acct',ownerId:'owner',token:'fake',baseUrl:'https://ilinkai.weixin.qq.com'});
-    const conn=m.db.createWeixinOwnerConnection({botId,displayName:'wx',accountId:'acct',ownerId:'owner',principalUserId:userId,...saved});
+    // Exercise exactly the routes used by the Bot settings panel. Only the upstream protocol and engine are fixtures.
+    const app = express();
+    app.use(express.json(), (req, _res, next) => { Object.assign(req,{user:{id:userId}}); next(); });
+    app.use('/api/im-channels',m.router);
+    const server = await new Promise<ReturnType<typeof app.listen>>(resolve => {
+      const listener = app.listen(0,'127.0.0.1',()=>resolve(listener));
+    });
+    const local = 'http://127.0.0.1:'+(server.address() as AddressInfo).port+'/api/im-channels/bots/'+botId+'/weixin/login';
+    const originalFetch = globalThis.fetch;
+    let resolveScan!: () => void;
+    const scanned = new Promise<void>(r=>{resolveScan=r;});
+    globalThis.fetch = async (input,init) => {
+      const u = new URL(String(input));
+      assert.equal(u.origin,'https://ilinkai.weixin.qq.com');
+      if (u.pathname.endsWith('/get_bot_qrcode')) return Response.json({qrcode:'fixture-qr',qrcode_img_content:'fixture-image'});
+      assert.match(u.pathname,/get_qrcode_status$/);
+      if (!u.searchParams.has('verify_code')) {await scanned; return Response.json({status:'need_verifycode'});}
+      assert.equal(u.searchParams.get('verify_code'),'1234');
+      return Response.json({status:'confirmed',bot_token:'fixture-token',ilink_bot_id:'acct',ilink_user_id:'owner'});
+    };
+    let connId: string;
+    const request = async (suffix:string, method:string, body?:unknown) => {
+      const response = await originalFetch(local+suffix,{method,headers:{'Content-Type':'application/json'},
+        ...(body===undefined?{}:{body:JSON.stringify(body)})});
+      assert.equal(response.ok,true,'unexpected route result '+response.status);
+      assert.match(response.headers.get('cache-control')??'',/no-store/);
+      const data = await response.text();
+      assert.doesNotMatch(data,/fixture-token/);
+      return JSON.parse(data);
+    };
+    try {
+      const {id}=await request('','POST',{});
+      const untilPhase=async(phase:string) => {
+        for(let i=0;i<100;i++){
+          const current=await request('/'+id,'GET');
+          if(current.phase===phase) return current;
+          if(current.phase==='failed') assert.fail('synthetic Weixin login failed');
+          await new Promise(r=>setTimeout(r,10));
+        }
+        assert.fail('timeout waiting for '+phase);
+      };
+      assert.equal((await untilPhase('qr')).qr,'fixture-image');
+      resolveScan(); await untilPhase('pin'); await request('/'+id+'/pin','POST',{pin:'1234'});
+      await untilPhase('verified'); connId=(await request('/'+id+'/commit','POST',{})).connectionId;
+    } finally {resolveScan(); globalThis.fetch=originalFetch; await new Promise<void>(r=>server.close(()=>r()));}
+    const conn = m.db.getConnectionById(connId);
+    assert.ok(conn);
+    assert.equal(m.credentials.resolveWeixinCredentials(conn.credential_ref).ownerId,'owner');
     await m.connectionManager.startConnection(conn.connection_id);
     assert.ok(poll);
     await poll();

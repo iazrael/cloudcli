@@ -139,3 +139,9 @@ npm run lint
 Run dev and production instances with separate ports and `DATABASE_PATH`. Use `cloudcli status` to inspect active configuration and data paths.
 
 For the Electron desktop app, start Vite first, then run `npm run desktop:dev`. Package installers with `npm run desktop:dist:mac` or `npm run desktop:dist:win`.
+
+### Optional: WeChat direct messages for workspace Bots (development preview)
+
+Open a Bot’s **IM connections → WeChat** settings, scan with your own account, enter a PIN if prompted, then confirm the binding. Send a plain-text DM to get the final Bot answer. Groups, attachments, voice and WeChat control commands are not supported. Account eligibility is determined by iLink.
+
+The host does not download or install the adapter. This branch was tested with a separately packed candidate; a public npm release and real-device receipt are not prerequisites for the offline tests and have not been verified. If the optional package is missing only WeChat is unavailable; Slack still works. Reauthorize the same connection if its authorization expires. For an uncertain send check your phone before discarding the reply. Do not share QR/PIN material, credential files or the IM database.

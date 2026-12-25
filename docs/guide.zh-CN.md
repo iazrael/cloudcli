@@ -139,3 +139,9 @@ npm run lint
 开发与生产实例同时运行时，请使用不同的端口和 `DATABASE_PATH`。已安装 `cloudcli` 命令时可用 `cloudcli status` 查看配置和数据位置。
 
 Electron 桌面端先启动 Vite，再运行 `npm run desktop:dev`。macOS 和 Windows 打包命令分别为 `npm run desktop:dist:mac` 和 `npm run desktop:dist:win`。
+
+### 可选：用微信私聊工作区 Bot（开发预览）
+
+进入工作区 Bot 的 **IM 连接 → 微信**，用自己的微信扫码；有 PIN 时在同一面板填写，再确认绑定。此后私聊发送普通文字，收到该 Bot 的最终答复。尚不支持群、图片、语音或微信里的控制命令。不是所有微信账号都一定具备 iLink 接入资格。
+
+适配器独立安装，标准 CloudCLI 安装不会自动下载它。分支验收使用单独构建的候选 npm 包，未正式发布；部署时需使宿主能够解析该包。缺包只会使微信不可用，不影响 Slack。若界面提示授权失效，请在原连接重新扫码；如果发送标成待核对，先在手机检查，再决定是否放弃该次出件。不要提交扫码内容、PIN、凭证文件或完整 IM 数据库。
