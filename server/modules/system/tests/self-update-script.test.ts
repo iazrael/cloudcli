@@ -27,6 +27,8 @@ type Scenario = {
   /** The commit /health names after the update's restart; the target when omitted. */
   bootedCommit?: string;
   saveExitCode?: number;
+  /** How `pm2 stop` fails once the update has restarted the server. */
+  stopAfterRestart?: 'exits with an error' | 'leaves the server running';
   /** The npm command that fails. */
   failingCommand?: string;
   /** The port only the ecosystem file knows, as after an edited env block. */
@@ -57,6 +59,8 @@ if (tool === 'npm') {
 }
 fs.appendFileSync(process.env.STUB_PM2_CALLS, args[0] + '\\n');
 if (process.env.CLOUDCLI_KEEP_PREVIOUS_BUILD) process.exit(1);
+const restarted = fs.readFileSync(process.env.STUB_PM2_CALLS, 'utf8').includes('restart');
+if (args[0] === 'stop' && restarted && scenario.stopAfterRestart === 'exits with an error') process.exit(1);
 process.exit(args[0] === 'save' ? scenario.saveExitCode ?? 0 : 0);
 `;
 
@@ -117,6 +121,12 @@ async function runUpdate(context: TestContext, scenario: Scenario) {
   const statuses = scenario.healthStatuses ?? [200];
   const server = createServer((request, response) => {
     assert.equal(request.url, '/health');
+    const calls = pm2Calls();
+    if (calls.at(-1) === 'stop' && !(scenario.stopAfterRestart && calls.includes('restart'))) {
+      // A stopped server does not answer.
+      request.socket.destroy();
+      return;
+    }
     // The restart that follows a rollback brings the previous server back.
     const rolledBack = readFileSync(installed.server, 'utf8') === 'old';
     response.statusCode = rolledBack ? 200 : statuses[Math.min(healthRequests, statuses.length - 1)];
@@ -214,7 +224,7 @@ for (const { name, scenario, error } of [
 ]) {
   test(`puts everything back when the new server ${name}`, async (context) => {
     const result = await runUpdate(context, { pull: true, ...scenario });
-    assert.deepEqual(result.pm2Calls, ['stop', 'restart', 'restart']);
+    assert.deepEqual(result.pm2Calls, ['stop', 'restart', 'stop', 'restart'], 'the new server is down while its files are replaced');
     assert.equal(result.state.state, 'failed');
     assert.match(result.state.error ?? '', error);
     assert.doesNotMatch(result.state.error ?? '', /Rolling back failed/);
@@ -229,6 +239,18 @@ test('stops a crash-looping server before it puts a rebuilt version back', async
   const result = await runUpdate(context, { healthStatuses: [503] });
   assert.deepEqual(result.pm2Calls, ['restart', 'stop', 'restart']);
   assert.deepEqual(result.installed, { client: 'old', server: 'old', dependency: 'old' });
+});
+
+test('replaces nothing under a new server that cannot be stopped', async (context) => {
+  for (const stopAfterRestart of ['exits with an error', 'leaves the server running'] as const) {
+    const result = await runUpdate(context, { pull: true, healthStatuses: [503], stopAfterRestart });
+    assert.deepEqual(result.pm2Calls, ['stop', 'restart', 'stop', 'stop', 'stop'], stopAfterRestart);
+    assert.equal(result.state.state, 'failed');
+    assert.match(result.state.error ?? '', /not healthy within.*Rolling back failed too: Could not stop test-app/);
+    assert.equal(result.commit, 'new');
+    assert.deepEqual(result.installed, { client: 'new', server: 'new', dependency: 'new' });
+    assert.deepEqual(result.leftovers, ['dist.old', 'dist-server.old', 'node_modules.old'], 'the previous version stays available');
+  }
 });
 
 test('a failed install or build puts the previous version back', async (context) => {

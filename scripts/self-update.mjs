@@ -37,6 +37,7 @@ const VERIFY_TIMEOUT_MS = durationFromEnv('SELF_UPDATE_VERIFY_TIMEOUT_MS', 3 * 6
 const VERIFY_INTERVAL_MS = durationFromEnv('SELF_UPDATE_VERIFY_INTERVAL_MS', 2000);
 // One answer is not enough: a server in a crash loop also answers briefly.
 const VERIFY_HEALTHY_CHECKS = 3;
+const STOP_ATTEMPTS = 3;
 // What an update replaces; the previous one waits under `<name>.old`.
 const REPLACED_DIRECTORIES = ['node_modules', 'dist-server', 'dist'];
 const [phase, ...rawOptions] = process.argv.slice(2);
@@ -93,7 +94,9 @@ process.on('exit', () => {
 const progress = {
   merged: false,
   depsChanged: false,
+  /** Whether the server is down right now, as far as this run is concerned. */
   stopped: false,
+  /** Whether a restart was attempted, so the new version may be running. */
   restarted: false,
   /** Names from REPLACED_DIRECTORIES whose `.old` copy this run made. */
   replaced: [],
@@ -128,8 +131,9 @@ try {
     // are only reinstalled with the server stopped. Dev dependencies are
     // forced in: the build needs vite and tsc even when PM2 sets NODE_ENV.
     step('stop');
-    await runShell(`pm2 stop ${appName}`);
+    // Set first: a stop that only half worked needs the restart as well.
     progress.stopped = true;
+    await stopServer();
     step('install');
     progress.replaced.push('node_modules');
     await runShell('npm install --include=dev');
@@ -153,6 +157,7 @@ try {
   writeState({ state: 'restarting', step: 'restart', targetCommit });
   log(`build ready at ${targetCommit}; restarting ${appName}`);
   progress.restarted = true;
+  progress.stopped = false;
   await runShell(pm2RestartCommand());
   log('restart issued');
   const problem = await findRestartProblem(targetCommit);
@@ -223,6 +228,36 @@ function restartedServerHealthUrl() {
   return `http://${host.includes(':') ? `[${host}]` : host}:${environment.SERVER_PORT || 3001}/health`;
 }
 
+// Stops the server and makes sure of it: pm2 can report success for a process it
+// could not kill. Throws when the server may still be running.
+async function stopServer() {
+  const healthUrl = restartedServerHealthUrl();
+  let problem = null;
+  for (let attemptIndex = 0; attemptIndex < STOP_ATTEMPTS; attemptIndex += 1) {
+    if (attemptIndex > 0) await new Promise((resolve) => setTimeout(resolve, VERIFY_INTERVAL_MS));
+    try {
+      await runShell(`pm2 stop ${appName}`);
+      if (!(await isAnswering(healthUrl))) return;
+      problem = 'it still answers requests';
+    } catch (error) {
+      problem = error instanceof Error ? error.message : String(error);
+    }
+    log(`${appName} is not stopped: ${problem}`);
+  }
+  throw new Error(`Could not stop ${appName}: ${problem}.`);
+}
+
+/** Whether anything answers there, healthy or not. */
+async function isAnswering(url) {
+  try {
+    await fetch(url, { signal: AbortSignal.timeout(5000) });
+    return true;
+  } catch (error) {
+    // A process that accepts the request and stays silent is still running.
+    return error instanceof Error && error.name === 'TimeoutError';
+  }
+}
+
 // Puts back everything this run replaced. Returns null, or why the previous
 // version is not running again.
 async function rollBack() {
@@ -237,9 +272,16 @@ async function rollBack() {
     }
   };
 
-  if (progress.restarted && !progress.stopped) {
-    // It may be crash-looping on the files that are about to be replaced.
-    await attempt(`stop ${appName}`, () => runShell(`pm2 stop ${appName}`));
+  if (progress.restarted) {
+    // The new version may be running, or crash-looping, on the files that are
+    // about to be replaced, and Windows locks the ones it has loaded.
+    try {
+      await stopServer();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      log(`rollback abandoned: ${message}`);
+      return `${message} Nothing was put back; the previous version is kept in the ".old" directories.`;
+    }
     progress.stopped = true;
   }
   fs.rmSync(path.join(root, 'dist.next'), { recursive: true, force: true });
