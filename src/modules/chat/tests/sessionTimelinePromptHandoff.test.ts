@@ -161,3 +161,55 @@ test('settlement keeps the optimistic prompt until its own persisted user row ex
   assert.ok(settled.some((row) => row.id === 'srv-prompt'));
   assert.equal(settled.filter((row) => row.content === 'hello there').length, 1);
 });
+
+/**
+ * A cached turn, a new local prompt and its live reply, then one latest page
+ * per entry of `pages`, none of which contains the cached anchor row.
+ */
+async function runTurnWithLostAnchor(pages: SessionHistoryPage[]) {
+  const cached = [msg(1, { id: 'cached-user' }), msg(2, { id: 'cached-reply', content: 'previous reply' })];
+  const store = new SessionTimelineStore({ fetchPage: scriptedPages([pageOf(cached, 2, true), ...pages]) });
+  await store.fetchFromServer(SESSION_ID, { limit: SESSION_MESSAGES_PAGE_SIZE, offset: 0 });
+  store.beginOptimisticTurn(SESSION_ID, msg(3, { id: 'local_prompt', content: 'new question' }));
+  emit(store, {
+    kind: 'text', id: 'srv-reply', sessionId: SESSION_ID, provider: 'claude', role: 'assistant', content: 'new answer',
+  });
+  emit(store, { kind: 'complete', success: true, sessionId: SESSION_ID });
+  const refresh = async () => {
+    await store.refreshLatestFromServer(SESSION_ID, { limit: SESSION_MESSAGES_PAGE_SIZE });
+    return store.getMessages(SESSION_ID).map((row) => row.content);
+  };
+  return { store, refresh };
+}
+
+const persistedReply = msg(4, { id: 'srv-reply', content: 'new answer' });
+
+test.each([
+  { name: 'by its age', rewrittenAt: 2, total: 200, bridge: [] },
+  // Newer than the cached tail, so the refresh first looks for the rows between them.
+  { name: 'by the row count', rewrittenAt: 3, total: 3, bridge: [pageOf([], 3)] },
+])('a rewritten anchor, recognized $name, does not retire a prompt that is not persisted yet', async ({ rewrittenAt, total, bridge }) => {
+  const rewritten = msg(rewrittenAt, { id: 'rewritten-reply', role: 'assistant', content: 'rewritten reply' });
+  const persistedPrompt = msg(3, { id: 'srv-prompt', content: 'new question' });
+  const { store, refresh } = await runTurnWithLostAnchor([
+    pageOf([rewritten, persistedReply], total, true),
+    ...bridge,
+    pageOf([rewritten, persistedPrompt, persistedReply], total + 1, true),
+  ]);
+
+  assert.deepEqual(await refresh(), ['rewritten reply', 'new question', 'new answer']);
+  assert.ok(store.getSessionSlot(SESSION_ID)?.liveOverlay, 'the overlay waits for the prompt copy');
+
+  assert.deepEqual(await refresh(), ['rewritten reply', 'new question', 'new answer']);
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay, null);
+});
+
+test('a turn longer than the page still settles when its prompt was paged out with the anchor', async () => {
+  const { store, refresh } = await runTurnWithLostAnchor([
+    pageOf([msg(5, { id: 'late-step', role: 'assistant', content: 'a late step' }), msg(6, { id: 'srv-reply', content: 'new answer' })], 160, true),
+    pageOf([], 160),
+  ]);
+
+  assert.deepEqual(await refresh(), ['a late step', 'new answer']);
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay, null);
+});
