@@ -538,10 +538,8 @@ test('Weixin startup failure is isolated from Slack; ambiguous sends stay blocke
   },{loadWeixin:async()=>{throw new Error('test-secret');}});
 });
 
-// Opt in only with the separately built candidate installed; no real account or socket.
-test('packed adapter → durable inbox → Bot turn → final owner DM (offline)', {
-  skip: process.env.CLOUDCLI_TEST_WEIXIN_PACKAGE !== '1',
-}, async (t) => {
+// Exercise the pinned production npm package with synthetic iLink responses and a local HTTP server.
+test('published adapter → durable inbox → Bot turn → final owner DM (offline)', async (t) => {
   const pkg = await loadWeixinPackage();
   let poll: (() => Promise<void>) | undefined;
   const sent: Array<{to_user_id:string;item_list:{text_item:{text:string}}[]}> = [];

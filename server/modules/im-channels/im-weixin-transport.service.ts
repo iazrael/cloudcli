@@ -37,7 +37,7 @@ type WxModule = {
 
 /** Fixed-name ESM load at first use only; also used by the QR login service. Never install or fetch packages at runtime. */
 export async function loadWeixinPackage(): Promise<WxModule> {
-  const packageName: string = '@iazrael/chat-adapter-weixin';
+  const packageName: string = '@azrael/chat-adapter-weixin';
   let pkg: Partial<WxModule>;
   try { pkg = await import(packageName); } catch {
     throw new AppError('微信适配器未安装或加载失败。', {code: 'IM_WEIXIN_PACKAGE_UNAVAILABLE', statusCode: 503});
