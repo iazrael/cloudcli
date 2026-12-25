@@ -231,7 +231,6 @@ export default function ScheduledJobsPanel({
   }, [openHistoryJobId, removeJob]);
 
   const isFormView = isFormOpen && Boolean(editingJob || allowCreate);
-  const historyJob = filteredJobs.find((job) => job.id === openHistoryJobId) ?? null;
   const formProjectPath = editingJob?.projectPath ?? projectPath ?? '';
 
   useLayoutEffect(() => {
@@ -346,44 +345,45 @@ export default function ScheduledJobsPanel({
               setOpenHistoryJobId((current) => (current === job.id ? null : job.id));
               setHistoryToken((token) => token + 1);
             }}
+            renderHistory={(job) => (
+              <section aria-label={t('runs.title')}>
+                <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-1.5">
+                  <h4 className="text-xs font-medium text-muted-foreground">
+                    {t('runs.title')}
+                  </h4>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setHistoryToken((token) => token + 1)}
+                      className="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                      aria-label={t('runs.refresh')}
+                      title={t('runs.refresh')}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOpenHistoryJobId(null)}
+                      className="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                      aria-label={t('runs.close')}
+                      title={t('runs.close')}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="max-h-60 overflow-y-auto overscroll-contain">
+                  <ScheduledJobRuns
+                    jobId={job.id}
+                    refreshToken={historyToken}
+                    onOpenSession={onNavigateToJobSession
+                      ? (sessionId) => onNavigateToJobSession(sessionId, job)
+                      : onNavigateToSession}
+                  />
+                </div>
+              </section>
+            )}
           />
-        )}
-
-        {historyJob && (
-          <section className="rounded-lg border border-border bg-card">
-            <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
-              <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                {t('runs.title')} · {historyJob.name}
-              </h4>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setHistoryToken((token) => token + 1)}
-                  className="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                  aria-label={t('runs.refresh')}
-                  title={t('runs.refresh')}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOpenHistoryJobId(null)}
-                  className="rounded p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                  aria-label={t('runs.close')}
-                  title={t('runs.close')}
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-            <ScheduledJobRuns
-              jobId={historyJob.id}
-              refreshToken={historyToken}
-              onOpenSession={onNavigateToJobSession
-                ? (sessionId) => onNavigateToJobSession(sessionId, historyJob)
-                : onNavigateToSession}
-            />
-          </section>
         )}
       </div>
     </div>

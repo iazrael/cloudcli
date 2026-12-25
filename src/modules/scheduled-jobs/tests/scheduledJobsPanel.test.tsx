@@ -221,3 +221,78 @@ test('editing a bound reuse job to rebind another engine session omits provider 
   assert.equal('provider' in patch, false);
   assert.equal(patch.sessionId, 'sess-codex');
 });
+
+test('run history expands inline inside the active job card and switches as an accordion', async () => {
+  vi.spyOn(api.scheduledJobs, 'list').mockImplementation(async () => okResponse([NEW_JOB, BOUND_JOB]));
+  const runsSpy = vi.spyOn(api.scheduledJobs, 'runs').mockImplementation(async (jobId: string) => {
+    if (jobId === NEW_JOB.id) {
+      return okResponse([
+        {
+          id: 'run-1',
+          jobId: NEW_JOB.id,
+          status: 'succeeded',
+          trigger: 'manual',
+          startedAt: '2026-12-22T15:34:53.000Z',
+          finishedAt: '2026-12-22T15:38:05.000Z',
+          sessionId: 'sess-run-1',
+          error: null,
+        },
+      ]);
+    }
+    return okResponse([]);
+  });
+  const onOpenJobSession = vi.fn();
+
+  const { container, getAllByRole, getByRole } = render(
+    <ScheduledJobsPanel projectPath="/workspace/a" onNavigateToJobSession={onOpenJobSession} />,
+  );
+
+  await waitFor(() => assert.match(container.textContent ?? '', /Panel Bound Job/));
+
+  const getJobCards = () => Array.from(container.querySelectorAll('ul > li')).filter((node) => {
+    const text = node.textContent ?? '';
+    return text.includes('Panel New Job') || text.includes('Panel Bound Job');
+  });
+
+  // Expand the first job via its history button.
+  fireEvent.click(getAllByRole('button', { name: /job\.history|history|运行历史/i })[0]);
+
+  await waitFor(() => {
+    const [firstCard, secondCard] = getJobCards();
+    assert.ok(firstCard.querySelector('section'));
+    assert.match(firstCard.textContent ?? '', /runs\.openSession|open session|打开会话/i);
+    assert.equal(secondCard.querySelector('section'), null);
+  });
+  // No detached history section is rendered outside the job list.
+  const list = container.querySelector('ul');
+  assert.ok(list);
+  assert.equal(list.nextElementSibling, null);
+
+  // Clicking "Open session" forwards the owning job metadata.
+  fireEvent.click(getByRole('button', { name: /runs\.openSession|open session|打开会话/i }));
+  assert.equal(onOpenJobSession.mock.calls.length, 1);
+  assert.equal(onOpenJobSession.mock.calls[0][0], 'sess-run-1');
+  assert.equal(onOpenJobSession.mock.calls[0][1].id, NEW_JOB.id);
+
+  // Clicking the second job's last-run status button switches the accordion to the second card.
+  const secondCardStatusBtn = Array.from(getJobCards()[1].querySelectorAll('button'))
+    .find((btn) => /job\.neverRan|never ran|尚未运行/i.test(btn.textContent ?? ''));
+  assert.ok(secondCardStatusBtn);
+  fireEvent.click(secondCardStatusBtn);
+
+  await waitFor(() => {
+    const [firstCard, secondCard] = getJobCards();
+    assert.equal(firstCard.querySelector('section'), null);
+    assert.ok(secondCard.querySelector('section'));
+    assert.match(secondCard.textContent ?? '', /runs\.empty|no runs|还没有运行记录/i);
+  });
+  assert.equal(runsSpy.mock.calls.length, 2);
+
+  // Clicking close collapses the inline history section.
+  fireEvent.click(getByRole('button', { name: /runs\.close|close|关闭/i }));
+  await waitFor(() => {
+    const [firstCard, secondCard] = getJobCards();
+    assert.equal(firstCard.querySelector('section'), null);
+    assert.equal(secondCard.querySelector('section'), null);
+  });
+});

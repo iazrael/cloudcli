@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Folder, History, Loader2, Pencil, Play, Power, Trash2 } from 'lucide-react';
 
@@ -11,7 +11,7 @@ type ScheduledJobListProps = {
   jobs: ScheduledJob[];
   /** The job whose "Run now" is in flight, so only that button spins. */
   runningJobId: string | null;
-  /** The job whose history is expanded below the list. */
+  /** The job whose history is expanded inline inside its card. */
   openHistoryJobId: string | null;
   /** Optional workspace display-name resolver used in cross-project views to label each job's workspace. */
   getProjectLabel?: (projectPath: string) => string;
@@ -20,6 +20,8 @@ type ScheduledJobListProps = {
   onEdit: (job: ScheduledJob) => void;
   onDelete: (job: ScheduledJob) => void;
   onToggleHistory: (job: ScheduledJob) => void;
+  /** Renders the inline run-history section below the active job's card body. */
+  renderHistory?: (job: ScheduledJob) => ReactNode;
 };
 
 const STATUS_CLASS: Record<string, string> = {
@@ -40,6 +42,7 @@ export function ScheduledJobList({
   onEdit,
   onDelete,
   onToggleHistory,
+  renderHistory,
 }: ScheduledJobListProps) {
   const { t } = useTranslation('scheduled');
   // Which row is waiting for a second click before it is deleted; the first
@@ -67,16 +70,15 @@ export function ScheduledJobList({
         return (
           <li
             key={job.id}
-            className={cn(
-              'rounded-lg border border-border bg-card p-3',
-              !job.enabled && 'opacity-60',
-            )}
+            className="overflow-hidden rounded-lg border border-border bg-card"
           >
             {/*
               Mobile: content and actions stack (actions drop to a full-width
               bottom row so the title is never squeezed); sm+: side by side.
+              Paused opacity stays on the card body so expanded run history remains readable.
             */}
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+            <div className={cn('p-3', !job.enabled && 'opacity-60')}>
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <LLMProviderLogo provider={job.provider} className="h-3.5 w-3.5 flex-shrink-0" />
@@ -138,8 +140,14 @@ export function ScheduledJobList({
                         : t('job.paused')}
                     </span>
                   )}
-                  <span
-                    className={cn('whitespace-nowrap', job.lastStatus ? STATUS_CLASS[job.lastStatus] : undefined)}
+                  <button
+                    type="button"
+                    onClick={() => onToggleHistory(job)}
+                    aria-expanded={isHistoryOpen}
+                    className={cn(
+                      'cursor-pointer whitespace-nowrap text-left hover:underline',
+                      job.lastStatus ? STATUS_CLASS[job.lastStatus] : undefined,
+                    )}
                   >
                     {job.lastRunAt
                       ? t('job.lastRun', {
@@ -147,7 +155,7 @@ export function ScheduledJobList({
                         status: job.lastStatus ? t(`status.${job.lastStatus}`) : '',
                       })
                       : t('job.neverRan')}
-                  </span>
+                  </button>
                 </div>
               </div>
 
@@ -191,12 +199,13 @@ export function ScheduledJobList({
                   onClick={() => onToggleHistory(job)}
                   title={t('job.history')}
                   aria-label={t('job.history')}
-                    className={cn(
-                      'rounded p-2 transition-colors hover:bg-muted hover:text-foreground sm:p-1.5',
-                      isHistoryOpen ? 'text-foreground' : 'text-muted-foreground',
-                    )}
-                  >
-                    <History className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                  aria-expanded={isHistoryOpen}
+                  className={cn(
+                    'rounded p-2 transition-colors hover:bg-muted hover:text-foreground sm:p-1.5',
+                    isHistoryOpen ? 'bg-accent text-foreground' : 'text-muted-foreground',
+                  )}
+                >
+                  <History className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                 </button>
                 <button
                   type="button"
@@ -220,7 +229,13 @@ export function ScheduledJobList({
                   <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                 </button>
               </div>
+              </div>
             </div>
+            {isHistoryOpen && renderHistory && (
+              <div className="border-t border-border bg-muted/20">
+                {renderHistory(job)}
+              </div>
+            )}
           </li>
         );
       })}
