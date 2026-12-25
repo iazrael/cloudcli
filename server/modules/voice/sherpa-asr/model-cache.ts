@@ -28,7 +28,12 @@ async function getWeights(url: URL, signal: AbortSignal): Promise<Response> {
       // Redirects and errors never need a response body. In particular the Fetch
       // Response constructor forbids non-null bodies with status 204/304.
       if (status !== 200) message.destroy();
-      const body = status === 200 ? (Readable.toWeb(message) as ReadableStream<Uint8Array>) : null;
+      const body =
+        status === 200
+          ? (Readable.toWeb(message, {
+              strategy: { highWaterMark: 256 * 1024, size: (chunk) => (chunk as Uint8Array).byteLength },
+            }) as ReadableStream<Uint8Array>)
+          : null;
       resolve(
         new Response(body, {
           status,
