@@ -6,6 +6,7 @@ import { WebSocket } from 'ws';
 
 import { userDb, voiceTurnReceiptsDb } from '@/modules/database/index.js';
 import type { AuthenticatedWebSocketRequest } from '@/shared/types.js';
+import { getSecureSameOriginRequestOrigin } from '@/shared/utils.js';
 
 import {
   VOICE_PROTOCOL, VOICE_VERSION, VOICE_HEADER_BYTES, VOICE_FRAME_SAMPLES,
@@ -47,18 +48,6 @@ const IDLE_MS = 10_000;
 const FINISH_MS = 5_000;
 const MAX_QUEUE = 25;
 const MAX_SOCKET_BYTES = 64 * 1024;
-
-function requestOrigin(request: IncomingMessage): string | null {
-  const { origin, host } = request.headers;
-  if (!origin || !host || typeof origin !== 'string') return null;
-  try {
-    const url = new URL(origin);
-    if (url.origin !== origin || url.host.toLowerCase() !== host.toLowerCase()) return null;
-    if (url.protocol === 'https:') return origin;
-    if (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return origin;
-    return null;
-  } catch { return null; }
-}
 
 function validRequestId(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{13}-[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(value)) return false;
@@ -103,7 +92,7 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
   router.post('/ticket', (request, response) => {
     const auth = request as express.Request & { user?: { id: number }; authExpiresAt?: number };
     const userId = auth.user?.id;
-    const origin = requestOrigin(request);
+    const origin = getSecureSameOriginRequestOrigin(request.headers);
     // Authentication middleware allows query tokens for SSE, but voice grants do not.
     const expiry = dependencies.isPlatform ? Number.MAX_SAFE_INTEGER : Number(auth.authExpiresAt) * 1000;
     if (!userId || !origin || (!dependencies.isPlatform && !request.headers.authorization) ||
@@ -143,7 +132,7 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
     if (parts.length !== 2 || parts[0] !== VOICE_PROTOCOL || !/^ticket\.[\w-]{43}$/.test(parts[1])) return false;
     const key = parts[1].slice(7);
     const ticket = tickets.get(key);
-    if (!ticket || ticket.origin !== requestOrigin(request) || ticket.expiresAt <= Date.now() ||
+    if (!ticket || ticket.origin !== getSecureSameOriginRequestOrigin(request.headers) || ticket.expiresAt <= Date.now() ||
         !authorized(ticket.userId, ticket.authExpiry)) return false;
     tickets.delete(key);
     upgraded.set(request, ticket);

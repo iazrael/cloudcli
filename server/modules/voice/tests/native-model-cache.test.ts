@@ -62,12 +62,12 @@ test('offline import refuses redirected directories', async (t) => {
 test('unsigned redirects never fetch attacker-selected or non-TLS hosts', async (t) => {
   const root = await sandbox(t);
   const fetches: string[] = [];
-  t.mock.method(globalThis, 'fetch', async (url: URL) => {
+  const mockGet = async (url: URL) => {
     fetches.push(url.href);
     return new Response(null, { status: 302, headers: { location: 'http://localhost/untrusted' } });
-  });
+  };
   await assert.rejects(
-    installModel(root, false, new AbortController().signal, () => {}),
+    installModel(root, false, new AbortController().signal, () => {}, mockGet),
     /model-origin/,
   );
   assert.equal(fetches.length, 1);
@@ -76,9 +76,9 @@ test('unsigned redirects never fetch attacker-selected or non-TLS hosts', async 
 
 test('wrong digest/size leaves no promoted model', async (t) => {
   const root = await sandbox(t);
-  t.mock.method(globalThis, 'fetch', async () => new Response(Uint8Array.of(1, 2)));
+  const mockGet = async () => new Response(Uint8Array.of(1, 2));
   await assert.rejects(
-    installModel(root, false, new AbortController().signal, () => {}),
+    installModel(root, false, new AbortController().signal, () => {}, mockGet),
     /invalid-model/,
   );
   await assert.rejects(verifyModel(path.join(root, modelRevision)));

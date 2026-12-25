@@ -52,14 +52,11 @@
   },
   "voiceSettings": {
     "title": "קול",
-
     "enable": "הפעלת קול",
-
     "backendTitle": "שרת",
     "backendDescription": "אפשר להפנות ל-OpenAI, ל-Groq או לשרת מקומי (LocalAI, Speaches, Kokoro-FastAPI). אפשר להשאיר ריק כדי להשתמש בברירת המחדל של השרת.",
     "baseUrl": "כתובת בסיס",
     "apiKey": "מפתח API",
-
     "ttsModel": "מודל טקסט לדיבור",
     "voice": "קול",
     "format": "פורמט אודיו",
@@ -76,7 +73,7 @@
     "showRawParameters": "הצגת פרמטרים גולמיים",
     "showThinking": "הצגת חשיבה",
     "sendByCtrlEnter": "שליחה ב-Ctrl+Enter",
-    "voiceEnabled": "קול (מיקרופון + הקראה)",
+    "voiceEnabled": "הקראה",
     "sendByCtrlEnterDescription": "כשהאפשרות מופעלת, הודעה נשלחת ב-Ctrl+Enter במקום ב-Enter בלבד. שימושי למשתמשי IME כדי למנוע שליחה בטעות.",
     "dragHandle": {
       "dragging": "גרירת הידית",

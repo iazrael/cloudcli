@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, appendFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -21,6 +21,7 @@ async function fixture(runTest: (userId: number, directory: string) => Promise<v
   const directory = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-chat-voice-'));
   closeConnection();
   process.env.DATABASE_PATH = path.join(directory, 'auth.db');
+  await writeFile(process.env.DATABASE_PATH, '');
   await initializeDatabase();
   try {
     const userId = Number(userDb.createUser('voice-test', 'unused').id);
@@ -81,7 +82,7 @@ test('voice shares the ordinary interactive runtime entry, strips attachments, a
       hookCalls++;
       return { settle: async () => {} };
     });
-    const validate = validateInteractiveVoiceTurn({
+    const validate = await validateInteractiveVoiceTurn({
       userId, sessionId, options: {
         cwd: '/untrusted', attachments: [{ path: '/secret' }], interruptActiveRun: true,
         permissionMode: 'default', skipPermissions: true,
@@ -121,7 +122,7 @@ test('launch claim denial, archived session, deactivated user and slash transcri
   await fixture(async (userId) => {
     let runCalls = 0;
     const deps = { runtime: gateway(async () => { runCalls++; }) };
-    const validate = validateInteractiveVoiceTurn({ userId, sessionId }, deps);
+    const validate = await validateInteractiveVoiceTurn({ userId, sessionId }, deps);
     assert.ok(validate.allowed);
     const common = { userId, sessionId, ...validate, onBeforeEngineLaunch: () => true };
     const denied = await submitInteractiveVoiceTurn({ ...common, content: 'hello', onBeforeEngineLaunch: () => false }, deps);
@@ -145,7 +146,7 @@ test('archive during async execution hook is checked again at the engine gate', 
     let claims = 0;
     let runCalls = 0;
     const deps = { runtime: gateway(async () => { runCalls++; }) };
-    const validate = validateInteractiveVoiceTurn({ userId, sessionId }, deps);
+    const validate = await validateInteractiveVoiceTurn({ userId, sessionId }, deps);
     assert.ok(validate.allowed);
     setExecutionSessionHook(async () => {
       sessionsDb.updateSessionIsArchived(sessionId, true);
@@ -165,7 +166,7 @@ test('an acceptance-aware provider confirms consumption; a crash before acceptan
   await fixture(async (userId) => {
     let calls = 0;
     const deps = { runtime: gateway(async () => { calls++; throw new Error('fixture failure'); }, true) };
-    const validate = validateInteractiveVoiceTurn({ userId, sessionId }, deps);
+    const validate = await validateInteractiveVoiceTurn({ userId, sessionId }, deps);
     assert.ok(validate.allowed);
     const result = await submitInteractiveVoiceTurn({
       userId, sessionId, content: 'hello', ...validate, onBeforeEngineLaunch: () => true,
@@ -174,5 +175,43 @@ test('an acceptance-aware provider confirms consumption; a crash before acceptan
     assert.equal(result.uncertain, true);
     assert.ok(result.runId);
     assert.equal(calls, 1);
+  });
+});
+
+test('persisted Codex question cards reject voice before and after a recording, and answers unlock it', async () => {
+  await fixture(async (userId, directory) => {
+    const codexSession = 'codex-persisted-question';
+    const transcriptPath = path.join(directory, 'rollout.jsonl');
+    const questionId = JSON.stringify(['request_user_input_async', 'question-item', 0]);
+    const base = [
+      { type: 'session_meta', payload: { id: codexSession, cwd: directory } },
+      { type: 'event_msg', payload: { type: 'item_completed', turn_id: 'turn-1',
+        item: { type: 'UserMessage', id: 'user-1', content: [{ type: 'text', text: 'ask me a question' }] } } },
+    ];
+    const question = { type: 'event_msg', payload: { type: 'item_completed', turn_id: 'turn-1',
+      item: { type: 'AgentMessage', id: 'question-item',
+        content: [{ type: 'Text', text: 'Which environment?\n- Staging' }],
+        phase: 'final_answer', delivery: 'async', questions: [{ title: 'Which environment?', options: ['Staging'] }] } } };
+    const answerText = `<send_user_message_question_reply>\n${JSON.stringify([{ answer: 'Staging', question: 'Which environment?', questionItemId: questionId }])}\n</send_user_message_question_reply>`;
+    const answer = { type: 'event_msg', payload: { type: 'item_completed', turn_id: 'turn-2',
+      item: { type: 'UserMessage', id: 'user-2', content: [{ type: 'text', text: answerText }] } } };
+    await writeFile(transcriptPath, base.map((row) => JSON.stringify(row)).join('\n') + '\n');
+    sessionsDb.createSession(codexSession, 'codex', directory, 'Question test', new Date().toISOString(), new Date().toISOString(), transcriptPath);
+    let calls = 0;
+    const deps = { runtime: gateway(async () => { calls++; }) };
+    const start = await validateInteractiveVoiceTurn({ userId, sessionId: codexSession }, deps);
+    assert.ok(start.allowed, 'plain persisted history allows recording');
+    await appendFile(transcriptPath, JSON.stringify(question) + '\n');
+    const stop = await submitInteractiveVoiceTurn({
+      userId, sessionId: codexSession, content: 'ordinary message', ...start, onBeforeEngineLaunch: () => true,
+    }, deps);
+    assert.equal(stop.accepted, false, 'a question arrived during recording');
+    assert.match(stop.reason ?? '', /unanswered/);
+    const rejected = await validateInteractiveVoiceTurn({ userId, sessionId: codexSession }, deps);
+    assert.equal(rejected.allowed, false);
+    assert.equal(calls, 0);
+    await appendFile(transcriptPath, JSON.stringify(answer) + '\n');
+    const unlocked = await validateInteractiveVoiceTurn({ userId, sessionId: codexSession }, deps);
+    assert.ok(unlocked.allowed, 'a real normalized answer unlocks voice');
   });
 });

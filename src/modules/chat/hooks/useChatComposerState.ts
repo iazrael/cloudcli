@@ -64,7 +64,7 @@ import { describeBackgroundTask, ownBackgroundTasks } from '@/modules/chat/utils
 import { escapeRegExp } from '@/modules/chat/utils/chatFormatting';
 
 import { useFileMentions } from '@/modules/chat/hooks/useFileMentions';
-import type { SlashCommand } from '@/shared/types';
+import type { SlashCommand, VoiceTurnTarget } from '@/shared/types';
 import { useInputHistory } from '@/modules/chat/hooks/useInputHistory';
 import { useSlashCommands } from '@/modules/chat/hooks/useSlashCommands';
 
@@ -1861,8 +1861,8 @@ export function useChatComposerState({
   // allocation endpoint for a new conversation and transfer that draft intact.
   const prepareVoiceTarget = useCallback(async (
     signal: AbortSignal,
-    bindTarget: (target: import('@/shared/types').VoiceTurnTarget) => void,
-  ): Promise<import('@/shared/types').VoiceTurnTarget> => {
+    bindTarget: (target: VoiceTurnTarget) => void,
+  ): Promise<VoiceTurnTarget> => {
     if (!selectedProject || isConnected === false || refuseUnresolvedRouteSession()) throw new Error('session');
     const originalScope = draftScopeRef.current;
     const generation = getChatDraftSessionGeneration();

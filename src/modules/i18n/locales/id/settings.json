@@ -52,14 +52,11 @@
   },
   "voiceSettings": {
     "title": "Suara",
-
     "enable": "Aktifkan suara",
-
     "backendTitle": "Backend",
     "backendDescription": "Arahkan ke OpenAI, Groq, atau server lokal (LocalAI, Speaches, Kokoro-FastAPI). Kosongkan untuk menggunakan default server.",
     "baseUrl": "URL Dasar",
     "apiKey": "Kunci API",
-
     "ttsModel": "Model text-to-speech",
     "voice": "Suara",
     "format": "Format audio",
@@ -76,7 +73,7 @@
     "showRawParameters": "Tampilkan parameter mentah",
     "showThinking": "Tampilkan proses berpikir",
     "sendByCtrlEnter": "Kirim dengan Ctrl+Enter",
-    "voiceEnabled": "Suara (mikrofon + bacakan)",
+    "voiceEnabled": "Bacakan",
     "sendByCtrlEnterDescription": "Jika diaktifkan, Ctrl+Enter akan mengirim pesan, bukan Enter saja. Berguna bagi pengguna IME untuk mencegah pengiriman tidak disengaja.",
     "dragHandle": {
       "dragging": "Menyeret handle",

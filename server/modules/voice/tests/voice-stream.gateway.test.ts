@@ -19,6 +19,8 @@ process.env.VITE_IS_PLATFORM = 'false';
 const { initializeDatabase, closeConnection, userDb, getConnection, voiceTurnReceiptsDb } = await import('@/modules/database/index.js');
 const { authenticateToken, authenticateWebSocket } = await import('@/modules/auth/index.js');
 const { createWebSocketServer } = await import('@/modules/websocket/index.js');
+const { asrModelRoutes } = await import('../sherpa-asr/model.routes.js');
+const { getSecureSameOriginRequestOrigin } = await import('@/shared/utils.js');
 
 function requestId(): string { return `${Date.now()}-${randomUUID()}`; }
 function frame(seq: number, samples = 640): Buffer {
@@ -64,6 +66,7 @@ async function setup() {
   const errors = new Map<string, (message: string) => void>();
   let nativeFinal = 'hello 世界';
   let finishDelay = 0;
+  let validationDelay = 0;
   let uncertain = false;
   let submitCount = 0;
   let allowLaunch = true;
@@ -75,7 +78,8 @@ async function setup() {
       async finish() { await new Promise(resolve => setTimeout(resolve, finishDelay)); return nativeFinal; },
       cancel(id) { streams.delete(id); errors.delete(id); },
     },
-    validate(input) {
+    async validate(input) {
+      if (validationDelay) await new Promise(resolve => setTimeout(resolve, validationDelay));
       return input.sessionId === 'missing'
         ? { allowed: false, reason: 'missing_target' }
         : { allowed: true, context: { sessionId: input.sessionId } };
@@ -95,6 +99,7 @@ async function setup() {
   });
   const app = express();
   app.use('/api/voice/stream', authenticateToken, express.json(), gateway.router);
+  app.use('/api/voice/asr', authenticateToken, express.json(), asrModelRoutes);
   const server = http.createServer(app);
   const generalWss = createWebSocketServer(server, {
     verifyClient: { isPlatform: false, authenticateWebSocket, denyRequest: headers => headers.host === 'preview.localhost' },
@@ -130,6 +135,7 @@ async function setup() {
   return {
     origin, url, tokenUrl, jwt, secondJwt, userId: Number(user.id), connect, ticket, start, status, gateway, streams, errors,
     set finishDelay(ms: number) { finishDelay = ms; },
+    set validationDelay(ms: number) { validationDelay = ms; },
     set nativeFinal(text: string) { nativeFinal = text; },
     set uncertain(value: boolean) { uncertain = value; },
     set allowLaunch(value: boolean) { allowLaunch = value; },
@@ -195,7 +201,7 @@ test('finish drains short tail, survives disconnect, and many duplicate finish f
 test('cancel, disconnect, bad sequence, bad tail, native crash, silence and revocation never submit', async () => {
   const env = await setup();
   try {
-    for (const kind of ['cancel', 'disconnect', 'bad-seq', 'bad-tail', 'crash', 'silence', 'revocation'] as const) {
+    for (const kind of ['cancel', 'disconnect', 'bad-seq', 'bad-tail', 'lost-tail', 'crash', 'silence', 'revocation'] as const) {
       const client = await env.connect();
       const { id, turnId } = await env.start(client);
       if (kind === 'disconnect') client.ws.terminate();
@@ -203,6 +209,7 @@ test('cancel, disconnect, bad sequence, bad tail, native crash, silence and revo
         client.send({ type: 'cancel', turnId }); client.send({ type: 'finish', turnId, lastSeq: 0 });
       } else if (kind === 'bad-seq') client.ws.send(frame(1));
       else if (kind === 'bad-tail') { client.ws.send(frame(0, 99)); client.ws.send(frame(1)); }
+      else if (kind === 'lost-tail') { client.ws.send(frame(0)); client.send({ type: 'finish', turnId, lastSeq: 1 }); }
       else if (kind === 'crash') env.errors.get(turnId)?.('worker-unavailable');
       else {
         if (kind === 'silence') env.nativeFinal = '';
@@ -248,5 +255,65 @@ test('one stream per user; uncertain receipts survive recovery and cannot repeat
     voiceTurnReceiptsDb.claimLaunch(env.userId, abandoned.turnId, 'prior-run');
     env.gateway.recover();
     assert.equal((await env.status(abandoned.clientRequestId)).status, 'uncertain');
+  } finally { await env.stop(); }
+});
+
+test('pending async validation is reserved, disconnect cancels before native admission, and expired IDs cannot reopen', async () => {
+  const env = await setup();
+  try {
+    env.validationDelay = 200;
+    const first = await env.connect();
+    const pendingId = requestId();
+    first.send({ type: 'start', v: 1, sessionId: 'session-A', clientRequestId: pendingId });
+    for (let tries = 0; tries < 30 && !voiceTurnReceiptsDb.find(env.userId, pendingId); tries++)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(voiceTurnReceiptsDb.find(env.userId, pendingId));
+    const second = await env.connect();
+    second.send({ type: 'start', v: 1, sessionId: 'session-B', clientRequestId: requestId() });
+    assert.deepEqual(await second.waitFor(m => m.type === 'error'), { type: 'error', code: 'voice_busy' });
+    first.ws.terminate();
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal((await env.status(pendingId)).status, 'cancelled');
+    assert.equal(env.streams.size, 0);
+    second.send({ type: 'start', v: 1, sessionId: 'session-B', clientRequestId: `${Date.now() - 25 * 3600000}-${randomUUID()}` });
+    assert.ok(await second.waitFor(m => m.type === 'error' && m.code === 'invalid_start'));
+    assert.equal(env.submitCount, 0);
+  } finally { await env.stop(); }
+});
+
+test('oversized voice frames terminate the socket rather than buffering a general chat payload', async () => {
+  const env = await setup();
+  try {
+    const client = await env.connect();
+    const { id } = await env.start(client);
+    const closed = once(client.ws, 'close');
+    client.ws.send(Buffer.alloc(8193));
+    const [code] = await closed;
+    assert.equal(code, 1009);
+    assert.equal((await env.status(id)).status, 'cancelled');
+    assert.equal(env.submitCount, 0);
+    // Existing non-voice gateway still uses ordinary JWT authentication.
+    const ordinary = new WebSocket(env.url.replace('/ws/voice', '/unknown') + '?token=' + encodeURIComponent(env.jwt));
+    await once(ordinary, 'open');
+    await once(ordinary, 'close');
+  } finally { await env.stop(); }
+});
+
+test('model mutation rejects cross-origin and non-owner, and explicit HTTPS proxy origins do not trust forwarded headers', async () => {
+  const env = await setup();
+  try {
+    for (const [token, origin, expected] of [
+      [env.jwt, 'https://evil.invalid', 'origin-required'],
+      [env.secondJwt, env.origin, 'owner-required'],
+    ]) {
+      const response = await fetch(env.origin + '/api/voice/asr/model/enable', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + token, Origin: origin, 'Content-Type': 'application/json' }, body: '{}',
+      });
+      assert.equal(response.status, 403);
+      assert.deepEqual(await response.json(), { error: expected });
+    }
+    assert.equal(getSecureSameOriginRequestOrigin({ host: 'localhost:3030', origin: 'https://main.example' }, 'https://main.example/foo'), 'https://main.example');
+    assert.equal(getSecureSameOriginRequestOrigin({ host: 'localhost:3030', origin: 'https://evil.invalid', 'x-forwarded-host': 'evil.invalid' }, 'https://main.example'), null);
+    assert.equal(getSecureSameOriginRequestOrigin({ host: '192.168.1.100:3030', origin: 'http://192.168.1.100:3030' }, ''), null);
   } finally { await env.stop(); }
 });

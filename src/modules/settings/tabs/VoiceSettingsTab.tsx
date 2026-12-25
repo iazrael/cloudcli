@@ -6,7 +6,6 @@ import SettingsSection from '@/modules/settings/SettingsSection';
 import SettingsToggle from '@/modules/settings/SettingsToggle';
 import { useUiPreferences, useSetUiPreference } from '@/shared/context/UiPreferencesContext';
 import { useVoiceConfig } from '@/modules/settings/hooks/useVoiceConfig';
-
 import { api } from '@/shared/api';
 import { useAsrModel, notifyAsrModelChanged } from '@/shared/hooks/useAsrModel';
 

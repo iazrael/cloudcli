@@ -52,14 +52,11 @@
   },
   "voiceSettings": {
     "title": "Voz",
-
     "enable": "Activar voz",
-
     "backendTitle": "Backend",
     "backendDescription": "Apunta a OpenAI, Groq o un servidor local (LocalAI, Speaches, Kokoro-FastAPI). Déjalo en blanco para usar el valor por defecto del servidor.",
     "baseUrl": "URL base",
     "apiKey": "Clave API",
-
     "ttsModel": "Modelo de texto a voz",
     "voice": "Voz",
     "format": "Formato de audio",
@@ -76,7 +73,7 @@
     "showRawParameters": "Mostrar parámetros sin procesar",
     "showThinking": "Mostrar razonamiento",
     "sendByCtrlEnter": "Enviar con Ctrl+Enter",
-    "voiceEnabled": "Voz (micro + lectura en voz alta)",
+    "voiceEnabled": "Lectura en voz alta",
     "sendByCtrlEnterDescription": "Si está activado, Ctrl+Enter envía el mensaje en lugar de solo Enter. Útil para usuarios de IME y evitar envíos accidentales.",
     "dragHandle": {
       "dragging": "Arrastrando el control",

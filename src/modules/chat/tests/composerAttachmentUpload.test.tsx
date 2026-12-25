@@ -283,3 +283,19 @@ test('signing out aborts uploads and a late result queues nothing for the next u
   assert.equal(result.current.attachments.length, 0);
   assert.equal(queueRequest.mock.calls.length, 0);
 });
+
+test('preparing a voice turn does not submit or consume the existing text and upload draft', async () => {
+  const {attach, type, result, sent, finish} = await setup();
+  type('existing draft');
+  await attach(image('a.png'));
+  const bind = vi.fn();
+  const target = await result.current.prepareVoiceTarget(new AbortController().signal, bind);
+  assert.equal(target.sessionId, 'session-1');
+  assert.equal(target.options.model, 'test-model');
+  assert.equal(result.current.input, 'existing draft');
+  assert.equal(result.current.attachments.length, 1);
+  assert.equal(sent.length, 0);
+  await finish(0, {path:'/a.png'});
+  assert.equal(result.current.attachments[0].status, 'done');
+  assert.equal(result.current.input, 'existing draft');
+});

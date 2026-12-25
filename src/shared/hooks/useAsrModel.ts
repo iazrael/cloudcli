@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+
 import { api } from '@/shared/api';
 import type { AsrModelStatus } from '@/shared/types';
 
@@ -24,7 +25,7 @@ function fetchModel() {
 export function useAsrModel(enabled = true, poll = false) {
   const [model, setModel] = useState<AsrModelStatus | null>(null);
   useEffect(() => {
-    if (!enabled) { setModel(null); return; }
+    if (!enabled) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let revision = 0;
@@ -47,5 +48,5 @@ export function useAsrModel(enabled = true, poll = false) {
       window.removeEventListener('focus', read);
     };
   }, [enabled, poll]);
-  return model;
+  return enabled ? model : null;
 }

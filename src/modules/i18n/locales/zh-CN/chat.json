@@ -213,6 +213,7 @@
     "technicalDetails": "技术细节"
   },
   "voice": {
+    "startHint": "语音输入 · 按住或点按，结束即发送",
     "connecting": "连接及准备麦克风…",
     "recording": "正在听 · 结束即发送",
     "uncertain": "提交状态待核对，请勿重复发送",
