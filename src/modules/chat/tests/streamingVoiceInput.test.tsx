@@ -51,6 +51,7 @@ const target = async () => ({sessionId:'session-1',options:{model:'test'}});
 const ok = (value:unknown)=>new Response(JSON.stringify(value));
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
   permission = Promise.resolve(stream);
   api.asrTicket.mockImplementation(async () => ok({ticket:'single-use'}));
   vi.stubGlobal('isSecureContext',true);
@@ -62,7 +63,7 @@ beforeEach(() => {
 afterEach(()=>vi.unstubAllGlobals());
 
 async function ready(accepted = vi.fn()) {
-  const hook = renderHook(({scope}) => useVoiceInput(scope,target,accepted), {initialProps:{scope:'session-1'}});
+  const hook = renderHook(({scope}) => useVoiceInput(scope,target,accepted,'1'), {initialProps:{scope:'session-1'}});
   await act(async()=>hook.result.current.start());
   act(()=>latest().open());
   await act(async()=>latest().deliver({type:'ready',turnId:'turn',codec:'pcm_s16le',rate:16000,channels:1}));
@@ -100,7 +101,7 @@ test('single-use same-origin ticket, ordered binary PCM, revised independent sub
 test('release during microphone permission never sends and closes a late mic grant',async()=>{
   let grant:(value:unknown)=>void=()=>{};
   permission=new Promise(resolve=>{grant=resolve;});
-  const hook=renderHook(()=>useVoiceInput('session-1',target));
+  const hook=renderHook(()=>useVoiceInput('session-1',target,undefined,'1'));
   act(()=>{void hook.result.current.start();});
   act(()=>hook.result.current.finish());
   expect(hook.result.current.state).toBe('idle');
@@ -156,4 +157,50 @@ test.each([44100,48000])('production worklet resamples %iHz with contiguous 640-
   expect(frames.at(-1)!.length).toBeLessThan(640);
   expect(Math.abs(frames.reduce((n,frame)=>n+frame.length,0)-samples*16000/rate)).toBeLessThan(2);
   expect(events.at(-1)).toBe('flushed');
+});
+
+test('full hook module reload after finish restores only receipt metadata and queries history',async()=>{
+  const original = await ready();
+  act(()=>node().emit({type:'pcm',samples:new Int16Array(640)}));
+  act(()=>latest().deliver({type:'partial',turnId:'turn',segment:0,revision:1,text:'private spoken words'}));
+  act(()=>original.result.current.finish());
+  act(()=>node().emit({type:'flushed'}));
+  const {clientRequestId}=JSON.parse(latest().sent[0] as string);
+  const key=Array.from({length:localStorage.length},(_,i)=>localStorage.key(i)).find(key=>key?.startsWith('cloudcli.voiceReceipt.v1:'))!;
+  const stored=localStorage.getItem(key)!;
+  expect(JSON.parse(stored)).toMatchObject({account:'1',sessionId:'session-1',clientRequestId});
+  expect(stored).not.toContain('private spoken words');
+  expect(Object.keys(JSON.parse(stored)).sort()).toEqual(['account','clientRequestId','expiresAt','sessionId']);
+  original.unmount();
+  const socketCount=sockets.length;
+  vi.resetModules();
+  const {useVoiceInput: freshHook}=await import('@/modules/chat/hooks/useVoiceInput');
+  const accepted=vi.fn();
+  api.asrStatus.mockResolvedValueOnce(ok({status:'accepted',sessionId:'session-1',clientRequestId}));
+  const restored=renderHook(()=>freshHook('session-1',target,accepted,'1'));
+  await waitFor(()=>expect(accepted).toHaveBeenCalledExactlyOnceWith('session-1'));
+  expect(sockets.length).toBe(socketCount);
+  expect(restored.result.current.text).toBe('');
+  expect(localStorage.getItem(key)).toBeNull();
+});
+
+test('a different account and expired receipt never query the previous request, even after module reload', async()=>{
+  const {rememberVoiceReceipt}=await import('@/shared/voiceReceipts');
+  const id=`${Date.now()}-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa`;
+  rememberVoiceReceipt('1','session-1',id);
+  vi.resetModules();
+  const {useVoiceInput:freshHook}=await import('@/modules/chat/hooks/useVoiceInput');
+  const changed=renderHook(()=>freshHook('session-1',target,undefined,'2'));
+  await act(async()=>Promise.resolve());
+  expect(api.asrStatus).not.toHaveBeenCalled();
+  expect(changed.result.current.state).toBe('idle');
+  changed.unmount();
+  rememberVoiceReceipt('1','session-1',id);
+  const key=`cloudcli.voiceReceipt.v1:${id}`;
+  localStorage.setItem(key,JSON.stringify({...JSON.parse(localStorage.getItem(key)!),expiresAt:Date.now()-1}));
+  const expired=renderHook(()=>freshHook('session-1',target,undefined,'1'));
+  await act(async()=>Promise.resolve());
+  expect(api.asrStatus).not.toHaveBeenCalled();
+  expect(expired.result.current.state).toBe('idle');
+  expect(localStorage.getItem(key)).toBeNull();
 });

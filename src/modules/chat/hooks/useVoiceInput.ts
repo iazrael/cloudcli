@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { api } from '@/shared/api';
+import { AUTH_SESSION_EXPIRED_EVENT, AUTH_TOKEN_REFRESHED_EVENT, getAuthTokenAccountScope } from '@/shared/authToken';
+import { AUTH_ACCOUNT_CHANGED_EVENT } from '@/shared/constants';
+import { IS_PLATFORM } from '@/shared/utils';
 import { getChatDraftSessionGeneration, subscribeToChatDrafts } from '@/shared/chatDrafts';
+import { clearVoiceReceipts, forgetVoiceReceipt, readVoiceReceipt, rememberVoiceReceipt } from '@/shared/voiceReceipts';
 import type { VoiceInputState, VoiceTurnTarget } from '@/shared/types';
 import { VOICE_PROTOCOL, VOICE_VERSION, VOICE_FRAME_SAMPLES, VOICE_HEADER_BYTES, VOICE_SAMPLE_RATE, VOICE_MAX_AUDIO_SECONDS } from '@shared/protocol/voice';
 import type { VoiceServerMessage } from '@shared/protocol/voice';
 
 type Turn = {
   requestId: string;
+  account: string;
   scope: string;
   target?: VoiceTurnTarget;
   abort: AbortController;
@@ -24,15 +29,6 @@ type Turn = {
   checking?: boolean;
 };
 
-const pendingReceipts = new Map<string, {requestId: string; expiresAt: number; generation:number}>();
-
-function pendingFor(scope: string | null) {
-  for (const [key,pending] of pendingReceipts) {
-    if (pending.expiresAt <= Date.now() || pending.generation !== getChatDraftSessionGeneration()) pendingReceipts.delete(key);
-  }
-  return scope ? pendingReceipts.get(scope) : undefined;
-}
-
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const subtitles = (turn: Turn) => [...turn.segments].sort(([a], [b]) => a - b).map(([, segment]) => segment.text).filter(Boolean).join(' ');
 
@@ -42,17 +38,20 @@ export function useVoiceInput(
   scope: string | null,
   prepareTarget?: (signal: AbortSignal, bindTarget: (target: VoiceTurnTarget) => void) => Promise<VoiceTurnTarget>,
   onAccepted?: (sessionId: string) => void,
+  account: string | null = null,
 ) {
   const [state, setState] = useState<VoiceInputState>('idle');
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const turnRef = useRef<Turn | null>(null);
   const scopeRef = useRef(scope);
+  const accountRef = useRef(account);
   const acceptedRef = useRef(onAccepted);
   useLayoutEffect(() => {
     scopeRef.current = scope;
+    accountRef.current = account;
     acceptedRef.current = onAccepted;
-  }, [scope,onAccepted]);
+  }, [scope,account,onAccepted]);
 
   const stopAudio = useCallback((turn: Turn) => {
     turn.stream?.getTracks().forEach((track) => {track.onended = null; track.onmute = null; track.stop();});
@@ -76,9 +75,9 @@ export function useVoiceInput(
     setText(preserve ? subtitles(turn) : '');
   }, [stopAudio]);
   const receiveReceipt = useCallback((turn: Turn, receipt: {status?: string; code?: string; sessionId?: string; clientRequestId?: string}) => {
-    if (turnRef.current !== turn || receipt.clientRequestId !== turn.requestId || receipt.sessionId !== turn.target?.sessionId) return false;
+    if (turnRef.current !== turn || accountRef.current !== turn.account || receipt.clientRequestId !== turn.requestId || receipt.sessionId !== turn.target?.sessionId) return false;
     if (receipt.status === 'accepted') {
-      if (turn.target) pendingReceipts.delete(turn.target.sessionId);
+      if (turn.target) forgetVoiceReceipt(turn.account,turn.target.sessionId,turn.requestId);
       const original = turn.target?.sessionId;
       dispose(turn);
       if (original) acceptedRef.current?.(original);
@@ -92,14 +91,14 @@ export function useVoiceInput(
       return true;
     }
     if (['failed', 'rejected', 'cancelled'].includes(receipt.status ?? '')) {
-      if (turn.target) pendingReceipts.delete(turn.target.sessionId);
+      if (turn.target) forgetVoiceReceipt(turn.account,turn.target.sessionId,turn.requestId);
       dispose(turn, receipt.status === 'cancelled' ? undefined : receipt.code || receipt.status, receipt.status !== 'cancelled');
       return true;
     }
     return false;
   }, [dispose, stopAudio]);
   const checkReceipt = useCallback(async (turn: Turn) => {
-    if (turnRef.current !== turn || turn.checking) return;
+    if (turnRef.current !== turn || accountRef.current !== turn.account || turn.checking) return;
     turn.checking = true;
     clearTimeout(turn.timer);
     stopAudio(turn);
@@ -107,7 +106,7 @@ export function useVoiceInput(
     setError('uncertain');
     // Do not replay start/finish or offer partial as a draft while delivery is unknown.
     try {
-      for (let attempt = 0; attempt < 10 && turnRef.current === turn; attempt++) {
+      for (let attempt = 0; attempt < 10 && turnRef.current === turn && accountRef.current === turn.account; attempt++) {
         try {
           const response = await api.voice.asrStatus(turn.requestId);
           if (response.ok && receiveReceipt(turn, await response.json())) return;
@@ -127,51 +126,50 @@ export function useVoiceInput(
 
   useEffect(() => {
     const turn = turnRef.current;
-    if (!turn) {
-      setText(''); setError(null);
-      const pending = pendingFor(scope);
-      if (scope && pending && pending.expiresAt > Date.now()) {
-        const recovery: Turn = {
-          requestId:pending.requestId, scope, target:{sessionId:scope, options:{}},
-          abort:new AbortController(),intent:'finished',seq:0,segments:new Map(),
-        };
-        turnRef.current = recovery;
-        void checkReceipt(recovery);
-      } else if (scope && pending) pendingReceipts.delete(scope);
-      return;
-    }
-    // Session creation may redirect this very composer from project scope to its
-    // newly allocated target. Every other scope change invalidates capture.
-    if (turn && scope !== turn.scope && scope !== turn.target?.sessionId) {
+    // Session creation can redirect from a project draft to its own new session.
+    // Any change of authenticated identity or unrelated scope invalidates capture.
+    if (turn && (account !== turn.account || (scope !== turn.scope && scope !== turn.target?.sessionId))) {
       if (turn.intent === 'finished') dispose(turn);
       else cancel();
-      const pending = pendingFor(scope);
-      if (scope && pending && pending.expiresAt > Date.now()) {
-        const recovery: Turn = {
-          requestId:pending.requestId, scope,target:{sessionId:scope,options:{}},
-          abort:new AbortController(),intent:'finished',seq:0,segments:new Map(),
-        };
-        turnRef.current = recovery;
-        void checkReceipt(recovery);
-      }
     }
-  }, [scope, cancel, dispose, checkReceipt]);
+    if (turnRef.current) return;
+    setText(''); setError(null);
+    const pending = readVoiceReceipt(account,scope);
+    if (!account || !scope || !pending) return;
+    const recovery: Turn = {
+      requestId:pending.clientRequestId, account, scope, target:{sessionId:scope,options:{}},
+      abort:new AbortController(),intent:'finished',seq:0,segments:new Map(),
+    };
+    turnRef.current = recovery;
+    void checkReceipt(recovery);
+  }, [scope, account, cancel, dispose, checkReceipt]);
   useEffect(() => {
     const invisible = () => { if (document.visibilityState !== 'visible') cancel(); };
     const blur = () => { if (turnRef.current?.capture) cancel(); };
     const generation = getChatDraftSessionGeneration();
     const unsubscribe = subscribeToChatDrafts(() => {
       if (generation !== getChatDraftSessionGeneration()) {
-        pendingReceipts.clear();
+        clearVoiceReceipts();
         const turn = turnRef.current;
         if (turn) dispose(turn);
       }
     });
+    const authChanged = (event: Event) => {
+      if (event.type === 'storage' && (event as StorageEvent).key !== 'auth-token') return;
+      if (event.type === AUTH_TOKEN_REFRESHED_EVENT || event.type === 'storage') {
+        if (IS_PLATFORM || accountRef.current === getAuthTokenAccountScope()) return;
+      }
+      const turn = turnRef.current;
+      if (turn) dispose(turn);
+    };
+    const authEvents = [AUTH_ACCOUNT_CHANGED_EVENT,AUTH_SESSION_EXPIRED_EVENT,AUTH_TOKEN_REFRESHED_EVENT,'storage'];
+    authEvents.forEach(event=>window.addEventListener(event,authChanged));
     document.addEventListener('visibilitychange', invisible);
     window.addEventListener('blur', blur);
     window.addEventListener('pagehide', cancel);
     return () => {
       unsubscribe();
+      authEvents.forEach(event=>window.removeEventListener(event,authChanged));
       document.removeEventListener('visibilitychange', invisible);
       window.removeEventListener('blur', blur);
       window.removeEventListener('pagehide', cancel);
@@ -181,7 +179,7 @@ export function useVoiceInput(
   }, [cancel, dispose]);
 
   const start = useCallback(async () => {
-    if (turnRef.current || !scopeRef.current || !prepareTarget) return;
+    if (turnRef.current || !scopeRef.current || !accountRef.current || !prepareTarget) return;
     setError(null);
     setText('');
     if (!globalThis.isSecureContext || !crypto.randomUUID || !navigator.mediaDevices?.getUserMedia || typeof AudioContext === 'undefined') {
@@ -192,10 +190,11 @@ export function useVoiceInput(
     const turn: Turn = {
       requestId: `${Date.now()}-${crypto.randomUUID()}`,
       scope: scopeRef.current,
+      account: accountRef.current,
       abort: new AbortController(), intent: 'record', seq: 0, segments: new Map(),
     };
     turnRef.current = turn;
-    const live = () => turnRef.current === turn && !turn.abort.signal.aborted;
+    const live = () => turnRef.current === turn && accountRef.current === turn.account && !turn.abort.signal.aborted;
     const fail = (code: string) => {
       if (turn.intent === 'finished') void checkReceipt(turn);
       else dispose(turn, code, true);
@@ -266,11 +265,7 @@ export function useVoiceInput(
               } else if (frame.type === 'flushed' && turn.intent === 'flush') {
                 if (!turn.seq) { dispose(turn, 'empty'); return; }
                 turn.intent = 'finished';
-                if (turn.target) {
-                  pendingFor(null);
-                  if (pendingReceipts.size >= 128) pendingReceipts.delete(pendingReceipts.keys().next().value!);
-                  pendingReceipts.set(turn.target.sessionId, {requestId: turn.requestId, expiresAt: Date.now() + 600000,generation:getChatDraftSessionGeneration()});
-                }
+                if (turn.target) rememberVoiceReceipt(turn.account,turn.target.sessionId,turn.requestId);
                 clearTimeout(turn.timer);
                 try {
                   socket.send(JSON.stringify({type:'finish', turnId:turn.turnId,lastSeq:turn.seq - 1}));

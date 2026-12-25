@@ -5,6 +5,8 @@ import { ArrowDownIcon } from 'lucide-react';
 import { BotBootstrapEmptyState, BotMemoryPanel, BotSessionBar, useBotDetail } from '@/modules/bots';
 import { BOTS_CHANGED_EVENT } from '@/shared/constants';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
+import { useAuth } from '@/modules/auth';
+import { IS_PLATFORM } from '@/shared/utils';
 import { BotProposalActionsContext } from '@/modules/chat/context/BotProposalActionsContext';
 import PermissionContext from '@/modules/chat/context/PermissionContext';
 import type { ChatInterfaceProps, PermissionMode } from '@/shared/types';
@@ -59,6 +61,8 @@ function ChatInterface({
   onViewTasks,
 }: ChatInterfaceProps) {
   const { subscribe, isConnected } = useWebSocket();
+  const { user } = useAuth();
+  const voiceAccount = user?.id != null ? String(user.id) : user && IS_PLATFORM ? 'platform-single-account' : null;
   const { t } = useTranslation('chat');
   const { providerAuthStatus, refreshProviderAuthStatuses } = useProviderAuthStatus();
   // Tracks which Bot's docked Workbench & Memory panel is open; automatically closes when switching sessions.
@@ -943,6 +947,7 @@ function ChatInterface({
           textareaRef={textareaRef}
           input={input}
           prepareVoiceTarget={isConnected && (!routeSessionId || routeSessionId === (selectedSession?.id || currentSessionId)) ? prepareVoiceTarget : undefined}
+          voiceAccount={voiceAccount}
           voiceScope={routeSessionId || selectedSession?.id || currentSessionId || (selectedProject ? `project:${selectedProject.projectId}` : null)}
           onVoiceAccepted={(sessionId) => {
             if (composerScopeRef.current === sessionId) void requestLatestMessages(sessionId, true);
