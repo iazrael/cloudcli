@@ -213,8 +213,17 @@
     "technicalDetails": "技术细节"
   },
   "voice": {
+    "connecting": "连接及准备麦克风…",
+    "recording": "正在听 · 结束即发送",
+    "uncertain": "提交状态待核对，请勿重复发送",
+    "cancel": "取消录音",
+    "error": "语音操作未完成（{{code}}）",
+    "copy": "复制字幕",
+    "toDraft": "加入草稿",
+    "dismiss": "关闭",
+    "checkStatus": "查询发送状态",
     "input": "语音输入",
-    "stopRecording": "停止录音",
+    "stopRecording": "结束并发送",
     "transcribing": "转写中…",
     "speak": "朗读",
     "stopSpeaking": "停止",

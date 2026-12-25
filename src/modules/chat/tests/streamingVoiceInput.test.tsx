@@ -1,0 +1,155 @@
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
+
+const api = vi.hoisted(() => ({ asrTicket: vi.fn(), asrStatus: vi.fn() }));
+vi.mock('@/shared/api', () => ({api:{voice:api}}));
+
+const stop = vi.fn();
+let permission: ReturnType<typeof Promise.resolve>;
+let latest: FakeSocket;
+let node: FakeNode;
+class FakeSocket {
+  static OPEN = 1;
+  static CLOSING = 2;
+  readyState = 0;
+  bufferedAmount = 0;
+  sent: unknown[] = [];
+  onopen?: () => void;
+  onclose?: () => void;
+  onerror?: () => void;
+  onmessage?: (event:{data:string}) => void;
+  constructor(public url:string, public protocols:string[]) { latest = this; }
+  open() { this.readyState = 1; this.onopen?.(); }
+  close() {this.readyState = 3; this.onclose?.();}
+  send(data:unknown) {this.sent.push(data);}
+  deliver(data:Record<string,unknown>) {this.onmessage?.({data:JSON.stringify(data)});}
+}
+class FakeContext {
+  state = 'running';
+  audioWorklet = {addModule:vi.fn(async () => undefined)};
+  destination = {};
+  resume = vi.fn(async () => undefined);
+  close = vi.fn(async () => {this.state = 'closed';});
+  createMediaStreamSource() {return {connect:vi.fn(),disconnect:vi.fn()};}
+}
+class FakeNode {
+  port = {onmessage: null as null | ((e:{data:unknown})=>void),postMessage:vi.fn()};
+  connect = vi.fn();
+  disconnect = vi.fn();
+  constructor(){node=this;}
+  emit(data:unknown){this.port.onmessage?.({data});}
+}
+const stream = {getTracks:()=>[{stop,onended:null}]};
+const target = async () => ({sessionId:'session-1',options:{model:'test'}});
+const ok = (value:unknown)=>new Response(JSON.stringify(value));
+beforeEach(() => {
+  vi.clearAllMocks();
+  permission = Promise.resolve(stream);
+  api.asrTicket.mockImplementation(async () => ok({ticket:'single-use'}));
+  vi.stubGlobal('isSecureContext',true);
+  vi.stubGlobal('WebSocket',FakeSocket);
+  vi.stubGlobal('AudioContext',FakeContext);
+  vi.stubGlobal('AudioWorkletNode',FakeNode);
+  Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:()=>permission}});
+});
+afterEach(()=>vi.unstubAllGlobals());
+
+async function ready(accepted = vi.fn()) {
+  const hook = renderHook(({scope}) => useVoiceInput(scope,target,accepted), {initialProps:{scope:'session-1'}});
+  await act(async()=>hook.result.current.start());
+  act(()=>latest.open());
+  await act(async()=>latest.deliver({type:'ready',turnId:'turn',codec:'pcm_s16le',rate:16000,channels:1}));
+  await waitFor(()=>expect(hook.result.current.state).toBe('recording'));
+  return hook;
+}
+test('single-use same-origin ticket, ordered binary PCM, revised independent subtitles and one finish', async()=>{
+  const accepted = vi.fn();
+  const hook = await ready(accepted);
+  expect(latest.url.endsWith('/ws/voice')).toBe(true);
+  expect(latest.protocols).toEqual(['cloudcli-voice-v1','ticket.single-use']);
+  const start = JSON.parse(latest.sent[0] as string);
+  expect(start.sessionId).toBe('session-1');
+  expect(start.clientRequestId).toMatch(/^\d{13}-[0-9a-f-]+$/);
+  act(()=>node.emit({type:'pcm',samples:new Int16Array(640).fill(123)}));
+  act(()=>latest.deliver({type:'partial',turnId:'turn',segment:0,revision:1,text:'first'}));
+  act(()=>latest.deliver({type:'partial',turnId:'turn',segment:0,revision:2,text:'final'}));
+  act(()=>latest.deliver({type:'partial',turnId:'turn',segment:0,revision:1,text:'stale'}));
+  expect(hook.result.current.text).toBe('final');
+  act(()=>hook.result.current.finish());
+  act(()=>hook.result.current.finish());
+  expect(node.port.postMessage).toHaveBeenCalledTimes(1);
+  act(()=>node.emit({type:'pcm',samples:Int16Array.from([-32768,32767])}));
+  act(()=>node.emit({type:'flushed'}));
+  const frame=new DataView(latest.sent[1] as ArrayBuffer);
+  expect([frame.getUint32(0,true),frame.getUint32(4,true),frame.getInt16(8,true)]).toEqual([1,0,123]);
+  const tail=new DataView(latest.sent[2] as ArrayBuffer);
+  expect([tail.getUint32(4,true),tail.getInt16(8,true),tail.getInt16(10,true)]).toEqual([1,-32768,32767]);
+  expect(JSON.parse(latest.sent[3] as string)).toEqual({type:'finish',turnId:'turn',lastSeq:1});
+  latest.deliver({type:'receipt',turnId:'turn',clientRequestId:start.clientRequestId,sessionId:'session-1',status:'accepted'});
+  await waitFor(()=>expect(accepted).toHaveBeenCalledExactlyOnceWith('session-1'));
+  expect(stop).toHaveBeenCalled();
+  expect(hook.result.current.state).toBe('idle');
+});
+test('release during microphone permission never sends and closes a late mic grant',async()=>{
+  let grant:(value:unknown)=>void=()=>{};
+  permission=new Promise(resolve=>{grant=resolve;});
+  const hook=renderHook(()=>useVoiceInput('session-1',target));
+  act(()=>{void hook.result.current.start();});
+  act(()=>hook.result.current.finish());
+  expect(hook.result.current.state).toBe('idle');
+  await act(async()=>grant(stream));
+  expect(api.asrTicket).not.toHaveBeenCalled();
+  expect(stop).toHaveBeenCalled();
+});
+test('switching session during recording cancels rather than finishes',async()=>{
+  const hook=await ready();
+  act(()=>node.emit({type:'pcm',samples:new Int16Array(640)}));
+  hook.rerender({scope:'session-2'});
+  await waitFor(()=>expect(hook.result.current.state).toBe('idle'));
+  expect(latest.sent.some(frame=> typeof frame==='string' && JSON.parse(frame).type==='finish')).toBe(false);
+  expect(JSON.parse(latest.sent.at(-1) as string)).toEqual({type:'cancel',turnId:'turn'});
+  expect(stop).toHaveBeenCalled();
+});
+test('lost finish acknowledgement queries receipt; never replays audio or sends',async()=>{
+  const accepted=vi.fn();
+  const hook=await ready(accepted);
+  act(()=>node.emit({type:'pcm',samples:new Int16Array(640)}));
+  act(()=>hook.result.current.finish());
+  act(()=>node.emit({type:'flushed'}));
+  const start=JSON.parse(latest.sent[0] as string);
+  api.asrStatus.mockResolvedValueOnce(ok({status:'accepted',sessionId:'session-1',clientRequestId:start.clientRequestId}));
+  await act(async()=>latest.close());
+  expect(api.asrStatus).toHaveBeenCalledExactlyOnceWith(start.clientRequestId);
+  expect(accepted).toHaveBeenCalledExactlyOnceWith('session-1');
+  expect(latest.sent).toHaveLength(3);
+});
+test.each([44100,48000])('production worklet resamples %iHz with contiguous 640-sample frames and flushes short tail', rate=>{
+  let Processor: new()=>{port:{onmessage:(event:{data:string})=>void};process:(input:Float32Array[][])=>boolean};
+  const frames:Int16Array[]=[];
+  const events:string[]=[];
+  class Worklet {
+    port={onmessage:()=>{},postMessage:(message:{type:string;samples?:Int16Array})=>{
+      events.push(message.type);
+      if(message.samples)frames.push(message.samples);
+    }};
+  }
+  vm.runInNewContext(fs.readFileSync(new URL('../../../../public/asr-pcm-worklet.js',import.meta.url),'utf8'),{
+    AudioWorkletProcessor:Worklet,
+    sampleRate:rate,
+    registerProcessor:(_:string,ctor:typeof Processor)=>{Processor=ctor;},
+  });
+  const processor=new Processor!();
+  const samples=Math.round(rate*0.113);
+  for(let start=0;start<samples;start+=128){
+    const chunk=Float32Array.from({length:Math.min(128,samples-start)},(_,i)=>Math.sin(2*Math.PI*500*(start+i)/rate)*0.5);
+    processor.process([[chunk]]);
+  }
+  processor.port.onmessage({data:'flush'});
+  expect(frames.slice(0,-1).every(frame=>frame.length===640)).toBe(true);
+  expect(frames.at(-1)!.length).toBeLessThan(640);
+  expect(Math.abs(frames.reduce((n,frame)=>n+frame.length,0)-samples*16000/rate)).toBeLessThan(2);
+  expect(events.at(-1)).toBe('flushed');
+});

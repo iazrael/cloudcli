@@ -606,6 +606,7 @@ export type ComposerAttachmentQueue = {
   remove: (id: string) => void;
   retry: (id: string) => void;
   take: (scope: string) => readonly ComposerAttachmentItem[];
+  move: (from: string, to: string) => void;
   abortAll: () => void;
   getItems: (scope: string) => readonly ComposerAttachmentItem[];
   isReady: (scope: string) => boolean;
@@ -1070,8 +1071,26 @@ type CommandModalKind = 'help' | 'models' | 'cost' | 'status';
 
 //----------------- CHAT VOICE ------------
 
-/** Lifecycle state of the composer's push-to-talk microphone: 'idle', 'recording' or 'transcribing'. */
-export type VoiceInputState = 'idle' | 'recording' | 'transcribing';
+/** State of the independent ASR turn; the normal composer owns its draft separately. */
+export type VoiceInputState = 'idle' | 'connecting' | 'recording' | 'finalizing' | 'uncertain';
+
+/** Authenticated host ASR model status, shared by chat and settings. */
+export type AsrModelStatus = {
+  status: 'disabled' | 'missing' | 'downloading' | 'warming' | 'ready' | 'error' | 'unsupported';
+  bytes: number;
+  totalBytes: number;
+  language: 'zh-en';
+  modelId: string;
+  license: string;
+  source: string;
+  revision?: string;
+  importDirectory?: string;
+  error?: string;
+};
+
+/** A concrete authorized chat target for a local ASR turn. */
+export type VoiceTurnTarget = { sessionId: string; options: Record<string, unknown> };
+
 
 /** Immutable snapshot of the app-level text-to-speech player for one utterance — its play state plus any error message — read by components so read-aloud state survives re-renders and chat switches. */
 export type VoiceSnapshot = { state: VoicePlayState; error: string | null };

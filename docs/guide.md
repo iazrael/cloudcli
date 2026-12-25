@@ -147,3 +147,11 @@ Open a Bot’s **IM connections → WeChat** settings, scan with your own accoun
 Use the same WeChat account with only one active CloudCLI installation. Independent hosts / SQLite databases do not share its poll lease.
 
 The standard installation includes the published npm package `@azrael/chat-adapter-weixin@0.2.0-beta.1`; no separate install is needed. CloudCLI loads it only when using WeChat. If the package is missing or damaged, only WeChat is unavailable; Slack still works. Offline tests cover the published package, not actual receipt on a phone. Reauthorize the same connection if its authorization expires. For an uncertain send check your phone before discarding the reply. Do not share QR/PIN material, credential files or the IM database.
+
+### Local streaming voice input
+
+Enable local Chinese/English speech recognition under **Settings → Voice**. The first download is about **198 MB**. No API key, separate ASR service, or automatic model download during installation. The first verified host is an Apple Silicon Mac. Connect the phone to CloudCLI over HTTPS, allow microphone access, and allow same-origin WebSocket upgrades through your reverse proxy.
+
+Tap the microphone to start and tap again to finish, or hold to record and release to finish. **Finishing sends** a normal chat turn; cancel to discard. Live captions are separate from your unsent text and attachments. If a connection fails after finishing, check the original session instead of resubmitting a copy. Audio is processed by the CloudCLI host, not an external transcription API.
+
+An administrator can also import the four pinned INT8 model files from the staging directory shown in settings. Disable recognition without deleting the cache, or remove the model to reclaim space. **Breaking change:** the previous batch transcription API and STT-only configuration are removed; refresh a stale web client. Manual text-to-speech is unchanged; automatic spoken replies are not included.

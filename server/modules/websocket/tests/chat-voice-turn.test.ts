@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import { closeConnection, getConnection, initializeDatabase, sessionsDb, userDb } from '@/modules/database/index.js';
+
+import { chatRunRegistry } from '../services/chat-run-registry.service.js';
+import { connectedClients } from '../services/websocket-state.service.js';
+import {
+  handleChatConnection, setExecutionSessionHook, submitInteractiveVoiceTurn, validateInteractiveVoiceTurn,
+  type ProviderRuntimeGateway,
+} from '../services/chat-websocket.service.js';
+
+const sessionId = 'voice-test-session';
+
+async function fixture(runTest: (userId: number, directory: string) => Promise<void>) {
+  const previousPath = process.env.DATABASE_PATH;
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-chat-voice-'));
+  closeConnection();
+  process.env.DATABASE_PATH = path.join(directory, 'auth.db');
+  await initializeDatabase();
+  try {
+    const userId = Number(userDb.createUser('voice-test', 'unused').id);
+    sessionsDb.createAppSession(sessionId, 'claude', directory);
+    await runTest(userId, directory);
+  } finally {
+    setExecutionSessionHook(null);
+    connectedClients.clear();
+    chatRunRegistry.clearAll();
+    closeConnection();
+    if (previousPath === undefined) delete process.env.DATABASE_PATH;
+    else process.env.DATABASE_PATH = previousPath;
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+function gateway(run: ProviderRuntimeGateway['run'], acceptance = false): ProviderRuntimeGateway {
+  return {
+    hasRuntime: () => true,
+    hasBackgroundWork: () => false,
+    hasSessionWork: () => false,
+    getPendingApprovalsForSession: () => [],
+    supportsInputAcceptance: () => acceptance,
+    run,
+  } as unknown as ProviderRuntimeGateway;
+}
+
+async function waitForRunToEnd() {
+  for (let count = 0; count < 200; count++) {
+    if (chatRunRegistry.getRun(sessionId)?.status !== 'running') return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.fail('Run did not settle');
+}
+
+test('voice shares the ordinary interactive runtime entry, strips attachments, and acknowledges before a long run completes', async () => {
+  await fixture(async (userId, directory) => {
+    let permitCalls = 0;
+    let runCalls = 0;
+    let hookCalls = 0;
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => { release = resolve; });
+    const runtime = gateway(async (_provider, command, options) => {
+      runCalls++;
+      assert.equal(permitCalls, 1, 'durable launch grant precedes provider invocation');
+      assert.equal(command, 'hello world');
+      assert.equal(options.cwd, directory);
+      assert.equal(options.projectPath, directory);
+      assert.deepEqual(options.attachments, []);
+      assert.equal(options.permissionMode, 'default');
+      assert.equal(options.skipPermissions, false);
+      assert.equal(options.interruptActiveRun, undefined);
+      assert.equal(options.interactiveVoice, undefined);
+      await waiting;
+    });
+    const deps = { runtime };
+    setExecutionSessionHook(async () => {
+      hookCalls++;
+      return { settle: async () => {} };
+    });
+    const validate = validateInteractiveVoiceTurn({
+      userId, sessionId, options: {
+        cwd: '/untrusted', attachments: [{ path: '/secret' }], interruptActiveRun: true,
+        permissionMode: 'default', skipPermissions: true,
+      },
+    }, deps);
+    assert.ok(validate.allowed);
+    const first = await submitInteractiveVoiceTurn({
+      userId, sessionId, content: 'hello world', ...validate,
+      onBeforeEngineLaunch: ({ runId, appSessionId }) => {
+        permitCalls++;
+        assert.equal(appSessionId, sessionId);
+        assert.equal(chatRunRegistry.getRun(sessionId)?.runId, runId);
+        return true;
+      },
+    }, deps);
+    assert.ok(first.accepted && first.runId);
+    assert.equal(runCalls, 1);
+    assert.equal(hookCalls, 1);
+    assert.equal(chatRunRegistry.getRun(sessionId)?.status, 'running');
+
+    const duplicate = await submitInteractiveVoiceTurn({
+      userId, sessionId, content: 'hello world', ...validate, onBeforeEngineLaunch: () => true,
+    }, deps);
+    assert.equal(duplicate.accepted, false);
+    // Ordinary text is blocked by the same active-run reservation.
+    const ws = Object.assign(new EventEmitter(), { readyState: 1, send: () => {}, close: () => {} });
+    handleChatConnection(ws as never, { user: { id: userId } } as never, deps);
+    ws.emit('message', JSON.stringify({ type: 'chat.send', content: 'normal text', sessionId }));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(runCalls, 1);
+    release();
+    await waitForRunToEnd();
+  });
+});
+
+test('launch claim denial, archived session, deactivated user and slash transcript never invoke the runtime', async () => {
+  await fixture(async (userId) => {
+    let runCalls = 0;
+    const deps = { runtime: gateway(async () => { runCalls++; }) };
+    const validate = validateInteractiveVoiceTurn({ userId, sessionId }, deps);
+    assert.ok(validate.allowed);
+    const common = { userId, sessionId, ...validate, onBeforeEngineLaunch: () => true };
+    const denied = await submitInteractiveVoiceTurn({ ...common, content: 'hello', onBeforeEngineLaunch: () => false }, deps);
+    assert.equal(denied.accepted, false);
+    assert.equal(denied.uncertain, false);
+    const slash = await submitInteractiveVoiceTurn({ ...common, content: '/clear' }, deps);
+    assert.equal(slash.accepted, false);
+    sessionsDb.updateSessionIsArchived(sessionId, true);
+    const archived = await submitInteractiveVoiceTurn({ ...common, content: 'hello' }, deps);
+    assert.equal(archived.accepted, false);
+    sessionsDb.updateSessionIsArchived(sessionId, false);
+    getConnection().prepare('UPDATE users SET is_active = 0 WHERE id = ?').run(userId);
+    const expired = await submitInteractiveVoiceTurn({ ...common, content: 'hello' }, deps);
+    assert.equal(expired.accepted, false);
+    assert.equal(runCalls, 0);
+  });
+});
+
+test('archive during async execution hook is checked again at the engine gate', async () => {
+  await fixture(async (userId) => {
+    let claims = 0;
+    let runCalls = 0;
+    const deps = { runtime: gateway(async () => { runCalls++; }) };
+    const validate = validateInteractiveVoiceTurn({ userId, sessionId }, deps);
+    assert.ok(validate.allowed);
+    setExecutionSessionHook(async () => {
+      sessionsDb.updateSessionIsArchived(sessionId, true);
+      return null;
+    });
+    const result = await submitInteractiveVoiceTurn({
+      userId, sessionId, content: 'hello', ...validate,
+      onBeforeEngineLaunch: () => { claims++; return true; },
+    }, deps);
+    assert.equal(result.accepted, false);
+    assert.equal(claims, 0);
+    assert.equal(runCalls, 0);
+  });
+});
+
+test('an acceptance-aware provider confirms consumption; a crash before acceptance is uncertain and not auto-retried', async () => {
+  await fixture(async (userId) => {
+    let calls = 0;
+    const deps = { runtime: gateway(async () => { calls++; throw new Error('fixture failure'); }, true) };
+    const validate = validateInteractiveVoiceTurn({ userId, sessionId }, deps);
+    assert.ok(validate.allowed);
+    const result = await submitInteractiveVoiceTurn({
+      userId, sessionId, content: 'hello', ...validate, onBeforeEngineLaunch: () => true,
+    }, deps);
+    assert.equal(result.accepted, false);
+    assert.equal(result.uncertain, true);
+    assert.ok(result.runId);
+    assert.equal(calls, 1);
+  });
+});

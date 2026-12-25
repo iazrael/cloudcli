@@ -112,6 +112,7 @@
       "extendInfo": {
         "CFBundleName": "CloudCLI",
         "CFBundleDisplayName": "CloudCLI",
+        "NSMicrophoneUsageDescription": "CloudCLI uses the microphone only when you start a voice message. Audio is transcribed by your chosen CloudCLI server.",
         "NSLocalNetworkUsageDescription": "CloudCLI connects to CloudCLI servers on your local network that you add in the launcher.",
         "CFBundleURLTypes": [
           {
@@ -281,7 +282,8 @@
   },
   "optionalDependencies": {
     "@nut-tree-fork/nut-js": "^4.2.6",
-    "screenshot-desktop": "^1.15.4"
+    "screenshot-desktop": "^1.15.4",
+    "sherpa-onnx-node": "2.0.4"
   },
   "overrides": {
     "mdast-util-gfm-autolink-literal": "2.0.0"

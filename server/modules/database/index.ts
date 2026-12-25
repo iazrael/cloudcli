@@ -63,3 +63,6 @@ export type {
   ScheduledJobStatus,
   ScheduledJobUpdate,
 } from './repositories/scheduled-jobs.db.js';
+
+// Used by voice transport for durable, at-most-once speech turn admission.
+export { voiceTurnReceiptsDb } from './repositories/voice-turn-receipts.js';

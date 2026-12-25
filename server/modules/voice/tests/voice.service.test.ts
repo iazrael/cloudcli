@@ -6,7 +6,6 @@ import { createVoiceService } from '../voice.service.js';
 const defaults = {
   baseUrl: 'https://voice.example/v1',
   apiKey: 'server-key',
-  sttModel: 'whisper-1',
   ttsModel: 'tts-1',
   ttsVoice: 'alloy',
 };
@@ -21,35 +20,6 @@ test('reports whether the server-controlled backend is configured', () => {
   });
 
   assert.deepEqual(service.getHealth(), { configured: false });
-});
-
-test('transcribes with injected fetch and request-level credential/model overrides', async () => {
-  let requestedUrl = '';
-  let requestedOptions: RequestInit | undefined;
-  const service = createVoiceService({
-    defaults,
-    timeoutMs: 1_000,
-    fetchBackend: async (url, options) => {
-      requestedUrl = url;
-      requestedOptions = options;
-      return new Response(JSON.stringify({ text: 'hello' }), { status: 200 });
-    },
-  });
-
-  const result = await service.transcribe({
-    audio: {
-      bytes: Buffer.from('audio'),
-      mimeType: 'audio/webm',
-      fileName: 'recording.webm',
-    },
-    overrides: { apiKey: 'request-key', sttModel: 'custom-whisper' },
-  });
-
-  assert.deepEqual(result, { ok: true, value: { text: 'hello' } });
-  assert.equal(requestedUrl, 'https://voice.example/v1/audio/transcriptions');
-  assert.ok(requestedOptions, 'fetchBackend should receive request options');
-  assert.equal((requestedOptions.headers as Record<string, string>).Authorization, 'Bearer request-key');
-  assert.equal((requestedOptions.body as FormData).get('model'), 'custom-whisper');
 });
 
 test('forwards the explicit TTS format and maps backend authentication failures', async () => {
@@ -96,4 +66,46 @@ test('blocks link-local metadata destinations before calling the fetch adapter',
 
   assert.deepEqual(result, { ok: false, status: 400, error: 'Invalid voice backend URL.' });
   assert.equal(fetchCalls, 0);
+});
+
+test('manual TTS streams audio but obsolete batch transcription HTTP endpoint is absent', async () => {
+  const { default: express } = await import('express');
+  const { createVoiceRouter } = await import('../voice.routes.js');
+  const app = express();
+  let calls = 0;
+  app.use(express.json());
+  app.use('/api/voice', createVoiceRouter({ voiceService: createVoiceService({
+    defaults,
+    timeoutMs: 1_000,
+    fetchBackend: async (url, options) => {
+      calls++;
+      assert.equal(url, 'https://voice.example/v1/audio/speech');
+      assert.equal(JSON.parse(String(options.body)).input, 'hello');
+      return new Response(Buffer.from([1, 2, 3]), { headers: { 'Content-Type': 'audio/mpeg' } });
+    },
+  }) }));
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('listening', resolve).once('error', reject);
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const base = `http://127.0.0.1:${address.port}/api/voice`;
+    const old = await fetch(`${base}/transcribe`, { method: 'POST', body: new FormData() });
+    assert.equal(old.status, 404);
+    await old.text();
+    assert.equal(calls, 0);
+    const health = await fetch(`${base}/health`);
+    assert.deepEqual(await health.json(), { configured: true });
+    const tts = await fetch(`${base}/tts`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: 'hello' }),
+    });
+    assert.equal(tts.headers.get('content-type'), 'audio/mpeg');
+    assert.equal(tts.headers.get('cache-control'), 'no-store');
+    assert.deepEqual([...new Uint8Array(await tts.arrayBuffer())], [1, 2, 3]);
+    assert.equal(calls, 1);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
 });
