@@ -288,7 +288,7 @@ function ChatInterface({
     cancelEditMessage,
     editQueuedDraft,
     deleteQueuedDraft,
-    handleVoiceTranscript,
+    prepareVoiceTarget,
     sendPresetMessage,
     handleInputChange,
     handleKeyDown,
@@ -942,7 +942,11 @@ function ChatInterface({
           renderInputWithMentions={renderInputWithMentions}
           textareaRef={textareaRef}
           input={input}
-          onVoiceTranscript={handleVoiceTranscript}
+          prepareVoiceTarget={isConnected && (!routeSessionId || routeSessionId === (selectedSession?.id || currentSessionId)) ? prepareVoiceTarget : undefined}
+          voiceScope={routeSessionId || selectedSession?.id || currentSessionId || (selectedProject ? `project:${selectedProject.projectId}` : null)}
+          onVoiceAccepted={(sessionId) => {
+            if (composerScopeRef.current === sessionId) void requestLatestMessages(sessionId, true);
+          }}
           onInputChange={handleInputChange}
           onTextareaClick={handleTextareaClick}
           onTextareaKeyDown={handleKeyDown}

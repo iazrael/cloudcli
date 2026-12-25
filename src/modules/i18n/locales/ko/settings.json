@@ -75,14 +75,14 @@
   },
   "voiceSettings": {
     "title": "음성",
-    "description": "OpenAI 호환 오디오 백엔드를 통한 음성-텍스트 입력 및 소리 내어 읽기 기능입니다.",
+
     "enable": "음성 활성화",
-    "enableDescription": "메시지에 마이크 버튼과 소리 내어 읽기 버튼을 표시합니다.",
+
     "backendTitle": "백엔드",
     "backendDescription": "OpenAI, Groq 또는 로컬 서버(LocalAI, Speaches, Kokoro-FastAPI)를 지정하세요. 비워두면 서버 기본값을 사용합니다.",
     "baseUrl": "기본 URL",
     "apiKey": "API 키",
-    "sttModel": "음성-텍스트 변환 모델",
+
     "ttsModel": "텍스트-음성 변환 모델",
     "voice": "음성",
     "format": "오디오 형식",

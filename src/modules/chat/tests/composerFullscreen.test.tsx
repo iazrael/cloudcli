@@ -14,8 +14,8 @@ vi.mock('react-i18next', async (importOriginal) => {
   };
 });
 
-vi.mock('@/modules/chat/hooks/useVoiceAvailable', () => ({
-  useVoiceAvailable: () => false,
+vi.mock('@/shared/hooks/useAsrModel', () => ({
+  useAsrModel: () => null,
 }));
 
 vi.mock('@/modules/chat/hooks/useVoiceInput', () => ({

@@ -13,7 +13,7 @@ import type {
 import { ActivityIcon, PaperclipIcon, SquareSlashIcon, XIcon, Loader2, ArrowUpIcon, PencilIcon, EraserIcon, Maximize2Icon, Minimize2Icon } from 'lucide-react';
 
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
-import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
+import { useAsrModel } from '@/shared/hooks/useAsrModel';
 import type { QueuedDraft } from '@/modules/chat/hooks/useChatComposerState';
 import { createFakeSubmitEvent } from '@/modules/chat/hooks/useChatComposerState';
 import { readTokenUsageTotals } from '@/modules/chat/composer/tokenUsage';
@@ -163,7 +163,9 @@ type ChatComposerProps = {
   renderInputWithMentions: (text: string) => ReactNode;
   textareaRef: RefObject<HTMLTextAreaElement>;
   input: string;
-  onVoiceTranscript?: (text: string, send?: boolean) => void;
+  voiceScope?: string | null;
+  prepareVoiceTarget?: (signal: AbortSignal, bindTarget: (target: import('@/shared/types').VoiceTurnTarget) => void) => Promise<import('@/shared/types').VoiceTurnTarget>;
+  onVoiceAccepted?: (sessionId: string) => void;
   onInputChange: (event: ChangeEvent<HTMLTextAreaElement>) => void;
   onTextareaClick: (event: MouseEvent<HTMLTextAreaElement>) => void;
   onTextareaKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
@@ -284,7 +286,9 @@ function ChatComposer({
   renderInputWithMentions,
   textareaRef,
   input,
-  onVoiceTranscript,
+  voiceScope = null,
+  prepareVoiceTarget,
+  onVoiceAccepted,
   onInputChange,
   onTextareaClick,
   onTextareaKeyDown,
@@ -362,26 +366,15 @@ function ChatComposer({
     }
   }, [selectedFileIndex, showFileDropdown]);
 
-  // Voice state is hosted here (not in the mic button) so the main Send button can stop
-  // recording and send the transcript in one tap, the way the mic button drops it in the box.
-  const voiceAvailable = useVoiceAvailable();
-  const [voiceError, setVoiceError] = useState<string | null>(null);
-  const voiceErrorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const handleVoiceError = useCallback((msg: string) => {
-    setVoiceError(msg);
-    if (voiceErrorTimer.current) clearTimeout(voiceErrorTimer.current);
-    voiceErrorTimer.current = setTimeout(() => setVoiceError(null), 4000);
-  }, []);
-  useEffect(() => () => {
-    if (voiceErrorTimer.current) clearTimeout(voiceErrorTimer.current);
-  }, []);
-  const noopTranscript = useCallback(() => {}, []);
-  const { state: voiceState, toggle: voiceToggle, stop: voiceStop } = useVoiceInput(
-    onVoiceTranscript ?? noopTranscript,
-    handleVoiceError,
-  );
-  const isRecording = voiceState === 'recording';
-  const isTranscribing = voiceState === 'transcribing';
+  const modelStatus = useAsrModel(Boolean(prepareVoiceTarget));
+  const voice = useVoiceInput(voiceScope, prepareVoiceTarget, onVoiceAccepted);
+  const voiceActive = voice.state !== 'idle';
+  const voiceBusy = voiceActive && voice.state !== 'uncertain';
+  useEffect(() => {
+    if (voice.state === 'recording' && (!prepareVoiceTarget || pendingPermissionRequests.length ||
+      openAsyncQuestions.length || isLoading || isInputBlocked || isEditingSentMessage || modelStatus?.status !== 'ready')) voice.cancel();
+  }, [voice.state, voice.cancel, prepareVoiceTarget, pendingPermissionRequests.length, openAsyncQuestions.length,
+      isLoading, isInputBlocked, isEditingSentMessage, modelStatus?.status]);
 
   // Detect if an interactive panel that takes the person's answer is active:
   // a question from the agent, or an MCP server's request for input.
@@ -566,12 +559,13 @@ function ChatComposer({
 
   const handleComposerSubmit = useCallback(
     (event: FormEvent<HTMLFormElement> | MouseEvent<HTMLButtonElement> | TouchEvent<HTMLButtonElement>) => {
+      if (voiceBusy) { event.preventDefault(); return; }
       onSubmit(event);
       if (isFullscreen && !offersStop && !attachmentBlock && hasDraftContent) {
         setIsFullscreen(false);
       }
     },
-    [attachmentBlock, hasDraftContent, isFullscreen, offersStop, onSubmit],
+    [attachmentBlock, hasDraftContent, isFullscreen, offersStop, onSubmit, voiceBusy],
   );
 
   const handleSendMenuSelect = useCallback(
@@ -795,6 +789,28 @@ function ChatComposer({
           frequentCommands={frequentCommands}
         />
 
+        {(voiceActive || voice.text || voice.error) && (
+          <div className="mb-2 rounded-lg border border-border bg-card px-3 py-2 text-sm" aria-live="polite">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium">{voice.state === 'connecting' ? t('voice.connecting') : voice.state === 'recording'
+                ? t('voice.recording') : voice.state === 'finalizing' ? t('voice.transcribing') : voice.state === 'uncertain'
+                  ? t('voice.uncertain') : t('voice.input')}</span>
+              {(voice.state === 'connecting' || voice.state === 'recording') && (
+                <button type="button" className="text-muted-foreground underline" onClick={voice.cancel}>{t('voice.cancel')}</button>
+              )}
+            </div>
+            {voice.text && <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words text-foreground">{voice.text}</p>}
+            {voice.error && <p className="text-destructive">{t('voice.error', {code: voice.error})}</p>}
+            {voice.state === 'idle' && (
+              <div className="mt-2 flex flex-wrap gap-3">
+                {voice.text && <button type="button" className="underline" onClick={() => void navigator.clipboard?.writeText(voice.text)}>{t('voice.copy')}</button>}
+                {voice.text && onInsertIntoComposer && <button type="button" className="underline" onClick={() => {onInsertIntoComposer(voice.text); voice.dismiss();}}>{t('voice.toDraft')}</button>}
+                <button type="button" className="underline" onClick={voice.dismiss}>{t('voice.dismiss')}</button>
+              </div>
+            )}
+            {voice.state === 'uncertain' && <button type="button" className="underline" onClick={voice.toggle}>{t('voice.checkStatus')}</button>}
+          </div>
+        )}
         <PromptInput
           onSubmit={handleComposerSubmit as (event: FormEvent<HTMLFormElement>) => void}
           status={offersStop ? 'streaming' : 'ready'}
@@ -879,6 +895,7 @@ function ChatComposer({
               onChange={handleComposerInputChange}
               onClick={onTextareaClick}
               onKeyDown={(event) => {
+                if (voiceBusy && event.key === 'Enter' && !event.shiftKey) {event.preventDefault(); return;}
                 if (event.key === 'Enter' && event.shiftKey && !event.altKey && (event.ctrlKey || event.metaKey)) {
                   if (event.nativeEvent.isComposing) return;
                   event.preventDefault();
@@ -946,8 +963,9 @@ function ChatComposer({
               </PromptInputButton>
             </div>
 
-            {onVoiceTranscript && voiceAvailable && (
-              <VoiceInputButton state={voiceState} onToggle={voiceToggle} errorMsg={voiceError} />
+            {(voiceActive || (prepareVoiceTarget && modelStatus?.status === 'ready' && !isLoading && !isInputBlocked &&
+              !pendingPermissionRequests.length && !openAsyncQuestions?.length && !isEditingSentMessage && !isSubmitting)) && (
+              <VoiceInputButton state={voice.state} onStart={voice.start} onFinish={voice.finish} onCancel={voice.cancel} onToggle={voice.toggle} />
             )}
 
             {/* Usage entry, like the paperclip: an always-present icon button
@@ -1046,35 +1064,23 @@ function ChatComposer({
                       }
                     : offersStop
                       ? onAbortSession
-                      : isRecording
-                        ? (e: MouseEvent<HTMLButtonElement>) => {
-                            e.preventDefault();
-                            voiceStop({ send: true });
-                            if (isFullscreen) {
-                              setIsFullscreen(false);
-                            }
-                          }
-                        : undefined
+                      : undefined
                 }
                 // Attachments win over Stop: a button the user reached for to send
                 // must not turn into one that interrupts the turn. Stop stays in
                 // the activity bar.
                 disabled={
-                  isSubmitting || attachmentBlock
+                  isSubmitting || voiceBusy || attachmentBlock
                     ? true
                     : offersStop
                       ? false
-                      : isRecording
-                        ? false
-                        : isTranscribing
-                          ? true
-                          : !input.trim() && attachments.length === 0
+                      : !input.trim() && attachments.length === 0
                 }
                 aria-label={submitAriaLabel}
                 title={submitAriaLabel}
                 className="h-10 w-10 rounded-r-none"
               >
-                {isSubmitting || isTranscribing ? (
+                {isSubmitting ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : canQueueDraft ? (
                   <ArrowUpIcon className="h-4 w-4" />
@@ -1095,7 +1101,7 @@ function ChatComposer({
                 onScheduleTask={onScheduleTask}
                 supportsNativeScheduling={supportsNativeScheduling}
                 recurringEnabled={scheduledJobsEnabled}
-                onSelect={handleSendMenuSelect}
+                onSelect={(choice) => {if (!voiceBusy) handleSendMenuSelect(choice);}}
               />
             </div>
           </div>

@@ -52,14 +52,14 @@
   },
   "voiceSettings": {
     "title": "Voz",
-    "description": "Entrada de voz a texto y lectura en voz alta, mediante un backend de audio compatible con OpenAI.",
+
     "enable": "Activar voz",
-    "enableDescription": "Muestra el botón del micrófono y el botón de lectura en voz alta en los mensajes.",
+
     "backendTitle": "Backend",
     "backendDescription": "Apunta a OpenAI, Groq o un servidor local (LocalAI, Speaches, Kokoro-FastAPI). Déjalo en blanco para usar el valor por defecto del servidor.",
     "baseUrl": "URL base",
     "apiKey": "Clave API",
-    "sttModel": "Modelo de voz a texto",
+
     "ttsModel": "Modelo de texto a voz",
     "voice": "Voz",
     "format": "Formato de audio",

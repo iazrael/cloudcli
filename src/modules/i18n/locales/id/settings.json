@@ -52,14 +52,14 @@
   },
   "voiceSettings": {
     "title": "Suara",
-    "description": "Input speech-to-text dan fitur bacakan melalui backend audio yang kompatibel dengan OpenAI.",
+
     "enable": "Aktifkan suara",
-    "enableDescription": "Tampilkan tombol mikrofon dan tombol bacakan pada pesan.",
+
     "backendTitle": "Backend",
     "backendDescription": "Arahkan ke OpenAI, Groq, atau server lokal (LocalAI, Speaches, Kokoro-FastAPI). Kosongkan untuk menggunakan default server.",
     "baseUrl": "URL Dasar",
     "apiKey": "Kunci API",
-    "sttModel": "Model speech-to-text",
+
     "ttsModel": "Model text-to-speech",
     "voice": "Suara",
     "format": "Format audio",

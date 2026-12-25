@@ -150,8 +150,17 @@
     "technicalDetails": "Technical details"
   },
   "voice": {
+    "connecting": "Connecting and preparing microphone…",
+    "recording": "Listening · stop to send",
+    "uncertain": "Delivery uncertain; do not resend",
+    "cancel": "Cancel recording",
+    "error": "Voice operation did not complete ({{code}})",
+    "copy": "Copy transcript",
+    "toDraft": "Add to draft",
+    "dismiss": "Dismiss",
+    "checkStatus": "Check delivery",
     "input": "Voice input",
-    "stopRecording": "Stop recording",
+    "stopRecording": "Stop and send",
     "transcribing": "Transcribing…",
     "speak": "Read aloud",
     "stopSpeaking": "Stop",

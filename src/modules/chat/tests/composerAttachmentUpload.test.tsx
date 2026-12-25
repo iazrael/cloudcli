@@ -253,13 +253,6 @@ test('editing a queued message restores its attachments finished', async () => {
   assert.equal(upload.mock.calls.length, 1);
 });
 
-test('voice stop-and-send during an upload leaves the transcript in the input', async () => {
-  const { attach, result, sent } = await setup();
-  await attach(image('a.png'));
-  await act(async () => { result.current.handleVoiceTranscript('spoken words', true); await tick(); });
-  assert.equal(sent.length, 0);
-  assert.equal(result.current.input, 'spoken words');
-});
 
 test('an oversized file shows as an item and is never uploaded', async () => {
   const { MAX_ATTACHMENT_SIZE_BYTES } = await import('@/shared/constants');

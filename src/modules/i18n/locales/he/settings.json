@@ -52,14 +52,14 @@
   },
   "voiceSettings": {
     "title": "קול",
-    "description": "הקלטת דיבור לטקסט והקראה בקול, דרך שרת אודיו תואם OpenAI.",
+
     "enable": "הפעלת קול",
-    "enableDescription": "הצגת כפתור המיקרופון וכפתור ההקראה בהודעות.",
+
     "backendTitle": "שרת",
     "backendDescription": "אפשר להפנות ל-OpenAI, ל-Groq או לשרת מקומי (LocalAI, Speaches, Kokoro-FastAPI). אפשר להשאיר ריק כדי להשתמש בברירת המחדל של השרת.",
     "baseUrl": "כתובת בסיס",
     "apiKey": "מפתח API",
-    "sttModel": "מודל דיבור לטקסט",
+
     "ttsModel": "מודל טקסט לדיבור",
     "voice": "קול",
     "format": "פורמט אודיו",

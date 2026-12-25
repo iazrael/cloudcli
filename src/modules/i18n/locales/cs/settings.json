@@ -52,14 +52,14 @@
   },
   "voiceSettings": {
     "title": "Hlas",
-    "description": "Převod řeči na text a předčítání přes zvukový backend kompatibilní s OpenAI.",
+
     "enable": "Zapnout hlas",
-    "enableDescription": "Zobrazí tlačítko mikrofonu a u zpráv tlačítko pro předčítání.",
+
     "backendTitle": "Backend",
     "backendDescription": "Nasměrujte na OpenAI, Groq nebo lokální server (LocalAI, Speaches, Kokoro-FastAPI). Ponechte prázdné, chcete-li použít výchozí nastavení serveru.",
     "baseUrl": "Základní URL",
     "apiKey": "API klíč",
-    "sttModel": "Model pro převod řeči na text",
+
     "ttsModel": "Model pro převod textu na řeč",
     "voice": "Hlas",
     "format": "Formát zvuku",
