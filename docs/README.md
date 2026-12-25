@@ -26,7 +26,7 @@
 
 ## 存档（按模块合并）
 
-原 184 篇已落地设计/归档原稿已按功能模块合并至 [archive/](archive/) 下 16 篇汇总文档（现行机制以 `docs/core/` 六篇为准）：
+原 185 篇已落地设计/归档原稿已按功能模块合并至 [archive/](archive/) 下 16 篇汇总文档（现行机制以 `docs/core/` 六篇为准）：
 
 - [Bot与记忆](archive/Bot与记忆_2026-12-25.md)
 - [Bot-IM通道](archive/Bot-IM通道_2026-12-25.md)
@@ -34,7 +34,6 @@
 - [定时任务](archive/定时任务_2026-12-25.md)
 - [引擎-Antigravity](archive/引擎-Antigravity_2026-12-25.md)
 - [引擎-Codex](archive/引擎-Codex_2026-12-25.md)
-- [Codex 编辑消息后驻留进程复用旧线程](archive/Codex编辑消息后驻留进程复用旧线程_2026-12-25.md)
 - [引擎-Claude](archive/引擎-Claude_2026-12-25.md)
 - [引擎-ZCode](archive/引擎-ZCode_2026-12-25.md)
 - [引擎-OpenCode与通用能力](archive/引擎-OpenCode与通用能力_2026-12-25.md)
