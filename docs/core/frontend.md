@@ -1,14 +1,16 @@
 # 前端架构（Frontend）
 
-> 基准：777a812e / 2026-12-24
+> 基准：b00a0e5c / 2026-12-24
 > **核心文档**：改动 `src/shared/**` 或聊天渲染/性能相关代码时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
 模块规范（目录职责、命名、API 访问层）见 `.agents/skills/frontend-module-standards/SKILL.md`；聊天链路的服务端侧见 [chat.md](./chat.md)。
 
-Bot 列表和会话栏通过当前账户的 Bot 摘要读取跟进未读数，`bots_changed` 只触发刷新。工作台按 Bot 请求个人跟进消息与检查历史，回复和改期提交事项编号与版本。
+Bot 列表和会话栏通过 Bot 摘要读取议程未读提醒数（`agendaUnread`），`bots_changed` 触发刷新。短期工作台定位为纯只读透明观察窗（仅保留顶栏「自主复查」硬熔断开关、展开检查记录/跳转会话，以及将卡片引用到聊天输入框由对话驱动更新）。
 
 聊天输入框和快捷设置共用 `useProjectSlashCommands`，仅在当前引擎声明 `supportsContextClearing` 时显示内建 `/clear`。
+
+聊天和定时任务的多行输入框共用 `src/shared/utils.ts` 中的 `resizeComposerTextarea`，按行高、内边距和最大高度计算尺寸，保留滚动位置。
 
 ## 技术栈与入口
 
@@ -48,7 +50,9 @@ React 18 + TypeScript + Vite 7（`vite.config.js`，别名 `@` → `src/`，`@sh
 前后端共用的 `NormalizedMessage` 是聊天时间线的 wire contract；provider 给出的跨路行身份和历史正文完整度必须由 WebSocket 与历史接口原样传入 `SessionTimelineStore`，不能在视图模型层重新生成。身份的分段与对账规则见 [chat.md](./chat.md)。本地图片的签名申请与字节加载分离，机制见下文“图片直连与缓存”。
 
 `WebSocketContext` 只分发当前 socket 的回调，已被替换连接的迟到正文、打开和错误回调不能改变新连接。连接建立后，聊天接收器主动订阅已有会话，先通过确认建立网关代次，再让带代次的事件进入时间线。`SessionTimelineStore` 的连续应用游标与确认水位分开；有界缺口缓存、逐事件状态和指令执行、历史恢复基线见 [chat.md](./chat.md)。接收器不另建去重账。历史恢复失败提示使用 `chat.replay.recoveryFailed` 文案，简体、繁体和英文登记在各语言的 `chat.json`，其他语言沿现有英文回退。提示复用错误卡，不增加持久化消息；恢复成功后移除。
-composer 的定时卡片同样不走 Context，也不是实时状态：`useScheduledJobs` / `useScheduledMessages` 都是普通拉取，只在创建、删除、切换会话，以及**所在会话的 run 结束时**（`isProcessing` 落沿）重新拉取——仅一次任务跑完已自停用、定时消息已发出，都要靠这次刷新才会从输入框上方消失。
+人设卡片从历史消息读取服务端确认时间，不使用浏览器存储记录应用状态。
+
+输入框上方只展示待发送和发送失败的定时消息，当前会话运行结束时刷新消息。定时任务由任务管理页展示和删除。
 
 
 ## Provider 相关前端（零分支原则）
@@ -243,5 +247,5 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 
 - **集中契约与 API**：全部 Bot 类型与常量位于 `src/shared/types.ts`（`BotSummary`、`BotWorkingState`、`BotMemoryInspectRecord`、`BotContextBadge`、`BotConsolidationSettingsView`、`BotEmbeddingSettingsView` 等）和 `src/shared/constants.ts`（`BOT_WORKING_STATE_MAX_BYTES`、`BOT_SOUL_PROMPT_MAX_CHARS`、`BOT_COORDINATOR_PROVIDERS`、`BOTS_CHANGED_EVENT`、`EFFORT_MODE_TITLES`），API 客户端集中于 `src/shared/api.ts`（`api.bots.*` 含 `/api/bots/settings/{embedding*,consolidation}` 与 `api.scheduledJobs` 的 `botId` 参数）；三语命名空间 `bots` 在 `src/modules/i18n/config.ts` 与 `locales/{en,zh-CN,zh-TW}/bots.json` 同步登记，设置页「Bot 记忆」（`BotMemorySettingsTab` + `BotConsolidationSettingsSection`）文案登记在三语 `settings.json` 的 `botMemory` / `botConsolidation`。
 - **左侧独立导航列表（`SidebarBotsList`）与列表缓存（`useBotsList`）**：`SidebarModeTabs` 扩展 `SidebarSearchMode` 新增一等模式 `bots`（`[ 项目 | Bots | 对话 | 运行中 | 归档 ]`，右侧工作区顶栏 5 个 Tab 保持不变）。跨模块共享 Hook `useBotsList`（`src/shared/hooks/useBotsList.ts`）按 `projectPath + includeArchived` 维护模块级 stale-while-revalidate 内存缓存，命中缓存时首帧直接渲染并在后台静默刷新，后台刷新失败保留旧列表不覆盖界面，手动重试与自动拉取共用统一请求路径并按 `requestKey` 绑定 loading 状态，监听 `BOTS_CHANGED_EVENT` 同步更新，并在 `AUTH_ACCOUNT_CHANGED_EVENT` / `AUTH_SESSION_EXPIRED_EVENT` / `AUTH_TOKEN_REFRESHED_EVENT` / `storage(auth-token)` 触发且账号域变化时清空缓存并递增代次丢弃旧账号在途回包。`useSidebarController` 常驻持有 Bots 列表数据与视图状态（`includeArchived`、`expandedBotIds`，仅在 `searchMode === 'bots'` 时激活拉取，顶部刷新按钮联动 `reloadBots`），切换侧栏 Tab 不再重复转圈或丢失展开状态；`SidebarBotsList` 接收可选 `botsState`（独立渲染时回退内置 `useBotsList`），鉴于后端强制 1 工作区 ↔ 1 Bot，列表直接平铺展示 Bot 卡片并在卡片底部标签行显示所属工作区名（不再按项目分组或提供项目下拉筛选）。普通「项目」列表中的 Bot 会话行亦展示轻量 Bot 图标徽章。
-- **聊天融合与右侧停靠工作台（`BotSessionBar` + `BotMemoryPanel`）**：`useProjectsState` 在深链与实时 `session_upserted` 合并中保留 `botId`；`ChatInterface` 在 Bot 会话顶部挂载 `BotSessionBar`（身份徽章、权限上限、归档只读提示与一键恢复/删除、配置弹窗与工作台切换），右侧并排停靠 `BotMemoryPanel`（窄屏自动切为遮罩抽屉），提供 L1 工作台编辑（`TextEncoder` 精确计算 2048 Bytes 进度条）与 L2/L3 记忆账本检索/层级与分类筛选/含已失效审计/来源会话跳转/标失效与原子重建索引；`useChatMessages` 与 `MessageComponent` 消费后端剥离的 `NormalizedMessage.botContextBadge`（区分 `interactive`、`wakeup` 与 `recall` 模式，存在 `contextBody` 时点击徽章展开只读上下文面板）；`ChatMessagesPane` / `TranscriptExportDocument` 则按回复轮次聚合 Bot 主动调用的只读记忆查询工具（`bot_memory_recall`、`bot_memory_read`、`bot_state_get`），在 Bot 回复顶部头像旁经 `BotReplyAvatarHeader` 渲染可点击展开的对称徽章。
+- **聊天融合与右侧停靠工作台（`BotSessionBar` + `BotMemoryPanel`）**：`useProjectsState` 在深链与实时 `session_upserted` 合并中保留 `botId`；`ChatInterface` 在 Bot 会话顶部挂载 `BotSessionBar`（身份徽章、权限上限、归档只读提示与一键恢复/删除、配置弹窗与工作台切换），右侧并排停靠 `BotMemoryPanel`（窄屏自动切为遮罩抽屉），分为只读「工作台」（顶栏自主复查总开关、三段议程观察与一键引用到输入框）与「长期记忆」（固定拉取 `semantic` 长期记忆，支持关键词搜索、分类筛选、显示已失效、来源会话跳转、标失效与原子重建索引，已移除中期层级筛选与适用条件展示）；`useChatMessages` 与 `MessageComponent` 消费后端剥离的 `NormalizedMessage.botContextBadge`（区分 `interactive`、`wakeup` 与 `recall` 模式，存在 `contextBody` 时点击徽章展开只读上下文面板）；`ChatMessagesPane` / `TranscriptExportDocument` 则按回复轮次聚合 Bot 主动调用的只读记忆查询工具（`bot_memory_recall`、`bot_memory_read`、`bot_state_get`），在 Bot 回复顶部头像旁经 `BotReplyAvatarHeader` 渲染可点击展开的对称徽章。
 - **安全护栏与单 Bot 设置双标签**：`BotFormModal` 创建态保持轻量弹窗（不展示 IM 配置），编辑态扩展为「基本与人设 / IM 连接」两标签（新增 `BotImChannelsTab`，API 收口于 `src/shared/api.ts` 的 `api.imChannels.*`，支持连接管理、白名单、活跃会话重置及 `needs_reconciliation`/投递失败记录确认归档，单 Bot 记忆保留在 `BotMemoryPanel` 侧栏不重复嵌入，不动全局设置页「Bot 记忆」；对 Codex 的 `acceptEdits` 档位给出无命令审批提示）；默认审批档 `acceptEdits`，开启 `bypassPermissions` 需显式勾选确认（说明 Worker 权限传导风险），已移除人设 textarea 与 slug UI，改为 `AGENTS.md` 摘要只读展示与打开编辑器入口；`BotDeleteConfirmDialog` 负责已归档 Bot 的永久删除确认（准确区分默认保留 `.bot/` 与勾选永久删除 `.bot/` 记忆目录，且在 `.bot/` 清理失败时保留弹窗展示告警）；`ProjectDeleteBotsWarning` 在 `SidebarModals` 的项目删除确认框中列出将被移除的 Bot 配置与定时任务（并说明工作区磁盘文件保留）。

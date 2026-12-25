@@ -1,0 +1,307 @@
+import { z } from 'zod';
+
+import { botsService } from '@/modules/bots/index.js';
+import type { BotsRuntime } from '@/modules/bots/index.js';
+import { userDb } from '@/modules/database/index.js';
+import { AppError } from '@/shared/utils.js';
+
+import type { ImConnectionManager } from './im-connection-manager.service.js';
+import type { ImCredentialsService } from './im-credentials.service.js';
+import type { ImDatabaseService } from './im-database.service.js';
+
+/** Input contract parsed by im-channels.routes before service dispatch. */
+export const createConnectionSchema = z.object({
+  platform: z.literal('slack').default('slack'),
+  displayName: z.string().trim().max(80).optional(),
+  workspaceId: z.string().trim().max(64).optional(),
+  externalInstallationId: z.string().trim().min(1).max(128).optional(),
+  botToken: z.string().trim().min(1).max(512),
+  appToken: z.string().trim().min(1).max(512),
+  signingSecret: z.string().trim().max(256).optional(),
+  enabled: z.boolean().optional(),
+  remotePermissionMode: z.enum(['default', 'acceptEdits']).default('default'),
+  approvalTimeoutMs: z.number().int().min(30_000).max(3_600_000).optional(),
+  maxQueueDepth: z.number().int().min(1).max(50).optional(),
+  inboxTtlMs: z.number().int().min(60_000).max(7_200_000).optional(),
+});
+
+/** Input contract parsed by im-channels.routes before service dispatch. */
+export const updateConnectionSchema = z.object({
+  displayName: z.string().trim().min(1).max(80).optional(),
+  workspaceId: z.string().trim().min(1).max(64).optional(),
+  externalInstallationId: z.string().trim().min(1).max(128).optional(),
+  botToken: z.string().trim().min(1).max(512).optional(),
+  appToken: z.string().trim().min(1).max(512).optional(),
+  signingSecret: z.string().trim().max(256).optional(),
+  enabled: z.boolean().optional(),
+  remotePermissionMode: z.enum(['default', 'acceptEdits']).optional(),
+  approvalTimeoutMs: z.number().int().min(30_000).max(3_600_000).optional(),
+  maxQueueDepth: z.number().int().min(1).max(50).optional(),
+  inboxTtlMs: z.number().int().min(60_000).max(7_200_000).optional(),
+});
+
+/** Input contract parsed by im-channels.routes before service dispatch. */
+export const testDraftSchema = z.object({
+  platform: z.literal('slack').default('slack'),
+  botToken: z.string().trim().min(1).max(512),
+  appToken: z.string().trim().min(1).max(512),
+  signingSecret: z.string().trim().max(256).optional(),
+});
+
+/** Input contract parsed by im-channels.routes before service dispatch. */
+export const createBindingSchema = z.object({
+  externalUserId: z.string().trim().min(1).max(64),
+  scope: z.enum(['dm_only', 'dm_and_allowlisted_channels']).default('dm_only'),
+});
+
+/** Preserves the IM router's single-user fallback when the request has no numeric account ID. */
+export function resolveDefaultImUserId(): number {
+  const fallback = userDb.getFirstUser();
+  if (fallback) {
+    return fallback.id;
+  }
+  throw new AppError('Authenticated user is required.', {
+    code: 'AUTH_USER_REQUIRED',
+    statusCode: 401,
+  });
+}
+
+/** Used by im-channels.routes to coordinate Slack credentials, connection lifecycle and bindings. */
+export function createImConnectionService(dependencies: {
+  db: ImDatabaseService;
+  credentials: ImCredentialsService;
+  connectionManager: ImConnectionManager;
+  botsRuntime: BotsRuntime;
+}) {
+  const requireConnection = (connectionId: string) => {
+    const existing = dependencies.db.getConnectionById(connectionId);
+    if (!existing) {
+      throw new AppError('IM connection not found.', {
+        code: 'IM_CONNECTION_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    return existing;
+  };
+
+  return {
+    async create(botId: string, payload: z.output<typeof createConnectionSchema>) {
+      const bot = botsService.getBotById(botId);
+      if (!bot || bot.status !== 'active') {
+        throw new AppError('Target Bot does not exist or is not active.', {
+          code: 'BOT_INACTIVE',
+          statusCode: 404,
+        });
+      }
+
+      let resolvedWorkspaceId = payload.workspaceId?.trim() || '';
+      let resolvedDisplayName = payload.displayName?.trim() || '';
+
+      if (!resolvedWorkspaceId) {
+        const draftCreds = dependencies.credentials.resolveDraftSlackCredentials({
+          botToken: payload.botToken,
+          appToken: payload.appToken,
+          signingSecret: payload.signingSecret,
+        });
+        const probe = await dependencies.connectionManager.testCredentials(draftCreds);
+        if (!probe.ok || !probe.workspaceId) {
+          throw new AppError(
+            probe.error
+              ? `Failed to detect Slack Workspace ID: ${probe.error}`
+              : 'Failed to detect Slack Workspace ID from Slack auth.test. Please verify your Bot Token and App Token, or enter Workspace ID manually.',
+            {
+              code: 'IM_WORKSPACE_DETECTION_FAILED',
+              statusCode: 400,
+            },
+          );
+        }
+        resolvedWorkspaceId = probe.workspaceId;
+        if (!resolvedDisplayName) {
+          const teamName = probe.teamName?.trim();
+          const fallbackName = teamName
+            ? `${teamName} Slack`
+            : (bot.name.trim() ? `${bot.name.trim()} Slack` : 'Slack');
+          resolvedDisplayName = fallbackName.slice(0, 80);
+        }
+      } else if (!resolvedDisplayName) {
+        const fallbackName = bot.name.trim() ? `${bot.name.trim()} Slack` : 'Slack';
+        resolvedDisplayName = fallbackName.slice(0, 80);
+      }
+
+      const savedCreds = dependencies.credentials.saveSlackCredentials({
+        botToken: payload.botToken,
+        appToken: payload.appToken,
+        signingSecret: payload.signingSecret,
+      });
+
+      const externalInstallationId = payload.externalInstallationId
+        ?? `${resolvedWorkspaceId}:${savedCreds.credentialRef}`;
+
+      let createdRow;
+      try {
+        createdRow = dependencies.db.createConnection({
+          platform: payload.platform,
+          displayName: resolvedDisplayName,
+          externalInstallationId,
+          workspaceId: resolvedWorkspaceId,
+          botId: bot.botId,
+          enabled: payload.enabled ?? true,
+          credentialRef: savedCreds.credentialRef,
+          credentialMask: savedCreds.credentialMask,
+          remotePermissionMode: payload.remotePermissionMode,
+          approvalTimeoutMs: payload.approvalTimeoutMs,
+          maxQueueDepth: payload.maxQueueDepth,
+          inboxTtlMs: payload.inboxTtlMs,
+        });
+      } catch (error) {
+        dependencies.credentials.deleteCredentials(savedCreds.credentialRef);
+        throw new AppError(
+          error instanceof Error && /UNIQUE/i.test(error.message)
+            ? 'This Slack installation is already bound to another Bot connection.'
+            : (error instanceof Error ? error.message : 'Failed to create IM connection.'),
+          {
+            code: 'IM_CONNECTION_CONFLICT',
+            statusCode: 409,
+          },
+        );
+      }
+
+      if (createdRow.enabled === 1 && dependencies.connectionManager.isAutoConnectEnabled()) {
+        await dependencies.connectionManager.startConnection(createdRow.connection_id);
+      }
+
+      return dependencies.db.getConnectionById(createdRow.connection_id) ?? createdRow;
+    },
+
+    async update(connectionId: string, payload: z.output<typeof updateConnectionSchema>) {
+      const existing = requireConnection(connectionId);
+
+      let credentialRef = existing.credential_ref;
+      let credentialMask = existing.credential_mask;
+      let credentialsUpdated = false;
+
+      if (payload.botToken || payload.appToken) {
+        if (!payload.botToken || !payload.appToken) {
+          throw new AppError('Updating Slack credentials requires both botToken and appToken.', {
+            code: 'IM_CREDENTIALS_INCOMPLETE',
+            statusCode: 400,
+          });
+        }
+        const saved = dependencies.credentials.saveSlackCredentials(
+          {
+            botToken: payload.botToken,
+            appToken: payload.appToken,
+            signingSecret: payload.signingSecret,
+          },
+          existing.credential_ref,
+        );
+        credentialRef = saved.credentialRef;
+        credentialMask = saved.credentialMask;
+        credentialsUpdated = true;
+      }
+
+      const shouldBumpVersion = Boolean(
+        payload.remotePermissionMode !== undefined
+        || payload.enabled !== undefined
+        || payload.workspaceId !== undefined
+        || credentialsUpdated,
+      );
+
+      const updated = dependencies.db.updateConnection(connectionId, {
+        displayName: payload.displayName,
+        workspaceId: payload.workspaceId,
+        externalInstallationId: payload.externalInstallationId,
+        enabled: payload.enabled,
+        credentialRef,
+        credentialMask,
+        remotePermissionMode: payload.remotePermissionMode,
+        approvalTimeoutMs: payload.approvalTimeoutMs,
+        maxQueueDepth: payload.maxQueueDepth,
+        inboxTtlMs: payload.inboxTtlMs,
+        bumpConfigVersion: shouldBumpVersion,
+      });
+
+      if (!updated) {
+        throw new AppError('IM connection not found.', {
+          code: 'IM_CONNECTION_NOT_FOUND',
+          statusCode: 404,
+        });
+      }
+
+      if (updated.enabled !== 1) {
+        await dependencies.connectionManager.stopConnection(connectionId, true);
+      } else if (
+        (payload.enabled === true || credentialsUpdated || payload.workspaceId !== undefined)
+        && dependencies.connectionManager.isAutoConnectEnabled()
+      ) {
+        await dependencies.connectionManager.startConnection(connectionId);
+      }
+
+      return dependencies.db.getConnectionById(connectionId) ?? updated;
+    },
+
+    async remove(connectionId: string) {
+      const existing = requireConnection(connectionId);
+
+      await dependencies.connectionManager.stopConnection(connectionId, true);
+      dependencies.db.deleteConnection(connectionId);
+      dependencies.credentials.deleteCredentials(existing.credential_ref);
+    },
+
+    test(connectionId: string) {
+      const existing = requireConnection(connectionId);
+      const creds = dependencies.credentials.resolveSlackCredentials(existing.credential_ref);
+      return dependencies.connectionManager.testCredentials(creds);
+    },
+
+    testDraft(payload: z.output<typeof testDraftSchema>) {
+      const creds = dependencies.credentials.resolveDraftSlackCredentials({
+        botToken: payload.botToken,
+        appToken: payload.appToken,
+        signingSecret: payload.signingSecret,
+      });
+      return dependencies.connectionManager.testCredentials(creds);
+    },
+
+    bind(connectionId: string, principalUserId: number, payload: z.output<typeof createBindingSchema>) {
+      const existing = requireConnection(connectionId);
+      try {
+        return dependencies.db.createBinding({
+          connectionId,
+          workspaceId: existing.workspace_id,
+          externalUserId: payload.externalUserId,
+          principalUserId,
+          scope: payload.scope,
+        });
+      } catch (error) {
+        throw new AppError(
+          error instanceof Error && /UNIQUE/i.test(error.message)
+            ? 'This external user is already authorized on this connection.'
+            : (error instanceof Error ? error.message : 'Failed to create binding.'),
+          {
+            code: 'IM_BINDING_CONFLICT',
+            statusCode: 409,
+          },
+        );
+      }
+    },
+
+    reset(connectionId: string, conversationId: string) {
+      const existing = dependencies.db.getConversationById(conversationId);
+      if (!existing || existing.connection_id !== connectionId) {
+        throw new AppError('IM conversation not found.', {
+          code: 'IM_CONVERSATION_NOT_FOUND',
+          statusCode: 404,
+        });
+      }
+      if (dependencies.botsRuntime.runRegistry.isBotRunning(existing.bot_id)) {
+        throw new AppError('Cannot reset conversation while the Bot is running.', {
+          code: 'BOT_RUN_IN_PROGRESS',
+          statusCode: 409,
+        });
+      }
+      dependencies.db.invalidateConversationById(conversationId);
+      return dependencies.db.getConversationById(conversationId);
+    },
+  };
+}

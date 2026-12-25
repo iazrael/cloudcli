@@ -427,7 +427,11 @@ function stripQmdSnippetDecorations(raw: string): string {
 }
 
 function stripMarkdownForSnippet(raw: string): string {
-  return stripQmdSnippetDecorations(raw)
+  return markdownToPlainText(stripQmdSnippetDecorations(raw));
+}
+
+function markdownToPlainText(raw: string): string {
+  return raw
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/~~~[\s\S]*?~~~/g, ' ')
     .replace(/<!--[\s\S]*?-->/g, ' ')
@@ -776,19 +780,7 @@ function extractLeadBodyFromMarkdown(rawMarkdown: string, title: string): string
     kept.push(line);
   }
 
-  return kept
-    .join('\n')
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/~~~[\s\S]*?~~~/g, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
-    .replace(/^\s*>\s?/gm, '')
-    .replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, '')
-    .replace(/[`*_~]+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return markdownToPlainText(kept.join('\n'));
 }
 
 function parseQmdMcpJsonRpcEnvelope(rawText: string, contentType: string): Record<string, unknown> | null {

@@ -465,12 +465,19 @@ function sendWebPushPayload(userId: string | number, payload: NotificationPayloa
   });
 }
 
-/** Sends a redacted workbench update through the owner's configured interactive channels. */
-export async function deliverFollowup(userId: number) {
+/**
+ * Delivers an autonomous Bot workbench agenda notification through the user's
+ * enabled Desktop / Web Push interactive channels.
+ * Consumed by `server/modules/bots/bot-agenda.service.ts` via `notifications/index.ts`.
+ */
+export async function deliverAgendaNotice(userId: number, summary?: string) {
+  const cleanSummary = typeof summary === 'string' && summary.trim()
+    ? summary.trim().slice(0, 180)
+    : 'Bot 工作台有待拍板或新进展，请查看对话或工作台';
   const event = createNotificationEvent({
     provider: 'bot',
     code: 'agent.notification',
-    meta: { message: '主动跟进有新消息，请查看 Bot 工作台' },
+    meta: { message: cleanSummary },
   });
   const preferences = notificationPreferencesDb.getPreferences(userId);
   if (!isNotificationEventEnabled(preferences, event)) return 'local';

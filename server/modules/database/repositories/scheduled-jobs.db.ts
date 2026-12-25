@@ -348,14 +348,16 @@ export const scheduledJobsDb = {
     sessionId: string | null;
     trigger: ScheduledJobRunTrigger;
     status: ScheduledJobRunStatus;
+    startedAt?: Date;
   }): ScheduledJobRunRow {
     const db = getConnection();
     const id = randomUUID();
+    const startedAtIso = (input.startedAt ?? new Date()).toISOString();
 
     db.prepare(
-      `INSERT INTO scheduled_job_runs (id, job_id, session_id, trigger, status)
-       VALUES (?, ?, ?, ?, ?)`
-    ).run(id, input.jobId, input.sessionId, input.trigger, input.status);
+      `INSERT INTO scheduled_job_runs (id, job_id, session_id, trigger, status, started_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(id, input.jobId, input.sessionId, input.trigger, input.status, startedAtIso);
 
     return db.prepare(`SELECT ${RUN_COLUMNS} FROM scheduled_job_runs WHERE id = ?`).get(id) as ScheduledJobRunRow;
   },
@@ -512,14 +514,19 @@ export const scheduledJobsDb = {
       .run(sessionId, runId);
   },
 
-  finishRun(runId: string, status: ScheduledJobStatus, error: string | null): void {
+  finishRun(
+    runId: string,
+    status: ScheduledJobStatus,
+    error: string | null,
+    finishedAt: Date = new Date(),
+  ): void {
     getConnection()
       .prepare(
         `UPDATE scheduled_job_runs
-         SET status = ?, error = ?, finished_at = CURRENT_TIMESTAMP
+         SET status = ?, error = ?, finished_at = ?
          WHERE id = ?`
       )
-      .run(status, error ? error.slice(0, 500) : null, runId);
+      .run(status, error ? error.slice(0, 500) : null, finishedAt.toISOString(), runId);
   },
 
   /**

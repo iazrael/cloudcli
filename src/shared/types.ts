@@ -2056,6 +2056,7 @@ export type ChatInterfaceProps = {
   newSessionTrigger?: number;
   /** Whether the scheduled-tasks feature is on; gates the composer's repeat entry. */
   scheduledJobsEnabled?: boolean;
+  onViewTasks?: () => void;
 }
 
 export type Provider = LLMProvider;
@@ -2297,10 +2298,69 @@ export type BotWorkingState = {
   nextWakeupNote: string;
 };
 
+/** Lifecycle status of an item on a Bot's single-source-of-truth workbench agenda. */
+export type BotAgendaStatus = 'waiting_user' | 'active' | 'completed' | 'dropped';
+
+/** One chronological check or status-transition log entry attached to a Bot agenda item. */
+export type BotAgendaEvent = {
+  seq: number;
+  itemId: string;
+  version: number;
+  at: number;
+  kind: string;
+  summary: string;
+  nextCheckAt: number | null;
+  sessionId: string | null;
+  unread: boolean;
+  delivery: string;
+};
+
+/** One atomic goal, user-decision blocker, or resolved item displayed in the read-only Bot workbench. */
+export type BotAgendaItem = {
+  id: string;
+  botId: string;
+  title: string;
+  status: BotAgendaStatus;
+  detail: string;
+  checkCriteria: string;
+  nextCheckAt: number | null;
+  checkIntervalMinutes: number;
+  stopAt: number | null;
+  resolutionNote: string;
+  decisionMemoryId: string | null;
+  sourceSessionId: string | null;
+  version: number;
+  failureCount: number;
+  lastError: string;
+  createdAt: number;
+  updatedAt: number;
+  resolvedAt: number | null;
+  events: BotAgendaEvent[];
+};
+
+/** Complete read-only workbench agenda payload returned by `GET /api/bots/:botId/agenda`. */
+export type BotAgendaBoard = {
+  schedulerEnabled: boolean;
+  now: number;
+  settings: {
+    enabled: boolean;
+    timezone: string;
+    checkSessionId: string | null;
+    dailyDay: string;
+    dailyRuns: number;
+    dailyLimit: number;
+    lastCheckAt: number | null;
+    nextDueAt: number | null;
+  };
+  waitingItems: BotAgendaItem[];
+  activeItems: BotAgendaItem[];
+  resolvedItems: BotAgendaItem[];
+};
+
 /** Bot summary served by `/api/bots` list, detail, and mutation endpoints. */
 export type BotSummary = {
-  /** Owner-scoped unread badge on the Bot list and session toolbar. */
-  followupUnread?: number;
+  /** Unread autonomous agenda alert badge shown on the Bot list and session toolbar. */
+  agendaUnread?: number;
   botId: string;
   projectPath: string;
   slug: string;
@@ -2382,6 +2442,8 @@ export type CreateBotPayload = {
 
 /** Request body for `PUT /api/bots/:botId`. */
 export type UpdateBotPayload = {
+  legacyProposalSessionId?: string;
+  proposalId?: string;
   slug?: string;
   name?: string;
   avatar?: string | null;

@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { mkdir } from 'node:fs/promises';
-import { closeConnection, initializeDatabase, projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { botsDb, closeConnection, initializeDatabase, projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { chatRunRegistry } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
@@ -667,3 +667,44 @@ test('an unreadable registry never fails the running-sessions poll', { concurren
     );
   });
 });
+
+for (const legacy of [false, true]) {
+  test(`history joins ${legacy ? 'legacy' : 'tracked'} confirmations without mutating cached messages`, async () => {
+    await withIsolatedDatabase(async () => {
+      const projectPath = path.dirname(process.env.DATABASE_PATH!);
+      const sessionId = 'profile-history';
+      const transcript = path.join(projectPath, 'profile.jsonl');
+      const bot = botsDb.create({ projectPath, slug: 'profile', name: 'Profile' });
+      sessionsDb.createSession(sessionId, 'claude', projectPath, 'Profile', '2026-01-01', '2026-01-01', transcript);
+      sessionsDb.setSessionBotId(sessionId, bot.bot_id);
+      const proposalId = legacy ? 'e0cb161a-bb59-48de-a432-c24360318314'
+        : botsDb.createProfileProposal(bot.bot_id, sessionId, 'draft');
+      const proposal = { proposalId, botId: bot.bot_id, status: 'proposed', soulPrompt: 'draft', tracksConfirmation: !legacy };
+      const rows = [
+        claudeTextRow(sessionId, 'user', 'draft', 0),
+        { ...claudeTextRow(sessionId, 'assistant', '', 1), message: { role: 'assistant', content: [
+          { type: 'tool_use', name: 'mcp__cloudcli-bot__bot_profile_propose', id: 'proposal', input: {} },
+        ] } },
+        { ...claudeTextRow(sessionId, 'user', '', 2), message: { role: 'user', content: [
+          { type: 'tool_result', tool_use_id: 'proposal', content: JSON.stringify(proposal) },
+        ] } },
+      ];
+      await writeFile(transcript, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+      const read = async () => {
+        const page = await sessionsService.fetchHistory(sessionId);
+        return page.messages.find(row => row.toolId === 'proposal')?.toolResult?.toolUseResult as typeof proposal & { appliedAt?: string; legacyProposalSessionId?: string };
+      };
+      const before = await read();
+      assert.equal(before.proposalId, proposalId);
+      const { botsService } = await import('@/modules/bots/index.js');
+      if (legacy) {
+        assert.equal(before.legacyProposalSessionId, sessionId);
+        await assert.rejects(botsService.registerLegacyProposal(bot.bot_id, sessionId, proposalId, 'wrong'), /proposal/i);
+        await botsService.registerLegacyProposal(bot.bot_id, sessionId, proposalId, 'draft');
+      }
+      botsService.updateBot(bot.bot_id, { proposalId, soulPrompt: 'draft' });
+      assert.ok((await read()).appliedAt);
+      assert.ok(!before.appliedAt);
+    });
+  });
+}

@@ -10,6 +10,7 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 
 import {
+  botsDb,
   closeConnection,
   initializeDatabase,
   projectsDb,
@@ -176,11 +177,13 @@ test('/api/bots covers CRUD, cross-project listing, permission elevation guard, 
     const bot = readBot(created.body);
     const botId = bot.botId as string;
     assert.ok(botId);
-    const board = await request('POST', `/api/bots/${botId}/followups`, { action: 'list' });
+    const board = await request('GET', `/api/bots/${botId}/agenda`);
     assert.equal(board.status, 200);
-    assert.equal(readData(board.body).enabled, false);
-    const spoof = await request('POST', `/api/bots/${botId}/followups`, { action: 'list', owner: userId });
-    assert.equal(spoof.status, 400);
+    const boardData = readData(board.body) as { settings: { enabled: boolean }; activeItems: Array<{ title: string }> };
+    assert.equal(boardData.settings.enabled, false);
+    assert.equal(boardData.activeItems[0]?.title, '核对发版清单');
+    const badSettings = await request('PUT', `/api/bots/${botId}/agenda/settings`, { enabled: false, extraField: 1 });
+    assert.equal(badSettings.status, 400);
     assert.equal(bot.permissionMode, 'acceptEdits');
     assert.equal(bot.defaultProvider, 'claude');
     assert.equal(bot.scheduledJobCount, 0);
@@ -227,6 +230,13 @@ test('/api/bots covers CRUD, cross-project listing, permission elevation guard, 
     const globalBots = readData(globalListed.body).bots as Array<Record<string, unknown>>;
     assert.equal(globalBots.length, 1);
     assert.equal(globalBots[0].botId, botId);
+
+    const proposalId = botsDb.createProfileProposal(botId, 'test-session', 'Updated persona');
+    const invalid = await request('PUT', `/api/bots/${botId}`, { proposalId: 'bad', soulPrompt: 'Updated persona' });
+    assert.equal(invalid.status, 400);
+    const confirmed = await request('PUT', `/api/bots/${botId}`, { proposalId, soulPrompt: 'Updated persona' });
+    assert.equal(confirmed.status, 200);
+    assert.ok(botsDb.getProfileProposal(botId, proposalId)?.appliedAt);
 
     // Update Bot with explicit elevation confirmation.
     const updated = await request('PUT', `/api/bots/${botId}`, {
@@ -417,12 +427,17 @@ test('/api/bots/:botId/memory supports query/filter pagination, manual invalidat
       sourceSessionId: 'sess-src-2',
     });
 
-    // Unfiltered list returns both active records with pagination metadata.
+    // Default list returns only active long-term (`semantic`) records, excluding legacy episodic logs.
     const all = await request('GET', `/api/bots/${botId}/memory?limit=1&offset=0`);
     assert.equal(all.status, 200);
-    assert.equal(readData(all.body).total, 2);
-    assert.equal(readData(all.body).hasMore, true);
-    assert.equal((readData(all.body).records as unknown[]).length, 1);
+    assert.equal(readData(all.body).total, 1);
+    assert.equal(readData(all.body).hasMore, false);
+    assert.equal((readData(all.body).records as Array<Record<string, unknown>>)[0]?.recordId, r1.record.recordId);
+
+    // Explicit `?tier=episodic` still inspects legacy episodic ledger records when needed.
+    const legacyEpisodic = await request('GET', `/api/bots/${botId}/memory?tier=episodic`);
+    assert.equal(legacyEpisodic.status, 200);
+    assert.equal(readData(legacyEpisodic.body).total, 1);
 
     // Query + tier filter finds the matching semantic decision.
     const queried = await request(
@@ -459,7 +474,7 @@ test('/api/bots/:botId/memory supports query/filter pagination, manual invalidat
     assert.equal(readData(activeOnly.body).total, 1);
     const withInvalidated = await request(
       'GET',
-      `/api/bots/${botId}/memory?includeInvalidated=true&query=${encodeURIComponent('构建缓存')}`,
+      `/api/bots/${botId}/memory?includeInvalidated=true&tier=episodic&query=${encodeURIComponent('构建缓存')}`,
     );
     assert.equal(withInvalidated.status, 200);
     const auditRecords = readData(withInvalidated.body).records as Array<Record<string, unknown>>;

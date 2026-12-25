@@ -294,6 +294,19 @@ export function toScheduledJob(row: ScheduledJobRow): ScheduledJob {
   };
 }
 
+const SQLITE_UTC_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/;
+
+/**
+ * Restores UTC ISO-8601 semantics on legacy `YYYY-MM-DD HH:MM:SS` strings
+ * produced by SQLite's `CURRENT_TIMESTAMP` so browsers do not parse them as
+ * local wall-clock time.
+ */
+function normalizeSqliteUtcTimestamp(value: string): string {
+  return SQLITE_UTC_TIMESTAMP_PATTERN.test(value)
+    ? `${value.replace(' ', 'T')}Z`
+    : value;
+}
+
 export function toScheduledJobRun(row: ScheduledJobRunRow): ScheduledJobRun {
   return {
     id: row.id,
@@ -302,8 +315,8 @@ export function toScheduledJobRun(row: ScheduledJobRunRow): ScheduledJobRun {
     trigger: row.trigger,
     status: row.status,
     error: row.error,
-    startedAt: row.started_at,
-    finishedAt: row.finished_at,
+    startedAt: normalizeSqliteUtcTimestamp(row.started_at),
+    finishedAt: row.finished_at === null ? null : normalizeSqliteUtcTimestamp(row.finished_at),
   };
 }
 

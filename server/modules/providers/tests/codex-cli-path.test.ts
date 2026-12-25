@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -127,7 +127,7 @@ test('the same CODEX_CLI_PATH is probed once per process', async () => {
   });
 });
 
-test('a relative CODEX_CLI_PATH is resolved to an absolute path while bare command names stay on PATH', () => {
+test('a relative CODEX_CLI_PATH is resolved to an absolute path', () => {
   const relativeJsPath = './node_modules/@openai/codex/bin/codex.js';
   const relativeSpec = resolveCodexCliLaunchSpec({ CODEX_CLI_PATH: relativeJsPath });
   assert.ok(relativeSpec);
@@ -135,13 +135,43 @@ test('a relative CODEX_CLI_PATH is resolved to an absolute path while bare comma
   assert.equal(relativeSpec.command, process.execPath);
   assert.deepEqual(relativeSpec.prefixArgs, [path.resolve(relativeJsPath)]);
   assert.equal(path.isAbsolute(relativeSpec.prefixArgs[0]), true);
+});
 
-  // Bare command names (no path separator, not a JS launcher) must remain bare
-  // so spawn resolves them through PATH. `node` is guaranteed on PATH and
-  // reports a higher semver than the bundled Codex build.
-  const bareSpec = resolveCodexCliLaunchSpec({ CODEX_CLI_PATH: 'node' });
-  assert.ok(bareSpec);
-  assert.equal(bareSpec.source, 'override');
-  assert.equal(bareSpec.command, 'node');
-  assert.deepEqual(bareSpec.prefixArgs, []);
+test('a bare command name is pinned to the first PATH match the probe runs', { skip: process.platform === 'win32' }, async () => {
+  await withTempDir(async (dir) => {
+    const binaryPath = await writeNativeCli(dir, '99.5.0');
+    const env = { CODEX_CLI_PATH: 'codex', PATH: dir };
+    const relative = resolveCodexCliLaunchSpec({ ...env, PATH: path.relative(process.cwd(), dir) });
+    assert.equal(relative?.command, binaryPath);
+    const spec = resolveCodexCliLaunchSpec(env);
+    assert.ok(spec);
+    assert.equal(spec.source, 'override');
+    // The bare name becomes the resolved absolute path, so a shell whose pty
+    // reordered PATH cannot start a different same-named CLI than the probe
+    // approved.
+    assert.equal(spec.command, binaryPath);
+    assert.deepEqual(spec.prefixArgs, []);
+    assert.equal(spec.version, '99.5.0');
+    assert.equal(isCodexCliOverrideActive(env), true);
+  });
+});
+
+test('a bare command name resolves against the first PATH entry', { skip: process.platform === 'win32' }, async () => {
+  await withTempDir(async (dir) => {
+    const dirA = path.join(dir, 'a');
+    const dirB = path.join(dir, 'b');
+    await mkdir(dirA, { recursive: true });
+    await mkdir(dirB, { recursive: true });
+    const firstPath = await writeNativeCli(dirA, '99.6.0');
+    await writeNativeCli(dirB, '0.0.1');
+
+    const spec = resolveCodexCliLaunchSpec({ CODEX_CLI_PATH: 'codex', PATH: `${dirA}${path.delimiter}${dirB}` });
+    assert.equal(spec?.command, firstPath);
+    assert.equal(spec?.version, '99.6.0');
+  });
+});
+
+test('a bare command name missing from PATH stays bare and falls back to the bundled CLI', () => {
+  const spec = resolveCodexCliLaunchSpec({ CODEX_CLI_PATH: 'codex-not-installed-anywhere', PATH: '' });
+  assert.equal(spec?.source, 'bundled');
 });

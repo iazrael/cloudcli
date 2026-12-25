@@ -157,3 +157,15 @@ test('groupConsecutiveTools never folds bot_profile_propose calls (direct or Ant
   assert.equal(isToolGroupItem(directResult[0]), false);
   assert.equal(isToolGroupItem(directResult[1]), false);
 });
+
+test('task receipts are standalone for direct and wrapped calls', () => {
+  const rows = [
+    createMockToolMessage('mcp__cloudcli-scheduled-tasks__create_scheduled_task', '1'),
+    createMockToolMessage('mcp__cloudcli-scheduled-tasks__create_scheduled_task', '2'),
+    ...['3', '4'].map(id => ({
+      ...createMockToolMessage('call_mcp_tool', id),
+      toolInput: { ServerName: 'cloudcli-scheduled-tasks', ToolName: 'create_scheduled_task', Arguments: {} },
+    })),
+  ];
+  assert.deepEqual(groupConsecutiveTools(rows), rows);
+});

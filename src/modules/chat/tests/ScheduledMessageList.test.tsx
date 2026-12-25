@@ -8,12 +8,6 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-// The barrel's ScheduledJobsPanel export drags xterm into jsdom; the list only
-// reads describeSchedule from it.
-vi.mock('@/modules/scheduled-jobs', () => ({
-  describeSchedule: () => ({ key: '', params: {} }),
-}));
-
 const PENDING: ScheduledMessage = {
   id: 'sm-1',
   sessionId: 'session-a',
@@ -33,6 +27,14 @@ const FAILED: ScheduledMessage = {
 };
 
 describe('ScheduledMessageList', () => {
+  it('does not expose a delete button for a bound task when there are no scheduled messages', () => {
+    const boundTask = { scheduledJobs: [{ id: 'job', enabled: true, options: {}, prompt: 'weekly review' }] };
+    const { container } = render(
+      <ScheduledMessageList {...boundTask} scheduledMessages={[]} onRecall={vi.fn()} onCancel={vi.fn()} />,
+    );
+    expect(container.firstChild).toBeNull();
+  });
+
   it('renders a pending message with recall and cancel actions', () => {
     const onRecall = vi.fn();
     const onCancel = vi.fn();
@@ -40,10 +42,8 @@ describe('ScheduledMessageList', () => {
     render(
       <ScheduledMessageList
         scheduledMessages={[PENDING]}
-        scheduledJobs={[]}
         onRecall={onRecall}
         onCancel={onCancel}
-        onDeleteJob={vi.fn()}
       />,
     );
 
@@ -67,10 +67,8 @@ describe('ScheduledMessageList', () => {
     render(
       <ScheduledMessageList
         scheduledMessages={[FAILED]}
-        scheduledJobs={[]}
         onRecall={onRecall}
         onCancel={onCancel}
-        onDeleteJob={vi.fn()}
       />,
     );
 

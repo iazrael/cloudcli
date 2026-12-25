@@ -17,7 +17,7 @@ import { createImCredentialsService } from '../im-credentials.service.js';
 import { createImDatabaseService } from '../im-database.service.js';
 import { SqliteImStateAdapter } from '../im-state-adapter.service.js';
 
-test('in-memory database mode isolates im.db and im-credentials in memory without writing to workspace root', async () => {
+test('in-memory database mode isolates im.db and im-credentials in memory without writing to workspace root', async (t) => {
   const prevDb = process.env.DATABASE_PATH;
   const prevImDb = process.env.IM_DATABASE_PATH;
   process.env.DATABASE_PATH = ':memory:';
@@ -50,6 +50,13 @@ test('in-memory database mode isolates im.db and im-credentials in memory withou
     const lock = await stateAdapter.acquireLock('slack:D1:', 5000);
     assert.ok(lock);
     assert.equal(await stateAdapter.acquireLock('slack:D1:', 5000), null);
+    assert.equal(await stateAdapter.extendLock(lock, 5000), true);
+    const warn = t.mock.method(console, 'warn', (..._args: unknown[]) => undefined);
+    const write = t.mock.method(db, 'sdkStateSet', () => { throw new Error('storage unavailable'); });
+    assert.equal(await stateAdapter.extendLock(lock, 5000), false);
+    assert.equal(warn.mock.callCount(), 1);
+    assert.ok(!JSON.stringify(warn.mock.calls[0]?.arguments).includes(lock.token));
+    write.mock.restore();
     await stateAdapter.releaseLock(lock);
     assert.ok(await stateAdapter.acquireLock('slack:D1:', 5000));
 

@@ -1,10 +1,13 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Database } from 'better-sqlite3';
 
 import {
   APP_CONFIG_TABLE_SCHEMA_SQL,
   ASYNC_TASKS_TABLE_SCHEMA_SQL,
   BOTS_TABLE_SCHEMA_SQL,
-  BOT_FOLLOWUPS_SCHEMA_SQL,
+  BOT_AGENDA_SCHEMA_SQL,
   EXECUTION_BATCHES_TABLE_SCHEMA_SQL,
   EXECUTION_CALLBACKS_TABLE_SCHEMA_SQL,
   EXECUTION_CANCELLATION_TOMBSTONES_TABLE_SCHEMA_SQL,
@@ -660,6 +663,328 @@ const migrateProviderModelsSchema = (db: Database): void => {
   }
 };
 
+const RETIRED_WORKBENCH_LINE_PATTERN = /^(?:已定[、，:：\s]|不再跟(?:进|踪)?[、，:：\s])/i;
+
+function normalizeAgendaTitleKey(raw: string): string {
+  return raw.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+const BOT_AGENDA_MIGRATION_MARKER_KEY = 'bot_agenda_migrated_v1';
+
+function extractCompactGoalSubject(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/^(?:待[^:：]{0,8}确认[:：]?|请|跟进|核对|确认|检查|复查)/g, '')
+    .replace(/是不是(?:你|他|她)的|是否|有没有/g, '')
+    .replace(/[\s\p{P}`~]/gu, '');
+}
+
+function isLineCoveredByClosedFollowups(line: string, closedSubjects: readonly string[]): boolean {
+  if (closedSubjects.length === 0) {
+    return false;
+  }
+  // Keep multi-part compound goals unless every segment matches a closed subject.
+  const segments = line.split(/[；;、]/).map((s) => s.trim()).filter(Boolean);
+  const targets = segments.length > 1 ? segments : [line];
+  return targets.every((seg) => {
+    const compactSeg = extractCompactGoalSubject(seg);
+    if (compactSeg.length < 3) {
+      return false;
+    }
+    return closedSubjects.some(
+      (closed) => closed.length >= 3 && (compactSeg.includes(closed) || closed.includes(compactSeg)),
+    );
+  });
+}
+
+function migrateLegacyFollowupsAndWorkbenchToAgenda(db: Database): void {
+  const hasLegacyTables = tableExists(db, 'bot_followup_settings') || tableExists(db, 'bot_followups');
+  const alreadyMigrated = Boolean(
+    db.prepare('SELECT 1 FROM app_config WHERE key = ?').get(BOT_AGENDA_MIGRATION_MARKER_KEY),
+  );
+  if (!hasLegacyTables && alreadyMigrated) {
+    return;
+  }
+
+  const now = Date.now();
+  db.exec(`
+    DROP TRIGGER IF EXISTS queue_changed_workbench;
+    DROP TRIGGER IF EXISTS suspend_bot_planning;
+    DROP TRIGGER IF EXISTS suspend_project_followups;
+    DROP TRIGGER IF EXISTS suspend_user_followups;
+    DROP TRIGGER IF EXISTS suspend_bot_followups;
+    DROP TRIGGER IF EXISTS pause_bot_followups;
+  `);
+
+  const closedSubjectsByBot = new Map<string, string[]>();
+
+  if (tableExists(db, 'bot_followup_settings')) {
+    const hasPlans = tableExists(db, 'bot_followup_plans');
+    const legacySettings = hasPlans
+      ? (db.prepare(`
+          SELECT s.bot AS botId, s.owner AS ownerId, s.enabled AS enabled,
+                 COALESCE(p.zone, '') AS zone, p.last_run AS lastRun
+          FROM bot_followup_settings s
+          LEFT JOIN bot_followup_plans p ON p.bot = s.bot AND p.owner = s.owner
+          JOIN bots b ON b.bot_id = s.bot
+          ORDER BY s.enabled DESC, s.owner ASC
+        `).all() as Array<{ botId: string; ownerId: number; enabled: number; zone: string; lastRun: number | null }>)
+      : (db.prepare(`
+          SELECT s.bot AS botId, s.owner AS ownerId, s.enabled AS enabled,
+                 '' AS zone, NULL AS lastRun
+          FROM bot_followup_settings s
+          JOIN bots b ON b.bot_id = s.bot
+          ORDER BY s.enabled DESC, s.owner ASC
+        `).all() as Array<{ botId: string; ownerId: number; enabled: number; zone: string; lastRun: number | null }>);
+
+    const seenBots = new Set<string>();
+    const upsertSetting = db.prepare(`
+      INSERT OR IGNORE INTO bot_agenda_settings(bot_id, enabled, timezone, notify_user_id, last_check_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    for (const row of legacySettings) {
+      if (seenBots.has(row.botId)) continue;
+      seenBots.add(row.botId);
+      const userExists = db.prepare('SELECT 1 FROM users WHERE id = ?').get(row.ownerId);
+      upsertSetting.run(
+        row.botId,
+        row.enabled ? 1 : 0,
+        row.zone || '',
+        userExists ? row.ownerId : null,
+        row.lastRun ?? null,
+        now,
+      );
+    }
+  }
+
+  if (tableExists(db, 'bot_followups')) {
+    const legacyItems = db.prepare(`
+      SELECT i.id, i.bot AS botId, i.source AS sourceSessionId, i.goal AS title,
+             i.due AS nextCheckAt, i.stop AS stopAt, i.minutes AS minutes,
+             i.state AS state, i.reason AS reason
+      FROM bot_followups i
+      JOIN bots b ON b.bot_id = i.bot
+    `).all() as Array<{
+      id: string;
+      botId: string;
+      sourceSessionId: string | null;
+      title: string;
+      nextCheckAt: number | null;
+      stopAt: number | null;
+      minutes: number;
+      state: string;
+      reason: string | null;
+    }>;
+
+    const insertItem = db.prepare(`
+      INSERT OR IGNORE INTO bot_agenda_items(
+        id, bot_id, title, status, detail, next_check_at, check_interval_minutes,
+        stop_at, resolution_note, source_session_id, last_error, created_at, updated_at, resolved_at
+      ) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const insertEvent = db.prepare(`
+      INSERT INTO bot_agenda_events(item_id, bot_id, version, at, kind, summary, next_check_at, session_id)
+      VALUES (?, ?, 1, ?, ?, ?, ?, ?)
+    `);
+
+    for (const item of legacyItems) {
+      const title = item.title.trim();
+      if (!title || RETIRED_WORKBENCH_LINE_PATTERN.test(title)) continue;
+      const isClosed = item.state === 'cancelled' || item.state === 'done';
+      if (isClosed) {
+        const subject = extractCompactGoalSubject(title);
+        if (subject.length >= 3) {
+          const list = closedSubjectsByBot.get(item.botId) ?? [];
+          list.push(subject);
+          closedSubjectsByBot.set(item.botId, list);
+        }
+      }
+      const status = item.state === 'waiting'
+        ? 'waiting_user'
+        : item.state === 'cancelled'
+          ? 'dropped'
+          : item.state === 'done'
+            ? 'completed'
+            : 'active';
+      const resolutionNote = status === 'dropped'
+        ? '不再跟进（自旧版跟进迁移）'
+        : status === 'completed'
+          ? '已完成（自旧版跟进迁移）'
+          : '';
+      const nextCheckAt = status === 'active' && item.state === 'active' ? item.nextCheckAt : null;
+      const resolvedAt = isClosed ? now : null;
+      const res = insertItem.run(
+        item.id,
+        item.botId,
+        title.slice(0, 160),
+        status,
+        nextCheckAt,
+        Math.max(30, item.minutes || 120),
+        item.stopAt ?? null,
+        resolutionNote,
+        item.sourceSessionId ?? null,
+        isClosed ? '' : (item.reason ?? ''),
+        now,
+        now,
+        resolvedAt,
+      );
+      if (res.changes > 0) {
+        insertEvent.run(
+          item.id,
+          item.botId,
+          now,
+          status === 'dropped' ? 'dropped' : status === 'completed' ? 'completed' : 'created',
+          resolutionNote || '从旧版主动跟进迁移',
+          nextCheckAt,
+          item.sourceSessionId ?? null,
+        );
+      }
+    }
+  }
+
+  if (hasLegacyTables) {
+    db.exec(`
+      DROP TABLE IF EXISTS bot_followup_events;
+      DROP TABLE IF EXISTS bot_followup_plans;
+      DROP TABLE IF EXISTS bot_followups;
+      DROP TABLE IF EXISTS bot_followup_settings;
+    `);
+  }
+
+  // One-time seed of open agenda items from existing bots.working_state_json, filtering out
+  // retired "已定/不再跟" lines and items already cancelled/completed in legacy followups.
+  const bots = db.prepare(
+    'SELECT bot_id AS botId, name AS botName, project_path AS projectPath, working_state_json AS workingStateJson FROM bots',
+  ).all() as Array<{
+    botId: string;
+    botName: string;
+    projectPath: string;
+    workingStateJson: string;
+  }>;
+  const selectExistingTitles = db.prepare(
+    "SELECT title FROM bot_agenda_items WHERE bot_id = ? AND status IN ('active', 'waiting_user')",
+  );
+  const insertSeeded = db.prepare(`
+    INSERT INTO bot_agenda_items(
+      id, bot_id, title, status, detail, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  const insertSeededEvent = db.prepare(`
+    INSERT INTO bot_agenda_events(item_id, bot_id, version, at, kind, summary)
+    VALUES (?, ?, 1, ?, 'created', '从短期工作台同步')
+  `);
+
+  for (const bot of bots) {
+    let parsed: { activeGoals?: unknown; blockers?: unknown; nextWakeupNote?: unknown } | null = null;
+    try {
+      parsed = JSON.parse(bot.workingStateJson) as {
+        activeGoals?: unknown;
+        blockers?: unknown;
+        nextWakeupNote?: unknown;
+      };
+    } catch {
+      parsed = null;
+    }
+    if (!parsed) continue;
+    const closedSubjects = closedSubjectsByBot.get(bot.botId) ?? [];
+    const existingKeys = new Set(
+      (selectExistingTitles.all(bot.botId) as Array<{ title: string }>).map((row) => normalizeAgendaTitleKey(row.title)),
+    );
+    const wakeupNote = typeof parsed.nextWakeupNote === 'string' ? parsed.nextWakeupNote.trim() : '';
+    const blockers = Array.isArray(parsed.blockers)
+      ? parsed.blockers
+          .filter((v): v is string => typeof v === 'string')
+          .map((v) => v.trim())
+          .filter((v) => Boolean(v) && !RETIRED_WORKBENCH_LINE_PATTERN.test(v) && !isLineCoveredByClosedFollowups(v, closedSubjects))
+      : [];
+    const goals = Array.isArray(parsed.activeGoals)
+      ? parsed.activeGoals
+          .filter((v): v is string => typeof v === 'string')
+          .map((v) => v.trim())
+          .filter((v) => Boolean(v) && !RETIRED_WORKBENCH_LINE_PATTERN.test(v) && !isLineCoveredByClosedFollowups(v, closedSubjects))
+      : [];
+
+    for (const blocker of blockers) {
+      const cleanTitle = blocker.slice(0, 160);
+      const key = normalizeAgendaTitleKey(cleanTitle);
+      if (!key || existingKeys.has(key)) continue;
+      existingKeys.add(key);
+      const id = randomUUID();
+      insertSeeded.run(id, bot.botId, cleanTitle, 'waiting_user', '', now, now);
+      insertSeededEvent.run(id, bot.botId, now);
+    }
+
+    let attachedWakeup = false;
+    for (const goal of goals) {
+      const cleanTitle = goal.slice(0, 160);
+      const key = normalizeAgendaTitleKey(cleanTitle);
+      if (!key || existingKeys.has(key)) continue;
+      existingKeys.add(key);
+      const id = randomUUID();
+      const detail: string = !attachedWakeup && wakeupNote && !isLineCoveredByClosedFollowups(wakeupNote, closedSubjects)
+        ? wakeupNote
+        : '';
+      if (detail) {
+        attachedWakeup = true;
+      }
+      insertSeeded.run(id, bot.botId, cleanTitle, 'active', detail, now, now);
+      insertSeededEvent.run(id, bot.botId, now);
+    }
+
+    // Rewrite bots.working_state_json AND .bot/STATE.md (when present on disk) so stale
+    // retired/cancelled lines never resurrect via hydrateBotFromWorkspace on the next read.
+    const cleanOpen = db.prepare(
+      `SELECT title, status FROM bot_agenda_items
+       WHERE bot_id = ? AND status IN ('waiting_user', 'active')
+       ORDER BY created_at ASC`,
+    ).all(bot.botId) as Array<{ title: string; status: string }>;
+    const cleanActiveGoals = cleanOpen.filter((r) => r.status === 'active').map((r) => r.title).slice(0, 10);
+    const cleanBlockers = cleanOpen.filter((r) => r.status === 'waiting_user').map((r) => r.title).slice(0, 6);
+    const cleanWakeup = attachedWakeup ? wakeupNote.slice(0, 200) : '';
+    const cleanWorkingState = JSON.stringify({
+      activeGoals: cleanActiveGoals,
+      blockers: cleanBlockers,
+      nextWakeupNote: cleanWakeup,
+    });
+    if (Buffer.byteLength(cleanWorkingState, 'utf8') <= 2048) {
+      db.prepare('UPDATE bots SET working_state_json = ? WHERE bot_id = ?').run(cleanWorkingState, bot.botId);
+      const stateFilePath = path.join(bot.projectPath, '.bot', 'STATE.md');
+      try {
+        if (fs.existsSync(stateFilePath)) {
+          const md = [
+            `# Workbench State — ${bot.botName.trim() || 'Bot'}`,
+            '',
+            '> Short-term working state auto-maintained by the Bot.',
+            '',
+            '## Active Goals',
+            cleanActiveGoals.length > 0
+              ? cleanActiveGoals.map((g) => `- [ ] ${g.replace(/\r?\n+/g, ' ').trim()}`).join('\n')
+              : '<!-- none -->',
+            '',
+            '## Blockers',
+            cleanBlockers.length > 0
+              ? cleanBlockers.map((b) => `- ${b.replace(/\r?\n+/g, ' ').trim()}`).join('\n')
+              : '<!-- none -->',
+            '',
+            '## Next Wakeup Note',
+            cleanWakeup.trim() || '<!-- none -->',
+            '',
+          ].join('\n');
+          const tmpPath = `${stateFilePath}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`;
+          fs.writeFileSync(tmpPath, md, 'utf8');
+          fs.renameSync(tmpPath, stateFilePath);
+        }
+      } catch {
+        // Non-fatal if workspace directory is offline/read-only during DB migration.
+      }
+    }
+  }
+
+  db.prepare(
+    'INSERT INTO app_config(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+  ).run(BOT_AGENDA_MIGRATION_MARKER_KEY, '1');
+}
+
 export const runMigrations = (db: Database) => {
   try {
     const usersTableInfo = db.prepare('PRAGMA table_info(users)').all() as { name: string }[];
@@ -716,7 +1041,8 @@ export const runMigrations = (db: Database) => {
     addSessionBotL0SnapshotColumn(db);
     ensureProjectsForSessionPaths(db);
     db.exec(BOTS_TABLE_SCHEMA_SQL);
-    db.exec(BOT_FOLLOWUPS_SCHEMA_SQL);
+    db.exec(BOT_AGENDA_SCHEMA_SQL);
+    migrateLegacyFollowupsAndWorkbenchToAgenda(db);
     db.exec(SCHEDULED_MESSAGES_TABLE_SCHEMA_SQL);
     db.exec(SCHEDULED_JOBS_TABLE_SCHEMA_SQL);
     db.exec(SCHEDULED_JOB_RUNS_TABLE_SCHEMA_SQL);

@@ -1,0 +1,1815 @@
+/**
+ * Single-source-of-truth Bot Workbench Agenda & autonomous read-only check service.
+ *
+ * Responsibilities:
+ * - Owns `bot_agenda_settings`, `bot_agenda_items`, and `bot_agenda_events`.
+ * - Exposes `manageBotAgendaFromMcp` for the `bot_agenda` MCP tool across interactive Web,
+ *   IM channels, scheduled jobs, and background agenda check turns (strictly forbidding
+ *   non-UI modification of the `enabled` master circuit breaker).
+ * - Automatically retains a durable `decision` memory in `MEMORY.md` / `.bot/ledger.jsonl`
+ *   whenever an item is resolved as `dropped` ("不再跟进") or carries an explicit `decisionFact`.
+ * - Keeps `.bot/STATE.md` and `bots.working_state_json` deterministically synchronized with
+ *   active/waiting agenda items, and reconciles external `.bot/STATE.md` / `patchWorkingState`
+ *   updates back into `bot_agenda_items`.
+ * - Executes due autonomous checks via `runDetachedChatTurn` clamped to the Bot's unattended
+ *   permission ceiling with read-only system constraints, daily run budgets, busy yield,
+ *   retry backoff, and quiet-hours notification delivery.
+ *
+ * Consumers: `bots.service.ts`, `bots.routes.ts`, `bots-mcp.routes.ts`, `bots-runtime.service.ts`,
+ * `bot-context.service.ts`, and `server/modules/bots/tests/`.
+ */
+
+import { randomUUID } from 'node:crypto';
+
+import { z } from 'zod';
+
+import {
+  botsDb,
+  getConnection,
+  projectsDb,
+  sessionsDb,
+} from '@/modules/database/index.js';
+import { deliverAgendaNotice } from '@/modules/notifications/index.js';
+import { scheduledJobsSettingsService } from '@/modules/scheduled-jobs/index.js';
+import { broadcastBotsChanged, chatRunRegistry, runDetachedChatTurn } from '@/modules/websocket/index.js';
+import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
+import type { BotWorkingState, LLMProvider } from '@/shared/types.js';
+import { AppError } from '@/shared/utils.js';
+
+import type { BotMemoryManager } from './bot-memory-manager.service.js';
+import { botMemoryManager } from './bot-memory-manager.service.js';
+import type { BotRunRegistry } from './bot-run-registry.service.js';
+import { botWorkspaceStore } from './bot-workspace.store.js';
+
+const MINUTE_MS = 60_000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
+const CHECK_LEASE_MS = 5 * MINUTE_MS;
+const MIN_REPEAT_CHECK_MINUTES = 30;
+const DEFAULT_CHECK_INTERVAL_MINUTES = 120;
+const MAX_DAILY_AGENDA_CHECKS = 12;
+const CHECK_SESSION_ROTATE_DAYS = 7;
+const CHECK_RETRIES_MINUTES = [5, 15, 60] as const;
+const RESOLVED_BOARD_LIMIT = 10;
+const EVENTS_PER_ITEM_LIMIT = 20;
+const AGENDA_TITLE_MAX_CHARS = 160;
+const WORKING_STATE_SAFE_MAX_BYTES = 2048;
+const RETIRED_GOAL_PREFIX_REGEX = /^(?:已定[、，:：\s]|不再跟(?:进|踪)?[、，:：\s])/i;
+const inFlightCheckBots = new Set<string>();
+
+type BotAgendaStatus = 'waiting_user' | 'active' | 'completed' | 'dropped';
+
+type BotAgendaEventView = {
+  seq: number;
+  itemId: string;
+  version: number;
+  at: number;
+  kind: string;
+  summary: string;
+  nextCheckAt: number | null;
+  sessionId: string | null;
+  unread: boolean;
+  delivery: string;
+};
+
+type BotAgendaItemView = {
+  id: string;
+  botId: string;
+  title: string;
+  status: BotAgendaStatus;
+  detail: string;
+  checkCriteria: string;
+  nextCheckAt: number | null;
+  checkIntervalMinutes: number;
+  stopAt: number | null;
+  resolutionNote: string;
+  decisionMemoryId: string | null;
+  sourceSessionId: string | null;
+  version: number;
+  failureCount: number;
+  lastError: string;
+  createdAt: number;
+  updatedAt: number;
+  resolvedAt: number | null;
+  events: BotAgendaEventView[];
+};
+
+type BotAgendaBoardView = {
+  schedulerEnabled: boolean;
+  now: number;
+  settings: {
+    enabled: boolean;
+    timezone: string;
+    checkSessionId: string | null;
+    dailyDay: string;
+    dailyRuns: number;
+    dailyLimit: number;
+    lastCheckAt: number | null;
+    nextDueAt: number | null;
+  };
+  waitingItems: BotAgendaItemView[];
+  activeItems: BotAgendaItemView[];
+  resolvedItems: BotAgendaItemView[];
+};
+
+type AgendaItemRow = {
+  id: string;
+  bot_id: string;
+  title: string;
+  status: BotAgendaStatus;
+  detail: string;
+  check_criteria: string;
+  next_check_at: number | null;
+  check_interval_minutes: number;
+  stop_at: number | null;
+  resolution_note: string;
+  decision_memory_id: string | null;
+  source_session_id: string | null;
+  version: number;
+  failure_count: number;
+  last_error: string;
+  lease_until: number;
+  created_at: number;
+  updated_at: number;
+  resolved_at: number | null;
+};
+
+type AgendaSettingsRow = {
+  bot_id: string;
+  enabled: number;
+  timezone: string;
+  notify_user_id: number | null;
+  check_session_id: string | null;
+  daily_day: string;
+  daily_runs: number;
+  last_check_at: number | null;
+  updated_at: number;
+};
+
+type AgendaEventRow = {
+  seq: number;
+  item_id: string;
+  bot_id: string;
+  version: number;
+  at: number;
+  kind: string;
+  summary: string;
+  next_check_at: number | null;
+  session_id: string | null;
+  unread: number;
+  delivery: string;
+};
+
+/**
+ * Strict MCP input schema for `bot_agenda`.
+ * Intentionally omits `botId`, `sessionId`, tokens, and master `enable`/`disable` switches.
+ * Consumed by `bots-mcp.routes.ts`.
+ */
+export const botAgendaMcpInputSchema = z
+  .object({
+    action: z.enum(['list', 'upsert', 'resolve']),
+    id: z.string().trim().min(1).max(100).optional(),
+    title: z.string().trim().min(1).max(AGENDA_TITLE_MAX_CHARS).optional(),
+    status: z.enum(['active', 'waiting_user']).optional(),
+    detail: z.string().trim().max(600).optional(),
+    checkCriteria: z.string().trim().max(400).optional(),
+    nextCheckAt: z.string().trim().max(64).nullable().optional(),
+    checkIntervalMinutes: z.number().int().min(MIN_REPEAT_CHECK_MINUTES).max(43_200).optional(),
+    stopAt: z.string().trim().max(64).nullable().optional(),
+    outcome: z.enum(['completed', 'dropped']).optional(),
+    resolutionNote: z.string().trim().max(500).optional(),
+    decisionFact: z.string().trim().max(500).optional(),
+    notify: z.boolean().optional(),
+  })
+  .strict();
+
+/**
+ * Strict REST input schema for `PUT /api/bots/:botId/agenda/settings` (master circuit breaker).
+ * Consumed by `bots.routes.ts`.
+ */
+export const botAgendaSettingsUpdateSchema = z
+  .object({
+    enabled: z.boolean(),
+    timezone: z.string().trim().min(1).max(80).optional(),
+  })
+  .strict();
+
+function normalizeSingleLine(text: string): string {
+  return text
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/^[-*]\s+\[[ xX]\]\s+/, '')
+    .replace(/^[-*]\s+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeTitleLookupKey(title: string): string {
+  return normalizeSingleLine(title).toLowerCase();
+}
+
+function resolveValidTimezone(zone?: string | null): string {
+  const candidate = zone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: candidate });
+    return candidate;
+  } catch (error) {
+    if (error instanceof RangeError) {
+      throw new AppError(`无效的时区：${candidate}`, {
+        code: 'AGENDA_INVALID_TIMEZONE',
+        statusCode: 400,
+      });
+    }
+    throw error;
+  }
+}
+
+function parseOptionalIsoTimestamp(
+  raw: string | null | undefined,
+  fieldName: string,
+): number | null | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (raw === null || raw.trim() === '') {
+    return null;
+  }
+  const parsedSchema = z.string().datetime({ offset: true }).safeParse(raw.trim());
+  if (!parsedSchema.success) {
+    throw new AppError(`${fieldName} 必须是带时区偏移的 ISO 时间（例如 2026-12-25T09:00:00+08:00）`, {
+      code: 'AGENDA_INVALID_TIMESTAMP',
+      statusCode: 400,
+    });
+  }
+  const ms = Date.parse(parsedSchema.data);
+  if (!Number.isFinite(ms)) {
+    throw new AppError(`${fieldName} 时间格式无效`, {
+      code: 'AGENDA_INVALID_TIMESTAMP',
+      statusCode: 400,
+    });
+  }
+  return ms;
+}
+
+function formatShortTimestamp(epochMs: number, timezone: string): string {
+  try {
+    return new Intl.DateTimeFormat('sv-SE', {
+      timeZone: timezone || 'UTC',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date(epochMs));
+  } catch (error) {
+    console.warn('[BotAgenda] Cannot format timestamp, using UTC:', timezone, error);
+    return new Date(epochMs).toISOString().slice(5, 16).replace('T', ' ');
+  }
+}
+
+function truncateChars(text: string, maxChars: number): string {
+  const cleaned = normalizeSingleLine(text);
+  if (cleaned.length <= maxChars) {
+    return cleaned;
+  }
+  return `${cleaned.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
+
+function fitWorkingStateWithinCeiling(candidate: BotWorkingState): BotWorkingState {
+  const state: BotWorkingState = {
+    activeGoals: candidate.activeGoals.map((item) => truncateChars(item, 160)).filter(Boolean).slice(0, 12),
+    blockers: candidate.blockers.map((item) => truncateChars(item, 160)).filter(Boolean).slice(0, 8),
+    nextWakeupNote: candidate.nextWakeupNote.trim().slice(0, 320),
+  };
+
+  while (Buffer.byteLength(JSON.stringify(state), 'utf8') > WORKING_STATE_SAFE_MAX_BYTES) {
+    if (state.nextWakeupNote.length > 0) {
+      state.nextWakeupNote = state.nextWakeupNote.slice(0, Math.max(0, state.nextWakeupNote.length - 48)).trimEnd();
+      continue;
+    }
+    if (state.activeGoals.length > 1) {
+      state.activeGoals.pop();
+      continue;
+    }
+    if (state.blockers.length > 1) {
+      state.blockers.pop();
+      continue;
+    }
+    if (state.activeGoals.length === 1 && state.activeGoals[0]!.length > 32) {
+      state.activeGoals[0] = truncateChars(state.activeGoals[0]!, state.activeGoals[0]!.length - 24);
+      continue;
+    }
+    if (state.blockers.length === 1 && state.blockers[0]!.length > 32) {
+      state.blockers[0] = truncateChars(state.blockers[0]!, state.blockers[0]!.length - 24);
+      continue;
+    }
+    break;
+  }
+  return state;
+}
+
+function ensureSettingsRow(botId: string, userId?: number | null, timezone?: string): AgendaSettingsRow {
+  const db = getConnection();
+  const existing = db
+    .prepare('SELECT * FROM bot_agenda_settings WHERE bot_id = ?')
+    .get(botId) as AgendaSettingsRow | undefined;
+  const resolvedZone = timezone
+    ? resolveValidTimezone(timezone)
+    : (existing?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+  const validUserId = typeof userId === 'number' && Number.isSafeInteger(userId) && userId > 0
+    ? (db.prepare('SELECT id FROM users WHERE id = ? AND is_active = 1').get(userId) as { id: number } | undefined)?.id ?? null
+    : null;
+
+  if (!existing) {
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO bot_agenda_settings(bot_id, enabled, timezone, notify_user_id, updated_at)
+       VALUES (?, 0, ?, ?, ?)`,
+    ).run(botId, resolvedZone, validUserId, now);
+    return db.prepare('SELECT * FROM bot_agenda_settings WHERE bot_id = ?').get(botId) as AgendaSettingsRow;
+  }
+
+  if (!existing.notify_user_id && validUserId) {
+    db.prepare('UPDATE bot_agenda_settings SET notify_user_id = ? WHERE bot_id = ?').run(validUserId, botId);
+    return { ...existing, notify_user_id: validUserId };
+  }
+  return existing;
+}
+
+/**
+ * Records the latest authenticated interactive user on the Bot's agenda settings
+ * when no notification recipient is bound yet.
+ * Consumed by `bots-runtime.service.ts`.
+ */
+export function touchBotAgendaNotifyUser(botId: string, userId: number | null | undefined): void {
+  if (typeof userId !== 'number' || !Number.isSafeInteger(userId) || userId <= 0) {
+    return;
+  }
+  try {
+    const bot = botsDb.getById(botId);
+    if (!bot || bot.status !== 'active') {
+      return;
+    }
+    ensureSettingsRow(botId, userId);
+  } catch (error) {
+    console.warn('[BotAgenda] Cannot bind notification recipient:', botId, error);
+  }
+}
+
+function appendAgendaEvent(input: {
+  itemId: string;
+  botId: string;
+  version: number;
+  at: number;
+  kind: 'created' | 'updated' | 'checked' | 'waiting_user' | 'completed' | 'dropped' | 'error';
+  summary: string;
+  nextCheckAt?: number | null;
+  sessionId?: string | null;
+  notify?: boolean;
+}): void {
+  const notify = Boolean(input.notify);
+  getConnection()
+    .prepare(
+      `INSERT INTO bot_agenda_events(
+         item_id, bot_id, version, at, kind, summary, next_check_at, session_id, unread, delivery, retry_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      input.itemId,
+      input.botId,
+      input.version,
+      input.at,
+      input.kind,
+      input.summary.trim().slice(0, 600),
+      input.nextCheckAt ?? null,
+      input.sessionId ?? null,
+      notify ? 1 : 0,
+      notify ? 'pending' : 'local',
+      notify ? input.at : null,
+    );
+}
+
+/**
+ * Derives `BotWorkingState` from active/waiting agenda rows and mirrors it atomically
+ * to `.bot/STATE.md` and `bots.working_state_json` so workspace Markdown and legacy readers
+ * never diverge from the single agenda table.
+ */
+function syncDerivedWorkingStateFromAgenda(botId: string): BotWorkingState | null {
+  const bot = botsDb.getById(botId);
+  if (!bot) {
+    return null;
+  }
+  const db = getConnection();
+  const settings = ensureSettingsRow(botId);
+  const openRows = db
+    .prepare(
+      `SELECT title, status, detail, next_check_at
+       FROM bot_agenda_items
+       WHERE bot_id = ? AND status IN ('waiting_user', 'active')
+       ORDER BY CASE status WHEN 'waiting_user' THEN 0 ELSE 1 END,
+                next_check_at IS NULL ASC, next_check_at ASC, created_at ASC`,
+    )
+    .all(botId) as Array<{
+    title: string;
+    status: 'waiting_user' | 'active';
+    detail: string;
+    next_check_at: number | null;
+  }>;
+
+  const blockers = openRows
+    .filter((row) => row.status === 'waiting_user')
+    .map((row) => normalizeSingleLine(row.title))
+    .filter(Boolean);
+  const activeGoals = openRows
+    .filter((row) => row.status === 'active')
+    .map((row) => normalizeSingleLine(row.title))
+    .filter(Boolean);
+
+  const scheduledNotes = openRows
+    .filter((row) => row.status === 'active' && row.next_check_at !== null)
+    .slice(0, 3)
+    .map((row) => `${formatShortTimestamp(row.next_check_at!, settings.timezone)} 复查：${truncateChars(row.title, 48)}`);
+
+  const firstDetail = openRows.find((row) => row.detail.trim().length > 0)?.detail.trim() ?? '';
+  const nextWakeupNote = scheduledNotes.length > 0
+    ? scheduledNotes.join('；')
+    : truncateChars(firstDetail, 200);
+
+  const derived = fitWorkingStateWithinCeiling({
+    activeGoals,
+    blockers,
+    nextWakeupNote,
+  });
+
+  const serialized = JSON.stringify(derived);
+  try {
+    botWorkspaceStore.writeWorkingState(bot.project_path, bot.name, derived);
+  } catch (error) {
+    console.warn('[BotAgenda] Failed to mirror .bot/STATE.md from agenda:', {
+      botId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  botsDb.updateWorkingStateJson(botId, serialized);
+  return derived;
+}
+
+/**
+ * Reconciles external working-state mutations (initial `createBot` goals, `BotProfileProposalCard`
+ * initial goals, `BotAutoConsolidator` patches, or direct user edits to `.bot/STATE.md`) into
+ * `bot_agenda_items` so both representations remain backed by the same rows.
+ * Consumed by `bots.service.ts`.
+ */
+export function reconcileAgendaWithWorkingState(
+  botId: string,
+  workingState: BotWorkingState,
+  previousState: BotWorkingState,
+  now = Date.now(),
+): void {
+  const db = getConnection();
+  const bot = botsDb.getById(botId);
+  if (!bot) {
+    return;
+  }
+
+  db.transaction(() => {
+    const openRows = db
+      .prepare(
+        `SELECT * FROM bot_agenda_items
+         WHERE bot_id = ? AND status IN ('active', 'waiting_user')
+         ORDER BY updated_at DESC`,
+      )
+      .all(botId) as AgendaItemRow[];
+
+    // Only the saved snapshot knows which titles survived the size cap and prior edits.
+    const previouslyVisibleGoalKeys = new Set(previousState.activeGoals.map(normalizeTitleLookupKey));
+    const previouslyVisibleBlockerKeys = new Set(previousState.blockers.map(normalizeTitleLookupKey));
+
+    const desiredBlockers = workingState.blockers
+      .map((line) => normalizeSingleLine(line))
+      .filter(Boolean);
+    const desiredGoals = workingState.activeGoals
+      .map((line) => normalizeSingleLine(line))
+      .filter((line) => Boolean(line) && !RETIRED_GOAL_PREFIX_REGEX.test(line));
+
+    const desiredBlockerKeys = new Set(desiredBlockers.map(normalizeTitleLookupKey));
+    const desiredGoalKeys = new Set(desiredGoals.map(normalizeTitleLookupKey));
+
+    const matchedIds = new Set<string>();
+    const existingBlockerKeys = new Set<string>();
+    const existingGoalKeys = new Set<string>();
+
+    const matchesDesired = (rowTitle: string, keySet: ReadonlySet<string>): string | null => {
+      const fullKey = normalizeTitleLookupKey(rowTitle);
+      if (keySet.has(fullKey)) {
+        return fullKey;
+      }
+      const truncatedKey = normalizeTitleLookupKey(truncateChars(rowTitle, AGENDA_TITLE_MAX_CHARS));
+      if (keySet.has(truncatedKey)) {
+        return truncatedKey;
+      }
+      return null;
+    };
+
+    // Pass 1: same-status matches (including truncated representation for >160-char legacy titles).
+    for (const row of openRows) {
+      if (row.status === 'waiting_user') {
+        const matchedKey = matchesDesired(row.title, desiredBlockerKeys);
+        if (matchedKey && !existingBlockerKeys.has(matchedKey)) {
+          existingBlockerKeys.add(matchedKey);
+          matchedIds.add(row.id);
+        }
+        continue;
+      }
+      if (row.status === 'active') {
+        const matchedKey = matchesDesired(row.title, desiredGoalKeys);
+        if (matchedKey && !existingGoalKeys.has(matchedKey)) {
+          existingGoalKeys.add(matchedKey);
+          matchedIds.add(row.id);
+        }
+      }
+    }
+
+    // Pass 2: cross-status moves (blocker <-> goal) preserve item ID and event history.
+    for (const row of openRows) {
+      if (matchedIds.has(row.id)) {
+        continue;
+      }
+      if (row.status === 'waiting_user') {
+        const movedGoalKey = matchesDesired(row.title, desiredGoalKeys);
+        if (movedGoalKey && !existingGoalKeys.has(movedGoalKey)) {
+          existingGoalKeys.add(movedGoalKey);
+          matchedIds.add(row.id);
+          const nextVersion = row.version + 1;
+          db.prepare(
+            `UPDATE bot_agenda_items
+             SET status = 'active', updated_at = ?, version = ?
+             WHERE id = ?`,
+          ).run(now, nextVersion, row.id);
+          appendAgendaEvent({
+            itemId: row.id,
+            botId,
+            version: nextVersion,
+            at: now,
+            kind: 'updated',
+            summary: '从阻塞项转为进行中目标',
+          });
+        }
+        continue;
+      }
+      if (row.status === 'active') {
+        const movedBlockerKey = matchesDesired(row.title, desiredBlockerKeys);
+        if (movedBlockerKey && !existingBlockerKeys.has(movedBlockerKey)) {
+          existingBlockerKeys.add(movedBlockerKey);
+          matchedIds.add(row.id);
+          const nextVersion = row.version + 1;
+          db.prepare(
+            `UPDATE bot_agenda_items
+             SET status = 'waiting_user', next_check_at = NULL, lease_until = 0, updated_at = ?, version = ?
+             WHERE id = ?`,
+          ).run(now, nextVersion, row.id);
+          appendAgendaEvent({
+            itemId: row.id,
+            botId,
+            version: nextVersion,
+            at: now,
+            kind: 'waiting_user',
+            summary: '转为待拍板/阻塞事项',
+          });
+        }
+      }
+    }
+
+    // Close open rows that were genuinely removed from workingState (protecting overflow items
+    // omitted solely due to the 2048B summary ceiling unless the caller explicitly cleared the list).
+    for (const row of openRows) {
+      if (matchedIds.has(row.id)) {
+        continue;
+      }
+      const wasVisible = row.status === 'active'
+        ? matchesDesired(row.title, previouslyVisibleGoalKeys)
+        : matchesDesired(row.title, previouslyVisibleBlockerKeys);
+      const cleared = row.status === 'active' ? desiredGoals.length === 0 : desiredBlockers.length === 0;
+      if (!wasVisible && !cleared) {
+        continue;
+      }
+      const nextVersion = row.version + 1;
+      db.prepare(
+        `UPDATE bot_agenda_items
+         SET status = 'completed', next_check_at = NULL, lease_until = 0,
+             resolution_note = ?, resolved_at = ?, updated_at = ?, version = ?
+         WHERE id = ?`,
+      ).run(
+        row.status === 'waiting_user' ? '阻塞项已解除' : '目标已完成或移出工作台',
+        now,
+        now,
+        nextVersion,
+        row.id,
+      );
+      db.prepare(
+        "UPDATE bot_agenda_events SET unread = 0, retry_at = NULL, delivery = CASE WHEN retry_at IS NULL THEN delivery ELSE 'cancelled' END WHERE item_id = ?",
+      ).run(row.id);
+      appendAgendaEvent({
+        itemId: row.id,
+        botId,
+        version: nextVersion,
+        at: now,
+        kind: 'completed',
+        summary: row.status === 'waiting_user' ? '阻塞项已解除' : '目标已完成或移出工作台',
+      });
+    }
+
+    const wakeupHint = workingState.nextWakeupNote.trim();
+    let attachedWakeupHint = openRows.some((row) => matchedIds.has(row.id) && row.detail.trim().length > 0);
+
+    for (const blocker of desiredBlockers) {
+      const key = normalizeTitleLookupKey(blocker);
+      if (!key || existingBlockerKeys.has(key)) {
+        continue;
+      }
+      existingBlockerKeys.add(key);
+      const id = randomUUID();
+      db.prepare(
+        `INSERT INTO bot_agenda_items(
+           id, bot_id, title, status, detail, created_at, updated_at
+         ) VALUES (?, ?, ?, 'waiting_user', '', ?, ?)`,
+      ).run(id, botId, blocker, now, now);
+      appendAgendaEvent({
+        itemId: id,
+        botId,
+        version: 1,
+        at: now,
+        kind: 'waiting_user',
+        summary: '登记待拍板/阻塞事项',
+      });
+    }
+
+    for (const goal of desiredGoals) {
+      const key = normalizeTitleLookupKey(goal);
+      if (!key || existingGoalKeys.has(key)) {
+        continue;
+      }
+      existingGoalKeys.add(key);
+      const id = randomUUID();
+      const detail = !attachedWakeupHint && wakeupHint ? wakeupHint.slice(0, 600) : '';
+      attachedWakeupHint = attachedWakeupHint || Boolean(detail);
+      db.prepare(
+        `INSERT INTO bot_agenda_items(
+           id, bot_id, title, status, detail, created_at, updated_at
+         ) VALUES (?, ?, ?, 'active', ?, ?, ?)`,
+      ).run(id, botId, goal, detail, now, now);
+      appendAgendaEvent({
+        itemId: id,
+        botId,
+        version: 1,
+        at: now,
+        kind: 'created',
+        summary: detail ? `加入工作台议程：${detail}` : '加入工作台议程',
+      });
+    }
+  })();
+}
+
+function mapEventRow(row: AgendaEventRow): BotAgendaEventView {
+  return {
+    seq: row.seq,
+    itemId: row.item_id,
+    version: row.version,
+    at: row.at,
+    kind: row.kind,
+    summary: row.summary,
+    nextCheckAt: row.next_check_at,
+    sessionId: row.session_id,
+    unread: row.unread === 1,
+    delivery: row.delivery,
+  };
+}
+
+function mapItemRow(row: AgendaItemRow, events: BotAgendaEventView[]): BotAgendaItemView {
+  return {
+    id: row.id,
+    botId: row.bot_id,
+    title: row.title,
+    status: row.status,
+    detail: row.detail,
+    checkCriteria: row.check_criteria,
+    nextCheckAt: row.next_check_at,
+    checkIntervalMinutes: row.check_interval_minutes,
+    stopAt: row.stop_at,
+    resolutionNote: row.resolution_note,
+    decisionMemoryId: row.decision_memory_id,
+    sourceSessionId: row.source_session_id,
+    version: row.version,
+    failureCount: row.failure_count,
+    lastError: row.last_error,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    resolvedAt: row.resolved_at,
+    events,
+  };
+}
+
+/**
+ * Loads the read-only Workbench Agenda board for a Bot (`GET /api/bots/:botId/agenda`).
+ * When `options.markRead` is true, clears unread flags on delivered/in-app agenda events.
+ * Consumed by `bots.routes.ts`, `bot-context.service.ts`, and tests.
+ */
+export function getBotAgendaBoard(
+  botId: string,
+  options: { userId?: number | null; markRead?: boolean; now?: number } = {},
+): BotAgendaBoardView {
+  const bot = botsDb.getById(botId);
+  if (!bot) {
+    throw new AppError(`Bot not found: ${botId}`, {
+      code: 'BOT_NOT_FOUND',
+      statusCode: 404,
+    });
+  }
+  const now = options.now ?? Date.now();
+  const db = getConnection();
+  const settings = ensureSettingsRow(botId, options.userId);
+
+  if (options.markRead) {
+    const cleared = db
+      .prepare(
+        `UPDATE bot_agenda_events
+         SET unread = 0,
+             retry_at = NULL,
+             delivery = CASE WHEN retry_at IS NULL THEN delivery ELSE 'cancelled' END
+         WHERE bot_id = ? AND unread = 1`,
+      )
+      .run(botId);
+    if (cleared.changes > 0) {
+      broadcastBotsChanged(botId, 'agenda_read');
+    }
+  }
+
+  const openRows = db
+    .prepare(
+      `SELECT * FROM bot_agenda_items
+       WHERE bot_id = ? AND status IN ('waiting_user', 'active')
+       ORDER BY CASE status WHEN 'waiting_user' THEN 0 ELSE 1 END,
+                next_check_at IS NULL ASC, next_check_at ASC, updated_at DESC`,
+    )
+    .all(botId) as AgendaItemRow[];
+
+  const resolvedRows = db
+    .prepare(
+      `SELECT * FROM bot_agenda_items
+       WHERE bot_id = ? AND status IN ('completed', 'dropped')
+       ORDER BY COALESCE(resolved_at, updated_at) DESC
+       LIMIT ?`,
+    )
+    .all(botId, RESOLVED_BOARD_LIMIT) as AgendaItemRow[];
+
+  const allRows = [...openRows, ...resolvedRows];
+  const eventsByItem = new Map<string, BotAgendaEventView[]>();
+  if (allRows.length > 0) {
+    const selectEvents = db.prepare(
+      `SELECT * FROM bot_agenda_events
+       WHERE item_id = ?
+       ORDER BY seq DESC
+       LIMIT ?`,
+    );
+    for (const row of allRows) {
+      const evs = (selectEvents.all(row.id, EVENTS_PER_ITEM_LIMIT) as AgendaEventRow[]).map(mapEventRow);
+      eventsByItem.set(row.id, evs);
+    }
+  }
+
+  const waitingItems = openRows
+    .filter((row) => row.status === 'waiting_user')
+    .map((row) => mapItemRow(row, eventsByItem.get(row.id) ?? []));
+  const activeItems = openRows
+    .filter((row) => row.status === 'active')
+    .map((row) => mapItemRow(row, eventsByItem.get(row.id) ?? []));
+  const resolvedItems = resolvedRows.map((row) => mapItemRow(row, eventsByItem.get(row.id) ?? []));
+
+  const dueCandidates = activeItems
+    .map((item) => item.nextCheckAt)
+    .filter((due): due is number => typeof due === 'number' && Number.isFinite(due));
+  const nextDueAt = dueCandidates.length > 0 ? Math.min(...dueCandidates) : null;
+  const effectiveZone = settings.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const todayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: effectiveZone }).format(new Date(now));
+  const dailyRunsToday = settings.daily_day === todayKey ? settings.daily_runs : 0;
+
+  return {
+    schedulerEnabled: scheduledJobsSettingsService.isEnabled(),
+    now,
+    settings: {
+      enabled: settings.enabled === 1,
+      timezone: effectiveZone,
+      checkSessionId: settings.check_session_id,
+      dailyDay: todayKey,
+      dailyRuns: dailyRunsToday,
+      dailyLimit: MAX_DAILY_AGENDA_CHECKS,
+      lastCheckAt: settings.last_check_at,
+      nextDueAt,
+    },
+    waitingItems,
+    activeItems,
+    resolvedItems,
+  };
+}
+
+/**
+ * Updates the Bot's master autonomous check circuit-breaker (`PUT /api/bots/:botId/agenda/settings`).
+ * Strictly invoked by authenticated Web users, never exposed to MCP tools.
+ * Consumed by `bots.routes.ts` and tests.
+ */
+export function updateBotAgendaSettings(
+  botId: string,
+  userId: number,
+  rawInput: unknown,
+  now = Date.now(),
+): BotAgendaBoardView {
+  const parsed = botAgendaSettingsUpdateSchema.parse(rawInput);
+  const bot = botsDb.getById(botId);
+  if (!bot) {
+    throw new AppError(`Bot not found: ${botId}`, {
+      code: 'BOT_NOT_FOUND',
+      statusCode: 404,
+    });
+  }
+  if (bot.status !== 'active') {
+    throw new AppError('当前 Bot 已归档，无法开启或修改自主复查。', {
+      code: 'BOT_INACTIVE',
+      statusCode: 409,
+    });
+  }
+  const project = projectsDb.getProjectPath(bot.project_path);
+  if (!project || project.isArchived) {
+    throw new AppError('Bot 所属项目已归档或不可用。', {
+      code: 'BOT_PROJECT_INACTIVE',
+      statusCode: 409,
+    });
+  }
+  if (parsed.enabled && !scheduledJobsSettingsService.isEnabled()) {
+    throw new AppError('请先在系统设置中开启定时任务总开关。', {
+      code: 'SCHEDULER_DISABLED',
+      statusCode: 400,
+    });
+  }
+
+  const existing = ensureSettingsRow(botId, userId, parsed.timezone);
+  const timezone = parsed.timezone ? resolveValidTimezone(parsed.timezone) : existing.timezone;
+
+  getConnection()
+    .prepare(
+      `UPDATE bot_agenda_settings
+       SET enabled = ?, timezone = ?, notify_user_id = ?, updated_at = ?
+       WHERE bot_id = ?`,
+    )
+    .run(parsed.enabled ? 1 : 0, timezone, userId, now, botId);
+
+  broadcastBotsChanged(botId, 'agenda_settings');
+  return getBotAgendaBoard(botId, { userId, now });
+}
+
+/**
+ * Attaches `agendaUnread` badge counts to Bot summaries for sidebar and session bar display.
+ * Consumed by `bots.routes.ts`.
+ */
+export function withAgendaUnreadCounts<T extends { botId: string }>(bots: T[]): T[] {
+  if (bots.length === 0) {
+    return bots;
+  }
+  const rows = getConnection()
+    .prepare(
+      `SELECT bot_id AS botId, COUNT(*) AS n
+       FROM bot_agenda_events
+       WHERE unread = 1
+       GROUP BY bot_id`,
+    )
+    .all() as Array<{ botId: string; n: number }>;
+  const counts = new Map(rows.map((row) => [row.botId, row.n]));
+  return bots.map((bot) => (
+    counts.has(bot.botId) ? { ...bot, agendaUnread: counts.get(bot.botId) } : bot
+  ));
+}
+
+function resolveItemByIdOrPrefix(botId: string, idOrPrefix: string): AgendaItemRow | null {
+  const cleaned = idOrPrefix.trim();
+  if (!cleaned) {
+    return null;
+  }
+  const db = getConnection();
+  const exact = db
+    .prepare('SELECT * FROM bot_agenda_items WHERE bot_id = ? AND id = ?')
+    .get(botId, cleaned) as AgendaItemRow | undefined;
+  if (exact) {
+    return exact;
+  }
+  if (cleaned.length < 6 || /[%_\\]/.test(cleaned)) {
+    return null;
+  }
+  const prefixMatches = db
+    .prepare('SELECT * FROM bot_agenda_items WHERE bot_id = ? AND id LIKE ? LIMIT 2')
+    .all(botId, `${cleaned}%`) as AgendaItemRow[];
+  if (prefixMatches.length > 1) {
+    throw new AppError(`议程短编号 "${cleaned}" 匹配到多条记录，请先调用 list 使用完整 id。`, {
+      code: 'AGENDA_AMBIGUOUS_ID',
+      statusCode: 400,
+    });
+  }
+  return prefixMatches[0] ?? null;
+}
+
+/** Shared open agenda fields for bot_state_get and bot_agenda list in bots-mcp.routes. */
+export function openAgendaView(board: BotAgendaBoardView) {
+  return {
+    autonomousCheckEnabled: board.settings.enabled && board.schedulerEnabled,
+    timezone: board.settings.timezone,
+    waitingItems: board.waitingItems,
+    activeItems: board.activeItems,
+  };
+}
+
+/**
+ * Executes a `bot_agenda` MCP tool action (`list`, `upsert`, or `resolve`) on behalf of
+ * an authenticated active Bot session (Web interactive, IM channel, scheduled run, or check run).
+ * Consumed by `bots-mcp.routes.ts` and tests.
+ */
+export async function manageBotAgendaFromMcp(
+  caller: { botId: string; sessionId: string },
+  rawInput: unknown,
+  options: { memoryManager?: BotMemoryManager; now?: number } = {},
+) {
+  const input = botAgendaMcpInputSchema.parse(rawInput);
+  const now = options.now ?? Date.now();
+  const memoryManager = options.memoryManager ?? botMemoryManager;
+  const { botId, sessionId } = caller;
+
+  const bot = botsDb.getById(botId);
+  if (!bot || bot.status !== 'active') {
+    throw new AppError('当前 Bot 不存在或已归档。', {
+      code: 'BOT_INACTIVE',
+      statusCode: 403,
+    });
+  }
+
+  if (input.action === 'list') {
+    const board = getBotAgendaBoard(botId, { now });
+    return {
+      ...openAgendaView(board),
+      recentResolvedItems: board.resolvedItems.slice(0, 5),
+    };
+  }
+
+  const db = getConnection();
+
+  if (input.action === 'upsert') {
+    const parsedNextCheck = parseOptionalIsoTimestamp(input.nextCheckAt, 'nextCheckAt');
+    const parsedStopAt = parseOptionalIsoTimestamp(input.stopAt, 'stopAt');
+    if (parsedNextCheck !== undefined && parsedNextCheck !== null && parsedNextCheck <= now) {
+      throw new AppError('nextCheckAt 必须是未来的时间。', {
+        code: 'AGENDA_PAST_CHECK_TIME',
+        statusCode: 400,
+      });
+    }
+
+    const updatedItemId = db.transaction(() => {
+      let existing = input.id ? resolveItemByIdOrPrefix(botId, input.id) : null;
+      if (input.id && !existing) {
+        throw new AppError(`找不到议程项：${input.id}`, {
+          code: 'AGENDA_ITEM_NOT_FOUND',
+          statusCode: 404,
+        });
+      }
+
+      const normalizedTitle = input.title ? normalizeSingleLine(input.title) : undefined;
+      if (!existing) {
+        if (!normalizedTitle) {
+          throw new AppError('新建议程项必须提供 title。', {
+            code: 'AGENDA_TITLE_REQUIRED',
+            statusCode: 400,
+          });
+        }
+        // Deduplicate against an already-open item with the same normalized title.
+        const openCandidates = db
+          .prepare(
+            `SELECT * FROM bot_agenda_items
+             WHERE bot_id = ? AND status IN ('active', 'waiting_user')`,
+          )
+          .all(botId) as AgendaItemRow[];
+        const titleKey = normalizeTitleLookupKey(normalizedTitle);
+        existing = openCandidates.find((row) => normalizeTitleLookupKey(row.title) === titleKey) ?? null;
+      }
+
+      const nextStatus: 'active' | 'waiting_user' = input.status
+        ?? (existing && (existing.status === 'active' || existing.status === 'waiting_user')
+          ? existing.status
+          : 'active');
+      const finalNextCheckAt = nextStatus === 'waiting_user'
+        ? null
+        : parsedNextCheck !== undefined
+          ? parsedNextCheck
+          : (existing?.next_check_at ?? null);
+      const finalStopAt = parsedStopAt !== undefined
+        ? parsedStopAt
+        : (existing?.stop_at ?? null);
+
+      if (finalStopAt !== null && finalNextCheckAt !== null && finalStopAt < finalNextCheckAt) {
+        throw new AppError('stopAt 截止时间不能早于 nextCheckAt。', {
+          code: 'AGENDA_INVALID_STOP_TIME',
+          statusCode: 400,
+        });
+      }
+
+      const intervalMinutes = input.checkIntervalMinutes
+        ?? existing?.check_interval_minutes
+        ?? DEFAULT_CHECK_INTERVAL_MINUTES;
+
+      if (!existing) {
+        const id = randomUUID();
+        const detail = input.detail ?? '';
+        const criteria = input.checkCriteria ?? '';
+        db.prepare(
+          `INSERT INTO bot_agenda_items(
+             id, bot_id, title, status, detail, check_criteria, next_check_at,
+             check_interval_minutes, stop_at, source_session_id, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          id,
+          botId,
+          normalizedTitle!,
+          nextStatus,
+          detail,
+          criteria,
+          finalNextCheckAt,
+          intervalMinutes,
+          finalStopAt,
+          sessionId,
+          now,
+          now,
+        );
+        appendAgendaEvent({
+          itemId: id,
+          botId,
+          version: 1,
+          at: now,
+          kind: nextStatus === 'waiting_user' ? 'waiting_user' : 'created',
+          summary: detail || normalizedTitle!,
+          nextCheckAt: finalNextCheckAt,
+          sessionId,
+          notify: Boolean(input.notify),
+        });
+        return id;
+      }
+
+      const nextVersion = existing.version + 1;
+      const nextTitle = normalizedTitle ?? existing.title;
+      const nextDetail = input.detail !== undefined ? input.detail : existing.detail;
+      const nextCriteria = input.checkCriteria !== undefined ? input.checkCriteria : existing.check_criteria;
+
+      db.prepare(
+        `UPDATE bot_agenda_items
+         SET title = ?, status = ?, detail = ?, check_criteria = ?, next_check_at = ?,
+             check_interval_minutes = ?, stop_at = ?, resolution_note = '', resolved_at = NULL,
+             failure_count = 0, last_error = '', lease_until = 0, version = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run(
+        nextTitle,
+        nextStatus,
+        nextDetail,
+        nextCriteria,
+        finalNextCheckAt,
+        intervalMinutes,
+        finalStopAt,
+        nextVersion,
+        now,
+        existing.id,
+      );
+
+      appendAgendaEvent({
+        itemId: existing.id,
+        botId,
+        version: nextVersion,
+        at: now,
+        kind: nextStatus === 'waiting_user' ? 'waiting_user' : 'updated',
+        summary: nextDetail || `已更新议程：${nextTitle}`,
+        nextCheckAt: finalNextCheckAt,
+        sessionId,
+        notify: Boolean(input.notify),
+      });
+      return existing.id;
+    })();
+
+    syncDerivedWorkingStateFromAgenda(botId);
+    broadcastBotsChanged(botId, 'agenda_upserted');
+    const board = getBotAgendaBoard(botId, { now });
+    const item = [...board.waitingItems, ...board.activeItems].find((entry) => entry.id === updatedItemId) ?? null;
+    return {
+      status: 'upserted',
+      autonomousCheckEnabled: board.settings.enabled && board.schedulerEnabled,
+      item,
+    };
+  }
+
+  // action === 'resolve'
+  if (!input.id) {
+    throw new AppError('resolve 操作必须提供目标议程的 id。', {
+      code: 'AGENDA_ID_REQUIRED',
+      statusCode: 400,
+    });
+  }
+  if (!input.outcome) {
+    throw new AppError("resolve 操作必须指定 outcome（'completed' 或 'dropped'）。", {
+      code: 'AGENDA_OUTCOME_REQUIRED',
+      statusCode: 400,
+    });
+  }
+
+  const target = resolveItemByIdOrPrefix(botId, input.id);
+  if (!target) {
+    throw new AppError(`找不到议程项：${input.id}`, {
+      code: 'AGENDA_ITEM_NOT_FOUND',
+      statusCode: 404,
+    });
+  }
+
+  const outcome = input.outcome;
+  const resolutionNote = input.resolutionNote?.trim()
+    || (outcome === 'dropped' ? '用户确认不再跟进' : '已完成');
+
+  // Persist durable decision memory when dropping an item ("不再跟进") or when an explicit
+  // decisionFact is provided, so future scheduled patrols and chats respect the boundary.
+  let decisionMemoryId: string | null = target.decision_memory_id;
+  const explicitFact = input.decisionFact?.trim() ?? '';
+  const shouldWriteDecisionMemory = outcome === 'dropped' || explicitFact.length > 0;
+  if (shouldWriteDecisionMemory) {
+    const decisionContent = explicitFact
+      || `已确认不再跟进「${target.title}」（${resolutionNote}），后续巡检与整理不再重复生成该待办，除非用户主动重提。`;
+    const retained = await memoryManager.retain({
+      botId,
+      opId: `agenda-resolve:${target.id}:v${target.version + 1}`,
+      tier: 'semantic',
+      category: 'decision',
+      content: decisionContent,
+      importance: 4,
+      tags: ['agenda-decision', outcome],
+      sourceSessionId: sessionId,
+      evidenceNote: `议程结项 (${outcome}): ${target.title}`,
+    });
+    decisionMemoryId = retained.record.recordId;
+  }
+
+  db.transaction(() => {
+    const latest = db
+      .prepare('SELECT * FROM bot_agenda_items WHERE id = ? AND bot_id = ?')
+      .get(target.id, botId) as AgendaItemRow | undefined;
+    if (!latest) {
+      return;
+    }
+    const nextVersion = latest.version + 1;
+    db.prepare(
+      `UPDATE bot_agenda_items
+       SET status = ?, next_check_at = NULL, lease_until = 0, failure_count = 0, last_error = '',
+           resolution_note = ?, decision_memory_id = COALESCE(?, decision_memory_id),
+           resolved_at = ?, updated_at = ?, version = ?
+       WHERE id = ?`,
+    ).run(outcome, resolutionNote, decisionMemoryId, now, now, nextVersion, latest.id);
+
+    db.prepare(
+      `UPDATE bot_agenda_events
+       SET unread = 0, retry_at = NULL,
+           delivery = CASE WHEN retry_at IS NULL THEN delivery ELSE 'cancelled' END
+       WHERE item_id = ?`,
+    ).run(latest.id);
+
+    appendAgendaEvent({
+      itemId: latest.id,
+      botId,
+      version: nextVersion,
+      at: now,
+      kind: outcome,
+      summary: resolutionNote,
+      nextCheckAt: null,
+      sessionId,
+      notify: Boolean(input.notify),
+    });
+  })();
+
+  syncDerivedWorkingStateFromAgenda(botId);
+  broadcastBotsChanged(botId, 'agenda_resolved');
+  const board = getBotAgendaBoard(botId, { now });
+  const resolvedItem = board.resolvedItems.find((entry) => entry.id === target.id) ?? null;
+  return {
+    status: 'resolved',
+    outcome,
+    decisionMemoryId,
+    item: resolvedItem,
+  };
+}
+
+/**
+ * Formats active and waiting agenda items into a concise prompt block for
+ * `bot-context.service.ts` (session warm snapshot and detached scheduled wakeups).
+ * Consumed by `bot-context.service.ts`.
+ */
+export function formatBotAgendaPromptSection(botId: string, fallbackWorkingState?: BotWorkingState): string | null {
+  try {
+    const board = getBotAgendaBoard(botId);
+    const lines: string[] = [];
+
+    if (board.waitingItems.length > 0) {
+      lines.push('Waiting for User Decision / Blockers:');
+      for (const item of board.waitingItems.slice(0, 6)) {
+        const shortId = item.id.slice(0, 8);
+        const detailSuffix = item.detail ? ` — ${truncateChars(item.detail, 140)}` : '';
+        lines.push(`- [id=${shortId}] ${item.title}${detailSuffix}`);
+      }
+    }
+
+    if (board.activeItems.length > 0) {
+      lines.push('Active & Monitored Goals:');
+      for (const item of board.activeItems.slice(0, 8)) {
+        const shortId = item.id.slice(0, 8);
+        const dueTag = item.nextCheckAt
+          ? ` (next auto-check: ${formatShortTimestamp(item.nextCheckAt, board.settings.timezone)})`
+          : '';
+        const detailSuffix = item.detail ? ` — ${truncateChars(item.detail, 140)}` : '';
+        lines.push(`- [id=${shortId}] ${item.title}${dueTag}${detailSuffix}`);
+      }
+    }
+
+    if (lines.length > 0) {
+      return `Workbench Agenda (single source of truth; maintain via \`bot_agenda\`):\n${lines.join('\n')}`;
+    }
+  } catch (error) {
+    console.warn('[BotAgenda] Cannot load agenda, using workbench snapshot:', botId, error);
+  }
+
+  if (!fallbackWorkingState) {
+    return null;
+  }
+  const fallbackLines: string[] = [];
+  if (fallbackWorkingState.blockers.length > 0) {
+    fallbackLines.push(`Waiting for User Decision / Blockers: ${fallbackWorkingState.blockers.join(' | ')}`);
+  }
+  if (fallbackWorkingState.activeGoals.length > 0) {
+    fallbackLines.push(`Active & Monitored Goals: ${fallbackWorkingState.activeGoals.join(' | ')}`);
+  }
+  if (fallbackWorkingState.nextWakeupNote.trim()) {
+    fallbackLines.push(`Next Note: ${fallbackWorkingState.nextWakeupNote.trim()}`);
+  }
+  return fallbackLines.length > 0
+    ? `Workbench Agenda (single source of truth; maintain via \`bot_agenda\`):\n${fallbackLines.join('\n')}`
+    : null;
+}
+
+function buildAutonomousCheckPrompt(
+  items: AgendaItemRow[],
+  timezone: string,
+  now: number,
+): string {
+  const nowIso = new Date(now).toISOString();
+  const itemBlocks = items.map((item, idx) => {
+    const parts = [
+      `${idx + 1}. [id=${item.id}] ${item.title}`,
+      `   - 当前摘要: ${item.detail || '（暂无）'}`,
+      `   - 复查标准/结束条件: ${item.check_criteria || '核实最新客观状态并判断是否达标或存在异常'}`,
+      `   - 默认复查周期: ${item.check_interval_minutes} 分钟`,
+    ];
+    if (item.stop_at) {
+      parts.push(`   - 截止时间: ${new Date(item.stop_at).toISOString()}`);
+    }
+    return parts.join('\n');
+  });
+
+  return [
+    `[系统自动复查回合 · 当前时间 ${nowIso} · 时区 ${timezone}]`,
+    '以下工作台议程项已到达自动复查时间：',
+    '',
+    ...itemBlocks,
+    '',
+    '执行规范（必须严格遵守）：',
+    '1. 只读取证：允许使用文件读取、巡检报告读取、记忆检索及只读状态探测命令（如 du、ps、netstat、git status 等）核实真实证据；严禁修改业务代码或配置、严禁杀进程或执行任何破坏性写操作。',
+    '2. 逐项调用 `bot_agenda` 结算（传入上述完整 `id`）：',
+    '   - 若指标正常或无实质变化：调用 `bot_agenda({ action: "upsert", id, status: "active", detail: "<最新实测数据>", nextCheckAt: "<至少30分钟后的ISO时间>", notify: false })` 静默顺延，不要打扰用户；',
+    '   - 若证据确认目标已完成：调用 `bot_agenda({ action: "resolve", id, outcome: "completed", resolutionNote: "<完成证据摘要>", notify: true })`；',
+    '   - 若发现确切异常或卡在需用户拍板的问题：调用 `bot_agenda({ action: "upsert", id, status: "waiting_user", detail: "<实测证据与待决定问题>", nextCheckAt: null, notify: true })`。',
+    '3. 完成所有到期项的 `bot_agenda` 调用后，输出简短复查小结结束回合。',
+  ].join('\n');
+}
+
+type AgendaCheckTurnInput = {
+  botId: string;
+  sessionId: string;
+  userId: number | null;
+  content: string;
+  botRunToken: string;
+  onBeforeEngineLaunch: () => { allowed: true } | { allowed: false; reason?: string };
+};
+
+type AgendaCheckTurnOutcome = {
+  started: boolean;
+  busy?: boolean;
+  error: string | null;
+  terminalStatus?: 'completed' | 'failed' | 'interrupted' | 'unknown';
+};
+
+type AgendaCheckTurnRunner = (input: AgendaCheckTurnInput) => Promise<AgendaCheckTurnOutcome>;
+
+function resolveOrRotateCheckSession(
+  botId: string,
+  settings: AgendaSettingsRow,
+  now: number,
+  createCheckSession: (botId: string, previousSessionId: string | null) => { sessionId: string; provider: LLMProvider },
+  onCheckSessionRotated?: (previousSessionId: string, newSessionId: string) => void,
+): string | null {
+  const existingId = settings.check_session_id;
+  if (existingId) {
+    const row = sessionsDb.getSessionById(existingId);
+    if (row && !row.isArchived && row.bot_id === botId) {
+      if (chatRunRegistry.isProcessing(existingId)) {
+        return null;
+      }
+      const createdAtMs = Date.parse(row.created_at);
+      const expired = Number.isFinite(createdAtMs)
+        && now - createdAtMs >= CHECK_SESSION_ROTATE_DAYS * DAY_MS;
+      if (!expired) {
+        return existingId;
+      }
+      const rotated = createCheckSession(botId, existingId);
+      try {
+        sessionsDb.updateSessionIsArchived(existingId, true);
+      } catch (error) {
+        console.error('[BotAgenda] Failed to archive previous check session:', botId, existingId, error);
+      }
+      // Revocation is independent of the archive write. Never log token material.
+      try {
+        onCheckSessionRotated?.(existingId, rotated.sessionId);
+      } catch {
+        console.error('[BotAgenda] Failed to revoke previous check session token:', botId, existingId);
+      }
+      getConnection()
+        .prepare('UPDATE bot_agenda_settings SET check_session_id = ? WHERE bot_id = ?')
+        .run(rotated.sessionId, botId);
+      return rotated.sessionId;
+    }
+  }
+
+  const created = createCheckSession(botId, null);
+  getConnection()
+    .prepare('UPDATE bot_agenda_settings SET check_session_id = ? WHERE bot_id = ?')
+    .run(created.sessionId, botId);
+  return created.sessionId;
+}
+
+async function deliverPendingAgendaNotices(
+  now: number,
+  sendNotice: typeof deliverAgendaNotice,
+): Promise<void> {
+  const db = getConnection();
+  const fallbackUser = db
+    .prepare('SELECT id FROM users WHERE is_active = 1 ORDER BY id ASC LIMIT 1')
+    .get() as { id: number } | undefined;
+
+  const pending = db
+    .prepare(
+      `SELECT e.seq, e.attempts, e.summary, e.bot_id AS botId,
+              i.title AS itemTitle, i.status AS itemStatus,
+              s.timezone, u.id AS notifyUserId
+       FROM bot_agenda_events e
+       JOIN bot_agenda_items i ON i.id = e.item_id
+       JOIN bot_agenda_settings s ON s.bot_id = e.bot_id
+       JOIN bots b ON b.bot_id = e.bot_id
+       JOIN projects p ON p.project_path = b.project_path
+       LEFT JOIN users u ON u.id = s.notify_user_id AND u.is_active = 1
+       WHERE e.unread = 1
+         AND e.retry_at IS NOT NULL
+         AND e.retry_at <= ?
+         AND s.enabled = 1
+         AND b.status = 'active'
+         AND p.isArchived = 0`,
+    )
+    .all(now) as Array<{
+    seq: number;
+    attempts: number;
+    summary: string;
+    botId: string;
+    itemTitle: string;
+    itemStatus: BotAgendaStatus;
+    timezone: string;
+    notifyUserId: number | null;
+  }>;
+
+  const groups = new Map<string, Array<Omit<(typeof pending)[number], 'notifyUserId'> & { notifyUserId: number }>>();
+  for (const row of pending) {
+    if (row.itemStatus === 'dropped') {
+      db.prepare("UPDATE bot_agenda_events SET unread = 0, retry_at = NULL, delivery = 'cancelled' WHERE seq = ?")
+        .run(row.seq);
+      continue;
+    }
+    const recipientId = row.notifyUserId ?? fallbackUser?.id ?? null;
+    if (!recipientId) {
+      db.prepare("UPDATE bot_agenda_events SET retry_at = NULL, delivery = 'local' WHERE seq = ?")
+        .run(row.seq);
+      continue;
+    }
+    const zone = row.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const hour = Number(
+      new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hour12: false, timeZone: zone }).format(new Date(now)),
+    );
+    if (hour < 8 || hour >= 22) {
+      continue;
+    }
+    const key = `${recipientId}:${row.botId}`;
+    const list = groups.get(key) ?? [];
+    list.push({ ...row, notifyUserId: recipientId });
+    groups.set(key, list);
+  }
+
+  for (const group of groups.values()) {
+    if (!scheduledJobsSettingsService.isEnabled()) {
+      return;
+    }
+    const claimUntil = now + 2 * MINUTE_MS;
+    const claimed = group.filter(
+      (entry) =>
+        db
+          .prepare('UPDATE bot_agenda_events SET retry_at = ? WHERE seq = ? AND retry_at <= ?')
+          .run(claimUntil, entry.seq, now).changes > 0,
+    );
+    if (claimed.length === 0) {
+      continue;
+    }
+
+    const head = claimed[0]!;
+    const summaryText = claimed.length === 1
+      ? `${head.itemTitle}：${head.summary}`
+      : `${head.itemTitle} 等 ${claimed.length} 项工作台议程有新进展`;
+
+    let deliveryResult = 'failed';
+    try {
+      deliveryResult = await sendNotice(head.notifyUserId, summaryText);
+    } catch (error) {
+      console.error('[BotAgenda] Notification channel delivery failed:', error instanceof Error ? error.message : String(error));
+    }
+
+    for (const entry of claimed) {
+      const nextRetry = deliveryResult === 'failed' && entry.attempts < CHECK_RETRIES_MINUTES.length
+        ? now + CHECK_RETRIES_MINUTES[entry.attempts]! * MINUTE_MS
+        : null;
+      db.prepare(
+        'UPDATE bot_agenda_events SET attempts = attempts + 1, delivery = ?, retry_at = ? WHERE seq = ? AND retry_at = ?',
+      ).run(deliveryResult, nextRetry, entry.seq, claimUntil);
+    }
+  }
+}
+
+/**
+ * Polls due autonomous agenda checks across active Bots and runs read-only verification turns
+ * under each Bot's unattended permission ceiling.
+ * Consumed by `bots-runtime.service.ts` (hooked to `scheduled-job-dispatcher`) and unit tests.
+ */
+export async function pollAgendaChecks(options: {
+  registry: BotRunRegistry;
+  isBotAllowed: (botId: string) => boolean;
+  createCheckSession: (botId: string, previousSessionId: string | null) => { sessionId: string; provider: LLMProvider };
+  preemptConsolidation?: (botId: string) => void;
+  onCheckSessionRotated?: (previousSessionId: string, newSessionId: string) => void;
+  runtime?: ProviderRuntimeGateway;
+  runTurn?: AgendaCheckTurnRunner;
+  deliverNotice?: typeof deliverAgendaNotice;
+  now?: number;
+}): Promise<void> {
+  if (!scheduledJobsSettingsService.isEnabled()) {
+    return;
+  }
+  const now = options.now ?? Date.now();
+  const db = getConnection();
+  const sendNotice = options.deliverNotice ?? deliverAgendaNotice;
+  const runTurn: AgendaCheckTurnRunner | null = options.runTurn
+    ?? (options.runtime
+      ? (turnInput) =>
+          runDetachedChatTurn(
+            {
+              sessionId: turnInput.sessionId,
+              userId: turnInput.userId,
+              content: turnInput.content,
+              botRunSource: 'scheduled',
+              botRunToken: turnInput.botRunToken,
+              suppressNotifications: true,
+              unattendedApprovalTimeoutMs: 2 * MINUTE_MS,
+              onBeforeEngineLaunch: turnInput.onBeforeEngineLaunch,
+            },
+            { runtime: options.runtime! },
+          )
+      : null);
+
+  if (runTurn) {
+    const dueBots = db
+      .prepare(
+        `SELECT DISTINCT s.bot_id AS botId
+         FROM bot_agenda_settings s
+         JOIN bots b ON b.bot_id = s.bot_id
+         JOIN projects p ON p.project_path = b.project_path
+         JOIN bot_agenda_items i ON i.bot_id = s.bot_id
+         WHERE s.enabled = 1
+           AND b.status = 'active'
+           AND p.isArchived = 0
+           AND i.status = 'active'
+           AND i.next_check_at IS NOT NULL
+           AND i.next_check_at <= ?
+           AND i.lease_until <= ?`,
+      )
+      .all(now, now) as Array<{ botId: string }>;
+
+    const results = await Promise.allSettled(
+      dueBots.map(async ({ botId }) => {
+        if (inFlightCheckBots.has(botId)) {
+          return;
+        }
+        if (!scheduledJobsSettingsService.isEnabled() || !options.isBotAllowed(botId)) {
+          return;
+        }
+
+        const settings = ensureSettingsRow(botId);
+        if (settings.enabled !== 1) {
+          return;
+        }
+        const zone = settings.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+        const todayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(new Date(now));
+
+        if (settings.daily_day === todayKey && settings.daily_runs >= MAX_DAILY_AGENDA_CHECKS) {
+          db.prepare(
+            `UPDATE bot_agenda_items
+             SET last_error = '今日自动复查已达上限（12 次），明日自动恢复'
+             WHERE bot_id = ? AND status = 'active' AND next_check_at <= ? AND last_error = ''`,
+          ).run(botId, now);
+          return;
+        }
+
+        options.preemptConsolidation?.(botId);
+        const lease = options.registry.tryAcquire(botId, { source: 'scheduled', sessionId: '' });
+        if (!lease) {
+          const markedBusy = db
+            .prepare(
+              `UPDATE bot_agenda_items
+               SET last_error = 'Bot 忙，等待空闲补查'
+               WHERE bot_id = ? AND status = 'active' AND next_check_at <= ? AND last_error = ''`,
+            )
+            .run(botId, now);
+          if (markedBusy.changes > 0) {
+            broadcastBotsChanged(botId, 'agenda_busy');
+          }
+          return;
+        }
+
+        inFlightCheckBots.add(botId);
+        try {
+          const dueRows = db
+            .prepare(
+              `SELECT * FROM bot_agenda_items
+               WHERE bot_id = ? AND status = 'active'
+                 AND next_check_at IS NOT NULL AND next_check_at <= ? AND lease_until <= ?
+               ORDER BY next_check_at ASC
+               LIMIT 10`,
+            )
+            .all(botId, now, now) as AgendaItemRow[];
+
+          if (dueRows.length === 0) {
+            return;
+          }
+
+          // Settle items past their explicit stop_at deadline without spending a model turn.
+          const runnableRows: AgendaItemRow[] = [];
+          let expiredAny = false;
+          db.transaction(() => {
+            for (const row of dueRows) {
+              if (row.stop_at !== null && now > row.stop_at) {
+                const nextVersion = row.version + 1;
+                db.prepare(
+                  `UPDATE bot_agenda_items
+                   SET next_check_at = NULL, lease_until = 0,
+                       last_error = '已过截止时间，自动复查结束', version = ?, updated_at = ?
+                   WHERE id = ? AND version = ?`,
+                ).run(nextVersion, now, row.id, row.version);
+                appendAgendaEvent({
+                  itemId: row.id,
+                  botId,
+                  version: nextVersion,
+                  at: now,
+                  kind: 'checked',
+                  summary: '已到截止时间，停止自动复查',
+                  nextCheckAt: null,
+                  notify: true,
+                });
+                expiredAny = true;
+              } else {
+                runnableRows.push(row);
+              }
+            }
+          })();
+
+          if (expiredAny) {
+            syncDerivedWorkingStateFromAgenda(botId);
+            broadcastBotsChanged(botId, 'agenda_expired');
+          }
+          if (runnableRows.length === 0) {
+            return;
+          }
+
+          let resolvedSessionId: string | null;
+          try {
+            resolvedSessionId = resolveOrRotateCheckSession(
+              botId,
+              settings,
+              now,
+              options.createCheckSession,
+              options.onCheckSessionRotated,
+            );
+          } catch (error) {
+            // Creation precedes the normal lease. Avoid retrying on every dispatcher tick.
+            console.error('[BotAgenda] Check session setup failed:', botId, error);
+            const retryAt = now + CHECK_RETRIES_MINUTES[0] * MINUTE_MS;
+            const postpone = db.prepare(
+              `UPDATE bot_agenda_items SET next_check_at = ?, last_error = '复查会话创建失败，稍后重试'
+               WHERE id = ? AND version = ? AND lease_until <= ? AND next_check_at <= ?`,
+            );
+            db.transaction(() => {
+              for (const row of runnableRows) postpone.run(retryAt, row.id, row.version, now, now);
+            })();
+            syncDerivedWorkingStateFromAgenda(botId);
+            broadcastBotsChanged(botId, 'agenda_busy');
+            return;
+          }
+          if (!resolvedSessionId) {
+            return;
+          }
+
+          const leaseUntil = now + CHECK_LEASE_MS;
+          const claimedRows: AgendaItemRow[] = [];
+          db.transaction(() => {
+            const freshSettings = ensureSettingsRow(botId);
+            if (freshSettings.enabled !== 1) {
+              return;
+            }
+            for (const row of runnableRows) {
+              const res = db
+                .prepare(
+                  `UPDATE bot_agenda_items
+                   SET lease_until = ?
+                   WHERE id = ? AND version = ? AND lease_until <= ?`,
+                )
+                .run(leaseUntil, row.id, row.version, now);
+              if (res.changes > 0) {
+                claimedRows.push(row);
+              }
+            }
+            if (claimedRows.length > 0) {
+              db.prepare(
+                `UPDATE bot_agenda_settings
+                 SET daily_runs = CASE WHEN daily_day = ? THEN daily_runs + 1 ELSE 1 END,
+                     daily_day = ?,
+                     last_check_at = ?,
+                     updated_at = ?
+                 WHERE bot_id = ?`,
+              ).run(todayKey, todayKey, now, now, botId);
+            }
+          })();
+
+          if (claimedRows.length === 0) {
+            return;
+          }
+
+          const sessionId = resolvedSessionId;
+          let outcome: AgendaCheckTurnOutcome;
+          try {
+            lease.updateSessionId(sessionId);
+            const prompt = buildAutonomousCheckPrompt(claimedRows, zone, now);
+            outcome = await runTurn({
+              botId,
+              sessionId,
+              userId: settings.notify_user_id,
+              content: prompt,
+              botRunToken: lease.runToken,
+              onBeforeEngineLaunch: () => {
+                const latestSettings = ensureSettingsRow(botId);
+                if (!scheduledJobsSettingsService.isEnabled() || latestSettings.enabled !== 1) {
+                  return { allowed: false, reason: '自主复查已停用' };
+                }
+                if (!options.isBotAllowed(botId)) {
+                  return { allowed: false, reason: 'Bot 不可用' };
+                }
+                return { allowed: true };
+              },
+            });
+          } catch (error) {
+            outcome = {
+              started: false,
+              error: error instanceof Error ? error.message : String(error),
+            };
+          }
+
+          const turnFailed = !outcome.started
+            || Boolean(outcome.error)
+            || outcome.terminalStatus === 'unknown'
+            || outcome.terminalStatus === 'failed'
+            || outcome.terminalStatus === 'interrupted';
+
+          db.transaction(() => {
+            for (const claimed of claimedRows) {
+              const current = db
+                .prepare('SELECT * FROM bot_agenda_items WHERE id = ? AND bot_id = ?')
+                .get(claimed.id, botId) as AgendaItemRow | undefined;
+              if (!current) {
+                continue;
+              }
+
+              // The Bot updated or resolved this item via `bot_agenda` during the check turn.
+              if (current.version > claimed.version) {
+                const minNext = current.next_check_at !== null
+                  ? Math.max(current.next_check_at, now + MIN_REPEAT_CHECK_MINUTES * MINUTE_MS)
+                  : null;
+                const clampedNext = minNext !== null && current.stop_at !== null
+                  ? (minNext > current.stop_at ? null : minNext)
+                  : minNext;
+                db.prepare(
+                  `UPDATE bot_agenda_items
+                   SET lease_until = 0, failure_count = 0, last_error = '', next_check_at = ?
+                   WHERE id = ?`,
+                ).run(current.status === 'active' ? clampedNext : null, current.id);
+                continue;
+              }
+
+              if (!turnFailed) {
+                const intervalMs = Math.max(MIN_REPEAT_CHECK_MINUTES, current.check_interval_minutes) * MINUTE_MS;
+                const candidateNext = now + intervalMs;
+                const nextCheckAt = current.stop_at !== null && candidateNext > current.stop_at
+                  ? null
+                  : candidateNext;
+                const nextVersion = current.version + 1;
+                db.prepare(
+                  `UPDATE bot_agenda_items
+                   SET next_check_at = ?, lease_until = 0, failure_count = 0, last_error = '',
+                       version = ?, updated_at = ?
+                   WHERE id = ? AND version = ?`,
+                ).run(nextCheckAt, nextVersion, now, current.id, current.version);
+                appendAgendaEvent({
+                  itemId: current.id,
+                  botId,
+                  version: nextVersion,
+                  at: now,
+                  kind: 'checked',
+                  summary: nextCheckAt
+                    ? '自动复查无新增异常，按周期静默顺延'
+                    : '自动复查完成，已达观察截止时间',
+                  nextCheckAt,
+                  sessionId: sessionId || null,
+                  notify: false,
+                });
+                continue;
+              }
+
+              // Turn failed: apply 5 / 15 / 60 min retry backoff, then circuit-break after 3 failures.
+              const failures = current.failure_count + 1;
+              const exhausted = failures > CHECK_RETRIES_MINUTES.length;
+              const retryNext = exhausted
+                ? null
+                : now + CHECK_RETRIES_MINUTES[failures - 1]! * MINUTE_MS;
+              const errReason = (outcome.error || (outcome.terminalStatus === 'unknown'
+            ? '引擎无法确认复查结果'
+            : '复查回合未正常完成')).slice(0, 200);
+              const errMessage = exhausted
+                ? `连续复查失败，已停止自动重试：${errReason}`
+                : `复查失败（将自动重试）：${errReason}`;
+              const nextVersion = current.version + 1;
+
+              db.prepare(
+                `UPDATE bot_agenda_items
+                 SET next_check_at = ?, lease_until = 0, failure_count = ?, last_error = ?,
+                     version = ?, updated_at = ?
+                 WHERE id = ? AND version = ?`,
+              ).run(retryNext, failures, errMessage, nextVersion, now, current.id, current.version);
+              appendAgendaEvent({
+                itemId: current.id,
+                botId,
+                version: nextVersion,
+                at: now,
+                kind: 'error',
+                summary: errMessage,
+                nextCheckAt: retryNext,
+                sessionId: sessionId || null,
+                notify: exhausted,
+              });
+            }
+          })();
+
+          syncDerivedWorkingStateFromAgenda(botId);
+          broadcastBotsChanged(botId, 'agenda_checked');
+        } finally {
+          inFlightCheckBots.delete(botId);
+          lease.release();
+        }
+      }),
+    );
+    results.forEach((result, index) => {
+      if (result.status === 'rejected') {
+        console.error('[BotAgenda] Autonomous check failed:', dueBots[index]!.botId, result.reason);
+      }
+    });
+  }
+
+  await deliverPendingAgendaNotices(now, sendNotice);
+}

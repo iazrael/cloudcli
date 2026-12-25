@@ -72,7 +72,11 @@ export function ScheduledJobList({
               !job.enabled && 'opacity-60',
             )}
           >
-            <div className="flex items-start justify-between gap-3">
+            {/*
+              Mobile: content and actions stack (actions drop to a full-width
+              bottom row so the title is never squeezed); sm+: side by side.
+            */}
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <LLMProviderLogo provider={job.provider} className="h-3.5 w-3.5 flex-shrink-0" />
@@ -122,19 +126,21 @@ export function ScheduledJobList({
                     </span>
                   )}
                 </div>
-                <p className="mt-1 truncate text-xs text-muted-foreground" title={job.prompt}>
+                <p className="mt-1 line-clamp-2 text-xs text-muted-foreground sm:truncate" title={job.prompt}>
                   {job.prompt}
                 </p>
-                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
-                  <span className="font-mono text-foreground/80">{describeJobSchedule(job)}</span>
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                  <span className="whitespace-nowrap font-mono text-foreground/80">{describeJobSchedule(job)}</span>
                   {!job.runAt && (
-                    <span>
+                    <span className="whitespace-nowrap">
                       {job.enabled
                         ? t('job.nextRun', { when: new Date(job.nextRunAt).toLocaleString() })
                         : t('job.paused')}
                     </span>
                   )}
-                  <span className={cn(job.lastStatus ? STATUS_CLASS[job.lastStatus] : undefined)}>
+                  <span
+                    className={cn('whitespace-nowrap', job.lastStatus ? STATUS_CLASS[job.lastStatus] : undefined)}
+                  >
                     {job.lastRunAt
                       ? t('job.lastRun', {
                         when: new Date(job.lastRunAt).toLocaleString(),
@@ -145,16 +151,16 @@ export function ScheduledJobList({
                 </div>
               </div>
 
-              <div className="flex flex-shrink-0 items-center gap-1">
+              <div className="flex flex-shrink-0 items-center gap-1 self-end sm:self-auto">
                 {!isCompletedOnce && (
                   <button
                     type="button"
                     onClick={() => onToggleEnabled(job)}
                     title={job.enabled ? t('job.pause') : t('job.resume')}
                     aria-label={job.enabled ? t('job.pause') : t('job.resume')}
-                    className="rounded p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    className="rounded p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:p-1.5"
                   >
-                    <Power className={cn('h-3.5 w-3.5', job.enabled && 'text-emerald-500')} />
+                    <Power className={cn('h-4 w-4 sm:h-3.5 sm:w-3.5', job.enabled && 'text-emerald-500')} />
                   </button>
                 )}
                 <button
@@ -163,12 +169,12 @@ export function ScheduledJobList({
                   disabled={runningJobId === job.id}
                   title={t('job.runNow')}
                   aria-label={t('job.runNow')}
-                  className="rounded p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+                  className="rounded p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40 sm:p-1.5"
                 >
                   {runningJobId === job.id ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin sm:h-3.5 sm:w-3.5" />
                   ) : (
-                    <Play className="h-3.5 w-3.5" />
+                    <Play className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                   )}
                 </button>
                 <button
@@ -176,21 +182,21 @@ export function ScheduledJobList({
                   onClick={() => onEdit(job)}
                   title={t('job.edit')}
                   aria-label={t('job.edit')}
-                  className="rounded p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  className="rounded p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:p-1.5"
                 >
-                  <Pencil className="h-3.5 w-3.5" />
+                  <Pencil className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => onToggleHistory(job)}
                   title={t('job.history')}
                   aria-label={t('job.history')}
-                  className={cn(
-                    'rounded p-1.5 transition-colors hover:bg-muted hover:text-foreground',
-                    isHistoryOpen ? 'text-foreground' : 'text-muted-foreground',
-                  )}
-                >
-                  <History className="h-3.5 w-3.5" />
+                    className={cn(
+                      'rounded p-2 transition-colors hover:bg-muted hover:text-foreground sm:p-1.5',
+                      isHistoryOpen ? 'text-foreground' : 'text-muted-foreground',
+                    )}
+                  >
+                    <History className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                 </button>
                 <button
                   type="button"
@@ -205,13 +211,13 @@ export function ScheduledJobList({
                   title={isDeleting ? t('job.confirmDelete') : t('job.delete')}
                   aria-label={isDeleting ? t('job.confirmDelete') : t('job.delete')}
                   className={cn(
-                    'rounded p-1.5 transition-colors',
+                    'rounded p-2 transition-colors sm:p-1.5',
                     isDeleting
                       ? 'bg-red-50 text-red-500 hover:bg-red-100 dark:bg-red-900/20 dark:hover:bg-red-900/30'
                       : 'text-muted-foreground hover:bg-muted hover:text-red-500',
                   )}
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
+                  <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                 </button>
               </div>
             </div>

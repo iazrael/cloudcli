@@ -65,6 +65,54 @@ test('BotWorkspaceWatcher emits debounced change notifications on AGENTS.md and 
   }
 });
 
+test('BotWorkspaceWatcher closes its handles when watched directories are deleted and re-attaches once they return', async (t) => {
+  const watch = t.mock.method(fs, 'watch');
+  const tempDir = await mkdtemp(path.join(tmpdir(), 'cloudcli-bot-watch-gone-'));
+  const workspaceDir = path.join(tempDir, 'workspace');
+  const botDir = path.join(workspaceDir, '.bot');
+  mkdirSync(botDir, { recursive: true });
+  const events: string[] = [];
+  const watcher = createBotWorkspaceWatcher({
+    debounceMs: 20,
+    onChanged: (_botId, reason) => {
+      events.push(reason);
+    },
+  });
+  // Every close is observable as the FSWatcher's own `close` event.
+  const closedPaths: string[] = [];
+  const attached = (dirPath: string) =>
+    watch.mock.calls.filter((call) => call.arguments[0] === dirPath && call.result !== undefined);
+  const trackClose = (dirPath: string) =>
+    attached(dirPath).at(-1)?.result?.once('close', () => closedPaths.push(dirPath));
+
+  try {
+    watcher.watchBot('bot-gone', workspaceDir);
+    trackClose(botDir);
+
+    await rm(botDir, { recursive: true, force: true });
+    await waitForCondition(() => closedPaths.includes(botDir));
+
+    // The root watcher is still alive and picks the recreated `.bot/` up by itself.
+    mkdirSync(botDir);
+    await waitForCondition(() => attached(botDir).length === 2);
+    trackClose(botDir);
+    trackClose(workspaceDir);
+
+    closedPaths.length = 0;
+    await rm(workspaceDir, { recursive: true, force: true });
+    await waitForCondition(() => closedPaths.includes(workspaceDir) && closedPaths.includes(botDir));
+
+    mkdirSync(botDir, { recursive: true });
+    watcher.watchBot('bot-gone', workspaceDir);
+    events.length = 0;
+    writeFileSync(getBotStateFilePath(workspaceDir), '# Workbench\n', 'utf8');
+    await waitForCondition(() => events.includes('workspace_file:STATE.md'));
+  } finally {
+    watcher.close();
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
 test('P2: createBotsRuntime immediately watches newly created Bots before their first chat turn', async (t) => {
   const watch = t.mock.method(fs, 'watch');
   const previousDatabasePath = process.env.DATABASE_PATH;

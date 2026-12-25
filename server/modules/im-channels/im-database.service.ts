@@ -24,6 +24,7 @@ import {
   onConnectionClosed,
 } from '@/modules/database/index.js';
 import type {
+  ImConnectionRow,
   ImConnectionStatus,
   ImConnectionSummary,
   ImConversationKind,
@@ -32,36 +33,13 @@ import type {
   ImGroupMode,
   ImIdentityBindingRecord,
   ImIdentityScope,
-  ImInboxStatus,
+  ImInboxRow,
   ImOutboxStatus,
   ImPlatform,
   ImRemotePermissionMode,
 } from '@/shared/types.js';
 
-export type ImConnectionRow = {
-  connection_id: string;
-  platform: ImPlatform;
-  display_name: string;
-  external_installation_id: string;
-  workspace_id: string;
-  bot_id: string;
-  enabled: number;
-  status: ImConnectionStatus;
-  last_error: string | null;
-  credential_ref: string;
-  credential_mask: string;
-  group_mode: ImGroupMode;
-  allowed_channel_ids_json: string;
-  remote_permission_mode: ImRemotePermissionMode;
-  approval_timeout_ms: number;
-  max_queue_depth: number;
-  inbox_ttl_ms: number;
-  config_version: number;
-  created_at: string;
-  updated_at: string;
-};
-
-export type ImIdentityBindingRow = {
+type ImIdentityBindingRow = {
   binding_id: string;
   connection_id: string;
   workspace_id: string;
@@ -73,7 +51,7 @@ export type ImIdentityBindingRow = {
   updated_at: string;
 };
 
-export type ImConversationRow = {
+type ImConversationRow = {
   conversation_id: string;
   connection_id: string;
   workspace_id: string;
@@ -87,35 +65,7 @@ export type ImConversationRow = {
   updated_at: string;
 };
 
-export type ImInboxRow = {
-  inbox_id: string;
-  connection_id: string;
-  idempotency_key: string;
-  workspace_id: string;
-  channel_id: string;
-  reply_thread_ts: string | null;
-  source_message_ts: string | null;
-  external_user_id: string;
-  principal_user_id: number;
-  canonical_thread_key: string;
-  bot_id: string;
-  session_id: string | null;
-  run_id: string | null;
-  prompt_text: string | null;
-  allow_slash_passthrough: number;
-  status: ImInboxStatus;
-  config_version_at_accept: number;
-  attempt_count: number;
-  lease_expires_at: number | null;
-  engine_launched: number;
-  error_code: string | null;
-  error_message: string | null;
-  expires_at: number;
-  created_at: number;
-  updated_at: number;
-};
-
-export type ImOutboxRow = {
+type ImOutboxRow = {
   outbox_id: string;
   inbox_id: string;
   connection_id: string;
@@ -135,7 +85,7 @@ export type ImOutboxRow = {
   updated_at: number;
 };
 
-export type ImSessionIntentRow = {
+type ImSessionIntentRow = {
   session_id: string;
   connection_id: string;
   canonical_thread_key: string;
@@ -289,7 +239,7 @@ function parseAllowedChannelIds(raw: string): string[] {
       return parsed.filter((item): item is string => typeof item === 'string');
     }
   } catch {
-    // Ignore malformed JSON and treat as empty allowlist (fail-closed).
+    console.warn('[IM] Malformed channel allowlist, denying channel access.');
   }
   return [];
 }
@@ -489,7 +439,7 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         try {
           runtimeLock.release();
         } catch {
-          // Ignore lock release failure during error cleanup.
+          console.warn('[IM] Runtime lock release failed during database initialization cleanup.');
         }
         runtimeLock = null;
       }
@@ -1174,6 +1124,7 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
     // --- Outbox ---
     enqueueOutboxIdempotent(input: {
       outboxId?: string;
+      nextRetryAt?: number;
       inboxId: string;
       connectionId: string;
       runId?: string | null;
@@ -1194,7 +1145,7 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
             outbox_id, inbox_id, connection_id, run_id, segment_key,
             channel_id, thread_ts, target_message_ts, external_user_id, principal_user_id,
             content_markdown, status, attempt_count, next_retry_at, last_error, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, 0, NULL, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?, ?)`,
         )
         .run(
           outboxId,
@@ -1208,6 +1159,7 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
           input.externalUserId ?? null,
           input.principalUserId ?? null,
           input.contentMarkdown,
+          input.nextRetryAt ?? 0,
           now,
           now,
         );

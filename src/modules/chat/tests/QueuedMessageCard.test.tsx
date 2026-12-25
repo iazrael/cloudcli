@@ -132,7 +132,8 @@ describe('QueuedMessageCard', () => {
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
 
       fireEvent.click(toggle);
-      expect(content.className).toContain('max-h-28');
+      // Expanded cap is 6 × text-sm line height so it never slices a line.
+      expect(content.className).toContain('max-h-[7.5rem]');
       expect(screen.getByTitle('Collapse').getAttribute('aria-expanded')).toBe('true');
 
       fireEvent.click(screen.getByTitle('Collapse'));

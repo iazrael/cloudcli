@@ -3,18 +3,19 @@
 </p>
 <h1 align="center">CloudCLI</h1>
 <p align="center"><strong>你的私人 AI 开发工作台</strong></p>
-<p align="center">自托管，支持六种编码引擎。多个 Agent 并行开发，Bot 记住项目决策，手机随时接手。</p>
+<p align="center">自托管，支持六种编码引擎。多个 Agent 并行开发，Bot 记住项目决策，也能在 Slack 私聊里接着做。</p>
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
   <a href="#多代理编排">编排</a> ·
   <a href="#工作区-bot">Bot</a> ·
+  <a href="#在-slack-里和-bot-私聊">Slack</a> ·
   <a href="#引擎能力">引擎</a> ·
   <a href="https://github.com/iazrael/cloudcli/releases">版本</a>
 </p>
 
 ![Claude 总控会话把 Atlas 的邮箱登录分给三个 Agent，输入框上方显示两个任务执行中、一个排队中](docs/screenshots/orchestration.png)
 
-*图中由 Claude Code 实现页面，Codex 编写接口，ZCode 补回归测试。本文截图来自 CloudCLI v2.37.0，项目、对话和运行记录均为演示数据。*
+*图中由 Claude Code 实现页面，Codex 编写接口，ZCode 补回归测试。本文截图中的项目、对话和运行记录均为演示数据。*
 
 ## 快速开始
 
@@ -51,19 +52,43 @@ npm run server
 
 邮箱登录准备上线了，谁来跟进邮件延迟和回归测试？在侧栏选择 **Bots → 新建 Bot**，给项目建一个维护助手。你可以和它商量职责，确认后把角色设定写进项目的 `AGENTS.md`。
 
-![Atlas 维护助手的工作台，左侧列出各项目的 Bot，右侧显示当前目标、阻塞项和下次唤醒备忘](docs/screenshots/bot-workbench.png)
+![Atlas 维护助手的工作台，左侧列出各项目的 Bot，右侧显示待拍板事项、进行中的目标和下次复查时间](docs/screenshots/bot-workbench.png)
+
+打开 **工作台与记忆**，把「邮件服务恢复后再跑一次登录回归」交给 Bot。开启 **自主复查** 后，Bot 会在约定时间检查进展。要调整计划或停止跟进，可以把议程项引用到输入框，直接告诉它。自主复查需要同时开启全局定时任务。
 
 **一个工作目录只能绑定一个 Bot。** 归档会停用关联的定时任务，并保留目录绑定。永久删除后才能在原目录创建新的 Bot。
 
 ### 新会话也能查到上次的决定
 
-打开 **工作台与记忆**，可以查看当前目标、阻塞项和下次要跟进的事。切到 **中长期记忆**，能搜索之前的决定、偏好和经验，也能把过期的记录标为失效。
+切到 **长期记忆**，能搜索之前的决定、偏好和经验，也能把过期的记录标为失效。
 
 ![在新会话中询问登录模块的约定，右侧记忆面板列出验证码有效期、移动端交互和回归用例](docs/screenshots/bot-memory.png)
 
 Bot 会在会话空闲、上下文压缩等时机整理记忆。你也可以直接编辑工作区的 `MEMORY.md`。后续对话遇到相关问题时，Bot 会检索已有记录。
 
 默认可用本地全文检索。在 **设置 → Bot 记忆** 里可以指定后台整理用的引擎和模型，或接入兼容 OpenAI 的 Embedding 服务。启用向量检索后，待向量化的记忆、笔记和查询文本会发给你配置的服务。
+
+## 在 Slack 里和 Bot 私聊
+
+离开电脑后，在 Slack 里问 Atlas 维护助手「今天的构建结果怎么样？」。Bot 使用同一个工作区和长期记忆，私聊默认延续上次的会话。你可以在 Slack 看回复预览，回到 CloudCLI 查看工具调用、处理审批。
+
+<p align="center">
+  <img src="docs/screenshots/slack-dm.png" width="300" alt="Slack 私聊示意图，演示用户查询构建结果，CloudCLI 用表情确认收到并回复测试摘要">
+</p>
+
+*Slack 界面根据实机截图脱敏重绘，头像、名称和对话均为虚构。*
+
+### 接入 Slack
+
+1. 在 Slack App 开启 Socket Mode，订阅私聊消息事件 `message.im`，将应用安装到工作区。准备好 Bot Token 和 App-Level Token。
+2. 在 CloudCLI 编辑已有 Bot，打开 **IM 连接 → 新建 Slack 连接**。填入凭据或环境变量引用（如 `env:SLACK_BOT_TOKEN`、`env:SLACK_APP_TOKEN`），测试并保存。连接名称和 Workspace ID 可以留空。
+3. 将自己的 **Slack 用户 ID** 加入授权白名单，确认连接已启用，再给应用发私信。未授权的账号默认无法使用 Bot。
+
+![Atlas 维护助手的 IM 连接设置，显示 Slack 连接状态与用户授权](docs/screenshots/bot-im.png)
+
+在私聊里发送 `!help` 查看指令，`!status` 查看运行状态，`!stop` 停止当前任务，`!new` 开始新会话。切换会话不会清空 Bot 的长期记忆。
+
+> 从 Git 仓库运行时，需为服务进程设置 `CLOUDCLI_ENABLE_IM=1` 才会自动连接。建议先用 `default` 作为远程权限上限。Codex 的 `acceptEdits` 模式允许在工作区内自动执行命令，不会逐条弹出审批。
 
 ## 给项目安排例行工作
 

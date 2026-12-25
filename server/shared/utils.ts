@@ -3326,7 +3326,7 @@ const MANAGED_MCP_TOOL_NAMES = new Set([
   'bot_profile_propose',
   'bot_state_get',
   'bot_state_patch',
-  'bot_followup',
+  'bot_agenda',
   'bot_memory_retain',
   'bot_memory_recall',
   'bot_memory_read',
@@ -3367,8 +3367,9 @@ export function isMcpToolName(toolName: string | null | undefined): boolean {
  * Those servers enforce their own server-side auth and isolation boundaries,
  * so provider runtimes auto-approve their calls instead of prompting the user.
  *
- * Consumers: Antigravity, Claude, and ZCode runtime permission bridges, plus
- * unit tests.
+ * Consumers: Antigravity, Claude, and ZCode runtime permission bridges; the
+ * ZCode live-event normalizer, which drops the event copy of such an ask
+ * (`zcode-live-event-normalizer.ts`); plus unit tests.
  */
 export function isAutoApprovedManagedMcpTool(
   toolName: string | null | undefined,
@@ -3609,6 +3610,22 @@ export function normalizeMcpToolResult(
     options.existingToolUseResult,
     0,
   );
+}
+
+/** Providers and Bots only accept successful profile proposals from the managed Bot tool. */
+export function readBotProfileProposal(message: NormalizedMessage) {
+  const result = message.toolResult;
+  if (!result || result.isError || message.kind !== 'tool_use') return null;
+  let tool = message.toolName;
+  if (tool === 'call_mcp_tool') {
+    const input = readObjectRecord(message.toolInput);
+    const server = input?.ServerName ?? input?.serverName;
+    if (server && server !== 'cloudcli-bot') return null;
+    tool = input?.ToolName ?? input?.toolName;
+  }
+  if (tool !== 'bot_profile_propose' && tool !== 'mcp__cloudcli-bot__bot_profile_propose') return null;
+  return readObjectRecord(result.toolUseResult)
+    ?? readObjectRecord(normalizeMcpToolResult(result.content).toolUseResult);
 }
 
 // ---------------------------

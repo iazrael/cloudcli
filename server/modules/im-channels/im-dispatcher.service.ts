@@ -28,11 +28,11 @@ import {
   runDetachedChatTurn,
 } from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
-import type { NormalizedMessage } from '@/shared/types.js';
+import type { ImConnectionRow, ImInboxRow, NormalizedMessage } from '@/shared/types.js';
 import { hasVisibleText } from '@/shared/utils.js';
 
 import type { ImConnectionManager } from './im-connection-manager.service.js';
-import type { ImConnectionRow, ImDatabaseService, ImInboxRow } from './im-database.service.js';
+import type { ImDatabaseService } from './im-database.service.js';
 
 const SLACK_SAFE_CHUNK_CHARS = 3500;
 const OUTBOX_MAX_ATTEMPTS = 8;
@@ -391,6 +391,12 @@ export function createImDispatcher(dependencies: {
           const externalUserId = item.external_user_id ?? parentInbox?.external_user_id ?? null;
           const principalUserId = item.principal_user_id ?? parentInbox?.principal_user_id ?? null;
 
+          // Legacy synthetic replies have no parent inbox from which to recover the recipient.
+          if (item.inbox_id.startsWith('ctrl_') && (!externalUserId || principalUserId === null)) {
+            dependencies.db.cancelOutboxItem(item.outbox_id, 'Missing control reply identity.');
+            anyProgressed = true;
+            continue;
+          }
           // Re-verify connection, Bot, and external user authorization before every delivery (P1-2).
           const authCheck = isUserAuthorizedForDelivery(
             item.connection_id,
@@ -499,15 +505,15 @@ export function createImDispatcher(dependencies: {
             if (prevEmoji) {
               await dependencies.connectionManager
                 .removeReaction(connId, { channelId, threadTs, messageTs: sourceTs, emoji: prevEmoji })
-                .catch(() => undefined);
+                .catch(() => console.warn('[IM] Could not update Slack reaction.'));
             }
             if (nextEmoji) {
               await dependencies.connectionManager
                 .addReaction(connId, { channelId, threadTs, messageTs: sourceTs, emoji: nextEmoji })
-                .catch(() => undefined);
+                .catch(() => console.warn('[IM] Could not update Slack reaction.'));
             }
           })
-          .catch(() => undefined);
+          .catch(() => console.warn('[IM] Could not update Slack reaction.'));
       };
 
       if (claimed.expires_at <= Date.now()) {
@@ -656,7 +662,7 @@ export function createImDispatcher(dependencies: {
               }
             }
           } catch {
-            // Streaming preview is strictly best-effort and must never disturb the Agent turn.
+            console.warn('[IM] Slack preview unavailable, continuing the turn.');
           } finally {
             previewInFlight = null;
             if (!turnSettled && !stopped && textAccumulator.getAggregatedText() !== lastPreviewText) {
@@ -837,7 +843,7 @@ export function createImDispatcher(dependencies: {
       }
       const pendingPreview = previewInFlight as Promise<void> | null;
       if (pendingPreview) {
-        await pendingPreview.catch(() => undefined);
+        await pendingPreview.catch(() => console.warn('[IM] Pending preview failed.'));
       }
 
       if (!turnResult.started && turnResult.busy) {
@@ -1136,7 +1142,7 @@ export function createImDispatcher(dependencies: {
               messageTs: cancelled.source_message_ts,
               emoji: 'eyes',
             })
-            .catch(() => undefined);
+            .catch(() => console.warn('[IM] Could not update Slack reaction.'));
         }
       }
 

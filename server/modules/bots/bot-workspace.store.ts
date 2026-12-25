@@ -871,6 +871,32 @@ export const botWorkspaceStore = {
   },
 
   /**
+   * Reads the full `<projectPath>/AGENTS.md` text (including both project-level rules outside
+   * managed persona markers and the Bot persona block, with HTML comments stripped).
+   * Consumed by `bots-mcp.routes.ts`, `bot-agent-extractor.service.ts`, and `bot-auto-consolidator.service.ts`
+   * so rules anywhere in `AGENTS.md` are never duplicated into `MEMORY.md`.
+   */
+  readFullAgentsText(projectPath: string, maxChars = 8000): string | null {
+    if (!isExistingDirectory(projectPath)) {
+      return null;
+    }
+    const agentsPath = getBotAgentsFilePath(projectPath);
+    if (!fs.existsSync(agentsPath)) {
+      return null;
+    }
+    try {
+      const cleaned = stripHtmlComments(fs.readFileSync(agentsPath, 'utf8')).trim();
+      if (!cleaned) {
+        return null;
+      }
+      return cleaned.length > maxChars ? cleaned.slice(0, maxChars) : cleaned;
+    } catch (error) {
+      console.warn('[BotWorkspace] Cannot read AGENTS.md:', agentsPath, error);
+      return null;
+    }
+  },
+
+  /**
    * Persists the Bot's persona into `<projectPath>/AGENTS.md`, preserving any surrounding
    * repository instructions outside the managed persona markers.
    */
