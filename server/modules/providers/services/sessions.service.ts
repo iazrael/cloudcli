@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
-import { botsDb, projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { botsDb, projectsDb, sessionsDb, sessionWorkDb, type SessionInterruption } from '@/modules/database/index.js';
 import { broadcastSessionRemoved, broadcastSessionUpserted, chatRunRegistry } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { providerRuntimeService } from '@/modules/providers/services/provider-runtime.service.js';
@@ -429,6 +429,80 @@ async function readClearedContextSegment(
   return messages;
 }
 
+/** The row that says a server restart cut the session's work off. */
+function createInterruptionNotice(
+  { id, interruptedAt, certain }: SessionInterruption,
+  sessionId: string,
+  provider: LLMProvider,
+): NormalizedMessage {
+  return createNormalizedMessage({
+    // Stable across reads, so the client can tell it already has this row.
+    id: `server_restart_${id}`,
+    sessionId,
+    timestamp: interruptedAt,
+    provider,
+    kind: 'task_notification',
+    status: 'interrupted',
+    ...(certain ? {
+      summary: 'The server restarted and interrupted the work in progress. Send a message to continue.',
+      summaryKey: 'taskNotices.serverRestarted',
+    } : {
+      summary: 'The server restarted. Background work may have been interrupted. Send a message to continue.',
+      summaryKey: 'taskNotices.serverRestartedUncertain',
+    }),
+  });
+}
+
+/**
+ * Reads one page of a provider's history with a notice wherever a server
+ * restart cut the session's work off. The engine's transcript just ends there,
+ * which reads as the session having stopped by itself.
+ *
+ * `limit` and `offset` count the notices as rows. A provider row sits at most
+ * one place further back per notice, so the page is cut from a provider window
+ * that is only that much larger, never from the whole history.
+ *
+ * A notice with nothing before it is left out: the work it is about belongs to
+ * a cleared context or an edited-away part. Only a page that reaches the start
+ * of the history can tell, so until then `total` still counts it.
+ */
+async function readPageWithInterruptions(
+  readProviderPage: (limit: number | null, offset: number) => Promise<FetchHistoryResult>,
+  interruptions: SessionInterruption[],
+  sessionId: string,
+  provider: LLMProvider,
+  limit: number | null,
+  offset: number,
+): Promise<FetchHistoryResult> {
+  const windowOffset = Math.max(0, offset - interruptions.length);
+  const window = await readProviderPage(limit === null ? null : offset + limit - windowOffset, windowOffset);
+
+  const messages = [...window.messages];
+  let newerThanWindow = 0;
+  let leftOut = 0;
+  for (const interruption of interruptions) {
+    const next = messages.findIndex((message) => Date.parse(message.timestamp) > Date.parse(interruption.interruptedAt));
+    const position = next === -1 ? messages.length : next;
+    if (next === -1 && windowOffset > 0) {
+      newerThanWindow += 1;
+    } else if (position > 0) {
+      messages.splice(position, 0, createInterruptionNotice(interruption, sessionId, provider));
+    } else if (!window.hasMore) {
+      leftOut += 1;
+    }
+  }
+
+  const { page, hasMore } = sliceTailPage(messages, limit, offset - windowOffset - newerThanWindow);
+  return {
+    ...window,
+    messages: page,
+    total: window.total + interruptions.length - leftOut,
+    hasMore: hasMore || window.hasMore,
+    offset,
+    limit,
+  };
+}
+
 /**
  * Reads a page of the transcript a session is running on now — its whole
  * history, unless its context was cleared, in which case only what has run
@@ -466,15 +540,24 @@ async function readCurrentContextHistory(
   const transcriptPath = provider === 'claude' || provider === 'codex'
     ? session.jsonl_path
     : null;
-  const fullHistory = await sessionHistoryCache.getFullHistory({
-    sessionId,
-    transcriptPath,
-    loadFull: () => providerSessions.fetchHistory(sessionId, {
-      limit: null,
-      offset: 0,
+  const interruptions = sessionWorkDb.listInterruptions(sessionId);
+  const readPage = (limit: number | null, offset: number) => readPageWithInterruptions(
+    (providerLimit, providerOffset) => providerSessions.fetchHistory(sessionId, {
+      limit: providerLimit,
+      offset: providerOffset,
       projectPath,
       providerSessionId,
     }),
+    interruptions,
+    sessionId,
+    provider,
+    limit,
+    offset,
+  );
+  const fullHistory = await sessionHistoryCache.getFullHistory({
+    sessionId,
+    transcriptPath,
+    loadFull: () => readPage(null, 0),
   });
 
   let result: FetchHistoryResult;
@@ -490,12 +573,7 @@ async function readCurrentContextHistory(
       limit: requestedLimit,
     };
   } else {
-    result = await providerSessions.fetchHistory(sessionId, {
-      limit: requestedLimit,
-      offset: requestedOffset,
-      projectPath,
-      providerSessionId,
-    });
+    result = await readPage(requestedLimit, Math.max(0, requestedOffset));
   }
 
   return {

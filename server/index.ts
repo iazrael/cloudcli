@@ -22,6 +22,7 @@ import {
     setSessionInvalidationHook,
     setSessionWorktreeHomeResolver,
     closeClaudeResidentSessions,
+    startSessionWorkTracking,
     closeCodexResidentSessions,
     createBackgroundTasksStatusMessage,
     setCodexHostTaskSource,
@@ -538,6 +539,7 @@ async function removeLocalServerMarker() {
 // Initialize database and start server
 async function startServer() {
     let activeContinuationWorker: { stop: () => void } | null = null;
+    let sessionWorkTracking: { stop: () => void } | null = null;
     let shutdownInProgress = false;
 
     const shutdownRuntimeServices = async (exitCode = 0) => {
@@ -545,6 +547,8 @@ async function startServer() {
             return;
         }
         shutdownInProgress = true;
+        // Before anything below ends the work it records.
+        sessionWorkTracking?.stop();
         keepAwakeService.shutdown();
         activeContinuationWorker?.stop();
         await executionModule.stop().catch((err) => {
@@ -636,6 +640,9 @@ async function startServer() {
     try {
         // Initialize authentication database
         await initializeDatabase();
+
+        // Before anything can start new work or read an interrupted session.
+        sessionWorkTracking = startSessionWorkTracking();
 
         // Attach workspace file watchers for all active Bots before schedulers or sessions resume.
         await botsRuntime.startup().catch((err) => {

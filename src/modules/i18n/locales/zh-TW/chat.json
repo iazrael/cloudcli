@@ -50,7 +50,9 @@
   },
   "taskNotices": {
     "replyInterrupted": "回覆已中斷",
-    "sessionInterruptedRetried": "會話中斷，已自動重試"
+    "sessionInterruptedRetried": "會話中斷，已自動重試",
+    "serverRestarted": "伺服器重新啟動，進行中的回覆或背景任務已中斷。傳送訊息即可繼續。",
+    "serverRestartedUncertain": "伺服器重新啟動，背景工作可能已中斷。傳送訊息即可繼續。"
   },
   "tools": {
     "settings": "工具設定",

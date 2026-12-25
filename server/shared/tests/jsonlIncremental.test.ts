@@ -98,6 +98,78 @@ test('jsonl incremental reader starts over when the file was replaced', async ()
   }
 });
 
+test('jsonl incremental reader starts over when the file was rewritten in place and grew', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'jsonl-incremental-rewrite-'));
+  const file = path.join(directory, 'rollout.jsonl');
+
+  try {
+    await writeFile(file, `${JSON.stringify({ id: 'kept' })}\n${JSON.stringify({ id: 'removed' })}\n`);
+    const first = await read(file, null);
+
+    // Same inode and a larger size: only the bytes before the cursor tell.
+    await writeFile(file, `${['kept', 'next', 'last', 'more'].map((id) => JSON.stringify({ id })).join('\n')}\n`);
+    const rewritten = await read(file, first);
+    assert.deepEqual(rewritten?.accumulator.rows, ['kept', 'next', 'last', 'more']);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('jsonl incremental reader notices a rewrite that keeps every length', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'jsonl-incremental-same-length-'));
+  const file = path.join(directory, 'rollout.jsonl');
+  const line = (id: string) => `${JSON.stringify({ id })}\n`;
+  // Longer than the bytes compared right before the cursor.
+  const filler = line('x'.repeat(1_000));
+
+  try {
+    await writeFile(file, line('old') + filler);
+    const first = await read(file, null);
+
+    await writeFile(file, line('new') + filler);
+    const sameSize = await read(file, first);
+    assert.equal(sameSize?.accumulator.rows[0], 'new', 'the same size with other content');
+
+    await writeFile(file, line('odd') + filler + line('more'));
+    const grown = await read(file, sameSize);
+    assert.deepEqual([grown?.accumulator.rows[0], grown?.accumulator.rows.at(-1)], ['odd', 'more'], 'a rewrite that also grew');
+
+    // A large file that keeps growing is compared as a whole only once in a while.
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const large = line('x'.repeat(17 * 1024 * 1024));
+    await writeFile(file, line('old') + large);
+    const largeFirst = await read(file, null);
+    await writeFile(file, line('new') + large + line('b'));
+    const early = await read(file, largeFirst);
+    assert.equal(early?.accumulator.rows.at(-1), 'b');
+    t.mock.timers.tick(30_000);
+    await appendFile(file, line('c'));
+    const late = await read(file, early);
+    assert.deepEqual([late?.accumulator.rows[0], ...late!.accumulator.rows.slice(2)], ['new', 'b', 'c']);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('jsonl incremental reader joins lines that span many read chunks', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'jsonl-incremental-long-'));
+  const file = path.join(directory, 'rollout.jsonl');
+
+  try {
+    // Multi-byte text, so a chunk boundary can fall inside a character.
+    const long = '图'.repeat(300_000);
+    await writeFile(file, `${JSON.stringify({ id: long })}\n${JSON.stringify({ id: 'b' })}\n{"id":"`);
+    const first = await read(file, null);
+    assert.deepEqual(first?.accumulator.rows, [long, 'b']);
+
+    await appendFile(file, `${long}"}\n`);
+    const second = await read(file, first);
+    assert.deepEqual(second?.accumulator.rows, [long, 'b', long]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('jsonl incremental reader is null for a missing file and applies a delta once under concurrency', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'jsonl-incremental-missing-'));
   const file = path.join(directory, 'rollout.jsonl');

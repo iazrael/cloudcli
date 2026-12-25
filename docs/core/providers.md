@@ -115,6 +115,19 @@ Claude JSONL 同时保存真实对话和模型请求诊断快照。例如，`api
 
 `ClaudeSessionsProvider` 的历史读取器另行保留 `last-prompt`、`progress`、`system`、`attachment` 和 `queue-operation`，分别供恢复分支、压缩边界和后台通知使用。整个转录不能只筛成普通对话。用户真实发送两次相同正文时，两条记录都保留；输入边界不按正文去重。
 
+### 历史增量读取
+
+历史读取有两层缓存。`sessionHistoryCache` 存整理好的历史页，转录一追加就失效；它下面的 `claude-transcript-cache.ts` 存每份转录已解析的内容，刷新时只解析新追加的行，主转录和子代理转录都走这一层。例如，一个会话的转录合计 650 MB，每次刷新都从头解析要 7 秒、产生数百 MB 垃圾，内存会顶到 PM2 上限，宿主连同在跑的任务一起被杀；增量读取只要约 0.2 秒。
+
+- 缓存的行由所有读取方共用，改写前必须先复制（`copyLaunchRow`）。
+- 缓存只保留压缩后的内容。`compactProviderPayload` 把图片换成文件引用，包括 `toolUseResult.file.base64` 里的第二份；截短的文字经 `detachFromSource` 复制，否则 V8 的切片会让原文一直留在内存里。
+- 子代理只保留最近 `MAX_TRANSMITTED_SUBAGENT_ACTIVITIES` 条活动和总数。
+- `readJsonlIncrementally` 续读前核对文件标识、大小、修改时间和已读过的字节，任一不符就从头读。文件没变时直接返回上次的状态。已读部分不超过 16 MB 时每次增长都全量比对摘要（只读不解析）；更大的文件持续增长时每 30 秒全量比对一次，其间只比对末尾 256 字节。
+
+## 服务重启中断提示
+
+`session-work-tracker.service.ts` 把正在回复或有后台工作的会话记进 `session_work` 表，工作结束就删掉。轮次开始、结束和后台任务快照经过 `chatRunRegistry` 时同步落库（`setWorkChangeListener`），每 2 秒的轮询只补没有事件的变化。轮次的记录是确定的；后台工作和引擎自发轮次可能在下次轮询前就已结束，记 `certain = 0`，提示改为“可能已中断”。服务启动时仍在表里的，就是上次被重启打断的会话：记下 `interrupted_at`，`sessionsService` 读历史时在那个时间点插入一行 `task_notification`（`taskNotices.serverRestarted`）。自己分页的引擎只多取与提示条数相同的行，不读全量。这对所有引擎生效。用户自己终端里的 Claude CLI 不受宿主重启影响，不登记。
+
 ## Claude 后台任务生命周期
 
 `list/claude/claude-background-work.ts` 是后台执行记录和输入框任务卡片的共同归属者。调用刚发出时先记录待确认任务，`task_started` 将引擎任务 id 关联到工具调用 id；CLI 自己转入后台的主线程调用（超过超时的前台 `Bash`）调用里没有后台标记，在 `task_started` 时按任务信息补出卡片，否则订阅确认和任务条帧会报"有等待、无卡片"，页面把后台阶段画成回复进行中；完成通知、终态更新和工具失败都收掉同一条记录，并立即广播当前列表。子代理内部启动的任务保留停止句柄，但不进入父会话的卡片列表。`TaskCreate` 只写待办项，不属于后台执行。

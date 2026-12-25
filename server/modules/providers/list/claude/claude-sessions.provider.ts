@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import readline from 'node:readline';
 
 import type { IProviderSessions } from '@/shared/interfaces.js';
 import type {
@@ -25,7 +24,6 @@ import { prepareTranscriptMessages, truncateNestedOutput } from '@/shared/messag
 import {
   ProviderDisplayAssetError,
   readJsonlRecords,
-  parseProviderJson,
   compactProviderPayload,
   AppError,
   canonicalClaudeSubagentToolName,
@@ -44,6 +42,7 @@ import {
   truncateSubagentActivity,
 } from '@/shared/utils.js';
 import { sessionsDb } from '@/modules/database/index.js';
+import { createTranscriptCache, detachFromSource } from '@/modules/providers/list/claude/claude-transcript-cache.js';
 import { getClaudeSDKSessionStartTime } from '@/modules/providers/list/claude/claude-runtime.provider.js';
 import {
   getReportedClaudeContextWindow,
@@ -83,109 +82,136 @@ type ClaudeHistoryMessagesResult =
   };
 
 type ClaudeSubagentTranscript = {
+  /** The newest activities, already trimmed to what a card shows. */
   activity: SubagentActivity[];
+  /** Every activity the transcript holds, including the ones left out above. */
+  activityCount: number;
   model?: string;
   /** When the agent's first row was written: the moment it was spawned. */
   startedAt?: string;
 };
 
+type ClaudeSubagentAccumulator = ClaudeSubagentTranscript & {
+  /** The kept tool activities by id, so a result finds the call it answers. */
+  toolsById: Map<string, SubagentActivity>;
+};
+
+function addSubagentActivity(transcript: ClaudeSubagentAccumulator, activity: SubagentActivity): void {
+  transcript.activityCount += 1;
+  const kept = truncateSubagentActivity(activity);
+  // A tool call has nothing to shorten yet, and `toolsById` holds this object.
+  transcript.activity.push(kept === activity ? kept : detachFromSource(kept));
+  // Trimmed in batches: shifting the array for every row would cost more.
+  if (transcript.activity.length < 2 * MAX_TRANSMITTED_SUBAGENT_ACTIVITIES) {
+    return;
+  }
+  for (const dropped of transcript.activity.splice(0, MAX_TRANSMITTED_SUBAGENT_ACTIVITIES)) {
+    if (dropped.toolId && transcript.toolsById.get(dropped.toolId) === dropped) {
+      transcript.toolsById.delete(dropped.toolId);
+    }
+  }
+}
+
 /**
- * Flattens one subagent transcript into the shared activity timeline.
+ * Adds one subagent transcript row to the shared activity timeline.
  *
  * Assistant prose and reasoning are kept alongside the tool calls so the
  * transcript can replay what the agent actually did rather than listing tool
  * names with no narrative.
  */
-async function readClaudeSubagentTranscript(filePath: string): Promise<ClaudeSubagentTranscript> {
-  const activity: SubagentActivity[] = [];
-  const transcript: ClaudeSubagentTranscript = { activity };
-  const toolsById = new Map<string, SubagentActivity>();
+function applySubagentRow(transcript: ClaudeSubagentAccumulator, row: AnyRecord): void {
+  if (!isClaudeConversationRecord(row) || isClaudeNonTurnMessageRow(row)) {
+    return;
+  }
 
-  try {
-    const fileStream = fs.createReadStream(filePath);
-    const rl = readline.createInterface({
-      input: fileStream,
-      crlfDelay: Infinity,
-    });
+  const entry = compactProviderPayload(row);
+  const timestamp = typeof entry.timestamp === 'string' ? entry.timestamp : undefined;
+  if (timestamp && !transcript.startedAt) {
+    transcript.startedAt = timestamp;
+  }
 
-    for await (const line of rl) {
-      if (!line.trim()) {
+  if (entry.message?.role === 'assistant' && Array.isArray(entry.message?.content)) {
+    if (typeof entry.message.model === 'string') {
+      transcript.model = entry.message.model;
+    }
+
+    for (const part of entry.message.content as AnyRecord[]) {
+      if (part.type === 'tool_use') {
+        const tool: SubagentActivity = {
+          kind: 'tool',
+          toolId: String(part.id ?? ''),
+          toolName: canonicalClaudeSubagentToolName(String(part.name ?? 'Tool')),
+          toolInput: part.input,
+          timestamp,
+        };
+        if (tool.toolId) {
+          transcript.toolsById.set(tool.toolId, tool);
+        }
+        addSubagentActivity(transcript, tool);
+        continue;
+      }
+      if (part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+        addSubagentActivity(transcript, { kind: 'text', content: part.text, timestamp });
+        continue;
+      }
+      if (part.type === 'thinking' && typeof part.thinking === 'string' && part.thinking.trim()) {
+        addSubagentActivity(transcript, { kind: 'thinking', content: part.thinking, timestamp });
+      }
+    }
+  }
+
+  if (entry.message?.role === 'user' && Array.isArray(entry.message?.content)) {
+    for (const part of entry.message.content as AnyRecord[]) {
+      if (part.type !== 'tool_result') {
         continue;
       }
 
-      try {
-        const entry = parseProviderJson(line) as AnyRecord;
-        if (!isClaudeConversationRecord(entry) || isClaudeNonTurnMessageRow(entry)) continue;
-        const timestamp = typeof entry.timestamp === 'string' ? entry.timestamp : undefined;
-        if (timestamp && !transcript.startedAt) {
-          transcript.startedAt = timestamp;
-        }
-
-        if (entry.message?.role === 'assistant' && Array.isArray(entry.message?.content)) {
-          if (typeof entry.message.model === 'string') {
-            transcript.model = entry.message.model;
-          }
-
-          for (const part of entry.message.content as AnyRecord[]) {
-            if (part.type === 'tool_use') {
-              const tool: SubagentActivity = {
-                kind: 'tool',
-                toolId: String(part.id ?? ''),
-                toolName: canonicalClaudeSubagentToolName(String(part.name ?? 'Tool')),
-                toolInput: part.input,
-                timestamp,
-              };
-              activity.push(tool);
-              if (tool.toolId) {
-                toolsById.set(tool.toolId, tool);
-              }
-              continue;
-            }
-            if (part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
-              activity.push({ kind: 'text', content: part.text, timestamp });
-              continue;
-            }
-            if (part.type === 'thinking' && typeof part.thinking === 'string' && part.thinking.trim()) {
-              activity.push({ kind: 'thinking', content: part.thinking, timestamp });
-            }
-          }
-        }
-
-        if (entry.message?.role === 'user' && Array.isArray(entry.message?.content)) {
-          for (const part of entry.message.content as AnyRecord[]) {
-            if (part.type !== 'tool_result') {
-              continue;
-            }
-
-            const tool = toolsById.get(String(part.tool_use_id ?? ''));
-            if (!tool) {
-              continue;
-            }
-
-            tool.toolResult = {
-              content: typeof part.content === 'string'
-                ? part.content
-                : Array.isArray(part.content)
-                  ? part.content
-                    .map((contentPart: AnyRecord) => contentPart?.text || '')
-                    .join('\n')
-                  : JSON.stringify(part.content),
-              isError: Boolean(part.is_error),
-            };
-          }
-        }
-      } catch (error) {
-        if (!(error instanceof SyntaxError)) throw error;
-        // Skip malformed lines that can happen during concurrent writes.
+      const tool = transcript.toolsById.get(String(part.tool_use_id ?? ''));
+      if (!tool) {
+        continue;
       }
+
+      const result: SubagentActivity = {
+        kind: 'tool',
+        toolResult: {
+          content: typeof part.content === 'string'
+            ? part.content
+            : Array.isArray(part.content)
+              ? part.content
+                .map((contentPart: AnyRecord) => contentPart?.text || '')
+                .join('\n')
+              : JSON.stringify(part.content),
+          isError: Boolean(part.is_error),
+        },
+      };
+      const kept = truncateSubagentActivity(result);
+      tool.toolResult = (kept === result ? kept : detachFromSource(kept)).toolResult;
     }
+  }
+}
+
+const subagentTranscripts = createTranscriptCache<ClaudeSubagentAccumulator>({
+  create: () => ({ activity: [], activityCount: 0, toolsById: new Map() }),
+  apply: applySubagentRow,
+  measure: (transcript) => JSON.stringify(transcript.activity).length,
+}, 32 * 1024 * 1024);
+
+/** Reads one subagent transcript's timeline; an unreadable one reads as empty. */
+async function readClaudeSubagentTranscript(filePath: string): Promise<ClaudeSubagentTranscript> {
+  try {
+    return await subagentTranscripts.read(filePath, ({ activity, activityCount, model, startedAt }) => ({
+      // Copied per activity: a later read adds the result to a pending tool.
+      activity: activity.slice(-MAX_TRANSMITTED_SUBAGENT_ACTIVITIES).map((entry) => ({ ...entry })),
+      activityCount,
+      model,
+      startedAt,
+    }));
   } catch (error) {
-      if (error instanceof ProviderDisplayAssetError) throw error;
+    if (error instanceof ProviderDisplayAssetError) throw error;
     const message = error instanceof Error ? error.message : String(error);
     console.warn(`Error parsing agent file ${filePath}:`, message);
+    return { activity: [], activityCount: 0 };
   }
-
-  return transcript;
 }
 
 type ClaudeSubagentMeta = {
@@ -447,26 +473,54 @@ function replaceLaunchToolResultContent(message: AnyRecord, replacement: string)
   }
 }
 
+type TranscriptRows = { rows: AnyRecord[]; retainedBytes: number };
+
+/** Record types besides conversation rows that a history consumer reads. */
+const RETAINED_CONTROL_RECORDS = new Set(['last-prompt', 'progress', 'system', 'attachment', 'queue-operation']);
+
+const sessionTranscripts = createTranscriptCache<TranscriptRows>({
+  create: () => ({ rows: [], retainedBytes: 0 }),
+  apply: (transcript, entry) => {
+    if (isClaudeNonTurnMessageRow(entry)) {
+      return;
+    }
+    // Preserve graph/control records for their own consumers. A nested message
+    // in any other record is a diagnostic payload, not another conversation.
+    if (!isClaudeConversationRecord(entry) && !RETAINED_CONTROL_RECORDS.has(entry.type)) {
+      return;
+    }
+    const row = compactProviderPayload(entry);
+    const serialized = JSON.stringify(row);
+    transcript.rows.push(row === entry ? row : detachFromSource(row, serialized));
+    transcript.retainedBytes += serialized.length;
+  },
+  measure: (transcript) => transcript.retainedBytes,
+}, 96 * 1024 * 1024);
+
 /**
  * Reads a Claude transcript's rows as a graph keyed by `uuid`.
  *
  * The file is append-only and every row names its predecessor in `parentUuid`,
  * so a conversation is a path through it rather than the whole file. Editing a
  * sent message makes a second path appear alongside the first.
+ *
+ * The rows are shared with every other reader of the transcript: copy a row
+ * before changing it.
  */
 async function readTranscriptRows(jsonlPath: string, providerSessionId: string): Promise<AnyRecord[]> {
-  const rows: AnyRecord[] = [];
-  for await (const entry of readJsonlRecords(jsonlPath)) {
-    if (entry.sessionId !== providerSessionId) continue;
-    if (isClaudeNonTurnMessageRow(entry)) continue;
-    // Preserve graph/control records for their own consumers. A nested message
-    // in any other record is a diagnostic payload, not another conversation.
-    if (isClaudeConversationRecord(entry)
-      || ['last-prompt', 'progress', 'system', 'attachment', 'queue-operation'].includes(entry.type)) {
-      rows.push(compactProviderPayload(entry));
-    }
-  }
-  return rows;
+  return sessionTranscripts.read(jsonlPath, ({ rows }) => rows.filter((row) => row.sessionId === providerSessionId));
+}
+
+/** Copies a launch row down to its content parts, which is as deep as folding writes. */
+function copyLaunchRow(row: AnyRecord): AnyRecord {
+  const content = row.message?.content;
+  return {
+    ...row,
+    message: {
+      ...row.message,
+      content: Array.isArray(content) ? content.map((part: AnyRecord) => ({ ...part })) : content,
+    },
+  };
 }
 
 /** True for a row the user typed, as opposed to a tool result or an injected note. */
@@ -689,7 +743,7 @@ async function getSessionMessages(
 
     const messages = dropSupersededPromptBranches(
       await readTranscriptRows(jsonLPath, providerSessionId),
-    );
+    ).map((row) => (readBackgroundLaunch(row.toolUseResult) ? copyLaunchRow(row) : row));
 
     const agentIds = new Set<string>();
     for (const message of messages) {
@@ -718,16 +772,14 @@ async function getSessionMessages(
       ]);
 
       subagentsById.set(agentId, {
-        activity: transcript.activity
-          .slice(-MAX_TRANSMITTED_SUBAGENT_ACTIVITIES)
-          .map(truncateSubagentActivity),
+        activity: transcript.activity,
         info: {
           id: agentId,
           name: meta.agentType,
           type: meta.agentType,
           description: meta.description,
           model: transcript.model,
-          activityCount: transcript.activity.length,
+          activityCount: transcript.activityCount,
         },
       });
     }
@@ -1838,10 +1890,8 @@ export class ClaudeSessionsProvider implements IProviderSessions {
         model: transcript.model,
         status,
       },
-      activity: transcript.activity
-        .slice(-MAX_TRANSMITTED_SUBAGENT_ACTIVITIES)
-        .map(truncateSubagentActivity),
-      activityCount: transcript.activity.length,
+      activity: transcript.activity,
+      activityCount: transcript.activityCount,
     };
   }
 

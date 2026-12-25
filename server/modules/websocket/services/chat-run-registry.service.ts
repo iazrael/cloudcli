@@ -200,6 +200,14 @@ function isBackgroundTasksSnapshot(message: NormalizedMessage): boolean {
 let retainCompletedRun: (appSessionId: string) => boolean = () => false;
 
 /**
+ * Told whenever a run starts or ends and whenever a session's background work
+ * was announced to have changed, right after the registry itself knows. Set by
+ * the providers module's session work tracker, which persists the change before
+ * anything else can happen to the process.
+ */
+let onWorkChanged: (() => void) | null = null;
+
+/**
  * Schedules one run's eviction. The timer is bound to the run it was armed
  * for: a later run can take the session's slot while this one's retention —
  * re-armed for as long as the guard holds — is still pending, and firing on
@@ -319,6 +327,9 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
   }
 
   bufferSessionEvent(run.channel, outbound);
+  if (message.kind === 'complete' || isBackgroundTasksSnapshot(message)) {
+    onWorkChanged?.();
+  }
 
   return outbound;
 }
@@ -338,6 +349,9 @@ function decorateSessionEvent(channel: ChatSessionChannel, message: NormalizedMe
   }
   const outbound = stampSessionEvent(channel, message);
   bufferSessionEvent(channel, outbound);
+  if (isBackgroundTasksSnapshot(message)) {
+    onWorkChanged?.();
+  }
   return outbound;
 }
 
@@ -477,6 +491,11 @@ export const chatRunRegistry = {
     retainCompletedRun = guard;
   },
 
+  /** Installs (or removes, with `null`) the listener for runs and background work starting or ending. */
+  setWorkChangeListener(listener: (() => void) | null): void {
+    onWorkChanged = listener;
+  },
+
   /**
    * Starts tracking a run and returns it, or `null` when a run is already in
    * progress for the session (callers must reject the duplicate send).
@@ -587,6 +606,7 @@ export const chatRunRegistry = {
 
     runs.set(input.appSessionId, run);
     runsById.set(run.runId, run);
+    onWorkChanged?.();
     return run;
   },
 

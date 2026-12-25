@@ -40,7 +40,9 @@
   },
   "taskNotices": {
     "replyInterrupted": "Reply was interrupted",
-    "sessionInterruptedRetried": "Session interrupted, retried automatically"
+    "sessionInterruptedRetried": "Session interrupted, retried automatically",
+    "serverRestarted": "The server restarted and interrupted the work in progress. Send a message to continue.",
+    "serverRestartedUncertain": "The server restarted. Background work may have been interrupted. Send a message to continue."
   },
   "tools": {
     "settings": "Tool Settings",
