@@ -1,4 +1,4 @@
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual, type Hash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import {
@@ -314,8 +314,15 @@ export type JsonlIncrementalState<TAccumulator> = {
   /** Device and inode identity, so a replaced file restarts from zero. */
   device: number;
   inode: number;
+  /** Size and change times when the file was last read; equal ones mean nothing happened since. */
+  size: number;
+  modifiedMs: number;
+  changedMs: number;
   /** The last bytes read so far, compared before continuing past them. */
   tail: Buffer;
+  /** Digest of every byte read so far, and when the file was last compared against it. */
+  digest: Hash;
+  digestCheckedAt: number;
   /** The caller's accumulation over every record consumed so far. */
   accumulator: TAccumulator;
 };
@@ -341,14 +348,30 @@ function parseJsonlLine(text: string): AnyRecord | null {
   return record && typeof record === 'object' && !Array.isArray(record) ? record as AnyRecord : null;
 }
 
-/** How many already-read bytes must still be in place for a read to continue. */
+/** How many already-read bytes right before the cursor are compared on every read. */
 const JSONL_TAIL_CHECK_BYTES = 256;
+/** Up to this many already-read bytes are all compared whenever the file changed. */
+const JSONL_FULL_CHECK_BYTES = 16 * 1024 * 1024;
+/** How often a larger file that keeps growing is compared as a whole. */
+const JSONL_FULL_CHECK_INTERVAL_MS = 30_000;
 
 /** The last `JSONL_TAIL_CHECK_BYTES` bytes of `tail` followed by `chunk`, copied so no read buffer is kept alive. */
 function extendJsonlTail(tail: Buffer, chunk: Buffer): Buffer {
   return chunk.length >= JSONL_TAIL_CHECK_BYTES
     ? Buffer.from(chunk.subarray(-JSONL_TAIL_CHECK_BYTES))
     : Buffer.from(Buffer.concat([tail, chunk]).subarray(-JSONL_TAIL_CHECK_BYTES));
+}
+
+/** True when the first `length` bytes are still the ones `digest` was built from. */
+async function jsonlPrefixUnchanged(filename: string, length: number, digest: Hash): Promise<boolean> {
+  if (length === 0) {
+    return true;
+  }
+  const current = createHash('sha1');
+  for await (const chunk of fs.createReadStream(filename, { end: length - 1 })) {
+    current.update(chunk as Buffer);
+  }
+  return current.digest().equals(digest.copy().digest());
 }
 
 /** True when the bytes that end at `position` are still the ones read last time. */
@@ -380,9 +403,16 @@ const jsonlIncrementalQueues = new Map<string, Promise<unknown>>();
  * re-reading one from zero for every usage refresh costs hundreds of
  * milliseconds of parsing and GC on a server that also serves the chat. Feed
  * the previous state back in and only the new tail is parsed. A changed inode,
- * a shrunken size, or different bytes just before the cursor mean the file was
+ * a shrunken size, or different bytes before the cursor mean the file was
  * replaced, truncated or rewritten in place, so the accumulator starts over
  * rather than mixing two files.
+ *
+ * Comparing the bytes before the cursor means reading them again, without
+ * parsing. That happens on every change that is not plain growth and on every
+ * growth of a file up to `JSONL_FULL_CHECK_BYTES`. A larger one that grows is
+ * compared as a whole at most every `JSONL_FULL_CHECK_INTERVAL_MS`; in between
+ * only its last bytes are, which any rewrite that moves later rows changes. So
+ * a rewrite that keeps every length can go unnoticed there for that long.
  *
  * The accumulator is updated in place. When `applyRecord` throws, `previous`
  * has consumed part of the delta without its offset moving: discard it.
@@ -414,15 +444,38 @@ export async function readJsonlIncrementally<TAccumulator>(
     const previousOffset = previous?.offset ?? 0;
     const previousPending = previous?.pending ?? Buffer.alloc(0);
     const previousEnd = previousOffset + previousPending.length;
-    const continues = Boolean(previous)
-      && previous!.device === stats.dev
-      && previous!.inode === stats.ino
+    const sameFile = Boolean(previous) && previous!.device === stats.dev && previous!.inode === stats.ino;
+    if (
+      sameFile
+      && stats.size === previousEnd
+      && stats.size === previous!.size
+      && stats.mtimeMs === previous!.modifiedMs
+      && stats.ctimeMs === previous!.changedMs
+    ) {
+      return previous!;
+    }
+
+    let continues = sameFile
       && stats.size >= previousEnd
       && await jsonlTailUnchanged(filename, previousEnd, previous!.tail);
+    let digestCheckedAt = previous?.digestCheckedAt ?? 0;
+    if (
+      continues
+      && (stats.size === previousEnd
+        || previousEnd <= JSONL_FULL_CHECK_BYTES
+        || Date.now() - digestCheckedAt >= JSONL_FULL_CHECK_INTERVAL_MS)
+    ) {
+      continues = await jsonlPrefixUnchanged(filename, previousEnd, previous!.digest);
+      digestCheckedAt = Date.now();
+    }
+    if (!continues) {
+      digestCheckedAt = Date.now();
+    }
 
     let offset = continues ? previousOffset : 0;
     let pending = continues ? previousPending : Buffer.alloc(0);
     let tail = continues ? previous!.tail : Buffer.alloc(0);
+    const digest = continues ? previous!.digest.copy() : createHash('sha1');
     const accumulator = continues ? previous!.accumulator : createAccumulator();
 
     if (stats.size > offset + pending.length) {
@@ -434,6 +487,7 @@ export async function readJsonlIncrementally<TAccumulator>(
         for await (const data of input) {
           const chunk = data as Buffer;
           tail = extendJsonlTail(tail, chunk);
+          digest.update(chunk);
           let lineStart = 0;
           // `indexOf` is native; scanning tens of megabytes byte-by-byte in JS
           // costs about an order of magnitude more than the parse itself.
@@ -472,7 +526,19 @@ export async function readJsonlIncrementally<TAccumulator>(
       }
     }
 
-    return { offset, pending, device: stats.dev, inode: stats.ino, tail, accumulator };
+    return {
+      offset,
+      pending,
+      device: stats.dev,
+      inode: stats.ino,
+      size: stats.size,
+      modifiedMs: stats.mtimeMs,
+      changedMs: stats.ctimeMs,
+      tail,
+      digest,
+      digestCheckedAt,
+      accumulator,
+    };
   };
 
   let settled: Promise<JsonlIncrementalState<TAccumulator> | null>;

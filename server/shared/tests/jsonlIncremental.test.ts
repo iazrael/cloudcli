@@ -115,6 +115,42 @@ test('jsonl incremental reader starts over when the file was rewritten in place 
   }
 });
 
+test('jsonl incremental reader notices a rewrite that keeps every length', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'jsonl-incremental-same-length-'));
+  const file = path.join(directory, 'rollout.jsonl');
+  const line = (id: string) => `${JSON.stringify({ id })}\n`;
+  // Longer than the bytes compared right before the cursor.
+  const filler = line('x'.repeat(1_000));
+
+  try {
+    await writeFile(file, line('old') + filler);
+    const first = await read(file, null);
+
+    await writeFile(file, line('new') + filler);
+    const sameSize = await read(file, first);
+    assert.equal(sameSize?.accumulator.rows[0], 'new', 'the same size with other content');
+
+    await writeFile(file, line('odd') + filler + line('more'));
+    const grown = await read(file, sameSize);
+    assert.deepEqual([grown?.accumulator.rows[0], grown?.accumulator.rows.at(-1)], ['odd', 'more'], 'a rewrite that also grew');
+
+    // A large file that keeps growing is compared as a whole only once in a while.
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const large = line('x'.repeat(17 * 1024 * 1024));
+    await writeFile(file, line('old') + large);
+    const largeFirst = await read(file, null);
+    await writeFile(file, line('new') + large + line('b'));
+    const early = await read(file, largeFirst);
+    assert.equal(early?.accumulator.rows.at(-1), 'b');
+    t.mock.timers.tick(30_000);
+    await appendFile(file, line('c'));
+    const late = await read(file, early);
+    assert.deepEqual([late?.accumulator.rows[0], ...late!.accumulator.rows.slice(2)], ['new', 'b', 'c']);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('jsonl incremental reader joins lines that span many read chunks', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'jsonl-incremental-long-'));
   const file = path.join(directory, 'rollout.jsonl');

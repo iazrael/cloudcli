@@ -1,16 +1,22 @@
-import { sessionsDb, sessionWorkDb } from '@/modules/database/index.js';
+import { sessionsDb, sessionWorkDb, type SessionWork } from '@/modules/database/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { chatRunRegistry } from '@/modules/websocket/index.js';
 
-/** A restart can miss work that started less than this long before it. */
-const TRACK_INTERVAL_MS = 2_000;
+/** How often work that no event announced is looked for. */
+const RECONCILE_INTERVAL_MS = 2_000;
 
 /**
  * Sessions whose work ends with this process. A session busy in the user's own
  * Claude CLI is not listed: that process survives a server restart.
+ *
+ * Only a run is certain: its start and end pass through the registry, so it is
+ * recorded the moment either happens. Background work and the engine's own
+ * turns can end without an event, and a crash before the next look at them
+ * leaves their record open although they finished.
  */
-function listWorkingSessionIds(): string[] {
-  const sessionIds = new Set(chatRunRegistry.listRunningRuns().map((run) => run.sessionId));
+function listWork(): SessionWork[] {
+  const runningIds = new Set(chatRunRegistry.listRunningRuns().map((run) => run.sessionId));
+  const sessionIds = new Set(runningIds);
   for (const { runtime } of providerRegistry.listProviders()) {
     for (const { sessionId } of runtime.listBackgroundWork?.() ?? []) {
       sessionIds.add(sessionId);
@@ -22,7 +28,7 @@ function listWorkingSessionIds(): string[] {
       }
     }
   }
-  return [...sessionIds].sort();
+  return [...sessionIds].sort().map((sessionId) => ({ sessionId, certain: runningIds.has(sessionId) }));
 }
 
 /**
@@ -30,6 +36,10 @@ function listWorkingSessionIds(): string[] {
  * then keeps recording which ones this process is working on. Their history
  * shows a notice where the work stopped (`sessions.service.ts`); without it a
  * session killed with the server looks like it stopped by itself.
+ *
+ * The record is written on the event that starts or ends work, so a reply that
+ * finished just before a crash is not reported as interrupted. The timer only
+ * finds work that changed without an event.
  *
  * Used by the server entrypoint, right after the database opens and before
  * anything can start work. Call `stop` before shutdown closes the engines, so
@@ -49,22 +59,24 @@ export function startSessionWorkTracking(): { stop: () => void } {
   let recorded = '';
   const record = () => {
     try {
-      const sessionIds = listWorkingSessionIds();
-      const next = sessionIds.join('\n');
+      const work = listWork();
+      const next = JSON.stringify(work);
       if (next === recorded) {
         return;
       }
-      sessionWorkDb.setOpenWork(sessionIds);
+      sessionWorkDb.setOpenWork(work);
       recorded = next;
     } catch (error) {
       console.error('[SessionWork] Could not record the working sessions:', error);
     }
   };
 
-  const timer = setInterval(record, TRACK_INTERVAL_MS);
+  chatRunRegistry.setWorkChangeListener(record);
+  const timer = setInterval(record, RECONCILE_INTERVAL_MS);
   timer.unref();
   return {
     stop: () => {
+      chatRunRegistry.setWorkChangeListener(null);
       clearInterval(timer);
       record();
     },

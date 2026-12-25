@@ -440,13 +440,15 @@ CREATE TABLE IF NOT EXISTS session_turn_failures (
 /**
  * Sessions with a reply or background work in progress. A row left open by a
  * server that was killed gets `interrupted_at` on the next start and stays as
- * the record behind the notice in the session's history.
+ * the record behind the notice in the session's history. `certain` is 0 for work
+ * that can end without its row being deleted at once.
  */
 export const SESSION_WORK_TABLE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS session_work (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL,
     interrupted_at TEXT,
+    certain INTEGER NOT NULL DEFAULT 1,
     FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_session_work_session ON session_work(session_id);

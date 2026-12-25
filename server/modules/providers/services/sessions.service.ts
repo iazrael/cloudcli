@@ -429,38 +429,78 @@ async function readClearedContextSegment(
   return messages;
 }
 
-/**
- * Inserts a notice wherever a server restart cut the session's work off. The
- * engine's transcript just ends there, which reads as the session having
- * stopped by itself.
- */
-function insertInterruptionNotices(
-  history: FetchHistoryResult,
+/** The row that says a server restart cut the session's work off. */
+function createInterruptionNotice(
+  { id, interruptedAt, certain }: SessionInterruption,
   sessionId: string,
   provider: LLMProvider,
-  interruptions: SessionInterruption[],
-): FetchHistoryResult {
-  const messages = [...history.messages];
-  for (const { id, interruptedAt } of interruptions) {
-    const next = messages.findIndex((message) => Date.parse(message.timestamp) > Date.parse(interruptedAt));
-    const position = next === -1 ? messages.length : next;
-    // Nothing before it: the work it is about belongs to a cleared context.
-    if (position === 0) {
-      continue;
-    }
-    messages.splice(position, 0, createNormalizedMessage({
-      // Stable across reads, so the client can tell it already has this row.
-      id: `server_restart_${id}`,
-      sessionId,
-      timestamp: interruptedAt,
-      provider,
-      kind: 'task_notification',
-      status: 'interrupted',
+): NormalizedMessage {
+  return createNormalizedMessage({
+    // Stable across reads, so the client can tell it already has this row.
+    id: `server_restart_${id}`,
+    sessionId,
+    timestamp: interruptedAt,
+    provider,
+    kind: 'task_notification',
+    status: 'interrupted',
+    ...(certain ? {
       summary: 'The server restarted and interrupted the work in progress. Send a message to continue.',
       summaryKey: 'taskNotices.serverRestarted',
-    }));
+    } : {
+      summary: 'The server restarted. Background work may have been interrupted. Send a message to continue.',
+      summaryKey: 'taskNotices.serverRestartedUncertain',
+    }),
+  });
+}
+
+/**
+ * Reads one page of a provider's history with a notice wherever a server
+ * restart cut the session's work off. The engine's transcript just ends there,
+ * which reads as the session having stopped by itself.
+ *
+ * `limit` and `offset` count the notices as rows. A provider row sits at most
+ * one place further back per notice, so the page is cut from a provider window
+ * that is only that much larger, never from the whole history.
+ *
+ * A notice with nothing before it is left out: the work it is about belongs to
+ * a cleared context or an edited-away part. Only a page that reaches the start
+ * of the history can tell, so until then `total` still counts it.
+ */
+async function readPageWithInterruptions(
+  readProviderPage: (limit: number | null, offset: number) => Promise<FetchHistoryResult>,
+  interruptions: SessionInterruption[],
+  sessionId: string,
+  provider: LLMProvider,
+  limit: number | null,
+  offset: number,
+): Promise<FetchHistoryResult> {
+  const windowOffset = Math.max(0, offset - interruptions.length);
+  const window = await readProviderPage(limit === null ? null : offset + limit - windowOffset, windowOffset);
+
+  const messages = [...window.messages];
+  let newerThanWindow = 0;
+  let leftOut = 0;
+  for (const interruption of interruptions) {
+    const next = messages.findIndex((message) => Date.parse(message.timestamp) > Date.parse(interruption.interruptedAt));
+    const position = next === -1 ? messages.length : next;
+    if (next === -1 && windowOffset > 0) {
+      newerThanWindow += 1;
+    } else if (position > 0) {
+      messages.splice(position, 0, createInterruptionNotice(interruption, sessionId, provider));
+    } else if (!window.hasMore) {
+      leftOut += 1;
+    }
   }
-  return { ...history, messages, total: messages.length };
+
+  const { page, hasMore } = sliceTailPage(messages, limit, offset - windowOffset - newerThanWindow);
+  return {
+    ...window,
+    messages: page,
+    total: window.total + interruptions.length - leftOut,
+    hasMore: hasMore || window.hasMore,
+    offset,
+    limit,
+  };
 }
 
 /**
@@ -501,24 +541,24 @@ async function readCurrentContextHistory(
     ? session.jsonl_path
     : null;
   const interruptions = sessionWorkDb.listInterruptions(sessionId);
-  const loadFull = async () => insertInterruptionNotices(
-    await providerSessions.fetchHistory(sessionId, {
-      limit: null,
-      offset: 0,
+  const readPage = (limit: number | null, offset: number) => readPageWithInterruptions(
+    (providerLimit, providerOffset) => providerSessions.fetchHistory(sessionId, {
+      limit: providerLimit,
+      offset: providerOffset,
       projectPath,
       providerSessionId,
     }),
+    interruptions,
     sessionId,
     provider,
-    interruptions,
+    limit,
+    offset,
   );
-  // An uncached provider pages its own rows, so a notice among them needs the
-  // whole history here too.
   const fullHistory = await sessionHistoryCache.getFullHistory({
     sessionId,
     transcriptPath,
-    loadFull,
-  }) ?? (interruptions.length > 0 ? await loadFull() : null);
+    loadFull: () => readPage(null, 0),
+  });
 
   let result: FetchHistoryResult;
   if (fullHistory) {
@@ -533,12 +573,7 @@ async function readCurrentContextHistory(
       limit: requestedLimit,
     };
   } else {
-    result = await providerSessions.fetchHistory(sessionId, {
-      limit: requestedLimit,
-      offset: requestedOffset,
-      projectPath,
-      providerSessionId,
-    });
+    result = await readPage(requestedLimit, Math.max(0, requestedOffset));
   }
 
   return {

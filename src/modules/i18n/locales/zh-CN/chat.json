@@ -111,7 +111,8 @@
   "taskNotices": {
     "replyInterrupted": "回复已中断",
     "sessionInterruptedRetried": "会话中断，已自动重试",
-    "serverRestarted": "服务重启，正在进行的回复或后台任务已中断。发送消息即可继续。"
+    "serverRestarted": "服务重启，正在进行的回复或后台任务已中断。发送消息即可继续。",
+    "serverRestartedUncertain": "服务重启，后台工作可能已中断。发送消息即可继续。"
   },
   "tools": {
     "settings": "工具设置",

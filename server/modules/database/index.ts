@@ -38,7 +38,7 @@ export type { ArchivedSessionRow } from '@/modules/database/repositories/session
 export { sessionTurnFailuresDb } from '@/modules/database/repositories/session-turn-failures.js';
 // sessionWorkDb: used by Providers to record which sessions are working and to show in their history where a server restart cut them off.
 export { sessionWorkDb } from '@/modules/database/repositories/session-work.db.js';
-export type { SessionInterruption } from '@/modules/database/repositories/session-work.db.js';
+export type { SessionInterruption, SessionWork } from '@/modules/database/repositories/session-work.db.js';
 export { userDb } from '@/modules/database/repositories/users.js';
 // userPreferencesDb: used by the User module to persist the settings that used to live in browser localStorage.
 export { userPreferencesDb } from '@/modules/database/repositories/user-preferences.db.js';

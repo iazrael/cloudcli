@@ -12,33 +12,46 @@
 
 import { getConnection } from '@/modules/database/connection.js';
 
+/** A session with work in progress. Consumer: the providers module's session work tracker. */
+export type SessionWork = {
+  sessionId: string;
+  /** False when the work can have ended without its record being closed yet. */
+  certain: boolean;
+};
+
 export type SessionInterruption = {
   id: number;
   /** ISO instant of the server start that found the work unfinished. */
   interruptedAt: string;
+  /** False when the work may have ended just before the server did. */
+  certain: boolean;
 };
 
 export const sessionWorkDb = {
-  /** Makes `sessionIds` the sessions with work in progress. */
-  setOpenWork(sessionIds: string[]): void {
+  /** Makes `work` the sessions with work in progress. */
+  setOpenWork(work: SessionWork[]): void {
     const db = getConnection();
     const open = db.prepare(
-      'SELECT session_id FROM session_work WHERE interrupted_at IS NULL',
-    ).all() as Array<{ session_id: string }>;
-    const known = new Set(open.map((row) => row.session_id));
-    const current = new Set(sessionIds);
+      'SELECT session_id, certain FROM session_work WHERE interrupted_at IS NULL',
+    ).all() as Array<{ session_id: string; certain: number }>;
+    const known = new Map(open.map((row) => [row.session_id, row.certain === 1]));
+    const current = new Set(work.map(({ sessionId }) => sessionId));
     // Selecting from `sessions` skips a run whose session row does not exist.
     const insert = db.prepare(
-      'INSERT INTO session_work (session_id) SELECT session_id FROM sessions WHERE session_id = ?',
+      'INSERT INTO session_work (session_id, certain) SELECT session_id, ? FROM sessions WHERE session_id = ?',
+    );
+    const update = db.prepare(
+      'UPDATE session_work SET certain = ? WHERE session_id = ? AND interrupted_at IS NULL',
     );
     const remove = db.prepare(
       'DELETE FROM session_work WHERE session_id = ? AND interrupted_at IS NULL',
     );
     db.transaction(() => {
-      for (const sessionId of current) {
-        if (!known.has(sessionId)) insert.run(sessionId);
+      for (const { sessionId, certain } of work) {
+        if (!known.has(sessionId)) insert.run(Number(certain), sessionId);
+        else if (known.get(sessionId) !== certain) update.run(Number(certain), sessionId);
       }
-      for (const sessionId of known) {
+      for (const sessionId of known.keys()) {
         if (!current.has(sessionId)) remove.run(sessionId);
       }
     })();
@@ -53,10 +66,11 @@ export const sessionWorkDb = {
 
   /** Every time a server restart cut this session off, oldest first. */
   listInterruptions(sessionId: string): SessionInterruption[] {
-    return getConnection().prepare(`
-      SELECT id, interrupted_at AS interruptedAt FROM session_work
+    const rows = getConnection().prepare(`
+      SELECT id, interrupted_at AS interruptedAt, certain FROM session_work
       WHERE session_id = ? AND interrupted_at IS NOT NULL
       ORDER BY interrupted_at
-    `).all(sessionId) as SessionInterruption[];
+    `).all(sessionId) as Array<{ id: number; interruptedAt: string; certain: number }>;
+    return rows.map((row) => ({ ...row, certain: row.certain === 1 }));
   },
 };
