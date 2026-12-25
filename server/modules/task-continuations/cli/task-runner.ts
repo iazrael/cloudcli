@@ -132,10 +132,10 @@ export async function runMainTaskRunner(
     console.log(`CloudCLI Background Task Runner
 
 Usage:
-  node "$HOME/.cloudcli/runtime/node_modules/cloudcli/dist-server/server/modules/task-continuations/cli/task-runner.js" status --task <taskId>
-  node "$HOME/.cloudcli/runtime/node_modules/cloudcli/dist-server/server/modules/task-continuations/cli/task-runner.js" cancel-notification --task <taskId>
-  node "$HOME/.cloudcli/runtime/node_modules/cloudcli/dist-server/server/modules/task-continuations/cli/task-runner.js" retry-notification --task <taskId> --confirm-may-duplicate --reason <reason>
-  node "$HOME/.cloudcli/runtime/node_modules/cloudcli/dist-server/server/modules/task-continuations/cli/task-runner.js" continuation-config [--enabled true|false]
+  node "$HOME/.cloudcli/runtime/node_modules/@azrael/cloudcli/dist-server/server/modules/task-continuations/cli/task-runner.js" status --task <taskId>
+  node "$HOME/.cloudcli/runtime/node_modules/@azrael/cloudcli/dist-server/server/modules/task-continuations/cli/task-runner.js" cancel-notification --task <taskId>
+  node "$HOME/.cloudcli/runtime/node_modules/@azrael/cloudcli/dist-server/server/modules/task-continuations/cli/task-runner.js" retry-notification --task <taskId> --confirm-may-duplicate --reason <reason>
+  node "$HOME/.cloudcli/runtime/node_modules/@azrael/cloudcli/dist-server/server/modules/task-continuations/cli/task-runner.js" continuation-config [--enabled true|false]
   Set CLOUDCLI_USER_TOKEN to a CloudCLI user JWT; set CLOUDCLI_API_KEY when the server requires an API key.
 `);
     return 0;
