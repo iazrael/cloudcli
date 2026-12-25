@@ -198,7 +198,7 @@ function normalizeOptionalNote(value: string | undefined): string | undefined {
  */
 export type RetainBotMemoryInput = {
   botId: string;
-  tier: BotMemoryTier;
+  tier?: BotMemoryTier;
   category: BotMemoryCategory;
   content: string;
   importance?: number;
@@ -210,6 +210,10 @@ export type RetainBotMemoryInput = {
   opId?: string;
   recordId?: string;
   nowMs?: number;
+  /** Enforces strict long-term memory deduplication against active semantic memories and persona text (used by MCP `bot_memory_retain`). */
+  rejectNearDuplicates?: boolean;
+  /** Optional current Bot persona (`AGENTS.md` / `soulPrompt`) used when `rejectNearDuplicates` is enabled. */
+  personaText?: string;
 };
 
 /**
@@ -234,6 +238,8 @@ export type RecallBotMemoryInput = {
   limit?: number;
   nowMs?: number;
   signal?: AbortSignal;
+  /** Restricts recall strictly to `.bot/ledger.jsonl` indexed records (skipping `md_chunks` and external HTTP providers). */
+  ledgerOnly?: boolean;
 };
 
 /**
@@ -392,6 +398,106 @@ function resolveWorkspaceTargetSafely(
     });
     return null;
   }
+}
+
+function normalizeCompactDedupeText(raw: string): string {
+  return raw
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/^[-*]\s+/gm, '')
+    .toLowerCase()
+    .replace(/[\s\p{P}`~]/gu, '');
+}
+
+function computeBigramDiceSimilarity(leftCompact: string, rightCompact: string): number {
+  if (leftCompact.length < 2 || rightCompact.length < 2) {
+    return leftCompact === rightCompact ? 1 : 0;
+  }
+  const leftBigrams = new Map<string, number>();
+  for (let i = 0; i + 1 < leftCompact.length; i++) {
+    const bg = leftCompact.slice(i, i + 2);
+    leftBigrams.set(bg, (leftBigrams.get(bg) ?? 0) + 1);
+  }
+  let overlap = 0;
+  for (let i = 0; i + 1 < rightCompact.length; i++) {
+    const bg = rightCompact.slice(i, i + 2);
+    const count = leftBigrams.get(bg) ?? 0;
+    if (count > 0) {
+      overlap += 1;
+      leftBigrams.set(bg, count - 1);
+    }
+  }
+  return (2 * overlap) / ((leftCompact.length - 1) + (rightCompact.length - 1));
+}
+
+/**
+ * Strips leading diary-style timestamps (e.g. `"2026-12-24 决定："`, `"实测 (2026-12-24)："`,
+ * `"[2026-12-24] ..."`, `"用户 2026-12-24 指定..."`, `"2026-12-24 用户..."`)
+ * while leaving meaningful dates inside statements (like `"2020-05-12 是孩子的生日"`) intact.
+ * Consumed by `bot-memory-manager.service.ts`, `bots-mcp.routes.ts`, and `bot-agent-extractor.service.ts`.
+ */
+export function stripLeadingMemoryDiaryDate(raw: string): string {
+  let cleaned = raw.trim();
+  // 1. "用户(于/在)? 2026-12-24 (定了|决定|指定|确认|要求|提出|设置|说明|表示|提到|反馈)..." -> "用户<动作>..."
+  cleaned = cleaned.replace(
+    /^(用户)\s*(?:[于在]\s*)?[（([\]]?\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?[)）\]]?\s*(?=(?:定了|决定|指定|确认|要求|提出|设置|说明|表示|提到|反馈))/u,
+    '$1',
+  );
+  // 2. "[2026-12-24] ..." / "(2026-12-24) ..." / "实测 (2026-12-24)：..." / "2026-12-24 决定：..."
+  cleaned = cleaned.replace(
+    /^(?:实测\s*)?(?:[（([]\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?[)）\]]\s*(?:(?:遇到过|决定|定了|确认|记录)\s*)?[:：\-—]?\s*|\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?\s*(?:(?:遇到过|决定|定了|确认|记录)\s*[:：]|[:：])\s*)/u,
+    '',
+  );
+  // 3. "2026-12-24 用户..." -> "用户..."
+  cleaned = cleaned.replace(
+    /^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?\s+(?=用户)/u,
+    '',
+  );
+  return cleaned.trim();
+}
+
+/**
+ * Checks whether a candidate long-term semantic fact duplicates `AGENTS.md` persona/rules
+ * or an existing active semantic record (when `supersedesRecordId` is not supplied).
+ * Consumed by `bot-memory-manager.service.ts` and `bot-auto-consolidator.service.ts`.
+ */
+export function findSemanticMemoryDuplicateReason(
+  candidateContent: string,
+  context: {
+    personaText?: string | null;
+    activeRecords: ReadonlyArray<{ recordId: string; content: string }>;
+  },
+):
+  | { kind: 'persona' }
+  | { kind: 'fact'; existing: { recordId: string; content: string } }
+  | null {
+  const candidateCompact = normalizeCompactDedupeText(stripLeadingMemoryDiaryDate(candidateContent));
+  if (!candidateCompact) {
+    return null;
+  }
+  const personaCompact = context.personaText ? normalizeCompactDedupeText(context.personaText) : '';
+  if (candidateCompact.length >= 12 && personaCompact && personaCompact.includes(candidateCompact)) {
+    return { kind: 'persona' };
+  }
+  if (candidateCompact.length >= 6) {
+    const duplicate = context.activeRecords.find((rec) => {
+      const recCompact = normalizeCompactDedupeText(stripLeadingMemoryDiaryDate(rec.content));
+      if (!recCompact) {
+        return false;
+      }
+      if (candidateCompact === recCompact) {
+        return true;
+      }
+      const shorterLen = Math.min(candidateCompact.length, recCompact.length);
+      if (shorterLen >= 14 && (candidateCompact.includes(recCompact) || recCompact.includes(candidateCompact))) {
+        return true;
+      }
+      return shorterLen >= 10 && computeBigramDiceSimilarity(candidateCompact, recCompact) >= 0.78;
+    });
+    if (duplicate) {
+      return { kind: 'fact', existing: duplicate };
+    }
+  }
+  return null;
 }
 
 function normalizeHitFingerprint(content: string): string {
@@ -1675,8 +1781,9 @@ export function createBotMemoryManager(options: {
 
     async retain(input: RetainBotMemoryInput) {
       const botId = assertNonEmptyBotId(input.botId);
-      if (!VALID_TIERS.has(input.tier)) {
-        throw new AppError(`Invalid memory tier: ${String(input.tier)}`, {
+      const effectiveTier: BotMemoryTier = input.tier ?? 'semantic';
+      if (!VALID_TIERS.has(effectiveTier)) {
+        throw new AppError(`Invalid memory tier: ${String(effectiveTier)}`, {
           code: 'INVALID_BOT_MEMORY_INPUT',
           statusCode: 400,
         });
@@ -1714,7 +1821,7 @@ export function createBotMemoryManager(options: {
         if (existingOp) {
           const matches = retainPayloadMatchesExisting(existingOp, {
             botId,
-            tier: input.tier,
+            tier: effectiveTier,
             category: input.category,
             content,
             importance,
@@ -1760,6 +1867,40 @@ export function createBotMemoryManager(options: {
           return { record: existingOp, deduplicated: true };
         }
 
+        if (input.rejectNearDuplicates && !supersedesRecordId && effectiveTier === 'semantic') {
+          const activeSemantic = await listAllRecordsUnlocked(workspaceTarget.projectPath, {
+            includeInvalidated: false,
+            tiers: ['semantic'],
+          });
+          const dupReason = findSemanticMemoryDuplicateReason(content, {
+            personaText: input.personaText,
+            activeRecords: activeSemantic,
+          });
+          if (dupReason?.kind === 'persona') {
+            throw new AppError(
+              '该内容已包含在 AGENTS.md 角色人设与工作规范中，无需重复写入长期记忆。',
+              {
+                code: 'BOT_MEMORY_DUPLICATES_PERSONA',
+                statusCode: 409,
+              },
+            );
+          }
+          if (dupReason?.kind === 'fact') {
+            const duplicate = dupReason.existing;
+            throw new AppError(
+              `已存在相同或高度相似的长期记忆 [id=${duplicate.recordId}]：「${duplicate.content}」。若无需变更请跳过；若需更新旧事实或旧规则，请传入 supersedesRecordId="${duplicate.recordId}" 原地替换。`,
+              {
+                code: 'BOT_MEMORY_DUPLICATE_FACT',
+                statusCode: 409,
+                details: {
+                  existingRecordId: duplicate.recordId,
+                  existingContent: duplicate.content,
+                },
+              },
+            );
+          }
+        }
+
         const recordId = explicitRecordId || randomUUID();
         if (supersedesRecordId && supersedesRecordId === recordId) {
           throw new AppError('supersedesRecordId cannot equal recordId.', {
@@ -1773,7 +1914,7 @@ export function createBotMemoryManager(options: {
           recordId,
           botId,
           op: 'upsert',
-          tier: input.tier,
+          tier: effectiveTier,
           category: input.category,
           content,
           importance,
@@ -1927,7 +2068,8 @@ export function createBotMemoryManager(options: {
         // Each provider gets its own independent sub-timeout controller so a slow provider
         // degrades cleanly to [] without aborting sibling external providers or starving
         // fast local ledger + workspace Markdown hits.
-        const externalRecallPromise: Promise<BotMemoryRecallHit[][]> = externalProviders.size > 0
+        const externalRecallPromise: Promise<BotMemoryRecallHit[][]> =
+          !input.ledgerOnly && externalProviders.size > 0
           ? Promise.all(
             Array.from(externalProviders.values()).map(async (provider) => {
               const providerTimeoutMs = explicitExternalRecallTimeoutMs
@@ -2006,6 +2148,9 @@ export function createBotMemoryManager(options: {
           nowMs,
           ...(precomputedQueryVector !== undefined ? { precomputedQueryVector } : {}),
         });
+        if (input.ledgerOnly) {
+          return ledgerHits;
+        }
 
         const hitGroups: BotMemoryRecallHit[][] = [ledgerHits];
 

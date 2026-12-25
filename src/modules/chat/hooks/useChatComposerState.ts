@@ -17,7 +17,7 @@ import { useAskSideQuestion } from '@/modules/chat/hooks/useSideQuestions';
 import { api, ApiRequestError, authenticatedFetch } from '@/shared/api';
 import { MAX_ATTACHMENT_COUNT } from '@/shared/constants';
 import { useConfirmDialog } from '@/shared/ui';
-import { createClientRequestId, isEnginePromptCommand, isImageAttachment } from '@/shared/utils';
+import { createClientRequestId, isEnginePromptCommand, isImageAttachment, resizeComposerTextarea } from '@/shared/utils';
 import { uploadAttachmentFiles } from '@/modules/chat/utils/attachmentUpload';
 import { createAttachmentUploadQueue } from '@/modules/chat/utils/attachmentUploadQueue';
 import { grantClaudeToolPermission } from '@/modules/chat/utils/chatPermissions';
@@ -62,7 +62,6 @@ import type {
 } from '@/shared/types';
 import { describeBackgroundTask, ownBackgroundTasks } from '@/modules/chat/utils/backgroundTasks';
 import { escapeRegExp } from '@/modules/chat/utils/chatFormatting';
-import { resizeComposerTextarea } from '@/shared/composerTextareaResize';
 
 import { useFileMentions } from '@/modules/chat/hooks/useFileMentions';
 import type { SlashCommand } from '@/shared/types';

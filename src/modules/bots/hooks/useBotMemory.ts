@@ -15,7 +15,7 @@ const MEMORY_PAGE_SIZE = 20;
 type UseBotMemoryOptions = {
   botId: string;
   query: string;
-  tier: BotMemoryTier | 'all';
+  tier?: BotMemoryTier | 'all';
   category: BotMemoryCategory | 'all';
   includeInvalidated: boolean;
   enabled?: boolean;
@@ -43,7 +43,7 @@ type UseBotMemoryResult = {
 export function useBotMemory({
   botId,
   query,
-  tier,
+  tier = 'semantic',
   category,
   includeInvalidated,
   enabled = true,

@@ -141,7 +141,7 @@ export const scheduledJobsSettingsService = {
     if (next.enabled) {
       await this.registerAgentMcp();
     } else if (current.enabled) {
-      getConnection().prepare("UPDATE bot_followup_settings SET enabled=0 WHERE enabled=1").run();
+      getConnection().prepare("UPDATE bot_agenda_settings SET enabled = 0 WHERE enabled = 1").run();
       await this.unregisterAgentMcp();
     }
 

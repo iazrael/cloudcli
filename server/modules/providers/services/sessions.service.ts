@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
-import { projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { botsDb, projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { broadcastSessionRemoved, broadcastSessionUpserted, chatRunRegistry } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { providerRuntimeService } from '@/modules/providers/services/provider-runtime.service.js';
@@ -25,6 +25,7 @@ import {
   AppError,
   createNormalizedMessage,
   normalizeProjectPath,
+  readBotProfileProposal,
   removePathIfExists,
   sliceTailPage,
 } from '@/shared/utils.js';
@@ -1016,6 +1017,27 @@ export const sessionsService = {
     const requestedLimit = options.limit ?? null;
     const requestedOffset = options.offset ?? 0;
 
+    // Re-read confirmations even on a transcript cache hit. Never modify the shared result.
+    const withReceipts = (history: FetchHistoryResult) => {
+      const botId = session.bot_id;
+      if (!botId) return history;
+      let receipts: Map<string, string> | undefined;
+      for (const message of history.messages) {
+        const proposal = readBotProfileProposal(message);
+        if (proposal?.botId !== botId || proposal.status !== 'proposed' || typeof proposal.proposalId !== 'string') continue;
+        receipts ??= botsDb.appliedProfileProposals(botId, sessionId);
+        message.toolResult = {
+          ...message.toolResult!,
+          toolUseResult: {
+            ...proposal,
+            appliedAt: receipts.get(proposal.proposalId) ?? null,
+            legacyProposalSessionId: proposal.tracksConfirmation ? undefined : sessionId,
+          },
+        };
+      }
+      return history;
+    };
+
     // A session whose context was cleared reads as one conversation: every
     // earlier part, each closed by its marker, then whatever has run since.
     const clearedSegments = sessionsDb.getClearedContextSegments(sessionId);
@@ -1036,17 +1058,17 @@ export const sessionsService = {
       }
 
       const { page, hasMore } = sliceTailPage(messages, requestedLimit, Math.max(0, requestedOffset));
-      return {
+      return withReceipts({
         messages: page.map((message) => ({ ...message, sessionId })),
         total: messages.length,
         hasMore,
         offset: requestedOffset,
         limit: requestedLimit,
         tokenUsage,
-      };
+      });
     }
 
-    return readCurrentContextHistory(session, requestedLimit, requestedOffset);
+    return withReceipts(await readCurrentContextHistory(session, requestedLimit, requestedOffset));
   },
 
   /**

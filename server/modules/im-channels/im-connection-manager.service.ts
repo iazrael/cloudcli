@@ -19,27 +19,11 @@ import { Chat } from 'chat';
 import { createSlackAdapter } from '@chat-adapter/slack';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 
-import type { ImConnectionTestResult, ImPlatform } from '@/shared/types.js';
+import type { ImConnectionRow, ImConnectionTestResult, ImInboundEvent } from '@/shared/types.js';
 
 import type { ImCredentialsService, ResolvedSlackCredentials } from './im-credentials.service.js';
-import type { ImConnectionRow, ImDatabaseService } from './im-database.service.js';
+import type { ImDatabaseService } from './im-database.service.js';
 import { SqliteImStateAdapter } from './im-state-adapter.service.js';
-
-export type ImInboundEvent = {
-  connectionId: string;
-  platform: ImPlatform;
-  workspaceId: string;
-  channelId: string;
-  messageTs: string;
-  /** Null for top-level DM messages; root thread_ts for thread replies. */
-  replyThreadTs: string | null;
-  eventId: string | null;
-  externalUserId: string;
-  text: string;
-  isDM: boolean;
-  isSelf: boolean;
-  isSystemChange: boolean;
-};
 
 export type ImOutboundSendInput = {
   channelId: string;
@@ -262,10 +246,14 @@ export function installPersistBeforeAckSocketHook(
         : null;
       const msgTs = typeof rawEvent?.ts === 'string' ? rawEvent.ts : '';
       if (eventId) {
-        await state.delete(`slack:event-delivered:${eventId}`).catch(() => undefined);
+        await state.delete(`slack:event-delivered:${eventId}`).catch(() => {
+          console.warn('[IM] Failed to clear Slack event deduplication marker.');
+        });
       }
       if (msgTs) {
-        await state.delete(`dedupe:slack:${msgTs}`).catch(() => undefined);
+        await state.delete(`dedupe:slack:${msgTs}`).catch(() => {
+          console.warn('[IM] Failed to clear Slack message deduplication marker.');
+        });
       }
       throw error;
     }
@@ -486,7 +474,9 @@ export function createImConnectionManager(dependencies: {
 
   const runSerialized = async (connectionId: string, task: () => Promise<void>): Promise<void> => {
     const previous = lifecycleLocks.get(connectionId) ?? Promise.resolve();
-    const next = previous.catch(() => undefined).then(task);
+    const next = previous.catch(() => {
+      console.warn('[IM] Previous connection operation failed, continuing queue:', connectionId);
+    }).then(task);
     lifecycleLocks.set(connectionId, next);
     try {
       await next;

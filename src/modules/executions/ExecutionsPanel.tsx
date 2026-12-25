@@ -217,270 +217,275 @@ export function ExecutionTaskPanel({
         </div>
       )}
 
-      {/* Mirror the ScheduledJobsPanel workspace-tab layout: cap the column on PC; the Tasks Hub host already constrains width. */}
-      <div className={`flex-1 space-y-4 overflow-y-auto overscroll-contain p-4 ${managementOnly ? '' : 'mx-auto max-w-3xl'}`}>
-        {managementOnly && (
-          <>
-            {paused && <p className="text-xs text-muted-foreground">{t('execution.paused')}</p>}
-            <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-3">
-              {([
-                ['projectPath', 'allProjects', [...new Set(tasks.map(task => task.projectPath))]],
-                ['provider', 'allEngines', [...new Set(tasks.map(task => task.provider))]],
-                ['state', 'allStates', ['waiting_approval', 'running', 'queued', 'preparing', 'succeeded', 'failed', 'cancelled', 'interrupted']],
-              ] as const).map(([key, label, options]) => (
-                <select key={key} aria-label={t(`execution.${label}`)} value={filters[key]}
-                  className="min-w-0 truncate rounded-lg border border-border bg-background p-2 first:col-span-2 sm:first:col-span-1"
-                  onChange={event => setFilters({ ...filters, [key]: event.target.value })}>
-                  <option value="">{t(`execution.${label}`)}</option>
-                  {filters[key] && !(options as readonly string[]).includes(filters[key]) && (
-                    <option value={filters[key]}>
-                      {key === 'projectPath' ? formatWorkspaceProjectLabel(filters[key], projectNames, t('execution.temporaryProject')) : filters[key]}
-                    </option>
-                  )}
-                  {options.map(value => <option key={value} value={value}>
-                    {key === 'state' ? t(`execution.${value}`)
-                      : key === 'projectPath' ? formatWorkspaceProjectLabel(value, projectNames, t('execution.temporaryProject'))
-                        : value}
-                  </option>)}
-                </select>
-              ))}
-            </div>
-            {tasks.length >= 50 && <p className="text-xs text-muted-foreground">{t('execution.recent')}</p>}
-          </>
-        )}
-        {feed.loadFailed && <p role="alert" className="text-sm text-destructive">{t('execution.loadError')}</p>}
-        {feedback && (
-          <p className="mt-2 text-xs text-muted-foreground">{feedback}</p>
-        )}
+      {/* Mirror the ScheduledJobsPanel workspace-tab layout: the block scroll container
+          stretches full width and the inner div carries the PC-only centered cap.
+          Putting `mx-auto max-w-3xl` on the flex item itself disables stretch
+          (cross-axis auto margins) and shrink-wraps the column on mobile. */}
+      <div className="flex-1 overflow-y-auto overscroll-contain p-4">
+        <div className={`space-y-4 ${managementOnly ? '' : 'mx-auto max-w-3xl'}`}>
+          {managementOnly && (
+            <>
+              {paused && <p className="text-xs text-muted-foreground">{t('execution.paused')}</p>}
+              <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-3">
+                {([
+                  ['projectPath', 'allProjects', [...new Set(tasks.map(task => task.projectPath))]],
+                  ['provider', 'allEngines', [...new Set(tasks.map(task => task.provider))]],
+                  ['state', 'allStates', ['waiting_approval', 'running', 'queued', 'preparing', 'succeeded', 'failed', 'cancelled', 'interrupted']],
+                ] as const).map(([key, label, options]) => (
+                  <select key={key} aria-label={t(`execution.${label}`)} value={filters[key]}
+                    className="min-w-0 truncate rounded-lg border border-border bg-background p-2 first:col-span-2 sm:first:col-span-1"
+                    onChange={event => setFilters({ ...filters, [key]: event.target.value })}>
+                    <option value="">{t(`execution.${label}`)}</option>
+                    {filters[key] && !(options as readonly string[]).includes(filters[key]) && (
+                      <option value={filters[key]}>
+                        {key === 'projectPath' ? formatWorkspaceProjectLabel(filters[key], projectNames, t('execution.temporaryProject')) : filters[key]}
+                      </option>
+                    )}
+                    {options.map(value => <option key={value} value={value}>
+                      {key === 'state' ? t(`execution.${value}`)
+                        : key === 'projectPath' ? formatWorkspaceProjectLabel(value, projectNames, t('execution.temporaryProject'))
+                          : value}
+                    </option>)}
+                  </select>
+                ))}
+              </div>
+              {tasks.length >= 50 && <p className="text-xs text-muted-foreground">{t('execution.recent')}</p>}
+            </>
+          )}
+          {feed.loadFailed && <p role="alert" className="text-sm text-destructive">{t('execution.loadError')}</p>}
+          {feedback && (
+            <p className="mt-2 text-xs text-muted-foreground">{feedback}</p>
+          )}
 
-        {needsReviewCallbacks.length > 0 && (
-          <section className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3">
-            <div className="mb-2 text-xs font-medium text-amber-800 dark:text-amber-200">
-              {t('execution.pending')} ({needsReviewCallbacks.length})
-            </div>
-            <div className="space-y-2">
-              {needsReviewCallbacks.map((cb) => (
-                <div key={cb.callbackId} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-background/70 px-3 py-2 text-xs">
-                  <span className="font-mono text-[11px]">{cb.callbackId}</span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void runCallbackAction(cb.callbackId, api.executions.retryCallback)}
-                      className="rounded border border-border px-2 py-1 text-xs hover:bg-accent"
-                    >
-                      {t('execution.retry')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void runCallbackAction(cb.callbackId, api.executions.dismissCallback)}
-                      className="rounded px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
-                    >
-                      {t('execution.dismiss')}
-                    </button>
+          {needsReviewCallbacks.length > 0 && (
+            <section className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3">
+              <div className="mb-2 text-xs font-medium text-amber-800 dark:text-amber-200">
+                {t('execution.pending')} ({needsReviewCallbacks.length})
+              </div>
+              <div className="space-y-2">
+                {needsReviewCallbacks.map((cb) => (
+                  <div key={cb.callbackId} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-background/70 px-3 py-2 text-xs">
+                    <span className="font-mono text-[11px]">{cb.callbackId}</span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void runCallbackAction(cb.callbackId, api.executions.retryCallback)}
+                        className="rounded border border-border px-2 py-1 text-xs hover:bg-accent"
+                      >
+                        {t('execution.retry')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void runCallbackAction(cb.callbackId, api.executions.dismissCallback)}
+                        className="rounded px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
+                      >
+                        {t('execution.dismiss')}
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
+                ))}
+              </div>
+            </section>
+          )}
 
-        <section className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            {!managementOnly && <h3 className="text-sm font-medium">{t('execution.history')}</h3>}
-            <div className="ml-auto flex shrink-0 items-center gap-1.5">
-              {!renderHeader && (
+          <section className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              {!managementOnly && <h3 className="text-sm font-medium">{t('execution.history')}</h3>}
+              <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                {!renderHeader && (
+                  <button
+                    type="button"
+                    onClick={() => void refresh()}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-border px-2 py-1 text-xs hover:bg-accent"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+                    <span>{t('execution.refresh')}</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => void refresh()}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-border px-2 py-1 text-xs hover:bg-accent"
+                  disabled={busyRecordSweep}
+                  onClick={() => void handleCleanupRecords()}
+                  className="rounded-lg border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-accent disabled:opacity-50"
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-                  <span>{t('execution.refresh')}</span>
+                  {t('execution.cleanupRecords')}
                 </button>
-              )}
-              <button
-                type="button"
-                disabled={busyRecordSweep}
-                onClick={() => void handleCleanupRecords()}
-                className="rounded-lg border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-accent disabled:opacity-50"
-              >
-                {t('execution.cleanupRecords')}
-              </button>
+              </div>
             </div>
-          </div>
-          {visibleTasks.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border p-8 text-center text-xs text-muted-foreground">
-              {t(managementOnly ? 'execution.noMatches' : 'execution.empty')}
-            </div>
-          ) : (
-            visibleTasks.map((task) => {
-              const isBusy = busyTaskId === task.taskId;
-              const isTerminal = ['succeeded', 'failed', 'cancelled', 'interrupted'].includes(task.state);
-              const canMutate = !task.approval && isTerminal && task.stopConfirmed && task.worktreePath && task.workspaceMode === 'worktree' && !task.worktreeCleanedAt;
-              // Server-enforced gate mirrored here: with no live worktree left, the only remaining action is removing the record.
-              const canRemoveRecord = !task.approval && isTerminal && task.stopConfirmed && !canMutate;
-              return (
-                <div key={task.taskId} className="rounded-xl border border-border bg-card p-3 text-xs">
-                  <p className="mb-2 truncate text-sm font-medium" title={task.promptPreview}>{task.promptPreview}</p>
-                  {managementOnly && (
-                    <p className="mb-2 break-all text-muted-foreground" title={task.projectPath}>
-                      {formatWorkspaceProjectLabel(task.projectPath, projectNames, t('execution.temporaryProject'))}
-                    </p>
-                  )}
-                  {task.approval && (
-                    <div className="mb-2 rounded-lg bg-amber-500/10 p-3">
-                      <strong>{t('execution.waiting_approval')} · {task.approval.action}</strong>
-                      <pre className="my-2 whitespace-pre-wrap break-all">{task.approval.details}</pre>
-                      <button disabled={busyApprovals.includes(task.approval.id)} className="mr-2 rounded border px-2 py-1" onClick={() => void runTaskAction(task, 'approve')}>{t('execution.approve')}</button>
-                      <button disabled={busyApprovals.includes(task.approval.id)} className="rounded border px-2 py-1" onClick={() => void runTaskAction(task, 'reject')}>{t('execution.reject')}</button>
-                    </div>
-                  )}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase" title={task.model}>
-                        {task.provider} · {task.model}{task.effort ? ` · ${DEPTH_TIER_DEFAULTS[task.effort] ?? task.effort}` : ''}
-                      </span>
-                      {/* stopConfirmed is an internal safety gate, not copy: only signal it visually when a
-                          finished task was never verified (server restarted mid-run, orphan process risk). */}
-                      <span className={`font-medium ${isTerminal && !task.stopConfirmed ? 'text-amber-500' : ''}`}>
-                        {t(`execution.${task.state}`)}
-                      </span>
-                      {task.worktreeBranch && (
-                        <span className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
-                          <GitBranch className="h-3 w-3" />
-                          {task.worktreeBranch}
+            {visibleTasks.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-border p-8 text-center text-xs text-muted-foreground">
+                {t(managementOnly ? 'execution.noMatches' : 'execution.empty')}
+              </div>
+            ) : (
+              visibleTasks.map((task) => {
+                const isBusy = busyTaskId === task.taskId;
+                const isTerminal = ['succeeded', 'failed', 'cancelled', 'interrupted'].includes(task.state);
+                const canMutate = !task.approval && isTerminal && task.stopConfirmed && task.worktreePath && task.workspaceMode === 'worktree' && !task.worktreeCleanedAt;
+                // Server-enforced gate mirrored here: with no live worktree left, the only remaining action is removing the record.
+                const canRemoveRecord = !task.approval && isTerminal && task.stopConfirmed && !canMutate;
+                return (
+                  <div key={task.taskId} className="rounded-xl border border-border bg-card p-3 text-xs">
+                    <p className="mb-2 truncate text-sm font-medium" title={task.promptPreview}>{task.promptPreview}</p>
+                    {managementOnly && (
+                      <p className="mb-2 break-all text-muted-foreground" title={task.projectPath}>
+                        {formatWorkspaceProjectLabel(task.projectPath, projectNames, t('execution.temporaryProject'))}
+                      </p>
+                    )}
+                    {task.approval && (
+                      <div className="mb-2 rounded-lg bg-amber-500/10 p-3">
+                        <strong>{t('execution.waiting_approval')} · {task.approval.action}</strong>
+                        <pre className="my-2 whitespace-pre-wrap break-all">{task.approval.details}</pre>
+                        <button disabled={busyApprovals.includes(task.approval.id)} className="mr-2 rounded border px-2 py-1" onClick={() => void runTaskAction(task, 'approve')}>{t('execution.approve')}</button>
+                        <button disabled={busyApprovals.includes(task.approval.id)} className="rounded border px-2 py-1" onClick={() => void runTaskAction(task, 'reject')}>{t('execution.reject')}</button>
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase" title={task.model}>
+                          {task.provider} · {task.model}{task.effort ? ` · ${DEPTH_TIER_DEFAULTS[task.effort] ?? task.effort}` : ''}
                         </span>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {task.workerSessionId && onSelectSession && (
-                        <button
-                          type="button"
-                          onClick={() => onSelectSession(task.workerSessionId!, task)}
-                          className="rounded border border-border px-2 py-1 hover:bg-accent"
-                        >
-                          {t('execution.view')}
-                        </button>
-                      )}
-                      {!isTerminal && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void runTaskAction(task, 'cancel')}
-                          className="inline-flex items-center gap-1 rounded border border-destructive/30 px-2 py-1 text-destructive hover:bg-destructive/10 disabled:opacity-50"
-                        >
-                          <Square className="h-3 w-3 fill-current" />
-                          <span>{t('execution.stop')}</span>
-                        </button>
-                      )}
-                      {!task.approval && task.state === 'interrupted' && !task.stopConfirmed && (
-                        <button disabled={isBusy} className="rounded border px-2 py-1" onClick={() => void runTaskAction(task, 'confirm')}>{t('execution.verify')}</button>
-                      )}
-                      {canMutate && (
-                        <>
-                          <label className="flex w-full items-center gap-1 sm:w-auto">
-                            <input type="checkbox" checked={Boolean(deletions[task.taskId])}
-                              onChange={event => setDeletions({ ...deletions, [task.taskId]: event.target.checked })} />
-                            {t('execution.deleteBranch')}
-                          </label>
-                          <button className="rounded border px-2 py-1 text-destructive" disabled={isBusy}
-                            onClick={() => void runTaskAction(task, 'force')}>{t('execution.force')}</button>
+                        {/* stopConfirmed is an internal safety gate, not copy: only signal it visually when a
+                            finished task was never verified (server restarted mid-run, orphan process risk). */}
+                        <span className={`font-medium ${isTerminal && !task.stopConfirmed ? 'text-amber-500' : ''}`}>
+                          {t(`execution.${task.state}`)}
+                        </span>
+                        {task.worktreeBranch && (
+                          <span className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
+                            <GitBranch className="h-3 w-3" />
+                            {task.worktreeBranch}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {task.workerSessionId && onSelectSession && (
                           <button
                             type="button"
-                            disabled={isBusy}
-                            onClick={() => void runTaskAction(task, 'merge')}
-                            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 hover:bg-accent disabled:opacity-50"
+                            onClick={() => onSelectSession(task.workerSessionId!, task)}
+                            className="rounded border border-border px-2 py-1 hover:bg-accent"
                           >
-                            <GitMerge className="h-3 w-3" />
-                            <span>{t('execution.merge')}</span>
+                            {t('execution.view')}
                           </button>
+                        )}
+                        {!isTerminal && (
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => void runTaskAction(task, 'cleanup')}
+                            onClick={() => void runTaskAction(task, 'cancel')}
+                            className="inline-flex items-center gap-1 rounded border border-destructive/30 px-2 py-1 text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                          >
+                            <Square className="h-3 w-3 fill-current" />
+                            <span>{t('execution.stop')}</span>
+                          </button>
+                        )}
+                        {!task.approval && task.state === 'interrupted' && !task.stopConfirmed && (
+                          <button disabled={isBusy} className="rounded border px-2 py-1" onClick={() => void runTaskAction(task, 'confirm')}>{t('execution.verify')}</button>
+                        )}
+                        {canMutate && (
+                          <>
+                            <label className="flex w-full items-center gap-1 sm:w-auto">
+                              <input type="checkbox" checked={Boolean(deletions[task.taskId])}
+                                onChange={event => setDeletions({ ...deletions, [task.taskId]: event.target.checked })} />
+                              {t('execution.deleteBranch')}
+                            </label>
+                            <button className="rounded border px-2 py-1 text-destructive" disabled={isBusy}
+                              onClick={() => void runTaskAction(task, 'force')}>{t('execution.force')}</button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void runTaskAction(task, 'merge')}
+                              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 hover:bg-accent disabled:opacity-50"
+                            >
+                              <GitMerge className="h-3 w-3" />
+                              <span>{t('execution.merge')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void runTaskAction(task, 'cleanup')}
+                              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-muted-foreground hover:bg-accent disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              <span>{t('execution.cleanup')}</span>
+                            </button>
+                          </>
+                        )}
+                        {canRemoveRecord && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void runTaskAction(task, 'removeRecord')}
                             className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-muted-foreground hover:bg-accent disabled:opacity-50"
                           >
                             <Trash2 className="h-3 w-3" />
-                            <span>{t('execution.cleanup')}</span>
+                            <span>{t('execution.removeRecord')}</span>
                           </button>
-                        </>
-                      )}
-                      {canRemoveRecord && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void runTaskAction(task, 'removeRecord')}
-                          className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-muted-foreground hover:bg-accent disabled:opacity-50"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          <span>{t('execution.removeRecord')}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {!task.approval && !managementOnly && isTerminal && task.stopConfirmed && task.workerSessionId && !task.worktreeCleanedAt && (
-                    <form
-                      className="mt-2 flex gap-2"
-                      onSubmit={async (event) => {
-                        event.preventDefault();
-                        const form = event.currentTarget;
-                        const instruction = String(new FormData(form).get('prompt') ?? '').trim();
-                        if (!instruction || busyTaskId) return;
-                        setBusyTaskId(task.taskId);
-                        setFeedback(null);
-                        try {
-                          const response = await api.executions.continueTask(task.taskId, {
-                            requestId: `ui-${Date.now()}`,
-                            prompt: instruction,
-                          });
-                          if (!response.ok) {
-                            const body = await response.json() as { error?: string };
-                            setFeedback(body.error ?? t('execution.actionFailed'));
-                            return;
-                          }
-                          form.reset();
-                          setFeedback(t('execution.submitted'));
-                          void refresh();
-                        } catch (error) {
-                          console.warn('[ExecutionsPanel] Could not continue task', error);
-                          setFeedback(t('execution.actionFailed'));
-                        } finally {
-                          setBusyTaskId(null);
-                        }
-                      }}
-                    >
-                      <input
-                        name="prompt"
-                        disabled={isBusy}
-                        placeholder={t('execution.followUp')}
-                        aria-label={t('execution.followUp')}
-                        className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1"
-                      />
-                      <button type="submit" disabled={Boolean(busyTaskId)} className="rounded border border-border px-2 py-1 hover:bg-accent">
-                        {t('execution.continue')}
-                      </button>
-                    </form>
-                  )}
-                  {task.summary && (
-                    <div className="mt-2 space-y-1 rounded-lg bg-muted/40 p-2 font-mono text-[11px] text-muted-foreground">
-                      <div>
-                        HEAD: {task.summary.headCommitSha?.slice(0, 8) ?? '-'}
-                        {' · '}{t('execution.commits')} {task.summary.commitsAhead == null ? '—' : `+${task.summary.commitsAhead}`}
-                        {' · '}{t('execution.changes')} {task.summary.uncommittedFilesCount ?? '—'}
+                        )}
                       </div>
-                      {task.summary.diffStat && (
-                        <pre className="max-h-24 overflow-auto whitespace-pre-wrap">{task.summary.diffStat}</pre>
-                      )}
                     </div>
-                  )}
-                  {task.error && (
-                    <p className="mt-2 text-[11px] text-destructive">{task.error}</p>
-                  )}
-                </div>
-              );
-            })
-          )}
-        </section>
+                    {!task.approval && !managementOnly && isTerminal && task.stopConfirmed && task.workerSessionId && !task.worktreeCleanedAt && (
+                      <form
+                        className="mt-2 flex gap-2"
+                        onSubmit={async (event) => {
+                          event.preventDefault();
+                          const form = event.currentTarget;
+                          const instruction = String(new FormData(form).get('prompt') ?? '').trim();
+                          if (!instruction || busyTaskId) return;
+                          setBusyTaskId(task.taskId);
+                          setFeedback(null);
+                          try {
+                            const response = await api.executions.continueTask(task.taskId, {
+                              requestId: `ui-${Date.now()}`,
+                              prompt: instruction,
+                            });
+                            if (!response.ok) {
+                              const body = await response.json() as { error?: string };
+                              setFeedback(body.error ?? t('execution.actionFailed'));
+                              return;
+                            }
+                            form.reset();
+                            setFeedback(t('execution.submitted'));
+                            void refresh();
+                          } catch (error) {
+                            console.warn('[ExecutionsPanel] Could not continue task', error);
+                            setFeedback(t('execution.actionFailed'));
+                          } finally {
+                            setBusyTaskId(null);
+                          }
+                        }}
+                      >
+                        <input
+                          name="prompt"
+                          disabled={isBusy}
+                          placeholder={t('execution.followUp')}
+                          aria-label={t('execution.followUp')}
+                          className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1"
+                        />
+                        <button type="submit" disabled={Boolean(busyTaskId)} className="rounded border border-border px-2 py-1 hover:bg-accent">
+                          {t('execution.continue')}
+                        </button>
+                      </form>
+                    )}
+                    {task.summary && (
+                      <div className="mt-2 space-y-1 rounded-lg bg-muted/40 p-2 font-mono text-[11px] text-muted-foreground">
+                        <div>
+                          HEAD: {task.summary.headCommitSha?.slice(0, 8) ?? '-'}
+                          {' · '}{t('execution.commits')} {task.summary.commitsAhead == null ? '—' : `+${task.summary.commitsAhead}`}
+                          {' · '}{t('execution.changes')} {task.summary.uncommittedFilesCount ?? '—'}
+                        </div>
+                        {task.summary.diffStat && (
+                          <pre className="max-h-24 overflow-auto whitespace-pre-wrap">{task.summary.diffStat}</pre>
+                        )}
+                      </div>
+                    )}
+                    {task.error && (
+                      <p className="mt-2 text-[11px] text-destructive">{task.error}</p>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </section>
+        </div>
       </div>
     </div>
   );

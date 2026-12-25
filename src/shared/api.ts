@@ -435,10 +435,22 @@ export const api = {
     syncMcp: () => post('/api/scheduled-jobs/mcp/sync'),
   },
 
-  // Multi-instance Bots control plane & per-Bot memory ledger (`/api/bots`)
+  // Multi-instance Bots control plane, read-only workbench agenda & per-Bot memory ledger (`/api/bots`)
   bots: {
-    followups: (botId: string, body: Record<string, unknown>) =>
-      post(`/api/bots/${encodeURIComponent(botId)}/followups`, body),
+    getAgenda: (
+      botId: string,
+      options: { markRead?: boolean } & ApiRequestOptions = {},
+    ) => {
+      const { markRead, ...reqOptions } = options;
+      return get(
+        `/api/bots/${encodeURIComponent(botId)}/agenda${query({
+          markRead: markRead ? 'true' : undefined,
+        })}`,
+        reqOptions,
+      );
+    },
+    updateAgendaSettings: (botId: string, body: { enabled: boolean; timezone?: string }) =>
+      put(`/api/bots/${encodeURIComponent(botId)}/agenda/settings`, body),
     list: (filter: { projectPath?: string; includeArchived?: boolean } = {}, options: ApiRequestOptions = {}) =>
       get(
         `/api/bots${query({

@@ -2791,6 +2791,17 @@ export type BotConsolidationContext = {
   trigger: BotConsolidationTrigger;
   messages: NormalizedMessage[];
   alreadyPatchedStateInDelta: boolean;
+  /** Summaries of `bot_memory_retain` / `bot_memory_invalidate` calls already made by the foreground Bot in this delta. */
+  retainedMemoriesInDelta?: string[];
+  /** Summaries of scheduled jobs bound to this Bot so the extractor never copies schedule config or job UUIDs into `MEMORY.md`. */
+  scheduledJobsSummary?: string[];
+  /** Relevant active semantic ledger memories (including cold-archived records) pre-recalled for deduplication and superseding. */
+  recalledMemories?: Array<{
+    recordId: string;
+    category: BotMemoryCategory;
+    importance: number;
+    content: string;
+  }>;
   /**
    * Whether the extractor may degrade to the rule-based fallback on local Agent errors.
    * `BotAutoConsolidator` sets this to `false` on early `idle` failures so the cursor stays
@@ -3031,6 +3042,76 @@ export type ImOutboxStatus =
   | 'sent'
   | 'failed_permanent'
   | 'cancelled';
+
+/** Normalized inbound message shared by IM transports and the router. Verify its sender before dispatch. */
+export type ImInboundEvent = {
+  connectionId: string;
+  platform: ImPlatform;
+  workspaceId: string;
+  channelId: string;
+  messageTs: string;
+  /** Null for top-level DM messages; root thread_ts for thread replies. */
+  replyThreadTs: string | null;
+  eventId: string | null;
+  externalUserId: string;
+  text: string;
+  isDM: boolean;
+  isSelf: boolean;
+  isSystemChange: boolean;
+};
+
+/** Internal IM connection shared by the database, router and dispatcher. Map to a masked summary before returning it to clients. */
+export type ImConnectionRow = {
+  connection_id: string;
+  platform: ImPlatform;
+  display_name: string;
+  external_installation_id: string;
+  workspace_id: string;
+  bot_id: string;
+  enabled: number;
+  status: ImConnectionStatus;
+  last_error: string | null;
+  credential_ref: string;
+  credential_mask: string;
+  group_mode: ImGroupMode;
+  allowed_channel_ids_json: string;
+  remote_permission_mode: ImRemotePermissionMode;
+  approval_timeout_ms: number;
+  max_queue_depth: number;
+  inbox_ttl_ms: number;
+  config_version: number;
+  created_at: string;
+  updated_at: string;
+};
+
+/** Persisted inbound IM job shared by the database and dispatcher. Use its original identities for delivery checks. */
+export type ImInboxRow = {
+  inbox_id: string;
+  connection_id: string;
+  idempotency_key: string;
+  workspace_id: string;
+  channel_id: string;
+  reply_thread_ts: string | null;
+  source_message_ts: string | null;
+  external_user_id: string;
+  principal_user_id: number;
+  canonical_thread_key: string;
+  bot_id: string;
+  session_id: string | null;
+  run_id: string | null;
+  prompt_text: string | null;
+  allow_slash_passthrough: number;
+  status: ImInboxStatus;
+  config_version_at_accept: number;
+  attempt_count: number;
+  lease_expires_at: number | null;
+  engine_launched: number;
+  error_code: string | null;
+  error_message: string | null;
+  expires_at: number;
+  created_at: number;
+  updated_at: number;
+};
 
 /**
  * Safe public summary of a Bot IM connection returned by `/api/im-channels` routes.

@@ -590,72 +590,98 @@ CREATE TABLE IF NOT EXISTS bots (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (project_path) REFERENCES projects(project_path) ON DELETE CASCADE ON UPDATE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS bot_profile_proposals (
+    seq INTEGER PRIMARY KEY,
+    proposal_id TEXT NOT NULL UNIQUE,
+    bot_id TEXT NOT NULL REFERENCES bots(bot_id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL,
+    persona_hash TEXT NOT NULL,
+    applied_at TEXT,
+    notified INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_bot_profile_proposals_bot ON bot_profile_proposals(bot_id, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_profile_proposals_pending_notice
+  ON bot_profile_proposals(bot_id, session_id) WHERE applied_at IS NOT NULL AND notified = 0;
 `;
 
-/** Applied after the Bots migration to existing and fresh databases. */
-export const BOT_FOLLOWUPS_SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS bot_followup_settings (
-  bot TEXT NOT NULL REFERENCES bots(bot_id) ON DELETE CASCADE,
-  owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+/** Unified single-source-of-truth workbench agenda & autonomous check schema for Bots. */
+export const BOT_AGENDA_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS bot_agenda_settings (
+  bot_id TEXT PRIMARY KEY REFERENCES bots(bot_id) ON DELETE CASCADE,
   enabled INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY(bot,owner)
+  timezone TEXT NOT NULL DEFAULT '',
+  notify_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  check_session_id TEXT,
+  daily_day TEXT NOT NULL DEFAULT '',
+  daily_runs INTEGER NOT NULL DEFAULT 0,
+  last_check_at INTEGER,
+  updated_at INTEGER NOT NULL DEFAULT 0
 );
-CREATE TABLE IF NOT EXISTS bot_followup_plans (
-  bot TEXT NOT NULL, owner INTEGER NOT NULL, zone TEXT NOT NULL DEFAULT '',
-  due INTEGER, generation INTEGER NOT NULL DEFAULT 1, lease INTEGER NOT NULL DEFAULT 0,
-  context TEXT NOT NULL DEFAULT '', session TEXT, failures INTEGER NOT NULL DEFAULT 0,
-  day TEXT NOT NULL DEFAULT '', runs INTEGER NOT NULL DEFAULT 0, last_run INTEGER,
-  PRIMARY KEY(bot,owner),
-  FOREIGN KEY(bot,owner) REFERENCES bot_followup_settings(bot,owner) ON DELETE CASCADE
+CREATE TABLE IF NOT EXISTS bot_agenda_items (
+  id TEXT PRIMARY KEY,
+  bot_id TEXT NOT NULL REFERENCES bots(bot_id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  check_criteria TEXT NOT NULL DEFAULT '',
+  next_check_at INTEGER,
+  check_interval_minutes INTEGER NOT NULL DEFAULT 120,
+  stop_at INTEGER,
+  resolution_note TEXT NOT NULL DEFAULT '',
+  decision_memory_id TEXT,
+  source_session_id TEXT,
+  version INTEGER NOT NULL DEFAULT 1,
+  failure_count INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  lease_until INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  resolved_at INTEGER
 );
-CREATE INDEX IF NOT EXISTS idx_bot_followup_plans_due ON bot_followup_plans(due) WHERE due IS NOT NULL;
-INSERT OR IGNORE INTO bot_followup_plans(bot,owner,due)
-  SELECT bot,owner,0 FROM bot_followup_settings WHERE enabled=1;
-CREATE TRIGGER IF NOT EXISTS queue_changed_workbench AFTER UPDATE OF working_state_json ON bots
-WHEN NEW.working_state_json <> OLD.working_state_json BEGIN
-  UPDATE bot_followup_plans SET due=0,generation=generation+1,failures=0
-    WHERE bot=NEW.bot_id AND owner IN (SELECT owner FROM bot_followup_settings WHERE bot=NEW.bot_id AND enabled=1);
-END;
-CREATE TRIGGER IF NOT EXISTS suspend_bot_planning AFTER UPDATE OF enabled ON bot_followup_settings
-WHEN NEW.enabled=0 BEGIN
-  UPDATE bot_followup_plans SET due=NULL,context='',session=NULL,generation=generation+1,lease=0
-    WHERE bot=NEW.bot AND owner=NEW.owner;
-END;
-CREATE TABLE IF NOT EXISTS bot_followups (
-  id TEXT PRIMARY KEY, bot TEXT NOT NULL, owner INTEGER NOT NULL,
-  source TEXT, goal TEXT NOT NULL, kind TEXT NOT NULL, zone TEXT NOT NULL,
-  due INTEGER, anchor INTEGER, stop INTEGER, minutes INTEGER NOT NULL, state TEXT NOT NULL,
-  version INTEGER DEFAULT 1, failures INTEGER DEFAULT 0, reminders INTEGER DEFAULT 0,
-  lease INTEGER DEFAULT 0, sample TEXT, reason TEXT DEFAULT '',
-  FOREIGN KEY(bot,owner) REFERENCES bot_followup_settings(bot,owner) ON DELETE CASCADE
+CREATE INDEX IF NOT EXISTS idx_bot_agenda_items_bot_status
+  ON bot_agenda_items(bot_id, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_agenda_items_due
+  ON bot_agenda_items(next_check_at)
+  WHERE status = 'active' AND next_check_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS bot_agenda_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id TEXT NOT NULL REFERENCES bot_agenda_items(id) ON DELETE CASCADE,
+  bot_id TEXT NOT NULL REFERENCES bots(bot_id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  next_check_at INTEGER,
+  session_id TEXT,
+  unread INTEGER NOT NULL DEFAULT 0,
+  delivery TEXT NOT NULL DEFAULT 'local',
+  retry_at INTEGER,
+  attempts INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS idx_bot_followups_due ON bot_followups(due) WHERE due IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_bot_followups_owner ON bot_followups(bot,owner);
-CREATE TABLE IF NOT EXISTS bot_followup_events (
-  seq INTEGER PRIMARY KEY, item TEXT NOT NULL REFERENCES bot_followups(id) ON DELETE CASCADE,
-  version INTEGER NOT NULL, planned INTEGER, at INTEGER NOT NULL, message TEXT NOT NULL,
-  next INTEGER, speaker TEXT, unread INTEGER DEFAULT 0, delivery TEXT NOT NULL, retry INTEGER, attempts INTEGER DEFAULT 0,
-  UNIQUE(item,version)
-);
-CREATE INDEX IF NOT EXISTS idx_bot_followup_retry ON bot_followup_events(retry) WHERE retry IS NOT NULL;
-CREATE TRIGGER IF NOT EXISTS suspend_project_followups AFTER UPDATE OF isArchived ON projects
-WHEN NEW.isArchived=1 BEGIN
-  UPDATE bot_followup_settings SET enabled=0 WHERE bot IN (SELECT bot_id FROM bots WHERE project_path=NEW.project_path);
+CREATE INDEX IF NOT EXISTS idx_bot_agenda_events_item
+  ON bot_agenda_events(item_id, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_agenda_events_retry
+  ON bot_agenda_events(retry_at)
+  WHERE retry_at IS NOT NULL;
+CREATE TRIGGER IF NOT EXISTS suspend_project_agenda AFTER UPDATE OF isArchived ON projects
+WHEN NEW.isArchived = 1 BEGIN
+  UPDATE bot_agenda_settings SET enabled = 0
+    WHERE bot_id IN (SELECT bot_id FROM bots WHERE project_path = NEW.project_path);
 END;
-CREATE TRIGGER IF NOT EXISTS suspend_user_followups AFTER UPDATE OF is_active ON users
-WHEN NEW.is_active=0 BEGIN
-  UPDATE bot_followup_settings SET enabled=0 WHERE owner=NEW.id;
-END;
-CREATE TRIGGER IF NOT EXISTS suspend_bot_followups AFTER UPDATE OF status ON bots
+CREATE TRIGGER IF NOT EXISTS suspend_bot_agenda AFTER UPDATE OF status ON bots
 WHEN NEW.status <> 'active' BEGIN
-  UPDATE bot_followup_settings SET enabled=0 WHERE bot=NEW.bot_id;
+  UPDATE bot_agenda_settings SET enabled = 0 WHERE bot_id = NEW.bot_id;
 END;
-CREATE TRIGGER IF NOT EXISTS pause_bot_followups AFTER UPDATE OF enabled ON bot_followup_settings
-WHEN NEW.enabled=0 BEGIN
-  UPDATE bot_followups SET state='paused',reason='已停用，请确认后恢复',version=version+1,lease=0
-    WHERE bot=NEW.bot AND owner=NEW.owner AND state IN ('active','waiting');
-  UPDATE bot_followup_events SET retry=NULL,delivery='cancelled'
-    WHERE retry IS NOT NULL AND item IN (SELECT id FROM bot_followups WHERE bot=NEW.bot AND owner=NEW.owner);
+CREATE TRIGGER IF NOT EXISTS suspend_user_agenda AFTER UPDATE OF is_active ON users
+WHEN NEW.is_active = 0 BEGIN
+  UPDATE bot_agenda_settings SET enabled = 0 WHERE notify_user_id = NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS pause_disabled_bot_agenda AFTER UPDATE OF enabled ON bot_agenda_settings
+WHEN NEW.enabled = 0 BEGIN
+  UPDATE bot_agenda_items SET lease_until = 0 WHERE bot_id = NEW.bot_id;
+  UPDATE bot_agenda_events SET retry_at = NULL, delivery = 'cancelled'
+    WHERE bot_id = NEW.bot_id AND retry_at IS NOT NULL;
 END;
 `;
 

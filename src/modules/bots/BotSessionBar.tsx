@@ -136,7 +136,7 @@ export function BotSessionBar({
           >
             <BookOpen className="h-3.5 w-3.5" />
             <span>{t('actions.workspaceAndMemory')}</span>
-            {bot.followupUnread && <span className="rounded-full bg-primary px-1.5 text-primary-foreground">{bot.followupUnread}</span>}
+            {Boolean(bot.agendaUnread) && <span className="rounded-full bg-primary px-1.5 text-primary-foreground">{bot.agendaUnread}</span>}
           </Button>
           <Button
             type="button"

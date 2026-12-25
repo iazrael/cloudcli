@@ -1,5 +1,6 @@
 export {
-  deliverFollowup,
+  // Used by the Bots module to deliver autonomous workbench agenda alerts via Desktop / Web Push.
+  deliverAgendaNotice,
   // Used by notification tests and delivery workflows to create channel payloads.
   buildNotificationPayload,
   // Used by provider runtimes and Settings to create normalized notification events.

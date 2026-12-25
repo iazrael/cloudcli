@@ -14,6 +14,7 @@ import {
     appConfigDb,
     userDb,
     closeConnection,
+    getConnection,
     initializeDatabase,
     projectsDb,
     sessionsDb,
@@ -21,12 +22,12 @@ import {
 import { sessionsService, setSessionInvalidationHook } from '@/modules/providers/index.js';
 import type { BotRecord } from '@/shared/types.js';
 
-import { manageFollowups } from '../bot-followups.service.js';
+import { getBotAgendaBoard, updateBotAgendaSettings } from '../bot-agenda.service.js';
 import { createBotAuthService } from '../bot-auth.service.js';
 import type { BotAuthService } from '../bot-auth.service.js';
 import { createBotMemoryManager } from '../bot-memory-manager.service.js';
 import type { BotMemoryManager } from '../bot-memory-manager.service.js';
-import { getBotMemoryFilePath } from '../bot-workspace.store.js';
+import { botWorkspaceStore, getBotMemoryFilePath } from '../bot-workspace.store.js';
 import {
     BOT_MCP_SERVER_NAME,
     buildBotSessionMcpServer,
@@ -314,36 +315,89 @@ test('AC-1: /mcp/bots enforces localhost non-browser origin, opaque token bindin
     });
 });
 
-test('bot_followup accepts only the authenticated interactive turn and cannot enable itself', async () => {
-    await withBotMcpServer(async ctx => {
-        const owner = Number(userDb.createUser('followup-tester', 'unused').id);
+test('bot_agenda works across interactive, IM, and scheduled turns, forbids self-enabling, and writes durable decision memory on dropped items', async () => {
+    await withBotMcpServer(async (ctx) => {
+        const owner = Number(userDb.createUser('agenda-tester', 'unused').id);
         appConfigDb.set('scheduled_jobs_settings', JSON.stringify({ enabled: true, ownerUserId: owner }));
         const runtime = createBotsRuntime({
             titleGenerator: null,
-            isSessionBusy: id => ctx.busySessions.has(id),
+            isSessionBusy: (id) => ctx.busySessions.has(id),
             abortSessionRun: async () => true,
             authService: ctx.authService,
             memoryManager: ctx.memoryManager,
         });
-        const scope = { bot: ctx.botA.botId, owner };
-        const turn = await runtime.prepareSessionTurn({
-            sessionId: ctx.sessionA, provider: 'zcode', botId: scope.bot, providerSessionId: null,
-            command: '请提醒我确认设备', source: 'interactive', followupOwner: owner,
-        });
-        assert.ok(turn.allowed);
+
+        for (const source of ['interactive', 'im', 'scheduled'] as const) {
+            const turn = await runtime.prepareSessionTurn({
+                sessionId: ctx.sessionA,
+                provider: 'zcode',
+                botId: ctx.botA.botId,
+                providerSessionId: null,
+                command: `测试 ${source} 回合议程更新`,
+                source,
+                ...(source === 'interactive' ? { userId: owner } : {}),
+            });
+            assert.ok(turn.allowed);
+            ctx.busySessions.add(ctx.sessionA);
+            const client = await ctx.connectClient(
+                ctx.authService.issueSessionToken(ctx.botA.botId, ctx.sessionA).token,
+            );
+            try {
+                // Master enable action is strictly absent from MCP schema.
+                const forbiddenEnable = await client.callTool({
+                    name: 'bot_agenda',
+                    arguments: { action: 'enable' },
+                });
+                assert.equal(forbiddenEnable.isError, true);
+
+                const upserted = await client.callTool({
+                    name: 'bot_agenda',
+                    arguments: {
+                        action: 'upsert',
+                        title: `确认设备归属 (${source})`,
+                        status: 'waiting_user',
+                        detail: '192.168.1.23 是否为自有设备？',
+                    },
+                });
+                assert.equal(upserted.isError, undefined);
+            } finally {
+                ctx.busySessions.delete(ctx.sessionA);
+                turn.release();
+            }
+        }
+
+        updateBotAgendaSettings(ctx.botA.botId, owner, { enabled: true, timezone: 'Asia/Shanghai' });
+        const beforeResolve = getBotAgendaBoard(ctx.botA.botId);
+        assert.equal(beforeResolve.settings.enabled, true);
+        assert.equal(beforeResolve.waitingItems.length, 3);
+
+        // Resolving as dropped ("不再跟进") closes the agenda item AND persists a durable decision in MEMORY.md.
         ctx.busySessions.add(ctx.sessionA);
-        const client = await ctx.connectClient(ctx.authService.issueSessionToken(scope.bot, ctx.sessionA, owner).token);
-        const call = (args: Record<string, unknown>) => client.callTool({ name: 'bot_followup', arguments: args });
+        const client = await ctx.connectClient(
+            ctx.authService.issueSessionToken(ctx.botA.botId, ctx.sessionA).token,
+        );
         try {
-            assert.equal((await call({ action: 'enable' })).isError, true);
-            manageFollowups(scope, { action: 'enable' });
-            const response = await call({ action: 'create', kind: 'question', goal: '确认设备', zone: 'UTC',
-                due: new Date(Date.now()+3600000).toISOString() });
-            assert.ok(response.structuredContent && typeof response.structuredContent === 'object'
-                && 'id' in response.structuredContent && typeof response.structuredContent.id === 'string');
-            assert.equal(manageFollowups(scope, { action: 'list' }).items.length, 1);
+            const targetId = beforeResolve.waitingItems[0]!.id;
+            const resolved = await client.callTool({
+                name: 'bot_agenda',
+                arguments: {
+                    action: 'resolve',
+                    id: targetId,
+                    outcome: 'dropped',
+                    resolutionNote: '用户确认是自己的手机，无需跟进',
+                    decisionFact: '192.168.1.23 是用户自有手机，后续网络巡检不再告警或追问。',
+                },
+            });
+            assert.equal(resolved.isError, undefined);
+            const afterBoard = getBotAgendaBoard(ctx.botA.botId);
+            assert.equal(afterBoard.waitingItems.length, 2);
+            assert.equal(afterBoard.resolvedItems[0]?.status, 'dropped');
+            assert.ok(afterBoard.resolvedItems[0]?.decisionMemoryId);
+
+            const memoryMd = readFileSync(getBotMemoryFilePath(ctx.botA.projectPath), 'utf8');
+            assert.match(memoryMd, /192\.168\.1\.23 是用户自有手机/);
         } finally {
-            turn.release();
+            ctx.busySessions.delete(ctx.sessionA);
             runtime.shutdown();
         }
     });
@@ -363,7 +417,7 @@ test('AC-1 & MCP contract: exposes strict tools without botId/token params, isol
         const { tools } = await clientA.listTools();
         const names = tools.map((tool) => tool.name).sort();
         assert.deepEqual(names, [
-            'bot_followup',
+            'bot_agenda',
             'bot_memory_invalidate',
             'bot_memory_read',
             'bot_memory_recall',
@@ -387,6 +441,8 @@ test('AC-1 & MCP contract: exposes strict tools without botId/token params, isol
                 'boolean',
                 `Tool ${tool.name} must declare annotations.readOnlyHint`,
             );
+            assert.match(tool.description ?? '', /有效会话令牌/);
+            assert.equal(tool.inputSchema.type, 'object');
             const schema = tool.inputSchema as {
                 properties?: Record<string, unknown>;
                 additionalProperties?: boolean;
@@ -419,12 +475,32 @@ test('AC-1 & MCP contract: exposes strict tools without botId/token params, isol
             name: 'bot_memory_retain',
             arguments: {
                 botId: ctx.botB.botId,
-                tier: 'semantic',
                 category: 'decision',
                 content: 'should never land in bot B',
             },
         });
         assert.equal(forgedRetain.isError, true);
+
+        // Legacy `tier` / `whenCondition` params and low importance (< 4) are rejected by strict MCP schema.
+        const legacyTierRetain = await clientA.callTool({
+            name: 'bot_memory_retain',
+            arguments: {
+                tier: 'episodic',
+                category: 'experience',
+                content: '不应接受 tier 参数',
+            },
+        });
+        assert.equal(legacyTierRetain.isError, true);
+
+        const lowImpRetain = await clientA.callTool({
+            name: 'bot_memory_retain',
+            arguments: {
+                category: 'experience',
+                content: '一次性会话令牌报错流水账',
+                importance: 2,
+            },
+        });
+        assert.equal(lowImpRetain.isError, true);
 
         // Legitimate Bot A state patch & memory retain with explicit opId.
         const beforeSoul = botsService.getBotById(ctx.botA.botId)?.soulPrompt;
@@ -486,22 +562,21 @@ test('AC-1 & MCP contract: exposes strict tools without botId/token params, isol
             name: 'bot_memory_retain',
             arguments: {
                 opId: 'op-release-001',
-                tier: 'semantic',
                 category: 'decision',
-                content: '发布前必须核对 dist-server 原子晋升日志',
+                content: '2026-12-24 决定：发布前必须核对 dist-server 原子晋升日志',
                 importance: 5,
                 tags: ['release', 'checklist'],
-                whenCondition: '每次生产发布前',
                 evidenceNote: 'PR #86 评审记录',
             },
         });
         assert.equal(retainFirst.isError, undefined);
         const firstBody = parseToolText(retainFirst) as {
             deduplicated: boolean;
-            record: { recordId: string; botId: string; sourceSessionId?: string; opId: string };
+            record: { recordId: string; botId: string; content: string; sourceSessionId?: string; opId: string };
         };
         assert.equal(firstBody.deduplicated, false);
         assert.equal(firstBody.record.botId, ctx.botA.botId);
+        assert.equal(firstBody.record.content, '发布前必须核对 dist-server 原子晋升日志');
         assert.equal(firstBody.record.sourceSessionId, ctx.sessionA);
         assert.equal(firstBody.record.opId, 'op-release-001');
 
@@ -510,12 +585,10 @@ test('AC-1 & MCP contract: exposes strict tools without botId/token params, isol
             name: 'bot_memory_retain',
             arguments: {
                 opId: 'op-release-001',
-                tier: 'semantic',
                 category: 'decision',
-                content: '发布前必须核对 dist-server 原子晋升日志',
+                content: '2026-12-24 决定：发布前必须核对 dist-server 原子晋升日志',
                 importance: 5,
                 tags: ['release', 'checklist'],
-                whenCondition: '每次生产发布前',
                 evidenceNote: 'PR #86 评审记录',
             },
         });
@@ -527,12 +600,45 @@ test('AC-1 & MCP contract: exposes strict tools without botId/token params, isol
         assert.equal(retryBody.deduplicated, true);
         assert.equal(retryBody.record.recordId, firstBody.record.recordId);
 
+        // Near-duplicate fact without `supersedesRecordId` (different opId) -> 409 BOT_MEMORY_DUPLICATE_FACT with existingRecordId.
+        const nearDuplicate = await clientA.callTool({
+            name: 'bot_memory_retain',
+            arguments: {
+                category: 'decision',
+                content: '发布前必须核对 dist-server 原子晋升日志。',
+                importance: 4,
+            },
+        });
+        assert.equal(nearDuplicate.isError, true);
+        const nearDupBody = parseToolText(nearDuplicate) as {
+            code?: string;
+            statusCode?: number;
+            details?: { existingRecordId?: string };
+        };
+        assert.equal(nearDupBody.code, 'BOT_MEMORY_DUPLICATE_FACT');
+        assert.equal(nearDupBody.statusCode, 409);
+        assert.equal(nearDupBody.details?.existingRecordId, firstBody.record.recordId);
+
+        // Copying AGENTS.md persona into long-term memory is rejected with 409 BOT_MEMORY_DUPLICATES_PERSONA.
+        const currentPersona = botsService.getBotById(ctx.botA.botId)?.soulPrompt ?? '';
+        if (currentPersona.trim().length >= 12) {
+            const personaDup = await clientA.callTool({
+                name: 'bot_memory_retain',
+                arguments: {
+                    category: 'decision',
+                    content: currentPersona.trim(),
+                    importance: 4,
+                },
+            });
+            assert.equal(personaDup.isError, true);
+            assert.equal((parseToolText(personaDup) as { code?: string }).code, 'BOT_MEMORY_DUPLICATES_PERSONA');
+        }
+
         // Same opId + conflicting payload -> 409 BOT_MEMORY_OP_CONFLICT.
         const retainConflict = await clientA.callTool({
             name: 'bot_memory_retain',
             arguments: {
                 opId: 'op-release-001',
-                tier: 'semantic',
                 category: 'decision',
                 content: '篡改后的冲突载荷',
                 importance: 5,
@@ -548,7 +654,6 @@ test('AC-1 & MCP contract: exposes strict tools without botId/token params, isol
             name: 'bot_memory_retain',
             arguments: {
                 opId: 'op-release-002',
-                tier: 'semantic',
                 category: 'decision',
                 content: '发布前必须同时核对 dist-server 与 dist 前端构建产物',
                 importance: 5,
@@ -696,7 +801,7 @@ test('stdio bridge forwarder sends only opaque Bearer token and surfaces server 
         assert.ok(response);
         const tools = ((response.result as { tools?: Array<{ name: string }> })?.tools ?? []).map((t) => t.name).sort();
         assert.deepEqual(tools, [
-            'bot_followup',
+            'bot_agenda',
             'bot_memory_invalidate',
             'bot_memory_read',
             'bot_memory_recall',
@@ -894,13 +999,17 @@ async function verifyBotAfterClear(t: test.TestContext, provider: 'antigravity' 
             });
             assert.ok(turn.allowed);
             try {
-                assert.match(turn.botSystemPrompt ?? turn.command, /bot_memory_read/);
+                const guidance = turn.botSystemPrompt ?? turn.command;
+                assert.match(guidance, /Auto-maintenance rule/);
+                assert.doesNotMatch(guidance, /bot_memory_read/);
                 ctx.busySessions.add(sessionId);
                 const server = turn.sessionMcpServers?.[0];
                 assert.ok(server?.type === 'stdio');
                 const token = server.env?.CLOUDCLI_BOT_MCP_TOKEN;
                 assert.ok(token);
                 const client = await ctx.connectClient(token);
+                const { tools } = await client.listTools();
+                assert.ok(tools.some((tool) => tool.name === 'bot_memory_read'));
                 const uri = 'qmd://docs/guide.md';
                 t.mock.method(ctx.memoryManager, 'readExternalDocument', async () => ({
                     uri, content: 'guide', fromLine: 1, returnedLines: 1, truncated: false,
@@ -918,3 +1027,84 @@ async function verifyBotAfterClear(t: test.TestContext, provider: 'antigravity' 
 
 test('Antigravity /clear restores Bot guidance and bot_memory_read on the next turn', (t) => verifyBotAfterClear(t, 'antigravity'));
 test('Codex /clear restores Bot guidance and bot_memory_read on the next turn', (t) => verifyBotAfterClear(t, 'codex'));
+
+test('profile receipts are scoped, idempotent and delivered once on an ordinary turn', async (t) => {
+    await withBotMcpServer(async (ctx) => {
+        const botId = ctx.botA.botId;
+        const sessionId = ctx.sessionA;
+        ctx.busySessions.add(sessionId);
+        const client = await ctx.connectClient(ctx.authService.issueSessionToken(botId, sessionId).token);
+        const soulPrompt = 'Track my tasks';
+        const draft = parseToolText(await client.callTool({
+            name: 'bot_profile_propose', arguments: { soulPrompt, summary: 'tasks' },
+        }));
+        const proposalId = String(draft.proposalId);
+        const state = async (id?: string) => parseToolText(await client.callTool({
+            name: 'bot_state_get', arguments: id ? { proposalId: id } : {},
+        })).profileProposal;
+        assert.deepEqual(await state('5982e4bf-d921-4318-acd4-fac10a52f265'), {
+            proposalId: '5982e4bf-d921-4318-acd4-fac10a52f265', status: 'unknown', appliedAt: null,
+        });
+        const before = botsService.getBotById(botId)?.soulPrompt;
+        const failedWrite = t.mock.method(botWorkspaceStore, 'writeWorkingState', () => {
+            throw new Error('workbench unavailable');
+        });
+        assert.throws(() => botsService.updateBot(botId, {
+            proposalId, soulPrompt, workingState: { activeGoals: ['new goal'] },
+        }), /workbench unavailable/);
+        failedWrite.mock.restore();
+        assert.equal(botsService.getBotById(botId)?.soulPrompt, before);
+        const pending = { proposalId, status: 'pending', appliedAt: null };
+        assert.deepEqual(await state(), pending);
+        assert.throws(() => botsService.updateBot(ctx.botB.botId, { proposalId, soulPrompt }), /proposal/i);
+        assert.throws(() => botsService.updateBot(botId, { proposalId, soulPrompt: 'different' }), /proposal/i);
+        assert.throws(() => botsService.updateBot(botId, {
+            proposalId, soulPrompt, workingState: { activeGoals: ['x'.repeat(3000)] },
+        }));
+        assert.deepEqual(await state(proposalId), pending);
+        // Reject the agenda write after the SQL updates to test rollback of the entire confirmation.
+        getConnection().exec(`
+            CREATE TEMP TRIGGER fail_profile_agenda BEFORE INSERT ON bot_agenda_items
+            BEGIN SELECT RAISE(ABORT, 'agenda unavailable'); END;
+        `);
+        assert.throws(() => botsService.updateBot(botId, {
+            proposalId, soulPrompt, workingState: { activeGoals: ['new goal'] },
+        }), /agenda unavailable/);
+        assert.deepEqual(await state(proposalId), pending);
+        assert.equal(botsService.getBotById(botId)?.soulPrompt, before);
+
+        botsService.updateBot(botId, { proposalId, soulPrompt });
+        const applied = await state(proposalId) as { status: string; appliedAt: string };
+        assert.equal(applied.status, 'applied');
+        assert.ok(Date.parse(applied.appliedAt));
+        botsService.updateBot(botId, { soulPrompt: 'later edit' });
+        botsService.updateBot(botId, { proposalId, soulPrompt });
+        assert.equal(botsService.getBotById(botId)?.soulPrompt, 'later edit');
+        assert.deepEqual(await state(), applied);
+        const otherSession = 'same-bot-other-session';
+        sessionsDb.createAppSession(otherSession, 'zcode', ctx.projectPath);
+        sessionsDb.setSessionBotId(otherSession, botId);
+        ctx.busySessions.add(otherSession);
+        const otherClient = await ctx.connectClient(ctx.authService.issueSessionToken(botId, otherSession).token);
+        const result = await otherClient.callTool({ name: 'bot_state_get', arguments: { proposalId } });
+        assert.deepEqual(parseToolText(result).profileProposal, applied);
+        ctx.busySessions.delete(sessionId);
+        const runtime = createBotsRuntime({
+            titleGenerator: null, isSessionBusy: () => false, abortSessionRun: async () => true,
+            authService: ctx.authService, memoryManager: ctx.memoryManager,
+        });
+        try {
+            for (const command of ['/compact', 'busy', 'failed', 'first', 'second']) {
+                const turn = await runtime.prepareSessionTurn({
+                    sessionId, botId, provider: 'zcode', source: 'interactive', command,
+                    providerSessionId: 'existing',
+                });
+                assert.ok(turn.allowed);
+                assert.equal(turn.command.includes(proposalId), ['busy', 'failed', 'first'].includes(command));
+                turn.release(command === 'busy' ? undefined : { successful: command !== 'failed' });
+            }
+        } finally {
+            runtime.shutdown();
+        }
+    });
+});

@@ -83,6 +83,7 @@ function WorkspaceMain({
   const browserUseEnabled = useBrowserUseEnabled();
   const executionEnabled = useExecutionEnabled();
   const scheduledJobsEnabled = useScheduledJobsEnabled();
+  const openScheduledTasks = useCallback(() => setActiveTab('scheduled'), [setActiveTab]);
   const { showTerminalTab } = useUiPreferences();
 
   // The folder an in-chat `path/` reference asked to reveal. Held as an object
@@ -215,6 +216,7 @@ function WorkspaceMain({
                 externalMessageUpdate={externalMessageUpdate}
                 newSessionTrigger={newSessionTrigger}
                 scheduledJobsEnabled={scheduledJobsEnabled}
+                onViewTasks={openScheduledTasks}
               />
             </WorkspaceErrorBoundary>
           </div>

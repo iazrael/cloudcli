@@ -1,4 +1,10 @@
 {
+  "receipt": {
+    "created": "Created",
+    "failed": "Creation failed",
+    "view": "View tasks",
+    "prompt": "Original prompt"
+  },
   "panel": {
     "title": "Scheduled tasks",
     "description": "Prompts this workspace runs on a schedule — recurring or once — with their run history.",

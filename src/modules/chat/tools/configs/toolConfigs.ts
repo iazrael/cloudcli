@@ -12,6 +12,7 @@ import {
 } from '@/modules/chat/tools/toolTaxonomy';
 import {
   getManagedMcpToolTitle,
+  isScheduledTaskCreation,
   parseNamespacedMcpToolName,
   unwrapAntigravityMcpCall,
 } from '@/modules/chat/tools/configs/managedMcpTools';
@@ -1226,6 +1227,8 @@ function readManageTaskAction(input: unknown): string {
  * Check if a tool result should be hidden
  */
 export function shouldHideToolResult(toolName: string, toolResult: any, toolInput?: unknown): boolean {
+  // The task receipt includes the result or failure reason inline.
+  if (toolInput && isScheduledTaskCreation(toolName, toolInput)) return true;
   const config = getToolConfig(toolName);
 
   if (!config.result) return false;

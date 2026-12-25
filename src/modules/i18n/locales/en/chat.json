@@ -779,6 +779,10 @@
       "formFieldsCount": "{{count}} fields"
     },
     "tools": {
+      "bot_agenda": {
+        "title": "Manage Workbench Agenda",
+        "description": "Read, update, schedule autonomous checks, or resolve items on this Bot’s single-source-of-truth workbench agenda."
+      },
       "bot_state_get": {
         "title": "Read Bot Workbench",
         "description": "Read this Bot’s role profile, current workbench goals/blockers, and recent active memories."

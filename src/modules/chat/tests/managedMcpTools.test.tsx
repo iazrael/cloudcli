@@ -11,6 +11,7 @@ import {
   summarizeManagedMcpToolInput,
 } from '@/modules/chat/tools/configs/managedMcpTools';
 import { formatToolDisplayName } from '@/modules/chat/tools/configs/toolConfigs';
+import { BotProposalActionsContext } from '@/modules/chat/context/BotProposalActionsContext';
 import { ToolRenderer } from '@/modules/chat/tools/ToolRenderer';
 
 await initI18n();
@@ -354,4 +355,44 @@ describe('managedMcpTools presentation & PermissionRequestsBanner', () => {
     expect(screen.getByText('Fix MCP viewer')).toBeTruthy();
     expect(screen.getByText(/Issue #42 created/)).toBeTruthy();
   });
+});
+
+it('renders a scheduled task receipt with the original schedule and expandable prompt', async () => {
+  await switchLanguage('zh-CN');
+  render(<ToolRenderer mode="input" toolName="mcp__cloudcli-scheduled-tasks__create_scheduled_task"
+    toolInput={{ name: '巡检' }} toolResult={{ content: JSON.stringify({ task: {
+      id: 'task-1', name: '巡检', cronExpression: '0 9 * * 1', timezone: 'Asia/Singapore', prompt: '检查上周记录',
+    } }) }} />);
+  expect(screen.getByText('已创建')).toBeTruthy();
+  expect(screen.getByText(/每周一 09:00 · Asia\/Singapore/)).toBeTruthy();
+  fireEvent.click(screen.getByText('巡检'));
+  expect(screen.getByText('巡检').closest('details')?.open).toBe(true);
+  expect(screen.getByText('检查上周记录')).toBeTruthy();
+});
+
+it('shows a failed wrapped task creation without claiming success', async () => {
+  await switchLanguage('zh-CN');
+  render(<ToolRenderer mode="input" toolName="call_mcp_tool"
+    toolInput={{ ServerName: 'cloudcli-scheduled-tasks', ToolName: 'create_scheduled_task', Arguments: {} }}
+    toolResult={{ isError: true, content: 'bad schedule' }} />);
+  expect(screen.getByText('创建失败')).toBeTruthy();
+  expect(screen.getByText('bad schedule')).toBeTruthy();
+  expect(screen.queryByText('已创建')).toBeNull();
+});
+
+it('opens task management from a one-off receipt and keeps its original timezone', async () => {
+  await switchLanguage('zh-CN');
+  const onViewTasks = vi.fn();
+  render(
+    <BotProposalActionsContext.Provider value={{ activeBotId: 'a', onViewTasks }}>
+      <ToolRenderer mode="input" toolName="create_scheduled_task" toolInput={{}}
+        toolResult={{ toolUseResult: { task: {
+          id: 'once', name: '仅运行一次', runAt: '2026-12-25T01:00:00Z', timezone: 'Asia/Singapore',
+        } } }} />
+    </BotProposalActionsContext.Provider>,
+  );
+  fireEvent.click(screen.getByText('仅运行一次'));
+  expect(screen.getByText(/仅一次.*09:00.*Asia\/Singapore/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '查看任务' }));
+  expect(onViewTasks).toHaveBeenCalledOnce();
 });

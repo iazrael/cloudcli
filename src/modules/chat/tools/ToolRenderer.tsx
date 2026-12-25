@@ -8,11 +8,13 @@ import { PluginToolRenderer, findToolRendererPlugin, useOptionalPlugins } from '
 import type { DiffLine, Project,ToolStatus } from '@/shared/types';
 import {
   isBotProfileProposalTool,
+  isScheduledTaskCreation,
   resolveMcpToolPresentation,
   unwrapAntigravityMcpCall,
   unwrapBotProfileProposalInput,
 } from '@/modules/chat/tools/configs/managedMcpTools';
 import { extractToolResultText, formatToolDisplayName, getMcpExecHint, getToolConfig, shouldHideToolResult } from '@/modules/chat/tools/configs/toolConfigs';
+import { ScheduledTaskReceipt } from '@/modules/chat/tools/ScheduledTaskReceipt';
 import { OneLineDisplay } from '@/modules/chat/tools/OneLineDisplay';
 import { BashCommandDisplay } from '@/modules/chat/tools/BashCommandDisplay';
 import { BashEditDiff } from '@/modules/chat/tools/BashEditDiff';
@@ -185,6 +187,16 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
 
   if (!displayConfig) return null;
 
+  if (mode === 'input' && toolResult && toolStatus !== 'running' && isScheduledTaskCreation(toolName, parsedData)) {
+    return (
+      <ScheduledTaskReceipt
+        result={toolResult}
+        failed={toolStatus === 'error' || toolStatus === 'denied'}
+        onViewTasks={botProposalActions.onViewTasks}
+      />
+    );
+  }
+
   // Render `bot_profile_propose` (direct or via Antigravity `call_mcp_tool`) as an
   // inline approval card so users review and apply persona drafts with one tap.
   if (
@@ -196,6 +208,8 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
         toolInput={unwrapBotProfileProposalInput(toolName, parsedData)}
         toolResult={toolResult}
         fallbackBotId={botProposalActions.activeBotId}
+        appliedProposalIds={botProposalActions.appliedProposalIds}
+        onApplied={botProposalActions.onApplied}
         currentBotSoulPrompt={botProposalActions.activeBotSoulPrompt}
         isPending={toolStatus === 'running'}
         onContinueTuning={botProposalActions.onContinueTuning}
