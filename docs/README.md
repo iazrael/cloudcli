@@ -22,7 +22,7 @@
 
 ## 设计（未完成方案，落地后移入 archive/）
 
-（当前无未完成设计）
+- [聊天语音输入：内置流式 ASR](design/native-streaming-asr.md)：手机采音、宿主识别与 Agent 单次提交。
 
 
 ## 存档（按模块合并）
