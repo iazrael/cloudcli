@@ -701,10 +701,10 @@ test('Weixin pre-flight validation errors and unexpected disconnect do not false
       assert.equal(leaseRes.permanent, false);
       assert.equal(leaseRes.uncertain, undefined);
     }
-    // Unexpected disconnect removes dead transport and records an actionable error.
+    // Unexpected disconnect schedules shutdown, removes dead transport, and records an actionable error.
     assert.ok(m.connectionManager.getActiveTransport(conn.connection_id));
     triggerState({ status: 'disconnected' });
-    assert.equal(m.connectionManager.getActiveTransport(conn.connection_id), null);
+    await waitUntil(() => m.connectionManager.getActiveTransport(conn.connection_id) === null);
     assert.equal(m.db.getConnectionById(conn.connection_id)?.status, 'error');
     assert.ok(m.db.getConnectionById(conn.connection_id)?.last_error);
   }, {
@@ -722,6 +722,61 @@ test('Weixin pre-flight validation errors and unexpected disconnect do not false
             return { id: 'msg-1' };
           },
         } as unknown as ReturnType<typeof pkg.createWeixinAdapter>;
+      },
+    }),
+  });
+});
+
+test('published adapter releases account lease on unexpected disconnect and can be re-enabled', async () => {
+  const pkg = await loadWeixinPackage();
+  let poll: (() => Promise<void>) | undefined;
+  const fetchFn: typeof fetch = async (url) => {
+    const pathname = new URL(String(url)).pathname;
+    if (pathname.endsWith('/getupdates')) {
+      return Response.json({ get_updates_buf: 'buf-1', msgs: [] });
+    }
+    return Response.json({ ret: 0 });
+  };
+  await withImTestHarness(async ({ imModule: m, userId, botId }) => {
+    const saved = m.credentials.saveWeixinCredentials({
+      accountId: 'acct-lease-recover',
+      ownerId: 'owner',
+      token: 'tok-lease',
+      baseUrl: 'https://ilinkai.weixin.qq.com',
+    });
+    const conn = m.db.createWeixinOwnerConnection({
+      botId,
+      displayName: 'wx',
+      accountId: 'acct-lease-recover',
+      ownerId: 'owner',
+      principalUserId: userId,
+      ...saved,
+    });
+    await m.connectionManager.startConnection(conn.connection_id);
+    assert.ok(poll);
+    await poll();
+    assert.equal(m.db.getConnectionById(conn.connection_id)?.status, 'connected');
+
+    // Simulate losing the poll lock in im_sdk_state so renewLease() fails during pollOnce().
+    const lockKey = ['weixin-v3', Buffer.from('acct-lease-recover', 'utf8').toString('base64url'), Buffer.from('poll-lock', 'utf8').toString('base64url')].join(':');
+    m.db.sdkStateDelete(`conn:${conn.connection_id}:lock`, lockKey);
+    await assert.rejects(() => poll!());
+    await waitUntil(() => m.connectionManager.getActiveTransport(conn.connection_id) === null);
+    assert.equal(m.db.getConnectionById(conn.connection_id)?.status, 'error');
+
+    // Re-enabling must succeed cleanly (proving adapter.disconnect() released activeAccounts).
+    await m.connectionManager.startConnection(conn.connection_id);
+    assert.ok(m.connectionManager.getActiveTransport(conn.connection_id));
+    await poll();
+    assert.equal(m.db.getConnectionById(conn.connection_id)?.status, 'connected');
+  }, {
+    loadWeixin: async () => ({
+      ...pkg,
+      createWeixinAdapter(options) {
+        const overrides = { ...options, fetchFn, polling: { enabled: false } };
+        const adapter = pkg.createWeixinAdapter(overrides) as ReturnType<typeof pkg.createWeixinAdapter> & { pollOnce(): Promise<void> };
+        poll = () => adapter.pollOnce();
+        return adapter;
       },
     }),
   });

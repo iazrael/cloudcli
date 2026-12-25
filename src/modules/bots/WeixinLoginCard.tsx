@@ -52,27 +52,26 @@ export function WeixinLoginCard({ botId, connectionId, autoStart = false, onClos
   const gen = useRef(0);
   const active = useRef<string | undefined>(undefined);
   const mutation = useRef(false);
-  const autoStarted = useRef(false);
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
 
   const clear = useCallback(() => {
     gen.current++;
     mutation.current = false;
+    setBusy(false);
     const old = active.current; active.current = undefined;
     if (old) void api.imChannels.cancelWeixin(botId, old).catch(() => {});
   }, [botId]);
 
-  useEffect(() => clear, [clear, connectionId]);
-
-  const run = useCallback(async (action: 'start'|'pin'|'commit') => {
+  const run = useCallback(async (action: 'start'|'pin'|'commit', pinValue = '') => {
     if (mutation.current) return;
     mutation.current = true;
     const generation = ++gen.current;
     setBusy(true); setError('');
     try {
-      const value = pin;
-      setPin('');
+      if (action === 'pin') setPin('');
       const res = action === 'start' ? await api.imChannels.startWeixin(botId, connectionId)
-        : action === 'pin' ? await api.imChannels.submitWeixinPin(botId, active.current!, value)
+        : action === 'pin' ? await api.imChannels.submitWeixinPin(botId, active.current!, pinValue)
           : await api.imChannels.commitWeixin(botId, active.current!);
       const data = await res.json().catch(() => null);
       if (gen.current !== generation) {
@@ -89,19 +88,18 @@ export function WeixinLoginCard({ botId, connectionId, autoStart = false, onClos
         return;
       }
       if (action === 'commit') {
-        active.current = undefined; setSnap(undefined); await onSaved();
+        active.current = undefined; setSnap(undefined); await onSavedRef.current();
       } else {
         active.current = data.id; setSnap(data);
       }
     } catch { if (gen.current === generation) setError('wxError'); }
     finally { if (gen.current === generation) { mutation.current = false; setBusy(false); } }
-  }, [botId, connectionId, onSaved, pin]);
+  }, [botId, connectionId]);
 
   useEffect(() => {
-    if (!autoStart || autoStarted.current) return;
-    autoStarted.current = true;
-    void run('start');
-  }, [autoStart, run]);
+    if (autoStart) void run('start');
+    return clear;
+  }, [autoStart, run, clear]);
 
   const id = snap?.id;
   const phase = snap?.phase;
@@ -231,7 +229,7 @@ export function WeixinLoginCard({ botId, connectionId, autoStart = false, onClos
                   onChange={e => setPin(e.target.value.replace(/\D/g, ''))}
                   className="h-8 text-xs"
                 />
-                <Button type="button" size="sm" disabled={!pin || busy} onClick={() => void run('pin')}>
+                <Button type="button" size="sm" disabled={!pin || busy} onClick={() => void run('pin', pin)}>
                   {t('im.wxSendPin')}
                 </Button>
               </div>

@@ -531,7 +531,14 @@ export function createImConnectionManager(dependencies: {
               connection:row, credentials:dependencies.credentials.resolveWeixinCredentials(row.credential_ref),
               db:dependencies.db, onInbound, load:dependencies.loadWeixin,
               onUnexpectedDisconnect: () => {
-                if (activeTransports.get(connectionId) === transport) activeTransports.delete(connectionId);
+                // Run full transport shutdown asynchronously under the lifecycle lock so
+                // adapter.disconnect() releases activeAccounts and timers without blocking SDK callbacks.
+                queueMicrotask(() => {
+                  void runSerialized(connectionId, async () => {
+                    if (activeTransports.get(connectionId) !== transport) return;
+                    await stopTransportUnlocked(connectionId);
+                  });
+                });
               },
             })
           : transportFactory({connection:row,credentials:dependencies.credentials.resolveSlackCredentials(row.credential_ref),onInbound});

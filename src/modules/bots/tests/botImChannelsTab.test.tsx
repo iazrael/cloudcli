@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
@@ -421,6 +422,37 @@ describe('owner WeChat QR flow from Bot IM settings', () => {
     expect(alert.textContent).toBe('im.wxOwnerMismatch');
     expect(screen.queryByRole('button', { name: 'im.wxConfirm' })).toBeNull();
     expect(screen.getAllByRole('button', { name: 'im.wxAdd' }).length).toBeGreaterThanOrEqual(1);
+  });
+  test('autoStart under React.StrictMode cancels stale first start and renders QR without stranding busy', async () => {
+    vi.spyOn(api.imChannels, 'listByBot').mockImplementation(async () => jsonResponse({ connections: [] }));
+    let resolveFirst!: (res: Response) => void;
+    let calls = 0;
+    const start = vi.spyOn(api.imChannels, 'startWeixin').mockImplementation(() => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise<Response>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve(jsonResponse({ id: 'second-challenge', phase: 'qr', qr: 'https://example.invalid/strict' }));
+    });
+    const cancel = vi.spyOn(api.imChannels, 'cancelWeixin').mockResolvedValue(new Response(null, { status: 204 }));
+    vi.spyOn(api.imChannels, 'pollWeixin').mockImplementation(async () =>
+      jsonResponse({ id: 'second-challenge', phase: 'qr', qr: 'https://example.invalid/strict' }),
+    );
+    render(
+      <StrictMode>
+        <BotImChannelsTab bot={MOCK_BOT} />
+      </StrictMode>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'im.wxAdd' }));
+    const image = await screen.findByAltText('im.wxQrAlt');
+    expect(image.getAttribute('src')).toMatch(/^data:image\/gif;base64,/);
+    expect(start).toHaveBeenCalledTimes(2);
+    // Late first response must be cancelled without touching the active second challenge.
+    resolveFirst(jsonResponse({ id: 'first-challenge', phase: 'qr', qr: 'https://example.invalid/stale' }));
+    await waitFor(() => expect(cancel).toHaveBeenCalledWith(MOCK_BOT.botId, 'first-challenge'));
+    expect((screen.getByRole('button', { name: 'im.wxCancel' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
 });
