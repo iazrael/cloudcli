@@ -1,4 +1,6 @@
-import { useMemo } from 'react';
+import { Play } from 'lucide-react';
+import { isMap, isSeq, parseDocument } from 'yaml';
+import { useMemo, useState } from 'react';
 import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
@@ -25,8 +27,66 @@ type MarkdownPreviewProps = {
 // still load, local paths show their alternative text.
 const NO_IMAGE_CONTEXT: MarkdownImageContext = { isExternal: false };
 
+function readArticle(content: string) {
+  const match = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?\n)---[ \t]*(?:\r?\n|$)/.exec(content);
+  if (!match) return null;
+  const doc = parseDocument(match[1], { logLevel: 'silent' });
+  if (doc.errors.length || !isMap(doc.contents)) return null;
+  const field = (key: string) => {
+    const value = doc.get(key);
+    return typeof value === 'string' ? value.trim() : '';
+  };
+  const tags = doc.get('tags');
+  const source = field('source_url');
+  const author = field('source_author') || field('source_platform');
+  const date = field('published_at') || field('created_at');
+  return {
+    body: content.slice(match[0].length),
+    header: (
+      <header className="not-prose mb-6 space-y-3 border-b pb-4 text-sm text-muted-foreground">
+        {field('title') && <h1 className="text-2xl font-semibold leading-snug text-foreground">{field('title')}</h1>}
+        <div className="flex flex-wrap items-center gap-3">
+          {/^https?:\/\//i.test(source)
+            ? <a href={source} target="_blank" rel="noopener noreferrer" className="break-all text-blue-600 hover:underline dark:text-blue-400">{author || source}</a>
+            : author}
+          {date && <time dateTime={date}>{date.split('T')[0]}</time>}
+          {isSeq(tags) && tags.items.map((_, index) => {
+            const tag = tags.get(index);
+            return typeof tag === 'string'
+              ? <span key={index} className="rounded-full bg-muted px-2 py-1 text-xs">{tag}</span> : null;
+          })}
+        </div>
+        <details>
+          <summary className="cursor-pointer text-xs">YAML</summary>
+          <pre className="mt-2 overflow-auto rounded bg-muted p-3 text-xs">{match[1]}</pre>
+        </details>
+      </header>
+    ),
+  };
+}
+
+function ArticleVideo({ src, label }: { src: string; label: string }) {
+  // Keep the remote video unmounted until the reader requests playback.
+  const [playing, setPlaying] = useState(false);
+  return playing
+    ? <video className="w-full rounded-lg" controls playsInline autoPlay src={src} />
+    : <button type="button" aria-label={label} className="mr-2 inline-flex rounded-full bg-muted p-2 align-middle"
+        onClick={() => setPlaying(true)}><Play size={16} /></button>;
+}
+
 const markdownPreviewComponents: Components = {
   code: MarkdownCodeBlock,
+  p: ({ node, children }) => {
+    const link = node?.children.length === 1 ? node.children[0] : null;
+    if (link?.type === 'element' && link.tagName === 'a' && link.children.length === 1
+      && link.children[0].type === 'text') {
+      const href = link.properties.href;
+      if (typeof href === 'string' && /^https:\/\/[^/?#]+\/[^?#]*\.mp4(?:[?#].*)?$/i.test(href)) {
+        return <p><ArticleVideo key={href} src={href} label={link.children[0].value || href} />{children}</p>;
+      }
+    }
+    return <p>{children}</p>;
+  },
   // MarkdownCodeBlock renders its own highlighted <pre>; passthrough prevents a
   // second Typography-styled <pre> shell from framing it.
   pre: ({ children }) => <>{children}</>,
@@ -51,6 +111,7 @@ const markdownPreviewComponents: Components = {
 
 /** Used by CodeEditorSurface inside code-editor to render markdown source as formatted preview output. */
 export default function MarkdownPreview({ content, imageContext = null }: MarkdownPreviewProps) {
+  const article = useMemo(() => readArticle(content), [content]);
   const remarkPlugins = useMemo(() => [remarkGfm, [remarkMath, { singleDollarTextMath: false }]] as any, []);
   const rehypePlugins = useMemo(() => [rehypeKatex], []);
   const components = useMemo<Components>(
@@ -67,13 +128,16 @@ export default function MarkdownPreview({ content, imageContext = null }: Markdo
   );
 
   return (
-    <ReactMarkdown
-      remarkPlugins={remarkPlugins}
-      rehypePlugins={rehypePlugins}
-      components={components}
-      urlTransform={markdownUrlTransform}
-    >
-      {content}
-    </ReactMarkdown>
+    <>
+      {article?.header}
+      <ReactMarkdown
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={rehypePlugins}
+        components={components}
+        urlTransform={markdownUrlTransform}
+      >
+        {article?.body ?? content}
+      </ReactMarkdown>
+    </>
   );
 }
