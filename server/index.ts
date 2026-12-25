@@ -94,7 +94,7 @@ import { assetsRoutes } from './modules/assets/index.js';
 import { mediaRoutes } from './modules/media/index.js';
 import { fileTreeRoutes } from './modules/file-tree/index.js';
 import { diagnosticsRoutes } from './modules/diagnostics/index.js';
-import { createLocalProxyRouter, localProxyAbsolutePathFallback } from './modules/local-proxy/index.js';
+import { createLocalProxyRouter, createPreviewListener, PreviewGrants } from './modules/local-proxy/index.js';
 import { worktreesRoutes, resolveWorktreeHome } from './modules/worktrees/index.js';
 import {
     browserUseMcpRoutes,
@@ -216,8 +216,11 @@ setTaskActivityListener((sessionId) => {
     ));
 });
 
+const previewGrants = new PreviewGrants(process.env.CLOUDCLI_PREVIEW_ORIGIN, process.env.CLOUDCLI_PREVIEW_PORT, process.env.CLOUDCLI_PUBLIC_URL);
+const previewListener = createPreviewListener(previewGrants);
 createWebSocketServer(server, {
     verifyClient: {
+        denyRequest: headers => previewGrants.isPreviewTraffic(headers),
         isPlatform: IS_PLATFORM,
         authenticateWebSocket,
     },
@@ -237,6 +240,11 @@ createWebSocketServer(server, {
     getPluginPort,
 });
 
+// A misrouted preview hostname must never expose the SPA, APIs or bearer tokens.
+app.use((req, res, next) => {
+    if (previewGrants.isPreviewTraffic(req.headers)) { res.sendStatus(403); return; }
+    next();
+});
 app.use(cors({ exposedHeaders: ['X-Refreshed-Token', 'X-Auth-Error'] }));
 // API responses are per-user and may carry X-Refreshed-Token. Never let the
 // browser cache or revalidate them: a 304 hands fetch the cached 200's headers,
@@ -274,12 +282,6 @@ const parsePublicBody = createBodyParsers('1mb');
 // Cloudflare tunnel origins: uncompressed 4MB asset pushes saturate the
 // home upstream link (~160KB/s measured) and stall cold PWA starts.
 app.use(compression());
-
-// Ahead of every route, /api included: a page served through the local proxy
-// asks for its root-absolute paths — assets, and its own `/api/...` calls — on
-// this origin, and they belong to the local service. Only requests whose
-// Referer is a proxied page are touched; the app's own pages never are one.
-app.use(localProxyAbsolutePathFallback);
 
 // Public health check endpoint (no authentication required)
 app.get('/health', (req, res) => {
@@ -413,9 +415,8 @@ app.use('/api/agent', parsePublicBody, agentRoutes);
 
 app.use('/api/voice', authenticateToken, parseAuthenticatedBody, voiceRoutes);
 
-// Loopback service proxy: ticket minting is JWT protected, the forwarded
-// requests authenticate with the proxy's own session cookie instead.
-app.use('/api/local-proxy', createLocalProxyRouter(authenticateToken));
+// The control plane only mints tickets. Upstream bytes never traverse this router.
+app.use('/api/local-proxy', createLocalProxyRouter(authenticateToken, previewGrants));
 
 // Serve the branded index shell for the SPA root before static files so the
 // injected apple title is present when iOS adds the app to the home screen.
@@ -547,6 +548,7 @@ async function startServer() {
             return;
         }
         shutdownInProgress = true;
+        previewListener.close();
         // Before anything below ends the work it records.
         sessionWorkTracking?.stop();
         keepAwakeService.shutdown();
@@ -686,6 +688,8 @@ async function startServer() {
             // instead of racing findFreePort against the slow tsx cold start.
             const address = server.address();
             const boundPort = address && typeof address === 'object' ? address.port : SERVER_PORT;
+            const previewReady = await previewListener.start(boundPort, Number(VITE_PORT));
+            if (!previewReady && process.env.CLOUDCLI_PREVIEW_ORIGIN) console.warn('[Preview] Dedicated listener unavailable; remote preview disabled.');
             console.log(`${terminalTextStyles.info('[INFO]')} Server listening on bound port ${boundPort}`);
 
             console.log('');

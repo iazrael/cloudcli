@@ -105,34 +105,36 @@ const readQuoteReference = (blockquote: HTMLElement): QuoteReference => {
   };
 };
 
-// Opens a link to a service running on the server's machine through the local
-// proxy, so a browser on another machine can actually reach it.
-//
-// The blank window is opened synchronously by the click handler and passed in
-// here: opening it after awaiting the ticket would be blocked as a popup.
-async function openThroughLocalProxy(
-  href: string,
-  popup: Window | null,
-  failureMessage: string,
-): Promise<void> {
-  try {
-    const response = await api.localProxy.createTicket(href);
-    const { data } = await readApiJson<{ data: { proxyPath: string } }>(response);
-    const target = popup ?? window.open('', '_blank');
-    if (!target) {
-      throw new Error('The browser blocked the proxy window.');
-    }
-    // The proxied page is served from this origin; cutting the opener keeps it
-    // from reaching back into the chat window.
-    target.opener = null;
-    target.location.replace(data.proxyPath);
-  } catch (error) {
-    console.error('[LocalProxy] failed to open link', href, error);
-    if (popup && !popup.closed) {
-      popup.document.title = failureMessage;
-      popup.document.body.textContent = `${failureMessage}\n\n${href}`;
+// A synchronous blank window preserves the iOS user gesture. When a browser
+// or Electron denies it, expose an ordinary safe link for a second gesture.
+function PreviewLink({ href, children }: { href: string; children: React.ReactNode }) {
+  const { t } = useTranslation('chat');
+  const [fallback, setFallback] = useState('');
+  const [error, setError] = useState('');
+  async function open() {
+    setFallback(''); setError('');
+    const popup = window.open('', '_blank');
+    if (popup) popup.opener = null;
+    try {
+      const response = await api.localProxy.createTicket(href);
+      const { data } = await readApiJson<{ data: { previewUrl: string } }>(response);
+      const url = new URL(data.previewUrl);
+      if (url.protocol !== 'https:' || url.username || url.password ||
+        url.hostname.toLowerCase().replace(/\.$/, '') === location.hostname.toLowerCase().replace(/\.$/, '') ||
+        url.pathname !== '/_cloudcli-preview/redeem') throw new Error();
+      if (popup && !popup.closed) popup.location.replace(url.href);
+      else setFallback(url.href);
+    } catch {
+      popup?.close();
+      setError(t('localProxy.failed'));
     }
   }
+  return <span>
+    <a href={href} className="text-blue-600 hover:underline dark:text-blue-400" title={t('localProxy.linkHint')}
+      onClick={event => { event.preventDefault(); void open(); }}>{children}</a>
+    {fallback && <> · <a className="underline" href={fallback} target="_blank" rel="noopener noreferrer">{t('localProxy.open')}</a></>}
+    {error && <span role="status"> {error} <code className="select-all">{href}</code></span>}
+  </span>;
 }
 
 // Links to the wider web (or in-page anchors) keep normal browser navigation;
@@ -747,8 +749,6 @@ export const MarkdownBody = memo(function MarkdownBody({ children, breaks = fals
   );
   const rehypePlugins = useMemo(() => (hasMath ? [rehypeKatex] : EMPTY_PLUGINS), [hasMath]);
   const { projectId, projectPath, worktreePath } = useContext(MarkdownWorkspaceContext);
-  const { t } = useTranslation('chat');
-
   const components = useMemo(
     () => ({
       ...markdownComponents,
@@ -816,19 +816,7 @@ export const MarkdownBody = memo(function MarkdownBody({ children, breaks = fals
         }
 
         if (shouldProxyLocalHref(href, window.location.origin)) {
-          return (
-            <a
-              href={href}
-              className="text-blue-600 hover:underline dark:text-blue-400"
-              title={t('localProxy.linkHint')}
-              onClick={(event) => {
-                event.preventDefault();
-                void openThroughLocalProxy(href as string, window.open('', '_blank'), t('localProxy.failed'));
-              }}
-            >
-              {linkChildren}
-            </a>
-          );
+          return <PreviewLink href={href as string}>{linkChildren}</PreviewLink>;
         }
 
         return (
@@ -843,7 +831,7 @@ export const MarkdownBody = memo(function MarkdownBody({ children, breaks = fals
         );
       },
     }),
-    [projectId, projectPath, worktreePath, t, onQuoteClick],
+    [projectId, projectPath, worktreePath, onQuoteClick],
   );
 
   if (exceedsParseBudget) {

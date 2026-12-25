@@ -1,4 +1,4 @@
-// createLocalProxyRouter: mounted by server/index.ts under /api/local-proxy, with the JWT middleware injected.
-// localProxyAbsolutePathFallback: mounted by server/index.ts ahead of the static handlers so a proxied page's
-// root-absolute asset requests land on the local service instead of the SPA.
-export { createLocalProxyRouter, localProxyAbsolutePathFallback } from './local-proxy.routes.js';
+// The main bootstrap composes the ticket endpoint, HTTP/WS guards and separate listener.
+export { createLocalProxyRouter } from './local-proxy.routes.js';
+export { PreviewGrants } from './local-proxy.service.js';
+export { createPreviewListener } from './preview-listener.service.js';

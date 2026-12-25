@@ -109,6 +109,8 @@ Bot 会在会话空闲、上下文压缩等时机整理记忆。你也可以直�
 
 让手机通过可信网络访问运行 CloudCLI 的机器，在浏览器中打开服务地址，也可以把 PWA 添加到主屏幕。上面的快速开始只监听本机，跨设备使用前需要[调整监听地址](#配置与数据)或配置反向代理。
 
+远程打开聊天中的 localhost 预览需配置独立 HTTPS 主机名：`CLOUDCLI_PUBLIC_URL=https://app.example.com`、`CLOUDCLI_PREVIEW_ORIGIN=https://preview.example.com`、`CLOUDCLI_PREVIEW_PORT=3032`。将主站和预览域分别反代到实际主站端口和回环 3032，保留 Host。配置无效时只禁用预览；[部署细节与安全边界](docs/core/overview.md#认证与安全边界)。
+
 | 看执行进度 | 确认工具请求 | 读测试结果 |
 | :---: | :---: | :---: |
 | ![手机上查看三个 Agent 的任务状态](docs/screenshots/mobile-tasks.png) | ![手机上核对测试命令并选择拒绝或允许一次](docs/screenshots/mobile-permissions.png) | ![手机上阅读登录流程的测试结果](docs/screenshots/mobile-chat.png) |
