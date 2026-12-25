@@ -13,6 +13,8 @@ type SessionRow = {
   custom_name: string | null;
   /** 1 when the user renamed the session; engine titles never overwrite it. */
   name_locked: number;
+  /** Local automatic title lifecycle: NULL | 'generated' | 'failed' | 'legacy'. */
+  auto_title_status: string | null;
   /** Model this session runs with; NULL until the app records one for it. */
   model: string | null;
   /** Reasoning effort this session runs with; NULL until the app records one for it. */
@@ -42,7 +44,7 @@ type RecentSessionsPage = {
 };
 
 const SESSION_ROW_COLUMNS =
-  'session_id, provider, provider_session_id, project_path, jsonl_path, custom_name, name_locked, model, effort, permission_mode, forked_from_session_id, worktree_path, worktree_branch, isArchived, isPinned, bot_id, bot_l0_snapshot, created_at, updated_at';
+  'session_id, provider, provider_session_id, project_path, jsonl_path, custom_name, name_locked, auto_title_status, model, effort, permission_mode, forked_from_session_id, worktree_path, worktree_branch, isArchived, isPinned, bot_id, bot_l0_snapshot, created_at, updated_at';
 
 /**
  * Archives the project row a session just moved away from, but only when it
@@ -747,6 +749,43 @@ export const sessionsDb = {
          AND custom_name IS NOT ?`
     ).run(name, sessionId, provider, nativeThreadId, name);
     return result.changes > 0;
+  },
+
+  /**
+   * Persists the one-shot local auto-title outcome ('generated' or 'failed')
+   * for a matching active unlocked native session without touching activity timestamps.
+   * Only transitions from NULL so a settled status is never overwritten.
+   */
+  markAutoTitleStatus(
+    sessionId: string,
+    provider: string,
+    nativeThreadId: string,
+    status: 'generated' | 'failed',
+  ): boolean {
+    const result = getConnection().prepare(
+      `UPDATE sessions SET auto_title_status = ?
+       WHERE session_id = ? AND provider = ? AND provider_session_id = ?
+         AND name_locked = 0 AND isArchived = 0 AND forked_from_session_id IS NULL
+         AND auto_title_status IS NULL`
+    ).run(status, sessionId, provider, nativeThreadId);
+    return result.changes > 0;
+  },
+
+  /**
+   * Reads the persisted local auto-title status by provider-native session id.
+   * Used by synchronizers to decide whether to yield to engine-native titles
+   * across server restarts.
+   */
+  getAutoTitleStatusByProviderSessionId(provider: string, providerSessionId: string): string | null {
+    const row = getConnection()
+      .prepare(
+        `SELECT auto_title_status
+         FROM sessions
+         WHERE provider = ? AND provider_session_id = ?
+         LIMIT 1`
+      )
+      .get(provider, providerSessionId) as { auto_title_status: string | null } | undefined;
+    return row?.auto_title_status ?? null;
   },
 
   getSessionById(sessionId: string): SessionRow | null {

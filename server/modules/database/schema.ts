@@ -212,6 +212,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- must never overwrite it. 0 (the default) means the name is app-derived
     -- or engine-synced, so synchronizers keep following the engine's title.
     name_locked INTEGER DEFAULT 0,
+    -- Lifecycle state of CloudCLI's local automatic title generation:
+    -- NULL (not yet attempted), 'generated' (applied), 'failed' (do not retry;
+    -- allow engine-native title fallback), or 'legacy' (pre-existing session).
+    auto_title_status TEXT DEFAULT NULL,
     project_path TEXT,
     jsonl_path TEXT,
     -- Model and reasoning effort this session runs with. Written when the user

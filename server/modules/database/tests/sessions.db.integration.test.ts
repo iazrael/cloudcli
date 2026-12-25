@@ -303,6 +303,44 @@ test('automatic names only change the matching unlocked active native session', 
   });
 });
 
+test('auto_title_status persists one-shot outcomes and migration marks pre-existing named antigravity sessions as legacy', async () => {
+  await withIsolatedDatabase(async () => {
+    sessionsDb.createAppSession('agy-1', 'antigravity', '/workspace/agy', '首句');
+    sessionsDb.assignProviderSessionId('agy-1', 'native-1');
+    assert.equal(sessionsDb.getSessionById('agy-1')?.auto_title_status, null);
+    assert.equal(sessionsDb.getAutoTitleStatusByProviderSessionId('antigravity', 'native-1'), null);
+
+    assert.equal(sessionsDb.markAutoTitleStatus('agy-1', 'antigravity', 'native-1', 'failed'), true);
+    assert.equal(sessionsDb.getAutoTitleStatusByProviderSessionId('antigravity', 'native-1'), 'failed');
+    // Once settled, status must not be overwritten.
+    assert.equal(sessionsDb.markAutoTitleStatus('agy-1', 'antigravity', 'native-1', 'generated'), false);
+    assert.equal(sessionsDb.getAutoTitleStatusByProviderSessionId('antigravity', 'native-1'), 'failed');
+
+    // A user-locked session with NULL status also refuses status writes.
+    sessionsDb.createAppSession('agy-locked', 'antigravity', '/workspace/agy', '手动改名');
+    sessionsDb.assignProviderSessionId('agy-locked', 'native-locked');
+    sessionsDb.updateSessionCustomName('agy-locked', '手动改名', { lockName: true });
+    assert.equal(sessionsDb.markAutoTitleStatus('agy-locked', 'antigravity', 'native-locked', 'generated'), false);
+    assert.equal(sessionsDb.getSessionById('agy-locked')?.auto_title_status, null);
+
+    // Simulate upgrading a legacy database that did not yet have auto_title_status.
+    sessionsDb.createAppSession('agy-old-named', 'antigravity', '/workspace/agy', 'Legacy English Title');
+    sessionsDb.assignProviderSessionId('agy-old-named', 'native-old-named');
+    sessionsDb.createAppSession('agy-old-placeholder', 'antigravity', '/workspace/agy', 'Untitled Antigravity Session');
+    sessionsDb.assignProviderSessionId('agy-old-placeholder', 'native-old-placeholder');
+    sessionsDb.createAppSession('claude-old', 'claude', '/workspace/agy', 'Claude Title');
+    sessionsDb.assignProviderSessionId('claude-old', 'claude-native-1');
+
+    getConnection().exec('ALTER TABLE sessions DROP COLUMN auto_title_status');
+    closeConnection();
+    await initializeDatabase();
+
+    assert.equal(sessionsDb.getSessionById('agy-old-named')?.auto_title_status, 'legacy');
+    assert.equal(sessionsDb.getSessionById('agy-old-placeholder')?.auto_title_status, null);
+    assert.equal(sessionsDb.getSessionById('claude-old')?.auto_title_status, null);
+  });
+});
+
 test('getLatestProjectSelection reads the newest session of that provider in the project', async () => {
   await withIsolatedDatabase(() => {
     const project = '/workspace/demo-project';

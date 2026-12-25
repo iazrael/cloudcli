@@ -1,8 +1,17 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+import Database from 'better-sqlite3';
+
 import { appConfigDb, hasConnection, sessionsDb } from '@/modules/database/index.js';
 import { isBotContextPollutedTitle, stripBotContextEnvelopeText } from '@/shared/bot-context-envelope.js';
 import type { AntigravitySessionTitleTarget, ProviderModelsDefinition } from '@/shared/types.js';
 import { AppError, awaitWithAbort, parseFilesInputTag } from '@/shared/index.js';
 
+import {
+  getAntigravityAcpDataRoot,
+  getAntigravitySummariesDbPath,
+} from '../list/antigravity/antigravity-data-root.js';
 import {
   findCatalogOptionForModelString,
   splitModelEffortSuffix,
@@ -17,7 +26,6 @@ import { AntigravitySessionsProvider } from '../list/antigravity/antigravity-ses
 
 const CONFIG_KEY = 'antigravity_session_titles_enabled';
 const DEFAULT_DEADLINE_MS = 30_000;
-const MAX_FAILED_NATIVE_SESSIONS = 500;
 const PLACEHOLDER_TITLES = new Set([
   '',
   'New Session',
@@ -27,10 +35,13 @@ const PLACEHOLDER_TITLES = new Set([
 ]);
 
 const jobs = new Map<string, { done: Promise<void>; controller: AbortController }>();
-const failedNativeSessions = new Map<string, number>();
 let titleModelAvailable: boolean | null = null;
 let tail = Promise.resolve();
 const history = new AntigravitySessionsProvider();
+
+function isDisabledError(value: unknown): boolean {
+  return value instanceof AppError && value.code === 'ANTIGRAVITY_TITLE_DISABLED';
+}
 
 function report(target: AntigravitySessionTitleTarget, stage: string, error: unknown): void {
   const code = error instanceof AppError ? error.code : 'ANTIGRAVITY_TITLE_FAILED';
@@ -39,6 +50,55 @@ function report(target: AntigravitySessionTitleTarget, stage: string, error: unk
 
 function isPlaceholderTitle(name: string | null | undefined): boolean {
   return PLACEHOLDER_TITLES.has((name ?? '').trim());
+}
+
+function readNativeAntigravityTitle(nativeSessionId: string): string | null {
+  const id = nativeSessionId.trim();
+  if (!id) return null;
+
+  const dbPaths = Array.from(new Set([
+    getAntigravitySummariesDbPath(),
+    path.join(getAntigravityAcpDataRoot(), 'conversation_summaries.db'),
+  ]));
+
+  for (const dbPath of dbPaths) {
+    if (!fs.existsSync(dbPath)) continue;
+    let db: Database.Database | null = null;
+    try {
+      db = new Database(dbPath, { readonly: true, fileMustExist: true });
+      const row = db
+        .prepare('SELECT title FROM conversation_summaries WHERE conversation_id = ? LIMIT 1')
+        .get(id) as { title?: unknown } | undefined;
+      const rawTitle = typeof row?.title === 'string' ? row.title.trim() : '';
+      if (!rawTitle) continue;
+      const stripped = stripBotContextEnvelopeText(rawTitle).trim();
+      if (!stripped || isBotContextPollutedTitle(stripped) || isPlaceholderTitle(stripped)) {
+        continue;
+      }
+      return stripped;
+    } catch {
+      // Best-effort fallback only; the periodic synchronizer still catches later writes.
+    } finally {
+      db?.close();
+    }
+  }
+
+  return null;
+}
+
+async function fallbackToNativeTitle(target: AntigravitySessionTitleTarget): Promise<void> {
+  const nativeTitle = readNativeAntigravityTitle(target.nativeSessionId);
+  if (!nativeTitle) return;
+  const changed = sessionsDb.applyAutomaticSessionName(
+    target.appSessionId,
+    'antigravity',
+    target.nativeSessionId,
+    nativeTitle,
+  );
+  if (changed) {
+    const { broadcastSessionUpserted } = await import('@/modules/websocket/index.js');
+    broadcastSessionUpserted(target.appSessionId, { metadataOnly: true });
+  }
 }
 
 function hasAntigravityTitleModel(models: ProviderModelsDefinition): boolean {
@@ -55,26 +115,6 @@ function hasAntigravityTitleModel(models: ProviderModelsDefinition): boolean {
   }
   const requiredTier = effort ?? ANTIGRAVITY_TITLE_EFFORT;
   return matched.option.effort?.values.some((entry) => entry.value === requiredTier) === true;
-}
-
-function markNativeSessionFailed(nativeSessionId: string): void {
-  const key = nativeSessionId.trim();
-  if (!key) return;
-  failedNativeSessions.delete(key);
-  failedNativeSessions.set(key, Date.now());
-  if (failedNativeSessions.size > MAX_FAILED_NATIVE_SESSIONS) {
-    const oldest = failedNativeSessions.keys().next().value;
-    if (oldest !== undefined) {
-      failedNativeSessions.delete(oldest);
-    }
-  }
-}
-
-function clearNativeSessionFailed(nativeSessionId: string): void {
-  const key = nativeSessionId.trim();
-  if (key) {
-    failedNativeSessions.delete(key);
-  }
 }
 
 function eligible(target: AntigravitySessionTitleTarget, signal: AbortSignal, deadline: number): boolean {
@@ -98,10 +138,8 @@ function eligible(target: AntigravitySessionTitleTarget, signal: AbortSignal, de
     || row.name_locked
     || row.forked_from_session_id
     || row.bot_id
+    || row.auto_title_status !== null
   ) {
-    return false;
-  }
-  if (!target.isNewSession && !isPlaceholderTitle(row.custom_name)) {
     return false;
   }
   return true;
@@ -150,14 +188,25 @@ async function apply(
   deadline: number,
 ): Promise<void> {
   if (!eligible(target, signal, deadline)) return;
-  if (sessionsDb.applyAutomaticSessionName(target.appSessionId, 'antigravity', target.nativeSessionId, name)) {
-    clearNativeSessionFailed(target.nativeSessionId);
-    await awaitWithAbort(
-      import('@/modules/websocket/index.js').then(({ broadcastSessionUpserted }) => (
-        broadcastSessionUpserted(target.appSessionId, { metadataOnly: true })
-      )),
-      signal,
-    );
+  const changed = sessionsDb.applyAutomaticSessionName(
+    target.appSessionId,
+    'antigravity',
+    target.nativeSessionId,
+    name,
+  );
+  sessionsDb.markAutoTitleStatus(
+    target.appSessionId,
+    'antigravity',
+    target.nativeSessionId,
+    'generated',
+  );
+  if (changed) {
+    try {
+      const { broadcastSessionUpserted } = await import('@/modules/websocket/index.js');
+      broadcastSessionUpserted(target.appSessionId, { metadataOnly: true });
+    } catch (error) {
+      report(target, 'broadcast', error);
+    }
   }
 }
 
@@ -240,8 +289,11 @@ export const antigravitySessionTitleService = {
       return false;
     }
     const normalizedId = nativeSessionId?.trim();
-    if (normalizedId && failedNativeSessions.has(normalizedId)) {
-      return false;
+    if (normalizedId && hasConnection()) {
+      const status = sessionsDb.getAutoTitleStatusByProviderSessionId('antigravity', normalizedId);
+      if (status === 'failed') {
+        return false;
+      }
     }
     return true;
   },
@@ -314,11 +366,27 @@ export const antigravitySessionTitleService = {
       .then(async () => {
         await execute(snapshot, controller, deadline);
       })
-      .catch((error) => {
-        if (!(error instanceof AppError) || error.code !== 'ANTIGRAVITY_TITLE_DISABLED') {
-          markNativeSessionFailed(snapshot.nativeSessionId);
-        }
+      .catch(async (error) => {
         report(snapshot, 'execute', error);
+        if (isDisabledError(error) || isDisabledError(controller.signal.reason)) {
+          return;
+        }
+        if (hasConnection()) {
+          const markedFailed = sessionsDb.markAutoTitleStatus(
+            snapshot.appSessionId,
+            'antigravity',
+            snapshot.nativeSessionId,
+            'failed',
+          );
+          if (!markedFailed) {
+            return;
+          }
+          try {
+            await fallbackToNativeTitle(snapshot);
+          } catch (fallbackError) {
+            report(snapshot, 'native_fallback', fallbackError);
+          }
+        }
       })
       .finally(() => {
         clearTimeout(timer);

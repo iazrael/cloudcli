@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import type Database from 'better-sqlite3';
+import Database from 'better-sqlite3';
 
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import { connectedClients } from '@/modules/websocket/index.js';
@@ -23,12 +23,15 @@ import type { EphemeralAgentPromptRequest } from '../services/ephemeral-structur
 
 let directory: string;
 let previousDatabasePath: string | undefined;
+let previousAntigravityDataDir: string | undefined;
 
 test.beforeEach(async () => {
   previousDatabasePath = process.env.DATABASE_PATH;
+  previousAntigravityDataDir = process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR;
   directory = await mkdtemp(path.join(tmpdir(), 'agy-title-service-'));
   closeConnection();
   process.env.DATABASE_PATH = path.join(directory, 'auth.db');
+  process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR = path.join(directory, 'agy-data');
   await initializeDatabase();
 });
 
@@ -69,6 +72,8 @@ test.afterEach(async () => {
   closeConnection();
   if (previousDatabasePath === undefined) delete process.env.DATABASE_PATH;
   else process.env.DATABASE_PATH = previousDatabasePath;
+  if (previousAntigravityDataDir === undefined) delete process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR;
+  else process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR = previousAntigravityDataDir;
   await rm(directory, { recursive: true, force: true });
 });
 
@@ -162,22 +167,31 @@ test('enqueue generates Chinese title for new session, deduplicates concurrent c
   assert.equal(frames[0].metadataOnly, true);
 });
 
-test('enqueue skips existing named sessions on follow-up turns, but backfills placeholder titles from history', async (t) => {
+test('enqueue skips already-generated sessions on follow-up turns, and backfills interrupted or placeholder sessions once', async (t) => {
   sessionsDb.createAppSession('app-named', 'antigravity', directory, '已有中文标题');
   sessionsDb.assignProviderSessionId('app-named', 'native-named');
+  sessionsDb.markAutoTitleStatus('app-named', 'antigravity', 'native-named', 'generated');
+
+  sessionsDb.createAppSession('app-interrupted', 'antigravity', directory, '从远端同步一下代码，还有这个pr已经合入了');
+  sessionsDb.assignProviderSessionId('app-interrupted', 'native-interrupted');
 
   sessionsDb.createAppSession('app-placeholder', 'antigravity', directory, 'Untitled Antigravity Session');
   sessionsDb.assignProviderSessionId('app-placeholder', 'native-placeholder');
 
-  t.mock.method(AntigravitySessionsProvider.prototype, 'fetchHistory', async () => ({
+  t.mock.method(AntigravitySessionsProvider.prototype, 'fetchHistory', async (appSessionId: string) => ({
     total: 1,
-    messages: [{ id: 'm1', role: 'user', kind: 'text', content: 'Refactor build script' }],
+    messages: [{
+      id: 'm1',
+      role: 'user',
+      kind: 'text',
+      content: appSessionId === 'app-interrupted' ? '从远端同步一下代码' : 'Refactor build script',
+    }],
   }));
 
   const generatedPrompts: string[] = [];
   t.mock.method(antigravitySessionTitleService, 'generateTitle', async (input: { prompt: string }) => {
     generatedPrompts.push(input.prompt);
-    return '重构构建脚本';
+    return input.prompt.includes('同步') ? '同步远端代码' : '重构构建脚本';
   });
 
   await antigravitySessionTitleService.enqueue({
@@ -189,14 +203,31 @@ test('enqueue skips existing named sessions on follow-up turns, but backfills pl
   assert.equal(sessionsDb.getSessionById('app-named')?.custom_name, '已有中文标题');
   assert.equal(generatedPrompts.length, 0);
 
+  // First turn was interrupted before enqueue; next completed turn backfills once.
+  await antigravitySessionTitleService.enqueue({
+    appSessionId: 'app-interrupted',
+    nativeSessionId: 'native-interrupted',
+    workingDirectory: directory,
+    isNewSession: false,
+  });
+  await antigravitySessionTitleService.enqueue({
+    appSessionId: 'app-interrupted',
+    nativeSessionId: 'native-interrupted',
+    workingDirectory: directory,
+    isNewSession: false,
+  });
+  assert.equal(sessionsDb.getSessionById('app-interrupted')?.custom_name, '同步远端代码');
+  assert.equal(sessionsDb.getSessionById('app-interrupted')?.auto_title_status, 'generated');
+
   await antigravitySessionTitleService.enqueue({
     appSessionId: 'app-placeholder',
     nativeSessionId: 'native-placeholder',
     workingDirectory: directory,
     isNewSession: false,
   });
-  assert.deepEqual(generatedPrompts, ['Refactor build script']);
+  assert.deepEqual(generatedPrompts, ['从远端同步一下代码', 'Refactor build script']);
   assert.equal(sessionsDb.getSessionById('app-placeholder')?.custom_name, '重构构建脚本');
+  assert.equal(sessionsDb.getSessionById('app-placeholder')?.auto_title_status, 'generated');
 });
 
 test('enqueue respects name lock, archive, fork, and disabled settings', async (t) => {
@@ -333,11 +364,13 @@ test('when gemini-helium-low is unavailable in live catalog, enqueue skips and s
   });
 });
 
-test('when title generation fails for a session, only that session falls back to native engine title', async (t) => {
+test('when title generation fails once, it does not retry, persists across restarts, and falls back to native engine title', async (t) => {
   sessionsDb.createAppSession('app-fail', 'antigravity', directory, '首句');
   sessionsDb.assignProviderSessionId('app-fail', 'native-fail');
 
+  let calls = 0;
   t.mock.method(antigravitySessionTitleService, 'generateTitle', async () => {
+    calls += 1;
     throw new Error('model retired');
   });
 
@@ -349,6 +382,22 @@ test('when title generation fails for a session, only that session falls back to
     models: CATALOG_WITH_HELIUM,
     initialPrompt: 'Fix build',
   });
+
+  // Follow-up turn must never retry after a persisted failure.
+  await antigravitySessionTitleService.enqueue({
+    appSessionId: 'app-fail',
+    nativeSessionId: 'native-fail',
+    workingDirectory: directory,
+    isNewSession: false,
+    models: CATALOG_WITH_HELIUM,
+  });
+
+  assert.equal(calls, 1);
+  assert.equal(sessionsDb.getSessionById('app-fail')?.auto_title_status, 'failed');
+
+  // Reopen the database to simulate a server restart; failure status must survive.
+  closeConnection();
+  await initializeDatabase();
 
   const synchronizer = new AntigravitySessionSynchronizer() as unknown as {
     deriveSessionName(db: Database.Database, row: {
@@ -382,4 +431,68 @@ test('when title generation fails for a session, only that session falls back to
     name: 'Other Session Title',
     generated: false,
   });
+});
+
+test('when title generation fails and agy already wrote a native title, it immediately applies and broadcasts the native title', async (t) => {
+  const { mkdir } = await import('node:fs/promises');
+  const agyDir = process.env.CLOUDCLI_ANTIGRAVITY_DATA_DIR!;
+  await mkdir(agyDir, { recursive: true });
+  const summariesDb = new Database(path.join(agyDir, 'conversation_summaries.db'));
+  summariesDb.exec(`
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  summariesDb
+    .prepare('INSERT INTO conversation_summaries (conversation_id, title) VALUES (?, ?)')
+    .run('native-fallback-1', 'Sync code and configure Cloudflare DNS');
+  summariesDb.close();
+
+  sessionsDb.createAppSession('app-fallback-1', 'antigravity', directory, '从远端同步一下代码');
+  sessionsDb.assignProviderSessionId('app-fallback-1', 'native-fallback-1');
+
+  const frames: any[] = [];
+  connectedClients.add({ readyState: 1, send: (frame: string) => frames.push(JSON.parse(frame)) } as any);
+
+  t.mock.method(antigravitySessionTitleService, 'generateTitle', async () => {
+    throw new Error('timeout');
+  });
+
+  await antigravitySessionTitleService.enqueue({
+    appSessionId: 'app-fallback-1',
+    nativeSessionId: 'native-fallback-1',
+    workingDirectory: directory,
+    isNewSession: true,
+    models: CATALOG_WITH_HELIUM,
+    initialPrompt: '从远端同步一下代码',
+  });
+
+  const row = sessionsDb.getSessionById('app-fallback-1');
+  assert.equal(row?.auto_title_status, 'failed');
+  assert.equal(row?.custom_name, 'Sync code and configure Cloudflare DNS');
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].metadataOnly, true);
+});
+
+test('disabling title generation mid-flight does not permanently mark the session as failed', async (t) => {
+  sessionsDb.createAppSession('app-mid-disable', 'antigravity', directory, '首句');
+  sessionsDb.assignProviderSessionId('app-mid-disable', 'native-mid-disable');
+
+  t.mock.method(antigravitySessionTitleService, 'generateTitle', async (input: { signal?: AbortSignal }) => {
+    antigravitySessionTitleService.updateSettings(false);
+    assert.equal(input.signal?.aborted, true);
+    throw new Error('aborted by signal');
+  });
+
+  await antigravitySessionTitleService.enqueue({
+    appSessionId: 'app-mid-disable',
+    nativeSessionId: 'native-mid-disable',
+    workingDirectory: directory,
+    isNewSession: true,
+    models: CATALOG_WITH_HELIUM,
+    initialPrompt: 'Fix build',
+  });
+
+  assert.equal(sessionsDb.getSessionById('app-mid-disable')?.auto_title_status, null);
 });

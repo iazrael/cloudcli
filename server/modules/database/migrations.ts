@@ -592,6 +592,35 @@ const addSessionBotL0SnapshotColumn = (db: Database): void => {
 };
 
 /**
+ * Adds the `auto_title_status` column persisting one-shot local automatic title
+ * outcomes ('generated' | 'failed' | 'legacy') across restarts. Pre-existing
+ * Antigravity sessions with a non-placeholder name are marked 'legacy' once so
+ * subsequent turns do not overwrite historical titles.
+ */
+const addSessionAutoTitleStatusColumn = (db: Database): void => {
+  const columnNames = getTableInfo(db, 'sessions').map((column) => column.name);
+  if (columnNames.includes('auto_title_status')) {
+    return;
+  }
+  addColumnToTableIfNotExists(db, 'sessions', columnNames, 'auto_title_status', 'TEXT DEFAULT NULL');
+  db.exec(`
+    UPDATE sessions
+    SET auto_title_status = 'legacy'
+    WHERE provider = 'antigravity'
+      AND provider_session_id IS NOT NULL
+      AND auto_title_status IS NULL
+      AND custom_name IS NOT NULL
+      AND trim(custom_name) NOT IN (
+        '',
+        'New Session',
+        'Untitled Session',
+        'Untitled Antigravity Session',
+        'Antigravity Session'
+      )
+  `);
+};
+
+/**
  * Adds the `bot_id` column binding a recurring scheduled job to one Bot.
  * Existing rows stay NULL (plain non-Bot scheduled jobs).
  */
@@ -1039,6 +1068,7 @@ export const runMigrations = (db: Database) => {
     addSessionPinnedColumn(db);
     addSessionBotIdColumn(db);
     addSessionBotL0SnapshotColumn(db);
+    addSessionAutoTitleStatusColumn(db);
     ensureProjectsForSessionPaths(db);
     db.exec(BOTS_TABLE_SCHEMA_SQL);
     db.exec(BOT_AGENDA_SCHEMA_SQL);

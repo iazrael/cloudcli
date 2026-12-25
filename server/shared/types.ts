@@ -588,8 +588,8 @@ export type CodexSessionTitleTarget = {
  * Immutable target captured after a successful normal Antigravity user turn.
  * Consumed by `antigravity-runtime.provider.ts` and `antigravity-session-title.service.ts`
  * to enqueue asynchronous Chinese title generation without blocking chat.
- * `isNewSession` is true when the turn created the native conversation; non-new
- * turns only generate when the session still has an empty or placeholder name.
+ * `isNewSession` records whether the turn created the native conversation; actual
+ * eligibility is governed by the persisted one-shot `sessions.auto_title_status`.
  */
 export type AntigravitySessionTitleTarget = {
   appSessionId: string;

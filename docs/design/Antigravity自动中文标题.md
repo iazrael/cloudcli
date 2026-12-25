@@ -10,9 +10,10 @@ Antigravity（`agy`）原生在 `conversation_summaries.db` 中自动写入的�
 
 - 后端 `server/modules/providers/`：
   - 新增 `list/antigravity/antigravity-session-title.ts`：封装 `generateAntigravitySessionTitle`，走 `runEphemeralAgentPrompt` 的 `antigravity-oneshot` 无工具临时会话通道，使用 `gemini-helium-low` 生成简洁中文单行标题。
-  - 新增 `services/antigravity-session-title.service.ts`：对外提供 `generateTitle`、`enqueue`、`getSettings`、`updateSettings`，进程内串行排队、同目标合并去重、30s 总截止时间、写库后发 `metadataOnly` 广播。
-  - 改动 `list/antigravity/antigravity-runtime.provider.ts`：正常用户回合成功后（新会话首轮或会话仍为占位名）异步入队，不阻塞主聊天；`unattended` / `suppressNotifications` 临时回合不入队，杜绝递归。
-  - 改动 `list/antigravity/antigravity-session-synchronizer.provider.ts`：当 Antigravity 自生成标题开关开启时，将 `conversation_summaries.db` 的 `title` 标记为 `generated: false`（仅无名/占位名时兜底，不覆写已有标题）；关闭开关时恢复跟随引擎原生标题。
+  - 改动 `server/modules/database/{schema,migrations,repositories/sessions.db}.ts`：`sessions` 表新增可空列 `auto_title_status`（`NULL` / `'generated'` / `'failed'` / `'legacy'`），持久化单次生成结果，重启不丢状态；迁移时存量已有非占位符标题的 `antigravity` 会话标为 `'legacy'`。
+  - 新增 `services/antigravity-session-title.service.ts`：对外提供 `generateTitle`、`enqueue`、`getSettings`、`updateSettings`，进程内串行排队、同目标合并去重、30s 总截止时间、写库后发 `metadataOnly` 广播；每会话最多尝试一次（首轮中断/重启未触发时，后续首个正常回合补跑一次），失败直接持久化 `'failed'` 不重试，并尝试读取 agy 原生标题立即回填。
+  - 改动 `list/antigravity/antigravity-runtime.provider.ts`：正常用户回合成功后异步入队，不阻塞主聊天；`unattended` / `suppressNotifications` 临时回合不入队，杜绝递归。
+  - 改动 `list/antigravity/antigravity-session-synchronizer.provider.ts`：当 Antigravity 自生成标题开关开启、模型可用且会话状态不是 `'failed'` 时，将 `conversation_summaries.db` 的 `title` 标记为 `generated: false`（仅无名/占位名时兜底，不覆写已有标题）；关闭开关、模型下线或生成失败后恢复跟随引擎原生标题。
   - 改动 `provider.routes.ts`：提供 `GET/PUT /api/providers/antigravity/session-titles/settings`（默认开启，持久化于 `app_config`）。
   - 改动 `server/shared/types.ts`：新增跨文件共享类型 `AntigravitySessionTitleTarget`。
 - 文档：`docs/core/providers.md` 同步架构说明。
