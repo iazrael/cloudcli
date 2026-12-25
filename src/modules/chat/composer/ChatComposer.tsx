@@ -164,6 +164,7 @@ type ChatComposerProps = {
   textareaRef: RefObject<HTMLTextAreaElement>;
   input: string;
   voiceScope?: string | null;
+  voiceAccount?: string | null;
   prepareVoiceTarget?: (signal: AbortSignal, bindTarget: (target: VoiceTurnTarget) => void) => Promise<VoiceTurnTarget>;
   onVoiceAccepted?: (sessionId: string) => void;
   onInputChange: (event: ChangeEvent<HTMLTextAreaElement>) => void;
@@ -287,6 +288,7 @@ function ChatComposer({
   textareaRef,
   input,
   voiceScope = null,
+  voiceAccount = null,
   prepareVoiceTarget,
   onVoiceAccepted,
   onInputChange,
@@ -367,7 +369,7 @@ function ChatComposer({
   }, [selectedFileIndex, showFileDropdown]);
 
   const modelStatus = useAsrModel(Boolean(prepareVoiceTarget));
-  const voice = useVoiceInput(voiceScope, prepareVoiceTarget, onVoiceAccepted);
+  const voice = useVoiceInput(voiceScope, prepareVoiceTarget, onVoiceAccepted, voiceAccount);
   const voiceActive = voice.state !== 'idle';
   const voiceBusy = voiceActive && voice.state !== 'uncertain';
   useEffect(() => {
@@ -963,7 +965,7 @@ function ChatComposer({
               </PromptInputButton>
             </div>
 
-            {(voiceActive || (prepareVoiceTarget && modelStatus?.status === 'ready' && !isLoading && !isInputBlocked &&
+            {(voiceActive || (voiceAccount && prepareVoiceTarget && modelStatus?.status === 'ready' && !isLoading && !isInputBlocked &&
               !pendingPermissionRequests.length && !openAsyncQuestions?.length && !isEditingSentMessage && !isSubmitting)) && (
               <VoiceInputButton state={voice.state} onStart={voice.start} onFinish={voice.finish} onCancel={voice.cancel} onToggle={voice.toggle} />
             )}

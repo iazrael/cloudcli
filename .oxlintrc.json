@@ -145,6 +145,7 @@
           "src/shared/composerTextareaResize.ts",
           "src/shared/authToken.ts",
           "src/shared/voiceConfig.ts",
+          "src/shared/voiceReceipts.ts",
           "src/shared/codeEditorSettings.ts",
           "src/shared/userSettings.ts",
           "src/shared/chatDrafts.ts",
