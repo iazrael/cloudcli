@@ -10,6 +10,7 @@ import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/datab
 import { connectedClients } from '@/modules/websocket/index.js';
 import type { AntigravitySessionTitleTarget } from '@/shared/types.js';
 
+import { ANTIGRAVITY_BUILTIN_MODELS } from '../list/antigravity/antigravity-models.provider.js';
 import {
   ANTIGRAVITY_TITLE_EFFORT,
   ANTIGRAVITY_TITLE_MODEL,
@@ -31,7 +32,38 @@ test.beforeEach(async () => {
   await initializeDatabase();
 });
 
+const CATALOG_WITH_HELIUM = {
+  DEFAULT: 'gemini-4-neon',
+  OPTIONS: [
+    {
+      value: 'gemini-helium',
+      label: 'Gemini Helium',
+      effort: {
+        default: 'high',
+        encoding: 'model-suffix' as const,
+        values: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
+      },
+    },
+  ],
+};
+
+const CATALOG_WITHOUT_HELIUM = {
+  DEFAULT: 'gemini-4-neon',
+  OPTIONS: [
+    {
+      value: 'gemini-4-neon',
+      label: 'Gemini Neon',
+      effort: {
+        default: 'high',
+        encoding: 'model-suffix' as const,
+        values: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
+      },
+    },
+  ],
+};
+
 test.afterEach(async () => {
+  antigravitySessionTitleService.syncModelAvailability(CATALOG_WITH_HELIUM);
   antigravitySessionTitleService.updateSettings(true);
   connectedClients.clear();
   closeConnection();
@@ -248,5 +280,106 @@ test('AntigravitySessionSynchronizer downgrades native title to fallback-only wh
   assert.deepEqual(synchronizer.deriveSessionName({} as Database.Database, row), {
     name: 'Investigate WebSocket Reconnect',
     generated: true,
+  });
+});
+
+test('when gemini-helium-low is unavailable in live catalog, enqueue skips and synchronizer preserves native auto-titles', async (t) => {
+  sessionsDb.createAppSession('app-retired', 'antigravity', directory, '首句');
+  sessionsDb.assignProviderSessionId('app-retired', 'native-retired');
+
+  let calls = 0;
+  t.mock.method(antigravitySessionTitleService, 'generateTitle', async () => {
+    calls += 1;
+    return '不应生成';
+  });
+
+  // Builtin fallback must not falsely mark the model unavailable.
+  antigravitySessionTitleService.syncModelAvailability(CATALOG_WITH_HELIUM);
+  assert.equal(antigravitySessionTitleService.syncModelAvailability(ANTIGRAVITY_BUILTIN_MODELS), true);
+
+  // Live catalog without gemini-helium-low disables local override and lets native titles apply.
+  await antigravitySessionTitleService.enqueue({
+    appSessionId: 'app-retired',
+    nativeSessionId: 'native-retired',
+    workingDirectory: directory,
+    isNewSession: true,
+    models: CATALOG_WITHOUT_HELIUM,
+    initialPrompt: 'Fix build',
+  });
+
+  assert.equal(calls, 0);
+  assert.equal(sessionsDb.getSessionById('app-retired')?.custom_name, '首句');
+
+  const synchronizer = new AntigravitySessionSynchronizer() as unknown as {
+    deriveSessionName(db: Database.Database, row: {
+      id: string;
+      title: string | null;
+      workspace_uris: string | null;
+      last_modified_time: string | null;
+      parent_conversation_id: string | null;
+      nesting_depth: number | null;
+    }): { name: string | null; generated: boolean };
+  };
+  assert.deepEqual(synchronizer.deriveSessionName({} as Database.Database, {
+    id: 'native-retired',
+    title: 'Fix Build Pipeline',
+    workspace_uris: null,
+    last_modified_time: null,
+    parent_conversation_id: null,
+    nesting_depth: 0,
+  }), {
+    name: 'Fix Build Pipeline',
+    generated: true,
+  });
+});
+
+test('when title generation fails for a session, only that session falls back to native engine title', async (t) => {
+  sessionsDb.createAppSession('app-fail', 'antigravity', directory, '首句');
+  sessionsDb.assignProviderSessionId('app-fail', 'native-fail');
+
+  t.mock.method(antigravitySessionTitleService, 'generateTitle', async () => {
+    throw new Error('model retired');
+  });
+
+  await antigravitySessionTitleService.enqueue({
+    appSessionId: 'app-fail',
+    nativeSessionId: 'native-fail',
+    workingDirectory: directory,
+    isNewSession: true,
+    models: CATALOG_WITH_HELIUM,
+    initialPrompt: 'Fix build',
+  });
+
+  const synchronizer = new AntigravitySessionSynchronizer() as unknown as {
+    deriveSessionName(db: Database.Database, row: {
+      id: string;
+      title: string | null;
+      workspace_uris: string | null;
+      last_modified_time: string | null;
+      parent_conversation_id: string | null;
+      nesting_depth: number | null;
+    }): { name: string | null; generated: boolean };
+  };
+  assert.deepEqual(synchronizer.deriveSessionName({} as Database.Database, {
+    id: 'native-fail',
+    title: 'Fix Build Pipeline',
+    workspace_uris: null,
+    last_modified_time: null,
+    parent_conversation_id: null,
+    nesting_depth: 0,
+  }), {
+    name: 'Fix Build Pipeline',
+    generated: true,
+  });
+  assert.deepEqual(synchronizer.deriveSessionName({} as Database.Database, {
+    id: 'native-other',
+    title: 'Other Session Title',
+    workspace_uris: null,
+    last_modified_time: null,
+    parent_conversation_id: null,
+    nesting_depth: 0,
+  }), {
+    name: 'Other Session Title',
+    generated: false,
   });
 });

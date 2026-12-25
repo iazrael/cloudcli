@@ -179,11 +179,12 @@ export class AntigravitySessionSynchronizer extends SqliteSessionSynchronizer<An
     const rawTitle = readOptionalString(row.title) ?? null;
     const stripped = rawTitle ? stripBotContextEnvelopeText(rawTitle).trim() : '';
     const title = stripped && !isBotContextPollutedTitle(stripped) ? stripped : null;
-    // When CloudCLI's Antigravity Chinese title generator is enabled, downgrade
-    // the engine's native (typically English) summary title to fallback-only so
-    // resyncs never overwrite local titles.
-    const useLocalTitleGenerator = antigravitySessionTitleService.getSettings().enabled;
-    return { name: title, generated: !useLocalTitleGenerator && title !== null };
+    // Downgrade Antigravity's native (typically English) summary title to
+    // fallback-only only while CloudCLI's Chinese title generator is active and
+    // healthy for this session; when disabled, when `gemini-helium-low` is
+    // unavailable, or after a generation failure, let the engine title apply.
+    const suppressEngineTitle = antigravitySessionTitleService.shouldSuppressEngineTitle(readOptionalString(row.id));
+    return { name: title, generated: !suppressEngineTitle && title !== null };
   }
 
   /**

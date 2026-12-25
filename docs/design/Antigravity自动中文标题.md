@@ -29,16 +29,17 @@ Antigravity（`agy`）原生在 `conversation_summaries.db` 中自动写入的�
    - 资格检查：开关开启、未超截止时间、会话存在且 `provider === 'antigravity'`、`provider_session_id` 匹配、未归档、未手动锁名（`name_locked = 0`）、非分支会话（`forked_from_session_id IS NULL`）、非 Bot 会话（`bot_id IS NULL`）。
    - 使用 `sessionsDb.applyAutomaticSessionName` 条件更新本地名称，成功后通过 `broadcastSessionUpserted(sessionId, { metadataOnly: true })` 通知前端。
    - 失败仅记 `[AntigravityTitle]` 警告日志，保留首句/原名，不中断主聊天。
-3. **防覆盖（`antigravity-session-synchronizer.provider.ts`）**：
-   - 开启开关时 `deriveSessionName` 返回 `{ name: title, generated: false }`，使 `resolveSessionTitle` 不再拿 agy 英文标题覆盖首句或生成的中文标题；用户手动改名锁（`name_locked = 1`）语义不变。
+3. **防覆盖与模型下线降级（`antigravity-session-synchronizer.provider.ts`）**：
+   - 仅当开关开启、当前账号动态模型目录未确认下线 `gemini-helium-low`、且该原生会话未发生标题生成失败时，`deriveSessionName` 返回 `{ name: title, generated: false }`，防止 agy 英文标题覆盖本地中文标题；用户手动改名锁（`name_locked = 1`）语义不变。
+   - 若 `agy models` 动态目录不含 `gemini-helium-low`（跳过内置 fallback 误判），调度服务直接跳过标题生成，同步器恢复 `generated: true`，不再压制或覆盖 agy 自动生成的标题；若某会话在生成时调用失败，该会话同样放行 agy 原生标题。
 
 ## 验证
 
-- 新增单元测试：`antigravity-session-title.service.test.ts`（覆盖 `generateTitle`、中文解析与消毒、串行与去重、资格过滤、开关关闭中止、同步器防覆盖、路由读写）。
+- 新增单元测试：`antigravity-session-title.service.test.ts`（覆盖 `generateTitle`、中文解析与消毒、串行与去重、资格过滤、开关关闭中止、模型下线与单次失败放行原生标题、同步器防覆盖、路由读写）。
 - 更新/复跑已有测试：`antigravity.test.ts`、`provider.routes.test.ts`。
 - 执行 `npm run typecheck`、`npm run lint`、`npm run build`。
 
 ## 风险与回滚
 
-- **额外请求与清理**：每次新会话首轮会额外触发一次 `gemini-helium-low` 临时请求；已复用 `ephemeral-structured-prompt` 的防索引标记与磁盘清理逻辑，若失败或超时自动保留首句标题。
-- **模型下线风险**：若账号或上游移除 `gemini-helium-low`，调用会失败并记录 `[AntigravityTitle]` 日志，不影响正常对话，可通过 `PUT /api/providers/antigravity/session-titles/settings` 关闭并立即回退到引擎原生标题。
+- **额外请求与清理**：每次新会话首轮会额外触发一次 `gemini-helium-low` 临时请求；已复用 `ephemeral-structured-prompt` 的防索引标记与磁盘清理逻辑，若失败或超时自动保留首句标题并放行 agy 原生标题。
+- **模型下线降级**：当账号动态目录不再提供 `gemini-helium-low` 时，自动跳过生成并恢复跟随 agy 原生标题；也可随时通过 `PUT /api/providers/antigravity/session-titles/settings` 手动关闭。

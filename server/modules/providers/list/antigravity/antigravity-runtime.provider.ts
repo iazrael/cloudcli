@@ -709,6 +709,9 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
         });
       }) : null;
       cancellation.signal.throwIfAborted();
+      if (catalog) {
+        antigravitySessionTitleService.syncModelAvailability(catalog);
+      }
       const resolvedModel = model && catalog
         ? findCatalogOptionForModelString(model, catalog.OPTIONS)
         : null;
@@ -1892,6 +1895,7 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           nativeSessionId: capturedSessionId,
           workingDirectory: cwd,
           isNewSession: !providerSessionId,
+          ...(catalog ? { models: catalog } : {}),
           ...(!providerSessionId ? { initialPrompt: command } : {}),
         });
       }

@@ -596,6 +596,8 @@ export type AntigravitySessionTitleTarget = {
   nativeSessionId: string;
   workingDirectory: string;
   isNewSession: boolean;
+  /** Optional runtime-discovered model catalog snapshot used to verify title model availability. */
+  models?: ProviderModelsDefinition;
   initialPrompt?: string;
 };
 

@@ -86,7 +86,7 @@ flowchart TD
 
 Antigravity 引擎写入 `conversation_summaries.db` 的原生标题多为英文。`antigravity-session-title.ts` 封装独立的 `generateAntigravitySessionTitle`，复用 `runEphemeralAgentPrompt` 的 `antigravity-oneshot` 通道（关闭 MCP、不驻留、不入侧栏、结束后清理临时存储），固定调用 `gemini-helium-low` 生成简洁中文单行标题。`antigravitySessionTitleService`（`services/antigravity-session-title.service.ts`）对外提供 `generateTitle`、进程内串行 `enqueue` 与持久化开关（`GET/PUT /api/providers/antigravity/session-titles/settings`，默认开启）。
 
-正常用户回合成功结束后，若为本轮新建的原生会话或当前会话仍无名/为占位名，`antigravity-runtime.provider.ts` 异步提交命名任务而不阻塞聊天；`unattended` 与 `suppressNotifications` 回合不入队以避免递归。任务核对开关、名称锁、归档、分支、Bot 归属与原生会话映射后，经 `sessionsDb.applyAutomaticSessionName` 条件更新本地名称并发送 `metadataOnly` 广播；失败仅记 `[AntigravityTitle]` 日志并保留原名。开关开启期间，`AntigravitySessionSynchronizer.deriveSessionName` 将引擎 `title` 降级为 `generated: false`（仅在无名/占位名时兜底），防止同步器用原生英文标题覆写本地中文标题；关闭开关后恢复跟随引擎原生标题。
+正常用户回合成功结束后，若为本轮新建的原生会话或当前会话仍无名/为占位名，`antigravity-runtime.provider.ts` 异步提交命名任务而不阻塞聊天；`unattended` 与 `suppressNotifications` 回合不入队以避免递归。任务核对开关、模型可用性、名称锁、归档、分支、Bot 归属与原生会话映射后，经 `sessionsDb.applyAutomaticSessionName` 条件更新本地名称并发送 `metadataOnly` 广播；失败仅记 `[AntigravityTitle]` 日志。仅当开关开启、当前动态模型目录未确认下线 `gemini-helium-low` 且该会话未生成失败时，`AntigravitySessionSynchronizer.deriveSessionName` 才将引擎 `title` 降级为 `generated: false`（仅无名/占位名时兜底）；若账号下线该模型或单次生成失败，则跳过覆盖并恢复跟随 agy 原生自动标题。
 
 ## Codex 异步任务结果续开（Task Continuation）
 
