@@ -89,6 +89,7 @@ export function createBotWorkspaceWatcher(options: {
     botId: string,
     dirPath: string,
     watchedNames: ReadonlySet<string>,
+    onDirectoryRemoved: () => void,
     onEventExtra?: (filename: string) => void,
   ): fs.FSWatcher | null => {
     let isDir = false;
@@ -118,6 +119,16 @@ export function createBotWorkspaceWatcher(options: {
           : rawFilename
             ? String(rawFilename)
             : '';
+        // Once the watched directory itself is deleted, Windows keeps firing events that carry
+        // its absolute path tens of thousands of times per second until the handle is closed;
+        // Linux and macOS report its own name once and then leave a dead handle behind.
+        const mayTargetDirectoryItself = !filename
+          || path.isAbsolute(filename)
+          || filename === path.basename(dirPath);
+        if (mayTargetDirectoryItself && !fs.existsSync(dirPath)) {
+          onDirectoryRemoved();
+          return;
+        }
         onEventExtra?.(filename);
         if (!filename || watchedNames.has(filename)) {
           scheduleNotify(botId, filename || path.basename(dirPath));
@@ -149,6 +160,10 @@ export function createBotWorkspaceWatcher(options: {
       botId,
       path.join(entry.projectPath, '.bot'),
       BOT_DIR_WATCHED_FILES,
+      () => {
+        closeSingleWatcher(entry.botDirWatcher, entry.projectPath);
+        entry.botDirWatcher = null;
+      },
     );
   };
 
@@ -158,6 +173,8 @@ export function createBotWorkspaceWatcher(options: {
         botId,
         entry.projectPath,
         ROOT_WATCHED_FILES,
+        // Keep the entry so a later `watchBot` call re-attaches if the workspace is restored.
+        () => closeEntry(entry),
         (filename) => {
           if (!entry.botDirWatcher && (!filename || filename === '.bot')) {
             ensureBotDirWatcher(botId, entry);
