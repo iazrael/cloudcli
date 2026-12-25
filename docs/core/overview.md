@@ -129,7 +129,7 @@ docs/
 
 Web 端默认只通知新版本。只有"git 仓库目录安装 + PM2 托管"的实例提供一键更新；其他安装（npm 全局、固定运行目录、平台托管等）的 `GET /api/system/update/status` 返回 `supported: false`，`POST /api/system/update` 返回 HTTP 410 和可读错误，不执行安装或重启命令。
 
-**UI 自更新**：`server/modules/system` 定时 `git fetch` 当前分支的上游，与本地 HEAD、运行中构建（`dist/build-info.json`，vite 构建时写入完整 commit）比较——落后上游给「更新并重启」，HEAD 超前于运行构建给「构建并重启」。点击后服务端同步占用本安装的更新锁、写任务状态并拉起 `scripts/self-update.mjs`；状态、日志和锁按安装目录分开存放在 `~/.cloudcli/updates/<目录名>-<哈希>/`。脚本接管更新锁，并持有 `~/.cloudcli/deploy.lock`，与 `scripts/deploy.mjs` 互斥。它先二次 detach 脱离服务进程树（否则 PM2 的 tree-kill 会连带杀掉它），再 ff-only 拉取 → 依赖变了才先用硬链接备份 `node_modules`，再停服务装依赖 → 前端构建到 `dist.next`、服务端照常原子晋升 → 替换 `dist` → `pm2 restart`。被替换的依赖和两份构建留在 `*.old`，直到 `/health` 连续三次以目标提交（`commit` 字段）应答；此前任一步失败，包括重启后 3 分钟内没有确认，都先停掉可能在跑的新服务，再回到原提交、换回 `*.old` 并拉起旧版本；停不掉就不动文件，保留 `*.old` 并报错。结果只由脚本记录，成功后执行 `pm2 save` 并删除 `*.old`。脚本中途死亡时，服务在下次读状态时把任务记为失败。工作区有未提交改动或与上游分叉时拒绝执行。
+**UI 自更新**：`server/modules/system` 定时 `git fetch` 当前分支的上游，与本地 HEAD、运行中构建（`dist/build-info.json`，vite 构建时写入完整 commit）比较——落后上游给「更新并重启」，HEAD 超前于运行构建给「构建并重启」。点击后服务端同步占用本安装的更新锁、写任务状态并拉起 `scripts/self-update.mjs`；状态、日志和锁按安装目录分开存放在 `~/.cloudcli/updates/<目录名>-<哈希>/`。脚本接管更新锁，并持有 `~/.cloudcli/deploy.lock`，与 `scripts/deploy.mjs` 互斥。它先二次 detach 脱离服务进程树（否则 PM2 的 tree-kill 会连带杀掉它），再 ff-only 拉取 → 依赖变了才先用硬链接备份 `node_modules`，再停服务装依赖 → 前端构建到 `dist.next`、服务端照常原子晋升 → 替换 `dist` → `pm2 restart`。被替换的依赖和两份构建留在 `*.old`，直到 `/health` 连续三次以目标提交（`commit` 字段）应答；此前任一步失败，包括重启后 3 分钟内没有确认，都先停掉可能在跑的新服务，再回到原提交、换回 `*.old` 并拉起旧版本；停不掉就不动文件，保留 `*.old` 并报错，之后的更新在确认当前构建能正常运行前拒绝执行，不删这些备份。结果只由脚本记录，成功后执行 `pm2 save` 并删除 `*.old`。脚本中途死亡时，服务在下次读状态时把任务记为失败。工作区有未提交改动或与上游分叉时拒绝执行。
 
 ```bash
 npm run build        # build:client (vite → dist/) + build:server (tsc → dist-server 原子晋升)
