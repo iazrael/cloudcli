@@ -73,11 +73,13 @@ Bot 会在会话空闲、上下文压缩等时机自动整理记忆，你也可�
 
 让手机通过可信网络访问 CloudCLI，在浏览器打开地址或添加到主屏幕即可。快速开始默认仅监听本机，跨设备使用需调整 `HOST` 或配反向代理。聊天输入框紧凑态最高为移动端 3 行、桌面端 6 行，超过 2 行后出现全屏编辑按钮。
 
-远程打开聊天中的 localhost 预览需配置独立 HTTPS 主机名：
+远程打开聊天中的 localhost 预览建议配置独立 HTTPS 主机名：
 
 - `CLOUDCLI_PUBLIC_URL=https://app.example.com`
 - `CLOUDCLI_PREVIEW_ORIGIN=https://preview.example.com`
 - `CLOUDCLI_PREVIEW_PORT=3032`
+
+只有一个主机名时，可改用另一个 HTTPS 端口，例如 `CLOUDCLI_PREVIEW_ORIGIN=https://app.example.com:8444`。仅当该主机名下所有 HTTPS 服务都可信时才这样配置。Cookie 不区分端口，其他服务会收到预览 Cookie，预览页发请求也可能带上其他服务的 Cookie。
 
 将主站和预览域分别反代到实际主站端口和回环 `3032`，并保留 `Host` 头。配置无效时只禁用预览；安全边界详见[系统全景](core/overview.md#认证与安全边界)。
 

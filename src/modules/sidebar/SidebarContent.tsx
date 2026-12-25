@@ -4,7 +4,7 @@ import type { TFunction } from 'i18next';
 
 import { SidebarBotsList } from '@/modules/bots';
 import { LLMProviderLogo, ScrollArea } from '@/shared/ui';
-import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationSearchResults, Project, RecentConversationListItem, ReleaseInfo, SearchProgress, SessionWithProvider, SidebarBotsListState, SidebarProjectListProps, SidebarSearchMode } from '@/shared/types';
+import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationSearchResults, Project, RecentConversationListItem, ReleaseInfo, SystemUpdateController, SearchProgress, SessionWithProvider, SidebarBotsListState, SidebarProjectListProps, SidebarSearchMode } from '@/shared/types';
 import { formatCompactAge, getAllSessions } from '@/modules/sidebar/utils/sidebarProjectFormatting';
 import SidebarFooter from '@/modules/sidebar/SidebarFooter';
 import SidebarHeader from '@/modules/sidebar/SidebarHeader';
@@ -159,6 +159,7 @@ type SidebarContentProps = {
   pendingApprovalsCount?: number;
   onOpenTasksHub?: () => void;
   updateAvailable: boolean;
+  selfUpdate: SystemUpdateController;
   restartRequired: boolean;
   releaseInfo: ReleaseInfo | null;
   latestVersion: string | null;
@@ -212,6 +213,7 @@ export default function SidebarContent({
   pendingApprovalsCount = 0,
   onOpenTasksHub,
   updateAvailable,
+  selfUpdate,
   restartRequired,
   releaseInfo,
   latestVersion,
@@ -843,6 +845,7 @@ export default function SidebarContent({
       {!isRenamingOnMobile && (
         <SidebarFooter
           updateAvailable={updateAvailable}
+          selfUpdate={selfUpdate}
           restartRequired={restartRequired}
           releaseInfo={releaseInfo}
           latestVersion={latestVersion}

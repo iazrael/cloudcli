@@ -1,0 +1,95 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+/**
+ * Lock files that name their owner's pid, so the lock of a process that died is
+ * recognized and replaced. Used by the server's system module, which claims an
+ * installation for an update, and by `scripts/self-update.mjs`, which takes that
+ * claim over. The format is the one `scripts/deploy.mjs` writes to
+ * `~/.cloudcli/deploy.lock`, which an update also holds.
+ */
+
+/** A lock without a readable owner is being written right now, unless it is older than this. */
+const UNREADABLE_LOCK_GRACE_MS = 60_000;
+
+/**
+ * Whether a process with this pid exists.
+ *
+ * @param {unknown} pid
+ * @returns {boolean}
+ */
+export function isProcessAlive(pid) {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM means the process exists but belongs to someone else.
+    return error instanceof Error && 'code' in error && error.code === 'EPERM';
+  }
+}
+
+/** @param {string} lockPath @returns {number | null} */
+function readLockOwner(lockPath) {
+  try {
+    const { pid } = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    return typeof pid === 'number' ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+/** @param {string} lockPath */
+function isLockHeld(lockPath) {
+  const owner = readLockOwner(lockPath);
+  if (owner !== null) return isProcessAlive(owner);
+  try {
+    return Date.now() - fs.statSync(lockPath).mtimeMs < UNREADABLE_LOCK_GRACE_MS;
+  } catch {
+    // Released in the meantime.
+    return false;
+  }
+}
+
+const lockContent = () => `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() })}\n`;
+
+/**
+ * Creates the lock for this process. Synchronous, so nothing in this process
+ * can run between the check and the claim.
+ *
+ * @param {string} lockPath
+ * @returns {boolean} false when a living process holds it, this one included
+ */
+export function claimProcessLock(lockPath) {
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      fs.writeFileSync(lockPath, lockContent(), { flag: 'wx' });
+      return true;
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
+      if (isLockHeld(lockPath)) return false;
+      fs.rmSync(lockPath, { force: true });
+    }
+  }
+  return false;
+}
+
+/**
+ * Makes this process the owner of a lock the process that started it holds.
+ *
+ * @param {string} lockPath
+ */
+export function takeOverProcessLock(lockPath) {
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  fs.writeFileSync(lockPath, lockContent());
+}
+
+/**
+ * Removes the lock if this process owns it.
+ *
+ * @param {string} lockPath
+ */
+export function releaseProcessLock(lockPath) {
+  if (readLockOwner(lockPath) === process.pid) fs.rmSync(lockPath, { force: true });
+}

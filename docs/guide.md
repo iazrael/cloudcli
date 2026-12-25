@@ -79,6 +79,8 @@ To open localhost previews remotely, configure a dedicated HTTPS preview origin:
 - `CLOUDCLI_PREVIEW_ORIGIN=https://preview.example.com`
 - `CLOUDCLI_PREVIEW_PORT=3032`
 
+If you have only one hostname, use a separate HTTPS port such as `CLOUDCLI_PREVIEW_ORIGIN=https://app.example.com:8444` only when you trust every HTTPS service on that host. Cookies are shared across ports. Other services can receive the preview cookie and preview requests can carry their cookies.
+
 Reverse-proxy the main domain to the server port and the preview domain to loopback `3032` while preserving the `Host` header. Invalid settings disable preview only; see [System Overview](core/overview.md#认证与安全边界) for security details.
 
 | Task Progress | Tool Approvals | Test Results |

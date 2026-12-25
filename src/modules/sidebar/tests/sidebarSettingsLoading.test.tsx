@@ -25,7 +25,9 @@ it('defers the settings module until first open and forwards the requested tab a
       pendingDeletion={null} onCancelDeletion={noop} onConfirmDeleteProject={noop}
       onConfirmDeleteSession={noop} onArchiveSession={noop} onConfirmDeleteSessions={noop}
       showVersionModal={false} onCloseVersionModal={noop} releaseInfo={null}
-      currentVersion="" latestVersion={null} updateAvailable={false} t={i18next.t}
+      currentVersion="" latestVersion={null} updateAvailable={false}
+      selfUpdate={{ status: null, updateAvailable: false, isUpdating: false, isChecking: false, checkNow: async () => null, reload: async () => null }}
+      t={i18next.t}
     />
   );
 

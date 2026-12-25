@@ -357,7 +357,52 @@
     "serverHint": "請在部署 CloudCLI 的伺服器上更新。",
     "buttons": {
       "close": "關閉",
-      "later": "稍後"
+      "later": "稍後",
+      "checkNow": "檢查更新",
+      "checking": "檢查中…",
+      "pullAndRestart": "更新並重新啟動",
+      "rebuildAndRestart": "建置並重新啟動"
+    },
+    "rebuildTitle": "本機程式碼已更新",
+    "updatingTitle": "正在更新",
+    "succeededTitle": "更新完成",
+    "failedTitle": "更新失敗",
+    "commitsBehind": "{{upstream}} 有 {{count}} 個新提交",
+    "rebuildHint": "本機有已提交但尚未建置的程式碼，執行中的服務仍是舊建置。",
+    "runningBuild": "執行中的建置",
+    "localHead": "本機 HEAD",
+    "remote": "遠端",
+    "lastChecked": "上次檢查：{{time}}",
+    "fetchFailed": "連線遠端失敗：{{error}}",
+    "incomingCommits": "將要拉取的提交",
+    "blocked": {
+      "dirty": "工作區有未提交的變更，請先提交或暫存再更新："
+    },
+    "runningSessionsWarning": "目前有 {{count}} 個工作階段正在執行，重新啟動會中斷它們。",
+    "restartWarning": "建置完成後服務會重新啟動，頁面會短暫中斷並自動重新整理。",
+    "steps": {
+      "queued": "準備中…",
+      "start": "啟動中…",
+      "fetch": "拉取遠端…",
+      "merge": "快轉合併…",
+      "backup-dependencies": "備份目前的相依套件…",
+      "stop": "停止服務以安裝相依套件…",
+      "install": "安裝相依套件…",
+      "build-client": "建置前端…",
+      "build-server": "建置服務端…",
+      "promote-client": "替換為新建置…",
+      "restart": "重新啟動服務…",
+      "rollback": "更新失敗，正在還原先前的版本…"
+    },
+    "waitingForServer": "等待服務重新啟動…",
+    "updateSucceeded": "更新完成，正在重新整理頁面…",
+    "failedWith": "更新失敗：{{error}}",
+    "refusal": {
+      "dirty": "工作區有未提交的變更。",
+      "diverged": "本機與遠端歷史已分岔。",
+      "up-to-date": "已是最新。",
+      "already-running": "已有更新正在進行。",
+      "unknown": "更新未能啟動（HTTP {{status}}）。"
     },
     "ariaLabels": {
       "closeModal": "關閉",
