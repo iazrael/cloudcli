@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+
 import { api } from '@/shared/api';
+import { getChatDraftSessionGeneration, subscribeToChatDrafts } from '@/shared/chatDrafts';
 import type { VoiceInputState, VoiceTurnTarget } from '@/shared/types';
 import { VOICE_PROTOCOL, VOICE_VERSION, VOICE_FRAME_SAMPLES, VOICE_HEADER_BYTES, VOICE_SAMPLE_RATE, VOICE_MAX_AUDIO_SECONDS } from '@shared/protocol/voice';
 import type { VoiceServerMessage } from '@shared/protocol/voice';
@@ -22,7 +24,14 @@ type Turn = {
   checking?: boolean;
 };
 
-const pendingReceipts = new Map<string, {requestId: string; expiresAt: number}>();
+const pendingReceipts = new Map<string, {requestId: string; expiresAt: number; generation:number}>();
+
+function pendingFor(scope: string | null) {
+  for (const [key,pending] of pendingReceipts) {
+    if (pending.expiresAt <= Date.now() || pending.generation !== getChatDraftSessionGeneration()) pendingReceipts.delete(key);
+  }
+  return scope ? pendingReceipts.get(scope) : undefined;
+}
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const subtitles = (turn: Turn) => [...turn.segments].sort(([a], [b]) => a - b).map(([, segment]) => segment.text).filter(Boolean).join(' ');
@@ -39,12 +48,14 @@ export function useVoiceInput(
   const [error, setError] = useState<string | null>(null);
   const turnRef = useRef<Turn | null>(null);
   const scopeRef = useRef(scope);
-  scopeRef.current = scope;
   const acceptedRef = useRef(onAccepted);
-  acceptedRef.current = onAccepted;
+  useLayoutEffect(() => {
+    scopeRef.current = scope;
+    acceptedRef.current = onAccepted;
+  }, [scope,onAccepted]);
 
   const stopAudio = useCallback((turn: Turn) => {
-    turn.stream?.getTracks().forEach((track) => {track.onended = null; track.stop();});
+    turn.stream?.getTracks().forEach((track) => {track.onended = null; track.onmute = null; track.stop();});
     if (turn.capture) {turn.capture.port.onmessage = null; turn.capture.disconnect(); turn.capture = undefined;}
     if (turn.source) {turn.source.disconnect(); turn.source = undefined;}
     if (turn.context) {
@@ -109,7 +120,7 @@ export function useVoiceInput(
     const turn = turnRef.current;
     if (!turn || turn.intent === 'finished') return;
     if (turn.turnId && turn.socket?.readyState === WebSocket.OPEN) {
-      turn.socket.send(JSON.stringify({type: 'cancel', turnId: turn.turnId}));
+      try { turn.socket.send(JSON.stringify({type:'cancel', turnId:turn.turnId})); } catch { /* closing socket also cancels unsubmitted capture */ }
     }
     dispose(turn);
   }, [dispose]);
@@ -118,7 +129,7 @@ export function useVoiceInput(
     const turn = turnRef.current;
     if (!turn) {
       setText(''); setError(null);
-      const pending = scope && pendingReceipts.get(scope);
+      const pending = pendingFor(scope);
       if (scope && pending && pending.expiresAt > Date.now()) {
         const recovery: Turn = {
           requestId:pending.requestId, scope, target:{sessionId:scope, options:{}},
@@ -134,7 +145,7 @@ export function useVoiceInput(
     if (turn && scope !== turn.scope && scope !== turn.target?.sessionId) {
       if (turn.intent === 'finished') dispose(turn);
       else cancel();
-      const pending = scope && pendingReceipts.get(scope);
+      const pending = pendingFor(scope);
       if (scope && pending && pending.expiresAt > Date.now()) {
         const recovery: Turn = {
           requestId:pending.requestId, scope,target:{sessionId:scope,options:{}},
@@ -148,10 +159,19 @@ export function useVoiceInput(
   useEffect(() => {
     const invisible = () => { if (document.visibilityState !== 'visible') cancel(); };
     const blur = () => { if (turnRef.current?.capture) cancel(); };
+    const generation = getChatDraftSessionGeneration();
+    const unsubscribe = subscribeToChatDrafts(() => {
+      if (generation !== getChatDraftSessionGeneration()) {
+        pendingReceipts.clear();
+        const turn = turnRef.current;
+        if (turn) dispose(turn);
+      }
+    });
     document.addEventListener('visibilitychange', invisible);
     window.addEventListener('blur', blur);
     window.addEventListener('pagehide', cancel);
     return () => {
+      unsubscribe();
       document.removeEventListener('visibilitychange', invisible);
       window.removeEventListener('blur', blur);
       window.removeEventListener('pagehide', cancel);
@@ -192,7 +212,7 @@ export function useVoiceInput(
       turn.stream = stream;
       await resume;
       if (!live()) return;
-      stream.getTracks().forEach(track => { track.onended = () => fail('microphone'); });
+      stream.getTracks().forEach(track => {track.onended = () => fail('microphone'); track.onmute = () => fail('microphone');});
       await turn.context.audioWorklet.addModule('/asr-pcm-worklet.js');
       if (!live()) return;
       const target = await prepareTarget(turn.abort.signal, (target) => {turn.target = target;});
@@ -208,7 +228,7 @@ export function useVoiceInput(
       turn.timer = setTimeout(() => fail('timeout'), 15000);
       socket.onopen = () => {
         if (!live()) return;
-        socket.send(JSON.stringify({type:'start', v:VOICE_VERSION, clientRequestId:turn.requestId,...target}));
+        try {socket.send(JSON.stringify({type:'start', v:VOICE_VERSION, clientRequestId:turn.requestId,...target}));} catch {fail('connection');}
       };
       socket.onerror = () => fail('connection');
       socket.onclose = () => fail('connection');
@@ -242,13 +262,19 @@ export function useVoiceInput(
                 view.setUint32(0, VOICE_VERSION, true);
                 view.setUint32(4, turn.seq++, true);
                 for (let i = 0; i < samples.length; i++) view.setInt16(VOICE_HEADER_BYTES + i * 2, samples[i], true);
-                socket.send(binary);
+                try {socket.send(binary);} catch {fail('connection');}
               } else if (frame.type === 'flushed' && turn.intent === 'flush') {
                 if (!turn.seq) { dispose(turn, 'empty'); return; }
                 turn.intent = 'finished';
-                if (turn.target) pendingReceipts.set(turn.target.sessionId, {requestId: turn.requestId, expiresAt: Date.now() + 600000});
+                if (turn.target) {
+                  pendingFor(null);
+                  if (pendingReceipts.size >= 128) pendingReceipts.delete(pendingReceipts.keys().next().value!);
+                  pendingReceipts.set(turn.target.sessionId, {requestId: turn.requestId, expiresAt: Date.now() + 600000,generation:getChatDraftSessionGeneration()});
+                }
                 clearTimeout(turn.timer);
-                socket.send(JSON.stringify({type:'finish', turnId:turn.turnId,lastSeq:turn.seq - 1}));
+                try {
+                  socket.send(JSON.stringify({type:'finish', turnId:turn.turnId,lastSeq:turn.seq - 1}));
+                } catch { void checkReceipt(turn); return; }
                 stopAudio(turn);
                 turn.timer = setTimeout(() => void checkReceipt(turn), 8000);
               }

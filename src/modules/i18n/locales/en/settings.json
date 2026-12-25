@@ -98,15 +98,14 @@
       "disable": "Disable",
       "remove": "Delete model"
     },
-    "title": "Voice",
+    "title": "Manual text-to-speech",
     "description": "Configure manual text-to-speech independently of local voice input.",
-    "enable": "Enable voice",
+    "enable": "Enable read aloud",
     "enableDescription": "Show the speak button on messages.",
     "backendTitle": "Backend",
     "backendDescription": "Point at OpenAI, Groq, or a local server (LocalAI, Speaches, Kokoro-FastAPI). Leave blank to use the server default.",
     "baseUrl": "Base URL",
     "apiKey": "API key",
-
     "ttsModel": "Text-to-speech model",
     "voice": "Voice",
     "format": "Audio format",

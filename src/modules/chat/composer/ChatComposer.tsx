@@ -17,7 +17,7 @@ import { useAsrModel } from '@/shared/hooks/useAsrModel';
 import type { QueuedDraft } from '@/modules/chat/hooks/useChatComposerState';
 import { createFakeSubmitEvent } from '@/modules/chat/hooks/useChatComposerState';
 import { readTokenUsageTotals } from '@/modules/chat/composer/tokenUsage';
-import type { LLMProvider, SessionActivity, ScheduledMessage,AsyncQuestion,BackgroundSendChoice,BackgroundSendPrompt,PendingPermissionRequest,PendingSteer,PermissionMode,ComposerAttachmentBlock,ComposerAttachmentItem,ComposerAttachmentQueue,ProviderModelOption,ActiveBackgroundTask } from '@/shared/types';
+import type { LLMProvider, SessionActivity, ScheduledMessage,AsyncQuestion,BackgroundSendChoice,BackgroundSendPrompt,PendingPermissionRequest,PendingSteer,PermissionMode,ComposerAttachmentBlock,ComposerAttachmentItem,ComposerAttachmentQueue,ProviderModelOption,ActiveBackgroundTask, VoiceTurnTarget } from '@/shared/types';
 import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
 import { cn } from '@/shared/utils';
 import { recordViewportSample } from '@/shared/diagnostics/viewportDiagnostics';
@@ -164,7 +164,7 @@ type ChatComposerProps = {
   textareaRef: RefObject<HTMLTextAreaElement>;
   input: string;
   voiceScope?: string | null;
-  prepareVoiceTarget?: (signal: AbortSignal, bindTarget: (target: import('@/shared/types').VoiceTurnTarget) => void) => Promise<import('@/shared/types').VoiceTurnTarget>;
+  prepareVoiceTarget?: (signal: AbortSignal, bindTarget: (target: VoiceTurnTarget) => void) => Promise<VoiceTurnTarget>;
   onVoiceAccepted?: (sessionId: string) => void;
   onInputChange: (event: ChangeEvent<HTMLTextAreaElement>) => void;
   onTextareaClick: (event: MouseEvent<HTMLTextAreaElement>) => void;
@@ -895,7 +895,7 @@ function ChatComposer({
               onChange={handleComposerInputChange}
               onClick={onTextareaClick}
               onKeyDown={(event) => {
-                if (voiceBusy && event.key === 'Enter' && !event.shiftKey) {event.preventDefault(); return;}
+                if (voiceBusy && event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {event.preventDefault(); return;}
                 if (event.key === 'Enter' && event.shiftKey && !event.altKey && (event.ctrlKey || event.metaKey)) {
                   if (event.nativeEvent.isComposing) return;
                   event.preventDefault();

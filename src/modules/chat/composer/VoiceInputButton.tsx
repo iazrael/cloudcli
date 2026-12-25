@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Mic, Square, Loader2 } from 'lucide-react';
+
 import { PromptInputButton } from '@/modules/chat/composer/PromptInput';
 import type { VoiceInputState } from '@/shared/types';
 
@@ -18,7 +19,7 @@ export default function VoiceInputButton({state,onStart,onFinish,onCancel,onTogg
   const {t} = useTranslation('chat');
   const pointer = useRef<{id:number;started:number;y:number;startedIdle:boolean;cancelled:boolean} | null>(null);
   const active = state === 'connecting' || state === 'recording';
-  const label = active ? t('voice.stopRecording') : state === 'finalizing' ? t('voice.transcribing') : state === 'uncertain' ? t('voice.checkStatus') : t('voice.input');
+  const label = active ? t('voice.stopRecording') : state === 'finalizing' ? t('voice.transcribing') : state === 'uncertain' ? t('voice.checkStatus') : t('voice.startHint');
   return (
     <PromptInputButton
       tooltip={{content:label}}

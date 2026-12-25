@@ -2,7 +2,7 @@ import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 type Subtitle = { type: 'partial' | 'segmentFinal'; segment: number; revision: number; text: string };
 type Call = {
@@ -55,12 +55,18 @@ export class WorkerHost {
     } else if (process.platform === 'darwin') env.DYLD_LIBRARY_PATH = loader;
     else env.LD_LIBRARY_PATH = loader;
     if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
+    // server:dev runs source through tsx. Never inherit arbitrary parent execArgv
+    // (inspect ports, --require hooks, or a user's loader) in either mode.
+    const sourceMode = import.meta.url.endsWith('.ts');
+    const workerEntry = sourceMode ? './recognizer-worker.ts' : './recognizer-worker.js';
     const child = (this.child = fork(
-      fileURLToPath(new URL('./recognizer-worker.js', import.meta.url)),
+      fileURLToPath(new URL(workerEntry, import.meta.url)),
       [dir, generation],
       {
         execPath: process.execPath,
-        execArgv: [],
+        execArgv: sourceMode
+          ? ['--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm')).href]
+          : [],
         cwd: dir,
         env,
         serialization: 'advanced',

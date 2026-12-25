@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, realpath, rename, rm, statfs } from 'node:fs/promises';
+import { Agent, get, type AgentOptions } from 'node:https';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 
 import { files, modelRevision, source, totalBytes } from './model-manifest.js';
 
@@ -9,7 +11,38 @@ async function verifiedDirectory(dir: string) {
   if ((await realpath(dir)) !== dir || !(await lstat(dir)).isDirectory()) throw new Error('unsafe-cache');
 }
 
-async function remoteStream(file: string, signal: AbortSignal) {
+// The host's HTTPS proxy is used only for explicitly requested weight downloads.
+// Avoid modifying Node's global dispatcher or sending any CloudCLI credentials.
+async function getWeights(url: URL, signal: AbortSignal): Promise<Response> {
+  const proxyEnv = {
+    HTTPS_PROXY: process.env.https_proxy ?? process.env.HTTPS_PROXY,
+    HTTP_PROXY: process.env.http_proxy ?? process.env.HTTP_PROXY,
+    NO_PROXY: process.env.no_proxy ?? process.env.NO_PROXY,
+  };
+  const options: AgentOptions & { proxyEnv: typeof proxyEnv } = { keepAlive: false, proxyEnv };
+  const agent = new Agent(options);
+  return new Promise((resolve, reject) => {
+    get(url, { agent, signal }, (message) => {
+      message.once('close', () => agent.destroy());
+      const status = message.statusCode ?? 500;
+      // Redirects and errors never need a response body. In particular the Fetch
+      // Response constructor forbids non-null bodies with status 204/304.
+      if (status !== 200) message.destroy();
+      const body = status === 200 ? (Readable.toWeb(message) as ReadableStream<Uint8Array>) : null;
+      resolve(
+        new Response(body, {
+          status,
+          headers: message.headers.location ? { location: message.headers.location } : {},
+        }),
+      );
+    }).once('error', (error) => {
+      agent.destroy();
+      reject(error);
+    });
+  });
+}
+
+async function remoteStream(file: string, signal: AbortSignal, getResponse: typeof getWeights) {
   let url = new URL(source + '/resolve/' + modelRevision + '/' + file);
   for (let count = 0; count < 5; count++) {
     if (
@@ -26,7 +59,7 @@ async function remoteStream(file: string, signal: AbortSignal) {
       )
     )
       throw new Error('model-origin');
-    const res = await fetch(url, { signal, redirect: 'manual', credentials: 'omit' });
+    const res = await getResponse(url, signal);
     if ([301, 302, 303, 307, 308].includes(res.status)) {
       await res.body?.cancel();
       const header = res.headers.get('location');
@@ -49,6 +82,7 @@ export async function installModel(
   fromImport: boolean,
   signal: AbortSignal,
   progress: (n: number) => void,
+  getResponse = getWeights,
 ) {
   await mkdir(root, { recursive: true, mode: 0o700 });
   const base = await realpath(root);
@@ -69,7 +103,7 @@ export async function installModel(
       }
       const stream = fromImport
         ? (await open(input, constants.O_RDONLY | constants.O_NOFOLLOW)).createReadStream({ signal })
-        : await remoteStream(file, signal);
+        : await remoteStream(file, signal, getResponse);
       const output = await open(path.join(tmp, file), 'wx', 0o600);
       let n = 0;
       const hash = createHash('sha256');

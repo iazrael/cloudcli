@@ -676,6 +676,7 @@ export type InteractiveVoiceTurnTarget = Readonly<{
   worktreePath: string | null;
   botId: string | null;
   provider: LLMProvider;
+  providerSessionId: string | null;
 }>;
 
 // Async question cards can outlive the run that emitted them (Codex). Guard
@@ -739,17 +740,67 @@ function readVoiceTarget(
   return {
     allowed: true,
     target: Object.freeze({ projectPath, projectId: project.project_id, worktreePath: session.worktree_path,
-      botId: session.bot_id, provider }),
+      botId: session.bot_id, provider, providerSessionId: session.provider_session_id }),
   };
 }
 
+// The same normalized persisted history that powers the question cards (not a
+// parallel question store). This is Codex-only today. Snapshot the backing file
+// around the history read and again at launch so an external edit cannot
+// silently reopen a question between validation and the engine takeover.
+function voiceQuestionHistoryStamp(sessionId: string): string | null {
+  const session = sessionsDb.getSessionById(sessionId);
+  if (!session || session.provider !== 'codex') return '';
+  const pathName = session.jsonl_path;
+  const segments = sessionsDb.getClearedContextSegments(sessionId);
+  if (!session.provider_session_id) return JSON.stringify(segments);
+  if (!pathName) return null;
+  try {
+    const stat = fs.statSync(pathName);
+    if (!stat.isFile()) return null;
+    return JSON.stringify([session.provider_session_id, pathName, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, segments]);
+  } catch {
+    return null;
+  }
+}
+
+async function hasUnansweredPersistedQuestion(sessionId: string): Promise<boolean> {
+  const { messages } = await sessionsService.fetchHistory(sessionId);
+  const asked = new Set<string>();
+  const answered = new Set<string>();
+  for (const event of messages) {
+    if (event.role === 'assistant') {
+      for (const question of event.asyncQuestions ?? []) if (question.id) asked.add(question.id);
+    } else if (event.role === 'user') {
+      for (const answer of event.answeredQuestions ?? []) if (answer.id) answered.add(answer.id);
+    }
+  }
+  return [...asked].some((id) => !answered.has(id));
+}
+
 /** Used by the voice coordinator to validate start and bind ordinary send options. */
-export function validateInteractiveVoiceTurn(
+export async function validateInteractiveVoiceTurn(
   input: { userId: number; sessionId: string; options?: unknown },
   dependencies: ChatWebSocketDependencies,
-): { allowed: true; options: AnyRecord; target: InteractiveVoiceTurnTarget } | { allowed: false; reason: string } {
+): Promise<{ allowed: true; options: AnyRecord; target: InteractiveVoiceTurnTarget; historyStamp: string } | { allowed: false; reason: string }> {
   const resolved = readVoiceTarget(input.userId, input.sessionId, dependencies, true);
   if (!resolved.allowed) return resolved;
+  const historyStamp = voiceQuestionHistoryStamp(input.sessionId);
+  if (historyStamp === null) return { allowed: false, reason: 'Conversation history is unavailable.' };
+  if (resolved.target.provider === 'codex' && (resolved.target.providerSessionId || sessionsDb.getClearedContextSegments(input.sessionId).length > 0)) {
+    try {
+      if (await hasUnansweredPersistedQuestion(input.sessionId)) {
+        return { allowed: false, reason: 'The conversation has unanswered questions.' };
+      }
+    } catch {
+      return { allowed: false, reason: 'Conversation history is unavailable.' };
+    }
+    const afterRead = readVoiceTarget(input.userId, input.sessionId, dependencies, true);
+    if (!afterRead.allowed || !matchesVoiceTarget(resolved.target, afterRead.target)
+      || historyStamp !== voiceQuestionHistoryStamp(input.sessionId)) {
+      return { allowed: false, reason: 'Conversation history changed during validation.' };
+    }
+  }
   const record = readObjectRecord(input.options) ?? {};
   const options: AnyRecord = {};
   for (const key of ['model', 'effort', 'permissionMode', 'sessionSummary'] as const) {
@@ -778,12 +829,13 @@ export function validateInteractiveVoiceTurn(
     options.toolsSettings = permitted;
   }
   options.skipPermissions = options.permissionMode === 'bypassPermissions' && record.skipPermissions === true;
-  return { ...resolved, options };
+  return { ...resolved, options, historyStamp };
 }
 
 function matchesVoiceTarget(a: InteractiveVoiceTurnTarget, b: InteractiveVoiceTurnTarget): boolean {
   return a.projectPath === b.projectPath && a.projectId === b.projectId
-    && a.worktreePath === b.worktreePath && a.botId === b.botId && a.provider === b.provider;
+    && a.worktreePath === b.worktreePath && a.botId === b.botId && a.provider === b.provider
+    && a.providerSessionId === b.providerSessionId;
 }
 
 /**
@@ -801,7 +853,7 @@ export async function submitInteractiveVoiceTurn(
   },
   dependencies: ChatWebSocketDependencies,
 ): Promise<{ accepted: boolean; runId?: string; reason?: string; uncertain?: boolean }> {
-  const validated = validateInteractiveVoiceTurn(input, dependencies);
+  const validated = await validateInteractiveVoiceTurn(input, dependencies);
   if (!validated.allowed) return { accepted: false, reason: validated.reason };
   if (!matchesVoiceTarget(input.target, validated.target)) return { accepted: false, reason: 'The conversation destination changed.' };
   const content = input.content.trim();
@@ -839,7 +891,8 @@ export async function submitInteractiveVoiceTurn(
         onRunCreated: (info: { runId: string }) => { runId = info.runId; },
         onBeforeEngineLaunch: () => {
           const current = readVoiceTarget(input.userId, input.sessionId, dependencies, false);
-          if (done || !runId || !current.allowed || !matchesVoiceTarget(input.target, current.target)) {
+          if (done || !runId || !current.allowed || !matchesVoiceTarget(input.target, current.target)
+            || validated.historyStamp !== voiceQuestionHistoryStamp(input.sessionId)) {
             return { allowed: false, reason: 'The original voice destination is no longer available.' };
           }
           try {

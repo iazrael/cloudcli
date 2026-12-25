@@ -52,14 +52,11 @@
   },
   "voiceSettings": {
     "title": "Hlas",
-
     "enable": "Zapnout hlas",
-
     "backendTitle": "Backend",
     "backendDescription": "Nasměrujte na OpenAI, Groq nebo lokální server (LocalAI, Speaches, Kokoro-FastAPI). Ponechte prázdné, chcete-li použít výchozí nastavení serveru.",
     "baseUrl": "Základní URL",
     "apiKey": "API klíč",
-
     "ttsModel": "Model pro převod textu na řeč",
     "voice": "Hlas",
     "format": "Formát zvuku",
@@ -76,7 +73,7 @@
     "showRawParameters": "Zobrazit surové parametry",
     "showThinking": "Zobrazit přemýšlení",
     "sendByCtrlEnter": "Odesílat pomocí Ctrl+Enter",
-    "voiceEnabled": "Hlas (mikrofon + předčítání)",
+    "voiceEnabled": "Předčítání",
     "sendByCtrlEnterDescription": "Po zapnutí se zpráva odesílá klávesami Ctrl+Enter místo samotného Enter. Hodí se uživatelům IME, aby zprávy neodesílali omylem.",
     "dragHandle": {
       "dragging": "Přetahování úchytu",

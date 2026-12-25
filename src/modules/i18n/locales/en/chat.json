@@ -150,6 +150,7 @@
     "technicalDetails": "Technical details"
   },
   "voice": {
+    "startHint": "Voice input · hold or tap, stop to send",
     "connecting": "Connecting and preparing microphone…",
     "recording": "Listening · stop to send",
     "uncertain": "Delivery uncertain; do not resend",

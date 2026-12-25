@@ -1,7 +1,7 @@
 import express from 'express';
 
 import { userDb } from '@/modules/database/index.js';
-import { asyncHandler } from '@/shared/utils.js';
+import { asyncHandler, getSecureSameOriginRequestOrigin } from '@/shared/utils.js';
 
 import { localAsr } from './local-asr.service.js';
 
@@ -16,6 +16,10 @@ asrModelRoutes.get(
 asrModelRoutes.post(
   '/model/:action',
   asyncHandler(async (request, response) => {
+    if (!getSecureSameOriginRequestOrigin(request.headers)) {
+      response.status(403).json({ error: 'origin-required' });
+      return;
+    }
     const principal = (request as express.Request & { user?: { id?: number | string } }).user?.id;
     const owner = userDb.getFirstUser()?.id;
     if (owner == null || principal == null || String(principal) !== String(owner)) {

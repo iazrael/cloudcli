@@ -75,14 +75,11 @@
   },
   "voiceSettings": {
     "title": "음성",
-
     "enable": "음성 활성화",
-
     "backendTitle": "백엔드",
     "backendDescription": "OpenAI, Groq 또는 로컬 서버(LocalAI, Speaches, Kokoro-FastAPI)를 지정하세요. 비워두면 서버 기본값을 사용합니다.",
     "baseUrl": "기본 URL",
     "apiKey": "API 키",
-
     "ttsModel": "텍스트-음성 변환 모델",
     "voice": "음성",
     "format": "오디오 형식",
@@ -99,7 +96,7 @@
     "showRawParameters": "Raw 파라미터 표시",
     "showThinking": "생각 과정 표시",
     "sendByCtrlEnter": "Ctrl+Enter로 전송",
-    "voiceEnabled": "음성 (마이크 + 소리 내어 읽기)",
+    "voiceEnabled": "소리 내어 읽기",
     "sendByCtrlEnterDescription": "활성화하면 Enter 대신 Ctrl+Enter로 메시지를 전송합니다. IME 사용자가 실수로 전송하는 것을 방지하는 데 유용합니다.",
     "dragHandle": {
       "dragging": "드래그 핸들",
