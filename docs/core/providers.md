@@ -82,6 +82,12 @@ flowchart TD
 
 需求与开关接口见 [Codex 会话标题](../archive/Codex会话标题_2026-12-22.md)。验证使用 providers 模块的标题客户端、任务服务和 runtime 测试，以及 `scripts/probe/codex-title-service.probe.ts` 的隔离引擎探针；探针支持可控模型、真实账号与临时工作进程路径。
 
+## Antigravity 自动标题
+
+Antigravity 引擎写入 `conversation_summaries.db` 的原生标题多为英文。`antigravity-session-title.ts` 封装独立的 `generateAntigravitySessionTitle`，复用 `runEphemeralAgentPrompt` 的 `antigravity-oneshot` 通道（关闭 MCP、不驻留、不入侧栏、结束后清理临时存储），固定调用 `gemini-helium-low` 生成简洁中文单行标题。`antigravitySessionTitleService`（`services/antigravity-session-title.service.ts`）对外提供 `generateTitle`、进程内串行 `enqueue` 与持久化开关（`GET/PUT /api/providers/antigravity/session-titles/settings`，默认开启）。
+
+正常用户回合成功结束后，若为本轮新建的原生会话或当前会话仍无名/为占位名，`antigravity-runtime.provider.ts` 异步提交命名任务而不阻塞聊天；`unattended` 与 `suppressNotifications` 回合不入队以避免递归。任务核对开关、名称锁、归档、分支、Bot 归属与原生会话映射后，经 `sessionsDb.applyAutomaticSessionName` 条件更新本地名称并发送 `metadataOnly` 广播；失败仅记 `[AntigravityTitle]` 日志并保留原名。开关开启期间，`AntigravitySessionSynchronizer.deriveSessionName` 将引擎 `title` 降级为 `generated: false`（仅在无名/占位名时兜底），防止同步器用原生英文标题覆写本地中文标题；关闭开关后恢复跟随引擎原生标题。
+
 ## Codex 异步任务结果续开（Task Continuation）
 
 Codex app-server（0.159.2+）在协议层面支持脱离父回合的工具结果续开。当长耗时后台任务在宿主完成且原聊天处于空闲时，`codex-runtime.provider.ts` 在新连接上执行 `thread/resume`，并在 `turn/start` 中直接传入：

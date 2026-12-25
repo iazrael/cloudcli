@@ -23,6 +23,7 @@ import {
   createBackgroundTasksStatusMessage,
   createTaskStatusMessage,
 } from '@/modules/providers/shared/background-work/task-status.js';
+import { antigravitySessionTitleService } from '@/modules/providers/services/antigravity-session-title.service.js';
 import type { IProviderRuntime } from '@/shared/interfaces.js';
 import type {
   AcpCardOutcome,
@@ -1883,6 +1884,15 @@ export class AntigravityRuntimeProvider implements IProviderRuntime {
           sessionId,
           sessionName: sessionSummary,
           stopReason: 'completed',
+        });
+      }
+      if (!options.unattended && !suppressNotifications && sessionId && capturedSessionId) {
+        void antigravitySessionTitleService.enqueue({
+          appSessionId: sessionId,
+          nativeSessionId: capturedSessionId,
+          workingDirectory: cwd,
+          isNewSession: !providerSessionId,
+          ...(!providerSessionId ? { initialPrompt: command } : {}),
         });
       }
       settled = true;

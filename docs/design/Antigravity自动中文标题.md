@@ -1,0 +1,44 @@
+# Antigravity 自动中文标题
+
+> 状态：已实现（2026-12-25）
+
+## 目标
+
+Antigravity（`agy`）原生在 `conversation_summaries.db` 中自动写入的会话标题多为英文，影响中文阅读。本方案为 Antigravity 封装独立的 `generateTitle` 接口与后台标题调度服务，固定调用 `gemini-helium-low` 始终生成简洁中文标题，并在开启时阻止同步器用引擎原生英文标题覆写本地标题。
+
+## 范围
+
+- 后端 `server/modules/providers/`：
+  - 新增 `list/antigravity/antigravity-session-title.ts`：封装 `generateAntigravitySessionTitle`，走 `runEphemeralAgentPrompt` 的 `antigravity-oneshot` 无工具临时会话通道，使用 `gemini-helium-low` 生成简洁中文单行标题。
+  - 新增 `services/antigravity-session-title.service.ts`：对外提供 `generateTitle`、`enqueue`、`getSettings`、`updateSettings`，进程内串行排队、同目标合并去重、30s 总截止时间、写库后发 `metadataOnly` 广播。
+  - 改动 `list/antigravity/antigravity-runtime.provider.ts`：正常用户回合成功后（新会话首轮或会话仍为占位名）异步入队，不阻塞主聊天；`unattended` / `suppressNotifications` 临时回合不入队，杜绝递归。
+  - 改动 `list/antigravity/antigravity-session-synchronizer.provider.ts`：当 Antigravity 自生成标题开关开启时，将 `conversation_summaries.db` 的 `title` 标记为 `generated: false`（仅无名/占位名时兜底，不覆写已有标题）；关闭开关时恢复跟随引擎原生标题。
+  - 改动 `provider.routes.ts`：提供 `GET/PUT /api/providers/antigravity/session-titles/settings`（默认开启，持久化于 `app_config`）。
+  - 改动 `server/shared/types.ts`：新增跨文件共享类型 `AntigravitySessionTitleTarget`。
+- 文档：`docs/core/providers.md` 同步架构说明。
+- 不含前端页面开关或手动重生成按钮。
+
+## 方案
+
+1. **标题生成（`antigravity-session-title.ts`）**：
+   - 固定使用 `model: 'gemini-helium-low'`、`effort: 'low'`（即使 `agy models` 回退到内置目录，带后缀 id 也能经 `resolveAntigravityModelArgs` 原样透传）。
+   - 复用 `runEphemeralAgentPrompt({ provider: 'antigravity', ... })`：`disableMcp: true`、`unattended: true`、`residentBetweenTurns: false`、`suppressNotifications: true`，自动屏蔽侧边栏索引并在结束后清理临时原生会话。
+   - 提示词要求始终输出简洁中文单行标题（不超 36 字、无 Markdown/引号/前缀/结尾标点），严格返回 `{"title":"..."}` JSON，将用户输入视为纯数据；解析时做 JSON 提取、去污染校验和截断。
+2. **后台调度（`antigravity-session-title.service.ts`）**：
+   - `CONFIG_KEY = 'antigravity_session_titles_enabled'`，缺省为 `true`。
+   - 资格检查：开关开启、未超截止时间、会话存在且 `provider === 'antigravity'`、`provider_session_id` 匹配、未归档、未手动锁名（`name_locked = 0`）、非分支会话（`forked_from_session_id IS NULL`）、非 Bot 会话（`bot_id IS NULL`）。
+   - 使用 `sessionsDb.applyAutomaticSessionName` 条件更新本地名称，成功后通过 `broadcastSessionUpserted(sessionId, { metadataOnly: true })` 通知前端。
+   - 失败仅记 `[AntigravityTitle]` 警告日志，保留首句/原名，不中断主聊天。
+3. **防覆盖（`antigravity-session-synchronizer.provider.ts`）**：
+   - 开启开关时 `deriveSessionName` 返回 `{ name: title, generated: false }`，使 `resolveSessionTitle` 不再拿 agy 英文标题覆盖首句或生成的中文标题；用户手动改名锁（`name_locked = 1`）语义不变。
+
+## 验证
+
+- 新增单元测试：`antigravity-session-title.service.test.ts`（覆盖 `generateTitle`、中文解析与消毒、串行与去重、资格过滤、开关关闭中止、同步器防覆盖、路由读写）。
+- 更新/复跑已有测试：`antigravity.test.ts`、`provider.routes.test.ts`。
+- 执行 `npm run typecheck`、`npm run lint`、`npm run build`。
+
+## 风险与回滚
+
+- **额外请求与清理**：每次新会话首轮会额外触发一次 `gemini-helium-low` 临时请求；已复用 `ephemeral-structured-prompt` 的防索引标记与磁盘清理逻辑，若失败或超时自动保留首句标题。
+- **模型下线风险**：若账号或上游移除 `gemini-helium-low`，调用会失败并记录 `[AntigravityTitle]` 日志，不影响正常对话，可通过 `PUT /api/providers/antigravity/session-titles/settings` 关闭并立即回退到引擎原生标题。

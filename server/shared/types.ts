@@ -583,6 +583,23 @@ export type CodexSessionTitleTarget = {
 };
 
 // ---------------------------
+//----------------- ANTIGRAVITY AUTOMATIC SESSION TITLES ------------
+/**
+ * Immutable target captured after a successful normal Antigravity user turn.
+ * Consumed by `antigravity-runtime.provider.ts` and `antigravity-session-title.service.ts`
+ * to enqueue asynchronous Chinese title generation without blocking chat.
+ * `isNewSession` is true when the turn created the native conversation; non-new
+ * turns only generate when the session still has an empty or placeholder name.
+ */
+export type AntigravitySessionTitleTarget = {
+  appSessionId: string;
+  nativeSessionId: string;
+  workingDirectory: string;
+  isNewSession: boolean;
+  initialPrompt?: string;
+};
+
+// ---------------------------
 //----------------- RESIDENT TASK BRIDGE ------------
 /** Trusted process identity issued by providers and verified by task-continuations. */
 export type TaskBridgeCredentialContext = {

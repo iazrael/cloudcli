@@ -698,7 +698,7 @@ test('AntigravitySessionSynchronizer strips [CloudCLI Bot Context] envelope when
 
   assert.deepEqual(derived, {
     name: '请核对本周发布清单',
-    generated: true,
+    generated: false,
   });
 });
 

@@ -20,6 +20,7 @@ export {
   normalizeMemoryFactBody,
 } from './utils.js';
 export type {
+  AntigravitySessionTitleTarget,
   AnyRecord,
   CodexSessionTitleTarget,
   NormalizedMcpToolResult,
