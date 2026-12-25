@@ -4,7 +4,6 @@ import { useMemo, useState } from 'react';
 import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
-import rehypeRaw from 'rehype-raw';
 import type { Element, Root } from 'hast';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -76,21 +75,39 @@ function ArticleVideo({ src, label }: { src: string; label: string }) {
         onClick={() => setPlaying(true)}><Play size={16} /></button>;
 }
 
-// Only pass disclosure markup to the HTML parser. Markdown code nodes are
-// already literal text and never enter this raw HTML branch.
-function rehypeDetails(): ReturnType<typeof rehypeRaw> {
-  const parse = rehypeRaw();
-  return (tree, file) => {
-    function filterTags(parent: Root | Element) {
-      for (const node of parent.children) {
-        if (node.type === 'element') filterTags(node);
-        if (node.type !== 'raw') continue;
-        node.value = node.value.replace(/&/g, '&amp;')
-          .replace(/<(?!(?:details(?:\s+open)?|\/details|\/?summary)\s*>)/gi, '&lt;');
+// Build only native disclosure elements. Other HTML stays literal, as do
+// code examples. Keep the original siblings if the tags are unbalanced.
+function rehypeDetails() {
+  return function groupDetails(parent: Root | Element) {
+    const result: Root['children'] = [];
+    const stack: Element[] = [];
+    const children = () => stack.at(-1)?.children ?? result;
+    for (const node of parent.children) {
+      if (node.type !== 'raw') {
+        if (node.type === 'element') groupDetails(node);
+        children().push(node);
+        continue;
+      }
+      for (const part of node.value.split(/(<details(?:\s+open)?\s*>|<\/details\s*>|<\/?summary\s*>)/gi)) {
+        if (!part) continue;
+        const tag = /^<(\/?)(details|summary)(\s+open)?\s*>$/i.exec(part);
+        if (!tag) {
+          children().push({ type: 'text', value: part });
+          continue;
+        }
+        const tagName = tag[2].toLowerCase();
+        if (tag[1]) {
+          if (stack.pop()?.tagName !== tagName) return;
+        } else {
+          const element: Element = {
+            type: 'element', tagName, properties: tag[3] ? { open: true } : {}, children: [],
+          };
+          children().push(element);
+          stack.push(element);
+        }
       }
     }
-    filterTags(tree);
-    return parse(tree, file);
+    if (!stack.length) parent.children = result;
   };
 }
 

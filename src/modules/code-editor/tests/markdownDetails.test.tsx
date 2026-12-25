@@ -37,3 +37,10 @@ it('allows open but keeps code examples and unrelated HTML inert', () => {
   expect(container.querySelector('script, img')).toBeNull();
   expect(container.textContent).toContain('<script>');
 });
+
+it('leaves an unfinished disclosure visible while editing', () => {
+  const { container } = render(<MarkdownPreview content={'<details>\n<summary>标题</summary>\n\n正文'} />);
+  expect(container.querySelector('details')).toBeNull();
+  expect(container.textContent).toContain('<details>');
+  expect(container.textContent).toContain('正文');
+});
