@@ -88,7 +88,7 @@ Bot 会在会话空闲、上下文压缩等时机自动整理记忆，你也可�
 - **Codex**：已内置 CLI，准备好 `~/.codex` 登录凭据或 API Key 即可。
 - **Claude Code**：安装 `claude` 并登录，或配置 API Key / `CLAUDE_CODE_OAUTH_TOKEN`。
 - **ZCode**：可使用桌面应用或独立 CLI。
-- **Antigravity / OpenCode / Cursor**：在运行 CloudCLI 的机器上安装并登录 `agy`、`opencode` v2 或 Cursor CLI。
+- **Antigravity / OpenCode**：在运行 CloudCLI 的机器上安装并登录 `agy` 或 `opencode` v2。
 
 <details>
 <summary>查看模型选择、权限设置和单引擎对话截图</summary>

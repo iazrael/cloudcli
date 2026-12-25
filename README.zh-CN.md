@@ -2,7 +2,7 @@
 
 [English](https://github.com/iazrael/cloudcli/blob/main/README.md) · **简体中文** · [使用指南](https://github.com/iazrael/cloudcli/blob/main/docs/guide.zh-CN.md) · [版本](https://github.com/iazrael/cloudcli/releases) · [npm](https://www.npmjs.com/package/@azrael/cloudcli)
 
-自托管的私人 AI 开发工作台，支持六种编码引擎，覆盖 Web、手机 PWA 与 Electron 桌面端——多 Agent 在独立 Git 工作树并行开发，工作区 Bot 沉淀项目记忆，也能在 Slack 私聊里接着做。
+自托管的私人 AI 开发工作台，支持五种编码引擎，覆盖 Web、手机 PWA 与 Electron 桌面端——多 Agent 在独立 Git 工作树并行开发，工作区 Bot 沉淀项目记忆，也能在 Slack 私聊里接着做。
 
 ![Claude 总控会话把任务分给三个 Agent 并行执行](https://raw.githubusercontent.com/iazrael/cloudcli/main/docs/screenshots/orchestration.png)
 
@@ -55,7 +55,7 @@ npm run server
 
 ## 引擎能力
 
-六种引擎均可独立对话，按需安装即可（[接入方式](https://github.com/iazrael/cloudcli/blob/main/docs/guide.zh-CN.md#引擎接入)）。
+五种引擎均支持独立对话、多代理编排（总控与执行）及工作区 Bot，按需安装即可（[接入方式](https://github.com/iazrael/cloudcli/blob/main/docs/guide.zh-CN.md#引擎接入)）。
 
 | 引擎 | 总控 | 执行 | Bot |
 | --- | :---: | :---: | :---: |
@@ -63,8 +63,7 @@ npm run server
 | Codex（内置 CLI） | ✓ | ✓ | ✓ |
 | ZCode | ✓ | ✓ | ✓ |
 | Antigravity | ✓ | ✓ | ✓ |
-| OpenCode | — | ✓ | — |
-| Cursor | — | — | — |
+| OpenCode | ✓ | ✓ | ✓ |
 
 ## 文档与许可
 

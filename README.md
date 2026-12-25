@@ -2,7 +2,7 @@
 
 **English** · [简体中文](https://github.com/iazrael/cloudcli/blob/main/README.zh-CN.md) · [User Guide](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md) · [Releases](https://github.com/iazrael/cloudcli/releases) · [npm](https://www.npmjs.com/package/@azrael/cloudcli)
 
-Self-hosted AI coding workbench supporting six coding engines across Web, mobile PWA, and Electron desktop — run parallel agents in isolated Git worktrees, maintain long-term project memory with workspace bots, and continue tasks from Slack DMs.
+Self-hosted AI coding workbench supporting five coding engines across Web, mobile PWA, and Electron desktop — run parallel agents in isolated Git worktrees, maintain long-term project memory with workspace bots, and continue tasks from Slack DMs.
 
 ![Multi-agent orchestration in CloudCLI](https://raw.githubusercontent.com/iazrael/cloudcli/main/docs/screenshots/orchestration.png)
 
@@ -55,7 +55,7 @@ npm run server
 
 ## Supported Engines
 
-All six engines support standalone interactive chat. Install only the ones you use ([setup details](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#engine-setup)).
+All five engines support standalone interactive chat, multi-agent orchestration (coordinator & worker), and workspace bots. Install only the ones you use ([setup details](https://github.com/iazrael/cloudcli/blob/main/docs/guide.md#engine-setup)).
 
 | Engine | Coordinator | Worker | Bot |
 | --- | :---: | :---: | :---: |
@@ -63,8 +63,7 @@ All six engines support standalone interactive chat. Install only the ones you u
 | Codex (bundled CLI) | ✓ | ✓ | ✓ |
 | ZCode | ✓ | ✓ | ✓ |
 | Antigravity | ✓ | ✓ | ✓ |
-| OpenCode | — | ✓ | — |
-| Cursor | — | — | — |
+| OpenCode | ✓ | ✓ | ✓ |
 
 ## Documentation & License
 

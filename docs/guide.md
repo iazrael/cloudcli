@@ -88,7 +88,7 @@ Reverse-proxy the main domain to the server port and the preview domain to loopb
 - **Codex**: CLI is bundled; provide `~/.codex` login credentials or an API key.
 - **Claude Code**: install `claude` and sign in, or set an API key / `CLAUDE_CODE_OAUTH_TOKEN`.
 - **ZCode**: works with the ZCode desktop app or standalone CLI.
-- **Antigravity / OpenCode / Cursor**: install and sign in with `agy`, `opencode` v2, or Cursor CLI on the host machine.
+- **Antigravity / OpenCode**: install and sign in with `agy` or `opencode` v2 on the host machine.
 
 <details>
 <summary>Model picker, permissions, and single-engine chat screenshots</summary>
