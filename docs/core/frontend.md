@@ -106,7 +106,8 @@ WebSocket 进来的帧类型 `ServerEvent` 定义在 `shared/protocol/frames.ts`
 
 此前它是 `{ kind?, type?, sessionId?, seq?, [key: string]: unknown }`，
 时间线 store 从中读 22 个字段，全部未经检查。三种网关帧
-（`chat_subscribed`、`protocol_error`、`loading_progress`）的载荷当时根本没有定义。
+（`chat_subscribed`、`protocol_error`、`loading_progress`）的载荷当时根本没有定义，
+现已统一进 `shared/protocol/frames.ts`（其中 `LoadingProgressEvent` 由前后端共用一份定义，`phase` 收敛为 `'loading' | 'complete'`）。
 
 ### 能力一律读矩阵，不看引擎名
 
