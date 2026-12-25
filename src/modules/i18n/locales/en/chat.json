@@ -613,7 +613,8 @@
   },
   "localProxy": {
     "linkHint": "This address only exists on the server; CloudCLI opens it through its local proxy.",
-    "failed": "CloudCLI could not open this server-local address."
+    "open": "Open preview (valid for 60 seconds)",
+    "failed": "Cannot open the isolated preview. Check the preview host and port configuration, or copy the address to a browser on the server:"
   },
   "memory": {
     "used_one": "Used {{count}} memory",

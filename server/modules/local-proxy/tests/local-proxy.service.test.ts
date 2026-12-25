@@ -1,144 +1,85 @@
 import assert from 'node:assert/strict';
-import test, { mock } from 'node:test';
+import test from 'node:test';
 
-import {
-  buildProxyResponseHeaders,
-  createProxyTicket,
-  hasValidProxySession,
-  redeemProxyTicket,
-  resolveForwardPort,
-} from '@/modules/local-proxy/local-proxy.service.js';
-import { AppError } from '@/shared/utils.js';
+import { PreviewGrants } from '../local-proxy.service.js';
 
-test('creates a proxy path that keeps the port, path and query of a loopback URL', () => {
-  const { proxyPath } = createProxyTicket('http://localhost:4174/reports/architecture.html?tab=2');
-
-  const parsed = new URL(proxyPath, 'http://cloudcli.test');
-  assert.equal(parsed.pathname, '/api/local-proxy/p/4174/reports/architecture.html');
-  assert.equal(parsed.searchParams.get('tab'), '2');
-  assert.ok(parsed.searchParams.get('ticket'));
-});
-
-test('accepts every loopback spelling', () => {
-  for (const host of ['localhost', '127.0.0.1', '127.1.2.3', '0.0.0.0', '[::1]']) {
-    const { proxyPath } = createProxyTicket(`http://${host}:5000/index.html`);
-    assert.match(proxyPath, /^\/api\/local-proxy\/p\/5000\/index\.html\?ticket=/);
+test('configuration requires HTTPS bare origin and a free non-control port', () => {
+  for (const value of [
+    undefined,
+    '',
+    'http://preview.test',
+    'https://u@preview.test',
+    'https://a/b',
+    'https://a/?',
+    'https://a/#',
+    'https://a./',
+  ]) {
+    assert.equal(new PreviewGrants(value, '3032').configurePorts(3030, 5173), false, value);
+  }
+  for (const port of ['-1', '0', '65536', '1e3', '3032x', '3030', '5173']) {
+    assert.equal(new PreviewGrants('https://preview.test', port).configurePorts(3030, 5173), false, port);
   }
 });
 
-test('rejects targets that are not a plain http loopback service', () => {
-  const rejected = [
-    'http://example.com:4174/',
-    'http://10.0.0.5:4174/',
-    'https://localhost:4174/',
-    'file:///etc/passwd',
-    'not a url',
-  ];
+test('only the real host/origin identifies preview traffic even before readiness', () => {
+  const g = new PreviewGrants('https://preview.test', undefined);
+  for (const headers of [{ host: 'PREVIEW.test.:443' }, { origin: 'https://preview.test:444' }])
+    assert.ok(g.isPreviewTraffic(headers));
+  assert.equal(g.isPreviewTraffic({ host: 'app.test', 'x-forwarded-host': 'preview.test' }), false);
+});
 
-  for (const target of rejected) {
-    assert.throws(() => createProxyTicket(target), AppError, target);
+test('one-use ticket binds the entire target; maximum session life is min(8h, JWT expiry)', () => {
+  let now = 50_000;
+  const g = new PreviewGrants('https://preview.test', '3032', () => now);
+  const upstream = 'http://localhost:5174/%E8%AF%95/%2525?q=a%2Bb&q=2#top';
+  const mint = (deadline: number) =>
+    new URL(g.mint(upstream, 'u1', deadline).previewUrl).searchParams.get('t')!;
+  g.configurePorts(3030, 5173);
+  assert.throws(() => mint(now + 5000), /unavailable/);
+  g.setListening(true);
+  for (const u of [
+    'http://localhost:3030',
+    'http://localhost:3032',
+    'http://localhost:5173',
+    'http://127.example.org:90',
+    'http://u@localhost:90',
+    'https://localhost',
+    'http://site.test',
+    'http://localhost:0',
+    'http:localhost:90',
+    'http://localhost:90/..//other',
+    'http://localhost:90/_cloudcli-preview/redeem',
+  ]) {
+    assert.throws(() => g.mint(u, 'u', now + 5000), /loopback/, u);
   }
+  for (const deadline of [NaN, Infinity, now]) assert.throws(() => mint(deadline));
+  const t = mint(now + 10000);
+  const session = g.redeem(t)!;
+  assert.equal(session.seconds, 10);
+  assert.equal(session.path, '/%E8%AF%95/%2525?q=a%2Bb&q=2#top');
+  assert.equal(g.redeem(t), null);
+  assert.equal(g.target(session.session), 5174);
+  now += 10000;
+  assert.equal(g.target(session.session), null);
+  const long = mint(now + 20 * 3600_000);
+  assert.equal(g.redeem(long)?.seconds, 8 * 3600);
+  const old = mint(now + 3600_000);
+  now += 60000;
+  assert.equal(g.redeem(old), null);
 });
 
-test('rejects the server its own port so the proxy cannot loop back into itself', () => {
-  const previousPort = process.env.SERVER_PORT;
-  process.env.SERVER_PORT = '3030';
-
-  try {
-    assert.throws(() => createProxyTicket('http://localhost:3030/'), AppError);
-    assert.throws(() => resolveForwardPort('3030'), AppError);
-  } finally {
-    if (previousPort === undefined) {
-      delete process.env.SERVER_PORT;
-    } else {
-      process.env.SERVER_PORT = previousPort;
-    }
-  }
-});
-
-test('rejects ports outside the valid TCP range', () => {
-  assert.throws(() => resolveForwardPort('0'), AppError);
-  assert.throws(() => resolveForwardPort('65536'), AppError);
-  assert.throws(() => resolveForwardPort('not-a-port'), AppError);
-  assert.equal(resolveForwardPort('4174'), 4174);
-});
-
-test('a ticket opens exactly one session and cannot be replayed', () => {
-  const { proxyPath } = createProxyTicket('http://localhost:4174/');
-  const ticket = new URL(proxyPath, 'http://cloudcli.test').searchParams.get('ticket') ?? '';
-
-  const session = redeemProxyTicket(ticket, 4174);
-  assert.ok(session);
-  assert.ok(session.maxAgeSeconds > 0);
-  assert.equal(hasValidProxySession(session.sessionToken), true);
-
-  assert.equal(redeemProxyTicket(ticket, 4174), null);
-});
-
-test('a ticket is only valid for the port it was issued for', () => {
-  const { proxyPath } = createProxyTicket('http://localhost:4174/');
-  const ticket = new URL(proxyPath, 'http://cloudcli.test').searchParams.get('ticket') ?? '';
-
-  assert.equal(redeemProxyTicket(ticket, 9999), null);
-});
-
-test('an unissued session token is never accepted', () => {
-  assert.equal(hasValidProxySession('made-up-token'), false);
-  assert.equal(hasValidProxySession(undefined), false);
-});
-
-test('tickets and sessions expire', () => {
-  mock.timers.enable({ apis: ['Date'] });
-
-  try {
-    const expiring = createProxyTicket('http://localhost:4174/');
-    const expiringTicket = new URL(expiring.proxyPath, 'http://cloudcli.test').searchParams.get('ticket') ?? '';
-    mock.timers.tick(61_000);
-    assert.equal(redeemProxyTicket(expiringTicket, 4174), null);
-
-    const fresh = createProxyTicket('http://localhost:4174/');
-    const freshTicket = new URL(fresh.proxyPath, 'http://cloudcli.test').searchParams.get('ticket') ?? '';
-    const session = redeemProxyTicket(freshTicket, 4174);
-    assert.ok(session);
-    mock.timers.tick(session.maxAgeSeconds * 1000 + 1_000);
-    assert.equal(hasValidProxySession(session.sessionToken), false);
-  } finally {
-    mock.timers.reset();
-  }
-});
-
-test('strips headers that would let a proxied page act on the cloudcli origin', () => {
-  const headers = buildProxyResponseHeaders(
-    {
-      'content-type': 'text/html',
-      'set-cookie': ['session=1'],
-      'content-security-policy': "default-src 'none'",
-      'content-security-policy-report-only': "default-src 'none'",
-      'strict-transport-security': 'max-age=63072000',
-    },
-    200,
-    4174,
-  );
-
-  assert.equal(headers['content-type'], 'text/html');
-  assert.equal(headers['set-cookie'], undefined);
-  assert.equal(headers['content-security-policy'], undefined);
-  assert.equal(headers['content-security-policy-report-only'], undefined);
-  assert.equal(headers['strict-transport-security'], undefined);
-});
-
-test('rewrites redirect targets back onto the proxy prefix', () => {
-  const relative = buildProxyResponseHeaders({ location: '/login?next=/' }, 302, 4174);
-  assert.equal(relative.location, '/api/local-proxy/p/4174/login?next=/');
-
-  const sameService = buildProxyResponseHeaders({ location: 'http://localhost:4174/login' }, 302, 4174);
-  assert.equal(sameService.location, '/api/local-proxy/p/4174/login');
-
-  // Another loopback port stays proxied, just under its own prefix.
-  const otherPort = buildProxyResponseHeaders({ location: 'http://127.0.0.1:9000/x' }, 302, 4174);
-  assert.equal(otherPort.location, '/api/local-proxy/p/9000/x');
-
-  // A public redirect is left alone; the browser can reach it directly.
-  const external = buildProxyResponseHeaders({ location: 'https://example.com/' }, 302, 4174);
-  assert.equal(external.location, 'https://example.com/');
+test('exchange in same browser revokes old session without granting arbitrary ports', () => {
+  const g = new PreviewGrants('https://preview.test', '3032');
+  g.configurePorts(3030, 5173);
+  g.setListening(true);
+  const mint = (port: number) =>
+    new URL(g.mint('http://localhost:' + port, '1', Date.now() + 120000).previewUrl).searchParams.get('t')!;
+  const a = g.redeem(mint(4301))!;
+  assert.equal(g.redeem('bad', a.session), null);
+  assert.equal(g.target(a.session), 4301);
+  const b = g.redeem(mint(4302), a.session)!;
+  assert.equal(g.target(a.session), null);
+  assert.equal(g.target(b.session), 4302);
+  g.setListening(false);
+  assert.equal(g.target(b.session), null);
 });

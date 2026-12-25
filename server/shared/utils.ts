@@ -3004,6 +3004,8 @@ export function parseAntigravityWorkspacePath(workspaceUris: string | null): str
  * headers (`set-cookie`, `location`, CSP) before they reach the browser.
  */
 export type LoopbackForwardRequest = {
+  /** True for a validated raw HTTP request target, whose escapes must not be encoded twice. */
+  encodedPath?: boolean;
   port: number;
   path: string;
   method: string;
@@ -3054,7 +3056,7 @@ export function forwardToLoopbackService(
     {
       hostname: '127.0.0.1',
       port: request.port,
-      path: encodeForwardPath(request.path),
+      path: request.encodedPath ? request.path : encodeForwardPath(request.path),
       method: request.method,
       headers: request.headers,
     },

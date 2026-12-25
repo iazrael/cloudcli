@@ -633,7 +633,8 @@
   },
   "localProxy": {
     "linkHint": "这个地址只存在于服务器本机，CloudCLI 将通过本地代理打开。",
-    "failed": "CloudCLI 无法打开这个服务器本机地址。"
+    "open": "打开预览（60 秒内有效）",
+    "failed": "独立预览不可用，请检查预览域名和端口配置，或复制原地址在服务器本机打开："
   },
   "memory": {
     "used_one": "引用了 {{count}} 条记忆",

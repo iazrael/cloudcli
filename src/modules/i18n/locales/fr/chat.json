@@ -376,7 +376,8 @@
   },
   "localProxy": {
     "linkHint": "Cette adresse n'existe que sur le serveur ; CloudCLI l'ouvre via son proxy local.",
-    "failed": "CloudCLI n'a pas pu ouvrir cette adresse locale du serveur."
+    "open": "Ouvrir l’aperçu (valable 60 secondes)",
+    "failed": "Aperçu isolé indisponible. Vérifiez son domaine et son port, ou copiez cette adresse dans le navigateur du serveur :"
   },
   "memory": {
     "used_one": "{{count}} mémoire utilisée",
