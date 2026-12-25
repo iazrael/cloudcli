@@ -95,7 +95,7 @@ sequenceDiagram
     alt pathname == /ws
       Router->>Chat: handleChatConnection(ws, request, deps.chat)
     else pathname == /shell
-      Router->>Shell: handleShellConnection(ws, deps.shell)
+      Router->>Shell: handleShellConnection(ws, deps.shell, request)
     else pathname startsWith /plugin-ws/
       Router->>Proxy: handlePluginWsProxy(ws, pathname, getPluginPort)
     else unknown
@@ -149,11 +149,7 @@ flowchart TD
 
 ## `/shell` Terminal Flow
 
-The shell handler manages persistent PTY sessions keyed by:
-
-`<projectPath>_<sessionIdOrDefault>[_cmd_<hash>]`
-
-This enables reconnect behavior and isolates command-specific plain-shell sessions.
+The shell handler manages persistent PTY sessions keyed by server-verified principal, `realpath`-normalized directory, and launch mode (`interactive`, `command` with SHA-256 command digest, or `agent` with provider and session id).
 
 ### Shell Lifecycle
 

@@ -1178,3 +1178,363 @@ test('a relative CODEX_CLI_PATH still runs when the shell starts in another proj
     }
   }
 });
+
+test('interactive mode spawns an interactive shell directly in the project cwd without bash -c or cd wrapping', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-interactive-'));
+  const projectDir = path.join(root, '项目 工作树 A');
+  fs.mkdirSync(projectDir, { recursive: true });
+  const expectedRealCwd = fs.realpathSync(projectDir);
+
+  try {
+    const spawned: Array<{ file: string; args: string[]; cwd?: string }> = [];
+    const fakePty = createFakePty();
+    const socket = createFakeSocket();
+
+    handleShellConnection(socket as never, {
+      resolveProviderSessionId: () => null,
+      spawnPty: (file: string, args: string | string[], options?: { cwd?: string }) => {
+        spawned.push({
+          file,
+          args: Array.isArray(args) ? args : [args],
+          cwd: options?.cwd,
+        });
+        return fakePty as never;
+      },
+    });
+
+    socket.emit(
+      'message',
+      JSON.stringify({
+        type: 'init',
+        mode: 'interactive',
+        projectPath: projectDir,
+        cols: 100,
+        rows: 30,
+      }),
+    );
+
+    assert.equal(spawned.length, 1);
+    const launchCall = spawned[0];
+    assert.equal(launchCall.cwd, expectedRealCwd);
+    if (os.platform() === 'win32') {
+      assert.ok(
+        launchCall.file.toLowerCase().endsWith('pwsh.exe') ||
+          launchCall.file.toLowerCase().endsWith('powershell.exe'),
+      );
+      assert.equal(launchCall.args.includes('-Command'), false);
+    } else {
+      assert.deepEqual(launchCall.args, ['-i']);
+      assert.equal(launchCall.args.includes('-c'), false);
+    }
+
+    fakePty.emitExit();
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('switching chat sessionIds 10 times in the same project reattaches to the same interactive PTY without colliding with agent or command PTYs', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-reuse-'));
+  const projectDir = path.join(root, 'workspace');
+  const symlinkDir = path.join(root, 'workspace-link');
+  const otherWorktreeDir = path.join(root, 'worktree-b');
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.mkdirSync(otherWorktreeDir, { recursive: true });
+  fs.symlinkSync(projectDir, symlinkDir, 'dir');
+
+  const ptys: Array<ReturnType<typeof createFakePty>> = [];
+  const dependencies = {
+    resolveProviderSessionId: () => null,
+    spawnPty: () => {
+      const next = createFakePty();
+      ptys.push(next);
+      return next as never;
+    },
+  };
+
+  try {
+    // Switch across 10 different chat sessionIds (including via symlink to the same real directory)
+    for (let i = 0; i < 10; i += 1) {
+      const socket = createFakeSocket();
+      handleShellConnection(socket as never, dependencies, { user: { id: 42 } } as never);
+      socket.emit(
+        'message',
+        JSON.stringify({
+          type: 'init',
+          mode: 'interactive',
+          projectPath: i % 2 === 0 ? projectDir : symlinkDir,
+          sessionId: `chat-session-${i}`,
+          hasSession: true,
+        }),
+      );
+    }
+
+    assert.equal(ptys.length, 1, 'all 10 session switches in the same directory must share one interactive PTY');
+
+    // Switching to another worktree spawns an isolated PTY
+    const otherTreeSocket = createFakeSocket();
+    handleShellConnection(otherTreeSocket as never, dependencies, { user: { id: 42 } } as never);
+    otherTreeSocket.emit(
+      'message',
+      JSON.stringify({
+        type: 'init',
+        mode: 'interactive',
+        projectPath: otherWorktreeDir,
+      }),
+    );
+    assert.equal(ptys.length, 2, 'another worktree directory must get its own PTY');
+
+    // Another authenticated user in the original directory must NOT hijack user 42's PTY
+    const otherUserSocket = createFakeSocket();
+    handleShellConnection(otherUserSocket as never, dependencies, { user: { id: 99 } } as never);
+    otherUserSocket.emit(
+      'message',
+      JSON.stringify({
+        type: 'init',
+        mode: 'interactive',
+        projectPath: projectDir,
+      }),
+    );
+    assert.equal(ptys.length, 3, 'different authenticated users must not share PTYs');
+
+    // Explicit command and agent launches in the same directory for user 42 must NOT hijack the interactive shell
+    const commandSocket = createFakeSocket();
+    handleShellConnection(commandSocket as never, dependencies, { user: { id: 42 } } as never);
+    commandSocket.emit(
+      'message',
+      JSON.stringify({
+        type: 'init',
+        mode: 'command',
+        projectPath: projectDir,
+        initialCommand: 'echo hi-one-very-long-command-prefix-a',
+      }),
+    );
+    assert.equal(ptys.length, 4);
+
+    // Two long commands sharing >16 bytes prefix must not collide via truncated base64 hash
+    const secondCommandSocket = createFakeSocket();
+    handleShellConnection(secondCommandSocket as never, dependencies, { user: { id: 42 } } as never);
+    secondCommandSocket.emit(
+      'message',
+      JSON.stringify({
+        type: 'init',
+        mode: 'command',
+        projectPath: projectDir,
+        initialCommand: 'echo hi-one-very-long-command-prefix-b',
+      }),
+    );
+    assert.equal(ptys.length, 5, 'commands sharing a long prefix must not collide');
+
+    const agentSocket = createFakeSocket();
+    handleShellConnection(agentSocket as never, dependencies, { user: { id: 42 } } as never);
+    agentSocket.emit(
+      'message',
+      JSON.stringify({
+        type: 'init',
+        mode: 'agent',
+        projectPath: projectDir,
+        provider: 'claude',
+      }),
+    );
+    assert.equal(ptys.length, 6, 'agent CLI launch must not collide with interactive shell');
+  } finally {
+    for (const activePty of ptys) {
+      activePty.emitExit();
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a replaced socket can no longer write input or resize the active PTY, and deleted directories reject reconnects', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-epoch-'));
+  const projectDir = path.join(root, 'ephemeral-project');
+  fs.mkdirSync(projectDir, { recursive: true });
+
+  const writes: string[] = [];
+  const resizes: Array<[number, number]> = [];
+  const fakePty = {
+    ...createFakePty(),
+    write(chunk: string) {
+      writes.push(chunk);
+    },
+    resize(cols: number, rows: number) {
+      resizes.push([cols, rows]);
+    },
+  };
+
+  const dependencies = {
+    resolveProviderSessionId: () => null,
+    spawnPty: () => fakePty as never,
+  };
+
+  try {
+    const firstSocket = createFakeSocket();
+    handleShellConnection(firstSocket as never, dependencies, { user: { id: 7 } } as never);
+    firstSocket.emit(
+      'message',
+      JSON.stringify({ type: 'init', mode: 'interactive', projectPath: projectDir }),
+    );
+
+    const secondSocket = createFakeSocket();
+    handleShellConnection(secondSocket as never, dependencies, { user: { id: 7 } } as never);
+    secondSocket.emit(
+      'message',
+      JSON.stringify({ type: 'init', mode: 'interactive', projectPath: projectDir }),
+    );
+
+    // Stale first socket tries to inject input and resize after secondSocket took ownership
+    firstSocket.emit('message', JSON.stringify({ type: 'input', data: 'rm -rf /\n' }));
+    firstSocket.emit('message', JSON.stringify({ type: 'resize', cols: 20, rows: 5 }));
+
+    // Active second socket writes and resizes normally
+    secondSocket.emit('message', JSON.stringify({ type: 'input', data: 'pwd\n' }));
+    secondSocket.emit('message', JSON.stringify({ type: 'resize', cols: 120, rows: 40 }));
+
+    assert.deepEqual(writes, ['pwd\n']);
+    assert.deepEqual(resizes, [[120, 40]]);
+
+    // Delete the directory on disk, then attempt to reconnect from a third socket
+    fs.rmSync(projectDir, { recursive: true, force: true });
+    const thirdSocket = createFakeSocket();
+    handleShellConnection(thirdSocket as never, dependencies, { user: { id: 7 } } as never);
+    thirdSocket.emit(
+      'message',
+      JSON.stringify({ type: 'init', mode: 'interactive', projectPath: projectDir }),
+    );
+
+    const thirdFrames = thirdSocket.frames.map((frame) => JSON.parse(frame) as Record<string, unknown>);
+    assert.deepEqual(thirdFrames, [{ type: 'error', message: 'Invalid project path' }]);
+  } finally {
+    fakePty.emitExit();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('PTY exit emits a structured exit frame and real interactive PTY preserves manual cd across reconnect until forceRestart', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-real-pty-'));
+  const projectDir = path.join(root, '测试 目录');
+  const subDir = path.join(projectDir, 'child-dir');
+  fs.mkdirSync(subDir, { recursive: true });
+  const realProjectDir = fs.realpathSync(projectDir);
+  const realSubDir = fs.realpathSync(subDir);
+
+  const waitForOutput = (
+    socket: ReturnType<typeof createFakeSocket>,
+    predicate: (combined: string) => boolean,
+    timeoutMs = 6000,
+  ) =>
+    new Promise<string>((resolve, reject) => {
+      const start = Date.now();
+      const check = () => {
+        const combined = socket.frames
+          .map((frame) => JSON.parse(frame) as { type: string; data?: string })
+          .filter((frame) => frame.type === 'output' && typeof frame.data === 'string')
+          .map((frame) => frame.data!)
+          .join('');
+        if (predicate(combined)) {
+          resolve(combined);
+          return;
+        }
+        if (Date.now() - start > timeoutMs) {
+          reject(new Error(`Timed out waiting for PTY output. Got:\n${combined}`));
+          return;
+        }
+        setTimeout(check, 25);
+      };
+      check();
+    });
+
+  const dependencies = {
+    resolveProviderSessionId: () => null,
+  };
+
+  let activeSocket: ReturnType<typeof createFakeSocket> | null = null;
+  try {
+    const firstSocket = createFakeSocket();
+    activeSocket = firstSocket;
+    handleShellConnection(firstSocket as never, dependencies, { user: { id: 102 } } as never);
+    firstSocket.emit(
+      'message',
+      JSON.stringify({ type: 'init', mode: 'interactive', projectPath: projectDir }),
+    );
+
+    const pwdCmd = os.platform() === 'win32'
+      ? 'Write-Output "CWD1:$((Get-Location).Path)"\r'
+      : 'printf "CWD1:%s\\n" "$PWD"\n';
+    firstSocket.emit('message', JSON.stringify({ type: 'input', data: pwdCmd }));
+    const out1 = await waitForOutput(firstSocket, (text) => text.includes(`CWD1:${realProjectDir}`));
+    assert.ok(out1.includes(`CWD1:${realProjectDir}`));
+
+    // Manually cd inside the interactive shell, detach, and reconnect
+    const cdCmd = os.platform() === 'win32'
+      ? 'Set-Location child-dir; Write-Output "CD_DONE"\r'
+      : 'cd child-dir && printf "CD_DONE\\n"\n';
+    firstSocket.emit('message', JSON.stringify({ type: 'input', data: cdCmd }));
+    await waitForOutput(firstSocket, (text) => text.includes('CD_DONE'));
+    firstSocket.emit('close');
+
+    const reconnectSocket = createFakeSocket();
+    activeSocket = reconnectSocket;
+    handleShellConnection(reconnectSocket as never, dependencies, { user: { id: 102 } } as never);
+    reconnectSocket.emit(
+      'message',
+      JSON.stringify({ type: 'init', mode: 'interactive', projectPath: projectDir }),
+    );
+
+    const pwdCmd2 = os.platform() === 'win32'
+      ? 'Write-Output "CWD2:$((Get-Location).Path)"\r'
+      : 'printf "CWD2:%s\\n" "$PWD"\n';
+    reconnectSocket.emit('message', JSON.stringify({ type: 'input', data: pwdCmd2 }));
+    const out2 = await waitForOutput(reconnectSocket, (text) => text.includes(`CWD2:${realSubDir}`));
+    assert.ok(out2.includes(`CWD2:${realSubDir}`), 'reconnect must preserve manual cd working directory');
+
+    // Explicit forceRestart restores the initial project directory
+    const restartSocket = createFakeSocket();
+    activeSocket = restartSocket;
+    handleShellConnection(restartSocket as never, dependencies, { user: { id: 102 } } as never);
+    restartSocket.emit(
+      'message',
+      JSON.stringify({
+        type: 'init',
+        mode: 'interactive',
+        projectPath: projectDir,
+        forceRestart: true,
+      }),
+    );
+
+    const pwdCmd3 = os.platform() === 'win32'
+      ? 'Write-Output "CWD3:$((Get-Location).Path)"\r'
+      : 'printf "CWD3:%s\\n" "$PWD"\n';
+    restartSocket.emit('message', JSON.stringify({ type: 'input', data: pwdCmd3 }));
+    const out3 = await waitForOutput(restartSocket, (text) => text.includes(`CWD3:${realProjectDir}`));
+    assert.ok(out3.includes(`CWD3:${realProjectDir}`), 'forceRestart must reset cwd back to project root');
+
+    // Normal shell exit emits structured exit frame
+    restartSocket.emit('message', JSON.stringify({ type: 'input', data: 'exit\n' }));
+    await new Promise<void>((resolve, reject) => {
+      const start = Date.now();
+      const poll = () => {
+        const hasExitFrame = restartSocket.frames.some((frame) => {
+          const parsed = JSON.parse(frame) as { type: string; exitCode?: number };
+          return parsed.type === 'exit' && typeof parsed.exitCode === 'number';
+        });
+        if (hasExitFrame) {
+          resolve();
+          return;
+        }
+        if (Date.now() - start > 5000) {
+          reject(new Error('Timed out waiting for structured exit frame'));
+          return;
+        }
+        setTimeout(poll, 25);
+      };
+      poll();
+    });
+  } finally {
+    if (activeSocket) {
+      activeSocket.emit('message', JSON.stringify({ type: 'input', data: 'exit\n' }));
+      activeSocket.emit('close');
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

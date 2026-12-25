@@ -244,3 +244,8 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 详见 [bots.md](./bots.md)（共享契约与 `useBotsList` SWR 缓存、侧栏 `Bots` Tab、`BotSessionBar` + 只读议程/长期记忆 `BotMemoryPanel`、双标签 `BotFormModal` 与 IM 配置、安全护栏及全局「Bot 记忆」设置页）。
 
 微信私聊在 Bot 的 IM 设置中单独授权。仅安装所有者可以查看本次二维码，扫码后确认连接；关闭、取消或过期均不会自动绑定。仅支持本人文字私聊，不支持修改消息或表情回应。
+
+## 内置终端前端生命周期（`src/modules/shell/` · `standalone-shell`）
+
+- 工作区 `Shell` 标签页固定以 `mode="interactive"` 启动项目/工作树目录的普通交互式终端，与聊天 `selectedSession` 解耦；首次访问后在当前项目内以 `block / hidden` 容器保活 xterm 实例与 `/shell` 连接（隐藏态跳过 `FitAddon.fit()` 与 `resize` 上报，切回激活时同步尺寸），同项目切换聊天会话不断连、不清屏，切换项目/工作树按路径 `key` 隔离；`ProviderLoginModal` 走 `mode="command"`。
+- 收到服务端 `exit` 帧后保留终端缓冲区输出并展示显式重开状态条，仅在用户主动点击重开/重启时以 `forceRestart: true` 新建进程，禁止后台自动重连循环。

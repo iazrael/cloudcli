@@ -339,13 +339,15 @@
       "newSession": "New Session",
       "initializing": "Initializing...",
       "restarting": "Restarting...",
-      "themeRestartHint": "Restart to apply the new theme to Claude Code"
+      "themeRestartHint": "Restart to apply the new theme to Claude Code",
+      "exited": "Shell exited (code {{code}})"
     },
     "actions": {
       "disconnect": "Disconnect",
       "disconnectTitle": "Disconnect from shell",
       "restart": "Restart",
       "restartTitle": "Restart Shell",
+      "reopen": "Reopen Shell",
       "connect": "Continue in Shell",
       "connectTitle": "Connect to shell",
       "bypass": "Bypass",
@@ -357,6 +359,8 @@
     "startSession": "Start a new {{provider}} session",
     "resumeSession": "Resume session: {{displayName}}...",
     "runCommand": "Run {{command}} in {{projectName}}",
+    "openInteractive": "Open interactive shell in {{projectName}}",
+    "connectingInteractive": "Starting interactive shell in {{projectName}}",
     "startCli": "Starting {{provider}} CLI in {{projectName}}",
     "defaultCommand": "command"
   },

@@ -272,13 +272,15 @@
       "newSession": "新工作階段",
       "initializing": "初始化中...",
       "restarting": "重新啟動中...",
-      "themeRestartHint": "重新啟動以將新的佈景主題套用到 Claude Code"
+      "themeRestartHint": "重新啟動以將新的佈景主題套用到 Claude Code",
+      "exited": "終端機已結束（代碼 {{code}}）"
     },
     "actions": {
       "disconnect": "中斷連線",
       "disconnectTitle": "中斷 Shell 連線",
       "restart": "重新啟動",
       "restartTitle": "重新啟動 Shell（請先中斷連線）",
+      "reopen": "重新開啟終端機",
       "connect": "在 Shell 中繼續",
       "connectTitle": "連線到 Shell",
       "bypass": "繞過",
@@ -290,6 +292,8 @@
     "startSession": "啟動新的 {{provider}} 工作階段",
     "resumeSession": "恢復工作階段：{{displayName}}...",
     "runCommand": "在 {{projectName}} 中執行 {{command}}",
+    "openInteractive": "在 {{projectName}} 中開啟互動式終端機",
+    "connectingInteractive": "正在 {{projectName}} 中啟動互動式終端機",
     "startCli": "在 {{projectName}} 中啟動 {{provider}} CLI",
     "defaultCommand": "指令"
   },

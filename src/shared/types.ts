@@ -1748,6 +1748,15 @@ export type GithubCredentialItem = {
 
 //----------------- SHELL ------------
 
+/** Identifies whether a terminal instance opens an interactive project shell, runs an explicit one-shot command, or launches/resumes a provider Agent CLI. */
+export type ShellLaunchMode = 'interactive' | 'command' | 'agent';
+
+/** Exit details reported by the `/shell` websocket when the underlying PTY process terminates. */
+export type ShellExitState = {
+  exitCode: number;
+  signal: number | null;
+};
+
 /** Handle returned when touch text-selection is installed on an xterm terminal; call updateHandles after the terminal reflows and dispose when tearing the terminal down. */
 export type MobileTerminalSelectionManager = {
   dispose: () => void;

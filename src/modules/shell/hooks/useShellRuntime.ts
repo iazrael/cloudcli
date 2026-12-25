@@ -4,7 +4,7 @@ import type { FitAddon } from '@xterm/addon-fit';
 import type { Terminal } from '@xterm/xterm';
 
 import { useTheme } from '@/shared/context/ThemeContext';
-import type { Project, ProjectSession } from '@/shared/types';
+import type { Project, ProjectSession, ShellExitState, ShellLaunchMode } from '@/shared/types';
 import { useShellConnection } from '@/modules/shell/hooks/useShellConnection';
 import { useShellTerminal } from '@/modules/shell/hooks/useShellTerminal';
 
@@ -13,10 +13,12 @@ type UseShellRuntimeOptions = {
   selectedSession: ProjectSession | null | undefined;
   initialCommand: string | null | undefined;
   isPlainShell: boolean;
+  mode?: ShellLaunchMode;
   bypassPermissions: boolean;
   minimal: boolean;
   autoConnect: boolean;
   isRestarting: boolean;
+  isActive?: boolean;
   onProcessComplete?: ((exitCode: number) => void) | null;
   onOutputRef?: MutableRefObject<(() => void) | null>;
 };
@@ -28,6 +30,7 @@ type UseShellRuntimeResult = {
   isConnected: boolean;
   isInitialized: boolean;
   isConnecting: boolean;
+  exitState?: ShellExitState | null;
   // A live Claude CLI was launched in the other theme and keeps those colours
   // until it is restarted.
   isClaudeThemeOutdated: boolean;
@@ -40,14 +43,19 @@ export function useShellRuntime({
   selectedSession,
   initialCommand,
   isPlainShell,
+  mode,
   bypassPermissions,
   minimal,
   autoConnect,
   isRestarting,
+  isActive = true,
   onProcessComplete,
   onOutputRef,
 }: UseShellRuntimeOptions): UseShellRuntimeResult {
   const { isDarkMode } = useTheme();
+  const resolvedMode: ShellLaunchMode =
+    mode ?? (isPlainShell ? (initialCommand ? 'command' : 'interactive') : 'agent');
+
   const terminalContainerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
@@ -57,6 +65,7 @@ export function useShellRuntime({
   const selectedSessionRef = useRef(selectedSession);
   const initialCommandRef = useRef(initialCommand);
   const isPlainShellRef = useRef(isPlainShell);
+  const modeRef = useRef<ShellLaunchMode>(resolvedMode);
   const bypassPermissionsRef = useRef(bypassPermissions);
   const isDarkModeRef = useRef(isDarkMode);
   const onProcessCompleteRef = useRef(onProcessComplete);
@@ -68,10 +77,11 @@ export function useShellRuntime({
     selectedSessionRef.current = selectedSession;
     initialCommandRef.current = initialCommand;
     isPlainShellRef.current = isPlainShell;
+    modeRef.current = resolvedMode;
     bypassPermissionsRef.current = bypassPermissions;
     isDarkModeRef.current = isDarkMode;
     onProcessCompleteRef.current = onProcessComplete;
-  }, [selectedProject, selectedSession, initialCommand, isPlainShell, bypassPermissions, isDarkMode, onProcessComplete]);
+  }, [selectedProject, selectedSession, initialCommand, isPlainShell, resolvedMode, bypassPermissions, isDarkMode, onProcessComplete]);
 
   const closeSocket = useCallback(() => {
     const activeSocket = wsRef.current;
@@ -97,12 +107,22 @@ export function useShellRuntime({
     selectedProject,
     minimal,
     isRestarting,
+    isActive,
     closeSocket,
   });
+
+  const projectTargetKey = selectedProject?.fullPath || selectedProject?.path || '';
+  const targetKey =
+    resolvedMode === 'interactive'
+      ? `${projectTargetKey}::interactive`
+      : resolvedMode === 'command'
+        ? `${projectTargetKey}::command::${initialCommand ?? ''}`
+        : `${projectTargetKey}::agent::${selectedSession?.id ?? 'default'}`;
 
   const {
     isConnected,
     isConnecting,
+    exitState,
     claudeLaunchColorScheme,
     connectToShell,
     disconnectFromShell,
@@ -114,11 +134,13 @@ export function useShellRuntime({
     selectedSessionRef,
     initialCommandRef,
     isPlainShellRef,
+    modeRef,
     bypassPermissionsRef,
     isDarkModeRef,
     onProcessCompleteRef,
     isInitialized,
     autoConnect,
+    targetKey,
     closeSocket,
     clearTerminalScreen,
     onOutputRef,
@@ -149,12 +171,16 @@ export function useShellRuntime({
 
   useEffect(() => {
     const currentSessionId = selectedSession?.id ?? null;
-    if (lastSessionIdRef.current !== currentSessionId && isInitialized) {
+    if (
+      resolvedMode === 'agent' &&
+      lastSessionIdRef.current !== currentSessionId &&
+      isInitialized
+    ) {
       disconnectFromShell();
     }
 
     lastSessionIdRef.current = currentSessionId;
-  }, [disconnectFromShell, isInitialized, selectedSession?.id]);
+  }, [disconnectFromShell, isInitialized, resolvedMode, selectedSession?.id]);
 
   return {
     terminalContainerRef,
@@ -163,6 +189,7 @@ export function useShellRuntime({
     isConnected,
     isInitialized,
     isConnecting,
+    exitState,
     isClaudeThemeOutdated,
     connectToShell,
     disconnectFromShell,

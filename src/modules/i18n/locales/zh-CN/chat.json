@@ -338,13 +338,15 @@
       "newSession": "新会话",
       "initializing": "初始化中...",
       "restarting": "重启中...",
-      "themeRestartHint": "重启以将新主题应用到 Claude Code"
+      "themeRestartHint": "重启以将新主题应用到 Claude Code",
+      "exited": "终端已退出（代码 {{code}}）"
     },
     "actions": {
       "disconnect": "断开连接",
       "disconnectTitle": "断开 Shell 连接",
       "restart": "重启",
       "restartTitle": "重启 Shell（请先断开连接）",
+      "reopen": "重新打开终端",
       "connect": "在 Shell 中继续",
       "connectTitle": "连接到 Shell",
       "bypass": "绕过",
@@ -356,6 +358,8 @@
     "startSession": "启动新的 {{provider}} 会话",
     "resumeSession": "恢复会话：{{displayName}}...",
     "runCommand": "在 {{projectName}} 中运行 {{command}}",
+    "openInteractive": "在 {{projectName}} 中打开交互式终端",
+    "connectingInteractive": "正在 {{projectName}} 中启动交互式终端",
     "startCli": "在 {{projectName}} 中启动 {{provider}} CLI",
     "defaultCommand": "命令"
   },

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-
 import '@xterm/xterm/css/xterm.css';
-import type { Project, ProjectSession } from '@/shared/types';
+
+import type { Project, ProjectSession, ShellLaunchMode } from '@/shared/types';
 import { useShellRuntime } from '@/modules/shell/hooks/useShellRuntime';
 import { sendSocketMessage } from '@/modules/shell/utils/socket';
 import { getSessionTitle } from '@/shared/utils';
@@ -31,6 +32,7 @@ type ShellProps = {
   selectedSession?: ProjectSession | null;
   initialCommand?: string | null;
   isPlainShell?: boolean;
+  mode?: ShellLaunchMode;
   onProcessComplete?: ((exitCode: number) => void) | null;
   minimal?: boolean;
   autoConnect?: boolean;
@@ -43,12 +45,18 @@ export default function Shell({
   selectedSession = null,
   initialCommand = null,
   isPlainShell = false,
+  mode,
   onProcessComplete = null,
   minimal = false,
   autoConnect = false,
   isActive = true,
 }: ShellProps) {
   const { t } = useTranslation('chat');
+  const resolvedMode: ShellLaunchMode =
+    mode ?? (isPlainShell ? (initialCommand ? 'command' : 'interactive') : 'agent');
+  const isAgentMode = resolvedMode === 'agent';
+  const isInteractiveMode = resolvedMode === 'interactive';
+  // Drives the teardown/recreate cycle when the user explicitly restarts or reopens a terminated shell.
   const [isRestarting, setIsRestarting] = useState(false);
   // Seeded from the claude default permission mode configured in settings; the
   // header toggle only changes this shell's launches, not the chat setting.
@@ -68,6 +76,7 @@ export default function Shell({
     isConnected,
     isInitialized,
     isConnecting,
+    exitState = null,
     isClaudeThemeOutdated,
     connectToShell,
     disconnectFromShell,
@@ -75,11 +84,13 @@ export default function Shell({
     selectedProject,
     selectedSession,
     initialCommand,
-    isPlainShell,
+    isPlainShell: !isAgentMode,
+    mode: resolvedMode,
     bypassPermissions,
     minimal,
     autoConnect,
     isRestarting,
+    isActive,
     onProcessComplete,
     onOutputRef,
   });
@@ -142,10 +153,10 @@ export default function Shell({
     promptCheckTimer.current = setTimeout(checkBufferForPrompt, PROMPT_DEBOUNCE_MS);
   }, [checkBufferForPrompt]);
 
-  // Wire up the onOutput callback
+  // Wire up the onOutput callback only for Agent CLI shells (plain interactive shells never render CLI prompt cards)
   useEffect(() => {
-    onOutputRef.current = schedulePromptCheck;
-  }, [schedulePromptCheck]);
+    onOutputRef.current = isAgentMode ? schedulePromptCheck : null;
+  }, [isAgentMode, schedulePromptCheck]);
 
   // Cleanup prompt check timer on unmount
   useEffect(() => {
@@ -217,7 +228,7 @@ export default function Shell({
     }, SHELL_RESTART_DELAY_MS);
   }, []);
 
-  const shellProvider = isPlainShell
+  const shellProvider = !isAgentMode
     ? 'plain-shell'
     : selectedSession?.__provider || readSelectedProvider();
   const providerLabel = getProviderDisplayName(shellProvider);
@@ -278,27 +289,47 @@ export default function Shell({
     );
   }
 
-  const readyDescription = isPlainShell
-    ? t('shell.runCommand', {
-        command: initialCommand || t('shell.defaultCommand'),
+  const readyDescription = isInteractiveMode
+    ? t('shell.openInteractive', {
         projectName: selectedProject.displayName,
+        defaultValue: 'Open interactive shell in {{projectName}}',
       })
-    : selectedSession
-      ? t('shell.resumeSession', { displayName: sessionDisplayNameLong })
-      : t('shell.startSession', { provider: providerLabel });
+    : resolvedMode === 'command'
+      ? t('shell.runCommand', {
+          command: initialCommand || t('shell.defaultCommand'),
+          projectName: selectedProject.displayName,
+        })
+      : selectedSession
+        ? t('shell.resumeSession', { displayName: sessionDisplayNameLong })
+        : t('shell.startSession', { provider: providerLabel });
 
-  const connectingDescription = isPlainShell
-    ? t('shell.runCommand', {
-        command: initialCommand || t('shell.defaultCommand'),
+  const connectingDescription = isInteractiveMode
+    ? t('shell.connectingInteractive', {
         projectName: selectedProject.displayName,
+        defaultValue: 'Starting interactive shell in {{projectName}}',
       })
-    : t('shell.startCli', {
-        projectName: selectedProject.displayName,
-        provider: providerLabel,
-      });
+    : resolvedMode === 'command'
+      ? t('shell.runCommand', {
+          command: initialCommand || t('shell.defaultCommand'),
+          projectName: selectedProject.displayName,
+        })
+      : t('shell.startCli', {
+          projectName: selectedProject.displayName,
+          provider: providerLabel,
+        });
 
-  const overlayMode = !isInitialized ? 'loading' : isConnecting ? 'connecting' : !isConnected ? 'connect' : null;
+  const hasExited = exitState !== null && isInitialized && !isConnecting && !isConnected;
+  const overlayMode = !isInitialized
+    ? 'loading'
+    : isConnecting
+      ? 'connecting'
+      : !isConnected && !hasExited
+        ? 'connect'
+        : null;
   const overlayDescription = overlayMode === 'connecting' ? connectingDescription : readyDescription;
+  const headerStatusText = isInteractiveMode
+    ? selectedProject.displayName
+    : t('shell.status.newSession');
 
   return (
     <div className="flex h-full w-full flex-col bg-card">
@@ -306,21 +337,21 @@ export default function Shell({
         isConnected={isConnected}
         isInitialized={isInitialized}
         isRestarting={isRestarting}
-        hasSession={Boolean(selectedSession)}
-        sessionDisplayNameShort={sessionDisplayNameShort}
+        hasSession={isAgentMode && Boolean(selectedSession)}
+        sessionDisplayNameShort={isAgentMode ? sessionDisplayNameShort : null}
         onDisconnect={handleDisconnectShell}
         onRestart={handleRestartShell}
-        statusNewSessionText={t('shell.status.newSession')}
+        statusNewSessionText={headerStatusText}
         statusInitializingText={t('shell.status.initializing')}
         statusRestartingText={t('shell.status.restarting')}
-        showThemeRestartHint={isClaudeThemeOutdated}
+        showThemeRestartHint={isAgentMode && isClaudeThemeOutdated}
         themeRestartHintText={t('shell.status.themeRestartHint')}
         disconnectLabel={t('shell.actions.disconnect')}
         disconnectTitle={t('shell.actions.disconnectTitle')}
         restartLabel={t('shell.actions.restart')}
         restartTitle={t('shell.actions.restartTitle')}
         disableRestart={isRestarting || !isInitialized}
-        showBypassToggle={shellProvider === 'claude'}
+        showBypassToggle={isAgentMode && shellProvider === 'claude'}
         bypassEnabled={bypassPermissions}
         onToggleBypass={handleToggleBypassPermissions}
         bypassLabel={t('shell.actions.bypass')}
@@ -348,7 +379,30 @@ export default function Shell({
           />
         )}
 
-        {cliPromptOptions && isConnected && (
+        {hasExited && (
+          <div
+            role="status"
+            data-testid="shell-exited-banner"
+            className="absolute inset-x-3 bottom-3 z-20 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card/95 px-4 py-2.5 shadow-lg backdrop-blur-sm"
+          >
+            <span className="text-xs font-medium text-muted-foreground">
+              {t('shell.status.exited', {
+                code: exitState.exitCode,
+                defaultValue: 'Shell exited (code {{code}})',
+              })}
+            </span>
+            <button
+              type="button"
+              onClick={handleRestartShell}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-500 active:bg-emerald-700"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t('shell.actions.reopen', { defaultValue: 'Reopen Shell' })}</span>
+            </button>
+          </div>
+        )}
+
+        {isAgentMode && cliPromptOptions && isConnected && (
           <div
             className="absolute inset-x-0 bottom-0 z-10 border-t border-border bg-card/95 px-3 py-2 backdrop-blur-sm md:hidden"
             onMouseDown={(e) => e.preventDefault()}

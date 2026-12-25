@@ -89,9 +89,25 @@ function WorkspaceMain({
   // The folder an in-chat `path/` reference asked to reveal. Held as an object
   // so that re-clicking the same folder is a new request the tree acts on.
   const [revealDirectory, setRevealDirectory] = useState<DirectoryRevealRequest | null>(null);
+  // Tracks which project's built-in Shell tab has been visited so switching
+  // back to Chat keeps its live xterm buffer and socket mounted without
+  // pre-spawning background PTYs for projects whose Shell tab was never opened.
+  const [openedShellProjectKey, setOpenedShellProjectKey] = useState<string | null>(null);
 
   const shouldShowBrowserTab = browserUseEnabled;
   const shouldShowShellTab = showTerminalTab;
+  const currentProjectShellKey = selectedProject
+    ? (selectedProject.fullPath || selectedProject.path || selectedProject.projectId)
+    : null;
+
+  if (
+    activeTab === 'shell' &&
+    shouldShowShellTab &&
+    currentProjectShellKey &&
+    openedShellProjectKey !== currentProjectShellKey
+  ) {
+    setOpenedShellProjectKey(currentProjectShellKey);
+  }
 
   // The editor hook owns its own discard-unsaved-changes dialog; render it
   // next to the large-file guard dialog below.
@@ -231,16 +247,23 @@ function WorkspaceMain({
             </div>
           )}
 
-          {activeTab === 'shell' && (
-            <div className="h-full w-full overflow-hidden">
-              <StandaloneShell
-                project={selectedProject}
-                session={selectedSession}
-                showHeader={false}
-                isActive={activeTab === 'shell'}
-              />
-            </div>
-          )}
+          {shouldShowShellTab &&
+            Boolean(currentProjectShellKey) &&
+            (activeTab === 'shell' || openedShellProjectKey === currentProjectShellKey) && (
+              <div
+                className={`h-full w-full overflow-hidden ${
+                  activeTab === 'shell' ? 'block' : 'hidden'
+                }`}
+              >
+                <StandaloneShell
+                  key={currentProjectShellKey}
+                  project={selectedProject}
+                  mode="interactive"
+                  showHeader={false}
+                  isActive={activeTab === 'shell'}
+                />
+              </div>
+            )}
 
           {activeTab === 'git' && (
             <div className="h-full overflow-hidden">

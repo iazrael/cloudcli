@@ -165,6 +165,7 @@ type UseShellTerminalOptions = {
   selectedProject: Project | null | undefined;
   minimal: boolean;
   isRestarting: boolean;
+  isActive?: boolean;
   closeSocket: () => void;
 };
 
@@ -182,18 +183,25 @@ export function useShellTerminal({
   selectedProject,
   minimal,
   isRestarting,
+  isActive = true,
   closeSocket,
 }: UseShellTerminalOptions): UseShellTerminalResult {
   const { isDarkMode } = useTheme();
+  // Tracks whether xterm has finished opening on its DOM container so connection hooks wait for valid geometry.
   const [isInitialized, setIsInitialized] = useState(false);
   // Read through a ref when the terminal is created: with the theme in that
   // effect's dependencies, a toggle would dispose the terminal and close the
   // socket instead of repainting the session that is running.
   const isDarkModeRef = useRef(isDarkMode);
+  const isActiveRef = useRef(isActive);
   const resizeTimeoutRef = useRef<number | null>(null);
   const mobileSelectionRef = useRef<MobileTerminalSelectionManager | null>(null);
   const selectedProjectKey = selectedProject?.fullPath || selectedProject?.path || '';
   const hasSelectedProject = Boolean(selectedProject);
+
+  useEffect(() => {
+    isActiveRef.current = isActive;
+  }, [isActive]);
 
   useEffect(() => {
     ensureXtermFocusStyles();
@@ -383,6 +391,9 @@ export function useShellTerminal({
       }
 
       resizeTimeoutRef.current = window.setTimeout(() => {
+        if (!isActiveRef.current) {
+          return;
+        }
         const currentFitAddon = fitAddonRef.current;
         const currentTerminal = terminalRef.current;
         if (!currentFitAddon || !currentTerminal) {
@@ -436,6 +447,25 @@ export function useShellTerminal({
     currentTerminal.options.theme = colors.theme;
     currentTerminal.options.minimumContrastRatio = colors.minimumContrastRatio;
   }, [isDarkMode, terminalRef]);
+
+  useEffect(() => {
+    if (!isActive || !isInitialized) {
+      return;
+    }
+
+    const currentFitAddon = fitAddonRef.current;
+    const currentTerminal = terminalRef.current;
+    if (!currentFitAddon || !currentTerminal) {
+      return;
+    }
+
+    currentFitAddon.fit();
+    sendSocketMessage(wsRef.current, {
+      type: 'resize',
+      cols: currentTerminal.cols,
+      rows: currentTerminal.rows,
+    });
+  }, [fitAddonRef, isActive, isInitialized, terminalRef, wsRef]);
 
   return {
     isInitialized,

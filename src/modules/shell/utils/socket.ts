@@ -1,8 +1,10 @@
 import { IS_PLATFORM } from '@/shared/utils';
 import { getStoredAuthToken } from '@/shared/authToken';
+import type { ShellLaunchMode } from '@/shared/types';
 
 type ShellInitMessage = {
   type: 'init';
+  mode?: ShellLaunchMode;
   projectPath: string;
   sessionId: string | null;
   hasSession: boolean;
@@ -40,6 +42,7 @@ type ShellIncomingMessage =
   // The app theme the Claude CLI in the pty was launched for. A running CLI
   // keeps those colours, including one a reconnect reattaches to.
   | { type: 'claude_theme'; colorScheme?: string }
+  | { type: 'exit'; exitCode?: number; signal?: number | null }
   | { type: string; [key: string]: unknown };
 
 export function getShellWebSocketUrl(): string | null {

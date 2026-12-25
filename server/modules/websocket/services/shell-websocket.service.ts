@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,10 +7,14 @@ import pty, { type IPty } from 'node-pty';
 import { WebSocket, type RawData } from 'ws';
 
 import { resolveCodexCliLaunchSpec } from '@/modules/providers/index.js';
+import type { AuthenticatedWebSocketRequest } from '@/shared/types.js';
 import { parseIncomingJsonObject, stripAnsiSequences } from '@/shared/utils.js';
+
+type ShellLaunchMode = 'interactive' | 'command' | 'agent';
 
 type ShellIncomingMessage = {
   type?: string;
+  mode?: string;
   data?: string;
   cols?: number;
   rows?: number;
@@ -194,6 +199,191 @@ function parseShellMessage(rawMessage: RawData): ShellIncomingMessage | null {
 }
 
 const SAFE_SESSION_ID_PATTERN = /^[a-zA-Z0-9_.\-:]+$/;
+const MIN_TERMINAL_DIMENSION = 1;
+const MAX_TERMINAL_DIMENSION = 500;
+
+function clampTerminalDimension(value: number, fallback: number): number {
+  const rounded = Math.floor(value);
+  if (!Number.isFinite(rounded) || rounded < MIN_TERMINAL_DIMENSION) {
+    return fallback;
+  }
+  return Math.min(rounded, MAX_TERMINAL_DIMENSION);
+}
+
+/**
+ * Resolves the canonical launch mode from explicit `mode` payloads while keeping
+ * older clients (which only sent `isPlainShell`, `initialCommand`, and `provider`)
+ * working without behavioral drift.
+ */
+function resolveShellLaunchMode(message: ShellIncomingMessage): ShellLaunchMode {
+  const explicitMode = readString(message.mode);
+  if (
+    explicitMode === 'interactive' ||
+    explicitMode === 'command' ||
+    explicitMode === 'agent'
+  ) {
+    return explicitMode;
+  }
+
+  const initialCommand = readString(message.initialCommand).trim();
+  const hasSession = readBoolean(message.hasSession);
+  const provider = readString(message.provider, 'claude');
+  const legacyPlain =
+    readBoolean(message.isPlainShell) ||
+    (Boolean(initialCommand) && !hasSession) ||
+    provider === 'plain-shell';
+
+  if (legacyPlain) {
+    return initialCommand.length > 0 ? 'command' : 'interactive';
+  }
+
+  return 'agent';
+}
+
+/**
+ * Extracts a server-verified principal key from the authenticated upgrade request
+ * so PTY sessions cannot be shared or hijacked across different users.
+ */
+function readShellPrincipalKey(request?: AuthenticatedWebSocketRequest): string {
+  const user = request?.user;
+  if (!user) {
+    return 'local';
+  }
+  if (typeof user.id === 'string' || typeof user.id === 'number') {
+    return `user:${String(user.id)}`;
+  }
+  if (typeof user.userId === 'string' || typeof user.userId === 'number') {
+    return `user:${String(user.userId)}`;
+  }
+  if (typeof user.username === 'string' && user.username.trim().length > 0) {
+    return `username:${user.username.trim()}`;
+  }
+  return 'local';
+}
+
+function isExecutableRegularFile(candidatePath: string): boolean {
+  if (!candidatePath || candidatePath.includes('\0') || !path.isAbsolute(candidatePath)) {
+    return false;
+  }
+  try {
+    const stats = fs.statSync(candidatePath);
+    if (!stats.isFile()) {
+      return false;
+    }
+    fs.accessSync(candidatePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Picks a trusted interactive shell binary and interactive flags for the host OS
+ * without wrapping through `bash -c` or injecting `cd` commands.
+ */
+function resolveInteractiveShellSpec(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = os.platform(),
+): { shell: string; args: string[] } {
+  if (platform === 'win32') {
+    const pathKey = getPathEnvKey(env);
+    const pathEntries = (env[pathKey] ?? '').split(path.delimiter).filter(Boolean);
+    for (const dir of pathEntries) {
+      const pwshCandidate = path.join(dir, 'pwsh.exe');
+      try {
+        if (fs.statSync(pwshCandidate).isFile()) {
+          return { shell: pwshCandidate, args: ['-NoLogo'] };
+        }
+      } catch {
+        // Continue probing remaining PATH directories.
+      }
+    }
+    return { shell: 'powershell.exe', args: ['-NoLogo'] };
+  }
+
+  const configuredShell = (env.SHELL ?? '').trim();
+  for (const candidate of [configuredShell, '/bin/zsh', '/bin/bash', '/bin/sh']) {
+    if (isExecutableRegularFile(candidate)) {
+      return { shell: candidate, args: ['-i'] };
+    }
+  }
+  return { shell: '/bin/sh', args: ['-i'] };
+}
+
+/**
+ * Validates that the target directory exists on disk and resolves symlinks before
+ * any PTY lookup, reconnect, or spawn takes place.
+ */
+function resolveValidatedProjectDirectory(
+  rawProjectPath: unknown,
+  mode: ShellLaunchMode,
+): string | null {
+  let targetPath: string;
+  if (typeof rawProjectPath === 'string') {
+    if (rawProjectPath.includes('\0')) {
+      return null;
+    }
+    const trimmed = rawProjectPath.trim();
+    if (!trimmed) {
+      if (mode !== 'command') {
+        return null;
+      }
+      targetPath = process.cwd();
+    } else {
+      targetPath = trimmed;
+    }
+  } else if (rawProjectPath === undefined || rawProjectPath === null) {
+    targetPath = process.cwd();
+  } else {
+    return null;
+  }
+
+  try {
+    const resolved = path.resolve(targetPath);
+    const stats = fs.statSync(resolved);
+    if (!stats.isDirectory()) {
+      return null;
+    }
+    return fs.realpathSync(resolved);
+  } catch {
+    return null;
+  }
+}
+
+function cleanupInvalidatedDirectorySessions(rawProjectPath: unknown): void {
+  if (typeof rawProjectPath !== 'string' || !rawProjectPath.trim() || rawProjectPath.includes('\0')) {
+    return;
+  }
+  const resolvedCandidate = path.resolve(rawProjectPath.trim());
+  for (const [key, entry] of ptySessionsMap.entries()) {
+    if (entry.projectPath === resolvedCandidate || entry.projectPath === rawProjectPath.trim()) {
+      if (entry.timeoutId) {
+        clearTimeout(entry.timeoutId);
+      }
+      entry.pty.kill();
+      ptySessionsMap.delete(key);
+    }
+  }
+}
+
+function buildPtySessionKey(params: {
+  principalKey: string;
+  realProjectPath: string;
+  mode: ShellLaunchMode;
+  provider: string;
+  sessionId: string | null;
+  initialCommand: string;
+}): string {
+  const { principalKey, realProjectPath, mode, provider, sessionId, initialCommand } = params;
+  if (mode === 'interactive') {
+    return `${principalKey}::${realProjectPath}::interactive`;
+  }
+  if (mode === 'command') {
+    const commandDigest = createHash('sha256').update(initialCommand).digest('hex');
+    return `${principalKey}::${realProjectPath}::command::${commandDigest}`;
+  }
+  return `${principalKey}::${realProjectPath}::agent::${provider}::${sessionId ?? 'default'}`;
+}
 
 /**
  * Runs `fallback` when `primary` exits non-zero. Windows PTYs are wrapped in
@@ -339,14 +529,11 @@ function buildShellCommand(
   const provider = readString(message.provider, 'claude');
   const resumeSessionId = resolveResumeSessionId(message, dependencies);
   const resolveCodexCli = dependencies.resolveCodexCli ?? resolveCodexCliLaunchSpec;
-  const isPlainShell =
-    readBoolean(message.isPlainShell) ||
-    (!!initialCommand && !hasSession) ||
-    provider === 'plain-shell';
+  const mode = resolveShellLaunchMode(message);
 
   const otherProgram = (command: string): ShellLaunch => ({ command, claudeFollowsAppTheme: false });
 
-  if (isPlainShell) {
+  if (mode === 'command' || mode === 'interactive') {
     return otherProgram(rewriteCodexShellCommand(initialCommand, resolveCodexCli));
   }
 
@@ -678,6 +865,23 @@ function scheduleDetachedPtyCleanup(
     session.pty.kill();
     ptySessionsMap.delete(ptySessionKey);
   }, delayMs);
+  session.timeoutId.unref?.();
+}
+
+function detachSocketFromSession(ws: WebSocket, currentKey: string | null): void {
+  if (!currentKey) {
+    return;
+  }
+  const session = ptySessionsMap.get(currentKey);
+  if (!session || session.ws !== ws) {
+    return;
+  }
+  session.ws = null;
+  if (session.timeoutId) {
+    clearTimeout(session.timeoutId);
+  }
+  session.lastActivityAt = Date.now();
+  scheduleDetachedPtyCleanup(currentKey, session, PTY_SESSION_TIMEOUT);
 }
 
 /**
@@ -686,10 +890,12 @@ function scheduleDetachedPtyCleanup(
  */
 export function handleShellConnection(
   ws: WebSocket,
-  dependencies: ShellWebSocketDependencies
+  dependencies: ShellWebSocketDependencies,
+  request?: AuthenticatedWebSocketRequest,
 ): void {
   console.log('[INFO] Shell websocket connected');
 
+  const principalKey = readShellPrincipalKey(request);
   let shellProcess: IPty | null = null;
   let ptySessionKey: string | null = null;
   let urlDetectionBuffer = '';
@@ -703,28 +909,51 @@ export function handleShellConnection(
       }
 
       if (data.type === 'init') {
-        const projectPath = readString(data.projectPath, process.cwd());
-        const sessionId = readString(data.sessionId) || null;
-        const hasSession = readBoolean(data.hasSession);
-        const provider = readString(data.provider, 'claude');
-        const initialCommand = readString(data.initialCommand);
+        const mode = resolveShellLaunchMode(data);
+        const rawProjectPath = data.projectPath;
+        const realProjectPath = resolveValidatedProjectDirectory(rawProjectPath, mode);
+        if (!realProjectPath) {
+          cleanupInvalidatedDirectorySessions(rawProjectPath);
+          ws.send(JSON.stringify({ type: 'error', message: 'Invalid project path' }));
+          return;
+        }
+
+        const displayProjectPath = readString(rawProjectPath).trim() || realProjectPath;
+        const rawSessionId = readString(data.sessionId) || null;
+        const sessionId = mode === 'agent' ? rawSessionId : null;
+        if (mode === 'agent' && sessionId && !SAFE_SESSION_ID_PATTERN.test(sessionId)) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Invalid session ID' }));
+          return;
+        }
+
+        const hasSession = mode === 'agent' ? readBoolean(data.hasSession) : false;
+        const provider = mode === 'agent' ? readString(data.provider, 'claude') : 'plain-shell';
+        const initialCommand = mode === 'interactive' ? '' : readString(data.initialCommand);
+        if (mode === 'command' && !initialCommand.trim()) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Missing shell command' }));
+          return;
+        }
+
         const forceRestart = readBoolean(data.forceRestart);
         const colorScheme = readColorScheme(data.colorScheme);
-        const isPlainShell =
-          readBoolean(data.isPlainShell) ||
-          (!!initialCommand && !hasSession) ||
-          provider === 'plain-shell';
 
         urlDetectionBuffer = '';
         announcedAuthUrls.clear();
 
-        const isLoginCommand = isLoginShellCommand(initialCommand);
+        const isLoginCommand = mode === 'command' && isLoginShellCommand(initialCommand);
+        const nextSessionKey = buildPtySessionKey({
+          principalKey,
+          realProjectPath,
+          mode,
+          provider,
+          sessionId,
+          initialCommand,
+        });
 
-        const commandSuffix =
-          isPlainShell && initialCommand
-            ? `_cmd_${Buffer.from(initialCommand).toString('base64').slice(0, 16)}`
-            : '';
-        ptySessionKey = `${projectPath}_${sessionId ?? 'default'}${commandSuffix}`;
+        if (ptySessionKey && ptySessionKey !== nextSessionKey) {
+          detachSocketFromSession(ws, ptySessionKey);
+        }
+        ptySessionKey = nextSessionKey;
 
         if (isLoginCommand || forceRestart) {
           const oldSession = ptySessionsMap.get(ptySessionKey);
@@ -769,42 +998,46 @@ export function handleShellConnection(
           return;
         }
 
-        const resolvedProjectPath = path.resolve(projectPath);
-        try {
-          const stats = fs.statSync(resolvedProjectPath);
-          if (!stats.isDirectory()) {
-            throw new Error('Not a directory');
-          }
-        } catch {
-          ws.send(JSON.stringify({ type: 'error', message: 'Invalid project path' }));
-          return;
-        }
-
-        const safeSessionIdPattern = /^[a-zA-Z0-9_.\-:]+$/;
-        if (sessionId && !safeSessionIdPattern.test(sessionId)) {
-          ws.send(JSON.stringify({ type: 'error', message: 'Invalid session ID' }));
-          return;
-        }
-
-        const { command: shellCommand, claudeFollowsAppTheme } = buildShellCommand(
-          data,
-          dependencies,
-          resolvedProjectPath,
-        );
-        const resumeSessionId = resolveResumeSessionId(data, dependencies);
-        const claudeColorScheme = claudeFollowsAppTheme ? colorScheme : null;
-        const shell = os.platform() === 'win32' ? 'powershell.exe' : 'bash';
-        const shellArgs =
-          os.platform() === 'win32' ? ['-Command', shellCommand] : ['-c', shellCommand];
-        const termCols = readNumber(data.cols, 80);
-        const termRows = readNumber(data.rows, 24);
+        const termCols = clampTerminalDimension(readNumber(data.cols, 80), 80);
+        const termRows = clampTerminalDimension(readNumber(data.rows, 24), 24);
         const prioritizedPath = prioritizeUserNpmGlobalBin(process.env);
 
-        shellProcess = (dependencies.spawnPty ?? pty.spawn)(shell, shellArgs, {
+        let shell: string;
+        let shellArgs: string[];
+        let claudeColorScheme: ShellColorScheme | null = null;
+        let resumeSessionId = '';
+
+        if (mode === 'interactive') {
+          const interactiveSpec = resolveInteractiveShellSpec(process.env, os.platform());
+          shell = interactiveSpec.shell;
+          shellArgs = interactiveSpec.args;
+        } else {
+          const normalizedInit: ShellIncomingMessage = {
+            ...data,
+            mode,
+            hasSession,
+            provider,
+            initialCommand,
+          };
+          const launchSpec = buildShellCommand(
+            normalizedInit,
+            dependencies,
+            realProjectPath,
+          );
+          resumeSessionId = mode === 'agent' ? resolveResumeSessionId(normalizedInit, dependencies) : '';
+          claudeColorScheme = launchSpec.claudeFollowsAppTheme ? colorScheme : null;
+          shell = os.platform() === 'win32' ? 'powershell.exe' : 'bash';
+          shellArgs =
+            os.platform() === 'win32'
+              ? ['-Command', launchSpec.command]
+              : ['-c', launchSpec.command];
+        }
+
+        const spawnedPty = (dependencies.spawnPty ?? pty.spawn)(shell, shellArgs, {
           name: 'xterm-256color',
           cols: termCols,
           rows: termRows,
-          cwd: resolvedProjectPath,
+          cwd: realProjectPath,
           env: {
             ...process.env,
             [prioritizedPath.key]: prioritizedPath.value,
@@ -817,25 +1050,23 @@ export function handleShellConnection(
             ...(colorScheme ? { COLORFGBG: colorScheme === 'light' ? '0;15' : '15;0' } : {}),
           },
         });
+        shellProcess = spawnedPty;
 
-        ptySessionsMap.set(ptySessionKey, {
-          pty: shellProcess,
+        const sessionKeyForPty = ptySessionKey;
+        ptySessionsMap.set(sessionKeyForPty, {
+          pty: spawnedPty,
           ws,
           buffer: [],
           timeoutId: null,
           lastActivityAt: Date.now(),
-          projectPath,
+          projectPath: realProjectPath,
           sessionId,
           claudeColorScheme,
         });
 
-        shellProcess.onData((chunk) => {
-          if (!ptySessionKey) {
-            return;
-          }
-
-          const session = ptySessionsMap.get(ptySessionKey);
-          if (!session) {
+        spawnedPty.onData((chunk) => {
+          const session = ptySessionsMap.get(sessionKeyForPty);
+          if (!session || session.pty !== spawnedPty) {
             return;
           }
 
@@ -852,52 +1083,55 @@ export function handleShellConnection(
 
           if (session.ws && session.ws.readyState === WebSocket.OPEN) {
             let outputData = chunk;
-            const cleanChunk = stripAnsiSequences(chunk);
-            urlDetectionBuffer = `${urlDetectionBuffer}${cleanChunk}`.slice(-SHELL_URL_PARSE_BUFFER_LIMIT);
 
-            outputData = outputData.replace(
-              /OPEN_URL:\s*(https?:\/\/[^\s\x1b\x07]+)/g,
-              '[INFO] Opening in browser: $1'
-            );
+            if (mode !== 'interactive') {
+              const cleanChunk = stripAnsiSequences(chunk);
+              urlDetectionBuffer = `${urlDetectionBuffer}${cleanChunk}`.slice(-SHELL_URL_PARSE_BUFFER_LIMIT);
 
-            const emitAuthUrl = (detectedUrl: string, autoOpen = false) => {
-              const normalizedUrl = normalizeDetectedUrl(detectedUrl);
-              if (!normalizedUrl) {
-                return;
-              }
-
-              const isNewUrl = !announcedAuthUrls.has(normalizedUrl);
-              if (isNewUrl) {
-                announcedAuthUrls.add(normalizedUrl);
-                session.ws?.send(
-                  JSON.stringify({
-                    type: 'auth_url',
-                    url: normalizedUrl,
-                    autoOpen,
-                  })
-                );
-              }
-            };
-
-            const normalizedDetectedUrls = extractUrlsFromText(urlDetectionBuffer)
-              .map((url) => normalizeDetectedUrl(url))
-              .filter((url): url is string => Boolean(url));
-
-            const dedupedDetectedUrls = Array.from(new Set(normalizedDetectedUrls)).filter(
-              (url, _, urls) =>
-                !urls.some((otherUrl) => otherUrl !== url && otherUrl.startsWith(url))
-            );
-
-            dedupedDetectedUrls.forEach((url) => emitAuthUrl(url, false));
-
-            if (
-              shouldAutoOpenUrlFromOutput(cleanChunk) &&
-              dedupedDetectedUrls.length > 0
-            ) {
-              const bestUrl = dedupedDetectedUrls.reduce((longest, current) =>
-                current.length > longest.length ? current : longest
+              outputData = outputData.replace(
+                /OPEN_URL:\s*(https?:\/\/[^\s\x1b\x07]+)/g,
+                '[INFO] Opening in browser: $1'
               );
-              emitAuthUrl(bestUrl, true);
+
+              const emitAuthUrl = (detectedUrl: string, autoOpen = false) => {
+                const normalizedUrl = normalizeDetectedUrl(detectedUrl);
+                if (!normalizedUrl) {
+                  return;
+                }
+
+                const isNewUrl = !announcedAuthUrls.has(normalizedUrl);
+                if (isNewUrl) {
+                  announcedAuthUrls.add(normalizedUrl);
+                  session.ws?.send(
+                    JSON.stringify({
+                      type: 'auth_url',
+                      url: normalizedUrl,
+                      autoOpen,
+                    })
+                  );
+                }
+              };
+
+              const normalizedDetectedUrls = extractUrlsFromText(urlDetectionBuffer)
+                .map((url) => normalizeDetectedUrl(url))
+                .filter((url): url is string => Boolean(url));
+
+              const dedupedDetectedUrls = Array.from(new Set(normalizedDetectedUrls)).filter(
+                (url, _, urls) =>
+                  !urls.some((otherUrl) => otherUrl !== url && otherUrl.startsWith(url))
+              );
+
+              dedupedDetectedUrls.forEach((url) => emitAuthUrl(url, false));
+
+              if (
+                shouldAutoOpenUrlFromOutput(cleanChunk) &&
+                dedupedDetectedUrls.length > 0
+              ) {
+                const bestUrl = dedupedDetectedUrls.reduce((longest, current) =>
+                  current.length > longest.length ? current : longest
+                );
+                emitAuthUrl(bestUrl, true);
+              }
             }
 
             session.ws.send(
@@ -909,13 +1143,9 @@ export function handleShellConnection(
           }
         });
 
-        shellProcess.onExit((exitCode) => {
-          if (!ptySessionKey) {
-            return;
-          }
-
-          const session = ptySessionsMap.get(ptySessionKey);
-          if (session && session.pty !== shellProcess) {
+        spawnedPty.onExit((exitCode) => {
+          const session = ptySessionsMap.get(sessionKeyForPty);
+          if (session && session.pty !== spawnedPty) {
             return;
           }
 
@@ -928,22 +1158,31 @@ export function handleShellConnection(
                 }\x1b[0m\r\n`,
               })
             );
+            session.ws.send(
+              JSON.stringify({
+                type: 'exit',
+                exitCode: exitCode.exitCode,
+                signal: exitCode.signal ?? null,
+              })
+            );
           }
 
           if (session?.timeoutId) {
             clearTimeout(session.timeoutId);
           }
 
-          ptySessionsMap.delete(ptySessionKey);
-          shellProcess = null;
+          ptySessionsMap.delete(sessionKeyForPty);
+          if (shellProcess === spawnedPty) {
+            shellProcess = null;
+          }
         });
 
-        let welcomeMsg = `\x1b[36mStarting terminal in: ${projectPath}\x1b[0m\r\n`;
-        if (!isPlainShell) {
+        let welcomeMsg = `\x1b[36mStarting terminal in: ${displayProjectPath}\x1b[0m\r\n`;
+        if (mode === 'agent') {
           const providerName = (SHELL_PROVIDER_CLI[provider] ?? SHELL_PROVIDER_CLI.claude).name;
           welcomeMsg = hasSession && resumeSessionId
-            ? `\x1b[36mResuming ${providerName} session ${resumeSessionId} in: ${projectPath}\x1b[0m\r\n`
-            : `\x1b[36mStarting new ${providerName} session in: ${projectPath}\x1b[0m\r\n`;
+            ? `\x1b[36mResuming ${providerName} session ${resumeSessionId} in: ${displayProjectPath}\x1b[0m\r\n`
+            : `\x1b[36mStarting new ${providerName} session in: ${displayProjectPath}\x1b[0m\r\n`;
         }
 
         ws.send(
@@ -957,15 +1196,30 @@ export function handleShellConnection(
       }
 
       if (data.type === 'input') {
-        if (shellProcess) {
+        const activeSession = ptySessionKey ? ptySessionsMap.get(ptySessionKey) : null;
+        if (
+          shellProcess &&
+          activeSession &&
+          activeSession.ws === ws &&
+          activeSession.pty === shellProcess
+        ) {
           shellProcess.write(readString(data.data));
         }
         return;
       }
 
       if (data.type === 'resize') {
-        if (shellProcess) {
-          shellProcess.resize(readNumber(data.cols, 80), readNumber(data.rows, 24));
+        const activeSession = ptySessionKey ? ptySessionsMap.get(ptySessionKey) : null;
+        if (
+          shellProcess &&
+          activeSession &&
+          activeSession.ws === ws &&
+          activeSession.pty === shellProcess
+        ) {
+          shellProcess.resize(
+            clampTerminalDimension(readNumber(data.cols, 80), 80),
+            clampTerminalDimension(readNumber(data.rows, 24), 24),
+          );
         }
       }
     } catch (error) {
