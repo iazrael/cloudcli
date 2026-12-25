@@ -20,7 +20,7 @@ import {
   initializeScheduledJobDispatcher,
   runScheduledJobNow,
 } from '@/modules/scheduled-jobs/services/scheduled-job-dispatcher.service.js';
-import { scheduledJobsService } from '@/modules/scheduled-jobs/services/scheduled-jobs.service.js';
+import { scheduledJobsService, toScheduledJobRun } from '@/modules/scheduled-jobs/services/scheduled-jobs.service.js';
 import { scheduledJobsSettingsService } from '@/modules/scheduled-jobs/services/scheduled-jobs-settings.service.js';
 import { chatRunRegistry } from '@/modules/websocket/index.js';
 
@@ -1327,5 +1327,53 @@ test('editing a bound reuse job rejects mismatched provider, allows matching pro
     assert.equal(toNewSwitch.sessionMode, 'new');
     assert.equal(toNewSwitch.sessionId, null);
     assert.equal(toNewSwitch.provider, 'codex');
+  });
+});
+
+test('manual runs store ISO UTC timestamps and normalize legacy SQLite UTC timestamps on read', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    const job = createReuseJob(userId);
+    const { runId } = scheduledJobsService.requestManualRun(userId, job.id);
+
+    const inserted = scheduledJobsDb.getRunById(runId);
+    assert.ok(inserted);
+    assert.match(inserted.started_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+
+    scheduledJobsDb.finishRun(runId, 'succeeded', null);
+    const finished = scheduledJobsDb.getRunById(runId);
+    assert.ok(finished?.finished_at);
+    assert.match(finished.finished_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+
+    // Legacy rows written via SQLite CURRENT_TIMESTAMP lack the `T` separator and `Z` suffix;
+    // reading them through `toScheduledJobRun` must restore UTC semantics so browsers do not
+    // misparse them as local time.
+    const legacy = toScheduledJobRun({
+      id: 'legacy-run',
+      job_id: job.id,
+      session_id: SESSION_ID,
+      trigger: 'manual',
+      status: 'succeeded',
+      error: null,
+      started_at: '2026-12-25 00:51:26',
+      launched_at: null,
+      finished_at: '2026-12-25 00:52:10',
+    });
+    assert.equal(legacy.startedAt, '2026-12-25T00:51:26Z');
+    assert.equal(legacy.finishedAt, '2026-12-25T00:52:10Z');
+
+    // Already-ISO timestamps and null finished_at pass through untouched.
+    const iso = toScheduledJobRun({
+      id: 'iso-run',
+      job_id: job.id,
+      session_id: SESSION_ID,
+      trigger: 'schedule',
+      status: 'running',
+      error: null,
+      started_at: '2026-12-24T21:00:15.000Z',
+      launched_at: null,
+      finished_at: null,
+    });
+    assert.equal(iso.startedAt, '2026-12-24T21:00:15.000Z');
+    assert.equal(iso.finishedAt, null);
   });
 });
