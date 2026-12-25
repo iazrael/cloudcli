@@ -278,7 +278,7 @@ test('the turn that follows the consumption of the queued input is the round own
     const engineEvents: string[] = [];
     await acquireCodexResidentSession({
       appSessionId: 'app-4',
-      nativeThreadId: null,
+      nativeThreadId: THREAD_ID,
       workingDirectory: '/tmp',
       approvalPolicy: 'never',
       sandbox: 'workspace-write',
@@ -322,7 +322,7 @@ test('a turn the engine starts on its own never reaches the round', async (t) =>
     const engineEvents: string[] = [];
     await acquireCodexResidentSession({
       appSessionId: 'app-5',
-      nativeThreadId: null,
+      nativeThreadId: THREAD_ID,
       workingDirectory: '/tmp',
       approvalPolicy: 'never',
       sandbox: 'workspace-write',
@@ -604,7 +604,7 @@ test('an engine turn that starts while the round waits does not take the round o
     const engineEvents: string[] = [];
     await acquireCodexResidentSession({
       appSessionId: 'app-race',
-      nativeThreadId: null,
+      nativeThreadId: THREAD_ID,
       workingDirectory: '/tmp',
       approvalPolicy: 'never',
       sandbox: 'workspace-write',
@@ -661,7 +661,7 @@ test('a queue that cannot be read ends the round as unknown instead of waiting f
     const ended: string[] = [];
     await acquireCodexResidentSession({
       appSessionId: 'app-unreadable',
-      nativeThreadId: null,
+      nativeThreadId: THREAD_ID,
       workingDirectory: '/tmp',
       approvalPolicy: 'never',
       sandbox: 'workspace-write',
@@ -705,7 +705,7 @@ test('withdrawing a queued input ends the round, because no turn will report it'
     const ended: string[] = [];
     await acquireCodexResidentSession({
       appSessionId: 'app-withdrawn',
-      nativeThreadId: null,
+      nativeThreadId: THREAD_ID,
       workingDirectory: '/tmp',
       approvalPolicy: 'never',
       sandbox: 'workspace-write',
@@ -789,6 +789,55 @@ test('a changed native thread replaces the resident process', async (t) => {
     assert.notEqual(second.generation, first.generation);
     assert.equal(server.closed, true, 'the old process must be closed');
     assert.ok(server.calls.some((call) => call.method === 'thread/resume' && call.params.threadId === 'thread-after-edit'));
+  } finally {
+    closeCodexResidentSessions();
+  }
+});
+
+test('acquiring with nativeThreadId null replaces an existing resident process with a fresh thread', async (t) => {
+  const closedConnections: number[] = [];
+  const methods: string[] = [];
+  let openCount = 0;
+  t.mock.method(codexAppServerTransport, 'open', async () => {
+    const index = ++openCount;
+    return {
+      async call(method: string) {
+        methods.push(method);
+        if (method === 'thread/start') {
+          return { thread: { id: `fresh-thread-${index}` } };
+        }
+        return {};
+      },
+      close() { closedConnections.push(index); },
+      waitForExit: () => Promise.resolve(),
+    };
+  });
+
+  try {
+    const first = await acquireCodexResidentSession({
+      appSessionId: 'app-detached',
+      nativeThreadId: null,
+      workingDirectory: '/tmp',
+      approvalPolicy: 'never',
+      sandbox: 'workspace-write',
+      sandboxPolicy: { type: 'workspaceWrite', networkAccess: false },
+    });
+    assert.equal(first.threadId, 'fresh-thread-1');
+
+    const second = await acquireCodexResidentSession({
+      appSessionId: 'app-detached',
+      nativeThreadId: null,
+      workingDirectory: '/tmp',
+      approvalPolicy: 'never',
+      sandbox: 'workspace-write',
+      sandboxPolicy: { type: 'workspaceWrite', networkAccess: false },
+    });
+
+    assert.notEqual(second.generation, first.generation);
+    assert.notEqual(second.threadId, first.threadId);
+    assert.equal(second.threadId, 'fresh-thread-2');
+    assert.deepEqual(closedConnections, [1], 'the old process must be closed');
+    assert.deepEqual(methods, ['thread/start', 'thread/start']);
   } finally {
     closeCodexResidentSessions();
   }

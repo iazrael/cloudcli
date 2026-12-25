@@ -160,6 +160,8 @@ type ResidentSession = {
   /** The runtime owns the preparation window before its round is registered. */
   reservedForRound: boolean;
   connection: CodexAppServerConnection;
+  /** The native thread id requested when this process started initializing (null for `thread/start`). */
+  initialNativeThreadId: string | null;
   /** The native thread the rounds run in. */
   threadId: string;
   /** Explicit native name; never the first-message preview. */
@@ -988,16 +990,20 @@ export async function acquireCodexResidentSession(
     existing.onRoundEnded = options.onRoundEnded ?? existing.onRoundEnded;
     existing.onSessionDisposed = options.onSessionDisposed ?? existing.onSessionDisposed;
     existing.isBusy = options.isBusy ?? existing.isBusy;
+    const joinedConcurrentStart = Boolean(
+      existing.initializing && options.nativeThreadId === null && existing.initialNativeThreadId === null,
+    );
     if (existing.initializing) {
       await existing.initializing;
     }
     const settled = residentSessions.get(options.appSessionId);
     if (settled && !settled.disposed) {
-      // An edited message forks a new native thread, and the old process
-      // cannot serve it: the next round would go to the thread the edit
-      // replaced, and the edit would silently disappear.
-      const threadChanged = Boolean(options.nativeThreadId)
-        && settled.threadId !== options.nativeThreadId;
+      // An edited message forks a new native thread (or detaches to null for a
+      // fresh thread), and the old process cannot serve it: the next round would
+      // go to the thread the edit replaced, and the edit would silently disappear.
+      // Concurrent borrows that joined the same `nativeThreadId: null` startup
+      // share the newly created thread.
+      const threadChanged = !joinedConcurrentStart && settled.threadId !== options.nativeThreadId;
       const userChanged = Boolean(options.userId) && settled.userId !== options.userId;
       const mcpChanged = options.dynamicMcpFingerprint !== undefined
         && settled.dynamicMcpFingerprint !== options.dynamicMcpFingerprint;
@@ -1050,6 +1056,7 @@ export async function acquireCodexResidentSession(
     lifetime: options.lifetime ?? 'session',
     reservedForRound: options.reserveForRound ?? false,
     connection: undefined as unknown as CodexAppServerConnection,
+    initialNativeThreadId: options.nativeThreadId,
     threadId: '',
     nativeName: null,
     dynamicMcpFingerprint: options.dynamicMcpFingerprint ?? '',

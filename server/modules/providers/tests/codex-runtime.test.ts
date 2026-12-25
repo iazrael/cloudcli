@@ -317,11 +317,17 @@ test('a resident conversation keeps its process and reuses it for the next round
   const messages: any[] = [];
   process.env.CLOUDCLI_CODEX_RESIDENT = '1';
   try {
+    let resolvedThreadId: string | null = null;
+    const context = {
+      ...runtimeContext(false),
+      resolveProviderSessionId: () => resolvedThreadId,
+    };
     for (const command of ['first message', 'second message']) {
       await codexRuntime.run(command, {
         sessionId: 'resident-session',
         cwd: process.cwd(),
-      }, { isWebSocketWriter: true, send: (message) => messages.push(message) }, runtimeContext(false));
+      }, { isWebSocketWriter: true, send: (message) => messages.push(message) }, context);
+      resolvedThreadId = THREAD_ID;
     }
 
     assert.equal(server.calls.filter((call) => call.method === 'thread/start').length, 1);
@@ -2053,9 +2059,17 @@ test('a session approval survives the next round and is retracted when its proce
   const previous = process.env.CLOUDCLI_CODEX_RESIDENT;
   process.env.CLOUDCLI_CODEX_RESIDENT = '1';
   const published: any[] = [];
-  const context = { ...runtimeContext(false), publishSessionEvent: (_sessionId: string, message: any) => published.push(message) };
+  let resolvedThreadId: string | null = null;
+  const context = {
+    ...runtimeContext(false),
+    resolveProviderSessionId: () => resolvedThreadId,
+    publishSessionEvent: (_sessionId: string, message: any) => published.push(message),
+  };
   try {
-    const run = () => codexRuntime.run('hey', { sessionId: 'session-approval-lifetime' }, { send() {} }, context);
+    const run = async () => {
+      await codexRuntime.run('hey', { sessionId: 'session-approval-lifetime' }, { send() {} }, context);
+      resolvedThreadId = THREAD_ID;
+    };
     await run();
     const answer = server.handlers.onRequest?.('item/commandExecution/requestApproval', { command: 'pwd', itemId: 'background-command' });
     assert.equal(codexRuntime.permissions.listPending('session-approval-lifetime').length, 1);

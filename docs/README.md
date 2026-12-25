@@ -22,7 +22,6 @@
 
 ## 设计（未完成方案，落地后移入 archive/）
 
-- [Codex 编辑消息后驻留进程复用旧线程](design/Codex编辑消息后驻留进程复用旧线程.md) 编辑重发换线程后的驻留复用守卫收紧（第 2 项未落地）。
 - [前端帧契约收口](design/前端帧契约收口.md) 前端时间线行的 `kind` 收窄谓词（2b 待实施）。
 
 ## 存档（按模块合并）
@@ -35,6 +34,7 @@
 - [定时任务](archive/定时任务_2026-12-25.md)
 - [引擎-Antigravity](archive/引擎-Antigravity_2026-12-25.md)
 - [引擎-Codex](archive/引擎-Codex_2026-12-25.md)
+- [Codex 编辑消息后驻留进程复用旧线程](archive/Codex编辑消息后驻留进程复用旧线程_2026-12-25.md)
 - [引擎-Claude](archive/引擎-Claude_2026-12-25.md)
 - [引擎-ZCode](archive/引擎-ZCode_2026-12-25.md)
 - [引擎-OpenCode与通用能力](archive/引擎-OpenCode与通用能力_2026-12-25.md)
