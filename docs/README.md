@@ -1,5 +1,10 @@
 # 文档索引
 
+## 使用指南
+
+- [使用指南（中文）](guide.zh-CN.md) 多代理编排、工作区 Bot、Slack 接入、定时任务、手机远程预览、配置与备份。
+- [User Guide (EN)](guide.md) English edition of the CloudCLI user and configuration guide.
+
 ## 核心架构（活文档，只写已实现事实）
 
 - [系统全景](core/overview.md) 进程拓扑、目录地图、数据与持久化、认证边界、构建与部署。

@@ -1,0 +1,137 @@
+# CloudCLI 使用指南
+
+> 基准：1852105f / 2026-12-25 · [English](guide.md) | 简体中文
+
+## 多代理编排
+
+一个需求涉及多个模块时，可以让一个会话负责分工和汇总。先在 **设置 → 多代理编排** 打开开关，再用支持总控的引擎新建会话。
+
+在 Git 项目里可以这样下达任务：
+
+> 给 Atlas 加上邮箱验证码登录。先约定接口，再让 Claude Code 做登录页、Codex 做验证码校验、ZCode 补过期和重复提交测试。每个任务用独立的 Git 工作树。完成后汇总测试结果和改动，等我确认再合并。
+
+总控会话输入框上方的任务列表会显示各 Agent 的模型、推理强度、状态和耗时。你可以打开执行会话补充要求，或在 **任务中心 → 编排任务** 查看其他项目的进度。
+
+独立工作树让各个任务分别修改自己的文件。执行任务的 Agent 继承总控权限，工作树本身不提供系统级隔离。
+
+## 工作区 Bot 与长期记忆
+
+在侧栏选择 **Bots → 新建 Bot**，给项目建一个维护助手。和它商量好职责后，把角色设定写进项目的 `AGENTS.md`。
+
+![Atlas 维护助手的工作台](screenshots/bot-workbench.png)
+
+打开 **工作台与记忆**，把「邮件服务恢复后再跑一次登录回归」这类事项交给 Bot。开启 **自主复查** 后（需同时开启全局定时任务），Bot 会按约定时间检查进展。要调整计划或停止跟进，把议程项引用到输入框告诉它即可。
+
+**一个工作目录只能绑定一个 Bot。** 归档会停用关联的定时任务并保留目录绑定；永久删除后才能在原目录创建新的 Bot。
+
+### 长期记忆
+
+切到 **长期记忆**，可搜索之前的决定、偏好和经验，也能把过期记录标为失效。
+
+![在新会话中检索长期记忆](screenshots/bot-memory.png)
+
+Bot 会在会话空闲、上下文压缩等时机自动整理记忆，你也可以直接编辑工作区的 `MEMORY.md`。默认可用本地全文检索；在 **设置 → Bot 记忆** 里可指定后台整理引擎和模型，或接入兼容 OpenAI 的 Embedding 服务启用混合向量检索（启用后，待向量化的记忆、笔记和查询文本会发给你配置的服务）。
+
+## 在 Slack 里和 Bot 私聊
+
+离开电脑后，可以在 Slack 里继续和工作区 Bot 协作。Bot 共用同一个工作区与长期记忆，私聊默认延续上次会话；你可以在 Slack 看回复预览，回到 CloudCLI 查看工具调用和处理审批。
+
+<p align="center">
+  <img src="screenshots/slack-dm.png" width="300" alt="Slack 私聊示意图">
+</p>
+
+### 接入步骤
+
+1. 在 Slack App 开启 Socket Mode，订阅私聊消息事件 `message.im`，安装到工作区并准备好 Bot Token 和 App-Level Token。
+2. 在 CloudCLI 编辑已有 Bot，打开 **IM 连接 → 新建 Slack 连接**，填入凭据或环境变量引用（如 `env:SLACK_BOT_TOKEN`、`env:SLACK_APP_TOKEN`），测试并保存。
+3. 把自己的 **Slack 用户 ID** 加入授权白名单，确认连接已启用，再给应用发私信。未授权账号默认无法使用 Bot。
+
+![IM 连接设置](screenshots/bot-im.png)
+
+私聊指令：`!help` 查看指令，`!status` 查看状态，`!stop` 停止当前任务，`!new` 开启新会话（不会清空长期记忆）。
+
+> 从 Git 仓库运行时，需为服务进程设置 `CLOUDCLI_ENABLE_IM=1` 才会自动连接。建议先用 `default` 作为远程权限上限；Codex 的 `acceptEdits` 模式允许在工作区内自动执行命令，不会逐条弹出审批。
+
+## 定时任务
+
+在 **设置 → 定时任务** 启用定时任务，从侧栏进入 **任务中心**。支持单次或 Cron 循环执行，每条运行记录都可追溯结果并跳转到关联会话。
+
+![任务中心](screenshots/tasks-hub.png)
+
+- **复用会话**：适合每天跟进同一件事，支持按需定期轮换。
+- **每次新建**：适合从干净上下文开始，可单独选模型和推理强度。
+
+## 检查改动与手机接手
+
+在 **源代码管理** 逐行看 diff 并暂存/提交/放弃改动，在 **文件** 编辑代码、**终端** 跑测试，或用工作区内置浏览器核对页面。
+
+![Git 差异视图](screenshots/git-diff.png)
+
+### 手机 PWA 与远程 localhost 预览
+
+让手机通过可信网络访问 CloudCLI，在浏览器打开地址或添加到主屏幕即可。快速开始默认仅监听本机，跨设备使用需调整 `HOST` 或配反向代理。
+
+远程打开聊天中的 localhost 预览需配置独立 HTTPS 主机名：
+
+- `CLOUDCLI_PUBLIC_URL=https://app.example.com`
+- `CLOUDCLI_PREVIEW_ORIGIN=https://preview.example.com`
+- `CLOUDCLI_PREVIEW_PORT=3032`
+
+将主站和预览域分别反代到实际主站端口和回环 `3032`，并保留 `Host` 头。配置无效时只禁用预览；安全边界详见[系统全景](core/overview.md#认证与安全边界)。
+
+| 看执行进度 | 确认工具请求 | 读测试结果 |
+| :---: | :---: | :---: |
+| ![手机任务进度](screenshots/mobile-tasks.png) | ![手机工具审批](screenshots/mobile-permissions.png) | ![手机查看测试结果](screenshots/mobile-chat.png) |
+
+## 引擎接入
+
+- **Codex**：已内置 CLI，准备好 `~/.codex` 登录凭据或 API Key 即可。
+- **Claude Code**：安装 `claude` 并登录，或配置 API Key / `CLAUDE_CODE_OAUTH_TOKEN`。
+- **ZCode**：可使用桌面应用或独立 CLI。
+- **Antigravity / OpenCode / Cursor**：在运行 CloudCLI 的机器上安装并登录 `agy`、`opencode` v2 或 Cursor CLI。
+
+<details>
+<summary>查看模型选择、权限设置和单引擎对话截图</summary>
+
+| 选择模型 | 设置引擎权限 |
+| :---: | :---: |
+| ![模型选择](screenshots/providers.png) | ![权限模式](screenshots/settings-permissions.png) |
+
+![单引擎对话](screenshots/main-chat.png)
+
+</details>
+
+## 配置与数据备份
+
+| 环境变量 | 说明 | 默认值 |
+| --- | --- | --- |
+| `HOST` / `SERVER_PORT` | 监听地址与端口 | `0.0.0.0` / `3001` |
+| `WORKSPACES_ROOTS` | 工作区根目录（`:` 分隔，兼容 `WORKSPACES_ROOT`） | 用户主目录 |
+| `CLOUDCLI_EXTRA_READ_ROOTS` | 聊天文件链接的额外只读目录 | — |
+| `DATABASE_PATH` | SQLite 数据库路径（同一库仅允许单实例） | `~/.cloudcli/auth.db` |
+| `CLAUDE_CLI_PATH` / `CODEX_CLI_PATH` | 指定引擎 CLI 路径 | 自动查找 / 内置 |
+
+### 备份哪些数据
+
+- 应用数据：`~/.cloudcli/`（数据库、附件、任务产物）。
+- 各引擎保管自己的原始会话；项目内的 Bot 数据需一并备份：
+
+| 工作区文件 | 内容 |
+| --- | --- |
+| `AGENTS.md` | Bot 的角色设定和项目规范 |
+| `MEMORY.md` | 可手动编辑的长期记忆 |
+| `.bot/` | 工作台状态、记忆账本、阶段记录、归档与可重建索引（已加入本地 Git 排除规则） |
+
+## 开发与桌面端
+
+```bash
+npm run dev           # Vite 5173 + 服务端 3001
+npm run test:client   # 前端测试
+npm test              # 后端测试
+npm run typecheck
+npm run lint
+```
+
+开发与生产实例同时运行时，请使用不同的端口和 `DATABASE_PATH`。已安装 `cloudcli` 命令时可用 `cloudcli status` 查看配置和数据位置。
+
+Electron 桌面端先启动 Vite，再运行 `npm run desktop:dev`。macOS 和 Windows 打包命令分别为 `npm run desktop:dist:mac` 和 `npm run desktop:dist:win`。
