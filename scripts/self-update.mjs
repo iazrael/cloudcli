@@ -110,7 +110,7 @@ try {
   if (!claimProcessLock(deployLockPath)) {
     throw new Error(`a deployment or another update is running (${deployLockPath})`);
   }
-  await removePreviousVersion();
+  await clearLeftoverVersion();
   fromCommit = capture('git', ['rev-parse', 'HEAD']);
 
   if (options.mode === 'pull') {
@@ -327,6 +327,29 @@ function swapInPrevious(name) {
     throw error;
   }
   fs.rmSync(failed, { recursive: true, force: true });
+}
+
+// An earlier run leaves `.old` directories behind when it could not roll back
+// or died. They may be the only version that works, so they are only removed
+// once the installed build is proven to run.
+async function clearLeftoverVersion() {
+  const leftovers = REPLACED_DIRECTORIES.map((name) => `${name}.old`).filter((name) => fs.existsSync(path.join(root, name)));
+  if (leftovers.length === 0) return;
+  const answer = await readHealth(restartedServerHealthUrl());
+  if (!answer?.commit || answer.commit !== readInstalledCommit()) {
+    throw new Error(`An earlier update left the previous version in ${leftovers.join(', ')}, and the installed one is not confirmed to work. `
+      + 'Put these directories back, or delete them if they are not needed, before updating again.');
+  }
+  await removePreviousVersion();
+}
+
+/** The commit `dist` was built from, or null when it does not say. */
+function readInstalledCommit() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(root, 'dist', 'build-info.json'), 'utf8')).commit ?? null;
+  } catch {
+    return null;
+  }
 }
 
 async function removePreviousVersion() {

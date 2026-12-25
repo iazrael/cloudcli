@@ -33,6 +33,8 @@ type Scenario = {
   failingCommand?: string;
   /** The port only the ecosystem file knows, as after an edited env block. */
   portFromEcosystem?: boolean;
+  /** Leaves `.old` directories of an earlier run, with the server on this build. */
+  leftoversWithServerOn?: 'the installed build' | 'another build' | 'no build';
   /** Holds the deployment lock with this process's pid. */
   deploying?: boolean;
 };
@@ -102,6 +104,10 @@ async function runUpdate(context: TestContext, scenario: Scenario) {
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, 'old');
   }
+  if (scenario.leftoversWithServerOn) {
+    writeFileSync(path.join(root, 'dist', 'build-info.json'), JSON.stringify({ commit: fromCommit }));
+    for (const name of ['dist.old', 'dist-server.old', 'node_modules.old']) mkdirSync(path.join(root, name));
+  }
 
   const stubPath = path.join(base, 'stub.cjs');
   writeFileSync(stubPath, STUB);
@@ -122,6 +128,11 @@ async function runUpdate(context: TestContext, scenario: Scenario) {
   const server = createServer((request, response) => {
     assert.equal(request.url, '/health');
     const calls = pm2Calls();
+    if (calls.length === 0 && scenario.leftoversWithServerOn) {
+      response.statusCode = scenario.leftoversWithServerOn === 'no build' ? 503 : 200;
+      response.end(JSON.stringify({ commit: scenario.leftoversWithServerOn === 'another build' ? 'ffff' : fromCommit }));
+      return;
+    }
     if (calls.at(-1) === 'stop' && !(scenario.stopAfterRestart && calls.includes('restart'))) {
       // A stopped server does not answer.
       request.socket.destroy();
@@ -251,6 +262,21 @@ test('replaces nothing under a new server that cannot be stopped', async (contex
     assert.deepEqual(result.installed, { client: 'new', server: 'new', dependency: 'new' });
     assert.deepEqual(result.leftovers, ['dist.old', 'dist-server.old', 'node_modules.old'], 'the previous version stays available');
   }
+});
+
+test('keeps what an earlier rollback left behind until the installed build is proven', async (context) => {
+  for (const leftoversWithServerOn of ['another build', 'no build'] as const) {
+    const result = await runUpdate(context, { pull: true, leftoversWithServerOn });
+    assert.deepEqual(result.pm2Calls, [], leftoversWithServerOn);
+    assert.equal(result.state.state, 'failed');
+    assert.match(result.state.error ?? '', /left the previous version in node_modules\.old, dist-server\.old, dist\.old/);
+    assert.equal(result.commit, 'old');
+    assert.deepEqual(result.leftovers, ['dist.old', 'dist-server.old', 'node_modules.old']);
+  }
+
+  const proven = await runUpdate(context, { pull: true, leftoversWithServerOn: 'the installed build' });
+  assert.equal(proven.state.state, 'succeeded');
+  assert.deepEqual(proven.leftovers, []);
 });
 
 test('a failed install or build puts the previous version back', async (context) => {
