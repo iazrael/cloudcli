@@ -12,7 +12,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import cors from 'cors';
 import compression from 'compression';
 
-import { findApplicationRoot, getErrorCode, getModuleDirectory, IS_PLATFORM, terminalTextStyles } from '@/shared/utils.js';
+import { findApplicationRoot, getErrorCode, getModuleDirectory, IS_PLATFORM, readTextFile, terminalTextStyles } from '@/shared/utils.js';
 import {
     closeSessionsWatcher,
     initializeSessionsWatcher,
@@ -145,13 +145,7 @@ const RUNNING_VERSION = (() => {
 })();
 // The commit of the running build, captured at startup for the same reason. The
 // self-updater asks `/health` for it to tell which build a restart brought up.
-const RUNNING_COMMIT = readBuiltCommit(APP_ROOT, (filePath) => {
-    try {
-        return fs.readFileSync(filePath, 'utf8');
-    } catch {
-        return null;
-    }
-});
+const RUNNING_COMMIT = readBuiltCommit(APP_ROOT, readTextFile);
 const systemRoutes = createSystemModule({
     appRoot: APP_ROOT,
     installMode,

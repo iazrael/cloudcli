@@ -1,3 +1,4 @@
+import type { OpenCodeMcpServerConfig } from '@/shared/types.js';
 /**
  * OpenCode Service API Client
  *
@@ -82,11 +83,6 @@ export type OpenCodePermissionRule = {
   resource: string;
   effect: 'allow' | 'deny' | 'ask';
 };
-
-/** An MCP server as the service registers it (`PUT /api/experimental/mcp/:server`). */
-export type OpenCodeMcpServerConfig =
-  | { type: 'local'; command: string[]; cwd?: string; environment: Record<string, string>; codemode: boolean }
-  | { type: 'remote'; url: string; headers: Record<string, string>; oauth: false; codemode: boolean };
 
 /** One attachment on a prompt; `uri` is a `data:` or `file:` URI. */
 export type OpenCodePromptFile = {

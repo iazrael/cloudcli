@@ -77,6 +77,7 @@ function readNativeAntigravityTitle(nativeSessionId: string): string | null {
       }
       return stripped;
     } catch {
+      console.warn('[AntigravityTitle] Native title query failed.');
       // Best-effort fallback only; the periodic synchronizer still catches later writes.
     } finally {
       db?.close();
@@ -117,14 +118,27 @@ function hasAntigravityTitleModel(models: ProviderModelsDefinition): boolean {
   return matched.option.effort?.values.some((entry) => entry.value === requiredTier) === true;
 }
 
+function titleTimeoutError(): AppError {
+  return new AppError('Antigravity title deadline expired.', {
+    code: 'ANTIGRAVITY_TITLE_TIMEOUT',
+    statusCode: 504,
+  });
+}
+
+function scheduleTitleTimeout(controller: AbortController, delay: number) {
+  const timer = setTimeout(() => controller.abort(titleTimeoutError()), delay);
+  timer.unref?.();
+  return timer;
+}
+
 function eligible(target: AntigravitySessionTitleTarget, signal: AbortSignal, deadline: number): boolean {
   if (target.models) {
     antigravitySessionTitleService.syncModelAvailability(target.models);
   }
+  signal.throwIfAborted();
+  if (Date.now() >= deadline) throw titleTimeoutError();
   if (
-    signal.aborted
-    || Date.now() >= deadline
-    || !antigravitySessionTitleService.getSettings().enabled
+    !antigravitySessionTitleService.getSettings().enabled
     || titleModelAvailable === false
   ) {
     return false;
@@ -217,7 +231,7 @@ async function execute(
 ): Promise<void> {
   if (!eligible(target, controller.signal, deadline)) return;
   const prompt = await findPrompt(target, controller.signal);
-  if (!prompt || !eligible(target, controller.signal, deadline)) return;
+  if (!eligible(target, controller.signal, deadline) || !prompt) return;
   const remainingMs = Math.max(1, deadline - Date.now());
   const title = await antigravitySessionTitleService.generateTitle({
     prompt,
@@ -318,13 +332,7 @@ export const antigravitySessionTitleService = {
     }
     const timeoutMs = input.timeoutMs && input.timeoutMs > 0 ? Math.round(input.timeoutMs) : DEFAULT_DEADLINE_MS;
     const controller = new AbortController();
-    const timer = setTimeout(() => {
-      controller.abort(new AppError('Antigravity title deadline expired.', {
-        code: 'ANTIGRAVITY_TITLE_TIMEOUT',
-        statusCode: 504,
-      }));
-    }, timeoutMs);
-    timer.unref?.();
+    const timer = scheduleTitleTimeout(controller, timeoutMs);
     try {
       return await generateAntigravitySessionTitle({
         prompt: input.prompt,
@@ -353,13 +361,7 @@ export const antigravitySessionTitleService = {
       return Promise.resolve();
     }
 
-    const timer = setTimeout(() => {
-      controller.abort(new AppError('Antigravity title deadline expired.', {
-        code: 'ANTIGRAVITY_TITLE_TIMEOUT',
-        statusCode: 504,
-      }));
-    }, Math.max(1, deadline - Date.now()));
-    timer.unref?.();
+    const timer = scheduleTitleTimeout(controller, Math.max(1, deadline - Date.now()));
 
     const snapshot = { ...target };
     const done = tail

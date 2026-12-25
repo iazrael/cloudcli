@@ -217,7 +217,8 @@ async function readHealth(url) {
     const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
     const body = await response.json();
     return response.ok ? body : null;
-  } catch {
+  } catch (error) {
+    log(`Health check unavailable: ${error.code ?? error.name}`);
     // Not listening yet, or not our server.
     return null;
   }
@@ -351,7 +352,8 @@ async function clearLeftoverVersion() {
 function readInstalledCommit() {
   try {
     return JSON.parse(fs.readFileSync(path.join(root, 'dist', 'build-info.json'), 'utf8')).commit ?? null;
-  } catch {
+  } catch (error) {
+    log(`Cannot read installed build metadata: ${error.code ?? error.name}`);
     return null;
   }
 }
@@ -506,7 +508,8 @@ function runShell(commandLine, extraEnvironment = {}) {
       // when taskkill is unavailable or the direct child already exited.
       try {
         child.kill('SIGKILL');
-      } catch {
+      } catch (error) {
+        log(`Could not stop child process: ${error.code ?? error.name}`);
         // Already gone.
       }
     }, COMMAND_TIMEOUT_MS);
@@ -584,7 +587,8 @@ function log(line) {
 function readState() {
   try {
     return JSON.parse(fs.readFileSync(options.state, 'utf8'));
-  } catch {
+  } catch (error) {
+    log(`Cannot read update state: ${error.code ?? error.name}`);
     // Not written yet, or a corrupt file the next write replaces.
     return {};
   }

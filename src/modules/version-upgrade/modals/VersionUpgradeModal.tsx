@@ -4,7 +4,8 @@ import { useTranslation } from 'react-i18next';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
-import { SelfUpdateDialog } from '@/modules/version-upgrade/SelfUpdateDialog';
+import { UpdateDialogFrame } from '@/modules/version-upgrade/modals/UpdateDialogFrame';
+import { SelfUpdateDialog } from '@/modules/version-upgrade/modals/SelfUpdateDialog';
 import type { ReleaseInfo, SystemUpdateController } from '@/shared/types';
 
 type VersionUpgradeModalProps = {
@@ -47,11 +48,7 @@ export function VersionUpgradeModal({
         .trim();
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <button className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose}
-                aria-label={t('versionUpdate.ariaLabels.closeModal')} tabIndex={-1} />
-            <section role="dialog" aria-modal="true" aria-label={title}
-                className="relative flex max-h-[90dvh] w-full min-w-0 max-w-xl flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl dark:border-gray-700 dark:bg-gray-800">
+        <UpdateDialogFrame title={title} onClose={onClose}>
                 <div className="overflow-y-auto overscroll-contain p-5 [overflow-wrap:anywhere]">
                     <header className="flex items-start justify-between gap-2">
                         <div>
@@ -87,8 +84,7 @@ export function VersionUpgradeModal({
                         </a>
                     )}
                 </footer>
-            </section>
-        </div>
+        </UpdateDialogFrame>
     );
 }
 

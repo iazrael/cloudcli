@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
-import { botsDb, projectsDb, sessionsDb, sessionWorkDb, type SessionInterruption } from '@/modules/database/index.js';
+import { botsDb, projectsDb, sessionsDb, sessionWorkDb } from '@/modules/database/index.js';
 import { broadcastSessionRemoved, broadcastSessionUpserted, chatRunRegistry } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { providerRuntimeService } from '@/modules/providers/services/provider-runtime.service.js';
@@ -19,6 +19,7 @@ import type {
   FetchHistoryResult,
   LLMProvider,
   NormalizedMessage,
+  SessionInterruption,
   WorkflowAgentActivity,
 } from '@/shared/types.js';
 import {

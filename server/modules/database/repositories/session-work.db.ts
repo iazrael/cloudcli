@@ -11,21 +11,7 @@
  */
 
 import { getConnection } from '@/modules/database/connection.js';
-
-/** A session with work in progress. Consumer: the providers module's session work tracker. */
-export type SessionWork = {
-  sessionId: string;
-  /** False when the work can have ended without its record being closed yet. */
-  certain: boolean;
-};
-
-export type SessionInterruption = {
-  id: number;
-  /** ISO instant of the server start that found the work unfinished. */
-  interruptedAt: string;
-  /** False when the work may have ended just before the server did. */
-  certain: boolean;
-};
+import type { SessionWork, SessionInterruption } from '@/shared/types.js';
 
 export const sessionWorkDb = {
   /** Makes `work` the sessions with work in progress. */

@@ -109,7 +109,9 @@ const readQuoteReference = (blockquote: HTMLElement): QuoteReference => {
 // or Electron denies it, expose an ordinary safe link for a second gesture.
 function PreviewLink({ href, children }: { href: string; children: React.ReactNode }) {
   const { t } = useTranslation('chat');
+  // Keep the safe link for a second gesture if the popup was blocked.
   const [fallback, setFallback] = useState('');
+  // Show the failure until the next preview attempt.
   const [error, setError] = useState('');
   async function open() {
     setFallback(''); setError('');

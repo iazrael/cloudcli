@@ -42,7 +42,10 @@ export async function runOpenCodeEphemeralPrompt(
   if (requestedModel) {
     // The caller picks a cheap effort without knowing the model; one the model
     // does not offer would fail the request.
-    const models = input.effort ? await deps.getModels().catch(() => null) : null;
+    const models = input.effort ? await deps.getModels().catch(() => {
+      console.warn('[OpenCode] Model effort lookup failed.');
+      return null;
+    }) : null;
     model = parseOpenCodeModelRef(requestedModel, resolveModelEffort(requestedModel, input.effort, models));
   }
 

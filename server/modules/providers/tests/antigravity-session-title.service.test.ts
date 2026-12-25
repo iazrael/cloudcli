@@ -496,3 +496,20 @@ test('disabling title generation mid-flight does not permanently mark the sessio
 
   assert.equal(sessionsDb.getSessionById('app-mid-disable')?.auto_title_status, null);
 });
+
+test('a title expiring in the queue records failure without calling the model or retrying', async (t) => {
+  sessionsDb.createAppSession('queued', 'antigravity', directory, '首句');
+  sessionsDb.assignProviderSessionId('queued', 'native-queued');
+  const generate = t.mock.method(antigravitySessionTitleService, 'generateTitle', async () => 'late');
+  const target = {
+    appSessionId: 'queued', nativeSessionId: 'native-queued', workingDirectory: directory,
+    isNewSession: true, models: CATALOG_WITH_HELIUM, initialPrompt: 'Fix build',
+  };
+  const now = Date.now();
+  const pending = antigravitySessionTitleService.enqueue(target);
+  t.mock.method(Date, 'now', () => now + 31_000);
+  await pending;
+  assert.equal(sessionsDb.getSessionById('queued')?.auto_title_status, 'failed');
+  await antigravitySessionTitleService.enqueue(target);
+  assert.equal(generate.mock.callCount(), 0);
+});

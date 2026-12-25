@@ -1927,7 +1927,6 @@ export type RunOutcome = {
 export type {
   SystemUpdateCommit,
   SystemUpdateJob,
-  SystemUpdateJobState,
   SystemUpdateMode,
   SystemUpdateRefusal,
   SystemUpdateStatus,
@@ -3250,3 +3249,28 @@ export type ImOutboxIssueRecord = {
   createdAt: number;
   updatedAt: number;
 };
+
+// ---------------------------
+//----------------- Session work ------------
+/** A session with work in progress. Consumer: the providers module's session work tracker. */
+export type SessionWork = {
+  sessionId: string;
+  /** False when the work can have ended without its record being closed yet. */
+  certain: boolean;
+};
+
+/** Startup interruption metadata used by the database and provider history. */
+export type SessionInterruption = {
+  id: number;
+  /** ISO instant of the server start that found the work unfinished. */
+  interruptedAt: string;
+  /** False when the work may have ended just before the server did. */
+  certain: boolean;
+};
+
+// ---------------------------
+//----------------- OpenCode registration ------------
+/** An MCP server as the service registers it (`PUT /api/experimental/mcp/:server`). */
+export type OpenCodeMcpServerConfig =
+  | { type: 'local'; command: string[]; cwd?: string; environment: Record<string, string>; codemode: boolean }
+  | { type: 'remote'; url: string; headers: Record<string, string>; oauth: false; codemode: boolean };

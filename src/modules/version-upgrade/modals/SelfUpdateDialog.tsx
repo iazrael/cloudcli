@@ -2,6 +2,7 @@ import { X } from 'lucide-react';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { UpdateDialogFrame } from '@/modules/version-upgrade/modals/UpdateDialogFrame';
 import { api } from '@/shared/api';
 import { BUILD_INFO } from '@/shared/constants';
 import { useBusySessionIdSet } from '@/shared/context/SessionProtectionContext';
@@ -62,7 +63,7 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
         setStartError(null);
         try {
             const response = await api.system.update();
-            const body = await response.json().catch(() => null) as
+            const body = await response.json() as
                 | { jobId?: string; error?: { code?: SystemUpdateRefusal; message?: string } }
                 | null;
             if (response.ok && body?.jobId) {
@@ -93,11 +94,7 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
         : mode === 'rebuild' ? t('versionUpdate.rebuildHint') : null;
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <button className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose}
-                aria-label={t('versionUpdate.ariaLabels.closeModal')} tabIndex={-1} />
-            <section role="dialog" aria-modal="true" aria-label={title}
-                className="relative flex max-h-[90dvh] w-full min-w-0 max-w-xl flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xl dark:border-gray-700 dark:bg-gray-800">
+        <UpdateDialogFrame title={title} onClose={onClose}>
                 <div className="space-y-4 overflow-y-auto overscroll-contain p-5 [overflow-wrap:anywhere]">
                     <header className="flex items-start justify-between gap-2">
                         <div>
@@ -193,8 +190,7 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                         </button>
                     )}
                 </footer>
-            </section>
-        </div>
+        </UpdateDialogFrame>
     );
 }
 

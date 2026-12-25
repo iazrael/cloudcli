@@ -410,6 +410,7 @@ const readRecentOpenCodeSessionModels = (): string[] => {
       db.close();
     }
   } catch {
+    console.warn('[OpenCode] Recent model history unavailable.');
     // No database, or a layout without these columns: there is no history to use.
     return [];
   }

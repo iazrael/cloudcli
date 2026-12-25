@@ -29,6 +29,7 @@ export function useSystemUpdate(): SystemUpdateController {
       setStatus(data);
       return data;
     } catch {
+      console.warn('[SystemUpdate] Cannot load update status.');
       return null;
     }
   }, []);

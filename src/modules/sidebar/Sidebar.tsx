@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useDeviceSettings } from '@/shared/hooks/useDeviceSettings';
-import { useSystemUpdate } from '@/shared/hooks/useSystemUpdate';
+import { useSystemUpdate } from '@/modules/sidebar/hooks/useSystemUpdate';
 import { useVersionCheck } from '@/shared/hooks/useVersionCheck';
 import { useUiPreferences, useSetUiPreference } from '@/shared/context/UiPreferencesContext';
 import { GITHUB_REPO_NAME, GITHUB_REPO_OWNER } from '@/shared/constants';

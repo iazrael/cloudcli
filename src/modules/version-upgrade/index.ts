@@ -1,1 +1,1 @@
-export { VersionUpgradeModal } from '@/modules/version-upgrade/VersionUpgradeModal';
+export { VersionUpgradeModal } from '@/modules/version-upgrade/modals/VersionUpgradeModal';

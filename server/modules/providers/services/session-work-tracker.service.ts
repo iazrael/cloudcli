@@ -1,4 +1,5 @@
-import { sessionsDb, sessionWorkDb, type SessionWork } from '@/modules/database/index.js';
+import type { SessionWork } from '@/shared/types.js';
+import { sessionsDb, sessionWorkDb } from '@/modules/database/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { chatRunRegistry } from '@/modules/websocket/index.js';
 

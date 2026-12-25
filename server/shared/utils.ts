@@ -3765,3 +3765,15 @@ export function isExistingDirectory(targetPath: string): boolean {
     throw error;
   }
 }
+
+// ---------------------------
+//----------------- Optional update metadata ------------
+/** Reads optional update files for the system module and server health metadata. Missing files are normal. Other read errors are logged without file contents. */
+export function readTextFile(filePath: string): string | null {
+  try {
+    return fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if (getErrorCode(error) !== 'ENOENT') console.warn('[SystemUpdate] Cannot read update file.', getErrorCode(error));
+    return null;
+  }
+}

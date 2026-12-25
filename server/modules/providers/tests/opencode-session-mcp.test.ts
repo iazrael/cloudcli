@@ -4,7 +4,6 @@ import test from 'node:test';
 import {
   OpenCodeApiError,
   type OpenCodeApiClient,
-  type OpenCodeMcpServerConfig,
 } from '@/modules/providers/list/opencode/opencode-api.client.js';
 import {
   OpenCodeSessionMcpManager,
@@ -14,7 +13,7 @@ import {
   toSessionMcpToolName,
 } from '@/modules/providers/list/opencode/opencode-session-mcp.js';
 import { toClientToolName } from '@/modules/providers/list/opencode/opencode-subagent.js';
-import type { ProviderMcpServer, SessionDynamicMcpServer } from '@/shared/types.js';
+import type { OpenCodeMcpServerConfig, ProviderMcpServer, SessionDynamicMcpServer } from '@/shared/types.js';
 
 const botServer = (token = 'token-a'): SessionDynamicMcpServer => ({
   type: 'stdio',

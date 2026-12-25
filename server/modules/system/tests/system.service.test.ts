@@ -364,3 +364,16 @@ test('a job the runner never picked up expires after the launch grace period', a
   });
   assert.equal((await createSystemUpdateService(lost.dependencies).getStatus()).job?.state, 'failed');
 });
+
+test('update preserves the first unstaged filename', async () => {
+  const harness = createHarness({ git: { 'status --porcelain --untracked-files=no': ' M server/index.ts\n' } });
+  assert.deepEqual((await createSystemUpdateService(harness.dependencies).getStatus()).dirtyFiles, ['server/index.ts']);
+});
+
+test('unverified git checks block the update before launching the runner', async () => {
+  for (const check of ['status --porcelain --untracked-files=no', 'rev-list --left-right --count HEAD...@{u}']) {
+    const harness = createHarness({ git: { 'rev-parse HEAD': 'dddd', [check]: null } });
+    await assert.rejects(createSystemUpdateService(harness.dependencies).startUpdate(), /git check failed/i);
+    assert.deepEqual(harness.launched, []);
+  }
+});

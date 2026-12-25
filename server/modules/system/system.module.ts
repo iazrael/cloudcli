@@ -8,7 +8,7 @@ import type { Router } from 'express';
 
 import { appConfigDb } from '@/modules/database/index.js';
 import type { SystemUpdateMode } from '@/shared/types.js';
-import { IS_PLATFORM } from '@/shared/utils.js';
+import { IS_PLATFORM, readTextFile } from '@/shared/utils.js';
 
 import { claimProcessLock, isProcessAlive, releaseProcessLock } from '../../../shared/processLock.js';
 
@@ -36,14 +36,6 @@ function resolvePm2AppName(): string | null {
   if (process.env.pm_id === undefined) return null;
   const name = process.env.name;
   return name && SAFE_PM2_APP_NAME.test(name) ? name : null;
-}
-
-function readTextFile(filePath: string): string | null {
-  try {
-    return fs.readFileSync(filePath, 'utf8');
-  } catch {
-    return null;
-  }
 }
 
 function writeTextFile(filePath: string, content: string): void {

@@ -72,7 +72,7 @@ function safeResponseHeaders(
         headers.location = target.pathname + target.search + target.hash;
       }
     } catch {
-      /* Invalid or off-target redirect is not sent to the browser. */
+      console.warn('[Preview] Invalid redirect ignored.');
     }
   }
   return headers;
@@ -140,7 +140,7 @@ function handle(req: Request, res: Response, grants: PreviewGrants): void {
     try {
       if (req.headers.referer) referer = new URL(req.headers.referer);
     } catch {
-      /* Not a same-origin referer. */
+      console.warn('[Preview] Invalid referer ignored.');
     }
     const originAllowed =
       req.headers.origin !== undefined

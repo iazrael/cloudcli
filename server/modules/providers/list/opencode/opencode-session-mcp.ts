@@ -24,13 +24,12 @@
 
 import { createHash } from 'node:crypto';
 
-import type { ProviderMcpServer, SessionDynamicMcpServer } from '@/shared/types.js';
+import type { OpenCodeMcpServerConfig, ProviderMcpServer, SessionDynamicMcpServer } from '@/shared/types.js';
 import { errorMessage } from '@/shared/utils.js';
 
 import {
   isMissingOpenCodeRoute,
   type OpenCodeApiClient,
-  type OpenCodeMcpServerConfig,
   type OpenCodePermissionRule,
 } from './opencode-api.client.js';
 

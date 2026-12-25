@@ -34,7 +34,9 @@ function readLockOwner(lockPath) {
   try {
     const { pid } = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
     return typeof pid === 'number' ? pid : null;
-  } catch {
+  } catch (error) {
+    if (error instanceof SyntaxError) console.warn('[ProcessLock] Invalid lock record.');
+    else if (error.code !== 'ENOENT') throw error;
     return null;
   }
 }
@@ -45,7 +47,8 @@ function isLockHeld(lockPath) {
   if (owner !== null) return isProcessAlive(owner);
   try {
     return Date.now() - fs.statSync(lockPath).mtimeMs < UNREADABLE_LOCK_GRACE_MS;
-  } catch {
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
     // Released in the meantime.
     return false;
   }

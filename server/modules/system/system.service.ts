@@ -59,6 +59,7 @@ export function readBuiltCommit(appRoot: string, readTextFile: (filePath: string
     const parsed = JSON.parse(raw) as { commit?: unknown };
     return typeof parsed.commit === 'string' && parsed.commit ? parsed.commit : null;
   } catch {
+    console.warn('[SystemUpdate] Invalid build metadata.');
     return null;
   }
 }
@@ -83,6 +84,7 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
     try {
       return JSON.parse(raw) as PersistedJob;
     } catch {
+      console.warn('[SystemUpdate] Invalid job state.');
       return null;
     }
   }
@@ -136,7 +138,11 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
 
   async function git(args: string[]): Promise<string | null> {
     const result = await dependencies.runGit(args);
-    return result.exitCode === 0 ? result.stdout.trim() : null;
+    if (result.exitCode !== 0) {
+      if (args.includes('--symbolic-full-name')) return null;
+      throw new AppError(`Git check failed (git ${args[0]}).`, { code: 'GIT_CHECK_FAILED', statusCode: 503 });
+    }
+    return args[0] === 'status' ? result.stdout : result.stdout.trim();
   }
 
   async function fetchIfStale(force: boolean): Promise<void> {
@@ -186,9 +192,11 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
 
     const headCommit = await git(['rev-parse', 'HEAD']);
     const remoteCommit = await git(['rev-parse', '@{u}']);
-    const [ahead, behind] = ((await git(['rev-list', '--left-right', '--count', 'HEAD...@{u}'])) ?? '0 0')
-      .split(/\s+/)
-      .map((value) => Number.parseInt(value, 10) || 0);
+    const counts = await git(['rev-list', '--left-right', '--count', 'HEAD...@{u}']);
+    if (!branch || !headCommit || !remoteCommit || !counts || !/^\d+\s+\d+$/.test(counts)) {
+      throw new AppError('Git check failed (invalid revision data).', { code: 'GIT_CHECK_FAILED', statusCode: 503 });
+    }
+    const [ahead, behind] = counts.split(/\s+/).map(Number);
 
     const commits: SystemUpdateCommit[] = behind > 0
       ? ((await git(['log', '--format=%h%x09%s', `-n${MAX_LISTED_COMMITS}`, 'HEAD..@{u}'])) ?? '')
