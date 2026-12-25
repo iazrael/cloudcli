@@ -3048,6 +3048,23 @@ export type ImOutboxStatus =
   | 'failed_permanent'
   | 'cancelled';
 
+/** Normalized inbound message shared by IM transports and the router. Verify its sender before dispatch. */
+export type ImInboundEvent = {
+  connectionId: string;
+  platform: ImPlatform;
+  workspaceId: string;
+  channelId: string;
+  messageTs: string;
+  /** Null for top-level DM messages; root thread_ts for thread replies. */
+  replyThreadTs: string | null;
+  eventId: string | null;
+  externalUserId: string;
+  text: string;
+  isDM: boolean;
+  isSelf: boolean;
+  isSystemChange: boolean;
+};
+
 /** Internal IM connection shared by the database, router and dispatcher. Map to a masked summary before returning it to clients. */
 export type ImConnectionRow = {
   connection_id: string;

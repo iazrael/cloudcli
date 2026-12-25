@@ -13,10 +13,10 @@ import type { BotsRuntime } from '@/modules/bots/index.js';
 import { projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { sessionsService } from '@/modules/providers/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
-import type { BotRecord, ImConnectionRow, LLMProvider } from '@/shared/types.js';
+import type { BotRecord, ImConnectionRow, ImInboundEvent, LLMProvider } from '@/shared/types.js';
 
 import type { ImCommandRouter } from './im-command-router.service.js';
-import type { ImConnectionManager, ImInboundEvent } from './im-connection-manager.service.js';
+import type { ImConnectionManager } from './im-connection-manager.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
 import { splitMarkdownSegments } from './im-dispatcher.service.js';
 
@@ -91,7 +91,7 @@ export function createImConversationRouter(dependencies: {
           );
         }
       })
-      .catch(() => undefined);
+      .catch(() => console.warn('[IM] Could not update Slack reaction.'));
   };
 
   const resolveActiveBot = (botId: string): BotRecord | null => {
@@ -238,6 +238,7 @@ export function createImConversationRouter(dependencies: {
           inboxId: `ctrl_${randomUUID()}`,
           connectionId,
           segmentKey: 'control_reply',
+          nextRetryAt: result.rateLimited ? Date.now() + (result.retryAfterMs ?? 5000) : 0,
           channelId,
           threadTs: replyThreadTs,
           externalUserId,
@@ -301,7 +302,7 @@ export function createImConversationRouter(dependencies: {
                 messageTs: event.messageTs,
                 emoji: fromEmoji,
               })
-              .catch(() => undefined);
+              .catch(() => console.warn('[IM] Could not update Slack reaction.'));
           }
           if (toEmoji) {
             await dependencies.connectionManager
@@ -311,7 +312,7 @@ export function createImConversationRouter(dependencies: {
                 messageTs: event.messageTs,
                 emoji: toEmoji,
               })
-              .catch(() => undefined);
+              .catch(() => console.warn('[IM] Could not update Slack reaction.'));
           }
         };
         void (async () => {
@@ -447,7 +448,7 @@ export function createImConversationRouter(dependencies: {
               sessionsDb.deleteSessionById(plannedSessionId);
               dependencies.db.deleteSessionIntent(plannedSessionId);
             } catch {
-              // Keep intent row so restart recovery can clean up the orphan session.
+              console.warn('[IM] Session cleanup failed, retaining intent for recovery:', plannedSessionId);
             }
             throw error;
           }

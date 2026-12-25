@@ -157,7 +157,7 @@ export function createImCredentialsService(options: {
     try {
       fs.chmodSync(dir, 0o700);
     } catch {
-      // Best-effort on filesystems where chmod is unsupported.
+      console.warn('[IM] Cannot restrict credential directory permissions.');
     }
     const tempPath = path.join(dir, `.im-credentials.${process.pid}.${randomUUID()}.tmp`);
     const payload: CredentialsFilePayload = { version: 1, entries };
@@ -173,7 +173,7 @@ export function createImCredentialsService(options: {
     try {
       fs.chmodSync(filePath, 0o600);
     } catch {
-      // Best-effort on filesystems where chmod is unsupported.
+      console.warn('[IM] Cannot restrict credential file permissions.');
     }
   };
 

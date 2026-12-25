@@ -28,10 +28,9 @@ import {
   userDb,
 } from '@/modules/database/index.js';
 import { chatRunRegistry, setBotSessionTurnHook } from '@/modules/websocket/index.js';
-import type { AnyRecord, LLMProvider } from '@/shared/types.js';
+import type { AnyRecord, ImInboundEvent, LLMProvider } from '@/shared/types.js';
 
 import type {
-  ImInboundEvent,
   ImOutboundSendInput,
   ImOutboundSendResult,
 } from '../im-connection-manager.service.js';
@@ -495,5 +494,19 @@ test('unbinding during a failed Slack send prevents a new pending retry', async 
     await sendInbound({ text: '!status' });
     assert.equal(enqueue.mock.callCount(), 0);
     assert.equal(imModule.db.findActiveBinding(connectionId, 'T001', 'U001'), null);
+  });
+});
+
+test('a throttled control reply is claimable only when the initial Retry-After expires', async (t) => {
+  await withImTestHarness(async ({ imModule, sendInbound, setNextPostResult }) => {
+    const enqueue = t.mock.method(imModule.db, 'enqueueOutboxIdempotent');
+    setNextPostResult(() => ({ ok: false, rateLimited: true, retryAfterMs: 60_000, error: 'rate limited' }));
+    const start = Date.now();
+    await sendInbound({ text: '!status' });
+    const [input] = enqueue.mock.calls[0]!.arguments;
+    const [row] = imModule.db.listOutboxByInboxId(input.inboxId);
+    assert.ok(row && row.next_retry_at >= start + 60_000);
+    assert.equal(imModule.db.claimDueOutbox(1, row.next_retry_at - 1).length, 0);
+    assert.equal(imModule.db.claimDueOutbox(1, row.next_retry_at)[0]?.outbox_id, row.outbox_id);
   });
 });

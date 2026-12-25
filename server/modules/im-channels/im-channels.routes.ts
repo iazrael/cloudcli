@@ -12,7 +12,7 @@ import express from 'express';
 import { z } from 'zod';
 
 import type { BotsRuntime } from '@/modules/bots/index.js';
-import type { ImModuleHealthStatus } from '@/shared/types.js';
+import type { ImInboxRow, ImModuleHealthStatus } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
 import {
@@ -31,6 +31,22 @@ import {
   mapImIdentityBindingRow,
 } from './im-database.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
+
+function mapInboxItem(row: ImInboxRow) {
+  return {
+    inboxId: row.inbox_id,
+    connectionId: row.connection_id,
+    channelId: row.channel_id,
+    externalUserId: row.external_user_id,
+    sessionId: row.session_id,
+    runId: row.run_id,
+    status: row.status,
+    errorCode: row.error_code,
+    errorMessage: row.error_message,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
 
 function readAuthenticatedUserId(req: express.Request): number {
   const user = (req as express.Request & { user?: { id?: number | string } }).user;
@@ -225,19 +241,7 @@ export function createImChannelsRouter(dependencies: {
       const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
       const rows = dependencies.db.listRecentInboxByConnection(connectionId, limit);
       res.json({
-        items: rows.map((row) => ({
-          inboxId: row.inbox_id,
-          connectionId: row.connection_id,
-          channelId: row.channel_id,
-          externalUserId: row.external_user_id,
-          sessionId: row.session_id,
-          runId: row.run_id,
-          status: row.status,
-          errorCode: row.error_code,
-          errorMessage: row.error_message,
-          createdAt: row.created_at,
-          updatedAt: row.updated_at,
-        })),
+        items: rows.map(mapInboxItem),
       });
     } catch (error) {
       next(error);
@@ -251,19 +255,7 @@ export function createImChannelsRouter(dependencies: {
       const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
       const { reconciliationInbox, failedOutbox } = dependencies.db.listIssuesByConnectionId(connectionId, limit);
       res.json({
-        reconciliationItems: reconciliationInbox.map((row) => ({
-          inboxId: row.inbox_id,
-          connectionId: row.connection_id,
-          channelId: row.channel_id,
-          externalUserId: row.external_user_id,
-          sessionId: row.session_id,
-          runId: row.run_id,
-          status: row.status,
-          errorCode: row.error_code,
-          errorMessage: row.error_message,
-          createdAt: row.created_at,
-          updatedAt: row.updated_at,
-        })),
+        reconciliationItems: reconciliationInbox.map(mapInboxItem),
         failedOutboxItems: failedOutbox.map((row) => ({
           outboxId: row.outbox_id,
           inboxId: row.inbox_id,

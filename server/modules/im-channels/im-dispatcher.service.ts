@@ -505,15 +505,15 @@ export function createImDispatcher(dependencies: {
             if (prevEmoji) {
               await dependencies.connectionManager
                 .removeReaction(connId, { channelId, threadTs, messageTs: sourceTs, emoji: prevEmoji })
-                .catch(() => undefined);
+                .catch(() => console.warn('[IM] Could not update Slack reaction.'));
             }
             if (nextEmoji) {
               await dependencies.connectionManager
                 .addReaction(connId, { channelId, threadTs, messageTs: sourceTs, emoji: nextEmoji })
-                .catch(() => undefined);
+                .catch(() => console.warn('[IM] Could not update Slack reaction.'));
             }
           })
-          .catch(() => undefined);
+          .catch(() => console.warn('[IM] Could not update Slack reaction.'));
       };
 
       if (claimed.expires_at <= Date.now()) {
@@ -662,7 +662,7 @@ export function createImDispatcher(dependencies: {
               }
             }
           } catch {
-            // Streaming preview is strictly best-effort and must never disturb the Agent turn.
+            console.warn('[IM] Slack preview unavailable, continuing the turn.');
           } finally {
             previewInFlight = null;
             if (!turnSettled && !stopped && textAccumulator.getAggregatedText() !== lastPreviewText) {
@@ -843,7 +843,7 @@ export function createImDispatcher(dependencies: {
       }
       const pendingPreview = previewInFlight as Promise<void> | null;
       if (pendingPreview) {
-        await pendingPreview.catch(() => undefined);
+        await pendingPreview.catch(() => console.warn('[IM] Pending preview failed.'));
       }
 
       if (!turnResult.started && turnResult.busy) {
@@ -1142,7 +1142,7 @@ export function createImDispatcher(dependencies: {
               messageTs: cancelled.source_message_ts,
               emoji: 'eyes',
             })
-            .catch(() => undefined);
+            .catch(() => console.warn('[IM] Could not update Slack reaction.'));
         }
       }
 
