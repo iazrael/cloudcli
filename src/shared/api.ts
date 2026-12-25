@@ -529,6 +529,16 @@ export const api = {
 
   // Bot IM Channels management (`/api/im-channels`)
   imChannels: {
+    startWeixin: (botId: string, connectionId?: string) =>
+      post(`/api/im-channels/bots/${encodeURIComponent(botId)}/weixin/login`, { connectionId }),
+    pollWeixin: (botId: string, id: string) =>
+      get(`/api/im-channels/bots/${encodeURIComponent(botId)}/weixin/login/${encodeURIComponent(id)}`),
+    submitWeixinPin: (botId: string, id: string, pin: string) =>
+      post(`/api/im-channels/bots/${encodeURIComponent(botId)}/weixin/login/${encodeURIComponent(id)}/pin`, { pin }),
+    cancelWeixin: (botId: string, id: string) =>
+      del(`/api/im-channels/bots/${encodeURIComponent(botId)}/weixin/login/${encodeURIComponent(id)}`),
+    commitWeixin: (botId: string, id: string) =>
+      post(`/api/im-channels/bots/${encodeURIComponent(botId)}/weixin/login/${encodeURIComponent(id)}/commit`),
     health: (options: ApiRequestOptions = {}) =>
       get('/api/im-channels/health', options),
     listByBot: (botId: string, options: ApiRequestOptions = {}) =>

@@ -11,6 +11,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { WeixinLoginCard } from '@/modules/bots/WeixinLoginCard';
 
 import { api } from '@/shared/api';
 import type {
@@ -414,6 +415,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
         </div>
       )}
 
+      {!isReadOnly && <WeixinLoginCard key={bot.botId} botId={bot.botId} onSaved={loadAll} />}
       {showCreateForm && !isReadOnly && (
         <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -580,6 +582,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
               failedOutboxItems: [],
             };
             const testResult = testResultByKey[conn.connectionId];
+            const weixin = conn.platform === 'weixin';
             return (
               <div
                 key={conn.connectionId}
@@ -597,7 +600,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                       </span>
                     </div>
                     <p className="font-mono text-[11px] text-muted-foreground">
-                      Workspace: {conn.workspaceId} · {conn.credentialMask}
+                      {weixin ? t('im.wxAccount') : 'Workspace'}: {conn.workspaceId} · {conn.credentialMask}
                     </p>
                     {conn.lastError && (
                       <p className="text-[11px] text-red-600 dark:text-red-400">{conn.lastError}</p>
@@ -605,7 +608,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
+                    {!weixin && <Button
                       type="button"
                       size="sm"
                       variant="outline"
@@ -613,7 +616,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                       onClick={() => void handleTestSaved(conn.connectionId)}
                     >
                       {testingKey === conn.connectionId ? t('im.testing') : t('im.testConnection')}
-                    </Button>
+                    </Button>}
                     {!isReadOnly && (
                       <>
                         <Button
@@ -660,11 +663,11 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                   </div>
                 )}
 
-                {/* Authorized Slack User ID allowlist */}
+                {weixin && !isReadOnly && <WeixinLoginCard botId={bot.botId} connectionId={conn.connectionId} onSaved={loadAll} />}
                 <div className="space-y-2 border-t border-border/60 pt-2.5">
                   <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                     <ShieldCheck className="h-3.5 w-3.5 text-primary" />
-                    <span>{t('im.bindingsTitle')}</span>
+                    <span>{t(weixin ? 'im.wxOwner' : 'im.bindingsTitle')}</span>
                   </div>
                   {details.bindings.length === 0 ? (
                     <p className="text-xs text-muted-foreground">{t('im.bindingsEmpty')}</p>
@@ -676,7 +679,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                           className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1 font-mono text-xs"
                         >
                           <span>{binding.externalUserId}</span>
-                          {!isReadOnly && (
+                          {!weixin && !isReadOnly && (
                             <button
                               type="button"
                               aria-label={`${t('im.removeBinding')} ${binding.externalUserId}`}
@@ -691,7 +694,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                       ))}
                     </div>
                   )}
-                  {!isReadOnly && (
+                  {!weixin && !isReadOnly && (
                     <div className="flex items-center gap-2">
                       <Input
                         value={newBindingUserByConn[conn.connectionId] ?? ''}

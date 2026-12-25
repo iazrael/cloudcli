@@ -62,11 +62,16 @@ export async function createWeixinTransport(input: {
     throw new AppError('微信连接与已验证身份不一致。', {code:'IM_WEIXIN_ACCOUNT_MISMATCH',statusCode:409});
   }
   const pkg = await (input.load ?? loadWeixinPackage)();
+  db.protectWeixinStateFiles();
   let stopped = false;
+  const isCurrent = () => {
+    const current = db.getConnectionById(connection.connection_id);
+    return !stopped && current?.enabled === 1 && current.credential_ref === connection.credential_ref;
+  };
   const adapter = pkg.createWeixinAdapter({
     ...credentials, mediaEnabled: false,
     async durableInbound({accountId,eventId,threadId,message}) {
-      if (stopped) throw new Error('Weixin connection stopped.');
+      if (!isCurrent()) throw new Error('Weixin connection stopped.');
       const peer = pkg.decodeThreadId(threadId);
       if (accountId !== credentials.accountId || peer.accountId !== accountId || peer.userId !== credentials.ownerId
         || message.author.userId !== peer.userId || message.author.isMe || message.author.isBot === true) return;
@@ -76,7 +81,7 @@ export async function createWeixinTransport(input: {
         isDM:true,isSelf:false,isSystemChange:false,text:message.text});
     },
     onConnectionState({status}) {
-      if (stopped || !db.isHealthy()) return;
+      if (!db.isHealthy() || !isCurrent()) return;
       const mapped: ImConnectionStatus = status === 'connected' ? 'connected'
         : status === 'connecting' || status === 'retrying' ? 'connecting'
         : status === 'reauthorization-required' ? 'error' : 'disconnected';
@@ -89,7 +94,7 @@ export async function createWeixinTransport(input: {
     async stop() { stopped = true; try {await adapter.disconnect();} finally {await chat.shutdown();} },
     async editMessage() {return {ok:false,rateLimited:false,permanent:true,error:'微信不支持编辑消息。'};},
     async postMessage({channelId,threadTs,markdown,sendId}) {
-      if (!sendId || threadTs || stopped) return {ok:false,rateLimited:false,permanent:true,error:'无效的微信出件。'};
+      if (!sendId || threadTs || !isCurrent()) return {ok:false,rateLimited:false,permanent:true,error:'无效的微信出件。'};
       let plain: string;
       try {
         const peer = pkg.decodeThreadId(channelId);

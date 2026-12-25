@@ -9,11 +9,13 @@
  */
 
 import express from 'express';
+
 import { z } from 'zod';
 
 import type { BotsRuntime } from '@/modules/bots/index.js';
 import type { ImInboxRow, ImModuleHealthStatus } from '@/shared/types.js';
-import { AppError } from '@/shared/utils.js';
+import { AppError, IS_PLATFORM } from '@/shared/utils.js';
+import { createWeixinLoginService } from './im-weixin-login.service.js';
 
 import {
   createBindingSchema,
@@ -92,6 +94,41 @@ export function createImChannelsRouter(dependencies: {
       });
     }
   };
+
+  const wx = createWeixinLoginService(dependencies);
+  const loginPath = '/bots/:botId/weixin/login';
+  router.use(loginPath, (_req, res, next) => {
+    res.set('Cache-Control', 'no-store, private');
+    res.set('Referrer-Policy', 'no-referrer');
+    next();
+  });
+  function identity(req: express.Request): [string, number] {
+    assertImHealthy();
+    const id = (req as express.Request & { user?: { id?: number } }).user?.id;
+    if (IS_PLATFORM || !Number.isSafeInteger(id) || !id || id <= 0) throw new AppError('Web login required.', { code: 'AUTH_USER_REQUIRED', statusCode: 401 });
+    return [String(req.params.botId), id];
+  }
+  router.post(loginPath, async (req, res, next) => {
+    try {
+      const { connectionId } = parseBody(z.object({ connectionId: z.string().uuid().optional() }).strict(), req.body ?? {});
+      res.status(201).json(await wx.start(...identity(req), connectionId));
+    } catch (e) { next(e); }
+  });
+  router.get(loginPath + '/:id', (req, res, next) => {
+    try { res.json(wx.status(...identity(req), String(req.params.id))); } catch (e) { next(e); }
+  });
+  router.post(loginPath + '/:id/pin', (req, res, next) => {
+    try {
+      const { pin } = parseBody(z.object({ pin: z.string().regex(/^\d{1,16}$/) }).strict(), req.body);
+      res.json(wx.pin(...identity(req), String(req.params.id), pin));
+    } catch (e) { next(e); }
+  });
+  router.delete(loginPath + '/:id', (req, res, next) => {
+    try { wx.cancel(...identity(req), String(req.params.id)); res.sendStatus(204); } catch (e) { next(e); }
+  });
+  router.post(loginPath + '/:id/commit', async (req, res, next) => {
+    try { res.json(await wx.commit(...identity(req), String(req.params.id))); } catch (e) { next(e); }
+  });
 
   router.get('/health', (_req, res) => {
     res.json({ health: dependencies.getHealthStatus() });

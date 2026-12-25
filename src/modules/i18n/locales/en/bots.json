@@ -284,10 +284,10 @@
     "im": "IM Channels"
   },
   "im": {
-    "title": "Slack IM Connections",
-    "subtitle": "Connect this Bot to Slack Socket Mode. Authorized DM users share this Bot's workspace and memory. In Slack DM, use \" /cmd\" (leading space) or \"!cmd\" for commands and Skills.",
+    "title": "IM connections",
+    "subtitle": "Choose Slack Socket Mode or authorize your own WeChat for private text conversations.",
     "addConnection": "Add Slack Connection",
-    "empty": "No IM connections configured yet. Add Slack App credentials and authorize a Slack User ID to start chatting.",
+    "empty": "No IM connection yet. Connect Slack or scan with your own WeChat account.",
     "healthDisabledError": "IM channels subsystem is disabled due to an im.db error (Web chat and scheduled jobs remain unaffected): {{reason}}",
     "healthDisabledByEnv": "IM auto-connect is disabled in this environment: {{reason}}",
     "toggleHint": "Enabling or disabling only affects the IM channel, not Web chat or scheduled jobs.",
@@ -332,6 +332,27 @@
       "disabled": "Disabled",
       "error": "Error",
       "unconfigured": "Unconfigured"
+    },
+    "wxHint": "WeChat: authorize only your own account. Private text messages only; editing and reactions are unavailable.",
+    "wxMissing": "WeChat adapter is not installed. Slack is unaffected.",
+    "wxExpired": "Authorization expired or was canceled. Start again.",
+    "wxError": "WeChat authorization did not complete. Try again.",
+    "wxReauth": "Reconnect this WeChat account",
+    "wxAdd": "Connect my WeChat",
+    "wxQrAlt": "Scan this code with your own WeChat account",
+    "wxPin": "Verification PIN",
+    "wxSendPin": "Submit PIN",
+    "wxConfirm": "Confirm account and connect",
+    "wxCancel": "Cancel",
+    "wxAccount": "WeChat account",
+    "wxOwner": "Authorized owner",
+    "wxState": {
+      "starting": "Preparing QR code",
+      "qr": "Scan with your own WeChat account",
+      "scanned": "Confirm on your phone",
+      "pin": "Enter your verification PIN",
+      "verified": "Account verified. Confirm to connect.",
+      "failed": "Could not authorize. Cancel and try again."
     }
   }
 }

@@ -284,10 +284,10 @@
     "im": "IM 連線"
   },
   "im": {
-    "title": "Slack IM 連線",
-    "subtitle": "將目前 Bot 接入自託管 Slack Socket Mode，私訊直接共用本 Bot 的工作區與記憶。在 Slack 可用「 /指令」（前面加空白）或「!指令」。",
+    "title": "IM 連接",
+    "subtitle": "連接 Slack Socket Mode，或以本人的微信掃碼授權，私訊目前的 Bot。",
     "addConnection": "新增 Slack 連線",
-    "empty": "尚未設定 IM 連線。新增 Slack App 憑證並授權 Slack 使用者 ID 後即可在私訊使用本 Bot。",
+    "empty": "尚未設定 IM 連接。可新增 Slack 或以本人微信掃碼連接。",
     "healthDisabledError": "IM 通道子系統已降級停用（im.db 異常），不影響網頁聊天與排程任務：{{reason}}",
     "healthDisabledByEnv": "目前環境未開啟 IM 自動連線：{{reason}}",
     "toggleHint": "開關連線僅影響 IM 入口，不影響網頁聊天與排程任務。",
@@ -332,6 +332,27 @@
       "disabled": "已停用",
       "error": "異常",
       "unconfigured": "未設定"
+    },
+    "wxHint": "僅限本人微信授權及私訊文字，不支援編輯訊息或表情回應。",
+    "wxMissing": "未安裝微信配接器，不影響 Slack。",
+    "wxExpired": "授權已過期或取消，請重新開始。",
+    "wxError": "微信授權未完成，請重試。",
+    "wxReauth": "重新授權此微信",
+    "wxAdd": "連接我的微信",
+    "wxQrAlt": "請用本人的微信掃描 QR 碼",
+    "wxPin": "驗證碼",
+    "wxSendPin": "提交驗證碼",
+    "wxConfirm": "確認帳號並連接",
+    "wxCancel": "取消",
+    "wxAccount": "微信帳號",
+    "wxOwner": "已授權本人",
+    "wxState": {
+      "starting": "正在準備 QR 碼",
+      "qr": "請用本人的微信掃碼",
+      "scanned": "請在手機上確認",
+      "pin": "請輸入驗證碼",
+      "verified": "帳號已驗證，請確認連接",
+      "failed": "授權未成功，請取消後重試"
     }
   }
 }

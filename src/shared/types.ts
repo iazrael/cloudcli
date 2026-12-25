@@ -2561,7 +2561,7 @@ export type FetchBotEmbeddingModelsResult = {
 
 //----------------- IM CHANNELS ----------------
 /** Supported IM platform identifier for Bot IM channel connections. */
-export type ImPlatform = 'slack';
+export type ImPlatform = 'slack' | 'weixin';
 
 /** Live connection status of a configured Bot IM channel. */
 export type ImConnectionStatus = 'unconfigured' | 'disconnected' | 'connecting' | 'connected' | 'error' | 'disabled';

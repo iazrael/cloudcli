@@ -559,6 +559,18 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       return this.getConnectionById(connectionId)!;
     },
 
+    /** Protocol state may include short-lived reply tokens. Protect existing SQLite sidecars too. */
+    protectWeixinStateFiles(): void {
+      const file = this.getDatabasePath();
+      if (!file || isInMemoryDatabasePath(file)) return;
+      if (process.platform === 'win32') throw new Error('Private Weixin state storage unavailable.');
+      fs.chmodSync(file, 0o600);
+      for (const suffix of ['-wal', '-shm', '-journal']) {
+        try { fs.chmodSync(file + suffix, 0o600); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      }
+    },
+
     /** Create the connection and its verified DM owner atomically; used only by the QR completion service. */
     createWeixinOwnerConnection(input: {botId:string;displayName:string;accountId:string;ownerId:string;
       principalUserId:number;credentialRef:string;credentialMask:string}): ImConnectionRow {
@@ -644,6 +656,8 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
     deleteConnection(connectionId: string): boolean {
       const conn = ensureOpen();
       const tx = conn.transaction((id: string) => {
+        const ns = `conn:${id}:`;
+        conn.prepare('DELETE FROM im_sdk_state WHERE substr(namespace, 1, length(?)) = ?').run(ns, ns);
         conn.prepare('DELETE FROM im_identity_bindings WHERE connection_id = ?').run(id);
         conn.prepare('DELETE FROM im_conversations WHERE connection_id = ?').run(id);
         conn.prepare('DELETE FROM im_outbox WHERE connection_id = ?').run(id);
