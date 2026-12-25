@@ -19,7 +19,7 @@ type Challenge = {
 };
 type Login = (opts: {
   bindOwnerMode: 'self'; verifyPin: boolean; signal: AbortSignal; timeoutMs: number;
-  onQRCode: (content: string) => void; onStatus: (s: string) => void;
+  onQRCode: (content: string) => void; onRealNameQRCode: (content: string, signal: AbortSignal) => void; onStatus: (s: string) => void;
   onVerifyCode: (request: { signal: AbortSignal; retry: boolean }) => Promise<string>;
 }) => Promise<Identity>;
 
@@ -82,13 +82,17 @@ export function createWeixinLoginService(deps: {
       const c: Challenge = { id: randomUUID(), bot, principal, connectionId, configVersion, phase: 'starting',
         expiresAt: Date.now() + ttlMs, controller: new AbortController() };
       sessions.set(c.id, c); c.timer = setTimeout(() => forget(c), ttlMs); c.timer.unref();
+      // Both QR types stay in the same ephemeral, same-principal channel. Self binding
+      // normally does not need the separate real-name QR supplied by the SDK.
+      function displayQr(content: string) {
+        if (!alive(c)) return;
+        if (typeof content !== 'string' || !content || Buffer.byteLength(content) > 2048) fail('IM_WEIXIN_QR_INVALID', 400);
+        c.qr = content; c.phase = 'qr'; c.pin = undefined;
+      }
       void Promise.resolve().then(() => login({
         signal: c.controller.signal, bindOwnerMode: 'self', verifyPin: true, timeoutMs: ttlMs,
-        onQRCode: content => {
-          if (!alive(c)) return;
-          if (typeof content !== 'string' || !content || Buffer.byteLength(content) > 2048) fail('IM_WEIXIN_QR_INVALID', 400);
-          c.qr = content; c.phase = 'qr'; c.pin = undefined;
-        },
+        onQRCode: displayQr,
+        onRealNameQRCode: (content, signal) => { if (!signal.aborted) displayQr(content); },
         onStatus: status => {
           if (alive(c) && (status === 'scaned' || status === 'scaned_but_redirect')) { c.qr = undefined; c.phase = 'scanned'; }
         },

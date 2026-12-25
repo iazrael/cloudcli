@@ -12,6 +12,7 @@ import express from 'express';
 
 import { z } from 'zod';
 
+import { userDb } from '@/modules/database/index.js';
 import type { BotsRuntime } from '@/modules/bots/index.js';
 import type { ImInboxRow, ImModuleHealthStatus } from '@/shared/types.js';
 import { AppError, IS_PLATFORM } from '@/shared/utils.js';
@@ -81,6 +82,8 @@ export function createImChannelsRouter(dependencies: {
   connectionManager: ImConnectionManager;
   botsRuntime: BotsRuntime;
   getHealthStatus: () => ImModuleHealthStatus;
+  /** Test-only injection of an isolated login transport; never read from HTTP. */
+  weixinLogin?: Pick<Parameters<typeof createWeixinLoginService>[0], 'loadLogin' | 'canManage'>;
 }): express.Router {
   const router = express.Router();
   const connections = createImConnectionService(dependencies);
@@ -95,7 +98,23 @@ export function createImChannelsRouter(dependencies: {
     }
   };
 
-  const wx = createWeixinLoginService(dependencies);
+  const wx = createWeixinLoginService({ ...dependencies, ...dependencies.weixinLogin });
+  function isWeixinManager(req: express.Request): boolean {
+    if (IS_PLATFORM) return false; // platform mode synthesizes a principal instead of verifying a web login
+    const id = (req as express.Request & {user?: {id?: number}}).user?.id;
+    return typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+      && id === userDb.getFirstUser()?.id;
+  }
+  // Apply the same owner boundary to all existing connection actions, including future ones.
+  // Unlike QR enrollment, revocation must remain available to the owner of an archived Bot.
+  router.use('/connections/:connectionId', (req, _res, next) => {
+    try {
+      assertImHealthy();
+      const row = dependencies.db.getConnectionById(String(req.params.connectionId));
+      if (row?.platform === 'weixin' && !isWeixinManager(req)) throw new AppError('Connection not found.', {code:'IM_CONNECTION_NOT_FOUND',statusCode:404});
+      next();
+    } catch (err) { next(err); }
+  });
   const loginPath = '/bots/:botId/weixin/login';
   router.use(loginPath, (_req, res, next) => {
     res.set('Cache-Control', 'no-store, private');
@@ -140,7 +159,7 @@ export function createImChannelsRouter(dependencies: {
       const botId = String(req.params.botId || '').trim();
       const rows = dependencies.db.listConnectionsByBotId(botId);
       res.json({
-        connections: rows.map(mapImConnectionRow),
+        connections: rows.filter(row => row.platform !== 'weixin' || isWeixinManager(req)).map(mapImConnectionRow),
         health: dependencies.getHealthStatus(),
       });
     } catch (error) {
