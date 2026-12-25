@@ -124,6 +124,10 @@ Claude JSONL 同时保存真实对话和模型请求诊断快照。例如，`api
 - 子代理只保留最近 `MAX_TRANSMITTED_SUBAGENT_ACTIVITIES` 条活动和总数。
 - `readJsonlIncrementally` 续读前核对文件标识、大小和上次读到位置之前的字节，任一不符就从头读。
 
+## 服务重启中断提示
+
+`session-work-tracker.service.ts` 每 2 秒把正在回复或有后台工作的会话记进 `session_work` 表，工作结束就删掉。服务启动时仍在表里的，就是上次被重启打断的会话：记下 `interrupted_at`，`sessionsService` 读历史时在那个时间点插入一行 `task_notification`（`taskNotices.serverRestarted`）。这对所有引擎生效。用户自己终端里的 Claude CLI 不受宿主重启影响，不登记。
+
 ## Claude 后台任务生命周期
 
 `list/claude/claude-background-work.ts` 是后台执行记录和输入框任务卡片的共同归属者。调用刚发出时先记录待确认任务，`task_started` 将引擎任务 id 关联到工具调用 id；CLI 自己转入后台的主线程调用（超过超时的前台 `Bash`）调用里没有后台标记，在 `task_started` 时按任务信息补出卡片，否则订阅确认和任务条帧会报"有等待、无卡片"，页面把后台阶段画成回复进行中；完成通知、终态更新和工具失败都收掉同一条记录，并立即广播当前列表。子代理内部启动的任务保留停止句柄，但不进入父会话的卡片列表。`TaskCreate` 只写待办项，不属于后台执行。

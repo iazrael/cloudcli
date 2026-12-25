@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
-import { projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { projectsDb, sessionsDb, sessionWorkDb, type SessionInterruption } from '@/modules/database/index.js';
 import { broadcastSessionRemoved, broadcastSessionUpserted, chatRunRegistry } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { providerRuntimeService } from '@/modules/providers/services/provider-runtime.service.js';
@@ -429,6 +429,40 @@ async function readClearedContextSegment(
 }
 
 /**
+ * Inserts a notice wherever a server restart cut the session's work off. The
+ * engine's transcript just ends there, which reads as the session having
+ * stopped by itself.
+ */
+function insertInterruptionNotices(
+  history: FetchHistoryResult,
+  sessionId: string,
+  provider: LLMProvider,
+  interruptions: SessionInterruption[],
+): FetchHistoryResult {
+  const messages = [...history.messages];
+  for (const { id, interruptedAt } of interruptions) {
+    const next = messages.findIndex((message) => Date.parse(message.timestamp) > Date.parse(interruptedAt));
+    const position = next === -1 ? messages.length : next;
+    // Nothing before it: the work it is about belongs to a cleared context.
+    if (position === 0) {
+      continue;
+    }
+    messages.splice(position, 0, createNormalizedMessage({
+      // Stable across reads, so the client can tell it already has this row.
+      id: `server_restart_${id}`,
+      sessionId,
+      timestamp: interruptedAt,
+      provider,
+      kind: 'task_notification',
+      status: 'interrupted',
+      summary: 'The server restarted and interrupted the work in progress. Send a message to continue.',
+      summaryKey: 'taskNotices.serverRestarted',
+    }));
+  }
+  return { ...history, messages, total: messages.length };
+}
+
+/**
  * Reads a page of the transcript a session is running on now — its whole
  * history, unless its context was cleared, in which case only what has run
  * since the last clear.
@@ -465,16 +499,25 @@ async function readCurrentContextHistory(
   const transcriptPath = provider === 'claude' || provider === 'codex'
     ? session.jsonl_path
     : null;
-  const fullHistory = await sessionHistoryCache.getFullHistory({
-    sessionId,
-    transcriptPath,
-    loadFull: () => providerSessions.fetchHistory(sessionId, {
+  const interruptions = sessionWorkDb.listInterruptions(sessionId);
+  const loadFull = async () => insertInterruptionNotices(
+    await providerSessions.fetchHistory(sessionId, {
       limit: null,
       offset: 0,
       projectPath,
       providerSessionId,
     }),
-  });
+    sessionId,
+    provider,
+    interruptions,
+  );
+  // An uncached provider pages its own rows, so a notice among them needs the
+  // whole history here too.
+  const fullHistory = await sessionHistoryCache.getFullHistory({
+    sessionId,
+    transcriptPath,
+    loadFull,
+  }) ?? (interruptions.length > 0 ? await loadFull() : null);
 
   let result: FetchHistoryResult;
   if (fullHistory) {

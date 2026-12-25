@@ -437,6 +437,21 @@ CREATE TABLE IF NOT EXISTS session_turn_failures (
 );
 `;
 
+/**
+ * Sessions with a reply or background work in progress. A row left open by a
+ * server that was killed gets `interrupted_at` on the next start and stays as
+ * the record behind the notice in the session's history.
+ */
+export const SESSION_WORK_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS session_work (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    interrupted_at TEXT,
+    FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_session_work_session ON session_work(session_id);
+`;
+
 export const EXECUTION_BATCHES_TABLE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS execution_batches (
     batch_id TEXT PRIMARY KEY NOT NULL,
@@ -721,6 +736,7 @@ CREATE INDEX IF NOT EXISTS idx_continuation_events_status_lease ON task_continua
 CREATE INDEX IF NOT EXISTS idx_continuation_events_session ON task_continuation_events(session_id);
 
 ${SESSION_TURN_FAILURES_TABLE_SCHEMA_SQL}
+${SESSION_WORK_TABLE_SCHEMA_SQL}
 
 ${EXECUTION_BATCHES_TABLE_SCHEMA_SQL}
 ${EXECUTION_TASKS_TABLE_SCHEMA_SQL}

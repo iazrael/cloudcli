@@ -43,6 +43,10 @@ export { listCodexThreadTurns } from './list/codex/codex-app-server.client.js';
 export { resolveCodexCliLaunchSpec } from './list/codex/codex-cli-path.js';
 export type { CodexCliLaunchSpec } from './list/codex/codex-cli-path.js';
 
+// startSessionWorkTracking: used by the server entrypoint to record which
+// sessions are working, so a restart can say which ones it interrupted.
+export { startSessionWorkTracking } from './services/session-work-tracker.service.js';
+
 // setCodexHostTaskSource and createBackgroundTasksStatusMessage: the server
 // entrypoint connects the commands the host runs for a Codex chat
 // (`cloudcli_task_run`) to the composer strip, and re-sends the strip when
