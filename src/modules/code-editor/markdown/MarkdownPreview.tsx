@@ -4,6 +4,8 @@ import { useMemo, useState } from 'react';
 import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
+import rehypeRaw from 'rehype-raw';
+import type { Element, Root } from 'hast';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 
@@ -74,8 +76,27 @@ function ArticleVideo({ src, label }: { src: string; label: string }) {
         onClick={() => setPlaying(true)}><Play size={16} /></button>;
 }
 
+// Only pass disclosure markup to the HTML parser. Markdown code nodes are
+// already literal text and never enter this raw HTML branch.
+function rehypeDetails(): ReturnType<typeof rehypeRaw> {
+  const parse = rehypeRaw();
+  return (tree, file) => {
+    function filterTags(parent: Root | Element) {
+      for (const node of parent.children) {
+        if (node.type === 'element') filterTags(node);
+        if (node.type !== 'raw') continue;
+        node.value = node.value.replace(/&/g, '&amp;')
+          .replace(/<(?!(?:details(?:\s+open)?|\/details|\/?summary)\s*>)/gi, '&lt;');
+      }
+    }
+    filterTags(tree);
+    return parse(tree, file);
+  };
+}
+
 const markdownPreviewComponents: Components = {
   code: MarkdownCodeBlock,
+  summary: ({ children }) => <summary className="cursor-pointer font-semibold">{children}</summary>,
   p: ({ node, children }) => {
     const link = node?.children.length === 1 ? node.children[0] : null;
     if (link?.type === 'element' && link.tagName === 'a' && link.children.length === 1
@@ -113,7 +134,8 @@ const markdownPreviewComponents: Components = {
 export default function MarkdownPreview({ content, imageContext = null }: MarkdownPreviewProps) {
   const article = useMemo(() => readArticle(content), [content]);
   const remarkPlugins = useMemo(() => [remarkGfm, [remarkMath, { singleDollarTextMath: false }]] as any, []);
-  const rehypePlugins = useMemo(() => [rehypeKatex], []);
+  const hasDetails = /<details(?:\s+open)?\s*>/i.test(content);
+  const rehypePlugins = useMemo(() => hasDetails ? [rehypeDetails, rehypeKatex] : [rehypeKatex], [hasDetails]);
   const components = useMemo<Components>(
     () => ({
       ...markdownPreviewComponents,
