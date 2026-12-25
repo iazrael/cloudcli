@@ -212,6 +212,17 @@ export function compactProviderPayload<T>(value: T): T {
       seen.set(input, result);
       return result;
     }
+    // Claude's structured result for a read image repeats the picture its
+    // message content already carries: `{ file: { base64, type: 'image/png' } }`.
+    if (typeof record.base64 === 'string' && typeof record.type === 'string'
+      && record.type.startsWith('image/')) {
+      const url = storeInlineImage(record.type, record.base64);
+      if (url === null) return input;
+      const { base64, ...rest } = record;
+      const result = { ...rest, url };
+      seen.set(input, result);
+      return result;
+    }
     if (record.type === 'image' && typeof record.data === 'string'
       && typeof (record.mimeType ?? record.mime_type) === 'string') {
       const uri = storeInlineImage(String(record.mimeType ?? record.mime_type), record.data);
@@ -303,6 +314,8 @@ export type JsonlIncrementalState<TAccumulator> = {
   /** Device and inode identity, so a replaced file restarts from zero. */
   device: number;
   inode: number;
+  /** The last bytes read so far, compared before continuing past them. */
+  tail: Buffer;
   /** The caller's accumulation over every record consumed so far. */
   accumulator: TAccumulator;
 };
@@ -328,6 +341,31 @@ function parseJsonlLine(text: string): AnyRecord | null {
   return record && typeof record === 'object' && !Array.isArray(record) ? record as AnyRecord : null;
 }
 
+/** How many already-read bytes must still be in place for a read to continue. */
+const JSONL_TAIL_CHECK_BYTES = 256;
+
+/** The last `JSONL_TAIL_CHECK_BYTES` bytes of `tail` followed by `chunk`, copied so no read buffer is kept alive. */
+function extendJsonlTail(tail: Buffer, chunk: Buffer): Buffer {
+  return chunk.length >= JSONL_TAIL_CHECK_BYTES
+    ? Buffer.from(chunk.subarray(-JSONL_TAIL_CHECK_BYTES))
+    : Buffer.from(Buffer.concat([tail, chunk]).subarray(-JSONL_TAIL_CHECK_BYTES));
+}
+
+/** True when the bytes that end at `position` are still the ones read last time. */
+async function jsonlTailUnchanged(filename: string, position: number, tail: Buffer): Promise<boolean> {
+  if (tail.length === 0) {
+    return true;
+  }
+  const handle = await fs.promises.open(filename, 'r');
+  try {
+    const current = Buffer.alloc(tail.length);
+    const { bytesRead } = await handle.read(current, 0, tail.length, position - tail.length);
+    return bytesRead === tail.length && current.equals(tail);
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
  * One queue per path, so two concurrent readers of the same file cannot both
  * apply the same delta to the same accumulator.
@@ -341,15 +379,20 @@ const jsonlIncrementalQueues = new Map<string, Promise<unknown>>();
  * Transcripts are append-only and routinely reach hundreds of megabytes;
  * re-reading one from zero for every usage refresh costs hundreds of
  * milliseconds of parsing and GC on a server that also serves the chat. Feed
- * the previous state back in and only the new tail is parsed. A changed inode
- * or a shrunken size means the file was replaced or truncated, so the
- * accumulator starts over rather than mixing two files.
+ * the previous state back in and only the new tail is parsed. A changed inode,
+ * a shrunken size, or different bytes just before the cursor mean the file was
+ * replaced, truncated or rewritten in place, so the accumulator starts over
+ * rather than mixing two files.
+ *
+ * The accumulator is updated in place. When `applyRecord` throws, `previous`
+ * has consumed part of the delta without its offset moving: discard it.
  *
  * Returns null when the file does not exist. Filesystem errors other than a
  * missing file propagate, matching `readJsonlRecords`.
  *
- * Consumers: the Codex and Claude usage readers and the Claude session
- * synchronizer's title/activity scan, each caching one state per transcript.
+ * Consumers: the Codex and Claude usage readers, the Claude session
+ * synchronizer's title/activity scan and the Claude history reader, each
+ * caching one state per transcript.
  */
 export async function readJsonlIncrementally<TAccumulator>(
   filename: string,
@@ -370,34 +413,46 @@ export async function readJsonlIncrementally<TAccumulator>(
 
     const previousOffset = previous?.offset ?? 0;
     const previousPending = previous?.pending ?? Buffer.alloc(0);
+    const previousEnd = previousOffset + previousPending.length;
     const continues = Boolean(previous)
       && previous!.device === stats.dev
       && previous!.inode === stats.ino
-      && stats.size >= previousOffset + previousPending.length;
+      && stats.size >= previousEnd
+      && await jsonlTailUnchanged(filename, previousEnd, previous!.tail);
 
     let offset = continues ? previousOffset : 0;
     let pending = continues ? previousPending : Buffer.alloc(0);
+    let tail = continues ? previous!.tail : Buffer.alloc(0);
     const accumulator = continues ? previous!.accumulator : createAccumulator();
 
     if (stats.size > offset + pending.length) {
       const input = fs.createReadStream(filename, { start: offset + pending.length });
+      // The unfinished line, in pieces: one image row spans dozens of chunks,
+      // and joining them on every chunk would copy it dozens of times over.
+      let pieces: Buffer[] = pending.length > 0 ? [pending] : [];
       try {
-        for await (const chunk of input) {
-          const buffer = pending.length > 0 ? Buffer.concat([pending, chunk as Buffer]) : chunk as Buffer;
+        for await (const data of input) {
+          const chunk = data as Buffer;
+          tail = extendJsonlTail(tail, chunk);
           let lineStart = 0;
           // `indexOf` is native; scanning tens of megabytes byte-by-byte in JS
           // costs about an order of magnitude more than the parse itself.
-          for (let newline = buffer.indexOf(0x0a); newline !== -1; newline = buffer.indexOf(0x0a, lineStart)) {
-            const text = buffer.subarray(lineStart, newline).toString('utf8').trim();
+          for (let newline = chunk.indexOf(0x0a); newline !== -1; newline = chunk.indexOf(0x0a, lineStart)) {
+            const rest = chunk.subarray(lineStart, newline);
+            const line = pieces.length > 0 ? Buffer.concat([...pieces, rest]) : rest;
+            pieces = [];
             lineStart = newline + 1;
-            const record = parseJsonlLine(text);
+            offset += line.length + 1;
+            const record = parseJsonlLine(line.toString('utf8').trim());
             if (record) {
               applyRecord(accumulator, record);
             }
           }
-          offset += lineStart;
-          pending = Buffer.from(buffer.subarray(lineStart));
+          if (lineStart < chunk.length) {
+            pieces.push(chunk.subarray(lineStart));
+          }
         }
+        pending = Buffer.concat(pieces);
       } finally {
         input.destroy();
       }
@@ -417,7 +472,7 @@ export async function readJsonlIncrementally<TAccumulator>(
       }
     }
 
-    return { offset, pending, device: stats.dev, inode: stats.ino, accumulator };
+    return { offset, pending, device: stats.dev, inode: stats.ino, tail, accumulator };
   };
 
   let settled: Promise<JsonlIncrementalState<TAccumulator> | null>;
