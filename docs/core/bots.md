@@ -84,3 +84,5 @@
 - **聊天融合与停靠工作台**：`BotSessionBar`（身份、权限上限、归档只读/恢复/删除、配置入口）+ `BotMemoryPanel`（只读「工作台」议程观察窗：顶栏自主复查开关、展开检查记录、引用到输入框；以及 `semantic`「长期记忆」面板：搜索、分类筛选、显示已失效、来源跳转、标失效与原子重建索引；窄屏切抽屉）。`MessageComponent` 渲染可展开的 `botContextBadge`；`BotReplyAvatarHeader` 按回合聚合展示 `bot_memory_recall` / `bot_memory_read` / `bot_state_get` 查阅徽章。
 - **配置弹窗与安全护栏**：`BotFormModal` 创建态轻量弹窗，编辑态为「基本与人设 / IM 连接」双标签（`BotImChannelsTab`），展示 `AGENTS.md` 只读摘要与打开编辑器入口，开启 `bypassPermissions` 须显式确认，对 Codex `acceptEdits` 提示无命令审批；`BotDeleteConfirmDialog` 区分默认保留 `.bot/` 与勾选清理 `.bot/`；`ProjectDeleteBotsWarning` 提示项目删除影响范围。
 - **全局设置**：设置页「Bot 记忆」（`BotMemorySettingsTab` + `BotConsolidationSettingsSection`）配置 Embedding 服务与全局后台整理引擎/模型（`UnifiedModelPicker` Portal 层级须高于设置弹窗 `z-[9999]`）。
+
+微信连接须由实际登录的安装所有者扫码确认。本人的绑定随连接建立，不手填身份；重新授权不得更换微信账号或本人身份。详见 [微信扫码设置](../design/微信扫码设置.md)。

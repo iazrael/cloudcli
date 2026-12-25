@@ -364,3 +364,30 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
     });
   });
 });
+
+describe('owner WeChat QR flow from Bot IM settings', () => {
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+  test('QR stays local; PIN is cleared; binding requires explicit confirmation', async () => {
+    const response = (phase: string, extra = {}) => jsonResponse({ id: 'challenge', phase, ...extra });
+    const list = vi.spyOn(api.imChannels, 'listByBot').mockResolvedValue(jsonResponse({connections: []}));
+    const start = vi.spyOn(api.imChannels, 'startWeixin').mockResolvedValue(response('qr', {qr:'https://example.invalid/test'}));
+    vi.spyOn(api.imChannels, 'pollWeixin').mockResolvedValue(response('pin'));
+    const pin = vi.spyOn(api.imChannels, 'submitWeixinPin').mockResolvedValue(response('verified'));
+    const commit = vi.spyOn(api.imChannels, 'commitWeixin').mockResolvedValue(jsonResponse({connectionId:'c'}));
+    render(<BotImChannelsTab bot={MOCK_BOT} />);
+    fireEvent.click(await screen.findByRole('button', {name:'im.wxAdd'}));
+    expect(start).toHaveBeenCalledWith(MOCK_BOT.botId, undefined);
+    const image = await screen.findByAltText('im.wxQrAlt');
+    expect(image.getAttribute('src')).toMatch(/^data:image\/gif;base64,/);
+    const input = await screen.findByLabelText('im.wxPin', {}, {timeout:3000});
+    expect(input.getAttribute('type')).toBe('password');
+    fireEvent.change(input, {target:{value:'12345'}});
+    fireEvent.click(screen.getByRole('button',{name:'im.wxSendPin'}));
+    await screen.findByRole('button',{name:'im.wxConfirm'});
+    expect(pin).toHaveBeenCalledWith(MOCK_BOT.botId, 'challenge','12345');
+    expect(commit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'im.wxConfirm'}));
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(screen.queryByAltText('im.wxQrAlt')).toBeNull();
+  });
+});

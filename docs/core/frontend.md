@@ -242,3 +242,5 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 ## 多实例 Bot 前端体验（`src/modules/bots/`）
 
 详见 [bots.md](./bots.md)（共享契约与 `useBotsList` SWR 缓存、侧栏 `Bots` Tab、`BotSessionBar` + 只读议程/长期记忆 `BotMemoryPanel`、双标签 `BotFormModal` 与 IM 配置、安全护栏及全局「Bot 记忆」设置页）。
+
+微信私聊在 Bot 的 IM 设置中单独授权。仅安装所有者可以查看本次二维码，扫码后确认连接；关闭、取消或过期均不会自动绑定。仅支持本人文字私聊，不支持修改消息或表情回应。
