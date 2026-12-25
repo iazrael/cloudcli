@@ -441,7 +441,7 @@ function hydrateBotFromWorkspace(
     const updated = botsDb.update(base.botId, dbPatch);
     if (updated) {
       if (dbPatch.workingStateJson !== undefined) {
-        reconcileAgendaWithWorkingState(base.botId, workingState);
+        reconcileAgendaWithWorkingState(base.botId, workingState, base.workingState);
       }
       return {
         ...mapBotRow(updated),
@@ -557,7 +557,7 @@ export const botsService = {
         hydrated.workingState.activeGoals.length > 0
         || hydrated.workingState.blockers.length > 0
       ) {
-        reconcileAgendaWithWorkingState(hydrated.botId, hydrated.workingState);
+        reconcileAgendaWithWorkingState(hydrated.botId, hydrated.workingState, hydrated.workingState);
       }
       botActivationHook?.(hydrated);
       broadcastBotsChanged(hydrated.botId, 'created');
@@ -1011,7 +1011,7 @@ export const botsService = {
         }
         const record = mapBotRow(updated);
         if (nextWorkingStateObj !== undefined) {
-          reconcileAgendaWithWorkingState(record.botId, record.workingState);
+          reconcileAgendaWithWorkingState(record.botId, record.workingState, currentWorking);
         }
         return record;
       };
@@ -1043,25 +1043,21 @@ export const botsService = {
     return mapped;
   },
 
-  /**
-   * Validates that merging a proposed L1 working-state patch onto the Bot's current
-   * workbench stays within the 2048-byte UTF-8 ceiling without mutating the database.
-   * Used by `/mcp/bots` (`bot_profile_propose`) so validation lives solely in the service layer.
-   */
-  validateProposedWorkingState(botId: string, patch: PatchBotWorkingStateInput): void {
-    const existing = botsDb.getById(botId);
-    if (!existing) {
-      throw new AppError(`Bot not found: ${botId}`, {
-        code: 'BOT_NOT_FOUND',
-        statusCode: 404,
+  /** MCP memory writes compare against all workspace instructions, including unmanaged text. */
+  getMemoryPersona(bot: BotRecord): string {
+    return botWorkspaceStore.readFullAgentsText(bot.projectPath) ?? bot.soulPrompt;
+  },
+
+  /** Validate suggested workbench changes before registering a proposal for the MCP session. */
+  createProfileProposal(bot: BotRecord, sessionId: string, soulPrompt: string, goals: string[], note: string): string {
+    if (goals.length || note) {
+      serializeValidatedWorkingState({
+        ...bot.workingState,
+        ...(goals.length ? { activeGoals: goals } : {}),
+        ...(note ? { nextWakeupNote: note } : {}),
       });
     }
-    const current = parseWorkingStateJson(existing.working_state_json);
-    serializeValidatedWorkingState({
-      activeGoals: patch.activeGoals !== undefined ? patch.activeGoals : current.activeGoals,
-      blockers: patch.blockers !== undefined ? patch.blockers : current.blockers,
-      nextWakeupNote: patch.nextWakeupNote !== undefined ? patch.nextWakeupNote : current.nextWakeupNote,
-    });
+    return botsDb.createProfileProposal(bot.botId, sessionId, soulPrompt);
   },
 
   /**
@@ -1150,7 +1146,7 @@ export const botsService = {
       });
     }
     const mapped = mapBotRow(updated);
-    reconcileAgendaWithWorkingState(mapped.botId, mapped.workingState);
+    reconcileAgendaWithWorkingState(mapped.botId, mapped.workingState, current);
     broadcastBotsChanged(mapped.botId, 'working_state_patched');
     return mapped;
   },

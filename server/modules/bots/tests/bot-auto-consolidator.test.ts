@@ -2506,3 +2506,53 @@ test('consolidation omits persona and preloads scheduled jobs, foreground memory
     }
   });
 });
+
+test('consolidation distinguishes successful edits from queries and checks subsequent memory pages', async () => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const bot = botsService.createBot({ projectPath, name: '查重测试' });
+    const memoryManager = createBotMemoryManager({ externalProviders: [] });
+    const content = '用户明确要求下班后关闭办公室照明';
+    const seen: boolean[] = [];
+    const consolidator = createBotAutoConsolidator({
+      runRegistry: createBotRunRegistry(),
+      memoryManager: {
+        ...memoryManager,
+        listRecords: async (_, options) => {
+          const offset = options?.offset ?? 0;
+          return {
+            total: 201,
+            records: Array.from({ length: offset === 0 ? 200 : 1 }, (_, i) => ({
+              recordId: String(offset + i), botId: bot.botId, category: 'decision' as const,
+              tier: 'semantic' as const, importance: 4, tags: [], invalidated: false, recordedAtMs: 1,
+              content: offset === 0 ? `其他记录 ${i}` : content,
+            })),
+          };
+        },
+      },
+      fetchSessionMessages: async (sessionId) => [
+        makeMessage('u', 'user', '请核对工作台的进展并记住关灯要求'),
+        {
+          ...makeMessage('tool', 'assistant', ''), kind: 'tool_use', toolName: 'bot_agenda',
+          toolInput: { action: sessionId === 'query' ? 'list' : 'resolve' },
+          toolResult: { content: '{}', isError: sessionId === 'failed' },
+        },
+        makeMessage('a', 'assistant', '已核对'),
+      ],
+      extractor: async (context) => {
+        seen.push(context.alreadyPatchedStateInDelta);
+        return { episodeSummary: '已核对工作台', durableFacts: [{ content, category: 'decision', importance: 4 }] };
+      },
+    });
+    try {
+      for (const sessionId of ['query', 'failed', 'edited']) {
+        const result = await consolidator.triggerImmediate(bot.botId, sessionId, 'clear');
+        assert.equal(result.status, 'consolidated');
+        assert.equal(result.durableFactsWritten, 0);
+      }
+      assert.deepEqual(seen, [false, false, true]);
+    } finally {
+      consolidator.shutdown();
+      memoryManager.close();
+    }
+  });
+});

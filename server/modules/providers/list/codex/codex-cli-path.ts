@@ -208,16 +208,18 @@ function normalizeOverrideConfiguredPath(configured: string, env: NodeJS.Process
  * names so the probed CLI and the one shells launch cannot diverge.
  */
 function resolveCommandOnPath(command: string, env: NodeJS.ProcessEnv): string | null {
-  const searchPath = env.PATH ?? '';
-  if (!searchPath) {
+  const searchPath = env.PATH;
+  if (searchPath === undefined) {
     return null;
   }
   const extensions = process.platform === 'win32'
     ? ['', ...(env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)]
     : [''];
-  for (const directory of searchPath.split(path.delimiter).filter(Boolean)) {
+  for (const directory of searchPath.split(path.delimiter)) {
+    // An empty POSIX PATH entry searches the current working directory.
+    if (!directory && process.platform === 'win32') continue;
     for (const extension of extensions) {
-      const candidate = path.join(directory, `${command}${extension}`);
+      const candidate = path.resolve(directory, `${command}${extension}`);
       try {
         if (!fs.statSync(candidate).isFile()) {
           continue;

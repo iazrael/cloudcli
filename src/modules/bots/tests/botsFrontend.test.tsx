@@ -548,17 +548,12 @@ describe('BotMemoryPanel', () => {
       Promise.resolve(jsonResponse({ success: true, data: { bot: SAMPLE_BOT } })),
     );
     const patchSpy = vi.spyOn(api.bots, 'patchWorkingState');
-    const toggleSettingsSpy = vi.spyOn(api.bots, 'updateAgendaSettings').mockImplementation((_botId, body) =>
-      Promise.resolve(
-        jsonResponse({
-          success: true,
-          data: {
-            ...SAMPLE_AGENDA_BOARD,
-            settings: { ...SAMPLE_AGENDA_BOARD.settings, enabled: body.enabled },
-          },
-        }),
-      ),
-    );
+    let board = SAMPLE_AGENDA_BOARD;
+    vi.mocked(api.bots.getAgenda).mockImplementation(async () => jsonResponse({ success: true, data: board }));
+    const toggleSettingsSpy = vi.spyOn(api.bots, 'updateAgendaSettings').mockImplementation(async (_botId, body) => {
+      board = { ...board, settings: { ...board.settings, enabled: body.enabled } };
+      return jsonResponse({ success: true, data: board });
+    });
     vi.spyOn(api.bots, 'listMemory').mockImplementation(() =>
       Promise.resolve(jsonResponse({
         success: true,
@@ -604,6 +599,11 @@ describe('BotMemoryPanel', () => {
       expect.objectContaining({ enabled: true }),
     ));
     await waitFor(() => expect(autoSwitch.getAttribute('aria-checked')).toBe('true'));
+
+    await waitFor(() => expect(autoSwitch.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(autoSwitch);
+    await waitFor(() => expect(autoSwitch.getAttribute('aria-checked')).toBe('false'));
+    await waitFor(() => expect(autoSwitch.hasAttribute('disabled')).toBe(false));
 
     // Quoting an item forwards formatted title + detail into the chat composer without mutating DB directly.
     fireEvent.click(screen.getByRole('button', { name: 'Quote agenda item: 192.168.1.23 是不是你的设备？' }));

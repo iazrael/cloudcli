@@ -20,7 +20,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 
-import { botsDb, executionsDb, projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { executionsDb, projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { broadcastBotsChanged } from '@/modules/websocket/index.js';
 import type { BotSessionTokenClaims } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
@@ -29,12 +29,12 @@ import {
   botAgendaMcpInputSchema,
   getBotAgendaBoard,
   manageBotAgendaFromMcp,
+  openAgendaView,
 } from './bot-agenda.service.js';
 import type { BotAuthService } from './bot-auth.service.js';
 import { botAuthService } from './bot-auth.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager, stripLeadingMemoryDiaryDate } from './bot-memory-manager.service.js';
-import { botWorkspaceStore } from './bot-workspace.store.js';
 import {
   BOT_SOUL_PROMPT_MAX_CHARS,
   botsService,
@@ -205,12 +205,7 @@ function registerBotMcpTools(
         soulPrompt: bot.soulPrompt,
         profileProposal: botsService.getProfileProposalStatus(caller.botId, proposalId),
         workingState: bot.workingState,
-        agenda: {
-          autonomousCheckEnabled: board.settings.enabled && board.schedulerEnabled,
-          timezone: board.settings.timezone,
-          waitingItems: board.waitingItems,
-          activeItems: board.activeItems,
-        },
+        agenda: openAgendaView(board),
         recentMemories: recent.records,
         totalActiveMemories: recent.total,
       };
@@ -337,7 +332,7 @@ function registerBotMcpTools(
         evidenceNote: parsed.evidenceNote,
         supersedesRecordId: parsed.supersedesRecordId,
         rejectNearDuplicates: true,
-        personaText: botWorkspaceStore.readFullAgentsText(bot.projectPath) ?? bot.soulPrompt,
+        personaText: botsService.getMemoryPersona(bot),
       });
       broadcastBotsChanged(caller.botId, 'mcp_memory_retain');
       return retained;
@@ -412,16 +407,9 @@ function registerBotMcpTools(
         .filter(Boolean);
       const suggestedWakeupNote = parsed.suggestedWakeupNote?.trim() || '';
 
-      if (suggestedGoals.length > 0 || suggestedWakeupNote) {
-        botsService.validateProposedWorkingState(bot.botId, {
-          ...(suggestedGoals.length > 0 ? { activeGoals: suggestedGoals } : {}),
-          ...(suggestedWakeupNote ? { nextWakeupNote: suggestedWakeupNote } : {}),
-        });
-      }
-
       return {
         status: 'proposed',
-        proposalId: botsDb.createProfileProposal(bot.botId, caller.sessionId, soulPrompt),
+        proposalId: botsService.createProfileProposal(bot, caller.sessionId, soulPrompt, suggestedGoals, suggestedWakeupNote),
         tracksConfirmation: true,
         botId: bot.botId,
         botName: bot.name,

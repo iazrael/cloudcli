@@ -56,9 +56,9 @@ const WORKING_STATE_SAFE_MAX_BYTES = 2048;
 const RETIRED_GOAL_PREFIX_REGEX = /^(?:已定[、，:：\s]|不再跟(?:进|踪)?[、，:：\s])/i;
 const inFlightCheckBots = new Set<string>();
 
-export type BotAgendaStatus = 'waiting_user' | 'active' | 'completed' | 'dropped';
+type BotAgendaStatus = 'waiting_user' | 'active' | 'completed' | 'dropped';
 
-export type BotAgendaEventView = {
+type BotAgendaEventView = {
   seq: number;
   itemId: string;
   version: number;
@@ -71,7 +71,7 @@ export type BotAgendaEventView = {
   delivery: string;
 };
 
-export type BotAgendaItemView = {
+type BotAgendaItemView = {
   id: string;
   botId: string;
   title: string;
@@ -93,7 +93,7 @@ export type BotAgendaItemView = {
   events: BotAgendaEventView[];
 };
 
-export type BotAgendaBoardView = {
+type BotAgendaBoardView = {
   schedulerEnabled: boolean;
   now: number;
   settings: {
@@ -182,8 +182,6 @@ export const botAgendaMcpInputSchema = z
   })
   .strict();
 
-export type BotAgendaMcpInput = z.infer<typeof botAgendaMcpInputSchema>;
-
 /**
  * Strict REST input schema for `PUT /api/bots/:botId/agenda/settings` (master circuit breaker).
  * Consumed by `bots.routes.ts`.
@@ -261,7 +259,8 @@ function formatShortTimestamp(epochMs: number, timezone: string): string {
       minute: '2-digit',
       hour12: false,
     }).format(new Date(epochMs));
-  } catch {
+  } catch (error) {
+    console.warn('[BotAgenda] Cannot format timestamp, using UTC:', timezone, error);
     return new Date(epochMs).toISOString().slice(5, 16).replace('T', ' ');
   }
 }
@@ -350,8 +349,8 @@ export function touchBotAgendaNotifyUser(botId: string, userId: number | null | 
       return;
     }
     ensureSettingsRow(botId, userId);
-  } catch {
-    // Non-fatal metadata touch.
+  } catch (error) {
+    console.warn('[BotAgenda] Cannot bind notification recipient:', botId, error);
   }
 }
 
@@ -462,6 +461,7 @@ function syncDerivedWorkingStateFromAgenda(botId: string): BotWorkingState | nul
 export function reconcileAgendaWithWorkingState(
   botId: string,
   workingState: BotWorkingState,
+  previousState: BotWorkingState,
   now = Date.now(),
 ): void {
   const db = getConnection();
@@ -479,19 +479,9 @@ export function reconcileAgendaWithWorkingState(
       )
       .all(botId) as AgendaItemRow[];
 
-    const previouslyDerived = fitWorkingStateWithinCeiling({
-      activeGoals: openRows
-        .filter((row) => row.status === 'active')
-        .map((row) => normalizeSingleLine(row.title))
-        .filter(Boolean),
-      blockers: openRows
-        .filter((row) => row.status === 'waiting_user')
-        .map((row) => normalizeSingleLine(row.title))
-        .filter(Boolean),
-      nextWakeupNote: '',
-    });
-    const previouslyVisibleGoalKeys = new Set(previouslyDerived.activeGoals.map(normalizeTitleLookupKey));
-    const previouslyVisibleBlockerKeys = new Set(previouslyDerived.blockers.map(normalizeTitleLookupKey));
+    // Only the saved snapshot knows which titles survived the size cap and prior edits.
+    const previouslyVisibleGoalKeys = new Set(previousState.activeGoals.map(normalizeTitleLookupKey));
+    const previouslyVisibleBlockerKeys = new Set(previousState.blockers.map(normalizeTitleLookupKey));
 
     const desiredBlockers = workingState.blockers
       .map((line) => normalizeSingleLine(line))
@@ -931,6 +921,16 @@ function resolveItemByIdOrPrefix(botId: string, idOrPrefix: string): AgendaItemR
   return prefixMatches[0] ?? null;
 }
 
+/** Shared open agenda fields for bot_state_get and bot_agenda list in bots-mcp.routes. */
+export function openAgendaView(board: BotAgendaBoardView) {
+  return {
+    autonomousCheckEnabled: board.settings.enabled && board.schedulerEnabled,
+    timezone: board.settings.timezone,
+    waitingItems: board.waitingItems,
+    activeItems: board.activeItems,
+  };
+}
+
 /**
  * Executes a `bot_agenda` MCP tool action (`list`, `upsert`, or `resolve`) on behalf of
  * an authenticated active Bot session (Web interactive, IM channel, scheduled run, or check run).
@@ -957,10 +957,7 @@ export async function manageBotAgendaFromMcp(
   if (input.action === 'list') {
     const board = getBotAgendaBoard(botId, { now });
     return {
-      autonomousCheckEnabled: board.settings.enabled && board.schedulerEnabled,
-      timezone: board.settings.timezone,
-      waitingItems: board.waitingItems,
-      activeItems: board.activeItems,
+      ...openAgendaView(board),
       recentResolvedItems: board.resolvedItems.slice(0, 5),
     };
   }
@@ -1245,8 +1242,8 @@ export function formatBotAgendaPromptSection(botId: string, fallbackWorkingState
     if (lines.length > 0) {
       return `Workbench Agenda (single source of truth; maintain via \`bot_agenda\`):\n${lines.join('\n')}`;
     }
-  } catch {
-    // Fall back to workingState snapshot if DB is not initialized in pure prompt unit tests.
+  } catch (error) {
+    console.warn('[BotAgenda] Cannot load agenda, using workbench snapshot:', botId, error);
   }
 
   if (!fallbackWorkingState) {
@@ -1302,7 +1299,7 @@ function buildAutonomousCheckPrompt(
   ].join('\n');
 }
 
-export type AgendaCheckTurnInput = {
+type AgendaCheckTurnInput = {
   botId: string;
   sessionId: string;
   userId: number | null;
@@ -1311,14 +1308,14 @@ export type AgendaCheckTurnInput = {
   onBeforeEngineLaunch: () => { allowed: true } | { allowed: false; reason?: string };
 };
 
-export type AgendaCheckTurnOutcome = {
+type AgendaCheckTurnOutcome = {
   started: boolean;
   busy?: boolean;
   error: string | null;
   terminalStatus?: 'completed' | 'failed' | 'interrupted' | 'unknown';
 };
 
-export type AgendaCheckTurnRunner = (input: AgendaCheckTurnInput) => Promise<AgendaCheckTurnOutcome>;
+type AgendaCheckTurnRunner = (input: AgendaCheckTurnInput) => Promise<AgendaCheckTurnOutcome>;
 
 function resolveOrRotateCheckSession(
   botId: string,
@@ -1521,7 +1518,7 @@ export async function pollAgendaChecks(options: {
       )
       .all(now, now) as Array<{ botId: string }>;
 
-    await Promise.allSettled(
+    const results = await Promise.allSettled(
       dueBots.map(async ({ botId }) => {
         if (inFlightCheckBots.has(botId)) {
           return;
@@ -1616,13 +1613,30 @@ export async function pollAgendaChecks(options: {
             return;
           }
 
-          const resolvedSessionId = resolveOrRotateCheckSession(
-            botId,
-            settings,
-            now,
-            options.createCheckSession,
-            options.onCheckSessionRotated,
-          );
+          let resolvedSessionId: string | null;
+          try {
+            resolvedSessionId = resolveOrRotateCheckSession(
+              botId,
+              settings,
+              now,
+              options.createCheckSession,
+              options.onCheckSessionRotated,
+            );
+          } catch (error) {
+            // Creation precedes the normal lease. Avoid retrying on every dispatcher tick.
+            console.error('[BotAgenda] Check session setup failed:', botId, error);
+            const retryAt = now + CHECK_RETRIES_MINUTES[0] * MINUTE_MS;
+            const postpone = db.prepare(
+              `UPDATE bot_agenda_items SET next_check_at = ?, last_error = '复查会话创建失败，稍后重试'
+               WHERE id = ? AND version = ? AND lease_until <= ? AND next_check_at <= ?`,
+            );
+            db.transaction(() => {
+              for (const row of runnableRows) postpone.run(retryAt, row.id, row.version, now, now);
+            })();
+            syncDerivedWorkingStateFromAgenda(botId);
+            broadcastBotsChanged(botId, 'agenda_busy');
+            return;
+          }
           if (!resolvedSessionId) {
             return;
           }
@@ -1693,6 +1707,7 @@ export async function pollAgendaChecks(options: {
 
           const turnFailed = !outcome.started
             || Boolean(outcome.error)
+            || outcome.terminalStatus === 'unknown'
             || outcome.terminalStatus === 'failed'
             || outcome.terminalStatus === 'interrupted';
 
@@ -1756,7 +1771,9 @@ export async function pollAgendaChecks(options: {
               const retryNext = exhausted
                 ? null
                 : now + CHECK_RETRIES_MINUTES[failures - 1]! * MINUTE_MS;
-              const errReason = (outcome.error || '复查回合未正常完成').slice(0, 200);
+              const errReason = (outcome.error || (outcome.terminalStatus === 'unknown'
+            ? '引擎无法确认复查结果'
+            : '复查回合未正常完成')).slice(0, 200);
               const errMessage = exhausted
                 ? `连续复查失败，已停止自动重试：${errReason}`
                 : `复查失败（将自动重试）：${errReason}`;
@@ -1790,6 +1807,11 @@ export async function pollAgendaChecks(options: {
         }
       }),
     );
+    results.forEach((result, index) => {
+      if (result.status === 'rejected') {
+        console.error('[BotAgenda] Autonomous check failed:', dueBots[index]!.botId, result.reason);
+      }
+    });
   }
 
   await deliverPendingAgendaNotices(now, sendNotice);

@@ -141,6 +141,8 @@ test('a bare command name is pinned to the first PATH match the probe runs', { s
   await withTempDir(async (dir) => {
     const binaryPath = await writeNativeCli(dir, '99.5.0');
     const env = { CODEX_CLI_PATH: 'codex', PATH: dir };
+    const relative = resolveCodexCliLaunchSpec({ ...env, PATH: path.relative(process.cwd(), dir) });
+    assert.equal(relative?.command, binaryPath);
     const spec = resolveCodexCliLaunchSpec(env);
     assert.ok(spec);
     assert.equal(spec.source, 'override');

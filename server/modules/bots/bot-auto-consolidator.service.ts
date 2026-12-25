@@ -251,15 +251,12 @@ function collectToolSummary(messages: NormalizedMessage[]): {
       continue;
     }
     toolCalls += 1;
-    if (
-      name === 'bot_agenda'
-      || name.endsWith('__bot_agenda')
-      || name === 'bot_state_patch'
-      || name.endsWith('__bot_state_patch')
-    ) {
+    const failed = Boolean(msg.isError || msg.toolResult?.isError);
+    const agendaWrite = (name === 'bot_agenda' || name.endsWith('__bot_agenda'))
+      && (inputRec?.action === 'upsert' || inputRec?.action === 'resolve');
+    if (msg.toolResult && !failed && (agendaWrite || name === 'bot_state_patch' || name.endsWith('__bot_state_patch'))) {
       alreadyPatchedState = true;
     }
-    const failed = Boolean(msg.isError || msg.toolResult?.isError);
     if (!failed && inputRec) {
       if (name === 'bot_memory_retain' || name.endsWith('__bot_memory_retain')) {
         const content = typeof inputRec.content === 'string' ? inputRec.content.trim() : '';
@@ -1022,8 +1019,8 @@ export function createBotAutoConsolidator(
             .listByBotId(extractionBot.botId)
             .slice(0, 8)
             .map((job) => `${job.name} (${job.enabled ? 'enabled' : 'disabled'}, ${job.run_at ? `once at ${job.run_at}` : `cron: ${job.cron_expression} ${job.timezone}`})`);
-        } catch {
-          scheduledJobsSummary = [];
+        } catch (error) {
+          console.warn('[BotConsolidation] Cannot list scheduled jobs:', botId, error);
         }
 
         let recalledMemories: BotConsolidationContext['recalledMemories'] = [];
@@ -1046,8 +1043,10 @@ export function createBotAutoConsolidator(
                 importance: hit.importance,
                 content: hit.content,
               }));
-          } catch {
-            recalledMemories = [];
+          } catch (error) {
+            if (!controller.signal.aborted) {
+              console.warn('[BotConsolidation] Cannot recall memories:', botId, error);
+            }
           }
         }
         if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
@@ -1103,18 +1102,22 @@ export function createBotAutoConsolidator(
         // checkpointing so neither LLM oversights nor the rule-based fallback duplicate `AGENTS.md`
         // or existing long-term memories, while keeping `fact:0..N` ledger opId slots contiguous.
         if (plan?.durableFacts && plan.durableFacts.length > 0) {
-          const personaText = botWorkspaceStore.readFullAgentsText(extractionBot.projectPath)
-            ?? extractionBot.soulPrompt;
-          const existingPage = await memoryManager.listRecords(extractionBot.botId, {
-            includeInvalidated: false,
-            tiers: ['semantic'],
-            limit: 200,
-          });
-          if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
-            return emitPreempted('preempted_after_extraction');
+          const personaText = botsService.getMemoryPersona(extractionBot);
+          const trackedActive: Array<{ recordId: string; content: string }> = [];
+          while (true) {
+            const page = await memoryManager.listRecords(extractionBot.botId, {
+              includeInvalidated: false,
+              tiers: ['semantic'],
+              limit: 200,
+              offset: trackedActive.length,
+            });
+            if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
+              return emitPreempted('preempted_after_extraction');
+            }
+            trackedActive.push(...page.records);
+            if (!page.records.length || trackedActive.length >= page.total) break;
           }
           const acceptedFacts: BotConsolidationFact[] = [];
-          const trackedActive = [...existingPage.records];
           for (const rawFact of plan.durableFacts) {
             const cleanedContent = stripLeadingMemoryDiaryDate(rawFact.content);
             if (!cleanedContent) {
@@ -1132,14 +1135,7 @@ export function createBotAutoConsolidator(
             acceptedFacts.push({ ...rawFact, content: cleanedContent });
             trackedActive.push({
               recordId: `pending:${acceptedFacts.length}`,
-              botId: extractionBot.botId,
-              tier: 'semantic',
-              category: rawFact.category,
               content: cleanedContent,
-              importance: rawFact.importance ?? 4,
-              tags: rawFact.tags ?? [],
-              invalidated: false,
-              recordedAtMs: Date.now(),
             });
           }
           plan = {

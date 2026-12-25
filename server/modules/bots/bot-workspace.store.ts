@@ -890,7 +890,8 @@ export const botWorkspaceStore = {
         return null;
       }
       return cleaned.length > maxChars ? cleaned.slice(0, maxChars) : cleaned;
-    } catch {
+    } catch (error) {
+      console.warn('[BotWorkspace] Cannot read AGENTS.md:', agentsPath, error);
       return null;
     }
   },

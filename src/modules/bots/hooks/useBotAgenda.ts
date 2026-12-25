@@ -34,7 +34,9 @@ export function useBotAgenda(
   // Holds any load or toggle error message for the workbench banner.
   const [error, setError] = useState<string | null>(null);
 
+  // A successful PUT dispatches a refresh before its finally block runs.
   const requestSeqRef = useRef(0);
+  const toggleSeqRef = useRef(0);
 
   const fetchBoard = useCallback(async (shouldMarkRead: boolean) => {
     if (!botId || !isEnabled) {
@@ -104,7 +106,7 @@ export function useBotAgenda(
     if (!botId) {
       return false;
     }
-    const seq = ++requestSeqRef.current;
+    const seq = ++toggleSeqRef.current;
     setToggling(true);
     setError(null);
     try {
@@ -115,7 +117,7 @@ export function useBotAgenda(
       });
       if (!response.ok) {
         const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
-        if (seq === requestSeqRef.current) {
+        if (seq === toggleSeqRef.current) {
           setError(message);
         }
         return false;
@@ -124,18 +126,18 @@ export function useBotAgenda(
         success?: boolean;
         data?: BotAgendaBoard;
       };
-      if (seq === requestSeqRef.current && payload.data) {
+      if (seq === toggleSeqRef.current && payload.data) {
         setLoadedState({ botId, board: payload.data });
       }
       dispatchBotsChanged(botId, 'agenda_settings');
       return true;
     } catch (err) {
-      if (seq === requestSeqRef.current) {
+      if (seq === toggleSeqRef.current) {
         setError(err instanceof Error ? err.message : 'Failed to update autonomous check setting.');
       }
       return false;
     } finally {
-      if (seq === requestSeqRef.current) {
+      if (seq === toggleSeqRef.current) {
         setToggling(false);
       }
     }

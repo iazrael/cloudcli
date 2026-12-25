@@ -262,10 +262,13 @@ test('autonomous agenda checks coalesce due items into a controlled detached tur
           notices.push({ uid, text });
           return 'accepted';
         },
-        runTurn: async () => ({ started: false, error: '引擎连接中断' }),
+        runTurn: async () => expectedDelayMin === 5
+          ? { started: true, error: null, terminalStatus: 'unknown' }
+          : { started: false, error: '引擎连接中断' },
       });
       const item = getBotAgendaBoard(bot.botId).activeItems.find((entry) => entry.id === failId)!;
       if (expectedDelayMin !== null) {
+        assert.equal(item.events[0]?.kind, 'error');
         assert.equal(item.nextCheckAt, clock + expectedDelayMin * 60_000);
         clock = item.nextCheckAt!;
       } else {
@@ -403,5 +406,55 @@ test('database migration upgrades legacy bot_followups and working_state_json, a
     await initializeDatabase();
     const afterRestart = getBotAgendaBoard(bot.botId, { userId });
     assert.equal(afterRestart.activeItems.some((item) => item.title === '待确认设备 IP'), false);
+  });
+});
+
+test('editing the workbench never resolves goals omitted from its summary', async () => {
+  await withAgendaEnv(async ({ projectPath }) => {
+    const { botId } = botsService.createBot({ projectPath, slug: 'overflow', name: 'Overflow' });
+    const now = Date.now();
+    for (let i = 1; i <= 13; i++) {
+      await manageBotAgendaFromMcp(
+        { botId, sessionId: 'sess-overflow' },
+        { action: 'upsert', title: `goal-${i}`, nextCheckAt: new Date(now + i * 60_000).toISOString() },
+        { now: now + i },
+      );
+    }
+    const edited = botsService.patchWorkingState(botId, { nextWakeupNote: '只改备注' });
+    assert.equal(edited.workingState.activeGoals.length, 12);
+    assert.equal(getBotAgendaBoard(botId).activeItems.length, 13);
+    botsService.patchWorkingState(botId, { activeGoals: edited.workingState.activeGoals.slice(1) });
+    botsService.patchWorkingState(botId, { nextWakeupNote: '再次修改' });
+    const board = getBotAgendaBoard(botId);
+    assert.deepEqual(board.resolvedItems.map((item) => item.title), ['goal-1']);
+    assert.equal(board.activeItems.find((item) => item.title === 'goal-13')?.nextCheckAt, now + 13 * 60_000);
+  });
+});
+
+test('session creation errors identify the Bot, release its lock and delay the next attempt', async (t) => {
+  await withAgendaEnv(async ({ projectPath, userId }) => {
+    const { botId } = botsService.createBot({ projectPath, name: 'Retry' });
+    const now = Date.now();
+    updateBotAgendaSettings(botId, userId, { enabled: true, timezone: 'UTC' }, now);
+    await manageBotAgendaFromMcp(
+      { botId, sessionId: 'sess-retry' },
+      { action: 'upsert', title: 'Retry', nextCheckAt: new Date(now + 60_000).toISOString() },
+      { now },
+    );
+    const registry = createBotRunRegistry();
+    const log = t.mock.method(console, 'error', (..._args: unknown[]) => undefined);
+    const failure = new Error('session unavailable');
+    const createCheckSession = t.mock.fn(() => { throw failure; });
+    const options = {
+      registry, createCheckSession, isBotAllowed: () => true,
+      runTurn: async () => ({ started: true, error: null }),
+    };
+    await pollAgendaChecks({ ...options, now: now + 60_000 });
+    assert.ok(log.mock.calls.some(({ arguments: args }) => args.includes(botId) && args.includes(failure)));
+    assert.equal(registry.isBotRunning(botId), false);
+    await pollAgendaChecks({ ...options, now: now + 61_000 });
+    assert.equal(createCheckSession.mock.callCount(), 1);
+    await pollAgendaChecks({ ...options, now: now + 360_000 });
+    assert.equal(createCheckSession.mock.callCount(), 2);
   });
 });
