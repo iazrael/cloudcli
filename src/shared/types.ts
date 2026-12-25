@@ -9,7 +9,7 @@ import type { NavigateFunction } from 'react-router-dom';
  * The client re-exports it instead of restating it: the previous second copy
  * had silently drifted from the server's by seven fields.
  */
-import type { McpScope, McpTransport } from '@shared/protocol/capabilities';
+import type { BotCoordinatorProvider, McpScope, McpTransport } from '@shared/protocol/capabilities';
 import type { LoadingProgressEvent as LoadingProgress } from '@shared/protocol/frames';
 import type {
   LLMProvider,
@@ -55,6 +55,7 @@ export type {
 } from '@shared/protocol/frames';
 
 export type {
+  BotCoordinatorProvider,
   McpScope,
   McpTransport,
   ProviderCapabilities,
@@ -2287,9 +2288,6 @@ export type ExecutionSettings = {
 
 /** Lifecycle state of a project-scoped Bot (`active` or read-only `archived`). */
 export type BotStatus = 'active' | 'archived';
-
-/** Coordinator providers eligible to back a project-scoped Bot. */
-export type BotCoordinatorProvider = 'zcode' | 'claude' | 'codex' | 'antigravity';
 
 /** Structured L1 working state (strictly capped at 2048 UTF-8 bytes serialized JSON). */
 export type BotWorkingState = {

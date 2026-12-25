@@ -12,6 +12,7 @@ import {
   noteEngineSessionEvent,
 } from '@/modules/providers/list/opencode/opencode-engine-renames.js';
 import { OpenCodeSessionSynchronizer } from '@/modules/providers/list/opencode/opencode-session-synchronizer.provider.js';
+import { wrapWithBotContextEnvelope } from '@/shared/bot-context-envelope.js';
 
 import { createWorkspaceFixture } from './workspace-fixture.js';
 
@@ -298,4 +299,24 @@ test('a state the engine wrote after the runtime applied one is announced', { co
       );
     },
   );
+});
+
+test('a Bot session keeps the name the app gave it and injected context never becomes a name', { concurrency: false }, async () => {
+  await withIsolatedDatabase(async () => {
+    const rename = (title: string) => applyEngineRename({ providerSessionId: 'ses-bot', title, engineUpdatedAtMs: Date.now() });
+    const nameOf = () => sessionsDb.getSessionById('app-bot')?.custom_name;
+    sessionsDb.createAppSession('app-bot', 'opencode', '/tmp/project', 'Untitled Session');
+    sessionsDb.assignProviderSessionId('app-bot', 'ses-bot');
+
+    const envelope = wrapWithBotContextEnvelope({
+      botId: 'bot-1', botName: 'Bot', mode: 'interactive', contextBody: 'memory', userPrompt: '',
+    });
+    assert.equal(rename(envelope).applied, false);
+    assert.equal(nameOf(), 'Untitled Session');
+
+    sessionsDb.setSessionBotId('app-bot', 'bot-1');
+    assert.equal(rename('Release checklist').applied, true, 'a placeholder is still replaced');
+    assert.equal(rename('Another engine title').applied, false);
+    assert.equal(nameOf(), 'Release checklist');
+  });
 });

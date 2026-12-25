@@ -169,7 +169,7 @@ test('a side question forks a read-only copy, streams the answer and deletes it'
     path: `/api/session/${CHILD}`,
     // Read-only: every mutating action denied, so the copy cannot touch
     // anything while nobody is there to approve a request.
-    body: { permissions: ['shell', 'edit', 'write', 'patch'].map((action) => ({ action, resource: '*', effect: 'deny' })) },
+    body: { permissions: ['shell', 'edit', 'write', 'patch', 'ccs-*', 'cloudcli-execution_*'].map((action) => ({ action, resource: '*', effect: 'deny' })) },
   });
   // The private SSE stream opens before the prompt so no frame is missed.
   assert.equal(calls[2].method, 'GET');

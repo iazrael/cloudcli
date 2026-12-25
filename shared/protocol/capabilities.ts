@@ -14,6 +14,25 @@
 
 import type { LLMProvider } from './chatEvents.js';
 
+/**
+ * The engines a Bot can run on, in the order the model picker lists them.
+ *
+ * A Bot needs its own MCP tools and persona bound to one session, so an engine
+ * belongs here once its runtime declares `supportsCoordinator` and applies
+ * `sessionMcpServers`. The API validates against this list and the client
+ * offers it.
+ */
+export const BOT_COORDINATOR_PROVIDERS = [
+  'zcode',
+  'claude',
+  'codex',
+  'antigravity',
+  'opencode',
+] as const satisfies readonly LLMProvider[];
+
+/** One engine a Bot can run on. */
+export type BotCoordinatorProvider = (typeof BOT_COORDINATOR_PROVIDERS)[number];
+
 /** Where a provider can install an MCP server. */
 export type McpScope = 'user' | 'local' | 'project';
 

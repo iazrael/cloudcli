@@ -159,7 +159,7 @@ test('createBot enforces 1 workspace <-> 1 Bot, defaults to zcode + acceptEdits,
         projectPath: thirdProjectPath,
         slug: 'bad-provider',
         name: 'Bad',
-        defaultProvider: 'opencode' as never,
+        defaultProvider: 'cursor' as never,
       }),
       (error: unknown) => (error as { code?: string }).code === 'UNSUPPORTED_BOT_PROVIDER',
     );

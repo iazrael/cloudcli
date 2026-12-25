@@ -19,6 +19,7 @@ import type { AnyRecord } from '@/shared/types.js';
 import { SUBAGENT_TOOL_NAME, readObjectRecord, readOptionalString } from '@/shared/utils.js';
 
 import { QUESTION_CARD_TOOL_NAME, isOpenCodeQuestionTool } from './opencode-question.js';
+import { toSessionMcpToolName } from './opencode-session-mcp.js';
 
 const OPENCODE_SUBAGENT_TOOL = 'subagent';
 
@@ -30,13 +31,17 @@ export function isOpenCodeSubagentTool(engineToolName: string): boolean {
 /**
  * The name the client knows an engine tool by: the spawn tool becomes
  * `Agent` and the question tool `AskUserQuestion`, the two cards the client
- * draws by name; every other tool keeps its engine name.
+ * draws by name. A tool of a per-session MCP server loses the session hash
+ * its server name carries; every other tool keeps its engine name.
  */
 export function toClientToolName(engineToolName: string): string {
   if (isOpenCodeSubagentTool(engineToolName)) {
     return SUBAGENT_TOOL_NAME;
   }
-  return isOpenCodeQuestionTool(engineToolName) ? QUESTION_CARD_TOOL_NAME : engineToolName;
+  if (isOpenCodeQuestionTool(engineToolName)) {
+    return QUESTION_CARD_TOOL_NAME;
+  }
+  return toSessionMcpToolName(engineToolName) ?? engineToolName;
 }
 
 /**

@@ -332,7 +332,7 @@ export const BOT_WORKING_STATE_MAX_BYTES = 2048;
 export const BOT_SOUL_PROMPT_MAX_CHARS = 8000;
 
 /** Ordered list of Coordinator providers supported for project-scoped Bots. */
-export const BOT_COORDINATOR_PROVIDERS = ['zcode', 'claude', 'codex', 'antigravity'] as const;
+export { BOT_COORDINATOR_PROVIDERS } from '@shared/protocol/capabilities';
 
 /** Custom browser event dispatched whenever a Bot is created, updated, archived, restored, or its L1 state changes. */
 export const BOTS_CHANGED_EVENT = 'cloudcli:bots-changed';

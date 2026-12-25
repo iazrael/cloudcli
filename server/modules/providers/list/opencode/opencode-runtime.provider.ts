@@ -10,12 +10,13 @@
  * (`opencode-prompt-attachments.ts`).
  *
  * One `run()` = ensure the service → create/reuse the provider session
- * anchored to the project directory → apply the permission mode → switch
- * the model (variant = reasoning effort) → POST the prompt → forward
- * translated events until an execution terminal. `abort()` POSTs interrupt
- * and retracts pending cards; the gateway owns the aborted `complete`, so
- * none is sent here. The `permissions` facet answers permission/question
- * cards and replays them after a reload.
+ * anchored to the project directory → register the session's own MCP servers
+ * (`opencode-session-mcp.ts`) → apply the permission mode and a Bot's
+ * instructions → switch the model (variant = reasoning effort) → POST the
+ * prompt → forward translated events until an execution terminal. `abort()`
+ * POSTs interrupt and retracts pending cards; the gateway owns the aborted
+ * `complete`, so none is sent here. The `permissions` facet answers
+ * permission/question cards and replays them after a reload.
  *
  * Work the engine moved to the background outlives the run: the registry
  * keeps the conversation and routes its frames to the session channel until
@@ -31,10 +32,12 @@ import type { IProviderRuntime } from '@/shared/interfaces.js';
 import type {
   AnyRecord,
   NormalizedMessage,
+  ProviderMcpServer,
   ProviderPermissionDecision,
   ProviderRuntimeContext,
   ProviderRuntimeWriter,
   SessionBackgroundWork,
+  SessionDynamicMcpServer,
   SideQuestionRequest,
   SideQuestionSink,
 } from '@/shared/types.js';
@@ -70,10 +73,17 @@ import {
   noteEngineSessionEvent,
 } from './opencode-engine-renames.js';
 import { OpenCodeInteractionBridge } from './opencode-interaction-bridge.js';
+import { OpenCodeMcpProvider } from './opencode-mcp.provider.js';
 import { buildOpenCodePromptFiles, buildOpenCodePromptText } from './opencode-prompt-attachments.js';
 import { OpenCodeRunRegistry, toOpenCodeTokenBudget } from './opencode-run-registry.js';
 import { DEFAULT_OPENCODE_CONTEXT_WINDOW, readOpenCodeModelContextLimit } from './opencode-models.provider.js';
 import { OpenCodeServiceError, OpenCodeServiceSupervisor } from './opencode-service.js';
+import {
+  OpenCodeSessionMcpManager,
+  buildOpenCodeSessionMcpServers,
+  describeMissingBotSupport,
+  resolveOpenCodeSessionMcpRules,
+} from './opencode-session-mcp.js';
 import {
   OpenCodeSessionSettingsApplier,
   resolveOpenCodeSessionSettings,
@@ -92,6 +102,8 @@ type RuntimeDependencies = {
   backgroundWork?: BackgroundWorkRegistry;
   /** The notices the engine persisted for a session; default read from `opencode.db`. */
   readPersistedNotices?: (providerSessionId: string) => OpenCodeBackgroundNotice[];
+  /** The MCP servers of the user's OpenCode configuration; default read from disk. */
+  listUserMcpServers?: () => Promise<ProviderMcpServer[]>;
 };
 
 /** Notices persisted as `synthetic` session messages; none when the database cannot be read. */
@@ -114,6 +126,10 @@ const readPersistedNoticesFromDatabase = (providerSessionId: string): OpenCodeBa
     db?.close();
   }
 };
+
+const listUserMcpServersFromConfig = (): Promise<ProviderMcpServer[]> => (
+  new OpenCodeMcpProvider().listServersForScope('user')
+);
 
 /**
  * Builds the runtime wired to the production supervisor and event stream.
@@ -154,6 +170,7 @@ export function createOpenCodeRuntime(dependencies: RuntimeDependencies = {}): I
   const abortSettleGraceMs = dependencies.abortSettleGraceMs ?? 5_000;
   const backgroundWork = dependencies.backgroundWork ?? opencodeBackgroundWork;
   const readPersistedNotices = dependencies.readPersistedNotices ?? readPersistedNoticesFromDatabase;
+  const listUserMcpServers = dependencies.listUserMcpServers ?? listUserMcpServersFromConfig;
   // Only the singleton runtime publishes its client; test-built runtimes with
   // injected supervisors and fake services must not leak into it.
   const isProductionRuntime = !dependencies.supervisor && !dependencies.createClient;
@@ -221,6 +238,36 @@ export function createOpenCodeRuntime(dependencies: RuntimeDependencies = {}): I
   };
   const settings = new OpenCodeSessionSettingsApplier();
 
+  /** Whether the engine works for the session: a run, a report turn or background work. */
+  const hasSessionWork = (sessionId: string): boolean => {
+    const conversation = runs.conversation(sessionId);
+    return Boolean(conversation?.run) || runs.isReporting(sessionId)
+      || backgroundWork.hasSession(conversation?.appSessionId ?? sessionId);
+  };
+  const sessionMcp = new OpenCodeSessionMcpManager({ isSessionBusy: hasSessionWork });
+
+  /**
+   * Registers the servers only this session may use and returns the rules that
+   * expose them. The injected ones (a Bot's tools) are required: the turn fails
+   * without them. The execution bridge is not: without its own copy the session
+   * runs without orchestration tools, never with the shared bridge.
+   */
+  const applySessionMcp = async (
+    activeClient: OpenCodeApiClient,
+    appSessionId: string,
+    directory: string,
+    injected: SessionDynamicMcpServer[],
+  ): Promise<ReturnType<typeof resolveOpenCodeSessionMcpRules>> => {
+    let servers = injected;
+    try {
+      servers = buildOpenCodeSessionMcpServers(appSessionId, injected, await listUserMcpServers());
+    } catch (error) {
+      console.warn('[OpenCode] failed to read the configured MCP servers:', error);
+    }
+    await sessionMcp.apply(activeClient, appSessionId, directory, servers, injected.map((server) => server.name));
+    return resolveOpenCodeSessionMcpRules(appSessionId, servers);
+  };
+
   /**
    * Applies the name OpenCode generated for one of its sessions.
    *
@@ -283,6 +330,7 @@ export function createOpenCodeRuntime(dependencies: RuntimeDependencies = {}): I
   });
   supervisor.onExit(() => {
     settings.reset();
+    sessionMcp.reset();
     runs.settleAll({ outcome: 'lost', error: 'The OpenCode service exited while the run was in progress.' });
   });
 
@@ -316,7 +364,7 @@ export function createOpenCodeRuntime(dependencies: RuntimeDependencies = {}): I
     }
   };
 
-  const run = async (
+  const runTurn = async (
     command: string,
     options: AnyRecord,
     writer: ProviderRuntimeWriter,
@@ -332,6 +380,10 @@ export function createOpenCodeRuntime(dependencies: RuntimeDependencies = {}): I
 
     const suppressNotifications = options.suppressNotifications === true;
     const strictResume = options.strictResume === true;
+    const injectedMcpServers = Array.isArray(options.sessionMcpServers)
+      ? options.sessionMcpServers as SessionDynamicMcpServer[]
+      : [];
+    const botSystemPrompt = readOptionalString(options.botSystemPrompt) ?? null;
     const describeError = (error: unknown): string => (
       error instanceof OpenCodeServiceError || error instanceof OpenCodeApiError
         ? error.message
@@ -379,6 +431,7 @@ export function createOpenCodeRuntime(dependencies: RuntimeDependencies = {}): I
         // its name forever.
         const created = await activeClient.createSession({ directory: workingDir });
         providerSessionId = created.id;
+        settings.noteCreated(providerSessionId);
         // The writer swallows session_created and persists the provider id.
         writer.setSessionId?.(providerSessionId);
         writer.send(createNormalizedMessage({
@@ -390,7 +443,19 @@ export function createOpenCodeRuntime(dependencies: RuntimeDependencies = {}): I
       } else if (strictResume) {
         await activeClient.getSession(providerSessionId);
       }
-      await settings.apply(activeClient, providerSessionId, resolveOpenCodeSessionSettings(options.permissionMode));
+      const modeSettings = resolveOpenCodeSessionSettings(options.permissionMode);
+      try {
+        const mcpRules = await applySessionMcp(activeClient, appSessionId, workingDir, injectedMcpServers);
+        await settings.apply(activeClient, providerSessionId, {
+          ...modeSettings,
+          permissions: [...modeSettings.permissions, ...mcpRules],
+        });
+        await settings.applyInstructions(activeClient, providerSessionId, botSystemPrompt);
+      } catch (error) {
+        const isBotTurn = injectedMcpServers.length > 0 || botSystemPrompt !== null;
+        const missingSupport = isBotTurn ? describeMissingBotSupport(error) : null;
+        throw missingSupport ? new Error(missingSupport) : error;
+      }
 
       const resolvedModel = await context.resolveResumeModel(appSessionId, readOptionalString(options.model));
       if (resolvedModel) {
@@ -511,6 +576,17 @@ export function createOpenCodeRuntime(dependencies: RuntimeDependencies = {}): I
     throw new Error(settlement.error);
   };
 
+  const run: IProviderRuntime['run'] = async (command, options, writer, context) => {
+    try {
+      await runTurn(command, options, writer, context);
+    } finally {
+      const appSessionId = readOptionalString(options.sessionId);
+      if (appSessionId) {
+        sessionMcp.release(appSessionId, { immediately: options.residentBetweenTurns === false });
+      }
+    }
+  };
+
   /**
    * Stops what the engine still does in a conversation with no run: the
    * report turn and every background agent. A backgrounded command has no
@@ -602,8 +678,8 @@ export function createOpenCodeRuntime(dependencies: RuntimeDependencies = {}): I
   return {
     /** Supports strictResume, full session-work tracking, and confirmed interrupt settlement. */
     supportsTaskExecution: true,
-    /** Current `opencode serve` HTTP API has no per-session transport-level MCP header injection. */
-    supportsCoordinator: false,
+    /** Every session runs its own copy of the execution bridge (see `opencode-session-mcp.ts`). */
+    supportsCoordinator: true,
     run,
     abort,
     stopBackgroundTask,
@@ -628,11 +704,7 @@ export function createOpenCodeRuntime(dependencies: RuntimeDependencies = {}): I
     getSessionActivity(sessionId: string) {
       return runs.conversation(sessionId) ? { queued: false, reporting: runs.isReporting(sessionId) } : null;
     },
-    hasSessionWork(sessionId: string): boolean {
-      const conversation = runs.conversation(sessionId);
-      return Boolean(conversation?.run) || runs.isReporting(sessionId)
-        || backgroundWork.hasSession(conversation?.appSessionId ?? sessionId);
-    },
+    hasSessionWork,
     backgroundTasks: {
       list: (sessionId: string) => runs.listStripTasks(runs.conversation(sessionId)?.appSessionId ?? sessionId),
       canInterrupt: (sessionId: string) => runs.canInterrupt(sessionId),

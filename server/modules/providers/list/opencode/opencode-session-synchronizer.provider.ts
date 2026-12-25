@@ -10,7 +10,7 @@ import {
   resolveOpenCodeMessageLayout,
   resolveOpenCodeSessionTableName,
 } from './opencode-data-root.js';
-import { consumeAppliedEngineState } from './opencode-engine-renames.js';
+import { OPENCODE_FALLBACK_TITLE, cleanEngineTitle, consumeAppliedEngineState } from './opencode-engine-renames.js';
 
 type OpenCodeSessionRow = {
   id: string;
@@ -48,7 +48,7 @@ const isEngineDefaultTitle = (title: string, timeCreatedMs: number | null): bool
  * back to the session's first user text when OpenCode stored none.
  */
 export class OpenCodeSessionSynchronizer extends SqliteSessionSynchronizer<OpenCodeSessionRow> {
-  protected readonly fallbackTitle = 'Untitled OpenCode Session';
+  protected readonly fallbackTitle = OPENCODE_FALLBACK_TITLE;
   protected readonly logTag = '[OpenCodeProvider]';
   protected readonly watchedFileBasenames = ['opencode.db', 'opencode.db-wal'];
 
@@ -132,13 +132,16 @@ export class OpenCodeSessionSynchronizer extends SqliteSessionSynchronizer<OpenC
   }
 
   protected deriveSessionName(db: Database.Database, row: OpenCodeSessionRow) {
-    const title = readOptionalString(row.title) ?? null;
-    if (title !== null && !isEngineDefaultTitle(title, row.time_created)) {
+    const engineTitle = readOptionalString(row.title) ?? null;
+    const title = engineTitle !== null && !isEngineDefaultTitle(engineTitle, row.time_created)
+      ? cleanEngineTitle(engineTitle)
+      : null;
+    if (title !== null) {
       return { name: title, generated: true };
     }
     // No engine title yet: the first user text is only a placeholder, not a
     // name the engine generated, so it never replaces an existing synced name.
-    return { name: this.readFirstUserText(db, row.id) ?? null, generated: false };
+    return { name: cleanEngineTitle(this.readFirstUserText(db, row.id) ?? ''), generated: false };
   }
 
   /**

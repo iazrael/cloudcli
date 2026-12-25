@@ -20,6 +20,8 @@ import type {
 } from '@/shared/types.js';
 import { AppError, getErrorCode, normalizeProjectPath, readBotProfileProposal } from '@/shared/utils.js';
 
+import { BOT_COORDINATOR_PROVIDERS } from '../../../shared/protocol/capabilities.js';
+
 import { reconcileAgendaWithWorkingState } from './bot-agenda.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
@@ -37,12 +39,7 @@ export const BOT_WORKING_STATE_MAX_BYTES = 2048;
  */
 export const BOT_SOUL_PROMPT_MAX_CHARS = 8192;
 
-const COORDINATOR_PROVIDERS: ReadonlySet<BotCoordinatorProvider> = new Set([
-  'zcode',
-  'claude',
-  'codex',
-  'antigravity',
-]);
+const COORDINATOR_PROVIDERS: ReadonlySet<BotCoordinatorProvider> = new Set(BOT_COORDINATOR_PROVIDERS);
 
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 

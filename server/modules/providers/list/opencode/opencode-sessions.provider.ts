@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import Database from 'better-sqlite3';
 
+import { stripBotContextEnvelope } from '@/shared/bot-context-envelope.js';
 import { parseFilesInputTag, parseImagesInputTag } from '@/shared/image-attachments.js';
 import type { IProviderSessions } from '@/shared/interfaces.js';
 import type {
@@ -1140,8 +1141,12 @@ export class OpenCodeSessionsProvider implements IProviderSessions {
         const parsedFiles = messageRole === 'user'
           ? parseFilesInputTag(parsedImages.text)
           : { text: rawContent, attachments: [] };
+        // The rows are streamed one by one, so they never pass through the
+        // shared `prepareTranscriptMessages`, which does this for other engines.
+        const botContext = messageRole === 'user' ? stripBotContextEnvelope(parsedFiles.text) : null;
+        const visibleText = botContext?.strippedText ?? parsedFiles.text;
         if (
-          hasVisibleText(parsedFiles.text)
+          hasVisibleText(visibleText)
           || parsedImages.attachments.length > 0
           || parsedFiles.attachments.length > 0
         ) {
@@ -1153,7 +1158,8 @@ export class OpenCodeSessionsProvider implements IProviderSessions {
             provider: PROVIDER,
             kind: 'text',
             role: messageRole === 'user' ? 'user' : 'assistant',
-            content: parsedFiles.text,
+            content: visibleText,
+            ...(botContext ? { botContextBadge: botContext.badge } : {}),
             images: parsedImages.attachments.length > 0 ? parsedImages.attachments : undefined,
             files: parsedFiles.attachments.length > 0 ? parsedFiles.attachments : undefined,
             // The turn's last engine message, so "fork from here" keeps the

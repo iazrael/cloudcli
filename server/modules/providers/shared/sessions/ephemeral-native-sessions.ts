@@ -73,7 +73,10 @@ export function unmarkEphemeralNativeSession(provider: LLMProvider, nativeSessio
 }
 
 /** One-shot prompts and side questions can race the SQLite session watcher. Returns true when a shadow row was removed. */
-export function removeShadowedEphemeralSession(provider: 'zcode' | 'antigravity', nativeSessionId: string): boolean {
+export function removeShadowedEphemeralSession(
+  provider: 'zcode' | 'antigravity' | 'opencode',
+  nativeSessionId: string,
+): boolean {
   if (!hasConnection()) {
     return false;
   }

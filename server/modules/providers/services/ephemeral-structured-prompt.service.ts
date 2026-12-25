@@ -1,6 +1,6 @@
 /**
  * Ephemeral, tool-less single-turn structured prompt runner across Coordinator engines
- * (`codex`, `claude`, `zcode`, `antigravity`).
+ * (`codex`, `claude`, `zcode`, `antigravity`, `opencode`).
  *
  * Used by background maintenance pipelines (such as `BotAutoConsolidator`) so they run
  * through the Bot's own local Agent CLI without requiring extra cloud API keys, without
@@ -18,6 +18,8 @@
  *   `permissionMode: 'default'`, `unattended: true`, `disableMcp: true`, plus `toolAllowlist: []` for
  *   ZCode), aborting via `providerRuntimeService.abort` on preemption, and purging the ephemeral
  *   native session storage in `finally`.
+ * - `opencode`: asks the running service for one unstored answer on an empty session that denies every
+ *   tool, and deletes that session afterwards (see `opencode-ephemeral-prompt.ts`).
  *
  * Consumers: `server/modules/providers/index.ts`, `server/modules/bots/bot-agent-extractor.service.ts`,
  * and unit tests.
@@ -52,6 +54,7 @@ import {
   releaseCodexResidentSession,
   type CodexAuxiliaryThread,
 } from '../list/codex/codex-session-manager.js';
+import { runOpenCodeEphemeralPrompt } from '../list/opencode/opencode-ephemeral-prompt.js';
 import { ZCodeSessionsProvider } from '../list/zcode/zcode-sessions.provider.js';
 import {
   markEphemeralNativeSession,
@@ -59,6 +62,7 @@ import {
   unmarkEphemeralNativeSession,
 } from '../shared/sessions/ephemeral-native-sessions.js';
 
+import { providerModelsService } from './provider-models.service.js';
 import { providerRuntimeService } from './provider-runtime.service.js';
 
 const DEFAULT_EPHEMERAL_TIMEOUT_MS = 45_000;
@@ -75,7 +79,8 @@ export type EphemeralAgentPromptMode =
   | 'codex-auxiliary-worker'
   | 'claude-ephemeral'
   | 'zcode-oneshot'
-  | 'antigravity-oneshot';
+  | 'antigravity-oneshot'
+  | 'opencode-generate';
 
 export type EphemeralAgentPromptRequest = {
   provider: BotCoordinatorProvider;
@@ -112,9 +117,10 @@ export type EphemeralAgentPromptDependencies = {
     writer: ProviderRuntimeWriter,
   ) => Promise<unknown>;
   abortProviderRuntime: (provider: BotCoordinatorProvider, sessionId: string) => Promise<boolean>;
+  runOpenCodePrompt: (input: Parameters<typeof runOpenCodeEphemeralPrompt>[0]) => Promise<string>;
   purgeZCodeNativeSession: (nativeSessionId: string) => Promise<void>;
   purgeAntigravityNativeSession: (nativeSessionId: string) => Promise<void>;
-  removeShadowedEphemeralSession: (provider: 'zcode' | 'antigravity', nativeSessionId: string) => void;
+  removeShadowedEphemeralSession: (provider: 'zcode' | 'antigravity' | 'opencode', nativeSessionId: string) => void;
 };
 
 const defaultDependencies: EphemeralAgentPromptDependencies = {
@@ -128,6 +134,9 @@ const defaultDependencies: EphemeralAgentPromptDependencies = {
     providerRuntimeService.run(provider, command, options, writer)
   ),
   abortProviderRuntime: (provider, sessionId) => providerRuntimeService.abort(provider, sessionId),
+  runOpenCodePrompt: (input) => runOpenCodeEphemeralPrompt(input, {
+    getModels: () => providerModelsService.getProviderModels('opencode'),
+  }),
   purgeZCodeNativeSession: async (nativeSessionId: string) => {
     const sessions = new ZCodeSessionsProvider();
     await sessions.cleanupEphemeralSession(nativeSessionId);
@@ -713,9 +722,51 @@ async function runRuntimeOneShotPrompt(
   }
 }
 
+async function runOpenCodeGeneratePrompt(
+  request: EphemeralAgentPromptRequest,
+  deps: EphemeralAgentPromptDependencies,
+): Promise<EphemeralAgentPromptResult> {
+  const { controller, remaining, dispose } = createDeadlineController(
+    request.signal,
+    request.timeoutMs ?? DEFAULT_EPHEMERAL_TIMEOUT_MS,
+  );
+
+  let nativeSessionId: string | null = null;
+  const run = deps.runOpenCodePrompt({
+    directory: request.projectPath,
+    prompt: [request.systemPrompt.trim(), '', request.userPrompt.trim()].join('\n'),
+    model: request.model,
+    effort: request.effort,
+    signal: controller.signal,
+    onSessionCreated: (id) => {
+      nativeSessionId = id;
+      markEphemeralNativeSession('opencode', id);
+    },
+  }).finally(() => {
+    if (nativeSessionId) {
+      // The watcher may have indexed the session before it was marked.
+      deps.removeShadowedEphemeralSession('opencode', nativeSessionId);
+      unmarkEphemeralNativeSession('opencode', nativeSessionId);
+    }
+  });
+  // An aborted run still deletes its session after the caller has moved on.
+  void run.catch(() => undefined);
+
+  try {
+    const text = (await awaitWithAbort(run, controller.signal)).trim();
+    remaining();
+    if (!text) {
+      throw promptError('OPENCODE_EPHEMERAL_EMPTY', 'OpenCode returned empty text.');
+    }
+    return { text, provider: 'opencode', mode: 'opencode-generate' };
+  } finally {
+    dispose();
+  }
+}
+
 /**
  * Executes a single-turn, tool-less ephemeral prompt against the Bot's local Coordinator engine
- * (`codex` / `claude` / `zcode` / `antigravity`), honoring `request.signal` for immediate preemption.
+ * (`codex` / `claude` / `zcode` / `antigravity` / `opencode`), honoring `request.signal` for immediate preemption.
  */
 export async function runEphemeralAgentPrompt(
   request: EphemeralAgentPromptRequest,
@@ -738,5 +789,7 @@ export async function runEphemeralAgentPrompt(
       return runRuntimeOneShotPrompt('zcode', request, deps);
     case 'antigravity':
       return runRuntimeOneShotPrompt('antigravity', request, deps);
+    case 'opencode':
+      return runOpenCodeGeneratePrompt(request, deps);
   }
 }

@@ -200,7 +200,7 @@ test('five core runtimes declare task execution and expected coordinator capabil
   );
   assert.deepEqual(
     providers.filter((provider) => provider.runtime.supportsCoordinator).map((provider) => provider.id).sort(),
-    ['antigravity', 'claude', 'codex', 'zcode'],
+    ['antigravity', 'claude', 'codex', 'opencode', 'zcode'],
   );
   // Only engines with their own resident cap declare one; the scheduler clamps on it.
   const capacity = Object.fromEntries(providers.map((provider) => [provider.id, provider.runtime.getExecutionMaxConcurrency?.() ?? null]));

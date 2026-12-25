@@ -12,6 +12,7 @@ import { opencodeBackgroundWork } from '@/modules/providers/list/opencode/openco
 import { OpenCodeSessionEventTranslator } from '@/modules/providers/list/opencode/opencode-event-translator.js';
 import { OpenCodeSessionSynchronizer } from '@/modules/providers/list/opencode/opencode-session-synchronizer.provider.js';
 import { OpenCodeSessionsProvider } from '@/modules/providers/list/opencode/opencode-sessions.provider.js';
+import { wrapWithBotContextEnvelope } from '@/shared/bot-context-envelope.js';
 import { appendImagesInputTag } from '@/shared/image-attachments.js';
 
 import { createWorkspaceFixture } from './workspace-fixture.js';
@@ -389,6 +390,44 @@ test('OpenCode sessions provider strips <images_input> from user turns and expos
     const userMessage = history.messages.find((message) => message.kind === 'text' && message.role === 'user');
 
     assert.equal(userMessage?.content, 'Look at this screenshot.');
+    assert.deepEqual(userMessage?.images, [{ path: 'C:/Users/x/.cloudcli/assets/shot.png' }]);
+  } finally {
+    restoreHomeDir();
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('OpenCode sessions provider shows a Bot prompt without the injected context and marks the row', { concurrency: false }, async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'opencode-session-bot-'));
+  const workspacePath = await createWorkspaceFixture();
+  const restoreHomeDir = patchHomeDir(tempRoot);
+
+  try {
+    await createOpenCodeDatabase(tempRoot, workspacePath);
+
+    const taggedPrompt = appendImagesInputTag(wrapWithBotContextEnvelope({
+      botId: 'bot-1', botName: 'Steward', mode: 'interactive', contextBody: 'Active Goals: ship', userPrompt: 'Look at this screenshot.',
+    }), [
+      { path: 'C:/Users/x/.cloudcli/assets/shot.png' },
+    ]);
+    const db = new Database(path.join(tempRoot, '.local', 'share', 'opencode', 'opencode.db'));
+    try {
+      db.prepare('UPDATE part SET data = ? WHERE id = ?').run(
+        JSON.stringify({ type: 'text', text: taggedPrompt }),
+        'part-user-text',
+      );
+    } finally {
+      db.close();
+    }
+
+    const provider = new OpenCodeSessionsProvider();
+    const history = await provider.fetchHistory('open-session-1');
+    const userMessage = history.messages.find((message) => message.kind === 'text' && message.role === 'user');
+
+    assert.equal(userMessage?.content, 'Look at this screenshot.');
+    assert.deepEqual(userMessage?.botContextBadge, {
+      botId: 'bot-1', botName: 'Steward', mode: 'interactive', contextBody: 'Active Goals: ship',
+    });
     assert.deepEqual(userMessage?.images, [{ path: 'C:/Users/x/.cloudcli/assets/shot.png' }]);
   } finally {
     restoreHomeDir();
