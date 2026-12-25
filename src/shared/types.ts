@@ -2150,7 +2150,7 @@ export type SignedMediaFailure = 'unauthorized' | 'forbidden' | 'notFound' | 'fa
 
 //----------------- PATH EXISTENCE PROBE ------------
 /** 前后端共用的本地路径可读性探测契约。 */
-export type { PathExistenceRequest, PathExistenceResult } from '@shared/protocol/pathExistence';
+export type { PathExistenceKind, PathExistenceRequest, PathExistenceResult } from '@shared/protocol/pathExistence';
 
 //----------------- MARKDOWN AST NODE ------------
 /** remark 引用转换插件（聊天模块）读写的最小 Markdown 节点形状，只声明插件用到的字段。 */

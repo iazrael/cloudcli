@@ -903,6 +903,7 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
         mapFileSystemError(error, {
           ENOENT: { message: 'File not found', statusCode: 404 },
           EACCES: { message: 'Permission denied', statusCode: 403 },
+          EISDIR: { message: 'Path is a directory, not a file', statusCode: 400 },
         });
       }
     },
@@ -969,12 +970,18 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
         try {
           if (path.isAbsolute(requestedPath)) {
             try {
-              await fileSystem.stat(await resolvePathInsideExternalRoots(
+              const resolvedExternal = await resolvePathInsideExternalRoots(
                 fileSystem,
                 await resolveExternalAllowedRoots(projectId),
                 requestedPath,
-              ));
-              return { id, status: 200 };
+              );
+              const stats = await fileSystem.stat(resolvedExternal);
+              if (stats.isDirectory()) {
+                // 文件浏览器只展示当前项目根内的目录；外部白名单目录不放行，
+                // 若带了 projectId 则抛 403 回退给下方项目根边界再校验（处理白名单与项目根重叠）。
+                throw createFileTreeError('Directory outside project cannot be opened', 403, 'FILE_TREE_DIRECTORY_OUTSIDE_PROJECT');
+              }
+              return { id, status: 200, kind: 'file' as const };
             } catch (error) {
               // 与媒体签名一致：外部白名单拒绝且给了项目时，再按项目边界校验同一路径。
               if (!(error instanceof AppError && error.statusCode === 403) || !projectId) throw error;
@@ -983,13 +990,27 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
             throw createFileTreeError('Project is required', 400, 'PROJECT_REQUIRED');
           }
           const projectRoot = await resolveProjectRoot(projectId);
-          const candidate = await resolveReadablePath(projectRoot, requestedPath);
+          const resolvedProjectRoot = path.resolve(projectRoot);
+          const resolvedRequested = path.isAbsolute(requestedPath)
+            ? path.resolve(requestedPath)
+            : path.resolve(projectRoot, requestedPath);
+          const candidate = resolvedRequested === resolvedProjectRoot
+            ? resolvedProjectRoot
+            : await resolveReadablePath(projectRoot, requestedPath);
           // 项目内路径同样核对 realpath，防止项目内符号链接把探测放行到外部文件。
-          const canonical = candidate.startsWith(path.resolve(projectRoot) + path.sep)
+          const isInsideProject =
+            candidate === resolvedProjectRoot ||
+            candidate.startsWith(resolvedProjectRoot + path.sep);
+          const canonical = isInsideProject
             ? await resolvePathInsideExternalRoots(fileSystem, [projectRoot], candidate)
             : await fileSystem.realpath(candidate);
-          await fileSystem.stat(canonical);
-          return { id, status: 200 };
+          const stats = await fileSystem.stat(canonical);
+          if (stats.isDirectory()) {
+            // 目录必须落在当前项目真实根内才可在文件树中展开；项目外或越界目录返回 403。
+            await resolvePathInsideExternalRoots(fileSystem, [projectRoot], canonical);
+            return { id, status: 200, kind: 'directory' as const };
+          }
+          return { id, status: 200, kind: 'file' as const };
         } catch (error) {
           return {
             id,

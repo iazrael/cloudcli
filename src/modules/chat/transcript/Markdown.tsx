@@ -631,7 +631,7 @@ function FileReferenceLink({ href, reference, projectId, worktreePath, children 
   const toProbeSource = (path: string | null) => path !== null && (isLocalAbsolutePath(path) || projectId)
     ? { path, projectId: projectId ?? undefined }
     : null;
-  const { verdict, existsPath } = usePathExistsCandidates(toProbeSource(candidates.primary), toProbeSource(candidates.fallback));
+  const { verdict, existsPath, kind } = usePathExistsCandidates(toProbeSource(candidates.primary), toProbeSource(candidates.fallback));
   if (verdict === 'missing') return <>{children}</>;
   return (
     <a
@@ -641,7 +641,9 @@ function FileReferenceLink({ href, reference, projectId, worktreePath, children 
         event.preventDefault();
         // 工作树候选命中时打开那份副本，否则维持项目根语义的原始引用。
         const target = verdict === 'exists' && existsPath ? existsPath : reference;
-        if (reference.endsWith('/')) {
+        // 探测返回了明确类型时以实测为准（无末尾 `/` 的目录同样进文件树）；探测未决时沿用末尾 `/` 兜底。
+        const isDirectory = kind === 'directory' || (!kind && reference.endsWith('/'));
+        if (isDirectory) {
           openDirectory(target);
           return;
         }

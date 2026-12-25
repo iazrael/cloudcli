@@ -1188,9 +1188,15 @@ test('a file in another folder of the workspace can be read, but never written t
     const streamed = await service.openFile('project-1', reportPath);
     streamed.stream.destroy();
 
-    // 聊天链接的可点性走批量探测接口，工作区根下的路径必须同样给出 200。
-    const probes = await service.checkPathsExist([{ id: 'sibling', path: reportPath, projectId: 'p' }]);
-    assert.deepEqual(probes, [{ id: 'sibling', status: 200 }]);
+    // 聊天链接的可点性走批量探测接口，工作区根下的文件必须同样给出 200，而外部目录返回 403。
+    const probes = await service.checkPathsExist([
+      { id: 'sibling', path: reportPath, projectId: 'p' },
+      { id: 'sibling-dir', path: path.dirname(reportPath), projectId: 'p' },
+    ]);
+    assert.deepEqual(probes, [
+      { id: 'sibling', status: 200, kind: 'file' },
+      { id: 'sibling-dir', status: 403 },
+    ]);
 
     await assert.rejects(
       service.saveTextFile('project-1', reportPath, 'overwritten'),
@@ -1224,7 +1230,15 @@ test('image inspection canonicalizes project files and rejects symlink escapes, 
     await fsPromises.writeFile(path.join(outside, 'secret.png'), 'SECRET');
     await fsPromises.symlink(path.join(outside, 'secret.png'), path.join(project, 'escape.png'));
     await fsPromises.symlink(path.join(project, 'ok.png'), path.join(project, 'inside.png'));
-    const dependencies = createDependencies(createFakeFileSystem({ realpath: fsPromises.realpath, stat: fsPromises.stat }), project, [outside]);
+    const dependencies = createDependencies(
+      createFakeFileSystem({
+        realpath: fsPromises.realpath,
+        stat: fsPromises.stat,
+        readTextFile: (targetPath) => fsPromises.readFile(targetPath, 'utf8'),
+      }),
+      project,
+      [outside],
+    );
     dependencies.resolveMimeType = () => 'image/png';
     const service = createFileTreeService(dependencies);
     assert.equal((await service.resolveMediaPath({ path: 'inside.png', projectId: 'p', external: false })).path, await fsPromises.realpath(path.join(project, 'ok.png')));
@@ -1249,14 +1263,27 @@ test('checkPathsExist applies read boundaries without reading contents', async (
     await fsPromises.writeFile(path.join(project, 'readme.md'), 'doc');
     await fsPromises.writeFile(path.join(outside, 'secret.txt'), 'SECRET');
     await fsPromises.writeFile(path.join(root, 'secret.txt'), 'SECRET');
-    const dependencies = createDependencies(createFakeFileSystem({ realpath: fsPromises.realpath, stat: fsPromises.stat }), project, [outside]);
+    const dependencies = createDependencies(
+      createFakeFileSystem({
+        realpath: fsPromises.realpath,
+        stat: fsPromises.stat,
+        readTextFile: (targetPath) => fsPromises.readFile(targetPath, 'utf8'),
+      }),
+      project,
+      [outside],
+    );
     const service = createFileTreeService(dependencies);
 
     const results = await service.checkPathsExist([
       { id: 'relative-file', path: 'readme.md', projectId: 'p' },
       { id: 'relative-directory', path: 'reports/', projectId: 'p' },
+      { id: 'relative-directory-no-slash', path: 'reports', projectId: 'p' },
+      { id: 'project-absolute-directory', path: path.join(project, 'reports'), projectId: 'p' },
+      { id: 'project-root-directory', path: project, projectId: 'p' },
       { id: 'relative-missing', path: 'nope.md', projectId: 'p' },
       { id: 'external-file', path: path.join(outside, 'secret.txt') },
+      { id: 'external-directory', path: outside },
+      { id: 'external-directory-with-project', path: outside, projectId: 'p' },
       { id: 'external-missing', path: path.join(outside, 'gone.txt') },
       { id: 'outside-every-root', path: path.join(root, 'secret.txt'), projectId: 'p' },
       { id: 'project-absolute', path: path.join(project, 'readme.md'), projectId: 'p' },
@@ -1265,18 +1292,28 @@ test('checkPathsExist applies read boundaries without reading contents', async (
       { id: 'absolute-missing-outside-project', path: path.join(project, 'gone.md') },
     ]);
 
-    assert.deepEqual(Object.fromEntries(results.map(({ id, status }) => [id, status])), {
-      'relative-file': 200,
-      'relative-directory': 200,
-      'relative-missing': 404,
-      'external-file': 200,
-      'external-missing': 404,
-      'outside-every-root': 403,
-      'project-absolute': 200,
-      'relative-without-project': 400,
-      traversal: 403,
-      'absolute-missing-outside-project': 404,
+    assert.deepEqual(Object.fromEntries(results.map(({ id, status, kind }) => [id, kind ? { status, kind } : { status }])), {
+      'relative-file': { status: 200, kind: 'file' },
+      'relative-directory': { status: 200, kind: 'directory' },
+      'relative-directory-no-slash': { status: 200, kind: 'directory' },
+      'project-absolute-directory': { status: 200, kind: 'directory' },
+      'project-root-directory': { status: 200, kind: 'directory' },
+      'relative-missing': { status: 404 },
+      'external-file': { status: 200, kind: 'file' },
+      'external-directory': { status: 403 },
+      'external-directory-with-project': { status: 403 },
+      'external-missing': { status: 404 },
+      'outside-every-root': { status: 403 },
+      'project-absolute': { status: 200, kind: 'file' },
+      'relative-without-project': { status: 400 },
+      traversal: { status: 403 },
+      'absolute-missing-outside-project': { status: 404 },
     });
+
+    await assert.rejects(
+      () => service.readExternalTextFile(outside),
+      (error: unknown) => error instanceof AppError && error.statusCode === 400,
+    );
   } finally { await fsPromises.rm(root, { recursive: true, force: true }); }
 });
 

@@ -7,13 +7,14 @@ import { Markdown } from '@/modules/chat/transcript/Markdown';
 import { MarkdownWorkspaceContext } from '@/modules/chat/context/MarkdownWorkspaceContext';
 import { ThemeProvider } from '@/shared/context/ThemeContext';
 
-const { openFileInEditor, requestPathsExist } = vi.hoisted(() => ({
+const { openFileInEditor, openDirectory, requestPathsExist } = vi.hoisted(() => ({
   openFileInEditor: vi.fn(),
+  openDirectory: vi.fn(),
   requestPathsExist: vi.fn(),
 }));
 
 vi.mock('@/modules/command-palette', () => ({
-  usePaletteOps: () => ({ openFileInEditor }),
+  usePaletteOps: () => ({ openFileInEditor, openDirectory }),
 }));
 vi.mock('@/shared/api', async (original) => ({
   ...await original<typeof sharedApi>(),
@@ -22,6 +23,7 @@ vi.mock('@/shared/api', async (original) => ({
 
 afterEach(() => {
   openFileInEditor.mockReset();
+  openDirectory.mockReset();
 });
 
 const resolveStatuses = (status: number) => async (items: PathExistenceRequest[]) => ({
@@ -144,6 +146,32 @@ describe('Markdown file links', () => {
     renderWithTheme(<Markdown>{'见 `docs/gone.md`。'}</Markdown>, 'p', '/repo/.worktrees/feat');
     await waitFor(() => expect(screen.queryByRole('link')).toBeNull());
 
+    expect(openFileInEditor).not.toHaveBeenCalled();
+  });
+
+  it('opens a directory without trailing slash in the file tree when probe reports kind=directory', async () => {
+    requestPathsExist.mockImplementation(async (items: PathExistenceRequest[]) => ({
+      ok: true,
+      json: async () => ({
+        results: items.map(({ id }) => ({ id, status: 200, kind: 'directory' })),
+      }),
+    }));
+
+    renderWithTheme(<Markdown>{'目录在 `/repo/docs/guides`。'}</Markdown>);
+    fireEvent.click(await screen.findByRole('link', { name: '/repo/docs/guides' }));
+
+    expect(openDirectory).toHaveBeenCalledWith('/repo/docs/guides');
+    expect(openFileInEditor).not.toHaveBeenCalled();
+  });
+
+  it('renders an inaccessible or external directory (403) as plain text', async () => {
+    requestPathsExist.mockImplementation(resolveStatuses(403));
+
+    renderWithTheme(<Markdown>{'外部目录 `/Users/azrael/workspaces/nexus-kb/wiki`。'}</Markdown>);
+    await waitFor(() => expect(screen.queryByRole('link')).toBeNull());
+
+    expect(screen.getByText('/Users/azrael/workspaces/nexus-kb/wiki')).toBeTruthy();
+    expect(openDirectory).not.toHaveBeenCalled();
     expect(openFileInEditor).not.toHaveBeenCalled();
   });
 });
