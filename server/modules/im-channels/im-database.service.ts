@@ -559,6 +559,19 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       return this.getConnectionById(connectionId)!;
     },
 
+    /** Create the connection and its verified DM owner atomically; used only by the QR completion service. */
+    createWeixinOwnerConnection(input: {botId:string;displayName:string;accountId:string;ownerId:string;
+      principalUserId:number;credentialRef:string;credentialMask:string}): ImConnectionRow {
+      return ensureOpen().transaction(() => {
+        const row = this.createConnection({platform:'weixin',botId:input.botId,displayName:input.displayName,
+          workspaceId:input.accountId,externalInstallationId:input.accountId,enabled:true,
+          credentialRef:input.credentialRef,credentialMask:input.credentialMask,remotePermissionMode:'default'});
+        this.createBinding({connectionId:row.connection_id,workspaceId:input.accountId,externalUserId:input.ownerId,
+          principalUserId:input.principalUserId,scope:'dm_only'});
+        return row;
+      })();
+    },
+
     updateConnection(
       connectionId: string,
       patch: {
@@ -893,6 +906,11 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       return { inserted: result.changes > 0, row };
     },
 
+    getInboxByEvent(connectionId: string, key: string): {inbox_id:string} | undefined {
+      return ensureOpen().prepare('SELECT inbox_id FROM im_inbox WHERE connection_id=? AND idempotency_key=?')
+        .get(connectionId,key) as {inbox_id:string} | undefined;
+    },
+
     getInboxById(inboxId: string): ImInboxRow | null {
       const row = ensureOpen()
         .prepare('SELECT * FROM im_inbox WHERE inbox_id = ?')
@@ -1111,7 +1129,10 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
             .run(now, row.inbox_id);
         }
 
-        // Revert any in-flight outbox sends back to pending for reliable retry.
+        // Weixin cannot establish whether the last request reached the phone. Never replay it automatically.
+        conn.prepare(`UPDATE im_outbox SET status='uncertain', last_error='微信发送时进程退出，需核对。', updated_at=?
+          WHERE status='sending' AND connection_id IN (SELECT connection_id FROM im_connections WHERE platform='weixin')`).run(now);
+        // Preserve Slack's established retry policy.
         conn
           .prepare(`UPDATE im_outbox SET status = 'pending', updated_at = ? WHERE status = 'sending'`)
           .run(now);
@@ -1246,7 +1267,7 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
                  SELECT 1 FROM im_outbox prev
                  WHERE prev.inbox_id = o.inbox_id
                    AND prev.rowid < o.rowid
-                   AND prev.status IN ('pending', 'sending')
+                   AND prev.status IN ('pending', 'sending', 'uncertain')
                )
              ORDER BY o.created_at ASC, o.rowid ASC
              LIMIT ?`,
@@ -1312,6 +1333,11 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
         .run(nextRetryAt, lastError, clearTargetMessageTs ? 1 : 0, Date.now(), outboxId);
     },
 
+    markOutboxUncertain(outboxId: string, reason: string): void {
+      ensureOpen().prepare("UPDATE im_outbox SET status='uncertain',last_error=?,updated_at=? WHERE outbox_id=? AND status='sending'")
+        .run(reason, Date.now(), outboxId);
+    },
+
     markOutboxFailedPermanent(outboxId: string, lastError: string): void {
       ensureOpen()
         .prepare(
@@ -1359,7 +1385,7 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       const failedOutbox = conn
         .prepare(
           `SELECT * FROM im_outbox
-           WHERE connection_id = ? AND status = 'failed_permanent'
+           WHERE connection_id = ? AND status IN ('failed_permanent','uncertain')
            ORDER BY updated_at DESC LIMIT ?`,
         )
         .all(connectionId, limit) as ImOutboxRow[];
@@ -1385,6 +1411,15 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
     },
 
     acknowledgeFailedOutbox(connectionId: string, outboxId: string): boolean {
+      // Acknowledging means discard the ambiguous reply, never release the remainder of a fragmented answer.
+      const db = ensureOpen();
+      const uncertain = db.prepare("SELECT inbox_id FROM im_outbox WHERE connection_id=? AND outbox_id=? AND status='uncertain'")
+        .get(connectionId,outboxId) as {inbox_id:string} | undefined;
+      if (uncertain) {
+        db.prepare("UPDATE im_outbox SET status='cancelled',updated_at=? WHERE connection_id=? AND inbox_id=? AND status IN ('pending','uncertain')")
+          .run(Date.now(),connectionId,uncertain.inbox_id);
+        return true;
+      }
       const result = ensureOpen()
         .prepare(
           `UPDATE im_outbox

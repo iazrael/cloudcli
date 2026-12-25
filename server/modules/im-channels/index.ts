@@ -28,6 +28,7 @@ export type ImChannelsModuleDependencies = {
   credentialsFilePath?: string;
   skipRuntimeLock?: boolean;
   transportFactory?: ImTransportFactory;
+  loadWeixin?: typeof import('./im-weixin-transport.service.js').loadWeixinPackage;
   testAuth?: ImAuthTester;
   commandRouterDeps?: ImCommandRouterDependencies;
   previewThrottleMs?: number;
@@ -51,6 +52,7 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
     credentials,
     installMode: dependencies.installMode,
     transportFactory: dependencies.transportFactory,
+    loadWeixin: dependencies.loadWeixin,
     testAuth: dependencies.testAuth,
   });
   const commandRouter = createImCommandRouter(dependencies.commandRouterDeps);
@@ -72,7 +74,12 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
   });
 
   connectionManager.setInboundListener(async (event) => {
-    await conversationRouter.handleInboundEvent(event);
+    const result = await conversationRouter.handleInboundEvent(event);
+    // Only explicit permanent policy decisions may drain the Weixin cursor without an inbox row.
+    if (event.platform === 'weixin' && !result.accepted && ![
+      'duplicate_event','ignored_event','connection_disabled','workspace_mismatch','group_disabled',
+      'user_not_authorized','principal_user_inactive','bot_inactive','empty_prompt','weixin_command_unsupported',
+    ].includes(result.reason ?? '')) throw new Error('IM inbox did not accept the event.');
   });
 
   const getHealthStatus = (): ImModuleHealthStatus => {

@@ -74,7 +74,7 @@ export function createImConversationRouter(dependencies: {
   };
 
   const reactReceivedBestEffort = (connectionId: string, event: ImInboundEvent): void => {
-    if (!event.messageTs || event.eventId?.startsWith('slash:')) {
+    if (event.platform === 'weixin' || !event.messageTs || event.eventId?.startsWith('slash:')) {
       return;
     }
     void dependencies.connectionManager
@@ -189,7 +189,7 @@ export function createImConversationRouter(dependencies: {
       if (!connection || connection.enabled !== 1) {
         return { accepted: false, reason: 'connection_disabled' };
       }
-      if (connection.workspace_id && event.workspaceId !== connection.workspace_id) {
+      if (event.platform !== connection.platform || connection.workspace_id && event.workspaceId !== connection.workspace_id) {
         return { accepted: false, reason: 'workspace_mismatch' };
       }
 
@@ -217,12 +217,19 @@ export function createImConversationRouter(dependencies: {
         return { accepted: false, reason: 'bot_inactive' };
       }
 
+      if (event.platform === 'weixin' && /^[\s\u3000]*[!/]/u.test(event.text)) {
+        return { accepted: false, reason: 'weixin_command_unsupported' };
+      }
       const canonicalThreadKey = buildDmThreadKey(
         event.workspaceId,
         event.channelId,
         event.externalUserId,
       );
       const idempotencyKey = buildIdempotencyKey(event);
+      if (event.platform === 'weixin') {
+        const committed = dependencies.db.getInboxByEvent(event.connectionId,idempotencyKey);
+        if (committed) return {accepted:false,reason:'duplicate_event',inboxId:committed.inbox_id};
+      }
       const replyThreadTs = event.replyThreadTs;
       // Bind every control reply to the original caller, including retries after rate limits.
       const sendDirectFeedback = async (markdown: string): Promise<void> => {
@@ -261,7 +268,7 @@ export function createImConversationRouter(dependencies: {
           : bot.defaultProvider
       );
 
-      const routed = await dependencies.commandRouter.route({
+      const routed = event.platform === 'weixin' ? {kind:'plain_prompt' as const,promptText:event.text} : await dependencies.commandRouter.route({
         rawText: event.text,
         provider: effectiveProvider,
         workspacePath: bot.projectPath,
@@ -498,7 +505,7 @@ export function createImConversationRouter(dependencies: {
 
       const pendingCount = dependencies.db.countPendingInboxForBot(bot.botId);
       if (pendingCount >= connection.max_queue_depth) {
-        await sendDirectFeedback(`当前 Bot 排队消息已达上限（${connection.max_queue_depth} 条），请稍后再试或发送 \` /stop\` 清理队列。`);
+        if (event.platform !== 'weixin') await sendDirectFeedback(`当前 Bot 排队消息已达上限（${connection.max_queue_depth} 条），请稍后再试或发送 \` /stop\` 清理队列。`);
         return { accepted: false, reason: 'queue_full' };
       }
 

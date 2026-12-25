@@ -15,6 +15,7 @@
  * Consumers: `server/modules/im-channels/` services and tests.
  */
 
+import { AppError } from '@/shared/utils.js';
 import { Chat } from 'chat';
 import { createSlackAdapter } from '@chat-adapter/slack';
 import { HttpsProxyAgent } from 'https-proxy-agent';
@@ -23,12 +24,15 @@ import type { ImConnectionRow, ImConnectionTestResult, ImInboundEvent } from '@/
 
 import type { ImCredentialsService, ResolvedSlackCredentials } from './im-credentials.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
+import { createWeixinTransport, type loadWeixinPackage } from './im-weixin-transport.service.js';
 import { SqliteImStateAdapter } from './im-state-adapter.service.js';
 
 export type ImOutboundSendInput = {
   channelId: string;
   threadTs: string | null;
   markdown: string;
+  /** Persistent outbox identity, required for Weixin. */
+  sendId?: string;
 };
 
 export type ImOutboundEditInput = {
@@ -47,7 +51,7 @@ export type ImReactionInput = {
 
 export type ImOutboundSendResult =
   | { ok: true; messageTs: string }
-  | { ok: false; rateLimited: boolean; retryAfterMs?: number; permanent?: boolean; error: string };
+  | { ok: false; rateLimited: boolean; retryAfterMs?: number; permanent?: boolean; uncertain?: boolean; error: string };
 
 export type ImPlatformTransport = {
   start(): Promise<void>;
@@ -270,6 +274,7 @@ export function createImConnectionManager(dependencies: {
   installMode: 'git' | 'npm';
   transportFactory?: ImTransportFactory;
   testAuth?: ImAuthTester;
+  loadWeixin?: typeof loadWeixinPackage;
 }) {
   const activeTransports = new Map<string, ImPlatformTransport>();
   const lifecycleLocks = new Map<string, Promise<void>>();
@@ -516,22 +521,25 @@ export function createImConnectionManager(dependencies: {
 
       dependencies.db.setConnectionStatus(connectionId, 'connecting', null);
       try {
-        const creds = dependencies.credentials.resolveSlackCredentials(row.credential_ref);
-        const transport = transportFactory({
-          connection: row,
-          credentials: creds,
-          onInbound: async (event) => {
-            if (!inboundListener) {
-              return;
-            }
-            await inboundListener(event);
-          },
-        });
+        const onInbound = async (event: ImInboundEvent) => {
+          if (inboundListener) await inboundListener(event);
+          else if (event.platform === 'weixin') throw new Error('IM receiver is not ready.');
+        };
+        if (row.platform !== 'slack' && row.platform !== 'weixin') throw new Error('Unsupported IM platform.');
+        const transport = row.platform === 'weixin'
+          ? await createWeixinTransport({
+              connection:row, credentials:dependencies.credentials.resolveWeixinCredentials(row.credential_ref),
+              db:dependencies.db, onInbound, load:dependencies.loadWeixin,
+            })
+          : transportFactory({connection:row,credentials:dependencies.credentials.resolveSlackCredentials(row.credential_ref),onInbound});
         await transport.start();
         activeTransports.set(connectionId, transport);
-        dependencies.db.setConnectionStatus(connectionId, 'connected', null);
+        // Weixin's polling lifecycle reports actual connectivity asynchronously.
+        if (row.platform === 'slack') dependencies.db.setConnectionStatus(connectionId, 'connected', null);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const message = row.platform === 'weixin'
+          ? (error instanceof AppError ? error.message : '微信连接启动失败。')
+          : error instanceof Error ? error.message : String(error);
         dependencies.db.setConnectionStatus(connectionId, 'error', message);
         console.warn('[ImConnectionManager] Failed to start connection:', {
           connectionId,

@@ -84,3 +84,11 @@
 - **聊天融合与停靠工作台**：`BotSessionBar`（身份、权限上限、归档只读/恢复/删除、配置入口）+ `BotMemoryPanel`（只读「工作台」议程观察窗：顶栏自主复查开关、展开检查记录、引用到输入框；以及 `semantic`「长期记忆」面板：搜索、分类筛选、显示已失效、来源跳转、标失效与原子重建索引；窄屏切抽屉）。`MessageComponent` 渲染可展开的 `botContextBadge`；`BotReplyAvatarHeader` 按回合聚合展示 `bot_memory_recall` / `bot_memory_read` / `bot_state_get` 查阅徽章。
 - **配置弹窗与安全护栏**：`BotFormModal` 创建态轻量弹窗，编辑态为「基本与人设 / IM 连接」双标签（`BotImChannelsTab`），展示 `AGENTS.md` 只读摘要与打开编辑器入口，开启 `bypassPermissions` 须显式确认，对 Codex `acceptEdits` 提示无命令审批；`BotDeleteConfirmDialog` 区分默认保留 `.bot/` 与勾选清理 `.bot/`；`ProjectDeleteBotsWarning` 提示项目删除影响范围。
 - **全局设置**：设置页「Bot 记忆」（`BotMemorySettingsTab` + `BotConsolidationSettingsSection`）配置 Embedding 服务与全局后台整理引擎/模型（`UnifiedModelPicker` Portal 层级须高于设置弹窗 `z-[9999]`）。
+
+### 微信私聊（开发分支、可选适配器）
+
+宿主按需加载同一 Node 模块树的 `@iazrael/chat-adapter-weixin`。未安装时仅微信不可用，Slack 和服务启动不依赖这个包。首版仅接收扫码本人 DM 文本；命令、群聊、附件、编辑与表情均不进入执行路径。事件必须持久写进 im.db，或确认重复/被策略拒绝才允许协议侧前移游标。使用原 Bot 与权限检查，不转发永久授权给引擎。
+
+只投递最终文本，以持久出件编号作发送 ID。若失去确认、部分分段已投递、发送中进程退出，出件进入“待核对”；不会自动重发或继续其余分段。放弃该次出件会一起取消余段。主登录凭证在 0600 的 IM 专用凭证文件中，而非 im.db；协议续传上下文和短期应答标记属于 im.db 的私有运行状态，亦不可对外分享。Windows 未提供安全凭证存储时不保存微信凭证。
+
+开发验收：在隔离 checkout 安装单独打包的候选 npm 包，再设 `CLOUDCLI_TEST_WEIXIN_PACKAGE=1` 运行 IM 测试。测试经真实适配器与 SQLite，模拟微信和引擎；不验证真人扫码、账号资质或手机实收。

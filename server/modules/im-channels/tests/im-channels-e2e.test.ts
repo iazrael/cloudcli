@@ -36,6 +36,7 @@ import type {
 } from '../im-connection-manager.service.js';
 import { splitMarkdownSegments } from '../im-dispatcher.service.js';
 import { createImChannelsModule } from '../index.js';
+import { loadWeixinPackage } from '../im-weixin-transport.service.js';
 
 async function waitUntil(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -69,6 +70,7 @@ async function withImTestHarness(
     botsRuntime: ReturnType<typeof createBotsRuntime>;
   }) => Promise<void>,
   options: {
+    loadWeixin?: typeof loadWeixinPackage;
     onBeforePersistConversation?: (sessionId: string) => void;
   } = {},
 ): Promise<void> {
@@ -158,6 +160,7 @@ async function withImTestHarness(
     botsRuntime,
     runtime: fakeRuntime,
     installMode: 'npm',
+    loadWeixin: options.loadWeixin,
     onBeforePersistConversation: options.onBeforePersistConversation,
     transportFactory: () => ({
       async start() {},
@@ -509,4 +512,68 @@ test('a throttled control reply is claimable only when the initial Retry-After e
     assert.equal(imModule.db.claimDueOutbox(1, row.next_retry_at - 1).length, 0);
     assert.equal(imModule.db.claimDueOutbox(1, row.next_retry_at)[0]?.outbox_id, row.outbox_id);
   });
+});
+
+test('Weixin startup failure is isolated from Slack; ambiguous sends stay blocked across restart', async () => {
+  await withImTestHarness(async ({imModule:m,userId,botId,connectionId}) => {
+    const saved = m.credentials.saveWeixinCredentials({accountId:'acct',ownerId:'owner',token:'test-secret',baseUrl:'https://ilinkai.weixin.qq.com'});
+    const conn = m.db.createWeixinOwnerConnection({botId,displayName:'wx',accountId:'acct',ownerId:'owner',principalUserId:userId,...saved});
+    assert.equal(m.db.listBindingsByConnectionId(conn.connection_id).length,1);
+    await m.connectionManager.startConnection(conn.connection_id);
+    assert.equal(m.db.getConnectionById(conn.connection_id)?.status,'error');
+    assert.doesNotMatch(m.db.getConnectionById(conn.connection_id)?.last_error ?? '',/test-secret/);
+    assert.ok(m.connectionManager.getActiveTransport(connectionId));
+    const enqueue = (i:number) => m.db.enqueueOutboxIdempotent({inboxId:'wx-fixture',connectionId:conn.connection_id,
+      segmentKey:'final:'+i,channelId:'fixture',threadTs:null,contentMarkdown:'chunk'}).row;
+    const first = enqueue(0);
+    enqueue(1);
+    assert.equal(m.db.claimDueOutbox(10).length,1);
+    m.db.recoverAfterRestart();
+    assert.deepEqual(m.db.listOutboxByInboxId('wx-fixture').map(r=>r.status),['uncertain','pending']);
+    assert.equal(m.db.claimDueOutbox(10).length,0);
+    assert.equal(m.db.acknowledgeFailedOutbox(conn.connection_id,first.outbox_id),true);
+    assert.deepEqual(m.db.listOutboxByInboxId('wx-fixture').map(r=>r.status),['cancelled','cancelled']);
+  },{loadWeixin:async()=>{throw new Error('test-secret');}});
+});
+
+// Opt in only with the separately built candidate installed; no real account or socket.
+test('packed adapter → durable inbox → Bot turn → final owner DM (offline)', {
+  skip: process.env.CLOUDCLI_TEST_WEIXIN_PACKAGE !== '1',
+}, async () => {
+  const pkg = await loadWeixinPackage();
+  let poll: (() => Promise<void>) | undefined;
+  const sent: Array<{to_user_id:string;item_list:{text_item:{text:string}}[]}> = [];
+  const peers = [['stranger','unauthorized'],['owner','/new'],['owner','hello from Weixin']];
+  const fetchFn:typeof fetch = async (url, init) => {
+    const pathname = new URL(String(url)).pathname;
+    if (pathname.endsWith('/getupdates')) return Response.json({get_updates_buf:'next',msgs:peers.map(([peer,text],i)=>({
+      message_type:1,from_user_id:peer,to_user_id:'acct',message_id:i+1,context_token:'fixture-context',
+      item_list:[{type:1,text_item:{text}}],
+    }))});
+    if(pathname.endsWith('/sendmessage')) {
+      sent.push(JSON.parse(String(init?.body)).msg);
+      return Response.json({ret:0});
+    }
+    throw new Error('Unexpected network method in fixture');
+  };
+  await withImTestHarness(async ({imModule:m,userId,botId,runtimeCalls}) => {
+    const saved = m.credentials.saveWeixinCredentials({accountId:'acct',ownerId:'owner',token:'fake',baseUrl:'https://ilinkai.weixin.qq.com'});
+    const conn=m.db.createWeixinOwnerConnection({botId,displayName:'wx',accountId:'acct',ownerId:'owner',principalUserId:userId,...saved});
+    await m.connectionManager.startConnection(conn.connection_id);
+    assert.ok(poll);
+    await poll();
+    await poll();
+    await waitUntil(()=>sent.length===1);
+    assert.equal(runtimeCalls.length,1);
+    assert.equal(m.db.listRecentInboxByConnection(conn.connection_id).length,1);
+    assert.equal(sent[0].to_user_id,'owner');
+    assert.match(sent[0].item_list[0].text_item.text,/hello from Weixin/);
+    const inbox = m.db.listRecentInboxByConnection(conn.connection_id)[0];
+    assert.ok(m.db.listOutboxByInboxId(inbox.inbox_id).every(r=>r.status==='sent'));
+  },{loadWeixin:async()=>({...pkg,createWeixinAdapter(options){
+    const overrides={...options,fetchFn,polling:{enabled:false}};
+    const adapter=pkg.createWeixinAdapter(overrides) as ReturnType<typeof pkg.createWeixinAdapter> & {pollOnce():Promise<void>};
+    poll=()=>adapter.pollOnce();
+    return adapter;
+  }})});
 });

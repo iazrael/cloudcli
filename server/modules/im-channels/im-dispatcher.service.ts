@@ -286,6 +286,12 @@ export function createImDispatcher(dependencies: {
     if (!bot || bot.status !== 'active') {
       return { ok: false, reason: 'Bot is inactive.' };
     }
+    if (connection.platform === 'weixin') {
+      const project = projectsDb.getProjectPath(bot.projectPath);
+      if (!externalUserId || principalUserId === null || !project || project.isArchived) {
+        return {ok:false,reason:'Weixin identity or active project is missing.'};
+      }
+    }
     if (externalUserId) {
       const binding = dependencies.db.findActiveBinding(
         connection.connection_id,
@@ -409,6 +415,18 @@ export function createImDispatcher(dependencies: {
             continue;
           }
 
+          if (authCheck.connection.platform === 'weixin') {
+            const inbox = parentInbox ?? dependencies.db.getInboxById(item.inbox_id);
+            const session = inbox?.session_id ? sessionsDb.getSessionById(inbox.session_id) : null;
+            if (item.target_message_ts || !inbox || inbox.config_version_at_accept !== authCheck.connection.config_version
+              || inbox.bot_id !== authCheck.connection.bot_id || inbox.channel_id !== item.channel_id
+              || inbox.external_user_id !== externalUserId || inbox.principal_user_id !== principalUserId
+              || (inbox.session_id && (!session || session.isArchived || session.bot_id !== inbox.bot_id))) {
+              dependencies.db.cancelOutboxItem(item.outbox_id, 'Weixin authorization or session changed.');
+              anyProgressed = true;
+              continue;
+            }
+          }
           const result = item.target_message_ts
             ? await dependencies.connectionManager.editMessage(item.connection_id, {
                 channelId: item.channel_id,
@@ -420,6 +438,7 @@ export function createImDispatcher(dependencies: {
                 channelId: item.channel_id,
                 threadTs: item.thread_ts,
                 markdown: item.content_markdown,
+                ...(authCheck.connection.platform === 'weixin' ? {sendId:item.outbox_id} : {}),
               });
 
           if (result.ok) {
@@ -434,6 +453,11 @@ export function createImDispatcher(dependencies: {
             continue;
           }
 
+          if (result.uncertain) {
+            dependencies.db.markOutboxUncertain(item.outbox_id, result.error);
+            anyProgressed = true;
+            continue;
+          }
           if (result.permanent || item.attempt_count >= OUTBOX_MAX_ATTEMPTS) {
             dependencies.db.markOutboxFailedPermanent(item.outbox_id, result.error);
             anyProgressed = true;
@@ -483,11 +507,12 @@ export function createImDispatcher(dependencies: {
 
       // Serialized best-effort reaction state machine on the user's original message:
       // eyes (queued) -> thinking_face (running) -> closed_lock_with_key (approval) -> ok_hand / x / cleared.
-      let currentReaction: string | null = claimed.source_message_ts ? 'eyes' : null;
+      const supportsReactions = dependencies.db.getConnectionById(claimed.connection_id)?.platform === 'slack';
+      let currentReaction: string | null = supportsReactions && claimed.source_message_ts ? 'eyes' : null;
       let reactionChain: Promise<void> = Promise.resolve();
       const transitionReaction = (nextEmoji: string | null): void => {
         const sourceTs = claimed?.source_message_ts;
-        if (!sourceTs || nextEmoji === currentReaction) {
+        if (!supportsReactions || !sourceTs || nextEmoji === currentReaction) {
           return;
         }
         const prevEmoji = currentReaction;
@@ -614,7 +639,7 @@ export function createImDispatcher(dependencies: {
       };
 
       const flushPreviewNow = (): void => {
-        if (turnSettled || stopped || previewThrottleMs <= 0) {
+        if (connection.platform !== 'slack' || turnSettled || stopped || previewThrottleMs <= 0) {
           return;
         }
         // Re-verify user authorization before every live streaming preview send/edit (P1-2).
@@ -673,7 +698,7 @@ export function createImDispatcher(dependencies: {
       };
 
       const schedulePreviewFlush = (): void => {
-        if (turnSettled || stopped || previewThrottleMs <= 0) {
+        if (connection.platform !== 'slack' || turnSettled || stopped || previewThrottleMs <= 0) {
           return;
         }
         const elapsed = Date.now() - lastPreviewSentAt;

@@ -42,9 +42,14 @@ type StoredSlackCredentialEntry = {
   updatedAt: string;
 };
 
+/** Verified self-login result consumed by the Weixin transport. Never construct from client-submitted identity data. */
+export type WeixinCredentials = { accountId: string; ownerId: string; token: string; baseUrl: string };
+
+type StoredCredentialEntry = StoredSlackCredentialEntry | (WeixinCredentials & {platform: 'weixin'; updatedAt: string});
+
 type CredentialsFilePayload = {
   version: 1;
-  entries: Record<string, StoredSlackCredentialEntry>;
+  entries: Record<string, StoredCredentialEntry>;
 };
 
 const ALLOWED_ENV_REF_PATTERN = /^env:(CLOUDCLI_IM_|SLACK_)[A-Z0-9_]{1,64}$/;
@@ -118,7 +123,7 @@ export function createImCredentialsService(options: {
   /** Explicit credentials file path override (for file-mode unit tests). */
   filePath?: string;
 } = {}) {
-  const memoryEntries = new Map<string, StoredSlackCredentialEntry>();
+  const memoryEntries = new Map<string, StoredCredentialEntry>();
 
   const resolveFilePath = (): string | null => {
     if (options.filePath) {
@@ -131,7 +136,7 @@ export function createImCredentialsService(options: {
     return path.join(path.dirname(authDbPath), 'im-credentials.json');
   };
 
-  const readFileEntries = (filePath: string): Record<string, StoredSlackCredentialEntry> => {
+  const readFileEntries = (filePath: string): Record<string, StoredCredentialEntry> => {
     if (!fs.existsSync(filePath)) {
       return {};
     }
@@ -148,7 +153,7 @@ export function createImCredentialsService(options: {
 
   const writeFileEntriesAtomic = (
     filePath: string,
-    entries: Record<string, StoredSlackCredentialEntry>,
+    entries: Record<string, StoredCredentialEntry>,
   ): void => {
     const dir = path.dirname(filePath);
     if (!fs.existsSync(dir)) {
@@ -180,6 +185,32 @@ export function createImCredentialsService(options: {
   return {
     getResolvedFilePath(): string | null {
       return resolveFilePath();
+    },
+
+    saveWeixinCredentials(input: WeixinCredentials): { credentialRef: string; credentialMask: string } {
+      if (![input.accountId, input.ownerId, input.token, input.baseUrl].every(s => typeof s === 'string' && s.trim())) {
+        throw new AppError('Incomplete verified Weixin self-login.', { code: 'IM_INVALID_WEIXIN_LOGIN', statusCode: 400 });
+      }
+      const filePath = resolveFilePath();
+      // POSIX chmod cannot ensure a private Windows ACL. Never silently persist a real token there.
+      if (filePath !== null && process.platform === 'win32') {
+        throw new AppError('Weixin credential storage needs a protected Windows store.', { code: 'IM_WEIXIN_STORE_UNSUPPORTED', statusCode: 400 });
+      }
+      const credentialRef = `cred_${randomUUID()}`;
+      const entry: StoredCredentialEntry = { platform: 'weixin', accountId: input.accountId,
+        ownerId: input.ownerId, token: input.token, baseUrl: input.baseUrl, updatedAt: new Date().toISOString() };
+      if (filePath === null) memoryEntries.set(credentialRef, entry);
+      else writeFileEntriesAtomic(filePath, { ...readFileEntries(filePath), [credentialRef]: entry });
+      return { credentialRef, credentialMask: '微信授权（已隐藏）' };
+    },
+
+    resolveWeixinCredentials(credentialRef: string): WeixinCredentials {
+      const filePath = resolveFilePath();
+      const entry = filePath === null ? memoryEntries.get(credentialRef) : readFileEntries(filePath)[credentialRef];
+      if (entry?.platform !== 'weixin') {
+        throw new AppError('Weixin credentials unavailable.', { code: 'IM_CREDENTIALS_NOT_FOUND', statusCode: 404 });
+      }
+      return { accountId: entry.accountId, ownerId: entry.ownerId, token: entry.token, baseUrl: entry.baseUrl };
     },
 
     saveSlackCredentials(
@@ -221,7 +252,7 @@ export function createImCredentialsService(options: {
       const entry = filePath === null
         ? memoryEntries.get(credentialRef)
         : readFileEntries(filePath)[credentialRef];
-      if (!entry) {
+      if (entry?.platform !== 'slack') {
         throw new AppError(`Credentials "${credentialRef}" not found.`, {
           code: 'IM_CREDENTIALS_NOT_FOUND',
           statusCode: 404,
