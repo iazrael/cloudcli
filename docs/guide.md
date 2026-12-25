@@ -139,3 +139,11 @@ npm run lint
 Run dev and production instances with separate ports and `DATABASE_PATH`. Use `cloudcli status` to inspect active configuration and data paths.
 
 For the Electron desktop app, start Vite first, then run `npm run desktop:dev`. Package installers with `npm run desktop:dist:mac` or `npm run desktop:dist:win`.
+
+### Optional: WeChat direct messages for workspace Bots (development preview)
+
+Open a Bot’s **IM connections → WeChat** settings, scan with your own account, enter a PIN if prompted, then confirm the binding. Send a plain-text DM to get the final Bot answer. Groups, attachments, voice and WeChat control commands are not supported. Account eligibility is determined by iLink.
+
+Use the same WeChat account with only one active CloudCLI installation. Independent hosts / SQLite databases do not share its poll lease.
+
+The standard installation includes the published npm package `@azrael/chat-adapter-weixin@0.2.0-beta.1`; no separate install is needed. CloudCLI loads it only when using WeChat. If the package is missing or damaged, only WeChat is unavailable; Slack still works. Offline tests cover the published package, not actual receipt on a phone. Reauthorize the same connection if its authorization expires. For an uncertain send check your phone before discarding the reply. Do not share QR/PIN material, credential files or the IM database.

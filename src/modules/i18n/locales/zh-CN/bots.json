@@ -284,10 +284,10 @@
     "im": "IM 连接"
   },
   "im": {
-    "title": "Slack IM 连接",
-    "subtitle": "将当前 Bot 接入自托管 Slack Socket Mode，私聊消息直接复用本 Bot 的工作区与记忆。支持在 Slack 发送「 /指令」（前面加空格）或「!指令」。",
+    "title": "IM 连接",
+    "subtitle": "连接 Slack Socket Mode，或用本人的微信扫码授权，私聊当前 Bot。",
     "addConnection": "新建 Slack 连接",
-    "empty": "尚未配置 IM 连接。添加 Slack App 凭据并授权 Slack 用户 ID 后即可在私聊中使用本 Bot。",
+    "empty": "尚未配置 IM 连接。可添加 Slack 或通过本人微信扫码连接。",
     "healthDisabledError": "IM 通道子系统已降级停用（im.db 异常），不影响网页聊天与定时任务：{{reason}}",
     "healthDisabledByEnv": "当前环境未开启 IM 自动建连：{{reason}}",
     "toggleHint": "开关连接仅影响 IM 入口，不影响网页聊天与定时任务。",
@@ -332,6 +332,39 @@
       "disabled": "已停用",
       "error": "异常",
       "unconfigured": "未配置"
+    },
+    "wxHint": "仅限本人微信授权及私聊文本，不支持编辑消息或表情回应。",
+    "wxMissing": "未安装微信适配器，不影响 Slack。",
+    "wxExpired": "授权已过期或取消，请重新开始。",
+    "wxError": "微信授权未完成，请重试。",
+    "wxOwnerMismatch": "扫码微信账号与原绑定不一致，请使用原微信账号重新授权。",
+    "wxConflict": "该微信账号已绑定到其他 Bot，请先解除原连接。",
+    "wxStoreUnsupported": "Windows 暂不支持微信安全凭证存储。",
+    "wxPinRetry": "验证码不正确，请输入微信中显示的新验证码。",
+    "wxReauth": "重新授权此微信",
+    "wxAdd": "连接我的微信",
+    "wxQrAlt": "请用本人的微信扫描二维码",
+    "wxPin": "验证码",
+    "wxSendPin": "提交验证码",
+    "wxConfirm": "确认账号并连接",
+    "wxCancel": "取消",
+    "wxAccount": "微信账号",
+    "wxOwner": "已授权本人",
+    "platformSlack": "Slack",
+    "platformWeixin": "微信",
+    "uncertainOutboxBadge": "待手机核对",
+    "uncertainOutboxHint": "微信投递结果未知，请先在手机确认是否收到；放弃会一并取消该回复余段。",
+    "discardUncertainReply": "放弃此回复",
+    "wxStep1": "打开手机微信扫一扫",
+    "wxStep2": "在手机上确认登录（如有验证码将在下方填写）",
+    "wxStep3": "验证通过后点击「确认账号并连接」生效",
+    "wxState": {
+      "starting": "正在准备二维码",
+      "qr": "请用本人的微信扫码",
+      "scanned": "请在手机上确认",
+      "pin": "请输入验证码",
+      "verified": "账号已验证，请确认连接",
+      "failed": "授权未成功，请取消后重试"
     }
   }
 }

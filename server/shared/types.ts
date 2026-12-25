@@ -3038,7 +3038,7 @@ export type FetchBotEmbeddingModelsResult = {
 
 //----------------- IM CHANNELS ----------------
 /** Supported IM platform identifier for Bot IM channel connections (V1: Slack; extensible to Lark/Weixin). */
-export type ImPlatform = 'slack';
+export type ImPlatform = 'slack' | 'weixin';
 
 /** Live lifecycle status of one configured IM channel connection. */
 export type ImConnectionStatus = 'unconfigured' | 'disconnected' | 'connecting' | 'connected' | 'error' | 'disabled';
@@ -3075,6 +3075,7 @@ export type ImOutboxStatus =
   | 'sending'
   | 'sent'
   | 'failed_permanent'
+  | 'uncertain'
   | 'cancelled';
 
 /** Normalized inbound message shared by IM transports and the router. Verify its sender before dispatch. */

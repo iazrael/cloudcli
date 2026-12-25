@@ -364,3 +364,63 @@ describe('BotFormModal IM tab visibility and BotImChannelsTab', () => {
     });
   });
 });
+
+describe('owner WeChat QR flow from Bot IM settings', () => {
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+  test('QR stays local; PIN is cleared; binding requires explicit confirmation', async () => {
+    const response = (phase: string, extra = {}) => jsonResponse({ id: 'challenge', phase, ...extra });
+    const list = vi.spyOn(api.imChannels, 'listByBot').mockResolvedValue(jsonResponse({connections: []}));
+    const start = vi.spyOn(api.imChannels, 'startWeixin').mockResolvedValue(response('qr', {qr:'https://example.invalid/test'}));
+    vi.spyOn(api.imChannels, 'pollWeixin').mockResolvedValue(response('pin'));
+    const pin = vi.spyOn(api.imChannels, 'submitWeixinPin').mockResolvedValue(response('verified'));
+    const commit = vi.spyOn(api.imChannels, 'commitWeixin').mockResolvedValue(jsonResponse({connectionId:'c'}));
+    render(<BotImChannelsTab bot={MOCK_BOT} />);
+    fireEvent.click(await screen.findByRole('button', {name:'im.wxAdd'}));
+    expect(start).toHaveBeenCalledWith(MOCK_BOT.botId, undefined);
+    const image = await screen.findByAltText('im.wxQrAlt');
+    expect(image.getAttribute('src')).toMatch(/^data:image\/gif;base64,/);
+    const input = await screen.findByLabelText('im.wxPin', {}, {timeout:3000});
+    expect(input.getAttribute('type')).toBe('password');
+    fireEvent.change(input, {target:{value:'12345'}});
+    fireEvent.click(screen.getByRole('button',{name:'im.wxSendPin'}));
+    await screen.findByRole('button',{name:'im.wxConfirm'});
+    expect(pin).toHaveBeenCalledWith(MOCK_BOT.botId, 'challenge','12345');
+    expect(commit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'im.wxConfirm'}));
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(screen.queryByAltText('im.wxQrAlt')).toBeNull();
+  });
+  test('delayed confirmation does not poll a consumed challenge or strand the start button', async () => {
+    vi.spyOn(api.imChannels,'listByBot').mockResolvedValue(jsonResponse({connections:[]}));
+    vi.spyOn(api.imChannels,'startWeixin').mockResolvedValue(jsonResponse({id:'one',phase:'verified'}));
+    const poll=vi.spyOn(api.imChannels,'pollWeixin').mockResolvedValue(new Response(null,{status:404}));
+    let finish!:(res:Response)=>void;
+    vi.spyOn(api.imChannels,'commitWeixin').mockReturnValue(new Promise(r=>{finish=r;}));
+    render(<BotImChannelsTab bot={MOCK_BOT} />);
+    fireEvent.click(await screen.findByRole('button',{name:'im.wxAdd'}));
+    fireEvent.click(await screen.findByRole('button',{name:'im.wxConfirm'}));
+    await new Promise(r=>setTimeout(r,1100));
+    expect(poll).not.toHaveBeenCalled();
+    finish(jsonResponse({connectionId:'saved'}));
+    await waitFor(()=>expect((screen.getByRole('button',{name:'im.wxAdd'}) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+  test('commit failure clears consumed challenge and shows specific error key', async () => {
+    vi.spyOn(api.imChannels, 'listByBot').mockImplementation(async () => jsonResponse({ connections: [] }));
+    vi.spyOn(api.imChannels, 'startWeixin').mockImplementation(async () => jsonResponse({ id: 'one', phase: 'verified' }));
+    vi.spyOn(api.imChannels, 'commitWeixin').mockImplementation(async () =>
+      new Response(JSON.stringify({ code: 'IM_WEIXIN_OWNER_MISMATCH' }), {
+        status: 409,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    render(<BotImChannelsTab bot={MOCK_BOT} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'im.wxAdd' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'im.wxConfirm' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe('im.wxOwnerMismatch');
+    expect(screen.queryByRole('button', { name: 'im.wxConfirm' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'im.wxAdd' }).length).toBeGreaterThanOrEqual(1);
+  });
+
+});

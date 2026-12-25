@@ -9,11 +9,14 @@
  */
 
 import express from 'express';
+
 import { z } from 'zod';
 
+import { userDb } from '@/modules/database/index.js';
 import type { BotsRuntime } from '@/modules/bots/index.js';
 import type { ImInboxRow, ImModuleHealthStatus } from '@/shared/types.js';
-import { AppError } from '@/shared/utils.js';
+import { AppError, IS_PLATFORM } from '@/shared/utils.js';
+import { createWeixinLoginService } from './im-weixin-login.service.js';
 
 import {
   createBindingSchema,
@@ -57,6 +60,13 @@ function readAuthenticatedUserId(req: express.Request): number {
   return resolveDefaultImUserId();
 }
 
+/**
+ * Normalizes route connection IDs so access checks and handlers target the exact same key.
+ * Consumers: `im-channels.routes.ts` and `im-weixin-login.test.ts`.
+ */
+export const normalizeImConnectionId = (raw: unknown): string => typeof raw === 'string' ? raw.trim() : '';
+const connectionKey = (req: express.Request): string => normalizeImConnectionId(req.params.connectionId);
+
 function parseBody<T>(schema: z.ZodSchema<T>, body: unknown): T {
   const parsed = schema.safeParse(body);
   if (!parsed.success) {
@@ -79,6 +89,8 @@ export function createImChannelsRouter(dependencies: {
   connectionManager: ImConnectionManager;
   botsRuntime: BotsRuntime;
   getHealthStatus: () => ImModuleHealthStatus;
+  /** Test-only injection of an isolated login transport; never read from HTTP. */
+  weixinLogin?: Pick<Parameters<typeof createWeixinLoginService>[0], 'loadLogin' | 'canManage'>;
 }): express.Router {
   const router = express.Router();
   const connections = createImConnectionService(dependencies);
@@ -93,6 +105,57 @@ export function createImChannelsRouter(dependencies: {
     }
   };
 
+  const wx = createWeixinLoginService({ ...dependencies, ...dependencies.weixinLogin });
+  function isWeixinManager(req: express.Request): boolean {
+    if (IS_PLATFORM) return false; // platform mode synthesizes a principal instead of verifying a web login
+    const id = (req as express.Request & {user?: {id?: number}}).user?.id;
+    return typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+      && userDb.isActiveInstallationOwner(id);
+  }
+  // Apply the same owner boundary to all existing connection actions, including future ones.
+  // Unlike QR enrollment, revocation must remain available to the owner of an archived Bot.
+  router.use('/connections/:connectionId', (req, _res, next) => {
+    try {
+      assertImHealthy();
+      const row = dependencies.db.getConnectionById(connectionKey(req));
+      if (row?.platform === 'weixin' && !isWeixinManager(req)) throw new AppError('Connection not found.', {code:'IM_CONNECTION_NOT_FOUND',statusCode:404});
+      next();
+    } catch (err) { next(err); }
+  });
+  const loginPath = '/bots/:botId/weixin/login';
+  router.use(loginPath, (_req, res, next) => {
+    res.set('Cache-Control', 'no-store, private');
+    res.set('Referrer-Policy', 'no-referrer');
+    next();
+  });
+  function identity(req: express.Request): [string, number] {
+    assertImHealthy();
+    const id = (req as express.Request & { user?: { id?: number } }).user?.id;
+    if (IS_PLATFORM || !Number.isSafeInteger(id) || !id || id <= 0) throw new AppError('Web login required.', { code: 'AUTH_USER_REQUIRED', statusCode: 401 });
+    return [String(req.params.botId), id];
+  }
+  router.post(loginPath, async (req, res, next) => {
+    try {
+      const { connectionId } = parseBody(z.object({ connectionId: z.string().uuid().optional() }).strict(), req.body ?? {});
+      res.status(201).json(await wx.start(...identity(req), connectionId));
+    } catch (e) { next(e); }
+  });
+  router.get(loginPath + '/:id', (req, res, next) => {
+    try { res.json(wx.status(...identity(req), String(req.params.id))); } catch (e) { next(e); }
+  });
+  router.post(loginPath + '/:id/pin', (req, res, next) => {
+    try {
+      const { pin } = parseBody(z.object({ pin: z.string().regex(/^\d{1,16}$/) }).strict(), req.body);
+      res.json(wx.pin(...identity(req), String(req.params.id), pin));
+    } catch (e) { next(e); }
+  });
+  router.delete(loginPath + '/:id', (req, res, next) => {
+    try { wx.cancel(...identity(req), String(req.params.id)); res.sendStatus(204); } catch (e) { next(e); }
+  });
+  router.post(loginPath + '/:id/commit', async (req, res, next) => {
+    try { res.json(await wx.commit(...identity(req), String(req.params.id))); } catch (e) { next(e); }
+  });
+
   router.get('/health', (_req, res) => {
     res.json({ health: dependencies.getHealthStatus() });
   });
@@ -103,7 +166,7 @@ export function createImChannelsRouter(dependencies: {
       const botId = String(req.params.botId || '').trim();
       const rows = dependencies.db.listConnectionsByBotId(botId);
       res.json({
-        connections: rows.map(mapImConnectionRow),
+        connections: rows.filter(row => row.platform !== 'weixin' || isWeixinManager(req)).map(mapImConnectionRow),
         health: dependencies.getHealthStatus(),
       });
     } catch (error) {
@@ -126,7 +189,7 @@ export function createImChannelsRouter(dependencies: {
   router.patch('/connections/:connectionId', async (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const payload = parseBody(updateConnectionSchema, req.body);
       const latest = await connections.update(connectionId, payload);
       res.json({ connection: mapImConnectionRow(latest) });
@@ -138,7 +201,7 @@ export function createImChannelsRouter(dependencies: {
   router.delete('/connections/:connectionId', async (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       await connections.remove(connectionId);
       res.json({ deleted: true, connectionId });
     } catch (error) {
@@ -149,7 +212,7 @@ export function createImChannelsRouter(dependencies: {
   router.post('/connections/:connectionId/test', async (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const result = await connections.test(connectionId);
       res.json({ result });
     } catch (error) {
@@ -170,7 +233,7 @@ export function createImChannelsRouter(dependencies: {
   router.get('/connections/:connectionId/bindings', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const rows = dependencies.db.listBindingsByConnectionId(connectionId);
       res.json({ bindings: rows.map(mapImIdentityBindingRow) });
     } catch (error) {
@@ -181,7 +244,7 @@ export function createImChannelsRouter(dependencies: {
   router.post('/connections/:connectionId/bindings', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const payload = parseBody(createBindingSchema, req.body);
       const created = connections.bind(connectionId, readAuthenticatedUserId(req), payload);
       res.status(201).json({ binding: mapImIdentityBindingRow(created) });
@@ -193,8 +256,15 @@ export function createImChannelsRouter(dependencies: {
   router.delete('/connections/:connectionId/bindings/:bindingId', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const bindingId = String(req.params.bindingId || '').trim();
+      const connection = dependencies.db.getConnectionById(connectionId);
+      if (connection?.platform === 'weixin') {
+        throw new AppError('微信本人绑定不可手动删除，请直接删除该微信连接。', {
+          code: 'IM_WEIXIN_VERIFIED_IDENTITY_REQUIRED',
+          statusCode: 400,
+        });
+      }
       const deleted = dependencies.db.deleteBinding(connectionId, bindingId);
       if (!deleted) {
         throw new AppError('Identity binding not found.', {
@@ -211,7 +281,7 @@ export function createImChannelsRouter(dependencies: {
   router.get('/connections/:connectionId/conversations', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const rows = dependencies.db.listConversationsByConnectionId(connectionId);
       res.json({ conversations: rows.map(mapImConversationRow) });
     } catch (error) {
@@ -222,7 +292,7 @@ export function createImChannelsRouter(dependencies: {
   router.post('/connections/:connectionId/conversations/:conversationId/reset', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const conversationId = String(req.params.conversationId || '').trim();
       const updated = connections.reset(connectionId, conversationId);
       res.json({
@@ -237,7 +307,7 @@ export function createImChannelsRouter(dependencies: {
   router.get('/connections/:connectionId/inbox', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
       const rows = dependencies.db.listRecentInboxByConnection(connectionId, limit);
       res.json({
@@ -251,7 +321,7 @@ export function createImChannelsRouter(dependencies: {
   router.get('/connections/:connectionId/issues', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 30));
       const { reconciliationInbox, failedOutbox } = dependencies.db.listIssuesByConnectionId(connectionId, limit);
       res.json({
@@ -277,7 +347,7 @@ export function createImChannelsRouter(dependencies: {
   router.post('/connections/:connectionId/inbox/:inboxId/acknowledge', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const inboxId = String(req.params.inboxId || '').trim();
       const updated = dependencies.db.acknowledgeReconciliationInbox(connectionId, inboxId);
       if (!updated) {
@@ -295,7 +365,7 @@ export function createImChannelsRouter(dependencies: {
   router.post('/connections/:connectionId/outbox/:outboxId/acknowledge', (req, res, next) => {
     try {
       assertImHealthy();
-      const connectionId = String(req.params.connectionId || '').trim();
+      const connectionId = connectionKey(req);
       const outboxId = String(req.params.outboxId || '').trim();
       const ok = dependencies.db.acknowledgeFailedOutbox(connectionId, outboxId);
       if (!ok) {

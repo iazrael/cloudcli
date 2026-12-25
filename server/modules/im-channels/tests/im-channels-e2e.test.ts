@@ -13,6 +13,8 @@
  */
 
 import assert from 'node:assert/strict';
+import express from 'express';
+import type { AddressInfo } from 'node:net';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,6 +38,7 @@ import type {
 } from '../im-connection-manager.service.js';
 import { splitMarkdownSegments } from '../im-dispatcher.service.js';
 import { createImChannelsModule } from '../index.js';
+import { loadWeixinPackage } from '../im-weixin-transport.service.js';
 
 async function waitUntil(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -69,6 +72,7 @@ async function withImTestHarness(
     botsRuntime: ReturnType<typeof createBotsRuntime>;
   }) => Promise<void>,
   options: {
+    loadWeixin?: typeof loadWeixinPackage;
     onBeforePersistConversation?: (sessionId: string) => void;
   } = {},
 ): Promise<void> {
@@ -158,6 +162,7 @@ async function withImTestHarness(
     botsRuntime,
     runtime: fakeRuntime,
     installMode: 'npm',
+    loadWeixin: options.loadWeixin,
     onBeforePersistConversation: options.onBeforePersistConversation,
     transportFactory: () => ({
       async start() {},
@@ -508,5 +513,216 @@ test('a throttled control reply is claimable only when the initial Retry-After e
     assert.ok(row && row.next_retry_at >= start + 60_000);
     assert.equal(imModule.db.claimDueOutbox(1, row.next_retry_at - 1).length, 0);
     assert.equal(imModule.db.claimDueOutbox(1, row.next_retry_at)[0]?.outbox_id, row.outbox_id);
+  });
+});
+
+test('Weixin startup failure is isolated from Slack; ambiguous sends stay blocked across restart', async () => {
+  await withImTestHarness(async ({imModule:m,userId,botId,connectionId}) => {
+    const saved = m.credentials.saveWeixinCredentials({accountId:'acct',ownerId:'owner',token:'test-secret',baseUrl:'https://ilinkai.weixin.qq.com'});
+    const conn = m.db.createWeixinOwnerConnection({botId,displayName:'wx',accountId:'acct',ownerId:'owner',principalUserId:userId,...saved});
+    assert.equal(m.db.listBindingsByConnectionId(conn.connection_id).length,1);
+    await m.connectionManager.startConnection(conn.connection_id);
+    assert.equal(m.db.getConnectionById(conn.connection_id)?.status,'error');
+    assert.doesNotMatch(m.db.getConnectionById(conn.connection_id)?.last_error ?? '',/test-secret/);
+    assert.ok(m.connectionManager.getActiveTransport(connectionId));
+    const enqueue = (i:number) => m.db.enqueueOutboxIdempotent({inboxId:'wx-fixture',connectionId:conn.connection_id,
+      segmentKey:'final:'+i,channelId:'fixture',threadTs:null,contentMarkdown:'chunk'}).row;
+    const first = enqueue(0);
+    enqueue(1);
+    assert.equal(m.db.claimDueOutbox(10).length,1);
+    m.db.recoverAfterRestart();
+    assert.deepEqual(m.db.listOutboxByInboxId('wx-fixture').map(r=>r.status),['uncertain','pending']);
+    assert.equal(m.db.claimDueOutbox(10).length,0);
+    assert.equal(m.db.acknowledgeFailedOutbox(conn.connection_id,first.outbox_id),true);
+    assert.deepEqual(m.db.listOutboxByInboxId('wx-fixture').map(r=>r.status),['cancelled','cancelled']);
+  },{loadWeixin:async()=>{throw new Error('test-secret');}});
+});
+
+// Exercise the pinned production npm package with synthetic iLink responses and a local HTTP server.
+test('published adapter → durable inbox → Bot turn → final owner DM (offline)', async (t) => {
+  const pkg = await loadWeixinPackage();
+  let poll: (() => Promise<void>) | undefined;
+  const sent: Array<{to_user_id:string;item_list:{text_item:{text:string}}[]}> = [];
+  let loseReplyAfterSending = false;
+  const peers = [['stranger','unauthorized'],['owner','/new'],['owner','hello from Weixin']];
+  const fetchFn:typeof fetch = async (url, init) => {
+    const pathname = new URL(String(url)).pathname;
+    if (pathname.endsWith('/getupdates')) return Response.json({get_updates_buf:'next',msgs:peers.map(([peer,text],i)=>({
+      message_type:1,from_user_id:peer,to_user_id:'acct',message_id:i+1,context_token:'fixture-context',
+      item_list:[{type:1,text_item:{text}}],
+    }))});
+    if(pathname.endsWith('/sendmessage')) {
+      sent.push(JSON.parse(String(init?.body)).msg);
+      if (loseReplyAfterSending) throw new TypeError('synthetic lost response');
+      return Response.json({ret:0});
+    }
+    throw new Error('Unexpected network method in fixture');
+  };
+  await withImTestHarness(async ({imModule:m,userId,botId,runtimeCalls}) => {
+    // Exercise exactly the routes used by the Bot settings panel. Only the upstream protocol and engine are fixtures.
+    const app = express();
+    app.use(express.json(), (req, _res, next) => { Object.assign(req,{user:{id:userId}}); next(); });
+    app.use('/api/im-channels',m.router);
+    const server = await new Promise<ReturnType<typeof app.listen>>(resolve => {
+      const listener = app.listen(0,'127.0.0.1',()=>resolve(listener));
+    });
+    const local = 'http://127.0.0.1:'+(server.address() as AddressInfo).port+'/api/im-channels/bots/'+botId+'/weixin/login';
+    const originalFetch = globalThis.fetch;
+    let resolveScan!: () => void;
+    const scanned = new Promise<void>(r=>{resolveScan=r;});
+    globalThis.fetch = async (input,init) => {
+      const u = new URL(String(input));
+      assert.equal(u.origin,'https://ilinkai.weixin.qq.com');
+      if (u.pathname.endsWith('/get_bot_qrcode')) return Response.json({qrcode:'fixture-qr',qrcode_img_content:'fixture-image'});
+      assert.match(u.pathname,/get_qrcode_status$/);
+      if (!u.searchParams.has('verify_code')) {await scanned; return Response.json({status:'need_verifycode'});}
+      assert.equal(u.searchParams.get('verify_code'),'1234');
+      return Response.json({status:'confirmed',bot_token:'fixture-token',ilink_bot_id:'acct',ilink_user_id:'owner'});
+    };
+    let connId: string;
+    const request = async (suffix:string, method:string, body?:unknown) => {
+      const response = await originalFetch(local+suffix,{method,headers:{'Content-Type':'application/json'},
+        ...(body===undefined?{}:{body:JSON.stringify(body)})});
+      assert.equal(response.ok,true,'unexpected route result '+response.status);
+      assert.match(response.headers.get('cache-control')??'',/no-store/);
+      const data = await response.text();
+      assert.doesNotMatch(data,/fixture-token/);
+      return JSON.parse(data);
+    };
+    try {
+      const {id}=await request('','POST',{});
+      const untilPhase=async(phase:string) => {
+        for(let i=0;i<100;i++){
+          const current=await request('/'+id,'GET');
+          if(current.phase===phase) return current;
+          if(current.phase==='failed') assert.fail('synthetic Weixin login failed');
+          await new Promise(r=>setTimeout(r,10));
+        }
+        assert.fail('timeout waiting for '+phase);
+      };
+      assert.equal((await untilPhase('qr')).qr,'fixture-image');
+      resolveScan(); await untilPhase('pin'); await request('/'+id+'/pin','POST',{pin:'1234'});
+      await untilPhase('verified'); connId=(await request('/'+id+'/commit','POST',{})).connectionId;
+    } finally {resolveScan(); globalThis.fetch=originalFetch; await new Promise<void>(r=>server.close(()=>r()));}
+    const conn = m.db.getConnectionById(connId);
+    assert.ok(conn);
+    assert.equal(m.credentials.resolveWeixinCredentials(conn.credential_ref).ownerId,'owner');
+    await m.connectionManager.startConnection(conn.connection_id);
+    assert.ok(poll);
+    // Capacity failure is not a receipt; the adapter must replay this batch.
+    const full = t.mock.method(m.db,'countPendingInboxForBot',()=>Number.MAX_SAFE_INTEGER);
+    await assert.rejects(poll);
+    assert.equal(m.db.listRecentInboxByConnection(conn.connection_id).length,0);
+    assert.equal(sent.length,0);
+    full.mock.restore();
+    await poll();
+    await poll();
+    await waitUntil(()=>sent.length===1);
+    assert.equal(runtimeCalls.length,1);
+    assert.equal(m.db.listRecentInboxByConnection(conn.connection_id).length,1);
+    assert.equal(sent[0].to_user_id,'owner');
+    assert.match(sent[0].item_list[0].text_item.text,/hello from Weixin/);
+    const inbox = m.db.listRecentInboxByConnection(conn.connection_id)[0];
+    assert.ok(m.db.listOutboxByInboxId(inbox.inbox_id).every(r=>r.status==='sent'));
+    loseReplyAfterSending = true;
+    peers.push(['owner','ack-loss scenario']);
+    await poll();
+    await waitUntil(()=>m.db.listIssuesByConnectionId(conn.connection_id).failedOutbox.some(r=>r.status==='uncertain'));
+    await m.dispatcher.processOutboxOnce();
+    await poll();
+    assert.equal(runtimeCalls.length,2);
+    assert.equal(sent.length,2,'the same final reply must not be automatically posted again');
+  },{loadWeixin:async()=>({...pkg,createWeixinAdapter(options){
+    const overrides={...options,fetchFn,polling:{enabled:false}};
+    const adapter=pkg.createWeixinAdapter(overrides) as ReturnType<typeof pkg.createWeixinAdapter> & {pollOnce():Promise<void>};
+    poll=()=>adapter.pollOnce();
+    return adapter;
+  }})});
+});
+
+test('Weixin pre-flight validation errors and unexpected disconnect do not falsely mark sends uncertain', async () => {
+  const pkg = await loadWeixinPackage();
+  let triggerState!: (state: { status: string }) => void;
+  let postError: Error | null = null;
+  await withImTestHarness(async ({ imModule: m, userId, botId }) => {
+    const saved = m.credentials.saveWeixinCredentials({
+      accountId: 'acct',
+      ownerId: 'owner',
+      token: 'tok',
+      baseUrl: 'https://ilinkai.weixin.qq.com',
+    });
+    const conn = m.db.createWeixinOwnerConnection({
+      botId,
+      displayName: 'wx',
+      accountId: 'acct',
+      ownerId: 'owner',
+      principalUserId: userId,
+      ...saved,
+    });
+    await m.connectionManager.startConnection(conn.connection_id);
+    const channelId = 'weixin:' + Buffer.from('acct').toString('base64url') + ':' + Buffer.from('owner').toString('base64url');
+    // Empty plain text after markdown conversion -> permanent failure, not uncertain.
+    const emptyRes = await m.connectionManager.postMessage(conn.connection_id, {
+      channelId,
+      threadTs: null,
+      markdown: '   ',
+      sendId: 'out-empty',
+    });
+    assert.equal(emptyRes.ok, false);
+    if (!emptyRes.ok) {
+      assert.equal(emptyRes.permanent, true);
+      assert.equal(emptyRes.uncertain, undefined);
+    }
+    // Adapter pre-flight ValidationError (e.g. missing context_token) -> permanent failure, not uncertain.
+    const validationErr = new Error('No valid conversation context');
+    validationErr.name = 'ValidationError';
+    postError = validationErr;
+    const ctxRes = await m.connectionManager.postMessage(conn.connection_id, {
+      channelId,
+      threadTs: null,
+      markdown: 'hello',
+      sendId: 'out-ctx',
+    });
+    assert.equal(ctxRes.ok, false);
+    if (!ctxRes.ok) {
+      assert.equal(ctxRes.permanent, true);
+      assert.equal(ctxRes.uncertain, undefined);
+    }
+    // Adapter lease lost / stale session -> retryable, not uncertain.
+    postError = new Error('Weixin connection lease lost');
+    const leaseRes = await m.connectionManager.postMessage(conn.connection_id, {
+      channelId,
+      threadTs: null,
+      markdown: 'hello',
+      sendId: 'out-lease',
+    });
+    assert.equal(leaseRes.ok, false);
+    if (!leaseRes.ok) {
+      assert.equal(leaseRes.permanent, false);
+      assert.equal(leaseRes.uncertain, undefined);
+    }
+    // Unexpected disconnect removes dead transport and records an actionable error.
+    assert.ok(m.connectionManager.getActiveTransport(conn.connection_id));
+    triggerState({ status: 'disconnected' });
+    assert.equal(m.connectionManager.getActiveTransport(conn.connection_id), null);
+    assert.equal(m.db.getConnectionById(conn.connection_id)?.status, 'error');
+    assert.ok(m.db.getConnectionById(conn.connection_id)?.last_error);
+  }, {
+    loadWeixin: async () => ({
+      ...pkg,
+      createWeixinAdapter(options) {
+        triggerState = options.onConnectionState;
+        return {
+          name: 'weixin',
+          userName: 'weixin-bot',
+          initialize: async () => { options.onConnectionState({ status: 'connected' }); },
+          disconnect: async () => {},
+          postText: async () => {
+            if (postError) throw postError;
+            return { id: 'msg-1' };
+          },
+        } as unknown as ReturnType<typeof pkg.createWeixinAdapter>;
+      },
+    }),
   });
 });

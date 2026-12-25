@@ -176,6 +176,10 @@ export function createImConnectionService(dependencies: {
     async update(connectionId: string, payload: z.output<typeof updateConnectionSchema>) {
       const existing = requireConnection(connectionId);
 
+      if (existing.platform === 'weixin' && (payload.botToken || payload.appToken || payload.signingSecret
+        || payload.workspaceId || payload.externalInstallationId || payload.remotePermissionMode === 'acceptEdits')) {
+        throw new AppError('微信身份和凭证只能通过本人扫码绑定。', { code: 'IM_WEIXIN_VERIFIED_IDENTITY_REQUIRED', statusCode: 400 });
+      }
       let credentialRef = existing.credential_ref;
       let credentialMask = existing.credential_mask;
       let credentialsUpdated = false;
@@ -250,6 +254,9 @@ export function createImConnectionService(dependencies: {
 
     test(connectionId: string) {
       const existing = requireConnection(connectionId);
+      if (existing.platform === 'weixin') {
+        return Promise.resolve({ ok: existing.status === 'connected', platform: 'weixin' as const, workspaceId: existing.workspace_id });
+      }
       const creds = dependencies.credentials.resolveSlackCredentials(existing.credential_ref);
       return dependencies.connectionManager.testCredentials(creds);
     },
@@ -265,6 +272,9 @@ export function createImConnectionService(dependencies: {
 
     bind(connectionId: string, principalUserId: number, payload: z.output<typeof createBindingSchema>) {
       const existing = requireConnection(connectionId);
+      if (existing.platform === 'weixin') {
+        throw new AppError('微信绑定仅在本人扫码后创建。', { code: 'IM_WEIXIN_VERIFIED_IDENTITY_REQUIRED', statusCode: 400 });
+      }
       try {
         return dependencies.db.createBinding({
           connectionId,
