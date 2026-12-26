@@ -20,6 +20,7 @@ function makeProps() {
     onCompactContext: vi.fn(),
     canCompactContext: true,
     onClearContext: vi.fn(),
+    canClearContext: true,
     isTurnRunning: false,
   };
 }
@@ -118,6 +119,17 @@ describe('ComposerOverflowMenu', () => {
     openPanel();
     expect(screen.getByRole('menuitem', { name: 'misc.compactContext' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('menuitem', { name: 'misc.clearContext' })).toHaveProperty('disabled', false);
+  });
+
+  it('disables clear-context when canClearContext is false without disabling compact-context', () => {
+    const props = { ...makeProps(), canClearContext: false };
+    render(<ComposerOverflowMenu {...props} />);
+    openPanel();
+    const clearRow = screen.getByRole('menuitem', { name: 'misc.clearContext' });
+    expect(clearRow).toHaveProperty('disabled', true);
+    expect(screen.getByRole('menuitem', { name: 'misc.compactContext' })).toHaveProperty('disabled', false);
+    fireEvent.click(clearRow);
+    expect(props.onClearContext).not.toHaveBeenCalled();
   });
 
   it('drops context rows and separator when neither compact nor clear is available', () => {

@@ -16,6 +16,8 @@ type ComposerOverflowMenuProps = {
   canCompactContext?: boolean;
   /** Absent when the provider offers no context clearing: the row drops out entirely. */
   onClearContext?: () => void;
+  /** False when there is no active session context to clear or an edit is in progress. */
+  canClearContext?: boolean;
   /** A running turn is still writing to the context being compacted or cleared. */
   isTurnRunning: boolean;
 };
@@ -47,6 +49,7 @@ export function ComposerOverflowMenu({
   onCompactContext,
   canCompactContext = true,
   onClearContext,
+  canClearContext = true,
   isTurnRunning,
 }: ComposerOverflowMenuProps) {
   const { t } = useTranslation('chat');
@@ -194,7 +197,7 @@ export function ComposerOverflowMenu({
               icon={<EraserIcon className="h-4 w-4" />}
               label={t('misc.clearContext')}
               isSelected={false}
-              disabled={isTurnRunning}
+              disabled={isTurnRunning || !canClearContext}
               onSelect={() => {
                 close();
                 onClearContext();

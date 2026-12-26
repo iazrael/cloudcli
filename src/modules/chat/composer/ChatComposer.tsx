@@ -984,6 +984,7 @@ function ChatComposer({
               onCompactContext={onCompactContext}
               canCompactContext={Boolean(sessionId) && !isEditingSentMessage}
               onClearContext={onClearContext}
+              canClearContext={Boolean(sessionId) && !isEditingSentMessage}
               isTurnRunning={isLoading}
             />
 
