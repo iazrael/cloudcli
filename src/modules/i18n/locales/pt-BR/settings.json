@@ -344,7 +344,7 @@
   },
   "git": {
     "title": "Configuração do Git",
-    "description": "Configure sua identidade do Git para commits. Estas configurações serão aplicadas globalmente via git config --global",
+    "description": "Configure sua identidade do Git para commits. Salva apenas no aplicativo; a configuração global do git não é alterada.",
     "name": {
       "label": "Nome do Git",
       "help": "Seu nome para commits do Git"
@@ -359,6 +359,16 @@
     },
     "status": {
       "success": "Salvo com sucesso"
+    },
+    "global": {
+      "description": "Salvar grava a identidade apenas no aplicativo. Escrevê-la na configuração global do git desta máquina é uma ação explícita — os valores anteriores são registrados antes e podem ser restaurados.",
+      "apply": "Escrever na configuração global do git",
+      "applying": "Escrevendo...",
+      "restore": "Restaurar configuração global",
+      "restoring": "Restaurando...",
+      "backupHint": "Registrado antes da última escrita; alvo da restauração: {{name}} <{{email}}> ({{time}})",
+      "backupEmpty": "(não definido)",
+      "noBackupHint": "Nada registrado ainda; este aplicativo não alterou a configuração global do git."
     }
   },
   "apiKeys": {

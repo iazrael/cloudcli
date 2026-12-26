@@ -305,7 +305,7 @@
   },
   "git": {
     "title": "Git-Konfiguration",
-    "description": "Konfiguriere deine Git-Identität für Commits. Diese Einstellungen werden global über git config --global angewendet",
+    "description": "Konfiguriere deine Git-Identität für Commits. Wird nur in der App gespeichert; die globale Git-Konfiguration bleibt unverändert.",
     "name": {
       "label": "Git-Name",
       "help": "Dein Name für Git-Commits"
@@ -320,6 +320,16 @@
     },
     "status": {
       "success": "Erfolgreich gespeichert"
+    },
+    "global": {
+      "description": "Speichern legt die Identität nur in der App ab. Das Schreiben in die globale Git-Konfiguration dieses Rechners ist ein expliziter Schritt — die bisherigen Werte werden zuerst erfasst und können wiederhergestellt werden.",
+      "apply": "In globale Git-Konfiguration schreiben",
+      "applying": "Schreibe...",
+      "restore": "Globale Konfiguration wiederherstellen",
+      "restoring": "Stelle wieder her...",
+      "backupHint": "Vor dem letzten Schreiben erfasst; Wiederherstellungsziel: {{name}} <{{email}}> ({{time}})",
+      "backupEmpty": "(nicht gesetzt)",
+      "noBackupHint": "Noch nichts erfasst; diese App hat die globale Git-Konfiguration nicht verändert."
     }
   },
   "apiKeys": {

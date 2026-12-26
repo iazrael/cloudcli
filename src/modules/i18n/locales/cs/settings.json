@@ -317,7 +317,7 @@
   },
   "git": {
     "title": "Konfigurace pro Git",
-    "description": "Nastavte identitu, pod kterou se budou vytvářet git commity. Nastavení se použije globálně přes git config --global",
+    "description": "Nastavte identitu, pod kterou se budou vytvářet git commity. Uloženo pouze v aplikaci; globální konfigurace gitu se nemění.",
     "name": {
       "label": "Jméno pro Git",
       "help": "Vaše jméno pro git commity"
@@ -332,6 +332,16 @@
     },
     "status": {
       "success": "Uloženo"
+    },
+    "global": {
+      "description": "Uložení zapíše identitu pouze do aplikace. Zápis do globální konfigurace gitu na tomto stroji je explicitní krok — stávající hodnoty se předem zaznamenají a lze je obnovit.",
+      "apply": "Zapsat do globální konfigurace gitu",
+      "applying": "Zapisuji...",
+      "restore": "Obnovit globální konfiguraci",
+      "restoring": "Obnovuji...",
+      "backupHint": "Zaznamenáno před posledním zápisem; cíl obnovy: {{name}} <{{email}}> ({{time}})",
+      "backupEmpty": "(nenastaveno)",
+      "noBackupHint": "Zatím nic zaznamenáno; aplikace nezměnila globální konfiguraci gitu."
     }
   },
   "apiKeys": {

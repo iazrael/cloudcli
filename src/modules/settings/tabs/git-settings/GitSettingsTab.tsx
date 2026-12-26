@@ -1,4 +1,4 @@
-import { Check } from 'lucide-react';
+import { Check, RotateCcw, Upload } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { useGitSettings } from '@/modules/settings/hooks/useGitSettings';
@@ -18,6 +18,11 @@ export default function GitSettingsTab() {
     isSaving,
     saveStatus,
     saveGitConfig,
+    globalBackup,
+    isApplying,
+    isRestoring,
+    applyGlobal,
+    restoreGlobal,
   } = useGitSettings();
 
   return (
@@ -73,6 +78,43 @@ export default function GitSettingsTab() {
                   <Check className="h-4 w-4" />
                   {t('git.status.success')}
                 </div>
+              )}
+            </div>
+
+            <div className="rounded-lg border border-border/70 bg-muted/30 p-3">
+              <p className="text-xs text-muted-foreground">{t('git.global.description')}</p>
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void applyGlobal()}
+                  disabled={isApplying || isRestoring || isLoading || !gitName.trim() || !gitEmail.trim()}
+                >
+                  <Upload className="h-4 w-4" />
+                  {isApplying ? t('git.global.applying') : t('git.global.apply')}
+                </Button>
+                {globalBackup && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void restoreGlobal()}
+                    disabled={isApplying || isRestoring}
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                    {isRestoring ? t('git.global.restoring') : t('git.global.restore')}
+                  </Button>
+                )}
+              </div>
+              {globalBackup ? (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {t('git.global.backupHint', {
+                    name: globalBackup.gitName || t('git.global.backupEmpty'),
+                    email: globalBackup.gitEmail || t('git.global.backupEmpty'),
+                    time: new Date(globalBackup.savedAt).toLocaleString(),
+                  })}
+                </p>
+              ) : (
+                <p className="mt-2 text-xs text-muted-foreground">{t('git.global.noBackupHint')}</p>
               )}
             </div>
           </div>

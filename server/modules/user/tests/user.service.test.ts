@@ -50,7 +50,7 @@ test('getGitConfig imports system configuration when the repository is empty', a
   assert.deepEqual(updates, [[7, 'Alice', 'alice@example.com']]);
 });
 
-test('updateGitConfig persists valid input and invokes the Git adapter', async () => {
+test('updateGitConfig persists valid input without touching the host git config', async () => {
   const operations: string[] = [];
   const service = createUserService(createDependencies({
     users: {
@@ -65,10 +65,69 @@ test('updateGitConfig persists valid input and invokes the Git adapter', async (
   }));
 
   await service.updateGitConfig(1, 'Alice', 'alice@example.com');
-  assert.deepEqual(operations, [
-    'persist:Alice:alice@example.com',
-    'git:Alice:alice@example.com',
-  ]);
+  assert.deepEqual(operations, ['persist:Alice:alice@example.com']);
+  await assert.rejects(() => service.updateGitConfig(1, '', 'alice@example.com'), { code: 'GIT_CONFIG_REQUIRED' });
+});
+
+test('applyGlobalGitIdentity records the host values, then writes the saved identity', async () => {
+  const operations: string[] = [];
+  let savedPreferences: Record<string, unknown> | null = null;
+  const service = createUserService(createDependencies({
+    users: {
+      getGitConfig: () => ({ git_name: 'App Identity', git_email: 'app@example.com' }),
+      updateGitConfig: () => undefined,
+      completeOnboarding: () => undefined,
+      hasCompletedOnboarding: () => true,
+    },
+    readSystemGitConfig: async () => ({ git_name: 'Host', git_email: 'host@example.com' }),
+    applyGlobalGitConfig: async (name, email) => {
+      operations.push(`git:${name}:${email}`);
+    },
+    preferences: {
+      getPreferences: () => (savedPreferences ? { gitGlobalConfigBackup: savedPreferences } : {}),
+      savePreferences: (_id, updates) => {
+        savedPreferences = (updates as Record<string, unknown>).gitGlobalConfigBackup as Record<string, unknown>;
+      },
+    },
+  }));
+
+  await assert.rejects(
+    () => createUserService(createDependencies()).applyGlobalGitIdentity(1),
+    { code: 'GIT_CONFIG_REQUIRED' },
+  );
+
+  await service.applyGlobalGitIdentity(1);
+
+  assert.deepEqual(operations, ['git:App Identity:app@example.com']);
+  const savedBackup = savedPreferences as { savedAt: string } | null;
+  assert.deepEqual(savedPreferences, {
+    gitName: 'Host',
+    gitEmail: 'host@example.com',
+    savedAt: savedBackup?.savedAt,
+  });
+});
+
+test('restoreGlobalGitIdentity writes the backup back and clears it', async () => {
+  const operations: string[] = [];
+  const service = createUserService(createDependencies({
+    applyGlobalGitConfig: async (name, email) => {
+      operations.push(`git:${name}:${email}`);
+    },
+    preferences: {
+      getPreferences: () => ({
+        gitGlobalConfigBackup: { gitName: 'Host', gitEmail: 'host@example.com', savedAt: '2026-12-26T00:00:00.000Z' },
+      }),
+      savePreferences: (_id, updates) => {
+        operations.push(`pref:${JSON.stringify(updates)}`);
+      },
+    },
+  }));
+
+  await service.restoreGlobalGitIdentity(1);
+  assert.deepEqual(operations, ['git:Host:host@example.com', 'pref:{"gitGlobalConfigBackup":null}']);
+
+  const emptyService = createUserService(createDependencies());
+  await assert.rejects(() => emptyService.restoreGlobalGitIdentity(1), { code: 'NO_GIT_GLOBAL_BACKUP' });
 });
 
 test('savePreferences forwards only the keys the client sent', () => {

@@ -310,7 +310,7 @@
   },
   "git": {
     "title": "Configuration Git",
-    "description": "Configurez votre identité git pour les commits. Ces paramètres seront appliqués globalement via git config --global",
+    "description": "Configurez votre identité git pour les commits. Enregistrée dans l'application uniquement ; la configuration git globale n'est pas modifiée.",
     "name": {
       "label": "Nom Git",
       "help": "Votre nom pour les commits git"
@@ -325,6 +325,16 @@
     },
     "status": {
       "success": "Enregistré avec succès"
+    },
+    "global": {
+      "description": "Enregistrer ne stocke l'identité que dans l'application. Écrire dans la configuration git globale de cette machine est une action explicite — les valeurs précédentes sont d'abord enregistrées et peuvent être restaurées.",
+      "apply": "Écrire dans la configuration git globale",
+      "applying": "Écriture...",
+      "restore": "Restaurer la configuration globale",
+      "restoring": "Restauration...",
+      "backupHint": "Enregistré avant la dernière écriture ; cible de restauration : {{name}} <{{email}}> ({{time}})",
+      "backupEmpty": "(non défini)",
+      "noBackupHint": "Rien d'enregistré pour l'instant ; cette application n'a pas modifié la configuration git globale."
     }
   },
   "apiKeys": {

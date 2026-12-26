@@ -51,6 +51,21 @@ const MAX_KEY_LENGTH = 200;
 /** Guards against a runaway composer filling the database with one row. */
 const MAX_DRAFT_TEXT_LENGTH = 100_000;
 
+/** Preference key holding the global git identity captured before apply-global overwrote it. */
+const GIT_GLOBAL_BACKUP_KEY = 'gitGlobalConfigBackup';
+
+type GitGlobalBackup = { gitName: string | null; gitEmail: string | null; savedAt: string };
+
+const readGlobalBackup = (value: unknown): GitGlobalBackup | null => {
+  if (!isRecord(value)
+    || (value.gitName !== null && typeof value.gitName !== 'string')
+    || (value.gitEmail !== null && typeof value.gitEmail !== 'string')
+    || typeof value.savedAt !== 'string') {
+    return null;
+  }
+  return { gitName: value.gitName, gitEmail: value.gitEmail, savedAt: value.savedAt };
+};
+
 const readDraftScope = (value: unknown): string => {
   const scope = typeof value === 'string' ? value.trim() : '';
   if (!scope || scope.length > MAX_KEY_LENGTH) {
@@ -131,6 +146,7 @@ export function createUserService(dependencies: UserDependencies) {
         success: true,
         gitName: gitConfig?.git_name ?? null,
         gitEmail: gitConfig?.git_email ?? null,
+        globalBackup: readGlobalBackup(dependencies.preferences.getPreferences(userId)[GIT_GLOBAL_BACKUP_KEY]),
       };
     },
 
@@ -150,15 +166,63 @@ export function createUserService(dependencies: UserDependencies) {
         });
       }
 
+      // The host machine's global git config is intentionally left alone here;
+      // touching it is an explicit apply-global action with its own backup.
       dependencies.users.updateGitConfig(userId, gitName, gitEmail);
-      try {
-        await dependencies.applyGlobalGitConfig(gitName, gitEmail);
-      } catch (error) {
-        // Persisted user settings remain authoritative even if the host Git
-        // installation cannot be updated (matching the previous behavior).
-        dependencies.logError('Failed to apply global Git config', error);
-      }
       return { success: true, gitName, gitEmail };
+    },
+
+    /** Explicit opt-in: capture the host's current global identity before overwriting it. */
+    async applyGlobalGitIdentity(userId: number) {
+      const gitConfig = dependencies.users.getGitConfig(userId);
+      if (!gitConfig?.git_name || !gitConfig.git_email) {
+        throw new AppError('Save a git identity first', {
+          code: 'GIT_CONFIG_REQUIRED',
+          statusCode: 400,
+        });
+      }
+      const current = await dependencies.readSystemGitConfig();
+      dependencies.preferences.savePreferences(userId, {
+        [GIT_GLOBAL_BACKUP_KEY]: {
+          gitName: current.git_name,
+          gitEmail: current.git_email,
+          savedAt: new Date().toISOString(),
+        } satisfies GitGlobalBackup,
+      });
+      try {
+        await dependencies.applyGlobalGitConfig(gitConfig.git_name, gitConfig.git_email);
+      } catch (error) {
+        dependencies.logError('Failed to apply global Git config', error);
+        throw new AppError('Failed to apply global Git config', {
+          code: 'GIT_GLOBAL_APPLY_FAILED',
+          statusCode: 500,
+        });
+      }
+      return { success: true };
+    },
+
+    /** Writes the captured pre-apply identity back and clears the backup. */
+    async restoreGlobalGitIdentity(userId: number) {
+      const backup = readGlobalBackup(dependencies.preferences.getPreferences(userId)[GIT_GLOBAL_BACKUP_KEY]);
+      if (!backup) {
+        throw new AppError('No global git config backup to restore', {
+          code: 'NO_GIT_GLOBAL_BACKUP',
+          statusCode: 404,
+        });
+      }
+      // Keys that had no value before are left as-is: git errors on unsetting
+      // a missing key, and "was absent" does not mean "must be removed".
+      if (backup.gitName && backup.gitEmail) {
+        await dependencies.applyGlobalGitConfig(backup.gitName, backup.gitEmail);
+      } else if (backup.gitName || backup.gitEmail) {
+        dependencies.logError('Partial global git backup cannot be restored', backup);
+        throw new AppError('Partial global git backup cannot be restored', {
+          code: 'GIT_GLOBAL_BACKUP_PARTIAL',
+          statusCode: 409,
+        });
+      }
+      dependencies.preferences.savePreferences(userId, { [GIT_GLOBAL_BACKUP_KEY]: null });
+      return { success: true };
     },
 
     completeOnboarding(userId: number) {

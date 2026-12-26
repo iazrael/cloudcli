@@ -372,7 +372,7 @@
   },
   "git": {
     "title": "Git 설정",
-    "description": "커밋을 위한 Git 정보를 설정합니다. 이 설정은 git config --global로 전역 적용됩니다",
+    "description": "커밋을 위한 Git 정보를 설정합니다. 앱 내에만 저장되며 전역 git 설정은 변경되지 않습니다.",
     "name": {
       "label": "Git 이름",
       "help": "Git 커밋에 사용될 이름"
@@ -387,6 +387,16 @@
     },
     "status": {
       "success": "저장 완료"
+    },
+    "global": {
+      "description": "저장은 앱 내에만 기록됩니다. 이 머신의 전역 git 설정에 반영하는 것은 명시적 작업이며, 쓰기 전에 현재 값을 기록해 두어 언제든 복원할 수 있습니다.",
+      "apply": "전역 git 설정에 쓰기",
+      "applying": "쓰는 중...",
+      "restore": "전역 설정 복원",
+      "restoring": "복원 중...",
+      "backupHint": "마지막 쓰기 전에 기록됨; 복원 대상: {{name}} <{{email}}> ({{time}})",
+      "backupEmpty": "(설정 안 됨)",
+      "noBackupHint": "아직 기록이 없습니다. 이 앱은 전역 git 설정을 변경하지 않았습니다."
     }
   },
   "apiKeys": {

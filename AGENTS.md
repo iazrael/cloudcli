@@ -40,6 +40,10 @@ Rules:
 
 For every task that creates, modifies, refactors, or reviews backend code under `server/`, load and follow `$backend-module-standards` from `.agents/skills/backend-module-standards/SKILL.md`. Apply it only to backend code; do not impose those architecture rules on the frontend.
 
+## Browser verification discipline
+
+When a browser-automation session verifies this app and hits the first-run onboarding, **always skip the Git configuration step** (the "Skip" button). It wrote `git config --global` historically and corrupted the host identity twice on 2026-12-26. Saving an identity in settings or the explicit "write to global git config" action is safe to test (it records the previous values first), but if you trigger the global write, click "Restore global config" afterwards and verify with `git config --global user.name`.
+
 ## Service Operations & Process Management
 
 The **production instance** runs from the fixed runtime directory `~/.cloudcli/runtime/node_modules/@azrael/cloudcli` as a static copy fully detached from this repo — editing repo code or running dev here never affects it. PM2 persists its config in `~/.pm2/ecosystem.config.cjs` (process env vars must live there; PM2-managed processes never read `.zshrc`).

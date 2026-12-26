@@ -871,6 +871,8 @@ export const api = {
     gitConfig: () => get('/api/user/git-config'),
     updateGitConfig: (gitName: string, gitEmail: string) =>
       post('/api/user/git-config', { gitName, gitEmail }),
+    applyGitConfigGlobal: () => post('/api/user/git-config/apply-global'),
+    restoreGitConfigGlobal: () => post('/api/user/git-config/restore-global'),
     onboardingStatus: () => get('/api/user/onboarding-status'),
     completeOnboarding: () => post('/api/user/complete-onboarding'),
 

@@ -344,7 +344,7 @@
   },
   "git": {
     "title": "Konfigurasi Git",
-    "description": "Konfigurasikan identitas Git untuk commit. Pengaturan ini akan diterapkan secara global melalui git config --global",
+    "description": "Konfigurasikan identitas Git untuk commit. Disimpan hanya di dalam aplikasi; konfigurasi git global tidak diubah.",
     "name": {
       "label": "Nama Git",
       "help": "Nama untuk commit Git"
@@ -359,6 +359,16 @@
     },
     "status": {
       "success": "Berhasil disimpan"
+    },
+    "global": {
+      "description": "Menyimpan hanya menyimpan identitas di dalam aplikasi. Menuliskannya ke konfigurasi git global mesin ini adalah langkah eksplisit — nilai sebelumnya dicatat lebih dulu dan dapat dipulihkan.",
+      "apply": "Tulis ke konfigurasi git global",
+      "applying": "Menulis...",
+      "restore": "Pulihkan konfigurasi global",
+      "restoring": "Memulihkan...",
+      "backupHint": "Tercatat sebelum penulisan terakhir; target pemulihan: {{name}} <{{email}}> ({{time}})",
+      "backupEmpty": "(belum diatur)",
+      "noBackupHint": "Belum ada catatan; aplikasi ini belum mengubah konfigurasi git global."
     }
   },
   "apiKeys": {

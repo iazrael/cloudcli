@@ -360,7 +360,7 @@
   },
   "git": {
     "title": "Git設定",
-    "description": "コミット用のGit IDを設定します。この設定は git config --global で適用されます",
+    "description": "コミット用のGit IDを設定します。アプリ内にのみ保存され、グローバルなgit設定は変更されません。",
     "name": {
       "label": "Git名前",
       "help": "コミットに使用する名前"
@@ -375,6 +375,16 @@
     },
     "status": {
       "success": "保存しました"
+    },
+    "global": {
+      "description": "保存はアプリ内のみに書き込みます。このマシンのグローバルgit設定への反映は明示的な操作です。書き込む前に現在の値を記録し、いつでも復元できます。",
+      "apply": "グローバルgit設定に書き込む",
+      "applying": "書き込み中...",
+      "restore": "グローバル設定を復元",
+      "restoring": "復元中...",
+      "backupHint": "前回の書き込み前に記録済み。復元対象: {{name}} <{{email}}>（{{time}}）",
+      "backupEmpty": "（未設定）",
+      "noBackupHint": "記録はまだありません。このアプリはグローバルgit設定を変更していません。"
     }
   },
   "apiKeys": {

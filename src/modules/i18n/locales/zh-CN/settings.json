@@ -618,7 +618,7 @@
   },
   "git": {
     "title": "Git 配置",
-    "description": "配置您的 git 提交身份。这些设置将通过 git config --global 全局应用",
+    "description": "配置您的 git 提交身份。仅保存在应用内，不会改动全局 git 配置。",
     "name": {
       "label": "Git 名称",
       "help": "您的 git 提交名称"
@@ -633,6 +633,16 @@
     },
     "status": {
       "success": "保存成功"
+    },
+    "global": {
+      "description": "保存仅写入应用内。如需同步到本机全局 git 配置，请用下面的按钮：写入前会先记录当前全局值，可随时还原。",
+      "apply": "写入全局 git 配置",
+      "applying": "写入中...",
+      "restore": "还原全局配置",
+      "restoring": "还原中...",
+      "backupHint": "已记录写入前的全局值，可还原：{{name}} <{{email}}>（{{time}}）",
+      "backupEmpty": "（未设置）",
+      "noBackupHint": "尚未记录过，应用没有改动过全局 git 配置。"
     }
   },
   "apiKeys": {

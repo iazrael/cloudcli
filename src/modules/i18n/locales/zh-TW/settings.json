@@ -467,7 +467,7 @@
   },
   "git": {
     "title": "Git 設定",
-    "description": "設定您的 git 提交身分。這些設定將透過 git config --global 全域套用",
+    "description": "設定您的 git 提交身分。僅儲存在應用程式內，不會變動全域 git 設定。",
     "name": {
       "label": "Git 名稱",
       "help": "您的 git 提交名稱"
@@ -482,6 +482,16 @@
     },
     "status": {
       "success": "儲存成功"
+    },
+    "global": {
+      "description": "儲存僅寫入應用程式內。如需同步到本機全域 git 設定，請用下面的按鈕：寫入前會先記錄當前全域值，可隨時還原。",
+      "apply": "寫入全域 git 設定",
+      "applying": "寫入中...",
+      "restore": "還原全域設定",
+      "restoring": "還原中...",
+      "backupHint": "已記錄寫入前的全域值，可還原：{{name}} <{{email}}>（{{time}}）",
+      "backupEmpty": "（未設定）",
+      "noBackupHint": "尚未記錄過，應用程式沒有變動過全域 git 設定。"
     }
   },
   "apiKeys": {

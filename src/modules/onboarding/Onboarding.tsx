@@ -123,6 +123,13 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
     }
   };
 
+  // Leaving the machine's git identity untouched is a valid first-run choice —
+  // especially for throwaway verification instances.
+  const handleSkipGitStep = () => {
+    setErrorMessage('');
+    setCurrentStep(1);
+  };
+
   const handlePreviousStep = () => {
     setErrorMessage('');
     setCurrentStep((previous) => previous - 1);
@@ -201,23 +208,32 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
 
               <div className="flex items-center gap-3">
                 {currentStep < 1 ? (
-                  <button
-                    onClick={handleNextStep}
-                    disabled={!isCurrentStepValid || isSubmitting}
-                    className="flex items-center gap-2 rounded-xl bg-primary px-6 py-2.5 font-medium text-primary-foreground shadow-lg shadow-primary/25 transition-all duration-200 hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 disabled:shadow-none"
-                  >
-                    {isSubmitting ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        {t('onboarding.saving')}
-                      </>
-                    ) : (
-                      <>
-                        {t('onboarding.next')}
-                        <ChevronRight className="h-4 w-4" />
-                      </>
-                    )}
-                  </button>
+                  <>
+                    <button
+                      onClick={handleSkipGitStep}
+                      disabled={isSubmitting}
+                      className="flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium text-muted-foreground transition-colors duration-200 hover:bg-muted/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {t('onboarding.skip')}
+                    </button>
+                    <button
+                      onClick={handleNextStep}
+                      disabled={!isCurrentStepValid || isSubmitting}
+                      className="flex items-center gap-2 rounded-xl bg-primary px-6 py-2.5 font-medium text-primary-foreground shadow-lg shadow-primary/25 transition-all duration-200 hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 disabled:shadow-none"
+                    >
+                      {isSubmitting ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          {t('onboarding.saving')}
+                        </>
+                      ) : (
+                        <>
+                          {t('onboarding.next')}
+                          <ChevronRight className="h-4 w-4" />
+                        </>
+                      )}
+                    </button>
+                  </>
                 ) : (
                   <button
                     onClick={handleFinish}

@@ -9,18 +9,26 @@ await initI18n();
 
 // The git-config route hands failures to the global error middleware, which
 // answers with the structured AppError envelope.
-const { updateGitConfig, providerAuth } = vi.hoisted(() => ({
-  updateGitConfig: vi.fn(async () => new Response(
-    JSON.stringify({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Internal server error' } }),
-    { status: 500, headers: { 'Content-Type': 'application/json' } },
-  )),
-  // Stable references: Onboarding refreshes the statuses from an effect.
-  providerAuth: {
-    providerAuthStatus: {},
-    checkProviderAuthStatus: async () => {},
-    refreshProviderAuthStatuses: async () => {},
-  },
-}));
+const { updateGitConfig, providerAuth } = vi.hoisted(() => {
+  const idleProvider = { installed: true, authenticated: false, email: null, method: null, error: null, loginCommand: null, loading: false };
+  return {
+    updateGitConfig: vi.fn(async () => new Response(
+      JSON.stringify({ success: false, error: { code: 'INTERNAL_ERROR', message: 'Internal server error' } }),
+      { status: 500, headers: { 'Content-Type': 'application/json' } },
+    )),
+    // Stable references: Onboarding refreshes the statuses from an effect.
+    providerAuth: {
+      providerAuthStatus: {
+        claude: idleProvider,
+        cursor: idleProvider,
+        codex: idleProvider,
+        opencode: idleProvider,
+      },
+      checkProviderAuthStatus: async () => {},
+      refreshProviderAuthStatuses: async () => {},
+    },
+  };
+});
 
 vi.mock('@/shared/api', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -49,5 +57,14 @@ describe('Onboarding surfaces server errors as text', () => {
 
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Internal server error');
     expect(updateGitConfig).toHaveBeenCalledWith('Triage', 'triage@example.com');
+  });
+
+  it('advances to the agents step without saving when skipping the git step', async () => {
+    render(<Onboarding />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Skip/ }));
+
+    expect(updateGitConfig).not.toHaveBeenCalled();
+    expect(await screen.findByRole('button', { name: /Complete Setup/ })).toBeTruthy();
   });
 });

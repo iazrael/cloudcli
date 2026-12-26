@@ -351,7 +351,7 @@
   },
   "git": {
     "title": "Git Yapılandırması",
-    "description": "Commit'ler için git kimliğini yapılandır. Bu ayarlar git config --global ile genel olarak uygulanacak",
+    "description": "Commit'ler için git kimliğini yapılandır. Yalnızca uygulamada saklanır; global git yapılandırması değiştirilmez.",
     "name": {
       "label": "Git Adı",
       "help": "Git commit'leri için adın"
@@ -366,6 +366,16 @@
     },
     "status": {
       "success": "Başarıyla kaydedildi"
+    },
+    "global": {
+      "description": "Kaydetmek kimliği yalnızca uygulamada saklar. Bu makinenin global git yapılandırmasına yazmak açık bir adımdır — önceki değerler önce kaydedilir ve geri yüklenebilir.",
+      "apply": "Global git yapılandırmasına yaz",
+      "applying": "Yazılıyor...",
+      "restore": "Global yapılandırmayı geri yükle",
+      "restoring": "Geri yükleniyor...",
+      "backupHint": "Son yazmadan önce kaydedildi; geri yükleme hedefi: {{name}} <{{email}}> ({{time}})",
+      "backupEmpty": "(ayarlanmadı)",
+      "noBackupHint": "Henüz kayıt yok; bu uygulama global git yapılandırmasını değiştirmedi."
     }
   },
   "apiKeys": {

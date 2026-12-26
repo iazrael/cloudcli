@@ -30,6 +30,22 @@ export function createUserRouter(service: ReturnType<typeof createUserService>):
     }
   });
 
+  router.post('/git-config/apply-global', async (req, res, next) => {
+    try {
+      res.json(await service.applyGlobalGitIdentity(readUserId(req)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/git-config/restore-global', async (req, res, next) => {
+    try {
+      res.json(await service.restoreGlobalGitIdentity(readUserId(req)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
   router.post('/complete-onboarding', (req, res, next) => {
     try {
       res.json(service.completeOnboarding(readUserId(req)));
