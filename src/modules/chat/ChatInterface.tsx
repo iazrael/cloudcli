@@ -18,7 +18,7 @@ import { useChatProviderState } from '@/modules/chat/hooks/useChatProviderState'
 import { useChatSessionState } from '@/modules/chat/hooks/useChatSessionState';
 import { useEscapeToAbortSession } from '@/modules/chat/hooks/useEscapeToAbortSession';
 import { useChatRealtimeHandlers } from '@/modules/chat/hooks/useChatRealtimeHandlers';
-import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
+import { createFakeSubmitEvent, useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import { useSessionStore } from '@/modules/chat/hooks/useSessionStore';
 import { useChatFontFamily } from '@/modules/chat/hooks/useChatFontFamily';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
@@ -98,6 +98,7 @@ function ChatInterface({
     supportsMessageEditing,
     supportsSteering,
     supportsContextClearing,
+    supportsCompaction,
     supportsSideQuestions,
     supportsSessionForking,
     currentProviderEffort,
@@ -357,6 +358,23 @@ function ChatInterface({
     hasActiveBackgroundTasks,
     isConnected,
   });
+
+  /**
+   * Triggers `/compact` directly without overwriting the user's current draft
+   * or attachments. Disabled when no session exists yet or a message edit is
+   * active so `/compact` never allocates an empty session or rewrites a turn.
+   */
+  const handleCompactContext = useCallback(() => {
+    const sessionId = currentSessionId || selectedSession?.id;
+    if (routeSessionId && routeSessionId !== sessionId) return;
+    if (!supportsCompaction || !sessionId || editingAnchorId) return;
+    void handleSubmit(
+      createFakeSubmitEvent(),
+      { content: '/compact', attachments: [], uploadedAttachments: [] },
+      false,
+      { skipCommandInterception: true },
+    );
+  }, [currentSessionId, editingAnchorId, handleSubmit, routeSessionId, selectedSession?.id, supportsCompaction]);
 
   // Mid-turn questions and their answers, derived from the rows themselves so
   // the cards, the pending bar and the user bubbles always agree with what the
@@ -979,6 +997,7 @@ function ChatInterface({
           onForceSendQueuedDraft={canForceSendQueuedDraft ? forceSendQueuedDraft : undefined}
           backgroundSendPrompt={backgroundSendPrompt}
           onResolveBackgroundSendPrompt={resolveBackgroundSendPrompt}
+          onCompactContext={supportsCompaction ? handleCompactContext : undefined}
           onClearContext={supportsContextClearing ? () => void confirmClearContext() : undefined}
           supportsSteering={supportsSteering}
           pendingSteers={pendingSteers}

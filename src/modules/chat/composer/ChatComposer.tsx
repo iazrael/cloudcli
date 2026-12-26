@@ -10,7 +10,7 @@ import type {
   RefObject,
   TouchEvent,
 } from 'react';
-import { ActivityIcon, PaperclipIcon, SquareSlashIcon, XIcon, Loader2, ArrowUpIcon, PencilIcon, EraserIcon, Maximize2Icon, Minimize2Icon } from 'lucide-react';
+import { ActivityIcon, XIcon, Loader2, ArrowUpIcon, PencilIcon, Maximize2Icon, Minimize2Icon } from 'lucide-react';
 
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useAsrModel } from '@/shared/hooks/useAsrModel';
@@ -106,6 +106,8 @@ type ChatComposerProps = {
   onReloadModels: () => void;
   tokenBudget: Record<string, unknown> | null;
   onShowTokenUsage: () => void;
+  /** Compacts the session's context via `/compact`; absent when the provider does not support compaction. */
+  onCompactContext?: () => void;
   /** Clears the session's context; absent when the session cannot be cleared. */
   onClearContext?: () => void;
   slashCommandsCount: number;
@@ -247,6 +249,7 @@ function ChatComposer({
   modelSaveFailed,
   onReloadModels,
   tokenBudget,
+  onCompactContext,
   onClearContext,
   onShowTokenUsage,
   slashCommandsCount,
@@ -966,76 +969,29 @@ function ChatComposer({
           }
         >
           <PromptInputTools className={cn('min-w-0 shrink-0', showVoiceAction && 'gap-1')}>
-            {/* Mobile-only ＋ panel: the low-frequency tools (attachments,
-                commands, clear-context) collect behind it so the main row
-                stays lean. The usage button stays out on purpose — the user
-                reads it constantly — and so does clear input (2026-11-23).
-                Send-related actions live in the send-options menu beside the
-                submit. */}
-            <div className="sm:hidden">
-              <ComposerOverflowMenu
-                onOpenAttachmentPicker={openAttachmentPicker}
-                slashCommandsCount={slashCommandsCount}
-                onToggleCommandMenu={onToggleCommandMenu}
-                onClearContext={onClearContext}
-                isTurnRunning={isLoading}
-              />
-            </div>
+            {/* Unified ＋ menu across desktop and mobile: secondary tools
+                (attachments, commands, compact-context, clear-context) collect
+                behind it so the main row stays lean. The usage button stays out
+                on purpose — the user reads it constantly — and so does clear
+                input. Send-related actions live in the send-options menu beside
+                the submit. */}
+            <ComposerOverflowMenu
+              onOpenAttachmentPicker={openAttachmentPicker}
+              slashCommandsCount={slashCommandsCount}
+              onToggleCommandMenu={onToggleCommandMenu}
+              onCompactContext={onCompactContext}
+              canCompactContext={Boolean(sessionId) && !isEditingSentMessage}
+              onClearContext={onClearContext}
+              isTurnRunning={isLoading}
+            />
 
-            {/* Desktop-only tools hide via a wrapper div, not the button's own
-                class: the Tooltip wraps each button in a `relative inline-block`
-                shell that stays in the flex row (zero-width, but it still takes
-                two gaps) when only the button inside is hidden. */}
-            <div className="hidden sm:inline-flex">
-              <PromptInputButton
-                tooltip={{ content: t('input.attachFiles') }}
-                onClick={openAttachmentPicker}
-                aria-label={t('input.attachFiles')}
-              >
-                <PaperclipIcon />
-              </PromptInputButton>
-            </div>
-
-
-
-            {/* Usage entry, like the paperclip: an always-present icon button
-                on every breakpoint (2026-12-21: the desktop numeric chip
-                folded into this same button). Touch has no hover to preview
-                anything, and the panel holds session totals even before the
-                status line has a window to measure. Not folded into the ＋
-                panel — it is read constantly. */}
+            {/* Usage entry: an always-present icon button on every breakpoint
+                (2026-12-21: the desktop numeric chip folded into this same
+                button). Touch has no hover to preview anything, and the panel
+                holds session totals even before the status line has a window
+                to measure. Not folded into the ＋ panel — it is read
+                constantly. */}
             {usageDetailButton}
-
-            {onClearContext && (
-              <div className="hidden sm:inline-flex">
-                <PromptInputButton
-                  tooltip={{ content: t('misc.clearContext') }}
-                  onClick={onClearContext}
-                  // A running turn is still writing to the context being cleared.
-                  disabled={isLoading}
-                  aria-label={t('misc.clearContext')}
-                >
-                  <EraserIcon />
-                </PromptInputButton>
-              </div>
-            )}
-
-            <div className="hidden sm:inline-flex">
-              <PromptInputButton
-                tooltip={{ content: t('input.showAllCommands') }}
-                onClick={onToggleCommandMenu}
-                className="relative"
-              >
-                <SquareSlashIcon />
-                {slashCommandsCount > 0 && (
-                  <span
-                    className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-[10px] font-bold text-primary-foreground"
-                  >
-                    {slashCommandsCount}
-                  </span>
-                )}
-              </PromptInputButton>
-            </div>
 
           </PromptInputTools>
 

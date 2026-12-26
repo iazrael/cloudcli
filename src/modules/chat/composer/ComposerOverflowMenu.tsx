@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { EraserIcon, PaperclipIcon, PlusIcon, SquareSlashIcon } from 'lucide-react';
+import { EraserIcon, FoldVerticalIcon, PaperclipIcon, PlusIcon, SquareSlashIcon } from 'lucide-react';
 
 import { ComposerMenuItem } from '@/shared/ui/ComposerMenuPrimitives';
 import { PromptInputButton } from '@/modules/chat/composer/PromptInputFork';
@@ -10,9 +10,13 @@ type ComposerOverflowMenuProps = {
   onOpenAttachmentPicker: () => void;
   slashCommandsCount: number;
   onToggleCommandMenu: () => void;
+  /** Absent when the provider offers no context compaction: the row drops out entirely. */
+  onCompactContext?: () => void;
+  /** False when there is no active session context to compact or an edit is in progress. */
+  canCompactContext?: boolean;
   /** Absent when the provider offers no context clearing: the row drops out entirely. */
   onClearContext?: () => void;
-  /** A running turn is still writing to the context being cleared. */
+  /** A running turn is still writing to the context being compacted or cleared. */
   isTurnRunning: boolean;
 };
 
@@ -28,17 +32,20 @@ type PanelAnchor = {
 };
 
 /**
- * Rendered by chat's ChatComposer as the mobile composer's "＋" entry: the
- * low-frequency tools — attachments, slash commands, clear-context — collect
- * behind it so the main row only carries high-frequency controls. The usage
- * button stays out on purpose (the user reads it constantly). Clear-input lives
- * in the composer editor rather than this menu. Anchored above its trigger growing rightward (the
- * mirror image of the desktop menus, which grow leftward from the send side).
+ * Rendered by chat's ChatComposer as the composer's "＋" entry across all
+ * breakpoints: the secondary tools — attachments, slash commands,
+ * compact-context, clear-context — collect behind it so the main row only
+ * carries high-frequency controls. The usage button stays out on purpose (the
+ * user reads it constantly). Clear-input lives in the composer editor rather
+ * than this menu. Anchored above its trigger growing rightward (the mirror
+ * image of the right-side menus, which grow leftward from the send side).
  */
 export function ComposerOverflowMenu({
   onOpenAttachmentPicker,
   slashCommandsCount,
   onToggleCommandMenu,
+  onCompactContext,
+  canCompactContext = true,
   onClearContext,
   isTurnRunning,
 }: ComposerOverflowMenuProps) {
@@ -105,7 +112,7 @@ export function ComposerOverflowMenu({
     <>
       <PromptInputButton
         ref={triggerRef}
-        tooltip={{ content: t('input.moreTools') }}
+        title={isOpen ? undefined : t('input.moreTools')}
         onClick={() => {
           updateAnchor();
           setIsOpen((current) => !current);
@@ -162,6 +169,24 @@ export function ComposerOverflowMenu({
               onToggleCommandMenu();
             }}
           />
+
+          {(onCompactContext || onClearContext) && (
+            <div role="separator" className="my-1 border-t border-border/60" />
+          )}
+
+          {onCompactContext && (
+            <ComposerMenuItem
+              role="menuitem"
+              icon={<FoldVerticalIcon className="h-4 w-4" />}
+              label={t('misc.compactContext')}
+              isSelected={false}
+              disabled={isTurnRunning || !canCompactContext}
+              onSelect={() => {
+                close();
+                onCompactContext();
+              }}
+            />
+          )}
 
           {onClearContext && (
             <ComposerMenuItem

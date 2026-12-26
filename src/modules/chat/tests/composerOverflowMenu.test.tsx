@@ -17,6 +17,8 @@ function makeProps() {
     onOpenAttachmentPicker: vi.fn(),
     slashCommandsCount: 97,
     onToggleCommandMenu: vi.fn(),
+    onCompactContext: vi.fn(),
+    canCompactContext: true,
     onClearContext: vi.fn(),
     isTurnRunning: false,
   };
@@ -27,12 +29,13 @@ function openPanel() {
 }
 
 describe('ComposerOverflowMenu', () => {
-  it('renders the trigger closed, then the three rows in order (attachments, commands, clear-context)', () => {
+  it('renders the trigger closed, then the four rows in order (attachments, commands, separator, compact-context, clear-context)', () => {
     const props = makeProps();
     render(<ComposerOverflowMenu {...props} />);
 
     expect(screen.queryByText('input.attachFiles')).toBeNull();
     expect(screen.queryByText('input.showAllCommands')).toBeNull();
+    expect(screen.queryByText('misc.compactContext')).toBeNull();
     expect(screen.queryByText('misc.clearContext')).toBeNull();
 
     openPanel();
@@ -40,14 +43,19 @@ describe('ComposerOverflowMenu', () => {
     expect(screen.getByText('input.attachFiles')).toBeTruthy();
     expect(screen.getByText('input.showAllCommands')).toBeTruthy();
     expect(screen.getByText('97')).toBeTruthy();
+    expect(screen.getByText('misc.compactContext')).toBeTruthy();
     expect(screen.getByText('misc.clearContext')).toBeTruthy();
 
     const attachments = screen.getByRole('menuitem', { name: 'input.attachFiles' });
     // The command row's accessible name includes its trailing count badge.
     const commands = screen.getByRole('menuitem', { name: /input\.showAllCommands/ });
+    const separator = screen.getByRole('separator');
+    const compactContext = screen.getByRole('menuitem', { name: 'misc.compactContext' });
     const clearContext = screen.getByRole('menuitem', { name: 'misc.clearContext' });
     expect(attachments.compareDocumentPosition(commands) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(commands.compareDocumentPosition(clearContext) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(commands.compareDocumentPosition(separator) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(separator.compareDocumentPosition(compactContext) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(compactContext.compareDocumentPosition(clearContext) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('carries no badge on the trigger itself', () => {
@@ -74,6 +82,17 @@ describe('ComposerOverflowMenu', () => {
     expect(screen.queryByText('input.showAllCommands')).toBeNull();
   });
 
+  it('compacts the context from the panel', () => {
+    const props = makeProps();
+    render(<ComposerOverflowMenu {...props} />);
+    openPanel();
+    const compactRow = screen.getByRole('menuitem', { name: 'misc.compactContext' });
+    expect(compactRow).toHaveProperty('disabled', false);
+    fireEvent.click(compactRow);
+    expect(props.onCompactContext).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('misc.compactContext')).toBeNull();
+  });
+
   it('clears the context from the panel', () => {
     const props = makeProps();
     render(<ComposerOverflowMenu {...props} />);
@@ -85,20 +104,40 @@ describe('ComposerOverflowMenu', () => {
     expect(screen.queryByText('misc.clearContext')).toBeNull();
   });
 
-  it('disables the clear-context row while a turn is running', () => {
+  it('disables compact-context and clear-context rows while a turn is running', () => {
     const props = { ...makeProps(), isTurnRunning: true };
     render(<ComposerOverflowMenu {...props} />);
     openPanel();
+    expect(screen.getByRole('menuitem', { name: 'misc.compactContext' })).toHaveProperty('disabled', true);
     expect(screen.getByRole('menuitem', { name: 'misc.clearContext' })).toHaveProperty('disabled', true);
   });
 
-  it('drops the clear-context row entirely without onClearContext', () => {
-    const props = makeProps();
-    render(<ComposerOverflowMenu {...props} onClearContext={undefined} />);
+  it('disables compact-context when canCompactContext is false without disabling clear-context', () => {
+    const props = { ...makeProps(), canCompactContext: false };
+    render(<ComposerOverflowMenu {...props} />);
     openPanel();
+    expect(screen.getByRole('menuitem', { name: 'misc.compactContext' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('menuitem', { name: 'misc.clearContext' })).toHaveProperty('disabled', false);
+  });
+
+  it('drops context rows and separator when neither compact nor clear is available', () => {
+    const props = makeProps();
+    render(<ComposerOverflowMenu {...props} onCompactContext={undefined} onClearContext={undefined} />);
+    openPanel();
+    expect(screen.queryByRole('separator')).toBeNull();
+    expect(screen.queryByText('misc.compactContext')).toBeNull();
     expect(screen.queryByText('misc.clearContext')).toBeNull();
     expect(screen.getByText('input.attachFiles')).toBeTruthy();
     expect(screen.getByText('input.showAllCommands')).toBeTruthy();
+  });
+
+  it('drops the clear-context row while keeping compact-context and separator when only compact is available', () => {
+    const props = makeProps();
+    render(<ComposerOverflowMenu {...props} onClearContext={undefined} />);
+    openPanel();
+    expect(screen.getByRole('separator')).toBeTruthy();
+    expect(screen.getByText('misc.compactContext')).toBeTruthy();
+    expect(screen.queryByText('misc.clearContext')).toBeNull();
   });
 
   it('closes on outside pointer down', () => {

@@ -18,6 +18,7 @@
     "fullOutput": "完整輸出.txt",
     "compacted": "已壓縮",
     "compactionSummary": "完整摘要",
+    "compactContext": "壓縮上下文",
     "clearContext": "清空上下文",
     "clearContextConfirm": "清空目前會話的上下文？對話仍留在螢幕上，下一則訊息從全新上下文開始。",
     "clearContextEmpty": "還沒有可清空的內容：這個會話尚未發送過訊息。",

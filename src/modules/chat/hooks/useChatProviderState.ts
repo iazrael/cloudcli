@@ -757,6 +757,8 @@ export function useChatProviderState({
   // Context clearing (upstream #1787) ships for claude only; default false,
   // since a clear starts a fresh provider session under the same app session.
   const supportsContextClearing = providerCapabilities?.[provider]?.supportsContextClearing ?? false;
+  // Context compaction (`/compact`) is driven by the server capability matrix.
+  const supportsCompaction = providerCapabilities?.[provider]?.supportsCompaction ?? false;
   // Side questions default to false, unlike the gates above: asking one
   // spawns a provider process, so the button only appears once the server
   // matrix confirms the runtime can take it.
@@ -906,6 +908,7 @@ export function useChatProviderState({
     supportsMessageEditing,
     supportsSteering,
     supportsContextClearing,
+    supportsCompaction,
     supportsSideQuestions,
     supportsSessionForking,
     providerModels,

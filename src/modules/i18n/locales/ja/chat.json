@@ -502,6 +502,7 @@
     "tokensUsed_other": "{{count}} トークンを使用",
     "compacted": "圧縮済み",
     "contextCleared": "コンテキストをクリアしました",
+    "compactContext": "コンテキストを圧縮",
     "clearContext": "コンテキストをクリア",
     "clearContextConfirm": "このセッションのコンテキストをクリアしますか？会話はここに残りますが、次のメッセージは最初からになります。",
     "clearContextEmpty": "コンテキストはすでにクリアされています。",
