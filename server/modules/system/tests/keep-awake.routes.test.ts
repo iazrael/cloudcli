@@ -15,6 +15,7 @@ import type { createSystemUpdateService } from '../system.service.js';
 async function withSystemServer(
   run: (baseUrl: string, savedValues: boolean[]) => Promise<void>,
   canSelfUpdate = false,
+  startUpdateError?: AppError,
 ): Promise<void> {
   const savedValues: boolean[] = [];
   const keepAwakeService = createKeepAwakeService({
@@ -38,6 +39,7 @@ async function withSystemServer(
     getStatus: async () => ({ supported: canSelfUpdate }),
     startUpdate: async () => {
       assert.ok(canSelfUpdate, 'an unsupported install must never start an update');
+      if (startUpdateError) throw startUpdateError;
       return { jobId: 'job-1' };
     },
   } as unknown as ReturnType<typeof createSystemUpdateService>;
@@ -116,4 +118,15 @@ test('installs that cannot update themselves refuse an update request', async ()
     assert.equal(response.status, 410);
     assert.equal((await response.json() as { success: boolean }).success, false);
   });
+});
+
+test('a refused update maps to its refusal code with HTTP 409', async () => {
+  await withSystemServer(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/system/update`, { method: 'POST' });
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), {
+      success: false,
+      error: { code: 'already-running', message: 'An update is already running.' },
+    });
+  }, true, new AppError('An update is already running.', { code: 'already-running', statusCode: 409 }));
 });

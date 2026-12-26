@@ -157,7 +157,7 @@
     "commitsBehind_other": "{{count}} new commits",
     "rebuildAvailable": "Local code needs a rebuild",
     "deployAvailable": "A new local build is ready to deploy",
-    "deployUpToDate": "Up-to-date build",
+    "deployUpToDate": "Build v{{version}} · up to date",
     "deployActionHint": "Click to deploy and restart",
     "deployOpenHint": "Click to view deploy status",
     "updating": "Updating…",

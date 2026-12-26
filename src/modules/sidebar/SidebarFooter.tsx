@@ -43,7 +43,7 @@ export default function SidebarFooter({
           ? t('version.commitsBehind', { count: selfUpdate.status.behind })
           : t('version.rebuildAvailable')
       : deployEntry
-        ? t('version.deployUpToDate', { version: selfUpdate.status?.repoVersion ?? '' })
+        ? t('version.deployUpToDate', { version: selfUpdate.status?.repoVersion ?? '—' })
         : releaseInfo?.title || `v${latestVersion}`;
   const updateHint = t(selfUpdate.isUpdating
     ? 'version.viewProgress'

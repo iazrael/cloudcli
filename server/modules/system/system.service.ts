@@ -260,7 +260,7 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
    */
   async function getDeployStatus(): Promise<SystemUpdateStatus> {
     const repoRoot = dependencies.repoRoot;
-    if (!repoRoot) return { ...emptyStatus('not-configured'), repoVersion: null };
+    if (!repoRoot) return emptyStatus('not-configured');
 
     const deployable = dependencies.pathExists(path.join(repoRoot, '.git'))
       && dependencies.pathExists(path.join(repoRoot, 'scripts', 'deploy.mjs'))
@@ -292,9 +292,10 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
         repoVersion: readRepoVersion(repoRoot),
         job: toPublicJob(currentJob()),
       };
-    } catch {
+    } catch (error) {
       // A repository that exists but cannot answer git (corrupt, permission) is
-      // a configuration problem, not a server failure.
+      // a configuration problem, not a server failure. Keep the cause visible.
+      console.warn(`[SystemUpdate] Source repository check failed: ${error instanceof Error ? error.message : String(error)}`);
       return { ...emptyStatus('repo-invalid'), deployConfigured: true };
     }
   }
