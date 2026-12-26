@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { botsService } from '@/modules/bots/index.js';
 import type { BotsRuntime } from '@/modules/bots/index.js';
 import { userDb } from '@/modules/database/index.js';
-import { AppError } from '@/shared/utils.js';
+import { AppError, IS_PLATFORM } from '@/shared/utils.js';
 
 import type { ImConnectionManager } from './im-connection-manager.service.js';
 import type { ImCredentialsService } from './im-credentials.service.js';
@@ -84,7 +84,42 @@ export function createImConnectionService(dependencies: {
     return existing;
   };
 
+  // Platform mode supplies a synthetic principal. Never substitute the default IM user.
+  const isWeixinManager = (id: number | undefined): boolean =>
+    !IS_PLATFORM && typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+    && userDb.isActiveInstallationOwner(id);
+
   return {
+    assertAccess(connectionId: string, userId: number | undefined) {
+      const row = dependencies.db.getConnectionById(connectionId);
+      if (row?.platform === 'weixin' && !isWeixinManager(userId)) {
+        throw new AppError('Connection not found.', { code: 'IM_CONNECTION_NOT_FOUND', statusCode: 404 });
+      }
+    },
+
+    listVisible(botId: string, userId: number | undefined) {
+      const rows = dependencies.db.listConnectionsByBotId(botId);
+      if (!rows.some(row => row.platform === 'weixin') || isWeixinManager(userId)) return rows;
+      return rows.filter(row => row.platform !== 'weixin');
+    },
+
+    unbind(connectionId: string, bindingId: string) {
+      const connection = dependencies.db.getConnectionById(connectionId);
+      if (connection?.platform === 'weixin') {
+        throw new AppError('微信本人绑定不可手动删除，请直接删除该微信连接。', {
+          code: 'IM_WEIXIN_VERIFIED_IDENTITY_REQUIRED',
+          statusCode: 400,
+        });
+      }
+      const deleted = dependencies.db.deleteBinding(connectionId, bindingId);
+      if (!deleted) {
+        throw new AppError('Identity binding not found.', {
+          code: 'IM_BINDING_NOT_FOUND',
+          statusCode: 404,
+        });
+      }
+    },
+
     async create(botId: string, payload: z.output<typeof createConnectionSchema>) {
       const bot = botsService.getBotById(botId);
       if (!bot || bot.status !== 'active') {

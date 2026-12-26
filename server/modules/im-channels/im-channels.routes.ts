@@ -12,7 +12,6 @@ import express from 'express';
 
 import { z } from 'zod';
 
-import { userDb } from '@/modules/database/index.js';
 import type { BotsRuntime } from '@/modules/bots/index.js';
 import type { ImInboxRow, ImModuleHealthStatus } from '@/shared/types.js';
 import { AppError, IS_PLATFORM } from '@/shared/utils.js';
@@ -106,19 +105,14 @@ export function createImChannelsRouter(dependencies: {
   };
 
   const wx = createWeixinLoginService({ ...dependencies, ...dependencies.weixinLogin });
-  function isWeixinManager(req: express.Request): boolean {
-    if (IS_PLATFORM) return false; // platform mode synthesizes a principal instead of verifying a web login
-    const id = (req as express.Request & {user?: {id?: number}}).user?.id;
-    return typeof id === 'number' && Number.isSafeInteger(id) && id > 0
-      && userDb.isActiveInstallationOwner(id);
-  }
+  const principalId = (req: express.Request): number | undefined =>
+    (req as express.Request & { user?: { id?: number } }).user?.id;
   // Apply the same owner boundary to all existing connection actions, including future ones.
   // Unlike QR enrollment, revocation must remain available to the owner of an archived Bot.
   router.use('/connections/:connectionId', (req, _res, next) => {
     try {
       assertImHealthy();
-      const row = dependencies.db.getConnectionById(connectionKey(req));
-      if (row?.platform === 'weixin' && !isWeixinManager(req)) throw new AppError('Connection not found.', {code:'IM_CONNECTION_NOT_FOUND',statusCode:404});
+      connections.assertAccess(connectionKey(req), principalId(req));
       next();
     } catch (err) { next(err); }
   });
@@ -130,7 +124,7 @@ export function createImChannelsRouter(dependencies: {
   });
   function identity(req: express.Request): [string, number] {
     assertImHealthy();
-    const id = (req as express.Request & { user?: { id?: number } }).user?.id;
+    const id = principalId(req);
     if (IS_PLATFORM || !Number.isSafeInteger(id) || !id || id <= 0) throw new AppError('Web login required.', { code: 'AUTH_USER_REQUIRED', statusCode: 401 });
     return [String(req.params.botId), id];
   }
@@ -164,9 +158,9 @@ export function createImChannelsRouter(dependencies: {
     try {
       assertImHealthy();
       const botId = String(req.params.botId || '').trim();
-      const rows = dependencies.db.listConnectionsByBotId(botId);
+      const rows = connections.listVisible(botId, principalId(req));
       res.json({
-        connections: rows.filter(row => row.platform !== 'weixin' || isWeixinManager(req)).map(mapImConnectionRow),
+        connections: rows.map(mapImConnectionRow),
         health: dependencies.getHealthStatus(),
       });
     } catch (error) {
@@ -258,20 +252,7 @@ export function createImChannelsRouter(dependencies: {
       assertImHealthy();
       const connectionId = connectionKey(req);
       const bindingId = String(req.params.bindingId || '').trim();
-      const connection = dependencies.db.getConnectionById(connectionId);
-      if (connection?.platform === 'weixin') {
-        throw new AppError('微信本人绑定不可手动删除，请直接删除该微信连接。', {
-          code: 'IM_WEIXIN_VERIFIED_IDENTITY_REQUIRED',
-          statusCode: 400,
-        });
-      }
-      const deleted = dependencies.db.deleteBinding(connectionId, bindingId);
-      if (!deleted) {
-        throw new AppError('Identity binding not found.', {
-          code: 'IM_BINDING_NOT_FOUND',
-          statusCode: 404,
-        });
-      }
+      connections.unbind(connectionId, bindingId);
       res.json({ deleted: true, bindingId });
     } catch (error) {
       next(error);

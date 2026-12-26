@@ -1,6 +1,6 @@
 # 工作区 Bot、记忆系统与 IM 通道
 
-> 基准：3a2ab5f3c / 2026-12-26
+> 基准：8284fe9a1 / 2026-12-26
 > **核心文档**：本文描述多实例 Bot 控制面、工作区记忆与双向对账、工作台议程与自主复查、后台整理以及 IM 通道。改动 `server/modules/bots/**`、`server/modules/im-channels/**` 或 `src/modules/bots/**` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -70,7 +70,7 @@
 
 - **工作台议程与自主复查**：自主复查默认关闭，用户可在工作台顶栏或 Bot「配置 → 自动化与记忆」切换总开关并按 Bot 调整免打扰时段（默认 `22:00–08:00`，支持跨午夜）与每日复查上限（默认 `12`，范围 `1–48`）；Web 对话、IM 通道、定时巡检与复查回合共用 `bot_agenda`（禁止工具改总开关）。`resolve(outcome='dropped')` 自动联动 `BotMemoryManager.retain` 沉淀 `decision` 记忆。到期项合并到专用复查复用会话（7 天自动轮转），经 `runDetachedChatTurn` 在无人值守权限上限内只读取证，支持忙时退让、5/15/60 分钟失败退避熔断、免打扰通知重试，并将复查结论与配额触顶记入 `.bot/activity.jsonl`。
 - **自动标题（`BotTitleGenerator`）**：交互首轮同步以剥离信封后的首句种好回落标题；后台复用 `bot_consolidation_settings` 整理模型且强制 `effort=low` 经 `runEphemeralAgentPrompt` 生成短标题，尊重 `name_locked`，失败静默保留回落标题。
-- **后台自动整理（`BotAutoConsolidator`）**：按 `sessionId` 维护 5 分钟空闲队列，在空闲、`/clear`、定时轮转、上下文压缩完成（手动 `/compact` 与自动压缩）四处触发（跳过压缩噪声与纯 `/compact`，压缩成功后重置联想去重集）；经 `runEphemeralAgentPrompt` 按留头保尾双窗口分别判断未完交接（仅写入 `.bot/episodes/`，不双写 `episodic` 账本）、工作台与长期事实（支持按白名单 `recordId` 替换冲突旧记忆与作废过期规则），实质写入与失败记入 `.bot/activity.jsonl`。待重试计划必须带提取时工作台快照；前台抢占通过同步 `preempt` + 每步 `await` 代次复核 + 工作台 CAS 比对保证零脏写且绝不改写 `AGENTS.md`。
+- **后台自动整理（`BotAutoConsolidator`）**：按 `sessionId` 维护 5 分钟空闲队列，在空闲、`/clear`、定时轮转、上下文压缩完成（手动 `/compact` 与自动压缩）四处触发（跳过压缩噪声与纯 `/compact`，压缩成功后重置联想去重集）；经 `runEphemeralAgentPrompt` 按留头保尾双窗口分别判断未完交接（仅写入 `.bot/episodes/`，不双写 `episodic` 账本）、工作台与长期事实（支持按白名单 `recordId` 替换冲突旧记忆与作废过期规则），实质写入与失败记入 `.bot/activity.jsonl`。旧会话整理遇到忙碌或前台抢占时重新排队，不计入失败次数。待重试计划必须带提取时工作台快照；前台抢占通过同步 `preempt` + 每步 `await` 代次复核 + 工作台 CAS 比对保证零脏写且绝不改写 `AGENTS.md`。
 - **梦境整理（`BotMemoryDreamService`）**：全局视角的周期/手动深度整理，互补白天的单会话增量整理。收集 `AGENTS.md`（只读）、完整 `MEMORY.md`、现有 `.bot/knowledge/*.md`、近期 `.bot/episodes/*.md`、近 14 天已结项 `bot_agenda_items` 及工作区 Markdown 文档清单（全部有效输入均计入脏度与并发检测指纹），按单 Bot `dream_model_mode` 选模型（`follow_consolidation` 跟随全局整理模型 / `bot_default` 跟随 Bot 自身 / `custom` 专属模型，effort 上限 `medium`）经无工具结构化 `runEphemeralAgentPrompt` 生成整理计划：支持 N 合 1 归并（带 `['dream-consolidated', 'dream']` 标签，替换写入同样执行人设与近似查重，仅排除明确被替换记录）、下沉拆分专题笔记至 `.bot/knowledge/<slug>.md`、在账本中作废旧条目防复活、清理空壳或日期和最近修改时间均超过 3 天的交接并立即刷 `.bot/index.db`，并将完整变更明细（新增要点、专题笔记、清理交接、备份目录、跳过/打断/失败原因）记入 `.bot/activity.jsonl`。定时调度按单 Bot 的 `bot_agenda_settings.{dream_enabled, dream_window_start, dream_window_end, timezone}`（默认关闭、`04:00–06:00`，支持跨午夜）+ 从服务启动或前台租约释放起空闲 ≥30 分钟 + 20 小时冷却 + 输入指纹脏度门控驱动，且多 Bot 串行轮询时每个 Bot 启动前独立复核实时时间窗、空闲时长与全局调度总开关；落盘前自动备份至 `.bot/dream-backups/`（滚动 5 份），拒绝清空 ≥3 条核心记忆的计划。专题必须完整加载才能改删，提交前复核工作区指纹，删除前再核对交接和专题；若账本提交前中断自动回滚本次新建专题，若账本提交后中断则将未删旧专题快照记入 `dream-state.json` 的 `pendingDeleteSlugs` 并在下次轮询或整理前安全补删（仅当未被手工修改），保证 12 篇容量上限。替换失败停止后续作废。前台抢占取消待写账本操作，已开始写入的单条记录完成后停止，保留已提交的改动。
 
 ## IM 通道（`server/modules/im-channels/`）
@@ -83,7 +83,7 @@
 - **REST 端点 `/api/im-channels`**（`authenticateToken` + `parseAuthenticatedBody`，只返回掩码凭据摘要）：连接 CRUD 与探测（`/bots/:botId/connections`、`/connections/:connectionId`、`/test`、`/test-draft`）、白名单绑定（`/bindings`）、会话重置（`/conversations/:conversationId/reset`）、异常与收发件箱对账确认（`/inbox`、`/issues`、`/:inboxId/acknowledge`、`/:outboxId/acknowledge`）及微信本人扫码登录流（`/bots/:botId/weixin/login` 的启动、轮询、PIN 提交、取消与显式确认）。Bot/项目失活通过 `setBotDeactivationHook` 与 `setSessionInvalidationHook` 自动停用连接并取消未启动任务。
 - **微信私聊适配（`im-weixin-transport.service.ts` / `im-weixin-login.service.ts`）**：
   - 精确锁定公开 npm 包 `@azrael/chat-adapter-weixin@0.2.0`（`ILINK_PROTOCOL_VERSION === '3.0.0-beta-1'`）并仅在启用微信时懒加载；包缺失或损坏只影响微信，不阻断 Slack 与主进程启动。
-  - **所有者与身份边界**：微信连接的扫码、列表、修改、绑定、会话、对账与删除接口仅向首位且仍启用的安装所有者开放（禁用 `IS_PLATFORM` 默认用户回退，首位失活不移交权限；Bot 归档后仍允许所有者删除连接）。本人绑定随扫码确认原子创建，禁止手动增删微信绑定或修改微信身份/凭据，重新授权不得更换微信账号或本人身份；凭据仅存于 `0600` 专用凭证文件（不接受 `env:` 插值，Windows 暂不落盘），协议续传上下文等私有状态保存在 `im.db`。
+  - **所有者与身份边界**：微信连接的扫码、列表、修改、绑定、会话、对账与删除接口仅向首位且仍启用的安装所有者开放（禁用 `IS_PLATFORM` 默认用户回退，首位失活不移交权限；Bot 归档后仍允许所有者删除连接）。连接服务统一检查微信连接访问权、过滤列表并限制解绑。本人绑定随扫码确认原子创建，禁止手动增删微信绑定或修改微信身份/凭据，重新授权不得更换微信账号或本人身份；凭据仅存于 `0600` 专用凭证文件（不接受 `env:` 插值，Windows 暂不落盘），协议续传上下文等私有状态保存在 `im.db`。
   - **收发与崩溃恢复语义**：首版仅接收扫码本人私聊纯文本，屏蔽命令、群聊、附件、编辑、表情与流式预览；回合运行中通过适配器 best-effort 发送/保活/取消输入状态（`startTyping` / `stopTyping`）；事件落库或明确永久拒绝后才允许协议游标前进。下一次取得独占 `im.db` 运行锁后、启动连接前仅释放微信遗留 SDK 租约锁，保留游标、回执与 Slack 锁；意外断链（如租约失效）标记 `error` 并清理失效 transport。出件以持久 `outbox_id` 为 `sendId` 只投递最终纯文本，发前校验失败或会话不可用按永久失败/可重试区分，仅真正投递结果不明（含发送中进程退出）进入 `uncertain` 待核对并阻塞同回复后续分段，人工放弃后一并取消余段。已知缺口：已完成离线端到端验收，尚未经真机微信扫码实测。
 
 ## 前端模块（`src/modules/bots/`）

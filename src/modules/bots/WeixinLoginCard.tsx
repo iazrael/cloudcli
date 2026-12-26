@@ -16,6 +16,12 @@ type Props = {
   onSaved: () => Promise<void>;
 };
 
+function cancelChallenge(botId: string, id: string) {
+  void api.imChannels.cancelWeixin(botId, id).catch(() => {
+    console.warn('[IM] Could not cancel Weixin login challenge.');
+  });
+}
+
 function qrImage(content: string | undefined) {
   if (!content || content.length > 8192) return undefined;
   try {
@@ -23,7 +29,10 @@ function qrImage(content: string | undefined) {
     code.addData(content);
     code.make();
     return code.createDataURL(4, 16);
-  } catch { return undefined; }
+  } catch {
+    console.warn('[IM] Could not render Weixin QR code.');
+    return undefined;
+  }
 }
 
 function mapWeixinErrorKey(code: unknown): string {
@@ -60,7 +69,7 @@ export function WeixinLoginCard({ botId, connectionId, autoStart = false, onClos
     mutation.current = false;
     setBusy(false);
     const old = active.current; active.current = undefined;
-    if (old) void api.imChannels.cancelWeixin(botId, old).catch(() => {});
+    if (old) cancelChallenge(botId, old);
   }, [botId]);
 
   const run = useCallback(async (action: 'start'|'pin'|'commit', pinValue = '') => {
@@ -73,9 +82,12 @@ export function WeixinLoginCard({ botId, connectionId, autoStart = false, onClos
       const res = action === 'start' ? await api.imChannels.startWeixin(botId, connectionId)
         : action === 'pin' ? await api.imChannels.submitWeixinPin(botId, active.current!, pinValue)
           : await api.imChannels.commitWeixin(botId, active.current!);
-      const data = await res.json().catch(() => null);
+      const data = await res.json().catch(() => {
+        console.warn('[IM] Invalid Weixin login response.');
+        return null;
+      });
       if (gen.current !== generation) {
-        if (action === 'start' && res.ok && data?.id) void api.imChannels.cancelWeixin(botId, data.id).catch(() => {});
+        if (action === 'start' && res.ok && data?.id) cancelChallenge(botId, data.id);
         return;
       }
       if (!res.ok) {
@@ -92,8 +104,10 @@ export function WeixinLoginCard({ botId, connectionId, autoStart = false, onClos
       } else {
         active.current = data.id; setSnap(data);
       }
-    } catch { if (gen.current === generation) setError('wxError'); }
-    finally { if (gen.current === generation) { mutation.current = false; setBusy(false); } }
+    } catch {
+      console.warn('[IM] Weixin login request failed.');
+      if (gen.current === generation) setError('wxError');
+    } finally { if (gen.current === generation) { mutation.current = false; setBusy(false); } }
   }, [botId, connectionId]);
 
   useEffect(() => {

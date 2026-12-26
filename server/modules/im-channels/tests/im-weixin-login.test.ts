@@ -74,7 +74,14 @@ test('Bot settings HTTP flow rejects absent identity, isolates QR, and consumes 
   // Represents the already authenticated web principal supplied by the production router mount.
   app.use((req,_res,next) => { if(req.headers['x-test-principal']) Object.assign(req,{user:{id:Number(req.headers['x-test-principal'])}}); next(); });
   app.use('/api/im-channels',createImChannelsRouter({
-    getHealthStatus:()=>({status:'enabled'}), db:{getConnectionById:(id:string)=>id==='example'?{platform:'weixin'}:null,listConnectionsByBotId:()=>[{platform:'weixin'}],createWeixinOwnerConnection:()=>({connection_id:'created',enabled:0})},
+    getHealthStatus: () => ({ status: 'enabled' }),
+    db: {
+      getConnectionById: (id: string) => id === 'example' ? { platform: 'weixin' } : null,
+      listConnectionsByBotId: () => ['first', 'second'].map(connection_id => ({
+        connection_id, platform: 'weixin', allowed_channel_ids_json: '[]',
+      })),
+      createWeixinOwnerConnection: () => ({ connection_id: 'created', enabled: 0 }),
+    },
     credentials:{saveWeixinCredentials:()=>{saves++; return {credentialRef:'private',credentialMask:'***'};}},
     connectionManager:{}, weixinLogin:{loadLogin:async()=>login,canManage:()=>true},
   } as unknown as Parameters<typeof createImChannelsRouter>[0]));
@@ -114,6 +121,9 @@ test('Bot settings HTTP flow rejects absent identity, isolates QR, and consumes 
     assert.equal((await call(path+'/commit','POST',1)).status,404);
     // Deleting the verified owner binding of a Weixin connection must be rejected even for the owner.
     const ownerHeaders = { headers: { 'x-test-principal': String(installOwner) } };
+    const visible = await read(await fetch(prefix+'/bots/b/connections', ownerHeaders));
+    assert.ok(visible.connections);
+    assert.equal(visible.connections.length, 2);
     assert.equal((await fetch(prefix+'/connections/example/bindings/b1', { ...ownerHeaders, method: 'DELETE' })).status, 400);
   } finally {
     await new Promise<void>(resolve=>server.close(()=>resolve())); closeConnection();

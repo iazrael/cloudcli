@@ -113,11 +113,11 @@ export async function createWeixinTransport(input: {
     async stop() { stopped = true; try {await adapter.disconnect();} finally {await chat.shutdown();} },
     async startTyping(channelId) {
       if (!isCurrent() || typeof adapter.startTyping !== 'function') return;
-      try { await adapter.startTyping(channelId); } catch { /* best-effort typing indicator */ }
+      try { await adapter.startTyping(channelId); } catch { console.warn('[IM] Weixin adapter could not start typing indicator.'); }
     },
     async stopTyping(channelId) {
       if (!isCurrent() || typeof adapter.stopTyping !== 'function') return;
-      try { await adapter.stopTyping(channelId); } catch { /* best-effort typing indicator */ }
+      try { await adapter.stopTyping(channelId); } catch { console.warn('[IM] Weixin adapter could not stop typing indicator.'); }
     },
     async editMessage() {return {ok:false,rateLimited:false,permanent:true,error:'微信不支持编辑消息。'};},
     async postMessage({channelId,threadTs,markdown,sendId}) {

@@ -723,7 +723,7 @@ export function createBotAutoConsolidator(
       || (result.status === 'skipped' && result.reason === 'bot_or_session_busy'))
   );
 
-  const scheduleIdleTimerInternal = (botId: string, sessionId: string, delayMs: number, retries = 0): void => {
+  const scheduleIdleTimerInternal = (botId: string, sessionId: string, delayMs: number, attemptsLeft?: number): void => {
     clearSessionIdleTimer(sessionId);
     const timer = setTimeout(() => {
       idleTimersBySessionId.delete(sessionId);
@@ -734,14 +734,17 @@ export function createBotAutoConsolidator(
         || activeRunsByBotId.has(botId)
         || isSessionBusy(sessionId)
       ) {
-        scheduleIdleTimerInternal(botId, sessionId, Math.max(idleDelayMs, 50), retries);
+        scheduleIdleTimerInternal(botId, sessionId, Math.max(idleDelayMs, 50), attemptsLeft);
         return;
       }
       void runConsolidation(botId, sessionId, 'idle').then((result) => {
         // A replaced IM session may never receive another turn. Keep boundary retries
         // bounded, without replacing a newer debounce or reviving a cancelled session.
-        if (retries > 0 && shouldRetry(result)) {
-          scheduleIdleTimerInternal(botId, sessionId, idleDelayMs, retries - 1);
+        if (attemptsLeft === undefined || !shouldRetry(result)) return;
+        // Foreground work may interrupt even the final fallback attempt.
+        const remaining = result.status === 'failed' ? attemptsLeft - 1 : attemptsLeft;
+        if (remaining > 0) {
+          scheduleIdleTimerInternal(botId, sessionId, idleDelayMs, remaining);
         }
       });
     }, delayMs);
@@ -1360,7 +1363,7 @@ export function createBotAutoConsolidator(
       return runConsolidation(botId, sessionId, trigger, triggerOptions).then((result) => {
         if (triggerOptions?.rescheduleOnDefer && shouldRetry(result)) {
           const attempts = result.status === 'failed' ? 1 : 0;
-          scheduleIdleTimerInternal(botId, sessionId, idleDelayMs, MAX_IDLE_EXTRACTION_FAILURES_BEFORE_FALLBACK - attempts - 1);
+          scheduleIdleTimerInternal(botId, sessionId, idleDelayMs, MAX_IDLE_EXTRACTION_FAILURES_BEFORE_FALLBACK - attempts);
         }
         return result;
       });

@@ -74,6 +74,7 @@ function formatApprovalInputSummary(input: unknown): string | null {
         try {
           raw = JSON.stringify(record);
         } catch {
+          console.warn('[IM] Could not serialize the command summary.');
           raw = '';
         }
       }
@@ -889,7 +890,7 @@ export function createImDispatcher(dependencies: {
         typingInFlight = true;
         void dependencies.connectionManager
           .startTyping(connection.connection_id, claimed!.channel_id)
-          .catch(() => undefined)
+          .catch(() => console.warn('[IM] Could not start Weixin typing indicator.'))
           .finally(() => { typingInFlight = false; });
       };
       const beginWeixinTyping = () => {
@@ -908,7 +909,7 @@ export function createImDispatcher(dependencies: {
           typingStarted = false;
           void dependencies.connectionManager
             .stopTyping(connection.connection_id, claimed!.channel_id)
-            .catch(() => undefined);
+            .catch(() => console.warn('[IM] Could not stop Weixin typing indicator.'));
         }
       };
 

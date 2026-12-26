@@ -434,7 +434,10 @@ describe('owner WeChat QR flow from Bot IM settings', () => {
       }
       return Promise.resolve(jsonResponse({ id: 'second-challenge', phase: 'qr', qr: 'https://example.invalid/strict' }));
     });
-    const cancel = vi.spyOn(api.imChannels, 'cancelWeixin').mockResolvedValue(new Response(null, { status: 204 }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cancel = vi.spyOn(api.imChannels, 'cancelWeixin')
+      .mockRejectedValueOnce(new Error('private challenge details'))
+      .mockResolvedValue(new Response(null, { status: 204 }));
     vi.spyOn(api.imChannels, 'pollWeixin').mockImplementation(async () =>
       jsonResponse({ id: 'second-challenge', phase: 'qr', qr: 'https://example.invalid/strict' }),
     );
@@ -450,6 +453,8 @@ describe('owner WeChat QR flow from Bot IM settings', () => {
     // Late first response must be cancelled without touching the active second challenge.
     resolveFirst(jsonResponse({ id: 'first-challenge', phase: 'qr', qr: 'https://example.invalid/stale' }));
     await waitFor(() => expect(cancel).toHaveBeenCalledWith(MOCK_BOT.botId, 'first-challenge'));
+    await waitFor(() => expect(warn).toHaveBeenCalledWith('[IM] Could not cancel Weixin login challenge.'));
+    expect(warn.mock.calls.flat().map(String).join(' ')).not.toContain('private challenge details');
     expect((screen.getByRole('button', { name: 'im.wxCancel' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
