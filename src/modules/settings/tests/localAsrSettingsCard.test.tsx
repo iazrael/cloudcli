@@ -85,8 +85,16 @@ test('details include source, path and explicit remove confirmation; import and 
   expect(screen.getByText('test-model')).toBeTruthy();
   expect(screen.getByText(/\/test\/import/)).toBeTruthy();
   fireEvent.click(screen.getByRole('button',{name:'Delete model'}));
-  await screen.findByText('Delete the local model?');
+  const dialog=await screen.findByRole('dialog',{name:'Delete the local model?'});
+  expect(dialog.parentElement?.classList.contains('z-[10000]')).toBe(true);
+  expect(dialog.hasAttribute('data-escape-layer')).toBe(true);
   expect(writes).toEqual([]);
+  fireEvent.keyDown(document,{key:'Escape'});
+  await waitFor(()=>expect(screen.queryByRole('dialog',{name:'Delete the local model?'})).toBeNull());
+  expect(writes).toEqual([]);
+  fireEvent.click(screen.getByRole('button',{name:'Delete model'}));
+  await screen.findByRole('dialog',{name:'Delete the local model?'});
+
   fireEvent.click(screen.getAllByRole('button',{name:'Delete model'}).at(-1)!);
   await waitFor(()=>expect(writes).toEqual(['remove']));
   await screen.findByRole('button',{name:'Enable and download'});
