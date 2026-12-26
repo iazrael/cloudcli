@@ -1058,6 +1058,10 @@ export function createBotAutoConsolidator(
             allMessages.slice(0, endIndex),
             nowFn().getTime(),
           ) ?? committedCursor;
+          // Appended messages belong to a new extraction batch after the replay commits.
+          if (runOptions.remaining) {
+            runOptions.remaining.extraction = MAX_IDLE_EXTRACTION_FAILURES_BEFORE_FALLBACK;
+          }
         }
       }
 

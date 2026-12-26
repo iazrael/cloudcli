@@ -2873,3 +2873,46 @@ test('a persistent history failure stops after three boundary attempts', async (
     }
   });
 });
+
+test('a replayed boundary gives appended messages their own extraction attempts', async () => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const bot = botsService.createBot({ projectPath, name: '重放计数 Bot' });
+    const memoryManager = createBotMemoryManager({ externalProviders: [] });
+    const history = [makeMessage('u1', 'user', '整理发布工作'), makeMessage('a1', 'assistant', '正在整理')];
+    const fallback: boolean[] = [];
+    const events: BotConsolidationResult[] = [];
+    const consolidator = createBotAutoConsolidator({
+      idleDelayMs: 20,
+      runRegistry: createBotRunRegistry(),
+      memoryManager,
+      fetchSessionMessages: async () => [...history],
+      extractor: async (ctx) => {
+        fallback.push(Boolean(ctx.allowFallback));
+        if (!ctx.allowFallback) throw new Error('temporary extraction failure');
+        return { episodeSummary: '整理发布工作', statePatch: { activeGoals: ['发布'] } };
+      },
+      onConsolidated: result => { events.push(result); },
+    });
+    const originalWrite = botWorkspaceStore.writeConsolidationCursor;
+    botWorkspaceStore.writeConsolidationCursor = (path, id, cursor, options) => {
+      if (id === 'replay' && cursor.processedCount === 2 && !cursor.pending && history.length === 2) {
+        history.push(makeMessage('u2', 'user', '跟进发布进度'), makeMessage('a2', 'assistant', '正在跟进'));
+        return false;
+      }
+      return originalWrite(path, id, cursor, options);
+    };
+    try {
+      await consolidator.triggerImmediate(bot.botId, 'replay', 'clear', { rescheduleOnDefer: true });
+      const deadline = Date.now() + 2000;
+      while (events.at(-1)?.status !== 'consolidated' && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 15));
+      }
+      assert.deepEqual(fallback, [false, false, true, false, false, true]);
+      assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, 'replay')?.processedCount, 4);
+    } finally {
+      botWorkspaceStore.writeConsolidationCursor = originalWrite;
+      consolidator.shutdown();
+      memoryManager.close();
+    }
+  });
+});
