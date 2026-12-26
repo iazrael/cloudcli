@@ -98,7 +98,7 @@
     "asrRevision": "Revision",
     "asrImportPath": "Import files from this host directory:",
     "asrTitle": "Voice input",
-    "asrDescription": "Hold to speak and release to send, or tap to record and tap again to send. CloudCLI transcribes locally; the model downloads only when enabled.",
+    "asrDescription": "Hold or tap the chat microphone. Ending sends the transcript.",
     "asrUnavailable": "Local voice input unavailable.",
     "asrSize": "{{downloaded}} / {{total}} MiB cached",
     "asrError": "Operation failed. Check host disk space, model, or permissions.",
@@ -121,7 +121,7 @@
       "remove": "Delete model"
     },
     "title": "Manual text-to-speech",
-    "description": "Configure manual text-to-speech independently of local voice input.",
+    "description": "Independent of voice input.",
     "enable": "Enable read aloud",
     "enableDescription": "Show the speak button on messages.",
     "backendTitle": "Backend",
