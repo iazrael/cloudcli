@@ -400,30 +400,66 @@ function ChatComposer({
   // The pre-voice draft (and its session), remembered so the transcript can be appended
   // after it and removed again when the turn settles.
   const voiceDraftOriginRef = useRef<{scope: string | null; text: string} | null>(null);
+  // The draft value the voice choreography last produced, so foreign draft writes (quote
+  // recall, edits during the uncertain window) can be detected and re-based onto.
+  const voiceDraftSyncedRef = useRef<string | null>(null);
+  // True once the transcript has been parked out of the draft (uncertain window); the
+  // settle then must not blindly rewrite the draft the person may have edited meanwhile.
+  const voiceDraftParkedRef = useRef(false);
+  // Voice-driven draft writes that land on an empty draft must not trigger the
+  // fullscreen auto-exit (dictation never used to dismiss the fullscreen editor).
+  const replaceVoiceDraft = (text: string, scope: string | null) => {
+    if (text === '') userClearedToEmptyRef.current = true;
+    onVoiceDraftReplace?.(text, scope);
+  };
   useEffect(() => {
     const active = voice.state === 'connecting' || voice.state === 'recording' || voice.state === 'finalizing';
     if (!active) {
+      const origin = voiceDraftOriginRef.current;
       if (voice.state === 'uncertain') {
         // The submission outcome is unknown: park the draft without the transcript until the receipt settles.
-        const origin = voiceDraftOriginRef.current;
-        if (origin) onVoiceDraftReplace?.(origin.text, origin.scope);
+        if (origin && !voiceDraftParkedRef.current) {
+          voiceDraftParkedRef.current = true;
+          voiceDraftSyncedRef.current = origin.text;
+          replaceVoiceDraft(origin.text, origin.scope);
+        }
         return;
       }
-      if (voice.state !== 'idle' || voiceDraftOriginRef.current === null) return;
-      const origin = voiceDraftOriginRef.current;
+      if (voice.state !== 'idle' || origin === null) return;
       voiceDraftOriginRef.current = null;
-      // Recoverable failures keep the dictated text as the draft; accepted, cancelled and empty turns restore the original.
-      const kept = voice.error && voice.text ? `${origin.text}${origin.text && voice.text ? '\n' : ''}${voice.text}` : origin.text;
-      onVoiceDraftReplace?.(kept, origin.scope);
+      const sameScope = origin.scope === voiceScope;
+      if (voice.error && voice.text) {
+        // Recoverable failure: the dictated text goes back into the draft. While parked it
+        // was already removed, so append it to whatever the draft holds now.
+        const base = voiceDraftParkedRef.current ? (sameScope ? input : origin.text) : origin.text;
+        replaceVoiceDraft(`${base}${base && voice.text ? '\n' : ''}${voice.text}`, origin.scope);
+      } else if (!voiceDraftParkedRef.current) {
+        // Accepted, cancelled or empty: strip the transcript again. A parked draft is already
+        // clean, and edits made during the uncertain window must survive untouched.
+        replaceVoiceDraft(origin.text, origin.scope);
+      }
+      voiceDraftParkedRef.current = false;
       return;
     }
     if (voiceDraftOriginRef.current === null) {
       voiceDraftOriginRef.current = {scope: voiceScope, text: input};
-      return;
+      voiceDraftSyncedRef.current = input;
+      // Fall through: map immediately when subtitles already exist (tests, fast partials).
     }
     const origin = voiceDraftOriginRef.current;
+    // Session switched mid-turn: stop mapping (the hook cancels the turn; the settle routes
+    // the stored draft back to the old session only).
+    if (origin.scope !== voiceScope) return;
+    if (input !== voiceDraftSyncedRef.current) {
+      // A foreign write landed in the draft (quote recall): re-base onto it instead of clobbering it.
+      origin.text = input;
+      voiceDraftSyncedRef.current = input;
+    }
     const next = `${origin.text}${origin.text && voice.text ? '\n' : ''}${voice.text}`;
-    if (input !== next) onVoiceDraftReplace?.(next, origin.scope);
+    if (input !== next) {
+      voiceDraftSyncedRef.current = next;
+      replaceVoiceDraft(next, origin.scope);
+    }
   }, [voice.state, voice.text, voice.error, input, voiceScope, onVoiceDraftReplace]);
   useLayoutEffect(() => {
     // The readonly textarea cannot be scrolled by pointer; pin it to the newest dictated line.
@@ -970,7 +1006,7 @@ function ChatComposer({
               onFocus={() => onInputFocusChange?.(true)}
               onBlur={() => onInputFocusChange?.(false)}
               onInput={event => {if (!voiceBusy) onTextareaInput(event);}}
-              placeholder={voiceBusy ? '' : placeholder}
+              placeholder={voiceBusy ? (voice.text ? '' : t('voice.waitingForSpeech')) : placeholder}
             />
             {voiceBusy && (
               <VoiceInputSurface state={voice.state} waveformRef={voice.waveformRef} onCancel={voice.cancel} cancelZone={voiceCancelZone} />

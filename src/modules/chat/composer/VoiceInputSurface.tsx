@@ -50,7 +50,7 @@ export default function VoiceInputSurface({ state, waveformRef, onCancel, cancel
         )}
       </div>
       {cancelZone && (
-        <div className="voice-cancel-overlay" data-voice-state={state}>
+        <div className="voice-cancel-overlay" role="status" data-voice-state={state}>
           <span className="voice-cancel-badge" aria-hidden="true"><X className="size-6" strokeWidth={2.2} /></span>
           <span className="text-sm font-medium">{t('voice.slideCancelHint', {defaultValue:'Release to cancel'})}</span>
         </div>

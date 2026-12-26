@@ -292,6 +292,66 @@ describe('ChatComposer fullscreen editor', () => {
     voiceFixture.state='idle'; voiceFixture.text='口语'; voiceFixture.error='connection';
     sync();
     assert.equal(input, 'keep draft\n内容\n口语');
+
+    // Edits made during the uncertain window survive the settle: accepted must not
+    // blindly restore the pre-voice draft over them.
+    voiceFixture.state='recording'; voiceFixture.text='新听写';
+    sync();
+    voiceFixture.state='uncertain'; voiceFixture.text=''; voiceFixture.error='uncertain';
+    sync();
+    input = 'keep draft 手改过';
+    sync();
+    voiceFixture.state='idle'; voiceFixture.text=''; voiceFixture.error=null;
+    sync();
+    assert.equal(input, 'keep draft 手改过');
+
+    // A foreign draft write during recording (quote recall) is re-based onto, not clobbered.
+    voiceFixture.state='recording'; voiceFixture.text='甲';
+    sync();
+    assert.equal(input, 'keep draft 手改过\n甲');
+    input = 'keep draft 手改过 [引用内容]';
+    sync();
+    voiceFixture.text='甲乙';
+    sync();
+    assert.equal(input, 'keep draft 手改过 [引用内容]\n甲乙');
+  });
+  test('voice mapping pauses on session switch and settles into the original session only', () => {
+    let input = 'keep draft';
+    let currentScope = 'session-1';
+    let oldScopeDraft: string | null = null;
+    // Mimics the ChatInterface side: same-scope writes go into the box, cross-scope
+    // settles only touch the old session's stored draft.
+    const replace = vi.fn((text: string, scope: string | null) => {
+      if (scope === currentScope) input = text; else oldScopeDraft = text;
+    });
+    const {props, rerender} = renderComposer({
+      voiceScope:'session-1', voiceAccount:'1', prepareVoiceTarget:async()=>({sessionId:'session-1',options:{}}),
+      openAsyncQuestions:[], input, hasInput:true, onVoiceDraftReplace: replace,
+    });
+    let bump = 0;
+    const rerenderWith = (scope: string, overrides: Record<string, unknown> = {}) => {
+      bump += 1;
+      rerender(<ChatComposer {...props} voiceScope={scope} input={input} placeholder={`Type a message...${' '.repeat(bump)}`} {...overrides}/>);
+    };
+    voiceFixture.state='recording'; voiceFixture.text='口语';
+    rerenderWith('session-1');
+    assert.equal(replace.mock.calls[0]?.[0], 'keep draft\n口语');
+    assert.equal(replace.mock.calls[0]?.[1], 'session-1');
+    // Switch to another session: the live mapping must not spill into the new box.
+    currentScope = 'session-2';
+    input = '别的会话的草稿';
+    rerenderWith('session-2');
+    assert.equal(replace.mock.calls.length, 1);
+    voiceFixture.text='口语续';
+    rerenderWith('session-2');
+    assert.equal(replace.mock.calls.length, 1);
+    // The turn ends: settle routes the original session's stored draft back to session-1,
+    // restored to the pre-voice draft (the transcript went out as the message).
+    voiceFixture.state='idle'; voiceFixture.text=''; voiceFixture.error=null;
+    rerenderWith('session-2');
+    assert.equal(oldScopeDraft, 'keep draft');
+    assert.equal(replace.mock.calls[1]?.[1], 'session-1');
+    assert.equal(input, '别的会话的草稿');
   });
   test('clear-text is an editor action even without ASR, disappears on empty draft and does not submit', () => {
     const {container, props, rerender} = renderComposer({input:'draft text', hasInput:true});
