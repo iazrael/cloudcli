@@ -660,49 +660,58 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                     : 'border-border/60 bg-muted/15 opacity-85',
                 )}
               >
-                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    <div
-                      className={cn(
-                        'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border',
-                        weixin
-                          ? 'border-emerald-200/80 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-emerald-950/30'
-                          : 'border-violet-200/80 bg-violet-50/70 dark:border-violet-900/60 dark:bg-violet-950/30',
-                      )}
-                    >
-                      <ImPlatformIcon platform={conn.platform} className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="min-w-0 truncate text-sm font-semibold text-foreground" title={conn.displayName}>
-                          {conn.displayName}
-                        </span>
-                        <span
-                          className={cn(
-                            'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium',
-                            conn.status === 'connected'
-                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                              : conn.status === 'error'
-                                ? 'bg-red-500/12 text-red-700 dark:text-red-300'
-                                : 'bg-muted text-muted-foreground',
-                          )}
-                        >
-                          <span className={cn('h-1.5 w-1.5 rounded-full', statusDotClass)} />
-                          {t(`im.status.${conn.status}`, { defaultValue: conn.status })}
-                        </span>
-                      </div>
-                      <p
-                        className="truncate font-mono text-[11px] text-muted-foreground"
-                        title={`${weixin ? t('im.wxAccount') : 'Workspace'}: ${conn.workspaceId} · ${conn.credentialMask}`}
-                      >
-                        {conn.workspaceId} · {conn.credentialMask}
-                      </p>
-                      {conn.lastError && (
-                        <p className="break-words text-[11px] text-red-600 dark:text-red-400">{conn.lastError}</p>
-                      )}
-                    </div>
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className={cn(
+                      'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border',
+                      weixin
+                        ? 'border-emerald-200/80 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-emerald-950/30'
+                        : 'border-violet-200/80 bg-violet-50/70 dark:border-violet-900/60 dark:bg-violet-950/30',
+                    )}
+                  >
+                    <ImPlatformIcon platform={conn.platform} className="h-4 w-4" />
                   </div>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="min-w-0 truncate text-sm font-semibold text-foreground" title={conn.displayName}>
+                        {conn.displayName}
+                      </span>
+                      <span
+                        className={cn(
+                          'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium',
+                          conn.status === 'connected'
+                            ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                            : conn.status === 'error'
+                              ? 'bg-red-500/12 text-red-700 dark:text-red-300'
+                              : 'bg-muted text-muted-foreground',
+                        )}
+                      >
+                        <span className={cn('h-1.5 w-1.5 rounded-full', statusDotClass)} />
+                        {t(`im.status.${conn.status}`, { defaultValue: conn.status })}
+                      </span>
+                    </div>
+                    <p
+                      className="truncate font-mono text-[11px] text-muted-foreground"
+                      title={`${weixin ? t('im.wxAccount') : 'Workspace'}: ${conn.workspaceId} · ${conn.credentialMask}`}
+                    >
+                      {conn.workspaceId} · {conn.credentialMask}
+                    </p>
+                    {conn.lastError && (
+                      <p className="break-words text-[11px] text-red-600 dark:text-red-400">{conn.lastError}</p>
+                    )}
+                  </div>
+                  {!isReadOnly && (
+                    <BotSettingsSwitch
+                      size="sm"
+                      checked={conn.enabled}
+                      disabled={busyActionKey === `toggle:${conn.connectionId}`}
+                      ariaLabel={t('im.toggleConnectionAria', { name: conn.displayName })}
+                      onChange={() => void handleToggleEnabled(conn)}
+                    />
+                  )}
+                </div>
 
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {!weixin && (
                       <Button
@@ -735,29 +744,21 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                         {t('im.wxReauth')}
                       </Button>
                     )}
-                    {!isReadOnly && (
-                      <>
-                        <BotSettingsSwitch
-                          size="sm"
-                          checked={conn.enabled}
-                          disabled={busyActionKey === `toggle:${conn.connectionId}`}
-                          ariaLabel={t('im.toggleConnectionAria', { name: conn.displayName })}
-                          onChange={() => void handleToggleEnabled(conn)}
-                        />
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          aria-label={t('im.delete')}
-                          className="h-7 w-7 p-0"
-                          disabled={busyActionKey === `delete:${conn.connectionId}`}
-                          onClick={() => void handleDeleteConnection(conn.connectionId)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-destructive" />
-                        </Button>
-                      </>
-                    )}
                   </div>
+                  {/* 删除仅在连接停用后出现，避免误删启用中的连接 */}
+                  {!isReadOnly && !conn.enabled && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-label={t('im.delete')}
+                      className="h-7 w-7 p-0"
+                      disabled={busyActionKey === `delete:${conn.connectionId}`}
+                      onClick={() => void handleDeleteConnection(conn.connectionId)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-destructive" />
+                    </Button>
+                  )}
                 </div>
 
                 {testResult && (
