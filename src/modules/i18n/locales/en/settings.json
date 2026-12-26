@@ -82,7 +82,7 @@
     "asrSwitch": "Switch model",
     "asrSwitchFailed": "Switch failed. The current model is still available.",
     "asrLocalRecognition": "Local recognition",
-    "asrLocalPrivacy": "Chinese & English · No third-party audio",
+    "asrLanguages": "Chinese & English",
     "asrFirstDownload": "First download if not cached",
     "asrReuseCache": "Existing cached models are reused.",
     "asrUnknownSize": "Size unknown",

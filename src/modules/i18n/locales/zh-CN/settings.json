@@ -82,7 +82,7 @@
     "asrSwitch": "切换模型",
     "asrSwitchFailed": "切换失败，原模型仍可使用。",
     "asrLocalRecognition": "本地识别",
-    "asrLocalPrivacy": "中英双语 · 不发往第三方",
+    "asrLanguages": "中英双语",
     "asrFirstDownload": "首次下载（若无缓存）",
     "asrReuseCache": "已缓存的模型会直接复用。",
     "asrUnknownSize": "大小未知",

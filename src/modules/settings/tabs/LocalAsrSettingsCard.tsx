@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronDown, CircleAlert, Download, FolderInput, Info, Loader2, Mic, Pause, RotateCw, ShieldCheck, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, CircleAlert, Download, FolderInput, Info, Loader2, Mic, Pause, RotateCw, Trash2, X } from 'lucide-react';
 
 import SettingsCard from '@/modules/settings/SettingsCard';
 import { api } from '@/shared/api';
@@ -100,10 +100,7 @@ export default function LocalAsrSettingsCard() {
               </div>
               <div className="min-w-0">
                 <p className="text-sm font-semibold">{t('voiceSettings.asrLocalRecognition')}</p>
-                <p className="mt-0.5 flex items-start gap-1 text-xs text-muted-foreground">
-                  <ShieldCheck className="mt-0.5 shrink-0" size={13} aria-hidden="true"/>
-                  <span>{t('voiceSettings.asrLocalPrivacy')}</span>
-                </p>
+                <p className="mt-0.5 text-xs text-muted-foreground">{t('voiceSettings.asrLanguages')}</p>
               </div>
             </div>
             <span role="status" className={cn('flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium', appearance.color)}>
