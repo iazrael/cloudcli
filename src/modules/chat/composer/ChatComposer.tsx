@@ -888,7 +888,8 @@ function ChatComposer({
               <div
                 className={[
                   'chat-input-placeholder block w-full whitespace-pre-wrap break-words text-sm leading-6 text-transparent',
-                  isFullscreen ? 'px-4 py-3' : showExpandTrigger ? 'py-2 pl-4 pr-10' : 'px-4 py-2',
+                  isFullscreen ? 'px-4 py-3' : 'px-4 py-2',
+                  'composer-text-column',
                 ].join(' ')}
               >
                 {renderInputWithMentions(input)}
@@ -898,7 +899,6 @@ function ChatComposer({
             <PromptInputTextarea
               ref={textareaRef}
               fullscreen={isFullscreen}
-              reserveTopRightAction={showExpandTrigger}
               data-fullscreen-editor={isFullscreen ? 'true' : undefined}
               dir="auto"
               value={input}
@@ -906,7 +906,7 @@ function ChatComposer({
               readOnly={voiceBusy}
               tabIndex={voiceBusy ? -1 : undefined}
               aria-hidden={voiceBusy ? true : undefined}
-              className={voiceBusy ? 'invisible pointer-events-none' : undefined}
+              className={cn('composer-text-column', voiceBusy && 'invisible pointer-events-none')}
               onChange={handleComposerInputChange}
               onClick={onTextareaClick}
               onKeyDown={(event) => {
@@ -928,6 +928,18 @@ function ChatComposer({
               onInput={event => {if (!voiceBusy) onTextareaInput(event);}}
               placeholder={placeholder}
             />
+            {!voiceBusy && hasInput && (
+              <button
+                type="button"
+                className="absolute bottom-0 right-1 z-10 inline-flex size-10 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+                aria-label={t('input.clearInput', {defaultValue:'Clear input'})}
+                title={t('input.clearInput', {defaultValue:'Clear input'})}
+                onMouseDown={event => event.preventDefault()}
+                onClick={handleClearComposerInput}
+              >
+                <XIcon size={18} strokeWidth={1.7} aria-hidden="true" />
+              </button>
+            )}
         </PromptInputBody>
 
         {/* Usage status line: numbers + a full-width bar that doubles as the
@@ -962,8 +974,6 @@ function ChatComposer({
                 onToggleCommandMenu={onToggleCommandMenu}
                 onClearContext={onClearContext}
                 isTurnRunning={isLoading}
-                onClearInput={hasInput ? handleClearComposerInput : undefined}
-                clearInputDisabled={voiceBusy}
               />
             </div>
 
@@ -1021,22 +1031,6 @@ function ChatComposer({
                 )}
               </PromptInputButton>
             </div>
-
-            {hasInput && (
-              <div className="hidden sm:inline-flex">
-              <PromptInputButton
-                tooltip={{ content: t('input.clearInput', { defaultValue: 'Clear input' }) }}
-                aria-label={t('input.clearInput', { defaultValue: 'Clear input' })}
-                onClick={handleClearComposerInput}
-                disabled={voiceBusy}
-                // Lucide's X has a 12×12 glyph inside its 24×24 viewBox; scale to
-                // 17px while keeping the same 4/3px physical stroke as standard 16px icons.
-                className="[&_svg]:size-[17px]"
-              >
-                <XIcon size={17} strokeWidth={4 / 3} absoluteStrokeWidth />
-              </PromptInputButton>
-              </div>
-            )}
 
           </PromptInputTools>
 
