@@ -139,15 +139,13 @@ export function useVoiceInput(
       const ctx = turn.context;
       ctx.onstatechange = null;
       turn.context = undefined;
-      if (ctx === sharedContextRef.current) {
-        if (ctx.state === 'running' && typeof ctx.suspend === 'function') {
-          void ctx.suspend().catch(() => closeSharedContext());
-        }
-      } else if (ctx.state !== 'closed') {
+      // Keep the shared AudioContext running (only tracks & graph nodes are stopped);
+      // repeatedly calling suspend/resume on iOS Safari/PWA can wedge the context in suspended/interrupted.
+      if (ctx !== sharedContextRef.current && ctx.state !== 'closed') {
         void ctx.close().catch(() => console.warn('[voice] Audio context did not close'));
       }
     }
-  }, [closeSharedContext, resetMeter]);
+  }, [resetMeter]);
   const dispose = useCallback((turn: Turn, reason?: string, preserve = false) => {
     if (turnRef.current !== turn) return;
     turnRef.current = null;
@@ -400,39 +398,25 @@ export function useVoiceInput(
     };
     try {
       turn.timer = setTimeout(() => fail('connect_timeout'), CONNECT_TIMEOUT_MS);
-      // Reuse a previously verified AudioContext, or create a fresh one (only promoted to shared after mic_ready).
-      let context = sharedContextRef.current && sharedContextRef.current.state !== 'closed'
-        ? sharedContextRef.current
-        : null;
-      const reusedContext = Boolean(context);
-      if (!context) {
-        context = new AudioContext();
-      }
-      turn.context = context;
-      recordVoiceDiagnostic('start', { reusedContext, contextState: context.state });
-      const resume = context.resume().then(() => {
-        if (live()) recordVoiceDiagnostic('resume_done', { elapsedMs: Math.round(performance.now() - turn.startedAt), contextState: context!.state });
-      });
-      void resume.catch(() => { if (live()) { closeSharedContext(); fail('microphone'); } });
-      const workletAlreadyLoaded = workletLoadedContextRef.current === context;
-      const workletReady = workletAlreadyLoaded
-        ? Promise.resolve()
-        : context.audioWorklet.addModule('/asr-pcm-worklet.js').then(() => {
-          workletLoadedContextRef.current = context;
-          if (live()) recordVoiceDiagnostic('worklet_done', { elapsedMs: Math.round(performance.now() - turn.startedAt) });
-        });
-      // Request permission and load the worklet in parallel before opening any server-side stream;
-      // a slow permission dialog cannot consume the server's first-frame deadline.
-      const gum = navigator.mediaDevices.getUserMedia({audio:{channelCount:1, echoCancellation:true, noiseSuppression:true}}).then((s) => {
-        if (live()) recordVoiceDiagnostic('gum_done', { elapsedMs: Math.round(performance.now() - turn.startedAt) });
-        return s;
-      });
-      const [stream] = await Promise.all([gum, workletReady]);
+      // Request microphone permission first (on iOS PWA, getUserMedia switches the audio
+      // session to PlayAndRecord; creating AudioContext / addModule before permission can wedge).
+      const reusedContext = Boolean(sharedContextRef.current && sharedContextRef.current.state !== 'closed');
+      recordVoiceDiagnostic('start', { reusedContext, contextState: sharedContextRef.current?.state });
+      const stream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1, echoCancellation:true, noiseSuppression:true}});
       if (!live()) { stream.getTracks().forEach(track => track.stop()); return; }
       turn.stream = stream;
-      await resume;
-      if (!live()) return;
-      // iOS Safari can occasionally fail to resume a previously suspended AudioContext; recreate cleanly.
+      recordVoiceDiagnostic('gum_done', { elapsedMs: Math.round(performance.now() - turn.startedAt) });
+
+      let context = sharedContextRef.current && sharedContextRef.current.state !== 'closed'
+        ? sharedContextRef.current
+        : new AudioContext();
+      turn.context = context;
+      if (context.state !== 'running') {
+        await context.resume();
+        if (!live()) return;
+        recordVoiceDiagnostic('resume_done', { elapsedMs: Math.round(performance.now() - turn.startedAt), contextState: context.state });
+      }
+      // iOS Safari can occasionally fail to resume a previously suspended/interrupted AudioContext; recreate cleanly.
       if (context.state !== 'running') {
         recordVoiceDiagnostic('context_recreate', {
           elapsedMs: Math.round(performance.now() - turn.startedAt),
@@ -442,11 +426,15 @@ export function useVoiceInput(
         context = new AudioContext();
         turn.context = context;
         await context.resume();
-        await context.audioWorklet.addModule('/asr-pcm-worklet.js');
-        workletLoadedContextRef.current = context;
         if (!live()) return;
       }
-      // Only promote to the shared cache once resume + worklet + mic all succeeded cleanly.
+      if (workletLoadedContextRef.current !== context) {
+        await context.audioWorklet.addModule('/asr-pcm-worklet.js');
+        if (!live()) return;
+        workletLoadedContextRef.current = context;
+        recordVoiceDiagnostic('worklet_done', { elapsedMs: Math.round(performance.now() - turn.startedAt) });
+      }
+      // Only promote to the shared cache once mic + running context + worklet all succeeded cleanly.
       sharedContextRef.current = context;
       workletLoadedContextRef.current = context;
       recordVoiceDiagnostic('mic_ready', {
@@ -454,7 +442,11 @@ export function useVoiceInput(
         contextState: context.state,
         sampleRate: context.sampleRate,
       });
-      stream.getTracks().forEach(track => {track.onended = () => fail('microphone'); track.onmute = () => fail('microphone');});
+      stream.getTracks().forEach(track => {
+        track.onended = () => fail('microphone');
+        // Transient mute/unmute fires on iOS audio route switches; log without killing the turn.
+        track.onmute = () => recordVoiceDiagnostic('track_muted', { elapsedMs: Math.round(performance.now() - turn.startedAt) });
+      });
 
       // Start local capture immediately on mic grant so users can speak without waiting for WS ready.
       const capture = turn.capture = new AudioWorkletNode(context, 'asr-pcm', {numberOfInputs:1, numberOfOutputs:1, channelCount:1});

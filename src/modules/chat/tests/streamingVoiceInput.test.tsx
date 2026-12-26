@@ -306,11 +306,11 @@ test('starts local capture immediately on mic grant and drains pre-buffered PCM 
   act(() => hook.result.current.cancel());
 });
 
-test('reuses AudioContext and loaded worklet across consecutive turns', async () => {
+test('reuses AudioContext and loaded worklet across consecutive turns without suspending', async () => {
   const hook = await ready();
   act(() => hook.result.current.cancel());
   expect(FakeContext.instances).toHaveLength(1);
-  expect(FakeContext.instances[0].suspend).toHaveBeenCalledTimes(1);
+  expect(FakeContext.instances[0].suspend).not.toHaveBeenCalled();
   expect(FakeContext.instances[0].close).not.toHaveBeenCalled();
   await act(async () => hook.result.current.start());
   expect(FakeContext.instances).toHaveLength(1);
@@ -394,20 +394,19 @@ test('delays uncertain receipt check while socket.bufferedAmount is actively dra
   } finally { vi.useRealTimers(); }
 });
 
-test('does not cache an unverified AudioContext when the first start is cancelled during setup', async () => {
+test('does not create or cache AudioContext when the first start is cancelled during mic permission', async () => {
   let grantFirst!: (value: unknown) => void;
   permission = new Promise(resolve => { grantFirst = resolve; });
   const hook = renderHook(() => useVoiceInput('session-1', target, vi.fn(), '1'));
   act(() => { void hook.result.current.start(); });
   // Cancel while mic permission is still pending (e.g., iOS permission prompt).
   act(() => hook.result.current.cancel());
-  expect(FakeContext.instances).toHaveLength(1);
-  expect(FakeContext.instances[0].close).toHaveBeenCalledTimes(1);
+  expect(FakeContext.instances).toHaveLength(0);
   await act(async () => grantFirst(stream));
-  // Next start must create a brand-new AudioContext rather than reusing the aborted one.
+  // Next start creates a clean AudioContext after mic grant.
   permission = Promise.resolve(stream);
   await act(async () => { await hook.result.current.start(); });
-  expect(FakeContext.instances).toHaveLength(2);
+  expect(FakeContext.instances).toHaveLength(1);
   expect(hook.result.current.state).toBe('recording');
   act(() => hook.result.current.cancel());
   hook.unmount();
