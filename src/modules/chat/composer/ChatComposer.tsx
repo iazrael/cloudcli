@@ -377,6 +377,9 @@ function ChatComposer({
   const voice = useVoiceInput(voiceScope, prepareVoiceTarget, onVoiceAccepted, voiceAccount);
   const voiceActive = voice.state !== 'idle';
   const voiceBusy = voiceActive && voice.state !== 'uncertain';
+  // Whether the held gesture currently sits in the slide-cancel zone; drives the
+  // voice surface's WeChat-style release-to-cancel view.
+  const [voiceCancelZone, setVoiceCancelZone] = useState(false);
   useLayoutEffect(() => {
     // Avoid restoring the keyboard on stop/cancel; the existing draft remains untouched.
     if (voiceBusy && document.activeElement === textareaRef.current) textareaRef.current?.blur();
@@ -867,9 +870,12 @@ function ChatComposer({
 
           <input {...getInputProps()} />
 
-          <PromptInputBody className={cn(isFullscreen && 'flex min-h-0 flex-1 flex-col', showVoiceAction && !isFullscreen && 'min-h-16')}>
+          <PromptInputBody className={cn(isFullscreen && 'flex min-h-0 flex-1 flex-col', showVoiceAction && !isFullscreen && 'min-h-16',
+            // While recording the body must be tall enough for three visible subtitle lines
+            // (24px wave row + 4px surface padding + 3×18px line height ≈ 84px).
+            voiceBusy && !isFullscreen && 'min-h-[84px]')}>
             {voiceBusy && (
-              <VoiceInputSurface state={voice.state} text={voice.text} waveformRef={voice.waveformRef} onCancel={voice.cancel} />
+              <VoiceInputSurface state={voice.state} text={voice.text} waveformRef={voice.waveformRef} onCancel={voice.cancel} cancelZone={voiceCancelZone} />
             )}
             {!voiceBusy && showExpandTrigger && (
               <div className="absolute right-2 top-2 z-10">
@@ -1034,7 +1040,7 @@ function ChatComposer({
           </div>
           <div className={cn("flex shrink-0 items-center sm:gap-2", showVoiceAction ? "gap-1" : "gap-2")}>
             {showVoiceAction && (
-              <VoiceInputButton state={voice.state} disabled={voiceActionDisabled} meterRef={voice.meterRef} error={voice.error} onStart={voice.start} onFinish={voice.finish} onCancel={voice.cancel} onToggle={voice.toggle} />
+              <VoiceInputButton state={voice.state} disabled={voiceActionDisabled} meterRef={voice.meterRef} error={voice.error} onStart={voice.start} onFinish={voice.finish} onCancel={voice.cancel} onToggle={voice.toggle} onCancelZoneChange={setVoiceCancelZone} />
             )}
             <div className="flex shrink-0 items-center">
               <PromptInputSubmit

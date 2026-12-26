@@ -153,6 +153,7 @@
     "cancelShort": "Cancel",
     "waitingForSpeech": "Speak now…",
     "gestureHint": "Hold and release to send · Slide up to cancel",
+    "slideCancelHint": "Release to cancel",
     "startHint": "Voice input · hold or tap, stop to send",
     "connecting": "Connecting and preparing microphone…",
     "recording": "Listening · stop to send",

@@ -6,6 +6,12 @@ import { Mic, Square, Loader2, CircleAlert, History, X } from 'lucide-react';
 import '@/modules/chat/composer/voice-input.css';
 import type { VoiceInputState } from '@/shared/types';
 
+// WeChat-style slide-to-cancel: crossing the enter threshold only arms the visual
+// state; the cancel itself fires on release inside the zone. The lower exit
+// threshold is hysteresis so jitter around the boundary cannot flicker the state.
+const CANCEL_SLIDE_ENTER_PX = 72;
+const CANCEL_SLIDE_EXIT_PX = 48;
+
 type Props = {
   state: VoiceInputState;
   disabled?: boolean;
@@ -15,23 +21,34 @@ type Props = {
   onFinish: () => void;
   onCancel: () => void;
   onToggle: () => void;
+  /** Reports whether the held gesture sits in the slide-cancel zone, so VoiceInputSurface can show the release-to-cancel view. */
+  onCancelZoneChange?: (inZone: boolean) => void;
 };
 
-/** ChatComposer's single voice action supports tap-toggle, hold-release, and
- * upward slide cancellation. Keyboard and assistive click share tap-toggle. */
-export default function VoiceInputButton({state,disabled = false,meterRef,error,onStart,onFinish,onCancel,onToggle}: Props) {
+/** ChatComposer's single voice action supports tap-toggle, hold-release, and a
+ * WeChat-style upward slide into a cancel zone (release inside it cancels).
+ * Keyboard and assistive click share tap-toggle. */
+export default function VoiceInputButton({state,disabled = false,meterRef,error,onStart,onFinish,onCancel,onToggle,onCancelZoneChange}: Props) {
   const {t} = useTranslation('chat');
-  const pointer = useRef<{id:number;started:number;y:number;startedIdle:boolean;cancelled:boolean} | null>(null);
-  // Keeps the cancel gesture visible until the captured pointer is released.
-  const [sliding, setSliding] = useState(false);
+  const pointer = useRef<{id:number;started:number;y:number;startedIdle:boolean;inZone:boolean} | null>(null);
+  // Mirrors pointer.current.inZone so the button keeps its cancel look while the zone is armed.
+  const [inZone, setInZone] = useState(false);
+  const setZone = (zone: boolean) => {
+    setInZone(zone);
+    onCancelZoneChange?.(zone);
+  };
+  const releasePointer = () => {
+    pointer.current = null;
+    setZone(false);
+  };
   const active = state === 'connecting' || state === 'recording';
   const isDisabled = disabled || state === 'finalizing';
-  const label = sliding ? t('voice.cancel') : active ? t('voice.stopRecording') : state === 'finalizing' ? t('voice.transcribing') : state === 'uncertain' ? t('voice.checkStatus') : t('voice.startHint');
+  const label = inZone ? t('voice.cancel') : active ? t('voice.stopRecording') : state === 'finalizing' ? t('voice.transcribing') : state === 'uncertain' ? t('voice.checkStatus') : t('voice.startHint');
   return (
     <button
       type="button"
       title={label}
-      data-voice-state={sliding ? 'cancelled' : state === 'idle' && error ? 'error' : state}
+      data-voice-state={inZone ? 'cancelled' : state === 'idle' && error ? 'error' : state}
       aria-busy={state === 'connecting' || state === 'finalizing'}
       aria-label={label}
       aria-pressed={active}
@@ -40,36 +57,31 @@ export default function VoiceInputButton({state,disabled = false,meterRef,error,
       onPointerDown={event => {
         if (isDisabled || event.button !== 0 || !event.isPrimary || pointer.current) return;
         event.currentTarget.setPointerCapture?.(event.pointerId);
-        pointer.current = {id:event.pointerId, started:performance.now(),y:event.clientY, startedIdle:state === 'idle',cancelled:false};
-        setSliding(false);
+        setZone(false);
+        pointer.current = {id:event.pointerId, started:performance.now(),y:event.clientY, startedIdle:state === 'idle', inZone:false};
         if (state === 'idle') onStart();
       }}
       onPointerMove={event => {
         const current = pointer.current;
-        if (!current || current.id !== event.pointerId || current.cancelled) return;
-        if ((active || current.startedIdle) && current.y - event.clientY > 56) {
-          current.cancelled = true;
-          setSliding(true);
-          onCancel();
-        }
+        if (!current || current.id !== event.pointerId || !(active || current.startedIdle)) return;
+        const rise = current.y - event.clientY;
+        const zone = rise >= CANCEL_SLIDE_ENTER_PX ? true : rise < CANCEL_SLIDE_EXIT_PX ? false : current.inZone;
+        if (zone !== current.inZone) {current.inZone = zone; setZone(zone);}
       }}
       onPointerCancel={event => {
-        if (pointer.current?.id === event.pointerId) {pointer.current = null; setSliding(false); onCancel();}
+        if (pointer.current?.id === event.pointerId) releasePointer();
       }}
       onLostPointerCapture={event => {
-        if (pointer.current?.id === event.pointerId) {
-          pointer.current = null;
-          setSliding(false);
-          // System permission prompts on iOS PWA steal pointer capture while connecting; do not cancel start.
-          if (state === 'recording') onCancel();
-        }
+        // System pointer steals (iOS permission prompts, edge gestures) only end the gesture;
+        // the recording itself survives and a follow-up tap on the button still finishes it.
+        if (pointer.current?.id === event.pointerId) releasePointer();
       }}
       onPointerUp={event => {
         const current = pointer.current;
         if (!current || current.id !== event.pointerId) return;
         pointer.current = null;
-        setSliding(false);
-        if (current.cancelled) return;
+        setZone(false);
+        if (current.inZone) {onCancel(); return;}
         if (!current.startedIdle) onToggle();
         else if (performance.now() - current.started >= 300) onFinish();
       }}
@@ -83,7 +95,7 @@ export default function VoiceInputButton({state,disabled = false,meterRef,error,
         <span className="voice-halo" />
         <span className="voice-bars">{[0, 1, 2, 3, 4].map(i => <i key={i} />)}</span>
       </span>
-      {sliding ? <X className="relative size-5"/> : state === 'recording' ? <Square className="relative size-5 fill-current" /> :
+      {inZone ? <X className="relative size-5"/> : state === 'recording' ? <Square className="relative size-5 fill-current" /> :
         state === 'connecting' || state === 'finalizing' ? <Loader2 className="relative size-5 motion-safe:animate-spin" /> :
           state === 'uncertain' ? <History className="relative size-5" /> : error ? <CircleAlert className="relative size-5" /> : <Mic className="relative size-5" strokeWidth={2.3} />}
     </button>

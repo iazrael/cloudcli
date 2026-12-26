@@ -217,6 +217,7 @@
     "cancelShort": "取消",
     "waitingForSpeech": "请开始说话…",
     "gestureHint": "松手发送 · 上滑取消",
+    "slideCancelHint": "松开手指，取消发送",
     "startHint": "语音输入 · 按住或点按，结束即发送",
     "connecting": "连接及准备麦克风…",
     "recording": "正在听 · 结束即发送",

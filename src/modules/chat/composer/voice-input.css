@@ -81,6 +81,28 @@
   overflow: visible;
   padding: 2px 48px 2px 12px;
   color: hsl(var(--foreground));
+  transition: background 120ms;
+}
+/* WeChat-style release-to-cancel: the surface tints red while the gesture sits in the slide-cancel zone. */
+.voice-surface[data-cancel-zone="true"] { background: hsl(var(--destructive) / .08); }
+.voice-cancel-zone {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: hsl(var(--destructive));
+}
+.voice-cancel-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 2px solid hsl(var(--destructive) / .55);
+  background: hsl(var(--destructive) / .12);
 }
 .voice-control-row {
   display: flex;
