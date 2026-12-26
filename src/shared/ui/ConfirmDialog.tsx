@@ -1,7 +1,8 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/shared/ui/Button';
+import { cn } from '@/shared/utils';
 import { Dialog, DialogContent } from '@/shared/ui/Dialog';
 
 export type ConfirmOptions = {
@@ -29,8 +30,15 @@ type PendingConfirm = ConfirmOptions & {
  * nothing while no confirmation is pending. Used by chat, settings,
  * code-editor, and the executions orchestration panel.
  */
-export function useConfirmDialog() {
+export function useConfirmDialog(presentation?: {
+  /** Only nested consumers opt into their host's higher modal layer. */
+  wrapperClassName?: string;
+  contentClassName?: string;
+  escapeLayer?: boolean;
+}) {
   const { t } = useTranslation('common');
+  const titleId = useId();
+  const descriptionId = useId();
   // Holds the single pending confirmation; null renders nothing. One at a
   // time by design — a second confirm() replaces the first and resolves it
   // as cancelled, so the abandoned branch can never hang.
@@ -52,10 +60,16 @@ export function useConfirmDialog() {
 
   const dialog = (
     <Dialog open={pending !== null} onOpenChange={(open) => { if (!open) settle(false); }}>
-      <DialogContent className="max-w-sm rounded-2xl p-5">
-        <h2 className="text-sm font-semibold text-foreground">{pending?.title}</h2>
+      <DialogContent
+        wrapperClassName={presentation?.wrapperClassName}
+        className={cn('max-w-sm rounded-2xl p-5', presentation?.contentClassName)}
+        data-escape-layer={presentation?.escapeLayer ? '' : undefined}
+        aria-labelledby={titleId}
+        aria-describedby={pending?.description ? descriptionId : undefined}
+      >
+        <h2 id={titleId} className="text-sm font-semibold text-foreground">{pending?.title}</h2>
         {pending?.description && (
-          <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">{pending.description}</p>
+          <p id={descriptionId} className="mt-1.5 text-xs leading-relaxed text-muted-foreground">{pending.description}</p>
         )}
         <div className="mt-5 flex items-center justify-end gap-2">
           <Button type="button" variant="outline" size="sm" onClick={() => settle(false)}>

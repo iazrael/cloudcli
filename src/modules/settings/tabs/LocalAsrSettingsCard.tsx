@@ -33,7 +33,12 @@ export default function LocalAsrSettingsCard() {
   const actionLock = useRef(false);
   // Only user-relevant errors are exposed, never raw native exceptions or paths.
   const [error, setError] = useState<'owner-required' | 'busy' | 'generic' | null>(null);
-  const { confirm, dialog } = useConfirmDialog();
+  // Match the existing nested Settings modal layer; do not change default Dialog z-index.
+  const { confirm, dialog } = useConfirmDialog({
+    wrapperClassName: 'z-[10000]',
+    contentClassName: 'w-[calc(100%-2rem)]',
+    escapeLayer: true,
+  });
 
   const action = async (name: ModelAction) => {
     if (actionLock.current) return;
