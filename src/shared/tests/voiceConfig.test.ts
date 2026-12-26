@@ -30,17 +30,16 @@ test('no stored config sends no headers at all', () => {
 });
 
 test('an empty api key is omitted, not sent blank', () => {
-  write({ apiKey: '', sttModel: 'whisper-1' });
+  write({ apiKey: '', ttsModel: 'tts-1' });
 
   const headers = voiceConfigHeaders();
   assert.equal('x-voice-api-key' in headers, false);
-  assert.equal(headers['x-voice-stt-model'], 'whisper-1');
+  assert.equal(headers['x-voice-tts-model'], 'tts-1');
 });
 
 test('each configured field maps to its own header', () => {
   write({
     apiKey: 'sk-test',
-    sttModel: 'whisper-1',
     ttsModel: 'tts-1',
     ttsVoice: 'alloy',
     ttsFormat: 'mp3',
@@ -48,7 +47,6 @@ test('each configured field maps to its own header', () => {
 
   assert.deepEqual(voiceConfigHeaders(), {
     'x-voice-api-key': 'sk-test',
-    'x-voice-stt-model': 'whisper-1',
     'x-voice-tts-model': 'tts-1',
     'x-voice-tts-voice': 'alloy',
     'x-voice-tts-format': 'mp3',
@@ -75,9 +73,9 @@ test('a padded tts format is trimmed before being sent', () => {
 });
 
 test('a non-string field is discarded rather than coerced into a header', () => {
-  write({ apiKey: 12345, sttModel: 'whisper-1' });
+  write({ apiKey: 12345, ttsModel: 'tts-1' });
 
-  assert.deepEqual(voiceConfigHeaders(), { 'x-voice-stt-model': 'whisper-1' });
+  assert.deepEqual(voiceConfigHeaders(), { 'x-voice-tts-model': 'tts-1' });
 });
 
 test('unparsable storage falls back to the defaults instead of throwing', () => {
@@ -101,4 +99,19 @@ test('each read returns its own object, so a caller cannot mutate the defaults',
 
   assert.equal(readVoiceConfig().apiKey, '');
   assert.equal(VOICE_CONFIG_DEFAULTS.apiKey, '');
+});
+
+test('migration removes only the obsolete STT model and is idempotent', () => {
+  write({sttModel:'whisper-1', baseUrl:'https://example.test', apiKey:'sk-test', ttsModel:'tts-1', ttsVoice:'alloy', ttsFormat:'mp3'});
+  const config = readVoiceConfig();
+  assert.equal(config.ttsModel, 'tts-1');
+  assert.equal(config.baseUrl, 'https://example.test');
+  assert.equal(config.apiKey, 'sk-test');
+  assert.equal(config.ttsVoice, 'alloy');
+  assert.equal(config.ttsFormat, 'mp3');
+  const stored = localStorage.getItem(VOICE_CONFIG_STORAGE_KEY);
+  assert.ok(!stored?.includes('sttModel'));
+  assert.ok(!JSON.stringify(voiceConfigHeaders()).includes('stt-model'));
+  readVoiceConfig();
+  assert.equal(localStorage.getItem(VOICE_CONFIG_STORAGE_KEY), stored);
 });

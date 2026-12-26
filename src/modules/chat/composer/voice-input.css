@@ -1,0 +1,160 @@
+/* The meter is scoped to this control and updated from existing PCM frames. */
+.voice-action {
+  color: #fff;
+  background: linear-gradient(145deg, #087e81, #126255);
+  box-shadow: 0 2px 5px #0003;
+  transition: background 160ms, box-shadow 180ms;
+  -webkit-touch-callout: none;
+}
+.voice-action[data-voice-state="recording"] {
+  color: #fff;
+  background: linear-gradient(150deg, #ca2946, #a81c35);
+  box-shadow: 0 0 0 2px #f871858c, 0 0 12px #f43f5e65;
+}
+.voice-action[data-voice-state="connecting"] { background: hsl(var(--muted)); color: hsl(var(--primary)); }
+.voice-action[data-voice-state="finalizing"] { color: hsl(var(--primary-foreground)); background: hsl(var(--primary)); }
+.voice-action[data-voice-state="uncertain"],
+.voice-action[data-voice-state="error"],
+.voice-action[data-voice-state="cancelled"] { color: #fff; background: #a34d12; }
+.voice-meter {
+  --voice-level: 0;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.voice-halo, .voice-bars { display: none; }
+.voice-action[data-voice-state="recording"] .voice-halo {
+  display: block;
+  position: absolute;
+  inset: -3px;
+  border: 2px solid #fb7185;
+  border-radius: 14px;
+  opacity: calc(.25 + var(--voice-level) * .65);
+  transform: scale(calc(1 + var(--voice-level) * .13));
+  transition: transform 100ms linear, opacity 100ms linear;
+}
+.voice-action[data-voice-state="recording"] .voice-bars {
+  position: absolute;
+  inset: auto 7px 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 7px;
+}
+.voice-bars i {
+  width: 3px;
+  height: calc(2px + var(--voice-level) * 5px);
+  border-radius: 2px;
+  background: #ffb5bc;
+  transition: height 100ms linear;
+}
+.voice-bars i:nth-child(odd) { transform: scaleY(.55); }
+.voice-bars i:nth-child(3) { transform: scaleY(.85); }
+.voice-status[data-voice-state="connecting"], .voice-status[data-voice-state="finalizing"] { border-color: hsl(var(--primary) / .65); }
+@media (prefers-reduced-motion: reduce) {
+  .voice-action, .voice-bars i, .voice-halo { transition: none !important; animation: none !important; }
+  .voice-action[data-voice-state="recording"] .voice-halo { transform: none; opacity: 1; }
+  .voice-bars i { height: 4px; }
+}
+@media (forced-colors: active) {
+  .voice-action { border: 2px solid ButtonText; color: ButtonText; background: ButtonFace !important; }
+  .voice-action[data-voice-state="recording"] { border-color: Highlight; }
+  .voice-bars i { background: Highlight; }
+}
+
+
+/* The voice view overlays the existing body; its bottom row never grows the editor. */
+.voice-surface {
+  --voice-level: 0;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  /* Corner hitbox extends 6px into the passive usage area, not the toolbar. */
+  overflow: visible;
+  padding: 2px 48px 2px 12px;
+  color: hsl(var(--foreground));
+}
+.voice-control-row {
+  display: flex;
+  flex: 0 0 24px;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+.voice-history {
+  pointer-events: none;
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  gap: 2px;
+}
+.voice-history i {
+  width: 100%;
+  max-width: 5px;
+  height: calc(18% + var(--wave, 0) * 82%);
+  border-radius: 999px;
+  background: #0d9488;
+  opacity: .72;
+  transition: height 100ms linear;
+}
+.dark .voice-history i { background: #5eead4; opacity: .8; }
+.voice-surface[data-voice-state="connecting"] .voice-history,
+.voice-surface[data-voice-state="finalizing"] .voice-history { visibility: hidden; }
+.voice-transcript {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 18px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-history i { transition: none; }
+  .voice-history i { height: 18%; }
+}
+@media (forced-colors: active) {
+  .voice-history { visibility: hidden; }
+}
+
+
+/* Reserve the editor's action strip in both empty and populated states, so the
+   text, mention highlighting and scrollbar never run underneath clear/expand. */
+[data-slot="prompt-input-textarea"].composer-text-column,
+.chat-input-placeholder.composer-text-column {
+  width: calc(100% - 44px);
+}
+
+
+/* Both editor modes use exactly the same corner action and hitbox. */
+.composer-corner-action {
+  position: absolute;
+  right: 4px;
+  /* Row center is 2px bottom padding + half the 24px meter row = 14px. */
+  bottom: -6px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  color: hsl(var(--muted-foreground));
+}
+/* Keep hover/focus decoration inside the body even though the hitbox is larger. */
+.composer-corner-action::before {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border-radius: 6px;
+  z-index: -1;
+}
+.composer-corner-action:hover::before { background: hsl(var(--muted)); }
+.composer-corner-action:focus-visible { outline: none; }
+.composer-corner-action:focus-visible::before { outline: 2px solid hsl(var(--ring)); }

@@ -53,6 +53,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p server/tsconfig.json",
     "test": "tsx --tsconfig server/tsconfig.json --test \"server/**/*.test.ts\" \"server/**/*.test.js\"",
+    "test:asr": "tsx --tsconfig server/tsconfig.json --test \"server/modules/voice/tests/*.test.ts\"",
     "test:client": "vitest run",
     "test:desktop": "node --test --experimental-test-module-mocks \"electron/**/*.test.js\"",
     "smoke:dev": "node scripts/dev/dev-smoke.mjs",
@@ -112,6 +113,7 @@
       "extendInfo": {
         "CFBundleName": "CloudCLI",
         "CFBundleDisplayName": "CloudCLI",
+        "NSMicrophoneUsageDescription": "CloudCLI uses the microphone only when you start a voice message. Audio is transcribed by your chosen CloudCLI server.",
         "NSLocalNetworkUsageDescription": "CloudCLI connects to CloudCLI servers on your local network that you add in the launcher.",
         "CFBundleURLTypes": [
           {
@@ -281,7 +283,8 @@
   },
   "optionalDependencies": {
     "@nut-tree-fork/nut-js": "^4.2.6",
-    "screenshot-desktop": "^1.15.4"
+    "screenshot-desktop": "^1.15.4",
+    "sherpa-onnx-node": "2.0.4"
   },
   "overrides": {
     "mdast-util-gfm-autolink-literal": "2.0.0"

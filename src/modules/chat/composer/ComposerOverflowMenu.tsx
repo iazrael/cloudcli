@@ -31,8 +31,8 @@ type PanelAnchor = {
  * Rendered by chat's ChatComposer as the mobile composer's "＋" entry: the
  * low-frequency tools — attachments, slash commands, clear-context — collect
  * behind it so the main row only carries high-frequency controls. The usage
- * button stays out on purpose (the user reads it constantly) and so does the
- * clear-input button. Anchored above its trigger growing rightward (the
+ * button stays out on purpose (the user reads it constantly). Clear-input lives
+ * in the composer editor rather than this menu. Anchored above its trigger growing rightward (the
  * mirror image of the desktop menus, which grow leftward from the send side).
  */
 export function ComposerOverflowMenu({

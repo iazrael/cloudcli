@@ -253,13 +253,6 @@ test('editing a queued message restores its attachments finished', async () => {
   assert.equal(upload.mock.calls.length, 1);
 });
 
-test('voice stop-and-send during an upload leaves the transcript in the input', async () => {
-  const { attach, result, sent } = await setup();
-  await attach(image('a.png'));
-  await act(async () => { result.current.handleVoiceTranscript('spoken words', true); await tick(); });
-  assert.equal(sent.length, 0);
-  assert.equal(result.current.input, 'spoken words');
-});
 
 test('an oversized file shows as an item and is never uploaded', async () => {
   const { MAX_ATTACHMENT_SIZE_BYTES } = await import('@/shared/constants');
@@ -289,4 +282,20 @@ test('signing out aborts uploads and a late result queues nothing for the next u
   await act(async () => { uploads[0].resolve([{ path: '/a.png' }]); await tick(); });
   assert.equal(result.current.attachments.length, 0);
   assert.equal(queueRequest.mock.calls.length, 0);
+});
+
+test('preparing a voice turn does not submit or consume the existing text and upload draft', async () => {
+  const {attach, type, result, sent, finish} = await setup();
+  type('existing draft');
+  await attach(image('a.png'));
+  const bind = vi.fn();
+  const target = await result.current.prepareVoiceTarget(new AbortController().signal, bind);
+  assert.equal(target.sessionId, 'session-1');
+  assert.equal(target.options.model, 'test-model');
+  assert.equal(result.current.input, 'existing draft');
+  assert.equal(result.current.attachments.length, 1);
+  assert.equal(sent.length, 0);
+  await finish(0, {path:'/a.png'});
+  assert.equal(result.current.attachments[0].status, 'done');
+  assert.equal(result.current.input, 'existing draft');
 });

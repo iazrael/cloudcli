@@ -1,4 +1,4 @@
-import type { Server as HttpServer } from 'node:http';
+import type { IncomingMessage, Server as HttpServer } from 'node:http';
 
 import { WebSocket, WebSocketServer, type VerifyClientCallbackSync } from 'ws';
 
@@ -14,6 +14,10 @@ type WebSocketServerDependencies = {
   chat: Parameters<typeof handleChatConnection>[2];
   shell: Parameters<typeof handleShellConnection>[1];
   getPluginPort: Parameters<typeof handlePluginWsProxy>[2];
+  voice?: {
+    verify(request: AuthenticatedWebSocketRequest): boolean;
+    attach(ws: WebSocket, request: IncomingMessage): void;
+  };
 };
 
 /**
@@ -85,10 +89,34 @@ export function createWebSocketServer(
   dependencies: WebSocketServerDependencies
 ): WebSocketServer {
   const wss = new WebSocketServer({
-    server,
+    noServer: true,
     verifyClient: ((
       info: Parameters<VerifyClientCallbackSync<AuthenticatedWebSocketRequest>>[0]
     ) => verifyWebSocketClient(info, dependencies.verifyClient)),
+  });
+
+  // Voice frames have an independent hard payload limit: chat/shell/plugin
+  // limits remain unchanged and unauthenticated audio never reaches a handler.
+  const voiceWss = new WebSocketServer({
+    noServer: true,
+    maxPayload: 8192,
+    perMessageDeflate: false,
+    verifyClient: (info: Parameters<VerifyClientCallbackSync<AuthenticatedWebSocketRequest>>[0]) => {
+      const request = info.req as AuthenticatedWebSocketRequest;
+      return !dependencies.verifyClient.denyRequest?.(request.headers) &&
+        dependencies.voice?.verify(request) === true;
+    },
+  });
+  voiceWss.on('connection', (ws, request) => {
+    attachWebSocketHeartbeat(ws);
+    dependencies.voice?.attach(ws, request);
+  });
+  server.on('upgrade', (request, socket, head) => {
+    let pathname: string;
+    try { pathname = new URL(request.url ?? '/', 'http://localhost').pathname; }
+    catch { socket.destroy(); return; }
+    const target = pathname === '/ws/voice' ? voiceWss : wss;
+    target.handleUpgrade(request, socket, head, ws => target.emit('connection', ws, request));
   });
 
   wss.on('connection', (ws, request) => {

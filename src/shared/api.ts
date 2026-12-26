@@ -773,7 +773,8 @@ export const api = {
       model?: unknown;
       effort?: unknown;
       permissionMode?: unknown;
-    }) => post('/api/providers/sessions', payload),
+      clientRequestId?: string;
+    }, options?: ApiRequestOptions) => post('/api/providers/sessions', payload, options),
     storageCleanupSettings: () => get('/api/providers/sessions/storage-cleanup/settings'),
     updateStorageCleanupSettings: (input: unknown) =>
       put('/api/providers/sessions/storage-cleanup/settings', input),
@@ -1040,12 +1041,10 @@ export const api = {
 
   voice: {
     health: () => get('/api/voice/health'),
-    transcribe: (formData: FormData, headers: Record<string, string> = {}) =>
-      authenticatedFetch('/api/voice/transcribe', {
-        method: 'POST',
-        headers,
-        body: formData,
-      }),
+    asrModel: () => get('/api/voice/asr/model'),
+    asrModelAction: (action: string, modelId?: string) => post('/api/voice/asr/model/' + action, modelId ? { modelId } : {}),
+    asrTicket: (signal?: AbortSignal) => post('/api/voice/stream/ticket', {}, {signal}),
+    asrStatus: (clientRequestId: string) => get('/api/voice/stream/status?clientRequestId=' + encodeURIComponent(clientRequestId), { signal: AbortSignal.timeout(3000) }),
     tts: (text: string, options: ApiRequestOptions = {}) => post('/api/voice/tts', { text }, options),
   },
 
@@ -1061,7 +1060,7 @@ export const api = {
 
 // ---------------------------
 
-//----------------- VOICE TRANSCRIPTION AND SPEECH ------------
+//----------------- VOICE SPEECH ------------
 
 /**
  * Builds a URL against the user's own OpenAI-compatible voice endpoint. Private to the
@@ -1077,28 +1076,6 @@ function voiceDirectUrl(baseUrl: string, path: string): string {
  */
 export function voiceConfigSignature(): string {
   return JSON.stringify(readVoiceConfig());
-}
-
-/**
- * Transcribes recorded audio, posting directly to the user's configured OpenAI-compatible
- * endpoint when one is set and otherwise going through the CloudCLI voice proxy.
- */
-export function transcribeVoice(blob: Blob, filename: string): Promise<Response> {
-  const config = readVoiceConfig();
-  const body = new FormData();
-
-  if (config.baseUrl.trim()) {
-    body.append('file', blob, filename);
-    body.append('model', config.sttModel || 'whisper-1');
-    return fetch(voiceDirectUrl(config.baseUrl.trim(), '/audio/transcriptions'), {
-      method: 'POST',
-      headers: config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {},
-      body,
-    });
-  }
-
-  body.append('audio', blob, filename);
-  return api.voice.transcribe(body, voiceConfigHeaders());
 }
 
 /**

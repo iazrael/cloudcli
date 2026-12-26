@@ -1737,22 +1737,9 @@ export type FileTreeServices = {
  */
 export type VoiceRequestOverrides = {
   apiKey?: string;
-  sttModel?: string;
   ttsModel?: string;
   ttsVoice?: string;
   ttsFormat?: string;
-};
-
-/**
- * Uploaded audio accepted by the Voice transcription service.
- *
- * Routes translate Multer's transport-specific file object into this minimal
- * shape so the service does not depend on Express or Multer types.
- */
-export type VoiceAudioUpload = {
-  bytes: Buffer;
-  mimeType: string;
-  fileName: string;
 };
 
 /**
@@ -1787,10 +1774,6 @@ export type VoiceServiceResult<TValue> =
  */
 export type VoiceService = {
   getHealth(): { configured: boolean };
-  transcribe(input: {
-    audio: VoiceAudioUpload;
-    overrides: VoiceRequestOverrides;
-  }): Promise<VoiceServiceResult<{ text: string }>>;
   synthesizeSpeech(input: {
     text: string;
     overrides: VoiceRequestOverrides;
@@ -3526,3 +3509,16 @@ export type SessionInterruption = {
 export type OpenCodeMcpServerConfig =
   | { type: 'local'; command: string[]; cwd?: string; environment: Record<string, string>; codemode: boolean }
   | { type: 'remote'; url: string; headers: Record<string, string>; oauth: false; codemode: boolean };
+
+// ── Local speech recognition ──────────────────────────────────────────
+/** Explicit built-in catalog consumed by the installer, worker and local model administrator. */
+export type ModelSpec = {
+  id: string;
+  label: string;
+  revision: string;
+  source: string;
+  files: readonly (readonly [string, number, string])[];
+  archive?: { bytes: number; digest: string };
+  /** Final silence is model-specific; chosen with tail-word regression measurements. */
+  tailPaddingMs?: number;
+};
