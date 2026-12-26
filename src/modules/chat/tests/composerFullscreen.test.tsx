@@ -14,16 +14,16 @@ vi.mock('react-i18next', async (importOriginal) => {
   };
 });
 
+const voiceFixture = vi.hoisted(() => ({
+  state: 'idle', text: '', error: null as string | null,
+  toggle: vi.fn(), cancel: vi.fn(), start: vi.fn(), finish: vi.fn(), dismiss: vi.fn(),
+}));
 vi.mock('@/shared/hooks/useAsrModel', () => ({
-  useAsrModel: () => null,
+  useAsrModel: () => ({status:'ready'}),
 }));
 
 vi.mock('@/modules/chat/hooks/useVoiceInput', () => ({
-  useVoiceInput: () => ({
-    state: 'idle',
-    toggle: vi.fn(),
-    stop: vi.fn(),
-  }),
+  useVoiceInput: () => voiceFixture,
 }));
 
 vi.mock('@/modules/chat/utils/approvalNoteStatusStore', () => ({
@@ -132,6 +132,7 @@ function renderComposer(overrides: Partial<React.ComponentProps<typeof ChatCompo
 describe('ChatComposer fullscreen editor', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    voiceFixture.state = 'idle'; voiceFixture.text = ''; voiceFixture.error = null;
   });
 
   test('hides the expand button until input exceeds two lines', () => {
@@ -197,6 +198,44 @@ describe('ChatComposer fullscreen editor', () => {
     }
   });
 
+  test('voice uses the original composer body, locks draft editing and restores the same textarea on cancel or uncertainty', () => {
+    const {container, props, rerender} = renderComposer({
+      voiceScope:'session-1', voiceAccount:'1', prepareVoiceTarget:async()=>({sessionId:'session-1',options:{}}),
+      openAsyncQuestions:[], input:'keep draft', hasInput:true,
+    });
+    const textarea=screen.getByPlaceholderText('Type a message...') as HTMLTextAreaElement;
+    textarea.focus();
+    const body=container.querySelector('[data-slot="prompt-input-body"]')!;
+    for (const state of ['connecting','recording','finalizing']) {
+      voiceFixture.state=state; voiceFixture.text='real subtitle';
+      rerender(<ChatComposer {...props} providerLabel={state}/>);
+      assert.ok(body.querySelector('.voice-surface'));
+      assert.ok(body.textContent?.includes('real subtitle'));
+      assert.ok(textarea.disabled && textarea.readOnly);
+      assert.equal(textarea.value,'keep draft');
+      assert.notEqual(document.activeElement,textarea);
+      fireEvent.keyDown(textarea,{key:'Enter'});
+      fireEvent.change(textarea,{target:{value:'overwritten'}});
+      fireEvent.paste(textarea);
+      fireEvent.click(screen.getByRole('button',{name:'Clear input'}));
+      fireEvent.submit(container.querySelector('form')!);
+    }
+    assert.equal((props.onInputChange as ReturnType<typeof vi.fn>).mock.calls.length,0);
+    assert.equal((props.onTextareaKeyDown as ReturnType<typeof vi.fn>).mock.calls.length,0);
+    assert.equal((props.onTextareaPaste as ReturnType<typeof vi.fn>).mock.calls.length,0);
+    assert.equal((props.onClearInput as ReturnType<typeof vi.fn>).mock.calls.length,0);
+    assert.equal((props.onSubmit as ReturnType<typeof vi.fn>).mock.calls.length,0);
+    voiceFixture.state='uncertain'; voiceFixture.text=''; voiceFixture.error='uncertain';
+    rerender(<ChatComposer {...props} providerLabel='uncertain'/>);
+    assert.equal(body.querySelector('.voice-surface'),null);
+    assert.equal(textarea.disabled,false);
+    assert.equal(textarea.value,'keep draft');
+    assert.ok(screen.getAllByText('voice.checkStatus').length);
+    voiceFixture.state='idle'; voiceFixture.error=null;
+    rerender(<ChatComposer {...props}/>);
+    assert.equal(screen.getByPlaceholderText('Type a message...'),textarea);
+    assert.equal(textarea.value,'keep draft');
+  });
   test('exits fullscreen on submit, but stays fullscreen when user clicks Clear', () => {
     const { container, rerender, props } = renderComposer({ isTextareaExpanded: true });
     fireEvent.click(screen.getByRole('button', { name: 'Fullscreen editor' }));

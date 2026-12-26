@@ -1,7 +1,7 @@
 /* The meter is scoped to this control and updated from existing PCM frames. */
 .voice-action {
-  color: hsl(var(--primary-foreground));
-  background: hsl(var(--primary));
+  color: #fff;
+  background: linear-gradient(145deg, #087e81, #126255);
   box-shadow: 0 2px 5px #0003;
   transition: background 160ms, box-shadow 180ms;
   -webkit-touch-callout: none;
@@ -28,23 +28,23 @@
   position: absolute;
   inset: -3px;
   border: 2px solid #fb7185;
-  border-radius: 18px;
+  border-radius: 14px;
   opacity: calc(.25 + var(--voice-level) * .65);
   transform: scale(calc(1 + var(--voice-level) * .13));
   transition: transform 100ms linear, opacity 100ms linear;
 }
 .voice-action[data-voice-state="recording"] .voice-bars {
   position: absolute;
-  inset: auto 8px 4px;
+  inset: auto 7px 2px;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 2px;
-  height: 9px;
+  height: 7px;
 }
 .voice-bars i {
   width: 3px;
-  height: calc(2px + var(--voice-level) * 7px);
+  height: calc(2px + var(--voice-level) * 5px);
   border-radius: 2px;
   background: #ffb5bc;
   transition: height 100ms linear;
@@ -62,4 +62,67 @@
   .voice-action { border: 2px solid ButtonText; color: ButtonText; background: ButtonFace !important; }
   .voice-action[data-voice-state="recording"] { border-color: Highlight; }
   .voice-bars i { background: Highlight; }
+}
+
+
+/* Full-size real RMS history, visually behind the transcript, inside composer body. */
+.voice-surface {
+  --voice-level: 0;
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  padding: 10px 14px;
+  color: hsl(var(--foreground));
+}
+.voice-surface::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: radial-gradient(ellipse at 70% 90%, #ed4362, transparent 75%);
+  opacity: calc(.035 + var(--voice-level) * .08);
+  transition: opacity 100ms linear;
+}
+.voice-history {
+  pointer-events: none;
+  position: absolute;
+  z-index: -1;
+  inset: 28px 10px 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  gap: 3px;
+}
+.voice-history i {
+  width: 100%;
+  max-width: 10px;
+  height: calc(5% + var(--wave, 0) * 90%);
+  border-radius: 999px;
+  background: #eb4263;
+  opacity: .15;
+  transition: height 100ms linear;
+}
+.dark .voice-history i { background: #fb7185; opacity: .18; }
+.voice-surface[data-voice-state="connecting"] .voice-history,
+.voice-surface[data-voice-state="finalizing"] .voice-history { visibility: hidden; }
+.voice-surface[data-voice-state="recording"] { box-shadow: inset 3px 0 #e34a63; }
+.voice-transcript {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-history i, .voice-surface::before { transition: none; }
+  .voice-history i { height: 5%; }
+}
+@media (forced-colors: active) {
+  .voice-surface::before, .voice-history { display: none; }
 }

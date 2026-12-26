@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 import { api } from '@/shared/api';
 import { AUTH_SESSION_EXPIRED_EVENT, AUTH_TOKEN_REFRESHED_EVENT, getAuthTokenAccountScope } from '@/shared/authToken';
-import { AUTH_ACCOUNT_CHANGED_EVENT } from '@/shared/constants';
+import { AUTH_ACCOUNT_CHANGED_EVENT, VOICE_WAVE_HISTORY_SIZE } from '@/shared/constants';
 import { IS_PLATFORM } from '@/shared/utils';
 import { getChatDraftSessionGeneration, subscribeToChatDrafts } from '@/shared/chatDrafts';
 import { clearVoiceReceipts, forgetVoiceReceipt, readVoiceReceipt, rememberVoiceReceipt } from '@/shared/voiceReceipts';
@@ -45,7 +45,19 @@ export function useVoiceInput(
   const [error, setError] = useState<string | null>(null);
   // The meter is an ephemeral visual sink, not transcript or React state.
   const meterRef = useRef<HTMLSpanElement>(null);
+  const waveformRef = useRef<HTMLDivElement>(null);
   const meterClock = useRef(-Infinity);
+  // A short display-only history of RMS values, reset when the recording ends.
+  const waveLevels = useRef(new Float32Array(VOICE_WAVE_HISTORY_SIZE));
+  const resetMeter = useCallback(() => {
+    meterRef.current?.style.setProperty('--voice-level', '0');
+    waveformRef.current?.style.setProperty('--voice-level', '0');
+    waveLevels.current.fill(0);
+    for (let i = 0; i < waveLevels.current.length; i++) {
+      waveformRef.current?.style.setProperty(`--wave-${i}`, '0');
+    }
+    meterClock.current = -Infinity;
+  }, []);
   const turnRef = useRef<Turn | null>(null);
   const scopeRef = useRef(scope);
   const accountRef = useRef(account);
@@ -57,8 +69,7 @@ export function useVoiceInput(
   }, [scope,account,onAccepted]);
 
   const stopAudio = useCallback((turn: Turn) => {
-    meterRef.current?.style.setProperty('--voice-level', '0');
-    meterClock.current = -Infinity;
+    resetMeter();
     turn.stream?.getTracks().forEach((track) => {track.onended = null; track.onmute = null; track.stop();});
     if (turn.capture) {turn.capture.port.onmessage = null; turn.capture.disconnect(); turn.capture = undefined;}
     if (turn.source) {turn.source.disconnect(); turn.source = undefined;}
@@ -67,7 +78,7 @@ export function useVoiceInput(
       if (turn.context.state !== 'closed') void turn.context.close().catch(() => {});
       turn.context = undefined;
     }
-  }, []);
+  }, [resetMeter]);
   const dispose = useCallback((turn: Turn, reason?: string, preserve = false) => {
     if (turnRef.current !== turn) return;
     turnRef.current = null;
@@ -277,6 +288,14 @@ export function useVoiceInput(
                   const rms = Math.sqrt(squares / samples.length);
                   const level = Math.min(1, Math.max(0, (20 * Math.log10(Math.max(rms, 0.00001)) + 50) / 38));
                   meterRef.current?.style.setProperty('--voice-level', level.toFixed(3));
+                  const wave = waveLevels.current;
+                  wave.copyWithin(0, 1);
+                  wave[wave.length - 1] = level;
+                  const surface = waveformRef.current;
+                  if (surface) {
+                    surface.style.setProperty('--voice-level', level.toFixed(3));
+                    for (let i = 0; i < wave.length; i++) surface.style.setProperty(`--wave-${i}`, wave[i].toFixed(3));
+                  }
                 }
                 try {socket.send(binary);} catch {fail('connection');}
               } else if (frame.type === 'flushed' && turn.intent === 'flush') {
@@ -320,13 +339,13 @@ export function useVoiceInput(
     if (!turn || turn.intent !== 'record') return;
     // Release while permission, setup, or network is pending: never submit unseen audio.
     if (!turn.capture) { cancel(); return; }
-    meterRef.current?.style.setProperty('--voice-level', '0');
+    resetMeter();
     turn.intent = 'flush';
     setState('finalizing');
     clearTimeout(turn.timer);
     turn.timer = setTimeout(() => dispose(turn, 'timeout', true), 2000);
     turn.capture.port.postMessage('flush');
-  }, [cancel, dispose]);
+  }, [cancel, dispose, resetMeter]);
 
   const toggle = useCallback(() => {
     if (state === 'idle') void start();
@@ -334,5 +353,5 @@ export function useVoiceInput(
     else if (state === 'uncertain' && turnRef.current) void checkReceipt(turnRef.current);
   }, [state, start, finish, checkReceipt]);
 
-  return {state, text, error, meterRef, start, finish, cancel, toggle, dismiss: () => {setText(''); setError(null);}};
+  return {state, text, error, meterRef, waveformRef, start, finish, cancel, toggle, dismiss: () => {setText(''); setError(null);}};
 }

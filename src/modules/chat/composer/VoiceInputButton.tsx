@@ -33,7 +33,7 @@ export default function VoiceInputButton({state,meterRef,error,onStart,onFinish,
       aria-busy={state === 'connecting' || state === 'finalizing'}
       aria-label={label}
       aria-pressed={active}
-      className="voice-action relative inline-flex h-12 w-12 shrink-0 touch-none select-none items-center justify-center rounded-2xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      className="voice-action relative inline-flex h-10 w-10 shrink-0 touch-none select-none items-center justify-center rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       disabled={state === 'finalizing'}
       onPointerDown={event => {
         if (event.button !== 0 || !event.isPrimary || pointer.current) return;
@@ -77,8 +77,8 @@ export default function VoiceInputButton({state,meterRef,error,onStart,onFinish,
         <span className="voice-bars">{[0, 1, 2, 3, 4].map(i => <i key={i} />)}</span>
       </span>
       {sliding ? <X className="relative size-5"/> : state === 'recording' ? <Square className="relative size-5 fill-current" /> :
-        state === 'connecting' || state === 'finalizing' ? <Loader2 className="relative size-6 motion-safe:animate-spin" /> :
-          state === 'uncertain' ? <History className="relative size-6" /> : error ? <CircleAlert className="relative size-6" /> : <Mic className="relative size-6" strokeWidth={2.3} />}
+        state === 'connecting' || state === 'finalizing' ? <Loader2 className="relative size-5 motion-safe:animate-spin" /> :
+          state === 'uncertain' ? <History className="relative size-5" /> : error ? <CircleAlert className="relative size-5" /> : <Mic className="relative size-5" strokeWidth={2.3} />}
     </button>
   );
 }
