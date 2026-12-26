@@ -1015,14 +1015,38 @@ export function createBotMemoryDreamService(
       ensureActive();
 
       const plan = parseAndGuardDreamPlan(promptResult.text, bundle);
+      // The model already ran, so a rejected plan must still leave a trace in the activity feed.
+      const skipAfterPrompt = (reason: string, summary: string): BotDreamRunResult => {
+        appendBotActivity(bot.projectPath, {
+          botId,
+          type: 'dream',
+          status: 'skipped',
+          trigger,
+          atMs: now().getTime(),
+          durationMs: Math.max(0, now().getTime() - startedAtMs),
+          provider,
+          model,
+          summary,
+          details: { reason },
+        });
+        return {
+          status: 'skipped',
+          botId,
+          trigger,
+          summary,
+          stats: { ...EMPTY_STATS },
+          backupDir: null,
+          reason,
+          ranAtMs: startedAtMs,
+        };
+      };
       const affectedSlugs = [
         ...plan.upsertKnowledgeNotes.map((note) => note.slug),
         ...plan.deleteKnowledgeSlugs,
       ];
       // Reject the whole plan: retirement may depend on a proposed note write.
       if (affectedSlugs.some((slug) => readOnlySlugs.has(slug))) {
-        return { status: 'skipped', botId, trigger, summary: '专题未完整加载，已跳过整理',
-          stats, backupDir, reason: 'incomplete_note', ranAtMs: startedAtMs };
+        return skipAfterPrompt('incomplete_note', '专题未完整加载，已跳过整理');
       }
       if (plan.skip) {
         const nextState: BotDreamState = {
@@ -1036,50 +1060,18 @@ export function createBotMemoryDreamService(
           lastError: null,
         };
         botWorkspaceStore.writeDreamState(bot.projectPath, nextState);
-        appendBotActivity(bot.projectPath, {
-          botId,
-          type: 'dream',
-          status: 'skipped',
-          trigger,
-          atMs: now().getTime(),
-          durationMs: Math.max(0, now().getTime() - startedAtMs),
-          provider,
-          model,
-          summary: plan.summary,
-          details: { reason: 'model_noop' },
-        });
-        broadcastBotsChanged(botId, 'memory_dream');
-        return {
-          status: 'skipped',
-          botId,
-          trigger,
-          summary: plan.summary,
-          stats: { ...EMPTY_STATS },
-          backupDir: null,
-          reason: 'model_noop',
-          ranAtMs: startedAtMs,
-        };
+        return skipAfterPrompt('model_noop', plan.summary);
       }
 
       // Check workspace & Bot persona changes after the model returns.
       const latestBot = botsService.getBotById(botId) ?? bot;
       const current = collectDreamInputs(latestBot, now());
       if (current.memorySha256 !== bundle.memorySha256) {
-        return {
-          status: 'skipped',
-          botId,
-          trigger,
-          summary: '整理期间 MEMORY.md 已被手动更新，跳过写入以免覆盖',
-          stats: { ...EMPTY_STATS },
-          backupDir: null,
-          reason: 'memory_changed_concurrently',
-          ranAtMs: startedAtMs,
-        };
+        return skipAfterPrompt('memory_changed_concurrently', '整理期间 MEMORY.md 已被手动更新，跳过写入以免覆盖');
       }
 
       if (current.inputHash !== bundle.inputHash) {
-        return { status: 'skipped', botId, trigger, summary: '整理期间工作区内容已更新，跳过写入',
-          stats, backupDir, reason: 'workspace_changed_concurrently', ranAtMs: startedAtMs };
+        return skipAfterPrompt('workspace_changed_concurrently', '整理期间工作区内容已更新，跳过写入');
       }
       for (const note of plan.upsertKnowledgeNotes) {
         if (!bundle.knowledgeNotes.some((entry) => entry.slug === note.slug)) {
@@ -1244,7 +1236,6 @@ export function createBotMemoryDreamService(
           cleanedEpisodes: plan.cleanupEpisodeDateKeys,
         },
       });
-      broadcastBotsChanged(botId, 'memory_dream');
 
       return {
         status: 'completed',
@@ -1367,6 +1358,9 @@ export function createBotMemoryDreamService(
       if (current?.generation === generation) {
         inFlightByBot.delete(botId);
       }
+      // Every outcome ends the run: open panels re-read `isDreaming` only on this event,
+      // so without it a failed or preempted run leaves "Dream now" disabled.
+      broadcastBotsChanged(botId, 'memory_dream');
     }
   };
 

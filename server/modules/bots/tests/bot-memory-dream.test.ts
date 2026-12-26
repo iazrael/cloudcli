@@ -17,6 +17,7 @@ import {
   userDb,
 } from '@/modules/database/index.js';
 import { scheduledJobsSettingsService } from '@/modules/scheduled-jobs/index.js';
+import { connectedClients, WS_OPEN_STATE } from '@/modules/websocket/index.js';
 import { AppError, isTimeWithinWallClockWindow } from '@/shared/utils.js';
 
 import {
@@ -86,6 +87,13 @@ async function withIsolatedDreamEnv(
     }
     await rm(tempDir, { recursive: true, force: true });
   }
+}
+
+/** Reasons recorded on skipped dream runs, newest first. */
+function dreamSkipReasons(botId: string): Array<unknown> {
+  return listBotActivities(botId, { types: ['dream'] }).entries
+    .filter((entry) => entry.status === 'skipped')
+    .map((entry) => entry.details?.reason);
 }
 
 test('per-Bot automation settings validate quiet hours, dream windows (including overnight wrap), and custom dream model', async () => {
@@ -853,6 +861,7 @@ test('BotMemoryDreamService skips write on concurrent manual MEMORY.md edit (CAS
       assert.equal(casRes.reason, 'memory_changed_concurrently');
       assert.match(readFileSync(getBotMemoryFilePath(projectPath), 'utf8'), /用户刚刚手写的新规则/);
       assert.equal(botWorkspaceStore.listKnowledgeNotes(projectPath).length, 0);
+      assert.deepEqual(dreamSkipReasons(bot.botId), ['memory_changed_concurrently']);
 
       // Case B: Knowledge-only dream (zero ledger writes) still syncs workspace hybrid index immediately.
       const dreamServiceKbOnly = createBotMemoryDreamService({
@@ -974,6 +983,7 @@ test('Dream protects incomplete notes, concurrent edits and fresh episode bodies
       assert.equal((await service.runDream(bot.botId)).reason, 'incomplete_note');
       assert.equal(botWorkspaceStore.readKnowledgeNote(projectPath, 'topic')?.content.trim(), original);
       assert.ok(existsSync(ep));
+      assert.deepEqual(dreamSkipReasons(bot.botId), ['incomplete_note']);
       botWorkspaceStore.writeKnowledgeNote(projectPath, 'topic', '# Short');
       const result = await service.runDream(bot.botId);
       assert.equal(result.stats.knowledgeDeleted, 1);
@@ -984,7 +994,58 @@ test('Dream protects incomplete notes, concurrent edits and fresh episode bodies
       assert.equal((await service.runDream(bot.botId)).reason, 'workspace_changed_concurrently');
       assert.equal(botWorkspaceStore.readKnowledgeNote(projectPath, 'topic')?.content.trim(), '# User edit');
       assert.ok(existsSync(ep));
+      assert.deepEqual(dreamSkipReasons(bot.botId).sort(), ['incomplete_note', 'workspace_changed_concurrently']);
     } finally {
+      manager.close();
+    }
+  });
+});
+
+test('Dream announces every finished run so the panel drops its dreaming state after skips, preemption and failures', async () => {
+  await withIsolatedDreamEnv(async ({ projectPath }) => {
+    const bot = botsService.createBot({ projectPath, name: 'Announce', defaultProvider: 'codex' });
+    const manager = createBotMemoryManager();
+    botWorkspaceStore.writeKnowledgeNote(projectPath, 'topic', '# Note');
+    const frames: Array<{ kind?: string; botId?: string }> = [];
+    const observer = { readyState: WS_OPEN_STATE, send: (data: string) => frames.push(JSON.parse(data)) };
+    connectedClients.add(observer as never);
+    let step: 'concurrent-edit' | 'fail' | 'preempt' | 'complete' = 'concurrent-edit';
+    const service = createBotMemoryDreamService({
+      memoryManager: manager,
+      runRegistry: createBotRunRegistry(),
+      runAgentPrompt: async ({ provider }) => {
+        if (step === 'fail') {
+          throw new Error('model unavailable');
+        }
+        if (step === 'preempt') {
+          assert.ok(service.preempt(bot.botId));
+        }
+        if (step === 'concurrent-edit') {
+          botWorkspaceStore.writeKnowledgeNote(projectPath, 'topic', '# User edit');
+        }
+        return { provider, mode: 'codex-auxiliary-worker', text: JSON.stringify({
+          skip: false, summary: '整理',
+          knowledgeNotes: { upsert: [{ slug: 'fresh-topic', content: '# Fresh' }] },
+        }) };
+      },
+    });
+    const announcements = () => frames.filter((frame) => frame.kind === 'bots_changed' && frame.botId === bot.botId).length;
+    try {
+      assert.equal((await service.runDream(bot.botId)).reason, 'workspace_changed_concurrently');
+      assert.equal(announcements(), 1);
+      step = 'fail';
+      assert.equal((await service.runDream(bot.botId, { trigger: 'auto' })).status, 'failed');
+      assert.equal(announcements(), 2);
+      step = 'preempt';
+      assert.equal((await service.runDream(bot.botId)).status, 'preempted');
+      assert.equal(announcements(), 3);
+      assert.equal(service.isDreaming(bot.botId), false);
+      step = 'complete';
+      assert.equal((await service.runDream(bot.botId)).status, 'completed');
+      assert.equal(announcements(), 4, 'a finished run is announced exactly once');
+      assert.equal(service.isDreaming(bot.botId), false);
+    } finally {
+      connectedClients.delete(observer as never);
       manager.close();
     }
   });
