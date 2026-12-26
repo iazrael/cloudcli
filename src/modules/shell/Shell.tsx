@@ -191,6 +191,7 @@ export default function Shell({
   const {
     pendingPaste,
     sendRawInput,
+    sendTerminalData,
     requestClipboardPaste,
     handleNativePasteEvent,
     confirmPendingPaste,
@@ -261,6 +262,13 @@ export default function Shell({
   }, [modifiers]);
 
   useEffect(() => {
+    if (!isActive) {
+      modifiersRef.current = EMPTY_SHELL_MODIFIERS;
+      blurTerminalInput?.();
+    }
+  }, [blurTerminalInput, isActive]);
+
+  useEffect(() => {
     interactionHandlersRef.current = {
       onTerminalData: (data, isComposing, applicationCursorKeysMode) => {
         const currentModifiers = modifiersRef.current;
@@ -275,7 +283,7 @@ export default function Shell({
         if (consumedModifiers) {
           clearModifiers();
         }
-        sendRawInput(output);
+        sendTerminalData(output);
       },
       onNativePaste: handleNativePasteEvent,
       onLongPressCopy: openCopyOverlay,
@@ -289,7 +297,7 @@ export default function Shell({
         clearModifiers();
       },
     };
-  }, [clearModifiers, handleNativePasteEvent, openCopyOverlay, sendRawInput]);
+  }, [clearModifiers, handleNativePasteEvent, openCopyOverlay, sendTerminalData]);
 
   // Check xterm.js buffer for CLI prompt patterns (❯ N. label)
   const checkBufferForPrompt = useCallback(() => {

@@ -4,7 +4,6 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  MAX_OSC_CLIPBOARD_LENGTH,
   applyModifiersToTerminalData,
   buildPastePreviewSummary,
   createSafeOscClipboardProvider,
@@ -14,7 +13,11 @@ import {
   requiresPasteConfirmation,
 } from '@/modules/shell/utils/shellKeyEncoding';
 import { StandaloneShell } from '@/modules/standalone-shell';
-import { EMPTY_SHELL_MODIFIERS, TERMINAL_INIT_DELAY_MS } from '@/shared/constants';
+import {
+  EMPTY_SHELL_MODIFIERS,
+  MAX_OSC_CLIPBOARD_LENGTH,
+  TERMINAL_INIT_DELAY_MS,
+} from '@/shared/constants';
 import { ThemeProvider } from '@/shared/context/ThemeContext';
 import type { Project } from '@/shared/types';
 import { readUserPreference, resetUserPreferences } from '@/shared/userSettings';
@@ -527,6 +530,42 @@ describe('Stage B mobile terminal UX, touch gestures, and clipboard security', (
     expect(screen.queryByTestId('shell-scroll-to-bottom')).toBeNull();
     expect(document.activeElement).not.toBe(term.textarea);
 
+    // 2b. Rapid off-bottom -> onWriteParsed output -> back-to-bottom inside a single 80ms UI throttle window
+    // must NOT leave a stale unread scroll-to-bottom indicator once the throttle flushes!
+    term.buffer.active.baseY = 50;
+    term.buffer.active.viewportY = 40;
+    term.viewport!.scrollTop = 300;
+    act(() => {
+      // Prime the 80ms scroll UI throttle window starting from off-bottom -> back to bottom
+      term.emitScroll();
+    });
+    term.buffer.active.viewportY = 50;
+    term.viewport!.scrollTop = 400;
+    act(() => {
+      // Return to bottom so `lastEmittedAtBottom` becomes true while starting a fresh 80ms throttle window
+      vi.advanceTimersByTime(100);
+      term.emitScroll();
+    });
+    act(() => {
+      // Inside the active 80ms throttle window: scroll up -> local writeParsed marks unread -> scroll right back to bottom
+      term.buffer.active.viewportY = 20;
+      term.viewport!.scrollTop = 200;
+      term.emitScroll();
+      term.emitWriteParsed();
+    });
+    expect(screen.getByTestId('shell-scroll-to-bottom')).toBeTruthy();
+    expect(screen.getByTestId('shell-scroll-unread-dot')).toBeTruthy();
+
+    act(() => {
+      // User immediately scrolls back to bottom before the 80ms throttle expires
+      term.buffer.active.viewportY = 50;
+      term.viewport!.scrollTop = 400;
+      term.emitScroll();
+      vi.advanceTimersByTime(100);
+    });
+    expect(screen.queryByTestId('shell-scroll-to-bottom')).toBeNull();
+    expect(screen.queryByTestId('shell-scroll-unread-dot')).toBeNull();
+
     // 3. Alternate screen (vim/less) converts single-finger touch scroll into synthetic WheelEvent
     term.buffer.active.type = 'alternate';
     const wheelEvents: number[] = [];
@@ -778,6 +817,16 @@ describe('Stage B mobile terminal UX, touch gestures, and clipboard security', (
     );
     expect(screen.queryByTestId('shell-paste-modal')).toBeNull();
     expect(socketB.readyState).toBe(1);
+
+    // While hidden (`isActive=false`), stray plain-text `onData` (e.g. late IME commit) is blocked,
+    // whereas automatic xterm terminal protocol replies (e.g. CPR `\x1b[24;1R` or OSC 11 reply) pass through!
+    const hiddenTermB = mockTerminals[mockTerminals.length - 1]!;
+    act(() => {
+      hiddenTermB.emitData('late-ime-text');
+      hiddenTermB.emitData('\x1b[24;1R');
+    });
+    expect(readSentInputs(socketB)).toEqual(['\x1b[24;1R']);
+    socketB.sent.length = 0;
 
     view.rerender(
       <ThemeProvider>

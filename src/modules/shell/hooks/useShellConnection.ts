@@ -5,6 +5,7 @@ import type { Terminal } from '@xterm/xterm';
 
 import type { Project, ProjectSession, ShellExitState, ShellLaunchMode } from '@/shared/types';
 import { TERMINAL_INIT_DELAY_MS } from '@/shared/constants';
+import { fitSmallTouchTerminalCellGrid } from '@/modules/shell/utils/shellTouchScrollController';
 import { getShellWebSocketUrl, parseShellMessage, sendSocketMessage } from '@/modules/shell/utils/socket';
 import { readSelectedProvider } from '@/shared/selectedProvider';
 
@@ -209,7 +210,9 @@ export function useShellConnection({
               return;
             }
 
-            currentFitAddon.fit();
+            if (!fitSmallTouchTerminalCellGrid(currentTerminal)) {
+              currentFitAddon.fit();
+            }
             const forceRestart = forceRestartOnInitRef.current;
             forceRestartOnInitRef.current = false;
 

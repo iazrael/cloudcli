@@ -34,7 +34,7 @@
 
 import type { IClipboardProvider } from '@xterm/addon-clipboard';
 
-import { EMPTY_SHELL_MODIFIERS } from '@/shared/constants';
+import { EMPTY_SHELL_MODIFIERS, MAX_OSC_CLIPBOARD_LENGTH } from '@/shared/constants';
 import type { ShellLaunchMode, ShellModifiers } from '@/shared/types';
 
 const CSI_TILDE: Record<string, string> = {
@@ -320,8 +320,6 @@ export function buildPastePreviewSummary(text: string): {
 }
 
 const BRACKETED_PASTE_MARKER_REGEX = /(?:\x1b\[|\x9b)0*20[01](?:;[0-9;]*)?~/g;
-
-export const MAX_OSC_CLIPBOARD_LENGTH = 65_536;
 
 /**
  * Prepares plain text for PTY delivery, preserving xterm bracketed-paste

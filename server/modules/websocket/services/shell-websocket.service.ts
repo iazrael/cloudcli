@@ -465,6 +465,19 @@ function resolveBestEffortRealPath(
   }
 }
 
+function isCanonicalDirectoryDefinitivelyGone(
+  canonicalPath: string,
+  fsOps: ShellFsOperations = fs,
+): boolean {
+  try {
+    const stats = fsOps.statSync(canonicalPath);
+    return !stats.isDirectory();
+  } catch (error) {
+    const code = readErrnoCode(error);
+    return Boolean(code && DEFINITIVE_MISSING_DIR_ERROR_CODES.has(code));
+  }
+}
+
 function cleanupInvalidatedDirectorySessions(
   rawProjectPath: unknown,
   principalKey: string,
@@ -488,6 +501,17 @@ function cleanupInvalidatedDirectorySessions(
       entry.knownPaths.has(resolvedCandidate) ||
       entry.knownPaths.has(bestEffortReal)
     ) {
+      // A deleted historical symlink alias must NOT kill a PTY whose canonical
+      // real directory still exists on disk — only prune the stale aliases.
+      if (!isCanonicalDirectoryDefinitivelyGone(entry.projectPath, fsOps)) {
+        for (const staleAlias of [trimmed, resolvedCandidate, bestEffortReal]) {
+          if (staleAlias !== entry.projectPath) {
+            entry.knownPaths.delete(staleAlias);
+          }
+        }
+        continue;
+      }
+
       if (entry.timeoutId) {
         clearTimeout(entry.timeoutId);
       }
@@ -1103,6 +1127,10 @@ export function handleShellConnection(
           }
         }
 
+        const termCols = clampTerminalDimension(readNumber(data.cols, 80), 80);
+        const termRows = clampTerminalDimension(readNumber(data.rows, 24), 24);
+        const hasExplicitDimensions = data.cols !== undefined || data.rows !== undefined;
+
         const existingSession =
           isLoginCommand || forceRestart ? null : ptySessionsMap.get(ptySessionKey);
         if (existingSession) {
@@ -1135,12 +1163,17 @@ export function handleShellConnection(
           }
 
           existingSession.ws = ws;
+          if (hasExplicitDimensions) {
+            try {
+              existingSession.pty.resize(termCols, termRows);
+            } catch (resizeError) {
+              console.warn('[WARN] Failed to resize reconnected PTY:', resizeError);
+            }
+          }
           sendClaudeColorScheme(ws, existingSession.claudeColorScheme);
           return;
         }
 
-        const termCols = clampTerminalDimension(readNumber(data.cols, 80), 80);
-        const termRows = clampTerminalDimension(readNumber(data.rows, 24), 24);
         const prioritizedPath = prioritizeUserNpmGlobalBin(process.env);
 
         let shell: string;

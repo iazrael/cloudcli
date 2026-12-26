@@ -44,21 +44,20 @@ import type { ITerminalOptions } from '@xterm/xterm';
 
 import { createSafeOscClipboardProvider } from '@/modules/shell/utils/shellKeyEncoding';
 import {
-  DEFAULT_TERMINAL_FONT_SIZE,
   clampTerminalFontSize,
   fitSmallTouchTerminalCellGrid,
   installShellTouchAndScrollController,
   isSmallTouchScreen,
-  type ShellTouchScrollController,
 } from '@/modules/shell/utils/shellTouchScrollController';
 import { sendSocketMessage } from '@/modules/shell/utils/socket';
 import { ensureXtermFocusStyles } from '@/modules/shell/utils/terminalStyles';
-import { TERMINAL_INIT_DELAY_MS } from '@/shared/constants';
+import { DEFAULT_TERMINAL_FONT_SIZE, TERMINAL_INIT_DELAY_MS } from '@/shared/constants';
 import { useTheme } from '@/shared/context/ThemeContext';
 import type {
   Project,
   ShellLaunchMode,
   ShellTerminalInteractionHandlers,
+  ShellTouchScrollController,
 } from '@/shared/types';
 import {
   readUserPreference,

@@ -1808,6 +1808,16 @@ export type ShellTerminalInteractionHandlers = {
   onTerminalBlur?: (relatedTarget: HTMLElement | null) => void;
 };
 
+/** Imperative touch-gesture and scroll-lock controller attached to a mounted xterm container. */
+export type ShellTouchScrollController = {
+  isAtBottom: () => boolean;
+  inTouchFocusWindow: () => boolean;
+  recordUserTouchFocus: () => void;
+  notifyOutputReceived: () => void;
+  scrollToBottom: () => void;
+  dispose: () => void;
+};
+
 // ---------------------------
 
 //----------------- SIDEBAR ------------

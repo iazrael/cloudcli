@@ -24,7 +24,7 @@
 ### 2. 服务端无歧义 PTY 身份、目录复核与代际防串写
 
 - **认证主体提取**：`websocket-server.service.ts` 将 `AuthenticatedWebSocketRequest` 传入 `handleShellConnection(ws, dependencies.shell, incomingRequest)`（第三参数可选，兼容现有单测）。服务端从 `request.user` 提取稳定主体标识（`userId ?? id ?? username`，未注入请求对象时回退 `'local'`），绝不信任客户端自报身份。
-- **重连前目录校验、`realpath` 规范化与异常分级**：无论新建还是重连，非空 `projectPath`（及 `'interactive'` / `'agent'` 模式的所有请求）必须先通过 `fs.statSync`（确认为目录）与 `fs.realpathSync` 规范化软链接路径；区分目录确实不存在（`ENOENT` / `ENOTDIR` / `ELOOP`）与权限异常（`EACCES` / `EPERM`）或临时 I/O 故障，仅在确认目录不存在时回收当前认证主体下的孤儿 PTY，避免临时文件系统抖动误杀存活 PTY。
+- **重连前目录校验、`realpath` 规范化、异常分级与尺寸同步**：无论新建还是重连，非空 `projectPath`（及 `'interactive'` / `'agent'` 模式的所有请求）必须先通过 `fs.statSync`（确认为目录）与 `fs.realpathSync` 规范化软链接路径；区分目录确实不存在（`ENOENT` / `ENOTDIR` / `ELOOP`）与权限异常（`EACCES` / `EPERM`）或临时 I/O 故障，仅在确认底层真实目录也不存在时回收当前认证主体下的孤儿 PTY（若仅历史软链别名被删而真实目录仍存活则仅移除失效别名），避免误杀存活 PTY；重连复用已有 PTY 时按客户端携带的校验后 `cols/rows` 立即执行 `pty.resize()`，避免手机接管桌面终端后尺寸停留在桌面列宽。
 - **无歧义 PTY Key**：
   - `interactive`：`${principalKey}::${realCwd}::interactive`（与聊天 `sessionId` 完全解耦）。
   - `command`：`${principalKey}::${realCwd}::command::${sha256(initialCommand)}`（消除原 16 字符 Base64 前缀截断碰撞）。
@@ -68,7 +68,7 @@
 - **复制弹层与安全纯文本粘贴网关（`modals/ShellCopyOverlay.tsx`、`modals/ShellPasteModal.tsx`、`hooks/useShellInputGateway.ts`）**：
   - 剔除 TermBeam「选中文本自动写剪贴板」与「粘贴图片自动上传」。
   - `oscClipboardProvider.readText` 恒返回 `''`，彻底封堵 OSC 52 程序输出读取系统剪贴板；`oscClipboardProvider.writeText` 仅限 `command`（登录/显式命令）模式触发显式用户授权条（`interactive` 与 `agent` 模式均拒绝）。
-  - 统一输入与粘贴网关在异步开始前捕获 `{ projectKey, mode, socket, generation }` 快照并绑定 `isActive` 可见状态；终端切入隐藏态、切换目录、关闭、重连或断线立即递增代际作废异步粘贴并关闭待确认弹窗。单行无 `Tab`/控制字符纯文本直接粘贴；含换行、`Tab` 或其他控制字符的文本弹出 `ShellPasteModal` 展示转义高亮预览，确认后按 `terminal.modes.bracketedPasteMode` 包裹 `\x1b[200~...\x1b[201~`（迭代清洗内嵌闭合标记防逃逸，且不追加 Enter）；剪贴板权限拒绝或不支持时自动降级为模态框内原生粘贴文本框。
+  - 统一输入与粘贴网关在异步开始前捕获 `{ projectKey, mode, socket, generation }` 快照并对粘贴及主动用户操作绑定 `isActive` 可见状态；终端切入隐藏态、切换目录、关闭、重连或断线立即失焦、递增代际作废异步粘贴并关闭待确认弹窗，同时保留隐藏态 xterm 自动终端协议应答（如 `CPR` 光标坐标、`OSC 10/11` 颜色查询应答）透传至存活 PTY。单行无 `Tab`/控制字符纯文本直接粘贴；含换行、`Tab` 或其他控制字符的文本弹出 `ShellPasteModal` 展示转义高亮预览，确认后按 `terminal.modes.bracketedPasteMode` 包裹 `\x1b[200~...\x1b[201~`（迭代清洗内嵌闭合标记防逃逸，且不追加 Enter）；剪贴板权限拒绝或不支持时自动降级为模态框内原生粘贴文本框。
 
 ## 四、验证与风险控制
 

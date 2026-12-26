@@ -13,6 +13,9 @@ import type {
   ShellTargetSnapshot,
 } from '@/shared/types';
 
+// Automatic VT/xterm query replies (CPR, DSR, DA1/DA2/DA3, DECRQM, OSC 4/10/11/12, DCS) always start with ESC or 8-bit C1 introducers.
+const TERMINAL_PROTOCOL_REPLY_PREFIX_REGEX = /^[\x1b\x90\x9b\x9d\x9f]/;
+
 type UseShellInputGatewayOptions = {
   wsRef: MutableRefObject<WebSocket | null>;
   terminalRef: MutableRefObject<Terminal | null>;
@@ -28,6 +31,7 @@ type UseShellInputGatewayResult = {
   captureTargetSnapshot: () => ShellTargetSnapshot | null;
   isSnapshotActive: (snapshot: ShellTargetSnapshot | null) => snapshot is ShellTargetSnapshot;
   sendRawInput: (data: string, expectedSnapshot?: ShellTargetSnapshot | null) => boolean;
+  sendTerminalData: (data: string) => boolean;
   pastePlainText: (text: string, snapshot?: ShellTargetSnapshot | null) => boolean;
   requestClipboardPaste: () => Promise<void>;
   handleNativePasteEvent: (event: ClipboardEvent) => void;
@@ -151,10 +155,32 @@ export function useShellInputGateway({
       if (!liveSnapshot) {
         return false;
       }
-      sendSocketMessage(liveSnapshot.socket, { type: 'input', data });
-      return true;
+      return sendSocketMessage(liveSnapshot.socket, { type: 'input', data });
     },
     [captureTargetSnapshot, isSnapshotActive],
+  );
+
+  const sendTerminalData = useCallback(
+    (data: string): boolean => {
+      if (!data) {
+        return false;
+      }
+      if (isActiveRef.current) {
+        return sendRawInput(data);
+      }
+      // While the Shell tab is hidden in the background, user input and paste remain
+      // blocked, but automatic xterm protocol responses (e.g. CPR cursor position or
+      // OSC 10/11 color queries) must still reach the live PTY so CLIs do not time out.
+      if (!TERMINAL_PROTOCOL_REPLY_PREFIX_REGEX.test(data)) {
+        return false;
+      }
+      const socket = wsRef.current;
+      if (!isConnectedRef.current || !socket || socket.readyState !== WebSocket.OPEN) {
+        return false;
+      }
+      return sendSocketMessage(socket, { type: 'input', data });
+    },
+    [sendRawInput, wsRef],
   );
 
   const deliverPasteNow = useCallback(
@@ -325,6 +351,7 @@ export function useShellInputGateway({
     captureTargetSnapshot,
     isSnapshotActive,
     sendRawInput,
+    sendTerminalData,
     pastePlainText,
     requestClipboardPaste,
     handleNativePasteEvent,

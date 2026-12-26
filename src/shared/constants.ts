@@ -213,13 +213,19 @@ export const SETTING_ROW_CLASS =
 
 // ---------------------------
 
-//----------------- TERMINAL TIMING ------------
+//----------------- TERMINAL ------------
 
 /**
  * Delay before the terminal is measured and fitted after it is attached. Gives the browser one
  * layout pass so the initial fit and the resize message sent to the backend use real dimensions.
  */
 export const TERMINAL_INIT_DELAY_MS = 100;
+
+/** Default terminal font size in CSS pixels when the user has not customized `terminalFontSize`. */
+export const DEFAULT_TERMINAL_FONT_SIZE = 14;
+
+/** Maximum UTF-16 character length accepted from an OSC 52 clipboard write request (`64 KiB`). */
+export const MAX_OSC_CLIPBOARD_LENGTH = 65_536;
 
 /** Default unarmed state for the mobile terminal's sticky virtual modifier keys. */
 export const EMPTY_SHELL_MODIFIERS: ShellModifiers = {

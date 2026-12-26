@@ -1766,3 +1766,108 @@ test('transient I/O or permission errors during directory validation do not kill
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('deleting a historical symlink alias leaves the PTY alive while the canonical directory exists, and mobile reconnect synchronizes PTY dimensions', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-symlink-resize-'));
+  const realDir = path.join(root, 'real-project-b');
+  const symlinkDir = path.join(root, 'symlink-project-a');
+  fs.mkdirSync(realDir, { recursive: true });
+  fs.symlinkSync(realDir, symlinkDir, 'dir');
+
+  const resizes: Array<[number, number]> = [];
+  let initialDims: [number, number] | null = null;
+  const fakePty = {
+    ...createFakePty(),
+    resize(cols: number, rows: number) {
+      resizes.push([cols, rows]);
+    },
+  };
+
+  const dependencies = {
+    resolveProviderSessionId: () => null,
+    spawnPty: (_file: string, _args: string | string[], options?: { cols?: number; rows?: number }) => {
+      initialDims = [options?.cols ?? 0, options?.rows ?? 0];
+      return fakePty as never;
+    },
+  };
+
+  try {
+    // 1. Desktop opens terminal via symlink A at 120 x 40
+    const desktopSock = createFakeSocket();
+    handleShellConnection(desktopSock as never, dependencies, { user: { id: 808 } } as never);
+    desktopSock.emit(
+      'message',
+      JSON.stringify({
+        type: 'init',
+        mode: 'interactive',
+        projectPath: symlinkDir,
+        cols: 120,
+        rows: 40,
+      }),
+    );
+    assert.deepEqual(initialDims, [120, 40]);
+    desktopSock.emit('close');
+
+    // 2. Mobile reconnects via canonical directory B at 42 x 18 -> reuses PTY and resizes immediately!
+    const mobileSock = createFakeSocket();
+    handleShellConnection(mobileSock as never, dependencies, { user: { id: 808 } } as never);
+    mobileSock.emit(
+      'message',
+      JSON.stringify({
+        type: 'init',
+        mode: 'interactive',
+        projectPath: realDir,
+        cols: 42,
+        rows: 18,
+      }),
+    );
+    assert.equal(fakePty.killed, false);
+    assert.ok(
+      mobileSock.frames.some((frame) => frame.includes('[Reconnected to existing session]')),
+    );
+    assert.deepEqual(resizes, [[42, 18]], 'reconnecting client dimensions must be applied to existing PTY');
+
+    // 3. Delete symlink A while canonical realDir B still exists, then attempt to connect via deleted symlink A
+    fs.rmSync(symlinkDir, { recursive: true, force: true });
+    assert.equal(fs.existsSync(realDir), true);
+
+    const staleLinkSock = createFakeSocket();
+    handleShellConnection(staleLinkSock as never, dependencies, { user: { id: 808 } } as never);
+    staleLinkSock.emit(
+      'message',
+      JSON.stringify({
+        type: 'init',
+        mode: 'interactive',
+        projectPath: symlinkDir,
+        cols: 80,
+        rows: 24,
+      }),
+    );
+    assert.deepEqual(
+      staleLinkSock.frames.map((raw) => JSON.parse(raw) as Record<string, unknown>),
+      [{ type: 'error', message: 'Invalid project path' }],
+    );
+    assert.equal(
+      fakePty.killed,
+      false,
+      'deleting a historical symlink alias must NOT kill a PTY whose canonical directory still exists',
+    );
+
+    // 4. Delete canonical realDir B as well -> attempting to connect now kills the orphan PTY
+    fs.rmSync(realDir, { recursive: true, force: true });
+    const goneRealSock = createFakeSocket();
+    handleShellConnection(goneRealSock as never, dependencies, { user: { id: 808 } } as never);
+    goneRealSock.emit(
+      'message',
+      JSON.stringify({
+        type: 'init',
+        mode: 'interactive',
+        projectPath: realDir,
+      }),
+    );
+    assert.equal(fakePty.killed, true, 'deleting the canonical directory must clean up the orphan PTY');
+  } finally {
+    fakePty.emitExit();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

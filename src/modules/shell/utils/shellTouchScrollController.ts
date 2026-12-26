@@ -33,11 +33,12 @@
 
 import type { Terminal } from '@xterm/xterm';
 
+import { DEFAULT_TERMINAL_FONT_SIZE } from '@/shared/constants';
+import type { ShellTouchScrollController } from '@/shared/types';
 import { isTouchCapableEnvironment } from '@/shared/utils';
 
-export const DEFAULT_TERMINAL_FONT_SIZE = 14;
-export const MIN_TERMINAL_FONT_SIZE = 8;
-export const MAX_TERMINAL_FONT_SIZE = 32;
+const MIN_TERMINAL_FONT_SIZE = 8;
+const MAX_TERMINAL_FONT_SIZE = 32;
 
 const TOUCH_FOCUS_GUARD_MS = 700;
 const TAP_THRESHOLD_PX = 10;
@@ -139,15 +140,6 @@ type InstallShellTouchAndScrollOptions = {
   onPinchFontSize: (nextSize: number) => void;
   onLongPressCopy: () => void;
   onScrollUiChange: (update: ScrollUiSnapshot) => void;
-};
-
-export type ShellTouchScrollController = {
-  isAtBottom: () => boolean;
-  inTouchFocusWindow: () => boolean;
-  recordUserTouchFocus: () => void;
-  notifyOutputReceived: () => void;
-  scrollToBottom: () => void;
-  dispose: () => void;
 };
 
 export function installShellTouchAndScrollController({
@@ -274,14 +266,21 @@ export function installShellTouchAndScrollController({
     syncAtBottomImmediately(computeAtBottom('combined'));
   };
 
-  const scrollSub = terminal.onScroll?.(handleXtermScroll);
-  const writeParsedSub = terminal.onWriteParsed?.(() => {
+  const notifyOutputReceived = (): void => {
     if (!wasAtBottom) {
+      lastEmittedAtBottom = false;
       onScrollUiChange({
         showScrollToBottom: true,
         clearUnread: false,
         markUnread: true,
       });
+    }
+  };
+
+  const scrollSub = terminal.onScroll?.(handleXtermScroll);
+  const writeParsedSub = terminal.onWriteParsed?.(() => {
+    if (!wasAtBottom) {
+      notifyOutputReceived();
       return;
     }
     if (autoScrollRaf !== null) {
@@ -624,17 +623,6 @@ export function installShellTouchAndScrollController({
 
     wasAtBottom = true;
     emitScrollUiAtBottom(true, true);
-  };
-
-  const notifyOutputReceived = (): void => {
-    if (!wasAtBottom) {
-      lastEmittedAtBottom = false;
-      onScrollUiChange({
-        showScrollToBottom: true,
-        clearUnread: false,
-        markUnread: true,
-      });
-    }
   };
 
   const dispose = (): void => {
