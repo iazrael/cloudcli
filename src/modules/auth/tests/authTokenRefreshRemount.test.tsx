@@ -7,6 +7,7 @@ import { afterEach, beforeEach, test, vi } from 'vitest';
 import { AuthProvider, useAuth } from '@/modules/auth/context/AuthContext';
 import { i18n } from '@/modules/i18n';
 import { storeAuthToken } from '@/shared/authToken';
+import { readVoiceReceipt, rememberVoiceReceipt } from '@/shared/voiceReceipts';
 
 /**
  * Issue #1269: once the stored JWT is past half of its lifetime, the server
@@ -181,6 +182,8 @@ test('signing out after a token rotation still shows the login screen without a 
     </AuthProvider>,
   );
   await screen.findByText('workspace');
+  rememberVoiceReceipt('1','session-1',`${Date.now()}-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa`);
+  assert.ok(readVoiceReceipt('1','session-1'));
 
   await act(async () => {
     storeAuthToken(makeToken(nowSeconds() + 1));
@@ -191,6 +194,7 @@ test('signing out after a token rotation still shows the login screen without a 
 
   await screen.findByText('login');
   assert.equal(localStorage.getItem('auth-token'), null);
+  assert.equal(readVoiceReceipt('1','session-1'), undefined);
   assert.equal(seenToken, null);
   assert.equal(loadingPasses, 1);
 });

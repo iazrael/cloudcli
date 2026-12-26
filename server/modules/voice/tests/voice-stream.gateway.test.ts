@@ -1,0 +1,341 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import test from 'node:test';
+
+import express from 'express';
+import jwtLib from 'jsonwebtoken';
+import { WebSocket } from 'ws';
+
+import type { VoiceServerMessage, VoiceReceipt, VoiceSubtitle } from '../../../../shared/protocol/voice.js';
+import { VOICE_PROTOCOL } from '../../../../shared/protocol/voice.js';
+import { createVoiceStreamGateway } from '../voice-stream.gateway.js';
+
+process.env.DATABASE_PATH = ':memory:';
+process.env.JWT_SECRET = 'isolated-voice-test-jwt';
+process.env.VITE_IS_PLATFORM = 'false';
+const { initializeDatabase, closeConnection, userDb, getConnection, voiceTurnReceiptsDb } = await import('@/modules/database/index.js');
+const { authenticateToken, authenticateWebSocket } = await import('@/modules/auth/index.js');
+const { createWebSocketServer } = await import('@/modules/websocket/index.js');
+const { asrModelRoutes } = await import('../sherpa-asr/model.routes.js');
+const { getSecureSameOriginRequestOrigin } = await import('@/shared/utils.js');
+
+function requestId(): string { return `${Date.now()}-${randomUUID()}`; }
+function frame(seq: number, samples = 640): Buffer {
+  const buffer = Buffer.alloc(8 + samples * 2);
+  buffer.writeUInt32LE(1, 0);
+  buffer.writeUInt32LE(seq, 4);
+  return buffer;
+}
+
+type Client = {
+  ws: WebSocket;
+  messages: VoiceServerMessage[];
+  send(value: Record<string, unknown>): void;
+  waitFor(predicate: (message: VoiceServerMessage) => boolean): Promise<VoiceServerMessage>;
+};
+
+async function connected(url: string, protocols: string[], origin: string): Promise<Client> {
+  const ws = new WebSocket(url, protocols, { origin });
+  const messages: VoiceServerMessage[] = [];
+  ws.on('message', raw => messages.push(JSON.parse(raw.toString())));
+  await once(ws, 'open');
+  return {
+    ws, messages,
+    send(value) { ws.send(JSON.stringify(value)); },
+    async waitFor(predicate) {
+      for (let i = 0; i < 500; i++) {
+        const result = messages.find(predicate);
+        if (result) return result;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      throw new Error('expected voice message was not received');
+    },
+  };
+}
+
+async function setup() {
+  await initializeDatabase();
+  const user = userDb.createUser('voice-owner', 'hash');
+  const other = userDb.createUser('voice-other', 'hash');
+  const jwt = jwtLib.sign({ userId: Number(user.id), username: user.username }, process.env.JWT_SECRET!, { expiresIn: '10m' });
+  const secondJwt = jwtLib.sign({ userId: Number(other.id), username: other.username }, process.env.JWT_SECRET!, { expiresIn: '10m' });
+  const streams = new Map<string, (message: VoiceSubtitle) => void>();
+  const errors = new Map<string, (message: string) => void>();
+  let nativeFinal = 'hello 世界';
+  let finishDelay = 0;
+  let validationDelay = 0;
+  let uncertain = false;
+  let submitCount = 0;
+  let allowLaunch = true;
+  const gateway = createVoiceStreamGateway({
+    isPlatform: false,
+    native: {
+      async open(id, subtitle, error) { streams.set(id, subtitle); errors.set(id, error); },
+      async push(id) { streams.get(id)?.({ type: 'partial', segment: 0, revision: 1, text: 'hello' }); },
+      async finish() { await new Promise(resolve => setTimeout(resolve, finishDelay)); return nativeFinal; },
+      cancel(id) { streams.delete(id); errors.delete(id); },
+    },
+    async validate(input) {
+      if (validationDelay) await new Promise(resolve => setTimeout(resolve, validationDelay));
+      return input.sessionId === 'missing'
+        ? { allowed: false, reason: 'missing_target' }
+        : { allowed: true, context: { sessionId: input.sessionId } };
+    },
+    async submit(input) {
+      if (!allowLaunch) return { accepted: false, reason: 'target_revoked' };
+      assert.equal(input.context.sessionId, input.sessionId);
+      assert.equal(input.text, nativeFinal.trim());
+      const runId = randomUUID();
+      assert.equal(input.onBeforeEngineLaunch({ appSessionId: 'wrong-target', runId }), false);
+      assert.equal(input.onBeforeEngineLaunch({ appSessionId: input.sessionId, runId }), true);
+      assert.equal(input.onBeforeEngineLaunch({ appSessionId: input.sessionId, runId: randomUUID() }), false);
+      submitCount++;
+      if (uncertain) throw new Error('worker lost result');
+      return { accepted: true, runId };
+    },
+  });
+  const app = express();
+  app.use('/api/voice/stream', authenticateToken, express.json(), gateway.router);
+  app.use('/api/voice/asr', authenticateToken, express.json(), asrModelRoutes);
+  const server = http.createServer(app);
+  const generalWss = createWebSocketServer(server, {
+    verifyClient: { isPlatform: false, authenticateWebSocket, denyRequest: headers => headers.host === 'preview.localhost' },
+    chat: {} as never, shell: {} as never, getPluginPort: (() => null) as never,
+    voice: gateway,
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const url = origin.replace('http:', 'ws:') + '/ws/voice';
+  const tokenUrl = origin + '/api/voice/stream/ticket';
+  const clients = new Set<WebSocket>();
+  async function ticket(token = jwt, from = origin) {
+    const res = await fetch(tokenUrl, { method: 'POST', headers: { Authorization: `Bearer ${token}`, Origin: from } });
+    assert.equal(res.status, 200);
+    return (await res.json() as { ticket: string }).ticket;
+  }
+  async function connect(token = jwt): Promise<Client> {
+    const client = await connected(url, [VOICE_PROTOCOL, 'ticket.' + await ticket(token)], origin);
+    clients.add(client.ws);
+    return client;
+  }
+  async function start(client: Client, sessionId = 'session-A', id = requestId()) {
+    client.send({ type: 'start', v: 1, sessionId, clientRequestId: id, options: { model: 'mock' } });
+    const ready = await client.waitFor(message => message.type === 'ready');
+    return { id, turnId: (ready as { turnId: string }).turnId };
+  }
+  async function status(id: string, token = jwt): Promise<VoiceReceipt> {
+    const res = await fetch(origin + '/api/voice/stream/status?clientRequestId=' + id, { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(res.status, 200);
+    return await res.json() as VoiceReceipt;
+  }
+  return {
+    origin, url, tokenUrl, jwt, secondJwt, userId: Number(user.id), connect, ticket, start, status, gateway, streams, errors,
+    set finishDelay(ms: number) { finishDelay = ms; },
+    set validationDelay(ms: number) { validationDelay = ms; },
+    set nativeFinal(text: string) { nativeFinal = text; },
+    set uncertain(value: boolean) { uncertain = value; },
+    set allowLaunch(value: boolean) { allowLaunch = value; },
+    get submitCount() { return submitCount; },
+    async stop() {
+      gateway.shutdown();
+      for (const client of clients) client.terminate();
+      generalWss.close();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      closeConnection();
+    },
+  };
+}
+
+function terminal(client: Client, state: VoiceReceipt['status']) {
+  return client.waitFor(message => message.type === 'receipt' && message.status === state) as Promise<VoiceReceipt>;
+}
+
+test('voice requires same-origin authenticated one-use ticket; receipts are identity-scoped', async () => {
+  const env = await setup();
+  try {
+    const noAuth = await fetch(env.tokenUrl, { method: 'POST', headers: { Origin: env.origin } });
+    assert.equal(noAuth.status, 401);
+    const crossOrigin = await fetch(env.tokenUrl, { method: 'POST', headers: { Origin: 'https://evil.invalid', Authorization: 'Bearer ' + env.jwt } });
+    assert.equal(crossOrigin.status, 403);
+    const ticket = await env.ticket();
+    const wrongOrigin = () => connected(env.url, [VOICE_PROTOCOL, 'ticket.' + ticket], 'https://evil.invalid');
+    await assert.rejects(wrongOrigin);
+    const client = await connected(env.url, [VOICE_PROTOCOL, 'ticket.' + ticket], env.origin);
+    await assert.rejects(() => connected(env.url, [VOICE_PROTOCOL, 'ticket.' + ticket], env.origin));
+    const { id, turnId } = await env.start(client);
+    client.send({ type: 'cancel', turnId });
+    await terminal(client, 'cancelled');
+    const stolen = await fetch(env.origin + '/api/voice/stream/status?clientRequestId=' + id, { headers: { Authorization: 'Bearer ' + env.secondJwt } });
+    assert.equal(stolen.status, 404);
+    client.ws.close();
+  } finally { await env.stop(); }
+});
+
+test('finish drains short tail, survives disconnect, and many duplicate finish frames cannot launch again', async () => {
+  const env = await setup();
+  try {
+    const client = await env.connect();
+    const { id, turnId } = await env.start(client);
+    client.ws.send(frame(0)); client.ws.send(frame(1, 123));
+    env.finishDelay = 60;
+    for (let i = 0; i < 100; i++) client.send({ type: 'finish', turnId, lastSeq: 1 });
+    await terminal(client, 'finalizing');
+    client.ws.terminate();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(env.submitCount, 1);
+    const receipt = await env.status(id);
+    assert.equal(receipt.status, 'accepted'); assert.ok(receipt.runId);
+    const retry = await env.connect();
+    retry.send({ type: 'start', v: 1, sessionId: 'session-A', clientRequestId: id });
+    assert.equal((await terminal(retry, 'accepted')).runId, receipt.runId);
+    assert.equal(env.submitCount, 1);
+    const rows = getConnection().prepare('SELECT * FROM voice_turn_receipts').all();
+    assert.equal(JSON.stringify(rows).includes('hello'), false);
+  } finally { await env.stop(); }
+});
+
+test('cancel, disconnect, bad sequence, bad tail, native crash, silence and revocation never submit', async () => {
+  const env = await setup();
+  try {
+    for (const kind of ['cancel', 'disconnect', 'bad-seq', 'bad-tail', 'lost-tail', 'crash', 'silence', 'revocation'] as const) {
+      const client = await env.connect();
+      const { id, turnId } = await env.start(client);
+      if (kind === 'disconnect') client.ws.terminate();
+      else if (kind === 'cancel') {
+        client.send({ type: 'cancel', turnId }); client.send({ type: 'finish', turnId, lastSeq: 0 });
+      } else if (kind === 'bad-seq') client.ws.send(frame(1));
+      else if (kind === 'bad-tail') { client.ws.send(frame(0, 99)); client.ws.send(frame(1)); }
+      else if (kind === 'lost-tail') { client.ws.send(frame(0)); client.send({ type: 'finish', turnId, lastSeq: 1 }); }
+      else if (kind === 'crash') env.errors.get(turnId)?.('worker-unavailable');
+      else {
+        if (kind === 'silence') env.nativeFinal = '';
+        else { env.nativeFinal = 'a'; env.allowLaunch = false; }
+        client.ws.send(frame(0));
+        client.send({ type: 'finish', turnId, lastSeq: 0 });
+      }
+      const expected = ['disconnect', 'cancel'].includes(kind) ? 'cancelled' : ['silence','revocation'].includes(kind) ? 'rejected' : 'failed';
+      if (kind !== 'disconnect') await terminal(client, expected as VoiceReceipt['status']);
+      else await new Promise(resolve => setTimeout(resolve, 50));
+      assert.equal((await env.status(id)).status, expected, kind);
+      assert.equal(env.submitCount, 0, kind);
+      assert.equal(env.streams.size, 0, kind);
+      client.ws.close();
+    }
+  } finally { await env.stop(); }
+});
+
+test('one stream per user; uncertain receipts survive recovery and cannot repeat engine launch', async () => {
+  const env = await setup();
+  try {
+    const client = await env.connect();
+    const { id, turnId } = await env.start(client);
+    const concurrent = await env.connect();
+    concurrent.send({ type: 'start', v: 1, sessionId: 'session-B', clientRequestId: requestId() });
+    assert.deepEqual(await concurrent.waitFor(m => m.type === 'error'), { type: 'error', code: 'voice_busy' });
+    const second = await env.connect(env.secondJwt);
+    const secondTurn = await env.start(second, 'session-C');
+    assert.equal(env.streams.size, 2);
+    second.send({ type: 'cancel', turnId: secondTurn.turnId }); await terminal(second, 'cancelled');
+    env.uncertain = true;
+    client.ws.send(frame(0)); client.send({ type: 'finish', turnId, lastSeq: 0 });
+    const receipt = await terminal(client, 'uncertain');
+    assert.equal(env.submitCount, 1);
+    env.gateway.recover();
+    assert.equal((await env.status(id)).runId, receipt.runId);
+    const retry = await env.connect();
+    retry.send({ type: 'start', v: 1, sessionId: 'session-A', clientRequestId: id });
+    assert.equal((await terminal(retry, 'uncertain')).runId, receipt.runId);
+    assert.equal(env.submitCount, 1);
+    const abandoned: VoiceReceipt = { type: 'receipt', turnId: randomUUID(), clientRequestId: requestId(), sessionId: 'session-A', status: 'submitting' };
+    voiceTurnReceiptsDb.create(env.userId, abandoned, Date.now());
+    voiceTurnReceiptsDb.claimLaunch(env.userId, abandoned.turnId, 'prior-run');
+    env.gateway.recover();
+    assert.equal((await env.status(abandoned.clientRequestId)).status, 'uncertain');
+  } finally { await env.stop(); }
+});
+
+test('failed recovery rolls back BOTH updates and a clean retry never relaunches', async () => {
+  const env = await setup();
+  try {
+    const db = getConnection();
+    const receipt = (status: 'active' | 'submitting'): VoiceReceipt => ({
+      type: 'receipt', turnId: randomUUID(), clientRequestId: requestId(), sessionId: 's', status,
+    });
+    const a = receipt('active'), b = receipt('submitting');
+    voiceTurnReceiptsDb.create(env.userId, a, Date.now()); voiceTurnReceiptsDb.create(env.userId, b, Date.now());
+    voiceTurnReceiptsDb.claimLaunch(env.userId, b.turnId, 'already-launched');
+    db.exec(`CREATE TEMP TRIGGER reject_uncertain BEFORE UPDATE OF status ON voice_turn_receipts
+      WHEN NEW.status = 'uncertain' BEGIN SELECT RAISE(ABORT,'fixture interrupt'); END;`);
+    assert.throws(() => env.gateway.recover(), /fixture interrupt/);
+    assert.equal(voiceTurnReceiptsDb.find(env.userId, a.clientRequestId)?.status, 'active');
+    assert.equal(voiceTurnReceiptsDb.find(env.userId, b.clientRequestId)?.status, 'submitting');
+    db.exec('DROP TRIGGER reject_uncertain'); env.gateway.recover(); env.gateway.recover();
+    assert.equal(voiceTurnReceiptsDb.find(env.userId, a.clientRequestId)?.status, 'failed');
+    assert.equal(voiceTurnReceiptsDb.find(env.userId, b.clientRequestId)?.status, 'uncertain');
+    assert.equal(env.submitCount, 0);
+  } finally { await env.stop(); }
+});
+
+test('pending async validation is reserved, disconnect cancels before native admission, and expired IDs cannot reopen', async () => {
+  const env = await setup();
+  try {
+    env.validationDelay = 200;
+    const first = await env.connect();
+    const pendingId = requestId();
+    first.send({ type: 'start', v: 1, sessionId: 'session-A', clientRequestId: pendingId });
+    for (let tries = 0; tries < 30 && !voiceTurnReceiptsDb.find(env.userId, pendingId); tries++)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(voiceTurnReceiptsDb.find(env.userId, pendingId));
+    const second = await env.connect();
+    second.send({ type: 'start', v: 1, sessionId: 'session-B', clientRequestId: requestId() });
+    assert.deepEqual(await second.waitFor(m => m.type === 'error'), { type: 'error', code: 'voice_busy' });
+    first.ws.terminate();
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal((await env.status(pendingId)).status, 'cancelled');
+    assert.equal(env.streams.size, 0);
+    second.send({ type: 'start', v: 1, sessionId: 'session-B', clientRequestId: `${Date.now() - 25 * 3600000}-${randomUUID()}` });
+    assert.ok(await second.waitFor(m => m.type === 'error' && m.code === 'invalid_start'));
+    assert.equal(env.submitCount, 0);
+  } finally { await env.stop(); }
+});
+
+test('oversized voice frames terminate the socket rather than buffering a general chat payload', async () => {
+  const env = await setup();
+  try {
+    const client = await env.connect();
+    const { id } = await env.start(client);
+    const closed = once(client.ws, 'close');
+    client.ws.send(Buffer.alloc(8193));
+    const [code] = await closed;
+    assert.equal(code, 1009);
+    assert.equal((await env.status(id)).status, 'cancelled');
+    assert.equal(env.submitCount, 0);
+    // Existing non-voice gateway still uses ordinary JWT authentication.
+    const ordinary = new WebSocket(env.url.replace('/ws/voice', '/unknown') + '?token=' + encodeURIComponent(env.jwt));
+    await once(ordinary, 'open');
+    await once(ordinary, 'close');
+  } finally { await env.stop(); }
+});
+
+test('model mutation rejects cross-origin and non-owner, and explicit HTTPS proxy origins do not trust forwarded headers', async () => {
+  const env = await setup();
+  try {
+    for (const [token, origin, expected] of [
+      [env.jwt, 'https://evil.invalid', 'origin-required'],
+      [env.secondJwt, env.origin, 'owner-required'],
+    ]) {
+      const response = await fetch(env.origin + '/api/voice/asr/model/enable', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + token, Origin: origin, 'Content-Type': 'application/json' }, body: '{}',
+      });
+      assert.equal(response.status, 403);
+      assert.deepEqual(await response.json(), { error: expected });
+    }
+    assert.equal(getSecureSameOriginRequestOrigin({ host: 'localhost:3030', origin: 'https://main.example' }, 'https://main.example/foo'), 'https://main.example');
+    assert.equal(getSecureSameOriginRequestOrigin({ host: 'localhost:3030', origin: 'https://evil.invalid', 'x-forwarded-host': 'evil.invalid' }, 'https://main.example'), null);
+    assert.equal(getSecureSameOriginRequestOrigin({ host: '192.168.1.100:3030', origin: 'http://192.168.1.100:3030' }, ''), null);
+  } finally { await env.stop(); }
+});

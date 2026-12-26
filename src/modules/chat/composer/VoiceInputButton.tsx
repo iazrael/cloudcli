@@ -1,47 +1,84 @@
+import { useRef, useState } from 'react';
+import type { RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Mic, Square, Loader2 } from 'lucide-react';
+import { Mic, Square, Loader2, CircleAlert, History, X } from 'lucide-react';
 
-import { PromptInputButton } from '@/modules/chat/composer/PromptInput';
+import '@/modules/chat/composer/voice-input.css';
 import type { VoiceInputState } from '@/shared/types';
 
 type Props = {
   state: VoiceInputState;
+  meterRef?: RefObject<HTMLSpanElement>;
+  error?: string | null;
+  onStart: () => void;
+  onFinish: () => void;
+  onCancel: () => void;
   onToggle: () => void;
-  errorMsg?: string | null;
 };
 
-// Rendered by chat's ChatComposer next to the send button.
-// Push-to-talk mic button (presentational). Recording state and the stop-and-send action
-// are owned by the composer so the main Send button can drive them too. This button just
-// starts recording and, while recording, stops and drops the transcript into the input box.
-export default function VoiceInputButton({ state, onToggle, errorMsg }: Props) {
-  const { t } = useTranslation('chat');
-
-  const icon =
-    state === 'recording' ? (
-      <Square className="text-red-500" />
-    ) : state === 'transcribing' ? (
-      <Loader2 className="animate-spin" />
-    ) : (
-      <Mic />
-    );
-
+/** ChatComposer's single voice action supports tap-toggle, hold-release, and
+ * upward slide cancellation. Keyboard and assistive click share tap-toggle. */
+export default function VoiceInputButton({state,meterRef,error,onStart,onFinish,onCancel,onToggle}: Props) {
+  const {t} = useTranslation('chat');
+  const pointer = useRef<{id:number;started:number;y:number;startedIdle:boolean;cancelled:boolean} | null>(null);
+  // Keeps the cancel gesture visible until the captured pointer is released.
+  const [sliding, setSliding] = useState(false);
+  const active = state === 'connecting' || state === 'recording';
+  const label = sliding ? t('voice.cancel') : active ? t('voice.stopRecording') : state === 'finalizing' ? t('voice.transcribing') : state === 'uncertain' ? t('voice.checkStatus') : t('voice.startHint');
   return (
-    <span className="relative inline-flex">
-      {errorMsg && (
-        <span className="absolute bottom-full left-1/2 mb-1 -translate-x-1/2 whitespace-nowrap rounded bg-red-600 px-2 py-1 text-xs text-white shadow-lg">
-          {errorMsg}
-        </span>
-      )}
-      <PromptInputButton
-        tooltip={{ content: state === 'recording' ? t('voice.stopRecording') : t('voice.input') }}
-        onClick={(e: { preventDefault: () => void }) => {
-          e.preventDefault();
-          onToggle();
-        }}
-      >
-        {icon}
-      </PromptInputButton>
-    </span>
+    <button
+      type="button"
+      title={label}
+      data-voice-state={sliding ? 'cancelled' : state === 'idle' && error ? 'error' : state}
+      aria-busy={state === 'connecting' || state === 'finalizing'}
+      aria-label={label}
+      aria-pressed={active}
+      className="voice-action relative inline-flex h-10 w-10 shrink-0 touch-none select-none items-center justify-center rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      disabled={state === 'finalizing'}
+      onPointerDown={event => {
+        if (event.button !== 0 || !event.isPrimary || pointer.current) return;
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+        pointer.current = {id:event.pointerId, started:performance.now(),y:event.clientY, startedIdle:state === 'idle',cancelled:false};
+        setSliding(false);
+        if (state === 'idle') onStart();
+      }}
+      onPointerMove={event => {
+        const current = pointer.current;
+        if (!current || current.id !== event.pointerId || current.cancelled) return;
+        if ((active || current.startedIdle) && current.y - event.clientY > 56) {
+          current.cancelled = true;
+          setSliding(true);
+          onCancel();
+        }
+      }}
+      onPointerCancel={event => {
+        if (pointer.current?.id === event.pointerId) {pointer.current = null; setSliding(false); onCancel();}
+      }}
+      onLostPointerCapture={event => {
+        if (pointer.current?.id === event.pointerId) {pointer.current = null; setSliding(false); onCancel();}
+      }}
+      onPointerUp={event => {
+        const current = pointer.current;
+        if (!current || current.id !== event.pointerId) return;
+        pointer.current = null;
+        setSliding(false);
+        if (current.cancelled) return;
+        if (!current.startedIdle) onToggle();
+        else if (performance.now() - current.started >= 300) onFinish();
+      }}
+      onClick={event => {
+        event.preventDefault();
+        // Pointer gestures were already handled. Keyboard/AT clicks have no pointer count.
+        if (event.detail === 0) onToggle();
+      }}
+    >
+      <span ref={meterRef} className="voice-meter" aria-hidden="true">
+        <span className="voice-halo" />
+        <span className="voice-bars">{[0, 1, 2, 3, 4].map(i => <i key={i} />)}</span>
+      </span>
+      {sliding ? <X className="relative size-5"/> : state === 'recording' ? <Square className="relative size-5 fill-current" /> :
+        state === 'connecting' || state === 'finalizing' ? <Loader2 className="relative size-5 motion-safe:animate-spin" /> :
+          state === 'uncertain' ? <History className="relative size-5" /> : error ? <CircleAlert className="relative size-5" /> : <Mic className="relative size-5" strokeWidth={2.3} />}
+    </button>
   );
 }

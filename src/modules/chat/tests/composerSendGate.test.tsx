@@ -8,7 +8,7 @@ import ChatComposer from '@/modules/chat/composer/ChatComposer';
 import { createAttachmentUploadQueue } from '@/modules/chat/utils/attachmentUploadQueue';
 import type { ComposerAttachmentBlock } from '@/shared/types';
 
-vi.mock('@/modules/chat/hooks/useVoiceAvailable', () => ({ useVoiceAvailable: () => false }));
+vi.mock('@/shared/hooks/useAsrModel', () => ({ useAsrModel: () => null }));
 
 type Props = ComponentProps<typeof ChatComposer>;
 

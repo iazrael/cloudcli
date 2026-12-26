@@ -141,6 +141,15 @@ export function createAttachmentUploadQueue(upload: AttachmentUploader): Compose
       return items;
     },
 
+    move(from, to) {
+      if (from === to) return;
+      const items = getItems(from);
+      scopes.delete(from);
+      scopes.set(to, [...getItems(to), ...items]);
+      // Keep ids/controllers/progress unchanged: a running upload is still the same upload.
+      commit();
+    },
+
     abortAll() {
       controllers.forEach((controller) => controller.abort());
       controllers.clear();

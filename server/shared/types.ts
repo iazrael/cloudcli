@@ -1737,22 +1737,9 @@ export type FileTreeServices = {
  */
 export type VoiceRequestOverrides = {
   apiKey?: string;
-  sttModel?: string;
   ttsModel?: string;
   ttsVoice?: string;
   ttsFormat?: string;
-};
-
-/**
- * Uploaded audio accepted by the Voice transcription service.
- *
- * Routes translate Multer's transport-specific file object into this minimal
- * shape so the service does not depend on Express or Multer types.
- */
-export type VoiceAudioUpload = {
-  bytes: Buffer;
-  mimeType: string;
-  fileName: string;
 };
 
 /**
@@ -1787,10 +1774,6 @@ export type VoiceServiceResult<TValue> =
  */
 export type VoiceService = {
   getHealth(): { configured: boolean };
-  transcribe(input: {
-    audio: VoiceAudioUpload;
-    overrides: VoiceRequestOverrides;
-  }): Promise<VoiceServiceResult<{ text: string }>>;
   synthesizeSpeech(input: {
     text: string;
     overrides: VoiceRequestOverrides;

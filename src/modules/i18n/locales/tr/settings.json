@@ -52,14 +52,11 @@
   },
   "voiceSettings": {
     "title": "Ses",
-    "description": "OpenAI uyumlu bir ses altyapısıyla konuşarak yazma ve sesli okuma.",
     "enable": "Sesi etkinleştir",
-    "enableDescription": "Mikrofon düğmesini ve mesajlardaki sesli okuma düğmesini göster.",
     "backendTitle": "Altyapı",
     "backendDescription": "OpenAI, Groq veya yerel bir sunucu (LocalAI, Speaches, Kokoro-FastAPI) adresi girin. Sunucu varsayılanını kullanmak için boş bırakın.",
     "baseUrl": "Temel URL",
     "apiKey": "API anahtarı",
-    "sttModel": "Konuşmadan yazıya modeli",
     "ttsModel": "Yazıdan konuşmaya modeli",
     "voice": "Ses",
     "format": "Ses biçimi",
@@ -76,7 +73,7 @@
     "showRawParameters": "Ham parametreleri göster",
     "showThinking": "Düşünmeyi göster",
     "sendByCtrlEnter": "Ctrl+Enter ile gönder",
-    "voiceEnabled": "Ses (mikrofon + sesli okuma)",
+    "voiceEnabled": "Sesli okuma",
     "sendByCtrlEnterDescription": "Etkinleştirildiğinde, Ctrl+Enter'a basmak yalnız Enter yerine mesajı gönderir. IME (girdi metot düzenleyici) kullananlar için yanlışlıkla göndermeyi önler.",
     "dragHandle": {
       "dragging": "Tutamaç sürükleniyor",

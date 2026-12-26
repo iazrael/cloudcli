@@ -25,6 +25,7 @@ type EffortOption = NonNullable<ProviderModelOption['effort']>['values'][number]
 type ComposerModelMenuProps = {
   /** Optional context key (such as `<provider>:<sessionId>`) isolating remembered depth across sessions and engines. */
   scopeKey?: string;
+  compactMobile?: boolean;
   effort: string;
   /** Effort values the active provider/model actually accepts; empty hides the section. */
   effortOptions: EffortOption[];
@@ -116,6 +117,7 @@ const MODE_DESC_DEFAULTS: Record<string, string> = {
  */
 function ComposerModelMenu({
   scopeKey = 'default',
+  compactMobile = false,
   effort,
   effortOptions,
   onSelectEffort,
@@ -732,16 +734,19 @@ function ComposerModelMenu({
             setIsOpen(true);
           }
         }}
-        className="flex h-8 min-w-0 max-w-40 items-center gap-1 rounded-lg border border-border/60 bg-muted/40 px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:max-w-56"
+        className={cn("flex h-8 min-w-0 max-w-40 items-center rounded-lg border border-border/60 bg-muted/40 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:max-w-56", compactMobile ? "gap-0.5 px-1 sm:gap-1 sm:px-2" : "gap-1 px-2")}
         aria-haspopup={isPhone ? 'dialog' : 'menu'}
         aria-expanded={isOpen}
-        aria-label={ariaLabel}
-        title={ariaLabel}
+        aria-label={compactMobile ? [ariaLabel, modelLabel, effort].filter(Boolean).join(' · ') : ariaLabel}
+        title={[ariaLabel, modelLabel, effort].filter(Boolean).join(' · ')}
       >
         {isOverriddenByMode && (
           <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
         )}
-        <span className="truncate">{triggerPrimaryLabel}</span>
+        <span className="min-w-0 truncate">
+          <span className={compactMobile ? 'hidden sm:inline' : undefined}>{triggerPrimaryLabel}</span>
+          {compactMobile && <span className="sm:hidden">{triggerPrimaryLabel.replace(/^Claude\s+/i, '')}</span>}
+        </span>
         {hasModelSection && triggerTierBadge && (
           <span
             className={cn(
@@ -749,8 +754,8 @@ function ComposerModelMenu({
               isOverriddenByMode ? 'text-primary' : 'text-muted-foreground',
             )}
           >
-            {' · '}
-            {triggerTierBadge}
+            <span className={compactMobile ? 'hidden sm:inline' : undefined}>{' · '}{triggerTierBadge}</span>
+            {compactMobile && <span className="sm:hidden">{triggerTierBadge.slice(0, 1).toUpperCase()}</span>}
           </span>
         )}
       </button>

@@ -64,7 +64,7 @@ import { describeBackgroundTask, ownBackgroundTasks } from '@/modules/chat/utils
 import { escapeRegExp } from '@/modules/chat/utils/chatFormatting';
 
 import { useFileMentions } from '@/modules/chat/hooks/useFileMentions';
-import type { SlashCommand } from '@/shared/types';
+import type { SlashCommand, VoiceTurnTarget } from '@/shared/types';
 import { useInputHistory } from '@/modules/chat/hooks/useInputHistory';
 import { useSlashCommands } from '@/modules/chat/hooks/useSlashCommands';
 
@@ -336,7 +336,7 @@ type SubmitOptions = {
 
 /**
  * A submit event stand-in for callers without a DOM event. Used inside this
- * hook (steer, voice send, scheduled sends) and by chat's ChatComposer, whose
+ * hook (steer, scheduled sends) and by chat's ChatComposer, whose
  * send-options menu rows reach the same submit path from a plain menu row.
  */
 export const createFakeSubmitEvent = () => {
@@ -1360,7 +1360,7 @@ export function useChatComposerState({
         return false;
       }
 
-      // The one gate every send path passes: button, Enter, voice and expanded commands.
+      // The one gate every send path passes: button, Enter and expanded commands.
       if (!queuedSubmission && !attachmentQueue.isReady(submitScope)) {
         return false;
       }
@@ -1857,15 +1857,47 @@ export function useChatComposerState({
     }
   }, [canForceSendQueuedDraft, queuedDraft, sessionKey, clearQueuedDraftOnServer, restoreComposerAfterFailedSubmit, addMessage]);
 
-  // A voice transcript either fills the input (to edit before sending) or, when the
-  // user tapped "stop and send", is submitted straight away. updateInput mirrors
-  // the value into inputValueRef synchronously so handleSubmit reads the new text.
-  const handleVoiceTranscript = useCallback((text: string, send?: boolean) => {
-    const base = inputValueRef.current.trim();
-    const next = base ? `${base} ${text}` : text;
-    updateInput(next);
-    if (send) handleSubmitRef.current?.(createFakeSubmitEvent());
-  }, [updateInput]);
+  // Voice never consumes the text/attachment draft. Use the existing session
+  // allocation endpoint for a new conversation and transfer that draft intact.
+  const prepareVoiceTarget = useCallback(async (
+    signal: AbortSignal,
+    bindTarget: (target: VoiceTurnTarget) => void,
+  ): Promise<VoiceTurnTarget> => {
+    if (!selectedProject || isConnected === false || refuseUnresolvedRouteSession()) throw new Error('session');
+    const originalScope = draftScopeRef.current;
+    const generation = getChatDraftSessionGeneration();
+    const options = buildSendOptions('');
+    let targetId = sessionKeyRef.current;
+    if (!targetId) {
+      const response = await authenticatedFetch('/api/providers/sessions', {
+        method: 'POST',
+        signal,
+        body: JSON.stringify({
+          provider,
+          projectPath: selectedProject.fullPath || selectedProject.path || '',
+          clientRequestId: crypto.randomUUID(),
+        }),
+      });
+      if (!response.ok) throw new Error('session');
+      const body = await response.json();
+      if (signal.aborted || draftScopeRef.current !== originalScope || generation !== getChatDraftSessionGeneration()) throw new Error('cancelled');
+      targetId = body?.data?.sessionId;
+      if (!targetId) throw new Error('session');
+      bindTarget({sessionId: targetId, options});
+      if (originalScope) {
+        writeDraftText(targetId, inputValueRef.current);
+        writeDraftText(originalScope, '');
+        attachmentQueue.move(originalScope, targetId);
+      }
+      onSessionEstablished?.(targetId, {
+        provider,
+        project: selectedProject,
+        summary: body?.data?.sessionName || '',
+      });
+    }
+    if (signal.aborted) throw new Error('cancelled');
+    return {sessionId: targetId, options};
+  }, [selectedProject, isConnected, refuseUnresolvedRouteSession, buildSendOptions, provider, attachmentQueue, onSessionEstablished]);
 
   // Replaces composer input with a structured prompt and submits immediately (used by
   // Bot bootstrap presets, conversational persona tuning, and AI workbench refresh).
@@ -2281,7 +2313,7 @@ export function useChatComposerState({
     pendingAnswers,
     backgroundTasks,
     hasActiveBackgroundTasks,
-    handleVoiceTranscript,
+    prepareVoiceTarget,
     sendPresetMessage,
     handleInputChange,
     handleKeyDown,

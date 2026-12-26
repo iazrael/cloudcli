@@ -706,6 +706,22 @@ WHEN NEW.enabled = 0 BEGIN
 END;
 `;
 
+/** Short-lived voice request receipts only: never persist audio or transcripts. */
+export const VOICE_TURN_RECEIPTS_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS voice_turn_receipts (
+  user_id INTEGER NOT NULL,
+  client_request_id TEXT NOT NULL,
+  turn_id TEXT NOT NULL UNIQUE,
+  session_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  run_id TEXT,
+  code TEXT,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, client_request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_voice_turn_receipts_created ON voice_turn_receipts(created_at);
+`;
+
 export const INIT_SCHEMA_SQL = `
 -- Initialize authentication database
 PRAGMA foreign_keys = ON;
@@ -767,6 +783,7 @@ ${TASK_CONTINUATION_MANUAL_ACTIONS_TABLE_SCHEMA_SQL}
 CREATE INDEX IF NOT EXISTS idx_continuation_events_status_lease ON task_continuation_events(status, lease_expires_at);
 CREATE INDEX IF NOT EXISTS idx_continuation_events_session ON task_continuation_events(session_id);
 
+${VOICE_TURN_RECEIPTS_TABLE_SCHEMA_SQL}
 ${SESSION_TURN_FAILURES_TABLE_SCHEMA_SQL}
 ${SESSION_WORK_TABLE_SCHEMA_SQL}
 

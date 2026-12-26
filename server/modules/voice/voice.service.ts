@@ -1,5 +1,4 @@
 import type {
-  VoiceAudioUpload,
   VoiceRequestOverrides,
   VoiceService,
   VoiceServiceResult,
@@ -10,7 +9,6 @@ type VoiceServiceDependencies = {
   defaults: {
     baseUrl: string;
     apiKey: string;
-    sttModel: string;
     ttsModel: string;
     ttsVoice: string;
   };
@@ -29,7 +27,6 @@ function resolveVoiceConfig(
   return {
     baseUrl: defaults.baseUrl,
     apiKey: overrides.apiKey || defaults.apiKey,
-    sttModel: overrides.sttModel || defaults.sttModel,
     ttsModel: overrides.ttsModel || defaults.ttsModel,
     ttsVoice: overrides.ttsVoice || defaults.ttsVoice,
     ttsFormat: overrides.ttsFormat?.trim() ?? '',
@@ -101,13 +98,6 @@ function validateConfiguredBackend(config: ResolvedVoiceConfig): VoiceServiceRes
   return null;
 }
 
-function createTranscriptionFormData(audio: VoiceAudioUpload, sttModel: string): FormData {
-  const formData = new FormData();
-  formData.append('file', new Blob([audio.bytes], { type: audio.mimeType }), audio.fileName);
-  formData.append('model', sttModel);
-  return formData;
-}
-
 /**
  * Creates the Voice application service used by the Voice composition root and
  * its unit tests. The outbound request function and server configuration are
@@ -116,41 +106,6 @@ function createTranscriptionFormData(audio: VoiceAudioUpload, sttModel: string):
 export function createVoiceService(dependencies: VoiceServiceDependencies): VoiceService {
   return {
     getHealth: () => ({ configured: Boolean(dependencies.defaults.baseUrl) }),
-
-    async transcribe(input) {
-      const config = resolveVoiceConfig(dependencies.defaults, input.overrides);
-      const configurationFailure = validateConfiguredBackend(config);
-      if (configurationFailure) {
-        return configurationFailure;
-      }
-
-      try {
-        const response = await dependencies.fetchBackend(
-          `${config.baseUrl}/audio/transcriptions`,
-          {
-            method: 'POST',
-            headers: authorizationHeader(config.apiKey),
-            body: createTranscriptionFormData(input.audio, config.sttModel),
-          },
-        );
-        const responseText = await response.text();
-        if (!response.ok) {
-          return backendFailure(response.status, responseText);
-        }
-
-        try {
-          const parsed = JSON.parse(responseText) as { text?: unknown };
-          return {
-            ok: true,
-            value: { text: typeof parsed.text === 'string' ? parsed.text : '' },
-          };
-        } catch {
-          return { ok: true, value: { text: responseText } };
-        }
-      } catch (error) {
-        return unreachableBackendFailure(error, dependencies.timeoutMs);
-      }
-    },
 
     async synthesizeSpeech(input) {
       const config = resolveVoiceConfig(dependencies.defaults, input.overrides);

@@ -39,11 +39,14 @@ export {
   runDetachedChatTurn,
   setBotSessionTurnHook,
   setExecutionSessionHook,
+  submitInteractiveVoiceTurn,
+  validateInteractiveVoiceTurn,
 } from './services/chat-websocket.service.js';
 export type {
   BotSessionTurnHook,
   BotSessionTurnInput,
   BotSessionTurnPreparation,
   ExecutionSessionLease,
+  InteractiveVoiceTurnTarget,
   ProviderRuntimeGateway,
 } from './services/chat-websocket.service.js';

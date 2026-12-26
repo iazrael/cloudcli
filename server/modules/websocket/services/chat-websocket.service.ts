@@ -6,7 +6,7 @@ import type { WebSocket } from 'ws';
 
 import { isValidReplaySeq, isValidStreamEpoch } from '../../../../shared/protocol/frameNarrowing.js';
 
-import { sessionsDb } from '@/modules/database/index.js';
+import { botsDb, projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { isProjectForceDeleting } from '@/modules/projects/index.js';
 import {
   MAX_CONCURRENT_SIDE_QUESTIONS_PER_SESSION,
@@ -217,6 +217,8 @@ const CLIENT_RESERVED_RUNTIME_OPTIONS = new Set([
   'permissionCeiling',
   'allowSlashPassthrough',
   'strictPermissionMode',
+  'interactiveVoice',
+  'onInteractiveVoiceLaunch',
 ]);
 
 
@@ -606,12 +608,7 @@ async function handleChatSend(
   data: AnyRecord,
   dependencies: ChatWebSocketDependencies
 ): Promise<void> {
-  const resolved = resolveSendTarget(ws, data, dependencies, 'chat.send');
-  if (!resolved) {
-    return;
-  }
-
-  await dispatchRun(ws, userId, resolved.sessionId, resolved.session, data, dependencies);
+  await submitInteractiveChatTurn(ws, userId, data, dependencies);
 }
 
 type ResolvedSendTarget = {
@@ -621,39 +618,305 @@ type ResolvedSendTarget = {
 };
 
 /**
- * Shared front half of `chat.send` and `chat.edit-send`: the session row and
- * provider come from the database, never from the client.
+ * The session row and provider are always resolved here, never from client
+ * configuration. Voice and normal text share the same dispatch path.
  */
+function findSendTarget(
+  data: AnyRecord,
+  dependencies: ChatWebSocketDependencies,
+  frameName: string,
+): { target: ResolvedSendTarget } | { code: string; reason: string; sessionId?: string } {
+  const sessionId = readRequiredSessionId(data);
+  if (!sessionId) {
+    return { code: 'SESSION_ID_REQUIRED', reason: `${frameName} requires a sessionId.` };
+  }
+  const session = sessionsDb.getSessionById(sessionId);
+  if (!session) {
+    return { code: 'SESSION_NOT_FOUND', reason: `Session "${sessionId}" was not found. Create it via POST /api/providers/sessions first.`, sessionId };
+  }
+  const provider = session.provider as LLMProvider;
+  if (!dependencies.runtime.hasRuntime(provider)) {
+    return { code: 'UNSUPPORTED_PROVIDER', reason: `Provider "${provider}" is not available.`, sessionId };
+  }
+  return { target: { sessionId, session, provider } };
+}
+
 function resolveSendTarget(
   ws: WebSocket,
   data: AnyRecord,
   dependencies: ChatWebSocketDependencies,
   frameName: string,
 ): ResolvedSendTarget | null {
-  const sessionId = readRequiredSessionId(data);
-  if (!sessionId) {
-    sendProtocolError(ws, 'SESSION_ID_REQUIRED', `${frameName} requires a sessionId.`);
-    return null;
-  }
+  const resolved = findSendTarget(data, dependencies, frameName);
+  if ('target' in resolved) return resolved.target;
+  sendProtocolError(ws, resolved.code, resolved.reason, resolved.sessionId);
+  return null;
+}
 
+async function submitInteractiveChatTurn(
+  ws: WebSocket | null,
+  userId: string | number | null,
+  data: AnyRecord,
+  dependencies: ChatWebSocketDependencies,
+  extraRuntimeOptions: AnyRecord = {},
+) {
+  const resolved = findSendTarget(data, dependencies, 'chat.send');
+  if (!('target' in resolved)) {
+    if (ws) sendProtocolError(ws, resolved.code, resolved.reason, resolved.sessionId);
+    return { started: false, error: resolved.reason };
+  }
+  const { sessionId, session } = resolved.target;
+  return dispatchRun(ws, userId, sessionId, session, data, dependencies, extraRuntimeOptions);
+}
+
+/** Snapshot of the server-owned destination; shared with the voice coordinator. */
+export type InteractiveVoiceTurnTarget = Readonly<{
+  projectPath: string;
+  projectId: string;
+  worktreePath: string | null;
+  botId: string | null;
+  provider: LLMProvider;
+  providerSessionId: string | null;
+}>;
+
+// Async question cards can outlive the run that emitted them (Codex). Guard
+// their live replay rows in addition to runtime-owned synchronous approvals.
+// Persisted-history cards also disable the composer before it requests a ticket.
+function hasUnansweredLiveQuestion(sessionId: string): boolean {
+  const events = chatRunRegistry.getRun(sessionId)?.events ?? [];
+  const asked = new Set<string>();
+  const answered = new Set<string>();
+  for (const event of events) {
+    if (event.role === 'assistant') {
+      for (const question of event.asyncQuestions ?? []) if (question.id) asked.add(question.id);
+    } else if (event.role === 'user') {
+      for (const answer of event.answeredQuestions ?? []) if (answer.id) answered.add(answer.id);
+    }
+  }
+  return [...asked].some((id) => !answered.has(id));
+}
+
+/**
+ * Validate the recording destination without taking the Chat run reservation.
+ * Voice owns no second authorization space: CloudCLI projects and sessions are
+ * installation-wide (there is no per-user owner field on sessions). Require an
+ * active authenticated user, then recheck the same server-owned target at launch.
+ */
+function readVoiceTarget(
+  userId: number,
+  sessionId: string,
+  dependencies: ChatWebSocketDependencies,
+  checkBusy: boolean,
+): { allowed: true; target: InteractiveVoiceTurnTarget } | { allowed: false; reason: string } {
+  if (!Number.isSafeInteger(userId) || userId <= 0 || !userDb.getUserById(userId)) {
+    return { allowed: false, reason: 'Authentication expired.' };
+  }
+  const resolved = findSendTarget({ sessionId }, dependencies, 'chat.send');
+  if (!('target' in resolved)) return { allowed: false, reason: resolved.reason };
+  const { session, provider } = resolved.target;
+  const projectPath = session.project_path;
+  const project = projectPath && projectsDb.getProjectPath(projectPath);
+  if (session.isArchived || !projectPath || !project || project.isArchived || isProjectForceDeleting(projectPath)) {
+    return { allowed: false, reason: 'The conversation or its project is no longer available.' };
+  }
+  if (session.bot_id) {
+    const bot = botsDb.getById(session.bot_id);
+    if (!bot || bot.status !== 'active' || !botSessionTurnHook) {
+      return { allowed: false, reason: 'The target Bot is not available.' };
+    }
+    const botProject = projectsDb.getProjectPath(bot.project_path);
+    if (!botProject || botProject.isArchived || isProjectForceDeleting(bot.project_path)) {
+      return { allowed: false, reason: 'The target Bot project is not available.' };
+    }
+  }
+  if (dependencies.runtime.getPendingApprovalsForSession(sessionId).length > 0
+    || hasUnansweredLiveQuestion(sessionId)
+    || sideQuestionsService.countRunning(sessionId) > 0
+    || (checkBusy && (chatRunRegistry.getRun(sessionId)?.status === 'running'
+      || dependencies.runtime.hasBackgroundWork(sessionId)
+      || dependencies.runtime.hasSessionWork?.(sessionId)))) {
+    return { allowed: false, reason: 'The conversation is busy or waiting for a response.' };
+  }
+  return {
+    allowed: true,
+    target: Object.freeze({ projectPath, projectId: project.project_id, worktreePath: session.worktree_path,
+      botId: session.bot_id, provider, providerSessionId: session.provider_session_id }),
+  };
+}
+
+// The same normalized persisted history that powers the question cards (not a
+// parallel question store). This is Codex-only today. Snapshot the backing file
+// around the history read and again at launch so an external edit cannot
+// silently reopen a question between validation and the engine takeover.
+function voiceQuestionHistoryStamp(sessionId: string): string | null {
   const session = sessionsDb.getSessionById(sessionId);
-  if (!session) {
-    sendProtocolError(
-      ws,
-      'SESSION_NOT_FOUND',
-      `Session "${sessionId}" was not found. Create it via POST /api/providers/sessions first.`,
-      sessionId
-    );
+  if (!session || session.provider !== 'codex') return '';
+  const pathName = session.jsonl_path;
+  const segments = sessionsDb.getClearedContextSegments(sessionId);
+  if (!session.provider_session_id) return JSON.stringify(segments);
+  if (!pathName) return null;
+  try {
+    const stat = fs.statSync(pathName);
+    if (!stat.isFile()) return null;
+    return JSON.stringify([session.provider_session_id, pathName, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, segments]);
+  } catch {
     return null;
   }
+}
 
-  const provider = session.provider as LLMProvider;
-  if (!dependencies.runtime.hasRuntime(provider)) {
-    sendProtocolError(ws, 'UNSUPPORTED_PROVIDER', `Provider "${provider}" is not available.`, sessionId);
-    return null;
+async function hasUnansweredPersistedQuestion(sessionId: string): Promise<boolean> {
+  const { messages } = await sessionsService.fetchHistory(sessionId);
+  const asked = new Set<string>();
+  const answered = new Set<string>();
+  for (const event of messages) {
+    if (event.role === 'assistant') {
+      for (const question of event.asyncQuestions ?? []) if (question.id) asked.add(question.id);
+    } else if (event.role === 'user') {
+      for (const answer of event.answeredQuestions ?? []) if (answer.id) answered.add(answer.id);
+    }
+  }
+  return [...asked].some((id) => !answered.has(id));
+}
+
+/** Used by the voice coordinator to validate start and bind ordinary send options. */
+export async function validateInteractiveVoiceTurn(
+  input: { userId: number; sessionId: string; options?: unknown },
+  dependencies: ChatWebSocketDependencies,
+): Promise<{ allowed: true; options: AnyRecord; target: InteractiveVoiceTurnTarget; historyStamp: string } | { allowed: false; reason: string }> {
+  const resolved = readVoiceTarget(input.userId, input.sessionId, dependencies, true);
+  if (!resolved.allowed) return resolved;
+  const historyStamp = voiceQuestionHistoryStamp(input.sessionId);
+  if (historyStamp === null) return { allowed: false, reason: 'Conversation history is unavailable.' };
+  if (resolved.target.provider === 'codex' && (resolved.target.providerSessionId || sessionsDb.getClearedContextSegments(input.sessionId).length > 0)) {
+    try {
+      if (await hasUnansweredPersistedQuestion(input.sessionId)) {
+        return { allowed: false, reason: 'The conversation has unanswered questions.' };
+      }
+    } catch {
+      return { allowed: false, reason: 'Conversation history is unavailable.' };
+    }
+    const afterRead = readVoiceTarget(input.userId, input.sessionId, dependencies, true);
+    if (!afterRead.allowed || !matchesVoiceTarget(resolved.target, afterRead.target)
+      || historyStamp !== voiceQuestionHistoryStamp(input.sessionId)) {
+      return { allowed: false, reason: 'Conversation history changed during validation.' };
+    }
+  }
+  const record = readObjectRecord(input.options) ?? {};
+  const options: AnyRecord = {};
+  for (const key of ['model', 'effort', 'permissionMode', 'sessionSummary'] as const) {
+    if (record[key] === undefined || record[key] === null) continue;
+    if (typeof record[key] !== 'string' || record[key].length > 512) {
+      return { allowed: false, reason: 'Invalid voice send options.' };
+    }
+    options[key] = record[key];
+  }
+  if (typeof options.permissionMode === 'string' &&
+      !providerCapabilitiesService.getProviderCapabilities(resolved.target.provider).permissionModes.includes(options.permissionMode)) {
+    return { allowed: false, reason: 'Invalid permission mode.' };
+  }
+  const tools = readObjectRecord(record.toolsSettings);
+  if (tools) {
+    const permitted: AnyRecord = {};
+    for (const key of ['allowedTools', 'disallowedTools']) {
+      if (tools[key] === undefined) continue;
+      const list = tools[key];
+      if (!Array.isArray(list) || list.length > 256 || list.some((item) => typeof item !== 'string' || item.length > 512)) {
+        return { allowed: false, reason: 'Invalid tool settings.' };
+      }
+      permitted[key] = [...list];
+    }
+    permitted.skipPermissions = options.permissionMode === 'bypassPermissions' && tools.skipPermissions === true;
+    options.toolsSettings = permitted;
+  }
+  options.skipPermissions = options.permissionMode === 'bypassPermissions' && record.skipPermissions === true;
+  return { ...resolved, options, historyStamp };
+}
+
+function matchesVoiceTarget(a: InteractiveVoiceTurnTarget, b: InteractiveVoiceTurnTarget): boolean {
+  return a.projectPath === b.projectPath && a.projectId === b.projectId
+    && a.worktreePath === b.worktreePath && a.botId === b.botId && a.provider === b.provider
+    && a.providerSessionId === b.providerSessionId;
+}
+
+/**
+ * Voice coordinator's interactive submission, not the detached/scheduled path.
+ * Its caller supplies a synchronous durable CAS to claim a runId at the last
+ * possible point before launch. No caller can replay an uncertain external run.
+ * Receipt means that the existing Chat gateway admitted the turn, not that an
+ * external provider wrote its transcript or completed successfully.
+ */
+export async function submitInteractiveVoiceTurn(
+  input: {
+    userId: number; sessionId: string; content: string; options?: unknown;
+    target: InteractiveVoiceTurnTarget;
+    onBeforeEngineLaunch: (info: { runId: string; appSessionId: string }) => boolean;
+  },
+  dependencies: ChatWebSocketDependencies,
+): Promise<{ accepted: boolean; runId?: string; reason?: string; uncertain?: boolean }> {
+  const validated = await validateInteractiveVoiceTurn(input, dependencies);
+  if (!validated.allowed) return { accepted: false, reason: validated.reason };
+  if (!matchesVoiceTarget(input.target, validated.target)) return { accepted: false, reason: 'The conversation destination changed.' };
+  const content = input.content.trim();
+  // Slash-prefixed input can invoke provider commands. A transcript is not a
+  // control frame: reject this ambiguous case rather than silently executing it.
+  if (!content || content.length > 32_768 || content.startsWith('/')) {
+    return { accepted: false, reason: 'Voice must contain plain message text.' };
   }
 
-  return { sessionId, session, provider };
+  return new Promise((resolve) => {
+    let runId: string | undefined;
+    let launchClaimed = false;
+    let done = false;
+    const settle = (result: { accepted: boolean; runId?: string; reason?: string; uncertain?: boolean }) => {
+      if (done) return;
+      done = true;
+      resolve(result);
+    };
+    // An explicit timeout must not turn a later async dispatch into a launch.
+    const timer = setTimeout(() => {
+      settle({ accepted: false, ...(runId ? { runId } : {}), uncertain: launchClaimed, reason: 'Voice submission status is unknown.' });
+    }, 15_000);
+    timer.unref?.();
+
+    const onAccepted = () => {
+      clearTimeout(timer);
+      settle({ accepted: true, runId });
+    };
+
+    void submitInteractiveChatTurn(
+      null, input.userId, { type: 'chat.send', sessionId: input.sessionId, content, options: validated.options },
+      dependencies,
+      {
+        interactiveVoice: true,
+        onRunCreated: (info: { runId: string }) => { runId = info.runId; },
+        onBeforeEngineLaunch: () => {
+          const current = readVoiceTarget(input.userId, input.sessionId, dependencies, false);
+          if (done || !runId || !current.allowed || !matchesVoiceTarget(input.target, current.target)
+            || validated.historyStamp !== voiceQuestionHistoryStamp(input.sessionId)) {
+            return { allowed: false, reason: 'The original voice destination is no longer available.' };
+          }
+          try {
+            launchClaimed = input.onBeforeEngineLaunch({ runId, appSessionId: input.sessionId });
+          } catch {
+            return { allowed: false, reason: 'Could not durably claim the voice turn.' };
+          }
+          return launchClaimed ? { allowed: true } : { allowed: false, reason: 'Voice submission already claimed.' };
+        },
+        // Claude has an explicit SDK input-consumed callback; other runtimes
+        // expose gateway acceptance only, so never claim durable engine delivery.
+        ...(dependencies.runtime.supportsInputAcceptance?.(validated.target.provider)
+          ? { onInputAccepted: onAccepted, onBeforeInputAccepted: () => !done }
+          : { onInteractiveVoiceLaunch: onAccepted }),
+      },
+    ).then((result) => {
+      clearTimeout(timer);
+      settle({ accepted: false, ...(runId ? { runId } : {}), uncertain: launchClaimed,
+        reason: launchClaimed ? 'Voice submission could not be confirmed.' : result.error ?? 'Voice submission rejected.' });
+    }, () => {
+      clearTimeout(timer);
+      settle({ accepted: false, ...(runId ? { runId } : {}), uncertain: launchClaimed, reason: 'Voice submission could not be confirmed.' });
+    });
+  });
 }
 
 /**
@@ -750,7 +1013,7 @@ async function dispatchRun(
     const mcpOwner = source === 'interactive' ? readTaskOwnerId(userId) : null;
     const prepared = await botSessionTurnHook({
       mcpOwner,
-      userId: ws ? mcpOwner : null,
+      userId: ws || extraRuntimeOptions.interactiveVoice === true ? mcpOwner : null,
       sessionId,
       provider,
       botId: session.bot_id,
@@ -994,6 +1257,8 @@ async function dispatchRun(
     delete runtimeOptions.botRunSource;
     delete runtimeOptions.botRunToken;
     delete runtimeOptions.onBeforeEngineLaunch;
+    delete runtimeOptions.interactiveVoice;
+    delete runtimeOptions.onInteractiveVoiceLaunch;
     delete runtimeOptions.unattendedApprovalTimeoutMs;
     delete runtimeOptions.onRunCreated;
     delete runtimeOptions.onOutboundEvent;
@@ -1027,7 +1292,7 @@ async function dispatchRun(
 
     // Take over manual interactive turns inside worker sessions so merge/cleanup
     // cannot race with an active manual correction.
-    if (ws !== null && executionSessionHook) {
+    if ((ws !== null || extraRuntimeOptions.interactiveVoice === true) && executionSessionHook) {
       const requestedPermissionMode = typeof runtimeOptions.permissionMode === 'string'
         ? runtimeOptions.permissionMode
         : undefined;
@@ -1101,7 +1366,11 @@ async function dispatchRun(
       return { started: false, error: 'The project is being permanently deleted.' };
     }
 
-    runtimeOutcome = await dependencies.runtime.run(provider, command, runtimeOptions, run.writer);
+    const runtimePromise = dependencies.runtime.run(provider, command, runtimeOptions, run.writer);
+    if (typeof extraRuntimeOptions.onInteractiveVoiceLaunch === 'function') {
+      (extraRuntimeOptions.onInteractiveVoiceLaunch as () => void)();
+    }
+    runtimeOutcome = await runtimePromise;
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
     const engineDeferred = error instanceof AppError && error.code === 'PROVIDER_INPUT_DEFERRED';

@@ -7,6 +7,7 @@ import { IS_PLATFORM } from '@/shared/utils';
 import { api, readApiErrorMessage } from '@/shared/api';
 import { AUTH_SESSION_EXPIRED_EVENT, AUTH_TOKEN_REFRESHED_EVENT, getAuthTokenRefreshDelay, isValidRefreshedToken, storeAuthToken } from '@/shared/authToken';
 import { hydrateChatDrafts, resetChatDrafts } from '@/shared/chatDrafts';
+import { clearVoiceReceipts, retainVoiceReceipts } from '@/shared/voiceReceipts';
 import { hydrateUserPreferences, resetUserPreferences } from '@/shared/userSettings';
 
 /** The signed-in account held by AuthContext - a required `username` plus an optional id and any additional fields the auth API returns - and should be read through `useAuth()` rather than re-derived from raw auth responses. */
@@ -110,6 +111,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     // looking at the previous user's theme, language, permissions and drafts.
     resetUserPreferences();
     resetChatDrafts();
+    clearVoiceReceipts();
   }, []);
 
   // Preferences live in auth.db, so they can only be fetched once there is a
@@ -120,6 +122,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     if (!userKey) {
       return;
     }
+    retainVoiceReceipts(IS_PLATFORM ? 'platform-single-account' : userKey);
     void hydrateUserPreferences();
     void hydrateChatDrafts();
   }, [userKey]);

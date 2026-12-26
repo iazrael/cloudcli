@@ -113,7 +113,7 @@
       },
       "insertTitle": "{{command}} をチャットに挿入"
     },
-    "voiceEnabled": "音声（マイク + 読み上げ）"
+    "voiceEnabled": "読み上げ"
   },
   "terminalShortcuts": {
     "title": "ターミナルショートカット",
@@ -780,14 +780,11 @@
   },
   "voiceSettings": {
     "title": "音声",
-    "description": "OpenAI 互換のオーディオバックエンドを使った、音声入力と読み上げです。",
     "enable": "音声を有効にする",
-    "enableDescription": "メッセージにマイクボタンと読み上げボタンを表示します。",
     "backendTitle": "バックエンド",
     "backendDescription": "OpenAI、Groq、またはローカルサーバー（LocalAI、Speaches、Kokoro-FastAPI）を指定します。空欄の場合はサーバーのデフォルトを使います。",
     "baseUrl": "ベース URL",
     "apiKey": "API キー",
-    "sttModel": "音声認識モデル",
     "ttsModel": "音声合成モデル",
     "voice": "音声",
     "format": "音声フォーマット",

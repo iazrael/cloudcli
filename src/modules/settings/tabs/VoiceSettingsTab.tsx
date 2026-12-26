@@ -5,6 +5,7 @@ import SettingsSection from '@/modules/settings/SettingsSection';
 import SettingsToggle from '@/modules/settings/SettingsToggle';
 import { useUiPreferences, useSetUiPreference } from '@/shared/context/UiPreferencesContext';
 import { useVoiceConfig } from '@/modules/settings/hooks/useVoiceConfig';
+import LocalAsrSettingsCard from '@/modules/settings/tabs/LocalAsrSettingsCard';
 
 const inputClass =
   'w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring';
@@ -18,16 +19,16 @@ function Field({ label, ...props }: { label: string } & InputHTMLAttributes<HTML
   );
 }
 
-/** Rendered by Settings for the "voice" tab, covering speech-to-text provider credentials. */
+/** Rendered by Settings for the "voice" tab, covering local ASR and separate manual TTS preferences. */
 export default function VoiceSettingsTab() {
   const { t } = useTranslation('settings');
   const preferences = useUiPreferences();
   const setPreference = useSetUiPreference();
   const { config, update } = useVoiceConfig();
   const voiceEnabled = preferences.voiceEnabled;
-
   return (
     <div className="space-y-8">
+      <LocalAsrSettingsCard />
       <SettingsSection title={t('voiceSettings.title')} description={t('voiceSettings.description')}>
         <div className="flex items-center justify-between rounded-lg border border-border p-3">
           <div className="pr-3">
@@ -59,13 +60,7 @@ export default function VoiceSettingsTab() {
               value={config.apiKey}
               onChange={(e) => update({ apiKey: e.target.value })}
             />
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
-              <Field
-                label={t('voiceSettings.sttModel')}
-                placeholder="whisper-1"
-                value={config.sttModel}
-                onChange={(e) => update({ sttModel: e.target.value })}
-              />
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <Field
                 label={t('voiceSettings.ttsModel')}
                 placeholder="tts-1"

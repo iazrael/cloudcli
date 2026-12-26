@@ -33,6 +33,8 @@ import {
     broadcastExecutionTasksChanged,
     chatRunRegistry,
     createWebSocketServer,
+    validateInteractiveVoiceTurn,
+    submitInteractiveVoiceTurn,
     setBotSessionTurnHook,
     setExecutionSessionHook,
 } from '@/modules/websocket/index.js';
@@ -75,7 +77,7 @@ import {
     stopAllPlugins,
 } from './modules/plugins/index.js';
 import providerRoutes from './modules/providers/provider.routes.js';
-import { voiceRoutes } from './modules/voice/index.js';
+import { voiceRoutes, localAsr, asrModelRoutes, createVoiceStreamGateway } from './modules/voice/index.js';
 import {
     closeScheduledMessageDispatcher,
     initializeScheduledMessageDispatcher,
@@ -225,6 +227,26 @@ setTaskActivityListener((sessionId) => {
 
 const previewGrants = new PreviewGrants(process.env.CLOUDCLI_PREVIEW_ORIGIN, process.env.CLOUDCLI_PREVIEW_PORT, process.env.CLOUDCLI_PUBLIC_URL);
 const previewListener = createPreviewListener(previewGrants);
+const voiceChatDependencies = { runtime: providerRuntimeService };
+const voiceStream = createVoiceStreamGateway({
+    isPlatform: IS_PLATFORM,
+    native: localAsr,
+    async validate(input) {
+        const result = await validateInteractiveVoiceTurn(input, voiceChatDependencies);
+        if (!result.allowed) return result;
+        return { allowed: true, context: { target: result.target, options: result.options } };
+    },
+    submit(input) {
+        return submitInteractiveVoiceTurn({
+            userId: input.userId,
+            sessionId: input.sessionId,
+            content: input.text,
+            target: input.context.target,
+            options: input.context.options,
+            onBeforeEngineLaunch: input.onBeforeEngineLaunch,
+        }, voiceChatDependencies);
+    },
+});
 createWebSocketServer(server, {
     verifyClient: {
         denyRequest: headers => previewGrants.isPreviewTraffic(headers),
@@ -245,6 +267,7 @@ createWebSocketServer(server, {
         },
     },
     getPluginPort,
+    voice: voiceStream,
 });
 
 // A misrouted preview hostname must never expose the SPA, APIs or bearer tokens.
@@ -421,6 +444,8 @@ app.use('/api/scheduled-jobs-mcp', parsePublicBody, scheduledJobsMcpRoutes);
 // Agent API Routes (uses API key authentication)
 app.use('/api/agent', parsePublicBody, agentRoutes);
 
+app.use('/api/voice/stream', authenticateToken, parseAuthenticatedBody, voiceStream.router);
+app.use('/api/voice/asr', authenticateToken, parseAuthenticatedBody, asrModelRoutes);
 app.use('/api/voice', authenticateToken, parseAuthenticatedBody, voiceRoutes);
 
 // The control plane only mints tickets. Upstream bytes never traverse this router.
@@ -557,6 +582,8 @@ async function startServer() {
         }
         shutdownInProgress = true;
         previewListener.close();
+        voiceStream.shutdown();
+        localAsr.shutdown();
         // Before anything below ends the work it records.
         sessionWorkTracking?.stop();
         keepAwakeService.shutdown();
@@ -650,6 +677,7 @@ async function startServer() {
     try {
         // Initialize authentication database
         await initializeDatabase();
+        voiceStream.recover();
 
         // Before anything can start new work or read an interrupted session.
         sessionWorkTracking = startSessionWorkTracking();

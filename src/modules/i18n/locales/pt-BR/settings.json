@@ -52,14 +52,11 @@
   },
   "voiceSettings": {
     "title": "Voz",
-    "description": "Entrada de fala-para-texto e leitura em voz alta, via backend de áudio compatível com OpenAI.",
     "enable": "Ativar voz",
-    "enableDescription": "Mostrar o botão do microfone e o botão de leitura em voz alta nas mensagens.",
     "backendTitle": "Backend",
     "backendDescription": "Aponte para OpenAI, Groq ou um servidor local (LocalAI, Speaches, Kokoro-FastAPI). Deixe em branco para usar o backend padrão do servidor.",
     "baseUrl": "URL base",
     "apiKey": "Chave da API",
-    "sttModel": "Modelo de fala-para-texto",
     "ttsModel": "Modelo de texto-para-fala",
     "voice": "Voz",
     "format": "Formato de áudio",
@@ -76,7 +73,7 @@
     "showRawParameters": "Mostrar parâmetros brutos",
     "showThinking": "Mostrar raciocínio",
     "sendByCtrlEnter": "Enviar com Ctrl+Enter",
-    "voiceEnabled": "Voz (microfone + leitura em voz alta)",
+    "voiceEnabled": "Leitura em voz alta",
     "sendByCtrlEnterDescription": "Quando ativado, pressionar Ctrl+Enter envia a mensagem em vez de apenas Enter. Isso é útil para usuários de IME evitarem envios acidentais.",
     "dragHandle": {
       "dragging": "Arrastando alça",

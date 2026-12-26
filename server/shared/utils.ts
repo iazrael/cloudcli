@@ -46,6 +46,32 @@ import type {
   WorkspacePathValidationResult,
 } from './types.js';
 
+/**
+ * Voice ticket/upgrade and model mutation guard. Browser Origin must exactly
+ * match the request Host (including port), or the operator's explicit public
+ * origin for reverse proxies rewriting Host. Forwarded-Host is untrusted.
+ * Only HTTPS and local development HTTP origins are accepted.
+ */
+export function getSecureSameOriginRequestOrigin(
+  headers: http.IncomingHttpHeaders,
+  trustedPublicUrl = process.env.CLOUDCLI_PUBLIC_URL,
+): string | null {
+  const { origin, host } = headers;
+  if (!origin || !host || typeof origin !== 'string' || headers['sec-fetch-site'] === 'cross-site') return null;
+  try {
+    const url = new URL(origin);
+    if (url.origin !== origin) return null;
+    let configuredOrigin: string | undefined;
+    if (trustedPublicUrl) {
+      try { configuredOrigin = new URL(trustedPublicUrl).origin; } catch { /* invalid optional config is not trusted */ }
+    }
+    if (url.host.toLowerCase() !== host.toLowerCase() && url.origin !== configuredOrigin) return null;
+    if (url.protocol === 'https:') return origin;
+    if (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return origin;
+    return null;
+  } catch { return null; }
+}
+
 /** Returns the lowercase SHA-256 hex digest for opaque tokens and content. */
 export function sha256Hex(value: string | Buffer): string {
   return createHash('sha256').update(value).digest('hex');
