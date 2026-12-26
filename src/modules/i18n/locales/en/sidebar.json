@@ -245,5 +245,11 @@
     "title": "Tasks hub",
     "scheduledTab": "Scheduled tasks",
     "executionsTab": "Orchestration"
+  },
+  "sessionOrigin": {
+    "weixin": "WeChat",
+    "slack": "Slack",
+    "scheduledJob": "Scheduled job",
+    "bot": "Bot"
   }
 }

@@ -234,7 +234,7 @@ export default function SidebarRecentConversations({
                         data-testid="recent-conversation-bot-badge"
                         className="inline-flex min-w-0 items-center gap-1 rounded bg-primary/10 px-1 py-0.5 font-medium text-primary"
                       >
-                        <SessionOriginIcon session={conversation} compact />
+                        <SessionOriginIcon session={conversation} t={t} compact />
                         <span className="truncate">{conversation.projectDisplayName}</span>
                       </span>
                     ) : (

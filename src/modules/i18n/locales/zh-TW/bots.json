@@ -230,7 +230,10 @@
     "sourceSession": "來源工作階段",
     "invalidateAction": "標失效",
     "invalidating": "處理中...",
-    "loadMore": "載入更多"
+    "loadMore": "載入更多",
+    "knowledgeLoadFailed": "載入專題筆記失敗。",
+    "knowledgeReadFailed": "讀取專題筆記失敗。",
+    "dreamTriggerFailed": "觸發夢境整理失敗。"
   },
   "projectDelete": {
     "loading": "正在檢查專案下的 Bot...",
@@ -358,6 +361,7 @@
     "totalCount": "共 {{count}} 筆背景紀錄",
     "loading": "載入背景動態中…",
     "empty": "尚無背景自動執行紀錄。",
+    "loadFailed": "載入背景動態失敗。",
     "detailsToggle": "檢視變更明細",
     "detailNotes": "更新專題：",
     "detailEpisodes": "清理交接：",

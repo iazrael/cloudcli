@@ -6,7 +6,7 @@ import { AUTH_ACCOUNT_CHANGED_EVENT, BOT_WORKING_STATE_MAX_BYTES } from '@/share
 import { clearBotsListCache } from '@/shared/hooks/useBotsList';
 import { clearProviderModelCatalogCache } from '@/shared/hooks/useProviderModelCatalog';
 import type { BotAgendaBoard, BotMemoryInspectRecord, BotSummary, Project } from '@/shared/types';
-import { i18n, initI18n } from '@/modules/i18n';
+import { i18n, initI18n, switchLanguage } from '@/modules/i18n';
 import { BotBootstrapEmptyState } from '@/modules/bots/BotBootstrapEmptyState';
 import { BotDeleteConfirmDialog } from '@/modules/bots/BotDeleteConfirmDialog';
 import { BotFormModal } from '@/modules/bots/BotFormModal';
@@ -1903,6 +1903,25 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Dreaming' }));
     await waitFor(() => expect(listActivitySpy).toHaveBeenCalledWith(SAMPLE_BOT.botId, expect.objectContaining({ type: 'dream' })));
     await waitFor(() => expect(screen.queryByText('每日系统巡检')).toBeNull());
+  });
+
+  test('a knowledge or activity request that throws a non-Error reports a translated message', async () => {
+    await switchLanguage('zh-CN');
+    vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }));
+    vi.spyOn(api.bots, 'listMemory').mockResolvedValue(
+      jsonResponse({ success: true, data: { records: [], total: 0, limit: 20, offset: 0, hasMore: false } }),
+    );
+    // Rejected with a string, so neither hook has an `Error.message` to show and must fall back.
+    vi.spyOn(api.bots, 'listKnowledgeNotes').mockRejectedValue('socket hung up');
+    vi.spyOn(api.bots, 'listActivity').mockRejectedValue('socket hung up');
+
+    render(<BotMemoryPanel botId={SAMPLE_BOT.botId} initialBot={SAMPLE_BOT} onClose={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('tab', { name: /长期记忆/ }));
+    expect(await screen.findByText('加载专题笔记失败。')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('tab', { name: '动态' }));
+    expect(await screen.findByText('加载后台动态失败。')).toBeTruthy();
   });
 
   test('BotFormModal Automation & Memory tab loads and saves per-Bot dreaming and autonomous check settings', async () => {

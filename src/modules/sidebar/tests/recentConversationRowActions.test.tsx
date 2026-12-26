@@ -174,7 +174,7 @@ test('a bot conversation renders a bot badge around its project name while plain
   const badges = container.querySelectorAll('[data-testid="recent-conversation-bot-badge"]');
   assert.equal(badges.length, 1);
   assert.equal(badges[0].textContent, 'Faye');
-  assert.ok(badges[0].querySelector('[aria-label="Bot"]'));
+  assert.ok(badges[0].querySelector('[aria-label="sessionOrigin.bot"]'));
 });
 
 test('an IM-bound conversation marks its bot badge with the platform icon, others keep the Bot icon', () => {
@@ -189,9 +189,9 @@ test('an IM-bound conversation marks its bot badge with the platform icon, other
 
   const badges = container.querySelectorAll('[data-testid="recent-conversation-bot-badge"]');
   assert.equal(badges.length, 3);
-  assert.ok(badges[0].querySelector('[role="img"][aria-label="WeChat"]'));
-  assert.ok(badges[1].querySelector('[role="img"][aria-label="Slack"]'));
-  assert.ok(badges[2].querySelector('[aria-label="Bot"]'), 'non-IM bot sessions keep the generic Bot icon');
+  assert.ok(badges[0].querySelector('[role="img"][aria-label="sessionOrigin.weixin"]'));
+  assert.ok(badges[1].querySelector('[role="img"][aria-label="sessionOrigin.slack"]'));
+  assert.ok(badges[2].querySelector('[aria-label="sessionOrigin.bot"]'), 'non-IM bot sessions keep the generic Bot icon');
   assert.equal(badges[2].querySelector('[role="img"]'), null);
 });
 
@@ -203,6 +203,6 @@ test('a scheduled-job conversation marks its bot badge with the clock icon', () 
 
   const badges = container.querySelectorAll('[data-testid="recent-conversation-bot-badge"]');
   assert.equal(badges.length, 1);
-  assert.ok(badges[0].querySelector('[aria-label="Scheduled job"]'));
-  assert.equal(badges[0].querySelector('[aria-label="Bot"]'), null);
+  assert.ok(badges[0].querySelector('[aria-label="sessionOrigin.scheduledJob"]'));
+  assert.equal(badges[0].querySelector('[aria-label="sessionOrigin.bot"]'), null);
 });

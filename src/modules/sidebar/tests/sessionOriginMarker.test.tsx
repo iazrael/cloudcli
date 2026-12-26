@@ -12,6 +12,8 @@ import { ThemeProvider } from '@/shared/context/ThemeContext';
  * sessions show their platform's brand icon, other Bot sessions the generic
  * Bot icon, plain sessions none. The marker renders in the Projects tree and
  * inside Bot cards (nested) alike, so a WeChat DM is recognizable there too.
+ * The accessible label comes from the `sessionOrigin.*` keys, and the test's `t`
+ * returns the key, so the assertions look for the key rather than a translation.
  */
 
 const { default: SidebarSessionItem } = await import('@/modules/sidebar/SidebarSessionItem');
@@ -63,49 +65,49 @@ const renderRow = (sessionOverrides: Partial<SessionWithProvider>, nested = fals
 test('an IM-channel Bot session is marked with its platform icon instead of the Bot icon', () => {
   const { container } = renderRow({ botId: 'bot-1', imChannelType: 'weixin' });
 
-  assert.ok(container.querySelector('[aria-label="WeChat"]'), 'the WeChat brand icon renders');
-  assert.equal(container.querySelector('[aria-label="Bot"]'), null, 'the generic Bot icon is replaced');
+  assert.ok(container.querySelector('[aria-label="sessionOrigin.weixin"]'), 'the WeChat brand icon renders');
+  assert.equal(container.querySelector('[aria-label="sessionOrigin.bot"]'), null, 'the generic Bot icon is replaced');
 });
 
 test('a Slack-channel Bot session is marked with the Slack icon', () => {
   const { container } = renderRow({ botId: 'bot-1', imChannelType: 'slack' });
 
-  assert.ok(container.querySelector('[aria-label="Slack"]'));
+  assert.ok(container.querySelector('[aria-label="sessionOrigin.slack"]'));
 });
 
 test('a scheduled-job Bot session is marked with the clock icon instead of the Bot icon', () => {
   const { container } = renderRow({ botId: 'bot-1', scheduledJobId: 'job-1' });
 
-  assert.ok(container.querySelector('[aria-label="Scheduled job"]'), 'the clock icon renders');
-  assert.equal(container.querySelector('[aria-label="Bot"]'), null, 'the generic Bot icon is replaced');
+  assert.ok(container.querySelector('[aria-label="sessionOrigin.scheduledJob"]'), 'the clock icon renders');
+  assert.equal(container.querySelector('[aria-label="sessionOrigin.bot"]'), null, 'the generic Bot icon is replaced');
 });
 
 test('the IM platform icon outranks the scheduled-job clock when both are set', () => {
   const { container } = renderRow({ botId: 'bot-1', scheduledJobId: 'job-1', imChannelType: 'weixin' });
 
-  assert.ok(container.querySelector('[aria-label="WeChat"]'));
-  assert.equal(container.querySelector('[aria-label="Scheduled job"]'), null);
+  assert.ok(container.querySelector('[aria-label="sessionOrigin.weixin"]'));
+  assert.equal(container.querySelector('[aria-label="sessionOrigin.scheduledJob"]'), null);
 });
 
 test('a Bot session without an IM channel keeps the generic Bot icon', () => {
   const { container } = renderRow({ botId: 'bot-1' });
 
-  assert.ok(container.querySelector('[aria-label="Bot"]'));
-  assert.equal(container.querySelector('[aria-label="WeChat"]'), null);
-  assert.equal(container.querySelector('[aria-label="Slack"]'), null);
+  assert.ok(container.querySelector('[aria-label="sessionOrigin.bot"]'));
+  assert.equal(container.querySelector('[aria-label="sessionOrigin.weixin"]'), null);
+  assert.equal(container.querySelector('[aria-label="sessionOrigin.slack"]'), null);
 });
 
 test('a plain session carries no origin marker', () => {
   const { container } = renderRow({});
 
-  assert.equal(container.querySelector('[aria-label="Bot"]'), null);
-  assert.equal(container.querySelector('[aria-label="WeChat"]'), null);
-  assert.equal(container.querySelector('[aria-label="Slack"]'), null);
-  assert.equal(container.querySelector('[aria-label="Scheduled job"]'), null);
+  assert.equal(container.querySelector('[aria-label="sessionOrigin.bot"]'), null);
+  assert.equal(container.querySelector('[aria-label="sessionOrigin.weixin"]'), null);
+  assert.equal(container.querySelector('[aria-label="sessionOrigin.slack"]'), null);
+  assert.equal(container.querySelector('[aria-label="sessionOrigin.scheduledJob"]'), null);
 });
 
 test('the origin marker also renders inside a Bot card (nested)', () => {
   const { container } = renderRow({ botId: 'bot-1', imChannelType: 'slack' }, true);
 
-  assert.ok(container.querySelector('[aria-label="Slack"]'), 'the marker ignores nested');
+  assert.ok(container.querySelector('[aria-label="sessionOrigin.slack"]'), 'the marker ignores nested');
 });

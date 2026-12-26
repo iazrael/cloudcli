@@ -250,5 +250,11 @@
     "title": "任务中心",
     "scheduledTab": "定时任务",
     "executionsTab": "编排任务"
+  },
+  "sessionOrigin": {
+    "weixin": "微信",
+    "slack": "Slack",
+    "scheduledJob": "定时任务",
+    "bot": "Bot"
   }
 }

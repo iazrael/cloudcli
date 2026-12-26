@@ -108,7 +108,7 @@ function SidebarSessionItem({
   const pinIndicator = isPinned ? (
     <Pin aria-label={t('sessions.pinned')} className="h-3 w-3 flex-shrink-0 text-muted-foreground" />
   ) : null;
-  const botIndicator = session.botId ? <SessionOriginIcon session={session} /> : null;
+  const botIndicator = session.botId ? <SessionOriginIcon session={session} t={t} /> : null;
 
   // The desktop controls live in SessionOptions, which owns the rename panel and
   // its outside-click dismissal. The mobile rename sits inside the bottom sheet,

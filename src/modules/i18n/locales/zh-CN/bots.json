@@ -230,7 +230,10 @@
     "sourceSession": "来源会话",
     "invalidateAction": "标失效",
     "invalidating": "处理中...",
-    "loadMore": "加载更多"
+    "loadMore": "加载更多",
+    "knowledgeLoadFailed": "加载专题笔记失败。",
+    "knowledgeReadFailed": "读取专题笔记失败。",
+    "dreamTriggerFailed": "触发梦境整理失败。"
   },
   "projectDelete": {
     "loading": "正在检查项目下的 Bot...",
@@ -358,6 +361,7 @@
     "totalCount": "共 {{count}} 条后台记录",
     "loading": "加载后台动态中…",
     "empty": "暂无后台自动运行记录。",
+    "loadFailed": "加载后台动态失败。",
     "detailsToggle": "查看变更明细",
     "detailNotes": "更新专题：",
     "detailEpisodes": "清理交接：",

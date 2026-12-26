@@ -230,7 +230,10 @@
     "sourceSession": "Source session",
     "invalidateAction": "Invalidate",
     "invalidating": "Invalidating...",
-    "loadMore": "Load more"
+    "loadMore": "Load more",
+    "knowledgeLoadFailed": "Failed to load knowledge notes.",
+    "knowledgeReadFailed": "Failed to read the knowledge note.",
+    "dreamTriggerFailed": "Memory dreaming failed."
   },
   "projectDelete": {
     "loading": "Checking project Bots...",
@@ -358,6 +361,7 @@
     "totalCount": "{{count}} background records",
     "loading": "Loading activity log...",
     "empty": "No background activity recorded yet.",
+    "loadFailed": "Failed to load activity log.",
     "detailsToggle": "View change details",
     "detailNotes": "Updated notes:",
     "detailEpisodes": "Cleaned handoffs:",

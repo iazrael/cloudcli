@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
 import { BOTS_CHANGED_EVENT } from '@/shared/constants';
@@ -38,6 +39,7 @@ type BotKnowledgeSnapshot = {
  * memory dreaming ("Dream") inside `BotMemoryPanel`, guarding all async mutations against Bot-switch races.
  */
 export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledgeResult {
+  const { t } = useTranslation('bots');
   // Per-Bot knowledge & dream list snapshot keyed by botId so switching Bots never leaks stale rows.
   const [snapshot, setSnapshot] = useState<BotKnowledgeSnapshot | null>(null);
   // Bot id currently executing a manual `triggerDream()` request so switching Bots never locks the new Bot.
@@ -104,7 +106,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       });
     } catch (err) {
       if (seq === listSeqRef.current && activeBotIdRef.current === targetBotId) {
-        const message = err instanceof Error ? err.message : 'Failed to load knowledge notes.';
+        const message = err instanceof Error ? err.message : t('drawer.knowledgeLoadFailed');
         setSnapshot((prev) => ({
           botId: targetBotId,
           notes: prev?.botId === targetBotId ? prev.notes : [],
@@ -115,7 +117,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
         }));
       }
     }
-  }, [enabled]);
+  }, [enabled, t]);
 
   const reload = useCallback(async () => {
     await fetchList(botId);
@@ -188,7 +190,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       setOpenNoteEntry(payload.data?.note ? { botId: targetBotId, note: payload.data.note } : null);
     } catch (err) {
       if (seq === noteSeqRef.current && activeBotIdRef.current === targetBotId) {
-        const message = err instanceof Error ? err.message : 'Failed to read knowledge note.';
+        const message = err instanceof Error ? err.message : t('drawer.knowledgeReadFailed');
         setSnapshot((prev) => ({
           botId: targetBotId,
           notes: prev?.botId === targetBotId ? prev.notes : [],
@@ -203,7 +205,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
         setLoadingNoteEntry(null);
       }
     }
-  }, [botId, openNote?.slug]);
+  }, [botId, openNote?.slug, t]);
 
   const triggerDream = useCallback(async (): Promise<BotDreamRunResult | null> => {
     if (!botId) {
@@ -240,7 +242,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       return payload.data?.result ?? null;
     } catch (err) {
       if (activeBotIdRef.current === targetBotId) {
-        const message = err instanceof Error ? err.message : 'Memory dreaming failed.';
+        const message = err instanceof Error ? err.message : t('drawer.dreamTriggerFailed');
         setSnapshot((prev) => ({
           botId: targetBotId,
           notes: prev?.botId === targetBotId ? prev.notes : [],
@@ -254,7 +256,7 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
     } finally {
       setManualDreamingBotId((prev) => (prev === targetBotId ? null : prev));
     }
-  }, [botId, fetchList]);
+  }, [botId, fetchList, t]);
 
   return {
     notes,

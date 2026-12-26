@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
 import { BOTS_CHANGED_EVENT } from '@/shared/constants';
@@ -51,6 +52,7 @@ export function useBotActivity(
   typeFilter: BotActivityType | 'all',
   enabled: boolean,
 ): UseBotActivityResult {
+  const { t } = useTranslation('bots');
   // Per-Bot timeline snapshot keyed by botId so switching Bots clears stale rows immediately.
   const [snapshot, setSnapshot] = useState<BotActivitySnapshot | null>(null);
   // Key of the latest settled query so initial loading is derived without synchronous setState in effects.
@@ -134,7 +136,7 @@ export function useBotActivity(
       setSettledKey(filterKey);
     } catch (err) {
       if (seq === reqSeqRef.current && activeBotIdRef.current === targetBotId) {
-        const message = err instanceof Error ? err.message : 'Failed to load activity log.';
+        const message = err instanceof Error ? err.message : t('activity.loadFailed');
         setSnapshot((prev) => ({
           botId: targetBotId,
           entries: prev?.botId === targetBotId ? prev.entries : [],
@@ -147,7 +149,7 @@ export function useBotActivity(
     } finally {
       setLoadingMoreSeq((prev) => (prev === seq ? null : prev));
     }
-  }, [botId, enabled, filterKey, typeFilter]);
+  }, [botId, enabled, filterKey, typeFilter, t]);
 
   const reload = useCallback(async () => {
     offsetRef.current = 0;
