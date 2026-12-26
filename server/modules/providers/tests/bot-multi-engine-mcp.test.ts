@@ -664,7 +664,7 @@ process.on('SIGTERM', () => process.exit(0));
   }
 });
 
-test('AntigravitySessionSynchronizer strips [CloudCLI Bot Context] envelope when deriving session title', () => {
+test('AntigravitySessionSynchronizer strips [CloudCLI Bot Context] envelope when deriving session title', async () => {
   const synchronizer = new AntigravitySessionSynchronizer() as unknown as {
     deriveSessionName(
       db: Database.Database,
@@ -687,19 +687,55 @@ test('AntigravitySessionSynchronizer strips [CloudCLI Bot Context] envelope when
     userPrompt: '请核对本周发布清单',
   });
 
-  const derived = synchronizer.deriveSessionName({} as Database.Database, {
-    id: 'agy-1',
-    title: envelopedTitle,
-    workspace_uris: null,
-    last_modified_time: null,
-    parent_conversation_id: null,
-    nesting_depth: 0,
-  });
+  // Engine titles are suppressed only after the local Chinese title settled
+  // (`auto_title_status` = 'generated'/'legacy'), so seed a settled row for the
+  // suppression path and a pending row for the native-title-first path.
+  const prevDbPath = process.env.DATABASE_PATH;
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'agy-sync-title-'));
+  closeConnection();
+  process.env.DATABASE_PATH = path.join(tempRoot, 'auth.db');
+  await initializeDatabase();
+  const settledSessionId = sessionsDb.createSession('agy-1', 'antigravity', tempRoot);
+  sessionsDb.markAutoTitleStatus(settledSessionId, 'antigravity', 'agy-1', 'generated');
+  sessionsDb.createSession('agy-2', 'antigravity', tempRoot);
 
-  assert.deepEqual(derived, {
-    name: '请核对本周发布清单',
-    generated: false,
-  });
+  try {
+    const derived = synchronizer.deriveSessionName({} as Database.Database, {
+      id: 'agy-1',
+      title: envelopedTitle,
+      workspace_uris: null,
+      last_modified_time: null,
+      parent_conversation_id: null,
+      nesting_depth: 0,
+    });
+
+    assert.deepEqual(derived, {
+      name: '请核对本周发布清单',
+      generated: false,
+    });
+
+    const pendingDerived = synchronizer.deriveSessionName({} as Database.Database, {
+      id: 'agy-2',
+      title: envelopedTitle,
+      workspace_uris: null,
+      last_modified_time: null,
+      parent_conversation_id: null,
+      nesting_depth: 0,
+    });
+
+    assert.deepEqual(pendingDerived, {
+      name: '请核对本周发布清单',
+      generated: true,
+    });
+  } finally {
+    closeConnection();
+    if (prevDbPath === undefined) {
+      delete process.env.DATABASE_PATH;
+    } else {
+      process.env.DATABASE_PATH = prevDbPath;
+    }
+    await rm(tempRoot, { recursive: true, force: true });
+  }
 });
 
 test('resolveSessionTitle preserves existing real titles for Bot sessions across all engines while non-Bot sessions adopt engine titles', () => {
