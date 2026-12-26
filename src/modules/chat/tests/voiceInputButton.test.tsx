@@ -61,7 +61,7 @@ test('keyboard/assistive click is a toggle and pointercancel cancels',()=>{
 
 test('exposes a standalone stable control with state semantics, including non-spinning uncertain state', () => {
   const v=setup();
-  expect(v.button.className).toContain('h-12 w-12');
+  expect(v.button.className).toContain('h-10 w-10');
   v.rerender('connecting');
   expect(v.button.getAttribute('aria-busy')).toBe('true');
   v.rerender('recording');

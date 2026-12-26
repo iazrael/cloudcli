@@ -339,3 +339,9 @@ export const BOTS_CHANGED_EVENT = 'cloudcli:bots-changed';
 
 /** Custom browser event dispatched (e.g. from CommandPalette) to open the sidebar's global Tasks Hub dialog. */
 export const OPEN_TASKS_HUB_EVENT = 'cloudcli:open-tasks-hub';
+
+
+//----------------- VOICE INPUT DISPLAY ------------
+/** Number of recent 100ms RMS samples shown in the ephemeral composer waveform. */
+export const VOICE_WAVE_HISTORY_SIZE = 24;
+// ---------------------------

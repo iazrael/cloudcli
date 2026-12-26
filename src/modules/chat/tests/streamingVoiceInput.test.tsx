@@ -101,6 +101,8 @@ test('single-use same-origin ticket, ordered binary PCM, revised independent sub
 test('existing PCM updates an ephemeral RMS meter at most every 100ms without changing wire frames', async () => {
   const hook = await ready();
   const meter = document.createElement('span');
+  const wave = document.createElement('div');
+  Object.defineProperty(hook.result.current.waveformRef, 'current', {value:wave,writable:true});
   Object.defineProperty(hook.result.current.meterRef, 'current', {value:meter,writable:true});
   const clock = vi.spyOn(performance, 'now');
   try {
@@ -113,9 +115,12 @@ test('existing PCM updates an ephemeral RMS meter at most every 100ms without ch
     clock.mockReturnValue(1100);
     act(()=>node().emit({type:'pcm',samples:new Int16Array(640).fill(20000)}));
     expect(Number(meter.style.getPropertyValue('--voice-level'))).toBeGreaterThan(.9);
+    expect(Number(wave.style.getPropertyValue('--wave-23'))).toBeGreaterThan(.9);
+    expect(wave.style.getPropertyValue('--wave-22')).toBe('0.000');
     expect(new DataView(latest().sent[3] as ArrayBuffer).getInt16(8,true)).toBe(20000);
     act(()=>hook.result.current.cancel());
     expect(meter.style.getPropertyValue('--voice-level')).toBe('0');
+    expect(wave.style.getPropertyValue('--wave-23')).toBe('0');
   } finally {clock.mockRestore();}
 });
 test('release during microphone permission never sends and closes a late mic grant',async()=>{

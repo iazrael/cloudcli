@@ -150,6 +150,7 @@
     "technicalDetails": "Technical details"
   },
   "voice": {
+    "waitingForSpeech": "Speak now…",
     "gestureHint": "Hold and release to send · Slide up to cancel",
     "startHint": "Voice input · hold or tap, stop to send",
     "connecting": "Connecting and preparing microphone…",
