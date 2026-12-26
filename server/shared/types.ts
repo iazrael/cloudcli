@@ -3134,16 +3134,17 @@ export type BotDreamLastRunStats = {
   episodesCleaned: number;
 };
 
-/**
- * Persisted metadata saved in `<projectPath>/.bot/dream-state.json` for dirty-gating,
- * cooldown enforcement, and surfacing last-dream summaries in the UI.
- */
+/** One old topic note a dreaming run could not delete before an interruption; deleted later only if still unmodified. */
 export type BotDreamPendingDeleteNote = {
   slug: string;
   contentSha256: string;
   updatedAtMs: number;
 };
 
+/**
+ * Persisted metadata saved in `<projectPath>/.bot/dream-state.json` for dirty-gating,
+ * cooldown enforcement, and surfacing last-dream summaries in the UI.
+ */
 export type BotDreamState = {
   lastDreamAtMs: number | null;
   lastTrigger: BotDreamTrigger | null;
