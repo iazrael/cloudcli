@@ -140,7 +140,9 @@ export const DialogContent = React.forwardRef<HTMLDivElement, DialogContentProps
           const first = focusable[0];
           const last = focusable[focusable.length - 1];
 
-          if (e.shiftKey && document.activeElement === first) {
+          // Panel itself can hold focus on touch devices (see autofocus below),
+          // so Shift+Tab from it must also wrap to the last item.
+          if (e.shiftKey && (document.activeElement === first || document.activeElement === contentRef.current)) {
             e.preventDefault();
             last.focus();
           } else if (!e.shiftKey && document.activeElement === last) {
@@ -168,6 +170,14 @@ export const DialogContent = React.forwardRef<HTMLDivElement, DialogContentProps
         // Small delay to let the portal render
         requestAnimationFrame(() => {
           const first = contentRef.current?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+          // On touch-primary devices a programmatic focus() outside a user gesture
+          // leaves iOS Safari with a hidden keyboard that pops on the first touch,
+          // so park focus on the panel itself when the first focusable is a text field.
+          const firstIsTextField = first instanceof HTMLInputElement || first instanceof HTMLTextAreaElement;
+          if (firstIsTextField && !window.matchMedia('(pointer: fine)').matches) {
+            contentRef.current?.focus();
+            return;
+          }
           first?.focus();
         });
       }
@@ -195,7 +205,11 @@ export const DialogContent = React.forwardRef<HTMLDivElement, DialogContentProps
           }}
           role="dialog"
           aria-modal="true"
+          // tabIndex lets touch devices park focus on the panel instead of the
+          // first text field; outline-none keeps that focus visually silent.
+          tabIndex={-1}
           className={cn(
+            'outline-none',
             'fixed left-1/2 top-1/2 z-50 w-full max-w-lg -translate-x-1/2 -translate-y-1/2',
             'rounded-xl border bg-popover text-popover-foreground shadow-lg',
             animationClassName ?? 'animate-dialog-content-show',
