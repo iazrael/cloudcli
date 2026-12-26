@@ -93,6 +93,7 @@
     "asrUnavailableShort": "暂不可用",
     "asrUnsupportedPlatform": "当前语音模型仅支持 Apple Silicon Mac 服务端。",
     "asrNativeUnavailable": "当前服务端缺少本地识别组件。",
+    "asrOriginRequired": "请通过 HTTPS 或本机 localhost 访问后再操作。",
     "asrOwnerRequired": "只有服务端所有者可以管理模型。",
     "asrBusy": "模型正在使用，请稍后再试。",
     "asrMore": "模型与更多操作",

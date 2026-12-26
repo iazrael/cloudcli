@@ -34,7 +34,7 @@ export default function LocalAsrSettingsCard() {
   // An explicit UI selection does not activate/download anything until confirmed.
   const [selectedId, setSelectedId] = useState<string>();
   // Only user-relevant errors are exposed, never raw native exceptions or paths.
-  const [error, setError] = useState<'owner-required' | 'busy' | 'generic' | null>(null);
+  const [error, setError] = useState<'origin-required' | 'owner-required' | 'busy' | 'generic' | null>(null);
   // Match the existing nested Settings modal layer; do not change default Dialog z-index.
   const { confirm, dialog } = useConfirmDialog({
     wrapperClassName: 'z-[10000]',
@@ -54,7 +54,8 @@ export default function LocalAsrSettingsCard() {
       const response = await api.voice.asrModelAction(name, ['enable', 'retry', 'import', 'remove'].includes(name) ? target?.modelId : undefined);
       if (!response.ok) {
         const body = await response.json().catch(() => null) as {error?: string} | null;
-        setError(body?.error === 'owner-required' ? 'owner-required' : body?.error === 'busy' ? 'busy' : 'generic');
+        const code = body?.error;
+        setError(code === 'origin-required' || code === 'owner-required' || code === 'busy' ? code : 'generic');
       }
     } catch {
       setError('generic');
@@ -158,7 +159,15 @@ export default function LocalAsrSettingsCard() {
           {status === 'unsupported' && <p className="text-sm text-muted-foreground">
             {t(model?.error === 'unsupported-platform' ? 'voiceSettings.asrUnsupportedPlatform' : model?.error === 'native-addon-missing' ? 'voiceSettings.asrNativeUnavailable' : 'voiceSettings.asrUnavailable')}
           </p>}
-          {error && <p role="alert" className="text-sm text-destructive">{t(error === 'owner-required' ? 'voiceSettings.asrOwnerRequired' : error === 'busy' ? 'voiceSettings.asrBusy' : 'voiceSettings.asrError')}</p>}
+          {error && <p role="alert" className="text-sm text-destructive">{t(
+            error === 'origin-required'
+              ? 'voiceSettings.asrOriginRequired'
+              : error === 'owner-required'
+                ? 'voiceSettings.asrOwnerRequired'
+                : error === 'busy'
+                  ? 'voiceSettings.asrBusy'
+                  : 'voiceSettings.asrError',
+          )}</p>}
           {model?.error && status !== 'unsupported' && <p role="alert" className="text-sm text-destructive">{t(status === 'ready' ? 'voiceSettings.asrSwitchFailed' : 'voiceSettings.asrError')}</p>}
           {available && <Button type="button" size="lg" className="w-full rounded-lg" disabled={busy} onClick={() => void action('enable')}><Download/>{t('voiceSettings.asrAction.enable')}</Button>}
           {status === 'error' && <Button type="button" size="lg" className="w-full rounded-lg" disabled={busy} onClick={() => void action('retry')}><RotateCw/>{t('voiceSettings.asrAction.retry')}</Button>}

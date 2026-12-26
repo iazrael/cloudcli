@@ -10,7 +10,7 @@ await initI18n();
 let state: AsrModelStatus;
 let writes: string[];
 let requested: Array<string | undefined>;
-let rejectAction = false;
+let rejectAction: string | false = false;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {status});
 
 beforeEach(() => {
@@ -25,7 +25,7 @@ beforeEach(() => {
       const action = url.split('/').at(-1)!;
       writes.push(action);
       requested.push(JSON.parse(String(options.body ?? '{}')).modelId);
-      if (rejectAction) return json({error:'owner-required'},403);
+      if (rejectAction) return json({error:rejectAction},403);
       state = {...state, status: action === 'enable' || action === 'retry' || action === 'import' ? 'downloading' : 'disabled'};
       return json(state);
     }
@@ -101,10 +101,13 @@ test('details include source, path and explicit remove confirmation; import and 
   fireEvent.click(screen.getAllByRole('button',{name:'Delete model'}).at(-1)!);
   await waitFor(()=>expect(writes).toEqual(['remove']));
   await screen.findByRole('button',{name:'Enable and download'});
-  rejectAction=true;
+  rejectAction='owner-required';
   fireEvent.click(screen.getByRole('button',{name:'Import on host'}));
   expect(await screen.findByText('Only the host owner can manage the model.')).toBeTruthy();
-  expect(writes).toEqual(['remove','import']);
+  rejectAction='origin-required';
+  fireEvent.click(screen.getByRole('button',{name:'Import on host'}));
+  expect(await screen.findByText('Open CloudCLI over HTTPS or localhost to manage the model.')).toBeTruthy();
+  expect(writes).toEqual(['remove','import','import']);
 });
 
 

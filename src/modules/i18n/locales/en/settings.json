@@ -93,6 +93,7 @@
     "asrUnavailableShort": "Unavailable",
     "asrUnsupportedPlatform": "This model currently supports Apple Silicon Mac hosts only.",
     "asrNativeUnavailable": "Native recognition component is unavailable on this host.",
+    "asrOriginRequired": "Open CloudCLI over HTTPS or localhost to manage the model.",
     "asrOwnerRequired": "Only the host owner can manage the model.",
     "asrBusy": "The model is busy. Please try again later.",
     "asrMore": "Model and more actions",
