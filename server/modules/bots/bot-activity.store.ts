@@ -18,7 +18,8 @@ import type {
   BotActivityStatus,
   BotActivityType,
 } from '@/shared/types.js';
-import { AppError, atomicWriteUtf8, isExistingDirectory } from '@/shared/utils.js';
+import { atomicWriteUtf8 } from '@/shared/index.js';
+import { AppError, isExistingDirectory } from '@/shared/utils.js';
 
 import { ensureGitExcludeForBotDir } from './bot-workspace.store.js';
 import { botsService } from './bots.service.js';

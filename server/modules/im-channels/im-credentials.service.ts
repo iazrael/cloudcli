@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { getDatabasePath, isInMemoryDatabasePath } from '@/modules/database/index.js';
-import type { WeixinCredentials } from '@/shared/types.js';
+import type { WeixinCredentials } from '@/shared/index.js';
 import { AppError } from '@/shared/utils.js';
 
 export type SlackCredentialInput = {

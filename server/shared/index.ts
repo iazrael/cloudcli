@@ -1,5 +1,6 @@
 export { appendFilesInputTag, buildCodexInputItems, normalizeImageDescriptors, parseFilesInputTag } from './image-attachments.js';
 export {
+  atomicWriteUtf8,
   createCompleteMessage,
   createNormalizedMessage,
   findApplicationRoot,
@@ -28,4 +29,5 @@ export type {
   ProviderRuntimeContext,
   ProviderRuntimeWriter,
   TaskContinuationTargetCheck,
+  WeixinCredentials,
 } from './types.js';
