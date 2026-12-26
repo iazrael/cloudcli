@@ -111,7 +111,7 @@ export default function LocalAsrSettingsCard() {
           {status === 'downloading' && (
             <div className="space-y-2.5 rounded-lg border border-border/70 bg-background/60 px-3 py-3">
               <div className="flex flex-wrap items-end justify-between gap-2">
-                <span className="text-2xl font-semibold leading-none tracking-tight tabular-nums">
+                <span className="text-2xl font-semibold tabular-nums leading-none tracking-tight">
                   {percentage !== null ? <>{percentage}<span className="text-base font-medium">%</span></> : <span className="text-sm">{statusText}</span>}
                 </span>
                 <span className="text-xs tabular-nums text-muted-foreground">
