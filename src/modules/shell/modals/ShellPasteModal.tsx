@@ -156,12 +156,24 @@ export default function ShellPasteModal({
                 {previewSummary?.previewText}
               </pre>
             </div>
-            <p className="text-xs text-muted-foreground">
-              {t('shell.pasteModal.bracketedNote', {
-                defaultValue:
-                  'Text is sent without appending an extra Enter key (bracketed paste preserved when supported).',
-              })}
-            </p>
+            {!pendingPaste.bracketedPasteMode && (previewSummary?.lineCount ?? 1) > 1 ? (
+              <p
+                data-testid="shell-paste-unbracketed-warning"
+                className="text-xs font-medium text-amber-700 dark:text-amber-300"
+              >
+                {t('shell.pasteModal.unbracketedWarning', {
+                  defaultValue:
+                    'Bracketed paste is inactive in the running program — line breaks may execute commands immediately.',
+                })}
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                {t('shell.pasteModal.bracketedNote', {
+                  defaultValue:
+                    'Text is sent without appending an extra Enter key (bracketed paste preserved when supported).',
+                })}
+              </p>
+            )}
           </>
         ) : (
           <>
@@ -177,6 +189,28 @@ export default function ShellPasteModal({
               })}
               className="min-h-[112px] w-full resize-none rounded-md border border-border bg-background p-3 font-mono text-base text-foreground focus:border-blue-500 focus:outline-none"
             />
+            {previewSummary &&
+              (previewSummary.lineCount > 1 || previewSummary.hasNonNewlineControls) && (
+                <div className="max-h-36 overflow-auto rounded-md border border-border bg-muted/60 p-2.5">
+                  <pre
+                    data-testid="shell-paste-preview"
+                    className="m-0 whitespace-pre-wrap break-all font-mono text-xs leading-relaxed text-foreground"
+                  >
+                    {previewSummary.previewText}
+                  </pre>
+                </div>
+              )}
+            {!pendingPaste.bracketedPasteMode && (previewSummary?.lineCount ?? 0) > 1 && (
+              <p
+                data-testid="shell-paste-unbracketed-warning"
+                className="text-xs font-medium text-amber-700 dark:text-amber-300"
+              >
+                {t('shell.pasteModal.unbracketedWarning', {
+                  defaultValue:
+                    'Bracketed paste is inactive in the running program — line breaks may execute commands immediately.',
+                })}
+              </p>
+            )}
           </>
         )}
 

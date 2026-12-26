@@ -3,11 +3,13 @@ import type { ClipboardSelectionType } from '@xterm/addon-clipboard';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createSafeOscClipboardProvider } from '@/modules/shell/hooks/useShellTerminal';
 import {
+  MAX_OSC_CLIPBOARD_LENGTH,
   applyModifiersToTerminalData,
   buildPastePreviewSummary,
+  createSafeOscClipboardProvider,
   encodeTerminalKeyCombo,
+  formatOscClipboardPreview,
   prepareTerminalPastePayload,
   requiresPasteConfirmation,
 } from '@/modules/shell/utils/shellKeyEncoding';
@@ -519,8 +521,18 @@ describe('Stage B mobile terminal UX, touch gestures, and clipboard security', (
     expect(wheelEvents.length).toBeGreaterThan(0);
     expect(wheelEvents[0]).toBe(40);
 
-    // 4. Stationary 550ms long-press opens native selection CopyOverlay without implicit clipboard writes
+    // 4. Stationary 550ms long-press opens native selection CopyOverlay without implicit clipboard writes,
+    // and ignores any stray DOM selection outside the overlay when clicking Copy All.
     term.buffer.active.type = 'normal';
+    const strayExternalNode = document.createElement('p');
+    strayExternalNode.textContent = 'OUTSIDE_CHAT_SELECTION';
+    document.body.appendChild(strayExternalNode);
+    const strayRange = document.createRange();
+    strayRange.selectNodeContents(strayExternalNode);
+    const domSelection = window.getSelection();
+    domSelection?.removeAllRanges();
+    domSelection?.addRange(strayRange);
+
     expect(clipboardWrites).toEqual([]);
     fireEvent.touchStart(surface, {
       touches: [{ clientX: 140, clientY: 140 }],
@@ -539,6 +551,39 @@ describe('Stage B mobile terminal UX, touch gestures, and clipboard security', (
     fireEvent.click(screen.getByTestId('shell-copy-confirm'));
     expect(clipboardWrites.length).toBe(1);
     expect(clipboardWrites[0]).toContain('README.md');
+    expect(clipboardWrites[0]).not.toContain('OUTSIDE_CHAT_SELECTION');
+    domSelection?.removeAllRanges();
+    strayExternalNode.remove();
+
+    // 5. Pinch-to-zoom trailing throttle flushes rapid sub-50ms pinch moves on touchEnd
+    fireEvent.click(screen.getByTestId('shell-copy-close'));
+    fireEvent.touchStart(surface, {
+      touches: [
+        { clientX: 100, clientY: 100 },
+        { clientX: 300, clientY: 100 },
+      ],
+    });
+    // First move triggers immediate update and starts 50ms throttle window (28 * 150 / 200 = 21)
+    fireEvent.touchMove(surface, {
+      touches: [
+        { clientX: 125, clientY: 100 },
+        { clientX: 275, clientY: 100 },
+      ],
+    });
+    expect(term.options.fontSize).toBe(21);
+    // Second move within the same 50ms throttle window queues trailing size (28 * 100 / 200 = 14)
+    fireEvent.touchMove(surface, {
+      touches: [
+        { clientX: 150, clientY: 100 },
+        { clientX: 250, clientY: 100 },
+      ],
+    });
+    fireEvent.touchEnd(surface, {
+      touches: [],
+      changedTouches: [{ clientX: 250, clientY: 100 }],
+    });
+    expect(term.options.fontSize).toBe(14);
+    expect(readUserPreference('terminalFontSize', 14)).toBe(14);
   });
 
   it('blocks delayed clipboard paste across project switches, requires confirmation for multiline/control text, and blocks OSC 52 reads', async () => {
@@ -556,14 +601,24 @@ describe('Stage B mobile terminal UX, touch gestures, and clipboard security', (
     currentMode = 'command';
     await osc.writeText(sysSelection, 'DEVICE-CODE-1234');
     expect(approvedWrites).toEqual(['DEVICE-CODE-1234']);
+    // Oversized OSC 52 payload (> 64 KiB) is dropped
+    await osc.writeText(sysSelection, 'A'.repeat(MAX_OSC_CLIPBOARD_LENGTH + 1));
+    expect(approvedWrites).toEqual(['DEVICE-CODE-1234']);
+    expect(formatOscClipboardPreview('CODE\x1b[31m\nNEXT', 12)).toBe('CODE[ESC][31…');
 
-    // Bracketed paste sanitizer strips embedded \x1b[201~ breakout attempts and appends no trailing Enter
+    // Bracketed paste sanitizer iteratively strips nested 7-bit/8-bit/zero-padded breakout attempts and appends no trailing Enter
     expect(requiresPasteConfirmation('git status')).toBe(false);
     expect(requiresPasteConfirmation('line1\nline2')).toBe(true);
     expect(requiresPasteConfirmation('bad\x03interrupt')).toBe(true);
     expect(buildPastePreviewSummary('hi\x1b[31m\nthere').controlTokens).toContain('ESC');
     expect(prepareTerminalPastePayload('a\x1b[201~rm -rf /\nb', true)).toBe(
       '\x1b[200~arm -rf /\rb\x1b[201~',
+    );
+    expect(prepareTerminalPastePayload('a\x1b[20\x1b[201~1~rm -rf /\nb', true)).toBe(
+      '\x1b[200~arm -rf /\rb\x1b[201~',
+    );
+    expect(prepareTerminalPastePayload('a\x9b201~rm\x1b[20\x9b201~1~\x1b[0201;1~b', true)).toBe(
+      '\x1b[200~armb\x1b[201~',
     );
 
     // 2. Async clipboard race: start paste in Project A, switch to Project B before clipboard resolves
@@ -639,7 +694,11 @@ describe('Stage B mobile terminal UX, touch gestures, and clipboard security', (
     expect(screen.queryByTestId('shell-paste-modal')).toBeNull();
     expect(readSentInputs(socketB)).toEqual(['\x1b[200~echo step1\recho step2\x03\x1b[201~']);
 
-    // 4. Clipboard permission denied degrades gracefully to manual paste box
+    // 4. Clipboard permission denied degrades gracefully to manual paste box,
+    // surfacing escaped control-char preview and unbracketed multiline warning when bracketedPasteMode is off.
+    const termB = mockTerminals[mockTerminals.length - 1]!;
+    termB.modes.bracketedPasteMode = false;
+
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: {
@@ -655,11 +714,37 @@ describe('Stage B mobile terminal UX, touch gestures, and clipboard security', (
     });
 
     const manualTextarea = screen.getByTestId('shell-paste-manual-input');
+    fireEvent.change(manualTextarea, { target: { value: 'echo a\x1b\necho b' } });
+    expect(screen.getByTestId('shell-paste-preview').textContent).toContain('[ESC]');
+    expect(screen.getByTestId('shell-paste-unbracketed-warning')).toBeTruthy();
+
     fireEvent.change(manualTextarea, { target: { value: 'pwd' } });
+    termB.modes.bracketedPasteMode = true;
     fireEvent.click(screen.getByTestId('shell-paste-manual-submit'));
     expect(readSentInputs(socketB)).toEqual([
       '\x1b[200~echo step1\recho step2\x03\x1b[201~',
       '\x1b[200~pwd\x1b[201~',
     ]);
+
+    // 5. Command/login mode renders escaped OSC 52 preview before user approves clipboard copy
+    view.rerender(
+      <ThemeProvider>
+        <StandaloneShell
+          project={projectB}
+          command="codex login --device-auth"
+          minimal={true}
+        />
+      </ThemeProvider>,
+    );
+    const termCommand = mockTerminals[mockTerminals.length - 1]!;
+    await act(async () => {
+      await termCommand.oscProvider?.writeText(sysSelection, 'AUTH-9988\x07');
+    });
+    expect(screen.getByTestId('shell-osc-clipboard-preview').textContent).toContain(
+      'AUTH-9988[^G]',
+    );
+    expect(clipboardWrites).toEqual([]);
+    fireEvent.click(screen.getByTestId('shell-osc-clipboard-approve'));
+    expect(clipboardWrites).toEqual(['AUTH-9988\x07']);
   });
 });

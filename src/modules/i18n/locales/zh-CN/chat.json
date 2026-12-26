@@ -394,6 +394,7 @@
       "manualTitle": "粘贴纯文本",
       "controlCharsWarning": "包含控制字符序列（{{tokens}}），发送前请确认内容安全。",
       "bracketedNote": "文本将按原样发送且不会自动追加回车（支持时保留括号粘贴模式）。",
+      "unbracketedWarning": "当前运行的程序未启用括号粘贴模式——多行换行可能会立即逐行执行命令。",
       "permissionDenied": "无法直接读取系统剪贴板，请在下方输入框中使用系统粘贴。",
       "emptyClipboard": "剪贴板为空，请在下方粘贴或输入纯文本。",
       "imageRejected": "终端已禁用图片粘贴与隐式上传，请在下方粘贴纯文本。",

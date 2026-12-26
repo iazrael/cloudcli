@@ -328,6 +328,7 @@
       "manualTitle": "貼上純文字",
       "controlCharsWarning": "包含控制字元序列（{{tokens}}），傳送前請確認內容安全。",
       "bracketedNote": "文字將按原樣傳送且不會自動附加 Enter（支援時保留括號貼上模式）。",
+      "unbracketedWarning": "目前執行的程式未啟用括號貼上模式——多行換行可能會立即逐行執行指令。",
       "permissionDenied": "無法直接讀取系統剪貼簿，請在下方輸入框中使用系統貼上。",
       "emptyClipboard": "剪貼簿為空，請在下方貼上或輸入純文字。",
       "imageRejected": "終端機已停用圖片貼上與隱式上傳，請在下方貼上純文字。",

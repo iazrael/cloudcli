@@ -1112,3 +1112,22 @@ export function resizeComposerTextarea(
     skipped: false,
   };
 }
+
+// ---------------------------
+
+//----------------- TOUCH ENVIRONMENT DETECTION ------------
+
+/**
+ * Returns true when the current browser environment exposes touch or coarse-pointer input,
+ * used by the built-in terminal and mobile TouchBar to avoid auto-popping the OS soft keyboard.
+ */
+export function isTouchCapableEnvironment(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return false;
+  }
+  return (
+    navigator.maxTouchPoints > 0 ||
+    'ontouchstart' in window ||
+    window.matchMedia?.('(pointer: coarse)')?.matches === true
+  );
+}

@@ -52,11 +52,20 @@ export default function ShellCopyOverlay({
   const overlayRef = useRef<HTMLDivElement>(null);
   const primaryButtonRef = useRef<HTMLButtonElement>(null);
   const savedSelectionRef = useRef('');
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Tracks whether the user currently has an active native DOM text selection inside the buffer preview.
   const [hasSelection, setHasSelection] = useState(false);
   // Drives brief visual confirmation feedback after an explicit Copy button press.
   const [copiedFeedback, setCopiedFeedback] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current !== null) {
+        clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const frameId = window.requestAnimationFrame(() => {
@@ -69,16 +78,21 @@ export default function ShellCopyOverlay({
     return () => window.cancelAnimationFrame(frameId);
   }, []);
 
+  const readSelectionInsideOverlay = useCallback((): string => {
+    const selection = window.getSelection();
+    const overlay = overlayRef.current;
+    if (!selection || !overlay || selection.anchorNode === null) {
+      return '';
+    }
+    const anchorInside = overlay.contains(selection.anchorNode);
+    const focusInside =
+      selection.focusNode === null || overlay.contains(selection.focusNode);
+    return anchorInside && focusInside ? selection.toString() : '';
+  }, []);
+
   useEffect(() => {
     const onSelectionChange = () => {
-      const selection = window.getSelection();
-      const overlay = overlayRef.current;
-      if (!selection || !overlay) {
-        return;
-      }
-      const anchorInside =
-        selection.anchorNode !== null && overlay.contains(selection.anchorNode);
-      const selectedText = anchorInside ? selection.toString() : '';
+      const selectedText = readSelectionInsideOverlay();
       if (selectedText.length > 0) {
         savedSelectionRef.current = selectedText;
         setHasSelection(true);
@@ -90,7 +104,7 @@ export default function ShellCopyOverlay({
 
     document.addEventListener('selectionchange', onSelectionChange);
     return () => document.removeEventListener('selectionchange', onSelectionChange);
-  }, []);
+  }, [readSelectionInsideOverlay]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -116,7 +130,7 @@ export default function ShellCopyOverlay({
   }, [onLoadMore]);
 
   const handleCopy = useCallback(async () => {
-    const liveSelection = window.getSelection()?.toString() ?? '';
+    const liveSelection = readSelectionInsideOverlay();
     const targetText = liveSelection || savedSelectionRef.current || snapshot.text;
     if (!targetText) {
       return;
@@ -124,11 +138,15 @@ export default function ShellCopyOverlay({
     const ok = await copyTextToClipboard(targetText);
     if (ok) {
       setCopiedFeedback(true);
-      window.setTimeout(() => {
+      if (feedbackTimerRef.current !== null) {
+        clearTimeout(feedbackTimerRef.current);
+      }
+      feedbackTimerRef.current = setTimeout(() => {
+        feedbackTimerRef.current = null;
         setCopiedFeedback(false);
       }, 1200);
     }
-  }, [snapshot.text]);
+  }, [readSelectionInsideOverlay, snapshot.text]);
 
   const loadedLines = snapshot.totalLines - snapshot.loadedFrom;
   const linesAbove = snapshot.loadedFrom;

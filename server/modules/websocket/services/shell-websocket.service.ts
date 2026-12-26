@@ -40,7 +40,9 @@ type PtySessionEntry = {
   // output, or the moment its client detached if that came later. A detached
   // pty is only ended once it has been quiet for the whole timeout.
   lastActivityAt: number;
+  principalKey: string;
   projectPath: string;
+  knownPaths: Set<string>;
   sessionId: string | null;
   // The app theme a Claude CLI in this pty was launched for; null for any other
   // program. A running CLI keeps its launch-time colours, so a reattaching
@@ -333,6 +335,9 @@ function resolveValidatedProjectDirectory(
       targetPath = trimmed;
     }
   } else if (rawProjectPath === undefined || rawProjectPath === null) {
+    if (mode !== 'command') {
+      return null;
+    }
     targetPath = process.cwd();
   } else {
     return null;
@@ -350,13 +355,55 @@ function resolveValidatedProjectDirectory(
   }
 }
 
-function cleanupInvalidatedDirectorySessions(rawProjectPath: unknown): void {
+/**
+ * Resolves the deepest still-existing ancestor directory via `fs.realpathSync`
+ * and re-attaches the missing relative tail, so deleted paths under symlinked
+ * roots (such as `/tmp` -> `/private/tmp` on macOS) still match `realProjectPath`.
+ */
+function resolveBestEffortRealPath(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  let current = resolved;
+  const tailSegments: string[] = [];
+
+  while (true) {
+    try {
+      const realCurrent = fs.realpathSync(current);
+      return tailSegments.length > 0
+        ? path.join(realCurrent, ...tailSegments.reverse())
+        : realCurrent;
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return resolved;
+      }
+      tailSegments.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+function cleanupInvalidatedDirectorySessions(
+  rawProjectPath: unknown,
+  principalKey: string,
+): void {
   if (typeof rawProjectPath !== 'string' || !rawProjectPath.trim() || rawProjectPath.includes('\0')) {
     return;
   }
-  const resolvedCandidate = path.resolve(rawProjectPath.trim());
+  const trimmed = rawProjectPath.trim();
+  const resolvedCandidate = path.resolve(trimmed);
+  const bestEffortReal = resolveBestEffortRealPath(resolvedCandidate);
+
   for (const [key, entry] of ptySessionsMap.entries()) {
-    if (entry.projectPath === resolvedCandidate || entry.projectPath === rawProjectPath.trim()) {
+    if (entry.principalKey !== principalKey) {
+      continue;
+    }
+    if (
+      entry.projectPath === resolvedCandidate ||
+      entry.projectPath === bestEffortReal ||
+      entry.knownPaths.has(trimmed) ||
+      entry.knownPaths.has(resolvedCandidate) ||
+      entry.knownPaths.has(bestEffortReal)
+    ) {
       if (entry.timeoutId) {
         clearTimeout(entry.timeoutId);
       }
@@ -913,10 +960,12 @@ export function handleShellConnection(
         const rawProjectPath = data.projectPath;
         const realProjectPath = resolveValidatedProjectDirectory(rawProjectPath, mode);
         if (!realProjectPath) {
-          cleanupInvalidatedDirectorySessions(rawProjectPath);
+          cleanupInvalidatedDirectorySessions(rawProjectPath, principalKey);
           ws.send(JSON.stringify({ type: 'error', message: 'Invalid project path' }));
           return;
         }
+        const trimmedProjectPath =
+          typeof rawProjectPath === 'string' ? rawProjectPath.trim() : '';
 
         const displayProjectPath = readString(rawProjectPath).trim() || realProjectPath;
         const rawSessionId = readString(data.sessionId) || null;
@@ -969,6 +1018,10 @@ export function handleShellConnection(
         const existingSession =
           isLoginCommand || forceRestart ? null : ptySessionsMap.get(ptySessionKey);
         if (existingSession) {
+          if (trimmedProjectPath) {
+            existingSession.knownPaths.add(trimmedProjectPath);
+            existingSession.knownPaths.add(path.resolve(trimmedProjectPath));
+          }
           shellProcess = existingSession.pty;
           if (existingSession.timeoutId) {
             clearTimeout(existingSession.timeoutId);
@@ -1053,13 +1106,20 @@ export function handleShellConnection(
         shellProcess = spawnedPty;
 
         const sessionKeyForPty = ptySessionKey;
+        const knownPaths = new Set<string>([realProjectPath]);
+        if (trimmedProjectPath) {
+          knownPaths.add(trimmedProjectPath);
+          knownPaths.add(path.resolve(trimmedProjectPath));
+        }
         ptySessionsMap.set(sessionKeyForPty, {
           pty: spawnedPty,
           ws,
           buffer: [],
           timeoutId: null,
           lastActivityAt: Date.now(),
+          principalKey,
           projectPath: realProjectPath,
+          knownPaths,
           sessionId,
           claudeColorScheme,
         });

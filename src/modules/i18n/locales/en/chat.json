@@ -395,6 +395,7 @@
       "manualTitle": "Paste Plain Text",
       "controlCharsWarning": "Contains control sequences ({{tokens}}). Verify before sending to the shell.",
       "bracketedNote": "Text is sent without appending an extra Enter key (bracketed paste preserved when supported).",
+      "unbracketedWarning": "Bracketed paste is inactive in the running program — line breaks may execute commands immediately.",
       "permissionDenied": "Clipboard read permission was denied or unavailable. Use your system paste inside the box below.",
       "emptyClipboard": "Clipboard is empty. Paste or type plain text below.",
       "imageRejected": "Image paste and implicit uploads are disabled. Paste plain text below to send it to the terminal.",

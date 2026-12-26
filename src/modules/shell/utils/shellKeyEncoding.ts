@@ -32,8 +32,10 @@
  * SOFTWARE.
  */
 
+import type { IClipboardProvider } from '@xterm/addon-clipboard';
+
 import { EMPTY_SHELL_MODIFIERS } from '@/shared/constants';
-import type { ShellModifiers } from '@/shared/types';
+import type { ShellLaunchMode, ShellModifiers } from '@/shared/types';
 
 const CSI_TILDE: Record<string, string> = {
   Insert: '2',
@@ -316,10 +318,14 @@ export function buildPastePreviewSummary(text: string): {
   };
 }
 
+const BRACKETED_PASTE_MARKER_REGEX = /(?:\x1b\[|\x9b)0*20[01](?:;[0-9;]*)?~/g;
+
+export const MAX_OSC_CLIPBOARD_LENGTH = 65_536;
+
 /**
  * Prepares plain text for PTY delivery, preserving xterm bracketed-paste
- * semantics without appending a trailing Enter and stripping embedded bracket
- * closing sequences so malicious clipboard content cannot escape bracketed mode.
+ * semantics without appending a trailing Enter and iteratively stripping embedded
+ * 7-bit/8-bit bracket markers so nested clipboard payloads cannot escape bracketed mode.
  */
 export function prepareTerminalPastePayload(
   text: string,
@@ -334,6 +340,54 @@ export function prepareTerminalPastePayload(
     return terminalNormalized;
   }
 
-  const safeBody = terminalNormalized.replace(/\x1b\[20[01]~/g, '');
+  let safeBody = terminalNormalized;
+  let previous = '';
+  while (safeBody !== previous) {
+    previous = safeBody;
+    safeBody = safeBody.replace(BRACKETED_PASTE_MARKER_REGEX, '');
+  }
   return `\x1b[200~${safeBody}\x1b[201~`;
+}
+
+/**
+ * Formats an OSC 52 clipboard candidate as a single-line escaped preview so the
+ * user can inspect what the terminal asked to copy before approving it.
+ */
+export function formatOscClipboardPreview(text: string, maxChars = 64): string {
+  if (!text) {
+    return '';
+  }
+  const singleLine = text.replace(/[\x00-\x1f\x7f-\x9f]/g, (ch) => {
+    if (ch === '\t') return '\\t';
+    if (ch === '\r') return '\\r';
+    if (ch === '\n') return '\\n';
+    return `[${describeControlCode(ch)}]`;
+  });
+  if (singleLine.length <= maxChars) {
+    return singleLine;
+  }
+  return `${singleLine.slice(0, maxChars)}…`;
+}
+
+/**
+ * Creates an OSC 52 clipboard provider that unconditionally denies clipboard read
+ * queries (`OSC 52;c;?`), drops oversized payloads (>64 KiB), and gates clipboard
+ * writes behind explicit user approval (rejecting silent writes in interactive shells).
+ */
+export function createSafeOscClipboardProvider(options: {
+  getMode: () => ShellLaunchMode;
+  onAuthorizedWriteCandidate?: (text: string) => void;
+}): IClipboardProvider {
+  return {
+    readText: async () => '',
+    writeText: async (selection, text) => {
+      if (selection !== 'c' || !text || text.length > MAX_OSC_CLIPBOARD_LENGTH) {
+        return;
+      }
+      if (options.getMode() === 'interactive') {
+        return;
+      }
+      options.onAuthorizedWriteCandidate?.(text);
+    },
+  };
 }

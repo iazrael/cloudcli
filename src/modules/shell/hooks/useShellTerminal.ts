@@ -42,6 +42,7 @@ import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal } from '@xterm/xterm';
 import type { ITerminalOptions } from '@xterm/xterm';
 
+import { createSafeOscClipboardProvider } from '@/modules/shell/utils/shellKeyEncoding';
 import { sendSocketMessage } from '@/modules/shell/utils/socket';
 import { ensureXtermFocusStyles } from '@/modules/shell/utils/terminalStyles';
 import { TERMINAL_INIT_DELAY_MS } from '@/shared/constants';
@@ -56,7 +57,7 @@ import {
   subscribeToUserPreferences,
   writeUserPreference,
 } from '@/shared/userSettings';
-import { copyTextToClipboard } from '@/shared/utils';
+import { copyTextToClipboard, isTouchCapableEnvironment } from '@/shared/utils';
 
 const DEFAULT_TERMINAL_FONT_SIZE = 14;
 const MIN_TERMINAL_FONT_SIZE = 8;
@@ -85,17 +86,6 @@ function clampFontSize(raw: unknown): number {
 
 function readStoredTerminalFontSize(): number {
   return clampFontSize(readUserPreference('terminalFontSize', DEFAULT_TERMINAL_FONT_SIZE));
-}
-
-export function isTouchCapableEnvironment(): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
-    return false;
-  }
-  return (
-    navigator.maxTouchPoints > 0 ||
-    'ontouchstart' in window ||
-    window.matchMedia?.('(pointer: coarse)')?.matches === true
-  );
 }
 
 function isSmallTouchScreen(): boolean {
@@ -217,29 +207,6 @@ const ClipboardAddonCtor = ClipboardAddon as unknown as new (
   base64?: unknown,
   provider?: IClipboardProvider,
 ) => ClipboardAddon;
-
-/**
- * Creates an OSC 52 clipboard provider that unconditionally denies clipboard read
- * queries (`OSC 52;c;?`) and gates clipboard writes behind explicit user approval
- * (rejecting silent writes in plain interactive shells).
- */
-export function createSafeOscClipboardProvider(options: {
-  getMode: () => ShellLaunchMode;
-  onAuthorizedWriteCandidate?: (text: string) => void;
-}): IClipboardProvider {
-  return {
-    readText: async () => '',
-    writeText: async (selection, text) => {
-      if (selection !== 'c' || !text) {
-        return;
-      }
-      if (options.getMode() === 'interactive') {
-        return;
-      }
-      options.onAuthorizedWriteCandidate?.(text);
-    },
-  };
-}
 
 type UseShellTerminalOptions = {
   terminalContainerRef: RefObject<HTMLDivElement>;
@@ -685,6 +652,18 @@ export function useShellTerminal({
     let pinchStartDist = 0;
     let pinchStartFont = DEFAULT_TERMINAL_FONT_SIZE;
     let pinchThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingPinchFontSize: number | null = null;
+
+    const applyPinchFontSize = (nextSize: number) => {
+      if (nextSize === fontSizeRef.current) {
+        return;
+      }
+      fontSizeRef.current = nextSize;
+      setFontSize(nextSize);
+      writeUserPreference('terminalFontSize', nextSize);
+      nextTerminal.options.fontSize = nextSize;
+      fitTerminal();
+    };
 
     let touchTracking = false;
     let scrollClaimed = false;
@@ -770,16 +749,17 @@ export function useShellTerminal({
         const dist = getTouchPairDistance(event.touches);
         const nextSize = clampFontSize(pinchStartFont * (dist / pinchStartDist));
         if (pinchThrottleTimer === null) {
+          applyPinchFontSize(nextSize);
           pinchThrottleTimer = setTimeout(() => {
             pinchThrottleTimer = null;
+            if (pendingPinchFontSize !== null) {
+              const trailingSize = pendingPinchFontSize;
+              pendingPinchFontSize = null;
+              applyPinchFontSize(trailingSize);
+            }
           }, PINCH_ZOOM_THROTTLE_MS);
-          if (nextSize !== fontSizeRef.current) {
-            fontSizeRef.current = nextSize;
-            setFontSize(nextSize);
-            writeUserPreference('terminalFontSize', nextSize);
-            nextTerminal.options.fontSize = nextSize;
-            fitTerminal();
-          }
+        } else {
+          pendingPinchFontSize = nextSize;
         }
         return;
       }
@@ -857,6 +837,15 @@ export function useShellTerminal({
       if (pinchActive) {
         if (event.touches.length === 0) {
           pinchActive = false;
+          if (pinchThrottleTimer !== null) {
+            clearTimeout(pinchThrottleTimer);
+            pinchThrottleTimer = null;
+          }
+          if (pendingPinchFontSize !== null) {
+            const finalPinchSize = pendingPinchFontSize;
+            pendingPinchFontSize = null;
+            applyPinchFontSize(finalPinchSize);
+          }
         }
         event.preventDefault();
         return;
@@ -928,6 +917,11 @@ export function useShellTerminal({
 
     const onTouchCancel = () => {
       cancelLongPress();
+      if (pinchThrottleTimer !== null) {
+        clearTimeout(pinchThrottleTimer);
+        pinchThrottleTimer = null;
+      }
+      pendingPinchFontSize = null;
       pinchActive = false;
       touchTracking = false;
       scrollClaimed = false;

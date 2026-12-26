@@ -1777,11 +1777,13 @@ export type ShellPendingPasteState =
   | {
       kind: 'confirm';
       text: string;
+      bracketedPasteMode: boolean;
       snapshot: ShellTargetSnapshot;
     }
   | {
       kind: 'manual';
       reason: 'permission-denied' | 'empty-clipboard' | 'image-rejected';
+      bracketedPasteMode: boolean;
       snapshot: ShellTargetSnapshot;
     };
 

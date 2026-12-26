@@ -37,6 +37,7 @@ import { useTranslation } from 'react-i18next';
 
 import { encodeTerminalKeyCombo } from '@/modules/shell/utils/shellKeyEncoding';
 import type { ShellModifiers } from '@/shared/types';
+import { isTouchCapableEnvironment } from '@/shared/utils';
 
 const SWIPE_CANCEL_THRESHOLD_PX = 10;
 const KEY_REPEAT_DELAY_MS = 400;
@@ -140,11 +141,7 @@ export default function ShellTouchBar({
     if (typeof window === 'undefined') {
       return false;
     }
-    return (
-      window.innerWidth < 768 ||
-      navigator.maxTouchPoints > 0 ||
-      window.matchMedia?.('(pointer: coarse)')?.matches === true
-    );
+    return window.innerWidth < 768 || isTouchCapableEnvironment();
   });
 
   const repeatTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -157,11 +154,7 @@ export default function ShellTouchBar({
       return undefined;
     }
     const updateViewportEligibility = () => {
-      const eligible =
-        window.innerWidth < 768 ||
-        navigator.maxTouchPoints > 0 ||
-        window.matchMedia?.('(pointer: coarse)')?.matches === true;
-      setIsTouchOrNarrowViewport(eligible);
+      setIsTouchOrNarrowViewport(window.innerWidth < 768 || isTouchCapableEnvironment());
     };
     window.addEventListener('resize', updateViewportEligibility);
     return () => window.removeEventListener('resize', updateViewportEligibility);

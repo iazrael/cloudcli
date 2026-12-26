@@ -8,7 +8,6 @@ import { getClaudeSettings } from '@/modules/chat';
 import { useMobileKeyboard } from '@/modules/shell/hooks/useMobileKeyboard';
 import { useShellInputGateway } from '@/modules/shell/hooks/useShellInputGateway';
 import { useShellRuntime } from '@/modules/shell/hooks/useShellRuntime';
-import { isTouchCapableEnvironment } from '@/modules/shell/hooks/useShellTerminal';
 import ShellCopyOverlay from '@/modules/shell/modals/ShellCopyOverlay';
 import ShellPasteModal from '@/modules/shell/modals/ShellPasteModal';
 import ShellConnectionOverlay from '@/modules/shell/ShellConnectionOverlay';
@@ -16,7 +15,10 @@ import ShellEmptyState from '@/modules/shell/ShellEmptyState';
 import ShellHeader from '@/modules/shell/ShellHeader';
 import ShellMinimalView from '@/modules/shell/ShellMinimalView';
 import ShellTouchBar from '@/modules/shell/ShellTouchBar';
-import { applyModifiersToTerminalData } from '@/modules/shell/utils/shellKeyEncoding';
+import {
+  applyModifiersToTerminalData,
+  formatOscClipboardPreview,
+} from '@/modules/shell/utils/shellKeyEncoding';
 import { EMPTY_SHELL_MODIFIERS } from '@/shared/constants';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
 import { readSelectedProvider } from '@/shared/selectedProvider';
@@ -28,7 +30,11 @@ import type {
   ShellModifiers,
   ShellTerminalInteractionHandlers,
 } from '@/shared/types';
-import { copyTextToClipboard, getSessionTitle } from '@/shared/utils';
+import {
+  copyTextToClipboard,
+  getSessionTitle,
+  isTouchCapableEnvironment,
+} from '@/shared/utils';
 
 const SHELL_RESTART_DELAY_MS = 200;
 const COPY_BUFFER_PAGE_LINES = 200;
@@ -532,11 +538,17 @@ export default function Shell({
         >
           <div className="flex min-w-0 items-center gap-2 text-xs text-foreground">
             <ClipboardCheck className="h-4 w-4 shrink-0 text-blue-500" aria-hidden="true" />
-            <span className="truncate">
+            <span className="shrink-0">
               {t('shell.oscClipboard.prompt', {
                 defaultValue: 'Terminal requested to copy text',
               })}
             </span>
+            <code
+              data-testid="shell-osc-clipboard-preview"
+              className="max-w-[240px] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+            >
+              {formatOscClipboardPreview(oscClipboardCandidate)}
+            </code>
           </div>
           <div className="ml-auto flex items-center gap-1.5">
             <button

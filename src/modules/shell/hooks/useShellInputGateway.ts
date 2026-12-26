@@ -157,6 +157,10 @@ export function useShellInputGateway({
     [isSnapshotActive, onResetModifiers, terminalRef],
   );
 
+  const readBracketedPasteMode = useCallback((): boolean => {
+    return Boolean(terminalRef.current?.modes?.bracketedPasteMode);
+  }, [terminalRef]);
+
   const pastePlainText = useCallback(
     (text: string, snapshotArg?: ShellTargetSnapshot | null): boolean => {
       if (!text) {
@@ -172,14 +176,15 @@ export function useShellInputGateway({
         setPendingPaste({
           kind: 'confirm',
           text,
-          snapshot: snapshot!,
+          bracketedPasteMode: readBracketedPasteMode(),
+          snapshot,
         });
         return false;
       }
 
-      return deliverPasteNow(text, snapshot!);
+      return deliverPasteNow(text, snapshot);
     },
-    [captureTargetSnapshot, deliverPasteNow, isSnapshotActive],
+    [captureTargetSnapshot, deliverPasteNow, isSnapshotActive, readBracketedPasteMode],
   );
 
   const requestClipboardPaste = useCallback(async (): Promise<void> => {
@@ -192,6 +197,7 @@ export function useShellInputGateway({
       setPendingPaste({
         kind: 'manual',
         reason: 'permission-denied',
+        bracketedPasteMode: readBracketedPasteMode(),
         snapshot,
       });
       return;
@@ -207,6 +213,7 @@ export function useShellInputGateway({
         setPendingPaste({
           kind: 'manual',
           reason: 'empty-clipboard',
+          bracketedPasteMode: readBracketedPasteMode(),
           snapshot,
         });
         return;
@@ -219,10 +226,11 @@ export function useShellInputGateway({
       setPendingPaste({
         kind: 'manual',
         reason: 'permission-denied',
+        bracketedPasteMode: readBracketedPasteMode(),
         snapshot,
       });
     }
-  }, [captureTargetSnapshot, isSnapshotActive, pastePlainText]);
+  }, [captureTargetSnapshot, isSnapshotActive, pastePlainText, readBracketedPasteMode]);
 
   const handleNativePasteEvent = useCallback(
     (event: ClipboardEvent): void => {
@@ -253,11 +261,12 @@ export function useShellInputGateway({
         setPendingPaste({
           kind: 'manual',
           reason: 'image-rejected',
+          bracketedPasteMode: readBracketedPasteMode(),
           snapshot,
         });
       }
     },
-    [captureTargetSnapshot, pastePlainText],
+    [captureTargetSnapshot, pastePlainText, readBracketedPasteMode],
   );
 
   const confirmPendingPaste = useCallback((): boolean => {

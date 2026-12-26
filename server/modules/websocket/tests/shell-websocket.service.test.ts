@@ -1538,3 +1538,95 @@ test('PTY exit emits a structured exit frame and real interactive PTY preserves 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('missing or null projectPath is rejected outside command mode, and invalidated symlink cleanup kills only the owning principal PTY', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-nullpath-'));
+  const realDir = path.join(root, 'real-workspace');
+  const linkDir = path.join(root, 'symlink-workspace');
+  fs.mkdirSync(realDir, { recursive: true });
+  fs.symlinkSync(realDir, linkDir, 'dir');
+
+  const spawnedPtys: Array<{ user: number; pty: ReturnType<typeof createFakePty>; cwd?: string }> = [];
+  let currentSpawningUser = 0;
+
+  const dependencies = {
+    resolveProviderSessionId: () => null,
+    spawnPty: (_file: string, _args: string | string[], options?: { cwd?: string }) => {
+      const fake = createFakePty();
+      spawnedPtys.push({ user: currentSpawningUser, pty: fake, cwd: options?.cwd });
+      return fake as never;
+    },
+  };
+
+  try {
+    // 1. Null, undefined, and empty projectPath must be rejected for interactive & agent modes
+    for (const badPayload of [
+      { type: 'init', mode: 'interactive' },
+      { type: 'init', mode: 'interactive', projectPath: null },
+      { type: 'init', mode: 'interactive', projectPath: '   ' },
+      { type: 'init', mode: 'agent', provider: 'claude' },
+      { type: 'init', mode: 'agent', provider: 'claude', projectPath: null },
+    ]) {
+      const sock = createFakeSocket();
+      handleShellConnection(sock as never, dependencies, { user: { id: 501 } } as never);
+      sock.emit('message', JSON.stringify(badPayload));
+      const frames = sock.frames.map((raw) => JSON.parse(raw) as Record<string, unknown>);
+      assert.deepEqual(frames, [{ type: 'error', message: 'Invalid project path' }]);
+    }
+    assert.equal(spawnedPtys.length, 0);
+
+    // 2. Command mode (e.g. ProviderLoginModal without a selected project) still falls back to process.cwd()
+    currentSpawningUser = 501;
+    const cmdSock = createFakeSocket();
+    handleShellConnection(cmdSock as never, dependencies, { user: { id: 501 } } as never);
+    cmdSock.emit(
+      'message',
+      JSON.stringify({ type: 'init', mode: 'command', projectPath: '', initialCommand: 'codex login' }),
+    );
+    assert.equal(spawnedPtys.length, 1);
+    assert.equal(spawnedPtys[0]?.cwd, fs.realpathSync(process.cwd()));
+    spawnedPtys[0]?.pty.emitExit();
+
+    // 3. Spawn interactive PTYs for user 501 (via symlink) and user 502 (same directory)
+    currentSpawningUser = 501;
+    const user501Sock = createFakeSocket();
+    handleShellConnection(user501Sock as never, dependencies, { user: { id: 501 } } as never);
+    user501Sock.emit(
+      'message',
+      JSON.stringify({ type: 'init', mode: 'interactive', projectPath: linkDir }),
+    );
+
+    currentSpawningUser = 502;
+    const user502Sock = createFakeSocket();
+    handleShellConnection(user502Sock as never, dependencies, { user: { id: 502 } } as never);
+    user502Sock.emit(
+      'message',
+      JSON.stringify({ type: 'init', mode: 'interactive', projectPath: realDir }),
+    );
+
+    const pty501 = spawnedPtys[1]!.pty;
+    const pty502 = spawnedPtys[2]!.pty;
+    assert.equal(pty501.killed, false);
+    assert.equal(pty502.killed, false);
+
+    // Remove the symlink + target directory; when user 501 reconnects via linkDir,
+    // user 501's orphan PTY is killed immediately while user 502's session is untouched by user 501's request.
+    fs.rmSync(linkDir, { recursive: true, force: true });
+    fs.rmSync(realDir, { recursive: true, force: true });
+
+    const reconnect501 = createFakeSocket();
+    handleShellConnection(reconnect501 as never, dependencies, { user: { id: 501 } } as never);
+    reconnect501.emit(
+      'message',
+      JSON.stringify({ type: 'init', mode: 'interactive', projectPath: linkDir }),
+    );
+
+    assert.equal(pty501.killed, true, 'owning principal orphan PTY must be killed even via symlink/tmp path');
+    assert.equal(pty502.killed, false, 'another principal PTY must not be killed by user 501');
+  } finally {
+    for (const entry of spawnedPtys) {
+      entry.pty.emitExit();
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
