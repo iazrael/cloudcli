@@ -299,6 +299,7 @@ function WorkspaceMain({
                 sessions={selectedProject.sessions}
                 hasMoreSessions={selectedProject.sessionMeta?.hasMore}
                 onNavigateToSession={onNavigateToSession}
+                onNavigateToMessageSession={(message) => onNavigateToSession(message.sessionId)}
               />
             </div>
           )}
