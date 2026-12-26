@@ -6,7 +6,8 @@
  *
  * Local adaptations for CloudCLI:
  *   - Removed SpeechRecognition voice dictation and implicit clipboard image upload.
- *   - Responsive 8-column grid fits down to 320 CSS px without horizontal overflow, with >=44px touch targets.
+ *   - Low-profile monochrome keycaps (34px idle / 32px single-row while OS keyboard is open)
+ *     fit down to 320 CSS px without horizontal overflow or descender clipping (`PgUp`/`PgDn`).
  *   - Wired sticky `Ctrl` and `Alt` modifiers, `applicationCursorKeysMode` arrows, keyboard toggle, and expandable low-frequency row.
  *
  * MIT License
@@ -44,8 +45,6 @@ const KEY_REPEAT_DELAY_MS = 400;
 const KEY_REPEAT_INTERVAL_MS = 80;
 const REPEATABLE_BASE_KEYS = new Set(['Up', 'Down', 'Left', 'Right']);
 
-type TouchBarKeyLook = 'plain' | 'accent' | 'danger' | 'modifier';
-
 type TouchBarKeySpec = {
   id: string;
   label: string;
@@ -53,7 +52,6 @@ type TouchBarKeySpec = {
   rawSequence?: string;
   modifier?: 'ctrl' | 'alt';
   action?: 'copy' | 'paste' | 'keyboard' | 'more' | 'collapse';
-  look?: TouchBarKeyLook;
   colSpan?: 1 | 2;
   ariaLabelKey?: string;
   defaultAriaLabel: string;
@@ -62,8 +60,8 @@ type TouchBarKeySpec = {
 const PRIMARY_ROW_1: readonly TouchBarKeySpec[] = [
   { id: 'esc', label: 'Esc', baseKey: 'Escape', defaultAriaLabel: 'Escape' },
   { id: 'tab', label: 'Tab', baseKey: 'Tab', defaultAriaLabel: 'Tab' },
-  { id: 'ctrl', label: 'Ctrl', modifier: 'ctrl', look: 'modifier', defaultAriaLabel: 'Control modifier' },
-  { id: 'alt', label: 'Alt', modifier: 'alt', look: 'modifier', defaultAriaLabel: 'Alt modifier' },
+  { id: 'ctrl', label: 'Ctrl', modifier: 'ctrl', defaultAriaLabel: 'Control modifier' },
+  { id: 'alt', label: 'Alt', modifier: 'alt', defaultAriaLabel: 'Alt modifier' },
   { id: 'left', label: '←', baseKey: 'Left', defaultAriaLabel: 'Arrow Left' },
   { id: 'down', label: '↓', baseKey: 'Down', defaultAriaLabel: 'Arrow Down' },
   { id: 'up', label: '↑', baseKey: 'Up', defaultAriaLabel: 'Arrow Up' },
@@ -73,9 +71,9 @@ const PRIMARY_ROW_1: readonly TouchBarKeySpec[] = [
 const PRIMARY_ROW_2: readonly TouchBarKeySpec[] = [
   { id: 'copy', label: 'Copy', action: 'copy', ariaLabelKey: 'shell.touchBar.copy', defaultAriaLabel: 'Copy' },
   { id: 'paste', label: 'Paste', action: 'paste', ariaLabelKey: 'shell.touchBar.paste', defaultAriaLabel: 'Paste' },
-  { id: 'ctrl-c', label: '^C', rawSequence: '\x03', look: 'danger', defaultAriaLabel: 'Ctrl+C interrupt' },
+  { id: 'ctrl-c', label: '^C', rawSequence: '\x03', defaultAriaLabel: 'Ctrl+C interrupt' },
   { id: 'shift-tab', label: '⇧Tab', baseKey: 'ShiftTab', defaultAriaLabel: 'Shift+Tab' },
-  { id: 'enter', label: '↵', baseKey: 'Enter', look: 'accent', colSpan: 2, defaultAriaLabel: 'Enter' },
+  { id: 'enter', label: '↵', baseKey: 'Enter', colSpan: 2, defaultAriaLabel: 'Enter' },
   { id: 'keyboard', label: 'KB', action: 'keyboard', ariaLabelKey: 'shell.touchBar.keyboard', defaultAriaLabel: 'Toggle keyboard' },
   { id: 'more', label: '⋯', action: 'more', ariaLabelKey: 'shell.touchBar.more', defaultAriaLabel: 'More terminal keys' },
 ];
@@ -91,13 +89,27 @@ const EXTRA_ROW_3: readonly TouchBarKeySpec[] = [
   { id: 'collapse', label: 'Hide', action: 'collapse', ariaLabelKey: 'shell.touchBar.collapse', defaultAriaLabel: 'Collapse toolbar' },
 ];
 
+// Single-row accessory bar used while the mobile OS keyboard is open (the OS keyboard already provides Enter).
+const KEYBOARD_OPEN_ROW: readonly TouchBarKeySpec[] = [
+  { id: 'esc', label: 'Esc', baseKey: 'Escape', defaultAriaLabel: 'Escape' },
+  { id: 'tab', label: 'Tab', baseKey: 'Tab', defaultAriaLabel: 'Tab' },
+  { id: 'ctrl', label: 'Ctrl', modifier: 'ctrl', defaultAriaLabel: 'Control modifier' },
+  { id: 'alt', label: 'Alt', modifier: 'alt', defaultAriaLabel: 'Alt modifier' },
+  { id: 'ctrl-c', label: '^C', rawSequence: '\x03', defaultAriaLabel: 'Ctrl+C interrupt' },
+  { id: 'left', label: '←', baseKey: 'Left', defaultAriaLabel: 'Arrow Left' },
+  { id: 'down', label: '↓', baseKey: 'Down', defaultAriaLabel: 'Arrow Down' },
+  { id: 'up', label: '↑', baseKey: 'Up', defaultAriaLabel: 'Arrow Up' },
+  { id: 'right', label: '→', baseKey: 'Right', defaultAriaLabel: 'Arrow Right' },
+  { id: 'keyboard', label: 'KB', action: 'keyboard', ariaLabelKey: 'shell.touchBar.keyboard', defaultAriaLabel: 'Toggle keyboard' },
+];
+
 const MINIMAL_ROW: readonly TouchBarKeySpec[] = [
   { id: 'esc', label: 'Esc', baseKey: 'Escape', defaultAriaLabel: 'Escape' },
   { id: 'tab', label: 'Tab', baseKey: 'Tab', defaultAriaLabel: 'Tab' },
-  { id: 'ctrl-c', label: '^C', rawSequence: '\x03', look: 'danger', defaultAriaLabel: 'Ctrl+C' },
+  { id: 'ctrl-c', label: '^C', rawSequence: '\x03', defaultAriaLabel: 'Ctrl+C' },
   { id: 'copy', label: 'Copy', action: 'copy', ariaLabelKey: 'shell.touchBar.copy', defaultAriaLabel: 'Copy' },
   { id: 'paste', label: 'Paste', action: 'paste', ariaLabelKey: 'shell.touchBar.paste', defaultAriaLabel: 'Paste' },
-  { id: 'enter', label: '↵', baseKey: 'Enter', look: 'accent', colSpan: 2, defaultAriaLabel: 'Enter' },
+  { id: 'enter', label: '↵', baseKey: 'Enter', colSpan: 2, defaultAriaLabel: 'Enter' },
   { id: 'keyboard', label: 'KB', action: 'keyboard', ariaLabelKey: 'shell.touchBar.keyboard', defaultAriaLabel: 'Toggle keyboard' },
 ];
 
@@ -274,11 +286,11 @@ export default function ShellTouchBar({
     return (
       <div
         data-testid="shell-touchbar-collapsed"
-        className="shrink-0 select-none border-t border-border bg-card/95 px-2 pt-1 backdrop-blur-sm"
+        className="shrink-0 select-none border-t border-border/70 bg-muted/40 px-2 pt-0.5 backdrop-blur-sm dark:bg-card/90"
         style={{
           paddingBottom: keyboardOpen
-            ? '4px'
-            : 'max(6px, env(safe-area-inset-bottom, 0px))',
+            ? '2px'
+            : 'max(4px, env(safe-area-inset-bottom, 0px))',
         }}
       >
         <button
@@ -287,23 +299,26 @@ export default function ShellTouchBar({
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => setCollapsed(false)}
           aria-label={t('shell.touchBar.expand', { defaultValue: 'Expand terminal shortcuts' })}
-          className="mx-auto flex min-h-[32px] w-full max-w-xs items-center justify-center gap-1 rounded-md text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          className="mx-auto flex h-6 w-full max-w-xs items-center justify-center gap-1 rounded text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
-          <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+          <ChevronUp className="h-3 w-3" aria-hidden="true" />
           <span>{t('shell.touchBar.expandLabel', { defaultValue: 'Shortcuts' })}</span>
         </button>
       </div>
     );
   }
 
+  const isSingleRowKeyboardBar = keyboardOpen && !minimal;
+  const keyHeightClass = isSingleRowKeyboardBar ? 'h-8' : 'h-[34px]';
+
   const renderButton = (spec: TouchBarKeySpec) => {
     const isModifierActive =
       (spec.modifier === 'ctrl' && modifiers.ctrl) ||
       (spec.modifier === 'alt' && modifiers.alt);
-    const isToggleActive =
-      isModifierActive ||
+    const isSecondaryToggleActive =
       (spec.action === 'keyboard' && keyboardOpen) ||
       (spec.action === 'more' && moreExpanded);
+    const isToggleActive = isModifierActive || isSecondaryToggleActive;
     const requiresConnection =
       spec.action !== 'copy' &&
       spec.action !== 'keyboard' &&
@@ -312,15 +327,11 @@ export default function ShellTouchBar({
     const isDisabled = requiresConnection && !isConnected;
 
     let colorClasses =
-      'border-border bg-muted/80 text-foreground hover:bg-muted active:bg-blue-600 active:text-white';
-    if (isToggleActive) {
-      colorClasses = 'border-blue-500 bg-blue-600 text-white shadow-sm';
-    } else if (spec.look === 'accent') {
-      colorClasses =
-        'border-blue-600 bg-blue-600 text-white hover:bg-blue-500 active:bg-blue-700';
-    } else if (spec.look === 'danger') {
-      colorClasses =
-        'border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/20 active:bg-red-600 active:text-white';
+      'border-border/70 bg-background/95 text-foreground/90 shadow-[0_1px_0_rgba(0,0,0,0.03)] hover:bg-accent active:bg-accent/80 dark:border-border/80 dark:bg-muted/55 dark:hover:bg-muted';
+    if (isModifierActive) {
+      colorClasses = 'border-primary bg-primary text-primary-foreground shadow-sm';
+    } else if (isSecondaryToggleActive) {
+      colorClasses = 'border-border bg-accent text-foreground';
     }
 
     const localizedLabel =
@@ -387,21 +398,28 @@ export default function ShellTouchBar({
           }
           executeKeySpec(spec);
         }}
-        className={`relative flex min-h-[44px] min-w-0 select-none items-center justify-center rounded-md border px-1 text-xs font-semibold leading-none transition-transform active:translate-y-px disabled:cursor-not-allowed disabled:opacity-40 ${colorClasses}`}
+        className={`relative flex ${keyHeightClass} min-w-0 select-none items-center justify-center rounded border px-0.5 text-[11px] font-medium leading-normal transition-colors active:translate-y-px disabled:cursor-not-allowed disabled:opacity-40 ${colorClasses}`}
       >
         {spec.action === 'keyboard' ? (
-          <Keyboard className="h-4 w-4" aria-hidden="true" />
+          keyboardOpen ? (
+            <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+              <Keyboard className="h-3.5 w-3.5" />
+              <ChevronDown className="h-2.5 w-2.5 opacity-80" />
+            </span>
+          ) : (
+            <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+          )
         ) : spec.action === 'more' ? (
-          <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+          <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
         ) : spec.action === 'collapse' ? (
-          <ChevronDown className="h-4 w-4" aria-hidden="true" />
+          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
         ) : (
-          <span className="truncate">{localizedLabel}</span>
+          <span className="whitespace-nowrap leading-normal">{localizedLabel}</span>
         )}
         {isModifierActive && (
           <span
             aria-hidden="true"
-            className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-white"
+            className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-primary-foreground"
           />
         )}
       </button>
@@ -410,26 +428,34 @@ export default function ShellTouchBar({
 
   const rows = minimal
     ? [MINIMAL_ROW]
-    : moreExpanded
-      ? [PRIMARY_ROW_1, PRIMARY_ROW_2, EXTRA_ROW_3]
-      : [PRIMARY_ROW_1, PRIMARY_ROW_2];
+    : isSingleRowKeyboardBar
+      ? [KEYBOARD_OPEN_ROW]
+      : moreExpanded
+        ? [PRIMARY_ROW_1, PRIMARY_ROW_2, EXTRA_ROW_3]
+        : [PRIMARY_ROW_1, PRIMARY_ROW_2];
+
+  const rowGridClass = isSingleRowKeyboardBar
+    ? 'grid grid-cols-10 gap-[3px]'
+    : 'grid grid-cols-8 gap-1';
 
   return (
     <div
       data-testid="shell-touchbar"
       data-keyboard-open={keyboardOpen || undefined}
-      className="shrink-0 select-none border-t border-border bg-card/95 px-1.5 pt-1.5 backdrop-blur-sm"
+      data-compact-mode={isSingleRowKeyboardBar ? 'keyboard-single-row' : 'standard'}
+      className="shrink-0 select-none border-t border-border/70 bg-muted/40 px-1 pt-1 backdrop-blur-sm dark:bg-card/90"
       style={{
         paddingBottom: keyboardOpen
-          ? '4px'
-          : 'max(6px, env(safe-area-inset-bottom, 0px))',
+          ? '3px'
+          : 'max(4px, env(safe-area-inset-bottom, 0px))',
       }}
     >
       <div className="mx-auto flex w-full max-w-[720px] flex-col gap-1">
         {rows.map((rowSpecs, rowIdx) => (
           <div
             key={`touchbar-row-${rowIdx}`}
-            className="grid grid-cols-8 gap-1"
+            data-testid={`shell-touchbar-row-${rowIdx}`}
+            className={rowGridClass}
           >
             {rowSpecs.map(renderButton)}
           </div>

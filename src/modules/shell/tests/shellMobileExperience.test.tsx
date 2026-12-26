@@ -915,4 +915,89 @@ describe('Stage B mobile terminal UX, touch gestures, and clipboard security', (
     fireEvent.click(screen.getByTestId('shell-osc-clipboard-approve'));
     expect(clipboardWrites).toEqual(['AUTH-9988\x07']);
   });
+
+  it('renders low-profile monochrome TouchBar without descender clipping, and collapses ShellHeader + switches TouchBar to single-row core keys when the soft keyboard opens', async () => {
+    try {
+      render(
+        <ThemeProvider>
+          <StandaloneShell project={projectA} mode="interactive" showHeader={false} />
+        </ThemeProvider>,
+      );
+
+      const socket = FakeSocket.instances[0]!;
+      const term = mockTerminals[0]!;
+      act(() => {
+        socket.onopen?.();
+        vi.advanceTimersByTime(TERMINAL_INIT_DELAY_MS + 50);
+      });
+
+      // 1. Theme-adaptive compact ShellHeader (no hardcoded dark gray bg-gray-800 or solid red bg-red-600)
+      const shellHeader = screen.getByTestId('shell-header');
+      expect(shellHeader.className).not.toContain('bg-gray-800');
+      expect(shellHeader.getAttribute('data-mobile-collapsed')).toBeNull();
+      const disconnectBtn = screen.getByRole('button', { name: /disconnect/i });
+      expect(disconnectBtn.className).not.toContain('bg-red-600');
+
+      // 2. Compact monochrome TouchBar: no loud blue/red fill blocks on Enter, ^C, or More,
+      // and PgUp / PgDn labels use normal line-height without leading-none / truncate clipping.
+      const touchbar = screen.getByTestId('shell-touchbar');
+      expect(touchbar.getAttribute('data-compact-mode')).toBe('standard');
+      expect(screen.getByTestId('shell-touchbar-row-0')).toBeTruthy();
+      expect(screen.getByTestId('shell-touchbar-row-1')).toBeTruthy();
+
+      const enterBtn = screen.getByTestId('shell-key-enter');
+      const ctrlCBtn = screen.getByTestId('shell-key-ctrl-c');
+      expect(enterBtn.className).not.toContain('bg-blue-600');
+      expect(ctrlCBtn.className).not.toContain('bg-red-500');
+
+      fireEvent.click(screen.getByTestId('shell-key-more'));
+      const pgUpBtn = screen.getByTestId('shell-key-pgup');
+      const pgDnBtn = screen.getByTestId('shell-key-pgdn');
+      expect(pgUpBtn.className).toContain('leading-normal');
+      expect(pgUpBtn.className).not.toContain('leading-none');
+      const pgUpSpan = pgUpBtn.querySelector('span')!;
+      expect(pgUpSpan.className).not.toContain('truncate');
+      expect(pgUpSpan.textContent).toBe('PgUp');
+      expect(pgDnBtn.querySelector('span')?.textContent).toBe('PgDn');
+
+      // 3. Open mobile soft keyboard (`textarea` focused + root `data-keyboard-open="true"`):
+      // ShellHeader collapses on mobile (`hidden md:block`) and TouchBar shrinks to 1 single core row (no redundant Enter).
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('shell-key-keyboard'));
+        document.documentElement.dataset.keyboardOpen = 'true';
+        await Promise.resolve();
+        vi.advanceTimersByTime(32);
+      });
+
+      expect(document.activeElement).toBe(term.textarea);
+      expect(shellHeader.getAttribute('data-mobile-collapsed')).toBe('true');
+      expect(shellHeader.className).toContain('hidden');
+      expect(shellHeader.className).toContain('md:block');
+
+      expect(touchbar.getAttribute('data-compact-mode')).toBe('keyboard-single-row');
+      expect(screen.getByTestId('shell-touchbar-row-0')).toBeTruthy();
+      expect(screen.queryByTestId('shell-touchbar-row-1')).toBeNull();
+      expect(screen.queryByTestId('shell-key-enter')).toBeNull();
+      expect(screen.getByTestId('shell-key-esc')).toBeTruthy();
+      expect(screen.getByTestId('shell-key-ctrl')).toBeTruthy();
+      expect(screen.getByTestId('shell-key-ctrl-c')).toBeTruthy();
+      expect(screen.getByTestId('shell-key-up')).toBeTruthy();
+      expect(screen.getByTestId('shell-key-keyboard')).toBeTruthy();
+
+      // 4. Native OS keyboard dismissal (`delete root.dataset.keyboardOpen` while textarea still had focus)
+      // restores ShellHeader + 2-row TouchBar AND blurs the hidden textarea so the next KB tap re-opens cleanly.
+      await act(async () => {
+        delete document.documentElement.dataset.keyboardOpen;
+        await Promise.resolve();
+        vi.advanceTimersByTime(32);
+      });
+
+      expect(shellHeader.getAttribute('data-mobile-collapsed')).toBeNull();
+      expect(touchbar.getAttribute('data-compact-mode')).toBe('standard');
+      expect(screen.getByTestId('shell-touchbar-row-1')).toBeTruthy();
+      expect(document.activeElement).not.toBe(term.textarea);
+    } finally {
+      delete document.documentElement.dataset.keyboardOpen;
+    }
+  });
 });

@@ -153,7 +153,17 @@ test('the header says it is reconnecting while the chat socket is down, and clea
 });
 
 test('a first connection that fails is shown too', () => {
-  render(header('chat'));
+  const view = render(header('chat'));
   act(() => latestSocket().serverDrops());
   assert.equal(isIndicatorShown(), true);
+  assert.equal(
+    document.querySelector('header')?.getAttribute('data-workspace-active-tab'),
+    'chat',
+  );
+
+  view.rerender(header('shell'));
+  assert.equal(
+    document.querySelector('header')?.getAttribute('data-workspace-active-tab'),
+    'shell',
+  );
 });

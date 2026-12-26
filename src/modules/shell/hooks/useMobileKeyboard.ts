@@ -76,13 +76,14 @@ export function useMobileKeyboard(
     if (typeof window === 'undefined') {
       return undefined;
     }
-    const vv = window.visualViewport;
-    if (!vv) {
-      return undefined;
-    }
+    const vv = window.visualViewport ?? null;
 
-    baseHeightRef.current = Math.max(vv.height, window.innerHeight);
-    let baseWidth = vv.width;
+    const readCurrentHeight = () => vv?.height ?? window.innerHeight;
+    const readCurrentWidth = () => vv?.width ?? window.innerWidth;
+    const readOffsetTop = () => vv?.offsetTop ?? 0;
+
+    baseHeightRef.current = Math.max(readCurrentHeight(), window.innerHeight);
+    let baseWidth = readCurrentWidth();
     let rotating = false;
     let rotationTimer: ReturnType<typeof setTimeout> | undefined;
     let rafId = 0;
@@ -103,7 +104,7 @@ export function useMobileKeyboard(
         return;
       }
 
-      const currentHeight = vv.height;
+      const currentHeight = readCurrentHeight();
       const layoutFullHeight = Math.max(baseHeightRef.current, window.innerHeight);
       const focused = isEditableElementFocused();
 
@@ -126,9 +127,9 @@ export function useMobileKeyboard(
       const isOpen = diff > KEYBOARD_THRESHOLD_PX || rootKeyboardOpen;
 
       let obscuredBottomPx = 0;
-      if (isOpen && containerRef?.current) {
+      if (isOpen && vv && containerRef?.current) {
         const rect = containerRef.current.getBoundingClientRect();
-        const visibleBottom = vv.offsetTop + vv.height;
+        const visibleBottom = readOffsetTop() + currentHeight;
         obscuredBottomPx = Math.max(0, Math.round(rect.bottom - visibleBottom));
       }
 
@@ -150,15 +151,15 @@ export function useMobileKeyboard(
       commitState({ keyboardOpen: false, keyboardHeight: 0, obscuredBottomPx: 0 });
       clearTimeout(rotationTimer);
       rotationTimer = setTimeout(() => {
-        baseHeightRef.current = Math.max(vv.height, window.innerHeight);
-        baseWidth = vv.width;
+        baseHeightRef.current = Math.max(readCurrentHeight(), window.innerHeight);
+        baseWidth = readCurrentWidth();
         rotating = false;
         evaluate();
       }, 500);
     };
 
     const onViewportResize = () => {
-      if (Math.abs(vv.width - baseWidth) > 20) {
+      if (Math.abs(readCurrentWidth() - baseWidth) > 20) {
         startRotation();
         return;
       }
@@ -178,13 +179,22 @@ export function useMobileKeyboard(
       }
     };
 
-    vv.addEventListener('resize', onViewportResize);
-    vv.addEventListener('scroll', scheduleEvaluate);
-    window.addEventListener('resize', scheduleEvaluate);
+    vv?.addEventListener('resize', onViewportResize);
+    vv?.addEventListener('scroll', scheduleEvaluate);
+    window.addEventListener('resize', onViewportResize);
     window.addEventListener('orientationchange', startRotation);
     document.addEventListener('focusin', scheduleEvaluate);
     document.addEventListener('focusout', onFocusOut);
     document.addEventListener('visibilitychange', onVisibilityChange);
+
+    const rootObserver =
+      typeof MutationObserver !== 'undefined' && typeof document !== 'undefined'
+        ? new MutationObserver(scheduleEvaluate)
+        : null;
+    rootObserver?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-keyboard-open'],
+    });
 
     const orientation = window.screen?.orientation;
     orientation?.addEventListener?.('change', startRotation);
@@ -196,9 +206,10 @@ export function useMobileKeyboard(
         window.cancelAnimationFrame(rafId);
       }
       clearTimeout(rotationTimer);
-      vv.removeEventListener('resize', onViewportResize);
-      vv.removeEventListener('scroll', scheduleEvaluate);
-      window.removeEventListener('resize', scheduleEvaluate);
+      rootObserver?.disconnect();
+      vv?.removeEventListener('resize', onViewportResize);
+      vv?.removeEventListener('scroll', scheduleEvaluate);
+      window.removeEventListener('resize', onViewportResize);
       window.removeEventListener('orientationchange', startRotation);
       document.removeEventListener('focusin', scheduleEvaluate);
       document.removeEventListener('focusout', onFocusOut);

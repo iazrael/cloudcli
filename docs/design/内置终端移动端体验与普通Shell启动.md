@@ -56,14 +56,15 @@
   - **按需软键盘 + iOS 700ms 防闪退护栏**：触屏设备打开终端不自动 `focus()`；仅在画布内短距轻点（`< 10px`）或点击工具栏「键盘」按钮时聚焦 `.xterm-helper-textarea`，并在 700ms 护栏期内抑制程序化重聚焦与合成 `click`；退出 TUI 备用屏幕时若原已打开键盘则自动恢复隐藏 `textarea` 焦点（`xterm.js #789`）。
   - **完整接管触摸序列、0ms 离底锁定、备用屏幕滚轮合成与长按复制**：父容器捕获阶段全程阻断 `touchstart`/`touchmove`/`touchend`/`touchcancel` 向 xterm 内部冒泡（消除 `< 4px` 微移泄漏导致的旧坐标跳滚）；`normal` 缓冲执行 `0.96` 阻尼惯性滚动并在滚动发生时 0ms 同步更新离底锁与取消挂起 `autoScrollRaf`（仅对悬浮回底按钮 UI 做 80ms 节流，持续输出不强行跳底）；`alternate` 备用屏幕（`vim` / `less` / `tmux`）派发合成 `WheelEvent` 交由 xterm 转义；单指静止长按 `550ms` 呼出原生文本选择复制层。
   - **双指缩放与偏好持久化**：捕获阶段双指捏合实时缩放字号（范围 `8..32` px，50ms 节流，`preventDefault` 阻止整页缩放与误选区/误发键），通过 `src/shared/userSettings.ts` 的 `terminalFontSize` 持久化。
-- **视口避让与 resize 合并（`hooks/useMobileKeyboard.ts`、`Shell.tsx`）**：
-  - 移植自 TermBeam `hooks/useMobileKeyboard.ts`（`VisualViewport` 高度差与横竖屏旋转 500ms 护栏），结合容器底部与 `visualViewport.offsetTop + visualViewport.height` 的实际遮挡差值动态补偿底部内边距，兼容 `WorkspaceMain`（已收缩视口，零双重位移）与 `ProviderLoginModal`（固定全屏弹窗）。
+- **视口避让、软键盘顶栏折叠与 resize 合并（`hooks/useMobileKeyboard.ts`、`Shell.tsx`、`ShellHeader.tsx`、`WorkspaceHeader.tsx`）**：
+  - 移植自 TermBeam `hooks/useMobileKeyboard.ts`（`VisualViewport` 高度差与横竖屏旋转 500ms 护栏）并监听 `<html data-keyboard-open>` 属性变化保持同步；结合容器底部与 `visualViewport.offsetTop + visualViewport.height` 的实际遮挡差值动态补偿底部内边距，兼容 `WorkspaceMain`（已收缩视口，零双重位移）与 `ProviderLoginModal`（固定全屏弹窗）。
+  - `ShellHeader` 采用浅色/深色自适应紧凑语义样式（去除写死深灰底与高饱和红块）；移动端在 `Shell` 标签页弹起软键盘时自动折叠 `WorkspaceHeader` 与 `ShellHeader`，并将终端画布外边距收紧至 `px-1.5 py-0.5`，最大化软键盘上方的可视终端行数，收起软键盘后自动恢复。
   - `ResizeObserver`（跳过 0 宽高隐藏态与 `±1px` 抖动，120ms 防抖）、屏幕旋转（150ms）与键盘动画（弹起 320ms / 收起 32ms）统一合并 `fit()`，且仅在 `{ cols, rows }` 实际变化时向服务端发送 `resize`。
-- **免横滑 8 列双层快捷键与修饰键/IME 编码（`ShellTouchBar.tsx`、`utils/shellKeyEncoding.ts`）**：
+- **紧凑无色块快捷键栏与修饰键/IME 编码（`ShellTouchBar.tsx`、`utils/shellKeyEncoding.ts`）**：
   - 移植自 TermBeam `components/TouchBar/TouchBar.tsx`、`defaultKeys.ts` 与 `components/CustomKeysModal/keyCombo.ts`，彻底剔除 `SpeechRecognition` 语音识别与图片上传。
-  - 采用 `repeat(8, minmax(0, 1fr))` 响应式网格（`320px ~ 430px` 零横向溢出，触控目标 `min-h-[44px]`）：
-    - 第一行：`Esc`、`Tab`、`Ctrl`、`Alt`、`←`、`↓`、`↑`、`→`（方向键支持 400ms 长按 80ms 连发与 10px 滑动取消防误触，实时读取 `terminal.modes.applicationCursorKeysMode` 切换 `SS3`/`CSI` 序列）。
-    - 第二行：`复制`、`粘贴`、`^C`、`⇧Tab`、`↵`（双列宽主按键）、`键盘`（显隐软键盘）、`⋯`（展开第三行 `^D`、`^Z`、`^L`、`Home`、`End`、`PgUp`、`PgDn` 与工具栏折叠）。
+  - 采用低噪扁平单色键帽（仅激活黏滞 `Ctrl`/`Alt` 时主色高亮，使用正常行高避免 `PgUp`/`PgDn` 下伸字母裁切，`320px ~ 430px` 零横向溢出）：
+    - 软键盘收起时（8 列紧凑双排，`34px` 行高）：第一行 `Esc`、`Tab`、`Ctrl`、`Alt`、`←`、`↓`、`↑`、`→`；第二行 `复制`、`粘贴`、`^C`、`⇧Tab`、`↵`（双列宽）、`键盘`、`⋯`（展开第三行 `^D`、`^Z`、`^L`、`Home`、`End`、`PgUp`、`PgDn` 与工具栏折叠）。
+    - 软键盘弹起时（自动收为 10 列单排核心键，`32px` 行高）：`Esc`、`Tab`、`Ctrl`、`Alt`、`^C`、`←`、`↓`、`↑`、`→`、`收起键盘`，省去与系统软键盘重复的回车键与次级行高。
   - `Ctrl` / `Alt` 激活态同时作用于虚拟键与下一次系统键盘输入；监听 `.xterm-helper-textarea` 的 `compositionstart` / `compositionend`，中文 IME 组合输入期间不拦截、不篡改字符；切换终端、断线、取消或失焦时自动复位修饰键。
 - **复制弹层与安全纯文本粘贴网关（`modals/ShellCopyOverlay.tsx`、`modals/ShellPasteModal.tsx`、`hooks/useShellInputGateway.ts`）**：
   - 剔除 TermBeam「选中文本自动写剪贴板」与「粘贴图片自动上传」。

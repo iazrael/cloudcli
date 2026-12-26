@@ -134,6 +134,7 @@ export default function Shell({
   const [oscClipboardCandidate, setOscClipboardCandidate] = useState<string | null>(null);
 
   const modifiersRef = useRef<ShellModifiers>(modifiers);
+  const prevKeyboardOpenRef = useRef(false);
 
   const { keyboardOpen, obscuredBottomPx } = useMobileKeyboard(shellRootRef);
 
@@ -260,6 +261,15 @@ export default function Shell({
   useEffect(() => {
     modifiersRef.current = modifiers;
   }, [modifiers]);
+
+  useEffect(() => {
+    // If the OS soft keyboard was dismissed via its native collapse key (`⌄`),
+    // blur the hidden helper textarea so focus stays synchronized and the next tap re-opens it.
+    if (prevKeyboardOpenRef.current && !keyboardOpen) {
+      blurTerminalInput?.();
+    }
+    prevKeyboardOpenRef.current = keyboardOpen;
+  }, [blurTerminalInput, keyboardOpen]);
 
   useEffect(() => {
     if (!isActive) {
@@ -534,7 +544,7 @@ export default function Shell({
             event.stopPropagation();
             scrollToBottom?.();
           }}
-          className="absolute bottom-3 right-3 z-20 flex h-11 w-11 items-center justify-center rounded-full border border-border bg-card/90 text-foreground shadow-lg backdrop-blur-sm transition-opacity hover:bg-card"
+          className="absolute bottom-2.5 right-2.5 z-20 flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card/90 text-foreground shadow-lg backdrop-blur-sm transition-opacity hover:bg-card md:bottom-3 md:right-3 md:h-10 md:w-10"
         >
           <ArrowDown className="h-4 w-4" aria-hidden="true" />
           {hasUnreadScrollOutput && (
@@ -735,10 +745,11 @@ export default function Shell({
         bypassTitle={t(
           bypassPermissions ? 'shell.actions.bypassOnTitle' : 'shell.actions.bypassOffTitle',
         )}
+        collapsedOnMobile={keyboardOpen}
       />
 
       <div
-        className="relative min-h-0 flex-1 overflow-hidden p-2"
+        className="relative min-h-0 flex-1 overflow-hidden px-1.5 py-0.5 md:p-2"
         onClick={handleSurfaceClick}
       >
         <div

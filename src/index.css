@@ -787,6 +787,14 @@
       padding-bottom: 8px;
     }
   }
+
+  /* Collapse the two-row workspace header on phones while the virtual keyboard
+     is open on the Shell tab so the terminal keeps ~13-16 visible rows. */
+  @media screen and (max-width: 767px) {
+    html[data-keyboard-open="true"] header[data-workspace-active-tab="shell"] {
+      display: none;
+    }
+  }
   
   @media screen and (max-width: 768px) {
     .chat-input-mobile {
