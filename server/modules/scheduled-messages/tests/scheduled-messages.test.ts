@@ -282,6 +282,42 @@ test('one user cannot cancel another user\'s scheduled message', async () => {
   });
 });
 
+test('the pending list carries each session\'s workspace context', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    const sessionB = 'scheduled-session-context';
+    const projectB = await mkdtemp(path.join(tmpdir(), 'scheduled-messages-ctx-'));
+    sessionsDb.createAppSession(sessionB, 'codex', projectB, 'Context session');
+
+    scheduledMessagesService.schedule({
+      userId,
+      sessionId: SESSION_ID,
+      content: 'in the base session',
+      scheduledFor: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    scheduledMessagesService.schedule({
+      userId,
+      sessionId: sessionB,
+      content: 'in session b',
+      scheduledFor: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+
+    const pending = scheduledMessagesService.listPending(userId);
+    assert.equal(pending.length, 2);
+
+    const baseRow = pending.find((message) => message.sessionId === SESSION_ID);
+    assert.equal(baseRow?.provider, 'claude');
+    assert.equal(baseRow?.sessionTitle, 'Scheduled session');
+    assert.equal(baseRow?.projectPath, process.env.DATABASE_PATH ? path.dirname(process.env.DATABASE_PATH) : null);
+
+    const rowB = pending.find((message) => message.sessionId === sessionB);
+    assert.equal(rowB?.provider, 'codex');
+    assert.equal(rowB?.sessionTitle, 'Context session');
+    assert.equal(rowB?.projectPath, projectB);
+
+    await rm(projectB, { recursive: true, force: true });
+  });
+});
+
 test('scheduling validates its input', async () => {
   await withIsolatedDatabase(async (userId) => {
     const base = { userId, sessionId: SESSION_ID, scheduledFor: new Date(Date.now() + 1000).toISOString() };

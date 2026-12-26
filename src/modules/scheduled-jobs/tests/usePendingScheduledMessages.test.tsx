@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, test, vi } from 'vitest';
+
+import { api } from '@/shared/api';
+import { usePendingScheduledMessages } from '@/modules/scheduled-jobs/hooks/usePendingScheduledMessages';
+import type { ScheduledMessage, ServerEvent } from '@/shared/types';
+
+// A stand-in socket: tests push frames through `emitFrame`.
+const socket = vi.hoisted(() => {
+  const listeners = new Set<(event: unknown) => void>();
+  const subscribe = (listener: (event: unknown) => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+  return { listeners, subscribe };
+});
+
+vi.mock('@/shared/context/WebSocketContext', () => ({
+  useWebSocket: () => ({ subscribe: socket.subscribe }),
+}));
+
+function emitFrame(event: ServerEvent) {
+  act(() => {
+    for (const listener of socket.listeners) listener(event);
+  });
+}
+
+function okResponse(data: unknown): Response {
+  return { ok: true, json: async () => ({ success: true, data }) } as unknown as Response;
+}
+
+const MESSAGE_A: ScheduledMessage = {
+  id: 'msg-a',
+  sessionId: 'session-a',
+  content: 'remind me',
+  options: {},
+  scheduledFor: '2026-12-28T09:00:00.000Z',
+  status: 'pending',
+  failureReason: null,
+  projectPath: '/workspace/a',
+  provider: 'claude',
+  sessionTitle: 'Thread A',
+  createdAt: '2026-12-27T00:00:00.000Z',
+};
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+test('loads every pending message of the user on mount', async () => {
+  const list = vi.spyOn(api.scheduledMessages, 'list').mockImplementation(async () => okResponse([MESSAGE_A]));
+
+  const { result } = renderHook(() => usePendingScheduledMessages());
+
+  await waitFor(() => assert.equal(result.current.messages.length, 1));
+  assert.equal(result.current.loading, false);
+  assert.equal(result.current.messages[0].content, 'remind me');
+  // No arguments: the unscoped endpoint is the whole point of this view.
+  assert.deepEqual(list.mock.calls[0], []);
+});
+
+test('a scheduled_messages_changed frame for any session refetches, because the view is global', async () => {
+  const list = vi.spyOn(api.scheduledMessages, 'list')
+    .mockImplementationOnce(async () => okResponse([MESSAGE_A]))
+    .mockImplementation(async () => okResponse([]));
+
+  const { result } = renderHook(() => usePendingScheduledMessages());
+  await waitFor(() => assert.equal(result.current.messages.length, 1));
+
+  // The frame names the session it touched; this view must react to all of them.
+  emitFrame({ kind: 'scheduled_messages_changed', sessionId: 'session-elsewhere' } as ServerEvent);
+
+  await waitFor(() => assert.equal(result.current.messages.length, 0));
+  assert.equal(list.mock.calls.length, 2);
+});
+
+test('a reconnect refetches, covering changes announced while the socket was down', async () => {
+  const list = vi.spyOn(api.scheduledMessages, 'list').mockImplementation(async () => okResponse([MESSAGE_A]));
+
+  renderHook(() => usePendingScheduledMessages());
+  await waitFor(() => assert.equal(list.mock.calls.length, 1));
+
+  emitFrame({ kind: 'websocket_reconnected' } as ServerEvent);
+
+  await waitFor(() => assert.equal(list.mock.calls.length, 2));
+});
+
+test('unrelated frames do not refetch', async () => {
+  const list = vi.spyOn(api.scheduledMessages, 'list').mockImplementation(async () => okResponse([MESSAGE_A]));
+
+  renderHook(() => usePendingScheduledMessages());
+  await waitFor(() => assert.equal(list.mock.calls.length, 1));
+
+  emitFrame({ kind: 'scheduled_jobs_changed', timestamp: '2026-12-27T00:00:00Z' });
+
+  assert.equal(list.mock.calls.length, 1);
+});
+
+test('cancel refreshes the list', async () => {
+  const list = vi.spyOn(api.scheduledMessages, 'list')
+    .mockImplementationOnce(async () => okResponse([MESSAGE_A]))
+    .mockImplementation(async () => okResponse([]));
+  const cancel = vi.spyOn(api.scheduledMessages, 'cancel').mockImplementation(
+    async () => okResponse({ cancelled: true }),
+  );
+
+  const { result } = renderHook(() => usePendingScheduledMessages());
+  await waitFor(() => assert.equal(result.current.messages.length, 1));
+
+  await act(async () => {
+    await result.current.cancel('msg-a');
+  });
+
+  assert.equal(cancel.mock.calls.length, 1);
+  // Once on mount, once after the cancel.
+  assert.equal(list.mock.calls.length, 2);
+});

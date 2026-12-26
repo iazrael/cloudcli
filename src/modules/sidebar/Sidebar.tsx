@@ -300,6 +300,7 @@ function Sidebar({
         executionEnabled={tasksHub.executionEnabled}
         executionFeed={tasksHub.executionFeed}
         pendingApprovalsCount={tasksHub.pendingApprovalsCount}
+        pendingScheduledMessagesCount={tasksHub.pendingScheduledMessagesCount}
         onNavigateToSession={handleOpenTaskSession}
       />
 
@@ -309,6 +310,7 @@ function Sidebar({
           onShowSettings={onShowSettings}
           showTasksHub={tasksHub.showTasksHub}
           pendingApprovalsCount={tasksHub.pendingApprovalsCount}
+          pendingScheduledMessagesCount={tasksHub.pendingScheduledMessagesCount}
           onOpenTasksHub={tasksHub.openTasksHub}
           updateAvailable={showUpdateNotice}
           restartRequired={restartRequired}
@@ -397,6 +399,7 @@ function Sidebar({
             onCollapseSidebar={handleCollapseSidebar}
             showTasksHub={tasksHub.showTasksHub}
             pendingApprovalsCount={tasksHub.pendingApprovalsCount}
+            pendingScheduledMessagesCount={tasksHub.pendingScheduledMessagesCount}
             onOpenTasksHub={tasksHub.openTasksHub}
             updateAvailable={showUpdateNotice}
             selfUpdate={selfUpdate}

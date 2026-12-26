@@ -119,7 +119,8 @@
     "scheduled": "定时任务",
     "executions": "编排任务",
     "computer": "计算机",
-    "views": "工作区视图"
+    "views": "工作区视图",
+    "pendingMessages": "延时消息"
   },
   "status": {
     "loading": "加载中...",

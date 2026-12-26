@@ -88,6 +88,9 @@ function TasksHubHarness({
           {hub.pendingApprovalsCount > 0 && (
             <span data-testid="approval-badge">{hub.pendingApprovalsCount}</span>
           )}
+          {hub.pendingScheduledMessagesCount > 0 && (
+            <span data-testid="delayed-badge">{hub.pendingScheduledMessagesCount}</span>
+          )}
         </button>
       )}
       <SidebarTasksHubDialog
@@ -100,6 +103,7 @@ function TasksHubHarness({
         executionEnabled={hub.executionEnabled}
         executionFeed={hub.executionFeed}
         pendingApprovalsCount={hub.pendingApprovalsCount}
+        pendingScheduledMessagesCount={hub.pendingScheduledMessagesCount}
         onNavigateToSession={onNavigateToSession}
       />
     </>
@@ -149,6 +153,9 @@ beforeEach(() => {
   );
   vi.spyOn(api.executions, 'callbacks').mockImplementation(
     async () => Response.json({ callbacks: [] }),
+  );
+  vi.spyOn(api.scheduledMessages, 'list').mockImplementation(
+    async () => Response.json({ success: true, data: [] }),
   );
 });
 
@@ -324,5 +331,51 @@ it('closes on Escape and defers Escape to a modal layer portaled after the hub',
   }
 
   fireEvent.keyDown(document, { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
+it('lists delayed messages with their session context, badges the count, cancels, and navigates', async () => {
+  const cancelSpy = vi.spyOn(api.scheduledMessages, 'cancel').mockImplementation(
+    async () => Response.json({ success: true, data: { cancelled: true } }),
+  );
+  vi.spyOn(api.scheduledMessages, 'list').mockImplementation(
+    async () => Response.json({
+      success: true,
+      data: [
+        {
+          id: 'msg-faye',
+          sessionId: 'sess-faye-1',
+          content: 'remind me about the review',
+          options: {},
+          scheduledFor: '2026-12-28T09:00:00.000Z',
+          status: 'pending',
+          failureReason: null,
+          projectPath: '/workspaces/Faye',
+          provider: 'claude',
+          sessionTitle: 'Faye chat',
+          createdAt: '2026-12-27T00:00:00.000Z',
+        },
+      ],
+    }),
+  );
+
+  const onNavigateToSession = vi.fn();
+  render(<TasksHubHarness onNavigateToSession={onNavigateToSession} />);
+
+  // The entry button carries the waiting count before the hub is even opened.
+  expect((await screen.findByTestId('delayed-badge')).textContent).toBe('1');
+  fireEvent.click(screen.getByTitle('open-tasks-hub'));
+
+  // The message card shows its conversation context next to the recurring jobs.
+  expect(await screen.findByText('remind me about the review')).toBeTruthy();
+  expect(screen.getByText('Faye chat')).toBeTruthy();
+  // Heading and the count badge's sr-only label share the text, so assert either exists.
+  expect(screen.getAllByText('messages.heading').length).toBeGreaterThan(0);
+
+  fireEvent.click(screen.getByRole('button', { name: 'messages.cancel' }));
+  await waitFor(() => expect(cancelSpy).toHaveBeenCalledWith('msg-faye'));
+
+  fireEvent.click(screen.getByRole('button', { name: 'messages.openSession' }));
+  expect(onNavigateToSession).toHaveBeenCalledWith('sess-faye-1', '/workspaces/Faye', 'claude');
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 });

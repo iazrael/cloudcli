@@ -14,6 +14,8 @@ type WorkspaceTabsProps = {
   shouldShowBrowserTab: boolean;
   /** The Scheduled tab only exists while the feature is enabled in settings. */
   shouldShowScheduledTab: boolean;
+  /** Waiting delayed messages bound to this workspace, shown on the scheduled pill. */
+  scheduledMessagesCount?: number;
   shouldShowExecutionTab?: boolean;
   /** Defaults to true so callers that predate the terminal-tab preference keep the tab. */
   shouldShowShellTab?: boolean;
@@ -76,6 +78,7 @@ export default function WorkspaceTabs({
   setActiveTab,
   shouldShowBrowserTab,
   shouldShowScheduledTab,
+  scheduledMessagesCount = 0,
   shouldShowExecutionTab,
   shouldShowShellTab = true,
 }: WorkspaceTabsProps) {
@@ -159,6 +162,12 @@ export default function WorkspaceTabs({
                 <span className={`${isActive ? 'inline max-w-28' : 'hidden'} truncate sm:max-w-36 lg:inline`}>
                   {displayLabel}
                 </span>
+                {tab.id === 'scheduled' && scheduledMessagesCount > 0 && (
+                  <span className="rounded-full bg-sky-600 px-1.5 text-[10px] font-semibold leading-4 tabular-nums text-white">
+                    <span className="sr-only">{t('tabs.pendingMessages')}</span>
+                    {scheduledMessagesCount}
+                  </span>
+                )}
               </Pill>
             </Tooltip>
           </Fragment>

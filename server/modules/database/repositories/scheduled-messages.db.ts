@@ -31,6 +31,20 @@ const COLUMNS =
   'id, user_id, session_id, content, options, scheduled_for, status, failure_reason, created_at, updated_at';
 
 /**
+ * A scheduled-message row joined with its session's workspace context, for
+ * cross-session lists. The context fields are null when the session row has
+ * been removed.
+ *
+ * Consumer: scheduled-messages service (`listPending`) via `@/modules/database/index.js`.
+ */
+export type ScheduledMessageWithContextRow = ScheduledMessageRow & {
+  project_path: string | null;
+  provider: string | null;
+  /** The session's custom name; null when the session has none. */
+  session_title: string | null;
+};
+
+/**
  * Persistence operations for `scheduled_messages`.
  *
  * Consumer: scheduled-messages service, dispatcher, and tests via `@/modules/database/index.js`.
@@ -80,14 +94,19 @@ export const scheduledMessagesDb = {
     return rows.map((row) => row.session_id);
   },
 
-  listPendingForUser(userId: number): ScheduledMessageRow[] {
+  /** Every pending message for a user, joined with session context for the tasks hub. */
+  listPendingForUser(userId: number): ScheduledMessageWithContextRow[] {
     return getConnection()
       .prepare(
-        `SELECT ${COLUMNS} FROM scheduled_messages
-         WHERE user_id = ? AND status = 'pending'
-         ORDER BY scheduled_for ASC`
+        `SELECT sm.id, sm.user_id, sm.session_id, sm.content, sm.options, sm.scheduled_for,
+                sm.status, sm.failure_reason, sm.created_at, sm.updated_at,
+                s.project_path, s.provider, s.custom_name AS session_title
+         FROM scheduled_messages sm
+         LEFT JOIN sessions s ON s.session_id = sm.session_id
+         WHERE sm.user_id = ? AND sm.status = 'pending'
+         ORDER BY sm.scheduled_for ASC`
       )
-      .all(userId) as ScheduledMessageRow[];
+      .all(userId) as ScheduledMessageWithContextRow[];
   },
 
   /**

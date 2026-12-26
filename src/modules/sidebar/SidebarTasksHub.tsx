@@ -21,6 +21,8 @@ type SidebarTasksHubDialogProps = {
   executionEnabled: boolean;
   executionFeed: ReturnType<typeof useExecutionTasks>;
   pendingApprovalsCount: number;
+  /** Composer messages waiting for their send time, shown on the scheduled tab. */
+  pendingScheduledMessagesCount: number;
   onNavigateToSession: (sessionId: string, projectPath?: string, provider?: string) => void;
 };
 
@@ -35,6 +37,7 @@ export function SidebarTasksHubDialog({
   executionEnabled,
   executionFeed,
   pendingApprovalsCount,
+  pendingScheduledMessagesCount,
   onNavigateToSession,
 }: SidebarTasksHubDialogProps) {
   const { t } = useTranslation(['sidebar', 'common']);
@@ -126,6 +129,12 @@ export function SidebarTasksHubDialog({
             >
               <Clock className="h-3.5 w-3.5" />
               <span>{t('sidebar:tasksHub.scheduledTab')}</span>
+              {pendingScheduledMessagesCount > 0 && (
+                <span className="rounded-full bg-sky-600 px-1.5 text-[10px] font-semibold leading-4 tabular-nums text-white">
+                  <span className="sr-only">{t('sidebar:tasksHub.pendingMessages')}</span>
+                  {pendingScheduledMessagesCount}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -164,6 +173,10 @@ export function SidebarTasksHubDialog({
               paused={!scheduledEnabled}
               onNavigateToJobSession={(sessionId, job) => {
                 onNavigateToSession(sessionId, job.projectPath, job.provider);
+                onClose();
+              }}
+              onNavigateToMessageSession={(message) => {
+                onNavigateToSession(message.sessionId, message.projectPath ?? undefined, message.provider ?? undefined);
                 onClose();
               }}
             />

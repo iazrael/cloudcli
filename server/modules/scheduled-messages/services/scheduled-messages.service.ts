@@ -1,5 +1,5 @@
 import { scheduledMessagesDb, sessionsDb } from '@/modules/database/index.js';
-import type { ScheduledMessageRow } from '@/modules/database/index.js';
+import type { ScheduledMessageRow, ScheduledMessageWithContextRow } from '@/modules/database/index.js';
 import { AppError } from '@/shared/utils.js';
 import { broadcastScheduledMessagesChanged } from '@/modules/websocket/index.js';
 
@@ -15,6 +15,14 @@ export type ScheduledMessage = {
   scheduledFor: string;
   status: ScheduledMessageRow['status'];
   failureReason: string | null;
+  /**
+   * Session context for cross-session lists (the tasks hub). Null when the
+   * session row has been removed, or when the list was not joined with it.
+   */
+  projectPath: string | null;
+  provider: string | null;
+  /** The session's custom name, when it has one. */
+  sessionTitle: string | null;
   createdAt: string;
 };
 
@@ -30,7 +38,10 @@ function readOptions(raw: string): Record<string, unknown> {
   }
 }
 
-export function toScheduledMessage(row: ScheduledMessageRow): ScheduledMessage {
+export function toScheduledMessage(
+  row: ScheduledMessageRow
+    & Partial<Pick<ScheduledMessageWithContextRow, 'project_path' | 'provider' | 'session_title'>>,
+): ScheduledMessage {
   return {
     id: row.id,
     sessionId: row.session_id,
@@ -39,6 +50,9 @@ export function toScheduledMessage(row: ScheduledMessageRow): ScheduledMessage {
     scheduledFor: row.scheduled_for,
     status: row.status,
     failureReason: row.failure_reason,
+    projectPath: row.project_path ?? null,
+    provider: row.provider ?? null,
+    sessionTitle: row.session_title ?? null,
     createdAt: row.created_at,
   };
 }

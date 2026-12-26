@@ -119,7 +119,8 @@
     "scheduled": "Scheduled",
     "executions": "Orchestration",
     "computer": "Computer",
-    "views": "Workspace views"
+    "views": "Workspace views",
+    "pendingMessages": "Delayed messages"
   },
   "status": {
     "loading": "Loading...",

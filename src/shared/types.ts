@@ -213,6 +213,15 @@ export type ScheduledMessage = {
   status: 'pending' | 'sent' | 'failed' | 'cancelled';
   /** Why it did not go, when `status` is `failed`. */
   failureReason: string | null;
+  /**
+   * Which workspace and engine the target session belongs to, so cross-session
+   * lists (the tasks hub) can label and jump to it. Null when the session row
+   * has been removed or the list was fetched without the session join.
+   */
+  projectPath: string | null;
+  provider: string | null;
+  /** The session's custom name, when it has one. */
+  sessionTitle: string | null;
   createdAt: string;
 };
 

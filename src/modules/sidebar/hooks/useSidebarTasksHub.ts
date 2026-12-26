@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { useExecutionEnabled, useExecutionTasks } from '@/modules/executions';
-import { useScheduledJobsEnabled } from '@/modules/scheduled-jobs';
+import { usePendingScheduledMessages, useScheduledJobsEnabled } from '@/modules/scheduled-jobs';
 import { OPEN_TASKS_HUB_EVENT } from '@/shared/constants';
 import type { SidebarTasksHubTab } from '@/shared/types';
 
@@ -14,6 +14,10 @@ export function useSidebarTasksHub() {
   const scheduledEnabled = useScheduledJobsEnabled();
   const executionEnabled = useExecutionEnabled();
   const executionFeed = useExecutionTasks({ allProjects: true });
+  // Delayed messages keep their own feed: unlike scheduled jobs they have no
+  // global switch, so their waiting count shows on the hub entry and the
+  // scheduled tab even while the jobs feature is off.
+  const scheduledMessagesFeed = usePendingScheduledMessages();
 
   // Controls whether the native top-layer Tasks Hub dialog is currently open.
   const [open, setOpen] = useState(false);
@@ -21,9 +25,11 @@ export function useSidebarTasksHub() {
   const [activeTab, setActiveTab] = useState<SidebarTasksHubTab>('scheduled');
 
   const pendingApprovalsCount = executionFeed.tasks.filter((task) => task.approval).length;
+  const pendingScheduledMessagesCount = scheduledMessagesFeed.messages.length;
   const showTasksHub = open
     || scheduledEnabled
     || executionEnabled
+    || pendingScheduledMessagesCount > 0
     || executionFeed.tasks.length > 0
     || executionFeed.needsReviewCallbacks.length > 0
     || executionFeed.loadFailed;
@@ -55,7 +61,9 @@ export function useSidebarTasksHub() {
     scheduledEnabled,
     executionEnabled,
     executionFeed,
+    scheduledMessagesFeed,
     pendingApprovalsCount,
+    pendingScheduledMessagesCount,
     showTasksHub,
     openTasksHub,
     closeTasksHub,

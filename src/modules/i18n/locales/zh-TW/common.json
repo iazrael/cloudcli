@@ -116,7 +116,8 @@
     "browser": "瀏覽器",
     "scheduled": "定時任務",
     "executions": "編排任務",
-    "computer": "電腦"
+    "computer": "電腦",
+    "pendingMessages": "延時訊息"
   },
   "status": {
     "loading": "載入中...",

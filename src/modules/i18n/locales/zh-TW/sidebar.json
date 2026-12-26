@@ -217,7 +217,8 @@
   "tasksHub": {
     "title": "任務中心",
     "scheduledTab": "定時任務",
-    "executionsTab": "編排任務"
+    "executionsTab": "編排任務",
+    "pendingMessages": "等待傳送的延時訊息"
   },
   "sessionOrigin": {
     "weixin": "微信",

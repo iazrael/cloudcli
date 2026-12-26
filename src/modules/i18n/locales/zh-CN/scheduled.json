@@ -124,5 +124,12 @@
     "nativeSchedulingHint": "该引擎自身也支持会话内定时；此处的运行会开启新回合，不会打断进行中的回合。",
     "boundJob": "重复 {{schedule}} · 下次 {{when}}",
     "boundOnce": "仅一次 · {{when}}"
+  },
+  "messages": {
+    "heading": "延时消息",
+    "sendAt": "将于 {{when}} 发送",
+    "openSession": "打开会话",
+    "cancel": "取消定时消息",
+    "unnamedSession": "未命名会话"
   }
 }

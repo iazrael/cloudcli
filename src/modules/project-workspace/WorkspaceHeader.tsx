@@ -17,6 +17,8 @@ type WorkspaceHeaderProps = {
   selectedSession: ProjectSession | null;
   shouldShowBrowserTab: boolean;
   shouldShowScheduledTab: boolean;
+  /** Waiting delayed messages bound to this workspace, shown on the scheduled pill. */
+  scheduledMessagesCount?: number;
   shouldShowExecutionTab?: boolean;
   shouldShowShellTab: boolean;
   isMobile: boolean;
@@ -33,6 +35,7 @@ export default function WorkspaceHeader({
   selectedSession,
   shouldShowBrowserTab,
   shouldShowScheduledTab,
+  scheduledMessagesCount = 0,
   shouldShowExecutionTab,
   shouldShowShellTab,
   isMobile,
@@ -137,6 +140,7 @@ export default function WorkspaceHeader({
                 shouldShowBrowserTab={shouldShowBrowserTab}
                 shouldShowExecutionTab={shouldShowExecutionTab}
                 shouldShowScheduledTab={shouldShowScheduledTab}
+                scheduledMessagesCount={scheduledMessagesCount}
                 shouldShowShellTab={shouldShowShellTab}
               />
             </div>

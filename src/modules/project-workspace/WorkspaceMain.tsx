@@ -7,7 +7,7 @@ import { GitPanel } from '@/modules/git-panel';
 import { PluginTabContent } from '@/modules/plugins';
 import { BrowserUsePanel, useBrowserUseEnabled } from '@/modules/browser-use';
 import { ExecutionsPanel, useExecutionEnabled } from '@/modules/executions';
-import { ScheduledJobsPanel, useScheduledJobsEnabled } from '@/modules/scheduled-jobs';
+import { ScheduledJobsPanel, usePendingScheduledMessages, useScheduledJobsEnabled } from '@/modules/scheduled-jobs';
 import { usePaletteOpsRegister } from '@/modules/command-palette';
 import type { AppTab, DirectoryRevealRequest, Project, ProjectSession, SessionEstablishedContext, SessionNavigationOptions, SettingsMainTab } from '@/shared/types';
 import { useUiPreferences } from '@/shared/context/UiPreferencesContext';
@@ -83,7 +83,14 @@ function WorkspaceMain({
   const browserUseEnabled = useBrowserUseEnabled();
   const executionEnabled = useExecutionEnabled();
   const scheduledJobsEnabled = useScheduledJobsEnabled();
+  const scheduledMessagesFeed = usePendingScheduledMessages();
   const openScheduledTasks = useCallback(() => setActiveTab('scheduled'), [setActiveTab]);
+  // Waiting delayed messages bound to this workspace's conversations; they are
+  // not gated by the scheduled-jobs switch, so the pill badge counts them even
+  // while that feature is off.
+  const pendingScheduledMessagesCount = selectedProject
+    ? scheduledMessagesFeed.messages.filter((message) => message.projectPath === selectedProject.fullPath).length
+    : 0;
   const { showTerminalTab } = useUiPreferences();
 
   // The folder an in-chat `path/` reference asked to reveal. Held as an object
@@ -201,6 +208,7 @@ function WorkspaceMain({
         shouldShowBrowserTab={shouldShowBrowserTab}
         shouldShowExecutionTab={executionEnabled}
         shouldShowScheduledTab={scheduledJobsEnabled}
+        scheduledMessagesCount={pendingScheduledMessagesCount}
         shouldShowShellTab={shouldShowShellTab}
         isMobile={isMobile}
         onMenuClick={onMenuClick}

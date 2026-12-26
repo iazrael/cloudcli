@@ -124,5 +124,12 @@
     "nativeSchedulingHint": "此引擎本身也支援工作階段內定時；此處的執行會開啟新回合，不會打斷進行中的回合。",
     "boundJob": "重複 {{schedule}} · 下次 {{when}}",
     "boundOnce": "僅一次 · {{when}}"
+  },
+  "messages": {
+    "heading": "延時訊息",
+    "sendAt": "將於 {{when}} 傳送",
+    "openSession": "開啟會話",
+    "cancel": "取消定時訊息",
+    "unnamedSession": "未命名會話"
   }
 }

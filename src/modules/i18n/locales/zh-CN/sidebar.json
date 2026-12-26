@@ -249,7 +249,8 @@
   "tasksHub": {
     "title": "任务中心",
     "scheduledTab": "定时任务",
-    "executionsTab": "编排任务"
+    "executionsTab": "编排任务",
+    "pendingMessages": "等待发送的延时消息"
   },
   "sessionOrigin": {
     "weixin": "微信",

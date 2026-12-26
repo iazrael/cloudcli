@@ -16,6 +16,9 @@ const PENDING: ScheduledMessage = {
   scheduledFor: '2026-11-13T02:58:59.000Z',
   status: 'pending',
   failureReason: null,
+  projectPath: null,
+  provider: null,
+  sessionTitle: null,
   createdAt: '2026-11-12T22:30:00.000Z',
 };
 

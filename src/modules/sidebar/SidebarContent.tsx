@@ -157,6 +157,8 @@ type SidebarContentProps = {
   onCollapseSidebar: () => void;
   showTasksHub?: boolean;
   pendingApprovalsCount?: number;
+  /** Composer messages waiting for their send time, shown as a second badge. */
+  pendingScheduledMessagesCount?: number;
   onOpenTasksHub?: () => void;
   updateAvailable: boolean;
   selfUpdate: SystemUpdateController;
@@ -211,6 +213,7 @@ export default function SidebarContent({
   onCollapseSidebar,
   showTasksHub = false,
   pendingApprovalsCount = 0,
+  pendingScheduledMessagesCount = 0,
   onOpenTasksHub,
   updateAvailable,
   selfUpdate,
@@ -273,6 +276,7 @@ export default function SidebarContent({
         onCollapseSidebar={onCollapseSidebar}
         showTasksHub={showTasksHub}
         pendingApprovalsCount={pendingApprovalsCount}
+        pendingScheduledMessagesCount={pendingScheduledMessagesCount}
         onOpenTasksHub={onOpenTasksHub}
         currentVersion={currentVersion}
         t={t}

@@ -128,5 +128,12 @@
     "nativeSchedulingHint": "This engine also schedules work inside its own session; a run here starts a new turn and never interrupts one.",
     "boundJob": "Repeats {{schedule}} · next {{when}}",
     "boundOnce": "Once at {{when}}"
+  },
+  "messages": {
+    "heading": "Delayed messages",
+    "sendAt": "Scheduled for {{when}}",
+    "openSession": "Open conversation",
+    "cancel": "Cancel scheduled message",
+    "unnamedSession": "Unnamed conversation"
   }
 }

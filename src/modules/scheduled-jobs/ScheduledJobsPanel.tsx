@@ -2,12 +2,14 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Clock, Loader2, Plus, RefreshCw, X } from 'lucide-react';
 
-import type { Project, ProjectSession, ScheduledJob, ScheduledJobFormInput } from '@/shared/types';
+import type { Project, ProjectSession, ScheduledJob, ScheduledJobFormInput, ScheduledMessage } from '@/shared/types';
 import { formatWorkspaceProjectLabel } from '@/shared/utils';
+import { usePendingScheduledMessages } from '@/modules/scheduled-jobs/hooks/usePendingScheduledMessages';
 import { useScheduledJobs } from '@/modules/scheduled-jobs/hooks/useScheduledJobs';
 import { ScheduledJobForm } from '@/modules/scheduled-jobs/ScheduledJobForm';
 import { ScheduledJobList } from '@/modules/scheduled-jobs/ScheduledJobList';
 import { ScheduledJobRuns } from '@/modules/scheduled-jobs/ScheduledJobRuns';
+import { ScheduledMessagesSection } from '@/modules/scheduled-jobs/ScheduledMessagesSection';
 
 type ScheduledJobsPanelProps = {
   /** DB project id used to paginate additional sessions inside the reuse target picker. */
@@ -32,6 +34,8 @@ type ScheduledJobsPanelProps = {
   onNavigateToSession?: (sessionId: string) => void;
   /** Opens a run's session with its owning job metadata so cross-project callers can switch workspaces. */
   onNavigateToJobSession?: (sessionId: string, job: ScheduledJob) => void;
+  /** Opens the conversation a delayed message will fire in, switching workspaces when needed. */
+  onNavigateToMessageSession?: (message: ScheduledMessage) => void;
 };
 
 /**
@@ -66,10 +70,19 @@ export default function ScheduledJobsPanel({
   hasMoreSessions,
   onNavigateToSession,
   onNavigateToJobSession,
+  onNavigateToMessageSession,
 }: ScheduledJobsPanelProps) {
   const { t } = useTranslation('scheduled');
   const { jobs, loading, error, refresh, createJob, updateJob, removeJob, runNow } = useScheduledJobs(
     allProjects ? { allProjects: true } : { projectPath },
+  );
+  const { messages: pendingMessages, cancel: cancelPendingMessage } = usePendingScheduledMessages();
+
+  // Single-project view keeps only this workspace's waiting messages; the
+  // tasks hub (allProjects) shows every conversation's.
+  const visiblePendingMessages = useMemo(
+    () => (allProjects ? pendingMessages : pendingMessages.filter((message) => message.projectPath === projectPath)),
+    [allProjects, pendingMessages, projectPath],
   );
 
   // Project filter applied in cross-project management mode; empty string means all projects.
@@ -230,6 +243,15 @@ export default function ScheduledJobsPanel({
     }
   }, [openHistoryJobId, removeJob]);
 
+  const handleCancelPendingMessage = useCallback(async (message: ScheduledMessage) => {
+    setActionError(null);
+    try {
+      await cancelPendingMessage(message.id);
+    } catch (caught) {
+      setActionError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }, [cancelPendingMessage]);
+
   const isFormView = isFormOpen && Boolean(editingJob || allowCreate);
   const formProjectPath = editingJob?.projectPath ?? projectPath ?? '';
 
@@ -318,6 +340,15 @@ export default function ScheduledJobsPanel({
           <p className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-500">
             {actionError ?? error}
           </p>
+        )}
+
+        {visiblePendingMessages.length > 0 && (
+          <ScheduledMessagesSection
+            messages={visiblePendingMessages}
+            getProjectLabel={allProjects ? getProjectLabel : undefined}
+            onOpenSession={onNavigateToMessageSession}
+            onCancel={(message) => void handleCancelPendingMessage(message)}
+          />
         )}
 
         {loading ? (

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 import { fireEvent, render, waitFor } from '@testing-library/react';
 import React from 'react';
-import { afterEach, test, vi } from 'vitest';
+import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import { api } from '@/shared/api';
 import type { ProjectSession, ScheduledJob } from '@/shared/types';
@@ -30,6 +30,12 @@ function okResponse(data: unknown): Response {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+beforeEach(() => {
+  // The delayed-messages section loads on every panel mount; tests that care
+  // override this with their own pending list.
+  vi.spyOn(api.scheduledMessages, 'list').mockImplementation(async () => okResponse([]));
 });
 
 const NEW_JOB: ScheduledJob = {
@@ -295,4 +301,87 @@ test('run history expands inline inside the active job card and switches as an a
     assert.equal(firstCard.querySelector('section'), null);
     assert.equal(secondCard.querySelector('section'), null);
   });
+});
+
+const PENDING_MESSAGE_A = {
+  id: 'msg-a',
+  sessionId: 'sess-a',
+  content: 'message in workspace a',
+  options: {},
+  scheduledFor: '2026-12-28T09:00:00.000Z',
+  status: 'pending' as const,
+  failureReason: null,
+  projectPath: '/workspace/a',
+  provider: 'claude',
+  sessionTitle: 'Thread A',
+  createdAt: '2026-12-27T00:00:00.000Z',
+};
+
+const PENDING_MESSAGE_B = {
+  ...PENDING_MESSAGE_A,
+  id: 'msg-b',
+  sessionId: 'sess-b',
+  content: 'message in workspace b',
+  projectPath: '/workspace/b',
+  sessionTitle: 'Thread B',
+};
+
+test('single-project view lists only this workspace\'s waiting delayed messages, with their session', async () => {
+  vi.spyOn(api.scheduledJobs, 'list').mockImplementation(async () => okResponse([NEW_JOB]));
+  vi.spyOn(api.scheduledMessages, 'list').mockImplementation(
+    async () => okResponse([PENDING_MESSAGE_A, PENDING_MESSAGE_B]),
+  );
+
+  const { container } = render(
+    <ScheduledJobsPanel projectPath="/workspace/a" />,
+  );
+
+  await waitFor(() => assert.match(container.textContent ?? '', /message in workspace a/));
+  assert.match(container.textContent ?? '', /Thread A/);
+  // The other workspace's waiting message stays out of this project's tab.
+  assert.equal((container.textContent ?? '').includes('message in workspace b'), false);
+  // The recurring job still renders below the delayed-messages section.
+  assert.match(container.textContent ?? '', /Panel New Job/);
+});
+
+test('allProjects view lists every delayed message and cancelling one calls the cancel endpoint', async () => {
+  const cancelSpy = vi.spyOn(api.scheduledMessages, 'cancel').mockImplementation(
+    async () => okResponse({ cancelled: true }),
+  );
+  vi.spyOn(api.scheduledJobs, 'list').mockImplementation(async () => okResponse([]));
+  vi.spyOn(api.scheduledMessages, 'list').mockImplementation(
+    async () => okResponse([PENDING_MESSAGE_A, PENDING_MESSAGE_B]),
+  );
+
+  const { container, getAllByRole } = render(
+    <ScheduledJobsPanel
+      allProjects
+      embedded
+      allowCreate={false}
+      projects={[{ projectId: 'proj-a', name: 'a', displayName: 'Workspace A', fullPath: '/workspace/a', path: '/workspace/a' }]}
+    />,
+  );
+
+  await waitFor(() => assert.match(container.textContent ?? '', /message in workspace a/));
+  assert.match(container.textContent ?? '', /message in workspace b/);
+
+  fireEvent.click(getAllByRole('button', { name: /messages\.cancel|取消定时消息|Cancel scheduled message/i })[0]);
+  await waitFor(() => assert.equal(cancelSpy.mock.calls.length, 1));
+  assert.equal(cancelSpy.mock.calls[0][0], 'msg-a');
+});
+
+test('clicking a delayed message row navigates to its conversation', async () => {
+  vi.spyOn(api.scheduledJobs, 'list').mockImplementation(async () => okResponse([]));
+  vi.spyOn(api.scheduledMessages, 'list').mockImplementation(async () => okResponse([PENDING_MESSAGE_A]));
+  const onNavigateToMessageSession = vi.fn();
+
+  const { getByRole } = render(
+    <ScheduledJobsPanel projectPath="/workspace/a" onNavigateToMessageSession={onNavigateToMessageSession} />,
+  );
+
+  await waitFor(() => getByRole('button', { name: /messages\.openSession|打开会话|Open conversation/i }));
+  fireEvent.click(getByRole('button', { name: /messages\.openSession|打开会话|Open conversation/i }));
+
+  await waitFor(() => assert.equal(onNavigateToMessageSession.mock.calls.length, 1));
+  assert.equal(onNavigateToMessageSession.mock.calls[0][0].id, 'msg-a');
 });

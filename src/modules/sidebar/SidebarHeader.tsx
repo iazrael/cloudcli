@@ -30,6 +30,8 @@ type SidebarHeaderProps = {
   onCollapseSidebar: () => void;
   showTasksHub?: boolean;
   pendingApprovalsCount?: number;
+  /** Composer messages waiting for their send time, shown as a second badge. */
+  pendingScheduledMessagesCount?: number;
   onOpenTasksHub?: () => void;
   currentVersion: string;
   t: TFunction;
@@ -89,6 +91,7 @@ export default function SidebarHeader({
   onCollapseSidebar,
   showTasksHub = false,
   pendingApprovalsCount = 0,
+  pendingScheduledMessagesCount = 0,
   onOpenTasksHub,
   currentVersion,
   t,
@@ -140,6 +143,12 @@ export default function SidebarHeader({
                   <span className="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-orange-600 px-1 text-[9px] font-semibold leading-none tabular-nums text-white">
                     <span className="sr-only">{t('common:execution.waiting_approval')}</span>
                     {pendingApprovalsCount}
+                  </span>
+                )}
+                {pendingScheduledMessagesCount > 0 && (
+                  <span className="absolute -left-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-sky-600 px-1 text-[9px] font-semibold leading-none tabular-nums text-white">
+                    <span className="sr-only">{t('tasksHub.pendingMessages')}</span>
+                    {pendingScheduledMessagesCount}
                   </span>
                 )}
               </Button>
@@ -259,6 +268,12 @@ export default function SidebarHeader({
                   <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-orange-600 px-1 text-[10px] font-semibold leading-none tabular-nums text-white">
                     <span className="sr-only">{t('common:execution.waiting_approval')}</span>
                     {pendingApprovalsCount}
+                  </span>
+                )}
+                {pendingScheduledMessagesCount > 0 && (
+                  <span className="absolute -left-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-sky-600 px-1 text-[10px] font-semibold leading-none tabular-nums text-white">
+                    <span className="sr-only">{t('tasksHub.pendingMessages')}</span>
+                    {pendingScheduledMessagesCount}
                   </span>
                 )}
               </button>
