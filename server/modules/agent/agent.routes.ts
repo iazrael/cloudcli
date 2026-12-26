@@ -633,7 +633,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
       // A run that ends mid-stream (abort, crash) still has a reply worth
       // returning, so an open block is closed before the choice below.
       this.closeStreamedText();
-      const direct = this.messages.filter((msg) => msg && msg.kind === 'text' && msg.role === 'assistant');
+      const direct = this.messages.filter((msg) => msg && msg.kind === 'text' && msg.role === 'assistant' && !msg.compact);
       return direct.length > 0 ? direct : this.streamedReplies;
     }
 
@@ -733,7 +733,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
    * the page's assistant text stands in for it.
    */
   function lastTurnAssistantText(messages: NormalizedMessage[]): NormalizedMessage[] {
-    const isAssistantText = (message: NormalizedMessage) => message.kind === 'text' && message.role === 'assistant';
+    const isAssistantText = (message: NormalizedMessage) => message.kind === 'text' && message.role === 'assistant' && !message.compact;
     let promptIndex = -1;
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       if (messages[index].kind === 'text' && messages[index].role === 'user') {

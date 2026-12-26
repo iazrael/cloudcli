@@ -788,6 +788,7 @@ export function createImDispatcher(dependencies: {
           outbound.kind === 'text'
           && outbound.role === 'assistant'
           && !outbound.parentToolUseId
+          && !outbound.compact
           && !outbound.isCompactSummary
           && hasVisibleText(outbound.content ?? '')
         ) {

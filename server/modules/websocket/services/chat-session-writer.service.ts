@@ -315,13 +315,14 @@ export class ChatSessionWriter {
       // it. Same-id re-sends (streaming upserts) overwrite, so the preview
       // ends up holding the last segment's final body. Card-tied rows are a
       // subagent's traffic (codex agent threads, opencode child frames, agy
-      // agent tails, claude SDK sidechains), never the main reply; a compact
-      // summary summarizes old context — neither is this run's answer.
+      // agent tails, claude SDK sidechains), never the main reply; a
+      // compaction's status row and its summary are not this run's answer either.
       if (
         this.options.appSessionId
         && outbound.kind === 'text'
         && outbound.role === 'assistant'
         && !outbound.parentToolUseId
+        && !outbound.compact
         && !outbound.isCompactSummary
         && hasVisibleText(outbound.content ?? '')
       ) {

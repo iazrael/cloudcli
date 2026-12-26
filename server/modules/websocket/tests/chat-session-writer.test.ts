@@ -150,6 +150,16 @@ test('subagent text rows and compact summaries never become the reply preview', 
   writer.send({ id: 'm2', kind: 'text', role: 'assistant', content: '历史上下文压缩摘要', isCompactSummary: true, sessionId: 'n', provider: 'claude', timestamp: '2026-01-01T00:00:00.000Z' });
 
   assert.equal(getSessionReplyPreview('app-preview-foreign'), null);
+
+  // An automatic compaction around the reply reports itself as text rows too.
+  const compaction = (phase: 'running' | 'done', content: string) => writer.send({
+    id: `compact-${phase}`, kind: 'text', role: 'assistant', content, compact: { phase, trigger: 'auto' },
+    sessionId: 'n', provider: 'claude', timestamp: '2026-01-01T00:00:00.000Z',
+  });
+  compaction('running', 'Compacting conversation…');
+  writer.send({ id: 'm3', kind: 'text', role: 'assistant', content: 'Tests passed', sessionId: 'n', provider: 'claude', timestamp: '2026-01-01T00:00:00.000Z' });
+  compaction('done', 'Compacted · auto · 180k tokens');
+  assert.equal(getSessionReplyPreview('app-preview-foreign'), 'Tests passed');
 });
 
 test('a new run on the same session resets the reply preview instead of inheriting the previous turn', () => {
