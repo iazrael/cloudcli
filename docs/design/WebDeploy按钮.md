@@ -1,49 +1,68 @@
-# 页面一键部署（Web Deploy）
+# 页面一键部署与统一升级执行层（Web Deploy）
 
-> 状态：已批准 · 基准：adc05f5cc / 2026-12-26
+> 状态：已完成 · 基准：87dd1ec5d / 2026-12-26
 
 ## 目标
 
-npm 运行时安装（生产固定运行目录）在页面上点一下就能完成原本需要 SSH 跑 `pnpm run deploy` 的发布：构建源仓库 → 打包 → 原子切换 → 重启 PM2 → 健康检查，失败自动回滚。
+1. 固定运行目录安装（`~/.cloudcli/runtime`，PM2 托管）在页面上点击即可完成源码构建、打包、独立暂存安装、原子切换、PM2 重启、目标提交健康校验与失败自动回滚。
+2. 消除 `self-update.mjs` 与 `deploy.mjs` 两套升级生命周期嵌套和成功判定分裂，收敛为**一套升级流程、两种安装策略（`git-checkout` / `fixed-runtime`）、多个触发入口（Web / CLI）**。
 
 ## 范围与非目标
 
-- 只服务「源仓库与运行实例同机」的私有部署；`CLOUDCLI_SOURCE_REPO` 未配置的安装（含其他 fork、git 检出装）完全不可见、不可用。
-- 不 pull：部署本地仓库 HEAD 现状。
-- 不加权限隔离：实例单账号，能登录即本人。
-- `scripts/deploy.mjs` 零改动；健康检查保持其现有浅探测。
+- `fixed-runtime` 页面部署只服务「源仓库与运行实例同机」的私有部署；未配置 `CLOUDCLI_SOURCE_REPO` 的 npm 安装不暴露入口。
+- `fixed-runtime` 不自动拉取远端：直接构建并部署本地源仓库当前 HEAD。
+- 不加多租户权限隔离：实例单账号，能登录即本人。
+- 不引入插件框架：`git-checkout` 与 `fixed-runtime` 仅以普通策略函数区分准备、切换、回滚与清理阶段。
 
-## 方案（deploy = self-update 的第三种 mode）
+## 方案
 
-复用 self-update 全部既有机制：同一协议、同一 `POST /api/system/update` 端点、同一 `state.json` job 槽位、同一 runner 脚本、同一对话框。只按 mode 分叉：
+### 1. 协议与后端升级计划（Update Planner）
 
-- **协议** `shared/protocol/system-update.ts`：`SystemUpdateMode` 加 `'deploy'`；`SystemUpdateUnsupportedReason` 加 `'not-configured'`/`'repo-invalid'`、删不再产生的 `'not-git'`；`SystemUpdateStatus` 加 `deployConfigured`、`repoVersion`。deploy 模式字段语义：`headCommit`=仓库 HEAD、`dirtyFiles`=仓库脏文件、`branch`=仓库分支、无 upstream/behind/ahead/fetch。
-- **service**（system.service.ts）：npm 安装走 deploy 探测——repoRoot 未配置 → `not-configured`；缺 `.git`/`scripts/deploy.mjs`/`package.json` → `repo-invalid`（入口仍显示，让用户看到原因）；非 PM2 → `not-pm2`。`availableMode='deploy'` 仅当 `repoCommit !== builtCommit`（否则 up-to-date，横幅不骚扰）。拒绝 per-mode：dirty 仅拦 pull/rebuild；diverged 不适用；up-to-date/already-running 通用。job 写入 `targetCommit = 仓库 HEAD`。
-- **module**（system.module.ts）：读 `CLOUDCLI_SOURCE_REPO` 注入 `repoRoot`；`runGit` 参数化 cwd；`launchUpdater` deploy 模式改 spawn `<repoRoot>/scripts/self-update.mjs` 并加传 `--repo`。
-- **runner**（self-update.mjs 唯一新增分支，~40 行）：`deploy` 模式跳过自身 git/build/swap 与 deploy.lock 抢占，补 `PNPM_HOME`（默认 `~/Library/pnpm`）前插 PATH 后，经 `runShell` 执行 `node <repo>/scripts/deploy.mjs`（其 stdout 经 deploy.mjs 自带的 tail 中继流入 update.log），按 exit code 写既有 succeeded/failed。两阶段 launch/run、pid、死进程检测、update.lock 交接全复用。
-- **入口（常驻）**：`SidebarFooter` 在 `deployConfigured` 时始终渲染一行（桌面/手机两套样式照抄现有 banner）：有新构建 → 蓝色「本地有新构建可部署」（`availableMode='deploy'` 自然汇入 `updateAvailable`，折叠 ✨ 零改动）；部署中 → 复用 updating 文案；已是最新 → 灰色「构建 vX.Y.Z · 已是最新」，仍可点开弹窗。`VersionUpgradeModal` 分支条件加 `deployConfigured` → 一律进 `SelfUpdateDialog`；fork 的 git 安装行为不变。
-- **对话框**（SelfUpdateDialog）：mode 感知增量——deploy 标题/提示/按钮 label（`buttons.deploy`）、源仓库信息行（branch @ commit · v版本）、脏文件改 amber 提示（不拦截）、已是最新提示；拒绝码映射加两个新 key。
-- **i18n**：`versionUpdate.*`（common.json）与 `version.*`（sidebar.json）增量 key，en / zh-CN / zh-TW 三份，其余语言回落 en。
+- **维度拆分**（`shared/protocol/system-update.ts`）：
+  - `installStrategy: 'git-checkout' | 'fixed-runtime' | null`（怎么安装）
+  - `versionSource: 'upstream' | 'local-head' | null`（怎么取得目标版本）
+  - `availableMode: 'pull' | 'rebuild' | 'deploy' | null`（对外动作标识，保持既有 API 与任务记录兼容）
+  - `canStart: boolean`、`blockReason: SystemUpdateRefusal | null`、`statusError: string | null`：由后端统一裁决是否允许启动、阻断原因与源仓库校验错误详情，前端只负责展示，不再交叉推导。
+- **状态与阻断规则**（`server/modules/system/system.service.ts`）：
+  - `git-checkout`：比较本地 HEAD、上游 `@{u}` 与运行构建 `builtCommit`；工作区脏文件或历史分叉阻断启动。
+  - `fixed-runtime`：校验 `CLOUDCLI_SOURCE_REPO` 的 `.git`、`package.json` 及 Git 可读性；失败返回 `reason: 'repo-invalid'` 并附带具体 `statusError`（保留 `deployConfigured: true` 使常驻入口可见以提示修复）。`headCommit !== builtCommit` 时给出 `availableMode: 'deploy'`；源仓库未提交改动仅作琥珀色提示、不阻断部署，且在 `headCommit === builtCommit` 时按 `up-to-date` 裁决而非误判为 `dirty`。
+  - **提交记录修正**：`fixed-runtime` 启动任务时 `fromCommit` 记录当前运行构建 `builtCommit ?? 'unknown'`，`targetCommit` 记录源仓库 `headCommit`。
+- **执行器归属**（`server/modules/system/system.module.ts`、`package.json`）：
+  - 将 `scripts/self-update.mjs`、`shared/networkHosts.js`、`shared/processLock.js` 纳入 `package.json` 的 `files` 发布白名单。
+  - `launchUpdater` 始终调用**当前运行安装目录**（`appRoot/scripts/self-update.mjs`）的执行器，源仓库仅通过 `--repo` 提供待构建内容，杜绝跨版本升级协议失配。
 
-## 用户一次性配置（功能上线后）
+### 2. 统一执行器与双策略（Update Runner）
 
-1. `~/.pm2/ecosystem.config.cjs` cloudcli `env` 加 `CLOUDCLI_SOURCE_REPO: '<仓库绝对路径>'`，`pm2 save`。
-2. 之后侧栏常驻行 → 版本弹窗 → 「部署并重启」。
+- **单一后台进程**（`scripts/self-update.mjs`）：
+  - 统一掌管 `update.lock` / `deploy.lock` 互斥、`state.json` 阶段写入、日志落盘、POSIX 进程组超时强杀（`COMMAND_TIMEOUT_MS`，杜绝外层超时后内层孤儿进程继续切换生产环境）、PM2 启动/重启、`/health` **连续 3 次目标 `commit` 校验**、失败回滚与成功后 `pm2 save`。
+  - **`git-checkout` 策略**：`fetch` / `ff-only merge` → 依赖变更时硬链备份 `node_modules.old` 并停机安装 → 构建前后端 → 晋升 `dist` / `dist-server` → 失败停机恢复 `*.old` 与原提交，成功清理 `*.old`。
+  - **`fixed-runtime` 策略**：清理死进程残留 `runtime-next-<pid>` → 校验 `ecosystem.config.cjs` 固定路径契约 →（CLI `--bump` 可选）→ 在源仓库执行 `pnpm build`（读取产物 `dist/build-info.json` 的实际 `targetCommit`）与 `pnpm pack` → 在 `runtime-next-<pid>` 执行两档源回退 `pnpm install --prod` 及 `better-sqlite3` / `node-pty` 原生兜底 → 原子切换 `runtime` ↔ `runtime-previous`（切换后保护终止信号直至校验或回滚结束）→ 失败自动恢复 `runtime-previous` 并重新校验健康，成功后更新全局 `cloudcli` CLI 软链并清理旧 tarball。
+- **CLI 薄入口**（`scripts/deploy.mjs`）：
+  - 保留 `pnpm run deploy [--bump]` 用法：前台预检 `deploy.lock` 后单次拉起 detached `scripts/self-update.mjs run` 写入 `~/.cloudcli/deploy.log`，前台仅 `tail -f` 跟读日志并透传退出码，不再维护第二套部署与浅健康检查逻辑。
+
+### 3. 前端展示收敛
+
+- `SidebarFooter`：在 `deployConfigured` 时保持常驻入口（有新构建或部署中高亮，已是最新中性展示版本号）。
+- `SelfUpdateDialog`：完全消费后端 `installStrategy`、`canStart`、`blockReason`、`statusError`：
+  - `repo-invalid`、`not-pm2` 等不可用状态明确展示红色错误原因与 `statusError`，不再误显示「已是最新」或暴露可点击的部署按钮；
+  - `fixed-runtime` 在已是最新或含脏文件时保持源仓库视图（不退化为 Git 远端视图、不误报红色脏工作区阻断）；
+  - 细分 `build`、`pack`、`stage-install`、`cutover`、`restart`、`rollback` 步骤进度文案。
+
+## 用户一次性配置（生产实例）
+
+1. `~/.pm2/ecosystem.config.cjs` 的 `cloudcli.env` 增加 `CLOUDCLI_SOURCE_REPO: '<源仓库绝对路径>'`。
+2. 用新版跑一次 `pnpm run deploy`（将内置统一执行器写入固定运行目录并执行 `pm2 save`），此后即可直接在页面一键部署。
 
 ## 验证
 
-- 扩展 `system.service.test.ts`（npm+配置/未配置/无效 status、dirty 放行、up-to-date 拒绝、job 字段）、routes 测试（202/409）、`SelfUpdateDialog.test.tsx`、`SidebarFooter` 三态、runner deploy 分支测试（fixture + stub deploy.mjs，断言 env/PNPM_HOME 注入与 outcome 写入）。
-- `npm run typecheck`、`npm run lint`、`npm run test:client`、`npm test`、`npm run build`。
-- dev 实例（无 SOURCE_REPO）浏览器回归：UI 无变化。
-- 真实部署链路由用户首次点击验收（重启纪律：agent 永不触发）。
+- `server/modules/system/tests/system.service.test.ts`：覆盖双策略升级计划、`canStart`/`blockReason`、`fromCommit`/`targetCommit`、脏工作区在 `headCommit === builtCommit` 时的 `up-to-date` 裁决、无效仓库具体 `statusError` 透出。
+- `server/modules/system/tests/keep-awake.routes.test.ts`：覆盖 `POST /api/system/update` 的 202（含 `mode: 'deploy'`）、409 拒绝码映射与 410 未启用保护。
+- `server/modules/system/tests/self-update-script.test.ts`：覆盖 `git-checkout` 与真实 `fixed-runtime` 全链路（构建/打包/暂存安装/原子切换、`/health` 连续 3 次目标 commit 校验、目标 commit 不符或 503 时自动回滚 `runtime-previous`、子命令超时整组强杀无残留孙进程）。
+- `src/modules/version-upgrade/tests/SelfUpdateDialog.test.tsx` 与 `src/modules/sidebar/tests/sidebarFooterDeployEntry.test.tsx`：覆盖无效仓库报错、非 PM2 禁用按钮、已是最新带脏文件不误拦及常驻入口三态。
+- 全量门禁：`npm test`、`npm run test:client`、`npm run typecheck`、`npm run lint`、`npm run build`。
 
 ## 风险与回滚
 
-- deploy.mjs 并发触发先截断自身 deploy.log（既有怪癖不改）；UI 双击由 already-running 拦截。
-- 部署失败由 deploy.mjs 自带回滚（runtime-previous）；功能回滚 = 删掉 env 配置即整体不可见。
-- 脏树部署打 `-dirty` 指纹（同手动跑），对话框有 amber 提示。
-
-## 进度与缺口
-
-- 已落地：全部改动（同 commit）。
-- 已知缺口：服务器 spawn 环境无 pnpm 时任务失败并在对话框展示日志尾（旧运行时不受影响）。
+- 首次升级前旧固定 runtime 尚无内置 `scripts/self-update.mjs`，需按既有流程跑一次 CLI `pnpm run deploy` 完成引导。
+- 源仓库带未提交改动部署时构建产物指纹会带 `-dirty`（与 CLI 手动部署一致，弹窗有琥珀色提示）。
+- 部署失败自动恢复 `runtime-previous` 并校验服务就绪；如需彻底关闭 Web 部署入口，移除 `CLOUDCLI_SOURCE_REPO` 环境变量即可。

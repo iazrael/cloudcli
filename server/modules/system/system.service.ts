@@ -10,6 +10,9 @@ import type {
 } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
+type SystemUpdateInstallStrategy = SystemUpdateJob['installStrategy'];
+type SystemUpdateVersionSource = NonNullable<SystemUpdateStatus['versionSource']>;
+
 type GitResult = { exitCode: number; stdout: string; stderr: string };
 
 type SystemUpdateDependencies = {
@@ -26,7 +29,7 @@ type SystemUpdateDependencies = {
   readTextFile(filePath: string): string | null;
   /** Whether a file or directory exists; used to validate the deploy source repository. */
   pathExists(filePath: string): boolean;
-  /** Source checkout a `deploy` builds from (`CLOUDCLI_SOURCE_REPO`); null on installs without one, which cannot deploy. */
+  /** Source checkout a `fixed-runtime` deploy builds from (`CLOUDCLI_SOURCE_REPO`); null on installs without one. */
   repoRoot: string | null;
   writeTextFile(filePath: string, content: string): void;
   isProcessAlive(pid: number): boolean;
@@ -34,13 +37,20 @@ type SystemUpdateDependencies = {
   claimUpdateLock(): boolean;
   /** Gives the claim back unless the updater has taken it over. */
   releaseUpdateLock(): void;
-  /** Starts the detached updater; it takes over the job state from here. */
-  launchUpdater(mode: SystemUpdateMode): void;
+  /** Starts the detached updater carried by this installation; it takes over the job state from here. */
+  launchUpdater(mode: SystemUpdateMode, installStrategy: SystemUpdateInstallStrategy): void;
   now(): Date;
 };
 
 /** The job as persisted: the public job shape plus the runner's pid, without the log tail. */
-type PersistedJob = Omit<SystemUpdateJob, 'logTail'> & { pid: number | null };
+type PersistedJob = Omit<SystemUpdateJob, 'logTail' | 'installStrategy'> & {
+  installStrategy?: SystemUpdateInstallStrategy;
+  pid: number | null;
+};
+
+type StatusDraft = Omit<SystemUpdateStatus, 'canStart' | 'blockReason' | 'job'> & {
+  job?: SystemUpdateJob | null;
+};
 
 /** The UI polls every 30 minutes; fetching a little more eagerly keeps a poll from ever hitting a stale cache. */
 const FETCH_INTERVAL_MS = 25 * 60 * 1000;
@@ -68,15 +78,62 @@ export function readBuiltCommit(appRoot: string, readTextFile: (filePath: string
   }
 }
 
+function inferStrategyFromMode(mode: SystemUpdateMode): SystemUpdateInstallStrategy {
+  return mode === 'deploy' ? 'fixed-runtime' : 'git-checkout';
+}
+
+function resolveBlockReason(
+  draft: Omit<StatusDraft, 'job'>,
+  job: SystemUpdateJob | null,
+): SystemUpdateRefusal | null {
+  if (!draft.supported) return draft.reason ?? 'not-configured';
+  if (job && (job.state === 'running' || job.state === 'restarting')) {
+    return 'already-running';
+  }
+  if (draft.installStrategy === 'git-checkout' && draft.diverged) {
+    return 'diverged';
+  }
+  // A fixed-runtime deploy builds the source repository as-is (uncommitted
+  // changes only warn); only in-place git-checkout updates are blocked by a
+  // dirty working tree when an update would otherwise run.
+  if (
+    draft.installStrategy === 'git-checkout'
+    && draft.availableMode !== null
+    && draft.dirtyFiles.length > 0
+  ) {
+    return 'dirty';
+  }
+  if (!draft.availableMode || !draft.headCommit) {
+    return 'up-to-date';
+  }
+  return null;
+}
+
+function refusalMessageFor(status: SystemUpdateStatus, code: SystemUpdateRefusal): string {
+  switch (code) {
+    case 'already-running':
+      return 'An update is already running.';
+    case 'dirty':
+      return 'The checkout has uncommitted changes; commit or stash them first.';
+    case 'diverged':
+      return `Local commits and ${status.upstream ?? 'upstream'} have diverged; a fast-forward is impossible.`;
+    case 'up-to-date':
+      return 'Already up to date.';
+    default:
+      return status.statusError
+        ? `This installation cannot update itself (${code}): ${status.statusError}`
+        : `This installation cannot update itself (${code}).`;
+  }
+}
+
 /**
- * Creates the self-update service used by the system module: it reports whether
- * this installation has something to ship — a git checkout behind its upstream
- * or past its running build, or an npm runtime install whose configured source
- * repository (`repoRoot`) holds a newer commit — and hands a confirmed update to
- * the detached `scripts/self-update.mjs` runner.
+ * Creates the self-update planner and job coordinator used by the system module:
+ * it inspects the running installation (`git-checkout` or `fixed-runtime`),
+ * decides the update plan (`installStrategy`, `versionSource`, `availableMode`,
+ * `canStart`, `blockReason`, `statusError`), and hands a confirmed update to
+ * this installation's detached `scripts/self-update.mjs` runner.
  * The runner alone decides and records the outcome; this service only steps in
  * for a runner that died without one.
- * All process, file and git access is injected so the tests can drive it.
  */
 export function createSystemUpdateService(dependencies: SystemUpdateDependencies) {
   const builtCommit = readBuiltCommit(dependencies.appRoot, dependencies.readTextFile);
@@ -138,15 +195,62 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
 
   function toPublicJob(job: PersistedJob | null): SystemUpdateJob | null {
     if (!job) return null;
-    const { pid: _pid, ...publicJob } = job;
-    return { ...publicJob, logTail: readLogTail() };
+    const { pid: _pid, installStrategy, ...publicJob } = job;
+    return {
+      ...publicJob,
+      installStrategy: installStrategy ?? inferStrategyFromMode(job.mode),
+      logTail: readLogTail(),
+    };
+  }
+
+  function finalizeStatus(draft: StatusDraft): SystemUpdateStatus {
+    const job = draft.job === undefined ? toPublicJob(currentJob()) : draft.job;
+    const blockReason = resolveBlockReason(draft, job);
+    return {
+      ...draft,
+      canStart: blockReason === null,
+      blockReason,
+      job,
+    };
+  }
+
+  function emptyStatusDraft(
+    reason: SystemUpdateUnsupportedReason,
+    installStrategy: SystemUpdateInstallStrategy | null,
+  ): Omit<StatusDraft, 'job'> {
+    return {
+      supported: false,
+      reason,
+      installStrategy,
+      versionSource: null,
+      statusError: null,
+      branch: null,
+      upstream: null,
+      headCommit: null,
+      remoteCommit: null,
+      builtCommit,
+      behind: 0,
+      ahead: 0,
+      commits: [],
+      dirtyFiles: [],
+      availableMode: null,
+      diverged: false,
+      lastFetchedAt: null,
+      fetchError: null,
+      deployConfigured: false,
+      repoVersion: null,
+    };
   }
 
   async function git(args: string[], cwd?: string): Promise<string | null> {
     const result = await dependencies.runGit(args, cwd);
     if (result.exitCode !== 0) {
       if (args.includes('--symbolic-full-name')) return null;
-      throw new AppError(`Git check failed (git ${args[0]}).`, { code: 'GIT_CHECK_FAILED', statusCode: 503 });
+      const detail = result.stderr.trim() || `exit code ${result.exitCode}`;
+      throw new AppError(`Git check failed (git ${args[0]}): ${detail}`, {
+        code: 'GIT_CHECK_FAILED',
+        statusCode: 503,
+      });
     }
     return args[0] === 'status' ? result.stdout : result.stdout.trim();
   }
@@ -165,40 +269,23 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
     await inflightFetch;
   }
 
-  function emptyStatus(reason: SystemUpdateUnsupportedReason): SystemUpdateStatus {
-    return {
-      supported: false,
-      reason,
-      branch: null,
-      upstream: null,
-      headCommit: null,
-      remoteCommit: null,
-      builtCommit,
-      behind: 0,
-      ahead: 0,
-      commits: [],
-      dirtyFiles: [],
-      availableMode: null,
-      diverged: false,
-      lastFetchedAt: null,
-      fetchError: null,
-      deployConfigured: false,
-      repoVersion: null,
-      job: toPublicJob(currentJob()),
-    };
-  }
-
   function getStatus({ refresh = false }: { refresh?: boolean } = {}): Promise<SystemUpdateStatus> {
-    if (dependencies.isPlatform) return Promise.resolve(emptyStatus('platform'));
-    if (dependencies.installMode === 'git') return getGitUpdateStatus({ refresh });
-    return getDeployStatus();
+    if (dependencies.isPlatform) {
+      return Promise.resolve(finalizeStatus(emptyStatusDraft('platform', null)));
+    }
+    if (dependencies.installMode === 'git') {
+      return getGitCheckoutUpdateStatus({ refresh });
+    }
+    return getFixedRuntimeUpdateStatus();
   }
 
-  /** The upstream comparison status of a git checkout; unchanged `pull`/`rebuild` behavior. */
-  async function getGitUpdateStatus({ refresh = false }: { refresh?: boolean }): Promise<SystemUpdateStatus> {
+  /** Plans an in-place update (`git-checkout` strategy) against upstream and the running build. */
+  async function getGitCheckoutUpdateStatus({ refresh = false }: { refresh?: boolean }): Promise<SystemUpdateStatus> {
     const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
     const upstream = await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
-    if (!upstream) return { ...emptyStatus('no-upstream'), branch };
+    if (!upstream) {
+      return finalizeStatus({ ...emptyStatusDraft('no-upstream', 'git-checkout'), branch });
+    }
 
     await fetchIfStale(refresh);
 
@@ -221,18 +308,26 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
       : [];
 
     const diverged = ahead > 0 && behind > 0;
-    const availableMode: SystemUpdateMode | null = diverged
+    const versionSource: SystemUpdateVersionSource | null = diverged
       ? null
       : behind > 0
-        ? 'pull'
+        ? 'upstream'
         : builtCommit && headCommit && builtCommit !== headCommit
-          ? 'rebuild'
+          ? 'local-head'
           : null;
+    const availableMode: SystemUpdateMode | null = versionSource === 'upstream'
+      ? 'pull'
+      : versionSource === 'local-head'
+        ? 'rebuild'
+        : null;
 
     const reason: SystemUpdateUnsupportedReason | null = dependencies.pm2AppName ? null : 'not-pm2';
-    return {
+    return finalizeStatus({
       supported: reason === null,
       reason,
+      installStrategy: 'git-checkout',
+      versionSource,
+      statusError: null,
       branch,
       upstream,
       headCommit,
@@ -248,56 +343,84 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
       fetchError,
       deployConfigured: false,
       repoVersion: null,
-      job: toPublicJob(currentJob()),
-    };
+    });
   }
 
   /**
-   * The deploy status of an npm runtime install: everything is read from the
-   * configured source repository, with nothing compared to a remote. A
-   * configured-but-invalid repository stays visible (`deployConfigured`) so the
-   * UI can tell the operator why deploying refuses, instead of hiding silently.
+   * Plans a fixed-runtime update (`fixed-runtime` strategy) from the configured
+   * source repository (`CLOUDCLI_SOURCE_REPO`). A configured-but-invalid
+   * repository stays visible (`deployConfigured: true`) with `statusError`
+   * populated so the operator sees the exact cause instead of a silent hide or
+   * a false "up to date" message.
    */
-  async function getDeployStatus(): Promise<SystemUpdateStatus> {
+  async function getFixedRuntimeUpdateStatus(): Promise<SystemUpdateStatus> {
     const repoRoot = dependencies.repoRoot;
-    if (!repoRoot) return emptyStatus('not-configured');
-
-    const deployable = dependencies.pathExists(path.join(repoRoot, '.git'))
-      && dependencies.pathExists(path.join(repoRoot, 'scripts', 'deploy.mjs'))
-      && dependencies.pathExists(path.join(repoRoot, 'package.json'));
-    if (!deployable) return { ...emptyStatus('repo-invalid'), deployConfigured: true };
-
-    try {
-      const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot);
-      const headCommit = await git(['rev-parse', 'HEAD'], repoRoot);
-      const dirtyFiles = await listDirtyFiles(repoRoot);
-      const reason: SystemUpdateUnsupportedReason | null = dependencies.pm2AppName ? null : 'not-pm2';
-      return {
-        supported: reason === null,
-        reason,
-        branch: branch ?? null,
-        upstream: null,
-        headCommit: headCommit ?? null,
-        remoteCommit: null,
-        builtCommit,
-        behind: 0,
-        ahead: 0,
-        commits: [],
-        dirtyFiles,
-        availableMode: builtCommit && headCommit && builtCommit !== headCommit ? 'deploy' : null,
-        diverged: false,
-        lastFetchedAt: null,
-        fetchError: null,
-        deployConfigured: true,
-        repoVersion: readRepoVersion(repoRoot),
-        job: toPublicJob(currentJob()),
-      };
-    } catch (error) {
-      // A repository that exists but cannot answer git (corrupt, permission) is
-      // a configuration problem, not a server failure. Keep the cause visible.
-      console.warn(`[SystemUpdate] Source repository check failed: ${error instanceof Error ? error.message : String(error)}`);
-      return { ...emptyStatus('repo-invalid'), deployConfigured: true };
+    if (!repoRoot) {
+      return finalizeStatus(emptyStatusDraft('not-configured', 'fixed-runtime'));
     }
+
+    const missingEntries = ['.git', 'package.json'].filter(
+      (entry) => !dependencies.pathExists(path.join(repoRoot, entry)),
+    );
+    if (missingEntries.length > 0) {
+      return finalizeStatus({
+        ...emptyStatusDraft('repo-invalid', 'fixed-runtime'),
+        deployConfigured: true,
+        statusError: `Source repository ${repoRoot} is missing ${missingEntries.join(', ')}.`,
+      });
+    }
+
+    let branch: string | null;
+    let headCommit: string | null;
+    let dirtyFiles: string[];
+    try {
+      branch = await git(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot);
+      headCommit = await git(['rev-parse', 'HEAD'], repoRoot);
+      dirtyFiles = await listDirtyFiles(repoRoot);
+    } catch (error) {
+      if (!(error instanceof AppError && error.code === 'GIT_CHECK_FAILED')) {
+        throw error;
+      }
+      console.warn(`[SystemUpdate] Source repository check failed: ${error.message}`);
+      return finalizeStatus({
+        ...emptyStatusDraft('repo-invalid', 'fixed-runtime'),
+        deployConfigured: true,
+        statusError: error.message,
+      });
+    }
+
+    if (!branch || !headCommit) {
+      return finalizeStatus({
+        ...emptyStatusDraft('repo-invalid', 'fixed-runtime'),
+        deployConfigured: true,
+        statusError: `Source repository ${repoRoot} returned incomplete git revision metadata.`,
+      });
+    }
+
+    const hasNewerCommit = Boolean(builtCommit && builtCommit !== headCommit);
+    const reason: SystemUpdateUnsupportedReason | null = dependencies.pm2AppName ? null : 'not-pm2';
+    return finalizeStatus({
+      supported: reason === null,
+      reason,
+      installStrategy: 'fixed-runtime',
+      versionSource: hasNewerCommit ? 'local-head' : null,
+      statusError: null,
+      branch,
+      upstream: null,
+      headCommit,
+      remoteCommit: null,
+      builtCommit,
+      behind: 0,
+      ahead: 0,
+      commits: [],
+      dirtyFiles,
+      availableMode: hasNewerCommit ? 'deploy' : null,
+      diverged: false,
+      lastFetchedAt: null,
+      fetchError: null,
+      deployConfigured: true,
+      repoVersion: readRepoVersion(repoRoot),
+    });
   }
 
   /** Tracked files with uncommitted changes; untracked files never block or matter. */
@@ -326,7 +449,11 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
     throw new AppError(message, { code, statusCode: 409 });
   }
 
-  async function startUpdate(): Promise<{ jobId: string; mode: SystemUpdateMode }> {
+  async function startUpdate(): Promise<{
+    jobId: string;
+    mode: SystemUpdateMode;
+    installStrategy: SystemUpdateInstallStrategy;
+  }> {
     // A job whose updater never started still holds the claim until it is read.
     currentJob();
     // Claimed before anything is awaited: two requests that both looked at the
@@ -342,37 +469,38 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
     }
   }
 
-  async function launchClaimedUpdate(): Promise<{ jobId: string; mode: SystemUpdateMode }> {
+  async function launchClaimedUpdate(): Promise<{
+    jobId: string;
+    mode: SystemUpdateMode;
+    installStrategy: SystemUpdateInstallStrategy;
+  }> {
     const status = await getStatus({ refresh: true });
-    if (!status.supported) {
-      refuse(status.reason ?? 'not-configured', `This installation cannot update itself (${status.reason}).`);
+    if (status.blockReason) {
+      refuse(status.blockReason, refusalMessageFor(status, status.blockReason));
     }
-    if (status.job && (status.job.state === 'running' || status.job.state === 'restarting')) {
-      refuse('already-running', 'An update is already running.');
-    }
-    // A deploy ships the source repository as it is (the manual `deploy.mjs`
-    // run does the same), so uncommitted changes only warn, never block.
-    if (status.dirtyFiles.length > 0 && status.availableMode !== 'deploy') {
-      refuse('dirty', 'The checkout has uncommitted changes; commit or stash them first.');
-    }
-    if (status.diverged) {
-      refuse('diverged', `Local commits and ${status.upstream} have diverged; a fast-forward is impossible.`);
-    }
-    if (!status.availableMode || !status.headCommit) {
+    if (!status.canStart || !status.availableMode || !status.installStrategy || !status.headCommit) {
       refuse('up-to-date', 'Already up to date.');
     }
 
     const startedAt = dependencies.now();
+    // A fixed-runtime install is currently running `builtCommit` and deploying
+    // `status.headCommit` from the source checkout; a git-checkout update
+    // starts from its own checkout HEAD and resolves targetCommit after fetch/build.
+    const fromCommit = status.installStrategy === 'fixed-runtime'
+      ? (status.builtCommit ?? 'unknown')
+      : status.headCommit;
+    const targetCommit = status.installStrategy === 'fixed-runtime' ? status.headCommit : null;
+
     const job: PersistedJob = {
       id: `${startedAt.getTime()}`,
       mode: status.availableMode,
+      installStrategy: status.installStrategy,
       state: 'running',
       step: 'queued',
       startedAt: startedAt.toISOString(),
       finishedAt: null,
-      fromCommit: status.headCommit,
-      // A deploy already knows what it ships: the source repository's HEAD.
-      targetCommit: status.availableMode === 'deploy' ? status.headCommit : null,
+      fromCommit,
+      targetCommit,
       error: null,
       pid: null,
     };
@@ -381,12 +509,12 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
     writeJob(job);
     dependencies.writeTextFile(dependencies.logPath, '');
     try {
-      dependencies.launchUpdater(job.mode);
+      dependencies.launchUpdater(job.mode, status.installStrategy);
     } catch (error) {
       failJob(job, `Could not start the updater: ${error instanceof Error ? error.message : String(error)}`);
       throw error;
     }
-    return { jobId: job.id, mode: job.mode };
+    return { jobId: job.id, mode: job.mode, installStrategy: status.installStrategy };
   }
 
   return { getStatus, startUpdate };

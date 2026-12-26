@@ -367,6 +367,7 @@
     },
     "rebuildTitle": "本機程式碼已更新",
     "deployTitle": "有新建置可部署",
+    "deployStatusTitle": "部署狀態",
     "deployHint": "從設定的原始碼倉庫建置並切換執行環境，服務會重新啟動一次；健康檢查失敗會自動回滾。",
     "deployUpToDate": "執行中的建置已是原始碼倉庫目前程式碼。",
     "updatingTitle": "正在更新",
@@ -400,6 +401,10 @@
       "build-client": "建置前端…",
       "build-server": "建置服務端…",
       "promote-client": "替換為新建置…",
+      "build": "正在建置原始碼倉庫…",
+      "pack": "正在封裝部署產物…",
+      "stage-install": "正在獨立暫存目錄安裝正式相依套件…",
+      "cutover": "正在切換固定執行目錄…",
       "restart": "重新啟動服務…",
       "rollback": "更新失敗，正在還原先前的版本…",
       "deploy": "正在建置並切換執行環境…"
@@ -413,7 +418,10 @@
       "up-to-date": "已是最新。",
       "already-running": "已有更新正在進行。",
       "not-configured": "此安裝未設定原始碼倉庫（CLOUDCLI_SOURCE_REPO），無法從頁面部署。",
-      "repo-invalid": "設定的原始碼倉庫缺少 .git、scripts/deploy.mjs 或 package.json。",
+      "repo-invalid": "設定的原始碼倉庫無效（缺少 .git 或 package.json，或無法讀取 Git 狀態）。",
+      "not-pm2": "目前服務未由 PM2 託管，無法自動重新啟動以完成部署或更新。",
+      "no-upstream": "目前分支未關聯遠端上游分支。",
+      "platform": "平台託管實例不支援從頁面自我更新。",
       "unknown": "更新未能啟動（HTTP {{status}}）。"
     },
     "ariaLabels": {

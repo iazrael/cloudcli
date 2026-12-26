@@ -35,10 +35,12 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
     const ownJob = job && startedJobId === job.id ? job : null;
     const showJob = jobActive || ownJob !== null;
     const mode = status?.availableMode ?? null;
-    const isDeploy = mode === 'deploy';
+    const isFixedRuntime = (job?.installStrategy ?? status?.installStrategy) === 'fixed-runtime'
+        || Boolean(status?.deployConfigured);
     const isDirty = Boolean(status?.dirtyFiles.length);
-    // A deploy ships the source repository as it is, so uncommitted changes only warn.
-    const canStart = Boolean(mode) && (!isDirty || isDeploy) && !jobActive && !isStarting;
+    // Eligibility (`canStart`) and refusal codes (`blockReason`) are resolved by
+    // the backend planner so the UI never re-derives PM2 or dirty-tree policy.
+    const canStart = Boolean(status?.canStart) && !jobActive && !isStarting;
 
     // Follow the job closely while it runs; the status request simply fails
     // while PM2 restarts the server, and polling resumes once it answers.
@@ -66,15 +68,19 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
         try {
             const response = await api.system.update();
             const body = await response.json() as
-                | { jobId?: string; error?: { code?: SystemUpdateRefusal; message?: string } }
+                | { jobId?: string; error?: string | { code?: SystemUpdateRefusal; message?: string } }
                 | null;
             if (response.ok && body?.jobId) {
                 onJobStarted(body.jobId);
             } else {
-                const code = body?.error?.code;
+                const errorPayload = body?.error;
+                const code = typeof errorPayload === 'object' && errorPayload ? errorPayload.code : undefined;
+                const fallbackMessage = typeof errorPayload === 'string'
+                    ? errorPayload
+                    : errorPayload?.message;
                 setStartError(code
-                    ? t(`versionUpdate.refusal.${code}`, { defaultValue: body?.error?.message ?? code })
-                    : t('versionUpdate.refusal.unknown', { status: response.status }));
+                    ? t(`versionUpdate.refusal.${code}`, { defaultValue: fallbackMessage ?? code })
+                    : fallbackMessage ?? t('versionUpdate.refusal.unknown', { status: response.status }));
             }
             await reload();
         } catch (error) {
@@ -90,12 +96,16 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
             : job?.state === 'succeeded'
                 ? t('versionUpdate.succeededTitle')
                 : t('versionUpdate.updatingTitle')
-        : mode === 'deploy' ? t('versionUpdate.deployTitle')
+        : isFixedRuntime
+            ? (mode === 'deploy' && status?.supported ? t('versionUpdate.deployTitle') : t('versionUpdate.deployStatusTitle'))
             : mode === 'rebuild' ? t('versionUpdate.rebuildTitle') : t('versionUpdate.title');
-    const subtitle = mode === 'pull'
-        ? t('versionUpdate.commitsBehind', { count: status?.behind ?? 0, upstream: status?.upstream ?? '' })
-        : mode === 'rebuild' ? t('versionUpdate.rebuildHint')
-            : isDeploy ? t('versionUpdate.deployHint') : null;
+    const subtitle = showJob || !status?.supported
+        ? null
+        : mode === 'pull'
+            ? t('versionUpdate.commitsBehind', { count: status?.behind ?? 0, upstream: status?.upstream ?? '' })
+            : mode === 'rebuild'
+                ? t('versionUpdate.rebuildHint')
+                : mode === 'deploy' ? t('versionUpdate.deployHint') : null;
 
     return (
         <UpdateDialogFrame title={title} onClose={onClose}>
@@ -114,14 +124,23 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                     <dl className="space-y-1 text-sm text-gray-700 dark:text-gray-300">
                         <InfoRow label={t('versionUpdate.runningBuild')} value={BUILD_INFO.describe || shortHash(status?.builtCommit)} />
                         <InfoRow
-                            label={t(isDeploy ? 'versionUpdate.sourceRepo' : 'versionUpdate.localHead')}
-                            value={`${status?.branch ?? '—'} @ ${shortHash(status?.headCommit)}${isDeploy && status?.repoVersion ? ` · v${status.repoVersion}` : ''}`}
+                            label={t(isFixedRuntime ? 'versionUpdate.sourceRepo' : 'versionUpdate.localHead')}
+                            value={`${status?.branch ?? '—'} @ ${shortHash(status?.headCommit)}${isFixedRuntime && status?.repoVersion ? ` · v${status.repoVersion}` : ''}`}
                         />
-                        {!isDeploy && (
+                        {!isFixedRuntime && (
                             <InfoRow label={t('versionUpdate.remote')} value={`${status?.upstream ?? '—'} @ ${shortHash(status?.remoteCommit)}`} />
                         )}
                     </dl>
-                    {status?.deployConfigured && !mode && !showJob && (
+                    {!showJob && status && !status.supported && (
+                        <Notice tone="red">
+                            <p>{t(`versionUpdate.refusal.${status.reason ?? 'unknown'}`, { status: 410 })}</p>
+                            {status.statusError && <p className="font-mono text-[11px] opacity-90">{status.statusError}</p>}
+                        </Notice>
+                    )}
+                    {!showJob && status?.supported && status.blockReason === 'diverged' && (
+                        <Notice tone="red">{t('versionUpdate.refusal.diverged')}</Notice>
+                    )}
+                    {!showJob && status?.supported && isFixedRuntime && status.blockReason === 'up-to-date' && (
                         <Notice tone="blue">{t('versionUpdate.deployUpToDate')}</Notice>
                     )}
                     {status?.lastFetchedAt && (
@@ -147,9 +166,9 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                         </div>
                     )}
 
-                    {isDirty && !showJob && (
-                        <Notice tone={isDeploy ? 'amber' : 'red'}>
-                            <p>{t(isDeploy ? 'versionUpdate.deploy.dirtyHint' : 'versionUpdate.blocked.dirty')}</p>
+                    {isDirty && status?.supported && !showJob && (
+                        <Notice tone={isFixedRuntime ? 'amber' : 'red'}>
+                            <p>{t(isFixedRuntime ? 'versionUpdate.deploy.dirtyHint' : 'versionUpdate.blocked.dirty')}</p>
                             <ul className="mt-1 list-inside list-disc font-mono text-[11px]">
                                 {status?.dirtyFiles.map((file) => <li key={file}>{file}</li>)}
                             </ul>
@@ -187,7 +206,7 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                 </div>
                 <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-gray-200 p-3 text-sm font-medium dark:border-gray-700">
                     <button onClick={onClose} className="rounded-lg px-4 py-3 text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-700">
-                        {t(showJob ? 'versionUpdate.buttons.close' : 'versionUpdate.buttons.later')}
+                        {t(showJob || !mode || !status?.supported ? 'versionUpdate.buttons.close' : 'versionUpdate.buttons.later')}
                     </button>
                     {!jobActive && (
                         <button onClick={() => void checkNow()} disabled={isChecking}
@@ -195,10 +214,10 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                             {t(isChecking ? 'versionUpdate.buttons.checking' : 'versionUpdate.buttons.checkNow')}
                         </button>
                     )}
-                    {mode && !showJob && (
+                    {Boolean(status?.supported && mode) && !showJob && (
                         <button onClick={() => void handleStart()} disabled={!canStart}
                             className="rounded-lg bg-blue-600 px-4 py-3 text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-400">
-                            {t(isDeploy ? 'versionUpdate.buttons.deploy' : mode === 'pull' ? 'versionUpdate.buttons.pullAndRestart' : 'versionUpdate.buttons.rebuildAndRestart')}
+                            {t(isFixedRuntime ? 'versionUpdate.buttons.deploy' : mode === 'pull' ? 'versionUpdate.buttons.pullAndRestart' : 'versionUpdate.buttons.rebuildAndRestart')}
                         </button>
                     )}
                 </footer>

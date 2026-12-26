@@ -20,6 +20,9 @@
     "!dist-server/**/*.test.js",
     "!dist-server/**/tests/**",
     "scripts/fix-node-pty.js",
+    "scripts/self-update.mjs",
+    "shared/networkHosts.js",
+    "shared/processLock.js",
     "README.md"
   ],
   "homepage": "https://cloudcli.ai",

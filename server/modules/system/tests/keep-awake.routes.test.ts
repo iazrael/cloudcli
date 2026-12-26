@@ -16,6 +16,7 @@ async function withSystemServer(
   run: (baseUrl: string, savedValues: boolean[]) => Promise<void>,
   canSelfUpdate = false,
   startUpdateError?: AppError,
+  startedResult: { jobId: string; mode?: string; installStrategy?: string } = { jobId: 'job-1' },
 ): Promise<void> {
   const savedValues: boolean[] = [];
   const keepAwakeService = createKeepAwakeService({
@@ -40,7 +41,7 @@ async function withSystemServer(
     startUpdate: async () => {
       assert.ok(canSelfUpdate, 'an unsupported install must never start an update');
       if (startUpdateError) throw startUpdateError;
-      return { jobId: 'job-1' };
+      return startedResult;
     },
   } as unknown as ReturnType<typeof createSystemUpdateService>;
 
@@ -129,4 +130,22 @@ test('a refused update maps to its refusal code with HTTP 409', async () => {
       error: { code: 'already-running', message: 'An update is already running.' },
     });
   }, true, new AppError('An update is already running.', { code: 'already-running', statusCode: 409 }));
+});
+
+test('a fixed-runtime deploy accepts POST /api/system/update with HTTP 202 and strategy metadata', async () => {
+  await withSystemServer(
+    async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/api/system/update`, { method: 'POST' });
+      assert.equal(response.status, 202);
+      assert.deepEqual(await response.json(), {
+        success: true,
+        jobId: 'job-deploy-1',
+        mode: 'deploy',
+        installStrategy: 'fixed-runtime',
+      });
+    },
+    true,
+    undefined,
+    { jobId: 'job-deploy-1', mode: 'deploy', installStrategy: 'fixed-runtime' },
+  );
 });

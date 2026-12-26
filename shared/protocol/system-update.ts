@@ -2,20 +2,25 @@
  * Self-update contract served by `GET /api/system/update/status` and started
  * by `POST /api/system/update`.
  *
- * A git checkout supervised by PM2 updates itself: the server pulls the
- * branch's upstream (`pull` mode) or rebuilds past it (`rebuild` mode). An npm
- * runtime install with `CLOUDCLI_SOURCE_REPO` pointing at a source checkout
- * deploys from it instead (`deploy` mode): the runner hands the work to that
- * checkout's scripts/deploy.mjs. Every other install gets `supported: false`
- * and a reason, and the UI offers no update action.
+ * Two independent dimensions describe every update plan:
+ * - `installStrategy` — how this installation updates on disk:
+ *   - `'git-checkout'`: in-place build inside a PM2-supervised git checkout.
+ *   - `'fixed-runtime'`: build & pack a configured source checkout
+ *     (`CLOUDCLI_SOURCE_REPO`) and atomically swap `~/.cloudcli/runtime`.
+ * - `versionSource` — where the target code comes from:
+ *   - `'upstream'`: fast-forward from the tracked remote branch (`pull`).
+ *   - `'local-head'`: build the local HEAD commit (`rebuild` or `deploy`).
  *
- * Field meaning depends on the offered mode. For `deploy` (the status of an
- * npm install): `branch`, `headCommit` and `dirtyFiles` describe the SOURCE
- * repository, `builtCommit` the running build, and the upstream/behind/ahead
- * counters and fetch metadata are all empty because nothing is compared to a
- * remote. For `pull`/`rebuild` (a git checkout): the fields keep the meanings
- * documented on each field below.
+ * The backend planner resolves eligibility, refusal codes (`blockReason`),
+ * start availability (`canStart`), and repository diagnostics (`statusError`)
+ * once so the UI renders the plan without duplicating policy checks.
  */
+
+/** How the running installation updates its files on disk. */
+export type SystemUpdateInstallStrategy = 'git-checkout' | 'fixed-runtime';
+
+/** Where the planned update obtains its target commit. */
+export type SystemUpdateVersionSource = 'upstream' | 'local-head';
 
 /** Why this install cannot update itself; absent when it can. */
 export type SystemUpdateUnsupportedReason =
@@ -32,10 +37,10 @@ export type SystemUpdateCommit = {
 };
 
 /**
- * Which update the server would run now: `pull` fast-forwards to the upstream
- * and rebuilds; `rebuild` only rebuilds, for a checkout whose HEAD moved past
- * the build the server is running (commits made on this machine); `deploy`
- * builds the configured source repository and swaps the npm runtime install.
+ * Public action shorthand derived from `(installStrategy, versionSource)`:
+ * - `pull`: `git-checkout` + `upstream`
+ * - `rebuild`: `git-checkout` + `local-head`
+ * - `deploy`: `fixed-runtime` + `local-head`
  */
 export type SystemUpdateMode = 'pull' | 'rebuild' | 'deploy';
 
@@ -46,8 +51,9 @@ export type SystemUpdateJobState = 'running' | 'restarting' | 'succeeded' | 'fai
 export type SystemUpdateJob = {
   id: string;
   mode: SystemUpdateMode;
+  installStrategy: SystemUpdateInstallStrategy;
   state: SystemUpdateJobState;
-  /** The step being run, for progress display (`fetch`, `install`, `build-client`, …). */
+  /** The step being run, for progress display (`fetch`, `install`, `build`, `stage-install`, `cutover`, …). */
   step: string | null;
   startedAt: string;
   finishedAt: string | null;
@@ -58,12 +64,22 @@ export type SystemUpdateJob = {
   logTail: string[];
 };
 
-/** Everything the UI needs to decide whether to offer an update and how to label it. */
+/** Everything the UI needs to render the backend's update plan without re-deriving rules. */
 export type SystemUpdateStatus = {
   supported: boolean;
   reason: SystemUpdateUnsupportedReason | null;
+  /** Installation strategy of this server; null on managed platform hosts. */
+  installStrategy: SystemUpdateInstallStrategy | null;
+  /** Target version source when an update is available, else null. */
+  versionSource: SystemUpdateVersionSource | null;
+  /** Whether `POST /api/system/update` is allowed right now according to the backend plan. */
+  canStart: boolean;
+  /** Why starting is currently blocked (`reason`, `'dirty'`, `'diverged'`, `'up-to-date'`, `'already-running'`), or null when `canStart` is true. */
+  blockReason: SystemUpdateRefusal | null;
+  /** Concrete diagnostic message when probing the installation or source repository failed (e.g. git stderr or missing files). */
+  statusError: string | null;
   branch: string | null;
-  /** The tracked remote branch, e.g. `myfork/main`. */
+  /** The tracked remote branch, e.g. `myfork/main`; null for `fixed-runtime`. */
   upstream: string | null;
   headCommit: string | null;
   remoteCommit: string | null;
@@ -73,17 +89,17 @@ export type SystemUpdateStatus = {
   ahead: number;
   /** Commits `pull` would bring in, newest first (capped). */
   commits: SystemUpdateCommit[];
-  /** Tracked files with uncommitted changes; a dirty tree blocks updating. */
+  /** Tracked files with uncommitted changes (blocks `git-checkout`, warns on `fixed-runtime`). */
   dirtyFiles: string[];
-  /** The update the server would run now, or null when there is nothing to do. */
+  /** The update action the server would run now, or null when nothing is queued to ship. */
   availableMode: SystemUpdateMode | null;
   /** Local and upstream both have commits the other lacks; a fast-forward is impossible. */
   diverged: boolean;
   lastFetchedAt: string | null;
   fetchError: string | null;
-  /** Whether this install has a deployable source repository configured (`CLOUDCLI_SOURCE_REPO`); the UI keeps a standing deploy entry for such installs. */
+  /** Whether this install has `CLOUDCLI_SOURCE_REPO` configured; the UI keeps a standing deploy entry for such installs even when invalid or up to date. */
   deployConfigured: boolean;
-  /** Version the source repository would deploy, parsed from its package.json; null outside `deploy` mode. */
+  /** Version the source repository would deploy, parsed from its package.json; null outside `fixed-runtime`. */
   repoVersion: string | null;
   job: SystemUpdateJob | null;
 };

@@ -1,27 +1,18 @@
 #!/usr/bin/env node
-// Self-update runner behind the UI's "update and restart" button. For a git
-// checkout supervised by PM2 it pulls (`pull`) or rebuilds (`rebuild`); an npm
-// runtime install with a configured source repository hands the work to that
-// checkout's scripts/deploy.mjs (`deploy`). The server writes the initial job
-// state and spawns `launch`; everything else happens here, outside the server
-// process.
+// Unified update runner behind both Web updates (`POST /api/system/update`) and
+// CLI deployments (`scripts/deploy.mjs`).
 //
-// Why two phases: PM2 restarts with tree-kill, which walks parent/child
-// process links from the server's pid. `launch` spawns the real `run` phase
-// detached and exits at once, so `run` has no living ancestor inside the
-// server's tree and survives the `pm2 stop` / `pm2 restart` it issues itself.
+// Architecture: one runner lifecycle, two installation strategies:
+// - `git-checkout`: pulls (`pull`) or rebuilds (`rebuild`) a git checkout in
+//   place, keeping `*.old` backups of `node_modules`, `dist-server`, and `dist`.
+// - `fixed-runtime`: builds and packs a source checkout (`--repo`), installs
+//   production dependencies into an isolated `runtime-next-<pid>` staging tree,
+//   and atomically swaps `~/.cloudcli/runtime` while keeping `runtime-previous`.
 //
-// Failure policy: the running installation must never be left broken. The
-// commit, the dependencies and both builds the update replaces are kept until
-// the restarted server has proven itself on the new build. Any failure before
-// that, a restart that cannot be verified included, puts them back. A `deploy`
-// delegates the same policy to scripts/deploy.mjs, which keeps the previous
-// runtime around and restores it when its own health check fails.
-//
-// Only this runner records the outcome. The server claims the installation's
-// `update.lock` before it launches the runner, which takes the lock over, and
-// `deploy.lock` keeps a pull/rebuild update and `scripts/deploy.mjs` apart (a
-// deploy lets deploy.mjs hold that lock instead).
+// Both strategies share the same lock coordination (`update.lock` +
+// `deploy.lock`), job state file (`state.json`), log stream, process-group
+// command timeouts, PM2 restart, 3-consecutive `/health` target-commit checks,
+// automatic rollback on failure, and post-verification `pm2 save`.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -30,25 +21,34 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { getConnectableHost } from '../shared/networkHosts.js';
-import { claimProcessLock, releaseProcessLock, takeOverProcessLock } from '../shared/processLock.js';
+import {
+  claimProcessLock,
+  isProcessAlive,
+  releaseProcessLock,
+  takeOverProcessLock,
+} from '../shared/processLock.js';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 // A stalled install or build must fail the update, not leave it "running"
-// forever. The default is generous for a cold npm install on Windows; tests
-// and unusual hosts can override it with SELF_UPDATE_COMMAND_TIMEOUT_MS.
+// forever. Every child runs in its own process group so timeouts reap
+// grandchildren too. Override via SELF_UPDATE_COMMAND_TIMEOUT_MS in tests.
 const COMMAND_TIMEOUT_MS = durationFromEnv('SELF_UPDATE_COMMAND_TIMEOUT_MS', 30 * 60 * 1000);
 // How long the restarted server may take to prove itself before the update is
-// rolled back, and how often it is asked.
+// rolled back, and how often `/health` is polled.
 const VERIFY_TIMEOUT_MS = durationFromEnv('SELF_UPDATE_VERIFY_TIMEOUT_MS', 3 * 60 * 1000);
 const VERIFY_INTERVAL_MS = durationFromEnv('SELF_UPDATE_VERIFY_INTERVAL_MS', 2000);
 // One answer is not enough: a server in a crash loop also answers briefly.
 const VERIFY_HEALTHY_CHECKS = 3;
 const STOP_ATTEMPTS = 3;
-// How long the server that runs before the update may take to prove itself. It
-// has been up for a while, so it gets less time than one that just started.
 const LEFTOVER_CHECK_TIMEOUT_MS = Math.min(VERIFY_TIMEOUT_MS, 30 * 1000);
-// What an update replaces; the previous one waits under `<name>.old`.
 const REPLACED_DIRECTORIES = ['node_modules', 'dist-server', 'dist'];
+const OFFICIAL_NPM_REGISTRY = 'https://registry.npmjs.org';
+const PROXY_ENV_KEYS = [
+  'http_proxy', 'https_proxy', 'all_proxy',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY',
+  'npm_config_proxy', 'npm_config_https_proxy',
+];
+
 const [phase, ...rawOptions] = process.argv.slice(2);
 const options = parseOptions(rawOptions);
 
@@ -59,15 +59,31 @@ for (const required of ['root', 'mode', 'app', 'state', 'log']) {
   }
 }
 
-// A deploy runs the source checkout's deploy.mjs, so the checkout must be named.
-if (options.mode === 'deploy' && !options.repo) {
-  console.error('self-update: deploy mode requires --repo');
+const strategyName = options.strategy || (options.mode === 'deploy' ? 'fixed-runtime' : 'git-checkout');
+if (strategyName !== 'git-checkout' && strategyName !== 'fixed-runtime') {
+  console.error(`self-update: unknown --strategy "${strategyName}" (expected "git-checkout" or "fixed-runtime")`);
+  process.exit(64);
+}
+if (strategyName === 'fixed-runtime' && !options.repo) {
+  console.error('self-update: fixed-runtime strategy requires --repo');
   process.exit(64);
 }
 
+const cloudcliHome = path.resolve(
+  options['runtime-home'] || process.env.CLOUDCLI_RUNTIME_HOME || path.join(os.homedir(), '.cloudcli'),
+);
+// A fixed-runtime update renames `~/.cloudcli/runtime` during cutover, so the
+// runner process itself must never hold its working directory inside `options.root`.
+const launchCwd = strategyName === 'fixed-runtime'
+  ? os.tmpdir()
+  : (fs.existsSync(options.root) ? path.resolve(options.root) : path.dirname(SCRIPT_PATH));
+
+// Why two phases for Web updates: PM2 restarts with tree-kill, which walks
+// parent/child links from the server's pid. `launch` spawns `run` detached and
+// exits immediately so `run` has no living ancestor in the server's tree.
 if (phase === 'launch') {
   const runner = spawn(process.execPath, [SCRIPT_PATH, 'run', ...rawOptions], {
-    cwd: options.root,
+    cwd: launchCwd,
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
@@ -81,8 +97,13 @@ if (phase !== 'run') {
   process.exit(64);
 }
 
-const root = options.root;
+const root = path.resolve(options.root);
 const appName = options.app;
+const exitOnFailure = Boolean(options['exit-on-failure']);
+fs.mkdirSync(cloudcliHome, { recursive: true });
+fs.mkdirSync(path.dirname(options.log), { recursive: true });
+fs.mkdirSync(path.dirname(options.state), { recursive: true });
+const defaultCommandCwd = strategyName === 'fixed-runtime' ? cloudcliHome : root;
 const logFd = fs.openSync(options.log, 'a');
 
 // PM2 flattens its process description into the server's environment. Handing
@@ -98,150 +119,601 @@ for (const key of ['name', 'namespace', 'NODE_APP_INSTANCE']) {
   delete childEnvironment[key];
 }
 
+if (strategyName === 'fixed-runtime') {
+  // Non-login PM2 daemons rarely load `.zshrc`, and system-wide shims (e.g.
+  // Homebrew/Corepack) must not shadow the user's global pnpm home (`pnpm bin -g`).
+  const pnpmHome = process.env.PNPM_HOME || path.join(os.homedir(), 'Library', 'pnpm');
+  childEnvironment.PNPM_HOME = pnpmHome;
+  childEnvironment.PATH = `${pnpmHome}${path.delimiter}${path.join(pnpmHome, 'bin')}${path.delimiter}${childEnvironment.PATH ?? ''}`;
+}
+
 const updateLockPath = path.join(path.dirname(options.state), 'update.lock');
-const deployLockPath = options['deploy-lock'] || path.join(os.homedir(), '.cloudcli', 'deploy.lock');
+const deployLockPath = options['deploy-lock'] || path.join(cloudcliHome, 'deploy.lock');
+let cutoverProtected = false;
+const cleanupCallbacks = [];
+
 takeOverProcessLock(updateLockPath);
 process.on('exit', () => {
+  for (const callback of cleanupCallbacks) {
+    try {
+      callback();
+    } catch {
+      // Best-effort exit cleanup.
+    }
+  }
   releaseProcessLock(updateLockPath);
   releaseProcessLock(deployLockPath);
 });
 
-const progress = {
-  merged: false,
-  depsChanged: false,
-  /** Whether the server is down right now, as far as this run is concerned. */
-  stopped: false,
-  /** Whether a restart was attempted, so the new version may be running. */
-  restarted: false,
-  /** Names from REPLACED_DIRECTORIES whose `.old` copy this run made. */
-  replaced: [],
-};
-let fromCommit = null;
+function handleTerminationSignal(signal) {
+  if (cutoverProtected) {
+    log(`received ${signal} during cutover/verification; finishing health check or rollback before exiting`);
+    return;
+  }
+  const message = `Interrupted by ${signal} before cutover; running installation was not modified.`;
+  log(`FAILED: ${message}`);
+  try {
+    writeState({ state: 'failed', step: null, error: message, finishedAt: new Date().toISOString() });
+  } catch {
+    // Ignore state write failures during signal exit.
+  }
+  const code = signal === 'SIGINT' ? 130 : signal === 'SIGHUP' ? 129 : 143;
+  process.exit(code);
+}
+process.on('SIGINT', () => handleTerminationSignal('SIGINT'));
+process.on('SIGTERM', () => handleTerminationSignal('SIGTERM'));
+process.on('SIGHUP', () => handleTerminationSignal('SIGHUP'));
 
-writeState({ pid: process.pid, state: 'running', step: 'start' });
-log(`self-update ${options.mode} started (pid ${process.pid}) in ${root}`);
+const strategy = strategyName === 'fixed-runtime'
+  ? createFixedRuntimeStrategy()
+  : createGitCheckoutStrategy();
+
+writeState({ pid: process.pid, installStrategy: strategyName, state: 'running', step: 'start' });
+log(`self-update ${options.mode} (${strategyName}) started (pid ${process.pid}) in ${root}`);
 
 try {
-  if (options.mode === 'deploy') {
-    await deployFromSourceRepository();
-  } else {
-    await updateFromCheckout();
+  if (!claimProcessLock(deployLockPath)) {
+    throw new Error(`a deployment or another update is running (${deployLockPath})`);
   }
+  const { targetCommit, targetAppRoot } = await strategy.prepareAndCutOver();
+  cutoverProtected = true;
+  writeState({ state: 'restarting', step: 'restart', targetCommit });
+  log(`build ready at ${targetCommit}; restarting ${appName}`);
+  await strategy.restart();
+  log('restart issued');
+  const problem = await findRestartProblem(targetCommit, targetAppRoot);
+  if (problem) throw new Error(problem);
+
+  cutoverProtected = false;
+  writeState({ state: 'succeeded', step: null, finishedAt: new Date().toISOString() });
+  log('update succeeded');
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);
   log(`FAILED: ${message}`);
-  if (fromCommit) {
+  if (strategy.canRollBack()) {
     writeState({ state: 'running', step: 'rollback' });
-    const problem = await rollBack();
+    const problem = await strategy.rollBack();
     if (problem) message += ` Rolling back failed too: ${problem}`;
   }
+  cutoverProtected = false;
   writeState({ state: 'failed', step: null, error: message, finishedAt: new Date().toISOString() });
 }
 
-// The outcome is recorded; nothing below may change it. A deploy already
-// saved the pm2 list and kept its rollback copy inside deploy.mjs.
-if (readState().state === 'succeeded' && options.mode !== 'deploy') {
+// The outcome is recorded; nothing below may overturn a verified server.
+const finalState = readState().state;
+if (finalState === 'succeeded') {
   await attempt('save the pm2 process list', async () => {
     await runShell('pm2 save');
     log('pm2 process list saved');
   });
-  await attempt('remove the previous version', removePreviousVersion);
+  await attempt('clean up previous build artifacts', () => strategy.cleanup());
 }
 fs.closeSync(logFd);
-
-// The pull/rebuild path: bring a git checkout to what it should run, rebuild
-// it, and let PM2 restart the server on it.
-async function updateFromCheckout() {
-  if (!claimProcessLock(deployLockPath)) {
-    throw new Error(`a deployment or another update is running (${deployLockPath})`);
-  }
-  await clearLeftoverVersion();
-  fromCommit = capture('git', ['rev-parse', 'HEAD']);
-
-  if (options.mode === 'pull') {
-    step('fetch');
-    run('git', ['fetch', '--quiet']);
-    step('merge');
-    run('git', ['merge', '--ff-only', '@{u}']);
-    progress.merged = capture('git', ['rev-parse', 'HEAD']) !== fromCommit;
-    progress.depsChanged = progress.merged
-      && capture('git', ['diff', '--name-only', fromCommit, 'HEAD', '--', 'package.json', 'package-lock.json']) !== '';
-  }
-
-  if (progress.depsChanged) {
-    // Taken while the server still runs, so it does not add to the downtime.
-    step('backup-dependencies');
-    await linkTree(path.join(root, 'node_modules'), path.join(root, 'node_modules.old'));
-    // Windows keeps a running server's native modules locked, so dependencies
-    // are only reinstalled with the server stopped. Dev dependencies are
-    // forced in: the build needs vite and tsc even when PM2 sets NODE_ENV.
-    step('stop');
-    // Set first: a stop that only half worked needs the restart as well.
-    progress.stopped = true;
-    await stopServer();
-    step('install');
-    progress.replaced.push('node_modules');
-    await runShell('npm install --include=dev');
-  }
-
-  step('build-client');
-  fs.rmSync(path.join(root, 'dist.next'), { recursive: true, force: true });
-  await runShell('npm run build:client -- --outDir dist.next --emptyOutDir');
-
-  step('build-server');
-  // Read by scripts/promote-dist-server.mjs. Only for this command: the restart
-  // below hands its environment to the server.
-  await runShell('npm run build:server', { CLOUDCLI_KEEP_PREVIOUS_BUILD: '1' });
-  progress.replaced.push('dist-server');
-
-  step('promote-client');
-  promoteClientBuild();
-  progress.replaced.push('dist');
-
-  const targetCommit = capture('git', ['rev-parse', 'HEAD']);
-  writeState({ state: 'restarting', step: 'restart', targetCommit });
-  log(`build ready at ${targetCommit}; restarting ${appName}`);
-  progress.restarted = true;
-  progress.stopped = false;
-  await runShell(pm2RestartCommand());
-  log('restart issued');
-  const problem = await findRestartProblem(targetCommit);
-  if (problem) throw new Error(problem);
-
-  writeState({ state: 'succeeded', step: null, finishedAt: new Date().toISOString() });
-  log('update succeeded');
+if (exitOnFailure && finalState !== 'succeeded') {
+  process.exit(1);
 }
 
-// Deploys the running installation from the configured source repository by
-// handing the work to that checkout's scripts/deploy.mjs, which owns the
-// pack/install/cutover pipeline, its health check, the rollback to
-// `runtime-previous` and ~/.cloudcli/deploy.lock. Its output reaches this
-// log through the foreground phase's `tail` relay, so the UI's log tail
-// shows the deploy progress.
-async function deployFromSourceRepository() {
-  const deployScript = path.join(options.repo, 'scripts', 'deploy.mjs');
-  if (!fs.existsSync(deployScript)) {
-    throw new Error(`scripts/deploy.mjs is missing in ${options.repo}`);
-  }
-  step('deploy');
-  // PM2 daemons are rarely started from a login shell, so pnpm is often off
-  // the inherited PATH; the default home matches this project's install layout.
-  const pnpmHome = process.env.PNPM_HOME || path.join(os.homedir(), 'Library', 'pnpm');
-  await runShell(`"${process.execPath}" "${deployScript}"`, {
-    PNPM_HOME: pnpmHome,
-    PATH: `${pnpmHome}${path.delimiter}${pnpmHome}/bin${path.delimiter}${childEnvironment.PATH ?? ''}`,
+// ── Strategy 1: In-place Git Checkout (`pull` / `rebuild`) ──────────────────
+
+function createGitCheckoutStrategy() {
+  const progress = {
+    merged: false,
+    depsChanged: false,
+    stopped: false,
+    restarted: false,
+    replaced: [],
+  };
+  let fromCommit = null;
+
+  return {
+    canRollBack: () => fromCommit !== null,
+
+    async prepareAndCutOver() {
+      await clearLeftoverVersion();
+      fromCommit = await captureCommand('git', ['rev-parse', 'HEAD']);
+
+      if (options.mode === 'pull') {
+        step('fetch');
+        await execCommand('git', ['fetch', '--quiet']);
+        step('merge');
+        await execCommand('git', ['merge', '--ff-only', '@{u}']);
+        progress.merged = (await captureCommand('git', ['rev-parse', 'HEAD'])) !== fromCommit;
+        progress.depsChanged = progress.merged
+          && (await captureCommand('git', ['diff', '--name-only', fromCommit, 'HEAD', '--', 'package.json', 'package-lock.json'])) !== '';
+      }
+
+      if (progress.depsChanged) {
+        // Taken while the server still runs, so it does not add to the downtime.
+        step('backup-dependencies');
+        await linkTree(path.join(root, 'node_modules'), path.join(root, 'node_modules.old'));
+        // Windows keeps a running server's native modules locked, so dependencies
+        // are reinstalled with the server stopped. Dev dependencies are forced in
+        // because vite and tsc are required even when PM2 sets NODE_ENV=production.
+        step('stop');
+        progress.stopped = true;
+        await stopServer(root);
+        step('install');
+        progress.replaced.push('node_modules');
+        await runShell('npm install --include=dev');
+      }
+
+      step('build-client');
+      fs.rmSync(path.join(root, 'dist.next'), { recursive: true, force: true });
+      await runShell('npm run build:client -- --outDir dist.next --emptyOutDir');
+
+      step('build-server');
+      // Read by scripts/promote-dist-server.mjs. Scoped to this command only.
+      await runShell('npm run build:server', { env: { CLOUDCLI_KEEP_PREVIOUS_BUILD: '1' } });
+      progress.replaced.push('dist-server');
+
+      step('promote-client');
+      promoteClientBuild();
+      progress.replaced.push('dist');
+
+      const targetCommit = await captureCommand('git', ['rev-parse', 'HEAD']);
+      return { targetCommit, targetAppRoot: root };
+    },
+
+    async restart() {
+      progress.restarted = true;
+      progress.stopped = false;
+      await runShell(pm2RestartCommand(root));
+    },
+
+    async rollBack() {
+      const problems = [];
+      const restore = async (label, action) => {
+        try {
+          await action();
+        } catch (error) {
+          const message = `${label}: ${error instanceof Error ? error.message : String(error)}`;
+          log(`rollback step failed: ${message}`);
+          problems.push(message);
+        }
+      };
+
+      if (progress.restarted) {
+        try {
+          await stopServer(root);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          log(`rollback abandoned: ${message}`);
+          return `${message} Nothing was put back; the previous version is kept in the ".old" directories.`;
+        }
+        progress.stopped = true;
+      }
+      fs.rmSync(path.join(root, 'dist.next'), { recursive: true, force: true });
+      if (progress.merged) {
+        await restore('reset the checkout', async () => {
+          if (progress.depsChanged) {
+            await execCommand('git', ['checkout', 'HEAD', '--', 'package.json', 'package-lock.json']);
+          }
+          await execCommand('git', ['reset', '--keep', fromCommit]);
+        });
+      }
+      for (const name of progress.replaced) {
+        await restore(`restore ${name}`, async () => {
+          try {
+            swapInPrevious(name);
+          } catch (error) {
+            log(`cannot move ${name}.old back, rebuilding it: ${error instanceof Error ? error.message : String(error)}`);
+            const rebuild = {
+              node_modules: 'npm install --include=dev',
+              'dist-server': 'npm run build:server',
+              dist: 'npm run build:client',
+            };
+            await runShell(rebuild[name]);
+          }
+        });
+      }
+      if (progress.stopped) {
+        await restore(`restart ${appName}`, async () => {
+          await runShell(pm2RestartCommand(root));
+          const problem = await findRestartProblem(null, root);
+          if (problem) throw new Error(problem);
+        });
+      }
+      return problems.length > 0 ? problems.join(' ') : null;
+    },
+
+    async cleanup() {
+      await removePreviousVersion();
+    },
+  };
+}
+
+// ── Strategy 2: Fixed Runtime Package Install (`deploy`) ────────────────────
+
+function createFixedRuntimeStrategy() {
+  const repoRoot = path.resolve(options.repo);
+  const shouldBump = Boolean(options.bump);
+  const runtimeDir = path.join(cloudcliHome, 'runtime');
+  const nextRuntimeDir = path.join(cloudcliHome, `runtime-next-${process.pid}`);
+  const previousRuntimeDir = path.join(cloudcliHome, 'runtime-previous');
+  const deployDir = path.join(cloudcliHome, 'deploy');
+
+  cleanupCallbacks.push(() => {
+    fs.rmSync(nextRuntimeDir, { recursive: true, force: true });
   });
-  writeState({ state: 'succeeded', step: null, finishedAt: new Date().toISOString() });
-  log('deploy succeeded');
+
+  const progress = {
+    cutOver: false,
+    previousCommit: null,
+    pkgName: appName,
+    expectedRuntimePath: root,
+    expectedServerEntry: '',
+    ecosystemPath: '',
+  };
+
+  function assertFixedEcosystem() {
+    const pm2Home = childEnvironment.PM2_HOME || path.join(os.homedir(), '.pm2');
+    const ecosystemPath = path.join(pm2Home, 'ecosystem.config.cjs');
+    if (!fs.existsSync(ecosystemPath)) {
+      throw new Error(`PM2 ecosystem config does not exist: ${ecosystemPath}`);
+    }
+    let configuredApp;
+    try {
+      const requireFromRunner = createRequire(import.meta.url);
+      delete requireFromRunner.cache[requireFromRunner.resolve(ecosystemPath)];
+      const ecosystemConfig = requireFromRunner(ecosystemPath);
+      configuredApp = ecosystemConfig?.apps?.find((entry) => entry?.name === appName);
+    } catch (error) {
+      throw new Error(`Cannot read PM2 ecosystem config (${ecosystemPath}): ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (
+      !configuredApp?.script
+      || !configuredApp?.cwd
+      || comparablePath(configuredApp.script) !== comparablePath(progress.expectedServerEntry)
+      || comparablePath(configuredApp.cwd) !== comparablePath(progress.expectedRuntimePath)
+    ) {
+      throw new Error(`PM2 app "${appName}" in ${ecosystemPath} must point at fixed runtime ${progress.expectedRuntimePath}`);
+    }
+    progress.ecosystemPath = ecosystemPath;
+  }
+
+  async function getRegisteredPm2App() {
+    const raw = await captureCommand('pm2', ['jlist']);
+    const matches = JSON.parse(raw).filter((entry) => entry?.name === appName);
+    if (matches.length > 1) {
+      throw new Error(`PM2 has ${matches.length} "${appName}" entries; refusing automatic cutover.`);
+    }
+    return matches[0] ?? null;
+  }
+
+  async function startOrRestartFixedRuntime() {
+    const registered = await getRegisteredPm2App();
+    if (!registered) {
+      await runShell(`pm2 start "${progress.ecosystemPath}" --only ${appName}`);
+    } else {
+      const execPath = registered.pm2_env?.pm_exec_path;
+      const pmCwd = registered.pm2_env?.pm_cwd;
+      const alreadyFixed = execPath && pmCwd
+        && comparablePath(execPath) === comparablePath(progress.expectedServerEntry)
+        && comparablePath(pmCwd) === comparablePath(progress.expectedRuntimePath);
+      if (alreadyFixed) {
+        await runShell(`pm2 restart "${progress.ecosystemPath}" --only ${appName} --update-env`);
+      } else {
+        log(`PM2 entry still points at ${execPath ?? 'unknown'}; recreating fixed runtime process entry`);
+        await runShell(`pm2 delete ${String(registered.pm_id)}`);
+        await runShell(`pm2 start "${progress.ecosystemPath}" --only ${appName}`);
+      }
+    }
+
+    const verified = await getRegisteredPm2App();
+    if (
+      !verified?.pm2_env?.pm_exec_path
+      || !verified?.pm2_env?.pm_cwd
+      || comparablePath(verified.pm2_env.pm_exec_path) !== comparablePath(progress.expectedServerEntry)
+      || comparablePath(verified.pm2_env.pm_cwd) !== comparablePath(progress.expectedRuntimePath)
+    ) {
+      throw new Error(`PM2 app "${appName}" is still not running from ${progress.expectedRuntimePath}`);
+    }
+  }
+
+  function restorePreviousRuntime() {
+    if (!fs.existsSync(previousRuntimeDir)) return false;
+    fs.rmSync(nextRuntimeDir, { recursive: true, force: true });
+    if (fs.existsSync(runtimeDir)) fs.renameSync(runtimeDir, nextRuntimeDir);
+    try {
+      fs.renameSync(previousRuntimeDir, runtimeDir);
+    } catch (error) {
+      if (!fs.existsSync(runtimeDir) && fs.existsSync(nextRuntimeDir)) {
+        fs.renameSync(nextRuntimeDir, runtimeDir);
+      }
+      throw error;
+    }
+    fs.rmSync(nextRuntimeDir, { recursive: true, force: true });
+    return true;
+  }
+
+  async function ensureNativeDependencies(stagedPkgDir) {
+    const sqliteProbe = await captureCommand(process.execPath, [
+      '-e',
+      `const fs=require('fs'),path=require('path');`
+      + `const dir=fs.realpathSync(${JSON.stringify(stagedPkgDir)});`
+      + `console.log(fs.realpathSync(path.dirname(require.resolve('better-sqlite3/package.json',{paths:[dir]}))))`,
+    ], { cwd: stagedPkgDir, allowFailure: true });
+    if (!sqliteProbe) {
+      throw new Error('Cannot resolve better-sqlite3 in staged runtime (incomplete production install).');
+    }
+    const sqliteBinary = path.join(sqliteProbe, 'build', 'Release', 'better_sqlite3.node');
+    if (!fs.existsSync(sqliteBinary)) {
+      log('better-sqlite3 native binary missing after pnpm install; running fallback npm install script');
+      await runShell('npm run install', { cwd: sqliteProbe });
+      if (!fs.existsSync(sqliteBinary)) {
+        throw new Error(`better-sqlite3 native binary is still missing: ${sqliteBinary}`);
+      }
+    }
+
+    const ptyProbe = await captureCommand(process.execPath, [
+      '-e',
+      `const fs=require('fs'),path=require('path');`
+      + `try{const dir=fs.realpathSync(${JSON.stringify(stagedPkgDir)});`
+      + `console.log(fs.realpathSync(path.dirname(require.resolve('node-pty/package.json',{paths:[dir]}))))}catch{}`,
+    ], { cwd: stagedPkgDir, allowFailure: true });
+    if (ptyProbe) {
+      const prebuilds = path.join(ptyProbe, 'prebuilds');
+      let fixedCount = 0;
+      if (fs.existsSync(prebuilds)) {
+        for (const entry of fs.readdirSync(prebuilds)) {
+          const helper = path.join(prebuilds, entry, 'spawn-helper');
+          if (fs.existsSync(helper) && (fs.statSync(helper).mode & 0o111) === 0) {
+            fs.chmodSync(helper, 0o755);
+            fixedCount += 1;
+          }
+        }
+      }
+      if (fixedCount > 0) log(`restored execute permission on ${fixedCount} node-pty spawn-helper binary(s)`);
+    }
+  }
+
+  async function updateGlobalCliLink() {
+    const globalBinDir = await captureCommand('pnpm', ['bin', '-g'], { cwd: repoRoot, allowFailure: true });
+    if (!globalBinDir) {
+      log('pnpm global bin directory unavailable; skipping global CLI symlink update');
+      return;
+    }
+    fs.mkdirSync(globalBinDir, { recursive: true });
+    const cliEntry = path.join(progress.expectedRuntimePath, 'dist-server', 'server', 'modules', 'cli', 'cli.js');
+    const cliLink = path.join(globalBinDir, appName);
+    const nextCliLink = path.join(globalBinDir, `.${appName}-next-${process.pid}`);
+    try {
+      fs.rmSync(nextCliLink, { force: true });
+      fs.symlinkSync(cliEntry, nextCliLink);
+
+      const globalRoot = await captureCommand('pnpm', ['root', '-g'], { cwd: repoRoot, allowFailure: true });
+      const globalManifest = globalRoot ? path.join(path.dirname(globalRoot), 'package.json') : null;
+      if (globalManifest && fs.existsSync(globalManifest)) {
+        const manifest = JSON.parse(fs.readFileSync(globalManifest, 'utf8'));
+        for (const legacyPkg of new Set([appName, progress.pkgName])) {
+          if (manifest.dependencies?.[legacyPkg]) {
+            await attempt(`remove legacy global ${legacyPkg}`, () => (
+              runShell(`pnpm remove -g "${legacyPkg}"`, { cwd: repoRoot })
+            ));
+          }
+        }
+      }
+
+      fs.renameSync(nextCliLink, cliLink);
+      log(`global CLI link updated: ${cliLink} -> ${cliEntry}`);
+    } catch (error) {
+      fs.rmSync(nextCliLink, { force: true });
+      throw error;
+    }
+  }
+
+  function pruneDeployTarballs(keepCount = 2) {
+    if (!fs.existsSync(deployDir)) return;
+    const tarballs = fs.readdirSync(deployDir)
+      .filter((file) => file.endsWith('.tgz'))
+      .map((file) => ({ name: file, mtimeMs: fs.statSync(path.join(deployDir, file)).mtimeMs }))
+      .sort((left, right) => right.mtimeMs - left.mtimeMs);
+    for (const old of tarballs.slice(keepCount)) {
+      fs.rmSync(path.join(deployDir, old.name), { force: true });
+    }
+    if (tarballs.length > keepCount) {
+      log(`pruned ${tarballs.length - keepCount} old deploy tarball(s)`);
+    }
+  }
+
+  return {
+    canRollBack: () => progress.cutOver,
+
+    async prepareAndCutOver() {
+      const pkgJsonPath = path.join(repoRoot, 'package.json');
+      if (!fs.existsSync(pkgJsonPath)) {
+        throw new Error(`package.json is missing in ${repoRoot}`);
+      }
+      const pkgData = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+      progress.pkgName = pkgData.name || appName;
+      const pkgSegments = progress.pkgName.split('/');
+      progress.expectedRuntimePath = path.join(runtimeDir, 'node_modules', ...pkgSegments);
+      progress.expectedServerEntry = path.join(progress.expectedRuntimePath, 'dist-server', 'server', 'index.js');
+
+      // Validate PM2 ecosystem contract up front before running an expensive build.
+      assertFixedEcosystem();
+
+      // Mirror fixed-runtime logs to `<cloudcliHome>/deploy.log` via hard link
+      // once `deploy.lock` is held, so SSH operators watching `~/.cloudcli/deploy.log`
+      // see Web-triggered deploys too without disturbing any active run.
+      const deployLogPath = path.join(cloudcliHome, 'deploy.log');
+      if (!sameInode(options.log, deployLogPath)) {
+        const tempLink = `${deployLogPath}.${process.pid}.tmp`;
+        try {
+          fs.rmSync(tempLink, { force: true });
+          fs.linkSync(options.log, tempLink);
+          fs.renameSync(tempLink, deployLogPath);
+        } catch {
+          fs.rmSync(tempLink, { force: true });
+        }
+      }
+
+      fs.mkdirSync(cloudcliHome, { recursive: true });
+      for (const entry of fs.readdirSync(cloudcliHome, { withFileTypes: true })) {
+        const orphanPid = /^runtime-next-(\d+)$/.exec(entry.name)?.[1];
+        if (entry.isDirectory() && orphanPid && !isProcessAlive(Number(orphanPid))) {
+          fs.rmSync(path.join(cloudcliHome, entry.name), { recursive: true, force: true });
+          log(`removed stale staging directory ${entry.name}`);
+        }
+      }
+
+      progress.previousCommit = readInstalledCommit(progress.expectedRuntimePath);
+
+      if (shouldBump) {
+        const parts = String(pkgData.version || '1.0.0').split('.');
+        if (parts.length >= 3) {
+          parts[2] = String(Number.parseInt(parts[2], 10) + 1);
+          pkgData.version = parts.join('.');
+        } else {
+          pkgData.version = `${pkgData.version || '1.0'}.1`;
+        }
+        fs.writeFileSync(pkgJsonPath, `${JSON.stringify(pkgData, null, 2)}\n`);
+        log(`bumped version to v${pkgData.version}`);
+        const committed = await captureCommand('git', [
+          'commit', '--no-verify', '-m', `chore(release): v${pkgData.version}`, '--', pkgJsonPath,
+        ], { cwd: repoRoot, allowFailure: true });
+        if (committed === null) {
+          log('warning: could not commit bumped package.json; build fingerprint may carry -dirty');
+        }
+      }
+
+      step('build');
+      await runShell('pnpm build', { cwd: repoRoot });
+      const targetCommit = readInstalledCommit(repoRoot)
+        || (await captureCommand('git', ['rev-parse', 'HEAD'], { cwd: repoRoot }));
+
+      step('pack');
+      fs.mkdirSync(deployDir, { recursive: true });
+      const packOutput = await captureCommand('pnpm', ['pack', '--pack-destination', deployDir], { cwd: repoRoot });
+      const packLine = packOutput.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).pop();
+      if (!packLine) {
+        throw new Error('pnpm pack did not output a tarball path');
+      }
+      const tarball = path.isAbsolute(packLine) ? packLine : path.join(deployDir, path.basename(packLine));
+      if (!fs.existsSync(tarball)) {
+        throw new Error(`packed tarball does not exist: ${tarball}`);
+      }
+
+      step('stage-install');
+      const buildAllowlist = [progress.pkgName, 'better-sqlite3'];
+      fs.rmSync(nextRuntimeDir, { recursive: true, force: true });
+      fs.mkdirSync(nextRuntimeDir, { recursive: true });
+      fs.writeFileSync(path.join(nextRuntimeDir, 'package.json'), `${JSON.stringify({
+        private: true,
+        dependencies: { [progress.pkgName]: `file:${tarball}` },
+      }, null, 2)}\n`);
+      fs.writeFileSync(
+        path.join(nextRuntimeDir, 'pnpm-workspace.yaml'),
+        `allowBuilds:\n${buildAllowlist.map((name) => `  ${JSON.stringify(name)}: true`).join('\n')}\nstrictDepBuilds: false\n`,
+      );
+
+      const directEnv = {};
+      for (const key of PROXY_ENV_KEYS) directEnv[key] = undefined;
+      const installAttempts = [
+        { label: 'direct registry (proxy stripped)', env: directEnv },
+        { label: `official registry (${OFFICIAL_NPM_REGISTRY})`, env: { npm_config_registry: OFFICIAL_NPM_REGISTRY } },
+      ];
+      let installed = false;
+      let lastInstallError = null;
+      for (const attemptSpec of installAttempts) {
+        log(`staging install: ${attemptSpec.label}`);
+        try {
+          await runShell('pnpm install --prod --config.node-linker=hoisted', {
+            cwd: nextRuntimeDir,
+            env: attemptSpec.env,
+          });
+          installed = true;
+          break;
+        } catch (error) {
+          lastInstallError = error;
+          log(`staging install attempt "${attemptSpec.label}" failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      if (!installed) {
+        throw new Error(`staging install failed in ${nextRuntimeDir}: ${lastInstallError instanceof Error ? lastInstallError.message : 'all attempts failed'}`);
+      }
+
+      const stagedPkgDir = path.join(nextRuntimeDir, 'node_modules', ...pkgSegments);
+      const stagedEntry = path.join(stagedPkgDir, 'dist-server', 'server', 'index.js');
+      if (!fs.existsSync(stagedEntry)) {
+        throw new Error(`staged runtime is missing server entrypoint: ${stagedEntry}`);
+      }
+      await ensureNativeDependencies(stagedPkgDir);
+
+      step('cutover');
+      assertFixedEcosystem();
+      try {
+        fs.rmSync(previousRuntimeDir, { recursive: true, force: true });
+        if (fs.existsSync(runtimeDir)) fs.renameSync(runtimeDir, previousRuntimeDir);
+        fs.renameSync(nextRuntimeDir, runtimeDir);
+        progress.cutOver = true;
+      } catch (error) {
+        if (!fs.existsSync(runtimeDir) && fs.existsSync(previousRuntimeDir)) {
+          fs.renameSync(previousRuntimeDir, runtimeDir);
+        }
+        throw new Error(`Failed to cut over fixed runtime: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      log(`cut over fixed runtime to ${progress.expectedRuntimePath}`);
+      return { targetCommit, targetAppRoot: progress.expectedRuntimePath };
+    },
+
+    async restart() {
+      await startOrRestartFixedRuntime();
+    },
+
+    async rollBack() {
+      try {
+        if (!restorePreviousRuntime()) {
+          return 'no previous runtime exists in runtime-previous to restore.';
+        }
+        await startOrRestartFixedRuntime();
+        const problem = await findRestartProblem(progress.previousCommit, progress.expectedRuntimePath);
+        if (problem) throw new Error(problem);
+        await attempt('save rolled-back pm2 process list', () => runShell('pm2 save'));
+        return null;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        log(`fixed-runtime rollback failed: ${message}`);
+        return message;
+      }
+    },
+
+    async cleanup() {
+      await updateGlobalCliLink();
+      pruneDeployTarballs(2);
+    },
+  };
 }
 
-// Returns null once the restarted server answers from the expected build and
-// keeps doing so, else why it does not. Without a commit any healthy answer
-// counts: a build from before `/health` named its commit cannot say more.
-async function findRestartProblem(expectedCommit, timeoutMs = VERIFY_TIMEOUT_MS) {
-  const healthUrl = restartedServerHealthUrl();
+// ── Shared Verification, PM2 & Process Management ───────────────────────────
+
+// Returns null once the restarted server answers `/health` from the expected
+// build 3 times in a row, else why it does not. Without an expected commit
+// (legacy rollback), any 3 consecutive healthy answers count.
+async function findRestartProblem(expectedCommit, targetAppRoot = root, timeoutMs = VERIFY_TIMEOUT_MS) {
+  const healthUrl = restartedServerHealthUrl(targetAppRoot);
   const deadline = Date.now() + timeoutMs;
-  log(`waiting for the server at ${healthUrl}`);
+  log(`waiting for the server at ${healthUrl}${expectedCommit ? ` (commit ${expectedCommit})` : ''}`);
   let healthyChecks = 0;
   let otherCommit = null;
   while (Date.now() < deadline) {
@@ -254,10 +726,9 @@ async function findRestartProblem(expectedCommit, timeoutMs = VERIFY_TIMEOUT_MS)
   }
   return otherCommit
     ? `The server restarted on ${otherCommit} instead of ${expectedCommit}.`
-    : `The server was not healthy within ${formatDuration(VERIFY_TIMEOUT_MS)} after the restart.`;
+    : `The server was not healthy within ${formatDuration(timeoutMs)} after the restart.`;
 }
 
-/** What `/health` answers, or null while the server is down or unhealthy. */
 async function readHealth(url) {
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
@@ -265,23 +736,24 @@ async function readHealth(url) {
     return response.ok ? body : null;
   } catch (error) {
     log(`Health check unavailable: ${error.code ?? error.name}`);
-    // Not listening yet, or not our server.
     return null;
   }
 }
 
-// The restart may have applied an edited ecosystem env, so that one wins over
-// the environment inherited from the old server.
-function restartedServerHealthUrl() {
-  const environment = { ...childEnvironment, ...findEcosystemApp()?.app.env };
+function restartedServerHealthUrl(targetAppRoot = root) {
+  const ecosystemApp = findEcosystemApp(targetAppRoot)?.app;
+  const environment = {
+    ...childEnvironment,
+    ...ecosystemApp?.env_production,
+    ...ecosystemApp?.env,
+  };
   const host = getConnectableHost(environment.HOST);
-  return `http://${host.includes(':') ? `[${host}]` : host}:${environment.SERVER_PORT || 3001}/health`;
+  const port = environment.SERVER_PORT || environment.PORT || 3001;
+  return `http://${host.includes(':') ? `[${host}]` : host}:${port}/health`;
 }
 
-// Stops the server and makes sure of it: pm2 can report success for a process it
-// could not kill. Throws when the server may still be running.
-async function stopServer() {
-  const healthUrl = restartedServerHealthUrl();
+async function stopServer(targetAppRoot = root) {
+  const healthUrl = restartedServerHealthUrl(targetAppRoot);
   let problem = null;
   for (let attemptIndex = 0; attemptIndex < STOP_ATTEMPTS; attemptIndex += 1) {
     if (attemptIndex > 0) await new Promise((resolve) => setTimeout(resolve, VERIFY_INTERVAL_MS));
@@ -297,70 +769,13 @@ async function stopServer() {
   throw new Error(`Could not stop ${appName}: ${problem}.`);
 }
 
-/** Whether anything answers there, healthy or not. */
 async function isAnswering(url) {
   try {
     await fetch(url, { signal: AbortSignal.timeout(5000) });
     return true;
   } catch (error) {
-    // A process that accepts the request and stays silent is still running.
     return error instanceof Error && error.name === 'TimeoutError';
   }
-}
-
-// Puts back everything this run replaced. Returns null, or why the previous
-// version is not running again.
-async function rollBack() {
-  const problems = [];
-  const restore = async (label, action) => {
-    try {
-      await action();
-    } catch (error) {
-      const message = `${label}: ${error instanceof Error ? error.message : String(error)}`;
-      log(`rollback step failed: ${message}`);
-      problems.push(message);
-    }
-  };
-
-  if (progress.restarted) {
-    // The new version may be running, or crash-looping, on the files that are
-    // about to be replaced, and Windows locks the ones it has loaded.
-    try {
-      await stopServer();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      log(`rollback abandoned: ${message}`);
-      return `${message} Nothing was put back; the previous version is kept in the ".old" directories.`;
-    }
-    progress.stopped = true;
-  }
-  fs.rmSync(path.join(root, 'dist.next'), { recursive: true, force: true });
-  if (progress.merged) {
-    await restore('reset the checkout', () => {
-      // npm may have rewritten the lockfile, which would block the reset.
-      if (progress.depsChanged) run('git', ['checkout', 'HEAD', '--', 'package.json', 'package-lock.json']);
-      run('git', ['reset', '--keep', fromCommit]);
-    });
-  }
-  for (const name of progress.replaced) {
-    await restore(`restore ${name}`, async () => {
-      try {
-        swapInPrevious(name);
-      } catch (error) {
-        log(`cannot move ${name}.old back, rebuilding it: ${error instanceof Error ? error.message : String(error)}`);
-        const rebuild = { node_modules: 'npm install --include=dev', 'dist-server': 'npm run build:server', dist: 'npm run build:client' };
-        await runShell(rebuild[name]);
-      }
-    });
-  }
-  if (progress.stopped) {
-    await restore(`restart ${appName}`, async () => {
-      await runShell(pm2RestartCommand());
-      const problem = await findRestartProblem(null);
-      if (problem) throw new Error(problem);
-    });
-  }
-  return problems.length > 0 ? problems.join(' ') : null;
 }
 
 function swapInPrevious(name) {
@@ -379,43 +794,34 @@ function swapInPrevious(name) {
   fs.rmSync(failed, { recursive: true, force: true });
 }
 
-// An earlier run leaves `.old` directories behind when it could not roll back
-// or died. They may be the only version that works, so they are only removed
-// once the installed build is proven to run, by the same measure as after an
-// update: a crash-looping server can answer once.
 async function clearLeftoverVersion() {
   const leftovers = REPLACED_DIRECTORIES.map((name) => `${name}.old`).filter((name) => fs.existsSync(path.join(root, name)));
   if (leftovers.length === 0) return;
-  const installedCommit = readInstalledCommit();
-  if (!installedCommit || await findRestartProblem(installedCommit, LEFTOVER_CHECK_TIMEOUT_MS)) {
+  const installedCommit = readInstalledCommit(root);
+  if (!installedCommit || await findRestartProblem(installedCommit, root, LEFTOVER_CHECK_TIMEOUT_MS)) {
     throw new Error(`An earlier update left the previous version in ${leftovers.join(', ')}, and the installed one is not confirmed to work. `
       + 'Put these directories back, or delete them if they are not needed, before updating again.');
   }
   await removePreviousVersion();
 }
 
-/** The commit `dist` was built from, or null when it does not say. */
-function readInstalledCommit() {
+function readInstalledCommit(appDirectory = root) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(root, 'dist', 'build-info.json'), 'utf8')).commit ?? null;
+    return JSON.parse(fs.readFileSync(path.join(appDirectory, 'dist', 'build-info.json'), 'utf8')).commit ?? null;
   } catch (error) {
-    log(`Cannot read installed build metadata: ${error.code ?? error.name}`);
+    log(`Cannot read build metadata in ${appDirectory}: ${error.code ?? error.name}`);
     return null;
   }
 }
 
 async function removePreviousVersion() {
   for (const name of REPLACED_DIRECTORIES) {
-    // A missing live directory means the `.old` one is all there is.
     if (fs.existsSync(path.join(root, name))) {
       await fs.promises.rm(path.join(root, `${name}.old`), { recursive: true, force: true, maxRetries: 3 });
     }
   }
 }
 
-// Mirrors a directory with hard links, which takes no space and no copying.
-// npm replaces the files of a package instead of writing into them, so the
-// links keep the content they had.
 async function linkTree(from, to) {
   if (!fs.existsSync(from)) return;
   await fs.promises.mkdir(to);
@@ -427,7 +833,6 @@ async function linkTree(from, to) {
       await fs.promises.symlink(await fs.promises.readlink(source), target);
       return;
     }
-    // Not every file system has hard links.
     await fs.promises.link(source, target).catch(() => fs.promises.copyFile(source, target));
   }));
   for (const entry of entries) {
@@ -435,26 +840,36 @@ async function linkTree(from, to) {
   }
 }
 
-// A plain `pm2 restart <name>` replays the env PM2 captured at first start, so
-// edits to the ecosystem file's env block would never apply. When that file
-// defines this app for this checkout, restart through it with --update-env;
-// hosts without one (or whose entry points elsewhere) keep the plain restart.
-function pm2RestartCommand() {
-  const ecosystem = findEcosystemApp();
+function pm2RestartCommand(targetAppRoot = root) {
+  const ecosystem = findEcosystemApp(targetAppRoot);
   return ecosystem
     ? `pm2 restart "${ecosystem.path}" --only ${appName} --update-env`
     : `pm2 restart ${appName}`;
 }
 
-function findEcosystemApp() {
-  const pm2Home = process.env.PM2_HOME || path.join(os.homedir(), '.pm2');
+function comparablePath(value) {
+  return process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
+}
+
+function sameInode(firstPath, secondPath) {
+  try {
+    const first = fs.statSync(firstPath);
+    const second = fs.statSync(secondPath);
+    return first.dev === second.dev && first.ino === second.ino;
+  } catch {
+    return false;
+  }
+}
+
+function findEcosystemApp(targetAppRoot = root) {
+  const pm2Home = childEnvironment.PM2_HOME || path.join(os.homedir(), '.pm2');
   const ecosystemPath = path.join(pm2Home, 'ecosystem.config.cjs');
   try {
     if (fs.existsSync(ecosystemPath)) {
       const require = createRequire(import.meta.url);
+      delete require.cache[require.resolve(ecosystemPath)];
       const app = require(ecosystemPath)?.apps?.find((entry) => entry?.name === appName);
-      const comparable = (value) => (process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value));
-      if (app?.cwd && comparable(app.cwd) === comparable(root)) {
+      if (app?.cwd && comparablePath(app.cwd) === comparablePath(targetAppRoot)) {
         return { path: ecosystemPath, app };
       }
     }
@@ -485,7 +900,6 @@ function promoteClientBuild() {
   }
 }
 
-// A request being served from dist can briefly hold a handle on Windows.
 function renameWithRetry(from, to) {
   for (let attemptIndex = 0; ; attemptIndex += 1) {
     try {
@@ -514,49 +928,122 @@ function step(name) {
   writeState({ step: name });
 }
 
-function run(command, args) {
-  log(`$ ${command} ${args.join(' ')}`);
-  const result = spawnSync(command, args, {
-    cwd: root,
-    env: childEnvironment,
-    stdio: ['ignore', logFd, logFd],
-    windowsHide: true,
-    timeout: COMMAND_TIMEOUT_MS,
-    killSignal: 'SIGKILL',
-  });
-  throwIfTimedOut(result, `${command} ${args.join(' ')}`);
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} exited with code ${result.status}`);
+function mergeCommandEnv(extraEnvironment = {}) {
+  const merged = { ...childEnvironment };
+  for (const [key, value] of Object.entries(extraEnvironment)) {
+    if (value === undefined) delete merged[key];
+    else merged[key] = value;
+  }
+  return merged;
 }
 
-// npm and pm2 are .cmd shims on Windows, which only a shell can launch.
-// spawnSync cannot run a timer while it waits, so this uses async spawn. On
-// timeout the whole tree must die: killing cmd.exe alone would orphan npm.
-function runShell(commandLine, extraEnvironment = {}) {
+// Runs a direct executable without a shell in its own POSIX process group so
+// timeouts kill grandchildren cleanly and paths with spaces need no escaping.
+function execCommand(command, args, { cwd = defaultCommandCwd, env = {} } = {}) {
+  const label = `${command} ${args.join(' ')}`;
+  log(`$ ${label}`);
+  return spawnWithTimeout(
+    () => spawn(command, args, {
+      cwd: fs.existsSync(cwd) ? cwd : defaultCommandCwd,
+      env: mergeCommandEnv(env),
+      stdio: ['ignore', logFd, logFd],
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+    }),
+    label,
+  );
+}
+
+// npm, pnpm, and pm2 are .cmd shims on Windows, which only a shell can launch.
+// On timeout the whole process group dies so grandchildren never outlive the job.
+function runShell(commandLine, { cwd = defaultCommandCwd, env = {} } = {}) {
   log(`$ ${commandLine}`);
-  return new Promise((resolve, reject) => {
-    const child = spawn(commandLine, {
-      cwd: root,
-      env: { ...childEnvironment, ...extraEnvironment },
+  return spawnWithTimeout(
+    () => spawn(commandLine, {
+      cwd: fs.existsSync(cwd) ? cwd : defaultCommandCwd,
+      env: mergeCommandEnv(env),
       stdio: ['ignore', logFd, logFd],
       shell: true,
       windowsHide: true,
-      // POSIX needs a dedicated process group so a timeout can kill children.
+      detached: process.platform !== 'win32',
+    }),
+    commandLine,
+  );
+}
+
+function captureCommand(command, args, { cwd = defaultCommandCwd, env = {}, allowFailure = false } = {}) {
+  const label = `${command} ${args.join(' ')}`;
+  const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(command) || (process.platform === 'win32' && ['npm', 'pnpm', 'pm2'].includes(command));
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd: fs.existsSync(cwd) ? cwd : defaultCommandCwd,
+      env: mergeCommandEnv(env),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: useShell,
+      windowsHide: true,
       detached: process.platform !== 'win32',
     });
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    child.stdout.on('data', (chunk) => stdoutChunks.push(chunk));
+    child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
+
     let settled = false;
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      log(`TIMEOUT after ${formatDuration(COMMAND_TIMEOUT_MS)}: ${commandLine}`);
+      log(`TIMEOUT after ${formatDuration(COMMAND_TIMEOUT_MS)}: ${label}`);
       killProcessTree(child.pid);
-      // The tree kill should end the shell, but make sure `close` fires even
-      // when taskkill is unavailable or the direct child already exited.
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Already gone.
+      }
+    }, COMMAND_TIMEOUT_MS);
+
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) {
+        if (allowFailure && !timedOut) resolve(null);
+        else reject(error);
+      } else {
+        resolve(value);
+      }
+    };
+
+    child.on('error', (error) => {
+      finish(timedOut ? new Error(`${label} timed out after ${formatDuration(COMMAND_TIMEOUT_MS)}`) : error);
+    });
+    child.on('close', (code, signal) => {
+      if (timedOut) {
+        finish(new Error(`${label} timed out after ${formatDuration(COMMAND_TIMEOUT_MS)}`));
+        return;
+      }
+      const stderr = Buffer.concat(stderrChunks).toString('utf8').trim();
+      if (code !== 0) {
+        finish(new Error(`${label} exited with code ${code}${signal ? ` (signal ${signal})` : ''}${stderr ? `: ${stderr}` : ''}`));
+        return;
+      }
+      finish(null, Buffer.concat(stdoutChunks).toString('utf8').trim());
+    });
+  });
+}
+
+function spawnWithTimeout(createChild, label) {
+  return new Promise((resolve, reject) => {
+    const child = createChild();
+    let settled = false;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      log(`TIMEOUT after ${formatDuration(COMMAND_TIMEOUT_MS)}: ${label}`);
+      killProcessTree(child.pid);
       try {
         child.kill('SIGKILL');
       } catch (error) {
         log(`Could not stop child process: ${error.code ?? error.name}`);
-        // Already gone.
       }
     }, COMMAND_TIMEOUT_MS);
     const finish = (error) => {
@@ -567,15 +1054,15 @@ function runShell(commandLine, extraEnvironment = {}) {
       else resolve();
     };
     child.on('error', (error) => {
-      finish(timedOut ? new Error(`${commandLine} timed out after ${formatDuration(COMMAND_TIMEOUT_MS)}`) : error);
+      finish(timedOut ? new Error(`${label} timed out after ${formatDuration(COMMAND_TIMEOUT_MS)}`) : error);
     });
     child.on('close', (code, signal) => {
       if (timedOut) {
-        finish(new Error(`${commandLine} timed out after ${formatDuration(COMMAND_TIMEOUT_MS)}`));
+        finish(new Error(`${label} timed out after ${formatDuration(COMMAND_TIMEOUT_MS)}`));
         return;
       }
       if (code !== 0) {
-        finish(new Error(`${commandLine} exited with code ${code}${signal ? ` (signal ${signal})` : ''}`));
+        finish(new Error(`${label} exited with code ${code}${signal ? ` (signal ${signal})` : ''}`));
         return;
       }
       finish();
@@ -583,32 +1070,10 @@ function runShell(commandLine, extraEnvironment = {}) {
   });
 }
 
-function capture(command, args) {
-  const result = spawnSync(command, args, {
-    cwd: root,
-    env: childEnvironment,
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: COMMAND_TIMEOUT_MS,
-    killSignal: 'SIGKILL',
-  });
-  throwIfTimedOut(result, `${command} ${args.join(' ')}`);
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} exited with code ${result.status}: ${result.stderr}`);
-  return result.stdout.trim();
-}
-
-function throwIfTimedOut(result, label) {
-  if (result.error?.code === 'ETIMEDOUT') {
-    throw new Error(`${label} timed out after ${formatDuration(COMMAND_TIMEOUT_MS)}`);
-  }
-}
-
 function formatDuration(milliseconds) {
   return milliseconds >= 60000 ? `${Math.round(milliseconds / 60000)}m` : `${milliseconds}ms`;
 }
 
-// Windows' child.kill() only reaps cmd.exe; npm and pm2 run as grandchildren.
 function killProcessTree(pid) {
   if (!pid) return;
   if (process.platform === 'win32') {
@@ -635,7 +1100,6 @@ function readState() {
     return JSON.parse(fs.readFileSync(options.state, 'utf8'));
   } catch (error) {
     log(`Cannot read update state: ${error.code ?? error.name}`);
-    // Not written yet, or a corrupt file the next write replaces.
     return {};
   }
 }
@@ -654,9 +1118,14 @@ function durationFromEnv(name, fallback) {
 function parseOptions(argv) {
   const parsed = {};
   for (let index = 0; index < argv.length; index += 1) {
-    const key = argv[index];
-    if (key.startsWith('--')) {
-      parsed[key.slice(2)] = argv[index + 1];
+    const token = argv[index];
+    if (!token.startsWith('--')) continue;
+    const key = token.slice(2);
+    const next = argv[index + 1];
+    if (next === undefined || next.startsWith('--')) {
+      parsed[key] = '1';
+    } else {
+      parsed[key] = next;
       index += 1;
     }
   }

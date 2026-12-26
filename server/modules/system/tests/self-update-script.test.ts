@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -9,14 +9,18 @@ import { test, type TestContext } from 'node:test';
 
 import { findApplicationRoot, getModuleDirectory } from '@/shared/utils.js';
 
+import { isProcessAlive } from '../../../../shared/processLock.js';
+
 /**
- * Drives the real scripts/self-update.mjs through an update of a throwaway
- * repository. npm and pm2 are stubs on PATH, so no real process list is
- * touched, and a local HTTP server plays the restarted CloudCLI.
+ * Drives the real `scripts/self-update.mjs` and `scripts/deploy.mjs` across
+ * both `git-checkout` and `fixed-runtime` strategies in throwaway directories.
+ * npm, pnpm, and pm2 are stubs on PATH/PNPM_HOME, so no real PM2 daemon is
+ * touched, and a local HTTP server plays the restarted CloudCLI `/health`.
  */
 
 const APP_ROOT = findApplicationRoot(getModuleDirectory(import.meta.url));
 const SCRIPT_PATH = path.join(APP_ROOT, 'scripts', 'self-update.mjs');
+const DEPLOY_CLI_PATH = path.join(APP_ROOT, 'scripts', 'deploy.mjs');
 const JOB_ID = 'job-1';
 
 type Scenario = {
@@ -37,10 +41,18 @@ type Scenario = {
   leftoversWithServerOn?: 'the installed build' | 'the installed build, crash-looping' | 'another build' | 'no build';
   /** Holds the deployment lock with this process's pid. */
   deploying?: boolean;
-  /** Runs the deploy branch against a stub scripts/deploy.mjs exiting with this code. */
-  deployExitCode?: number;
-  /** Deploy scenario whose source repository has no scripts/deploy.mjs. */
-  deployMissingScript?: boolean;
+};
+
+type FixedRuntimeScenario = {
+  healthStatuses?: number[];
+  bootedCommit?: string;
+  /** Fails the first direct staging install so the runner must fall back to the official registry. */
+  failDirectInstall?: boolean;
+  /** Removes package.json from the source checkout to verify pre-flight failure. */
+  missingPackageJson?: boolean;
+  /** Spawns a grandchild inside `pnpm build` that sleeps forever, testing process-group timeout reaping. */
+  hangInBuild?: boolean;
+  commandTimeoutMs?: number;
 };
 
 const STUB = `
@@ -68,20 +80,6 @@ if (process.env.CLOUDCLI_KEEP_PREVIOUS_BUILD) process.exit(1);
 const restarted = fs.readFileSync(process.env.STUB_PM2_CALLS, 'utf8').includes('restart');
 if (args[0] === 'stop' && restarted && scenario.stopAfterRestart === 'exits with an error') process.exit(1);
 process.exit(args[0] === 'save' ? scenario.saveExitCode ?? 0 : 0);
-`;
-
-// Stands in for a source repository's scripts/deploy.mjs: records the
-// environment the runner handed it and exits with the scripted code.
-const DEPLOY_STUB = `
-import fs from 'node:fs';
-import path from 'node:path';
-fs.writeFileSync(process.env.DEPLOY_STUB_OUT, JSON.stringify({
-  pnpmHome: process.env.PNPM_HOME ?? null,
-  pathHead: (process.env.PATH ?? '').split(path.delimiter)[0],
-  pmId: process.env.pm_id ?? null,
-  pmName: process.env.name ?? null,
-}));
-process.exit(Number(process.env.DEPLOY_STUB_EXIT ?? 0));
 `;
 
 async function runUpdate(context: TestContext, scenario: Scenario) {
@@ -187,20 +185,11 @@ async function runUpdate(context: TestContext, scenario: Scenario) {
   writeFileSync(updateLockPath, JSON.stringify({ pid: process.pid }));
   if (scenario.deploying) writeFileSync(deployLockPath, JSON.stringify({ pid: process.pid }));
 
-  // The deploy branch runs the source repository's own deploy.mjs instead of
-  // the checkout update; the stub records the environment it was handed.
-  const deploying = scenario.deployExitCode !== undefined || scenario.deployMissingScript === true;
-  const sourceRepo = path.join(base, 'source');
-  const deployRecordPath = path.join(base, 'deploy-record.json');
-  mkdirSync(path.join(sourceRepo, 'scripts'), { recursive: true });
-  if (!scenario.deployMissingScript) writeFileSync(path.join(sourceRepo, 'scripts', 'deploy.mjs'), DEPLOY_STUB);
-
   // Windows spells the variable "Path"; two spellings would race each other.
   const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PATH'));
   const child = spawn(process.execPath, [
-    SCRIPT_PATH, 'run', '--root', root, '--mode', deploying ? 'deploy' : scenario.pull ? 'pull' : 'rebuild', '--app', 'test-app',
+    SCRIPT_PATH, 'run', '--root', root, '--mode', scenario.pull ? 'pull' : 'rebuild', '--app', 'test-app',
     '--state', statePath, '--log', logPath, '--deploy-lock', deployLockPath,
-    ...(deploying ? ['--repo', sourceRepo] : []),
   ], {
     cwd: root,
     env: {
@@ -214,12 +203,6 @@ async function runUpdate(context: TestContext, scenario: Scenario) {
       STUB_SCENARIO: JSON.stringify(scenario),
       STUB_PROMOTE: path.join(APP_ROOT, 'scripts', 'promote-dist-server.mjs'),
       STUB_PM2_CALLS: callsPath,
-      ...(deploying ? {
-        // The runner must strip the supervisor's own keys before spawning.
-        pm_id: '42', name: 'cloudcli',
-        DEPLOY_STUB_OUT: deployRecordPath,
-        DEPLOY_STUB_EXIT: String(scenario.deployExitCode ?? 0),
-      } : {}),
     },
     stdio: 'inherit',
     windowsHide: true,
@@ -237,9 +220,6 @@ async function runUpdate(context: TestContext, scenario: Scenario) {
     state: JSON.parse(readFileSync(statePath, 'utf8')) as { id: string; state: string; error: string | null; step?: string | null; pid?: number | null },
     log: readFileSync(logPath, 'utf8'),
     healthRequests,
-    deployRecord: deploying && existsSync(deployRecordPath)
-      ? JSON.parse(readFileSync(deployRecordPath, 'utf8')) as Record<string, string | null>
-      : null,
     installed: Object.fromEntries(Object.entries(installed).map(([name, file]) => [name, readFileSync(file, 'utf8')])),
     commit: git('rev-parse', 'HEAD') === fromCommit ? 'old' : 'new',
     dirty: git('status', '--porcelain'),
@@ -347,33 +327,401 @@ test('a failing save neither fails nor rolls back the update', async (context) =
   assert.match(result.log, /could not save the pm2 process list/);
 });
 
-test('a deploy hands the work to the source repository and records success', async (context) => {
-  const result = await runUpdate(context, { deployExitCode: 0 });
+const FIXED_RUNTIME_STUB = `
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const [tool, ...args] = process.argv.slice(2);
+const cfg = JSON.parse(process.env.FIXED_STUB_CFG);
+const write = (file, content) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+};
+
+if (tool === 'pnpm') {
+  fs.appendFileSync(cfg.recordPath, JSON.stringify({
+    cmd: args[0],
+    pnpmHome: process.env.PNPM_HOME ?? null,
+    pmId: process.env.pm_id ?? null,
+    pmName: process.env.name ?? null,
+    httpProxy: process.env.http_proxy ?? null,
+    registry: process.env.npm_config_registry ?? null,
+  }) + '\\n');
+
+  if (args[0] === 'build') {
+    if (cfg.hangInBuild) {
+      const sleeper = process.platform === 'win32'
+        ? spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+        : spawn('sleep', ['60'], { stdio: 'ignore' });
+      fs.writeFileSync(cfg.grandchildPidPath, String(sleeper.pid));
+      setInterval(() => {}, 1000);
+      return;
+    }
+    write(path.join(cfg.sourceRepo, 'dist', 'build-info.json'), JSON.stringify({ commit: cfg.targetCommit }));
+    write(path.join(cfg.sourceRepo, 'dist', 'index.html'), 'new-client');
+    write(path.join(cfg.sourceRepo, 'dist-server', 'server', 'index.js'), 'new-server');
+    write(path.join(cfg.sourceRepo, 'dist-server', 'server', 'modules', 'cli', 'cli.js'), '#!/usr/bin/env node\\n');
+    process.exit(0);
+  }
+  if (args[0] === 'pack') {
+    const destIdx = args.indexOf('--pack-destination');
+    const destDir = destIdx >= 0 ? args[destIdx + 1] : process.cwd();
+    const tgz = path.join(destDir, 'cloudcli-new.tgz');
+    write(tgz, 'tarball-bytes');
+    console.log(tgz);
+    process.exit(0);
+  }
+  if (args[0] === 'install') {
+    if (cfg.failDirectInstall && !process.env.npm_config_registry) {
+      console.error('simulated direct registry failure');
+      process.exit(1);
+    }
+    const pkgDir = path.join(process.cwd(), 'node_modules', '@azrael', 'cloudcli');
+    write(path.join(pkgDir, 'package.json'), JSON.stringify({ name: '@azrael/cloudcli', version: '2.40.0' }));
+    write(path.join(pkgDir, 'dist', 'build-info.json'), JSON.stringify({ commit: cfg.targetCommit }));
+    write(path.join(pkgDir, 'dist', 'index.html'), 'new-client');
+    write(path.join(pkgDir, 'dist-server', 'server', 'index.js'), 'new-server');
+    write(path.join(pkgDir, 'dist-server', 'server', 'modules', 'cli', 'cli.js'), '#!/usr/bin/env node\\n');
+
+    const sqliteDir = path.join(process.cwd(), 'node_modules', 'better-sqlite3');
+    write(path.join(sqliteDir, 'package.json'), JSON.stringify({ name: 'better-sqlite3', version: '12.0.0' }));
+    write(path.join(sqliteDir, 'build', 'Release', 'better_sqlite3.node'), 'binary');
+
+    const ptyDir = path.join(process.cwd(), 'node_modules', 'node-pty');
+    write(path.join(ptyDir, 'package.json'), JSON.stringify({ name: 'node-pty', version: '1.2.0' }));
+    const helper = path.join(ptyDir, 'prebuilds', 'darwin-arm64', 'spawn-helper');
+    write(helper, 'helper');
+    fs.chmodSync(helper, 0o644);
+    process.exit(0);
+  }
+  if (args[0] === 'bin' && args[1] === '-g') {
+    console.log(cfg.globalBinDir);
+    process.exit(0);
+  }
+  if (args[0] === 'root' && args[1] === '-g') {
+    console.log(path.join(cfg.globalBinDir, 'node_modules'));
+    process.exit(0);
+  }
+  process.exit(0);
+}
+
+if (tool === 'pm2') {
+  if (args[0] === 'jlist') {
+    const state = fs.existsSync(cfg.pm2StatePath)
+      ? JSON.parse(fs.readFileSync(cfg.pm2StatePath, 'utf8'))
+      : [];
+    console.log(JSON.stringify(state));
+    process.exit(0);
+  }
+  fs.appendFileSync(cfg.pm2CallsPath, args[0] + '\\n');
+  if (args[0] === 'delete') {
+    fs.writeFileSync(cfg.pm2StatePath, '[]');
+  } else if (args[0] === 'start' || args[0] === 'restart') {
+    fs.writeFileSync(cfg.pm2StatePath, JSON.stringify([{
+      name: 'test-app',
+      pm_id: 1,
+      pm2_env: { pm_exec_path: cfg.expectedServerEntry, pm_cwd: cfg.expectedRuntimePath },
+    }]));
+  }
+  process.exit(0);
+}
+`;
+
+async function runFixedRuntimeDeploy(context: TestContext, scenario: FixedRuntimeScenario = {}) {
+  const base = mkdtempSync(path.join(os.tmpdir(), 'fixed-runtime-update-'));
+  context.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+
+  const runtimeHome = path.join(base, 'cloudcli-home');
+  const sourceRepo = path.join(base, 'source-repo');
+  const bin = path.join(base, 'bin');
+  const pnpmHome = path.join(base, 'pnpm-home');
+  const globalBinDir = path.join(base, 'global-bin');
+  const pm2Home = path.join(base, 'pm2');
+  for (const dir of [runtimeHome, sourceRepo, bin, pnpmHome, globalBinDir, pm2Home]) {
+    mkdirSync(dir, { recursive: true });
+  }
+
+  // Initialize source git repo with a new commit (`targetCommit`).
+  const git = (...args: string[]) => execFileSync('git', [
+    '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args,
+  ], { cwd: sourceRepo, stdio: 'pipe', encoding: 'utf8' }).trim();
+  git('init', '--quiet', '--initial-branch', 'main');
+  writeFileSync(path.join(sourceRepo, 'package.json'), JSON.stringify({ name: '@azrael/cloudcli', version: '2.39.0' }));
+  git('add', '.');
+  git('commit', '--quiet', '-m', 'base');
+  const fromCommit = git('rev-parse', 'HEAD');
+  writeFileSync(path.join(sourceRepo, 'package.json'), JSON.stringify({ name: '@azrael/cloudcli', version: '2.40.0' }));
+  git('add', '.');
+  git('commit', '--quiet', '-m', 'next');
+  const targetCommit = git('rev-parse', 'HEAD');
+  if (scenario.missingPackageJson) {
+    rmSync(path.join(sourceRepo, 'package.json'));
+  }
+
+  // Seed existing live runtime (`old-server` at `fromCommit`), a dead orphan staging dir, and 2 old tarballs.
+  const expectedRuntimePath = path.join(runtimeHome, 'runtime', 'node_modules', '@azrael', 'cloudcli');
+  const expectedServerEntry = path.join(expectedRuntimePath, 'dist-server', 'server', 'index.js');
+  mkdirSync(path.join(expectedRuntimePath, 'dist'), { recursive: true });
+  mkdirSync(path.dirname(expectedServerEntry), { recursive: true });
+  writeFileSync(path.join(expectedRuntimePath, 'dist', 'build-info.json'), JSON.stringify({ commit: fromCommit }));
+  writeFileSync(path.join(expectedRuntimePath, 'dist', 'index.html'), 'old-client');
+  writeFileSync(expectedServerEntry, 'old-server');
+
+  const orphanStaging = path.join(runtimeHome, 'runtime-next-999999');
+  mkdirSync(orphanStaging, { recursive: true });
+  const deployDir = path.join(runtimeHome, 'deploy');
+  mkdirSync(deployDir, { recursive: true });
+  for (const [idx, oldName] of ['old-1.tgz', 'old-2.tgz'].entries()) {
+    const tgzPath = path.join(deployDir, oldName);
+    writeFileSync(tgzPath, 'old');
+    const past = new Date(Date.now() - (10_000 - idx * 1000));
+    utimesSync(tgzPath, past, past);
+  }
+
+  // Local `/health` server reflects whichever build currently occupies `expectedRuntimePath`.
+  const statuses = scenario.healthStatuses ?? [200];
+  let healthRequests = 0;
+  const server = createServer((request, response) => {
+    assert.equal(request.url, '/health');
+    const liveServerCode = existsSync(expectedServerEntry) ? readFileSync(expectedServerEntry, 'utf8') : 'missing';
+    const isOldBuild = liveServerCode === 'old-server';
+    response.statusCode = isOldBuild ? 200 : statuses[Math.min(healthRequests, statuses.length - 1)];
+    if (!isOldBuild) healthRequests += 1;
+    response.end(JSON.stringify({
+      commit: isOldBuild ? fromCommit : (scenario.bootedCommit ?? targetCommit),
+    }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  context.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const port = String((server.address() as AddressInfo).port);
+
+  writeFileSync(
+    path.join(pm2Home, 'ecosystem.config.cjs'),
+    `module.exports = ${JSON.stringify({
+      apps: [{
+        name: 'test-app',
+        cwd: expectedRuntimePath,
+        script: expectedServerEntry,
+        env: { SERVER_PORT: port, HOST: '127.0.0.1' },
+      }],
+    })};`,
+  );
+
+  const stubPath = path.join(base, 'fixed-stub.cjs');
+  const recordPath = path.join(base, 'pnpm-records.jsonl');
+  const pm2CallsPath = path.join(base, 'pm2-calls.txt');
+  const pm2StatePath = path.join(base, 'pm2-jlist.json');
+  const grandchildPidPath = path.join(base, 'grandchild.pid');
+  writeFileSync(stubPath, FIXED_RUNTIME_STUB);
+  writeFileSync(recordPath, '');
+  writeFileSync(pm2CallsPath, '');
+  // Seed PM2 with a legacy path first so the strategy exercises delete + start migration on cutover.
+  writeFileSync(pm2StatePath, JSON.stringify([{
+    name: 'test-app',
+    pm_id: 7,
+    pm2_env: { pm_exec_path: '/legacy/index.js', pm_cwd: '/legacy' },
+  }]));
+
+  const installStub = (directory: string, tool: string) => {
+    if (process.platform === 'win32') {
+      writeFileSync(path.join(directory, `${tool}.cmd`), `@"${process.execPath}" "${stubPath}" ${tool} %*\r\n`);
+    } else {
+      const target = path.join(directory, tool);
+      writeFileSync(target, `#!/bin/sh\nexec "${process.execPath}" "${stubPath}" ${tool} "$@"\n`);
+      chmodSync(target, 0o755);
+    }
+  };
+  // Place `pm2` on PATH, and `pnpm` ONLY inside `pnpmHome` (off PATH) to prove PNPM_HOME injection.
+  installStub(bin, 'pm2');
+  installStub(pnpmHome, 'pnpm');
+
+  const statePath = path.join(base, 'updates', 'state.json');
+  const logPath = path.join(base, 'updates', 'update.log');
+  const updateLockPath = path.join(base, 'updates', 'update.lock');
+  const deployLockPath = path.join(runtimeHome, 'deploy.lock');
+  mkdirSync(path.dirname(statePath), { recursive: true });
+  writeFileSync(statePath, JSON.stringify({ id: JOB_ID, mode: 'deploy', state: 'running', error: null }));
+  writeFileSync(updateLockPath, JSON.stringify({ pid: process.pid }));
+
+  // Filter any real pnpm directory out of inherited PATH so only `pnpmHome` provides `pnpm`.
+  const filteredSystemPath = (process.env.PATH ?? '')
+    .split(path.delimiter)
+    .filter((entry) => entry && !entry.toLowerCase().includes('pnpm'))
+    .join(path.delimiter);
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PATH'));
+
+  const child = spawn(process.execPath, [
+    SCRIPT_PATH, 'run',
+    '--root', expectedRuntimePath,
+    '--strategy', 'fixed-runtime',
+    '--mode', 'deploy',
+    '--repo', sourceRepo,
+    '--app', 'test-app',
+    '--state', statePath,
+    '--log', logPath,
+    '--deploy-lock', deployLockPath,
+    '--runtime-home', runtimeHome,
+  ], {
+    cwd: os.tmpdir(),
+    env: {
+      ...environment,
+      PATH: `${bin}${path.delimiter}${filteredSystemPath}`,
+      PNPM_HOME: pnpmHome,
+      PM2_HOME: pm2Home,
+      pm_id: '42',
+      name: 'cloudcli',
+      http_proxy: 'http://127.0.0.1:7890',
+      SELF_UPDATE_VERIFY_TIMEOUT_MS: '1500',
+      SELF_UPDATE_VERIFY_INTERVAL_MS: '20',
+      ...(scenario.commandTimeoutMs ? { SELF_UPDATE_COMMAND_TIMEOUT_MS: String(scenario.commandTimeoutMs) } : {}),
+      FIXED_STUB_CFG: JSON.stringify({
+        sourceRepo,
+        targetCommit,
+        recordPath,
+        pm2CallsPath,
+        pm2StatePath,
+        globalBinDir,
+        expectedRuntimePath,
+        expectedServerEntry,
+        failDirectInstall: Boolean(scenario.failDirectInstall),
+        hangInBuild: Boolean(scenario.hangInBuild),
+        grandchildPidPath,
+      }),
+    },
+    stdio: 'inherit',
+    windowsHide: true,
+  });
+
+  const exitCode = await new Promise<number | null>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', resolve);
+  });
+
+  assert.equal(exitCode, 0);
+  assert.equal(existsSync(updateLockPath), false, 'update.lock is released');
+  assert.equal(existsSync(deployLockPath), false, 'deploy.lock is released');
+
+  const pnpmRecords = readFileSync(recordPath, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Record<string, string | null>);
+
+  return {
+    state: JSON.parse(readFileSync(statePath, 'utf8')) as {
+      id: string;
+      state: string;
+      installStrategy?: string;
+      targetCommit?: string;
+      error: string | null;
+      step: string | null;
+    },
+    log: readFileSync(logPath, 'utf8'),
+    pm2Calls: readFileSync(pm2CallsPath, 'utf8').split('\n').filter(Boolean),
+    pnpmRecords,
+    liveServer: readFileSync(expectedServerEntry, 'utf8'),
+    liveClient: readFileSync(path.join(expectedRuntimePath, 'dist', 'index.html'), 'utf8'),
+    orphanExists: existsSync(orphanStaging),
+    previousExists: existsSync(path.join(runtimeHome, 'runtime-previous')),
+    spawnHelperMode: existsSync(path.join(runtimeHome, 'runtime', 'node_modules', 'node-pty', 'prebuilds', 'darwin-arm64', 'spawn-helper'))
+      ? statSync(path.join(runtimeHome, 'runtime', 'node_modules', 'node-pty', 'prebuilds', 'darwin-arm64', 'spawn-helper')).mode & 0o111
+      : 0,
+    cliSymlinkTarget: existsSync(path.join(globalBinDir, 'test-app')) && lstatSync(path.join(globalBinDir, 'test-app')).isSymbolicLink()
+      ? readlinkSync(path.join(globalBinDir, 'test-app'))
+      : null,
+    expectedCliEntry: path.join(expectedRuntimePath, 'dist-server', 'server', 'modules', 'cli', 'cli.js'),
+    remainingTarballs: readdirSync(deployDir).filter((file) => file.endsWith('.tgz')),
+    grandchildPid: existsSync(grandchildPidPath) ? Number(readFileSync(grandchildPidPath, 'utf8').trim()) : null,
+    targetCommit,
+    fromCommit,
+  };
+}
+
+test('fixed-runtime strategy builds, stages with registry fallback, cuts over, verifies /health target commit, and updates CLI symlink', async (context) => {
+  const result = await runFixedRuntimeDeploy(context, {
+    failDirectInstall: true,
+    healthStatuses: [200, 503, 200],
+  });
+
   assert.equal(result.state.state, 'succeeded');
+  assert.equal(result.state.installStrategy, 'fixed-runtime');
+  assert.equal(result.state.targetCommit, result.targetCommit);
   assert.equal(result.state.error, null);
-  assert.equal(result.state.step, null);
-  assert.equal(typeof result.state.pid, 'number', 'the runner takes the job state over');
-  assert.match(result.log, /--- deploy/);
-  assert.match(result.log, /deploy succeeded/);
-  assert.deepEqual(result.pm2Calls, [], 'the runner itself touches no pm2');
+  assert.equal(result.liveServer, 'new-server');
+  assert.equal(result.liveClient, 'new-client');
+  assert.equal(result.orphanExists, false, 'stale runtime-next-<deadPid> directory was cleaned');
+  assert.equal(result.previousExists, true, 'previous runtime is retained in runtime-previous');
+  assert.notEqual(result.spawnHelperMode, 0, 'node-pty spawn-helper execute bit was restored');
+  assert.equal(result.cliSymlinkTarget, result.expectedCliEntry);
+  assert.equal(result.remainingTarballs.length, 2, 'tarballs were pruned to the newest 2');
+  assert.deepEqual(result.pm2Calls, ['delete', 'start', 'save']);
 
-  const expectedPnpmHome = process.env.PNPM_HOME || path.join(os.homedir(), 'Library', 'pnpm');
-  assert.equal(result.deployRecord?.pnpmHome, expectedPnpmHome);
-  assert.equal(result.deployRecord?.pathHead, expectedPnpmHome, 'the pnpm home leads PATH');
-  assert.equal(result.deployRecord?.pmId, null, 'the supervisor pid key is stripped');
-  assert.equal(result.deployRecord?.pmName, null, 'the supervisor name key is stripped');
+  // Verify PM2 env stripping, PNPM_HOME injection, and two-tier install proxy handling.
+  const installCalls = result.pnpmRecords.filter((rec) => rec.cmd === 'install');
+  assert.equal(installCalls.length, 2);
+  assert.equal(installCalls[0].pmId, null);
+  assert.equal(installCalls[0].pmName, null);
+  assert.equal(installCalls[0].httpProxy, null, 'first install attempt strips proxy variables');
+  assert.equal(installCalls[1].httpProxy, 'http://127.0.0.1:7890', 'fallback attempt restores proxy for official registry');
+  assert.equal(installCalls[1].registry, 'https://registry.npmjs.org');
 });
 
-test('a failing deploy.mjs records the failure without any rollback', async (context) => {
-  const result = await runUpdate(context, { deployExitCode: 3 });
+for (const { name, scenario, expectedError } of [
+  { name: 'stays unhealthy', scenario: { healthStatuses: [503] }, expectedError: /not healthy within/ },
+  { name: 'boots the wrong commit', scenario: { bootedCommit: 'ffff' }, expectedError: /restarted on ffff instead of/ },
+]) {
+  test(`fixed-runtime strategy automatically rolls back to runtime-previous when the new server ${name}`, async (context) => {
+    const result = await runFixedRuntimeDeploy(context, scenario);
+    assert.equal(result.state.state, 'failed');
+    assert.match(result.state.error ?? '', expectedError);
+    assert.doesNotMatch(result.state.error ?? '', /Rolling back failed/);
+    assert.equal(result.liveServer, 'old-server', 'previous runtime was restored');
+    assert.equal(result.liveClient, 'old-client');
+    assert.deepEqual(result.pm2Calls, ['delete', 'start', 'restart', 'save']);
+  });
+}
+
+test('fixed-runtime strategy kills the entire child process group on command timeout without leaving orphan grandchildren', async (context) => {
+  const result = await runFixedRuntimeDeploy(context, {
+    hangInBuild: true,
+    commandTimeoutMs: 2000,
+  });
+
   assert.equal(result.state.state, 'failed');
-  assert.equal(result.state.step, null);
-  assert.match(result.state.error ?? '', /exited with code 3/);
-  assert.doesNotMatch(result.log, /rollback/i, 'nothing was rebuilt, so there is nothing to put back');
+  assert.match(result.state.error ?? '', /timed out after 2000ms/);
+  assert.equal(result.liveServer, 'old-server', 'cutover never ran');
+  assert.ok(result.grandchildPid && result.grandchildPid > 0, 'grandchild pid was recorded before timeout');
+
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && isProcessAlive(result.grandchildPid)) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(isProcessAlive(result.grandchildPid), false, 'grandchild in the timed-out process group was reaped');
 });
 
-test('a source repository without deploy.mjs fails the deploy before starting', async (context) => {
-  const result = await runUpdate(context, { deployMissingScript: true });
+test('fixed-runtime strategy fails before building when source package.json is missing', async (context) => {
+  const result = await runFixedRuntimeDeploy(context, { missingPackageJson: true });
   assert.equal(result.state.state, 'failed');
-  assert.match(result.state.error ?? '', /deploy\.mjs is missing/);
+  assert.match(result.state.error ?? '', /package\.json is missing/);
+  assert.equal(result.pnpmRecords.length, 0);
+  assert.equal(result.liveServer, 'old-server');
+});
+
+test('scripts/deploy.mjs refuses immediately when deploy.lock is held without truncating deploy.log', (context) => {
+  const tempHome = mkdtempSync(path.join(os.tmpdir(), 'deploy-cli-lock-'));
+  context.after(() => rmSync(tempHome, { recursive: true, force: true }));
+  writeFileSync(path.join(tempHome, 'deploy.lock'), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+  writeFileSync(path.join(tempHome, 'deploy.log'), 'active deploy output\n');
+
+  const outcome = spawnSync(process.execPath, [DEPLOY_CLI_PATH], {
+    cwd: APP_ROOT,
+    env: { ...process.env, CLOUDCLI_RUNTIME_HOME: tempHome },
+    encoding: 'utf8',
+  });
+
+  assert.equal(outcome.status, 1);
+  assert.match(outcome.stderr, /已有部署或升级正在运行/);
+  assert.equal(readFileSync(path.join(tempHome, 'deploy.log'), 'utf8'), 'active deploy output\n');
 });

@@ -155,23 +155,25 @@ export function createSystemModule(options: SystemModuleOptions): Router {
     isProcessAlive,
     claimUpdateLock: () => claimProcessLock(lockPath),
     releaseUpdateLock: () => releaseProcessLock(lockPath),
-    launchUpdater: (mode: SystemUpdateMode) => {
-      // A deploy runs the source repository's own runner copy: the runtime
-      // install ships none, and the repo version matches what gets deployed.
-      const fromRepo = mode === 'deploy' && repoRoot !== null;
-      const runnerScript = fromRepo
-        ? path.join(repoRoot, 'scripts', 'self-update.mjs')
-        : path.join(options.appRoot, 'scripts', 'self-update.mjs');
+    launchUpdater: (mode: SystemUpdateMode, installStrategy) => {
+      // Always execute the runner bundled with the currently running installation
+      // so the server and its updater share one protocol version; the source
+      // checkout only supplies the code to build via `--repo`.
+      const runnerScript = path.join(options.appRoot, 'scripts', 'self-update.mjs');
+      if (!fs.existsSync(runnerScript)) {
+        throw new Error(`Bundled update runner is missing: ${runnerScript}`);
+      }
       const launcher = spawn(process.execPath, [
         runnerScript,
         'launch',
         '--root', options.appRoot,
+        '--strategy', installStrategy,
         '--mode', mode,
         '--app', pm2AppName ?? '',
         '--state', statePath,
         '--log', logPath,
         '--deploy-lock', DEPLOY_LOCK_PATH,
-        ...(fromRepo ? ['--repo', repoRoot] : []),
+        ...(installStrategy === 'fixed-runtime' && repoRoot ? ['--repo', repoRoot] : []),
       ], {
         cwd: options.appRoot,
         detached: true,

@@ -154,6 +154,7 @@
     "rebuildAvailable": "本機程式碼待建置",
     "deployAvailable": "本地有新建置可部署",
     "deployUpToDate": "建置 v{{version}} · 已是最新",
+    "deployUnavailable": "部署暫不可用",
     "deployActionHint": "點擊部署並重新啟動",
     "deployOpenHint": "點擊查看部署狀態",
     "updating": "正在更新…",

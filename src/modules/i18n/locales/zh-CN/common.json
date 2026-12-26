@@ -407,6 +407,7 @@
     },
     "rebuildTitle": "本机代码已更新",
     "deployTitle": "有新构建可部署",
+    "deployStatusTitle": "部署状态",
     "deployHint": "从配置的源仓库构建并切换运行时，服务会重启一次；健康检查失败会自动回滚。",
     "deployUpToDate": "运行中的构建已是源仓库当前代码。",
     "updatingTitle": "正在更新",
@@ -440,6 +441,10 @@
       "build-client": "构建前端…",
       "build-server": "构建服务端…",
       "promote-client": "替换为新构建…",
+      "build": "正在构建源仓库…",
+      "pack": "正在打包部署产物…",
+      "stage-install": "正在独立暂存目录安装生产依赖…",
+      "cutover": "正在原子切换固定运行目录…",
       "restart": "重启服务…",
       "rollback": "更新失败，正在恢复之前的版本…",
       "deploy": "正在构建并切换运行时…"
@@ -453,7 +458,10 @@
       "up-to-date": "已是最新。",
       "already-running": "已有更新正在进行。",
       "not-configured": "此安装未配置源仓库（CLOUDCLI_SOURCE_REPO），无法从页面部署。",
-      "repo-invalid": "配置的源仓库缺少 .git、scripts/deploy.mjs 或 package.json。",
+      "repo-invalid": "配置的源仓库无效（缺少 .git 或 package.json，或无法读取 Git 状态）。",
+      "not-pm2": "当前服务未由 PM2 托管，无法自动重启完成部署或升级。",
+      "no-upstream": "当前分支未关联远端上游分支。",
+      "platform": "平台托管实例不支持从页面自更新。",
       "unknown": "更新没能启动（HTTP {{status}}）。"
     },
     "ariaLabels": {

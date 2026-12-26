@@ -89,6 +89,25 @@ export function takeOverProcessLock(lockPath) {
 }
 
 /**
+ * Returns the live owner pid when a lock is currently held, `0` when an
+ * unreadable lock file is still within its creation grace window, or `null`
+ * when the lock is free. Does not modify the lock file.
+ *
+ * @param {string} lockPath
+ * @returns {number | null}
+ */
+export function getHeldLockOwner(lockPath) {
+  const owner = readLockOwner(lockPath);
+  if (owner !== null) return isProcessAlive(owner) ? owner : null;
+  try {
+    return Date.now() - fs.statSync(lockPath).mtimeMs < UNREADABLE_LOCK_GRACE_MS ? 0 : null;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  }
+}
+
+/**
  * Removes the lock if this process owns it.
  *
  * @param {string} lockPath

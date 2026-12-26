@@ -57,7 +57,6 @@ function createHarness({
   }));
   const paths = new Set([
     path.join(REPO_ROOT, '.git'),
-    path.join(REPO_ROOT, 'scripts', 'deploy.mjs'),
     REPO_PACKAGE_JSON,
   ]);
   const gitCalls: string[] = [];
@@ -96,8 +95,8 @@ function createHarness({
     releaseUpdateLock: () => {
       lock.held = false;
     },
-    launchUpdater: (mode) => {
-      launched.push(mode);
+    launchUpdater: (mode, installStrategy) => {
+      launched.push(`${mode}:${installStrategy}`);
     },
     now: () => new Date('2026-09-24T12:00:00Z'),
     ...overrides,
@@ -132,6 +131,10 @@ test('a checkout behind its upstream offers a pull and lists the incoming commit
   const status = await service.getStatus();
 
   assert.equal(status.supported, true);
+  assert.equal(status.installStrategy, 'git-checkout');
+  assert.equal(status.versionSource, 'upstream');
+  assert.equal(status.canStart, true);
+  assert.equal(status.blockReason, null);
   assert.equal(status.upstream, 'myfork/main');
   assert.equal(status.behind, 2);
   assert.equal(status.availableMode, 'pull');
@@ -246,9 +249,11 @@ test('starting an update records the job before launching the runner', async () 
   const result = await service.startUpdate();
 
   assert.equal(result.mode, 'pull');
-  assert.deepEqual(harness.launched, ['pull']);
+  assert.equal(result.installStrategy, 'git-checkout');
+  assert.deepEqual(harness.launched, ['pull:git-checkout']);
   const state = readState(harness);
   assert.equal(state.state, 'running');
+  assert.equal(state.installStrategy, 'git-checkout');
   assert.equal(state.fromCommit, 'aaaa');
   assert.equal(state.pid, null);
   assert.equal(harness.files.get(LOG_PATH), '');
@@ -264,7 +269,7 @@ test('two requests at once start one update', async () => {
   const results = await Promise.allSettled([service.startUpdate(), service.startUpdate()]);
 
   assert.deepEqual(results.map((result) => result.status), ['fulfilled', 'rejected']);
-  assert.deepEqual(harness.launched, ['rebuild']);
+  assert.deepEqual(harness.launched, ['rebuild:git-checkout']);
   assert.equal(harness.lock.held, true, 'the updater takes the claim over');
 });
 
@@ -276,11 +281,11 @@ test('a refused or failed start gives the claim back', async () => {
   // An updater that never started cannot give it back itself.
   const lost = createHarness({
     git: { 'rev-parse HEAD': 'dddd', 'rev-parse @{u}': 'dddd' },
-    files: { [STATE_PATH]: JSON.stringify({ id: '1', state: 'running', pid: null, startedAt: '2026-09-24T11:50:00Z' }) },
+    files: { [STATE_PATH]: JSON.stringify({ id: '1', mode: 'rebuild', state: 'running', pid: null, startedAt: '2026-09-24T11:50:00Z' }) },
   });
   lost.lock.held = true;
   await createSystemUpdateService(lost.dependencies).startUpdate();
-  assert.deepEqual(lost.launched, ['rebuild']);
+  assert.deepEqual(lost.launched, ['rebuild:git-checkout']);
 });
 
 test('a dirty checkout, diverged history or nothing to do refuse to start', async () => {
@@ -351,7 +356,7 @@ test('an updater that died during the restart does not block the next update', a
   assert.match(job?.error ?? '', /before it could confirm.*aaaa/);
 
   await service.startUpdate();
-  assert.deepEqual(harness.launched, ['rebuild']);
+  assert.deepEqual(harness.launched, ['rebuild:git-checkout']);
 });
 
 test('a runner that died mid-update no longer blocks the next one', async () => {
@@ -405,6 +410,10 @@ test('an npm install with a deployable source repository offers a deploy', async
   const status = await service.getStatus();
 
   assert.equal(status.supported, true);
+  assert.equal(status.installStrategy, 'fixed-runtime');
+  assert.equal(status.versionSource, 'local-head');
+  assert.equal(status.canStart, true);
+  assert.equal(status.blockReason, null);
   assert.equal(status.availableMode, 'deploy');
   assert.equal(status.deployConfigured, true);
   assert.equal(status.repoVersion, '2.40.0');
@@ -415,26 +424,39 @@ test('an npm install with a deployable source repository offers a deploy', async
   assert.equal(harness.gitState.lastCwd, REPO_ROOT, 'git answers from the source repository');
 });
 
-test('an npm install running the repository HEAD offers nothing', async () => {
-  const status = await createSystemUpdateService(
-    createHarness({ overrides: { installMode: 'npm', repoRoot: REPO_ROOT } }).dependencies,
-  ).getStatus();
+test('an npm install running the repository HEAD is reported as up-to-date even when the working tree is dirty', async () => {
+  const harness = createHarness({
+    git: { 'status --porcelain --untracked-files=no': ' M src/app.ts' },
+    overrides: { installMode: 'npm', repoRoot: REPO_ROOT },
+  });
+  const service = createSystemUpdateService(harness.dependencies);
+  const status = await service.getStatus();
 
   assert.equal(status.supported, true);
+  assert.equal(status.installStrategy, 'fixed-runtime');
   assert.equal(status.availableMode, null);
+  assert.equal(status.canStart, false);
+  assert.equal(status.blockReason, 'up-to-date');
   assert.equal(status.deployConfigured, true);
+  assert.deepEqual(status.dirtyFiles, ['src/app.ts']);
+
+  await assertRefused(service.startUpdate(), 'up-to-date');
 });
 
-test('a configured repository that cannot deploy stays visible with its reason', async () => {
+test('a configured repository that cannot deploy stays visible with its reason and concrete diagnostic', async () => {
   const missing = createHarness({ overrides: { installMode: 'npm', repoRoot: REPO_ROOT } });
-  missing.paths.delete(path.join(REPO_ROOT, 'scripts', 'deploy.mjs'));
+  missing.paths.delete(REPO_PACKAGE_JSON);
+  missing.files.delete(REPO_PACKAGE_JSON);
   const missingStatus = await createSystemUpdateService(missing.dependencies).getStatus();
   assert.equal(missingStatus.supported, false);
   assert.equal(missingStatus.reason, 'repo-invalid');
+  assert.equal(missingStatus.canStart, false);
+  assert.equal(missingStatus.blockReason, 'repo-invalid');
   assert.equal(missingStatus.deployConfigured, true);
+  assert.match(missingStatus.statusError ?? '', /missing package\.json/);
 
-  // A repository that exists but cannot answer git is a configuration problem,
-  // not a server failure.
+  // A repository that exists but cannot answer git is a configuration problem
+  // whose stderr cause is preserved in statusError.
   const broken = createHarness({
     git: { 'rev-parse HEAD': null },
     overrides: { installMode: 'npm', repoRoot: REPO_ROOT },
@@ -442,11 +464,31 @@ test('a configured repository that cannot deploy stays visible with its reason',
   const brokenStatus = await createSystemUpdateService(broken.dependencies).getStatus();
   assert.equal(brokenStatus.reason, 'repo-invalid');
   assert.equal(brokenStatus.supported, false);
+  assert.equal(brokenStatus.canStart, false);
+  assert.match(brokenStatus.statusError ?? '', /no answer for git rev-parse HEAD/);
+
+  // Non-git programming/runtime errors are still rethrown rather than masked as repo-invalid.
+  const buggy = createHarness({
+    overrides: {
+      installMode: 'npm',
+      repoRoot: REPO_ROOT,
+      runGit: async () => {
+        throw new TypeError('unexpected adapter crash');
+      },
+    },
+  });
+  await assert.rejects(createSystemUpdateService(buggy.dependencies).getStatus(), /unexpected adapter crash/);
 
   const unsupervised = await createSystemUpdateService(
-    createHarness({ overrides: { installMode: 'npm', repoRoot: REPO_ROOT, pm2AppName: null } }).dependencies,
+    createHarness({
+      git: { 'rev-parse HEAD': 'eeee' },
+      overrides: { installMode: 'npm', repoRoot: REPO_ROOT, pm2AppName: null },
+    }).dependencies,
   ).getStatus();
   assert.equal(unsupervised.reason, 'not-pm2');
+  assert.equal(unsupervised.supported, false);
+  assert.equal(unsupervised.canStart, false);
+  assert.equal(unsupervised.blockReason, 'not-pm2');
   assert.equal(unsupervised.deployConfigured, true);
 });
 
@@ -458,12 +500,13 @@ test('a git install keeps its own status even with a source repository configure
 
   const status = await createSystemUpdateService(harness.dependencies).getStatus();
 
+  assert.equal(status.installStrategy, 'git-checkout');
   assert.equal(status.availableMode, 'pull');
   assert.equal(status.deployConfigured, false);
   assert.equal(status.repoVersion, null);
 });
 
-test('starting a deploy ships the dirty source repository as it is', async () => {
+test('starting a deploy records builtCommit as fromCommit and repository HEAD as targetCommit', async () => {
   const harness = createHarness({
     git: { 'rev-parse HEAD': 'eeee', 'status --porcelain --untracked-files=no': ' M src/app.ts' },
     overrides: { installMode: 'npm', repoRoot: REPO_ROOT },
@@ -473,10 +516,12 @@ test('starting a deploy ships the dirty source repository as it is', async () =>
   const result = await service.startUpdate();
 
   assert.equal(result.mode, 'deploy');
-  assert.deepEqual(harness.launched, ['deploy']);
+  assert.equal(result.installStrategy, 'fixed-runtime');
+  assert.deepEqual(harness.launched, ['deploy:fixed-runtime']);
   const state = readState(harness);
-  assert.equal(state.fromCommit, 'eeee');
-  assert.equal(state.targetCommit, 'eeee', 'a deploy already knows what it ships');
+  assert.equal(state.installStrategy, 'fixed-runtime');
+  assert.equal(state.fromCommit, 'aaaa', 'fromCommit tracks the running build being replaced');
+  assert.equal(state.targetCommit, 'eeee', 'targetCommit tracks the source repository HEAD');
 
   await assertRefused(service.startUpdate(), 'already-running');
 });

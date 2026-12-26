@@ -31,24 +31,28 @@ export default function SidebarFooter({
   const deployEntry = selfUpdate.deployConfigured;
   const showUpdateEntry = updateAvailable || deployEntry;
   const highlighted = updateAvailable || selfUpdate.updateAvailable || selfUpdate.isUpdating;
-  const deployMode = selfUpdate.status?.availableMode === 'deploy';
-  // A checkout that can update itself says what the update does; a deploy
-  // install names its deploy state; others name the release.
+  const isFixedRuntime = selfUpdate.status?.installStrategy === 'fixed-runtime' || deployEntry;
+  const deployUnsupported = deployEntry && selfUpdate.status !== null && !selfUpdate.status.supported;
+  // A checkout that can update itself says what the update does; a configured
+  // fixed-runtime install names its deploy state (or configuration issue);
+  // others name the upstream release.
   const updateTitle = selfUpdate.isUpdating
     ? t('version.updating')
     : selfUpdate.updateAvailable
-      ? deployMode
+      ? isFixedRuntime
         ? t('version.deployAvailable')
         : selfUpdate.status?.availableMode === 'pull'
           ? t('version.commitsBehind', { count: selfUpdate.status.behind })
           : t('version.rebuildAvailable')
-      : deployEntry
-        ? t('version.deployUpToDate', { version: selfUpdate.status?.repoVersion ?? '—' })
-        : releaseInfo?.title || `v${latestVersion}`;
+      : deployUnsupported
+        ? t('version.deployUnavailable')
+        : deployEntry
+          ? t('version.deployUpToDate', { version: selfUpdate.status?.repoVersion ?? '—' })
+          : releaseInfo?.title || `v${latestVersion}`;
   const updateHint = t(selfUpdate.isUpdating
     ? 'version.viewProgress'
     : selfUpdate.updateAvailable
-      ? deployMode ? 'version.deployActionHint' : 'version.updateAvailable'
+      ? isFixedRuntime ? 'version.deployActionHint' : 'version.updateAvailable'
       : deployEntry ? 'version.deployOpenHint' : 'version.updateAvailable');
 
   return (

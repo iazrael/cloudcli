@@ -17,7 +17,9 @@ const identityT = ((key: string) => key) as unknown as TFunction;
 
 function makeStatus(overrides: Partial<SystemUpdateStatus> = {}): SystemUpdateStatus {
     return {
-        supported: true, reason: null, branch: 'main', upstream: null,
+        supported: true, reason: null, installStrategy: 'fixed-runtime', versionSource: null,
+        canStart: false, blockReason: 'up-to-date', statusError: null,
+        branch: 'main', upstream: null,
         headCommit: 'aaaaaaa1', builtCommit: 'aaaaaaa1', remoteCommit: null,
         ahead: 0, behind: 0, diverged: false, dirtyFiles: [], availableMode: null,
         commits: [], lastFetchedAt: null, fetchError: null,
@@ -86,13 +88,27 @@ describe('SidebarFooter deploy entry', () => {
     it('points at the running job while a deploy updates', () => {
         renderFooter(makeController(makeStatus({
             availableMode: null,
+            blockReason: 'already-running',
             job: {
-                id: 'job-1', mode: 'deploy', state: 'running', step: 'deploy', error: null, logTail: ['$ pnpm build'],
+                id: 'job-1', mode: 'deploy', installStrategy: 'fixed-runtime', state: 'running', step: 'stage-install',
+                error: null, logTail: ['$ pnpm build'],
                 startedAt: '2026-01-01T00:00:00.000Z', finishedAt: null, fromCommit: 'aaaaaaa1', targetCommit: 'eeeeeee4',
             },
         })));
         expect(screen.getAllByText('version.updating').length).toBeGreaterThan(0);
         expect(screen.getAllByText('version.viewProgress').length).toBeGreaterThan(0);
+    });
+
+    it('labels an invalid or unsupervised deploy configuration as unavailable rather than up to date', () => {
+        renderFooter(makeController(makeStatus({
+            supported: false,
+            reason: 'repo-invalid',
+            blockReason: 'repo-invalid',
+            statusError: 'missing package.json',
+            repoVersion: null,
+        })));
+        expect(screen.getAllByText('version.deployUnavailable').length).toBeGreaterThan(0);
+        expect(screen.queryByText('version.deployUpToDate')).toBeNull();
     });
 
     it('renders no entry for installs without a deployable source repository', () => {

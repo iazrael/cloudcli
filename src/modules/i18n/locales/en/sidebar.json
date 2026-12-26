@@ -158,6 +158,7 @@
     "rebuildAvailable": "Local code needs a rebuild",
     "deployAvailable": "A new local build is ready to deploy",
     "deployUpToDate": "Build v{{version}} · up to date",
+    "deployUnavailable": "Deploy unavailable",
     "deployActionHint": "Click to deploy and restart",
     "deployOpenHint": "Click to view deploy status",
     "updating": "Updating…",

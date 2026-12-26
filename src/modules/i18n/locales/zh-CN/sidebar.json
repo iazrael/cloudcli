@@ -159,6 +159,7 @@
     "rebuildAvailable": "本地代码待构建",
     "deployAvailable": "本地有新构建可部署",
     "deployUpToDate": "构建 v{{version}} · 已是最新",
+    "deployUnavailable": "部署暂不可用",
     "deployActionHint": "点击部署并重启",
     "deployOpenHint": "点击查看部署状态",
     "updating": "正在更新…",

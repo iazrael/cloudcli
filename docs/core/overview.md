@@ -125,9 +125,13 @@ docs/
 
 ## 构建与部署
 
-Web 端默认只通知新版本。只有"git 仓库目录安装 + PM2 托管"的实例提供一键更新；其他安装（npm 全局、固定运行目录、平台托管等）的 `GET /api/system/update/status` 返回 `supported: false`，`POST /api/system/update` 返回 HTTP 410 和可读错误，不执行安装或重启命令。
+Web 端默认只通知新版本。两类由 **PM2 托管**的安装支持一键升级/部署：① git 仓库目录安装（`git-checkout` 策略，支持拉取上游或原地重构建）；② 配置了 `CLOUDCLI_SOURCE_REPO` 指向同机源仓库的固定运行目录安装（`fixed-runtime` 策略，构建源仓库并切换 runtime）。其他安装（未配置源仓库的 npm 安装、非 PM2 进程、平台托管等）的 `GET /api/system/update/status` 返回 `supported: false` 及具体原因，`POST /api/system/update` 返回 HTTP 410 和可读错误，不执行安装或重启命令。
 
-**UI 自更新**：`server/modules/system` 定时 `git fetch` 当前分支的上游，与本地 HEAD、运行中构建（`dist/build-info.json`，vite 构建时写入完整 commit）比较——落后上游给「更新并重启」，HEAD 超前于运行构建给「构建并重启」。点击后服务端同步占用本安装的更新锁、写任务状态并拉起 `scripts/self-update.mjs`；状态、日志和锁按安装目录分开存放在 `~/.cloudcli/updates/<目录名>-<哈希>/`。脚本接管更新锁，并持有 `~/.cloudcli/deploy.lock`，与 `scripts/deploy.mjs` 互斥。它先二次 detach 脱离服务进程树（否则 PM2 的 tree-kill 会连带杀掉它），再 ff-only 拉取 → 依赖变了才先用硬链接备份 `node_modules`，再停服务装依赖 → 前端构建到 `dist.next`、服务端照常原子晋升 → 替换 `dist` → `pm2 restart`。被替换的依赖和两份构建留在 `*.old`，直到 `/health` 连续三次以目标提交（`commit` 字段）应答；此前任一步失败，包括重启后 3 分钟内没有确认，都先停掉可能在跑的新服务，再回到原提交、换回 `*.old` 并拉起旧版本；停不掉就不动文件，保留 `*.old` 并报错，之后的更新在确认当前构建能正常运行前拒绝执行，不删这些备份。结果只由脚本记录，成功后执行 `pm2 save` 并删除 `*.old`。脚本中途死亡时，服务在下次读状态时把任务记为失败。无法核实 Git 状态、工作区有未提交改动或与上游分叉时拒绝执行。
+**统一升级规划与执行器**：`server/modules/system` 负责探测环境并输出统一升级计划（`installStrategy`、`versionSource`、`availableMode`、`canStart`、`blockReason`、`statusError`），前端只按计划展示。点击升级或部署后，服务端同步占用本安装的 `update.lock`、写入 `state.json`（按安装目录隔离在 `~/.cloudcli/updates/<目录名>-<哈希>/`），并拉起**当前运行安装自身携带**的 `scripts/self-update.mjs`（随 `package.json` `files` 一并打入运行包，不由待部署源仓库提供执行器）。执行器先二次 detach 脱离服务进程树，接管 `update.lock` 并抢占全局 `~/.cloudcli/deploy.lock`，所有外部命令均在独立进程组与超时守卫下运行：
+
+- **`git-checkout` 策略**：`ff-only` 拉取（`pull`）→ 依赖变更时先硬链接备份 `node_modules.old` 再停机装依赖 → 前端构建到 `dist.next`、服务端原子晋升 → 替换 `dist`；失败或健康检查未通过时先停掉可能在跑的新服务，再回退提交与 `*.old` 并拉起旧版（停不掉则保留 `*.old` 并阻断后续更新直至人工确认），验证成功后清理 `*.old`。
+- **`fixed-runtime` 策略**：在源仓库构建（`pnpm build`，从产物 `dist/build-info.json` 读取实际目标提交）并打包（`pnpm pack` 落入 `~/.cloudcli/deploy`）→ 在独立的 `~/.cloudcli/runtime-next-<pid>` 完成两档源回退的生产依赖安装（剥离代理直连默认源 → 失败后显式走官方源 + 代理）及 `better-sqlite3` / `node-pty` 原生兜底 → 校验 `ecosystem.config.cjs` 固定入口后原子切换 `~/.cloudcli/runtime`（旧版移至 `~/.cloudcli/runtime-previous`）；失败或健康检查未通过时自动换回 `runtime-previous` 并重新校验就绪，验证成功后原子更新全局 `cloudcli` CLI 软链并只保留最新 2 个历史部署包。
+- **统一重启与健康判定**：两种策略共用 PM2 启动/重启（首次迁移自动重建固定路径条目，后续原地 `--update-env` 重启）、`/health` **连续三次以目标 `commit` 应答**的成功判定以及成功后的 `pm2 save`；执行器中途死亡时由服务端在下次读状态时收敛为失败。
 
 ```bash
 npm run build        # build:client (vite → dist/) + build:server (tsc → dist-server 原子晋升)
@@ -140,7 +144,7 @@ npm run lint         # oxlint src/ server/
 npm run typecheck    # 前后端双 tsconfig --noEmit
 ```
 
-- 本仓库生产实例用 **PM2** 托管，应用名为 `cloudcli`（npm 包名为 `@azrael/cloudcli`）。`pnpm run deploy` 用部署锁串行执行，先构建 tarball，在独立的 `~/.cloudcli/runtime-next-<pid>` 完成生产依赖安装和原生依赖检查，再受控切换为 `~/.cloudcli/runtime`；staging 安装采用「剥离代理直连默认源 → 失败后显式走官方源 + 代理」两档回退（因每次 tarball 内容变化不做 pnpm 锁持久化），并将 `@anthropic-ai/claude-agent-sdk` 精确钉版在 `package.json` 避免每次部署重下大二进制包。服务入口固定为 `~/.cloudcli/runtime/node_modules/@azrael/cloudcli/dist-server/server/index.js`，上一版保留在 `~/.cloudcli/runtime-previous`，启动或健康检查失败时自动恢复。部署包 tarball 落在 `~/.cloudcli/deploy`，成功部署后只保留最新 2 个——回滚走 `runtime-previous`、源码回退走 git，不依赖部署包；失败部署不动存量。首次从其他入口迁移时会重建 PM2 进程条目，固定入口生效后的部署只做原地重启。全局 `cloudcli` 命令稳定指向该运行目录。部署脚本启动时会把自己重新拉起成 detached 后台进程（日志 `~/.cloudcli/deploy.log`），调用方只跟读日志——终端关闭或 pm2 切换重启了托管调用方的服务，都不会让部署停在半路；中断时 exit 钩子清理暂存目录并明确告知线上未变更。PM2 配置在宿主机，不在仓库内；重启会切断在线 WebSocket（详见根目录 `AGENTS.md`）。推送 `v*` tag 后由 `.github/workflows/publish-npm.yml` 自动发布 `@azrael/cloudcli` 到 npm。
+- 本仓库生产实例用 **PM2** 托管，应用名为 `cloudcli`（npm 包名为 `@azrael/cloudcli`），服务入口固定为 `~/.cloudcli/runtime/node_modules/@azrael/cloudcli/dist-server/server/index.js`。CLI 部署入口 `pnpm run deploy`（`scripts/deploy.mjs [--bump]`）与 Web 一键部署共用同一个 `scripts/self-update.mjs` 执行器与 `fixed-runtime` 策略：CLI 启动时先预检 `deploy.lock`，再拉起后台 detached 执行器写日志到 `~/.cloudcli/deploy.log`，前台终端只 `tail -f` 跟读日志，终端断开或宿主服务重启均不中断部署。`@anthropic-ai/claude-agent-sdk` 在 `package.json` 精确钉版以避免每次暂存安装重下大二进制包。PM2 配置在宿主机，不在仓库内；重启会切断在线 WebSocket（详见根目录 `AGENTS.md`）。推送 `v*` tag 后由 `.github/workflows/publish-npm.yml` 自动发布 `@azrael/cloudcli` 到 npm。
 - 提交钩子：husky + lint-staged（oxlint）+ commitlint（Conventional Commits）+ 核心文档同步守卫（`scripts/hooks/check-doc-sync.mjs`）。
 
 ## 扩展检查单

@@ -407,6 +407,7 @@
     },
     "rebuildTitle": "Local code changed",
     "deployTitle": "A new build is ready to deploy",
+    "deployStatusTitle": "Deployment status",
     "deployHint": "Builds the configured source repository, swaps the runtime, and restarts the server once. A failed health check rolls back automatically.",
     "deployUpToDate": "The running build matches the source repository.",
     "updatingTitle": "Updating",
@@ -442,6 +443,10 @@
       "build-client": "Building the frontend…",
       "build-server": "Building the server…",
       "promote-client": "Swapping in the new build…",
+      "build": "Building the source repository…",
+      "pack": "Packing release tarball…",
+      "stage-install": "Installing production runtime in staging…",
+      "cutover": "Swapping fixed runtime directory…",
       "restart": "Restarting…",
       "rollback": "Update failed; restoring the previous version…",
       "deploy": "Building and swapping the runtime…"
@@ -455,7 +460,10 @@
       "up-to-date": "Already up to date.",
       "already-running": "An update is already running.",
       "not-configured": "No source repository is configured for web deploys (CLOUDCLI_SOURCE_REPO).",
-      "repo-invalid": "The configured source repository is missing .git, scripts/deploy.mjs or package.json.",
+      "repo-invalid": "The configured source repository is missing .git or package.json, or git could not inspect it.",
+      "not-pm2": "This server is not supervised by PM2, so automatic restart updates are unavailable.",
+      "no-upstream": "The current branch has no tracked upstream branch.",
+      "platform": "Managed platform instances cannot update themselves from the web UI.",
       "unknown": "The update could not start (HTTP {{status}})."
     },
     "ariaLabels": {

@@ -17,14 +17,36 @@ const release = {
 };
 
 function makeStatus(overrides: Partial<SystemUpdateStatus> = {}): SystemUpdateStatus {
-    return {
-        supported: true, reason: null, branch: 'main', upstream: 'origin/main',
+    const base: SystemUpdateStatus = {
+        supported: true, reason: null, installStrategy: 'git-checkout', versionSource: 'upstream',
+        canStart: true, blockReason: null, statusError: null,
+        branch: 'main', upstream: 'origin/main',
         headCommit: 'aaaaaaa1', builtCommit: 'aaaaaaa1', remoteCommit: 'bbbbbbb2',
         ahead: 0, behind: 1, diverged: false, dirtyFiles: [], availableMode: 'pull',
         commits: [{ hash: 'bbbbbbb', subject: 'fix: incoming commit' }],
         lastFetchedAt: null, fetchError: null, deployConfigured: false, repoVersion: null, job: null,
         ...overrides,
     };
+    if (overrides.installStrategy === undefined && (base.deployConfigured || base.availableMode === 'deploy')) {
+        base.installStrategy = 'fixed-runtime';
+    }
+    if (overrides.blockReason === undefined) {
+        base.blockReason = !base.supported
+            ? (base.reason ?? 'not-configured')
+            : base.job && (base.job.state === 'running' || base.job.state === 'restarting')
+                ? 'already-running'
+                : base.installStrategy === 'git-checkout' && base.diverged
+                    ? 'diverged'
+                    : base.installStrategy === 'git-checkout' && base.availableMode && base.dirtyFiles.length > 0
+                        ? 'dirty'
+                        : !base.availableMode
+                            ? 'up-to-date'
+                            : null;
+    }
+    if (overrides.canStart === undefined) {
+        base.canStart = base.blockReason === null;
+    }
+    return base;
 }
 
 function makeController(status: SystemUpdateStatus | null): SystemUpdateController {
@@ -64,7 +86,8 @@ it('starts an update, follows the job, and stays open once it succeeds', async (
     await waitFor(() => expect(api.system.update).toHaveBeenCalledOnce());
 
     const job: NonNullable<SystemUpdateStatus['job']> = {
-        id: 'job-1', mode: 'pull', state: 'running', step: 'install', error: null, logTail: ['added 3 packages'],
+        id: 'job-1', mode: 'pull', installStrategy: 'git-checkout', state: 'running', step: 'install',
+        error: null, logTail: ['added 3 packages'],
         startedAt: '2026-01-01T00:00:00.000Z', finishedAt: null, fromCommit: 'aaaaaaa1', targetCommit: 'bbbbbbb2',
     };
     rerender(modal(makeController(makeStatus({ job }))));
@@ -114,11 +137,37 @@ it('warns about dirty files without blocking a deploy', () => {
     expect((screen.getByText('versionUpdate.buttons.deploy') as HTMLButtonElement).disabled).toBe(false);
 });
 
-it('tells a configured deploy install when it already runs the source HEAD', () => {
+it('tells a configured deploy install when it already runs the source HEAD, keeping the source repo view even when dirty', () => {
     render(modal(makeController(makeStatus({
-        supported: true, availableMode: null, behind: 0, commits: [],
-        deployConfigured: true, repoVersion: '2.39.0',
+        supported: true, installStrategy: 'fixed-runtime', availableMode: null, behind: 0, commits: [],
+        deployConfigured: true, repoVersion: '2.39.0', dirtyFiles: ['src/wip.ts'],
     }))));
     expect(screen.getByText('versionUpdate.deployUpToDate')).toBeTruthy();
+    expect(screen.getByText('versionUpdate.sourceRepo')).toBeTruthy();
+    expect(screen.queryByText('versionUpdate.remote')).toBeNull();
+    expect(screen.getByText('versionUpdate.deploy.dirtyHint')).toBeTruthy();
+    expect(screen.queryByText('versionUpdate.blocked.dirty')).toBeNull();
     expect(screen.queryByText('release note')).toBeNull();
+});
+
+it('surfaces an invalid source repository error instead of claiming the build is up to date', () => {
+    render(modal(makeController(makeStatus({
+        supported: false, reason: 'repo-invalid', installStrategy: 'fixed-runtime',
+        availableMode: null, behind: 0, commits: [], deployConfigured: true,
+        statusError: 'Source repository /bad/repo is missing .git, package.json.',
+    }))));
+    expect(screen.getByText('versionUpdate.refusal.repo-invalid')).toBeTruthy();
+    expect(screen.getByText('Source repository /bad/repo is missing .git, package.json.')).toBeTruthy();
+    expect(screen.queryByText('versionUpdate.deployUpToDate')).toBeNull();
+    expect(screen.queryByText('versionUpdate.buttons.deploy')).toBeNull();
+});
+
+it('hides the deploy action button when the server is not supervised by PM2', () => {
+    render(modal(makeController(makeStatus({
+        supported: false, reason: 'not-pm2', installStrategy: 'fixed-runtime',
+        headCommit: 'eeeeeee4', availableMode: 'deploy', behind: 0, commits: [],
+        deployConfigured: true, repoVersion: '2.40.0',
+    }))));
+    expect(screen.getByText('versionUpdate.refusal.not-pm2')).toBeTruthy();
+    expect(screen.queryByText('versionUpdate.buttons.deploy')).toBeNull();
 });
