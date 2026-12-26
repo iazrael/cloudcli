@@ -793,3 +793,71 @@ test('published adapter releases account lease on unexpected disconnect and can 
     }),
   });
 });
+
+test('IM /new triggers immediate consolidation for the replaced session and dispatcher preempt preserves other session idle timers', async (t) => {
+  await withImTestHarness(async ({ imModule, botsRuntime, botId, sendInbound, runtimeCalls }) => {
+    // 1. Send a first message to establish the initial IM session.
+    const first = await sendInbound({ text: 'hello first session', eventId: 'Ev-new-1' });
+    assert.equal(first.accepted, true);
+    await waitUntil(() => imModule.db.getInboxById(first.inboxId!)?.status === 'completed');
+
+    const oldSessionId = runtimeCalls[0]?.sessionId;
+    assert.ok(oldSessionId);
+
+    const immediateCalls: Array<{ botId: string; sessionId: string; trigger: string; rescheduleOnDefer?: boolean }> = [];
+    const preemptCalls: Array<{ botId: string; activeSessionId: string | null | undefined }> = [];
+
+    t.mock.method(botsRuntime.autoConsolidator, 'triggerImmediate', async (
+      targetBotId: string,
+      targetSessionId: string,
+      trigger: 'clear' | 'rotation' | 'compact',
+      options?: { allowWhileBotLocked?: boolean; rescheduleOnDefer?: boolean },
+    ) => {
+      immediateCalls.push({
+        botId: targetBotId,
+        sessionId: targetSessionId,
+        trigger,
+        rescheduleOnDefer: options?.rescheduleOnDefer,
+      });
+      return {
+        status: 'skipped' as const,
+        botId: targetBotId,
+        sessionId: targetSessionId,
+        trigger,
+        reason: 'no_new_messages',
+      };
+    });
+    const origPreempt = botsRuntime.autoConsolidator.preempt.bind(botsRuntime.autoConsolidator);
+    t.mock.method(botsRuntime.autoConsolidator, 'preempt', (
+      targetBotId: string,
+      activeSessionId?: string | null,
+    ) => {
+      preemptCalls.push({ botId: targetBotId, activeSessionId });
+      return origPreempt(targetBotId, activeSessionId);
+    });
+
+    // 2. `/new` must immediately kick off consolidation on the previous session with rescheduleOnDefer.
+    const switched = await sendInbound({ text: '!new', eventId: 'Ev-new-cmd' });
+    assert.equal(switched.accepted, true);
+    assert.equal(switched.reason, 'control_new');
+    assert.equal(immediateCalls.length, 1);
+    assert.deepEqual(immediateCalls[0], {
+      botId,
+      sessionId: oldSessionId,
+      trigger: 'clear',
+      rescheduleOnDefer: true,
+    });
+
+    // 3. Subsequent IM message dispatch must call `preempt(botId, null)` before session selection
+    //    (never `preempt(botId, undefined)`, which would wipe pending idle timers of the old session).
+    const second = await sendInbound({ text: 'hello second session', eventId: 'Ev-new-2' });
+    assert.equal(second.accepted, true);
+    await waitUntil(() => imModule.db.getInboxById(second.inboxId!)?.status === 'completed');
+    assert.ok(preemptCalls.length >= 1);
+    assert.equal(
+      preemptCalls.some((call) => call.activeSessionId === undefined),
+      false,
+      `dispatcher must never call preempt(botId) with undefined: ${JSON.stringify(preemptCalls)}`,
+    );
+  });
+});

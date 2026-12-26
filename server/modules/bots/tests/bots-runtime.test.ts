@@ -2994,3 +2994,88 @@ test('IM Bot source clamps permission ceiling, gates slash passthrough, creates 
         }
     });
 });
+
+test('Codex /clear invalidation re-anchors persisted consolidation cursor before immediate consolidation', async () => {
+    await withIsolatedRuntimeEnv(async ({ projectPath }) => {
+        const memoryManager = createBotMemoryManager({ externalProviders: [] });
+        const observedAnchors: Array<string | undefined> = [];
+        const botsRuntime = wireBotsRuntime({
+            memoryManager,
+            consolidatorOptions: {
+                idleDelayMs: 60_000,
+                fetchSessionMessages: async () => [
+                    {
+                        id: 'codex-seg-1:ord_0',
+                        sessionId: 'ignored',
+                        provider: 'codex',
+                        role: 'user',
+                        kind: 'text',
+                        content: 'seg1 user',
+                        timestamp: new Date().toISOString(),
+                    },
+                    {
+                        id: 'codex-seg-1:ord_1',
+                        sessionId: 'ignored',
+                        provider: 'codex',
+                        role: 'assistant',
+                        kind: 'text',
+                        content: 'seg1 assistant',
+                        timestamp: new Date().toISOString(),
+                    },
+                    {
+                        id: 'codex-seg-1:ord_2',
+                        sessionId: 'ignored',
+                        provider: 'codex',
+                        role: 'user',
+                        kind: 'text',
+                        content: 'seg1 unconsolidated',
+                        timestamp: new Date().toISOString(),
+                    },
+                    {
+                        id: 'codex-seg-1:ord_3',
+                        sessionId: 'ignored',
+                        provider: 'codex',
+                        role: 'assistant',
+                        kind: 'text',
+                        content: 'seg1 unconsolidated reply',
+                        timestamp: new Date().toISOString(),
+                    },
+                ],
+                extractor: async (context) => {
+                    observedAnchors.push(context.messages[0]?.id);
+                    return { episodeSummary: '' };
+                },
+            },
+        });
+
+        try {
+            const bot = botsService.createBot({
+                projectPath,
+                name: 'Codex 清屏游标 Bot',
+                defaultProvider: 'codex',
+            });
+            const created = botsRuntime.createVerifiedBotSession({
+                botId: bot.botId,
+                provider: 'codex',
+            });
+            sessionsDb.assignProviderSessionId(created.sessionId, 'codex-seg-1');
+            botWorkspaceStore.writeConsolidationCursor(projectPath, created.sessionId, {
+                processedCount: 2,
+                lastMessageKey: 'id:ord_1',
+                updatedAtMs: Date.now(),
+            });
+
+            assert.equal(sessionsDb.clearProviderSessionContext(created.sessionId), true);
+            botsRuntime.onSessionInvalidated(created.sessionId, 'cleared');
+
+            const deadline = Date.now() + 2_000;
+            while (observedAnchors.length < 1 && Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, 15));
+            }
+            assert.deepEqual(observedAnchors, ['codex-seg-1:ord_2']);
+        } finally {
+            botsRuntime.shutdown();
+            memoryManager.close();
+        }
+    });
+});

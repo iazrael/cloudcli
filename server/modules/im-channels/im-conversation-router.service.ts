@@ -459,7 +459,12 @@ export function createImConversationRouter(dependencies: {
             throw error;
           }
           if (previousSessionId) {
-            dependencies.botsRuntime.autoConsolidator.scheduleIdleConsolidation(bot.botId, previousSessionId);
+            void dependencies.botsRuntime.autoConsolidator.triggerImmediate(
+              bot.botId,
+              previousSessionId,
+              'clear',
+              { rescheduleOnDefer: true },
+            );
           }
           await sendDirectFeedback(`已为 **${bot.name}** 开启新会话（\`${created.provider}\`），后续消息将发送至新会话；旧会话已保留在 CloudCLI 历史记录中。`);
           return { accepted: true, reason: 'control_new' };

@@ -89,6 +89,11 @@ const NATIVE_SYSTEM_PROMPT_PROVIDERS: ReadonlySet<LLMProvider> = new Set([
     'opencode',
 ]);
 
+const SEGMENT_PREFIXED_CLEAR_PROVIDERS: ReadonlySet<LLMProvider> = new Set([
+    'codex',
+    'antigravity',
+]);
+
 const PLACEHOLDER_SESSION_NAMES: ReadonlySet<string> = new Set([
     '',
     'Untitled Session',
@@ -628,14 +633,8 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                     if (isInteractiveLike) {
                         if (outcome?.compacted === true) {
                             sessionInjectedMemoryKeys.delete(input.sessionId);
-                            void autoConsolidator.triggerImmediate(bot.botId, input.sessionId, 'compact').then((result) => {
-                                if (
-                                    !disposed
-                                    && result.status === 'skipped'
-                                    && result.reason === 'bot_or_session_busy'
-                                ) {
-                                    autoConsolidator.scheduleIdleConsolidation(bot.botId, input.sessionId);
-                                }
+                            void autoConsolidator.triggerImmediate(bot.botId, input.sessionId, 'compact', {
+                                rescheduleOnDefer: true,
                             });
                         } else {
                             autoConsolidator.scheduleIdleConsolidation(bot.botId, input.sessionId);
@@ -873,7 +872,23 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         if (reason === 'cleared') {
             sessionsDb.setSessionBotL0Snapshot(sessionId, null);
             if (sessionRow?.bot_id) {
-                void autoConsolidator.triggerImmediate(sessionRow.bot_id, sessionId, 'clear');
+                const provider = sessionRow.provider as LLMProvider;
+                if (SEGMENT_PREFIXED_CLEAR_PROVIDERS.has(provider)) {
+                    const segments = sessionsDb.getClearedContextSegments(sessionId);
+                    const latestSegment = segments[segments.length - 1];
+                    if (latestSegment?.providerSessionId) {
+                        const earlierIds = segments.slice(0, -1).map((segment) => segment.providerSessionId);
+                        autoConsolidator.reanchorClearedSessionCursor(
+                            sessionRow.bot_id,
+                            sessionId,
+                            latestSegment.providerSessionId,
+                            earlierIds,
+                        );
+                    }
+                }
+                void autoConsolidator.triggerImmediate(sessionRow.bot_id, sessionId, 'clear', {
+                    rescheduleOnDefer: true,
+                });
             }
             return;
         }

@@ -533,7 +533,9 @@ export function createImDispatcher(dependencies: {
 
     // Preempt idle background consolidation before non-blocking tryAcquire so
     // IM never occupies `runExclusive` wait queues that would block Web sends.
-    dependencies.botsRuntime.autoConsolidator.preempt(botId);
+    // Pass `null` before session selection so other sessions' pending idle timers
+    // (such as a previous session replaced via `/new`) are preserved.
+    dependencies.botsRuntime.autoConsolidator.preempt(botId, null);
     const lease = dependencies.botsRuntime.runRegistry.tryAcquire(botId, {
       sessionId: '',
       source: 'im',

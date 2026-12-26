@@ -112,8 +112,20 @@ export type BotAutoConsolidator = {
     botId: string,
     sessionId: string,
     trigger: 'clear' | 'rotation' | 'compact',
-    options?: { allowWhileBotLocked?: boolean },
+    options?: { allowWhileBotLocked?: boolean; rescheduleOnDefer?: boolean },
   ): Promise<BotConsolidationResult>;
+  /**
+   * Synchronously re-anchors a persisted consolidation cursor when `/clear` moves a
+   * segment-indexed provider's (`codex` / `antigravity`) live transcript into a cleared
+   * segment whose message IDs are prefixed with `${clearedProviderSessionId}:`.
+   * Consumed by `bots-runtime.service.ts` (`onSessionInvalidated(..., 'cleared')`).
+   */
+  reanchorClearedSessionCursor(
+    botId: string,
+    sessionId: string,
+    clearedProviderSessionId: string,
+    earlierProviderSessionIds?: readonly string[],
+  ): boolean;
   /**
    * Synchronously aborts any in-flight consolidation for `botId` so foreground user/scheduled
    * turns never wait on background maintenance. When `activeSessionId` is provided, only that
@@ -569,6 +581,7 @@ export function createBotAutoConsolidator(
   const activeRunsByBotId = new Map<string, { generation: number; controller: AbortController; sessionId: string }>();
   const generationByBotId = new Map<string, number>();
   const cursorBySessionId = new Map<string, PersistedConsolidationCursor>();
+  let disposed = false;
 
   const nextGeneration = (botId: string): number => {
     const next = (generationByBotId.get(botId) ?? 0) + 1;
@@ -1054,7 +1067,7 @@ export function createBotAutoConsolidator(
         }
 
         const priorFailures = committedCursor?.consecutiveFailures ?? 0;
-        const allowFallback = trigger !== 'idle'
+        const allowFallback = trigger === 'rotation'
           || priorFailures + 1 >= MAX_IDLE_EXTRACTION_FAILURES_BEFORE_FALLBACK;
 
         let plan: BotConsolidationPlan | null;
@@ -1075,8 +1088,7 @@ export function createBotAutoConsolidator(
           );
         } catch (extractError) {
           if (
-            trigger === 'idle'
-            && !allowFallback
+            !allowFallback
             && !isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)
           ) {
             try {
@@ -1264,9 +1276,69 @@ export function createBotAutoConsolidator(
       botId: string,
       sessionId: string,
       trigger: 'clear' | 'rotation' | 'compact',
-      triggerOptions?: { allowWhileBotLocked?: boolean },
+      triggerOptions?: { allowWhileBotLocked?: boolean; rescheduleOnDefer?: boolean },
     ): Promise<BotConsolidationResult> {
-      return runConsolidation(botId, sessionId, trigger, triggerOptions);
+      return runConsolidation(botId, sessionId, trigger, triggerOptions).then((result) => {
+        if (
+          triggerOptions?.rescheduleOnDefer === true
+          && !disposed
+          && (
+            result.status === 'preempted'
+            || result.status === 'failed'
+            || (result.status === 'skipped' && result.reason === 'bot_or_session_busy')
+          )
+        ) {
+          scheduleIdleTimerInternal(botId, sessionId, idleDelayMs);
+        }
+        return result;
+      });
+    },
+
+    reanchorClearedSessionCursor(
+      botId: string,
+      sessionId: string,
+      clearedProviderSessionId: string,
+      earlierProviderSessionIds: readonly string[] = [],
+    ): boolean {
+      const normalizedSegmentId = clearedProviderSessionId.trim();
+      if (!botId || !sessionId || !normalizedSegmentId) {
+        return false;
+      }
+      const bot = botsService.getBotById(botId);
+      if (!bot) {
+        return false;
+      }
+      const existing = loadSessionCursor(bot.projectPath, sessionId);
+      if (!existing || !existing.lastMessageKey.startsWith('id:')) {
+        return false;
+      }
+      const rawId = existing.lastMessageKey.slice(3);
+      if (
+        !rawId
+        || rawId.startsWith('context_cleared_')
+        || rawId.startsWith(`${normalizedSegmentId}:`)
+        || earlierProviderSessionIds.some((segId) => Boolean(segId) && rawId.startsWith(`${segId}:`))
+      ) {
+        return false;
+      }
+      // Drop any unpersisted pending checkpoint because its delta signature used the
+      // unprefixed live IDs; re-extracting from the re-anchored cursor is lossless.
+      const reanchored: PersistedConsolidationCursor = {
+        processedCount: existing.processedCount,
+        lastMessageKey: `id:${normalizedSegmentId}:${rawId}`,
+        updatedAtMs: nowFn().getTime(),
+        ...(existing.consecutiveFailures ? { consecutiveFailures: existing.consecutiveFailures } : {}),
+      };
+      const written = botWorkspaceStore.writeConsolidationCursor(bot.projectPath, sessionId, reanchored);
+      if (!written) {
+        console.warn('[BotAutoConsolidator] Failed to persist re-anchored cursor after /clear:', {
+          botId,
+          sessionId,
+        });
+        return false;
+      }
+      cursorBySessionId.set(sessionId, reanchored);
+      return true;
     },
 
     preempt(botId: string, activeSessionId?: string | null): boolean {
@@ -1304,6 +1376,7 @@ export function createBotAutoConsolidator(
     },
 
     shutdown(): void {
+      disposed = true;
       for (const [, entry] of idleTimersBySessionId) {
         clearTimeout(entry.timer);
       }

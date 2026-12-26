@@ -27,6 +27,7 @@ import {
   resetBotConsolidationSettings,
   updateBotConsolidationSettings,
 } from '../bot-consolidation-settings.service.js';
+import type { BotConsolidationResult } from '../bot-auto-consolidator.service.js';
 import {
   createBotAutoConsolidator,
   defaultExtractConsolidationPlan,
@@ -292,7 +293,7 @@ test('local Agent error or invalid JSON degrades cleanly to rule-based fallback 
     });
 
     try {
-      const result = await consolidator.triggerImmediate(bot.botId, 'sess-fallback-1', 'clear');
+      const result = await consolidator.triggerImmediate(bot.botId, 'sess-fallback-1', 'rotation');
       assert.equal(result.status, 'consolidated');
       if (result.status === 'consolidated') {
         assert.equal(result.episodeWritten, false, 'fallback must not write raw Q → A transcript as an episode');
@@ -1562,7 +1563,7 @@ test('P0 head+tail transcript window & tool outcome hints: preserves initial pro
     });
 
     try {
-      const res = await consolidator.triggerImmediate(bot.botId, 'sess-long', 'clear');
+      const res = await consolidator.triggerImmediate(bot.botId, 'sess-long', 'rotation');
       assert.equal(res.status, 'consolidated');
 
       // 1. Agent prompt kept head context, middle omission marker, tool status/outcomes, and tail resolution.
@@ -2552,6 +2553,236 @@ test('consolidation distinguishes successful edits from queries and checks subse
       assert.deepEqual(seen, [false, false, true]);
     } finally {
       consolidator.shutdown();
+      memoryManager.close();
+    }
+  });
+});
+
+test('clear and compact defer fallback until retry ceiling and reschedule idle retry on failure or preemption', async () => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager({ externalProviders: [] });
+    const runRegistry = createBotRunRegistry();
+    const fixedNow = new Date(2026, 11, 26, 9, 0, 0);
+    const bot = botsService.createBot({
+      projectPath,
+      name: '边界重试 Bot',
+      defaultProvider: 'claude',
+    });
+
+    const events: BotConsolidationResult[] = [];
+    let attempt = 0;
+    const consolidator = createBotAutoConsolidator({
+      idleDelayMs: 30,
+      runRegistry,
+      memoryManager,
+      fetchSessionMessages: async () => [
+        makeMessage('m1', 'user', '决定把发布脚本超时时间调到 180 秒。'),
+        makeMessage('m2', 'assistant', '已确认，稍后一起提交并验证。'),
+      ],
+      runAgentPrompt: async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          throw new Error('transient network error on compact');
+        }
+        return {
+          provider: 'claude',
+          mode: 'claude-ephemeral',
+          text: JSON.stringify({
+            episodeReason: 'unfinished_task',
+            episodeSummary: '已决定将发布脚本超时调到 180 秒，待提交验证',
+            durableFacts: [
+              { content: '发布脚本超时统一设置为 180 秒', category: 'decision', importance: 4 },
+            ],
+          }),
+        };
+      },
+      now: () => fixedNow,
+      onConsolidated: (result) => {
+        events.push(result);
+      },
+    });
+
+    try {
+      // First failure on `compact` must NOT fall back or advance cursor, and must auto-schedule idle retry.
+      const first = await consolidator.triggerImmediate(bot.botId, 'sess-compact-retry', 'compact', {
+        rescheduleOnDefer: true,
+      });
+      assert.equal(first.status, 'failed');
+      const cursorAfterFirst = botWorkspaceStore.readConsolidationCursor(projectPath, 'sess-compact-retry');
+      assert.equal(cursorAfterFirst?.processedCount, 0);
+      assert.equal(cursorAfterFirst?.consecutiveFailures, 1);
+
+      // Wait for the rescheduled idle retry to run and succeed via full Agent extraction.
+      const deadline = Date.now() + 2_000;
+      while (events.length < 2 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      assert.equal(events.length, 2, JSON.stringify(events));
+      assert.equal(events[1]?.status, 'consolidated');
+      assert.equal(events[1]?.trigger, 'idle');
+      if (events[1]?.status === 'consolidated') {
+        assert.equal(events[1].episodeWritten, true);
+        assert.equal(events[1].durableFactsWritten, 1);
+      }
+      assert.match(readFileSync(getBotMemoryFilePath(projectPath), 'utf8'), /180 秒/);
+      const finalCursor = botWorkspaceStore.readConsolidationCursor(projectPath, 'sess-compact-retry');
+      assert.equal(finalCursor?.processedCount, 2);
+      assert.equal(finalCursor?.consecutiveFailures, undefined);
+    } finally {
+      consolidator.shutdown();
+      memoryManager.close();
+    }
+  });
+});
+
+test('reanchorClearedSessionCursor prevents rescan and new-segment ID collision on Codex/Antigravity /clear', async () => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager({ externalProviders: [] });
+    const runRegistry = createBotRunRegistry();
+    const fixedNow = new Date(2026, 11, 26, 9, 15, 0);
+    const bot = botsService.createBot({
+      projectPath,
+      name: '游标重锚 Bot',
+      defaultProvider: 'codex',
+    });
+
+    const sessionId = 'sess-codex-clear';
+    let currentHistory: NormalizedMessage[] = [
+      makeMessage('ord_0', 'user', 'SEG0_OLD_USER'),
+      makeMessage('ord_1', 'assistant', 'SEG0_OLD_ASSISTANT'),
+    ];
+    const extractedDeltas: string[][] = [];
+
+    const consolidator = createBotAutoConsolidator({
+      idleDelayMs: 60_000,
+      runRegistry,
+      memoryManager,
+      fetchSessionMessages: async () => currentHistory,
+      extractor: async (context) => {
+        extractedDeltas.push(context.messages.map((m) => m.id));
+        return { episodeSummary: '' };
+      },
+      now: () => fixedNow,
+    });
+
+    try {
+      // 1. Consolidate initial live segment up through `ord_1`.
+      await consolidator.triggerImmediate(bot.botId, sessionId, 'clear');
+      assert.deepEqual(extractedDeltas[0], ['ord_0', 'ord_1']);
+      assert.equal(
+        botWorkspaceStore.readConsolidationCursor(projectPath, sessionId)?.lastMessageKey,
+        'id:ord_1',
+      );
+
+      // 2. More turns happen in seg-0, then `/clear` moves seg-0 into clearedSegments
+      //    (prefixing its IDs with `seg-0:`) and a new live segment starts again at `ord_0..ord_1`.
+      const reanchored = consolidator.reanchorClearedSessionCursor(bot.botId, sessionId, 'seg-0', []);
+      assert.equal(reanchored, true);
+      assert.equal(
+        botWorkspaceStore.readConsolidationCursor(projectPath, sessionId)?.lastMessageKey,
+        'id:seg-0:ord_1',
+      );
+      // Calling again with a second clear must NOT double-prefix an earlier segment anchor.
+      assert.equal(
+        consolidator.reanchorClearedSessionCursor(bot.botId, sessionId, 'seg-1', ['seg-0']),
+        false,
+      );
+
+      currentHistory = [
+        makeMessage('seg-0:ord_0', 'user', 'SEG0_OLD_USER'),
+        makeMessage('seg-0:ord_1', 'assistant', 'SEG0_OLD_ASSISTANT'),
+        makeMessage('seg-0:ord_2', 'user', 'SEG0_UNCONSOLIDATED_USER'),
+        makeMessage('seg-0:ord_3', 'assistant', 'SEG0_UNCONSOLIDATED_ASSISTANT'),
+        {
+          ...makeMessage('context_cleared_seg-0', 'assistant', 'Context cleared'),
+          contextCleared: true,
+        },
+        makeMessage('ord_0', 'user', 'SEG1_NEW_USER'),
+        makeMessage('ord_1', 'assistant', 'SEG1_NEW_ASSISTANT'),
+      ];
+
+      // 3. Next consolidation must anchor at `seg-0:ord_1` (neither rescanning ord_0..1
+      //    nor mistakenly jumping to the new segment's `ord_1`).
+      await consolidator.triggerImmediate(bot.botId, sessionId, 'clear');
+      assert.deepEqual(extractedDeltas[1], [
+        'seg-0:ord_2',
+        'seg-0:ord_3',
+        'context_cleared_seg-0',
+        'ord_0',
+        'ord_1',
+      ]);
+    } finally {
+      consolidator.shutdown();
+      memoryManager.close();
+    }
+  });
+});
+
+test('contextCleared boundary markers are ignored as consolidation noise', async () => {
+  await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+    const memoryManager = createBotMemoryManager({ externalProviders: [] });
+    const runRegistry = createBotRunRegistry();
+    const fixedNow = new Date(2026, 11, 26, 9, 30, 0);
+    const bot = botsService.createBot({
+      projectPath,
+      name: '清屏噪声测试 Bot',
+      defaultProvider: 'claude',
+    });
+
+    let promptInvocations = 0;
+    let capturedPrompt = '';
+    const noiseOnly = createBotAutoConsolidator({
+      idleDelayMs: 60_000,
+      runRegistry,
+      memoryManager,
+      fetchSessionMessages: async () => [
+        makeMessage('u1', 'user', '刚才准备问个问题还没收到回复'),
+        {
+          ...makeMessage('context_cleared_seg-a', 'assistant', 'Context cleared'),
+          contextCleared: true,
+        },
+      ],
+      runAgentPrompt: async () => {
+        promptInvocations += 1;
+        return { provider: 'claude', mode: 'claude-ephemeral', text: '{}' };
+      },
+      now: () => fixedNow,
+    });
+
+    const mixed = createBotAutoConsolidator({
+      idleDelayMs: 60_000,
+      runRegistry,
+      memoryManager,
+      fetchSessionMessages: async () => [
+        makeMessage('u1', 'user', '以后日志默认带请求 ID。'),
+        makeMessage('a1', 'assistant', '好的，记住了。'),
+        {
+          ...makeMessage('context_cleared_seg-b', 'assistant', 'Context cleared'),
+          contextCleared: true,
+        },
+      ],
+      runAgentPrompt: async (req) => {
+        capturedPrompt = req.userPrompt;
+        return {
+          provider: 'claude',
+          mode: 'claude-ephemeral',
+          text: JSON.stringify({ episodeReason: 'none', episodeSummary: '' }),
+        };
+      },
+      now: () => fixedNow,
+    });
+
+    try {
+      const skipped = await noiseOnly.triggerImmediate(bot.botId, 'sess-clear-noise-only', 'clear');
+      assert.equal(skipped.status, 'skipped');
+      assert.equal(promptInvocations, 0, 'contextCleared marker must not satisfy assistant presence');
+
+      await mixed.triggerImmediate(bot.botId, 'sess-clear-mixed', 'clear');
+      assert.match(capturedPrompt, /以后日志默认带请求 ID/);
+      assert.doesNotMatch(capturedPrompt, /Context cleared/);
+    } finally {
+      noiseOnly.shutdown();
+      mixed.shutdown();
       memoryManager.close();
     }
   });

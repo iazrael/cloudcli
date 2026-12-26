@@ -3714,12 +3714,13 @@ export function normalizeMemoryFactBody(content: string): string {
 
 /**
  * Returns true when a transcript message is compaction chrome (`msg.compact`),
- * an engine-generated compaction summary (`msg.isCompactSummary`), or a user `/compact`
- * slash command that must be excluded from incremental Bot memory distillation.
+ * an engine-generated compaction summary (`msg.isCompactSummary`), a `/clear`
+ * boundary marker (`msg.contextCleared`), or a user `/compact` slash command
+ * that must be excluded from incremental Bot memory distillation.
  * Consumed by `bot-auto-consolidator.service.ts` and `bot-agent-extractor.service.ts`.
  */
 export function isBotConsolidationCompactionNoise(msg: NormalizedMessage): boolean {
-  if (msg.compact || msg.isCompactSummary) {
+  if (msg.compact || msg.isCompactSummary || msg.contextCleared) {
     return true;
   }
   if (msg.role === 'user' && (msg.kind === 'text' || !msg.kind)) {
