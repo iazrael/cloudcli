@@ -41,6 +41,9 @@ type Scenario = {
   leftoversWithServerOn?: 'the installed build' | 'the installed build, crash-looping' | 'another build' | 'no build';
   /** Holds the deployment lock with this process's pid. */
   deploying?: boolean;
+  /** Sends a termination signal to the runner while the server is stopped inside `npm install`. */
+  signalDuringInstall?: NodeJS.Signals;
+  expectedExitCode?: number;
 };
 
 type FixedRuntimeScenario = {
@@ -68,7 +71,15 @@ const write = (file, content) => {
 };
 if (tool === 'npm') {
   if (args.includes('build:client')) write('dist.next/index.html', 'new');
-  if (args.includes('install')) write('node_modules/dependency/index.js', 'new');
+  if (args.includes('install')) {
+    if (scenario.signalDuringInstall) {
+      write('node_modules/dependency/index.js', 'partial-install');
+      fs.writeFileSync(process.env.STUB_INSTALL_READY, '1');
+      setInterval(() => {}, 1000);
+      return;
+    }
+    write('node_modules/dependency/index.js', 'new');
+  }
   if (args.includes('build:server')) {
     write('dist-server.next/server/index.js', 'new');
     spawnSync(process.execPath, [process.env.STUB_PROMOTE], { stdio: 'inherit' });
@@ -180,6 +191,7 @@ async function runUpdate(context: TestContext, scenario: Scenario) {
   const logPath = path.join(base, 'update.log');
   const updateLockPath = path.join(base, 'update.lock');
   const deployLockPath = path.join(base, 'deploy.lock');
+  const installReadyPath = path.join(base, 'install-ready');
   writeFileSync(statePath, JSON.stringify({ id: JOB_ID, state: 'running', error: null }));
   // The server that launched the runner holds the claim.
   writeFileSync(updateLockPath, JSON.stringify({ pid: process.pid }));
@@ -203,16 +215,26 @@ async function runUpdate(context: TestContext, scenario: Scenario) {
       STUB_SCENARIO: JSON.stringify(scenario),
       STUB_PROMOTE: path.join(APP_ROOT, 'scripts', 'promote-dist-server.mjs'),
       STUB_PM2_CALLS: callsPath,
+      STUB_INSTALL_READY: installReadyPath,
     },
     stdio: 'inherit',
     windowsHide: true,
   });
-  const exitCode = await new Promise<number | null>((resolve, reject) => {
+  const closedPromise = new Promise<number | null>((resolve, reject) => {
     child.on('error', reject);
     child.on('close', resolve);
   });
+  if (scenario.signalDuringInstall) {
+    const deadline = Date.now() + 5000;
+    while (!existsSync(installReadyPath) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    assert.equal(existsSync(installReadyPath), true, 'npm install started with the server stopped');
+    child.kill(scenario.signalDuringInstall);
+  }
+  const exitCode = await closedPromise;
 
-  assert.equal(exitCode, 0);
+  assert.equal(exitCode, scenario.expectedExitCode ?? 0);
   assert.equal(existsSync(updateLockPath), false, 'the update lock is released');
   assert.equal(existsSync(deployLockPath), scenario.deploying === true, 'only the own deployment lock is released');
   return {
@@ -309,6 +331,24 @@ test('a failed install or build puts the previous version back', async (context)
     assert.equal(result.installed.dependency, 'old');
     assert.equal(result.installed.client, 'old');
   }
+});
+
+test('SIGTERM during stopped dependency installation aborts npm install, rolls back checkout and node_modules, and restarts the server', async (context) => {
+  const result = await runUpdate(context, {
+    pull: true,
+    signalDuringInstall: 'SIGTERM',
+    expectedExitCode: 143,
+  });
+  assert.deepEqual(result.pm2Calls, ['stop', 'restart'], 'the stopped server is brought back up during rollback');
+  assert.equal(result.state.state, 'failed');
+  assert.equal(result.state.step, null);
+  assert.match(result.state.error ?? '', /Interrupted by SIGTERM; rolling back changes to restore the service/);
+  assert.doesNotMatch(result.state.error ?? '', /Rolling back failed/);
+  assert.doesNotMatch(result.state.error ?? '', /before modifying/);
+  assert.equal(result.commit, 'old');
+  assert.equal(result.dirty, '');
+  assert.deepEqual(result.installed, { client: 'old', server: 'old', dependency: 'old' });
+  assert.deepEqual(result.leftovers, []);
 });
 
 test('waits for no one while a deployment runs and touches nothing', async (context) => {

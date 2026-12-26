@@ -9,7 +9,6 @@
 // 关闭终端、按 Ctrl-C 或宿主服务重启均不会中断后台部署，也不会与 Web 升级产生嵌套进程。
 
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,6 +17,7 @@ import {
   claimProcessLock,
   getHeldLockOwner,
   releaseProcessLock,
+  resolveUpdateDirectory,
 } from '../shared/processLock.js';
 
 const APP_NAME = 'cloudcli';
@@ -36,18 +36,39 @@ function fail(message) {
   process.exit(1);
 }
 
-function resolveUpdateDirectory(appRoot) {
-  const resolved = path.resolve(appRoot);
-  const identity = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  const hash = createHash('sha256').update(identity).digest('hex').slice(0, 12);
-  return path.join(CLOUDCLI_HOME, 'updates', `${path.basename(resolved)}-${hash}`);
+function formatError(error) {
+  return error instanceof Error ? error.message : String(error);
 }
 
-function readJsonField(filePath, field) {
+function readRequiredPackageName(pkgJsonPath) {
+  if (!fs.existsSync(pkgJsonPath)) {
+    fail(`未找到 package.json：${pkgJsonPath}`);
+  }
+  let parsed;
   try {
-    const value = JSON.parse(fs.readFileSync(filePath, 'utf8'))?.[field];
-    return typeof value === 'string' && value ? value : null;
-  } catch {
+    parsed = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+  } catch (error) {
+    fail(`无法解析 package.json（${pkgJsonPath}）：${formatError(error)}`);
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    fail(`package.json 内容无效（期望 JSON 对象）：${pkgJsonPath}`);
+  }
+  if (parsed.name !== undefined && (typeof parsed.name !== 'string' || !parsed.name.trim())) {
+    fail(`package.json 的 name 字段必须是非空字符串：${pkgJsonPath}`);
+  }
+  return typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : APP_NAME;
+}
+
+function readExistingBuildCommit(buildInfoPath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(buildInfoPath, 'utf8'));
+    const commit = parsed?.commit;
+    return typeof commit === 'string' && commit ? commit : null;
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
+      return null;
+    }
+    console.warn(`[deploy] ! 读取既有构建元数据失败（${buildInfoPath}）：${formatError(error)}`);
     return null;
   }
 }
@@ -57,20 +78,21 @@ function readHeadCommit(repoRoot) {
     return execFileSync('git', ['rev-parse', 'HEAD'], {
       cwd: repoRoot,
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
     }).trim() || null;
-  } catch {
+  } catch (error) {
+    const stderr = error && typeof error === 'object' && 'stderr' in error && error.stderr
+      ? String(error.stderr).trim()
+      : '';
+    console.warn(`[deploy] ! 无法读取当前仓库 Git HEAD（${repoRoot}）：${stderr || formatError(error)}`);
     return null;
   }
 }
 
 const pkgJsonPath = path.join(REPO_ROOT, 'package.json');
-if (!fs.existsSync(pkgJsonPath)) {
-  fail(`未找到 package.json：${pkgJsonPath}`);
-}
-const pkgName = readJsonField(pkgJsonPath, 'name') || APP_NAME;
+const pkgName = readRequiredPackageName(pkgJsonPath);
 const expectedRuntimePath = path.join(CLOUDCLI_HOME, 'runtime', 'node_modules', ...pkgName.split('/'));
-const updateDirectory = resolveUpdateDirectory(expectedRuntimePath);
+const updateDirectory = resolveUpdateDirectory(CLOUDCLI_HOME, expectedRuntimePath);
 const statePath = path.join(updateDirectory, 'state.json');
 const updateLogPath = path.join(updateDirectory, 'update.log');
 const updateLockPath = path.join(updateDirectory, 'update.lock');
@@ -97,7 +119,7 @@ fs.mkdirSync(CLOUDCLI_HOME, { recursive: true });
 fs.mkdirSync(updateDirectory, { recursive: true });
 
 const startedAt = new Date();
-const fromCommit = readJsonField(path.join(expectedRuntimePath, 'dist', 'build-info.json'), 'commit') || 'unknown';
+const fromCommit = readExistingBuildCommit(path.join(expectedRuntimePath, 'dist', 'build-info.json')) || 'unknown';
 const targetCommit = readHeadCommit(REPO_ROOT);
 const initialJob = {
   id: `${startedAt.getTime()}`,
@@ -125,7 +147,9 @@ try {
   fs.rmSync(tempDeployLog, { force: true });
   fs.linkSync(updateLogPath, tempDeployLog);
   fs.renameSync(tempDeployLog, DEPLOY_LOG);
-} catch {
+} catch (error) {
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+  console.warn(`[deploy] ! 无法硬链部署日志（${code || formatError(error)}），回退为直接写入 ${DEPLOY_LOG}`);
   fs.rmSync(tempDeployLog, { force: true });
   fs.writeFileSync(DEPLOY_LOG, banner);
   runnerLogPath = DEPLOY_LOG;

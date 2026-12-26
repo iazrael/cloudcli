@@ -72,8 +72,8 @@ export function readBuiltCommit(appRoot: string, readTextFile: (filePath: string
   try {
     const parsed = JSON.parse(raw) as { commit?: unknown };
     return typeof parsed.commit === 'string' && parsed.commit ? parsed.commit : null;
-  } catch {
-    console.warn('[SystemUpdate] Invalid build metadata.');
+  } catch (error) {
+    console.warn(`[SystemUpdate] Invalid build metadata: ${error instanceof Error ? error.message : String(error)}`);
     return null;
   }
 }
@@ -146,8 +146,8 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
     if (!raw) return null;
     try {
       return JSON.parse(raw) as PersistedJob;
-    } catch {
-      console.warn('[SystemUpdate] Invalid job state.');
+    } catch (error) {
+      console.warn(`[SystemUpdate] Invalid job state: ${error instanceof Error ? error.message : String(error)}`);
       return null;
     }
   }
@@ -370,6 +370,15 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
       });
     }
 
+    const packageMetadata = readRepoPackageMetadata(repoRoot);
+    if (!packageMetadata.ok) {
+      return finalizeStatus({
+        ...emptyStatusDraft('repo-invalid', 'fixed-runtime'),
+        deployConfigured: true,
+        statusError: packageMetadata.error,
+      });
+    }
+
     let branch: string | null;
     let headCommit: string | null;
     let dirtyFiles: string[];
@@ -397,13 +406,16 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
       });
     }
 
-    const hasNewerCommit = Boolean(builtCommit && builtCommit !== headCommit);
+    // Any commit difference — upgrading, rolling back to an older commit, or
+    // bootstrapping a runtime without `dist/build-info.json` (`builtCommit === null`)
+    // — makes the source repository deployable.
+    const hasDifferentCommit = builtCommit !== headCommit;
     const reason: SystemUpdateUnsupportedReason | null = dependencies.pm2AppName ? null : 'not-pm2';
     return finalizeStatus({
       supported: reason === null,
       reason,
       installStrategy: 'fixed-runtime',
-      versionSource: hasNewerCommit ? 'local-head' : null,
+      versionSource: hasDifferentCommit ? 'local-head' : null,
       statusError: null,
       branch,
       upstream: null,
@@ -414,12 +426,12 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
       ahead: 0,
       commits: [],
       dirtyFiles,
-      availableMode: hasNewerCommit ? 'deploy' : null,
+      availableMode: hasDifferentCommit ? 'deploy' : null,
       diverged: false,
       lastFetchedAt: null,
       fetchError: null,
       deployConfigured: true,
-      repoVersion: readRepoVersion(repoRoot),
+      repoVersion: packageMetadata.version,
     });
   }
 
@@ -432,16 +444,42 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
       .slice(0, MAX_LISTED_DIRTY_FILES);
   }
 
-  /** The `version` of the source repository's package.json, or null when it cannot be read. */
-  function readRepoVersion(repoRoot: string): string | null {
-    const raw = dependencies.readTextFile(path.join(repoRoot, 'package.json'));
-    if (!raw) return null;
+  /**
+   * Parses and validates the source repository's `package.json` during status
+   * probing so a corrupt or unreadable manifest blocks deploying up front with
+   * `repo-invalid` instead of crashing the detached runner after start.
+   */
+  function readRepoPackageMetadata(
+    repoRoot: string,
+  ): { ok: true; version: string | null } | { ok: false; error: string } {
+    const packageJsonPath = path.join(repoRoot, 'package.json');
+    const raw = dependencies.readTextFile(packageJsonPath);
+    if (raw === null) {
+      return { ok: false, error: `Cannot read ${packageJsonPath}.` };
+    }
     try {
-      const parsed = JSON.parse(raw) as { version?: unknown };
-      return typeof parsed.version === 'string' && parsed.version ? parsed.version : null;
-    } catch {
-      console.warn('[SystemUpdate] Invalid source repository metadata.');
-      return null;
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        return {
+          ok: false,
+          error: `Invalid package.json in ${repoRoot}: expected a JSON object.`,
+        };
+      }
+      const record = parsed as { name?: unknown; version?: unknown };
+      if (record.name !== undefined && (typeof record.name !== 'string' || !record.name.trim())) {
+        return {
+          ok: false,
+          error: `Invalid package.json in ${repoRoot}: "name" must be a non-empty string.`,
+        };
+      }
+      const version = typeof record.version === 'string' && record.version.trim()
+        ? record.version.trim()
+        : null;
+      return { ok: true, version };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      console.warn(`[SystemUpdate] Invalid source repository package.json (${packageJsonPath}): ${detail}`);
+      return { ok: false, error: `Invalid package.json in ${repoRoot}: ${detail}` };
     }
   }
 

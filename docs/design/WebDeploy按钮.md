@@ -1,6 +1,6 @@
 # 页面一键部署与统一升级执行层（Web Deploy）
 
-> 状态：已完成 · 基准：87dd1ec5d / 2026-12-26
+> 状态：已完成 · 基准：7bfe940c8 / 2026-12-26
 
 ## 目标
 
@@ -25,18 +25,20 @@
   - `canStart: boolean`、`blockReason: SystemUpdateRefusal | null`、`statusError: string | null`：由后端统一裁决是否允许启动、阻断原因与源仓库校验错误详情，前端只负责展示，不再交叉推导。
 - **状态与阻断规则**（`server/modules/system/system.service.ts`）：
   - `git-checkout`：比较本地 HEAD、上游 `@{u}` 与运行构建 `builtCommit`；工作区脏文件或历史分叉阻断启动。
-  - `fixed-runtime`：校验 `CLOUDCLI_SOURCE_REPO` 的 `.git`、`package.json` 及 Git 可读性；失败返回 `reason: 'repo-invalid'` 并附带具体 `statusError`（保留 `deployConfigured: true` 使常驻入口可见以提示修复）。`headCommit !== builtCommit` 时给出 `availableMode: 'deploy'`；源仓库未提交改动仅作琥珀色提示、不阻断部署，且在 `headCommit === builtCommit` 时按 `up-to-date` 裁决而非误判为 `dirty`。
+  - `fixed-runtime`：校验 `CLOUDCLI_SOURCE_REPO` 的 `.git`、`package.json` 存在性与 JSON 合法性及 Git 可读性；缺失文件、`package.json` 损坏/非对象或 Git 读取失败时直接返回 `reason: 'repo-invalid'` 并附带具体 `statusError`（保留 `deployConfigured: true` 使常驻入口可见以提示修复）。只要 `builtCommit !== headCommit`（含升级、切回旧提交，以及运行构建缺少 `build-info.json` 即 `builtCommit === null` 的场景）就给出 `availableMode: 'deploy'`；源仓库未提交改动仅作琥珀色提示、不阻断部署，且在 `headCommit === builtCommit` 时按 `up-to-date` 裁决而非误判为 `dirty`。
   - **提交记录修正**：`fixed-runtime` 启动任务时 `fromCommit` 记录当前运行构建 `builtCommit ?? 'unknown'`，`targetCommit` 记录源仓库 `headCommit`。
-- **执行器归属**（`server/modules/system/system.module.ts`、`package.json`）：
+- **执行器归属与目录派生共享**（`server/modules/system/system.module.ts`、`shared/processLock.js`、`package.json`）：
   - 将 `scripts/self-update.mjs`、`shared/networkHosts.js`、`shared/processLock.js` 纳入 `package.json` 的 `files` 发布白名单。
+  - 将实例更新状态目录派生函数 `resolveUpdateDirectory(cloudcliHome, appRoot)` 收口到 `shared/processLock.js`，由 `system.module.ts` 与 `scripts/deploy.mjs` 共用，杜绝双端锁与状态路径漂移。
   - `launchUpdater` 始终调用**当前运行安装目录**（`appRoot/scripts/self-update.mjs`）的执行器，源仓库仅通过 `--repo` 提供待构建内容，杜绝跨版本升级协议失配。
 
 ### 2. 统一执行器与双策略（Update Runner）
 
 - **单一后台进程**（`scripts/self-update.mjs`）：
-  - 统一掌管 `update.lock` / `deploy.lock` 互斥、`state.json` 阶段写入、日志落盘、POSIX 进程组超时强杀（`COMMAND_TIMEOUT_MS`，杜绝外层超时后内层孤儿进程继续切换生产环境）、PM2 启动/重启、`/health` **连续 3 次目标 `commit` 校验**、失败回滚与成功后 `pm2 save`。
-  - **`git-checkout` 策略**：`fetch` / `ff-only merge` → 依赖变更时硬链备份 `node_modules.old` 并停机安装 → 构建前后端 → 晋升 `dist` / `dist-server` → 失败停机恢复 `*.old` 与原提交，成功清理 `*.old`。
-  - **`fixed-runtime` 策略**：清理死进程残留 `runtime-next-<pid>` → 校验 `ecosystem.config.cjs` 固定路径契约 →（CLI `--bump` 可选）→ 在源仓库执行 `pnpm build`（读取产物 `dist/build-info.json` 的实际 `targetCommit`）与 `pnpm pack` → 在 `runtime-next-<pid>` 执行两档源回退 `pnpm install --prod` 及 `better-sqlite3` / `node-pty` 原生兜底 → 原子切换 `runtime` ↔ `runtime-previous`（切换后保护终止信号直至校验或回滚结束）→ 失败自动恢复 `runtime-previous` 并重新校验健康，成功后更新全局 `cloudcli` CLI 软链并清理旧 tarball。
+  - 统一掌管 `update.lock` / `deploy.lock` 互斥、`state.json` 阶段写入、日志落盘、POSIX 进程组超时强杀（`COMMAND_TIMEOUT_MS`，杜绝外层超时后内层孤儿进程继续切换生产环境）、终止信号回滚保护、PM2 启动/重启、`/health` **连续 3 次目标 `commit` 校验**、失败回滚与成功后 `pm2 save`。
+  - **终止信号保护**：在修改任何运行环境之前收到 `SIGINT`/`SIGTERM`/`SIGHUP`，立即终止在途子进程组并记为失败退出；一旦 `git-checkout` 开始修改检出目录/停止服务/替换产物，信号不再直接 `process.exit()` 跳过恢复，而是中止当前步骤并进入 `rollBack()` 恢复旧代码与服务（回滚及切换后健康检查期间屏蔽二次终止信号，确保服务不会停在半路）。
+  - **`git-checkout` 策略**：`fetch` / `ff-only merge` → 依赖变更时硬链备份 `node_modules.old` 并停机安装 → 构建前后端 → 晋升 `dist` / `dist-server` → 失败或中断停机恢复 `*.old` 与原提交并重启服务，成功清理 `*.old`。
+  - **`fixed-runtime` 策略**：清理死进程残留 `runtime-next-<pid>` → 校验 `ecosystem.config.cjs` 固定路径契约 →（CLI `--bump` 可选）→ 在源仓库执行 `pnpm build`（读取产物 `dist/build-info.json` 的实际 `targetCommit`）与 `pnpm pack` → 在 `runtime-next-<pid>` 执行两档源回退 `pnpm install --prod` 及 `better-sqlite3` / `node-pty` 原生兜底 → 原子切换 `runtime` ↔ `runtime-previous`（切换前开启终止信号保护直至校验或回滚结束）→ 失败自动恢复 `runtime-previous` 并重新校验健康，成功后更新全局 `cloudcli` CLI 软链并清理旧 tarball。
 - **CLI 薄入口**（`scripts/deploy.mjs`）：
   - 保留 `pnpm run deploy [--bump]` 用法：前台预检 `deploy.lock` 后单次拉起 detached `scripts/self-update.mjs run` 写入 `~/.cloudcli/deploy.log`，前台仅 `tail -f` 跟读日志并透传退出码，不再维护第二套部署与浅健康检查逻辑。
 
@@ -55,9 +57,9 @@
 
 ## 验证
 
-- `server/modules/system/tests/system.service.test.ts`：覆盖双策略升级计划、`canStart`/`blockReason`、`fromCommit`/`targetCommit`、脏工作区在 `headCommit === builtCommit` 时的 `up-to-date` 裁决、无效仓库具体 `statusError` 透出。
+- `server/modules/system/tests/system.service.test.ts`：覆盖双策略升级计划、`canStart`/`blockReason`、`fromCommit`/`targetCommit`（含 `builtCommit === null` 时允许部署并记录 `fromCommit: 'unknown'`）、脏工作区在 `headCommit === builtCommit` 时的 `up-to-date` 裁决、缺失文件/损坏 `package.json`/Git 异常的具体 `statusError` 透出。
 - `server/modules/system/tests/keep-awake.routes.test.ts`：覆盖 `POST /api/system/update` 的 202（含 `mode: 'deploy'`）、409 拒绝码映射与 410 未启用保护。
-- `server/modules/system/tests/self-update-script.test.ts`：覆盖 `git-checkout` 与真实 `fixed-runtime` 全链路（构建/打包/暂存安装/原子切换、`/health` 连续 3 次目标 commit 校验、目标 commit 不符或 503 时自动回滚 `runtime-previous`、子命令超时整组强杀无残留孙进程）。
+- `server/modules/system/tests/self-update-script.test.ts`：覆盖 `git-checkout`（含停机安装依赖中途收到 `SIGTERM` 触发完整回滚重启服务）与真实 `fixed-runtime` 全链路（构建/打包/暂存安装/原子切换、`/health` 连续 3 次目标 commit 校验、目标 commit 不符或 503 时自动回滚 `runtime-previous`、子命令超时整组强杀无残留孙进程）。
 - `src/modules/version-upgrade/tests/SelfUpdateDialog.test.tsx` 与 `src/modules/sidebar/tests/sidebarFooterDeployEntry.test.tsx`：覆盖无效仓库报错、非 PM2 禁用按钮、已是最新带脏文件不误拦及常驻入口三态。
 - 全量门禁：`npm test`、`npm run test:client`、`npm run typecheck`、`npm run lint`、`npm run build`。
 

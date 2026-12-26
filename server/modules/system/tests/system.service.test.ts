@@ -455,6 +455,26 @@ test('a configured repository that cannot deploy stays visible with its reason a
   assert.equal(missingStatus.deployConfigured, true);
   assert.match(missingStatus.statusError ?? '', /missing package\.json/);
 
+  // Corrupt, non-object, or empty-name package.json manifests fail status
+  // probing with repo-invalid and refuse startUpdate before spawning a runner.
+  for (const badManifest of ['{ invalid json', '[]', JSON.stringify({ name: '   ', version: '2.40.0' })]) {
+    const corruptPkg = createHarness({
+      git: { 'rev-parse HEAD': 'eeee' },
+      files: { [REPO_PACKAGE_JSON]: badManifest },
+      overrides: { installMode: 'npm', repoRoot: REPO_ROOT },
+    });
+    const corruptService = createSystemUpdateService(corruptPkg.dependencies);
+    const corruptStatus = await corruptService.getStatus();
+    assert.equal(corruptStatus.supported, false);
+    assert.equal(corruptStatus.reason, 'repo-invalid');
+    assert.equal(corruptStatus.canStart, false);
+    assert.equal(corruptStatus.blockReason, 'repo-invalid');
+    assert.equal(corruptStatus.deployConfigured, true);
+    assert.match(corruptStatus.statusError ?? '', /Invalid package\.json/);
+    await assertRefused(corruptService.startUpdate(), 'repo-invalid');
+    assert.deepEqual(corruptPkg.launched, []);
+  }
+
   // A repository that exists but cannot answer git is a configuration problem
   // whose stderr cause is preserved in statusError.
   const broken = createHarness({
@@ -524,6 +544,31 @@ test('starting a deploy records builtCommit as fromCommit and repository HEAD as
   assert.equal(state.targetCommit, 'eeee', 'targetCommit tracks the source repository HEAD');
 
   await assertRefused(service.startUpdate(), 'already-running');
+});
+
+test('a fixed-runtime install without build-info still offers a deploy and records fromCommit as unknown', async () => {
+  const harness = createHarness({
+    git: { 'rev-parse HEAD': 'eeee' },
+    overrides: { installMode: 'npm', repoRoot: REPO_ROOT },
+  });
+  harness.files.delete(BUILD_INFO_PATH);
+  const service = createSystemUpdateService(harness.dependencies);
+
+  const status = await service.getStatus();
+
+  assert.equal(status.supported, true);
+  assert.equal(status.builtCommit, null);
+  assert.equal(status.availableMode, 'deploy');
+  assert.equal(status.versionSource, 'local-head');
+  assert.equal(status.canStart, true);
+  assert.equal(status.blockReason, null);
+
+  const result = await service.startUpdate();
+  assert.equal(result.mode, 'deploy');
+  assert.equal(result.installStrategy, 'fixed-runtime');
+  const state = readState(harness);
+  assert.equal(state.fromCommit, 'unknown');
+  assert.equal(state.targetCommit, 'eeee');
 });
 
 test('a deploy of the running build is refused as up to date', async () => {

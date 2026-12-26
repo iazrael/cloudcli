@@ -105,6 +105,7 @@ fs.mkdirSync(path.dirname(options.log), { recursive: true });
 fs.mkdirSync(path.dirname(options.state), { recursive: true });
 const defaultCommandCwd = strategyName === 'fixed-runtime' ? cloudcliHome : root;
 const logFd = fs.openSync(options.log, 'a');
+let logClosed = false;
 
 // PM2 flattens its process description into the server's environment. Handing
 // that to the pm2 CLI makes it think it runs inside a managed process, so the
@@ -129,16 +130,46 @@ if (strategyName === 'fixed-runtime') {
 
 const updateLockPath = path.join(path.dirname(options.state), 'update.lock');
 const deployLockPath = options['deploy-lock'] || path.join(cloudcliHome, 'deploy.lock');
-let cutoverProtected = false;
+// True once the live checkout, running PM2 process, or build directories are
+// touched; signals after this point must run `strategy.rollBack()` instead of
+// exiting cold and leaving the server stopped or half-updated.
+let environmentModified = false;
+// True during fixed-runtime cutover, post-cutover restart/health verification,
+// and active rollback, so termination signals cannot kill recovery mid-flight.
+let recoveryProtected = false;
+let pendingTerminationSignal = null;
+const activeCommandAborters = new Set();
+const activeSleepAborters = new Set();
 const cleanupCallbacks = [];
+
+function markEnvironmentModified() {
+  environmentModified = true;
+}
+
+function signalExitCode(signal) {
+  return signal === 'SIGINT' ? 130 : signal === 'SIGHUP' ? 129 : 143;
+}
+
+function signalInterruptMessage(signal, stepLabel = null) {
+  const suffix = stepLabel ? ` (during: ${stepLabel})` : '';
+  return environmentModified
+    ? `Interrupted by ${signal}; rolling back changes to restore the service.${suffix}`
+    : `Interrupted by ${signal} before modifying the running installation.${suffix}`;
+}
+
+function throwIfSignaled(stepLabel = null) {
+  if (pendingTerminationSignal && !recoveryProtected) {
+    throw new Error(signalInterruptMessage(pendingTerminationSignal, stepLabel));
+  }
+}
 
 takeOverProcessLock(updateLockPath);
 process.on('exit', () => {
   for (const callback of cleanupCallbacks) {
     try {
       callback();
-    } catch {
-      // Best-effort exit cleanup.
+    } catch (error) {
+      log(`exit cleanup failed: ${formatError(error)}`);
     }
   }
   releaseProcessLock(updateLockPath);
@@ -146,19 +177,27 @@ process.on('exit', () => {
 });
 
 function handleTerminationSignal(signal) {
-  if (cutoverProtected) {
-    log(`received ${signal} during cutover/verification; finishing health check or rollback before exiting`);
+  if (recoveryProtected) {
+    log(`received ${signal} during cutover/verification or rollback; finishing recovery before exiting`);
+    if (!pendingTerminationSignal) pendingTerminationSignal = signal;
     return;
   }
-  const message = `Interrupted by ${signal} before cutover; running installation was not modified.`;
-  log(`FAILED: ${message}`);
-  try {
-    writeState({ state: 'failed', step: null, error: message, finishedAt: new Date().toISOString() });
-  } catch {
-    // Ignore state write failures during signal exit.
+  if (pendingTerminationSignal) {
+    log(`received additional ${signal} while handling ${pendingTerminationSignal}; waiting for cleanup/rollback`);
+    return;
   }
-  const code = signal === 'SIGINT' ? 130 : signal === 'SIGHUP' ? 129 : 143;
-  process.exit(code);
+  pendingTerminationSignal = signal;
+  if (environmentModified) {
+    log(`received ${signal} after live environment modification; aborting current step to roll back`);
+  } else {
+    log(`received ${signal} before live environment modification; aborting current step`);
+  }
+  for (const abortCommand of [...activeCommandAborters]) {
+    abortCommand(signal);
+  }
+  for (const wakeSleep of [...activeSleepAborters]) {
+    wakeSleep(signal);
+  }
 }
 process.on('SIGINT', () => handleTerminationSignal('SIGINT'));
 process.on('SIGTERM', () => handleTerminationSignal('SIGTERM'));
@@ -176,7 +215,7 @@ try {
     throw new Error(`a deployment or another update is running (${deployLockPath})`);
   }
   const { targetCommit, targetAppRoot } = await strategy.prepareAndCutOver();
-  cutoverProtected = true;
+  recoveryProtected = true;
   writeState({ state: 'restarting', step: 'restart', targetCommit });
   log(`build ready at ${targetCommit}; restarting ${appName}`);
   await strategy.restart();
@@ -184,18 +223,19 @@ try {
   const problem = await findRestartProblem(targetCommit, targetAppRoot);
   if (problem) throw new Error(problem);
 
-  cutoverProtected = false;
+  recoveryProtected = false;
   writeState({ state: 'succeeded', step: null, finishedAt: new Date().toISOString() });
   log('update succeeded');
 } catch (error) {
-  let message = error instanceof Error ? error.message : String(error);
+  recoveryProtected = true;
+  let message = formatError(error);
   log(`FAILED: ${message}`);
   if (strategy.canRollBack()) {
     writeState({ state: 'running', step: 'rollback' });
     const problem = await strategy.rollBack();
     if (problem) message += ` Rolling back failed too: ${problem}`;
   }
-  cutoverProtected = false;
+  recoveryProtected = false;
   writeState({ state: 'failed', step: null, error: message, finishedAt: new Date().toISOString() });
 }
 
@@ -208,7 +248,11 @@ if (finalState === 'succeeded') {
   });
   await attempt('clean up previous build artifacts', () => strategy.cleanup());
 }
+logClosed = true;
 fs.closeSync(logFd);
+if (pendingTerminationSignal && finalState !== 'succeeded') {
+  process.exit(signalExitCode(pendingTerminationSignal));
+}
 if (exitOnFailure && finalState !== 'succeeded') {
   process.exit(1);
 }
@@ -217,6 +261,7 @@ if (exitOnFailure && finalState !== 'succeeded') {
 
 function createGitCheckoutStrategy() {
   const progress = {
+    mergeStarted: false,
     merged: false,
     depsChanged: false,
     stopped: false,
@@ -225,8 +270,13 @@ function createGitCheckoutStrategy() {
   };
   let fromCommit = null;
 
+  cleanupCallbacks.push(() => {
+    fs.rmSync(path.join(root, 'dist.next'), { recursive: true, force: true });
+    fs.rmSync(path.join(root, 'dist-server.next'), { recursive: true, force: true });
+  });
+
   return {
-    canRollBack: () => fromCommit !== null,
+    canRollBack: () => environmentModified && fromCommit !== null,
 
     async prepareAndCutOver() {
       await clearLeftoverVersion();
@@ -235,6 +285,8 @@ function createGitCheckoutStrategy() {
       if (options.mode === 'pull') {
         step('fetch');
         await execCommand('git', ['fetch', '--quiet']);
+        markEnvironmentModified();
+        progress.mergeStarted = true;
         step('merge');
         await execCommand('git', ['merge', '--ff-only', '@{u}']);
         progress.merged = (await captureCommand('git', ['rev-parse', 'HEAD'])) !== fromCommit;
@@ -243,6 +295,7 @@ function createGitCheckoutStrategy() {
       }
 
       if (progress.depsChanged) {
+        markEnvironmentModified();
         // Taken while the server still runs, so it does not add to the downtime.
         step('backup-dependencies');
         await linkTree(path.join(root, 'node_modules'), path.join(root, 'node_modules.old'));
@@ -261,11 +314,22 @@ function createGitCheckoutStrategy() {
       fs.rmSync(path.join(root, 'dist.next'), { recursive: true, force: true });
       await runShell('npm run build:client -- --outDir dist.next --emptyOutDir');
 
+      // `postbuild:server` promotes `dist-server.next` over live `dist-server`
+      // while preserving `dist-server.old`, so live files change from here on.
+      markEnvironmentModified();
       step('build-server');
-      // Read by scripts/promote-dist-server.mjs. Scoped to this command only.
-      await runShell('npm run build:server', { env: { CLOUDCLI_KEEP_PREVIOUS_BUILD: '1' } });
-      progress.replaced.push('dist-server');
+      try {
+        // Read by scripts/promote-dist-server.mjs. Scoped to this command only.
+        await runShell('npm run build:server', { env: { CLOUDCLI_KEEP_PREVIOUS_BUILD: '1' } });
+        progress.replaced.push('dist-server');
+      } catch (error) {
+        if (fs.existsSync(path.join(root, 'dist-server.old')) && !progress.replaced.includes('dist-server')) {
+          progress.replaced.push('dist-server');
+        }
+        throw error;
+      }
 
+      throwIfSignaled('promote-client');
       step('promote-client');
       promoteClientBuild();
       progress.replaced.push('dist');
@@ -286,7 +350,7 @@ function createGitCheckoutStrategy() {
         try {
           await action();
         } catch (error) {
-          const message = `${label}: ${error instanceof Error ? error.message : String(error)}`;
+          const message = `${label}: ${formatError(error)}`;
           log(`rollback step failed: ${message}`);
           problems.push(message);
         }
@@ -296,14 +360,24 @@ function createGitCheckoutStrategy() {
         try {
           await stopServer(root);
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
+          const message = formatError(error);
           log(`rollback abandoned: ${message}`);
           return `${message} Nothing was put back; the previous version is kept in the ".old" directories.`;
         }
         progress.stopped = true;
       }
       fs.rmSync(path.join(root, 'dist.next'), { recursive: true, force: true });
-      if (progress.merged) {
+      fs.rmSync(path.join(root, 'dist-server.next'), { recursive: true, force: true });
+      if (
+        !progress.replaced.includes('node_modules')
+        && fs.existsSync(path.join(root, 'node_modules.old'))
+        && fs.existsSync(path.join(root, 'node_modules'))
+      ) {
+        await restore('remove unused node_modules.old', () => (
+          fs.promises.rm(path.join(root, 'node_modules.old'), { recursive: true, force: true, maxRetries: 3 })
+        ));
+      }
+      if (progress.merged || progress.mergeStarted) {
         await restore('reset the checkout', async () => {
           if (progress.depsChanged) {
             await execCommand('git', ['checkout', 'HEAD', '--', 'package.json', 'package-lock.json']);
@@ -316,7 +390,7 @@ function createGitCheckoutStrategy() {
           try {
             swapInPrevious(name);
           } catch (error) {
-            log(`cannot move ${name}.old back, rebuilding it: ${error instanceof Error ? error.message : String(error)}`);
+            log(`cannot move ${name}.old back, rebuilding it: ${formatError(error)}`);
             const rebuild = {
               node_modules: 'npm install --include=dev',
               'dist-server': 'npm run build:server',
@@ -447,14 +521,14 @@ function createFixedRuntimeStrategy() {
   }
 
   async function ensureNativeDependencies(stagedPkgDir) {
-    const sqliteProbe = await captureCommand(process.execPath, [
-      '-e',
-      `const fs=require('fs'),path=require('path');`
-      + `const dir=fs.realpathSync(${JSON.stringify(stagedPkgDir)});`
-      + `console.log(fs.realpathSync(path.dirname(require.resolve('better-sqlite3/package.json',{paths:[dir]}))))`,
-    ], { cwd: stagedPkgDir, allowFailure: true });
-    if (!sqliteProbe) {
-      throw new Error('Cannot resolve better-sqlite3 in staged runtime (incomplete production install).');
+    const requireFromRunner = createRequire(import.meta.url);
+    const realStagedDir = fs.realpathSync(stagedPkgDir);
+    let sqliteProbe;
+    try {
+      const sqliteManifest = requireFromRunner.resolve('better-sqlite3/package.json', { paths: [realStagedDir] });
+      sqliteProbe = fs.realpathSync(path.dirname(sqliteManifest));
+    } catch (error) {
+      throw new Error(`Cannot resolve better-sqlite3 in staged runtime (${stagedPkgDir}): ${formatError(error)}`);
     }
     const sqliteBinary = path.join(sqliteProbe, 'build', 'Release', 'better_sqlite3.node');
     if (!fs.existsSync(sqliteBinary)) {
@@ -465,12 +539,17 @@ function createFixedRuntimeStrategy() {
       }
     }
 
-    const ptyProbe = await captureCommand(process.execPath, [
-      '-e',
-      `const fs=require('fs'),path=require('path');`
-      + `try{const dir=fs.realpathSync(${JSON.stringify(stagedPkgDir)});`
-      + `console.log(fs.realpathSync(path.dirname(require.resolve('node-pty/package.json',{paths:[dir]}))))}catch{}`,
-    ], { cwd: stagedPkgDir, allowFailure: true });
+    let ptyProbe = null;
+    try {
+      const ptyManifest = requireFromRunner.resolve('node-pty/package.json', { paths: [realStagedDir] });
+      ptyProbe = fs.realpathSync(path.dirname(ptyManifest));
+    } catch (error) {
+      const code = error && typeof error === 'object' ? error.code : null;
+      if (code !== 'MODULE_NOT_FOUND') {
+        throw new Error(`Cannot inspect node-pty in staged runtime (${stagedPkgDir}): ${formatError(error)}`);
+      }
+      log('node-pty is not present in staged runtime; skipping spawn-helper permission check');
+    }
     if (ptyProbe) {
       const prebuilds = path.join(ptyProbe, 'prebuilds');
       let fixedCount = 0;
@@ -488,9 +567,15 @@ function createFixedRuntimeStrategy() {
   }
 
   async function updateGlobalCliLink() {
-    const globalBinDir = await captureCommand('pnpm', ['bin', '-g'], { cwd: repoRoot, allowFailure: true });
+    let globalBinDir = null;
+    try {
+      globalBinDir = await captureCommand('pnpm', ['bin', '-g'], { cwd: repoRoot });
+    } catch (error) {
+      log(`pnpm global bin directory unavailable (${formatError(error)}); skipping global CLI symlink update`);
+      return;
+    }
     if (!globalBinDir) {
-      log('pnpm global bin directory unavailable; skipping global CLI symlink update');
+      log('pnpm global bin directory returned empty path; skipping global CLI symlink update');
       return;
     }
     fs.mkdirSync(globalBinDir, { recursive: true });
@@ -501,7 +586,12 @@ function createFixedRuntimeStrategy() {
       fs.rmSync(nextCliLink, { force: true });
       fs.symlinkSync(cliEntry, nextCliLink);
 
-      const globalRoot = await captureCommand('pnpm', ['root', '-g'], { cwd: repoRoot, allowFailure: true });
+      let globalRoot = null;
+      try {
+        globalRoot = await captureCommand('pnpm', ['root', '-g'], { cwd: repoRoot });
+      } catch (error) {
+        log(`pnpm global root unavailable (${formatError(error)}); skipping legacy global package check`);
+      }
       const globalManifest = globalRoot ? path.join(path.dirname(globalRoot), 'package.json') : null;
       if (globalManifest && fs.existsSync(globalManifest)) {
         const manifest = JSON.parse(fs.readFileSync(globalManifest, 'utf8'));
@@ -563,8 +653,9 @@ function createFixedRuntimeStrategy() {
           fs.rmSync(tempLink, { force: true });
           fs.linkSync(options.log, tempLink);
           fs.renameSync(tempLink, deployLogPath);
-        } catch {
+        } catch (error) {
           fs.rmSync(tempLink, { force: true });
+          log(`could not mirror update log to ${deployLogPath}: ${formatError(error)}`);
         }
       }
 
@@ -589,11 +680,12 @@ function createFixedRuntimeStrategy() {
         }
         fs.writeFileSync(pkgJsonPath, `${JSON.stringify(pkgData, null, 2)}\n`);
         log(`bumped version to v${pkgData.version}`);
-        const committed = await captureCommand('git', [
-          'commit', '--no-verify', '-m', `chore(release): v${pkgData.version}`, '--', pkgJsonPath,
-        ], { cwd: repoRoot, allowFailure: true });
-        if (committed === null) {
-          log('warning: could not commit bumped package.json; build fingerprint may carry -dirty');
+        try {
+          await captureCommand('git', [
+            'commit', '--no-verify', '-m', `chore(release): v${pkgData.version}`, '--', pkgJsonPath,
+          ], { cwd: repoRoot });
+        } catch (error) {
+          log(`warning: could not commit bumped package.json (${formatError(error)}); build fingerprint may carry -dirty`);
         }
       }
 
@@ -660,8 +752,11 @@ function createFixedRuntimeStrategy() {
       }
       await ensureNativeDependencies(stagedPkgDir);
 
+      throwIfSignaled('cutover');
       step('cutover');
       assertFixedEcosystem();
+      markEnvironmentModified();
+      recoveryProtected = true;
       try {
         fs.rmSync(previousRuntimeDir, { recursive: true, force: true });
         if (fs.existsSync(runtimeDir)) fs.renameSync(runtimeDir, previousRuntimeDir);
@@ -722,7 +817,7 @@ async function findRestartProblem(expectedCommit, targetAppRoot = root, timeoutM
     otherCommit = answer && !expected ? answer.commit ?? 'an unknown build' : null;
     healthyChecks = expected ? healthyChecks + 1 : 0;
     if (healthyChecks >= VERIFY_HEALTHY_CHECKS) return null;
-    await new Promise((resolve) => setTimeout(resolve, VERIFY_INTERVAL_MS));
+    await sleep(VERIFY_INTERVAL_MS);
   }
   return otherCommit
     ? `The server restarted on ${otherCommit} instead of ${expectedCommit}.`
@@ -756,7 +851,7 @@ async function stopServer(targetAppRoot = root) {
   const healthUrl = restartedServerHealthUrl(targetAppRoot);
   let problem = null;
   for (let attemptIndex = 0; attemptIndex < STOP_ATTEMPTS; attemptIndex += 1) {
-    if (attemptIndex > 0) await new Promise((resolve) => setTimeout(resolve, VERIFY_INTERVAL_MS));
+    if (attemptIndex > 0) await sleep(VERIFY_INTERVAL_MS);
     try {
       await runShell(`pm2 stop ${appName}`);
       if (!(await isAnswering(healthUrl))) return;
@@ -823,17 +918,27 @@ async function removePreviousVersion() {
 }
 
 async function linkTree(from, to) {
+  throwIfSignaled('backup-dependencies');
   if (!fs.existsSync(from)) return;
   await fs.promises.mkdir(to);
   const entries = await fs.promises.readdir(from, { withFileTypes: true });
   await Promise.all(entries.filter((entry) => !entry.isDirectory()).map(async (entry) => {
+    throwIfSignaled('backup-dependencies');
     const source = path.join(from, entry.name);
     const target = path.join(to, entry.name);
     if (entry.isSymbolicLink()) {
       await fs.promises.symlink(await fs.promises.readlink(source), target);
       return;
     }
-    await fs.promises.link(source, target).catch(() => fs.promises.copyFile(source, target));
+    try {
+      await fs.promises.link(source, target);
+    } catch (error) {
+      const code = error && typeof error === 'object' ? error.code : null;
+      if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EACCES' && code !== 'EMLINK') {
+        throw error;
+      }
+      await fs.promises.copyFile(source, target);
+    }
   }));
   for (const entry of entries) {
     if (entry.isDirectory()) await linkTree(path.join(from, entry.name), path.join(to, entry.name));
@@ -856,7 +961,11 @@ function sameInode(firstPath, secondPath) {
     const first = fs.statSync(firstPath);
     const second = fs.statSync(secondPath);
     return first.dev === second.dev && first.ino === second.ino;
-  } catch {
+  } catch (error) {
+    const code = error && typeof error === 'object' ? error.code : null;
+    if (code !== 'ENOENT') {
+      log(`sameInode check failed (${firstPath}, ${secondPath}): ${formatError(error)}`);
+    }
     return false;
   }
 }
@@ -924,8 +1033,30 @@ async function attempt(label, action) {
 }
 
 function step(name) {
+  throwIfSignaled(name);
   log(`--- ${name}`);
   writeState({ step: name });
+}
+
+function formatError(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function sleep(milliseconds) {
+  throwIfSignaled();
+  return new Promise((resolve, reject) => {
+    const onAbort = (signal) => {
+      if (recoveryProtected) return;
+      clearTimeout(timer);
+      activeSleepAborters.delete(onAbort);
+      reject(new Error(signalInterruptMessage(signal)));
+    };
+    const timer = setTimeout(() => {
+      activeSleepAborters.delete(onAbort);
+      resolve();
+    }, milliseconds);
+    activeSleepAborters.add(onAbort);
+  });
 }
 
 function mergeCommandEnv(extraEnvironment = {}) {
@@ -942,7 +1073,7 @@ function mergeCommandEnv(extraEnvironment = {}) {
 function execCommand(command, args, { cwd = defaultCommandCwd, env = {} } = {}) {
   const label = `${command} ${args.join(' ')}`;
   log(`$ ${label}`);
-  return spawnWithTimeout(
+  return runChildProcess(
     () => spawn(command, args, {
       cwd: fs.existsSync(cwd) ? cwd : defaultCommandCwd,
       env: mergeCommandEnv(env),
@@ -955,10 +1086,10 @@ function execCommand(command, args, { cwd = defaultCommandCwd, env = {} } = {}) 
 }
 
 // npm, pnpm, and pm2 are .cmd shims on Windows, which only a shell can launch.
-// On timeout the whole process group dies so grandchildren never outlive the job.
+// On timeout or termination signal the whole process group dies so grandchildren never outlive the job.
 function runShell(commandLine, { cwd = defaultCommandCwd, env = {} } = {}) {
   log(`$ ${commandLine}`);
-  return spawnWithTimeout(
+  return runChildProcess(
     () => spawn(commandLine, {
       cwd: fs.existsSync(cwd) ? cwd : defaultCommandCwd,
       env: mergeCommandEnv(env),
@@ -971,101 +1102,103 @@ function runShell(commandLine, { cwd = defaultCommandCwd, env = {} } = {}) {
   );
 }
 
-function captureCommand(command, args, { cwd = defaultCommandCwd, env = {}, allowFailure = false } = {}) {
+function captureCommand(command, args, { cwd = defaultCommandCwd, env = {} } = {}) {
   const label = `${command} ${args.join(' ')}`;
-  const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(command) || (process.platform === 'win32' && ['npm', 'pnpm', 'pm2'].includes(command));
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
+  const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)
+    || (process.platform === 'win32' && ['npm', 'pnpm', 'pm2'].includes(command));
+  return runChildProcess(
+    () => spawn(command, args, {
       cwd: fs.existsSync(cwd) ? cwd : defaultCommandCwd,
       env: mergeCommandEnv(env),
       stdio: ['ignore', 'pipe', 'pipe'],
       shell: useShell,
       windowsHide: true,
       detached: process.platform !== 'win32',
-    });
+    }),
+    label,
+    { captureOutput: true },
+  );
+}
+
+function runChildProcess(createChild, label, { captureOutput = false } = {}) {
+  if (pendingTerminationSignal && !recoveryProtected) {
+    return Promise.reject(new Error(signalInterruptMessage(pendingTerminationSignal, label)));
+  }
+  return new Promise((resolve, reject) => {
+    const child = createChild();
     const stdoutChunks = [];
     const stderrChunks = [];
-    child.stdout.on('data', (chunk) => stdoutChunks.push(chunk));
-    child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
+    if (captureOutput) {
+      child.stdout.on('data', (chunk) => stdoutChunks.push(chunk));
+      child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
+    }
 
     let settled = false;
     let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      log(`TIMEOUT after ${formatDuration(COMMAND_TIMEOUT_MS)}: ${label}`);
+    let abortedSignal = null;
+
+    const terminateChild = (reason) => {
       killProcessTree(child.pid);
       try {
         child.kill('SIGKILL');
-      } catch {
-        // Already gone.
+      } catch (error) {
+        const code = error && typeof error === 'object' ? error.code : null;
+        if (code !== 'ESRCH') {
+          log(`Could not stop child process (${reason}): ${code ?? formatError(error)}`);
+        }
       }
+    };
+
+    const abortFromSignal = (signal) => {
+      if (settled || recoveryProtected) return;
+      abortedSignal = signal;
+      log(`Stopping active command due to ${signal}: ${label}`);
+      terminateChild(signal);
+    };
+    activeCommandAborters.add(abortFromSignal);
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      log(`TIMEOUT after ${formatDuration(COMMAND_TIMEOUT_MS)}: ${label}`);
+      terminateChild('timeout');
     }, COMMAND_TIMEOUT_MS);
 
     const finish = (error, value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (error) {
-        if (allowFailure && !timedOut) resolve(null);
-        else reject(error);
-      } else {
-        resolve(value);
-      }
+      activeCommandAborters.delete(abortFromSignal);
+      if (error) reject(error);
+      else resolve(value);
     };
 
     child.on('error', (error) => {
-      finish(timedOut ? new Error(`${label} timed out after ${formatDuration(COMMAND_TIMEOUT_MS)}`) : error);
-    });
-    child.on('close', (code, signal) => {
+      if (abortedSignal) {
+        finish(new Error(signalInterruptMessage(abortedSignal, label)));
+        return;
+      }
       if (timedOut) {
         finish(new Error(`${label} timed out after ${formatDuration(COMMAND_TIMEOUT_MS)}`));
         return;
       }
-      const stderr = Buffer.concat(stderrChunks).toString('utf8').trim();
+      finish(error);
+    });
+
+    child.on('close', (code, signal) => {
+      if (abortedSignal) {
+        finish(new Error(signalInterruptMessage(abortedSignal, label)));
+        return;
+      }
+      if (timedOut) {
+        finish(new Error(`${label} timed out after ${formatDuration(COMMAND_TIMEOUT_MS)}`));
+        return;
+      }
+      const stderr = captureOutput ? Buffer.concat(stderrChunks).toString('utf8').trim() : '';
       if (code !== 0) {
         finish(new Error(`${label} exited with code ${code}${signal ? ` (signal ${signal})` : ''}${stderr ? `: ${stderr}` : ''}`));
         return;
       }
-      finish(null, Buffer.concat(stdoutChunks).toString('utf8').trim());
-    });
-  });
-}
-
-function spawnWithTimeout(createChild, label) {
-  return new Promise((resolve, reject) => {
-    const child = createChild();
-    let settled = false;
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      log(`TIMEOUT after ${formatDuration(COMMAND_TIMEOUT_MS)}: ${label}`);
-      killProcessTree(child.pid);
-      try {
-        child.kill('SIGKILL');
-      } catch (error) {
-        log(`Could not stop child process: ${error.code ?? error.name}`);
-      }
-    }, COMMAND_TIMEOUT_MS);
-    const finish = (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (error) reject(error);
-      else resolve();
-    };
-    child.on('error', (error) => {
-      finish(timedOut ? new Error(`${label} timed out after ${formatDuration(COMMAND_TIMEOUT_MS)}`) : error);
-    });
-    child.on('close', (code, signal) => {
-      if (timedOut) {
-        finish(new Error(`${label} timed out after ${formatDuration(COMMAND_TIMEOUT_MS)}`));
-        return;
-      }
-      if (code !== 0) {
-        finish(new Error(`${label} exited with code ${code}${signal ? ` (signal ${signal})` : ''}`));
-        return;
-      }
-      finish();
+      finish(null, captureOutput ? Buffer.concat(stdoutChunks).toString('utf8').trim() : undefined);
     });
   });
 }
@@ -1092,7 +1225,12 @@ function killProcessTree(pid) {
 }
 
 function log(line) {
-  fs.writeSync(logFd, `[${new Date().toISOString()}] ${line}\n`);
+  const formatted = `[${new Date().toISOString()}] ${line}\n`;
+  if (!logClosed) {
+    fs.writeSync(logFd, formatted);
+  } else {
+    process.stderr.write(formatted);
+  }
 }
 
 function readState() {

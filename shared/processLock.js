@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -114,4 +115,21 @@ export function getHeldLockOwner(lockPath) {
  */
 export function releaseProcessLock(lockPath) {
   if (readLockOwner(lockPath) === process.pid) fs.rmSync(lockPath, { force: true });
+}
+
+/**
+ * Where one installation keeps its update job (`state.json`), log (`update.log`)
+ * and lock (`update.lock`). Shared by `server/modules/system/system.module.ts`
+ * and `scripts/deploy.mjs` so Web updates and CLI deploys always address the
+ * exact same directory.
+ *
+ * @param {string} cloudcliHome
+ * @param {string} appRoot
+ * @returns {string}
+ */
+export function resolveUpdateDirectory(cloudcliHome, appRoot) {
+  const resolved = path.resolve(appRoot);
+  const identity = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  const hash = createHash('sha256').update(identity).digest('hex').slice(0, 12);
+  return path.join(cloudcliHome, 'updates', `${path.basename(resolved)}-${hash}`);
 }

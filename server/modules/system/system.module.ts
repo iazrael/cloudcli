@@ -1,5 +1,4 @@
 import { execFile, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,7 +9,12 @@ import { appConfigDb } from '@/modules/database/index.js';
 import type { SystemUpdateMode } from '@/shared/types.js';
 import { IS_PLATFORM, readTextFile } from '@/shared/utils.js';
 
-import { claimProcessLock, isProcessAlive, releaseProcessLock } from '../../../shared/processLock.js';
+import {
+  claimProcessLock,
+  isProcessAlive,
+  releaseProcessLock,
+  resolveUpdateDirectory,
+} from '../../../shared/processLock.js';
 
 import { createKeepAwakeService } from './keep-awake.service.js';
 import { createSystemRouter } from './system.routes.js';
@@ -49,17 +53,6 @@ function writeTextFile(filePath: string, content: string): void {
   const temporaryPath = `${filePath}.${process.pid}.tmp`;
   fs.writeFileSync(temporaryPath, content, 'utf8');
   fs.renameSync(temporaryPath, filePath);
-}
-
-/**
- * Where one installation keeps its update job, log and lock. Several can share
- * this home directory, and none may show or finish another one's update.
- */
-function resolveUpdateDirectory(appRoot: string): string {
-  const resolved = path.resolve(appRoot);
-  const identity = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-  const hash = createHash('sha256').update(identity).digest('hex').slice(0, 12);
-  return path.join(CLOUDCLI_HOME, 'updates', `${path.basename(resolved)}-${hash}`);
 }
 
 /** app_config key holding the keep-awake setting as `{ "enabled": boolean }`. */
@@ -126,7 +119,7 @@ export const keepAwakeService = createKeepAwakeService({
  */
 export function createSystemModule(options: SystemModuleOptions): Router {
   const pm2AppName = resolvePm2AppName();
-  const updateDirectory = resolveUpdateDirectory(options.appRoot);
+  const updateDirectory = resolveUpdateDirectory(CLOUDCLI_HOME, options.appRoot);
   const statePath = path.join(updateDirectory, 'state.json');
   const logPath = path.join(updateDirectory, 'update.log');
   const lockPath = path.join(updateDirectory, 'update.lock');
