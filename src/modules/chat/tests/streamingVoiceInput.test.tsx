@@ -393,3 +393,22 @@ test('delays uncertain receipt check while socket.bufferedAmount is actively dra
     hook.unmount();
   } finally { vi.useRealTimers(); }
 });
+
+test('does not cache an unverified AudioContext when the first start is cancelled during setup', async () => {
+  let grantFirst!: (value: unknown) => void;
+  permission = new Promise(resolve => { grantFirst = resolve; });
+  const hook = renderHook(() => useVoiceInput('session-1', target, vi.fn(), '1'));
+  act(() => { void hook.result.current.start(); });
+  // Cancel while mic permission is still pending (e.g., iOS permission prompt).
+  act(() => hook.result.current.cancel());
+  expect(FakeContext.instances).toHaveLength(1);
+  expect(FakeContext.instances[0].close).toHaveBeenCalledTimes(1);
+  await act(async () => grantFirst(stream));
+  // Next start must create a brand-new AudioContext rather than reusing the aborted one.
+  permission = Promise.resolve(stream);
+  await act(async () => { await hook.result.current.start(); });
+  expect(FakeContext.instances).toHaveLength(2);
+  expect(hook.result.current.state).toBe('recording');
+  act(() => hook.result.current.cancel());
+  hook.unmount();
+});

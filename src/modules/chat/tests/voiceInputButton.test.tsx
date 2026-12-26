@@ -83,3 +83,11 @@ test('disabled button stays mounted for layout stability and ignores pointer sta
   fireEvent(button, event);
   expect(callbacks.onStart).not.toHaveBeenCalled();
 });
+
+test('lostpointercapture while connecting does not cancel an in-flight permission prompt', () => {
+  const v = setup('idle');
+  v.pointer('pointerdown');
+  v.rerender('connecting');
+  v.pointer('lostpointercapture');
+  expect(v.onCancel).not.toHaveBeenCalled();
+});

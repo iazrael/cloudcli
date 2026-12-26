@@ -77,9 +77,9 @@ export function useVoiceInput(
   const meterClock = useRef(-Infinity);
   // A short display-only history of RMS values, reset when the recording ends.
   const waveLevels = useRef(new Float32Array(VOICE_WAVE_HISTORY_SIZE));
-  // Reuse the AudioContext and loaded worklet across turns so tap-to-speak skips cold reload.
+  // Reuse only a verified AudioContext that has already completed resume + addModule.
   const sharedContextRef = useRef<AudioContext | null>(null);
-  const workletReadyRef = useRef<Promise<void> | null>(null);
+  const workletLoadedContextRef = useRef<AudioContext | null>(null);
 
   const resetMeter = useCallback(() => {
     meterRef.current?.style.setProperty('--voice-level', '0');
@@ -122,7 +122,7 @@ export function useVoiceInput(
   const closeSharedContext = useCallback(() => {
     const ctx = sharedContextRef.current;
     sharedContextRef.current = null;
-    workletReadyRef.current = null;
+    workletLoadedContextRef.current = null;
     if (ctx && ctx.state !== 'closed') {
       ctx.onstatechange = null;
       void ctx.close().catch(() => console.warn('[voice] Audio context did not close'));
@@ -372,6 +372,10 @@ export function useVoiceInput(
         bufferedAmount: turn.socket?.bufferedAmount,
         contextState: turn.context?.state,
       });
+      // Drop any cached AudioContext if setup itself failed or timed out so the next turn starts clean.
+      if (!turn.capture && turn.context && turn.context === sharedContextRef.current) {
+        closeSharedContext();
+      }
       if (turn.intent === 'finished') void checkReceipt(turn);
       else dispose(turn, code, true);
     };
@@ -396,28 +400,34 @@ export function useVoiceInput(
     };
     try {
       turn.timer = setTimeout(() => fail('connect_timeout'), CONNECT_TIMEOUT_MS);
-      // Reuse the AudioContext (and loaded worklet) while resuming inside the original user gesture.
-      let context = sharedContextRef.current;
-      const reusedContext = Boolean(context && context.state !== 'closed');
-      if (!context || context.state === 'closed') {
+      // Reuse a previously verified AudioContext, or create a fresh one (only promoted to shared after mic_ready).
+      let context = sharedContextRef.current && sharedContextRef.current.state !== 'closed'
+        ? sharedContextRef.current
+        : null;
+      const reusedContext = Boolean(context);
+      if (!context) {
         context = new AudioContext();
-        sharedContextRef.current = context;
-        workletReadyRef.current = null;
       }
       turn.context = context;
       recordVoiceDiagnostic('start', { reusedContext, contextState: context.state });
-      const resume = context.resume();
+      const resume = context.resume().then(() => {
+        if (live()) recordVoiceDiagnostic('resume_done', { elapsedMs: Math.round(performance.now() - turn.startedAt), contextState: context!.state });
+      });
       void resume.catch(() => { if (live()) { closeSharedContext(); fail('microphone'); } });
-      const workletReady = (workletReadyRef.current ??= context.audioWorklet.addModule('/asr-pcm-worklet.js').catch((err) => {
-        workletReadyRef.current = null;
-        throw err;
-      }));
+      const workletAlreadyLoaded = workletLoadedContextRef.current === context;
+      const workletReady = workletAlreadyLoaded
+        ? Promise.resolve()
+        : context.audioWorklet.addModule('/asr-pcm-worklet.js').then(() => {
+          workletLoadedContextRef.current = context;
+          if (live()) recordVoiceDiagnostic('worklet_done', { elapsedMs: Math.round(performance.now() - turn.startedAt) });
+        });
       // Request permission and load the worklet in parallel before opening any server-side stream;
       // a slow permission dialog cannot consume the server's first-frame deadline.
-      const [stream] = await Promise.all([
-        navigator.mediaDevices.getUserMedia({audio:{channelCount:1, echoCancellation:true, noiseSuppression:true}}),
-        workletReady,
-      ]);
+      const gum = navigator.mediaDevices.getUserMedia({audio:{channelCount:1, echoCancellation:true, noiseSuppression:true}}).then((s) => {
+        if (live()) recordVoiceDiagnostic('gum_done', { elapsedMs: Math.round(performance.now() - turn.startedAt) });
+        return s;
+      });
+      const [stream] = await Promise.all([gum, workletReady]);
       if (!live()) { stream.getTracks().forEach(track => track.stop()); return; }
       turn.stream = stream;
       await resume;
@@ -430,16 +440,15 @@ export function useVoiceInput(
         });
         closeSharedContext();
         context = new AudioContext();
-        sharedContextRef.current = context;
         turn.context = context;
         await context.resume();
-        workletReadyRef.current = context.audioWorklet.addModule('/asr-pcm-worklet.js').catch((err) => {
-          workletReadyRef.current = null;
-          throw err;
-        });
-        await workletReadyRef.current;
+        await context.audioWorklet.addModule('/asr-pcm-worklet.js');
+        workletLoadedContextRef.current = context;
         if (!live()) return;
       }
+      // Only promote to the shared cache once resume + worklet + mic all succeeded cleanly.
+      sharedContextRef.current = context;
+      workletLoadedContextRef.current = context;
       recordVoiceDiagnostic('mic_ready', {
         elapsedMs: Math.round(performance.now() - turn.startedAt),
         contextState: context.state,

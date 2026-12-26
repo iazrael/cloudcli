@@ -57,7 +57,12 @@ export default function VoiceInputButton({state,disabled = false,meterRef,error,
         if (pointer.current?.id === event.pointerId) {pointer.current = null; setSliding(false); onCancel();}
       }}
       onLostPointerCapture={event => {
-        if (pointer.current?.id === event.pointerId) {pointer.current = null; setSliding(false); onCancel();}
+        if (pointer.current?.id === event.pointerId) {
+          pointer.current = null;
+          setSliding(false);
+          // System permission prompts on iOS PWA steal pointer capture while connecting; do not cancel start.
+          if (state === 'recording') onCancel();
+        }
       }}
       onPointerUp={event => {
         const current = pointer.current;
