@@ -1046,6 +1046,18 @@ export function createBotMemoryDreamService(
       ];
       // Reject the whole plan: retirement may depend on a proposed note write.
       if (affectedSlugs.some((slug) => readOnlySlugs.has(slug))) {
+        // Save it like any other finished run: the reason shows on the status card, and the cooldown
+        // keeps later polls from re-prompting the model over the same oversized note.
+        botWorkspaceStore.writeDreamState(bot.projectPath, {
+          ...prevState,
+          lastDreamAtMs: startedAtMs,
+          lastTrigger: trigger,
+          lastInputHash: bundle.inputHash,
+          lastSummary: '专题未完整加载，已跳过整理',
+          lastStats: { ...EMPTY_STATS },
+          lastStatus: 'skipped',
+          lastError: null,
+        });
         return skipAfterPrompt('incomplete_note', '专题未完整加载，已跳过整理');
       }
       if (plan.skip) {

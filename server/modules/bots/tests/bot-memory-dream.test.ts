@@ -554,6 +554,75 @@ test('BotMemoryDreamService pollScheduledDreams respects enabled toggle, window,
   });
 });
 
+test('Dream saves an incomplete-note skip and starts the cooldown, so polling stops re-prompting the model', async () => {
+  await withIsolatedDreamEnv(async ({ projectPath }) => {
+    const bot = botsService.createBot({ projectPath, name: 'StuckBot', defaultProvider: 'codex' });
+    const memoryManager = createBotMemoryManager();
+    const original = '# Note\n' + 'a'.repeat(4000);
+    botWorkspaceStore.writeKnowledgeNote(projectPath, 'topic', original);
+    let fakeNow = new Date(2026, 11, 26, 4, 10, 0);
+    let prompts = 0;
+
+    const dreamService = createBotMemoryDreamService({
+      memoryManager,
+      runRegistry: createBotRunRegistry(),
+      now: () => fakeNow,
+      pollIntervalMs: 0,
+      minIdleMs: 0,
+      getBotDreamConfig: () => ({
+        dreamEnabled: true,
+        dreamWindowStart: '04:00',
+        dreamWindowEnd: '06:00',
+        timezone: '',
+        dreamModelMode: 'follow_consolidation',
+        dreamProvider: null,
+        dreamModel: null,
+        dreamEffort: null,
+      }),
+      runAgentPrompt: async (req) => {
+        prompts += 1;
+        return {
+          text: JSON.stringify({
+            skip: false,
+            summary: '清理过长专题',
+            knowledgeNotes: { deleteSlugs: ['topic'] },
+          }),
+          provider: req.provider,
+          mode: 'codex-auxiliary-worker',
+        };
+      },
+    });
+
+    try {
+      // The plan touches a note the model only saw truncated -> skipped, but saved as a real run.
+      await dreamService.pollScheduledDreams();
+      assert.equal(prompts, 1);
+      const state = botWorkspaceStore.readDreamState(projectPath);
+      assert.equal(state.lastStatus, 'skipped');
+      assert.equal(state.lastSummary, '专题未完整加载，已跳过整理');
+      assert.equal(state.lastDreamAtMs, fakeNow.getTime());
+      assert.ok(state.lastInputHash);
+      assert.equal(botWorkspaceStore.readKnowledgeNote(projectPath, 'topic')?.content.trim(), original);
+
+      // Later polls in the same window no longer reach the model.
+      fakeNow = new Date(fakeNow.getTime() + 15 * 60 * 1000);
+      await dreamService.pollScheduledDreams();
+      fakeNow = new Date(fakeNow.getTime() + 15 * 60 * 1000);
+      await dreamService.pollScheduledDreams();
+      assert.equal(prompts, 1);
+
+      // Once the note is shortened and the cooldown has passed, the next night retries and completes.
+      botWorkspaceStore.writeKnowledgeNote(projectPath, 'topic', '# Short');
+      fakeNow = new Date(fakeNow.getTime() + 24 * 60 * 60 * 1000);
+      await dreamService.pollScheduledDreams();
+      assert.equal(prompts, 2);
+      assert.equal(botWorkspaceStore.readDreamState(projectPath).lastStatus, 'completed');
+    } finally {
+      memoryManager.close();
+    }
+  });
+});
+
 test('bots REST routes expose /:botId/automation, /:botId/activity, /:botId/memory/dream, /:botId/knowledge (incl. cold archive), and /settings/external-memory', async () => {
   await withIsolatedDreamEnv(async ({ projectPath }) => {
     const bot = botsService.createBot({
