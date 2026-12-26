@@ -4,6 +4,7 @@ import type { ProviderModelOption } from '@/shared/types';
 /** Ordered reasoning-depth tiers from weakest to strongest across all supported providers. */
 export const KNOWN_DEPTH_EFFORTS = [
   DEFAULT_EFFORT_VALUE,
+  'disabled',
   'none',
   'minimal',
   'low',

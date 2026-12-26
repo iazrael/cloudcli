@@ -230,7 +230,7 @@
     }
   },
   "composer": {
-    "reasoning": "Reasoning",
+    "reasoning": "Reasoning effort",
     "model": "Model",
     "effortDefault": "Default",
     "loadingModels": "Loading models…",
@@ -240,18 +240,23 @@
     "hideMoreModels": "Show fewer models",
     "closeModelMenu": "Close model selector",
     "effortOverridden": "Managed by active mode; turn off to restore depth",
+    "effortModeBadge": "{{mode}} mode",
+    "executionModesLabel": "Modes",
+    "effortDescDefaultWithModel": "Use model default reasoning ({{level}})",
     "effortTier": {
       "default": "Default",
+      "disabled": "Off",
       "none": "Off",
       "minimal": "Min",
       "low": "Low",
       "medium": "Med",
       "high": "High",
-      "xhigh": "Xhigh",
+      "xhigh": "XHigh",
       "max": "Max"
     },
     "effortDesc": {
       "default": "Use model default reasoning",
+      "disabled": "Respond directly without extra reasoning",
       "none": "Respond directly without extra reasoning",
       "minimal": "Minimal thinking for lowest latency",
       "low": "Fastest responses for simple edits",
@@ -700,9 +705,9 @@
     "askedBy": "From subagent: {{description}}"
   },
   "modelLibrary": {
-    "effortLevels": "Reasoning levels",
+    "effortLevels": "Reasoning effort levels",
     "effortLevelsHint": "Select the reasoning-effort levels this model accepts. If none are selected, no effort level can be chosen for this model in the composer.",
-    "effortSummary": "Reasoning: {{levels}}",
+    "effortSummary": "Reasoning effort: {{levels}}",
     "customModelsOnly": "Use only my models",
     "customModelsOnlyHint": "Hide the built-in {{provider}} models from every model picker and make your first model the default. Built-in models stay listed until you add a model.",
     "builtInModelsHidden": "Hidden from model pickers while “Use only my models” is on.",

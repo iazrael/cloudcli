@@ -4,7 +4,7 @@ import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, GitBranch, Load
 
 import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
 import { api } from '@/shared/api';
-import { DEPTH_TIER_DEFAULTS } from '@/shared/constants';
+import { formatAnyEffortLabel } from '@/shared/ui';
 import type { ExecutionTaskState, ExecutionTaskView } from '@/shared/types';
 
 type ExecutionTaskStripProps = {
@@ -68,6 +68,7 @@ function StateIcon({ state }: { state: ExecutionTaskState }) {
  */
 export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: ExecutionTaskStripProps) {
   const { t } = useTranslation('common');
+  const { t: tChat } = useTranslation('chat');
   const { tasks, needsReviewCallbacks, refresh } = useExecutionTasks({
     coordinatorSessionId,
     enabled: Boolean(coordinatorSessionId),
@@ -174,7 +175,7 @@ export function ExecutionTaskStrip({ coordinatorSessionId, onSelectSession }: Ex
                       {task.provider}
                     </span>
                     <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground" title={task.model}>
-                      {task.effort ? `${task.model} · ${DEPTH_TIER_DEFAULTS[task.effort] ?? task.effort}` : task.model}
+                      {task.effort ? `${task.model} · ${formatAnyEffortLabel(tChat, task.effort)}` : task.model}
                     </span>
                     {task.worktreeBranch && (
                       <span className="inline-flex min-w-0 items-center gap-1 truncate font-mono text-[11px] text-muted-foreground">

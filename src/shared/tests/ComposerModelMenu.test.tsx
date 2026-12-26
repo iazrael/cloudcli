@@ -98,6 +98,21 @@ describe('ComposerModelMenu', () => {
 
     rerender(
       <ComposerModelMenu
+        effort=""
+        effortOptions={[{ value: 'low' }, { value: 'high' }]}
+        onSelectEffort={vi.fn()}
+        model="GLM-5.3-Flash"
+        modelOptions={groupedModelOptions}
+        onSelectModel={vi.fn()}
+        modelsLoading={false}
+        modelsError={false}
+        onReloadModels={vi.fn()}
+      />,
+    );
+    assert.equal(screen.getByRole('button').textContent?.trim(), 'GLM-5.3-Flash');
+
+    rerender(
+      <ComposerModelMenu
         effort="medium"
         effortOptions={[{ value: 'low' }, { value: 'medium' }, { value: 'high' }, { value: 'ultra' }]}
         onSelectEffort={vi.fn()}
@@ -301,7 +316,7 @@ describe('ComposerModelMenu', () => {
     expect(highRadio.getAttribute('aria-checked')).toBe('true');
 
     fireEvent.keyDown(highRadio, { key: 'ArrowRight' });
-    expect(screen.getByRole('radio', { name: 'Xhigh' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('radio', { name: 'XHigh' }).getAttribute('aria-checked')).toBe('true');
     fireEvent.click(highRadio);
     expect(highRadio.getAttribute('aria-checked')).toBe('true');
 

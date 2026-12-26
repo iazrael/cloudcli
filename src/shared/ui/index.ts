@@ -33,6 +33,8 @@ export { Input } from '@/shared/ui/Input';
 export { LLMProviderLogo } from '@/shared/ui/LLMProviderLogo';
 export { PermissionModePicker, getPermissionModeAppearance } from '@/shared/ui/PermissionModePicker';
 export { PillBar, Pill } from '@/shared/ui/PillBar';
+export { ReasoningEffortControl } from '@/shared/ui/ReasoningEffortControl';
+export { formatAnyEffortLabel } from '@/shared/ui/reasoningEffortMeta';
 export { ScrollArea } from '@/shared/ui/ScrollArea';
 export { Shimmer } from '@/shared/ui/Shimmer';
 export { Tooltip } from '@/shared/ui/Tooltip';

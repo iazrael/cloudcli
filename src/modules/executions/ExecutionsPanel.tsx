@@ -4,8 +4,7 @@ import { GitBranch, GitMerge, X, RefreshCw, Square, Trash2 } from 'lucide-react'
 
 import { useExecutionTasks } from '@/modules/executions/hooks/useExecutionTasks';
 import { api } from '@/shared/api';
-import { DEPTH_TIER_DEFAULTS } from '@/shared/constants';
-import { useConfirmDialog } from '@/shared/ui';
+import { formatAnyEffortLabel, useConfirmDialog } from '@/shared/ui';
 import { formatWorkspaceProjectLabel } from '@/shared/utils';
 import type { ExecutionTaskView, Project } from '@/shared/types';
 
@@ -43,6 +42,7 @@ export function ExecutionTaskPanel({
   onClose,
 }: TaskPanelProps) {
   const { t } = useTranslation('common');
+  const { t: tChat } = useTranslation('chat');
   const managementOnly = managementMode ?? Boolean(onClose);
   const renderHeader = showHeader ?? Boolean(onClose);
   const { tasks, needsReviewCallbacks, isLoading, refresh } = feed;
@@ -342,7 +342,7 @@ export function ExecutionTaskPanel({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase" title={task.model}>
-                          {task.provider} · {task.model}{task.effort ? ` · ${DEPTH_TIER_DEFAULTS[task.effort] ?? task.effort}` : ''}
+                          {task.provider} · {task.model}{task.effort ? ` · ${formatAnyEffortLabel(tChat, task.effort)}` : ''}
                         </span>
                         {/* stopConfirmed is an internal safety gate, not copy: only signal it visually when a
                             finished task was never verified (server restarted mid-run, orphan process risk). */}

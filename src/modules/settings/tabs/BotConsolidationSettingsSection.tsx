@@ -8,8 +8,6 @@ import { api, readApiPayload } from '@/shared/api';
 import {
   BOT_COORDINATOR_PROVIDERS,
   DEFAULT_EFFORT_VALUE,
-  DEPTH_TIER_DEFAULTS,
-  EFFORT_MODE_TITLES,
 } from '@/shared/constants';
 import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog';
 import { PROVIDER_FALLBACK_CATALOG } from '@/shared/providerCatalogFallback';
@@ -20,8 +18,7 @@ import type {
   BotCoordinatorProvider,
   LLMProvider,
 } from '@/shared/types';
-import { Button, HelpTip, LLMProviderLogo, UnifiedModelPicker } from '@/shared/ui';
-import { partitionEffortOptions } from '@/shared/ui/composerModelPickerUtils';
+import { Button, HelpTip, LLMProviderLogo, ReasoningEffortControl, UnifiedModelPicker } from '@/shared/ui';
 import { cn, findCatalogModelOption } from '@/shared/utils';
 
 const COORDINATOR_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
@@ -34,7 +31,6 @@ function resolveFallbackCoordinatorProvider(): BotCoordinatorProvider {
 /** Rendered by `BotMemorySettingsTab` to configure the global Bot background consolidation engine. */
 export function BotConsolidationSettingsSection() {
   const { t } = useTranslation('settings');
-  const { t: tChat } = useTranslation('chat');
 
   // Persisted server view from `/api/bots/settings/consolidation` to show active mode and reset state.
   const [serverSettings, setServerSettings] = useState<BotConsolidationSettingsView | null>(null);
@@ -125,31 +121,6 @@ export function BotConsolidationSettingsSection() {
   const displayModelLabel = activeModelOption?.label
     || effectiveModelId
     || t('botConsolidation.modelPlaceholder');
-
-  const effortPartition = useMemo(
-    () => partitionEffortOptions(activeModelOption?.effort?.values ?? [], effort || DEFAULT_EFFORT_VALUE),
-    [activeModelOption?.effort?.values, effort],
-  );
-
-  const effortChoices = useMemo(
-    () => [...effortPartition.depthOptions, ...effortPartition.modeOptions],
-    [effortPartition.depthOptions, effortPartition.modeOptions],
-  );
-
-  const formatEffortLabel = useCallback((value: string): string => {
-    if (value === DEFAULT_EFFORT_VALUE) {
-      return tChat('composer.effortDefault', { defaultValue: DEPTH_TIER_DEFAULTS.default });
-    }
-    const depthDefault = DEPTH_TIER_DEFAULTS[value];
-    if (depthDefault) {
-      return tChat(`composer.effortTier.${value}`, { defaultValue: depthDefault });
-    }
-    const modeDefault = EFFORT_MODE_TITLES[value];
-    if (modeDefault) {
-      return tChat(`composer.effortMode.${value}`, { defaultValue: modeDefault });
-    }
-    return value;
-  }, [tChat]);
 
   const handleModelSelect = useCallback((nextProvider: LLMProvider, nextModel: string) => {
     const coordinatorProvider = COORDINATOR_SET.has(nextProvider)
@@ -313,42 +284,21 @@ export function BotConsolidationSettingsSection() {
                 </button>
               </div>
 
-              {effortChoices.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-medium text-muted-foreground">
-                      {t('botConsolidation.effortLabel')}
-                    </span>
-                    <HelpTip content={t('botConsolidation.effortAutoHint')} />
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    {effortChoices.map((option) => {
-                      const activeValue = effort || DEFAULT_EFFORT_VALUE;
-                      const isSelected = activeValue === option.value;
-                      return (
-                        <button
-                          key={option.value}
-                          type="button"
-                          disabled={isSaving}
-                          aria-pressed={isSelected}
-                          onClick={() => {
-                            setEffort(option.value === DEFAULT_EFFORT_VALUE ? '' : option.value);
-                            setNotice(null);
-                          }}
-                          className={cn(
-                            'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-60',
-                            isSelected
-                              ? 'border-primary/45 bg-primary/12 text-primary'
-                              : 'border-border/70 bg-background text-muted-foreground hover:text-foreground',
-                          )}
-                        >
-                          {formatEffortLabel(option.value)}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+              <ReasoningEffortControl
+                key={`${provider}:${effectiveModelId}`}
+                variant="compact"
+                value={effort || DEFAULT_EFFORT_VALUE}
+                options={activeModelOption?.effort?.values ?? []}
+                modelDefaultEffort={activeModelOption?.effort?.default}
+                onChange={(nextEffort) => {
+                  setEffort(nextEffort === DEFAULT_EFFORT_VALUE ? '' : nextEffort);
+                  setNotice(null);
+                }}
+                label={t('botConsolidation.effortLabel')}
+                labelAddon={<HelpTip content={t('botConsolidation.effortAutoHint')} />}
+                disabled={isSaving}
+                className="pt-1"
+              />
             </div>
           )}
 

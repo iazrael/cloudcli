@@ -5,17 +5,20 @@ import { useTranslation } from 'react-i18next';
 import { Check, ChevronDown, X } from 'lucide-react';
 
 import type { ProviderModelOption } from '@/shared/types';
-import { DEFAULT_EFFORT_VALUE, DEPTH_TIER_DEFAULTS } from '@/shared/constants';
+import { DEFAULT_EFFORT_VALUE } from '@/shared/constants';
 import { useComposerMenuAnchor } from '@/shared/hooks/useComposerMenuAnchor';
 import { Badge } from '@/shared/ui/Badge';
 import { ComposerMenuHeading, ComposerMenuSurface } from '@/shared/ui/ComposerMenuPrimitives';
+import { ReasoningEffortControl } from '@/shared/ui/ReasoningEffortControl';
 import {
-  KNOWN_DEPTH_EFFORTS,
+  formatEffortModeTriggerLabel,
+  formatEffortTierLabel,
+} from '@/shared/ui/reasoningEffortMeta';
+import {
   KNOWN_EXECUTION_MODES,
   formatCompactModelLabel,
   partitionEffortOptions,
   partitionFlatModelOptions,
-  resolveFallbackDepthEffort,
   stripModelProviderPrefix,
 } from '@/shared/ui/composerModelPickerUtils';
 import { cn, findCatalogModelOption } from '@/shared/utils';
@@ -78,38 +81,6 @@ function recordScopedDepth(
     [scopeAndModelKey]: depthValue,
   };
 }
-
-const DEPTH_DESC_DEFAULTS: Record<string, string> = {
-  default: 'Use model default reasoning',
-  none: 'Respond directly without extra reasoning',
-  minimal: 'Minimal thinking for lowest latency',
-  low: 'Fastest responses for simple edits',
-  medium: 'Balanced speed and depth for daily coding',
-  high: 'Deeper analysis for multi-file debugging',
-  xhigh: 'Extended reasoning for complex architecture',
-  max: 'Maximum thinking budget, highest latency',
-};
-
-const MODE_TITLE_DEFAULTS: Record<string, string> = {
-  ultra: 'Ultra',
-  ultracode: 'Ultracode',
-  persistent: 'Persistent',
-  thinking: 'Thinking',
-};
-
-const MODE_TRIGGER_SHORT_DEFAULTS: Record<string, string> = {
-  ultra: 'Ultra',
-  ultracode: 'Ultracode',
-  persistent: 'Persist',
-  thinking: 'Thinking',
-};
-
-const MODE_DESC_DEFAULTS: Record<string, string> = {
-  ultra: 'Auto task delegation',
-  ultracode: 'High effort with workflow orchestration',
-  persistent: 'Long-running execution',
-  thinking: 'Enable explicit thinking',
-};
 
 /**
  * Used by the chat module (ChatComposer) and the executions module (ExecutionsPanel)
@@ -234,28 +205,7 @@ function ComposerModelMenu({
     [t],
   );
 
-  const defaultEffortLabel = t('composer.effortDefault', { defaultValue: DEPTH_TIER_DEFAULTS.default });
-
-  const formatDepthPillLabel = useCallback(
-    (tierValue: string): string => {
-      if (tierValue === DEFAULT_EFFORT_VALUE) {
-        return defaultEffortLabel;
-      }
-      const knownDefault = DEPTH_TIER_DEFAULTS[tierValue];
-      return knownDefault
-        ? translateWithFallback(`composer.effortTier.${tierValue}`, knownDefault)
-        : tierValue;
-    },
-    [defaultEffortLabel, translateWithFallback],
-  );
-
-  const formatModeTitle = useCallback(
-    (modeValue: string): string => {
-      const fallback = MODE_TITLE_DEFAULTS[modeValue] ?? modeValue;
-      return translateWithFallback(`composer.modeTitle.${modeValue}`, fallback);
-    },
-    [translateWithFallback],
-  );
+  const defaultEffortLabel = formatEffortTierLabel(t, DEFAULT_EFFORT_VALUE);
 
   const partitionedEfforts = useMemo(
     () => partitionEffortOptions(effortOptions, effort),
@@ -271,42 +221,7 @@ function ComposerModelMenu({
   const compactModelLabel = useMemo(() => formatCompactModelLabel(modelLabel), [modelLabel]);
 
   const scopedLastDepthEffort = depthMemoryByScope[depthMemoryKey] ?? null;
-
-  const fallbackDepthTarget = useMemo(
-    () =>
-      resolveFallbackDepthEffort({
-        lastDepthEffort: scopedLastDepthEffort,
-        depthOptions: partitionedEfforts.depthOptions,
-        modelDefaultEffort: selectedModelOption?.effort?.default,
-      }),
-    [scopedLastDepthEffort, partitionedEfforts.depthOptions, selectedModelOption],
-  );
-
   const isOverriddenByMode = partitionedEfforts.activeMode !== null;
-  const activeDepthValue = isOverriddenByMode
-    ? fallbackDepthTarget
-    : partitionedEfforts.depthOptions.some((item) => item.value === effort)
-      ? effort
-      : DEFAULT_EFFORT_VALUE;
-
-  const activeDepthDescription = useMemo(() => {
-    if (isOverriddenByMode) {
-      return translateWithFallback(
-        'composer.effortOverridden',
-        'Managed by active mode; turn off to restore depth',
-      );
-    }
-    const matchedOption = partitionedEfforts.depthOptions.find(
-      (item) => item.value === activeDepthValue,
-    );
-    if ((KNOWN_DEPTH_EFFORTS as readonly string[]).includes(activeDepthValue)) {
-      return translateWithFallback(
-        `composer.effortDesc.${activeDepthValue}`,
-        matchedOption?.description ?? DEPTH_DESC_DEFAULTS[activeDepthValue] ?? '',
-      );
-    }
-    return matchedOption?.description ?? '';
-  }, [activeDepthValue, isOverriddenByMode, partitionedEfforts.depthOptions, translateWithFallback]);
 
   const groupedModelSections = useMemo(() => {
     const hasAnyGroup = modelOptions.some((opt) => Boolean(opt.group));
@@ -333,49 +248,20 @@ function ComposerModelMenu({
     [modelOptions, selectedModelOption, isMoreModelsOpen],
   );
 
-  const handleSelectDepth = useCallback(
-    (nextDepth: string) => {
-      setDepthMemoryByScope((prev) => recordScopedDepth(prev, depthMemoryKey, nextDepth));
-      onSelectEffort(nextDepth);
+  const handleSelectEffortChange = useCallback(
+    (nextEffort: string) => {
+      const isNextMode = (KNOWN_EXECUTION_MODES as readonly string[]).includes(nextEffort);
+      if (isNextMode) {
+        if (partitionedEfforts.activeMode === null) {
+          const depthToRemember = effort.trim() || DEFAULT_EFFORT_VALUE;
+          setDepthMemoryByScope((prev) => recordScopedDepth(prev, depthMemoryKey, depthToRemember));
+        }
+      } else {
+        setDepthMemoryByScope((prev) => recordScopedDepth(prev, depthMemoryKey, nextEffort));
+      }
+      onSelectEffort(nextEffort);
     },
-    [depthMemoryKey, onSelectEffort],
-  );
-
-  const handleToggleMode = useCallback(
-    (modeValue: string) => {
-      if (partitionedEfforts.activeMode === modeValue) {
-        onSelectEffort(fallbackDepthTarget);
-        return;
-      }
-      if (partitionedEfforts.activeMode === null) {
-        setDepthMemoryByScope((prev) => recordScopedDepth(prev, depthMemoryKey, effort));
-      }
-      onSelectEffort(modeValue);
-    },
-    [depthMemoryKey, effort, fallbackDepthTarget, onSelectEffort, partitionedEfforts.activeMode],
-  );
-
-  const handleDepthKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
-      if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') {
-        return;
-      }
-      const total = partitionedEfforts.depthOptions.length;
-      if (total <= 1) {
-        return;
-      }
-      event.preventDefault();
-      const delta = event.key === 'ArrowRight' ? 1 : -1;
-      const nextIndex = (currentIndex + delta + total) % total;
-      const nextOption = partitionedEfforts.depthOptions[nextIndex];
-      if (!nextOption) {
-        return;
-      }
-      handleSelectDepth(nextOption.value);
-      const radios = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
-      radios?.[nextIndex]?.focus();
-    },
-    [handleSelectDepth, partitionedEfforts.depthOptions],
+    [depthMemoryKey, effort, onSelectEffort, partitionedEfforts.activeMode],
   );
 
   const handleModelListKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -501,16 +387,14 @@ function ComposerModelMenu({
   }
 
   const triggerTierBadge = (() => {
-    if (!hasEffortSection || effort === DEFAULT_EFFORT_VALUE) {
+    const trimmedEffort = effort.trim();
+    if (!hasEffortSection || !trimmedEffort || trimmedEffort === DEFAULT_EFFORT_VALUE) {
       return null;
     }
     if (partitionedEfforts.activeMode) {
-      return (
-        MODE_TRIGGER_SHORT_DEFAULTS[partitionedEfforts.activeMode]
-        ?? formatModeTitle(partitionedEfforts.activeMode)
-      );
+      return formatEffortModeTriggerLabel(t, partitionedEfforts.activeMode);
     }
-    return formatDepthPillLabel(effort);
+    return formatEffortTierLabel(t, trimmedEffort);
   })();
 
   const triggerPrimaryLabel = hasModelSection
@@ -612,110 +496,18 @@ function ComposerModelMenu({
       {hasEffortSection && (
         <div
           className={cn(
-            'shrink-0 px-3 pb-3 pt-2 sm:px-0 sm:pb-0',
+            'shrink-0 px-3 pb-3 pt-2.5 sm:px-0 sm:pb-0',
             hasModelSection && 'mt-1.5 border-t border-border',
           )}
         >
-          {partitionedEfforts.depthOptions.length > 0 && (
-            <div>
-              <p className="px-1 pb-1.5 text-xs font-medium text-muted-foreground sm:text-[11px]">
-                {t('composer.reasoning', { defaultValue: 'Reasoning' })}
-              </p>
-              <div
-                role="radiogroup"
-                aria-label={t('composer.reasoning', { defaultValue: 'Reasoning' })}
-                className={cn(
-                  'flex items-center gap-1 overflow-x-auto rounded-lg bg-muted/70 p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
-                  isOverriddenByMode && 'opacity-65',
-                )}
-              >
-                {partitionedEfforts.depthOptions.map((option, index) => {
-                  const isSelectedDepth = !isOverriddenByMode && option.value === activeDepthValue;
-                  const isRememberedDepth = isOverriddenByMode && option.value === activeDepthValue;
-                  const depthId = option.value;
-                  return (
-                    <button
-                      key={depthId}
-                      type="button"
-                      role="radio"
-                      aria-checked={isSelectedDepth}
-                      onClick={() => handleSelectDepth(option.value)}
-                      onKeyDown={(event) => handleDepthKeyDown(event, index)}
-                      className={cn(
-                        'min-h-10 flex-1 shrink-0 rounded-md px-2 text-xs font-medium capitalize transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8',
-                        isSelectedDepth
-                          ? 'bg-primary text-primary-foreground font-semibold shadow-sm'
-                          : isRememberedDepth
-                            ? 'border border-dashed border-border bg-background/50 text-muted-foreground'
-                            : 'text-muted-foreground hover:text-foreground',
-                      )}
-                    >
-                      {formatDepthPillLabel(option.value)}
-                    </button>
-                  );
-                })}
-              </div>
-              {activeDepthDescription && (
-                <p className="mt-1.5 truncate px-1 text-xs text-muted-foreground">
-                  {activeDepthDescription}
-                </p>
-              )}
-            </div>
-          )}
-
-          {partitionedEfforts.modeOptions.length > 0 && (
-            <div className="mt-2.5">
-              <div
-                className={cn(
-                  'grid gap-2',
-                  partitionedEfforts.modeOptions.length > 1 ? 'grid-cols-2' : 'grid-cols-1',
-                )}
-              >
-                {partitionedEfforts.modeOptions.map((modeOption) => {
-                  const modeId = modeOption.value;
-                  const isModeActive = partitionedEfforts.activeMode === modeId;
-                  const modeTitle = formatModeTitle(modeId);
-                  const modeSubtitle = translateWithFallback(
-                    `composer.modeDesc.${modeId}`,
-                    MODE_DESC_DEFAULTS[modeId] ?? modeOption.description ?? '',
-                  );
-                  return (
-                    <button
-                      key={modeId}
-                      type="button"
-                      role="switch"
-                      aria-checked={isModeActive}
-                      onClick={() => handleToggleMode(modeId)}
-                      className={cn(
-                        'flex min-h-11 items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-10',
-                        isModeActive
-                          ? 'border-primary bg-primary/10 text-foreground'
-                          : 'border-border bg-muted/30 text-foreground/90 hover:bg-accent/60',
-                      )}
-                    >
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-1.5 text-xs font-semibold">
-                          <span
-                            aria-hidden="true"
-                            className={cn(
-                              'h-2 w-2 shrink-0 rounded-full transition-colors',
-                              isModeActive ? 'bg-primary' : 'bg-muted-foreground/40',
-                            )}
-                          />
-                          <span className="truncate">{modeTitle}</span>
-                        </span>
-                        {modeSubtitle && (
-                          <span className="mt-0.5 block truncate text-[11px] leading-4 text-muted-foreground">
-                            {modeSubtitle}
-                          </span>
-                        )}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+          <ReasoningEffortControl
+            variant="sheet"
+            value={effort}
+            options={effortOptions}
+            modelDefaultEffort={selectedModelOption?.effort?.default}
+            fallbackDepthEffort={scopedLastDepthEffort}
+            onChange={handleSelectEffortChange}
+          />
         </div>
       )}
     </>

@@ -17,8 +17,6 @@ import { api, readApiPayload } from '@/shared/api';
 import {
   BOT_COORDINATOR_PROVIDERS,
   DEFAULT_EFFORT_VALUE,
-  DEPTH_TIER_DEFAULTS,
-  EFFORT_MODE_TITLES,
 } from '@/shared/constants';
 import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog';
 import { PROVIDER_FALLBACK_CATALOG } from '@/shared/providerCatalogFallback';
@@ -30,8 +28,7 @@ import type {
   BotSummary,
   LLMProvider,
 } from '@/shared/types';
-import { Button, HelpTip, LLMProviderLogo, UnifiedModelPicker } from '@/shared/ui';
-import { partitionEffortOptions } from '@/shared/ui/composerModelPickerUtils';
+import { Button, HelpTip, LLMProviderLogo, ReasoningEffortControl, UnifiedModelPicker } from '@/shared/ui';
 import { cn, findCatalogModelOption } from '@/shared/utils';
 
 type BotAutomationTabProps = {
@@ -48,7 +45,6 @@ const COORDINATOR_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
  */
 export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
   const { t } = useTranslation('bots');
-  const { t: tChat } = useTranslation('chat');
 
   // Persisted per-Bot automation view fetched from `GET /api/bots/:botId/automation`.
   const [serverView, setServerView] = useState<BotAutomationSettingsView | null>(null);
@@ -161,31 +157,6 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
   const displayModelLabel = activeModelOption?.label
     || effectiveModelId
     || t('automation.modelPlaceholder');
-
-  const effortPartition = useMemo(
-    () => partitionEffortOptions(activeModelOption?.effort?.values ?? [], dreamEffort || DEFAULT_EFFORT_VALUE),
-    [activeModelOption?.effort?.values, dreamEffort],
-  );
-
-  const effortChoices = useMemo(
-    () => [...effortPartition.depthOptions, ...effortPartition.modeOptions],
-    [effortPartition.depthOptions, effortPartition.modeOptions],
-  );
-
-  const formatEffortLabel = useCallback((value: string): string => {
-    if (value === DEFAULT_EFFORT_VALUE) {
-      return tChat('composer.effortDefault', { defaultValue: DEPTH_TIER_DEFAULTS.default });
-    }
-    const depthDefault = DEPTH_TIER_DEFAULTS[value];
-    if (depthDefault) {
-      return tChat(`composer.effortTier.${value}`, { defaultValue: depthDefault });
-    }
-    const modeDefault = EFFORT_MODE_TITLES[value];
-    if (modeDefault) {
-      return tChat(`composer.effortMode.${value}`, { defaultValue: modeDefault });
-    }
-    return value;
-  }, [tChat]);
 
   const handleModelSelect = useCallback((nextProvider: LLMProvider, nextModel: string) => {
     const resolved = COORDINATOR_SET.has(nextProvider)
@@ -455,37 +426,20 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
                       <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
                     </button>
 
-                    {effortChoices.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px] text-muted-foreground">
-                          {t('automation.dreamEffortLabel')}
-                        </span>
-                        {effortChoices.map((option) => {
-                          const activeValue = dreamEffort || DEFAULT_EFFORT_VALUE;
-                          const isSelected = activeValue === option.value;
-                          return (
-                            <button
-                              key={option.value}
-                              type="button"
-                              disabled={isReadOnly || saving}
-                              aria-pressed={isSelected}
-                              onClick={() => {
-                                setDreamEffort(option.value === DEFAULT_EFFORT_VALUE ? '' : option.value);
-                                setNotice(null);
-                              }}
-                              className={cn(
-                                'rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-60',
-                                isSelected
-                                  ? 'border-primary/40 bg-primary/10 text-primary'
-                                  : 'border-border/70 bg-background text-muted-foreground hover:text-foreground',
-                              )}
-                            >
-                              {formatEffortLabel(option.value)}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
+                    <ReasoningEffortControl
+                      key={`${dreamProvider}:${effectiveModelId}`}
+                      variant="compact"
+                      value={dreamEffort || DEFAULT_EFFORT_VALUE}
+                      options={activeModelOption?.effort?.values ?? []}
+                      modelDefaultEffort={activeModelOption?.effort?.default}
+                      onChange={(nextEffort) => {
+                        setDreamEffort(nextEffort === DEFAULT_EFFORT_VALUE ? '' : nextEffort);
+                        setNotice(null);
+                      }}
+                      label={t('automation.dreamEffortLabel')}
+                      disabled={isReadOnly || saving}
+                      className="pt-1"
+                    />
                   </div>
                 )}
               </div>

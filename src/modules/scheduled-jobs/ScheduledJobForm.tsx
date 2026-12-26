@@ -15,8 +15,7 @@ import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog'
 import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
 import { ExpandableTextarea } from '@/modules/scheduled-jobs/ExpandableTextarea';
-import { HelpTip, LLMProviderLogo, PermissionModePicker, UnifiedModelPicker } from '@/shared/ui';
-import { partitionEffortOptions } from '@/shared/ui/composerModelPickerUtils';
+import { HelpTip, LLMProviderLogo, PermissionModePicker, ReasoningEffortControl, UnifiedModelPicker } from '@/shared/ui';
 import { findCatalogModelOption, readLocalDateTimeInputValue, toLocalDateTimeInputValue } from '@/shared/utils';
 import { DEFAULT_EFFORT_VALUE, SCHEDULED_JOB_ROTATE_AFTER_DAYS_OPTIONS } from '@/shared/constants';
 import { useProviderAuthStatus } from '@/modules/provider-auth';
@@ -187,9 +186,6 @@ export function ScheduledJobForm({
   // The picker opens above the inline job editor.
   const [pickerOpen, setPickerOpen] = useState(false);
   const selected = model ? findCatalogModelOption(catalog[provider]?.OPTIONS ?? [], model) : null;
-  const { depthOptions, modeOptions } = partitionEffortOptions(selected?.effort?.values ?? [], effort);
-  const choices = [...depthOptions, ...modeOptions];
-  const { t: tChat } = useTranslation('chat');
   const [permissionMode, setPermissionMode] = useState(() => {
     const stored = editingJob?.options.permissionMode;
     return typeof stored === 'string' && stored ? stored : 'bypassPermissions';
@@ -376,23 +372,16 @@ export function ScheduledJobForm({
         </div>
       </div>
 
-      {!isBoundReuse && choices.length > 0 && (
-        <div className="space-y-1.5">
-          <span className="text-xs font-medium text-muted-foreground">{t('form.effort')}</span>
-          <div className="flex flex-wrap gap-1.5">
-            {choices.map(({ value }) => (
-              <button
-                type="button"
-                key={value}
-                aria-pressed={(effort || DEFAULT_EFFORT_VALUE) === value}
-                onClick={() => setEffort(value === DEFAULT_EFFORT_VALUE ? '' : value)}
-                className="rounded-full border border-border/70 bg-background px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground aria-pressed:border-primary/40 aria-pressed:bg-primary/10 aria-pressed:text-primary"
-              >
-                {tChat([`composer.effortTier.${value}`, `composer.effortMode.${value}`], { defaultValue: value })}
-              </button>
-            ))}
-          </div>
-        </div>
+      {!isBoundReuse && (
+        <ReasoningEffortControl
+          key={`${provider}:${model}`}
+          variant="compact"
+          value={effort || DEFAULT_EFFORT_VALUE}
+          options={selected?.effort?.values ?? []}
+          modelDefaultEffort={selected?.effort?.default}
+          onChange={(nextEffort) => setEffort(nextEffort === DEFAULT_EFFORT_VALUE ? '' : nextEffort)}
+          label={t('form.effort')}
+        />
       )}
       <UnifiedModelPicker
         open={pickerOpen}

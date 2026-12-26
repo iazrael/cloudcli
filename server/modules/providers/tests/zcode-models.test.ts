@@ -710,7 +710,7 @@ test('native options carry engine reasoning levels and sends default to the top 
     assert.deepEqual(qwen?.effort?.values.map((v) => v.value), ['low', 'medium', 'xhigh']);
     assert.equal(qwen?.effort?.default, 'xhigh');
     const deepseek = definition.OPTIONS.find((opt) => opt.value === 'deepseek-x');
-    assert.deepEqual(deepseek?.effort?.values.map((v) => v.value), ['low', 'high', 'max', 'disabled']);
+    assert.deepEqual(deepseek?.effort?.values.map((v) => v.value), ['disabled', 'low', 'high', 'max']);
     assert.equal(deepseek?.effort?.default, 'max');
     // A disabled/enabled toggle is not an effort picker for the menu.
     const manual = definition.OPTIONS.find((opt) => opt.value === 'manual-y');

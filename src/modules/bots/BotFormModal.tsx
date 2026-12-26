@@ -23,8 +23,6 @@ import { api } from '@/shared/api';
 import {
   BOT_COORDINATOR_PROVIDERS,
   DEFAULT_EFFORT_VALUE,
-  DEPTH_TIER_DEFAULTS,
-  EFFORT_MODE_TITLES,
 } from '@/shared/constants';
 import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog';
 import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
@@ -46,9 +44,9 @@ import {
   Input,
   LLMProviderLogo,
   PermissionModePicker,
+  ReasoningEffortControl,
   UnifiedModelPicker,
 } from '@/shared/ui';
-import { partitionEffortOptions } from '@/shared/ui/composerModelPickerUtils';
 import { cn, findCatalogModelOption } from '@/shared/utils';
 import type {
   BotCoordinatorProvider,
@@ -138,7 +136,6 @@ function BotFormModalContent({
   onOpenAgentsFile,
 }: BotFormModalProps) {
   const { t } = useTranslation('bots');
-  const { t: tChat } = useTranslation('chat');
 
   const isEditing = Boolean(bot);
   const isReadOnly = Boolean(bot && bot.status !== 'active');
@@ -320,31 +317,6 @@ function BotFormModalContent({
   );
 
   const displayModelLabel = activeModelOption?.label || effectiveModelId || t('form.modelPlaceholder');
-
-  const effortPartition = useMemo(
-    () => partitionEffortOptions(activeModelOption?.effort?.values ?? [], defaultEffort || DEFAULT_EFFORT_VALUE),
-    [activeModelOption?.effort?.values, defaultEffort],
-  );
-
-  const effortChoices = useMemo(
-    () => [...effortPartition.depthOptions, ...effortPartition.modeOptions],
-    [effortPartition.depthOptions, effortPartition.modeOptions],
-  );
-
-  const formatEffortLabel = useCallback((value: string): string => {
-    if (value === DEFAULT_EFFORT_VALUE) {
-      return tChat('composer.effortDefault', { defaultValue: DEPTH_TIER_DEFAULTS.default });
-    }
-    const depthDefault = DEPTH_TIER_DEFAULTS[value];
-    if (depthDefault) {
-      return tChat(`composer.effortTier.${value}`, { defaultValue: depthDefault });
-    }
-    const modeDefault = EFFORT_MODE_TITLES[value];
-    if (modeDefault) {
-      return tChat(`composer.effortMode.${value}`, { defaultValue: modeDefault });
-    }
-    return value;
-  }, [tChat]);
 
   const handleModelSelect = useCallback((nextProvider: LLMProvider, nextModel: string) => {
     const coordinatorProvider = COORDINATOR_SET.has(nextProvider)
@@ -760,36 +732,17 @@ function BotFormModalContent({
                   <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
                 </button>
 
-                {effortChoices.length > 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                    <span className="text-[11px] font-medium text-muted-foreground">
-                      {t('form.effortPillsLabel')}
-                    </span>
-                    <div className="flex flex-wrap gap-1">
-                      {effortChoices.map((option) => {
-                        const activeValue = defaultEffort || DEFAULT_EFFORT_VALUE;
-                        const isSelected = activeValue === option.value;
-                        return (
-                          <button
-                            key={option.value}
-                            type="button"
-                            disabled={isReadOnly}
-                            aria-pressed={isSelected}
-                            onClick={() => setDefaultEffort(option.value === DEFAULT_EFFORT_VALUE ? '' : option.value)}
-                            className={cn(
-                              'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60',
-                              isSelected
-                                ? 'border-primary/45 bg-primary/12 text-primary shadow-2xs'
-                                : 'border-border/70 bg-background text-muted-foreground hover:text-foreground',
-                            )}
-                          >
-                            {formatEffortLabel(option.value)}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
+                <ReasoningEffortControl
+                  key={`${defaultProvider}:${effectiveModelId}`}
+                  variant="compact"
+                  value={defaultEffort || DEFAULT_EFFORT_VALUE}
+                  options={activeModelOption?.effort?.values ?? []}
+                  modelDefaultEffort={activeModelOption?.effort?.default}
+                  onChange={(nextEffort) => setDefaultEffort(nextEffort === DEFAULT_EFFORT_VALUE ? '' : nextEffort)}
+                  label={t('form.effortPillsLabel')}
+                  disabled={isReadOnly}
+                  className="pt-1"
+                />
               </div>
             </section>
 

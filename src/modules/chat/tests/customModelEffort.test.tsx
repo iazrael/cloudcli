@@ -176,7 +176,7 @@ test('editing a custom model keeps its default level and can clear its levels', 
   const { actions, updated } = createActions();
   render(<ModelLibraryPanel initialProvider="claude" providerModelCatalog={CATALOG} actions={actions} />);
 
-  screen.getByText('Reasoning: low · high');
+  screen.getByText('Reasoning effort: low · high');
   fireEvent.click(screen.getByRole('button', { name: 'Edit My Custom Model' }));
   screen.getByRole('button', { name: 'low', pressed: true });
   screen.getByRole('button', { name: 'high', pressed: true });
@@ -198,7 +198,7 @@ test('OpenCode offers its effort levels even when no visible built-in model decl
   const { actions, created } = createActions();
   render(<ModelLibraryPanel initialProvider="opencode" providerModelCatalog={CATALOG} actions={actions} />);
 
-  screen.getByText('Reasoning levels');
+  screen.getByText('Reasoning effort levels');
   fireEvent.change(screen.getByLabelText('Model name'), { target: { value: 'Router model' } });
   fireEvent.change(screen.getByLabelText('Model ID'), { target: { value: 'openrouter/router-model' } });
   fireEvent.click(screen.getByRole('button', { name: 'high' }));
@@ -213,7 +213,7 @@ test('providers without effort support show no effort levels and send none', asy
   const { actions, created } = createActions();
   render(<ModelLibraryPanel initialProvider="cursor" providerModelCatalog={CATALOG} actions={actions} />);
 
-  assert.equal(screen.queryByText('Reasoning levels'), null);
+  assert.equal(screen.queryByText('Reasoning effort levels'), null);
   fireEvent.change(screen.getByLabelText('Model name'), { target: { value: 'Cursor Custom' } });
   fireEvent.change(screen.getByLabelText('Model ID'), { target: { value: 'cursor-custom' } });
   fireEvent.click(screen.getByRole('button', { name: 'Add model' }));

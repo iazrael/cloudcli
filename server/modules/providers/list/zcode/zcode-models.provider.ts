@@ -65,15 +65,24 @@ export const ZCODE_BUILTIN_MODELS: ProviderModelsDefinition = {
 };
 
 const EFFORT_DESCRIPTIONS: Record<string, string> = {
+  disabled: 'Respond directly without extra reasoning',
+  none: 'Respond directly without extra reasoning',
+  minimal: 'Minimal thinking for lowest latency',
   low: 'Faster, less detailed reasoning',
+  medium: 'Balanced reasoning for everyday tasks',
   high: 'Balanced reasoning for most tasks',
+  xhigh: 'Extended reasoning for complex tasks',
   max: 'Maximum reasoning for complex tasks',
 };
 
 const REASONING_EFFORT_ORDER: Record<string, number> = {
+  disabled: 0,
+  none: 0,
+  minimal: 5,
   low: 10,
   medium: 20,
   high: 30,
+  xhigh: 35,
   max: 40,
 };
 

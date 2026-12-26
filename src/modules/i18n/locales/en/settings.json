@@ -269,7 +269,7 @@
     "statusBotDefault": "Following each Bot's own engine",
     "modelLabel": "Engine & Model",
     "modelPlaceholder": "Use provider default model",
-    "effortLabel": "Reasoning Effort",
+    "effortLabel": "Reasoning effort",
     "effortAutoHint": "Choosing Default lets background consolidation use a lightweight effort tier automatically.",
     "saveButton": "Save Consolidation Settings",
     "saveSuccess": "Memory consolidation engine settings saved and applied immediately.",

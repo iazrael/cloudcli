@@ -351,9 +351,9 @@ describe('BotMemorySettingsTab', () => {
     expect(screen.getByRole('dialog').parentElement?.classList.contains('z-[10000]')).toBe(true);
     fireEvent.click(codexOption);
 
-    // Effort pills dynamically reflect Codex GPT-5.4 Mini (`low`, `medium`, `high`).
-    const medPill = await screen.findByRole('button', { name: /effortTier\.medium|Med/i });
-    expect(screen.queryByRole('button', { name: /effortTier\.max|Max/i })).toBeNull();
+    // Effort slider dynamically reflects Codex GPT-5.4 Mini (`low`, `medium`, `high`).
+    const medPill = await screen.findByRole('radio', { name: /effortTier\.medium|Med/i });
+    expect(screen.queryByRole('radio', { name: /effortTier\.max|Max/i })).toBeNull();
     fireEvent.click(medPill);
 
     // Re-open picker and switch to Claude Sonnet 4.6 -> incompatible `medium` clears, `max` appears.
@@ -361,8 +361,8 @@ describe('BotMemorySettingsTab', () => {
     const claudeOption = await screen.findByText('Claude Sonnet 4.6');
     fireEvent.click(claudeOption);
 
-    const maxPill = await screen.findByRole('button', { name: /effortTier\.max|Max/i });
-    expect(screen.queryByRole('button', { name: /effortTier\.medium|Med/i })).toBeNull();
+    const maxPill = await screen.findByRole('radio', { name: /effortTier\.max|Max/i });
+    expect(screen.queryByRole('radio', { name: /effortTier\.medium|Med/i })).toBeNull();
     fireEvent.click(maxPill);
 
     fireEvent.click(screen.getByRole('button', { name: /botConsolidation\.saveButton/i }));

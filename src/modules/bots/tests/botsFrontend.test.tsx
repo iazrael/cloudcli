@@ -401,7 +401,7 @@ describe('BotFormModal', () => {
     const zcodeOption = await screen.findByRole('option', { name: /GLM-5\.3-Flash/ });
     fireEvent.click(zcodeOption);
 
-    const highEffortPill = await screen.findByRole('button', { name: 'High' });
+    const highEffortPill = await screen.findByRole('radio', { name: 'High' });
     fireEvent.click(highEffortPill);
 
     fireEvent.click(screen.getByRole('button', { name: 'Create & set up' }));

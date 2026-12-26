@@ -26,7 +26,7 @@
     "autoModel": "自动沿用",
     "boundModel": "跟随绑定会话",
     "resetModel": "恢复自动沿用",
-    "effort": "推理深度",
+    "effort": "推理强度",
     "provider": "引擎",
     "prompt": "提示词",
     "promptPlaceholder": "每次运行时执行什么？",

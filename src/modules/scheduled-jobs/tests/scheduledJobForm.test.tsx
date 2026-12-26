@@ -122,8 +122,8 @@ test('editing a one-off opens on its instant and keeps saving it as runAt', asyn
   const { container } = renderForm(job, onSave);
 
   await waitFor(() => assert.match(container.textContent ?? '', /Reasoner/));
-  const choices = container.querySelectorAll('button[aria-pressed]');
-  assert.equal(choices[2]?.getAttribute('aria-pressed'), 'true');
+  const choices = container.querySelectorAll('button[role="radio"]');
+  assert.equal(choices[2]?.getAttribute('aria-checked'), 'true');
   fireEvent.click(choices[1]!);
   assert.equal(scheduleSelect(container).value, 'once');
   const onceInput = container.querySelector('input[type="datetime-local"]') as HTMLInputElement;

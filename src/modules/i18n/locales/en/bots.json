@@ -323,7 +323,7 @@
     "dreamModelFollowBot": "Follow this Bot's engine",
     "dreamModelCustom": "Dedicated model",
     "dreamCustomModelPickerLabel": "Choose dreaming engine & model",
-    "dreamEffortLabel": "Effort:",
+    "dreamEffortLabel": "Reasoning effort",
     "modelPlaceholder": "Use provider default model",
     "agendaSectionTitle": "Autonomous Workbench Checks",
     "agendaSectionDescription": "Periodically inspect due workbench agenda items in read-only mode and notify when action is needed.",
