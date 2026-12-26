@@ -400,3 +400,36 @@ test('every row carries a leading icon', () => {
     unmount();
   }
 });
+
+test('on phone viewports, the send menu renders as a bottom sheet, locks body scroll, and closes on backdrop tap', () => {
+  const originalWidth = window.innerWidth;
+  Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 390 });
+  document.body.style.overflow = '';
+
+  try {
+    renderScheduledMenu('idle', true);
+    fireEvent.click(screen.getByRole('button', { name: 'Send options' }));
+
+    assert.ok(screen.getByRole('dialog', { name: 'Send options' }), 'phone renders a dialog bottom sheet');
+    assert.equal(document.body.style.overflow, 'hidden', 'opening the phone sheet locks body scroll');
+
+    fireEvent.click(item(screen.getByRole('menu'), 'Schedule send'));
+    const backButton = screen.getByRole('button', { name: 'schedule.heading' });
+    const recurringTab = screen.getByRole('button', { name: 'composer.recurring' });
+    assert.equal(
+      backButton.parentElement,
+      recurringTab.parentElement?.parentElement,
+      'back button and segmented tabs share one header row',
+    );
+
+    const backdrop = document.body.querySelector<HTMLElement>('[data-sheet-backdrop="true"]');
+    assert.ok(backdrop, 'phone sheet has a backdrop');
+    fireEvent.click(backdrop);
+
+    assert.equal(screen.queryByRole('dialog'), null, 'tapping backdrop closes the sheet');
+    assert.equal(document.body.style.overflow, '', 'closing the sheet restores body scroll');
+  } finally {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: originalWidth });
+    document.body.style.overflow = '';
+  }
+});

@@ -7,8 +7,8 @@ const VIEWPORT_MARGIN = 8;
 const MENU_GAP = 8;
 /** Below this width the popover spans the viewport instead of hugging its trigger. */
 const PHONE_MAX_WIDTH = 640;
-/** Keeps a phone popover tall even when its trigger sits low on the screen. */
-const PHONE_MIN_MENU_HEIGHT = 280;
+/** Minimum space above a phone trigger before flipping the popover below when more room exists downward. */
+const PHONE_UPWARD_COMFORT_HEIGHT = 280;
 /** Minimum space above a desktop trigger before flipping the popover below when more room exists downward. */
 const DESKTOP_UPWARD_COMFORT_HEIGHT = 320;
 const MIN_POPOVER_FLOOR_HEIGHT = 160;
@@ -17,11 +17,8 @@ function computeClampedAxisPlacement(
   rawOffset: number,
   clearance: number,
   viewportCap: number,
-  isPhoneViewport: boolean,
 ): { offset: number; maxHeight: number } {
-  const desiredMaxHeight = isPhoneViewport
-    ? Math.max(MIN_POPOVER_FLOOR_HEIGHT, Math.min(PHONE_MIN_MENU_HEIGHT, clearance))
-    : Math.max(MIN_POPOVER_FLOOR_HEIGHT, clearance);
+  const desiredMaxHeight = Math.max(MIN_POPOVER_FLOOR_HEIGHT, clearance);
   const maxHeight = viewportCap > 0 ? Math.min(desiredMaxHeight, viewportCap) : desiredMaxHeight;
   const offset = viewportCap > 0
     ? Math.min(rawOffset, Math.max(VIEWPORT_MARGIN, window.innerHeight - VIEWPORT_MARGIN - maxHeight))
@@ -70,7 +67,7 @@ export function useComposerMenuAnchor(
     const hasTriggerLayout = rect.width > 0 || rect.height > 0 || rect.top > 0 || rect.bottom > 0;
     const spaceAbove = rect.top - MENU_GAP - VIEWPORT_MARGIN;
     const spaceBelow = window.innerHeight - rect.bottom - MENU_GAP - VIEWPORT_MARGIN;
-    const upwardComfortHeight = nextIsPhone ? PHONE_MIN_MENU_HEIGHT : DESKTOP_UPWARD_COMFORT_HEIGHT;
+    const upwardComfortHeight = nextIsPhone ? PHONE_UPWARD_COMFORT_HEIGHT : DESKTOP_UPWARD_COMFORT_HEIGHT;
     const shouldPlaceBelow =
       hasTriggerLayout && spaceAbove < upwardComfortHeight && spaceBelow > spaceAbove;
     const viewportCap = Math.max(0, window.innerHeight - VIEWPORT_MARGIN * 2);
@@ -82,7 +79,6 @@ export function useComposerMenuAnchor(
         rawTop,
         clearanceBelow,
         viewportCap,
-        nextIsPhone,
       );
       setAnchor({
         right,
@@ -97,9 +93,7 @@ export function useComposerMenuAnchor(
       setAnchor({
         right,
         bottom: window.innerHeight - rect.top + MENU_GAP,
-        maxHeight: nextIsPhone
-          ? Math.max(MIN_POPOVER_FLOOR_HEIGHT, Math.min(PHONE_MIN_MENU_HEIGHT, spaceAbove))
-          : Math.max(MIN_POPOVER_FLOOR_HEIGHT, spaceAbove),
+        maxHeight: Math.max(MIN_POPOVER_FLOOR_HEIGHT, spaceAbove),
         maxWidth,
       });
       return;
@@ -111,7 +105,6 @@ export function useComposerMenuAnchor(
       rawBottom,
       clearanceAbove,
       viewportCap,
-      nextIsPhone,
     );
 
     setAnchor({

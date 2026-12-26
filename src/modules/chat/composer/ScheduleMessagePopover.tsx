@@ -1,14 +1,13 @@
 import { useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { Clock } from 'lucide-react';
+import { ChevronLeft, Clock } from 'lucide-react';
 
 import { cn, readLocalDateTimeInputValue, toLocalDateTimeInputValue } from '@/shared/utils';
 import { SCHEDULED_JOB_ROTATE_AFTER_DAYS_OPTIONS } from '@/shared/constants';
 import { useComposerMenuAnchor } from '@/shared/hooks/useComposerMenuAnchor';
 import {
   ComposerMenuHeading,
-  ComposerMenuItem,
   ComposerMenuSeparator,
   ComposerMenuSurface,
 } from '@/shared/ui/ComposerMenuPrimitives';
@@ -34,6 +33,8 @@ type ScheduleMessageContentProps = {
   recurringEnabled: boolean;
   /** Called after a schedule is committed; the host closes its surface. */
   onDone: () => void;
+  /** Optional back handler when embedded inside ComposerSendMenu's two-step view; merged into the top bar. */
+  onBack?: () => void;
 };
 
 /** Offsets people actually mean when they say "later". */
@@ -42,11 +43,30 @@ const QUICK_OFFSETS_MINUTES = [30, 2 * 60, 5 * 60, 24 * 60];
 /** The task half's options: the cron presets, plus a single one-off instant. */
 const TASK_CHOICES: ScheduleChoiceId[] = ['once', 'daily', 'weekdays', 'weekly', 'hourly', 'custom'];
 
+// 16px (`text-base`) on phones matches the iOS select rule in index.css and
+// prevents Safari focus zoom; desktop stays compact at 12px (`sm:text-xs`).
+const SELECT_FIELD_CLASS =
+  'block h-10 w-full min-w-0 rounded-lg border border-border/60 bg-background px-2.5 text-base text-foreground sm:h-8 sm:rounded-md sm:px-2 sm:text-xs';
+// `min-w-0 max-w-full appearance-none` stops iOS Safari's intrinsic time/date
+// widget width from overflowing the container's right edge.
+const DATE_TIME_INPUT_CLASS =
+  'block h-10 w-full min-w-0 max-w-full appearance-none rounded-lg border border-border/60 bg-background px-2.5 text-base tabular-nums text-foreground sm:h-8 sm:rounded-md sm:px-2 sm:text-xs';
+const TEXT_FIELD_CLASS =
+  'block h-10 w-full min-w-0 rounded-lg border border-border/60 bg-background px-2.5 font-mono text-base text-foreground sm:h-8 sm:rounded-md sm:px-2 sm:text-xs';
+
+function formatQuickOffsetTime(minutes: number): string {
+  return new Date(Date.now() + minutes * 60_000).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
 /**
  * The schedule form itself — quick offsets, a custom instant, and the recurring
- * task half — shared by the desktop ScheduleMessagePopover and the mobile
- * ComposerSendMenu's schedule view. State lives here, so a closed surface
- * forgets its draft form and the next open seeds a fresh "+1 hour".
+ * task half — shared by the desktop ScheduleMessagePopover and ComposerSendMenu's
+ * schedule view. State lives here, so a closed surface forgets its draft form
+ * and the next open seeds a fresh "+1 hour".
  */
 export function ScheduleMessageContent({
   onSchedule,
@@ -54,6 +74,7 @@ export function ScheduleMessageContent({
   supportsNativeScheduling,
   recurringEnabled,
   onDone,
+  onBack,
 }: ScheduleMessageContentProps) {
   const { t } = useTranslation('chat');
   const { t: tScheduled } = useTranslation('scheduled');
@@ -107,48 +128,79 @@ export function ScheduleMessageContent({
 
   // With the feature off, the content keeps its original one-off behavior.
   const showRecurring = recurringEnabled && mode === 'recurring';
+  const needsTimeInput = choice !== 'custom' && choice !== 'hourly' && choice !== 'once';
 
   return (
     <>
-      {recurringEnabled && (
-        <div className="flex gap-1 px-2.5 pb-1.5 pt-0.5">
-          {(['once', 'recurring'] as const).map((candidate) => (
+      {recurringEnabled ? (
+        <div className="flex items-center gap-2 px-3 pb-3 pt-1 sm:px-2.5 sm:pb-2 sm:pt-1">
+          {onBack && (
             <button
-              key={candidate}
               type="button"
-              onClick={() => setMode(candidate)}
-              className={cn(
-                'flex-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
-                mode === candidate
-                  ? 'bg-muted text-foreground'
-                  : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
-              )}
+              onClick={onBack}
+              aria-label={t('schedule.heading')}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-7 sm:w-7"
             >
-              {candidate === 'once' ? tScheduled('composer.once') : tScheduled('composer.recurring')}
+              <ChevronLeft className="h-4 w-4" />
             </button>
-          ))}
+          )}
+          <div className="flex flex-1 rounded-lg bg-muted/70 p-0.5">
+            {(['once', 'recurring'] as const).map((candidate) => (
+              <button
+                key={candidate}
+                type="button"
+                onClick={() => setMode(candidate)}
+                className={cn(
+                  'flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-all sm:py-1',
+                  mode === candidate
+                    ? 'bg-background text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {candidate === 'once' ? tScheduled('composer.once') : tScheduled('composer.recurring')}
+              </button>
+            ))}
+          </div>
         </div>
+      ) : onBack ? (
+        <div className="flex items-center gap-1.5 px-3 pb-2 pt-1 sm:px-2.5 sm:pb-1.5">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label={t('schedule.heading')}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:h-7 sm:w-7"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+          <span className="text-xs font-medium text-muted-foreground sm:text-[11px]">{t('schedule.heading')}</span>
+        </div>
+      ) : (
+        <ComposerMenuHeading>{t('schedule.heading')}</ComposerMenuHeading>
       )}
 
       {!showRecurring ? (
         <>
-          <ComposerMenuHeading>{t('schedule.heading')}</ComposerMenuHeading>
-          {QUICK_OFFSETS_MINUTES.map((minutes) => (
-            <ComposerMenuItem
-              key={minutes}
-              label={t(`schedule.in.${minutes}`)}
-              description={new Date(Date.now() + minutes * 60_000).toLocaleTimeString([], {
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
-              isSelected={false}
-              onSelect={() => commit(new Date(Date.now() + minutes * 60_000))}
-            />
-          ))}
+          <div className="grid grid-cols-2 gap-2 px-3 pb-3 sm:gap-1.5 sm:px-2.5 sm:pb-2.5">
+            {QUICK_OFFSETS_MINUTES.map((minutes) => (
+              <button
+                key={minutes}
+                type="button"
+                onClick={() => commit(new Date(Date.now() + minutes * 60_000))}
+                className="flex flex-col items-start rounded-lg border border-border/60 bg-muted/30 px-3 py-2.5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-2.5 sm:py-2"
+              >
+                <span className="text-sm font-medium leading-tight text-foreground sm:text-xs">
+                  {t(`schedule.in.${minutes}`)}
+                </span>
+                <span className="mt-0.5 text-xs tabular-nums text-muted-foreground sm:text-[11px]">
+                  {formatQuickOffsetTime(minutes)}
+                </span>
+              </button>
+            ))}
+          </div>
 
           <ComposerMenuSeparator />
-          <div className="px-2.5 pb-1.5">
-            <label className="block text-[11px] font-medium text-muted-foreground" htmlFor="schedule-at">
+          <div className="px-3 pb-3 pt-2 sm:px-2.5 sm:pb-2 sm:pt-1.5">
+            <label className="block text-xs font-medium text-muted-foreground sm:text-[11px]" htmlFor="schedule-at">
               {t('schedule.customLabel')}
             </label>
             <input
@@ -156,7 +208,7 @@ export function ScheduleMessageContent({
               type="datetime-local"
               value={customValue}
               onChange={(event) => setCustomValue(event.target.value)}
-              className="mt-1 w-full rounded-md border border-border/60 bg-background px-2 py-1 text-xs text-foreground"
+              className={cn('mt-1.5 sm:mt-1', DATE_TIME_INPUT_CLASS)}
             />
             <button
               type="button"
@@ -164,95 +216,102 @@ export function ScheduleMessageContent({
                 const parsed = readLocalDateTimeInputValue(customValue);
                 if (parsed) commit(parsed);
               }}
-              className="mt-2 w-full rounded-md bg-primary px-2 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+              className="mt-2.5 h-10 w-full rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 sm:mt-2 sm:h-8 sm:rounded-md sm:text-xs"
             >
               {t('schedule.confirm')}
             </button>
           </div>
         </>
       ) : (
-        <>
-          <ComposerMenuHeading>{tScheduled('composer.recurringHeading')}</ComposerMenuHeading>
-          <div className="space-y-2 px-2.5 pb-2">
+        <div className="space-y-3 px-3 pb-3 sm:space-y-2 sm:px-2.5 sm:pb-2">
+          <div
+            className={cn(
+              needsTimeInput
+                ? 'grid grid-cols-[minmax(0,1fr)_minmax(0,7.5rem)] gap-2 sm:grid-cols-[minmax(0,1fr)_6.25rem]'
+                : 'block',
+            )}
+          >
             <select
               value={choice}
               onChange={(event) => setChoice(event.target.value as ScheduleChoiceId)}
-              className="w-full rounded-md border border-border/60 bg-background px-2 py-1.5 text-xs text-foreground"
+              className={SELECT_FIELD_CLASS}
             >
               {TASK_CHOICES.map((option) => (
                 <option key={option} value={option}>{tScheduled(`form.preset.${option}`)}</option>
               ))}
             </select>
 
-            {choice !== 'custom' && choice !== 'hourly' && choice !== 'once' && (
+            {needsTimeInput && (
               <input
                 type="time"
                 value={time}
                 onChange={(event) => setTime(event.target.value)}
-                className="w-full rounded-md border border-border/60 bg-background px-2 py-1 text-xs text-foreground"
+                className={DATE_TIME_INPUT_CLASS}
               />
             )}
-
-            {choice === 'once' && (
-              <input
-                type="datetime-local"
-                value={onceValue}
-                onChange={(event) => setOnceValue(event.target.value)}
-                className="w-full rounded-md border border-border/60 bg-background px-2 py-1 text-xs text-foreground"
-              />
-            )}
-
-            {choice === 'custom' && (
-              <input
-                type="text"
-                value={customCron}
-                onChange={(event) => setCustomCron(event.target.value)}
-                placeholder={tScheduled('form.cronPlaceholder')}
-                className="w-full rounded-md border border-border/60 bg-background px-2 py-1 font-mono text-xs text-foreground"
-              />
-            )}
-
-            {choice !== 'once' && (
-              <label className="block">
-                <span className="text-[11px] font-medium text-muted-foreground">{tScheduled('form.rotateSession')}</span>
-                <select
-                  value={rotateAfterDays}
-                  onChange={(event) => setRotateAfterDays(Number(event.target.value))}
-                  className="mt-1 w-full rounded-md border border-border/60 bg-background px-2 py-1.5 text-xs text-foreground"
-                >
-                  {SCHEDULED_JOB_ROTATE_AFTER_DAYS_OPTIONS.map((days) => (
-                    <option key={days} value={days}>
-                      {days === 0 ? tScheduled('form.rotateNever') : tScheduled('form.rotateEvery', { count: days })}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-
-            <p className="text-[11px] leading-snug text-muted-foreground/70">
-              {choice === 'once'
-                ? tScheduled('form.onceHint')
-                : rotateAfterDays
-                  ? tScheduled('form.sessionRotateHint', { count: rotateAfterDays })
-                  : tScheduled('composer.recurringHint')}
-            </p>
-
-            {supportsNativeScheduling && (
-              <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] leading-snug text-amber-700 dark:text-amber-400">
-                {tScheduled('composer.nativeSchedulingHint')}
-              </p>
-            )}
-
-            <button
-              type="button"
-              onClick={commitTask}
-              disabled={!taskValid}
-              className="w-full rounded-md bg-primary px-2 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40"
-            >
-              {tScheduled('composer.recurringCreate')}
-            </button>
           </div>
-        </>
+
+          {choice === 'once' && (
+            <input
+              type="datetime-local"
+              value={onceValue}
+              onChange={(event) => setOnceValue(event.target.value)}
+              className={DATE_TIME_INPUT_CLASS}
+            />
+          )}
+
+          {choice === 'custom' && (
+            <input
+              type="text"
+              value={customCron}
+              onChange={(event) => setCustomCron(event.target.value)}
+              placeholder={tScheduled('form.cronPlaceholder')}
+              className={TEXT_FIELD_CLASS}
+            />
+          )}
+
+          {choice !== 'once' && (
+            <label className="block">
+              <span className="block text-xs font-medium text-muted-foreground sm:text-[11px]">
+                {tScheduled('form.rotateSession')}
+              </span>
+              <select
+                value={rotateAfterDays}
+                onChange={(event) => setRotateAfterDays(Number(event.target.value))}
+                className={cn('mt-1.5 sm:mt-1', SELECT_FIELD_CLASS)}
+              >
+                {SCHEDULED_JOB_ROTATE_AFTER_DAYS_OPTIONS.map((days) => (
+                  <option key={days} value={days}>
+                    {days === 0 ? tScheduled('form.rotateNever') : tScheduled('form.rotateEvery', { count: days })}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          <p className="text-xs leading-relaxed text-muted-foreground/80 sm:text-[11px] sm:leading-snug">
+            {choice === 'once'
+              ? tScheduled('form.onceHint')
+              : rotateAfterDays
+                ? tScheduled('form.sessionRotateHint', { count: rotateAfterDays })
+                : tScheduled('composer.recurringHint')}
+          </p>
+
+          {supportsNativeScheduling && (
+            <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-xs leading-snug text-amber-700 dark:text-amber-400 sm:rounded-md sm:px-2 sm:py-1.5 sm:text-[11px]">
+              {tScheduled('composer.nativeSchedulingHint')}
+            </p>
+          )}
+
+          <button
+            type="button"
+            onClick={commitTask}
+            disabled={!taskValid}
+            className="h-10 w-full rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40 sm:h-8 sm:rounded-md sm:text-xs"
+          >
+            {tScheduled('composer.recurringCreate')}
+          </button>
+        </div>
       )}
     </>
   );
