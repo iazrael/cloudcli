@@ -173,6 +173,14 @@ const runsById = new Map<string, ChatRun>();
 const sessionChannels = new Map<string, ChatSessionChannel>();
 
 /**
+ * Sockets that subscribed to a session before its first run created a channel
+ * (e.g. a brand-new or post-restart session whose first turn arrives via voice
+ * or a detached trigger without a chat socket of its own). Drained into the
+ * channel's audience as soon as the channel is created.
+ */
+const preChannelWatchers = new Map<string, Set<RealtimeClientConnection>>();
+
+/**
  * Per-session monotonic sequence watermark.
  *
  * seq is a session-scoped contract: clients keep one `lastSeq` per session and
@@ -444,6 +452,15 @@ function ensureSessionChannel(
     lastDroppedSeq: 0,
     writer: null as unknown as ChatSessionWriter,
   };
+  const waiting = preChannelWatchers.get(appSessionId);
+  if (waiting) {
+    preChannelWatchers.delete(appSessionId);
+    for (const connection of waiting) {
+      if (connection.readyState === WS_OPEN_STATE) {
+        channel.audience.add(connection);
+      }
+    }
+  }
   channel.writer = new ChatSessionWriter({
     connection: null,
     audience: channel.audience,
@@ -473,6 +490,16 @@ function pruneSessionChannels(): void {
     }
     if (!runs.has(sessionId) && channel.events.length === 0 && channel.audience.size === 0) {
       sessionChannels.delete(sessionId);
+    }
+  }
+  for (const [sessionId, watchers] of preChannelWatchers) {
+    for (const connection of watchers) {
+      if (connection.readyState !== WS_OPEN_STATE) {
+        watchers.delete(connection);
+      }
+    }
+    if (watchers.size === 0) {
+      preChannelWatchers.delete(sessionId);
     }
   }
 }
@@ -667,6 +694,14 @@ export const chatRunRegistry = {
     if (channel) {
       channel.audience.add(connection);
       pruneSessionChannels();
+    } else if (connection.readyState === WS_OPEN_STATE) {
+      pruneSessionChannels();
+      let watchers = preChannelWatchers.get(appSessionId);
+      if (!watchers) {
+        watchers = new Set<RealtimeClientConnection>();
+        preChannelWatchers.set(appSessionId, watchers);
+      }
+      watchers.add(connection);
     }
 
     const run = runs.get(appSessionId);
@@ -772,6 +807,7 @@ export const chatRunRegistry = {
     runs.clear();
     runsById.clear();
     sessionChannels.clear();
+    preChannelWatchers.clear();
     totalBufferedBytes = 0;
     sessionWatermarks.clear();
   },

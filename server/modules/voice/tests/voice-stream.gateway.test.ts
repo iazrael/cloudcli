@@ -72,6 +72,7 @@ async function setup() {
   let uncertain = false;
   let submitCount = 0;
   let allowLaunch = true;
+  let onAfterConfirm: ((runId: string) => void) | null = null;
   const gateway = createVoiceStreamGateway({
     isPlatform: false,
     native: {
@@ -99,6 +100,8 @@ async function setup() {
       assert.equal(input.onBeforeEngineLaunch({ appSessionId: input.sessionId, runId: randomUUID() }), false);
       submitCount++;
       if (uncertain) throw new Error('worker lost result');
+      input.onLaunchAccepted?.(runId);
+      onAfterConfirm?.(runId);
       return { accepted: true, runId };
     },
   });
@@ -147,6 +150,7 @@ async function setup() {
     set nativeFinal(text: string) { nativeFinal = text; },
     set uncertain(value: boolean) { uncertain = value; },
     set allowLaunch(value: boolean) { allowLaunch = value; },
+    set onAfterConfirm(value: ((runId: string) => void) | null) { onAfterConfirm = value; },
     get submitCount() { return submitCount; },
     async stop() {
       gateway.shutdown();
@@ -368,6 +372,8 @@ test('recovery requires a matching acceptance, not just launch permission', asyn
     voiceTurnReceiptsDb.claimLaunch(env.userId, receipt.turnId, 'run-A');
     assert.equal(voiceTurnReceiptsDb.confirmLaunch(env.userId, receipt.turnId, 'run-B'), false);
     assert.equal(voiceTurnReceiptsDb.confirmLaunch(env.userId, receipt.turnId, 'run-A'), true);
+    // Acceptance is persisted atomically, so live status queries see accepted immediately without waiting for restart recovery.
+    assert.equal((await env.status(receipt.clientRequestId)).status, 'accepted');
     env.gateway.recover();
     assert.equal((await env.status(receipt.clientRequestId)).status, 'accepted');
     assert.equal(env.submitCount, 0);
@@ -399,5 +405,39 @@ test('burst audio frames above 25 succeed and exceeding 150 reports audio_overlo
     env.blockPush = false;
     env.releasePushes();
     overloaded.ws.close();
+  } finally { await env.stop(); }
+});
+
+test('accepted voice receipt stays accepted on live query even if a subsequent DB write fails or a legacy submitting+accepted row exists', async () => {
+  const env = await setup();
+  try {
+    const db = getConnection();
+    // 1. Live gateway turn: after confirmLaunch atomically marks accepted, any subsequent DB write failure must not regress status to submitting/uncertain.
+    const client = await env.connect();
+    const { id, turnId } = await env.start(client);
+    let confirmedRunId = '';
+    env.onAfterConfirm = (runId) => {
+      confirmedRunId = runId;
+      // Simulate a transient SQLite failure immediately after confirmLaunch.
+      db.exec(`CREATE TEMP TRIGGER block_post_accept_update BEFORE UPDATE ON voice_turn_receipts
+        BEGIN SELECT RAISE(ABORT, 'transient post-accept write failure'); END;`);
+    };
+    client.ws.send(frame(0, 100));
+    client.send({ type: 'finish', turnId, lastSeq: 0 });
+    const receipt = await terminal(client, 'accepted');
+    assert.equal(receipt.runId, confirmedRunId);
+    assert.equal(receipt.code, 'accepted');
+    db.exec('DROP TRIGGER block_post_accept_update');
+    assert.equal((await env.status(id)).status, 'accepted');
+    assert.equal(env.submitCount, 1);
+
+    // 2. Legacy/pre-existing row with status='submitting', run_id set, code='accepted' is also recognized as accepted on live read.
+    const legacyId = requestId();
+    const legacyTurnId = randomUUID();
+    db.prepare(`
+      INSERT INTO voice_turn_receipts(user_id, client_request_id, turn_id, session_id, status, run_id, code, created_at)
+      VALUES (?, ?, ?, 'session-A', 'submitting', 'run-legacy', 'accepted', ?)
+    `).run(env.userId, legacyId, legacyTurnId, Date.now());
+    assert.equal((await env.status(legacyId)).status, 'accepted');
   } finally { await env.stop(); }
 });

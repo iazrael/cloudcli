@@ -1150,8 +1150,23 @@ async function dispatchRun(
     }
   }
 
+  const isInteractiveVoice = extraRuntimeOptions.interactiveVoice === true;
   const onInputAccepted = extraRuntimeOptions.onInputAccepted;
   let inputAccepted = typeof onInputAccepted !== 'function';
+  let voiceUserPromptEmitted = false;
+  const emitInteractiveVoiceUserPrompt = () => {
+    if (!isInteractiveVoice || voiceUserPromptEmitted || !rawCommand) return;
+    voiceUserPromptEmitted = true;
+    run.writer.send({
+      id: `local_voice_${run.runId}`,
+      kind: 'text',
+      role: 'user',
+      content: rawCommand,
+      provider,
+      sessionId,
+      timestamp: new Date().toISOString(),
+    });
+  };
   let deferred = false;
   let launchRevoked = false;
   let failure: string | null = null;
@@ -1267,6 +1282,7 @@ async function dispatchRun(
       runtimeOptions.onInputAccepted = () => {
         if (inputAccepted) return;
         inputAccepted = true;
+        emitInteractiveVoiceUserPrompt();
         onInputAccepted();
       };
     }
@@ -1366,6 +1382,7 @@ async function dispatchRun(
 
     const runtimePromise = dependencies.runtime.run(provider, command, runtimeOptions, run.writer);
     if (typeof extraRuntimeOptions.onInteractiveVoiceLaunch === 'function') {
+      emitInteractiveVoiceUserPrompt();
       (extraRuntimeOptions.onInteractiveVoiceLaunch as () => void)();
     }
     runtimeOutcome = await runtimePromise;

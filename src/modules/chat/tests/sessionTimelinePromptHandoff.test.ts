@@ -213,3 +213,57 @@ test('a turn longer than the page still settles when its prompt was paged out wi
   assert.deepEqual(await refresh(), ['a late step', 'new answer']);
   assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay, null);
 });
+
+test('server-published voice user message survives an early history refresh before transcript persistence and settles without duplicating', async () => {
+  const prior = [msg(1, { id: 'u1', content: 'earlier' }), msg(2, { id: 'a1', role: 'assistant', content: 'done' })];
+  const persistedVoice = msg(3, { id: 'srv-voice-u2', content: 'run the voice task' });
+  const persistedReply = msg(4, { id: 'srv-voice-a2', role: 'assistant', content: 'voice task done' });
+
+  const store = new SessionTimelineStore({
+    fetchPage: scriptedPages([
+      pageOf(prior, 2),
+      // Acceptance-triggered immediate refresh arrives before provider persists the spoken prompt.
+      pageOf(prior, 2),
+      // Post-complete refresh returns the persisted voice prompt and reply.
+      pageOf([...prior, persistedVoice, persistedReply], 4),
+    ]),
+  });
+
+  await store.fetchFromServer(SESSION_ID, { limit: SESSION_MESSAGES_PAGE_SIZE, offset: 0 });
+
+  // Server broadcasts the accepted voice prompt over the chat channel.
+  emit(store, {
+    kind: 'text',
+    id: 'local_voice_run-1',
+    sessionId: SESSION_ID,
+    provider: 'claude',
+    role: 'user',
+    content: 'run the voice task',
+    timestamp: new Date(3000).toISOString(),
+  });
+
+  // Immediate history refresh returns old history; spoken message must remain visible during the active run.
+  await store.refreshLatestFromServer(SESSION_ID, { limit: SESSION_MESSAGES_PAGE_SIZE });
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => row.content),
+    ['earlier', 'done', 'run the voice task'],
+  );
+
+  // Assistant replies and turn completes; settling reconciles without duplicating the voice prompt.
+  emit(store, {
+    kind: 'text',
+    id: persistedReply.id,
+    sessionId: SESSION_ID,
+    provider: 'claude',
+    role: 'assistant',
+    content: persistedReply.content,
+  });
+  emit(store, { kind: 'complete', success: true, sessionId: SESSION_ID });
+  await store.refreshLatestFromServer(SESSION_ID, { limit: SESSION_MESSAGES_PAGE_SIZE });
+
+  assert.equal(store.getSessionSlot(SESSION_ID)?.liveOverlay, null);
+  assert.deepEqual(
+    store.getMessages(SESSION_ID).map((row) => row.content),
+    ['earlier', 'done', 'run the voice task', 'voice task done'],
+  );
+});

@@ -340,6 +340,7 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
       if (!move(current, 'submitting')) { release(current); return; }
       send(ws, current.receipt);
       dependencies.native.cancel(current.receipt.turnId);
+      let launchConfirmed = false;
       try {
         const result = await dependencies.submit({
           userId: current.userId, sessionId: current.receipt.sessionId, context, text: text.trim(),
@@ -347,6 +348,8 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
             if (!voiceTurnReceiptsDb.confirmLaunch(current.userId, current.receipt.turnId, runId)) {
               throw new Error('Voice acceptance did not match a pending launch.');
             }
+            launchConfirmed = true;
+            current.receipt = { ...current.receipt, runId, status: 'accepted', code: 'accepted' };
           },
           onBeforeEngineLaunch(info) {
             if (info.appSessionId !== current.receipt.sessionId || !authorized(current.userId, current.authExpiry)) return false;
@@ -355,14 +358,24 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
             return granted;
           },
         });
-        if (result.accepted && current.receipt.runId && result.runId === current.receipt.runId) {
+        if (launchConfirmed) {
+          send(ws, current.receipt);
+          release(current);
+          scheduleClose();
+        } else if (result.accepted && current.receipt.runId && result.runId === current.receipt.runId) {
           terminal(current, 'accepted', 'accepted');
         } else {
           const status = current.receipt.runId || result.uncertain ? 'uncertain' : 'rejected';
           terminal(current, status, safeCode(result.reason, status === 'uncertain' ? 'check_history' : 'target_rejected'));
         }
       } catch {
-        terminal(current, current.receipt.runId ? 'uncertain' : 'rejected', 'check_history');
+        if (launchConfirmed) {
+          send(ws, current.receipt);
+          release(current);
+          scheduleClose();
+        } else {
+          terminal(current, current.receipt.runId ? 'uncertain' : 'rejected', 'check_history');
+        }
       }
     }
 

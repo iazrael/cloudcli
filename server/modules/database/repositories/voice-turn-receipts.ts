@@ -12,9 +12,13 @@ type ReceiptRow = {
 };
 
 function asReceipt(row: ReceiptRow): VoiceReceipt {
+  const status: VoiceReceiptStatus =
+    row.status === 'submitting' && row.run_id && row.code === 'accepted'
+      ? 'accepted'
+      : row.status;
   return {
     type: 'receipt', turnId: row.turn_id, clientRequestId: row.client_request_id,
-    sessionId: row.session_id, status: row.status,
+    sessionId: row.session_id, status,
     ...(row.run_id ? { runId: row.run_id } : {}),
     ...(row.code ? { code: row.code } : {}),
   };
@@ -55,10 +59,10 @@ export const voiceTurnReceiptsDb = {
     `).run(runId, userId, turnId).changes === 1;
   },
 
-  /** Record acceptance before control returns to the asynchronous gateway. */
+  /** Record acceptance atomically before control returns to the asynchronous gateway. */
   confirmLaunch(userId: number, turnId: string, runId: string): boolean {
     return getConnection().prepare(`
-      UPDATE voice_turn_receipts SET code='accepted'
+      UPDATE voice_turn_receipts SET status='accepted', code='accepted'
       WHERE user_id=? AND turn_id=? AND run_id=? AND status='submitting'
     `).run(userId, turnId, runId).changes === 1;
   },

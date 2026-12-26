@@ -42,6 +42,8 @@ function gateway(run: ProviderRuntimeGateway['run'], acceptance = false): Provid
   return {
     hasRuntime: () => true,
     hasBackgroundWork: () => false,
+    isBackgroundWorkPending: () => false,
+    getActiveBackgroundTasks: () => [],
     hasSessionWork: () => false,
     getPendingApprovalsForSession: () => [],
     supportsInputAcceptance: () => acceptance,
@@ -216,5 +218,91 @@ test('persisted Codex question cards reject voice before and after a recording, 
     await appendFile(transcriptPath, JSON.stringify(answer) + '\n');
     const unlocked = await validateInteractiveVoiceTurn({ userId, sessionId: codexSession }, deps);
     assert.ok(unlocked.allowed, 'a real normalized answer unlocks voice');
+  });
+});
+
+test('accepted voice turns broadcast an authoritative user message over the chat channel and record it for replay', async () => {
+  await fixture(async (userId) => {
+    const received: Array<Record<string, unknown>> = [];
+    const ws = Object.assign(new EventEmitter(), {
+      readyState: 1,
+      send: (raw: string) => { received.push(JSON.parse(raw) as Record<string, unknown>); },
+      close: () => {},
+    });
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => { release = resolve; });
+    const deps = {
+      runtime: gateway(async (_provider, _command, options) => {
+        // Before SDK consumes the input, no voice user message has been emitted.
+        assert.equal(received.some((m) => m.kind === 'text' && m.role === 'user'), false);
+        (options.onInputAccepted as (() => void) | undefined)?.();
+        await waiting;
+      }, true),
+    };
+    handleChatConnection(ws as never, { user: { id: userId } } as never, deps);
+    ws.emit('message', JSON.stringify({ type: 'chat.subscribe', sessions: [{ sessionId }] }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const validated = await validateInteractiveVoiceTurn({ userId, sessionId }, deps);
+    assert.ok(validated.allowed);
+    const result = await submitInteractiveVoiceTurn({
+      userId, sessionId, content: 'check the test suite', ...validated,
+      onBeforeEngineLaunch: () => true,
+    }, deps);
+    assert.ok(result.accepted && result.runId);
+
+    const userFrames = received.filter((m) => m.kind === 'text' && m.role === 'user');
+    assert.equal(userFrames.length, 1);
+    assert.equal(userFrames[0].id, `local_voice_${result.runId}`);
+    assert.equal(userFrames[0].content, 'check the test suite');
+    assert.equal(userFrames[0].sessionId, sessionId);
+
+    const runEvents = chatRunRegistry.getRun(sessionId)?.events ?? [];
+    assert.ok(
+      runEvents.some((event) => event.id === `local_voice_${result.runId}` && event.role === 'user' && event.content === 'check the test suite'),
+      'voice user prompt must be recorded in the active run replay buffer',
+    );
+
+    release();
+    await waitForRunToEnd();
+  });
+});
+
+test('gateway-accepted voice turns also broadcast the user message and do not emit when launch is denied', async () => {
+  await fixture(async (userId) => {
+    const received: Array<Record<string, unknown>> = [];
+    const ws = Object.assign(new EventEmitter(), {
+      readyState: 1,
+      send: (raw: string) => { received.push(JSON.parse(raw) as Record<string, unknown>); },
+      close: () => {},
+    });
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => { release = resolve; });
+    const deps = { runtime: gateway(async () => { await waiting; }, false) };
+    handleChatConnection(ws as never, { user: { id: userId } } as never, deps);
+    ws.emit('message', JSON.stringify({ type: 'chat.subscribe', sessions: [{ sessionId }] }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const validated = await validateInteractiveVoiceTurn({ userId, sessionId }, deps);
+    assert.ok(validated.allowed);
+    const denied = await submitInteractiveVoiceTurn({
+      userId, sessionId, content: 'should not appear', ...validated,
+      onBeforeEngineLaunch: () => false,
+    }, deps);
+    assert.equal(denied.accepted, false);
+    assert.equal(received.some((m) => m.kind === 'text' && m.role === 'user'), false);
+
+    const accepted = await submitInteractiveVoiceTurn({
+      userId, sessionId, content: 'spoken via gateway', ...validated,
+      onBeforeEngineLaunch: () => true,
+    }, deps);
+    assert.ok(accepted.accepted && accepted.runId);
+    const userFrames = received.filter((m) => m.kind === 'text' && m.role === 'user');
+    assert.equal(userFrames.length, 1);
+    assert.equal(userFrames[0].id, `local_voice_${accepted.runId}`);
+    assert.equal(userFrames[0].content, 'spoken via gateway');
+
+    release();
+    await waitForRunToEnd();
   });
 });
