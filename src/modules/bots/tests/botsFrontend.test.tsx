@@ -253,11 +253,13 @@ describe('BotFormModal', () => {
     // Expand advanced settings to verify acceptEdits default, absence of slug input, and bypassPermissions confirmation.
     fireEvent.click(screen.getByRole('button', { name: /Advanced settings/i }));
     expect(screen.queryByLabelText(/Slug/i)).toBeNull();
-    const permissionSelect = screen.getByLabelText('Default & unattended permission') as HTMLSelectElement;
-    expect(permissionSelect.value).toBe('acceptEdits');
+    const permissionGroup = screen.getByRole('radiogroup', { name: 'Default & unattended permission' });
+    expect(permissionGroup).toBeTruthy();
+    const acceptEditsRadio = screen.getByRole('radio', { name: /Auto-accept edits/i });
+    expect(acceptEditsRadio.getAttribute('aria-checked')).toBe('true');
 
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Nightly Guard' } });
-    fireEvent.change(permissionSelect, { target: { value: 'bypassPermissions' } });
+    fireEvent.click(screen.getByRole('radio', { name: /Unattended bypass/i }));
 
     expect(screen.getByText('Unattended bypass permission warning')).toBeTruthy();
     const submitBtn = screen.getByRole('button', { name: 'Create & set up' }) as HTMLButtonElement;
@@ -1982,6 +1984,8 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Automation & Memory' }));
     expect(await screen.findByText('每日磁盘巡检')).toBeTruthy();
 
+    // Dreaming details stay collapsed while the toggle is off, then expand once enabled.
+    expect(screen.queryByLabelText('Window start')).toBeNull();
     fireEvent.click(screen.getByRole('switch', { name: 'Enable scheduled dreaming for this Bot' }));
     fireEvent.change(screen.getByLabelText('Window start'), { target: { value: '03:00' } });
     fireEvent.change(screen.getByLabelText('Window end'), { target: { value: '05:00' } });

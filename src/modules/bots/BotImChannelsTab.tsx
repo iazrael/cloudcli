@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Loader2,
   MessageSquare,
   RefreshCw,
@@ -10,9 +12,10 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+
+import { BotSettingsSwitch, HelpTip } from '@/modules/bots/BotSettingsPrimitives';
 import { ImPlatformIcon } from '@/modules/bots/ImPlatformIcon';
 import { WeixinLoginCard } from '@/modules/bots/WeixinLoginCard';
-
 import { api } from '@/shared/api';
 import type {
   BotSummary,
@@ -82,6 +85,8 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
   const [approvalTimeoutMinutes, setApprovalTimeoutMinutes] = useState('10');
   // Draft max queued IM messages per Bot.
   const [maxQueueDepth, setMaxQueueDepth] = useState('5');
+  // Controls whether optional Slack timeout/queue tuning fields are expanded in the create form.
+  const [showAdvancedSlackFields, setShowAdvancedSlackFields] = useState(false);
   // True while submitting a new connection.
   const [saving, setSaving] = useState(false);
 
@@ -377,14 +382,12 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
   };
 
   return (
-    <div className="min-w-0 space-y-4 overflow-x-hidden px-4 py-4 text-sm sm:px-5">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 space-y-1">
-          <h3 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
-            <MessageSquare className="h-4 w-4 text-primary" />
-            <span>{t('im.title')}</span>
-          </h3>
-          <p className="text-xs leading-relaxed text-muted-foreground">{t('im.subtitle')}</p>
+    <div className="min-w-0 space-y-3.5 overflow-x-hidden px-4 py-4 text-sm sm:px-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <MessageSquare className="h-4 w-4 shrink-0 text-primary" />
+          <h3 className="truncate text-sm font-semibold text-foreground">{t('im.title')}</h3>
+          <HelpTip content={`${t('im.subtitle')} ${t('im.toggleHint')}`} />
         </div>
         {!isReadOnly && (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -393,6 +396,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
               size="sm"
               variant="outline"
               className={cn(
+                'h-8 rounded-lg text-xs',
                 showCreateForm && 'border-violet-300 bg-violet-50 text-violet-700 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-300',
               )}
               onClick={() => {
@@ -408,6 +412,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
               size="sm"
               variant="outline"
               className={cn(
+                'h-8 rounded-lg text-xs',
                 showWeixinPanel && 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300',
               )}
               onClick={() => {
@@ -522,33 +527,54 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <label htmlFor="im-approval-timeout" className="block text-xs font-medium text-foreground">
-                {t('im.approvalTimeoutLabel')}
-              </label>
-              <Input
-                id="im-approval-timeout"
-                type="number"
-                min={1}
-                max={60}
-                value={approvalTimeoutMinutes}
-                onChange={(e) => setApprovalTimeoutMinutes(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="im-queue-depth" className="block text-xs font-medium text-foreground">
-                {t('im.maxQueueDepthLabel')}
-              </label>
-              <Input
-                id="im-queue-depth"
-                type="number"
-                min={1}
-                max={50}
-                value={maxQueueDepth}
-                onChange={(e) => setMaxQueueDepth(e.target.value)}
-              />
-            </div>
+          <div className="rounded-lg border border-border/60 bg-background/60">
+            <button
+              type="button"
+              aria-expanded={showAdvancedSlackFields}
+              onClick={() => setShowAdvancedSlackFields((current) => !current)}
+              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <span className="flex items-center gap-1 font-medium">
+                {showAdvancedSlackFields ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                {t('im.advancedOptions')}
+              </span>
+              <span className="truncate text-[11px] tabular-nums">
+                {t('im.advancedSummary', {
+                  timeout: approvalTimeoutMinutes || '10',
+                  queue: maxQueueDepth || '5',
+                })}
+              </span>
+            </button>
+            {showAdvancedSlackFields && (
+              <div className="grid grid-cols-1 gap-3 border-t border-border/50 p-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label htmlFor="im-approval-timeout" className="block text-xs font-medium text-foreground">
+                    {t('im.approvalTimeoutLabel')}
+                  </label>
+                  <Input
+                    id="im-approval-timeout"
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={approvalTimeoutMinutes}
+                    onChange={(e) => setApprovalTimeoutMinutes(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="im-queue-depth" className="block text-xs font-medium text-foreground">
+                    {t('im.maxQueueDepthLabel')}
+                  </label>
+                  <Input
+                    id="im-queue-depth"
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={maxQueueDepth}
+                    onChange={(e) => setMaxQueueDepth(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           {testResultByKey.draft && (
@@ -597,13 +623,19 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
           <span>Loading…</span>
         </div>
       ) : connections.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-border/70 px-4 py-6 text-center text-xs text-muted-foreground">
-          <MessageSquare className="mx-auto mb-2 h-5 w-5 opacity-60" />
-          <p>{t('im.empty')}</p>
+        <div className="rounded-xl border border-dashed border-border/75 bg-muted/10 px-4 py-8 text-center">
+          <div className="mx-auto mb-3 flex items-center justify-center gap-2">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-violet-200/80 bg-violet-50/70 dark:border-violet-900/60 dark:bg-violet-950/30">
+              <ImPlatformIcon platform="slack" className="h-4 w-4" />
+            </span>
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-emerald-200/80 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-emerald-950/30">
+              <ImPlatformIcon platform="weixin" className="h-4 w-4" />
+            </span>
+          </div>
+          <p className="text-xs text-muted-foreground">{t('im.empty')}</p>
         </div>
       ) : (
         <div className="space-y-3">
-          <p className="text-[11px] text-muted-foreground">{t('im.toggleHint')}</p>
           {connections.map((conn) => {
             const details = detailsByConn[conn.connectionId] ?? {
               bindings: [],
@@ -613,16 +645,26 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
             };
             const testResult = testResultByKey[conn.connectionId];
             const weixin = conn.platform === 'weixin';
+            const statusDotClass = conn.status === 'connected'
+              ? 'bg-emerald-500'
+              : conn.status === 'error'
+                ? 'bg-red-500'
+                : 'bg-muted-foreground/50';
             return (
               <div
                 key={conn.connectionId}
-                className="min-w-0 space-y-3 overflow-hidden rounded-lg border border-border bg-card p-3.5"
+                className={cn(
+                  'min-w-0 space-y-3 overflow-hidden rounded-xl border p-3.5 transition-colors',
+                  conn.enabled
+                    ? 'border-border bg-card'
+                    : 'border-border/60 bg-muted/15 opacity-85',
+                )}
               >
-                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
                     <div
                       className={cn(
-                        'mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border',
+                        'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border',
                         weixin
                           ? 'border-emerald-200/80 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-emerald-950/30'
                           : 'border-violet-200/80 bg-violet-50/70 dark:border-violet-900/60 dark:bg-violet-950/30',
@@ -632,29 +674,20 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                     </div>
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="min-w-0 truncate font-semibold text-foreground" title={conn.displayName}>
+                        <span className="min-w-0 truncate text-sm font-semibold text-foreground" title={conn.displayName}>
                           {conn.displayName}
                         </span>
                         <span
                           className={cn(
-                            'shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-medium',
-                            weixin
-                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
-                              : 'border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-900 dark:bg-violet-950/40 dark:text-violet-300',
-                          )}
-                        >
-                          {t(weixin ? 'im.platformWeixin' : 'im.platformSlack')}
-                        </span>
-                        <span
-                          className={cn(
-                            'shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium',
+                            'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium',
                             conn.status === 'connected'
-                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
                               : conn.status === 'error'
-                                ? 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+                                ? 'bg-red-500/12 text-red-700 dark:text-red-300'
                                 : 'bg-muted text-muted-foreground',
                           )}
                         >
+                          <span className={cn('h-1.5 w-1.5 rounded-full', statusDotClass)} />
                           {t(`im.status.${conn.status}`, { defaultValue: conn.status })}
                         </span>
                       </div>
@@ -662,7 +695,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                         className="truncate font-mono text-[11px] text-muted-foreground"
                         title={`${weixin ? t('im.wxAccount') : 'Workspace'}: ${conn.workspaceId} · ${conn.credentialMask}`}
                       >
-                        {weixin ? t('im.wxAccount') : 'Workspace'}: {conn.workspaceId} · {conn.credentialMask}
+                        {conn.workspaceId} · {conn.credentialMask}
                       </p>
                       {conn.lastError && (
                         <p className="break-words text-[11px] text-red-600 dark:text-red-400">{conn.lastError}</p>
@@ -676,6 +709,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                         type="button"
                         size="sm"
                         variant="outline"
+                        className="h-7 px-2.5 text-xs"
                         disabled={testingKey === conn.connectionId}
                         onClick={() => void handleTestSaved(conn.connectionId)}
                       >
@@ -688,6 +722,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                         size="sm"
                         variant="outline"
                         className={cn(
+                          'h-7 px-2.5 text-xs',
                           conn.status === 'error' && 'border-amber-300 text-amber-700 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-300',
                         )}
                         onClick={() => {
@@ -702,23 +737,23 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                     )}
                     {!isReadOnly && (
                       <>
-                        <Button
-                          type="button"
+                        <BotSettingsSwitch
                           size="sm"
-                          variant="outline"
+                          checked={conn.enabled}
                           disabled={busyActionKey === `toggle:${conn.connectionId}`}
-                          onClick={() => void handleToggleEnabled(conn)}
-                        >
-                          {conn.enabled ? t('im.disable') : t('im.enable')}
-                        </Button>
+                          ariaLabel={t('im.toggleConnectionAria', { name: conn.displayName })}
+                          onChange={() => void handleToggleEnabled(conn)}
+                        />
                         <Button
                           type="button"
                           size="sm"
                           variant="ghost"
+                          aria-label={t('im.delete')}
+                          className="h-7 w-7 p-0"
                           disabled={busyActionKey === `delete:${conn.connectionId}`}
                           onClick={() => void handleDeleteConnection(conn.connectionId)}
                         >
-                          <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                          <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-destructive" />
                         </Button>
                       </>
                     )}
@@ -820,16 +855,19 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                 </div>
 
                 {/* Active IM conversations */}
-                <div className="space-y-1.5 border-t border-border/60 pt-2.5">
-                  <div className="text-xs font-medium text-foreground">{t('im.conversationsTitle')}</div>
-                  {details.conversations.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">{t('im.conversationsEmpty')}</p>
-                  ) : (
+                <div className="space-y-1.5 border-t border-border/50 pt-2.5">
+                  <div className="flex items-center justify-between gap-2 text-xs font-medium text-foreground">
+                    <span>{t('im.conversationsTitle')}</span>
+                    <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
+                      {details.conversations.length}
+                    </span>
+                  </div>
+                  {details.conversations.length > 0 && (
                     <div className="space-y-1.5">
                       {details.conversations.map((conv) => (
                         <div
                           key={conv.conversationId}
-                          className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-2 text-xs"
+                          className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/20 px-2.5 py-1.5 text-xs"
                         >
                           <div className="min-w-0 flex-1 space-y-0.5 overflow-hidden">
                             <div
@@ -847,7 +885,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                               type="button"
                               size="sm"
                               variant="ghost"
-                              className="shrink-0 whitespace-nowrap"
+                              className="h-7 shrink-0 whitespace-nowrap px-2 text-xs"
                               disabled={busyActionKey === `reset:${conv.conversationId}`}
                               onClick={() => void handleResetConversation(conn.connectionId, conv.conversationId)}
                             >

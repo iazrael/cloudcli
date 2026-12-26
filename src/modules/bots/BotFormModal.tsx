@@ -7,14 +7,19 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Eye,
   FileText,
   Folder,
   FolderPlus,
   Info,
   Loader2,
   MessageSquare,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   X,
+  Zap,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -57,6 +62,7 @@ import type {
 } from '@/shared/types';
 import { BotAutomationTab } from '@/modules/bots/BotAutomationTab';
 import { BotImChannelsTab } from '@/modules/bots/BotImChannelsTab';
+import { HelpTip } from '@/modules/bots/BotSettingsPrimitives';
 import { dispatchBotsChanged, readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 import { useProviderAuthStatus } from '@/modules/provider-auth';
 
@@ -81,10 +87,42 @@ type BotFormModalProps = {
 };
 
 const PERMISSION_OPTIONS = [
-  { value: 'default', labelKey: 'permissions.default' },
-  { value: 'acceptEdits', labelKey: 'permissions.acceptEdits' },
-  { value: 'plan', labelKey: 'permissions.plan' },
-  { value: 'bypassPermissions', labelKey: 'permissions.bypassPermissions' },
+  {
+    value: 'plan',
+    labelKey: 'permissions.plan',
+    shortKey: 'permissions.planShort',
+    icon: Eye,
+    selectedClass: 'border-slate-400/70 bg-slate-500/10 text-slate-800 dark:border-slate-500/60 dark:bg-slate-500/15 dark:text-slate-200',
+    iconClass: 'text-slate-600 dark:text-slate-300',
+    dotClass: 'bg-slate-500',
+  },
+  {
+    value: 'default',
+    labelKey: 'permissions.default',
+    shortKey: 'permissions.defaultShort',
+    icon: ShieldCheck,
+    selectedClass: 'border-sky-500/60 bg-sky-500/10 text-sky-900 dark:border-sky-400/50 dark:bg-sky-500/15 dark:text-sky-200',
+    iconClass: 'text-sky-600 dark:text-sky-400',
+    dotClass: 'bg-sky-500',
+  },
+  {
+    value: 'acceptEdits',
+    labelKey: 'permissions.acceptEdits',
+    shortKey: 'permissions.acceptEditsShort',
+    icon: Zap,
+    selectedClass: 'border-primary/60 bg-primary/10 text-primary dark:border-primary/50 dark:bg-primary/15',
+    iconClass: 'text-primary',
+    dotClass: 'bg-primary',
+  },
+  {
+    value: 'bypassPermissions',
+    labelKey: 'permissions.bypassPermissions',
+    shortKey: 'permissions.bypassPermissionsShort',
+    icon: ShieldAlert,
+    selectedClass: 'border-amber-500/70 bg-amber-500/12 text-amber-900 dark:border-amber-500/60 dark:bg-amber-500/15 dark:text-amber-200',
+    iconClass: 'text-amber-600 dark:text-amber-400',
+    dotClass: 'bg-amber-500',
+  },
 ] as const;
 
 const COORDINATOR_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
@@ -531,34 +569,76 @@ function BotFormModalContent({
 
   const permissionSection = (
     <div className="space-y-2.5">
-      <div className="space-y-1.5">
-        <label htmlFor="bot-form-permission" className="block text-xs font-medium text-foreground">
-          {t('form.permissionLabel')}
-        </label>
-        <select
-          id="bot-form-permission"
-          value={permissionMode}
-          disabled={isReadOnly}
-          onChange={(event) => handlePermissionChange(event.target.value)}
-          className="h-9 w-full appearance-none rounded-md border border-input bg-background pl-3 pr-9 text-sm text-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
-        >
-          {PERMISSION_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>
-              {t(option.labelKey)}
-            </option>
-          ))}
-        </select>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <span className="text-xs font-semibold text-foreground">
+            {t('form.permissionLabel')}
+          </span>
+          <HelpTip content={t('form.permissionDefaultHint')} />
+        </div>
       </div>
 
-      {!isBypassMode ? (
-        <p className="text-xs text-muted-foreground">{t('form.permissionDefaultHint')}</p>
-      ) : (
-        <div className="rounded-lg border border-amber-300/80 bg-amber-50/80 p-3 text-xs dark:border-amber-700/60 dark:bg-amber-950/30">
-          <div className="flex items-start gap-2 text-amber-800 dark:text-amber-200">
-            <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600 dark:text-amber-400" />
+      <div
+        role="radiogroup"
+        aria-label={t('form.permissionLabel')}
+        className="grid grid-cols-2 gap-2"
+      >
+        {PERMISSION_OPTIONS.map((option) => {
+          const selected = permissionMode === option.value;
+          const OptionIcon = option.icon;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              disabled={isReadOnly}
+              onClick={() => handlePermissionChange(option.value)}
+              className={cn(
+                'group relative flex items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-all duration-150',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60',
+                selected
+                  ? option.selectedClass
+                  : 'border-border/75 bg-background/80 text-foreground hover:border-border hover:bg-accent/40',
+              )}
+            >
+              <span
+                className={cn(
+                  'mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors',
+                  selected ? 'bg-background/80 shadow-xs' : 'bg-muted/70 text-muted-foreground group-hover:text-foreground',
+                  selected && option.iconClass,
+                )}
+              >
+                <OptionIcon className="h-3.5 w-3.5" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-xs font-semibold leading-tight">
+                  {t(option.labelKey)}
+                </span>
+                <span
+                  className={cn(
+                    'mt-0.5 block truncate text-[11px] leading-tight',
+                    selected ? 'opacity-80' : 'text-muted-foreground',
+                  )}
+                >
+                  {t(option.shortKey)}
+                </span>
+              </span>
+              {selected && (
+                <span className={cn('mt-1 h-2 w-2 shrink-0 rounded-full', option.dotClass)} />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {isBypassMode && (
+        <div className="rounded-xl border border-amber-300/80 bg-amber-50/85 p-3 text-xs dark:border-amber-700/60 dark:bg-amber-950/35">
+          <div className="flex items-start gap-2 text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <div className="space-y-2">
               <p className="font-semibold">{t('form.elevationWarningTitle')}</p>
-              <p className="leading-relaxed text-amber-800/90 dark:text-amber-200/90">
+              <p className="leading-relaxed text-amber-800/90 dark:text-amber-200/85">
                 {t('form.elevationWarningBody')}
               </p>
               <label className="flex cursor-pointer items-start gap-2 pt-0.5 font-medium">
@@ -622,9 +702,15 @@ function BotFormModalContent({
           <div
             role="tablist"
             aria-label={t('form.editTitle')}
-            className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/70 bg-muted/20 px-4 pt-2 sm:px-5"
+            className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/70 bg-muted/20 px-4 pt-1.5 sm:px-5"
           >
-            {(['general', 'automation', 'im'] as const).map((tabKey) => {
+            {(
+              [
+                { key: 'general', icon: SlidersHorizontal },
+                { key: 'automation', icon: Sparkles },
+                { key: 'im', icon: MessageSquare },
+              ] as const
+            ).map(({ key: tabKey, icon: TabIcon }) => {
               const selected = activeSettingsTab === tabKey;
               return (
                 <button
@@ -640,7 +726,7 @@ function BotFormModalContent({
                       : 'border-transparent text-muted-foreground hover:text-foreground',
                   )}
                 >
-                  {tabKey === 'im' && <MessageSquare className="h-3.5 w-3.5" />}
+                  <TabIcon className="h-3.5 w-3.5" />
                   {t(`settingsTabs.${tabKey}`)}
                 </button>
               );
@@ -677,139 +763,147 @@ function BotFormModalContent({
             isEditing && activeSettingsTab !== 'general' && 'hidden',
           )}
         >
-          <div className="flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-4 py-4 sm:px-5">
+          <div className="flex-1 space-y-3.5 overflow-y-auto overflow-x-hidden px-4 py-4 sm:px-5">
             {isReadOnly && (
-              <div className="flex items-start gap-2 rounded-md border border-amber-200/80 bg-amber-50/80 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
-                <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="flex items-start gap-2 rounded-lg border border-amber-200/80 bg-amber-50/80 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                 <span>{t('form.archivedReadOnlyNotice')}</span>
               </div>
             )}
 
-            {/* 1. Bot name */}
-            <div className="space-y-1.5">
-              <label htmlFor="bot-form-name" className="block text-xs font-medium text-foreground">
-                {t('form.nameLabel')}
-              </label>
-              <Input
-                id="bot-form-name"
-                value={name}
-                disabled={isReadOnly}
-                onChange={(event) => setName(event.target.value)}
-                placeholder={t('form.namePlaceholder')}
-                maxLength={80}
-                required
-              />
-            </div>
+            {/* Group 1: Identity, Workspace & Engine */}
+            <section className="space-y-3 rounded-xl border border-border/75 bg-muted/15 p-3.5">
+              <div className={cn('grid gap-3', !isEditing ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1')}>
+                {/* Bot name */}
+                <div className="space-y-1.5">
+                  <label htmlFor="bot-form-name" className="block text-xs font-medium text-foreground">
+                    {t('form.nameLabel')}
+                  </label>
+                  <Input
+                    id="bot-form-name"
+                    value={name}
+                    disabled={isReadOnly}
+                    onChange={(event) => setName(event.target.value)}
+                    placeholder={t('form.namePlaceholder')}
+                    maxLength={80}
+                    required
+                    className="h-9 bg-background"
+                  />
+                </div>
 
-            {/* 2. Workspace directory picker (clean project names + inline create) */}
-            {!isEditing && (
-              <div className="space-y-1.5">
+                {/* Workspace directory picker in create mode */}
+                {!isEditing && (
+                  <div className="space-y-1.5">
+                    <span className="block text-xs font-medium text-foreground">
+                      {t('form.workspaceLabel')}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isReadOnly}
+                      onClick={openWorkspacePicker}
+                      aria-label={t('form.workspaceLabel')}
+                      className="flex h-9 w-full items-center gap-2 rounded-lg border border-input bg-background px-3 text-left text-sm transition-colors hover:border-border hover:bg-accent/40 focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
+                    >
+                      <Folder className="h-4 w-4 shrink-0 text-muted-foreground" />
+                      <span
+                        className={cn(
+                          'min-w-0 flex-1 truncate',
+                          selectedProjectObj ? 'font-medium text-foreground' : 'text-muted-foreground',
+                        )}
+                      >
+                        {selectedProjectObj?.displayName || t('form.workspacePlaceholder')}
+                      </span>
+                      <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Unified multi-provider model picker + conditional effort pills */}
+              <div className="space-y-2 border-t border-border/50 pt-3">
                 <span className="block text-xs font-medium text-foreground">
-                  {t('form.workspaceLabel')}
+                  {t('form.modelCardLabel')}
                 </span>
                 <button
                   type="button"
                   disabled={isReadOnly}
-                  onClick={openWorkspacePicker}
-                  aria-label={t('form.workspaceLabel')}
-                  className="flex h-10 w-full items-center gap-2.5 rounded-lg border border-input bg-background px-3 text-left text-sm transition-colors hover:border-border hover:bg-accent/40 focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
+                  onClick={() => setModelPickerOpen(true)}
+                  aria-label={t('form.modelCardLabel')}
+                  className="flex w-full items-center gap-2.5 rounded-lg border border-input bg-background px-2.5 py-2 text-left transition-colors hover:border-border hover:bg-accent/40 focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
                 >
-                  <Folder className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
-                  <span
-                    className={cn(
-                      'min-w-0 flex-1 truncate',
-                      selectedProjectObj ? 'font-medium text-foreground' : 'text-muted-foreground',
-                    )}
-                  >
-                    {selectedProjectObj?.displayName || t('form.workspacePlaceholder')}
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border/60 bg-muted/40">
+                    <LLMProviderLogo provider={defaultProvider} className="h-4 w-4" />
                   </span>
-                  <ChevronDown className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 text-sm">
+                      <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                        {getProviderDisplayName(defaultProvider)}
+                      </span>
+                      <span className="truncate font-medium text-foreground">{displayModelLabel}</span>
+                    </div>
+                  </div>
+                  <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
                 </button>
-              </div>
-            )}
 
-            {/* 3. Unified multi-provider model picker + conditional effort pills */}
-            <div className="space-y-2">
-              <span className="block text-xs font-medium text-foreground">
-                {t('form.modelCardLabel')}
-              </span>
-              <button
-                type="button"
-                disabled={isReadOnly}
-                onClick={() => setModelPickerOpen(true)}
-                aria-label={t('form.modelCardLabel')}
-                className="flex w-full items-center gap-2.5 rounded-lg border border-input bg-background px-3 py-2.5 text-left transition-colors hover:border-border hover:bg-accent/40 focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
-              >
-                <LLMProviderLogo provider={defaultProvider} className="h-4 w-4 flex-shrink-0" />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 text-sm">
-                    <span className="font-medium text-foreground">
-                      {getProviderDisplayName(defaultProvider)}
+                {effortChoices.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      {t('form.effortPillsLabel')}
                     </span>
-                    <span className="text-muted-foreground">·</span>
-                    <span className="truncate text-foreground">{displayModelLabel}</span>
+                    <div className="flex flex-wrap gap-1">
+                      {effortChoices.map((option) => {
+                        const activeValue = defaultEffort || DEFAULT_EFFORT_VALUE;
+                        const isSelected = activeValue === option.value;
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            disabled={isReadOnly}
+                            aria-pressed={isSelected}
+                            onClick={() => setDefaultEffort(option.value === DEFAULT_EFFORT_VALUE ? '' : option.value)}
+                            className={cn(
+                              'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+                              isSelected
+                                ? 'border-primary/45 bg-primary/12 text-primary shadow-2xs'
+                                : 'border-border/70 bg-background text-muted-foreground hover:text-foreground',
+                            )}
+                          >
+                            {formatEffortLabel(option.value)}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-                <ChevronDown className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
-              </button>
-
-              {effortChoices.length > 0 && (
-                <div className="space-y-1.5 pt-0.5">
-                  <span className="block text-[11px] font-medium text-muted-foreground">
-                    {t('form.effortPillsLabel')}
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {effortChoices.map((option) => {
-                      const activeValue = defaultEffort || DEFAULT_EFFORT_VALUE;
-                      const isSelected = activeValue === option.value;
-                      return (
-                        <button
-                          key={option.value}
-                          type="button"
-                          disabled={isReadOnly}
-                          aria-pressed={isSelected}
-                          onClick={() => setDefaultEffort(option.value === DEFAULT_EFFORT_VALUE ? '' : option.value)}
-                          className={cn(
-                            'rounded-full border px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60',
-                            isSelected
-                              ? 'border-primary/40 bg-primary/10 text-primary'
-                              : 'border-border/70 bg-background text-muted-foreground hover:text-foreground',
-                          )}
-                        >
-                          {formatEffortLabel(option.value)}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            </section>
 
             {!isEditing ? (
               <>
-                <p className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-                  {t('form.createPersonaHint')}
-                </p>
+                <div className="flex items-center gap-2 rounded-xl border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-muted-foreground">
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-primary" />
+                  <span>{t('form.createPersonaShortHint')}</span>
+                </div>
 
                 {/* Collapsible Advanced settings in create mode */}
-                <div className="rounded-lg border border-border/60 bg-muted/20">
+                <div className="rounded-xl border border-border/70 bg-muted/15">
                   <button
                     type="button"
                     aria-expanded={advancedOpen}
                     onClick={() => setAdvancedOpen((current) => !current)}
-                    className="flex w-full items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                    className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
                   >
                     <span className="flex items-center gap-1.5">
                       {advancedOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                       {t('form.advancedSettings')}
                     </span>
-                    <span className="truncate text-[11px] font-normal text-muted-foreground/80">
+                    <span className="truncate rounded-full bg-background/80 px-2 py-0.5 text-[11px] font-normal text-muted-foreground ring-1 ring-border/60">
                       {permissionSummaryLabel}
                     </span>
                   </button>
 
                   {advancedOpen && (
-                    <div className="space-y-3 border-t border-border/50 px-3 py-3">
+                    <div className="border-t border-border/50 px-3.5 py-3">
                       {permissionSection}
                     </div>
                   )}
@@ -817,13 +911,29 @@ function BotFormModalContent({
               </>
             ) : (
               <>
-                {permissionSection}
+                {/* Group 2: Permission boundary */}
+                <section className="rounded-xl border border-border/75 bg-muted/15 p-3.5">
+                  {permissionSection}
+                </section>
 
-                <div className="space-y-1.5">
+                {/* Group 3: Persona & AGENTS.md quick card */}
+                <section className="space-y-2.5 rounded-xl border border-border/75 bg-muted/15 p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="block text-xs font-medium text-foreground">
-                      {t('form.soulPromptLabel')}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-semibold text-foreground">
+                        {t('form.soulPromptLabel')}
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded bg-background px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground ring-1 ring-border/60">
+                        <FileText className="h-2.5 w-2.5" />
+                        AGENTS.md
+                      </span>
+                      {personaSummaryText.length > 0 && (
+                        <span className="text-[11px] tabular-nums text-muted-foreground">
+                          {t('form.personaCharCount', { count: personaSummaryText.length })}
+                        </span>
+                      )}
+                      <HelpTip content={t('form.soulPromptHint')} />
+                    </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {onTunePersona && !isReadOnly && (
                         <button
@@ -832,7 +942,7 @@ function BotFormModalContent({
                             onClose();
                             onTunePersona();
                           }}
-                          className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/15"
+                          className="inline-flex items-center gap-1 rounded-lg border border-primary/30 bg-primary/10 px-2.5 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary/15"
                         >
                           <Sparkles className="h-3 w-3" />
                           <span>{t('actions.tunePersonaInChat')}</span>
@@ -845,7 +955,7 @@ function BotFormModalContent({
                             onClose();
                             onOpenAgentsFile();
                           }}
-                          className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent"
+                          className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-accent"
                         >
                           <FileText className="h-3 w-3 text-muted-foreground" />
                           <span>{t('actions.openAgentsFile')}</span>
@@ -853,30 +963,18 @@ function BotFormModalContent({
                       )}
                     </div>
                   </div>
-                  <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2.5">
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                      <span className="inline-flex items-center gap-1 font-mono font-medium text-foreground/80">
-                        <FileText className="h-3 w-3 text-muted-foreground" />
-                        <span>AGENTS.md</span>
-                      </span>
-                      {personaSummaryText.length > 0 && (
-                        <span className="tabular-nums">
-                          {t('form.personaCharCount', { count: personaSummaryText.length })}
-                        </span>
-                      )}
-                    </div>
+                  <div className="rounded-lg border border-border/60 bg-background/75 px-3 py-2">
                     {personaSummaryText.length > 0 ? (
-                      <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
+                      <p className="line-clamp-2 whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
                         {personaSummaryText}
                       </p>
                     ) : (
-                      <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+                      <p className="text-xs text-muted-foreground">
                         {t('form.personaEmptyHint')}
                       </p>
                     )}
                   </div>
-                  <p className="text-[11px] text-muted-foreground">{t('form.soulPromptHint')}</p>
-                </div>
+                </section>
               </>
             )}
 
