@@ -440,7 +440,8 @@ if (tool === 'pnpm') {
     process.exit(0);
   }
   if (args[0] === 'install') {
-    if (cfg.failDirectInstall && !process.env.npm_config_registry) {
+    // npm test can set npm_config_registry for both attempts. Only the first strips the fixture proxy.
+    if (cfg.failDirectInstall && !process.env.http_proxy) {
       console.error('simulated direct registry failure');
       process.exit(1);
     }
