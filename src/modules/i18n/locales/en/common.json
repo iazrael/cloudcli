@@ -396,6 +396,8 @@
     "upToDate": "You’re up to date",
     "viewFullRelease": "View GitHub release",
     "serverHint": "Update CloudCLI on the server where it runs.",
+    "npmPending": "This release is not available on npm yet. Check again after it is published.",
+    "registryUnavailable": "Cannot check the npm version right now. Try again shortly.",
     "npmRestart": "The service will restart briefly after installation. This page will reload automatically.",
     "npmHint": "Update the global package on the server, then restart CloudCLI.",
     "npxHint": "Stop the current service and run this command to start the latest version.",

@@ -136,7 +136,8 @@ export function createSystemModule(options: SystemModuleOptions): Router {
     ? fixed && pm2AppName ? 'fixed-runtime' : globalInstall && (pm2AppName || supervised) ? 'npm-global' : null
     : null;
   const manualInstall = options.appRoot.split(path.sep).includes('_npx') ? 'npx'
-    : globalInstall || options.appRoot.endsWith(path.join('lib', 'node_modules', '@azrael', 'cloudcli')) ? 'npm' : undefined;
+    : globalInstall || (!fixed && options.appRoot.endsWith(path.join(process.platform === 'win32' ? 'npm' : 'lib', 'node_modules', '@azrael', 'cloudcli')))
+      ? 'npm' : undefined;
 
   const systemUpdateService = createSystemUpdateService({
     ...options,

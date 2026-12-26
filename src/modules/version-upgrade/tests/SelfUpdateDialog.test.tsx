@@ -211,3 +211,15 @@ it('allows another attempt after closing a failed npm job', async () => {
     rerender(modal(failed));
     expect(screen.getByText('versionUpdate.buttons.upgrade')).toBeTruthy();
 });
+
+it('keeps the release notes and rechecks npm when GitHub publishes first', () => {
+    const controller = makeController(makeStatus({
+        installStrategy: 'npm-global', availableMode: null, npmVersion: '2.37.0',
+    }));
+    render(modal(controller));
+    expect(screen.getByText('release note')).toBeTruthy();
+    expect(screen.getByText('versionUpdate.npmPending')).toBeTruthy();
+    expect(screen.queryByText('versionUpdate.buttons.upgrade')).toBeNull();
+    fireEvent.click(screen.getByText('versionUpdate.buttons.checkNow'));
+    expect(controller.checkNow).toHaveBeenCalledOnce();
+});

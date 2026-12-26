@@ -36,6 +36,8 @@ export function VersionUpgradeModal({
         onClose();
     };
     const manual = selfUpdate?.status?.manualInstall;
+    const unavailable = selfUpdate?.status?.reason === 'registry-unavailable';
+    const pending = updateAvailable && Boolean(selfUpdate?.status?.npmVersion) && !selfUpdate?.updateAvailable;
     const command = manual === 'npx' ? 'npx @azrael/cloudcli@latest' : 'npm install -g @azrael/cloudcli@latest';
     const copyCommand = async () => {
         try {
@@ -101,7 +103,16 @@ export function VersionUpgradeModal({
                             </button>
                         </div>
                     )}
-                    {hasUpdate && !manual && <p className="mt-5 text-sm text-gray-600 dark:text-gray-300">{t('versionUpdate.serverHint')}</p>}
+                    {hasUpdate && selfUpdate && (pending || unavailable) && (
+                        <div className="mt-4 space-y-2 text-sm">
+                            <p>{t(unavailable ? 'versionUpdate.registryUnavailable' : 'versionUpdate.npmPending')}</p>
+                            <button onClick={() => void selfUpdate.checkNow()} disabled={selfUpdate.isChecking}
+                                className="text-blue-600 disabled:opacity-50 dark:text-blue-400">
+                                {t(selfUpdate.isChecking ? 'versionUpdate.buttons.checking' : 'versionUpdate.buttons.checkNow')}
+                            </button>
+                        </div>
+                    )}
+                    {hasUpdate && !manual && !pending && !unavailable && <p className="mt-5 text-sm text-gray-600 dark:text-gray-300">{t('versionUpdate.serverHint')}</p>}
                 </div>
                 <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-gray-200 p-3 text-sm font-medium dark:border-gray-700">
                     <button onClick={close} className="rounded-lg px-4 py-3 text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-700">

@@ -396,6 +396,8 @@
     "upToDate": "已是最新版本",
     "viewFullRelease": "查看 GitHub 发布页",
     "serverHint": "请在部署 CloudCLI 的服务器上更新。",
+    "npmPending": "npm 暂未提供这个版本，发布完成后即可升级。",
+    "registryUnavailable": "暂时无法获取 npm 版本，请稍后重试。",
     "npmRestart": "安装后服务会短暂重启，页面将自动刷新。",
     "npmHint": "在服务器上更新全局包，然后重新启动 CloudCLI。",
     "npxHint": "停止当前服务，再用以下命令启动最新版。",
