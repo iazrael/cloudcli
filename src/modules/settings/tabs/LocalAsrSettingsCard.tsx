@@ -27,7 +27,8 @@ function sizeMiB(bytes: number): string {
 /** VoiceSettingsTab's local-only model control; all capability and progress data come from the authenticated host. */
 export default function LocalAsrSettingsCard() {
   const { t } = useTranslation('settings');
-  const model = useAsrModel(true, true);
+  const secureOrigin = Boolean(globalThis.isSecureContext);
+  const model = useAsrModel(secureOrigin, secureOrigin);
   // Serialize local mutation clicks until the host has acknowledged the action.
   const [busy, setBusy] = useState(false);
   const actionLock = useRef(false);
@@ -155,7 +156,8 @@ export default function LocalAsrSettingsCard() {
             </div>
           )}
           {status === 'error' && <p className="text-sm text-destructive">{t('voiceSettings.asrErrorHint')}</p>}
-          {!model && <p className="text-sm text-muted-foreground">{t('voiceSettings.asrUnavailable')}</p>}
+          {!secureOrigin && <p className="text-sm text-muted-foreground">{t('voiceSettings.asrHttpsRequired')}</p>}
+          {secureOrigin && !model && <p className="text-sm text-muted-foreground">{t('voiceSettings.asrUnavailable')}</p>}
           {status === 'unsupported' && <p className="text-sm text-muted-foreground">
             {t(model?.error === 'unsupported-platform' ? 'voiceSettings.asrUnsupportedPlatform' : model?.error === 'native-addon-missing' ? 'voiceSettings.asrNativeUnavailable' : 'voiceSettings.asrUnavailable')}
           </p>}

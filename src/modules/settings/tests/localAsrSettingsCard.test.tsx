@@ -17,6 +17,7 @@ beforeEach(() => {
   writes = [];
   requested = [];
   rejectAction = false;
+  vi.stubGlobal('isSecureContext', true);
   state = { status: 'disabled', bytes: 0, totalBytes: 100 * 1048576, language:'zh-en',
     modelId:'test-model', license:'Apache-2.0', source:'https://example.com/model', revision:'abc123', importDirectory:'/test/import' };
   vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
@@ -132,4 +133,12 @@ test('pending archive uses actual transfer size rather than unpacked model size'
   render(<LocalAsrSettingsCard/>);
   expect((await screen.findByRole('progressbar')).getAttribute('aria-valuenow')).toBe('50');
   expect(screen.getByText('40.0 / 80.0 MiB')).toBeTruthy();
+});
+
+test('insecure non-HTTPS origin shows a concise HTTPS-required notice without controls', () => {
+  vi.stubGlobal('isSecureContext', false);
+  render(<LocalAsrSettingsCard />);
+  expect(screen.getByText('Voice input requires HTTPS.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Enable and download' })).toBeNull();
+  expect(globalThis.fetch).not.toHaveBeenCalled();
 });
