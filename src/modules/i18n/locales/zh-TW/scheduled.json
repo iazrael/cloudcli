@@ -26,7 +26,7 @@
     "autoModel": "自動沿用",
     "boundModel": "跟隨綁定工作階段",
     "resetModel": "恢復自動沿用",
-    "effort": "推理深度",
+    "effort": "推理強度",
     "provider": "引擎",
     "prompt": "提示詞",
     "promptPlaceholder": "每次執行時要做什麼？",
