@@ -25,7 +25,7 @@ export default function VoiceInputSurface({ state, text, waveformRef, onCancel }
   useEffect(() => {
     if (state !== 'recording') return;
     const started = performance.now();
-    setElapsed(0);
+    // This view mounts for each new turn with elapsed=0.
     const timer = window.setInterval(() => setElapsed(Math.floor((performance.now() - started) / 1000)), 250);
     return () => window.clearInterval(timer);
   }, [state]);
@@ -40,7 +40,7 @@ export default function VoiceInputSurface({ state, text, waveformRef, onCancel }
         {text || <span className="text-sm text-muted-foreground">{state === 'recording' ? t('voice.waitingForSpeech', {defaultValue:'Speak now…'}) : status}</span>}
       </div>
       <div className="voice-control-row">
-        <span className="shrink-0 tabular-nums text-xs text-muted-foreground" aria-label={timerText}>{timerText}</span>
+        <span className="shrink-0 text-xs tabular-nums text-muted-foreground" aria-label={timerText}>{timerText}</span>
         <div className="voice-history" aria-hidden="true">
           {Array.from({ length: VOICE_WAVE_HISTORY_SIZE }, (_, i) => (
             <i key={i} style={{ '--wave': `var(--wave-${i}, 0)` } as CSSProperties} />
