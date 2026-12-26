@@ -231,7 +231,32 @@ export function useVoiceInput(
       turn.socket?.send(JSON.stringify({type:'finish', turnId:turn.turnId,lastSeq:turn.seq - 1}));
     } catch { void checkReceipt(turn); return; }
     stopAudio(turn);
-    turn.timer = setTimeout(() => void checkReceipt(turn), RECEIPT_TIMEOUT_MS);
+    // Do not fall into uncertain while buffered PCM bytes are still actively draining over a slow link.
+    const waitForReceipt = (lastBuffered: number, stalledSince: number) => {
+      clearTimeout(turn.timer);
+      const sock = turn.socket;
+      if (!sock || sock.readyState !== WebSocket.OPEN || sock.bufferedAmount === 0) {
+        turn.timer = setTimeout(() => void checkReceipt(turn), RECEIPT_TIMEOUT_MS);
+        return;
+      }
+      turn.timer = setTimeout(() => {
+        if (turnRef.current !== turn || turn.intent !== 'finished') return;
+        const remaining = sock.readyState === WebSocket.OPEN ? sock.bufferedAmount : 0;
+        if (remaining === 0) {
+          turn.timer = setTimeout(() => void checkReceipt(turn), RECEIPT_TIMEOUT_MS);
+          return;
+        }
+        const now = performance.now();
+        if (remaining < lastBuffered) {
+          waitForReceipt(remaining, now);
+        } else if (now - stalledSince >= RECEIPT_TIMEOUT_MS) {
+          void checkReceipt(turn);
+        } else {
+          waitForReceipt(remaining, stalledSince);
+        }
+      }, 2000);
+    };
+    waitForReceipt(turn.socket?.bufferedAmount ?? 0, performance.now());
   }, [checkReceipt, dispose, stopAudio]);
 
   const completeFlush = useCallback((turn: Turn) => {

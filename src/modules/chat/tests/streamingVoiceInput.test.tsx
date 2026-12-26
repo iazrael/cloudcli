@@ -364,3 +364,32 @@ test('draining >64KB of pre-buffered frames on ready succeeds and records privac
   expect(events).toEqual(expect.arrayContaining(['start', 'mic_ready', 'ws_ready', 'drain_done']));
   act(() => hook.result.current.cancel());
 });
+
+test('delays uncertain receipt check while socket.bufferedAmount is actively draining, but checks if stalled', async () => {
+  vi.useFakeTimers();
+  try {
+    const accepted = vi.fn();
+    const hook = renderHook(() => useVoiceInput('session-1', target, accepted, '1'));
+    await act(async () => { await hook.result.current.start(); });
+    act(() => latest().open());
+    await act(async () => latest().deliver({ type: 'ready', turnId: 'turn-slow', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+    act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(7) }));
+    const sock = latest();
+    sock.bufferedAmount = 100_000;
+    act(() => hook.result.current.finish());
+    act(() => node().emit({ type: 'flushed' }));
+    // Drain steadily over 12s (> 8s RECEIPT_TIMEOUT_MS): must stay finalizing, not uncertain.
+    for (let step = 1; step <= 6; step++) {
+      sock.bufferedAmount = Math.max(0, 100_000 - step * 15_000);
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(hook.result.current.state).toBe('finalizing');
+      expect(api.asrStatus).not.toHaveBeenCalled();
+    }
+    // Now stall bufferedAmount at 10_000 for 8s: must trigger receipt check.
+    api.asrStatus.mockResolvedValueOnce(ok({ status: 'accepted', sessionId: 'session-1', clientRequestId: JSON.parse(sock.sent[0] as string).clientRequestId }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+    expect(api.asrStatus).toHaveBeenCalledTimes(1);
+    expect(accepted).toHaveBeenCalledExactlyOnceWith('session-1');
+    hook.unmount();
+  } finally { vi.useRealTimers(); }
+});
