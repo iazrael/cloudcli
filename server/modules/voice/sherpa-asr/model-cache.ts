@@ -6,7 +6,9 @@ import { Agent, get, type AgentOptions } from 'node:https';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 
-import { cacheName, defaultModel, modelBytes, type ModelSpec } from './model-manifest.js';
+import type { ModelSpec } from '@/shared/types.js';
+
+import { cacheName, defaultModel, modelBytes } from './model-manifest.js';
 
 async function verifiedDirectory(dir: string) {
   if ((await realpath(dir)) !== dir || !(await lstat(dir)).isDirectory()) throw new Error('unsafe-cache');
@@ -90,7 +92,7 @@ async function writeVerified(
   const output = await open(dest, 'wx', 0o600).catch(async (error) => {
     // A failed destination must not leave a remote transfer open.
     if (stream instanceof Readable) stream.destroy();
-    else if ('cancel' in stream) await stream.cancel().catch(() => {});
+    else if ('cancel' in stream) await stream.cancel().catch(() => console.warn('[voice] Failed to cancel model download'));
     throw error;
   });
   const hash = createHash('sha256');

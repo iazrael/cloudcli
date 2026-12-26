@@ -237,6 +237,8 @@ describe('ChatComposer fullscreen editor', () => {
     assert.equal(textarea.disabled,false);
     assert.equal(textarea.value,'keep draft');
     assert.ok(screen.getAllByText('voice.checkStatus').length);
+    fireEvent.click(screen.getByRole('button',{name:'voice.dismiss'}));
+    assert.equal(voiceFixture.dismiss.mock.calls.length,1);
     voiceFixture.state='idle'; voiceFixture.error=null;
     rerender(<ChatComposer {...props}/>);
     assert.equal(screen.getByPlaceholderText('Type a message...'),textarea);

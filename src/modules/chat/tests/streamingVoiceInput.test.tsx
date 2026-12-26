@@ -229,3 +229,51 @@ test('a different account and expired receipt never query the previous request, 
   expect(expired.result.current.state).toBe('idle');
   expect(localStorage.getItem(key)).toBeNull();
 });
+
+test.each(['permission','ticket'])('setup timeout releases even late audio during %s', async phase => {
+  vi.useFakeTimers();
+  try {
+    let resolve!: (value: typeof stream) => void;
+    if (phase === 'permission') permission = new Promise(done => {resolve = done;});
+    else api.asrTicket.mockImplementationOnce(() => new Promise(() => {}));
+    const hook = renderHook(() => useVoiceInput('session-1',target,vi.fn(),'1'));
+    await act(async () => { void hook.result.current.start(); });
+    await act(async () => vi.advanceTimersByTimeAsync(15001).then(() => undefined));
+    expect(hook.result.current.error).toBe('timeout');
+    if (phase === 'permission') await act(async () => resolve(stream));
+    expect(stop).toHaveBeenCalled();
+    expect(hook.result.current.state).toBe('idle');
+    hook.unmount();
+  } finally { vi.useRealTimers(); }
+});
+
+test('dismiss a confirmed unknown result without replay and allow a new recording', async () => {
+  const hook = await ready();
+  act(()=>node().emit({type:'pcm',samples:new Int16Array(640)}));
+  act(()=>hook.result.current.finish());
+  act(()=>node().emit({type:'flushed'}));
+  const before = sockets.length;
+  const {clientRequestId} = JSON.parse(latest().sent[0] as string);
+  act(()=>latest().deliver({type:'receipt',turnId:'turn',clientRequestId,sessionId:'session-1',status:'uncertain'}));
+  expect(hook.result.current.error).toBe('uncertain');
+  act(()=>hook.result.current.dismiss());
+  expect(sockets.length).toBe(before);
+  await act(async()=>hook.result.current.start());
+  expect(sockets.length).toBe(before+1);
+  act(()=>hook.result.current.cancel());
+});
+
+test('closing during an outstanding receipt query cannot discard a late acceptance', async () => {
+  const accepted = vi.fn();
+  const hook = await ready(accepted);
+  act(()=>node().emit({type:'pcm',samples:new Int16Array(640)}));
+  act(()=>hook.result.current.finish());
+  act(()=>node().emit({type:'flushed'}));
+  const {clientRequestId} = JSON.parse(latest().sent[0] as string);
+  let resolve!: (response: Response) => void;
+  api.asrStatus.mockImplementationOnce(() => new Promise(done => {resolve = done;}));
+  await act(async()=>latest().close());
+  act(()=>hook.result.current.dismiss());
+  await act(async()=>resolve(ok({status:'accepted',sessionId:'session-1',clientRequestId})));
+  expect(accepted).toHaveBeenCalledExactlyOnceWith('session-1');
+});

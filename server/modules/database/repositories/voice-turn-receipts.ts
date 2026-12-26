@@ -55,12 +55,22 @@ export const voiceTurnReceiptsDb = {
     `).run(runId, userId, turnId).changes === 1;
   },
 
+  /** Record acceptance before control returns to the asynchronous gateway. */
+  confirmLaunch(userId: number, turnId: string, runId: string): boolean {
+    return getConnection().prepare(`
+      UPDATE voice_turn_receipts SET code='accepted'
+      WHERE user_id=? AND turn_id=? AND run_id=? AND status='submitting'
+    `).run(userId, turnId, runId).changes === 1;
+  },
+
   /** Never replay a possibly-launched run after a process restart. */
   recover(): void {
     const db = getConnection();
     db.transaction(() => db.exec(`
       UPDATE voice_turn_receipts SET status='failed', code='server_restarted'
       WHERE status IN ('active','finalizing') OR (status='submitting' AND run_id IS NULL);
+      UPDATE voice_turn_receipts SET status='accepted'
+      WHERE status='submitting' AND run_id IS NOT NULL AND code='accepted';
       UPDATE voice_turn_receipts SET status='uncertain', code='check_history'
       WHERE status='submitting';
     `)).immediate();

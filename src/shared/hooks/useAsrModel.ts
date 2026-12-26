@@ -14,15 +14,19 @@ let request: Promise<AsrModelStatus | null> | null = null;
 function fetchModel() {
   if (!request) {
     request = api.voice.asrModel().then(async (response) => {
-      if (!response.ok) return null;
+      if (!response.ok) throw new Error('Model status unavailable');
       return await response.json() as AsrModelStatus;
-    }).catch(() => null).finally(() => { request = null; });
+    }).catch(() => {
+      console.warn('[voice] Failed to read local model status');
+      return null;
+    }).finally(() => { request = null; });
   }
   return request;
 }
 
 /** Settings and the chat composer share a single in-flight model health read. */
 export function useAsrModel(enabled = true, poll = false) {
+  // Keep the latest host capability between health checks.
   const [model, setModel] = useState<AsrModelStatus | null>(null);
   useEffect(() => {
     if (!enabled) return;

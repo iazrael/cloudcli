@@ -351,3 +351,17 @@ test('model mutation rejects cross-origin and non-owner, and model activity is v
     assert.equal(getSecureSameOriginRequestOrigin({ host: '192.168.1.100:3030', origin: 'http://192.168.1.100:3030' }, ''), null);
   } finally { await env.stop(); }
 });
+
+test('recovery requires a matching acceptance, not just launch permission', async () => {
+  const env = await setup();
+  try {
+    const receipt: VoiceReceipt = {type:'receipt', turnId:randomUUID(), clientRequestId:requestId(), sessionId:'session-A', status:'submitting'};
+    voiceTurnReceiptsDb.create(env.userId, receipt, Date.now());
+    voiceTurnReceiptsDb.claimLaunch(env.userId, receipt.turnId, 'run-A');
+    assert.equal(voiceTurnReceiptsDb.confirmLaunch(env.userId, receipt.turnId, 'run-B'), false);
+    assert.equal(voiceTurnReceiptsDb.confirmLaunch(env.userId, receipt.turnId, 'run-A'), true);
+    env.gateway.recover();
+    assert.equal((await env.status(receipt.clientRequestId)).status, 'accepted');
+    assert.equal(env.submitCount, 0);
+  } finally { await env.stop(); }
+});

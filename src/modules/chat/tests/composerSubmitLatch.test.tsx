@@ -17,12 +17,13 @@ import type { ChatMessage, Project } from '@/shared/types';
  * button look dead and open five chats.
  */
 
-const authenticatedFetch = vi.fn();
+const createSession = vi.fn();
 
 vi.mock('@/shared/api', async (importOriginal) => ({
   ...(await importOriginal<typeof Api>()),
-  authenticatedFetch: (...args: unknown[]) => authenticatedFetch(...args),
+  authenticatedFetch: vi.fn(),
   api: {
+    providers: { createSession: (...args: unknown[]) => createSession(...args) },
     searchFiles: () => Promise.resolve({ ok: false }),
     slashCommands: () => Promise.resolve({ ok: false }),
     user: {
@@ -95,12 +96,12 @@ async function setup(options: { isConnected?: boolean } = {}) {
 beforeEach(() => {
   vi.resetModules();
   localStorage.clear();
-  authenticatedFetch.mockReset();
+  createSession.mockReset();
 });
 
 test('clicking send repeatedly while the session is being allocated opens exactly one conversation', async () => {
   const pending = deferred<Response>();
-  authenticatedFetch.mockReturnValue(pending.promise);
+  createSession.mockReturnValue(pending.promise);
 
   const { result, sent, type } = await setup();
   await type('hello world');
@@ -113,9 +114,7 @@ test('clicking send repeatedly while the session is being allocated opens exactl
     void result.current.handleSubmit(submitEvent);
   });
 
-  const createCalls = authenticatedFetch.mock.calls.filter(
-    (call) => call[0] === '/api/providers/sessions',
-  );
+  const createCalls = createSession.mock.calls;
   assert.equal(createCalls.length, 1);
 
   await act(async () => {
@@ -134,7 +133,7 @@ test('clicking send repeatedly while the session is being allocated opens exactl
 
 test('the composer empties as soon as the send starts, not when it finishes', async () => {
   const pending = deferred<Response>();
-  authenticatedFetch.mockReturnValue(pending.promise);
+  createSession.mockReturnValue(pending.promise);
 
   const { result, type } = await setup();
   await type('hello world');
@@ -163,7 +162,7 @@ test('the composer empties as soon as the send starts, not when it finishes', as
 });
 
 test('a failed send puts the text back in the composer instead of losing it', async () => {
-  authenticatedFetch.mockResolvedValue({ ok: false, status: 500 } as unknown as Response);
+  createSession.mockResolvedValue({ ok: false, status: 500 } as unknown as Response);
 
   const { result, sent, added, type } = await setup();
   await type('hello world');
@@ -180,7 +179,7 @@ test('a failed send puts the text back in the composer instead of losing it', as
 });
 
 test('the latch releases after a failure so the next click can retry', async () => {
-  authenticatedFetch.mockResolvedValue({ ok: false, status: 500 } as unknown as Response);
+  createSession.mockResolvedValue({ ok: false, status: 500 } as unknown as Response);
 
   const { result, type } = await setup();
   await type('hello world');
@@ -192,15 +191,13 @@ test('the latch releases after a failure so the next click can retry', async () 
     await result.current.handleSubmit(submitEvent);
   });
 
-  const createCalls = authenticatedFetch.mock.calls.filter(
-    (call) => call[0] === '/api/providers/sessions',
-  );
+  const createCalls = createSession.mock.calls;
   assert.equal(createCalls.length, 2);
 });
 
 test('a submit refused by the latch says so, so its caller can keep the draft', async () => {
   const pending = deferred<Response>();
-  authenticatedFetch.mockReturnValue(pending.promise);
+  createSession.mockReturnValue(pending.promise);
 
   const { result, type } = await setup();
   await type('hello world');
@@ -242,7 +239,7 @@ test('an empty submit is refused too', async () => {
 });
 
 test('a queued message that fails to send goes back to the queue, not into the composer', async () => {
-  authenticatedFetch.mockResolvedValue({ ok: false, status: 500 } as unknown as Response);
+  createSession.mockResolvedValue({ ok: false, status: 500 } as unknown as Response);
 
   const { result, type } = await setup();
   // The user is already typing the next message while the queued one flushes.
@@ -269,7 +266,7 @@ test('a send while the socket is down keeps the text instead of dropping the mes
   });
 
   // No session is allocated and no frame leaves: the socket would drop it.
-  assert.equal(authenticatedFetch.mock.calls.length, 0);
+  assert.equal(createSession.mock.calls.length, 0);
   assert.equal(sent.length, 0);
   assert.equal(accepted, false);
   assert.equal(result.current.input, 'hello world');

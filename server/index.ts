@@ -245,6 +245,7 @@ const voiceStream = createVoiceStreamGateway({
             target: input.context.target,
             options: input.context.options,
             onBeforeEngineLaunch: input.onBeforeEngineLaunch,
+            onLaunchAccepted: input.onLaunchAccepted,
         }, voiceChatDependencies);
     },
 });

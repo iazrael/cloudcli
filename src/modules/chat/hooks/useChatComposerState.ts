@@ -1576,14 +1576,11 @@ export function useChatComposerState({
         if (!targetSessionId) {
           let createdSessionName = sessionSummary;
           try {
-            const response = await authenticatedFetch('/api/providers/sessions', {
-              method: 'POST',
-              body: JSON.stringify({
-                provider,
-                projectPath: resolvedProjectPath,
-                initialMessage: messageContent.slice(0, SESSION_TITLE_SOURCE_CHARS),
-                clientRequestId,
-              }),
+            const response = await api.providers.createSession({
+              provider,
+              projectPath: resolvedProjectPath,
+              initialMessage: messageContent.slice(0, SESSION_TITLE_SOURCE_CHARS),
+              clientRequestId,
             });
             if (!response.ok) {
               throw new Error(`Failed to create session (${response.status})`);
@@ -1869,15 +1866,11 @@ export function useChatComposerState({
     const options = buildSendOptions('');
     let targetId = sessionKeyRef.current;
     if (!targetId) {
-      const response = await authenticatedFetch('/api/providers/sessions', {
-        method: 'POST',
-        signal,
-        body: JSON.stringify({
-          provider,
-          projectPath: selectedProject.fullPath || selectedProject.path || '',
-          clientRequestId: crypto.randomUUID(),
-        }),
-      });
+      const response = await api.providers.createSession({
+        provider,
+        projectPath: selectedProject.fullPath || selectedProject.path || '',
+        clientRequestId: crypto.randomUUID(),
+      }, { signal });
       if (!response.ok) throw new Error('session');
       const body = await response.json();
       if (signal.aborted || draftScopeRef.current !== originalScope || generation !== getChatDraftSessionGeneration()) throw new Error('cancelled');

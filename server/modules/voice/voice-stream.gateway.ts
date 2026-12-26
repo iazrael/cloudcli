@@ -25,7 +25,7 @@ type GatewayDeps<T> = {
     cancel(turnId: string): void;
   };
   validate(input: { userId: number; sessionId: string; options: unknown }): ContextValidation<T> | Promise<ContextValidation<T>>;
-  submit(input: { userId: number; sessionId: string; context: T; text: string; onBeforeEngineLaunch: (info: { runId: string; appSessionId: string }) => boolean }): Promise<LaunchResult>;
+  submit(input: { userId: number; sessionId: string; context: T; text: string; onLaunchAccepted: (runId: string) => void; onBeforeEngineLaunch: (info: { runId: string; appSessionId: string }) => boolean }): Promise<LaunchResult>;
 };
 
 type Ticket = { userId: number; origin: string; expiresAt: number; authExpiry: number };
@@ -310,6 +310,11 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
       try {
         const result = await dependencies.submit({
           userId: current.userId, sessionId: current.receipt.sessionId, context, text: text.trim(),
+          onLaunchAccepted(runId) {
+            if (!voiceTurnReceiptsDb.confirmLaunch(current.userId, current.receipt.turnId, runId)) {
+              throw new Error('Voice acceptance did not match a pending launch.');
+            }
+          },
           onBeforeEngineLaunch(info) {
             if (info.appSessionId !== current.receipt.sessionId || !authorized(current.userId, current.authExpiry)) return false;
             const granted = voiceTurnReceiptsDb.claimLaunch(current.userId, current.receipt.turnId, info.runId);

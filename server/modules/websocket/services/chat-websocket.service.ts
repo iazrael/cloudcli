@@ -682,8 +682,7 @@ export type InteractiveVoiceTurnTarget = Readonly<{
 // Async question cards can outlive the run that emitted them (Codex). Guard
 // their live replay rows in addition to runtime-owned synchronous approvals.
 // Persisted-history cards also disable the composer before it requests a ticket.
-function hasUnansweredLiveQuestion(sessionId: string): boolean {
-  const events = chatRunRegistry.getRun(sessionId)?.events ?? [];
+function hasUnansweredQuestion(events: readonly NormalizedMessage[]): boolean {
   const asked = new Set<string>();
   const answered = new Set<string>();
   for (const event of events) {
@@ -730,7 +729,7 @@ function readVoiceTarget(
     }
   }
   if (dependencies.runtime.getPendingApprovalsForSession(sessionId).length > 0
-    || hasUnansweredLiveQuestion(sessionId)
+    || hasUnansweredQuestion(chatRunRegistry.getRun(sessionId)?.events ?? [])
     || sideQuestionsService.countRunning(sessionId) > 0
     || (checkBusy && (chatRunRegistry.getRun(sessionId)?.status === 'running'
       || dependencies.runtime.hasBackgroundWork(sessionId)
@@ -766,16 +765,7 @@ function voiceQuestionHistoryStamp(sessionId: string): string | null {
 
 async function hasUnansweredPersistedQuestion(sessionId: string): Promise<boolean> {
   const { messages } = await sessionsService.fetchHistory(sessionId);
-  const asked = new Set<string>();
-  const answered = new Set<string>();
-  for (const event of messages) {
-    if (event.role === 'assistant') {
-      for (const question of event.asyncQuestions ?? []) if (question.id) asked.add(question.id);
-    } else if (event.role === 'user') {
-      for (const answer of event.answeredQuestions ?? []) if (answer.id) answered.add(answer.id);
-    }
-  }
-  return [...asked].some((id) => !answered.has(id));
+  return hasUnansweredQuestion(messages);
 }
 
 /** Used by the voice coordinator to validate start and bind ordinary send options. */
@@ -849,6 +839,7 @@ export async function submitInteractiveVoiceTurn(
   input: {
     userId: number; sessionId: string; content: string; options?: unknown;
     target: InteractiveVoiceTurnTarget;
+    onLaunchAccepted?: (runId: string) => void;
     onBeforeEngineLaunch: (info: { runId: string; appSessionId: string }) => boolean;
   },
   dependencies: ChatWebSocketDependencies,
@@ -879,7 +870,14 @@ export async function submitInteractiveVoiceTurn(
     timer.unref?.();
 
     const onAccepted = () => {
+      if (done || !launchClaimed || !runId) return;
       clearTimeout(timer);
+      try {
+        input.onLaunchAccepted?.(runId);
+      } catch {
+        settle({ accepted: false, runId, uncertain: true, reason: 'Voice acceptance could not be persisted.' });
+        return;
+      }
       settle({ accepted: true, runId });
     };
 

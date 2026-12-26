@@ -89,7 +89,9 @@ test('voice shares the ordinary interactive runtime entry, strips attachments, a
       },
     }, deps);
     assert.ok(validate.allowed);
+    let confirmed: string | undefined;
     const first = await submitInteractiveVoiceTurn({
+      onLaunchAccepted: id => { confirmed = id; },
       userId, sessionId, content: 'hello world', ...validate,
       onBeforeEngineLaunch: ({ runId, appSessionId }) => {
         permitCalls++;
@@ -99,6 +101,7 @@ test('voice shares the ordinary interactive runtime entry, strips attachments, a
       },
     }, deps);
     assert.ok(first.accepted && first.runId);
+    assert.equal(confirmed, first.runId);
     assert.equal(runCalls, 1);
     assert.equal(hookCalls, 1);
     assert.equal(chatRunRegistry.getRun(sessionId)?.status, 'running');

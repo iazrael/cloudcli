@@ -27,6 +27,7 @@ type Turn = {
   segments: Map<number, { revision: number; text: string; final: boolean }>;
   timer?: ReturnType<typeof setTimeout>;
   checking?: boolean;
+  confirmedUnknown?: boolean;
 };
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -40,8 +41,11 @@ export function useVoiceInput(
   onAccepted?: (sessionId: string) => void,
   account: string | null = null,
 ) {
+  // Recording phase determines which gestures are available.
   const [state, setState] = useState<VoiceInputState>('idle');
+  // Keep live subtitles separate from the user’s draft.
   const [text, setText] = useState('');
+  // Preserve the last failure for the status banner after teardown.
   const [error, setError] = useState<string | null>(null);
   // The meter is an ephemeral visual sink, not transcript or React state.
   const meterRef = useRef<HTMLSpanElement>(null);
@@ -75,7 +79,7 @@ export function useVoiceInput(
     if (turn.source) {turn.source.disconnect(); turn.source = undefined;}
     if (turn.context) {
       turn.context.onstatechange = null;
-      if (turn.context.state !== 'closed') void turn.context.close().catch(() => {});
+      if (turn.context.state !== 'closed') void turn.context.close().catch(() => console.warn('[voice] Audio context did not close'));
       turn.context = undefined;
     }
   }, [resetMeter]);
@@ -100,6 +104,7 @@ export function useVoiceInput(
       return true;
     }
     if (receipt.status === 'uncertain') {
+      turn.confirmedUnknown = true;
       stopAudio(turn);
       setState('uncertain');
       setError('uncertain');
@@ -119,17 +124,22 @@ export function useVoiceInput(
     clearTimeout(turn.timer);
     stopAudio(turn);
     setState('uncertain');
-    setError('uncertain');
+    setError(null);
     // Do not replay start/finish or offer partial as a draft while delivery is unknown.
     try {
       for (let attempt = 0; attempt < 10 && turnRef.current === turn && accountRef.current === turn.account; attempt++) {
         try {
           const response = await api.voice.asrStatus(turn.requestId);
           if (response.ok && receiveReceipt(turn, await response.json())) return;
-        } catch { /* status query alone is safe to retry */ }
+        } catch {
+          if (attempt === 9) console.warn('[voice] Receipt query retries exhausted');
+        }
         await delay(1000);
       }
-    } finally { turn.checking = false; }
+    } finally {
+      turn.checking = false;
+      if (turnRef.current === turn) setError('uncertain');
+    }
   }, [receiveReceipt, stopAudio]);
   const cancel = useCallback(() => {
     const turn = turnRef.current;
@@ -216,10 +226,11 @@ export function useVoiceInput(
       else dispose(turn, code, true);
     };
     try {
+      turn.timer = setTimeout(() => fail('timeout'), 15000);
       // Resume during the original user gesture (not after a permission prompt or network turn).
       turn.context = new AudioContext();
       const resume = turn.context.resume();
-      void resume.catch(() => {});
+      void resume.catch(() => { if (live()) fail('microphone'); });
       // Request permission from the gesture before opening a server-side stream;
       // a slow permission dialog cannot consume its first-frame deadline.
       const stream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1, echoCancellation:true, noiseSuppression:true}});
@@ -233,14 +244,13 @@ export function useVoiceInput(
       const target = await prepareTarget(turn.abort.signal, (target) => {turn.target = target;});
       if (!live()) return;
       turn.target = target;
-      const ticketResponse = await api.voice.asrTicket();
+      const ticketResponse = await api.voice.asrTicket(turn.abort.signal);
       if (!ticketResponse.ok) throw new Error(ticketResponse.status === 404 ? 'refresh' : 'ticket');
       const {ticket} = await ticketResponse.json();
       if (!live()) return;
       if (typeof ticket !== 'string' || !ticket) throw new Error('ticket');
       const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const socket = turn.socket = new WebSocket(`${protocol}//${location.host}/ws/voice`, [VOICE_PROTOCOL, `ticket.${ticket}`]);
-      turn.timer = setTimeout(() => fail('timeout'), 15000);
       socket.onopen = () => {
         if (!live()) return;
         try {socket.send(JSON.stringify({type:'start', v:VOICE_VERSION, clientRequestId:turn.requestId,...target}));} catch {fail('connection');}
@@ -353,5 +363,16 @@ export function useVoiceInput(
     else if (state === 'uncertain' && turnRef.current) void checkReceipt(turnRef.current);
   }, [state, start, finish, checkReceipt]);
 
-  return {state, text, error, meterRef, waveformRef, start, finish, cancel, toggle, dismiss: () => {setText(''); setError(null);}};
+  const dismiss = () => {
+    const turn = turnRef.current;
+    if (state === 'uncertain' && turn?.target && turn.intent === 'finished') {
+      if (turn.checking) return;
+      if (turn.confirmedUnknown) forgetVoiceReceipt(turn.account, turn.target.sessionId, turn.requestId);
+      dispose(turn);
+      return;
+    }
+    setText('');
+    setError(null);
+  };
+  return {state, text, error, meterRef, waveformRef, start, finish, cancel, toggle, dismiss};
 }

@@ -1,3 +1,4 @@
+import type { ModelSpec } from '@/shared/types.js';
 // Pinned from the official sherpa-onnx bilingual example. No user-supplied URLs.
 export const modelId = 'sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20';
 export const modelRevision = '98590b7ed6443e77b714204da2757d75e1a642f4';
@@ -22,17 +23,6 @@ export const files = [
 ] as const;
 export const totalBytes = files.reduce((sum, entry) => sum + entry[1], 0);
 
-/** Explicit built-in catalog consumed by the installer, worker and local model administrator. */
-export type ModelSpec = {
-  id: string;
-  label: string;
-  revision: string;
-  source: string;
-  files: readonly (readonly [string, number, string])[];
-  archive?: { bytes: number; digest: string };
-  /** Final silence is model-specific; chosen with tail-word regression measurements. */
-  tailPaddingMs?: number;
-};
 const original: ModelSpec = { id: modelId, label: 'Zipformer', revision: modelRevision, source, files };
 const x160: ModelSpec = {
   id: 'sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05',

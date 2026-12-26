@@ -3509,3 +3509,16 @@ export type SessionInterruption = {
 export type OpenCodeMcpServerConfig =
   | { type: 'local'; command: string[]; cwd?: string; environment: Record<string, string>; codemode: boolean }
   | { type: 'remote'; url: string; headers: Record<string, string>; oauth: false; codemode: boolean };
+
+// ── Local speech recognition ──────────────────────────────────────────
+/** Explicit built-in catalog consumed by the installer, worker and local model administrator. */
+export type ModelSpec = {
+  id: string;
+  label: string;
+  revision: string;
+  source: string;
+  files: readonly (readonly [string, number, string])[];
+  archive?: { bytes: number; digest: string };
+  /** Final silence is model-specific; chosen with tail-word regression measurements. */
+  tailPaddingMs?: number;
+};

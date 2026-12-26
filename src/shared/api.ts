@@ -773,7 +773,8 @@ export const api = {
       model?: unknown;
       effort?: unknown;
       permissionMode?: unknown;
-    }) => post('/api/providers/sessions', payload),
+      clientRequestId?: string;
+    }, options?: ApiRequestOptions) => post('/api/providers/sessions', payload, options),
     storageCleanupSettings: () => get('/api/providers/sessions/storage-cleanup/settings'),
     updateStorageCleanupSettings: (input: unknown) =>
       put('/api/providers/sessions/storage-cleanup/settings', input),
@@ -1042,8 +1043,8 @@ export const api = {
     health: () => get('/api/voice/health'),
     asrModel: () => get('/api/voice/asr/model'),
     asrModelAction: (action: string, modelId?: string) => post('/api/voice/asr/model/' + action, modelId ? { modelId } : {}),
-    asrTicket: () => post('/api/voice/stream/ticket', {}),
-    asrStatus: (clientRequestId: string) => get('/api/voice/stream/status?clientRequestId=' + encodeURIComponent(clientRequestId)),
+    asrTicket: (signal?: AbortSignal) => post('/api/voice/stream/ticket', {}, {signal}),
+    asrStatus: (clientRequestId: string) => get('/api/voice/stream/status?clientRequestId=' + encodeURIComponent(clientRequestId), { signal: AbortSignal.timeout(3000) }),
     tts: (text: string, options: ApiRequestOptions = {}) => post('/api/voice/tts', { text }, options),
   },
 

@@ -3,8 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
+import type { ModelSpec } from '@/shared/types.js';
+
 import { installModel, verifyModel } from './model-cache.js';
-import { cacheName, catalog, defaultModel, findModel, modelBytes, type ModelSpec } from './model-manifest.js';
+import { cacheName, catalog, defaultModel, findModel, modelBytes } from './model-manifest.js';
 import { WorkerHost, installedNativeDirectory } from './worker-host.js';
 
 type Stage = 'disabled' | 'missing' | 'downloading' | 'warming' | 'ready' | 'error' | 'unsupported';
@@ -214,7 +216,7 @@ export class LocalAsrService {
             this.code = 'disk-write';
             return;
           } finally {
-            await rm(rollback, { force: true }).catch(() => {});
+            await rm(rollback, { force: true }).catch(() => console.warn('[voice] Failed to clean up rollback marker'));
           }
         }
         if (switching && this.host === previous && previous.warm) {

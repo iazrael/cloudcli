@@ -814,7 +814,12 @@ function ChatComposer({
                 <button type="button" className="underline" onClick={voice.dismiss}>{t('voice.dismiss')}</button>
               </div>
             )}
-            {voice.state === 'uncertain' && <button type="button" className="underline" onClick={voice.toggle}>{t('voice.checkStatus')}</button>}
+            {voice.state === 'uncertain' && voice.error && (
+              <div className="mt-2 flex flex-wrap gap-3">
+                <button type="button" className="underline" onClick={voice.toggle}>{t('voice.checkStatus')}</button>
+                <button type="button" className="underline" onClick={voice.dismiss}>{t('voice.dismiss')}</button>
+              </div>
+            )}
           </div>
         )}
         <PromptInput
