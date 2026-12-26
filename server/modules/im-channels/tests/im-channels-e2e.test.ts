@@ -36,7 +36,7 @@ import type {
   ImOutboundSendInput,
   ImOutboundSendResult,
 } from '../im-connection-manager.service.js';
-import { splitMarkdownSegments } from '../im-dispatcher.service.js';
+import { maskCredentialLikeText, splitMarkdownSegments } from '../im-dispatcher.service.js';
 import { createImChannelsModule } from '../index.js';
 import { loadWeixinPackage } from '../im-weixin-transport.service.js';
 
@@ -381,6 +381,38 @@ test('approval notice, bot_profile_propose notice, empty-reply terminal_notice, 
   });
 });
 
+test('an approval notice masks credential-shaped values before the command summary leaves for IM', async () => {
+  await withImTestHarness(async ({ sendInbound, postedMessages, setRuntimeBehavior, imModule }) => {
+    setRuntimeBehavior(async (provider, _cmd, _opts, writer) => {
+      writer.send({
+        kind: 'permission_request',
+        provider,
+        requestId: 'req-masked',
+        toolName: 'Bash',
+        input: {
+          command: 'deploy --token=hunter2 --api-key="sk-abcdefghijklmnopqrstuvwxyz" https://user:hunter2@example.invalid',
+        },
+        timestamp: new Date().toISOString(),
+      });
+      return { terminalStatus: 'completed' };
+    });
+
+    const accepted = await sendInbound({ text: '触发带凭据的审批', eventId: 'Ev-masked-approval' });
+    assert.equal(accepted.accepted, true);
+
+    await waitUntil(() => {
+      void imModule.dispatcher.processOutboxOnce();
+      return postedMessages.some((m) => m.markdown.includes('需要权限审批'));
+    });
+    const notice = postedMessages.find((m) => m.markdown.includes('需要权限审批'))!.markdown;
+    assert.match(
+      notice,
+      /`Bash`（`deploy --token=\*\*\* --api-key="\*\*\*" https:\/\/user:\*\*\*@example\.invalid`）/,
+    );
+    assert.doesNotMatch(notice, /hunter2|sk-abcdefghijklmnopqrstuvwxyz/);
+  });
+});
+
 test('an automatic compaction around a reply stays out of the delivered IM message', async () => {
   await withImTestHarness(async ({ sendInbound, postedMessages, setRuntimeBehavior, imModule }) => {
     setRuntimeBehavior(async (provider, _cmd, _opts, writer) => {
@@ -474,6 +506,44 @@ test('splitMarkdownSegments keeps fenced code blocks balanced across <=3500-char
     const fenceCount = (chunk.match(/```/g) ?? []).length;
     assert.equal(fenceCount % 2, 0, 'each chunk must close its code fence cleanly');
   }
+});
+
+test('maskCredentialLikeText hides common credential spellings and leaves ordinary commands alone', () => {
+  const mask = maskCredentialLikeText;
+  // Ordinary commands, including keys that merely look similar, stay readable.
+  assert.equal(mask('git status --short'), 'git status --short');
+  assert.equal(
+    mask('npm run build -- --author=azrael --tokenizer=bert --key-mode=strict http://localhost:3030/api'),
+    'npm run build -- --author=azrael --tokenizer=bert --key-mode=strict http://localhost:3030/api',
+  );
+  // key=value / key: value, any casing, quoted or bare, including a JSON-shaped input.
+  assert.equal(
+    mask('GITHUB_TOKEN=ghp_x deploy --api-key="a b" AWS_ACCESS_KEY_ID:AKIAIOSFODNN7 PGPASSWORD=hunter2'),
+    'GITHUB_TOKEN=*** deploy --api-key="***" AWS_ACCESS_KEY_ID:*** PGPASSWORD=***',
+  );
+  assert.equal(mask('{"password": "hunter2", "path": "a.md"}'), '{"password": "***", "path": "a.md"}');
+  // A space-separated flag value, but never the next flag.
+  assert.equal(
+    mask('curl --password hunter2 https://example.invalid && docker login --password-stdin -i my-image'),
+    'curl --password *** https://example.invalid && docker login --password-stdin -i my-image',
+  );
+  // Header values with an auth scheme, and a bare scheme token.
+  assert.equal(
+    mask('curl -H "Authorization: Bearer abc.def.ghi" https://example.invalid && echo Basic dXNlcjpwYXNz'),
+    'curl -H "Authorization: ***" https://example.invalid && echo Basic ***',
+  );
+  // URL passwords and `curl -u user:password`.
+  assert.equal(
+    mask('git clone https://user:hunter2@github.com/x.git; curl -u admin:hunter2 https://example.invalid'),
+    'git clone https://user:***@github.com/x.git; curl -u admin:*** https://example.invalid',
+  );
+  // A nested pair must not be swallowed by the outer one.
+  assert.equal(mask('kubectl create secret generic db --from-literal=password=abc'), 'kubectl create secret generic db --from-literal=password=***');
+  // Well-known token shapes are masked even without a recognisable key.
+  assert.equal(mask('echo sk-abcdefghijklmnopqrstuvwxyz0123'), 'echo ***');
+  // A value cut by the length limit is still masked, because masking runs first.
+  const longSecret = `TOKEN=${'x'.repeat(400)}`;
+  assert.equal(mask(longSecret), 'TOKEN=***');
 });
 
 test('Slack control retries retain both identities and are cancelled on unbind', async (t) => {

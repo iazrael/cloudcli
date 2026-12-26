@@ -55,6 +55,79 @@ const APPROVAL_PRIMARY_KEYS = [
   'description',
 ] as const;
 
+const MASKED_CREDENTIAL = '***';
+// Segment names that mark a key as carrying a credential. `GITHUB_TOKEN`, `--db-password`,
+// `apiKey`, `PGPASSWORD` and `Authorization` resolve to one of these; `author` and
+// `tokenizer` do not.
+const CREDENTIAL_KEY_SEGMENTS = [
+  'token', 'password', 'passwd', 'pwd', 'secret', 'auth', 'authorization', 'credential',
+  'signature', 'apikey', 'accesskey', 'privatekey', 'sessionkey',
+] as const;
+const CREDENTIAL_KEY_PREFIXES = ['api', 'access', 'private', 'secret', 'client', 'signing', 'session'] as const;
+
+function isCredentialKey(key: string): boolean {
+  const segments = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/);
+  return segments.some((segment, index) => (
+    CREDENTIAL_KEY_SEGMENTS.some((name) => segment === name || (name.length > 3 && segment.endsWith(name)))
+    || (segment === 'key' && (CREDENTIAL_KEY_PREFIXES as readonly string[]).includes(segments[index - 1] ?? ''))
+  ));
+}
+
+function unquote(value: string): string {
+  const first = value[0];
+  return value.length > 1 && (first === '"' || first === "'") && value[value.length - 1] === first
+    ? value.slice(1, -1)
+    : value;
+}
+
+function maskValue(value: string, masked: string): string {
+  const quote = unquote(value) === value ? '' : value[0];
+  return quote ? `${quote}${masked}${quote}` : masked;
+}
+
+/**
+ * Masks `key=value`, `key: value` and `--flag value` pairs whose key names a credential.
+ * A plain outer key can wrap a real one (`--from-literal=password=abc`), so its value is scanned again.
+ */
+function maskCredentialPairs(text: string): string {
+  const masked = text.replace(
+    /([A-Za-z0-9_.-]+)(["']?\s*[=:]\s*)("[^"]*"|'[^']*'|(?:Bearer|Basic|Token)\s+[^\s"']+|[^\s"'&,;|]+)/g,
+    (match, key: string, separator: string, value: string) => {
+      if (isCredentialKey(key)) {
+        return `${key}${separator}${maskValue(value, MASKED_CREDENTIAL)}`;
+      }
+      const inner = unquote(value);
+      const maskedInner = maskCredentialPairs(inner);
+      return maskedInner === inner ? match : `${key}${separator}${maskValue(value, maskedInner)}`;
+    },
+  );
+  return masked.replace(
+    /(--?[A-Za-z0-9][A-Za-z0-9_-]*)(\s+)("[^"]*"|'[^']*'|[^\s-][^\s]*)/g,
+    (match, flag: string, gap: string, value: string) => (
+      isCredentialKey(flag) ? `${flag}${gap}${maskValue(value, MASKED_CREDENTIAL)}` : match
+    ),
+  );
+}
+
+/**
+ * Replaces credential-shaped fragments of a command summary with `***`, so an IM approval
+ * notice rarely carries a live secret. Rule-based and conservative by design: common
+ * `key=value` / `key: value` / `--flag value` spellings, `Bearer`/`Basic`/`Token` schemes,
+ * URL passwords, `curl -u user:password` and a few well-known token prefixes. Whatever it does
+ * not recognise passes through unchanged, so it is a guard rail, not a guarantee.
+ * Consumers: `formatApprovalInputSummary` in this file and unit tests.
+ */
+export function maskCredentialLikeText(text: string): string {
+  return maskCredentialPairs(text)
+    .replace(/\b(Bearer|Basic|Token)\s+[A-Za-z0-9\-._~+/=]{4,}/gi, `$1 ${MASKED_CREDENTIAL}`)
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:)([^\s@/]+)@/gi, `$1${MASKED_CREDENTIAL}@`)
+    .replace(/(\s-u\s+[^\s:]+:)[^\s@]+(?=\s|@|$)/g, `$1${MASKED_CREDENTIAL}`)
+    .replace(
+      /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{5,})/g,
+      MASKED_CREDENTIAL,
+    );
+}
+
 function formatApprovalInputSummary(input: unknown): string | null {
   let raw = '';
   if (typeof input === 'string') {
@@ -82,9 +155,11 @@ function formatApprovalInputSummary(input: unknown): string | null {
   }
   const compact = raw.replace(/\s+/g, ' ').replace(/`/g, "'").trim();
   if (!compact) return null;
-  return compact.length > APPROVAL_SUMMARY_MAX_CHARS
-    ? `${compact.slice(0, APPROVAL_SUMMARY_MAX_CHARS - 1)}…`
-    : compact;
+  // Mask before truncating, so a credential the length limit would cut is still recognised.
+  const masked = maskCredentialLikeText(compact);
+  return masked.length > APPROVAL_SUMMARY_MAX_CHARS
+    ? `${masked.slice(0, APPROVAL_SUMMARY_MAX_CHARS - 1)}…`
+    : masked;
 }
 
 /**
