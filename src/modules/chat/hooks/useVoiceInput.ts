@@ -153,11 +153,13 @@ export function useVoiceInput(
     clearTimeout(turn.timer);
     turn.preBuffer.length = 0;
     stopAudio(turn);
+    // A running context can still produce zero PCM on iOS. Rebuild it on the next recording.
+    if (!turn.seq && (reason === 'empty' || reason === 'flush_timeout')) closeSharedContext();
     if (turn.socket && turn.socket.readyState < WebSocket.CLOSING) turn.socket.close();
     setState('idle');
     setError(reason ?? null);
     setText(preserve ? subtitles(turn) : '');
-  }, [stopAudio]);
+  }, [closeSharedContext, stopAudio]);
   const receiveReceipt = useCallback((turn: Turn, receipt: {status?: string; code?: string; sessionId?: string; clientRequestId?: string}) => {
     if (turnRef.current !== turn || accountRef.current !== turn.account || receipt.clientRequestId !== turn.requestId || receipt.sessionId !== turn.target?.sessionId) return false;
     recordVoiceDiagnostic('receipt', {

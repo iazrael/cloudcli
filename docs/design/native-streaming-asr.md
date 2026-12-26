@@ -157,7 +157,7 @@ sequenceDiagram
 
 - **按钮稳定占位**：仅在安全上下文（HTTPS 或本机 localhost）下展示语音入口；非 HTTPS 页面不显示、不轮询。安全上下文中模型就绪后麦克风按钮常驻占位，断网（WS 未连或短时轮询失败）、AI 回复、提交或存在审批/提问卡期间保持占位并淡色禁用，不再卸载 DOM。
 - **按下即录与连接并行**：
-  - 复用已加载 `asr-pcm-worklet.js` 的 `AudioContext`（停录时停轨断连并 `suspend()`，若下次 `resume()` 未进入 `running` 则自动重建，组件卸载或出错时再 `close()`），避免每次重加载 Worklet；首次加载时与 `getUserMedia` 并行。
+  - 麦克风授权后初始化 `AudioContext`，正常停录后停轨断连，保留运行中的上下文和已加载的 Worklet。诊断中曾出现复用的上下文显示 `running`，连续多次录音却没有产生 PCM 帧。收尾确认没有采到 PCM 后，关闭并丢弃缓存的上下文，下次录音重新初始化。无音频的回合仍报原错误，极短录音也可能触发一次重建。用回归测试覆盖零帧收尾、零帧收尾超时和下一次正常提交，iPhone 上连续录音的表现待真机验证。
   - 获取麦克风流后立即启动本地 Worklet 采音、驱动电平波形并进入录音态，在服务端 `ready` 到达前将 PCM 帧保存在有界预缓冲（上限 300 帧 ≈ 12s，客户端 WS `bufferedAmount` 上限 512KB）内；同时并行执行 `prepareTarget`、`asrTicket` 与 `/ws/voice` 建连。`ready` 到达后按序补发缓冲帧，不丢首字；若在 `getUserMedia` 阶段取消，不申请票据并立即停轨。
 - **收尾兜底与诊断细分**：
   - 点停止后若 2s 内未收到 Worklet `flushed` 事件但已有已采/已发音频帧，直接按已发出的 `lastSeq` 正常 `finish`，不再误报 `timeout` 丢弃已说内容；拆分超时码为 `connect_timeout` / `flush_timeout` / `audio_timeout`，拆分过载码为 `socket_overload` / `prebuffer_overload` / `frame_size_invalid`。

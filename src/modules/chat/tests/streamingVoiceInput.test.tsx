@@ -320,6 +320,49 @@ test('reuses AudioContext and loaded worklet across consecutive turns without su
   expect(FakeContext.instances[0].close).toHaveBeenCalledTimes(1);
 });
 
+test.each(['empty', 'flush_timeout'])('rebuilds capture after a reused context produces no PCM (%s)', async error => {
+  const accepted = vi.fn();
+  const hook = await ready(accepted);
+  const context = FakeContext.instances[0];
+  act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(50) }));
+  act(() => hook.result.current.finish());
+  act(() => node().emit({ type: 'flushed' }));
+  const firstRequest = JSON.parse(latest().sent[0] as string).clientRequestId;
+  act(() => latest().deliver({ type: 'receipt', clientRequestId: firstRequest, sessionId: 'session-1', status: 'accepted' }));
+  expect(accepted).toHaveBeenCalledTimes(1);
+  expect(context.close).not.toHaveBeenCalled();
+
+  await act(async () => hook.result.current.start());
+  expect(FakeContext.instances).toHaveLength(1);
+  act(() => latest().open());
+  act(() => latest().deliver({ type: 'ready', turnId: 'turn-empty', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+  vi.useFakeTimers();
+  try {
+    act(() => hook.result.current.finish());
+    if (error === 'empty') act(() => node().emit({ type: 'flushed' }));
+    else await act(async () => { await vi.advanceTimersByTimeAsync(2001); });
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(hook.result.current.error).toBe(error);
+  expect(latest().sent).toHaveLength(1);
+  expect(context.close).toHaveBeenCalledTimes(1);
+
+  await act(async () => hook.result.current.start());
+  expect(FakeContext.instances).toHaveLength(2);
+  expect(FakeContext.instances[1].audioWorklet.addModule).toHaveBeenCalledTimes(1);
+  act(() => latest().open());
+  act(() => latest().deliver({ type: 'ready', turnId: 'turn-retry', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+  act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(50) }));
+  act(() => hook.result.current.finish());
+  act(() => node().emit({ type: 'flushed' }));
+  expect(JSON.parse(latest().sent.at(-1) as string)).toEqual({ type: 'finish', turnId: 'turn-retry', lastSeq: 0 });
+  const retryRequest = JSON.parse(latest().sent[0] as string).clientRequestId;
+  act(() => latest().deliver({ type: 'receipt', clientRequestId: retryRequest, sessionId: 'session-1', status: 'accepted' }));
+  expect(accepted).toHaveBeenCalledTimes(2);
+  expect(hook.result.current.error).toBeNull();
+});
+
 test('finish falls back to already-sent frames when worklet flush stalls instead of discarding speech', async () => {
   vi.useFakeTimers();
   try {
