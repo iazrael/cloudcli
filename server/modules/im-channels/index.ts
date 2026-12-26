@@ -131,7 +131,7 @@ export function createImChannelsModule(dependencies: ImChannelsModuleDependencie
       }
       dispatcher.start();
       dispatcher.recoverAfterRestart();
-      await connectionManager.startAllEnabled();
+      // server/index.ts starts network transports only once HTTP is listening.
       return { ok: true };
     },
 

@@ -72,6 +72,7 @@ async function withImTestHarness(
     botsRuntime: ReturnType<typeof createBotsRuntime>;
   }) => Promise<void>,
   options: {
+    onTransportStart?: () => Promise<void>;
     loadWeixin?: typeof loadWeixinPackage;
     onBeforePersistConversation?: (sessionId: string) => void;
   } = {},
@@ -165,7 +166,7 @@ async function withImTestHarness(
     loadWeixin: options.loadWeixin,
     onBeforePersistConversation: options.onBeforePersistConversation,
     transportFactory: () => ({
-      async start() {},
+      async start() { await options.onTransportStart?.(); },
       async stop() {},
       async postMessage(input) {
         if (customPostHandler) {
@@ -189,7 +190,10 @@ async function withImTestHarness(
   });
 
   try {
+    const autoConnect = test.mock.method(imModule.connectionManager, 'startAllEnabled', async () => {});
     const startRes = await imModule.startup();
+    autoConnect.mock.restore();
+    assert.equal(autoConnect.mock.callCount(), 0, 'local startup must not wait for network');
     assert.equal(startRes.ok, true);
 
     const creds = imModule.credentials.saveSlackCredentials({
@@ -1008,4 +1012,43 @@ test('IM /new triggers immediate consolidation for the replaced session and disp
       `dispatcher must never call preempt(botId) with undefined: ${JSON.stringify(preemptCalls)}`,
     );
   });
+});
+
+test('shutdown drains a pending IM connection and stops the newly established transport', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let starts = 0;
+  await withImTestHarness(async ({ imModule, connectionId }) => {
+    const manager = imModule.connectionManager;
+    const connecting = manager.startConnection(connectionId);
+    await waitUntil(() => starts === 2);
+    const stopping = manager.stopAll();
+    release();
+    await Promise.all([connecting, stopping]);
+    assert.equal(manager.getActiveTransport(connectionId), null);
+  }, { onTransportStart: async () => { if (++starts === 2) await gate; } });
+});
+
+test('shutdown during replacement prevents a new transport from starting', async t => {
+  let starts = 0;
+  await withImTestHarness(async ({ imModule, connectionId }) => {
+    const manager = imModule.connectionManager;
+    const current = manager.getActiveTransport(connectionId);
+    assert.ok(current);
+    let stopping: Promise<void> | undefined;
+    t.mock.method(current, 'stop', async () => { stopping = manager.stopAll(); });
+    await manager.startConnection(connectionId);
+    await stopping;
+    assert.equal(starts, 1);
+  }, { onTransportStart: async () => { starts++; } });
+});
+
+test('auto-connect skips a transport already connected from the web UI', async t => {
+  let starts = 0;
+  await withImTestHarness(async ({ imModule }) => {
+    const manager = imModule.connectionManager;
+    t.mock.method(manager, 'isAutoConnectEnabled', () => true);
+    await manager.startAllEnabled();
+    assert.equal(starts, 1);
+  }, { onTransportStart: async () => { starts++; } });
 });

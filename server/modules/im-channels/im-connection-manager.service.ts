@@ -278,6 +278,7 @@ export function createImConnectionManager(dependencies: {
   testAuth?: ImAuthTester;
   loadWeixin?: typeof loadWeixinPackage;
 }) {
+  let stopping = false;
   const activeTransports = new Map<string, ImPlatformTransport>();
   const lifecycleLocks = new Map<string, Promise<void>>();
   let inboundListener: ((event: ImInboundEvent) => void | Promise<void>) | null = null;
@@ -512,7 +513,9 @@ export function createImConnectionManager(dependencies: {
 
   const startConnection = async (connectionId: string): Promise<void> => {
     await runSerialized(connectionId, async () => {
+      if (stopping) return;
       await stopTransportUnlocked(connectionId);
+      if (stopping) return;
       const row = dependencies.db.getConnectionById(connectionId);
       if (!row || row.enabled !== 1) {
         if (row) {
@@ -544,6 +547,10 @@ export function createImConnectionManager(dependencies: {
               },
             })
           : transportFactory({connection:row,credentials:dependencies.credentials.resolveSlackCredentials(row.credential_ref),onInbound});
+        if (stopping) {
+          await transport.stop();
+          return;
+        }
         await transport.start();
         activeTransports.set(connectionId, transport);
         // Weixin's polling lifecycle reports actual connectivity asynchronously.
@@ -597,14 +604,21 @@ export function createImConnectionManager(dependencies: {
       }
       const connections = dependencies.db.listAllConnections();
       for (const conn of connections) {
+        if (stopping) break;
+        // HTTP may have already started or reconfigured this connection.
+        if (activeTransports.has(conn.connection_id) || lifecycleLocks.has(conn.connection_id)) continue;
         if (conn.enabled === 1) {
+          const started = performance.now();
           await startConnection(conn.connection_id);
+          console.info(`[Startup] IM ${conn.platform} connection attempt ${Math.round(performance.now() - started)}ms`);
         }
       }
     },
 
     async stopAll(): Promise<void> {
-      const ids = [...activeTransports.keys()];
+      stopping = true;
+      // Queue stops behind in-flight starts before shutdown closes im.db.
+      const ids = [...new Set([...activeTransports.keys(), ...lifecycleLocks.keys()])];
       await Promise.all(ids.map((id) => stopConnection(id, false)));
     },
 

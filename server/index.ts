@@ -579,6 +579,12 @@ async function startServer() {
     let activeContinuationWorker: { stop: () => void } | null = null;
     let sessionWorkTracking: { stop: () => void } | null = null;
     let shutdownInProgress = false;
+    let lastPhase = 0;
+    const logPhase = (phase: string) => {
+        const now = Math.round(process.uptime() * 1000);
+        console.info(`[Startup] ${phase} +${now - lastPhase}ms (process ${now}ms)`);
+        lastPhase = now;
+    };
 
     const shutdownRuntimeServices = async (exitCode = 0) => {
         if (shutdownInProgress) {
@@ -680,7 +686,9 @@ async function startServer() {
 
     try {
         // Initialize authentication database
+        logPhase('bootstrap');
         await initializeDatabase();
+        logPhase('database');
         voiceStream.recover();
 
         // Before anything can start new work or read an interrupted session.
@@ -691,10 +699,15 @@ async function startServer() {
             console.warn('[Bots] Failed to initialize Bot runtime during startup:', getErrorMessage(err));
         });
 
-        // Initialize isolated im.db and IM channels (fail-closed inside IM domain; never blocks main server startup).
-        await imChannelsModule.startup().catch((err) => {
+        logPhase('session recovery and bots');
+
+        // Restore local state before exposing routes. External connections can wait.
+        const imReady = await imChannelsModule.startup().catch((err) => {
             console.warn('[ImChannels] Failed to initialize IM channels during startup:', getErrorMessage(err));
         });
+
+        if (imReady && !imReady.ok) console.warn('[ImChannels] Local startup failed:', imReady.error);
+        logPhase('IM local recovery');
 
         // Reads the saved "keep this computer awake while agents work" choice
         // before any run can start.
@@ -718,6 +731,12 @@ async function startServer() {
         console.log(`${terminalTextStyles.info('[INFO]')} To run in development mode with hot-module replacement, go to http://${DISPLAY_HOST}:${VITE_PORT}`);
    
         server.listen(SERVER_PORT, HOST, async () => {
+            logPhase('HTTP listening');
+            if (imReady?.ok && !shutdownInProgress) {
+                void imChannelsModule.connectionManager.startAllEnabled()
+                    .then(() => logPhase('IM connection attempts finished'))
+                    .catch((err) => console.warn('[ImChannels] Auto-connect failed:', getErrorMessage(err)));
+            }
             const appInstallPath = APP_ROOT;
             await writeLocalServerMarker().catch((error) => {
                 console.warn('[WARN] Could not write local server marker:', error.message);

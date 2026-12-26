@@ -1,6 +1,6 @@
 # 工作区 Bot、记忆系统与 IM 通道
 
-> 基准：90d366a93 / 2026-12-26
+> 基准：cb5616df7 / 2026-12-27
 > **核心文档**：本文描述多实例 Bot 控制面、工作区记忆与双向对账、工作台议程与自主复查、后台整理以及 IM 通道。改动 `server/modules/bots/**`、`server/modules/im-channels/**` 或 `src/modules/bots/**` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -74,6 +74,8 @@
 - **梦境整理（`BotMemoryDreamService`）**：全局视角的周期/手动深度整理，互补白天的单会话增量整理。收集 `AGENTS.md`（只读）、完整 `MEMORY.md`、现有 `.bot/knowledge/*.md`、近期 `.bot/episodes/*.md`、近 14 天已结项 `bot_agenda_items` 及工作区 Markdown 文档清单（全部有效输入均计入脏度与并发检测指纹），按单 Bot `dream_model_mode` 选模型（`follow_consolidation` 跟随全局整理模型 / `bot_default` 跟随 Bot 自身 / `custom` 专属模型，effort 上限 `medium`）经无工具结构化 `runEphemeralAgentPrompt` 生成整理计划：支持 N 合 1 归并（带 `['dream-consolidated', 'dream']` 标签，替换写入同样执行人设与近似查重，仅排除明确被替换记录）、下沉拆分专题笔记至 `.bot/knowledge/<slug>.md`、在账本中作废旧条目防复活、清理空壳或日期和最近修改时间均超过 3 天的交接并立即刷 `.bot/index.db`，并将完整变更明细（新增要点、专题笔记、清理交接、备份目录、跳过/打断/失败原因）记入 `.bot/activity.jsonl`。定时调度按单 Bot 的 `bot_agenda_settings.{dream_enabled, dream_window_start, dream_window_end, timezone}`（默认关闭、`04:00–06:00`，支持跨午夜）+ 从服务启动或前台租约释放起空闲 ≥30 分钟 + 20 小时冷却 + 输入指纹脏度门控驱动，且多 Bot 串行轮询时每个 Bot 启动前独立复核实时时间窗、空闲时长与全局调度总开关；落盘前自动备份至 `.bot/dream-backups/`（滚动 5 份），拒绝清空 ≥3 条核心记忆的计划。专题必须完整加载才能改删，提交前复核工作区指纹，删除前再核对交接和专题；若账本提交前中断自动回滚本次新建专题，若账本提交后中断则将未删旧专题快照记入 `dream-state.json` 的 `pendingDeleteSlugs` 并在下次轮询或整理前安全补删（仅当未被手工修改），保证 12 篇容量上限。替换失败停止后续作废。前台抢占取消待写账本操作，已开始写入的单条记录完成后停止，保留已提交的改动。
 
 ## IM 通道（`server/modules/im-channels/`）
+
+IM 在 HTTP 监听前初始化本地库、派发器并恢复任务。监听后按顺序尝试连接启用的通道，每次尝试单独计时。关停时跳过余下的自动连接，等待正在启动的连接依次停止，再关闭本地库。
 
 - **物理隔离与故障降级**：独立 `im.db`（`IM_DATABASE_PATH` 或 `DATABASE_PATH` 同目录）+ 独立 `<imDbPath>.runtime.lock` + `im-credentials.json`（`0600`，支持受白名单前缀 `CLOUDCLI_IM_*`/`SLACK_*` 约束的 `env:` 引用）。损坏或被锁时 Fail-Closed 停用 IM 而不影响主站。
 - **表结构（`im.db`）**：`im_schema_migrations`、`im_connections`、`im_identity_bindings`、`im_conversations`、`im_inbox`、`im_outbox`、`im_session_intents`、`im_sdk_state`。

@@ -12,35 +12,46 @@ export function createServiceControl({ root, appName, childEnvironment, supervis
   // (legacy rollback), any 3 consecutive healthy answers count.
   async function findRestartProblem(expectedCommit, targetAppRoot = root, timeoutMs = verifyTimeout, expectedVersion = null) {
     const healthUrl = restartedServerHealthUrl(targetAppRoot);
-    const deadline = Date.now() + timeoutMs;
+    const started = Date.now();
+    const deadline = started + timeoutMs;
+    let nextProgress = started + 5000;
+    let lastFailure = null;
     log(`waiting for the server at ${healthUrl}${expectedCommit ? ` (commit ${expectedCommit})` : ''}`);
     let healthyChecks = 0;
     let otherCommit = null;
     let versionMismatch = null;
     while (Date.now() < deadline) {
-      const answer = await readHealth(healthUrl);
+      const { answer, failure } = await readHealth(healthUrl);
+      lastFailure = failure ?? (answer ? null : 'Empty health response');
       const expected = answer && (!expectedCommit || answer.commit === expectedCommit) && (!expectedVersion || answer.version === expectedVersion);
       versionMismatch = answer && expectedVersion && answer.version !== expectedVersion
         ? `Running version ${answer.version ?? 'unknown'} instead of ${expectedVersion}.` : null;
       otherCommit = answer && !expected ? answer.commit ?? 'an unknown build' : null;
       healthyChecks = expected ? healthyChecks + 1 : 0;
       if (healthyChecks >= VERIFY_HEALTHY_CHECKS) return null;
-      await sleep(verifyInterval);
+      const now = Date.now();
+      if (now >= nextProgress) {
+        log(`正在等待服务就绪，已等待 ${Math.floor((now - started) / 1000)} 秒，连续校验 ${healthyChecks}/${VERIFY_HEALTHY_CHECKS}`);
+        nextProgress = now + 5000;
+      }
+      await sleep(healthyChecks ? Math.min(verifyInterval, 500) : verifyInterval);
     }
     if (versionMismatch) return versionMismatch;
-    return otherCommit
-      ? `The server restarted on ${otherCommit} instead of ${expectedCommit}.`
-      : `The server was not healthy within ${timeoutMs}ms after the restart.`;
+    if (otherCommit) return `The server restarted on ${otherCommit} instead of ${expectedCommit}.`;
+    const reason = lastFailure ?? `Only ${healthyChecks}/${VERIFY_HEALTHY_CHECKS} consecutive matching checks`;
+    return `The server was not healthy within ${timeoutMs}ms after the restart. Last check: ${reason}`;
   }
 
   async function readHealth(url) {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
-      const body = await response.json();
-      return response.ok ? body : null;
+      if (!response.ok) {
+        await response.body?.cancel();
+        return { failure: `HTTP ${response.status}` };
+      }
+      return { answer: await response.json() };
     } catch (error) {
-      log(`Health check unavailable: ${error.code ?? error.name}`);
-      return null;
+      return { failure: error.cause?.code ?? error.code ?? error.name };
     }
   }
 
