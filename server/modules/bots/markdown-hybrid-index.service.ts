@@ -220,7 +220,7 @@ export function getBotWorkspaceIndexDbPath(projectPath: string): string {
 
 /**
  * Resolves `<projectPath>/.bot/knowledge` — long-term topic notes indexed by `.bot/index.db`.
- * Consumed by `markdown-hybrid-index.service.ts` and tests.
+ * Consumed by `markdown-hybrid-index.service.ts`, `bot-memory-manager.service.ts`, and tests.
  */
 export function getBotKnowledgeDirPath(projectPath: string): string {
   return path.join(projectPath, BOT_META_DIR_NAME, KNOWLEDGE_DIR_NAME);
