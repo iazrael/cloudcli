@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { EraserIcon, PaperclipIcon, PlusIcon, SquareSlashIcon } from 'lucide-react';
+import { EraserIcon, PaperclipIcon, PlusIcon, SquareSlashIcon, XIcon } from 'lucide-react';
 
 import { ComposerMenuItem } from '@/shared/ui/ComposerMenuPrimitives';
 import { PromptInputButton } from '@/modules/chat/composer/PromptInputFork';
@@ -14,6 +14,8 @@ type ComposerOverflowMenuProps = {
   onClearContext?: () => void;
   /** A running turn is still writing to the context being cleared. */
   isTurnRunning: boolean;
+  onClearInput?: () => void;
+  clearInputDisabled?: boolean;
 };
 
 const PANEL_PREFERRED_WIDTH = 340;
@@ -31,8 +33,8 @@ type PanelAnchor = {
  * Rendered by chat's ChatComposer as the mobile composer's "＋" entry: the
  * low-frequency tools — attachments, slash commands, clear-context — collect
  * behind it so the main row only carries high-frequency controls. The usage
- * button stays out on purpose (the user reads it constantly) and so does the
- * clear-input button. Anchored above its trigger growing rightward (the
+ * button stays out on purpose (the user reads it constantly). Clear-input
+ * is available here on the compact mobile composer. Anchored above its trigger growing rightward (the
  * mirror image of the desktop menus, which grow leftward from the send side).
  */
 export function ComposerOverflowMenu({
@@ -41,6 +43,8 @@ export function ComposerOverflowMenu({
   onToggleCommandMenu,
   onClearContext,
   isTurnRunning,
+  onClearInput,
+  clearInputDisabled,
 }: ComposerOverflowMenuProps) {
   const { t } = useTranslation('chat');
   const [isOpen, setIsOpen] = useState(false);
@@ -163,6 +167,11 @@ export function ComposerOverflowMenu({
             }}
           />
 
+          {onClearInput && (
+            <ComposerMenuItem role="menuitem" icon={<XIcon className="h-4 w-4" />}
+              label={t('input.clearInput', {defaultValue:'Clear input'})} isSelected={false}
+              disabled={clearInputDisabled} onSelect={() => { close(); onClearInput(); }} />
+          )}
           {onClearContext && (
             <ComposerMenuItem
               role="menuitem"

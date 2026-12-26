@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -20,28 +20,38 @@ export default function VoiceInputSurface({ state, text, waveformRef, onCancel }
     const el = transcript.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [text]);
+  // Isolated display timer; neither the transcript nor the surrounding chat re-renders each second.
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    if (state !== 'recording') return;
+    const started = performance.now();
+    setElapsed(0);
+    const timer = window.setInterval(() => setElapsed(Math.floor((performance.now() - started) / 1000)), 250);
+    return () => window.clearInterval(timer);
+  }, [state]);
+  const timerText = `${String(Math.floor(elapsed / 60)).padStart(2, '0')}:${String(elapsed % 60).padStart(2, '0')}`;
   const status = state === 'connecting' ? t('voice.connecting') :
     state === 'finalizing' ? t('voice.transcribing') : t('voice.recording');
 
   return (
     <div className="voice-surface" ref={waveformRef} data-voice-state={state}>
-      <div className="voice-history" aria-hidden="true">
-        {Array.from({ length: VOICE_WAVE_HISTORY_SIZE }, (_, i) => (
-          <i key={i} style={{ '--wave': `var(--wave-${i}, 0)` } as CSSProperties} />
-        ))}
+      <div role="status" className="sr-only">{status}</div>
+      <div ref={transcript} className="voice-transcript text-sm" aria-label={t('voice.input')} tabIndex={0}>
+        {text || <span className="text-sm text-muted-foreground">{state === 'recording' ? t('voice.waitingForSpeech', {defaultValue:'Speak now…'}) : status}</span>}
       </div>
-      <div className="flex shrink-0 items-start justify-between gap-2">
-        <div role="status" className="text-xs font-semibold">{status}</div>
-        {state !== 'finalizing' && (
-          <button type="button" className="shrink-0 rounded-md px-2 py-1 text-xs text-muted-foreground underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring" onClick={onCancel}>
+      <div className="voice-control-row">
+        <span className="shrink-0 tabular-nums text-xs text-muted-foreground" aria-label={timerText}>{timerText}</span>
+        <div className="voice-history" aria-hidden="true">
+          {Array.from({ length: VOICE_WAVE_HISTORY_SIZE }, (_, i) => (
+            <i key={i} style={{ '--wave': `var(--wave-${i}, 0)` } as CSSProperties} />
+          ))}
+        </div>
+        {state !== 'finalizing' ? (
+          <button type="button" className="shrink-0 rounded px-1 py-0.5 text-xs text-muted-foreground underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring" onClick={onCancel}>
             {t('voice.cancel')}
           </button>
-        )}
+        ) : <span className="shrink-0 text-xs text-muted-foreground">{t('voice.transcribing')}</span>}
       </div>
-      <div ref={transcript} className="voice-transcript text-[15px] font-medium" aria-label={t('voice.input')} tabIndex={0}>
-        {text || <span className="text-sm font-normal text-muted-foreground">{state === 'recording' ? t('voice.waitingForSpeech', {defaultValue:'Speak now…'}) : ''}</span>}
-      </div>
-      {state === 'recording' && <div className="shrink-0 text-[11px] text-muted-foreground">{t('voice.gestureHint', {defaultValue:'Hold and release to send · Slide up to cancel'})}</div>}
     </div>
   );
 }

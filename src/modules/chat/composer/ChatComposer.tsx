@@ -566,7 +566,7 @@ function ChatComposer({
       ? t('input.stop')
       : sendButtonLabel;
 
-  const showExpandTrigger = !voiceBusy && !isFullscreen && isTextareaExpanded;
+  const showExpandTrigger = !isFullscreen && isTextareaExpanded;
 
   const handleComposerSubmit = useCallback(
     (event: FormEvent<HTMLFormElement> | MouseEvent<HTMLButtonElement> | TouchEvent<HTMLButtonElement>) => {
@@ -857,11 +857,11 @@ function ChatComposer({
 
           <input {...getInputProps()} />
 
-          <PromptInputBody className={cn(isFullscreen && 'flex min-h-0 flex-1 flex-col', voiceBusy && 'min-h-[116px]')}>
+          <PromptInputBody className={cn(isFullscreen && 'flex min-h-0 flex-1 flex-col', showVoiceAction && !isFullscreen && 'min-h-16')}>
             {voiceBusy && (
               <VoiceInputSurface state={voice.state} text={voice.text} waveformRef={voice.waveformRef} onCancel={voice.cancel} />
             )}
-            {showExpandTrigger && (
+            {!voiceBusy && showExpandTrigger && (
               <div className="absolute right-2 top-2 z-10">
                 <PromptInputButton
                   tooltip={{ content: t('input.expandEditor', { defaultValue: 'Fullscreen editor' }) }}
@@ -944,11 +944,11 @@ function ChatComposer({
             cn(
               isFullscreen ? 'composer-fullscreen-footer shrink-0 border-t border-border/50 bg-background' : undefined,
               showUsageDivider && 'border-t-0',
-              showVoiceAction && 'grid grid-cols-[auto_minmax(0,1fr)] gap-x-1.5 gap-y-2 sm:flex',
+              showVoiceAction && 'gap-1 px-2 sm:gap-2 sm:px-3',
             )
           }
         >
-          <PromptInputTools className="min-w-0">
+          <PromptInputTools className={cn('min-w-0 shrink-0', showVoiceAction && 'gap-1')}>
             {/* Mobile-only ＋ panel: the low-frequency tools (attachments,
                 commands, clear-context) collect behind it so the main row
                 stays lean. The usage button stays out on purpose — the user
@@ -962,6 +962,8 @@ function ChatComposer({
                 onToggleCommandMenu={onToggleCommandMenu}
                 onClearContext={onClearContext}
                 isTurnRunning={isLoading}
+                onClearInput={hasInput ? handleClearComposerInput : undefined}
+                clearInputDisabled={voiceBusy}
               />
             </div>
 
@@ -1021,6 +1023,7 @@ function ChatComposer({
             </div>
 
             {hasInput && (
+              <div className="hidden sm:inline-flex">
               <PromptInputButton
                 tooltip={{ content: t('input.clearInput', { defaultValue: 'Clear input' }) }}
                 aria-label={t('input.clearInput', { defaultValue: 'Clear input' })}
@@ -1032,6 +1035,7 @@ function ChatComposer({
               >
                 <XIcon size={17} strokeWidth={4 / 3} absoluteStrokeWidth />
               </PromptInputButton>
+              </div>
             )}
 
           </PromptInputTools>
@@ -1040,7 +1044,7 @@ function ChatComposer({
               a tight row (its label truncates), so trailing tool buttons never
               overlap it on narrow screens. Permission and the send group keep
               their own shrink-0. */}
-          <div className={cn("flex min-w-0 flex-1 items-center justify-end gap-1.5 sm:gap-2", !showVoiceAction && "mr-1.5 sm:mr-2")}>
+          <div className={cn("flex min-w-0 flex-1 items-center justify-end sm:gap-2", showVoiceAction ? "gap-1" : "gap-1.5 mr-1.5 sm:mr-2")}>
             {submitHint && (
               <div className="hidden text-xs text-muted-foreground/50 transition-opacity duration-200 lg:block">
                 {submitHint}
@@ -1048,6 +1052,7 @@ function ChatComposer({
             )}
 
             <ComposerModelMenu
+              compactMobile={showVoiceAction}
               scopeKey={`${provider}:${sessionId?.trim() || 'new'}`}
               effort={effort}
               effortOptions={availableEffortOptions}
@@ -1069,7 +1074,7 @@ function ChatComposer({
             />
 
           </div>
-          <div className={cn("flex shrink-0 items-center gap-2", showVoiceAction && "col-span-2 justify-end")}>
+          <div className={cn("flex shrink-0 items-center sm:gap-2", showVoiceAction ? "gap-1" : "gap-2")}>
             {showVoiceAction && (
               <VoiceInputButton state={voice.state} meterRef={voice.meterRef} error={voice.error} onStart={voice.start} onFinish={voice.finish} onCancel={voice.cancel} onToggle={voice.toggle} />
             )}
