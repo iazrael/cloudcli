@@ -24,6 +24,8 @@ export type LedgerAppendFileHandle = {
 };
 
 type LedgerStoreOptions = {
+  /** Abort a queued Dream write before its first byte. Finish any started JSONL record. */
+  signal?: AbortSignal;
   /** Optional append-handle opener for deterministic short-write / I/O fault injection in tests. */
   openAppendFile?: (filePath: string) => Promise<LedgerAppendFileHandle>;
 };
@@ -102,6 +104,7 @@ export async function appendLedgerRecord(
   let totalWritten = 0;
   try {
     offsetBefore = (await handle.stat()).size;
+    options.signal?.throwIfAborted();
     while (totalWritten < payload.length) {
       const { bytesWritten } = await handle.write(
         payload,

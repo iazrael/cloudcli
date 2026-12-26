@@ -14,7 +14,7 @@ import type {
   BotStatus,
   BotWorkspaceMarkdownIndex,
 } from '@/shared/types.js';
-import { AppError, isExistingDirectory, normalizeMemoryFactBody } from '@/shared/utils.js';
+import { AppError, extractFirstMarkdownHeading, isExistingDirectory, isValidKnowledgeNoteSlug, normalizeMemoryFactBody } from '@/shared/utils.js';
 
 import {
   resolveBotEmbeddingMinCosine,
@@ -29,7 +29,6 @@ import type { LedgerAppendFileHandle } from './bot-ledger.store.js';
 import {
   botWorkspaceStore,
   getBotMemoryFilePath,
-  isValidKnowledgeNoteSlug,
 } from './bot-workspace.store.js';
 import {
   createEnvExternalMemoryProvider,
@@ -202,6 +201,8 @@ function normalizeOptionalNote(value: string | undefined): string | undefined {
  * and single-event atomic replacement via `supersedesRecordId`.
  */
 export type RetainBotMemoryInput = {
+  /** Dream cancellation applies until the ledger append starts. */
+  signal?: AbortSignal;
   botId: string;
   tier?: BotMemoryTier;
   category: BotMemoryCategory;
@@ -225,6 +226,8 @@ export type RetainBotMemoryInput = {
  * Input for `BotMemoryManager.invalidate`.
  */
 export type InvalidateBotMemoryInput = {
+  /** Dream cancellation applies until the ledger append starts. */
+  signal?: AbortSignal;
   botId: string;
   targetRecordId: string;
   sourceSessionId?: string;
@@ -1934,6 +1937,7 @@ export function createBotMemoryManager(options: {
         };
 
         await appendLedgerRecord(workspaceTarget.projectPath, record, {
+          signal: input.signal,
           openAppendFile: options.openAppendFile,
         });
         await syncFromCursorUnlocked(workspaceTarget);
@@ -2022,6 +2026,7 @@ export function createBotMemoryManager(options: {
         };
 
         await appendLedgerRecord(workspaceTarget.projectPath, record, {
+          signal: input.signal,
           openAppendFile: options.openAppendFile,
         });
         await syncFromCursorUnlocked(workspaceTarget);
@@ -2315,26 +2320,9 @@ export function createBotMemoryManager(options: {
           selectedLines.push(line);
           usedChars = nextCost;
         }
-        let headingTitle: string | undefined;
-        let inFence = false;
-        for (const rawLine of allLines) {
-          const trimmedLine = rawLine.trim();
-          if (/^(`{3,}|~{3,})/.test(trimmedLine)) {
-            inFence = !inFence;
-            continue;
-          }
-          if (inFence) {
-            continue;
-          }
-          const h1 = /^#\s+(.+)$/.exec(trimmedLine);
-          if (h1?.[1]) {
-            headingTitle = h1[1].trim();
-            break;
-          }
-        }
         return {
           uri: canonicalUri,
-          title: headingTitle,
+          title: extractFirstMarkdownHeading(raw),
           content: selectedLines.join('\n'),
           fromLine,
           returnedLines: selectedLines.length,

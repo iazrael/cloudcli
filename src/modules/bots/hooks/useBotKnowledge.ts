@@ -3,13 +3,31 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/shared/api';
 import { BOTS_CHANGED_EVENT } from '@/shared/constants';
 import type {
-  BotDreamRunResult,
+  BotDreamLastRunStats,
   BotDreamState,
-  BotKnowledgeListResponse,
   BotKnowledgeNoteDetail,
   BotKnowledgeNoteSummary,
 } from '@/shared/types';
 import { readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
+
+/** Response payload returned by `GET /api/bots/:botId/knowledge`. */
+type BotKnowledgeListResponse = {
+  notes: BotKnowledgeNoteSummary[];
+  dreamState: BotDreamState;
+  isDreaming: boolean;
+};
+
+/** Result returned by `POST /api/bots/:botId/memory/dream`. */
+type BotDreamRunResult = {
+  status: 'completed' | 'skipped' | 'preempted' | 'failed';
+  botId: string;
+  trigger: 'auto' | 'manual';
+  summary: string;
+  stats: BotDreamLastRunStats;
+  backupDir: string | null;
+  reason?: string;
+  ranAtMs: number;
+};
 
 type UseBotKnowledgeResult = {
   notes: BotKnowledgeNoteSummary[];
@@ -90,41 +108,16 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
   }, [botId, fetchList]);
 
   useEffect(() => {
-    if (!enabled || !botId) {
-      return;
-    }
-    const targetBotId = botId;
-    const seq = ++listSeqRef.current;
-    void (async () => {
-      try {
-        const response = await api.bots.listKnowledgeNotes(targetBotId);
-        if (seq !== listSeqRef.current || activeBotIdRef.current !== targetBotId) {
-          return;
-        }
-        if (!response.ok) {
-          const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
-          if (seq === listSeqRef.current && activeBotIdRef.current === targetBotId) {
-            setError(message);
-          }
-          return;
-        }
-        const payload = (await response.json()) as {
-          data?: BotKnowledgeListResponse;
-        };
-        if (seq !== listSeqRef.current || activeBotIdRef.current !== targetBotId) {
-          return;
-        }
-        setNotes(Array.isArray(payload.data?.notes) ? payload.data.notes : []);
-        setDreamState(payload.data?.dreamState ?? null);
-        setDreaming(Boolean(payload.data?.isDreaming));
-        setError(null);
-      } catch (err) {
-        if (seq === listSeqRef.current && activeBotIdRef.current === targetBotId) {
-          setError(err instanceof Error ? err.message : 'Failed to load knowledge notes.');
-        }
-      }
-    })();
-  }, [botId, enabled]);
+    // Skip a discarded mount and invalidate outstanding responses on tab change.
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void fetchList(botId);
+    });
+    return () => {
+      active = false;
+      listSeqRef.current += 1;
+    };
+  }, [botId, fetchList]);
 
   useEffect(() => {
     if (!enabled || !botId || typeof window === 'undefined') {

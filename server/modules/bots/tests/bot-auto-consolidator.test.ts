@@ -2581,7 +2581,7 @@ test('clear and compact defer fallback until retry ceiling and reschedule idle r
       ],
       runAgentPrompt: async () => {
         attempt += 1;
-        if (attempt === 1) {
+        if (attempt <= 2) {
           throw new Error('transient network error on compact');
         }
         return {
@@ -2614,15 +2614,16 @@ test('clear and compact defer fallback until retry ceiling and reschedule idle r
 
       // Wait for the rescheduled idle retry to run and succeed via full Agent extraction.
       const deadline = Date.now() + 2_000;
-      while (events.length < 2 && Date.now() < deadline) {
+      while (events.length < 3 && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 15));
       }
-      assert.equal(events.length, 2, JSON.stringify(events));
-      assert.equal(events[1]?.status, 'consolidated');
-      assert.equal(events[1]?.trigger, 'idle');
-      if (events[1]?.status === 'consolidated') {
-        assert.equal(events[1].episodeWritten, true);
-        assert.equal(events[1].durableFactsWritten, 1);
+      assert.equal(events.length, 3, JSON.stringify(events));
+      assert.equal(events[1]?.status, 'failed');
+      assert.equal(events[2]?.status, 'consolidated');
+      assert.equal(events[2]?.trigger, 'idle');
+      if (events[2]?.status === 'consolidated') {
+        assert.equal(events[2].episodeWritten, true);
+        assert.equal(events[2].durableFactsWritten, 1);
       }
       assert.match(readFileSync(getBotMemoryFilePath(projectPath), 'utf8'), /180 秒/);
       const finalCursor = botWorkspaceStore.readConsolidationCursor(projectPath, 'sess-compact-retry');

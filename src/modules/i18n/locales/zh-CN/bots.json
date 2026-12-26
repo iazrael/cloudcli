@@ -86,7 +86,7 @@
     "indexRebuilt": "已从账本重建检索索引（共 {{count}} 条有效记忆）。",
     "dreamCompleted": "梦境整理完成：{{summary}}（更新专题笔记 {{notes}} 篇，归并/淘汰旧记忆 {{retired}} 条）。",
     "dreamSkipped": "本次梦境整理跳过：{{summary}}",
-    "dreamPreempted": "前台对话已启动，本次梦境整理已让路取消，未改动文件。"
+    "dreamPreempted": "前台任务已开始，梦境整理已停止。已完成的改动会保留。"
   },
   "form": {
     "createTitle": "新建 Bot",

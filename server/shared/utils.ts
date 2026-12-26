@@ -3778,3 +3778,36 @@ export function readTextFile(filePath: string): string | null {
     return null;
   }
 }
+
+//----------------- BOT KNOWLEDGE NOTES ------------
+/**
+ * Validates a topic knowledge note slug (lowercase ASCII alphanumerics + hyphens, max 48 chars,
+ * excluding the reserved `memory-archive` file).
+ * Consumed by `bot-workspace.store.ts`, `bot-memory-manager.service.ts`, and `bot-memory-dream.service.ts`.
+ */
+export function isValidKnowledgeNoteSlug(slug: string): boolean {
+  return /^[a-z0-9][a-z0-9-]{0,47}$/.test(slug) && slug !== 'memory-archive';
+}
+
+/** Reads the first H1 outside code fences for Bot workspace summaries and MCP memory reads. */
+export function extractFirstMarkdownHeading(content: string): string | undefined {
+  const lines = content.split(/\r?\n/);
+  let inFence = false;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) {
+      continue;
+    }
+    const h1 = /^#\s+(.+)$/.exec(trimmed);
+    if (h1?.[1]) {
+      return h1[1].trim();
+    }
+  }
+  return undefined;
+}
+
+// ---------------------------

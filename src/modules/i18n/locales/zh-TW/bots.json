@@ -86,7 +86,7 @@
     "indexRebuilt": "已從帳本重建檢索索引（共 {{count}} 筆有效記憶）。",
     "dreamCompleted": "夢境整理完成：{{summary}}（更新專題筆記 {{notes}} 篇，歸併/淘汰舊記憶 {{retired}} 條）。",
     "dreamSkipped": "本次夢境整理跳過：{{summary}}",
-    "dreamPreempted": "前台對話已啟動，本次夢境整理已讓路取消，未改動檔案。"
+    "dreamPreempted": "前台任務已開始，夢境整理已停止。已完成的變更會保留。"
   },
   "form": {
     "createTitle": "新增 Bot",

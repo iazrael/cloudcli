@@ -33,6 +33,7 @@ import type {
   BotCoordinatorProvider,
   BotDreamLastRunStats,
   BotDreamRunResult,
+  BotMemoryDreamService,
   BotDreamSettingsView,
   BotDreamState,
   BotDreamTrigger,
@@ -41,7 +42,7 @@ import type {
   BotMemoryCategory,
   BotRecord,
 } from '@/shared/types.js';
-import { AppError, isExistingDirectory } from '@/shared/utils.js';
+import { AppError, isExistingDirectory, isValidKnowledgeNoteSlug } from '@/shared/utils.js';
 
 import { getBotConsolidationSettingsView } from './bot-consolidation-settings.service.js';
 import {
@@ -58,7 +59,6 @@ import { botRunRegistry } from './bot-run-registry.service.js';
 import {
   botWorkspaceStore,
   formatEpisodeDateKey,
-  isValidKnowledgeNoteSlug,
 } from './bot-workspace.store.js';
 import { botsService } from './bots.service.js';
 
@@ -95,40 +95,6 @@ type BotMemoryDreamServiceOptions = {
   now?: () => Date;
   minIdleMs?: number;
   pollIntervalMs?: number;
-};
-
-/**
- * Service contract for periodic & on-demand Bot memory dreaming and topic knowledge queries.
- * Consumed by `bots-runtime.service.ts`, `bots.routes.ts`, and tests.
- */
-export type BotMemoryDreamService = {
-  /** Records foreground activity for a Bot so auto-dreaming waits until the Bot is genuinely idle. */
-  noteBotActivity(botId: string): void;
-  /** Synchronously aborts any in-flight dreaming run for `botId` so foreground turns never wait. */
-  preempt(botId: string): boolean;
-  /** Returns true when a dreaming run is currently in flight for `botId`. */
-  isDreaming(botId: string): boolean;
-  /** Lists a Bot's topic knowledge notes together with its persisted dreaming metadata. */
-  listKnowledge(botId: string): {
-    notes: BotKnowledgeNoteSummary[];
-    dreamState: BotDreamState;
-    isDreaming: boolean;
-  };
-  /** Reads a single topic knowledge note by validated slug (throws 400/404 on invalid/missing). */
-  getKnowledgeNote(botId: string, slug: string): BotKnowledgeNoteDetail;
-  /** Runs dreaming immediately for a single Bot (`manual` bypasses window/idle/dirty gates). */
-  runDream(
-    botId: string,
-    options?: { trigger?: BotDreamTrigger },
-  ): Promise<BotDreamRunResult>;
-  /**
-   * Called periodically by `bots-runtime.service.ts` scheduler ticks; throttled internally
-   * to run at most once per `pollIntervalMs` (default 15m) and launches auto-dreaming for
-   * eligible idle Bots inside the configured wall-clock window.
-   */
-  pollScheduledDreams(): Promise<void>;
-  /** Aborts all in-flight dreaming runs during server shutdown. */
-  shutdown(): void;
 };
 
 type DreamResolvedAgendaItem = {
@@ -379,13 +345,15 @@ function queryRecentResolvedAgenda(botId: string, nowMs: number): DreamResolvedA
       resolutionNote: row.resolution_note ?? '',
       resolvedAtMs: row.resolved_at_ms,
     }));
-  } catch {
+  } catch (error) {
+    console.warn('[BotDream] Unable to read resolved agenda:', error);
     return [];
   }
 }
 
 function collectDreamInputs(bot: BotRecord, now: Date): DreamInputBundle {
   const nowMs = now.getTime();
+  botWorkspaceStore.assertDreamPaths(bot.projectPath);
   const personaText = botsService.getMemoryPersona(bot);
   const parsedMemory = botWorkspaceStore.parseMemoryDocument(bot.projectPath);
   const memoryBullets = (parsedMemory?.bullets ?? []).map((bullet) => ({
@@ -416,15 +384,12 @@ function collectDreamInputs(bot: BotRecord, now: Date): DreamInputBundle {
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 
   const todayKey = formatEpisodeDateKey(now);
-  const yesterdayKey = formatEpisodeDateKey(
-    new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1),
-  );
   const rawEpisodes = botWorkspaceStore.listEpisodeFiles(bot.projectPath).slice(0, 14);
   const episodeFiles = rawEpisodes.map((ep) => {
-    const isToday = ep.dateKey === todayKey;
-    const isYesterdayRecent = ep.dateKey === yesterdayKey
-      && nowMs - ep.updatedAtMs < EPISODE_RECENT_PROTECT_MS;
-    const protectedRecent = ep.hasEntries && (isToday || isYesterdayRecent);
+    // No reliable per-file agenda link exists. Keep non-empty handoffs until
+    // both their date and last edit are older than three days.
+    const protectedRecent = ep.hasEntries && (ep.dateKey >= todayKey
+      || nowMs - Math.max(ep.updatedAtMs, new Date(ep.dateKey + 'T00:00:00').getTime()) <= 3 * EPISODE_RECENT_PROTECT_MS);
     return {
       dateKey: ep.dateKey,
       content: ep.content,
@@ -443,7 +408,7 @@ function collectDreamInputs(bot: BotRecord, now: Date): DreamInputBundle {
     hash.update(`kn:${note.slug}:${note.content.length}:${createHash('sha256').update(note.content).digest('hex').slice(0, 12)}\n`);
   }
   for (const ep of episodeFiles) {
-    hash.update(`ep:${ep.dateKey}:${ep.hasEntries ? '1' : '0'}:${ep.protectedRecent ? 'p' : 'e'}:${ep.content.length}\n`);
+    hash.update(`ep:${ep.dateKey}:${ep.hasEntries ? '1' : '0'}:${ep.protectedRecent ? 'p' : 'e'}:${ep.updatedAtMs}:${createHash('sha256').update(ep.content).digest('hex')}\n`);
   }
   for (const item of resolvedAgenda) {
     hash.update(`ag:${item.id}:${item.status}:${item.resolvedAtMs}\n`);
@@ -467,7 +432,9 @@ function collectDreamInputs(bot: BotRecord, now: Date): DreamInputBundle {
 function buildDreamPrompts(bundle: DreamInputBundle): {
   systemPrompt: string;
   userPrompt: string;
+  readOnlySlugs: Set<string>;
 } {
+  const readOnlySlugs = new Set<string>();
   const sections: string[] = [
     `Bot: ${bundle.bot.name} (${bundle.bot.slug})`,
   ];
@@ -494,10 +461,13 @@ function buildDreamPrompts(bundle: DreamInputBundle): {
     let used = 0;
     const noteBlocks: string[] = [];
     for (const note of bundle.knowledgeNotes) {
-      const snippet = truncateText(note.content, MAX_PROMPT_KNOWLEDGE_PER_NOTE_CHARS);
+      const incomplete = note.content.trim().length > MAX_PROMPT_KNOWLEDGE_PER_NOTE_CHARS;
+      if (incomplete) readOnlySlugs.add(note.slug);
+      const snippet = incomplete ? '(read-only: too long to edit)' : note.content.trim();
       const block = `### ${note.relPath} (slug="${note.slug}")\n${snippet}`;
       if (used + block.length > MAX_PROMPT_KNOWLEDGE_TOTAL_CHARS && noteBlocks.length > 0) {
-        noteBlocks.push(`### ${note.relPath} (slug="${note.slug}")\n(omitted for budget)`);
+        readOnlySlugs.add(note.slug);
+        noteBlocks.push(`### ${note.relPath} (slug="${note.slug}")\n(read-only: omitted for budget)`);
         continue;
       }
       noteBlocks.push(block);
@@ -562,6 +532,7 @@ function buildDreamPrompts(bundle: DreamInputBundle): {
   );
 
   return {
+    readOnlySlugs,
     systemPrompt: DREAM_SYSTEM_PROMPT,
     userPrompt: sections.join('\n'),
   };
@@ -596,7 +567,7 @@ export function parseAndGuardDreamPlan(
   const consumedReplaceIds = new Set<string>();
   for (const rawFact of (validated.coreMemory?.upsertFacts ?? []).slice(0, MAX_CORE_UPSERTS)) {
     const cleaned = stripLeadingMemoryDiaryDate(rawFact.content).replace(/\s+/g, ' ').trim();
-    if (!cleaned) {
+    if (!cleaned || cleaned.length > MAX_CORE_FACT_CHARS) {
       continue;
     }
     const content = truncateText(cleaned, MAX_CORE_FACT_CHARS);
@@ -652,11 +623,11 @@ export function parseAndGuardDreamPlan(
   for (const rawNote of validated.knowledgeNotes?.upsert ?? []) {
     const slug = rawNote.slug.trim().toLowerCase();
     const content = rawNote.content.trim();
-    if (!isValidKnowledgeNoteSlug(slug) || !content) {
+    if (!isValidKnowledgeNoteSlug(slug) || !content || content.length > MAX_KNOWLEDGE_NOTE_CHARS) {
       continue;
     }
     deleteSlugsSet.delete(slug);
-    upsertNotesBySlug.set(slug, truncateText(content, MAX_KNOWLEDGE_NOTE_CHARS));
+    upsertNotesBySlug.set(slug, content);
   }
 
   // Enforce max knowledge notes per Bot using post-deletion total capacity.
@@ -687,6 +658,14 @@ export function parseAndGuardDreamPlan(
       cleanedSet.add(key);
       cleanupEpisodeDateKeys.push(key);
     }
+  }
+
+  if ((totalRemovedOld || deleteKnowledgeSlugs.length || cleanupEpisodeDateKeys.length)
+    && (upsertKnowledgeNotes.length !== (validated.knowledgeNotes?.upsert?.length ?? 0)
+      || upsertFacts.length !== (validated.coreMemory?.upsertFacts?.length ?? 0))) {
+    throw new AppError('Dreaming plan cannot retire data when a destination was rejected.', {
+      code: 'BOT_DREAM_SAFETY_REJECTED', statusCode: 422,
+    });
   }
 
   const hasAnyMutation = upsertFacts.length > 0
@@ -724,9 +703,10 @@ export function createBotMemoryDreamService(
   const minIdleMs = options.minIdleMs ?? AUTO_DREAM_MIN_IDLE_MS;
   const pollIntervalMs = options.pollIntervalMs ?? AUTO_DREAM_POLL_INTERVAL_MS;
 
+  const serviceStartedAtMs = now().getTime();
   const lastActivityAtMsByBot = new Map<string, number>();
   const lastFailureAtMsByBot = new Map<string, number>();
-  const inFlightByBot = new Map<string, { controller: AbortController; generation: number; phase: 'planning' | 'committing' }>();
+  const inFlightByBot = new Map<string, { controller: AbortController; generation: number }>();
   const generationByBot = new Map<string, number>();
   let lastPollAtMs = 0;
   let pollInFlight = false;
@@ -751,6 +731,8 @@ export function createBotMemoryDreamService(
     lastActivityAtMsByBot.set(botId, now().getTime());
   };
 
+  const unsubscribeActivity = runRegistry.onReleased(noteBotActivity);
+
   const preempt = (botId: string): boolean => {
     bumpGeneration(botId);
     const active = inFlightByBot.get(botId);
@@ -759,7 +741,7 @@ export function createBotMemoryDreamService(
     }
     // Keep `inFlightByBot` entry until `finally` so no second dreaming run can overlap an active commit.
     active.controller.abort();
-    return active.phase === 'planning';
+    return true;
   };
 
   const isDreaming = (botId: string): boolean => inFlightByBot.has(botId);
@@ -872,28 +854,24 @@ export function createBotMemoryDreamService(
 
     const generation = bumpGeneration(botId);
     const controller = new AbortController();
-    const flightEntry: { controller: AbortController; generation: number; phase: 'planning' | 'committing' } = {
+    const flightEntry: { controller: AbortController; generation: number } = {
       controller,
       generation,
-      phase: 'planning',
     };
     inFlightByBot.set(botId, flightEntry);
     let commitStarted = false;
+    let backupDir: string | null = null;
+    const stats = { ...EMPTY_STATS };
+    const ensureActive = () => {
+      if (isStale(botId, generation, controller.signal) || runRegistry.isBotRunning(botId)) {
+        throw new Error('Dream preempted');
+      }
+    };
 
     try {
+      botWorkspaceStore.assertDreamPaths(bot.projectPath);
       await memoryManager.reconcileWorkspaceMemoryFile(botId);
-      if (isStale(botId, generation, controller.signal)) {
-        return {
-          status: 'preempted',
-          botId,
-          trigger,
-          summary: '被前台对话打断，未写入变更',
-          stats: { ...EMPTY_STATS },
-          backupDir: null,
-          reason: 'preempted',
-          ranAtMs: startedAtMs,
-        };
-      }
+      ensureActive();
 
       const bundle = collectDreamInputs(bot, startedAt);
       const prevState = botWorkspaceStore.readDreamState(bot.projectPath);
@@ -938,7 +916,7 @@ export function createBotMemoryDreamService(
         };
       }
 
-      const { systemPrompt, userPrompt } = buildDreamPrompts(bundle);
+      const { systemPrompt, userPrompt, readOnlySlugs } = buildDreamPrompts(bundle);
       const consolidationSettings = getConsolidationSettings();
       const useGlobal = consolidationSettings.mode === 'custom' && consolidationSettings.provider !== null;
       const provider: BotCoordinatorProvider = useGlobal && consolidationSettings.provider
@@ -960,20 +938,18 @@ export function createBotMemoryDreamService(
         signal: controller.signal,
       });
 
-      if (isStale(botId, generation, controller.signal) || runRegistry.isBotRunning(botId)) {
-        return {
-          status: 'preempted',
-          botId,
-          trigger,
-          summary: '被前台对话打断，未写入变更',
-          stats: { ...EMPTY_STATS },
-          backupDir: null,
-          reason: 'preempted',
-          ranAtMs: startedAtMs,
-        };
-      }
+      ensureActive();
 
       const plan = parseAndGuardDreamPlan(promptResult.text, bundle);
+      const affectedSlugs = [
+        ...plan.upsertKnowledgeNotes.map((note) => note.slug),
+        ...plan.deleteKnowledgeSlugs,
+      ];
+      // Reject the whole plan: retirement may depend on a proposed note write.
+      if (affectedSlugs.some((slug) => readOnlySlugs.has(slug))) {
+        return { status: 'skipped', botId, trigger, summary: '专题未完整加载，已跳过整理',
+          stats, backupDir, reason: 'incomplete_note', ranAtMs: startedAtMs };
+      }
       if (plan.skip) {
         const nextState: BotDreamState = {
           ...prevState,
@@ -999,22 +975,9 @@ export function createBotMemoryDreamService(
         };
       }
 
-      // Final preemption, liveness, and MEMORY.md CAS check immediately before touching disk.
-      if (isStale(botId, generation, controller.signal) || runRegistry.isBotRunning(botId)) {
-        return {
-          status: 'preempted',
-          botId,
-          trigger,
-          summary: '被前台对话打断，未写入变更',
-          stats: { ...EMPTY_STATS },
-          backupDir: null,
-          reason: 'preempted',
-          ranAtMs: startedAtMs,
-        };
-      }
-
-      const currentMemorySha = botWorkspaceStore.readMemoryFileSha256(bot.projectPath);
-      if (currentMemorySha !== bundle.memorySha256) {
+      // Check workspace changes after the model returns.
+      const current = collectDreamInputs(bot, now());
+      if (current.memorySha256 !== bundle.memorySha256) {
         return {
           status: 'skipped',
           botId,
@@ -1027,81 +990,66 @@ export function createBotMemoryDreamService(
         };
       }
 
-      flightEntry.phase = 'committing';
+      if (current.inputHash !== bundle.inputHash) {
+        return { status: 'skipped', botId, trigger, summary: '整理期间工作区内容已更新，跳过写入',
+          stats, backupDir, reason: 'workspace_changed_concurrently', ranAtMs: startedAtMs };
+      }
+      for (const note of plan.upsertKnowledgeNotes) {
+        if (!bundle.knowledgeNotes.some((entry) => entry.slug === note.slug)) {
+          botWorkspaceStore.assertNewDreamNote(bot.projectPath, note.slug);
+        }
+      }
       commitStarted = true;
-
-      // 1. Pre-mutation rolling backup.
-      const affectedSlugs = [
-        ...plan.upsertKnowledgeNotes.map((note) => note.slug),
-        ...plan.deleteKnowledgeSlugs,
-      ];
-      const backupDir = botWorkspaceStore.createDreamBackup(
+      backupDir = botWorkspaceStore.createDreamBackup(
         bot.projectPath,
         affectedSlugs,
         startedAt,
       );
 
-      // 2. Apply topic knowledge note writes & deletions FIRST so references from MEMORY.md never dangle.
-      const stats: BotDreamLastRunStats = { ...EMPTY_STATS };
+      // Publish destinations before writing references, defer deletions until replacements succeed.
       for (const note of plan.upsertKnowledgeNotes) {
         botWorkspaceStore.writeKnowledgeNote(bot.projectPath, note.slug, note.content);
         stats.knowledgeUpserted += 1;
       }
-      for (const slug of plan.deleteKnowledgeSlugs) {
-        if (botWorkspaceStore.deleteKnowledgeNote(bot.projectPath, slug)) {
-          stats.knowledgeDeleted += 1;
-        }
-      }
 
-      // 3. Apply core MEMORY.md / ledger updates atomically through BotMemoryManager.
+      // Each ledger update commits independently.
       const runStamp = `${startedAtMs}`;
       const alreadyRetired = new Set<string>();
       for (let i = 0; i < plan.upsertFacts.length; i += 1) {
         const fact = plan.upsertFacts[i]!;
         const primaryReplaceId = fact.replacesRecordIds[0];
-        let retainedOk = false;
-        try {
-          await memoryManager.retain({
-            botId,
-            opId: `dream:${botId}:${runStamp}:upsert:${i}`,
-            tier: 'semantic',
-            category: fact.category,
-            content: fact.content,
-            importance: fact.importance,
-            tags: ['dream-consolidated'],
-            evidenceNote: `梦境整理 (${trigger}): ${plan.summary}`,
-            ...(primaryReplaceId ? { supersedesRecordId: primaryReplaceId } : {}),
-            rejectNearDuplicates: fact.replacesRecordIds.length === 0,
-            personaText: bundle.personaText,
-          });
-          retainedOk = true;
-        } catch (retainError) {
-          if (retainError instanceof AppError && retainError.statusCode === 409) {
-            console.warn('[BotDream] Skipped conflicting/duplicate core memory upsert:', {
-              botId,
-              code: retainError.code,
-              message: retainError.message,
-            });
-          } else {
-            throw retainError;
-          }
+        // A rejected replacement must never authorize any retirements.
+        await memoryManager.retain({
+          signal: controller.signal,
+          botId,
+          opId: `dream:${botId}:${runStamp}:upsert:${i}`,
+          tier: 'semantic',
+          category: fact.category,
+          content: fact.content,
+          importance: fact.importance,
+          tags: ['dream-consolidated'],
+          evidenceNote: `梦境整理 (${trigger}): ${plan.summary}`,
+          ...(primaryReplaceId ? { supersedesRecordId: primaryReplaceId } : {}),
+          rejectNearDuplicates: fact.replacesRecordIds.length === 0,
+          personaText: bundle.personaText,
+        });
+        stats.coreUpserted += 1;
+        if (primaryReplaceId) {
+          alreadyRetired.add(primaryReplaceId);
+          stats.coreRetired += 1;
         }
-        if (retainedOk) {
-          stats.coreUpserted += 1;
-          if (primaryReplaceId) {
-            alreadyRetired.add(primaryReplaceId);
-            stats.coreRetired += 1;
-          }
-        }
-        for (const extraId of fact.replacesRecordIds.slice(retainedOk ? 1 : 0)) {
+        ensureActive();
+        for (const extraId of fact.replacesRecordIds.slice(1)) {
           if (alreadyRetired.has(extraId)) {
             continue;
           }
           const inv = await memoryManager.invalidate({
+            signal: controller.signal,
             botId,
             targetRecordId: extraId,
             opId: `dream:${botId}:${runStamp}:merge-retire:${extraId}`,
           });
+          ensureActive();
           alreadyRetired.add(extraId);
           if (!inv.deduplicated) {
             stats.coreRetired += 1;
@@ -1114,17 +1062,41 @@ export function createBotMemoryDreamService(
           continue;
         }
         const inv = await memoryManager.invalidate({
+          signal: controller.signal,
           botId,
           targetRecordId: retireId,
           opId: `dream:${botId}:${runStamp}:retire:${retireId}`,
         });
+        ensureActive();
         alreadyRetired.add(retireId);
         if (!inv.deduplicated) {
           stats.coreRetired += 1;
         }
       }
 
-      // 4. Clean eligible expired/empty/resolved episodes.
+      for (const slug of plan.deleteKnowledgeSlugs) {
+        const before = bundle.knowledgeNotes.find((note) => note.slug === slug);
+        const after = botWorkspaceStore.readKnowledgeNote(bot.projectPath, slug);
+        if (!before || !after || before.content !== after.content || before.updatedAtMs !== after.updatedAtMs) {
+          throw new Error('Topic changed during dreaming: ' + slug);
+        }
+        if (botWorkspaceStore.deleteKnowledgeNote(bot.projectPath, slug)) {
+          stats.knowledgeDeleted += 1;
+        }
+      }
+
+      // Recheck handoffs after asynchronous ledger writes.
+      if (plan.cleanupEpisodeDateKeys.length) {
+        const latest = collectDreamInputs(bot, now());
+        for (const key of plan.cleanupEpisodeDateKeys) {
+          const before = bundle.episodeFiles.find((ep) => ep.dateKey === key);
+          const after = latest.episodeFiles.find((ep) => ep.dateKey === key);
+          if (!before || !after || after.protectedRecent || before.updatedAtMs !== after.updatedAtMs
+            || before.content !== after.content) {
+            throw new Error('Episode changed during dreaming: ' + key);
+          }
+        }
+      }
       for (const dateKey of plan.cleanupEpisodeDateKeys) {
         if (botWorkspaceStore.deleteEpisodeFile(bot.projectPath, dateKey)) {
           stats.episodesCleaned += 1;
@@ -1133,7 +1105,9 @@ export function createBotMemoryDreamService(
 
       // 5. Refresh both ledger cursor and workspace Markdown hybrid index so topic note changes are searchable immediately.
       await memoryManager.syncFromCursor(botId);
+      ensureActive();
       await memoryManager.syncWorkspaceIndex(botId);
+      ensureActive();
 
       // 6. Recompute post-dream input hash & persist dream-state.json.
       const postBundle = collectDreamInputs(bot, now());
@@ -1161,14 +1135,14 @@ export function createBotMemoryDreamService(
         ranAtMs: startedAtMs,
       };
     } catch (error) {
-      if (!commitStarted && isStale(botId, generation, controller.signal)) {
+      if (isStale(botId, generation, controller.signal) || runRegistry.isBotRunning(botId)) {
         return {
           status: 'preempted',
           botId,
           trigger,
-          summary: '被前台对话打断，未写入变更',
-          stats: { ...EMPTY_STATS },
-          backupDir: null,
+          summary: commitStarted ? '整理已中断，已完成的变更保留' : '整理已取消',
+          stats,
+          backupDir,
           reason: 'preempted',
           ranAtMs: startedAtMs,
         };
@@ -1183,7 +1157,8 @@ export function createBotMemoryDreamService(
           lastStatus: 'failed',
           lastError: message.slice(0, 300),
         });
-      } catch {
+      } catch (stateError) {
+        console.warn('[BotDream] Could not save failure state:', stateError);
         // Best-effort failure metadata recording.
       }
       if (trigger === 'manual') {
@@ -1237,8 +1212,8 @@ export function createBotMemoryDreamService(
         if (bot.status !== 'active' || runRegistry.isBotRunning(bot.botId) || inFlightByBot.has(bot.botId)) {
           continue;
         }
-        const lastActivityMs = lastActivityAtMsByBot.get(bot.botId);
-        if (lastActivityMs !== undefined && currentMs - lastActivityMs < minIdleMs) {
+        const lastActivityMs = lastActivityAtMsByBot.get(bot.botId) ?? serviceStartedAtMs;
+        if (currentMs - lastActivityMs < minIdleMs) {
           continue;
         }
         const lastFailMs = lastFailureAtMsByBot.get(bot.botId);
@@ -1249,15 +1224,20 @@ export function createBotMemoryDreamService(
         if (!project || project.isArchived || isProjectForceDeleting(bot.projectPath) || !isExistingDirectory(bot.projectPath)) {
           continue;
         }
-        const dreamState = botWorkspaceStore.readDreamState(bot.projectPath);
-        if (
-          dreamState.lastDreamAtMs !== null
-          && dreamState.lastStatus !== 'failed'
-          && currentMs - dreamState.lastDreamAtMs < AUTO_DREAM_COOLDOWN_MS
-        ) {
-          continue;
+        try {
+          const dreamState = botWorkspaceStore.readDreamState(bot.projectPath);
+          if (
+            dreamState.lastDreamAtMs !== null
+            && dreamState.lastStatus !== 'failed'
+            && currentMs - dreamState.lastDreamAtMs < AUTO_DREAM_COOLDOWN_MS
+          ) {
+            continue;
+          }
+          await runDream(bot.botId, { trigger: 'auto' });
+        } catch (error) {
+          lastFailureAtMsByBot.set(bot.botId, now().getTime());
+          console.warn('[BotDream] Skipping unavailable workspace:', { botId: bot.botId, error });
         }
-        await runDream(bot.botId, { trigger: 'auto' });
       }
     } finally {
       pollInFlight = false;
@@ -1266,6 +1246,7 @@ export function createBotMemoryDreamService(
 
   const shutdown = (): void => {
     disposed = true;
+    unsubscribeActivity();
     for (const [botId, entry] of inFlightByBot.entries()) {
       bumpGeneration(botId);
       entry.controller.abort();

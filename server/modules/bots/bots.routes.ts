@@ -17,6 +17,7 @@ import type {
   BotCoordinatorProvider,
   BotMemoryCategory,
   BotMemoryTier,
+  BotMemoryDreamService,
 } from '@/shared/types.js';
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
 
@@ -45,7 +46,6 @@ import {
   testBotEmbeddingConnection,
   updateBotEmbeddingSettings,
 } from './bot-embedding-settings.service.js';
-import type { BotMemoryDreamService } from './bot-memory-dream.service.js';
 import { botMemoryDreamService } from './bot-memory-dream.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';

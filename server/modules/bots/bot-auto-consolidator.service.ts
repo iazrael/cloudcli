@@ -715,7 +715,14 @@ export function createBotAutoConsolidator(
     || (!allowWhileBotLocked && runRegistry.isBotRunning(botId))
   );
 
-  const scheduleIdleTimerInternal = (botId: string, sessionId: string, delayMs: number): void => {
+  const shouldRetry = (result: BotConsolidationResult): boolean => (
+    !disposed && !idleTimersBySessionId.has(result.sessionId)
+    && (result.status === 'failed'
+      || (result.status === 'preempted' && result.reason !== 'session_cancelled')
+      || (result.status === 'skipped' && result.reason === 'bot_or_session_busy'))
+  );
+
+  const scheduleIdleTimerInternal = (botId: string, sessionId: string, delayMs: number, retries = 0): void => {
     clearSessionIdleTimer(sessionId);
     const timer = setTimeout(() => {
       idleTimersBySessionId.delete(sessionId);
@@ -726,10 +733,16 @@ export function createBotAutoConsolidator(
         || activeRunsByBotId.has(botId)
         || isSessionBusy(sessionId)
       ) {
-        scheduleIdleTimerInternal(botId, sessionId, Math.max(idleDelayMs, 50));
+        scheduleIdleTimerInternal(botId, sessionId, Math.max(idleDelayMs, 50), retries);
         return;
       }
-      void runConsolidation(botId, sessionId, 'idle');
+      void runConsolidation(botId, sessionId, 'idle').then((result) => {
+        // A replaced IM session may never receive another turn. Keep boundary retries
+        // bounded, without replacing a newer debounce or reviving a cancelled session.
+        if (retries > 0 && shouldRetry(result)) {
+          scheduleIdleTimerInternal(botId, sessionId, idleDelayMs, retries - 1);
+        }
+      });
     }, delayMs);
     if (typeof timer.unref === 'function') {
       timer.unref();
@@ -788,7 +801,7 @@ export function createBotAutoConsolidator(
         botId,
         sessionId,
         trigger,
-        reason,
+        reason: controller.signal.reason === 'session_cancelled' ? 'session_cancelled' : reason,
       };
       options.onConsolidated?.(preempted);
       return preempted;
@@ -1279,16 +1292,9 @@ export function createBotAutoConsolidator(
       triggerOptions?: { allowWhileBotLocked?: boolean; rescheduleOnDefer?: boolean },
     ): Promise<BotConsolidationResult> {
       return runConsolidation(botId, sessionId, trigger, triggerOptions).then((result) => {
-        if (
-          triggerOptions?.rescheduleOnDefer === true
-          && !disposed
-          && (
-            result.status === 'preempted'
-            || result.status === 'failed'
-            || (result.status === 'skipped' && result.reason === 'bot_or_session_busy')
-          )
-        ) {
-          scheduleIdleTimerInternal(botId, sessionId, idleDelayMs);
+        if (triggerOptions?.rescheduleOnDefer && shouldRetry(result)) {
+          const attempts = result.status === 'failed' ? 1 : 0;
+          scheduleIdleTimerInternal(botId, sessionId, idleDelayMs, MAX_IDLE_EXTRACTION_FAILURES_BEFORE_FALLBACK - attempts - 1);
         }
         return result;
       });
@@ -1362,7 +1368,7 @@ export function createBotAutoConsolidator(
         if (active.sessionId === sessionId) {
           nextGeneration(botId);
           activeRunsByBotId.delete(botId);
-          active.controller.abort();
+          active.controller.abort('session_cancelled');
         }
       }
       cursorBySessionId.delete(sessionId);

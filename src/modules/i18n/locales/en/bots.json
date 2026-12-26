@@ -86,7 +86,7 @@
     "indexRebuilt": "Index rebuilt from ledger ({{count}} active records).",
     "dreamCompleted": "Dreaming complete: {{summary}} ({{notes}} topic notes updated, {{retired}} old entries merged/retired).",
     "dreamSkipped": "Dreaming skipped: {{summary}}",
-    "dreamPreempted": "Dreaming yielded to an active foreground turn with no files changed."
+    "dreamPreempted": "Dreaming stopped for a foreground task. Any completed changes were kept."
   },
   "form": {
     "createTitle": "New Bot",

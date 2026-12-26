@@ -14,7 +14,7 @@ import type {
   PersistedConsolidationCursor,
   PersistedPendingConsolidation,
 } from '@/shared/types.js';
-import { getErrorCode, isExistingDirectory, normalizeMemoryFactBody } from '@/shared/utils.js';
+import { getErrorCode, extractFirstMarkdownHeading, isExistingDirectory, isValidKnowledgeNoteSlug, normalizeMemoryFactBody } from '@/shared/utils.js';
 
 const PERSONA_START_MARKER = '<!-- cloudcli-bot:persona:start -->';
 const PERSONA_END_MARKER = '<!-- cloudcli-bot:persona:end -->';
@@ -33,7 +33,6 @@ const MEMORY_ARCHIVE_FILENAME = 'memory-archive.md';
 const DREAM_STATE_FILENAME = 'dream-state.json';
 const DREAM_BACKUPS_DIR_NAME = 'dream-backups';
 const MAX_DREAM_BACKUPS = 5;
-const KNOWLEDGE_SLUG_REGEX = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const MEMORY_ARCHIVE_HINT_LINE = '> 更早的长期记忆已自动归档至 .bot/knowledge/memory-archive.md，对话时按语义自动召回。';
 const MEMORY_RECORD_TAG_REGEX = /\s*<!--\s*mem:([^\s>]+)\s*-->\s*$/;
 
@@ -127,44 +126,27 @@ function getBotMemoryArchiveFilePath(projectPath: string): string {
 }
 
 function getKnowledgeDirPath(projectPath: string): string {
-  return path.join(projectPath, BOT_DIR_NAME, KNOWLEDGE_DIR_NAME);
-}
-
-/**
- * Validates a topic knowledge note slug (lowercase ASCII alphanumerics + hyphens, max 48 chars,
- * excluding the reserved `memory-archive` file).
- * Consumed by `bot-workspace.store.ts`, `bot-memory-manager.service.ts`, and `bot-memory-dream.service.ts`.
- */
-export function isValidKnowledgeNoteSlug(slug: string): boolean {
-  return KNOWLEDGE_SLUG_REGEX.test(slug) && slug !== 'memory-archive';
+  return checkedDreamPath(projectPath, BOT_DIR_NAME, KNOWLEDGE_DIR_NAME);
 }
 
 function getBotDreamStateFilePath(projectPath: string): string {
-  return path.join(projectPath, BOT_DIR_NAME, DREAM_STATE_FILENAME);
+  return checkedDreamPath(projectPath, BOT_DIR_NAME, DREAM_STATE_FILENAME);
 }
 
 function getBotDreamBackupsDirPath(projectPath: string): string {
-  return path.join(projectPath, BOT_DIR_NAME, DREAM_BACKUPS_DIR_NAME);
+  return checkedDreamPath(projectPath, BOT_DIR_NAME, DREAM_BACKUPS_DIR_NAME);
 }
 
-function extractFirstMarkdownHeading(content: string, fallback: string): string {
-  const lines = content.split(/\r?\n/);
-  let inFence = false;
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (/^(`{3,}|~{3,})/.test(trimmed)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) {
-      continue;
-    }
-    const h1 = /^#\s+(.+)$/.exec(trimmed);
-    if (h1?.[1]) {
-      return h1[1].trim().slice(0, 120);
+// lstat each component before using a Dream path, including dangling links.
+function checkedDreamPath(projectPath: string, ...parts: string[]): string {
+  let current = projectPath;
+  for (const part of parts) {
+    current = path.join(current, part);
+    if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error('Refusing symbolic link in Bot memory path: ' + current);
     }
   }
-  return fallback;
+  return current;
 }
 
 function buildInitialMemoryArchiveContent(botName: string): string {
@@ -849,6 +831,24 @@ function parseWorkingStateMarkdown(raw: string): BotWorkingState {
  * Consumed by `server/modules/bots/bots.service.ts` and tests.
  */
 export const botWorkspaceStore = {
+  /** Validate roots before Dream reconciles ledger data or reads workspace content. */
+  assertDreamPaths(projectPath: string): void {
+    for (const file of [AGENTS_FILENAME, MEMORY_FILENAME]) {
+      checkedDreamPath(projectPath, file);
+    }
+    for (const file of [LEDGER_FILENAME, 'index.db', EPISODES_DIR_NAME, DREAM_STATE_FILENAME, DREAM_BACKUPS_DIR_NAME]) {
+      checkedDreamPath(projectPath, BOT_DIR_NAME, file);
+    }
+    checkedDreamPath(projectPath, BOT_DIR_NAME, KNOWLEDGE_DIR_NAME, MEMORY_ARCHIVE_FILENAME);
+  },
+
+  /** Reject a create if a file already exists, even if it was absent from the readable note list. */
+  assertNewDreamNote(projectPath: string, slug: string): void {
+    if (!isValidKnowledgeNoteSlug(slug)) throw new Error('Invalid topic name');
+    const target = checkedDreamPath(projectPath, BOT_DIR_NAME, KNOWLEDGE_DIR_NAME, slug + '.md');
+    if (fs.existsSync(target)) throw new Error('Topic already exists: ' + slug);
+  },
+
   /**
    * Ensures `AGENTS.md`, `MEMORY.md`, and `.bot/STATE.md` exist in a Bot's workspace directory
    * without overwriting any pre-existing user files.
@@ -1707,7 +1707,8 @@ export const botWorkspaceStore = {
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(knowledgeDir, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Dream workspace operation failed:', error);
       return [];
     }
     const notes: BotKnowledgeNoteSummary[] = [];
@@ -1729,11 +1730,12 @@ export const botWorkspaceStore = {
         notes.push({
           slug,
           relPath: `.bot/knowledge/${entry.name}`,
-          title: extractFirstMarkdownHeading(content, slug),
+          title: (extractFirstMarkdownHeading(content) ?? slug).slice(0, 120),
           sizeBytes: stat.size,
           updatedAtMs: Math.round(stat.mtimeMs),
         });
-      } catch {
+      } catch (error) {
+        console.warn('[BotWorkspaceStore] Dream workspace operation failed:', error);
         // Ignore transient unreadable note files.
       }
     }
@@ -1762,12 +1764,13 @@ export const botWorkspaceStore = {
       return {
         slug: safeSlug,
         relPath: `.bot/knowledge/${safeSlug}.md`,
-        title: extractFirstMarkdownHeading(content, safeSlug),
+        title: (extractFirstMarkdownHeading(content) ?? safeSlug).slice(0, 120),
         sizeBytes: stat.size,
         updatedAtMs: Math.round(stat.mtimeMs),
         content,
       };
-    } catch {
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Dream workspace operation failed:', error);
       return null;
     }
   },
@@ -1788,14 +1791,14 @@ export const botWorkspaceStore = {
       throw new Error(`Invalid knowledge note slug: "${slug}"`);
     }
     ensureGitExcludeForBotDir(projectPath);
-    const fullPath = path.join(getKnowledgeDirPath(projectPath), `${safeSlug}.md`);
+    const fullPath = checkedDreamPath(projectPath, BOT_DIR_NAME, KNOWLEDGE_DIR_NAME, `${safeSlug}.md`);
     const normalized = `${content.trim()}\n`;
     atomicWriteUtf8(fullPath, normalized);
     const stat = fs.lstatSync(fullPath);
     return {
       slug: safeSlug,
       relPath: `.bot/knowledge/${safeSlug}.md`,
-      title: extractFirstMarkdownHeading(normalized, safeSlug),
+      title: (extractFirstMarkdownHeading(normalized) ?? safeSlug).slice(0, 120),
       sizeBytes: stat.size,
       updatedAtMs: Math.round(stat.mtimeMs),
     };
@@ -1835,14 +1838,15 @@ export const botWorkspaceStore = {
     if (!isExistingDirectory(projectPath)) {
       return [];
     }
-    const episodesDir = getBotEpisodesDirPath(projectPath);
+    const episodesDir = checkedDreamPath(projectPath, BOT_DIR_NAME, EPISODES_DIR_NAME);
     if (!fs.existsSync(episodesDir)) {
       return [];
     }
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(episodesDir, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Dream workspace operation failed:', error);
       return [];
     }
     const result: Array<{
@@ -1864,7 +1868,11 @@ export const botWorkspaceStore = {
       try {
         const stat = fs.statSync(filePath);
         const content = fs.readFileSync(filePath, 'utf8');
-        const hasEntries = /^##\s+/m.test(content);
+        const hasEntries = content.split(/\r?\n/).some((line, index) => {
+          const text = line.trim();
+          return text !== '' && !(index === 0 && /^#\s+/.test(text))
+            && text !== '> 由 CloudCLI 自动整理的近期对话进展与阶段性结论。';
+        });
         result.push({
           dateKey,
           filePath,
@@ -1872,7 +1880,8 @@ export const botWorkspaceStore = {
           hasEntries,
           updatedAtMs: Math.round(stat.mtimeMs),
         });
-      } catch {
+      } catch (error) {
+        console.warn('[BotWorkspaceStore] Dream workspace operation failed:', error);
         // Ignore transient unreadable episode files.
       }
     }
@@ -1887,7 +1896,7 @@ export const botWorkspaceStore = {
     if (!isExistingDirectory(projectPath) || !isRealEpisodeDateKey(dateKey)) {
       return false;
     }
-    const filePath = getBotEpisodeFilePath(projectPath, dateKey);
+    const filePath = checkedDreamPath(projectPath, BOT_DIR_NAME, EPISODES_DIR_NAME, `${dateKey}.md`);
     if (!fs.existsSync(filePath)) {
       return false;
     }
@@ -1921,7 +1930,8 @@ export const botWorkspaceStore = {
       let entries: fs.Dirent[];
       try {
         entries = fs.readdirSync(dirPath, { withFileTypes: true });
-      } catch {
+      } catch (error) {
+        console.warn('[BotWorkspaceStore] Dream workspace operation failed:', error);
         return;
       }
       entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -1957,12 +1967,13 @@ export const botWorkspaceStore = {
             const buf = Buffer.alloc(1024);
             const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
             const snippet = buf.subarray(0, bytesRead).toString('utf8');
-            const title = extractFirstMarkdownHeading(snippet, entry.name);
+            const title = (extractFirstMarkdownHeading(snippet) ?? entry.name).slice(0, 120);
             results.push({ relPath, title });
           } finally {
             fs.closeSync(fd);
           }
-        } catch {
+        } catch (error) {
+          console.warn('[BotWorkspaceStore] Dream workspace operation failed:', error);
           // Ignore unreadable docs.
         }
       }
@@ -1995,8 +2006,8 @@ export const botWorkspaceStore = {
     }
     try {
       const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8')) as Record<string, unknown>;
-      if (!parsed || typeof parsed !== 'object') {
-        return emptyState;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Invalid dream state');
       }
       const statsRaw = parsed.lastStats && typeof parsed.lastStats === 'object'
         ? (parsed.lastStats as Record<string, unknown>)
@@ -2028,8 +2039,8 @@ export const botWorkspaceStore = {
         lastStatus,
         lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null,
       };
-    } catch {
-      return emptyState;
+    } catch (error) {
+      throw new Error('Unable to read dream state', { cause: error });
     }
   },
 
@@ -2061,7 +2072,8 @@ export const botWorkspaceStore = {
     const backupsRoot = getBotDreamBackupsDirPath(projectPath);
     const stamp = `${now.toISOString().replace(/[:.]/g, '-')}-${randomBytes(2).toString('hex')}`;
     const backupDir = path.join(backupsRoot, stamp);
-    fs.mkdirSync(backupDir, { recursive: true });
+    fs.mkdirSync(backupsRoot, { recursive: true });
+    fs.mkdirSync(backupDir);
 
     const memoryPath = getBotMemoryFilePath(projectPath);
     if (fs.existsSync(memoryPath)) {
@@ -2095,7 +2107,8 @@ export const botWorkspaceStore = {
     // Prune oldest backups beyond MAX_DREAM_BACKUPS.
     try {
       const dirs = fs.readdirSync(backupsRoot, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
+        .filter((entry) => entry.isDirectory()
+          && /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[a-f0-9]{4}$/.test(entry.name))
         .map((entry) => entry.name)
         .sort();
       if (dirs.length > MAX_DREAM_BACKUPS) {
@@ -2103,7 +2116,8 @@ export const botWorkspaceStore = {
           fs.rmSync(path.join(backupsRoot, stale), { recursive: true, force: true });
         }
       }
-    } catch {
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Dream workspace operation failed:', error);
       // Best-effort pruning.
     }
 

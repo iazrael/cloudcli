@@ -43,6 +43,7 @@ import type {
     BotWorkspaceWatcher,
     LLMProvider,
     SessionDynamicMcpServer,
+    BotMemoryDreamService,
 } from '@/shared/types.js';
 import { wrapWithBotContextEnvelope } from '@/shared/bot-context-envelope.js';
 import { AppError, readOptionalString } from '@/shared/utils.js';
@@ -62,7 +63,6 @@ import {
     buildInteractiveFirstTurnCommand,
     isLeadingCliSlashCommand,
 } from './bot-context.service.js';
-import type { BotMemoryDreamService } from './bot-memory-dream.service.js';
 import { botMemoryDreamService } from './bot-memory-dream.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';

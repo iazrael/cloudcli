@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { symlinkSync, utimesSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -35,6 +35,7 @@ import { createBotRunRegistry } from '../bot-run-registry.service.js';
 import {
   botWorkspaceStore,
   getBotEpisodeFilePath,
+  getBotLedgerPath,
   getBotMemoryFilePath,
 } from '../bot-workspace.store.js';
 import { createBotsRouter } from '../bots.routes.js';
@@ -244,6 +245,8 @@ test('BotMemoryDreamService merges fragmented memories, splits topic notes, back
       mkdirSync(path.dirname(oldEpisodePath), { recursive: true });
       writeFileSync(oldEpisodePath, '# 中期记录 (2026-12-20)\n\n## 10:00\n旧记录\n', 'utf8');
 
+      const oldTime = new Date(2026, 11, 20);
+      utimesSync(oldEpisodePath, oldTime, oldTime);
       const todayDate = new Date(2026, 11, 26, 4, 30, 0);
       const todayEpisodePath = getBotEpisodeFilePath(projectPath, '2026-12-26');
       writeFileSync(todayEpisodePath, '# 中期记录 (2026-12-26)\n\n## 04:10\n未完成跟进事项\n', 'utf8');
@@ -473,7 +476,10 @@ test('BotMemoryDreamService pollScheduledDreams respects enabled toggle, window,
 
       // Enabled but recently active -> skipped
       enabled = true;
-      dreamService.noteBotActivity(bot.botId);
+      const lease = runRegistry.tryAcquire(bot.botId, { sessionId: 'long-run', source: 'scheduled' });
+      assert.ok(lease);
+      fakeNow = new Date(fakeNow.getTime() + 35 * 60 * 1000);
+      lease.release();
       fakeNow = new Date(fakeNow.getTime() + 10 * 60 * 1000);
       await dreamService.pollScheduledDreams();
       assert.equal(dreamCalls, 0);
@@ -665,6 +671,16 @@ test('parseAndGuardDreamPlan preserves embedded fenced code blocks in notes, rej
   );
   const resultingSlugs = capped.upsertKnowledgeNotes.map((note) => note.slug);
   assert.deepEqual(resultingSlugs, ['new-1', 'topic-1']);
+  assert.throws(() => parseAndGuardDreamPlan(JSON.stringify({
+    skip: false, summary: '不能丢失下沉目标',
+    coreMemory: { retireRecordIds: ['old'] },
+    knowledgeNotes: { upsert: [{ slug: 'new-1', content: 'a' }, { slug: 'new-2', content: 'b' }] },
+  }), {
+    allowedRecordIds: new Set(['old']),
+    memoryBullets: [{ recordId: 'old', body: 'old fact', category: 'decision' }],
+    knowledgeNotes: existing11,
+    episodeFiles: [],
+  }), { code: 'BOT_DREAM_SAFETY_REJECTED' });
 });
 
 test('BotMemoryDreamService skips write on concurrent manual MEMORY.md edit (CAS) and refreshes index on knowledge-only updates', async () => {
@@ -744,5 +760,124 @@ test('BotMemoryDreamService skips write on concurrent manual MEMORY.md edit (CAS
     } finally {
       memoryManager.close();
     }
+  });
+});
+
+test('Dream stops retirements on duplicate rejection and stops subsequent writes on preemption', async () => {
+  await withIsolatedDreamEnv(async ({ projectPath }) => {
+    const bot = botsService.createBot({ projectPath, name: 'Guard', defaultProvider: 'codex' });
+    const botId = bot.botId;
+    const memoryManager = createBotMemoryManager();
+    try {
+      const ids: string[] = [];
+      const first = '用户明确要求每周五发送工作简报。';
+      for (const content of [first, '主力开发机使用 macOS 系统。', '本项目采用 SQLite 存储。']) {
+        const result = await memoryManager.retain({ botId, tier: 'semantic', category: 'decision', content, importance: 4 });
+        ids.push(result.record.recordId);
+      }
+      const ledger = readFileSync(getBotLedgerPath(projectPath), 'utf8');
+      await assert.rejects(memoryManager.invalidate({
+        botId, targetRecordId: ids[0]!, signal: AbortSignal.abort(),
+      }), { name: 'AbortError' });
+      assert.equal(readFileSync(getBotLedgerPath(projectPath), 'utf8'), ledger);
+      const episode = getBotEpisodeFilePath(projectPath, '2026-12-20');
+      mkdirSync(path.dirname(episode), { recursive: true });
+      writeFileSync(episode, '# 交接\n');
+      let interrupt = false;
+      const service = createBotMemoryDreamService({
+        runRegistry: createBotRunRegistry(),
+        memoryManager: {
+          ...memoryManager,
+          retain: async (input) => {
+            const result = await memoryManager.retain(input);
+            if (interrupt) {
+              assert.ok(service.preempt(botId));
+              writeFileSync(episode, '# 交接\n## 04:01\n新交接');
+            }
+            return result;
+          },
+        },
+        runAgentPrompt: async ({ provider }) => ({
+          provider, mode: 'codex-auxiliary-worker',
+          text: JSON.stringify({
+            skip: false, summary: '整理',
+            coreMemory: {
+              upsertFacts: [{ content: interrupt ? '新的汇报时间为周五下午。' : first, replacesRecordIds: interrupt ? ids : [] }],
+              retireRecordIds: interrupt ? [] : ids,
+            },
+            cleanupEpisodeDateKeys: ['2026-12-20'],
+          }),
+        }),
+      });
+      await assert.rejects(service.runDream(botId), { code: 'BOT_MEMORY_DUPLICATE_FACT' });
+      assert.equal(botWorkspaceStore.parseMemoryDocument(projectPath)?.bullets.length, 3);
+      interrupt = true;
+      assert.equal((await service.runDream(botId)).status, 'preempted');
+      assert.match(readFileSync(episode, 'utf8'), /新交接/);
+      assert.equal(botWorkspaceStore.parseMemoryDocument(projectPath)?.bullets.length, 3);
+    } finally {
+      memoryManager.close();
+    }
+  });
+});
+
+test('Dream protects incomplete notes, concurrent edits and fresh episode bodies', async () => {
+  await withIsolatedDreamEnv(async ({ projectPath }) => {
+    const bot = botsService.createBot({ projectPath, name: 'Files', defaultProvider: 'codex' });
+    const manager = createBotMemoryManager();
+    const key = '2026-12-19';
+    const ep = getBotEpisodeFilePath(projectPath, key);
+    mkdirSync(path.dirname(ep), { recursive: true });
+    const now = new Date(2026, 11, 26, 4);
+    const original = '# Note\n' + 'a'.repeat(4000);
+    botWorkspaceStore.writeKnowledgeNote(projectPath, 'topic', original);
+    writeFileSync(ep, '# 交接\n仍有未完成的任务');
+    utimesSync(ep, now, now);
+    let edit = false;
+    const service = createBotMemoryDreamService({
+      memoryManager: manager, runRegistry: createBotRunRegistry(), now: () => now,
+      runAgentPrompt: async ({ provider }) => {
+        if (edit) {
+          botWorkspaceStore.writeKnowledgeNote(projectPath, 'topic', '# User edit');
+        }
+        return { provider, mode: 'codex-auxiliary-worker', text: JSON.stringify({
+          skip: false, summary: '清理', knowledgeNotes: { deleteSlugs: ['topic'] }, cleanupEpisodeDateKeys: [key],
+        }) };
+      },
+    });
+    try {
+      assert.equal((await service.runDream(bot.botId)).reason, 'incomplete_note');
+      assert.equal(botWorkspaceStore.readKnowledgeNote(projectPath, 'topic')?.content.trim(), original);
+      assert.ok(existsSync(ep));
+      botWorkspaceStore.writeKnowledgeNote(projectPath, 'topic', '# Short');
+      const result = await service.runDream(bot.botId);
+      assert.equal(result.stats.knowledgeDeleted, 1);
+      assert.equal(result.stats.episodesCleaned, 0);
+      assert.ok(existsSync(ep));
+      botWorkspaceStore.writeKnowledgeNote(projectPath, 'topic', '# Short');
+      edit = true;
+      assert.equal((await service.runDream(bot.botId)).reason, 'workspace_changed_concurrently');
+      assert.equal(botWorkspaceStore.readKnowledgeNote(projectPath, 'topic')?.content.trim(), '# User edit');
+      assert.ok(existsSync(ep));
+    } finally {
+      manager.close();
+    }
+  });
+});
+
+test('Dream backup rotation preserves unrelated directories and refuses linked parents', async () => {
+  await withIsolatedDreamEnv(({ projectPath, tempDir }) => {
+    const other = path.join(projectPath, '.bot/dream-backups/000-other');
+    mkdirSync(other, { recursive: true });
+    for (let day = 1; day <= 6; day++) {
+      botWorkspaceStore.createDreamBackup(projectPath, [], new Date(2026, 0, day));
+    }
+    assert.ok(existsSync(other));
+    assert.equal(readdirSync(path.dirname(other)).length, 6);
+    symlinkSync(path.join(tempDir, 'outside.md'), getBotMemoryFilePath(projectPath));
+    assert.throws(() => botWorkspaceStore.assertDreamPaths(projectPath), /symbolic link/);
+    symlinkSync(tempDir, path.join(projectPath, '.bot/knowledge'), 'dir');
+    assert.throws(() => botWorkspaceStore.writeKnowledgeNote(projectPath, 'test', 'blocked'));
+    assert.equal(existsSync(path.join(tempDir, 'test.md')), false);
   });
 });

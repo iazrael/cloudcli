@@ -2558,25 +2558,6 @@ export type BotDreamState = {
   lastError: string | null;
 };
 
-/** Response payload returned by `GET /api/bots/:botId/knowledge`. */
-export type BotKnowledgeListResponse = {
-  notes: BotKnowledgeNoteSummary[];
-  dreamState: BotDreamState;
-  isDreaming: boolean;
-};
-
-/** Result returned by `POST /api/bots/:botId/memory/dream`. */
-export type BotDreamRunResult = {
-  status: 'completed' | 'skipped' | 'preempted' | 'failed';
-  botId: string;
-  trigger: 'auto' | 'manual';
-  summary: string;
-  stats: BotDreamLastRunStats;
-  backupDir: string | null;
-  reason?: string;
-  ranAtMs: number;
-};
-
 // ---------------------------
 
 /** Payload accepted by `PUT /api/bots/settings/embedding`. */

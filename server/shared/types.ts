@@ -3066,6 +3066,40 @@ export type BotDreamRunResult = {
   ranAtMs: number;
 };
 
+/**
+ * Service contract for periodic & on-demand Bot memory dreaming and topic knowledge queries.
+ * Consumed by `bots-runtime.service.ts`, `bots.routes.ts`, and tests.
+ */
+export type BotMemoryDreamService = {
+  /** Records foreground activity for a Bot so auto-dreaming waits until the Bot is genuinely idle. */
+  noteBotActivity(botId: string): void;
+  /** Synchronously aborts any in-flight dreaming run for `botId` so foreground turns never wait. */
+  preempt(botId: string): boolean;
+  /** Returns true when a dreaming run is currently in flight for `botId`. */
+  isDreaming(botId: string): boolean;
+  /** Lists a Bot's topic knowledge notes together with its persisted dreaming metadata. */
+  listKnowledge(botId: string): {
+    notes: BotKnowledgeNoteSummary[];
+    dreamState: BotDreamState;
+    isDreaming: boolean;
+  };
+  /** Reads a single topic knowledge note by validated slug (throws 400/404 on invalid/missing). */
+  getKnowledgeNote(botId: string, slug: string): BotKnowledgeNoteDetail;
+  /** Runs dreaming immediately for a single Bot (`manual` bypasses window/idle/dirty gates). */
+  runDream(
+    botId: string,
+    options?: { trigger?: BotDreamTrigger },
+  ): Promise<BotDreamRunResult>;
+  /**
+   * Called periodically by `bots-runtime.service.ts` scheduler ticks; throttled internally
+   * to run at most once per `pollIntervalMs` (default 15m) and launches auto-dreaming for
+   * eligible idle Bots inside the configured wall-clock window.
+   */
+  pollScheduledDreams(): Promise<void>;
+  /** Aborts all in-flight dreaming runs during server shutdown. */
+  shutdown(): void;
+};
+
 // ---------------------------
 
 /**

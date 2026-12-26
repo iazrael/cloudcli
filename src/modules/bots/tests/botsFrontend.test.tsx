@@ -563,6 +563,15 @@ describe('BotMemoryPanel', () => {
     const invalidateSpy = vi.spyOn(api.bots, 'invalidateMemory').mockImplementation(() =>
       Promise.resolve(jsonResponse({ success: true, data: { opId: 'op-1', targetRecordId: 'mem-1', deduplicated: false } })),
     );
+    const note = { slug: 'deploy', title: 'Deployment', relPath: '.bot/knowledge/deploy.md' };
+    vi.spyOn(api.bots, 'listKnowledgeNotes').mockImplementation(async () =>
+      jsonResponse({ data: { notes: [note], isDreaming: false } }));
+    vi.spyOn(api.bots, 'getKnowledgeNote').mockResolvedValue(
+      jsonResponse({ data: { note: { ...note, content: 'Deploy after verification' } } }),
+    );
+    vi.spyOn(api.bots, 'runDream')
+      .mockResolvedValueOnce(jsonResponse({ data: { result: { status: 'preempted' } } }))
+      .mockRejectedValueOnce(new Error('Dream unavailable'));
     const rebuildSpy = vi.spyOn(api.bots, 'rebuildMemory').mockImplementation(() =>
       Promise.resolve(jsonResponse({ success: true, data: { indexedCount: 1, appliedOffset: 256 } })),
     );
@@ -617,6 +626,15 @@ describe('BotMemoryPanel', () => {
     await waitFor(() => expect(screen.getByText('优先校验数据库增量迁移回滚')).toBeTruthy());
     expect(screen.queryByRole('button', { name: 'All tiers' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Mid-term' })).toBeNull();
+
+    fireEvent.click(await screen.findByText('Topic Knowledge Notes'));
+    fireEvent.click(screen.getByText('Deployment'));
+    expect(await screen.findByText('Deploy after verification')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Dream Now' }));
+    expect(await screen.findByText(/Any completed changes were kept/)).toBeTruthy();
+    expect(screen.queryByText('Deploy after verification')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Dream Now' }));
+    expect(await screen.findByText('Dream unavailable')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Source session' }));
     expect(onNavigateToSession).toHaveBeenCalledWith('sess-bot-1');
