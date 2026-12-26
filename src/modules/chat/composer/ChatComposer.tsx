@@ -372,6 +372,8 @@ function ChatComposer({
   const voice = useVoiceInput(voiceScope, prepareVoiceTarget, onVoiceAccepted, voiceAccount);
   const voiceActive = voice.state !== 'idle';
   const voiceBusy = voiceActive && voice.state !== 'uncertain';
+  const showVoiceAction = voiceActive || Boolean(voiceAccount && prepareVoiceTarget && modelStatus?.status === 'ready' && !isLoading && !isInputBlocked &&
+    !pendingPermissionRequests.length && !openAsyncQuestions?.length && !isEditingSentMessage && !isSubmitting);
   useEffect(() => {
     if (voice.state === 'recording' && (!prepareVoiceTarget || pendingPermissionRequests.length ||
       openAsyncQuestions.length || isLoading || isInputBlocked || isEditingSentMessage || modelStatus?.status !== 'ready')) voice.cancel();
@@ -792,17 +794,18 @@ function ChatComposer({
         />
 
         {(voiceActive || voice.text || voice.error) && (
-          <div className="mb-2 rounded-lg border border-border bg-card px-3 py-2 text-sm" aria-live="polite">
+          <div className={cn("voice-status mb-2 rounded-xl border bg-card px-3 py-2 text-sm", voice.error && "border-destructive/60")} data-voice-state={voice.state}>
             <div className="flex items-center justify-between gap-2">
-              <span className="font-medium">{voice.state === 'connecting' ? t('voice.connecting') : voice.state === 'recording'
+              <span role="status" className="font-medium">{voice.state === 'connecting' ? t('voice.connecting') : voice.state === 'recording'
                 ? t('voice.recording') : voice.state === 'finalizing' ? t('voice.transcribing') : voice.state === 'uncertain'
                   ? t('voice.uncertain') : t('voice.input')}</span>
               {(voice.state === 'connecting' || voice.state === 'recording') && (
                 <button type="button" className="text-muted-foreground underline" onClick={voice.cancel}>{t('voice.cancel')}</button>
               )}
             </div>
+            {voice.state === 'recording' && <p className="mt-1 text-xs text-muted-foreground">{t('voice.gestureHint', {defaultValue:'Hold and release to send · Slide up to cancel'})}</p>}
             {voice.text && <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words text-foreground">{voice.text}</p>}
-            {voice.error && <p className="text-destructive">{t('voice.error', {code: voice.error})}</p>}
+            {voice.error && <p role="alert" className="text-destructive">{t('voice.error', {code: voice.error})}</p>}
             {voice.state === 'idle' && (
               <div className="mt-2 flex flex-wrap gap-3">
                 {voice.text && <button type="button" className="underline" onClick={() => void navigator.clipboard?.writeText(voice.text)}>{t('voice.copy')}</button>}
@@ -931,6 +934,7 @@ function ChatComposer({
             cn(
               isFullscreen ? 'composer-fullscreen-footer shrink-0 border-t border-border/50 bg-background' : undefined,
               showUsageDivider && 'border-t-0',
+              showVoiceAction && 'grid grid-cols-[auto_minmax(0,1fr)] gap-x-1.5 gap-y-2 sm:flex',
             )
           }
         >
@@ -965,10 +969,7 @@ function ChatComposer({
               </PromptInputButton>
             </div>
 
-            {(voiceActive || (voiceAccount && prepareVoiceTarget && modelStatus?.status === 'ready' && !isLoading && !isInputBlocked &&
-              !pendingPermissionRequests.length && !openAsyncQuestions?.length && !isEditingSentMessage && !isSubmitting)) && (
-              <VoiceInputButton state={voice.state} onStart={voice.start} onFinish={voice.finish} onCancel={voice.cancel} onToggle={voice.toggle} />
-            )}
+
 
             {/* Usage entry, like the paperclip: an always-present icon button
                 on every breakpoint (2026-12-21: the desktop numeric chip
@@ -1028,7 +1029,7 @@ function ChatComposer({
               a tight row (its label truncates), so trailing tool buttons never
               overlap it on narrow screens. Permission and the send group keep
               their own shrink-0. */}
-          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+          <div className={cn("flex min-w-0 flex-1 items-center justify-end gap-1.5 sm:gap-2", !showVoiceAction && "mr-1.5 sm:mr-2")}>
             {submitHint && (
               <div className="hidden text-xs text-muted-foreground/50 transition-opacity duration-200 lg:block">
                 {submitHint}
@@ -1056,6 +1057,11 @@ function ChatComposer({
               providerLabel={providerLabel}
             />
 
+          </div>
+          <div className={cn("flex shrink-0 items-center gap-2", showVoiceAction && "col-span-2 justify-end")}>
+            {showVoiceAction && (
+              <VoiceInputButton state={voice.state} meterRef={voice.meterRef} error={voice.error} onStart={voice.start} onFinish={voice.finish} onCancel={voice.cancel} onToggle={voice.toggle} />
+            )}
             <div className="flex shrink-0 items-center">
               <PromptInputSubmit
                 onClick={

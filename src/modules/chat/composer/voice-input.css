@@ -1,0 +1,64 @@
+/* The meter is scoped to this control and updated from existing PCM frames. */
+.voice-action {
+  color: white;
+  background: linear-gradient(145deg, #087e81, #2353bb);
+  box-shadow: 0 2px 5px #0003;
+  transition: background 160ms, box-shadow 180ms;
+  -webkit-touch-callout: none;
+}
+.voice-action[data-voice-state="recording"] {
+  background: linear-gradient(150deg, #087e81, #126255);
+  box-shadow: 0 0 0 2px #46cbb48c, 0 0 12px #19c8ba65;
+}
+.voice-action[data-voice-state="connecting"],
+.voice-action[data-voice-state="finalizing"] { background: #2455a5; }
+.voice-action[data-voice-state="uncertain"],
+.voice-action[data-voice-state="error"],
+.voice-action[data-voice-state="cancelled"] { background: #a34d12; }
+.voice-meter {
+  --voice-level: 0;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.voice-halo, .voice-bars { display: none; }
+.voice-action[data-voice-state="recording"] .voice-halo {
+  display: block;
+  position: absolute;
+  inset: -3px;
+  border: 2px solid #38d9c8;
+  border-radius: 18px;
+  opacity: calc(.25 + var(--voice-level) * .65);
+  transform: scale(calc(1 + var(--voice-level) * .13));
+  transition: transform 100ms linear, opacity 100ms linear;
+}
+.voice-action[data-voice-state="recording"] .voice-bars {
+  position: absolute;
+  inset: auto 8px 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 9px;
+}
+.voice-bars i {
+  width: 3px;
+  height: calc(2px + var(--voice-level) * 7px);
+  border-radius: 2px;
+  background: #b7fff4;
+  transition: height 100ms linear;
+}
+.voice-bars i:nth-child(odd) { transform: scaleY(.55); }
+.voice-bars i:nth-child(3) { transform: scaleY(.85); }
+.voice-status[data-voice-state="recording"] { border-color: #0e9c8d; box-shadow: inset 3px 0 #0e9c8d; }
+.voice-status[data-voice-state="connecting"], .voice-status[data-voice-state="finalizing"] { border-color: #568ad7; }
+@media (prefers-reduced-motion: reduce) {
+  .voice-action, .voice-bars i, .voice-halo { transition: none !important; animation: none !important; }
+  .voice-action[data-voice-state="recording"] .voice-halo { transform: none; opacity: 1; }
+  .voice-bars i { height: 4px; }
+}
+@media (forced-colors: active) {
+  .voice-action { border: 2px solid ButtonText; color: ButtonText; background: ButtonFace !important; }
+  .voice-action[data-voice-state="recording"] { border-color: Highlight; }
+  .voice-bars i { background: Highlight; }
+}

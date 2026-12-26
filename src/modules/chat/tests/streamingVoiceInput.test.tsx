@@ -98,6 +98,26 @@ test('single-use same-origin ticket, ordered binary PCM, revised independent sub
   expect(stop).toHaveBeenCalled();
   expect(hook.result.current.state).toBe('idle');
 });
+test('existing PCM updates an ephemeral RMS meter at most every 100ms without changing wire frames', async () => {
+  const hook = await ready();
+  const meter = document.createElement('span');
+  Object.defineProperty(hook.result.current.meterRef, 'current', {value:meter,writable:true});
+  const clock = vi.spyOn(performance, 'now');
+  try {
+    clock.mockReturnValue(1000);
+    act(()=>node().emit({type:'pcm',samples:new Int16Array(640)}));
+    expect(meter.style.getPropertyValue('--voice-level')).toBe('0.000');
+    clock.mockReturnValue(1050);
+    act(()=>node().emit({type:'pcm',samples:new Int16Array(640).fill(20000)}));
+    expect(meter.style.getPropertyValue('--voice-level')).toBe('0.000');
+    clock.mockReturnValue(1100);
+    act(()=>node().emit({type:'pcm',samples:new Int16Array(640).fill(20000)}));
+    expect(Number(meter.style.getPropertyValue('--voice-level'))).toBeGreaterThan(.9);
+    expect(new DataView(latest().sent[3] as ArrayBuffer).getInt16(8,true)).toBe(20000);
+    act(()=>hook.result.current.cancel());
+    expect(meter.style.getPropertyValue('--voice-level')).toBe('0');
+  } finally {clock.mockRestore();}
+});
 test('release during microphone permission never sends and closes a late mic grant',async()=>{
   let grant:(value:unknown)=>void=()=>{};
   permission=new Promise(resolve=>{grant=resolve;});
