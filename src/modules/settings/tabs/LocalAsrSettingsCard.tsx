@@ -114,7 +114,7 @@ export default function LocalAsrSettingsCard() {
             <div className="space-y-1.5">
               <label htmlFor="asr-model-choice" className="text-xs font-medium text-muted-foreground">{t('voiceSettings.asrModel')}</label>
               <select id="asr-model-choice" className="min-h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground" value={target?.modelId ?? model.modelId} disabled={busy || active || model.active} onChange={(event) => setSelectedId(event.target.value)}>
-                {model.catalog.map(option => <option key={option.modelId} value={option.modelId}>{option.label} · {sizeMiB(option.downloadBytes)} MiB</option>)}
+                {model.catalog.map(option => <option key={option.modelId} value={option.modelId}>{option.label} · {t('voiceSettings.asrDownloadSize', { size: sizeMiB(option.downloadBytes) })}</option>)}
               </select>
               {(status === 'ready' || active) && different && <p className="text-xs text-muted-foreground">{t('voiceSettings.asrCurrentModel', { model: model.label ?? model.modelId })}</p>}
             </div>
@@ -150,7 +150,7 @@ export default function LocalAsrSettingsCard() {
           {status === 'ready' && (
             <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-3">
               <span className="flex items-center gap-2 text-sm font-medium text-teal-700 dark:text-teal-300"><Check size={15} aria-hidden="true"/>{t('voiceSettings.asrReadyHint')}</span>
-              <span className="shrink-0 text-sm tabular-nums text-muted-foreground">{model ? `${sizeMiB(model.totalBytes)} MiB` : modelSize}</span>
+              <span className="shrink-0 text-sm tabular-nums text-muted-foreground">{model ? t('voiceSettings.asrInstalledSize', { size: sizeMiB(model.totalBytes) }) : modelSize}</span>
             </div>
           )}
           {status === 'error' && <p className="text-sm text-destructive">{t('voiceSettings.asrErrorHint')}</p>}

@@ -75,6 +75,8 @@
     "cancelChanges": "取消更改"
   },
   "voiceSettings": {
+    "asrDownloadSize": "下载 {{size}} MiB",
+    "asrInstalledSize": "占用 {{size}} MiB",
     "asrVerifying": "正在校验模型文件…",
     "asrCurrentModel": "当前使用：{{model}}",
     "asrSwitch": "切换模型",
