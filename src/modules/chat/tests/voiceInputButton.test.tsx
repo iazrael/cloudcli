@@ -72,3 +72,14 @@ test('exposes a standalone stable control with state semantics, including non-sp
   expect(v.button.getAttribute('aria-label')).toBe('voice.checkStatus');
   expect(v.button.querySelector('.animate-spin')).toBeNull();
 });
+
+test('disabled button stays mounted for layout stability and ignores pointer start', () => {
+  const callbacks = { onStart: vi.fn(), onFinish: vi.fn(), onCancel: vi.fn(), onToggle: vi.fn() };
+  render(<VoiceInputButton state="idle" disabled {...callbacks} />);
+  const button = screen.getByRole('button') as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+  const event = new MouseEvent('pointerdown', { bubbles: true, button: 0, clientY: 100 });
+  Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true } });
+  fireEvent(button, event);
+  expect(callbacks.onStart).not.toHaveBeenCalled();
+});

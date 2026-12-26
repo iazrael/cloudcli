@@ -67,6 +67,8 @@ async function setup() {
   let nativeFinal = 'hello 世界';
   let finishDelay = 0;
   let validationDelay = 0;
+  let blockPush = false;
+  const pushResolvers: Array<() => void> = [];
   let uncertain = false;
   let submitCount = 0;
   let allowLaunch = true;
@@ -74,7 +76,10 @@ async function setup() {
     isPlatform: false,
     native: {
       async open(id, subtitle, error) { streams.set(id, subtitle); errors.set(id, error); },
-      async push(id) { streams.get(id)?.({ type: 'partial', segment: 0, revision: 1, text: 'hello' }); },
+      async push(id) {
+        if (blockPush) await new Promise<void>(resolve => { pushResolvers.push(resolve); });
+        streams.get(id)?.({ type: 'partial', segment: 0, revision: 1, text: 'hello' });
+      },
       async finish() { await new Promise(resolve => setTimeout(resolve, finishDelay)); return nativeFinal; },
       cancel(id) { streams.delete(id); errors.delete(id); },
     },
@@ -136,6 +141,9 @@ async function setup() {
     origin, url, tokenUrl, jwt, secondJwt, userId: Number(user.id), connect, ticket, start, status, gateway, streams, errors,
     set finishDelay(ms: number) { finishDelay = ms; },
     set validationDelay(ms: number) { validationDelay = ms; },
+    set blockPush(value: boolean) { blockPush = value; },
+    get blockedPushCount() { return pushResolvers.length; },
+    releasePushes() { while (pushResolvers.length) pushResolvers.shift()?.(); },
     set nativeFinal(text: string) { nativeFinal = text; },
     set uncertain(value: boolean) { uncertain = value; },
     set allowLaunch(value: boolean) { allowLaunch = value; },
@@ -363,5 +371,33 @@ test('recovery requires a matching acceptance, not just launch permission', asyn
     env.gateway.recover();
     assert.equal((await env.status(receipt.clientRequestId)).status, 'accepted');
     assert.equal(env.submitCount, 0);
+  } finally { await env.stop(); }
+});
+
+test('burst audio frames above 25 succeed and exceeding 150 reports audio_overload instead of invalid_audio_frame', async () => {
+  const env = await setup();
+  try {
+    env.blockPush = true;
+    const first = await env.connect();
+    const { turnId } = await env.start(first, 'session-burst');
+    for (let seq = 0; seq < 40; seq++) first.ws.send(frame(seq));
+    for (let i = 0; i < 200 && env.blockedPushCount < 40; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(env.blockedPushCount, 40);
+    env.blockPush = false;
+    env.releasePushes();
+    first.send({ type: 'finish', turnId, lastSeq: 39 });
+    const accepted = await first.waitFor(m => m.type === 'receipt' && m.status === 'accepted');
+    assert.equal(accepted.type, 'receipt');
+    first.ws.close();
+
+    env.blockPush = true;
+    const overloaded = await env.connect();
+    await env.start(overloaded, 'session-overload');
+    for (let seq = 0; seq <= 150; seq++) overloaded.ws.send(frame(seq));
+    const failed = await overloaded.waitFor(m => m.type === 'receipt' && m.status === 'failed') as VoiceReceipt;
+    assert.equal(failed.code, 'audio_overload');
+    env.blockPush = false;
+    env.releasePushes();
+    overloaded.ws.close();
   } finally { await env.stop(); }
 });

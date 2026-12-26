@@ -3,8 +3,13 @@
   color: #fff;
   background: linear-gradient(145deg, #087e81, #126255);
   box-shadow: 0 2px 5px #0003;
-  transition: background 160ms, box-shadow 180ms;
+  transition: background 160ms, box-shadow 180ms, opacity 160ms;
   -webkit-touch-callout: none;
+}
+.voice-action:disabled:not([data-voice-state="finalizing"]) {
+  opacity: 0.4;
+  cursor: not-allowed;
+  box-shadow: none;
 }
 .voice-action[data-voice-state="recording"] {
   color: #fff;

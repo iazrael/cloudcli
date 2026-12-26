@@ -8,6 +8,7 @@ import type { VoiceInputState } from '@/shared/types';
 
 type Props = {
   state: VoiceInputState;
+  disabled?: boolean;
   meterRef?: RefObject<HTMLSpanElement>;
   error?: string | null;
   onStart: () => void;
@@ -18,12 +19,13 @@ type Props = {
 
 /** ChatComposer's single voice action supports tap-toggle, hold-release, and
  * upward slide cancellation. Keyboard and assistive click share tap-toggle. */
-export default function VoiceInputButton({state,meterRef,error,onStart,onFinish,onCancel,onToggle}: Props) {
+export default function VoiceInputButton({state,disabled = false,meterRef,error,onStart,onFinish,onCancel,onToggle}: Props) {
   const {t} = useTranslation('chat');
   const pointer = useRef<{id:number;started:number;y:number;startedIdle:boolean;cancelled:boolean} | null>(null);
   // Keeps the cancel gesture visible until the captured pointer is released.
   const [sliding, setSliding] = useState(false);
   const active = state === 'connecting' || state === 'recording';
+  const isDisabled = disabled || state === 'finalizing';
   const label = sliding ? t('voice.cancel') : active ? t('voice.stopRecording') : state === 'finalizing' ? t('voice.transcribing') : state === 'uncertain' ? t('voice.checkStatus') : t('voice.startHint');
   return (
     <button
@@ -34,9 +36,9 @@ export default function VoiceInputButton({state,meterRef,error,onStart,onFinish,
       aria-label={label}
       aria-pressed={active}
       className="voice-action relative inline-flex h-10 w-10 shrink-0 touch-none select-none items-center justify-center rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-      disabled={state === 'finalizing'}
+      disabled={isDisabled}
       onPointerDown={event => {
-        if (event.button !== 0 || !event.isPrimary || pointer.current) return;
+        if (isDisabled || event.button !== 0 || !event.isPrimary || pointer.current) return;
         event.currentTarget.setPointerCapture?.(event.pointerId);
         pointer.current = {id:event.pointerId, started:performance.now(),y:event.clientY, startedIdle:state === 'idle',cancelled:false};
         setSliding(false);

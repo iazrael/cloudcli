@@ -380,8 +380,9 @@ function ChatComposer({
     // Avoid restoring the keyboard on stop/cancel; the existing draft remains untouched.
     if (voiceBusy && document.activeElement === textareaRef.current) textareaRef.current?.blur();
   }, [voiceBusy, textareaRef]);
-  const showVoiceAction = voiceActive || Boolean(voiceAccount && prepareVoiceTarget && modelStatus?.status === 'ready' && !isLoading && !isInputBlocked &&
-    !pendingPermissionRequests.length && !openAsyncQuestions?.length && !isEditingSentMessage && !isSubmitting);
+  const showVoiceAction = voiceActive || Boolean(voiceAccount && prepareVoiceTarget && modelStatus?.status === 'ready');
+  const voiceActionDisabled = !voiceActive && Boolean(isLoading || isInputBlocked ||
+    pendingPermissionRequests.length || openAsyncQuestions?.length || isEditingSentMessage || isSubmitting);
   useEffect(() => {
     if ((voice.state === 'connecting' || voice.state === 'recording') && (!prepareVoiceTarget || pendingPermissionRequests.length ||
       openAsyncQuestions.length || isLoading || isInputBlocked || isEditingSentMessage || modelStatus?.status !== 'ready')) voice.cancel();
@@ -1031,7 +1032,7 @@ function ChatComposer({
           </div>
           <div className={cn("flex shrink-0 items-center sm:gap-2", showVoiceAction ? "gap-1" : "gap-2")}>
             {showVoiceAction && (
-              <VoiceInputButton state={voice.state} meterRef={voice.meterRef} error={voice.error} onStart={voice.start} onFinish={voice.finish} onCancel={voice.cancel} onToggle={voice.toggle} />
+              <VoiceInputButton state={voice.state} disabled={voiceActionDisabled} meterRef={voice.meterRef} error={voice.error} onStart={voice.start} onFinish={voice.finish} onCancel={voice.cancel} onToggle={voice.toggle} />
             )}
             <div className="flex shrink-0 items-center">
               <PromptInputSubmit

@@ -32,11 +32,14 @@ class FakeSocket {
   deliver(data:Record<string,unknown>) {this.onmessage?.({data:JSON.stringify(data)});}
 }
 class FakeContext {
+  static instances: FakeContext[] = [];
   state = 'running';
   audioWorklet = {addModule:vi.fn(async () => undefined)};
   destination = {};
-  resume = vi.fn(async () => undefined);
+  resume = vi.fn(async () => { this.state = 'running'; });
+  suspend = vi.fn(async () => { this.state = 'suspended'; });
   close = vi.fn(async () => {this.state = 'closed';});
+  constructor() { FakeContext.instances.push(this); }
   createMediaStreamSource() {return {connect:vi.fn(),disconnect:vi.fn()};}
 }
 class FakeNode {
@@ -51,6 +54,7 @@ const target = async () => ({sessionId:'session-1',options:{model:'test'}});
 const ok = (value:unknown)=>new Response(JSON.stringify(value));
 beforeEach(() => {
   vi.clearAllMocks();
+  FakeContext.instances.length = 0;
   localStorage.clear();
   permission = Promise.resolve(stream);
   api.asrTicket.mockImplementation(async () => ok({ticket:'single-use'}));
@@ -239,7 +243,7 @@ test.each(['permission','ticket'])('setup timeout releases even late audio durin
     const hook = renderHook(() => useVoiceInput('session-1',target,vi.fn(),'1'));
     await act(async () => { void hook.result.current.start(); });
     await act(async () => vi.advanceTimersByTimeAsync(15001).then(() => undefined));
-    expect(hook.result.current.error).toBe('timeout');
+    expect(hook.result.current.error).toBe('connect_timeout');
     if (phase === 'permission') await act(async () => resolve(stream));
     expect(stop).toHaveBeenCalled();
     expect(hook.result.current.state).toBe('idle');
@@ -276,4 +280,57 @@ test('closing during an outstanding receipt query cannot discard a late acceptan
   act(()=>hook.result.current.dismiss());
   await act(async()=>resolve(ok({status:'accepted',sessionId:'session-1',clientRequestId})));
   expect(accepted).toHaveBeenCalledExactlyOnceWith('session-1');
+});
+
+test('starts local capture immediately on mic grant and drains pre-buffered PCM frames in order once ready', async () => {
+  let resolveTicket!: (response: Response) => void;
+  api.asrTicket.mockImplementationOnce(() => new Promise(done => { resolveTicket = done; }));
+  const accepted = vi.fn();
+  const hook = renderHook(() => useVoiceInput('session-1', target, accepted, '1'));
+  await act(async () => { void hook.result.current.start(); await Promise.resolve(); });
+  await waitFor(() => expect(hook.result.current.state).toBe('recording'));
+  // User speaks before ticket and WebSocket ready arrive.
+  act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(111) }));
+  act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(222) }));
+  await act(async () => { resolveTicket(ok({ ticket: 'single-use' })); await Promise.resolve(); });
+  await waitFor(() => expect(sockets.length).toBeGreaterThan(0));
+  act(() => latest().open());
+  await act(async () => latest().deliver({ type: 'ready', turnId: 'turn-pre', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+  // Frames 0 and 1 must be drained in order right after start message.
+  const firstFrame = new DataView(latest().sent[1] as ArrayBuffer);
+  const secondFrame = new DataView(latest().sent[2] as ArrayBuffer);
+  expect([firstFrame.getUint32(4, true), firstFrame.getInt16(8, true)]).toEqual([0, 111]);
+  expect([secondFrame.getUint32(4, true), secondFrame.getInt16(8, true)]).toEqual([1, 222]);
+  act(() => hook.result.current.cancel());
+});
+
+test('reuses AudioContext and loaded worklet across consecutive turns', async () => {
+  const hook = await ready();
+  act(() => hook.result.current.cancel());
+  expect(FakeContext.instances).toHaveLength(1);
+  expect(FakeContext.instances[0].suspend).toHaveBeenCalledTimes(1);
+  expect(FakeContext.instances[0].close).not.toHaveBeenCalled();
+  await act(async () => hook.result.current.start());
+  expect(FakeContext.instances).toHaveLength(1);
+  expect(FakeContext.instances[0].audioWorklet.addModule).toHaveBeenCalledTimes(1);
+  act(() => hook.result.current.cancel());
+  hook.unmount();
+  expect(FakeContext.instances[0].close).toHaveBeenCalledTimes(1);
+});
+
+test('finish falls back to already-sent frames when worklet flush stalls instead of discarding speech', async () => {
+  vi.useFakeTimers();
+  try {
+    const hook = renderHook(() => useVoiceInput('session-1', target, vi.fn(), '1'));
+    await act(async () => { await hook.result.current.start(); });
+    act(() => latest().open());
+    await act(async () => latest().deliver({ type: 'ready', turnId: 'turn-flush', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+    act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(50) }));
+    act(() => hook.result.current.finish());
+    // Worklet never emits 'flushed'; after 2s fallback must send finish with lastSeq=0.
+    await act(async () => { await vi.advanceTimersByTimeAsync(2001); });
+    expect(JSON.parse(latest().sent.at(-1) as string)).toEqual({ type: 'finish', turnId: 'turn-flush', lastSeq: 0 });
+    expect(hook.result.current.error).toBeNull();
+    hook.unmount();
+  } finally { vi.useRealTimers(); }
 });

@@ -23,6 +23,9 @@ type Turn = {
   source?: MediaStreamAudioSourceNode;
   turnId?: string;
   seq: number;
+  preBuffer: Int16Array[];
+  flushed?: boolean;
+  flushedPendingReady?: boolean;
   intent: 'record' | 'flush' | 'finished';
   segments: Map<number, { revision: number; text: string; final: boolean }>;
   timer?: ReturnType<typeof setTimeout>;
@@ -30,8 +33,25 @@ type Turn = {
   confirmedUnknown?: boolean;
 };
 
+// Bounded local buffer for PCM frames captured between mic grant and server ready (~6s at 40ms/frame).
+const MAX_PREBUFFER_FRAMES = 150;
+const CONNECT_TIMEOUT_MS = 15_000;
+const FLUSH_TIMEOUT_MS = 2_000;
+const RECEIPT_TIMEOUT_MS = 8_000;
+
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const subtitles = (turn: Turn) => [...turn.segments].sort(([a], [b]) => a - b).map(([, segment]) => segment.text).filter(Boolean).join(' ');
+
+function packFrame(seq: number, samples: Int16Array): ArrayBuffer {
+  const binary = new ArrayBuffer(VOICE_HEADER_BYTES + samples.length * 2);
+  const view = new DataView(binary);
+  view.setUint32(0, VOICE_VERSION, true);
+  view.setUint32(4, seq, true);
+  for (let i = 0; i < samples.length; i++) {
+    view.setInt16(VOICE_HEADER_BYTES + i * 2, samples[i], true);
+  }
+  return binary;
+}
 
 /** ChatComposer's independent voice turn: PCM goes only to the authenticated CloudCLI
  * socket and authoritative submission happens on the host, never via the text composer. */
@@ -53,6 +73,10 @@ export function useVoiceInput(
   const meterClock = useRef(-Infinity);
   // A short display-only history of RMS values, reset when the recording ends.
   const waveLevels = useRef(new Float32Array(VOICE_WAVE_HISTORY_SIZE));
+  // Reuse the AudioContext and loaded worklet across turns so tap-to-speak skips cold reload.
+  const sharedContextRef = useRef<AudioContext | null>(null);
+  const workletReadyRef = useRef<Promise<void> | null>(null);
+
   const resetMeter = useCallback(() => {
     meterRef.current?.style.setProperty('--voice-level', '0');
     waveformRef.current?.style.setProperty('--voice-level', '0');
@@ -62,6 +86,25 @@ export function useVoiceInput(
     }
     meterClock.current = -Infinity;
   }, []);
+  const updateMeter = useCallback((samples: Int16Array) => {
+    const now = performance.now();
+    if (now - meterClock.current < 100) return;
+    meterClock.current = now;
+    let squares = 0;
+    for (let i = 0; i < samples.length; i++) squares += (samples[i] / 32768) ** 2;
+    const rms = Math.sqrt(squares / samples.length);
+    const level = Math.min(1, Math.max(0, (20 * Math.log10(Math.max(rms, 0.00001)) + 50) / 38));
+    meterRef.current?.style.setProperty('--voice-level', level.toFixed(3));
+    const wave = waveLevels.current;
+    wave.copyWithin(0, 1);
+    wave[wave.length - 1] = level;
+    const surface = waveformRef.current;
+    if (surface) {
+      surface.style.setProperty('--voice-level', level.toFixed(3));
+      for (let i = 0; i < wave.length; i++) surface.style.setProperty(`--wave-${i}`, wave[i].toFixed(3));
+    }
+  }, []);
+
   const turnRef = useRef<Turn | null>(null);
   const scopeRef = useRef(scope);
   const accountRef = useRef(account);
@@ -72,22 +115,41 @@ export function useVoiceInput(
     acceptedRef.current = onAccepted;
   }, [scope,account,onAccepted]);
 
+  const closeSharedContext = useCallback(() => {
+    const ctx = sharedContextRef.current;
+    sharedContextRef.current = null;
+    workletReadyRef.current = null;
+    if (ctx && ctx.state !== 'closed') {
+      ctx.onstatechange = null;
+      void ctx.close().catch(() => console.warn('[voice] Audio context did not close'));
+    }
+  }, []);
+
   const stopAudio = useCallback((turn: Turn) => {
     resetMeter();
     turn.stream?.getTracks().forEach((track) => {track.onended = null; track.onmute = null; track.stop();});
+    turn.stream = undefined;
     if (turn.capture) {turn.capture.port.onmessage = null; turn.capture.disconnect(); turn.capture = undefined;}
     if (turn.source) {turn.source.disconnect(); turn.source = undefined;}
     if (turn.context) {
-      turn.context.onstatechange = null;
-      if (turn.context.state !== 'closed') void turn.context.close().catch(() => console.warn('[voice] Audio context did not close'));
+      const ctx = turn.context;
+      ctx.onstatechange = null;
       turn.context = undefined;
+      if (ctx === sharedContextRef.current) {
+        if (ctx.state === 'running' && typeof ctx.suspend === 'function') {
+          void ctx.suspend().catch(() => closeSharedContext());
+        }
+      } else if (ctx.state !== 'closed') {
+        void ctx.close().catch(() => console.warn('[voice] Audio context did not close'));
+      }
     }
-  }, [resetMeter]);
+  }, [closeSharedContext, resetMeter]);
   const dispose = useCallback((turn: Turn, reason?: string, preserve = false) => {
     if (turnRef.current !== turn) return;
     turnRef.current = null;
     turn.abort.abort();
     clearTimeout(turn.timer);
+    turn.preBuffer.length = 0;
     stopAudio(turn);
     if (turn.socket && turn.socket.readyState < WebSocket.CLOSING) turn.socket.close();
     setState('idle');
@@ -141,6 +203,37 @@ export function useVoiceInput(
       if (turnRef.current === turn) setError('uncertain');
     }
   }, [receiveReceipt, stopAudio]);
+  const sendFinish = useCallback((turn: Turn) => {
+    if (turnRef.current !== turn || turn.intent === 'finished') return;
+    if (!turn.seq) { dispose(turn, 'empty'); return; }
+    turn.intent = 'finished';
+    if (turn.target) rememberVoiceReceipt(turn.account,turn.target.sessionId,turn.requestId);
+    clearTimeout(turn.timer);
+    try {
+      turn.socket?.send(JSON.stringify({type:'finish', turnId:turn.turnId,lastSeq:turn.seq - 1}));
+    } catch { void checkReceipt(turn); return; }
+    stopAudio(turn);
+    turn.timer = setTimeout(() => void checkReceipt(turn), RECEIPT_TIMEOUT_MS);
+  }, [checkReceipt, dispose, stopAudio]);
+
+  const completeFlush = useCallback((turn: Turn) => {
+    if (turnRef.current !== turn || turn.flushed || turn.intent !== 'flush') return;
+    turn.flushed = true;
+    clearTimeout(turn.timer);
+    stopAudio(turn);
+    if (turn.turnId && turn.socket?.readyState === WebSocket.OPEN) {
+      sendFinish(turn);
+      return;
+    }
+    // User finished speaking before server ready arrived; keep waiting for ready to flush preBuffer.
+    if (!turn.preBuffer.length) {
+      dispose(turn, 'empty');
+      return;
+    }
+    turn.flushedPendingReady = true;
+    turn.timer = setTimeout(() => dispose(turn, 'connect_timeout', true), CONNECT_TIMEOUT_MS);
+  }, [dispose, sendFinish, stopAudio]);
+
   const cancel = useCallback(() => {
     const turn = turnRef.current;
     if (!turn || turn.intent === 'finished') return;
@@ -164,7 +257,7 @@ export function useVoiceInput(
     if (!account || !scope || !pending) return;
     const recovery: Turn = {
       requestId:pending.clientRequestId, account, scope, target:{sessionId:scope,options:{}},
-      abort:new AbortController(),intent:'finished',seq:0,segments:new Map(),
+      abort:new AbortController(),intent:'finished',seq:0,preBuffer:[],segments:new Map(),
     };
     turnRef.current = recovery;
     void checkReceipt(recovery);
@@ -201,8 +294,9 @@ export function useVoiceInput(
       window.removeEventListener('pagehide', cancel);
       const turn = turnRef.current;
       if (turn) dispose(turn);
+      closeSharedContext();
     };
-  }, [cancel, dispose]);
+  }, [cancel, closeSharedContext, dispose]);
 
   const start = useCallback(async () => {
     if (turnRef.current || !scopeRef.current || !accountRef.current || !prepareTarget) return;
@@ -217,7 +311,7 @@ export function useVoiceInput(
       requestId: `${Date.now()}-${crypto.randomUUID()}`,
       scope: scopeRef.current,
       account: accountRef.current,
-      abort: new AbortController(), intent: 'record', seq: 0, segments: new Map(),
+      abort: new AbortController(), intent: 'record', seq: 0, preBuffer: [], segments: new Map(),
     };
     turnRef.current = turn;
     const live = () => turnRef.current === turn && accountRef.current === turn.account && !turn.abort.signal.aborted;
@@ -225,26 +319,84 @@ export function useVoiceInput(
       if (turn.intent === 'finished') void checkReceipt(turn);
       else dispose(turn, code, true);
     };
+    const sendSamples = (samples: Int16Array): boolean => {
+      const socket = turn.socket;
+      if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+      if (socket.bufferedAmount > 64000 || samples.length > VOICE_FRAME_SAMPLES || !samples.length) {
+        fail('overload');
+        return false;
+      }
+      try {
+        socket.send(packFrame(turn.seq++, samples));
+        return true;
+      } catch {
+        fail('connection');
+        return false;
+      }
+    };
     try {
-      turn.timer = setTimeout(() => fail('timeout'), 15000);
-      // Resume during the original user gesture (not after a permission prompt or network turn).
-      turn.context = new AudioContext();
-      const resume = turn.context.resume();
-      void resume.catch(() => { if (live()) fail('microphone'); });
-      // Request permission from the gesture before opening a server-side stream;
-      // a slow permission dialog cannot consume its first-frame deadline.
-      const stream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1, echoCancellation:true, noiseSuppression:true}});
+      turn.timer = setTimeout(() => fail('connect_timeout'), CONNECT_TIMEOUT_MS);
+      // Reuse the AudioContext (and loaded worklet) while resuming inside the original user gesture.
+      let context = sharedContextRef.current;
+      if (!context || context.state === 'closed') {
+        context = new AudioContext();
+        sharedContextRef.current = context;
+        workletReadyRef.current = null;
+      }
+      turn.context = context;
+      const resume = context.resume();
+      void resume.catch(() => { if (live()) { closeSharedContext(); fail('microphone'); } });
+      const workletReady = (workletReadyRef.current ??= context.audioWorklet.addModule('/asr-pcm-worklet.js').catch((err) => {
+        workletReadyRef.current = null;
+        throw err;
+      }));
+      // Request permission and load the worklet in parallel before opening any server-side stream;
+      // a slow permission dialog cannot consume the server's first-frame deadline.
+      const [stream] = await Promise.all([
+        navigator.mediaDevices.getUserMedia({audio:{channelCount:1, echoCancellation:true, noiseSuppression:true}}),
+        workletReady,
+      ]);
       if (!live()) { stream.getTracks().forEach(track => track.stop()); return; }
       turn.stream = stream;
       await resume;
       if (!live()) return;
       stream.getTracks().forEach(track => {track.onended = () => fail('microphone'); track.onmute = () => fail('microphone');});
-      await turn.context.audioWorklet.addModule('/asr-pcm-worklet.js');
-      if (!live()) return;
-      const target = await prepareTarget(turn.abort.signal, (target) => {turn.target = target;});
+
+      // Start local capture immediately on mic grant so users can speak without waiting for WS ready.
+      const capture = turn.capture = new AudioWorkletNode(context, 'asr-pcm', {numberOfInputs:1, numberOfOutputs:1, channelCount:1});
+      const source = turn.source = context.createMediaStreamSource(stream);
+      capture.port.onmessage = ({data: frame}) => {
+        if (!live()) return;
+        if (frame.type === 'pcm') {
+          if (turn.intent === 'finished') return;
+          const samples = frame.samples as Int16Array;
+          if (!samples.length || samples.length > VOICE_FRAME_SAMPLES) { fail('overload'); return; }
+          if (turn.intent === 'record') updateMeter(samples);
+          if (turn.turnId && turn.socket?.readyState === WebSocket.OPEN) {
+            sendSamples(samples);
+          } else {
+            if (turn.preBuffer.length >= MAX_PREBUFFER_FRAMES) { fail('overload'); return; }
+            turn.preBuffer.push(samples);
+          }
+        } else if (frame.type === 'flushed' && turn.intent === 'flush') {
+          completeFlush(turn);
+        }
+      };
+      capture.onprocessorerror = () => { closeSharedContext(); fail('microphone'); };
+      context.onstatechange = () => {
+        if (live() && turn.intent === 'record' && context.state !== 'running') fail('microphone');
+      };
+      source.connect(capture);
+      capture.connect(context.destination); // worklet output is silent, and must be pulled.
+      setState('recording');
+
+      // Prepare target session and request single-use voice ticket in parallel while recording locally.
+      const [target, ticketResponse] = await Promise.all([
+        prepareTarget(turn.abort.signal, (bound) => { turn.target = bound; }),
+        api.voice.asrTicket(turn.abort.signal),
+      ]);
       if (!live()) return;
       turn.target = target;
-      const ticketResponse = await api.voice.asrTicket(turn.abort.signal);
       if (!ticketResponse.ok) throw new Error(ticketResponse.status === 404 ? 'refresh' : 'ticket');
       const {ticket} = await ticketResponse.json();
       if (!live()) return;
@@ -272,62 +424,17 @@ export function useVoiceInput(
             }
             clearTimeout(turn.timer);
             turn.turnId = message.turnId;
-            // No microphone frames, even buffered ones, until the server opens the turn.
-            const context = turn.context!;
-            const capture = turn.capture = new AudioWorkletNode(context, 'asr-pcm', {numberOfInputs:1, numberOfOutputs:1, channelCount:1});
-            const source = turn.source = context.createMediaStreamSource(stream);
-            capture.port.onmessage = ({data: frame}) => {
-              if (!live() || socket.readyState !== WebSocket.OPEN) return;
-              if (frame.type === 'pcm') {
-                if (turn.intent === 'finished') return;
-                const samples = frame.samples as Int16Array;
-                if (socket.bufferedAmount > 32000 || samples.length > VOICE_FRAME_SAMPLES || !samples.length) { fail('overload'); return; }
-                const binary = new ArrayBuffer(VOICE_HEADER_BYTES + samples.length * 2);
-                const view = new DataView(binary);
-                view.setUint32(0, VOICE_VERSION, true);
-                view.setUint32(4, turn.seq++, true);
-                const now = performance.now();
-                const sampleMeter = turn.intent === 'record' && now - meterClock.current >= 100;
-                let squares = 0;
-                for (let i = 0; i < samples.length; i++) {
-                  view.setInt16(VOICE_HEADER_BYTES + i * 2, samples[i], true);
-                  if (sampleMeter) squares += (samples[i] / 32768) ** 2;
-                }
-                if (sampleMeter) {
-                  meterClock.current = now;
-                  const rms = Math.sqrt(squares / samples.length);
-                  const level = Math.min(1, Math.max(0, (20 * Math.log10(Math.max(rms, 0.00001)) + 50) / 38));
-                  meterRef.current?.style.setProperty('--voice-level', level.toFixed(3));
-                  const wave = waveLevels.current;
-                  wave.copyWithin(0, 1);
-                  wave[wave.length - 1] = level;
-                  const surface = waveformRef.current;
-                  if (surface) {
-                    surface.style.setProperty('--voice-level', level.toFixed(3));
-                    for (let i = 0; i < wave.length; i++) surface.style.setProperty(`--wave-${i}`, wave[i].toFixed(3));
-                  }
-                }
-                try {socket.send(binary);} catch {fail('connection');}
-              } else if (frame.type === 'flushed' && turn.intent === 'flush') {
-                if (!turn.seq) { dispose(turn, 'empty'); return; }
-                turn.intent = 'finished';
-                if (turn.target) rememberVoiceReceipt(turn.account,turn.target.sessionId,turn.requestId);
-                clearTimeout(turn.timer);
-                try {
-                  socket.send(JSON.stringify({type:'finish', turnId:turn.turnId,lastSeq:turn.seq - 1}));
-                } catch { void checkReceipt(turn); return; }
-                stopAudio(turn);
-                turn.timer = setTimeout(() => void checkReceipt(turn), 8000);
-              }
-            };
-            capture.onprocessorerror = () => fail('microphone');
-            context.onstatechange = () => {
-              if (live() && turn.intent === 'record' && context.state !== 'running') fail('microphone');
-            };
-            source.connect(capture);
-            capture.connect(context.destination); // worklet output is silent, and must be pulled.
-            setState('recording');
-            turn.timer = setTimeout(() => fail('timeout'), VOICE_MAX_AUDIO_SECONDS * 1000);
+            // Drain locally captured pre-buffer frames in order before live frames continue.
+            const buffered = turn.preBuffer.splice(0, turn.preBuffer.length);
+            for (const samples of buffered) {
+              if (!sendSamples(samples)) return;
+            }
+            if (turn.flushedPendingReady) {
+              turn.flushedPendingReady = false;
+              sendFinish(turn);
+              return;
+            }
+            turn.timer = setTimeout(() => fail('audio_timeout'), VOICE_MAX_AUDIO_SECONDS * 1000);
           } else if (message.turnId === turn.turnId && (message.type === 'partial' || message.type === 'segmentFinal')) {
             const old = turn.segments.get(message.segment);
             if (!old?.final && (!old || message.revision >= old.revision)) {
@@ -342,20 +449,28 @@ export function useVoiceInput(
     } catch(e) {
       if (live()) fail((e as Error)?.name === 'NotAllowedError' ? 'denied' : (e as Error)?.message || 'failed');
     }
-  }, [prepareTarget, checkReceipt, dispose, receiveReceipt, stopAudio]);
+  }, [prepareTarget, checkReceipt, closeSharedContext, completeFlush, dispose, receiveReceipt, sendFinish, updateMeter]);
 
   const finish = useCallback(() => {
     const turn = turnRef.current;
     if (!turn || turn.intent !== 'record') return;
-    // Release while permission, setup, or network is pending: never submit unseen audio.
+    // Release while permission/worklet setup is pending: never submit unseen audio.
     if (!turn.capture) { cancel(); return; }
     resetMeter();
     turn.intent = 'flush';
     setState('finalizing');
     clearTimeout(turn.timer);
-    turn.timer = setTimeout(() => dispose(turn, 'timeout', true), 2000);
+    turn.timer = setTimeout(() => {
+      if (turnRef.current !== turn || turn.flushed) return;
+      // If audio frames were already captured, finalize with what we have instead of discarding speech.
+      if (turn.seq > 0 || turn.preBuffer.length > 0) {
+        completeFlush(turn);
+      } else {
+        dispose(turn, 'flush_timeout', true);
+      }
+    }, FLUSH_TIMEOUT_MS);
     turn.capture.port.postMessage('flush');
-  }, [cancel, dispose, resetMeter]);
+  }, [cancel, completeFlush, dispose, resetMeter]);
 
   const toggle = useCallback(() => {
     if (state === 'idle') void start();

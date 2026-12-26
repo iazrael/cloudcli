@@ -250,7 +250,8 @@ export class WorkerHost {
   async push(turn: string, pcm: Buffer) {
     const a = this.sessions.get(turn);
     if (!a || !pcm.length || pcm.length > 1280 || pcm.length % 2) throw new Error('bad-frame');
-    if (a.pending >= 25) {
+    // Matches voice-stream gateway MAX_QUEUE so pre-recorded bursts on ready do not trip false overload.
+    if (a.pending >= 150) {
       this.cancel(turn);
       throw new Error('overloaded');
     }

@@ -147,3 +147,13 @@ sequenceDiagram
 ### PR 复审补充
 
 采音准备与建连共用 15 秒上限，超时取消请求、释放麦克风，迟到的授权也立即停轨。聊天入口确认受理时按用户、回合和 runId 同步记录确认，重启恢复时只认匹配的确认记录。仅有启动许可的回合保留待核对提示，允许核对后关闭并开始新回合。测试覆盖准备挂起、迟到授权、回执恢复和错误 runId，禁止通过重发修复未知结果。
+
+### 交互响应与稳定性优化
+
+- **按钮稳定占位**：语音能力就绪后（`modelStatus.status === 'ready'`），麦克风按钮在聊天底栏常驻占位；AI 回复、提交或存在审批/提问卡期间仅置灰禁用，不再卸载 DOM，避免底栏横向跳动。
+- **按下即录与连接并行**：
+  - 复用已加载 `asr-pcm-worklet.js` 的 `AudioContext`（停录时停轨断连并 `suspend()`，组件卸载或出错时再 `close()`），避免每次重加载 Worklet；首次加载时与 `getUserMedia` 并行。
+  - 获取麦克风流后立即启动本地 Worklet 采音、驱动电平波形并进入录音态，在服务端 `ready` 到达前将 PCM 帧保存在有界预缓冲（上限 150 帧 ≈ 6s）内；同时并行执行 `prepareTarget`、`asrTicket` 与 `/ws/voice` 建连。`ready` 到达后按序补发缓冲帧，不丢首字；若在 `getUserMedia` 阶段取消，不申请票据并立即停轨。
+- **收尾兜底与诊断细分**：
+  - 点停止后若 2s 内未收到 Worklet `flushed` 事件但已有已采/已发音频帧，直接按已发出的 `lastSeq` 正常 `finish`，不再误报 `timeout` 丢弃已说内容；拆分超时码为 `connect_timeout` / `flush_timeout` / `audio_timeout`。
+  - 后端网关与 `WorkerHost` 的单流排队上限从 25 帧（1s）提升至 150 帧（6s），兼容预录突发补发与弱网抖动；将 `invalid_audio_frame` 中的排队过载与鉴权过期拆分为独立错误码 `audio_overload`、`authorization_expired`，并在网关失败路径输出不含音频/字幕/票据的脱敏诊断日志。

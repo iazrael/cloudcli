@@ -46,7 +46,8 @@ type Turn<T> = {
 const REQUEST_TTL_MS = 24 * 60 * 60 * 1000;
 const IDLE_MS = 10_000;
 const FINISH_MS = 5_000;
-const MAX_QUEUE = 25;
+// Allows pre-recorded burst drain on ready (~6s at 40ms/frame) and mobile jitter without false overload.
+const MAX_QUEUE = 150;
 const MAX_SOCKET_BYTES = 64 * 1024;
 
 function validRequestId(value: unknown): value is string {
@@ -184,8 +185,18 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
       }
     }
 
-    function fail(current: Turn<T>, code: string): void {
-      if (current.receipt.status === 'active' || current.receipt.status === 'finalizing') terminal(current, 'failed', code);
+    function fail(current: Turn<T>, code: string, detail?: string): void {
+      if (current.receipt.status === 'active' || current.receipt.status === 'finalizing') {
+        console.warn('[voice-stream]', {
+          turnId: current.receipt.turnId,
+          status: current.receipt.status,
+          code,
+          ...(detail ? { detail } : {}),
+          nextSeq: current.nextSeq,
+          pending: current.pending.size,
+        });
+        terminal(current, 'failed', code);
+      }
     }
 
     function resetIdle(current: Turn<T>): void {
@@ -263,12 +274,34 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
       }
       const current = turn;
       const bodyBytes = bytes.length - VOICE_HEADER_BYTES;
-      if (bodyBytes <= 0 || bodyBytes % 2 !== 0 || bodyBytes > VOICE_FRAME_SAMPLES * 2 ||
-          current.shortFrameSeen || current.pending.size >= MAX_QUEUE ||
-          !authorized(current.userId, current.authExpiry) ||
-          bytes.readUInt32LE(0) !== VOICE_VERSION || bytes.readUInt32LE(4) !== current.nextSeq ||
-          current.samples + bodyBytes / 2 > VOICE_SAMPLE_RATE * VOICE_MAX_AUDIO_SECONDS) {
-        fail(current, 'invalid_audio_frame');
+      if (!authorized(current.userId, current.authExpiry)) {
+        fail(current, 'authorization_expired', 'auth-check');
+        return;
+      }
+      if (current.pending.size >= MAX_QUEUE) {
+        fail(current, 'audio_overload', 'queue-full');
+        return;
+      }
+      if (bodyBytes <= 0 || bodyBytes % 2 !== 0 || bodyBytes > VOICE_FRAME_SAMPLES * 2) {
+        fail(current, 'invalid_audio_frame', `bad-size:${bodyBytes}`);
+        return;
+      }
+      if (current.shortFrameSeen) {
+        fail(current, 'invalid_audio_frame', 'after-short-frame');
+        return;
+      }
+      const version = bytes.readUInt32LE(0);
+      if (version !== VOICE_VERSION) {
+        fail(current, 'invalid_audio_frame', `bad-version:${version}`);
+        return;
+      }
+      const seq = bytes.readUInt32LE(4);
+      if (seq !== current.nextSeq) {
+        fail(current, 'invalid_audio_frame', `bad-seq:${seq}!=${current.nextSeq}`);
+        return;
+      }
+      if (current.samples + bodyBytes / 2 > VOICE_SAMPLE_RATE * VOICE_MAX_AUDIO_SECONDS) {
+        fail(current, 'audio_timeout', 'max-samples');
         return;
       }
       current.nextSeq++;
