@@ -153,7 +153,6 @@ describe('Stage A interactive shell launch and lifecycle', () => {
         selectedProject: projectA,
         selectedSession: session,
         initialCommand: null,
-        isPlainShell: true,
         mode: 'interactive',
         bypassPermissions: true,
         minimal: false,
@@ -301,5 +300,112 @@ describe('Stage A interactive shell launch and lifecycle', () => {
     const initFrame = parsedSent.find((frame) => frame.type === 'init');
     expect(initFrame?.mode).toBe('interactive');
     expect(initFrame?.forceRestart).toBe(true);
+  });
+
+  it('ordinary Connect after network drop sends forceRestart=false to preserve the running PTY, while Header Restart sends forceRestart=true', () => {
+    render(
+      <ThemeProvider>
+        <StandaloneShell project={projectA} mode="interactive" showHeader={false} />
+      </ThemeProvider>,
+    );
+
+    expect(FakeSocket.instances.length).toBe(1);
+    const firstSocket = FakeSocket.instances[0]!;
+    act(() => {
+      firstSocket.onopen?.();
+      vi.advanceTimersByTime(TERMINAL_INIT_DELAY_MS);
+    });
+
+    // Simulate an unexpected mobile network drop (socket closes without an `exit` frame)
+    act(() => {
+      firstSocket.close();
+    });
+
+    // Click the Connect button on ShellConnectionOverlay -> must reconnect WITHOUT forceRestart
+    const connectButton = screen.getByRole('button', { name: /connect/i });
+    act(() => {
+      fireEvent.click(connectButton);
+    });
+
+    expect(FakeSocket.instances.length).toBe(2);
+    const reconnectSocket = FakeSocket.instances[1]!;
+    act(() => {
+      reconnectSocket.onopen?.();
+      vi.advanceTimersByTime(TERMINAL_INIT_DELAY_MS);
+    });
+
+    const reconnectFrames = reconnectSocket.sent.map(
+      (raw) => JSON.parse(raw) as Record<string, unknown>,
+    );
+    const reconnectInit = reconnectFrames.find((frame) => frame.type === 'init');
+    expect(reconnectInit?.mode).toBe('interactive');
+    expect(reconnectInit?.forceRestart).toBe(false);
+
+    // Clicking the explicit Header Restart button tears down and sends forceRestart=true
+    const restartButton = screen.getByRole('button', { name: /restart/i });
+    act(() => {
+      fireEvent.click(restartButton);
+    });
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+
+    expect(FakeSocket.instances.length).toBe(3);
+    const restartSocket = FakeSocket.instances[2]!;
+    act(() => {
+      restartSocket.onopen?.();
+      vi.advanceTimersByTime(TERMINAL_INIT_DELAY_MS);
+    });
+
+    const restartFrames = restartSocket.sent.map(
+      (raw) => JSON.parse(raw) as Record<string, unknown>,
+    );
+    const restartInit = restartFrames.find((frame) => frame.type === 'init');
+    expect(restartInit?.forceRestart).toBe(true);
+  });
+
+  it('logs resize send failures without caching the unsent dimensions so the next fit retries resize', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    render(
+      <ThemeProvider>
+        <StandaloneShell project={projectA} mode="interactive" showHeader={false} />
+      </ThemeProvider>,
+    );
+
+    const socket = FakeSocket.instances[0]!;
+    let failSend = true;
+    const origSend = socket.send.bind(socket);
+    socket.send = (payload: string) => {
+      const parsed = JSON.parse(payload) as { type?: string };
+      if (parsed.type === 'resize' && failSend) {
+        throw new Error('transient socket write failure');
+      }
+      origSend(payload);
+    };
+
+    act(() => {
+      socket.onopen?.();
+    });
+
+    // Trigger window resize while resize send throws
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+      vi.advanceTimersByTime(150);
+    });
+    expect(warnSpy).toHaveBeenCalled();
+    expect(
+      socket.sent.some((raw) => (JSON.parse(raw) as { type?: string }).type === 'resize'),
+    ).toBe(false);
+
+    // Recover socket.send and trigger another window resize with the SAME cols/rows: must retry and succeed!
+    failSend = false;
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+      vi.advanceTimersByTime(150);
+    });
+    expect(
+      socket.sent.some((raw) => (JSON.parse(raw) as { type?: string }).type === 'resize'),
+    ).toBe(true);
+    warnSpy.mockRestore();
   });
 });

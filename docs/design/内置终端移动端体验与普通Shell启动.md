@@ -24,7 +24,7 @@
 ### 2. 服务端无歧义 PTY 身份、目录复核与代际防串写
 
 - **认证主体提取**：`websocket-server.service.ts` 将 `AuthenticatedWebSocketRequest` 传入 `handleShellConnection(ws, dependencies.shell, incomingRequest)`（第三参数可选，兼容现有单测）。服务端从 `request.user` 提取稳定主体标识（`userId ?? id ?? username`，未注入请求对象时回退 `'local'`），绝不信任客户端自报身份。
-- **重连前目录校验与 `realpath` 规范化**：无论新建还是重连，非空 `projectPath`（及 `'interactive'` / `'agent'` 模式的所有请求）必须先通过 `fs.statSync`（确认为目录）与 `fs.realpathSync` 规范化软链接路径；目录已删除或非法时直接返回 `{ type: 'error', message: 'Invalid project path' }`，并清理该键下可能残留的失效会话，绝不跳过目录检查直接重连。
+- **重连前目录校验、`realpath` 规范化与异常分级**：无论新建还是重连，非空 `projectPath`（及 `'interactive'` / `'agent'` 模式的所有请求）必须先通过 `fs.statSync`（确认为目录）与 `fs.realpathSync` 规范化软链接路径；区分目录确实不存在（`ENOENT` / `ENOTDIR` / `ELOOP`）与权限异常（`EACCES` / `EPERM`）或临时 I/O 故障，仅在确认目录不存在时回收当前认证主体下的孤儿 PTY，避免临时文件系统抖动误杀存活 PTY。
 - **无歧义 PTY Key**：
   - `interactive`：`${principalKey}::${realCwd}::interactive`（与聊天 `sessionId` 完全解耦）。
   - `command`：`${principalKey}::${realCwd}::command::${sha256(initialCommand)}`（消除原 16 字符 Base64 前缀截断碰撞）。
@@ -50,11 +50,11 @@
 
 ### 2. 模块映射与移动端体验改造
 
-- **终端视图、触控手势与按需软键盘（`hooks/useShellTerminal.ts`、`utils/terminalStyles.ts`）**：
-  - 移植自 TermBeam `hooks/useXTerm.ts` 与 `components/TerminalPane/TerminalPane.tsx`。
+- **终端视图、触控手势与按需软键盘（`hooks/useShellTerminal.ts`、`utils/shellTouchScrollController.ts`、`utils/terminalStyles.ts`）**：
+  - 移植自 TermBeam `hooks/useXTerm.ts` 与 `components/TerminalPane/TerminalPane.tsx`，将触摸手势、滚动状态机与 xterm `_core._renderService` 私有单元格尺寸访问独立拆入 `utils/shellTouchScrollController.ts`。
   - `.xterm-screen > * { pointer-events: none; }` 修复 `xterm.js #3613` 跨字符 `<span>` 断触；小屏触控设备使用无闪烁 DOM 渲染器、隐藏内置滚动条并按容器全宽计算列数。
   - **按需软键盘 + iOS 700ms 防闪退护栏**：触屏设备打开终端不自动 `focus()`；仅在画布内短距轻点（`< 10px`）或点击工具栏「键盘」按钮时聚焦 `.xterm-helper-textarea`，并在 700ms 护栏期内抑制程序化重聚焦与合成 `click`；退出 TUI 备用屏幕时若原已打开键盘则自动恢复隐藏 `textarea` 焦点（`xterm.js #789`）。
-  - **单指惯性滚动、备用屏幕滚轮合成与长按复制**：父容器捕获阶段 `4px` 懒认领单指滑动；`normal` 缓冲执行 `0.96` 阻尼惯性滚动并维护离底状态（离底回看历史时不强行跳底，新输出到达时在 `↓` 悬浮回底按钮展示未读提示点）；`alternate` 备用屏幕（`vim` / `less` / `tmux`）派发合成 `WheelEvent` 交由 xterm 转义；单指静止长按 `550ms` 呼出原生文本选择复制层。
+  - **完整接管触摸序列、0ms 离底锁定、备用屏幕滚轮合成与长按复制**：父容器捕获阶段全程阻断 `touchstart`/`touchmove`/`touchend`/`touchcancel` 向 xterm 内部冒泡（消除 `< 4px` 微移泄漏导致的旧坐标跳滚）；`normal` 缓冲执行 `0.96` 阻尼惯性滚动并在滚动发生时 0ms 同步更新离底锁与取消挂起 `autoScrollRaf`（仅对悬浮回底按钮 UI 做 80ms 节流，持续输出不强行跳底）；`alternate` 备用屏幕（`vim` / `less` / `tmux`）派发合成 `WheelEvent` 交由 xterm 转义；单指静止长按 `550ms` 呼出原生文本选择复制层。
   - **双指缩放与偏好持久化**：捕获阶段双指捏合实时缩放字号（范围 `8..32` px，50ms 节流，`preventDefault` 阻止整页缩放与误选区/误发键），通过 `src/shared/userSettings.ts` 的 `terminalFontSize` 持久化。
 - **视口避让与 resize 合并（`hooks/useMobileKeyboard.ts`、`Shell.tsx`）**：
   - 移植自 TermBeam `hooks/useMobileKeyboard.ts`（`VisualViewport` 高度差与横竖屏旋转 500ms 护栏），结合容器底部与 `visualViewport.offsetTop + visualViewport.height` 的实际遮挡差值动态补偿底部内边距，兼容 `WorkspaceMain`（已收缩视口，零双重位移）与 `ProviderLoginModal`（固定全屏弹窗）。
@@ -67,8 +67,8 @@
   - `Ctrl` / `Alt` 激活态同时作用于虚拟键与下一次系统键盘输入；监听 `.xterm-helper-textarea` 的 `compositionstart` / `compositionend`，中文 IME 组合输入期间不拦截、不篡改字符；切换终端、断线、取消或失焦时自动复位修饰键。
 - **复制弹层与安全纯文本粘贴网关（`modals/ShellCopyOverlay.tsx`、`modals/ShellPasteModal.tsx`、`hooks/useShellInputGateway.ts`）**：
   - 剔除 TermBeam「选中文本自动写剪贴板」与「粘贴图片自动上传」。
-  - `oscClipboardProvider.readText` 恒返回 `''`，彻底封堵 OSC 52 程序输出读取系统剪贴板；`oscClipboardProvider.writeText` 在 `interactive` 模式下默认拒绝静默覆盖剪贴板，仅在 `command` / 登录模式下以显式用户点击条（「复制认证码」）授权复制。
-  - 统一输入与粘贴网关在异步开始前捕获 `{ projectKey, mode, socket, generation }` 快照；`readText()` 返回与用户确认发送前双重校验目标未变且 WS 处于 `OPEN`（切换目录、关闭、重连或断线立即作废，绝不错投或重放）。单行无控制字符纯文本直接粘贴；含换行或控制字符的文本弹出 `ShellPasteModal` 展示转义高亮预览，确认后按 `terminal.modes.bracketedPasteMode` 包裹 `\x1b[200~...\x1b[201~`（清洗内嵌闭合标记防逃逸，且不追加 Enter）；剪贴板权限拒绝或不支持时自动降级为模态框内原生粘贴文本框。
+  - `oscClipboardProvider.readText` 恒返回 `''`，彻底封堵 OSC 52 程序输出读取系统剪贴板；`oscClipboardProvider.writeText` 仅限 `command`（登录/显式命令）模式触发显式用户授权条（`interactive` 与 `agent` 模式均拒绝）。
+  - 统一输入与粘贴网关在异步开始前捕获 `{ projectKey, mode, socket, generation }` 快照并绑定 `isActive` 可见状态；终端切入隐藏态、切换目录、关闭、重连或断线立即递增代际作废异步粘贴并关闭待确认弹窗。单行无 `Tab`/控制字符纯文本直接粘贴；含换行、`Tab` 或其他控制字符的文本弹出 `ShellPasteModal` 展示转义高亮预览，确认后按 `terminal.modes.bracketedPasteMode` 包裹 `\x1b[200~...\x1b[201~`（迭代清洗内嵌闭合标记防逃逸，且不追加 Enter）；剪贴板权限拒绝或不支持时自动降级为模态框内原生粘贴文本框。
 
 ## 四、验证与风险控制
 

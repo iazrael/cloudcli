@@ -476,23 +476,49 @@ describe('Stage B mobile terminal UX, touch gestures, and clipboard security', (
     expect(term.options.fontSize).toBe(28);
     expect(readUserPreference('terminalFontSize', 14)).toBe(28);
 
-    // 2. Scroll away from bottom -> new PTY output lights unread indicator without yanking scroll -> button returns to bottom
+    // 1b. Sub-threshold (< 4px) touch micro-moves are completely intercepted in capture phase
+    // and never leak orphaned touchmove events to xterm's internal DOM listeners.
+    let leakedTouchEvents = 0;
+    const onInnerTouch = () => {
+      leakedTouchEvents += 1;
+    };
+    term.element!.addEventListener('touchstart', onInnerTouch);
+    term.element!.addEventListener('touchmove', onInnerTouch);
+    term.element!.addEventListener('touchend', onInnerTouch);
+    term.element!.addEventListener('touchcancel', onInnerTouch);
+
+    fireEvent.touchStart(term.element!, {
+      touches: [{ clientX: 120, clientY: 200 }],
+    });
+    // Move only 2px (< 4px SCROLL_CLAIM_PX deadzone)
+    fireEvent.touchMove(term.element!, {
+      touches: [{ clientX: 120, clientY: 198 }],
+    });
+    fireEvent.touchCancel(term.element!, {
+      touches: [],
+    });
+    expect(leakedTouchEvents).toBe(0);
+    term.element!.removeEventListener('touchstart', onInnerTouch);
+    term.element!.removeEventListener('touchmove', onInnerTouch);
+    term.element!.removeEventListener('touchend', onInnerTouch);
+    term.element!.removeEventListener('touchcancel', onInnerTouch);
+
+    // 2. Scroll away from bottom locks off-bottom SYNCHRONOUSLY (0ms, no 80ms throttle window!):
+    // immediate continuous PTY output + animation frame must NOT yank scroll back to bottom.
     term.buffer.active.baseY = 50;
     term.buffer.active.viewportY = 10;
     term.viewport!.scrollTop = 100;
     act(() => {
       term.emitScroll();
-      vi.advanceTimersByTime(120);
+      // Deliberately 0ms wait here: output arrives immediately inside the 80ms UI throttle window!
+      socket.onmessage?.({
+        data: JSON.stringify({ type: 'output', data: 'background build line\r\n' }),
+      });
+      vi.advanceTimersByTime(20);
     });
 
     const scrollBtn = screen.getByTestId('shell-scroll-to-bottom');
     expect(scrollBtn).toBeTruthy();
-
-    act(() => {
-      socket.onmessage?.({
-        data: JSON.stringify({ type: 'output', data: 'background build line\r\n' }),
-      });
-    });
     expect(screen.getByTestId('shell-scroll-unread-dot')).toBeTruthy();
     expect(term.scrollToBottomCalls).toBe(0);
 
@@ -586,10 +612,10 @@ describe('Stage B mobile terminal UX, touch gestures, and clipboard security', (
     expect(readUserPreference('terminalFontSize', 14)).toBe(14);
   });
 
-  it('blocks delayed clipboard paste across project switches, requires confirmation for multiline/control text, and blocks OSC 52 reads', async () => {
-    // 1. Direct unit check on OSC 52 provider security
+  it('blocks delayed clipboard paste across project switches or tab deactivation, requires confirmation for multiline/tab/control text, and restricts OSC 52 writes strictly to command mode', async () => {
+    // 1. Direct unit check on OSC 52 provider security: blocked in both interactive AND agent modes
     const approvedWrites: string[] = [];
-    let currentMode: 'interactive' | 'command' = 'interactive';
+    let currentMode: 'interactive' | 'agent' | 'command' = 'interactive';
     const osc = createSafeOscClipboardProvider({
       getMode: () => currentMode,
       onAuthorizedWriteCandidate: (txt) => approvedWrites.push(txt),
@@ -597,6 +623,9 @@ describe('Stage B mobile terminal UX, touch gestures, and clipboard security', (
     const sysSelection = 'c' as ClipboardSelectionType;
     expect(await osc.readText(sysSelection)).toBe('');
     await osc.writeText(sysSelection, 'sneaky-overwrite');
+    expect(approvedWrites).toEqual([]);
+    currentMode = 'agent';
+    await osc.writeText(sysSelection, 'agent-sneaky-overwrite');
     expect(approvedWrites).toEqual([]);
     currentMode = 'command';
     await osc.writeText(sysSelection, 'DEVICE-CODE-1234');
@@ -606,8 +635,11 @@ describe('Stage B mobile terminal UX, touch gestures, and clipboard security', (
     expect(approvedWrites).toEqual(['DEVICE-CODE-1234']);
     expect(formatOscClipboardPreview('CODE\x1b[31m\nNEXT', 12)).toBe('CODE[ESC][31…');
 
-    // Bracketed paste sanitizer iteratively strips nested 7-bit/8-bit/zero-padded breakout attempts and appends no trailing Enter
+    // Bracketed paste sanitizer + Tab (\t) paste confirmation check
     expect(requiresPasteConfirmation('git status')).toBe(false);
+    expect(requiresPasteConfirmation('git\tcheckout')).toBe(true);
+    expect(buildPastePreviewSummary('git\tcheckout').controlTokens).toContain('TAB');
+    expect(buildPastePreviewSummary('git\tcheckout').previewText).toBe('git[TAB]checkout');
     expect(requiresPasteConfirmation('line1\nline2')).toBe(true);
     expect(requiresPasteConfirmation('bad\x03interrupt')).toBe(true);
     expect(buildPastePreviewSummary('hi\x1b[31m\nthere').controlTokens).toContain('ESC');
@@ -671,6 +703,93 @@ describe('Stage B mobile terminal UX, touch gestures, and clipboard security', (
 
     // Neither Project A nor Project B may receive the stale paste!
     expect(readSentInputs(socketA)).toEqual([]);
+    expect(readSentInputs(socketB)).toEqual([]);
+
+    // 2b. Tab deactivation (isActive=false while keeping Shell mounted in hidden container)
+    // invalidates in-flight single-line async clipboard reads AND closes pending paste modals without closing the socket!
+    let resolveHiddenClip: ((val: string) => void) | null = null;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        readText: vi.fn(
+          () =>
+            new Promise<string>((resolve) => {
+              resolveHiddenClip = resolve;
+            }),
+        ),
+      },
+    });
+
+    fireEvent.click(screen.getByTestId('shell-key-paste'));
+    // User switches to Chat tab before clipboard permission resolves -> isActive becomes false
+    view.rerender(
+      <ThemeProvider>
+        <StandaloneShell
+          project={projectB}
+          mode="interactive"
+          isActive={false}
+          showHeader={false}
+        />
+      </ThemeProvider>,
+    );
+
+    await act(async () => {
+      resolveHiddenClip?.('echo leaked-into-hidden-shell');
+      await Promise.resolve();
+    });
+    expect(socketB.readyState).toBe(1);
+    expect(readSentInputs(socketB)).toEqual([]);
+
+    // Switch back to Shell tab -> active again, socketB still alive, still zero stale writes
+    view.rerender(
+      <ThemeProvider>
+        <StandaloneShell
+          project={projectB}
+          mode="interactive"
+          isActive={true}
+          showHeader={false}
+        />
+      </ThemeProvider>,
+    );
+    expect(readSentInputs(socketB)).toEqual([]);
+
+    // Open a multiline paste confirmation modal, then switch away (isActive=false) -> modal is dismissed immediately
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        readText: vi.fn(async () => 'echo modal-line-1\necho modal-line-2'),
+      },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('shell-key-paste'));
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('shell-paste-modal')).toBeTruthy();
+
+    view.rerender(
+      <ThemeProvider>
+        <StandaloneShell
+          project={projectB}
+          mode="interactive"
+          isActive={false}
+          showHeader={false}
+        />
+      </ThemeProvider>,
+    );
+    expect(screen.queryByTestId('shell-paste-modal')).toBeNull();
+    expect(socketB.readyState).toBe(1);
+
+    view.rerender(
+      <ThemeProvider>
+        <StandaloneShell
+          project={projectB}
+          mode="interactive"
+          isActive={true}
+          showHeader={false}
+        />
+      </ThemeProvider>,
+    );
+    expect(screen.queryByTestId('shell-paste-modal')).toBeNull();
     expect(readSentInputs(socketB)).toEqual([]);
 
     // 3. Multiline paste on Project B opens confirmation preview and sends bracketed paste only on confirm

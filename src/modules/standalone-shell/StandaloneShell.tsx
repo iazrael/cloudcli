@@ -1,9 +1,10 @@
 import { useCallback, useState } from 'react';
 
-import type { Project, ProjectSession, ShellLaunchMode } from '@/shared/types';
 import { Shell } from '@/modules/shell';
 import StandaloneShellEmptyState from '@/modules/standalone-shell/StandaloneShellEmptyState';
 import StandaloneShellHeader from '@/modules/standalone-shell/StandaloneShellHeader';
+import type { Project, ProjectSession, ShellLaunchMode } from '@/shared/types';
+import { resolveShellLaunchMode } from '@/shared/utils';
 
 type StandaloneShellProps = {
   project?: Project | null;
@@ -45,14 +46,11 @@ export default function StandaloneShell({
   // Keep `compact` in the public API for compatibility with existing callers.
   void compact;
 
-  const resolvedMode: ShellLaunchMode =
-    mode ??
-    (command !== null
-      ? 'command'
-      : isPlainShell === true
-        ? 'interactive'
-        : 'agent');
-  const shouldUsePlainShell = resolvedMode !== 'agent';
+  const resolvedMode = resolveShellLaunchMode({
+    mode,
+    isPlainShell,
+    initialCommand: command,
+  });
 
   const handleProcessComplete = useCallback(
     (exitCode: number) => {
@@ -77,7 +75,6 @@ export default function StandaloneShell({
           selectedProject={project}
           selectedSession={resolvedMode === 'agent' ? session : null}
           initialCommand={resolvedMode === 'interactive' ? null : command}
-          isPlainShell={shouldUsePlainShell}
           mode={resolvedMode}
           isActive={isActive}
           onProcessComplete={handleProcessComplete}

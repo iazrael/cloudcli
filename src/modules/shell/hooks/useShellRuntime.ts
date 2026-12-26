@@ -18,7 +18,6 @@ type UseShellRuntimeOptions = {
   selectedProject: Project | null | undefined;
   selectedSession: ProjectSession | null | undefined;
   initialCommand: string | null | undefined;
-  isPlainShell: boolean;
   mode?: ShellLaunchMode;
   bypassPermissions: boolean;
   minimal: boolean;
@@ -56,8 +55,7 @@ export function useShellRuntime({
   selectedProject,
   selectedSession,
   initialCommand,
-  isPlainShell,
-  mode,
+  mode = 'agent',
   bypassPermissions,
   minimal,
   autoConnect,
@@ -69,8 +67,7 @@ export function useShellRuntime({
   onOutputRef,
 }: UseShellRuntimeOptions): UseShellRuntimeResult {
   const { isDarkMode } = useTheme();
-  const resolvedMode: ShellLaunchMode =
-    mode ?? (isPlainShell ? (initialCommand ? 'command' : 'interactive') : 'agent');
+  const resolvedMode: ShellLaunchMode = mode;
 
   const terminalContainerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
@@ -81,7 +78,6 @@ export function useShellRuntime({
   const selectedProjectRef = useRef(selectedProject);
   const selectedSessionRef = useRef(selectedSession);
   const initialCommandRef = useRef(initialCommand);
-  const isPlainShellRef = useRef(isPlainShell);
   const modeRef = useRef<ShellLaunchMode>(resolvedMode);
   const bypassPermissionsRef = useRef(bypassPermissions);
   const isDarkModeRef = useRef(isDarkMode);
@@ -93,7 +89,6 @@ export function useShellRuntime({
     selectedProjectRef.current = selectedProject;
     selectedSessionRef.current = selectedSession;
     initialCommandRef.current = initialCommand;
-    isPlainShellRef.current = isPlainShell;
     modeRef.current = resolvedMode;
     bypassPermissionsRef.current = bypassPermissions;
     isDarkModeRef.current = isDarkMode;
@@ -102,7 +97,6 @@ export function useShellRuntime({
     selectedProject,
     selectedSession,
     initialCommand,
-    isPlainShell,
     resolvedMode,
     bypassPermissions,
     isDarkMode,
@@ -180,7 +174,6 @@ export function useShellRuntime({
     selectedProjectRef,
     selectedSessionRef,
     initialCommandRef,
-    isPlainShellRef,
     modeRef,
     bypassPermissionsRef,
     isDarkModeRef,

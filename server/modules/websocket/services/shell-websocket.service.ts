@@ -149,6 +149,8 @@ type CodexCliCommandSpec = {
   prefixArgs: string[];
 };
 
+type ShellFsOperations = Pick<typeof fs, 'statSync' | 'accessSync' | 'realpathSync'>;
+
 type ShellWebSocketDependencies = {
   resolveProviderSessionId: (
     sessionId: string,
@@ -156,6 +158,7 @@ type ShellWebSocketDependencies = {
   ) => string | null | undefined;
   spawnPty?: typeof pty.spawn;
   resolveCodexCli?: () => CodexCliCommandSpec | null;
+  fsOps?: ShellFsOperations;
 };
 
 /**
@@ -263,18 +266,47 @@ function readShellPrincipalKey(request?: AuthenticatedWebSocketRequest): string 
   return 'local';
 }
 
-function isExecutableRegularFile(candidatePath: string): boolean {
+const EXPECTED_SHELL_PROBE_ERROR_CODES = new Set([
+  'ENOENT',
+  'ENOTDIR',
+  'EACCES',
+  'EPERM',
+  'ELOOP',
+]);
+
+const DEFINITIVE_MISSING_DIR_ERROR_CODES = new Set(['ENOENT', 'ENOTDIR', 'ELOOP']);
+const PERMISSION_DIR_ERROR_CODES = new Set(['EACCES', 'EPERM']);
+
+function readErrnoCode(error: unknown): string | null {
+  if (error && typeof error === 'object' && 'code' in error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return typeof code === 'string' ? code : null;
+  }
+  return null;
+}
+
+function isExecutableRegularFile(
+  candidatePath: string,
+  fsOps: ShellFsOperations = fs,
+): boolean {
   if (!candidatePath || candidatePath.includes('\0') || !path.isAbsolute(candidatePath)) {
     return false;
   }
   try {
-    const stats = fs.statSync(candidatePath);
+    const stats = fsOps.statSync(candidatePath);
     if (!stats.isFile()) {
       return false;
     }
-    fs.accessSync(candidatePath, fs.constants.X_OK);
+    fsOps.accessSync(candidatePath, fs.constants.X_OK);
     return true;
-  } catch {
+  } catch (error) {
+    const code = readErrnoCode(error);
+    if (!code || !EXPECTED_SHELL_PROBE_ERROR_CODES.has(code)) {
+      console.warn(
+        `[WARN] Unexpected filesystem error probing shell candidate "${candidatePath}":`,
+        error,
+      );
+    }
     return false;
   }
 }
@@ -286,6 +318,7 @@ function isExecutableRegularFile(candidatePath: string): boolean {
 function resolveInteractiveShellSpec(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = os.platform(),
+  fsOps: ShellFsOperations = fs,
 ): { shell: string; args: string[] } {
   if (platform === 'win32') {
     const pathKey = getPathEnvKey(env);
@@ -293,11 +326,17 @@ function resolveInteractiveShellSpec(
     for (const dir of pathEntries) {
       const pwshCandidate = path.join(dir, 'pwsh.exe');
       try {
-        if (fs.statSync(pwshCandidate).isFile()) {
+        if (fsOps.statSync(pwshCandidate).isFile()) {
           return { shell: pwshCandidate, args: ['-NoLogo'] };
         }
-      } catch {
-        // Continue probing remaining PATH directories.
+      } catch (error) {
+        const code = readErrnoCode(error);
+        if (!code || !EXPECTED_SHELL_PROBE_ERROR_CODES.has(code)) {
+          console.warn(
+            `[WARN] Unexpected filesystem error probing Windows shell candidate "${pwshCandidate}":`,
+            error,
+          );
+        }
       }
     }
     return { shell: 'powershell.exe', args: ['-NoLogo'] };
@@ -305,30 +344,40 @@ function resolveInteractiveShellSpec(
 
   const configuredShell = (env.SHELL ?? '').trim();
   for (const candidate of [configuredShell, '/bin/zsh', '/bin/bash', '/bin/sh']) {
-    if (isExecutableRegularFile(candidate)) {
+    if (isExecutableRegularFile(candidate, fsOps)) {
       return { shell: candidate, args: ['-i'] };
     }
   }
   return { shell: '/bin/sh', args: ['-i'] };
 }
 
+type DirectoryValidationResult =
+  | { ok: true; realPath: string }
+  | {
+      ok: false;
+      reason: 'invalid_input' | 'not_found' | 'permission_denied' | 'io_error';
+      message: string;
+    };
+
 /**
  * Validates that the target directory exists on disk and resolves symlinks before
- * any PTY lookup, reconnect, or spawn takes place.
+ * any PTY lookup, reconnect, or spawn takes place, distinguishing missing paths
+ * from permission or transient I/O errors so live PTYs are never killed on transient faults.
  */
 function resolveValidatedProjectDirectory(
   rawProjectPath: unknown,
   mode: ShellLaunchMode,
-): string | null {
+  fsOps: ShellFsOperations = fs,
+): DirectoryValidationResult {
   let targetPath: string;
   if (typeof rawProjectPath === 'string') {
     if (rawProjectPath.includes('\0')) {
-      return null;
+      return { ok: false, reason: 'invalid_input', message: 'Invalid project path' };
     }
     const trimmed = rawProjectPath.trim();
     if (!trimmed) {
       if (mode !== 'command') {
-        return null;
+        return { ok: false, reason: 'invalid_input', message: 'Invalid project path' };
       }
       targetPath = process.cwd();
     } else {
@@ -336,22 +385,45 @@ function resolveValidatedProjectDirectory(
     }
   } else if (rawProjectPath === undefined || rawProjectPath === null) {
     if (mode !== 'command') {
-      return null;
+      return { ok: false, reason: 'invalid_input', message: 'Invalid project path' };
     }
     targetPath = process.cwd();
   } else {
-    return null;
+    return { ok: false, reason: 'invalid_input', message: 'Invalid project path' };
   }
 
+  const resolved = path.resolve(targetPath);
   try {
-    const resolved = path.resolve(targetPath);
-    const stats = fs.statSync(resolved);
+    const stats = fsOps.statSync(resolved);
     if (!stats.isDirectory()) {
-      return null;
+      return { ok: false, reason: 'not_found', message: 'Invalid project path' };
     }
-    return fs.realpathSync(resolved);
-  } catch {
-    return null;
+    return { ok: true, realPath: fsOps.realpathSync(resolved) };
+  } catch (error) {
+    const code = readErrnoCode(error);
+    if (code && DEFINITIVE_MISSING_DIR_ERROR_CODES.has(code)) {
+      return { ok: false, reason: 'not_found', message: 'Invalid project path' };
+    }
+    if (code && PERMISSION_DIR_ERROR_CODES.has(code)) {
+      console.warn(
+        `[WARN] Permission denied validating shell project directory "${resolved}":`,
+        error,
+      );
+      return {
+        ok: false,
+        reason: 'permission_denied',
+        message: 'Permission denied for project path',
+      };
+    }
+    console.error(
+      `[ERROR] Unexpected filesystem error validating shell project directory "${resolved}":`,
+      error,
+    );
+    return {
+      ok: false,
+      reason: 'io_error',
+      message: 'Temporary filesystem error while checking project path',
+    };
   }
 }
 
@@ -360,18 +432,29 @@ function resolveValidatedProjectDirectory(
  * and re-attaches the missing relative tail, so deleted paths under symlinked
  * roots (such as `/tmp` -> `/private/tmp` on macOS) still match `realProjectPath`.
  */
-function resolveBestEffortRealPath(targetPath: string): string {
+function resolveBestEffortRealPath(
+  targetPath: string,
+  fsOps: ShellFsOperations = fs,
+): string {
   const resolved = path.resolve(targetPath);
   let current = resolved;
   const tailSegments: string[] = [];
 
   while (true) {
     try {
-      const realCurrent = fs.realpathSync(current);
+      const realCurrent = fsOps.realpathSync(current);
       return tailSegments.length > 0
         ? path.join(realCurrent, ...tailSegments.reverse())
         : realCurrent;
-    } catch {
+    } catch (error) {
+      const code = readErrnoCode(error);
+      if (!code || !DEFINITIVE_MISSING_DIR_ERROR_CODES.has(code)) {
+        console.warn(
+          `[WARN] Unexpected filesystem error resolving ancestor realpath for "${current}":`,
+          error,
+        );
+        return resolved;
+      }
       const parent = path.dirname(current);
       if (parent === current) {
         return resolved;
@@ -385,13 +468,14 @@ function resolveBestEffortRealPath(targetPath: string): string {
 function cleanupInvalidatedDirectorySessions(
   rawProjectPath: unknown,
   principalKey: string,
+  fsOps: ShellFsOperations = fs,
 ): void {
   if (typeof rawProjectPath !== 'string' || !rawProjectPath.trim() || rawProjectPath.includes('\0')) {
     return;
   }
   const trimmed = rawProjectPath.trim();
   const resolvedCandidate = path.resolve(trimmed);
-  const bestEffortReal = resolveBestEffortRealPath(resolvedCandidate);
+  const bestEffortReal = resolveBestEffortRealPath(resolvedCandidate, fsOps);
 
   for (const [key, entry] of ptySessionsMap.entries()) {
     if (entry.principalKey !== principalKey) {
@@ -956,14 +1040,18 @@ export function handleShellConnection(
       }
 
       if (data.type === 'init') {
+        const fsOps = dependencies.fsOps ?? fs;
         const mode = resolveShellLaunchMode(data);
         const rawProjectPath = data.projectPath;
-        const realProjectPath = resolveValidatedProjectDirectory(rawProjectPath, mode);
-        if (!realProjectPath) {
-          cleanupInvalidatedDirectorySessions(rawProjectPath, principalKey);
-          ws.send(JSON.stringify({ type: 'error', message: 'Invalid project path' }));
+        const dirValidation = resolveValidatedProjectDirectory(rawProjectPath, mode, fsOps);
+        if (!dirValidation.ok) {
+          if (dirValidation.reason === 'not_found') {
+            cleanupInvalidatedDirectorySessions(rawProjectPath, principalKey, fsOps);
+          }
+          ws.send(JSON.stringify({ type: 'error', message: dirValidation.message }));
           return;
         }
+        const realProjectPath = dirValidation.realPath;
         const trimmedProjectPath =
           typeof rawProjectPath === 'string' ? rawProjectPath.trim() : '';
 
@@ -1061,7 +1149,7 @@ export function handleShellConnection(
         let resumeSessionId = '';
 
         if (mode === 'interactive') {
-          const interactiveSpec = resolveInteractiveShellSpec(process.env, os.platform());
+          const interactiveSpec = resolveInteractiveShellSpec(process.env, os.platform(), fsOps);
           shell = interactiveSpec.shell;
           shellArgs = interactiveSpec.args;
         } else {

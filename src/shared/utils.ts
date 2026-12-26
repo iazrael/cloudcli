@@ -4,7 +4,16 @@ import { defaultUrlTransform } from 'react-markdown';
 import { twMerge } from 'tailwind-merge';
 
 import { ESCAPE_LAYER_SELECTOR, PLUGIN_TRANSLATION_KEYS } from '@/shared/constants';
-import type { ChatAttachment, Plugin, Project, ProjectSession, ProviderModelOption, QuickSettingsTab, SlashCommand } from '@/shared/types';
+import type {
+  ChatAttachment,
+  Plugin,
+  Project,
+  ProjectSession,
+  ProviderModelOption,
+  QuickSettingsTab,
+  ShellLaunchMode,
+  SlashCommand,
+} from '@/shared/types';
 
 //----------------- DEPLOYMENT MODE ------------
 
@@ -1130,4 +1139,30 @@ export function isTouchCapableEnvironment(): boolean {
     'ontouchstart' in window ||
     window.matchMedia?.('(pointer: coarse)')?.matches === true
   );
+}
+
+// ---------------------------
+
+//----------------- SHELL LAUNCH MODE ------------
+
+/**
+ * Normalizes explicit `mode` and legacy `isPlainShell` / `initialCommand` props
+ * into a canonical `ShellLaunchMode` at the shell entry boundary so internal
+ * hooks only deal with a single resolved mode.
+ */
+export function resolveShellLaunchMode(options: {
+  mode?: ShellLaunchMode | null;
+  isPlainShell?: boolean | null;
+  initialCommand?: string | null;
+}): ShellLaunchMode {
+  if (options.mode) {
+    return options.mode;
+  }
+  if (options.initialCommand) {
+    return 'command';
+  }
+  if (options.isPlainShell) {
+    return 'interactive';
+  }
+  return 'agent';
 }

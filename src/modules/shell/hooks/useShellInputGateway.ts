@@ -19,6 +19,7 @@ type UseShellInputGatewayOptions = {
   projectKey: string;
   mode: ShellLaunchMode;
   isConnected: boolean;
+  isActive?: boolean;
   onResetModifiers?: () => void;
 };
 
@@ -41,10 +42,11 @@ export function useShellInputGateway({
   projectKey,
   mode,
   isConnected,
+  isActive = true,
   onResetModifiers,
 }: UseShellInputGatewayOptions): UseShellInputGatewayResult {
-  const targetSessionKey = `${projectKey}::${mode}::${isConnected ? 'open' : 'closed'}`;
-  // Tracks the active target connection identity so any pending paste modal is discarded immediately on project switch or disconnect.
+  const targetSessionKey = `${projectKey}::${mode}::${isConnected ? 'open' : 'closed'}::${isActive ? 'active' : 'hidden'}`;
+  // Tracks the active target connection and visibility identity so any pending paste modal is discarded immediately on project switch, tab hide, or disconnect.
   const [trackedSessionKey, setTrackedSessionKey] = useState(targetSessionKey);
   // Holds an awaiting paste confirmation (multiline/control chars) or a native fallback dialog when clipboard access is denied.
   const [pendingPaste, setPendingPaste] = useState<ShellPendingPasteState | null>(null);
@@ -52,16 +54,19 @@ export function useShellInputGateway({
   const projectKeyRef = useRef(projectKey);
   const modeRef = useRef(mode);
   const isConnectedRef = useRef(isConnected);
+  const isActiveRef = useRef(isActive);
   const generationRef = useRef(0);
   const lastTrackedTargetRef = useRef<{
     projectKey: string;
     mode: ShellLaunchMode;
     isConnected: boolean;
+    isActive: boolean;
     socket: WebSocket | null;
   }>({
     projectKey,
     mode,
     isConnected,
+    isActive,
     socket: null,
   });
 
@@ -69,6 +74,7 @@ export function useShellInputGateway({
     projectKeyRef.current = projectKey;
     modeRef.current = mode;
     isConnectedRef.current = isConnected;
+    isActiveRef.current = isActive;
 
     const currentSocket = wsRef.current;
     const prev = lastTrackedTargetRef.current;
@@ -76,6 +82,7 @@ export function useShellInputGateway({
       prev.projectKey !== projectKey ||
       prev.mode !== mode ||
       prev.isConnected !== isConnected ||
+      prev.isActive !== isActive ||
       prev.socket !== currentSocket
     ) {
       generationRef.current += 1;
@@ -83,14 +90,20 @@ export function useShellInputGateway({
         projectKey,
         mode,
         isConnected,
+        isActive,
         socket: currentSocket,
       };
     }
-  }, [isConnected, mode, projectKey, wsRef]);
+  }, [isActive, isConnected, mode, projectKey, wsRef]);
 
   const captureTargetSnapshot = useCallback((): ShellTargetSnapshot | null => {
     const socket = wsRef.current;
-    if (!isConnectedRef.current || !socket || socket.readyState !== WebSocket.OPEN) {
+    if (
+      !isActiveRef.current ||
+      !isConnectedRef.current ||
+      !socket ||
+      socket.readyState !== WebSocket.OPEN
+    ) {
       return null;
     }
     return {
@@ -108,6 +121,7 @@ export function useShellInputGateway({
       }
       const currentSocket = wsRef.current;
       return (
+        isActiveRef.current &&
         isConnectedRef.current &&
         currentSocket !== null &&
         currentSocket === snapshot.socket &&

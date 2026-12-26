@@ -19,7 +19,6 @@ type UseShellConnectionOptions = {
   selectedProjectRef: MutableRefObject<Project | null | undefined>;
   selectedSessionRef: MutableRefObject<ProjectSession | null | undefined>;
   initialCommandRef: MutableRefObject<string | null | undefined>;
-  isPlainShellRef: MutableRefObject<boolean>;
   modeRef?: MutableRefObject<ShellLaunchMode>;
   bypassPermissionsRef: MutableRefObject<boolean>;
   isDarkModeRef: MutableRefObject<boolean>;
@@ -42,16 +41,6 @@ type UseShellConnectionResult = {
   disconnectFromShell: (options?: { suppressAutoConnect?: boolean }) => void;
 };
 
-function deriveFallbackMode(
-  isPlainShell: boolean,
-  initialCommand: string | null | undefined,
-): ShellLaunchMode {
-  if (isPlainShell) {
-    return initialCommand ? 'command' : 'interactive';
-  }
-  return 'agent';
-}
-
 export function useShellConnection({
   wsRef,
   terminalRef,
@@ -59,7 +48,6 @@ export function useShellConnection({
   selectedProjectRef,
   selectedSessionRef,
   initialCommandRef,
-  isPlainShellRef,
   modeRef,
   bypassPermissionsRef,
   isDarkModeRef,
@@ -104,8 +92,7 @@ export function useShellConnection({
 
   const handleProcessCompletion = useCallback(
     (output: string) => {
-      const activeMode =
-        modeRef?.current ?? deriveFallbackMode(isPlainShellRef.current, initialCommandRef.current);
+      const activeMode = modeRef?.current ?? 'agent';
       if (activeMode !== 'command' || !onProcessCompleteRef.current) {
         return;
       }
@@ -127,7 +114,7 @@ export function useShellConnection({
         notifyProcessCompletionOnce(exitCode);
       }
     },
-    [initialCommandRef, isPlainShellRef, modeRef, notifyProcessCompletionOnce, onProcessCompleteRef],
+    [modeRef, notifyProcessCompletionOnce, onProcessCompleteRef],
   );
 
   const handleSocketMessage = useCallback(
@@ -226,9 +213,7 @@ export function useShellConnection({
             const forceRestart = forceRestartOnInitRef.current;
             forceRestartOnInitRef.current = false;
 
-            const activeMode =
-              modeRef?.current ??
-              deriveFallbackMode(isPlainShellRef.current, initialCommandRef.current);
+            const activeMode = modeRef?.current ?? 'agent';
             const isAgentMode = activeMode === 'agent';
 
             sendSocketMessage(socket, {
@@ -292,7 +277,6 @@ export function useShellConnection({
       isConnected,
       isConnecting,
       isDarkModeRef,
-      isPlainShellRef,
       modeRef,
       selectedProjectRef,
       selectedSessionRef,
@@ -331,8 +315,7 @@ export function useShellConnection({
   }, [clearTerminalScreen, closeSocket]);
 
   useEffect(() => {
-    const currentMode =
-      modeRef?.current ?? deriveFallbackMode(isPlainShellRef.current, initialCommandRef.current);
+    const currentMode = modeRef?.current ?? 'agent';
     const currentProjectKey =
       selectedProjectRef.current?.fullPath || selectedProjectRef.current?.path || '';
     const currentSessionId = selectedSessionRef.current?.id || null;
@@ -369,7 +352,6 @@ export function useShellConnection({
     isConnected,
     isConnecting,
     isInitialized,
-    isPlainShellRef,
     modeRef,
     selectedProjectRef,
     selectedSessionRef,

@@ -69,8 +69,10 @@ export function parseShellMessage(payload: string): ShellIncomingMessage | null 
   }
 }
 
-export function sendSocketMessage(ws: WebSocket | null, message: ShellOutgoingMessage): void {
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(message));
+export function sendSocketMessage(ws: WebSocket | null, message: ShellOutgoingMessage): boolean {
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    return false;
   }
+  ws.send(JSON.stringify(message));
+  return true;
 }

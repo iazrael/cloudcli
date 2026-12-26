@@ -34,6 +34,7 @@ import {
   copyTextToClipboard,
   getSessionTitle,
   isTouchCapableEnvironment,
+  resolveShellLaunchMode,
 } from '@/shared/utils';
 
 const SHELL_RESTART_DELAY_MS = 200;
@@ -99,8 +100,11 @@ export default function Shell({
   isActive = true,
 }: ShellProps) {
   const { t } = useTranslation('chat');
-  const resolvedMode: ShellLaunchMode =
-    mode ?? (isPlainShell ? (initialCommand ? 'command' : 'interactive') : 'agent');
+  const resolvedMode = resolveShellLaunchMode({
+    mode,
+    isPlainShell,
+    initialCommand,
+  });
   const isAgentMode = resolvedMode === 'agent';
   const isInteractiveMode = resolvedMode === 'interactive';
   const projectTargetKey = selectedProject?.fullPath || selectedProject?.path || '';
@@ -126,7 +130,7 @@ export default function Shell({
   // Holds the paginated plain-text snapshot when the mobile native-selection Copy overlay is open.
   const [copyOverlaySnapshot, setCopyOverlaySnapshot] =
     useState<ShellCopyBufferSnapshot | null>(null);
-  // Stores text emitted via OSC 52 in command/agent login flows so the user can authorize copying with an explicit tap.
+  // Stores text emitted via OSC 52 in command/login flows so the user can authorize copying with an explicit tap.
   const [oscClipboardCandidate, setOscClipboardCandidate] = useState<string | null>(null);
 
   const modifiersRef = useRef<ShellModifiers>(modifiers);
@@ -154,7 +158,6 @@ export default function Shell({
     selectedProject,
     selectedSession,
     initialCommand,
-    isPlainShell: !isAgentMode,
     mode: resolvedMode,
     bypassPermissions,
     minimal,
@@ -199,6 +202,7 @@ export default function Shell({
     projectKey: projectTargetKey,
     mode: resolvedMode,
     isConnected,
+    isActive,
     onResetModifiers: clearModifiers,
   });
 
@@ -438,6 +442,12 @@ export default function Shell({
     () => (sessionDisplayName ? sessionDisplayName.slice(0, 50) : null),
     [sessionDisplayName],
   );
+
+  const handleConnectShell = useCallback(() => {
+    clearModifiers();
+    restartAfterInitRef.current = false;
+    connectToShell({ forceRestart: false });
+  }, [clearModifiers, connectToShell]);
 
   const handleRestartShell = useCallback(() => {
     clearModifiers();
@@ -737,7 +747,7 @@ export default function Shell({
             connectLabel={t('shell.actions.connect')}
             connectTitle={t('shell.actions.connectTitle')}
             connectingLabel={t('shell.connecting')}
-            onConnect={handleRestartShell}
+            onConnect={handleConnectShell}
           />
         )}
 

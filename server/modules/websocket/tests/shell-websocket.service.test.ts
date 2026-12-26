@@ -1459,13 +1459,15 @@ test('PTY exit emits a structured exit frame and real interactive PTY preserves 
     );
 
     const pwdCmd = os.platform() === 'win32'
-      ? 'Write-Output "CWD1:$((Get-Location).Path)"\r'
-      : 'printf "CWD1:%s\\n" "$PWD"\n';
+      ? 'Write-Output "PID1:$PID|CWD1:$((Get-Location).Path)"\r'
+      : 'printf "PID1:%s|CWD1:%s\\n" "$$" "$PWD"\n';
     firstSocket.emit('message', JSON.stringify({ type: 'input', data: pwdCmd }));
     const out1 = await waitForOutput(firstSocket, (text) => text.includes(`CWD1:${realProjectDir}`));
-    assert.ok(out1.includes(`CWD1:${realProjectDir}`));
+    const pid1Match = out1.match(/PID1:(\d+)\|/);
+    assert.ok(pid1Match?.[1], 'must capture initial shell PID');
+    const pid1 = pid1Match[1];
 
-    // Manually cd inside the interactive shell, detach, and reconnect
+    // Manually cd inside the interactive shell, detach (network drop), and reconnect with forceRestart: false
     const cdCmd = os.platform() === 'win32'
       ? 'Set-Location child-dir; Write-Output "CD_DONE"\r'
       : 'cd child-dir && printf "CD_DONE\\n"\n';
@@ -1478,17 +1480,24 @@ test('PTY exit emits a structured exit frame and real interactive PTY preserves 
     handleShellConnection(reconnectSocket as never, dependencies, { user: { id: 102 } } as never);
     reconnectSocket.emit(
       'message',
-      JSON.stringify({ type: 'init', mode: 'interactive', projectPath: projectDir }),
+      JSON.stringify({
+        type: 'init',
+        mode: 'interactive',
+        projectPath: projectDir,
+        forceRestart: false,
+      }),
     );
 
     const pwdCmd2 = os.platform() === 'win32'
-      ? 'Write-Output "CWD2:$((Get-Location).Path)"\r'
-      : 'printf "CWD2:%s\\n" "$PWD"\n';
+      ? 'Write-Output "PID2:$PID|CWD2:$((Get-Location).Path)"\r'
+      : 'printf "PID2:%s|CWD2:%s\\n" "$$" "$PWD"\n';
     reconnectSocket.emit('message', JSON.stringify({ type: 'input', data: pwdCmd2 }));
     const out2 = await waitForOutput(reconnectSocket, (text) => text.includes(`CWD2:${realSubDir}`));
-    assert.ok(out2.includes(`CWD2:${realSubDir}`), 'reconnect must preserve manual cd working directory');
+    const pid2Match = out2.match(/PID2:(\d+)\|/);
+    assert.equal(pid2Match?.[1], pid1, 'ordinary reconnect must preserve the exact running shell PID');
+    assert.ok(out2.includes(`CWD2:${realSubDir}`), 'ordinary reconnect must preserve manual cd working directory');
 
-    // Explicit forceRestart restores the initial project directory
+    // Explicit forceRestart spawns a new PID and restores the initial project directory
     const restartSocket = createFakeSocket();
     activeSocket = restartSocket;
     handleShellConnection(restartSocket as never, dependencies, { user: { id: 102 } } as never);
@@ -1503,10 +1512,12 @@ test('PTY exit emits a structured exit frame and real interactive PTY preserves 
     );
 
     const pwdCmd3 = os.platform() === 'win32'
-      ? 'Write-Output "CWD3:$((Get-Location).Path)"\r'
-      : 'printf "CWD3:%s\\n" "$PWD"\n';
+      ? 'Write-Output "PID3:$PID|CWD3:$((Get-Location).Path)"\r'
+      : 'printf "PID3:%s|CWD3:%s\\n" "$$" "$PWD"\n';
     restartSocket.emit('message', JSON.stringify({ type: 'input', data: pwdCmd3 }));
     const out3 = await waitForOutput(restartSocket, (text) => text.includes(`CWD3:${realProjectDir}`));
+    const pid3Match = out3.match(/PID3:(\d+)\|/);
+    assert.ok(pid3Match?.[1] && pid3Match[1] !== pid1, 'forceRestart must spawn a fresh shell PID');
     assert.ok(out3.includes(`CWD3:${realProjectDir}`), 'forceRestart must reset cwd back to project root');
 
     // Normal shell exit emits structured exit frame
@@ -1627,6 +1638,131 @@ test('missing or null projectPath is rejected outside command mode, and invalida
     for (const entry of spawnedPtys) {
       entry.pty.emitExit();
     }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('transient I/O or permission errors during directory validation do not kill a live PTY, unlike definitive ENOENT', (t) => {
+  const warnMock = t.mock.method(console, 'warn', () => undefined);
+  const errorMock = t.mock.method(console, 'error', () => undefined);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-fs-faults-'));
+  const projectDir = path.join(root, 'live-project');
+  fs.mkdirSync(projectDir, { recursive: true });
+
+  const livePty = createFakePty();
+  let injectedErrorCode: string | null = null;
+
+  const faultyFsOps = {
+    statSync: ((target: fs.PathLike, options?: fs.StatSyncOptions) => {
+      if (
+        injectedErrorCode &&
+        injectedErrorCode !== 'SHELL_EIO' &&
+        String(target).includes('live-project')
+      ) {
+        const err = Object.assign(new Error(`simulated ${injectedErrorCode}`), {
+          code: injectedErrorCode,
+        });
+        throw err;
+      }
+      if (injectedErrorCode === 'SHELL_EIO' && String(target).includes('faulty-shell')) {
+        const err = Object.assign(new Error('simulated shell EIO'), { code: 'EIO' });
+        throw err;
+      }
+      return fs.statSync(target, options as never);
+    }) as typeof fs.statSync,
+    accessSync: fs.accessSync,
+    realpathSync: fs.realpathSync,
+  };
+
+  const dependencies = {
+    resolveProviderSessionId: () => null,
+    spawnPty: () => livePty as never,
+    fsOps: faultyFsOps,
+  };
+
+  const prevShell = process.env.SHELL;
+  try {
+    // Unexpected EIO while probing process.env.SHELL logs a warning and falls back cleanly
+    if (os.platform() !== 'win32') {
+      process.env.SHELL = '/tmp/faulty-shell';
+      injectedErrorCode = 'SHELL_EIO';
+    }
+    const firstSock = createFakeSocket();
+    handleShellConnection(firstSock as never, dependencies, { user: { id: 777 } } as never);
+    firstSock.emit(
+      'message',
+      JSON.stringify({ type: 'init', mode: 'interactive', projectPath: projectDir }),
+    );
+    if (os.platform() !== 'win32') {
+      assert.ok(
+        warnMock.mock.calls.some((call) =>
+          String(call.arguments[0]).includes('Unexpected filesystem error probing shell candidate'),
+        ),
+      );
+    }
+    injectedErrorCode = null;
+    firstSock.emit('close');
+
+    // 1. Transient EIO during reconnect reports temporary error and keeps livePty alive
+    injectedErrorCode = 'EIO';
+    const ioSock = createFakeSocket();
+    handleShellConnection(ioSock as never, dependencies, { user: { id: 777 } } as never);
+    ioSock.emit(
+      'message',
+      JSON.stringify({ type: 'init', mode: 'interactive', projectPath: projectDir }),
+    );
+    assert.equal(livePty.killed, false, 'transient EIO must never kill a live PTY');
+    assert.ok(errorMock.mock.calls.length > 0);
+    assert.deepEqual(
+      ioSock.frames.map((f) => JSON.parse(f) as Record<string, unknown>),
+      [{ type: 'error', message: 'Temporary filesystem error while checking project path' }],
+    );
+
+    // 2. Permission error EACCES reports permission error and keeps livePty alive
+    injectedErrorCode = 'EACCES';
+    const permSock = createFakeSocket();
+    handleShellConnection(permSock as never, dependencies, { user: { id: 777 } } as never);
+    permSock.emit(
+      'message',
+      JSON.stringify({ type: 'init', mode: 'interactive', projectPath: projectDir }),
+    );
+    assert.equal(livePty.killed, false, 'EACCES must not kill a live PTY');
+    assert.deepEqual(
+      permSock.frames.map((f) => JSON.parse(f) as Record<string, unknown>),
+      [{ type: 'error', message: 'Permission denied for project path' }],
+    );
+
+    // 3. Once transient error clears, reconnecting reattaches to the surviving livePty!
+    injectedErrorCode = null;
+    const recoveredSock = createFakeSocket();
+    handleShellConnection(recoveredSock as never, dependencies, { user: { id: 777 } } as never);
+    recoveredSock.emit(
+      'message',
+      JSON.stringify({ type: 'init', mode: 'interactive', projectPath: projectDir }),
+    );
+    assert.equal(livePty.killed, false);
+    assert.ok(
+      recoveredSock.frames.some((f) => f.includes('[Reconnected to existing session]')),
+      'must reattach to surviving PTY after transient filesystem fault recovers',
+    );
+
+    // 4. Definitive ENOENT cleans up the invalidated PTY
+    injectedErrorCode = 'ENOENT';
+    const missingSock = createFakeSocket();
+    handleShellConnection(missingSock as never, dependencies, { user: { id: 777 } } as never);
+    missingSock.emit(
+      'message',
+      JSON.stringify({ type: 'init', mode: 'interactive', projectPath: projectDir }),
+    );
+    assert.equal(livePty.killed, true, 'definitive ENOENT must clean up the invalidated PTY');
+  } finally {
+    if (prevShell === undefined) {
+      delete process.env.SHELL;
+    } else {
+      process.env.SHELL = prevShell;
+    }
+    livePty.emitExit();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

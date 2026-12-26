@@ -96,8 +96,8 @@ const CTRL_SYMBOL_MAP: Record<string, string> = {
   '8': '\x7f',
 };
 
-// Matches C0/C1 control characters except horizontal tab (\x09), plus CR/LF.
-const PASTE_CONFIRM_CONTROL_REGEX = /[\x00-\x08\x0a-\x1f\x7f-\x9f]/;
+// Matches all C0/C1 control characters (including horizontal tab \x09, CR, LF, and ESC) plus DEL.
+const PASTE_CONFIRM_CONTROL_REGEX = /[\x00-\x1f\x7f-\x9f]/;
 
 /**
  * Modifier parameter as defined in xterm CSI extensions:
@@ -260,6 +260,7 @@ export function applyModifiersToTerminalData(
 function describeControlCode(char: string): string {
   const code = char.charCodeAt(0);
   if (char === '\x1b') return 'ESC';
+  if (char === '\t') return 'TAB';
   if (char === '\r') return 'CR';
   if (char === '\n') return 'LF';
   if (char === '\x7f') return 'DEL';
@@ -299,7 +300,7 @@ export function buildPastePreviewSummary(text: string): {
     if (ch === '\n' || ch === '\r') {
       continue;
     }
-    if ((code >= 0 && code < 32 && ch !== '\t') || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+    if ((code >= 0 && code < 32) || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
       hasNonNewlineControls = true;
       tokenSet.add(describeControlCode(ch));
     }
@@ -307,7 +308,7 @@ export function buildPastePreviewSummary(text: string): {
 
   const normalizedLines = text.split(/\r\n|\r|\n/);
   const visibleLines = normalizedLines.map((line) =>
-    line.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, (ch) => `[${describeControlCode(ch)}]`),
+    line.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, (ch) => `[${describeControlCode(ch)}]`),
   );
 
   return {
@@ -371,8 +372,8 @@ export function formatOscClipboardPreview(text: string, maxChars = 64): string {
 
 /**
  * Creates an OSC 52 clipboard provider that unconditionally denies clipboard read
- * queries (`OSC 52;c;?`), drops oversized payloads (>64 KiB), and gates clipboard
- * writes behind explicit user approval (rejecting silent writes in interactive shells).
+ * queries (`OSC 52;c;?`), drops oversized payloads (>64 KiB), and restricts write
+ * authorization prompts strictly to `command` (login / one-shot CLI) launches.
  */
 export function createSafeOscClipboardProvider(options: {
   getMode: () => ShellLaunchMode;
@@ -384,7 +385,7 @@ export function createSafeOscClipboardProvider(options: {
       if (selection !== 'c' || !text || text.length > MAX_OSC_CLIPBOARD_LENGTH) {
         return;
       }
-      if (options.getMode() === 'interactive') {
+      if (options.getMode() !== 'command') {
         return;
       }
       options.onAuthorizedWriteCandidate?.(text);
