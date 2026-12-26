@@ -3,8 +3,12 @@ import { AlertTriangle, Plus, Shield, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import ClaudeSettingsFileRules from '@/modules/settings/tabs/agents-settings/sections/content/ClaudeSettingsFileRules';
-import { Button, Input } from '@/shared/ui';
+import { Button, Input, PermissionModePicker } from '@/shared/ui';
 import type { AntigravityPermissionMode, CodexPermissionMode, OpencodePermissionMode, PermissionMode, ZcodePermissionMode } from '@/shared/types';
+
+const CLAUDE_PERMISSION_MODES: readonly PermissionMode[] = ['default', 'auto', 'acceptEdits', 'bypassPermissions', 'plan'];
+const CODEX_PERMISSION_MODES: readonly CodexPermissionMode[] = ['default', 'acceptEdits', 'bypassPermissions'];
+const STANDARD_FOUR_MODES: readonly AntigravityPermissionMode[] = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
 
 const COMMON_CLAUDE_TOOLS = [
   'Bash(git log:*)',
@@ -109,54 +113,14 @@ function ClaudePermissions({
         </div>
         <p className="text-sm text-muted-foreground">{t('permissions.claude.description')}</p>
 
-        <PermissionModeRadioCard
-          name="claudePermissionMode"
-          value="default"
-          currentValue={permissionMode}
+        <PermissionModePicker
+          value={permissionMode}
+          modes={CLAUDE_PERMISSION_MODES}
+          ariaLabel={t('permissions.claude.permissionMode')}
+          heading={t('permissions.claude.permissionMode')}
           onChange={onPermissionModeChange}
-          title={t('permissions.claude.modes.default.title')}
-          description={t('permissions.claude.modes.default.description')}
-        />
-
-        <PermissionModeRadioCard
-          name="claudePermissionMode"
-          value="auto"
-          currentValue={permissionMode}
-          onChange={onPermissionModeChange}
-          variant="info"
-          title={t('permissions.claude.modes.auto.title')}
-          description={t('permissions.claude.modes.auto.description')}
-        />
-
-        <PermissionModeRadioCard
-          name="claudePermissionMode"
-          value="acceptEdits"
-          currentValue={permissionMode}
-          onChange={onPermissionModeChange}
-          variant="success"
-          title={t('permissions.claude.modes.acceptEdits.title')}
-          description={t('permissions.claude.modes.acceptEdits.description')}
-        />
-
-        <PermissionModeRadioCard
-          name="claudePermissionMode"
-          value="bypassPermissions"
-          currentValue={permissionMode}
-          onChange={onPermissionModeChange}
-          variant="warning"
-          hasWarningIcon
-          title={t('permissions.claude.modes.bypassPermissions.title')}
-          description={t('permissions.claude.modes.bypassPermissions.description')}
-        />
-
-        <PermissionModeRadioCard
-          name="claudePermissionMode"
-          value="plan"
-          currentValue={permissionMode}
-          onChange={onPermissionModeChange}
-          variant="info"
-          title={t('permissions.claude.modes.plan.title')}
-          description={t('permissions.claude.modes.plan.description')}
+          getLabel={(mode) => t(`permissions.claude.modes.${mode}.title`)}
+          getDescription={(mode) => t(`permissions.claude.modes.${mode}.description`)}
         />
 
         <details className="text-sm">
@@ -529,104 +493,6 @@ function CursorPermissions({
   );
 }
 
-type PermissionModeRadioCardProps<T extends string> = {
-  name: string;
-  value: T;
-  currentValue: T;
-  onChange: (value: T) => void;
-  title: string;
-  description: string;
-  variant?: 'default' | 'success' | 'info' | 'warning';
-  hasWarningIcon?: boolean;
-};
-
-function PermissionModeRadioCard<T extends string>({
-  name,
-  value,
-  currentValue,
-  onChange,
-  title,
-  description,
-  variant = 'default',
-  hasWarningIcon = false,
-}: PermissionModeRadioCardProps<T>) {
-  const isSelected = currentValue === value;
-
-  const getCardStyle = () => {
-    if (!isSelected) {
-      return 'border-border bg-card/50 active:border-border active:bg-accent/50';
-    }
-    switch (variant) {
-      case 'success':
-        return 'border-green-400 bg-green-50 dark:border-green-600 dark:bg-green-900/20';
-      case 'info':
-        return 'border-blue-400 bg-blue-50 dark:border-blue-600 dark:bg-blue-900/20';
-      case 'warning':
-        return 'border-orange-400 bg-orange-50 dark:border-orange-600 dark:bg-orange-900/20';
-      default:
-        return 'border-border bg-accent';
-    }
-  };
-
-  const getTitleStyle = () => {
-    if (!isSelected) {
-      return 'text-foreground';
-    }
-    switch (variant) {
-      case 'success':
-        return 'text-green-900 dark:text-green-100';
-      case 'info':
-        return 'text-blue-900 dark:text-blue-100';
-      case 'warning':
-        return 'text-orange-900 dark:text-orange-100';
-      default:
-        return 'text-foreground';
-    }
-  };
-
-  const getDescStyle = () => {
-    if (!isSelected) {
-      return 'text-muted-foreground';
-    }
-    switch (variant) {
-      case 'success':
-        return 'text-green-700 dark:text-green-300';
-      case 'info':
-        return 'text-blue-700 dark:text-blue-300';
-      case 'warning':
-        return 'text-orange-700 dark:text-orange-300';
-      default:
-        return 'text-muted-foreground';
-    }
-  };
-
-  return (
-    <div
-      className={`cursor-pointer rounded-lg border p-4 transition-all ${getCardStyle()}`}
-      onClick={() => onChange(value)}
-    >
-      <label className="flex cursor-pointer items-start gap-3">
-        <input
-          type="radio"
-          name={name}
-          checked={isSelected}
-          onChange={() => onChange(value)}
-          className={`mt-1 h-4 w-4 ${variant === 'warning' ? 'text-orange-600' : 'text-green-600'}`}
-        />
-        <div>
-          <div className={`flex items-center gap-2 font-medium ${getTitleStyle()}`}>
-            <span>{title}</span>
-            {hasWarningIcon && <AlertTriangle className="h-4 w-4 text-orange-500" />}
-          </div>
-          <div className={`text-sm ${getDescStyle()}`}>
-            {description}
-          </div>
-        </div>
-      </label>
-    </div>
-  );
-}
-
 type CodexPermissionsProps = {
   agent: 'codex';
   permissionMode: CodexPermissionMode;
@@ -645,34 +511,14 @@ function CodexPermissions({ permissionMode, onPermissionModeChange }: Omit<Codex
         </div>
         <p className="text-sm text-muted-foreground">{t('permissions.codex.description')}</p>
 
-        <PermissionModeRadioCard
-          name="codexPermissionMode"
-          value="default"
-          currentValue={permissionMode}
+        <PermissionModePicker
+          value={permissionMode}
+          modes={CODEX_PERMISSION_MODES}
+          ariaLabel={t('permissions.codex.permissionMode')}
+          heading={t('permissions.codex.permissionMode')}
           onChange={onPermissionModeChange}
-          title={t('permissions.codex.modes.default.title')}
-          description={t('permissions.codex.modes.default.description')}
-        />
-
-        <PermissionModeRadioCard
-          name="codexPermissionMode"
-          value="acceptEdits"
-          currentValue={permissionMode}
-          onChange={onPermissionModeChange}
-          variant="success"
-          title={t('permissions.codex.modes.acceptEdits.title')}
-          description={t('permissions.codex.modes.acceptEdits.description')}
-        />
-
-        <PermissionModeRadioCard
-          name="codexPermissionMode"
-          value="bypassPermissions"
-          currentValue={permissionMode}
-          onChange={onPermissionModeChange}
-          variant="warning"
-          hasWarningIcon
-          title={t('permissions.codex.modes.bypassPermissions.title')}
-          description={t('permissions.codex.modes.bypassPermissions.description')}
+          getLabel={(mode) => t(`permissions.codex.modes.${mode}.title`)}
+          getDescription={(mode) => t(`permissions.codex.modes.${mode}.description`)}
         />
 
         <details className="text-sm">
@@ -709,44 +555,14 @@ function AntigravityPermissions({ permissionMode, onPermissionModeChange }: Omit
         </div>
         <p className="text-sm text-muted-foreground">{t('permissions.antigravity.description')}</p>
 
-        <PermissionModeRadioCard
-          name="antigravityPermissionMode"
-          value="default"
-          currentValue={permissionMode}
+        <PermissionModePicker
+          value={permissionMode}
+          modes={STANDARD_FOUR_MODES}
+          ariaLabel={t('permissions.antigravity.permissionMode')}
+          heading={t('permissions.antigravity.permissionMode')}
           onChange={onPermissionModeChange}
-          title={t('permissions.antigravity.modes.default.title')}
-          description={t('permissions.antigravity.modes.default.description')}
-        />
-
-        <PermissionModeRadioCard
-          name="antigravityPermissionMode"
-          value="acceptEdits"
-          currentValue={permissionMode}
-          onChange={onPermissionModeChange}
-          variant="success"
-          title={t('permissions.antigravity.modes.acceptEdits.title')}
-          description={t('permissions.antigravity.modes.acceptEdits.description')}
-        />
-
-        <PermissionModeRadioCard
-          name="antigravityPermissionMode"
-          value="plan"
-          currentValue={permissionMode}
-          onChange={onPermissionModeChange}
-          variant="info"
-          title={t('permissions.antigravity.modes.plan.title')}
-          description={t('permissions.antigravity.modes.plan.description')}
-        />
-
-        <PermissionModeRadioCard
-          name="antigravityPermissionMode"
-          value="bypassPermissions"
-          currentValue={permissionMode}
-          onChange={onPermissionModeChange}
-          variant="warning"
-          hasWarningIcon
-          title={t('permissions.antigravity.modes.bypassPermissions.title')}
-          description={t('permissions.antigravity.modes.bypassPermissions.description')}
+          getLabel={(mode) => t(`permissions.antigravity.modes.${mode}.title`)}
+          getDescription={(mode) => t(`permissions.antigravity.modes.${mode}.description`)}
         />
 
         <details className="text-sm">
@@ -783,44 +599,14 @@ function ZcodePermissions({ permissionMode, onPermissionModeChange }: Omit<Zcode
         </div>
         <p className="text-sm text-muted-foreground">{t('permissions.zcode.description')}</p>
 
-        <PermissionModeRadioCard
-          name="zcodePermissionMode"
-          value="default"
-          currentValue={permissionMode}
+        <PermissionModePicker
+          value={permissionMode}
+          modes={STANDARD_FOUR_MODES}
+          ariaLabel={t('permissions.zcode.permissionMode')}
+          heading={t('permissions.zcode.permissionMode')}
           onChange={onPermissionModeChange}
-          title={t('permissions.zcode.modes.default.title')}
-          description={t('permissions.zcode.modes.default.description')}
-        />
-
-        <PermissionModeRadioCard
-          name="zcodePermissionMode"
-          value="acceptEdits"
-          currentValue={permissionMode}
-          onChange={onPermissionModeChange}
-          variant="success"
-          title={t('permissions.zcode.modes.acceptEdits.title')}
-          description={t('permissions.zcode.modes.acceptEdits.description')}
-        />
-
-        <PermissionModeRadioCard
-          name="zcodePermissionMode"
-          value="plan"
-          currentValue={permissionMode}
-          onChange={onPermissionModeChange}
-          variant="info"
-          title={t('permissions.zcode.modes.plan.title')}
-          description={t('permissions.zcode.modes.plan.description')}
-        />
-
-        <PermissionModeRadioCard
-          name="zcodePermissionMode"
-          value="bypassPermissions"
-          currentValue={permissionMode}
-          onChange={onPermissionModeChange}
-          variant="warning"
-          hasWarningIcon
-          title={t('permissions.zcode.modes.bypassPermissions.title')}
-          description={t('permissions.zcode.modes.bypassPermissions.description')}
+          getLabel={(mode) => t(`permissions.zcode.modes.${mode}.title`)}
+          getDescription={(mode) => t(`permissions.zcode.modes.${mode}.description`)}
         />
 
         <details className="text-sm">
@@ -863,44 +649,14 @@ function OpencodePermissions({ permissionMode, onPermissionModeChange }: Omit<Op
         </div>
         <p className="text-sm text-muted-foreground">{t('permissions.opencode.description')}</p>
 
-        <PermissionModeRadioCard
-          name="opencodePermissionMode"
-          value="default"
-          currentValue={permissionMode}
+        <PermissionModePicker
+          value={permissionMode}
+          modes={STANDARD_FOUR_MODES}
+          ariaLabel={t('permissions.opencode.permissionMode')}
+          heading={t('permissions.opencode.permissionMode')}
           onChange={onPermissionModeChange}
-          title={t('permissions.opencode.modes.default.title')}
-          description={t('permissions.opencode.modes.default.description')}
-        />
-
-        <PermissionModeRadioCard
-          name="opencodePermissionMode"
-          value="acceptEdits"
-          currentValue={permissionMode}
-          onChange={onPermissionModeChange}
-          variant="success"
-          title={t('permissions.opencode.modes.acceptEdits.title')}
-          description={t('permissions.opencode.modes.acceptEdits.description')}
-        />
-
-        <PermissionModeRadioCard
-          name="opencodePermissionMode"
-          value="plan"
-          currentValue={permissionMode}
-          onChange={onPermissionModeChange}
-          variant="info"
-          title={t('permissions.opencode.modes.plan.title')}
-          description={t('permissions.opencode.modes.plan.description')}
-        />
-
-        <PermissionModeRadioCard
-          name="opencodePermissionMode"
-          value="bypassPermissions"
-          currentValue={permissionMode}
-          onChange={onPermissionModeChange}
-          variant="warning"
-          hasWarningIcon
-          title={t('permissions.opencode.modes.bypassPermissions.title')}
-          description={t('permissions.opencode.modes.bypassPermissions.description')}
+          getLabel={(mode) => t(`permissions.opencode.modes.${mode}.title`)}
+          getDescription={(mode) => t(`permissions.opencode.modes.${mode}.description`)}
         />
 
         <details className="text-sm">

@@ -2,14 +2,12 @@ import { useEffect, useState } from 'react';
 import { BookMarked, CheckCircle2, KeyRound, Loader2, PlugZap, XCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import SettingsCard from '@/modules/settings/SettingsCard';
-import SettingsSection from '@/modules/settings/SettingsSection';
 import { api, readApiPayload } from '@/shared/api';
 import type {
   BotExternalMemoryStatusView,
   TestBotExternalMemoryResult,
 } from '@/shared/types';
-import { Button } from '@/shared/ui';
+import { Button, HelpTip } from '@/shared/ui';
 
 /**
  * Rendered inside `BotMemorySettingsTab`'s "Retrieval & Knowledge" sub-tab to surface
@@ -82,11 +80,45 @@ export function BotExternalMemorySection() {
   const hasAnyConfigured = Boolean(status?.qmd.configured || status?.httpBridge.configured);
 
   return (
-    <SettingsSection
-      title={t('botExternalMemory.sectionTitle')}
-      description={t('botExternalMemory.sectionDescription')}
-    >
-      <SettingsCard divided>
+    <section className="rounded-xl border border-border/75 bg-card">
+      <div className="divide-y divide-border/60">
+        <div className="flex items-center justify-between gap-3 p-4">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
+                hasAnyConfigured
+                  ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                  : 'border-border/60 bg-muted/60 text-muted-foreground'
+              }`}
+            >
+              <BookMarked className="h-4 w-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h3 className="truncate text-sm font-semibold text-foreground">
+                  {t('botExternalMemory.sectionTitle')}
+                </h3>
+                <HelpTip content={`${t('botExternalMemory.sectionDescription')} ${t('botExternalMemory.envManagedNote')}`} />
+              </div>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isTesting || !hasAnyConfigured}
+            onClick={() => void handleTest()}
+            className="h-8 shrink-0 gap-1.5 text-xs"
+          >
+            {isTesting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <PlugZap className="h-3.5 w-3.5" />
+            )}
+            {t('botExternalMemory.testButton')}
+          </Button>
+        </div>
+
         {isLoading ? (
           <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -95,21 +127,25 @@ export function BotExternalMemorySection() {
         ) : loadError ? (
           <div className="p-4 text-xs text-destructive">{loadError}</div>
         ) : (
-          <div className="space-y-4 p-4 text-xs">
+          <div className="space-y-3 p-4 text-xs">
             {/* QMD daemon status */}
-            <div className="space-y-2 rounded-lg border border-border/75 bg-muted/20 p-3">
+            <div className="space-y-2 rounded-lg border border-border/70 bg-muted/15 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 font-medium text-foreground">
-                  <BookMarked className="h-3.5 w-3.5 text-primary" />
                   <span>{t('botExternalMemory.qmdTitle')}</span>
                 </div>
                 <span
-                  className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
                     status?.qmd.configured
-                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
                       : 'bg-muted text-muted-foreground'
                   }`}
                 >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      status?.qmd.configured ? 'bg-emerald-500' : 'bg-muted-foreground/50'
+                    }`}
+                  />
                   {status?.qmd.configured
                     ? t('botExternalMemory.configuredBadge')
                     : t('botExternalMemory.notConfiguredBadge')}
@@ -155,16 +191,17 @@ export function BotExternalMemorySection() {
                   )}
                 </div>
               ) : (
-                <p className="text-muted-foreground">{t('botExternalMemory.qmdHint')}</p>
+                <p className="text-[11px] text-muted-foreground">{t('botExternalMemory.qmdHint')}</p>
               )}
             </div>
 
             {/* Generic HTTP Bridge status (only show detail card when configured) */}
             {status?.httpBridge.configured && (
-              <div className="space-y-1.5 rounded-lg border border-border/75 bg-muted/20 p-3">
+              <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/15 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-foreground">{t('botExternalMemory.httpBridgeTitle')}</span>
-                  <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                     {t('botExternalMemory.configuredBadge')}
                   </span>
                 </div>
@@ -182,27 +219,6 @@ export function BotExternalMemorySection() {
                 </div>
               </div>
             )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-              <p className="text-[11px] text-muted-foreground">
-                {t('botExternalMemory.envManagedNote')}
-              </p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={isTesting || !hasAnyConfigured}
-                onClick={() => void handleTest()}
-                className="gap-1.5"
-              >
-                {isTesting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <PlugZap className="h-3.5 w-3.5" />
-                )}
-                {t('botExternalMemory.testButton')}
-              </Button>
-            </div>
 
             {testResult && (
               <div
@@ -233,7 +249,7 @@ export function BotExternalMemorySection() {
             )}
           </div>
         )}
-      </SettingsCard>
-    </SettingsSection>
+      </div>
+    </section>
   );
 }

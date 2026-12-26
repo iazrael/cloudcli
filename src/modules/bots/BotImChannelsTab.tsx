@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { BotSettingsSwitch, HelpTip } from '@/modules/bots/BotSettingsPrimitives';
+import { BotSettingsSwitch } from '@/modules/bots/BotSettingsPrimitives';
 import { ImPlatformIcon } from '@/modules/bots/ImPlatformIcon';
 import { WeixinLoginCard } from '@/modules/bots/WeixinLoginCard';
 import { api } from '@/shared/api';
@@ -27,7 +27,7 @@ import type {
   ImModuleHealthStatus,
   ImOutboxIssueRecord,
 } from '@/shared/types';
-import { Button, Input } from '@/shared/ui';
+import { Button, HelpTip, Input } from '@/shared/ui';
 import { cn } from '@/shared/utils';
 import { readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 

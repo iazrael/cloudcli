@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { BotSettingsSwitch, HelpTip } from '@/modules/bots/BotSettingsPrimitives';
+import { BotSettingsSwitch } from '@/modules/bots/BotSettingsPrimitives';
 import { useProviderAuthStatus } from '@/modules/provider-auth';
 import { api, readApiPayload } from '@/shared/api';
 import {
@@ -30,7 +30,7 @@ import type {
   BotSummary,
   LLMProvider,
 } from '@/shared/types';
-import { Button, LLMProviderLogo, UnifiedModelPicker } from '@/shared/ui';
+import { Button, HelpTip, LLMProviderLogo, UnifiedModelPicker } from '@/shared/ui';
 import { partitionEffortOptions } from '@/shared/ui/composerModelPickerUtils';
 import { cn, findCatalogModelOption } from '@/shared/utils';
 

@@ -276,9 +276,9 @@ test('P1-1 & P2-3: rebinding an edited Claude job to a Codex session clears stal
     .find((candidate) => candidate.querySelector('option[value="sess-codex"]')) as HTMLSelectElement;
   fireEvent.change(sessionSelect, { target: { value: 'sess-codex' } });
 
-  // Wait for capabilities to settle: Codex does not support `auto`, so the select and saved value fall back to `default`.
-  const permissionSelect = container.querySelector('select') as HTMLSelectElement;
-  await waitFor(() => assert.equal(permissionSelect.value, 'default'));
+  // Wait for capabilities to settle: Codex does not support `auto`, so the picker and saved value fall back to `default`.
+  const permissionTrigger = container.querySelector('button[aria-label="form.permissionMode"]') as HTMLButtonElement;
+  await waitFor(() => assert.match(permissionTrigger.textContent ?? '', /default/i));
 
   const buttons = Array.from(container.querySelectorAll('button'));
   fireEvent.click(buttons[buttons.length - 1] as HTMLButtonElement);
@@ -424,8 +424,8 @@ test('editing a new-mode job lets the user switch providers across engines and f
   fireEvent.click(codexPlain);
 
   // Codex does not support `auto`, so permissionMode falls back to `default`.
-  const permissionSelect = container.querySelector('select') as HTMLSelectElement;
-  await waitFor(() => assert.equal(permissionSelect.value, 'default'));
+  const permissionTrigger = container.querySelector('button[aria-label="form.permissionMode"]') as HTMLButtonElement;
+  await waitFor(() => assert.match(permissionTrigger.textContent ?? '', /default/i));
 
   const buttons = Array.from(container.querySelectorAll('button'));
   fireEvent.click(buttons[buttons.length - 1] as HTMLButtonElement);

@@ -253,13 +253,12 @@ describe('BotFormModal', () => {
     // Expand advanced settings to verify acceptEdits default, absence of slug input, and bypassPermissions confirmation.
     fireEvent.click(screen.getByRole('button', { name: /Advanced settings/i }));
     expect(screen.queryByLabelText(/Slug/i)).toBeNull();
-    const permissionGroup = screen.getByRole('radiogroup', { name: 'Default & unattended permission' });
-    expect(permissionGroup).toBeTruthy();
-    const acceptEditsRadio = screen.getByRole('radio', { name: /Auto-accept edits/i });
-    expect(acceptEditsRadio.getAttribute('aria-checked')).toBe('true');
+    const permissionTrigger = screen.getByRole('button', { name: 'Default & unattended permission' });
+    expect(permissionTrigger.textContent).toContain('Auto-accept edits');
 
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Nightly Guard' } });
-    fireEvent.click(screen.getByRole('radio', { name: /Unattended bypass/i }));
+    fireEvent.click(permissionTrigger);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Unattended bypass/i }));
 
     expect(screen.getByText('Unattended bypass permission warning')).toBeTruthy();
     const submitBtn = screen.getByRole('button', { name: 'Create & set up' }) as HTMLButtonElement;

@@ -7,19 +7,15 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Eye,
   FileText,
   Folder,
   FolderPlus,
   Info,
   Loader2,
   MessageSquare,
-  ShieldAlert,
-  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   X,
-  Zap,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -46,8 +42,10 @@ import {
   Dialog,
   DialogContent,
   DialogTitle,
+  HelpTip,
   Input,
   LLMProviderLogo,
+  PermissionModePicker,
   UnifiedModelPicker,
 } from '@/shared/ui';
 import { partitionEffortOptions } from '@/shared/ui/composerModelPickerUtils';
@@ -62,7 +60,6 @@ import type {
 } from '@/shared/types';
 import { BotAutomationTab } from '@/modules/bots/BotAutomationTab';
 import { BotImChannelsTab } from '@/modules/bots/BotImChannelsTab';
-import { HelpTip } from '@/modules/bots/BotSettingsPrimitives';
 import { dispatchBotsChanged, readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 import { useProviderAuthStatus } from '@/modules/provider-auth';
 
@@ -86,44 +83,7 @@ type BotFormModalProps = {
   onOpenAgentsFile?: () => void;
 };
 
-const PERMISSION_OPTIONS = [
-  {
-    value: 'plan',
-    labelKey: 'permissions.plan',
-    shortKey: 'permissions.planShort',
-    icon: Eye,
-    selectedClass: 'border-slate-400/70 bg-slate-500/10 text-slate-800 dark:border-slate-500/60 dark:bg-slate-500/15 dark:text-slate-200',
-    iconClass: 'text-slate-600 dark:text-slate-300',
-    dotClass: 'bg-slate-500',
-  },
-  {
-    value: 'default',
-    labelKey: 'permissions.default',
-    shortKey: 'permissions.defaultShort',
-    icon: ShieldCheck,
-    selectedClass: 'border-sky-500/60 bg-sky-500/10 text-sky-900 dark:border-sky-400/50 dark:bg-sky-500/15 dark:text-sky-200',
-    iconClass: 'text-sky-600 dark:text-sky-400',
-    dotClass: 'bg-sky-500',
-  },
-  {
-    value: 'acceptEdits',
-    labelKey: 'permissions.acceptEdits',
-    shortKey: 'permissions.acceptEditsShort',
-    icon: Zap,
-    selectedClass: 'border-primary/60 bg-primary/10 text-primary dark:border-primary/50 dark:bg-primary/15',
-    iconClass: 'text-primary',
-    dotClass: 'bg-primary',
-  },
-  {
-    value: 'bypassPermissions',
-    labelKey: 'permissions.bypassPermissions',
-    shortKey: 'permissions.bypassPermissionsShort',
-    icon: ShieldAlert,
-    selectedClass: 'border-amber-500/70 bg-amber-500/12 text-amber-900 dark:border-amber-500/60 dark:bg-amber-500/15 dark:text-amber-200',
-    iconClass: 'text-amber-600 dark:text-amber-400',
-    dotClass: 'bg-amber-500',
-  },
-] as const;
+const BOT_PERMISSION_MODES = ['plan', 'default', 'acceptEdits', 'bypassPermissions'] as const;
 
 const COORDINATOR_SET: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
 
@@ -569,68 +529,23 @@ function BotFormModalContent({
 
   const permissionSection = (
     <div className="space-y-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <span className="text-xs font-semibold text-foreground">
-            {t('form.permissionLabel')}
-          </span>
-          <HelpTip content={t('form.permissionDefaultHint')} />
-        </div>
+      <div className="flex items-center gap-1.5">
+        <span className="text-xs font-semibold text-foreground">
+          {t('form.permissionLabel')}
+        </span>
+        <HelpTip content={t('form.permissionDefaultHint')} />
       </div>
 
-      <div
-        role="radiogroup"
-        aria-label={t('form.permissionLabel')}
-        className="grid grid-cols-2 gap-2"
-      >
-        {PERMISSION_OPTIONS.map((option) => {
-          const selected = permissionMode === option.value;
-          const OptionIcon = option.icon;
-          return (
-            <button
-              key={option.value}
-              type="button"
-              role="radio"
-              aria-checked={selected}
-              disabled={isReadOnly}
-              onClick={() => handlePermissionChange(option.value)}
-              className={cn(
-                'group relative flex items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-all duration-150',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60',
-                selected
-                  ? option.selectedClass
-                  : 'border-border/75 bg-background/80 text-foreground hover:border-border hover:bg-accent/40',
-              )}
-            >
-              <span
-                className={cn(
-                  'mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors',
-                  selected ? 'bg-background/80 shadow-xs' : 'bg-muted/70 text-muted-foreground group-hover:text-foreground',
-                  selected && option.iconClass,
-                )}
-              >
-                <OptionIcon className="h-3.5 w-3.5" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-xs font-semibold leading-tight">
-                  {t(option.labelKey)}
-                </span>
-                <span
-                  className={cn(
-                    'mt-0.5 block truncate text-[11px] leading-tight',
-                    selected ? 'opacity-80' : 'text-muted-foreground',
-                  )}
-                >
-                  {t(option.shortKey)}
-                </span>
-              </span>
-              {selected && (
-                <span className={cn('mt-1 h-2 w-2 shrink-0 rounded-full', option.dotClass)} />
-              )}
-            </button>
-          );
-        })}
-      </div>
+      <PermissionModePicker
+        value={permissionMode}
+        modes={BOT_PERMISSION_MODES}
+        disabled={isReadOnly}
+        ariaLabel={t('form.permissionLabel')}
+        heading={t('form.permissionLabel')}
+        onChange={handlePermissionChange}
+        getLabel={(mode) => t(`permissions.${mode}`, { defaultValue: mode })}
+        getDescription={(mode) => t(`permissions.${mode}Short`, { defaultValue: '' }) || undefined}
+      />
 
       {isBypassMode && (
         <div className="rounded-xl border border-amber-300/80 bg-amber-50/85 p-3 text-xs dark:border-amber-700/60 dark:bg-amber-950/35">

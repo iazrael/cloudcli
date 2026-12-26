@@ -15,7 +15,7 @@ import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog'
 import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
 import { ExpandableTextarea } from '@/modules/scheduled-jobs/ExpandableTextarea';
-import { LLMProviderLogo, UnifiedModelPicker } from '@/shared/ui';
+import { HelpTip, LLMProviderLogo, PermissionModePicker, UnifiedModelPicker } from '@/shared/ui';
 import { partitionEffortOptions } from '@/shared/ui/composerModelPickerUtils';
 import { findCatalogModelOption, readLocalDateTimeInputValue, toLocalDateTimeInputValue } from '@/shared/utils';
 import { DEFAULT_EFFORT_VALUE, SCHEDULED_JOB_ROTATE_AFTER_DAYS_OPTIONS } from '@/shared/constants';
@@ -427,21 +427,20 @@ export function ScheduledJobForm({
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="block">
-          <span className="text-xs font-medium text-muted-foreground">{t('form.permissionMode')}</span>
-          <select
+        <div className="space-y-1">
+          <div className="flex items-center gap-1.5">
+            <span className="text-xs font-medium text-muted-foreground">{t('form.permissionMode')}</span>
+            <HelpTip content={t('form.permissionHintUnattended')} />
+          </div>
+          <PermissionModePicker
+            compact
             value={effectivePermissionMode}
-            onChange={(event) => setPermissionMode(event.target.value)}
-            className="mt-1 w-full rounded-md border border-border/60 bg-background px-2 py-1.5 text-sm text-foreground"
-          >
-            {permissionModes.map((mode) => (
-              <option key={mode} value={mode}>{mode}</option>
-            ))}
-          </select>
-          <span className="mt-1 block text-[11px] leading-snug text-muted-foreground/70">
-            {t('form.permissionHintUnattended')}
-          </span>
-        </label>
+            modes={permissionModes}
+            ariaLabel={t('form.permissionMode')}
+            heading={t('form.permissionMode')}
+            onChange={(nextMode) => setPermissionMode(nextMode)}
+          />
+        </div>
 
         <div>
           <span className="text-xs font-medium text-muted-foreground">{t('form.schedule')}</span>

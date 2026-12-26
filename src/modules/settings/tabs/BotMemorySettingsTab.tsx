@@ -2,9 +2,6 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2, Cpu, Database, Info, Loader2, RefreshCw, RotateCcw, Sparkles, XCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import SettingsCard from '@/modules/settings/SettingsCard';
-import SettingsRow from '@/modules/settings/SettingsRow';
-import SettingsSection from '@/modules/settings/SettingsSection';
 import SettingsToggle from '@/modules/settings/SettingsToggle';
 import { BotConsolidationSettingsSection } from '@/modules/settings/tabs/BotConsolidationSettingsSection';
 import { BotExternalMemorySection } from '@/modules/settings/tabs/BotExternalMemorySection';
@@ -14,7 +11,7 @@ import type {
   FetchBotEmbeddingModelsResult,
   TestBotEmbeddingResult,
 } from '@/shared/types';
-import { Button } from '@/shared/ui';
+import { Button, HelpTip } from '@/shared/ui';
 import { cn } from '@/shared/utils';
 
 const LOCAL_LOOPBACK = '127.0.0.1';
@@ -318,290 +315,327 @@ export function BotMemorySettingsTab() {
               <span>{t('botMemory.loading')}</span>
             </div>
           ) : (
-          <SettingsSection
-            title={t('botMemory.sectionTitle')}
-            description={t('botMemory.sectionDescription')}
+          <section
+            className={cn(
+              'rounded-xl border transition-colors duration-200',
+              enabled
+                ? 'border-primary/35 bg-primary/[0.02] dark:border-primary/30 dark:bg-primary/[0.05]'
+                : 'border-border/75 bg-card',
+            )}
           >
-        <SettingsCard divided>
-          <SettingsRow
-            label={t('botMemory.enableLabel')}
-            description={t('botMemory.enableDescription')}
-          >
-            <SettingsToggle
-              ariaLabel={t('botMemory.enableLabel')}
-              checked={enabled}
-              disabled={isSaving}
-              onChange={setEnabled}
-            />
-          </SettingsRow>
-
-          <div className="space-y-4 p-4">
-            {/* Source badge & quick local presets */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs text-muted-foreground">
-                <Sparkles className="h-3.5 w-3.5" />
-                {sourceLabel}
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-xs text-muted-foreground">{t('botMemory.presetsLabel')}</span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={isSaving}
-                  onClick={() => applyPreset(OMLX_PRESET)}
-                >
-                  {t('botMemory.presetOmlx')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={isSaving}
-                  onClick={() => applyPreset(OLLAMA_PRESET)}
-                >
-                  {t('botMemory.presetOllama')}
-                </Button>
-              </div>
-            </div>
-
-            {/* Endpoint URL */}
-            <div className="space-y-1.5">
-              <label htmlFor="bot-embedding-url" className="block text-xs font-medium text-foreground">
-                {t('botMemory.endpointUrlLabel')}
-              </label>
-              <input
-                id="bot-embedding-url"
-                type="url"
-                value={endpointUrl}
-                onChange={(event) => setEndpointUrl(event.target.value)}
-                placeholder={OMLX_PRESET.endpointUrl}
-                disabled={isSaving}
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary"
-              />
-            </div>
-
-            {/* Model name + discovery */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="bot-embedding-model" className="block text-xs font-medium text-foreground">
-                  {t('botMemory.modelLabel')}
-                </label>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={isSaving || isFetchingModels || !endpointUrl.trim()}
-                  onClick={() => void handleFetchModels()}
-                  className="h-7 gap-1 px-2 text-xs"
-                >
-                  {isFetchingModels ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <RefreshCw className="h-3.5 w-3.5" />
-                  )}
-                  {t('botMemory.fetchModels')}
-                </Button>
-              </div>
-              <input
-                id="bot-embedding-model"
-                type="text"
-                value={model}
-                onChange={(event) => setModel(event.target.value)}
-                placeholder={OMLX_PRESET.model}
-                disabled={isSaving}
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary"
-              />
-              {discoveredModels.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {discoveredModels.map((item) => (
-                    <button
-                      key={item}
-                      type="button"
-                      onClick={() => setModel(item)}
-                      className={`rounded-full border px-2.5 py-0.5 text-xs transition-colors ${
-                        model === item
-                          ? 'border-primary bg-primary/10 text-primary'
-                          : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      {item}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Optional API Key */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="bot-embedding-apikey" className="block text-xs font-medium text-foreground">
-                  {t('botMemory.apiKeyLabel')}
-                </label>
-                {serverSettings?.hasApiKey && !clearApiKey && (
-                  <button
-                    type="button"
-                    disabled={isSaving}
-                    onClick={() => {
-                      setClearApiKey(true);
-                      setApiKeyInput('');
-                    }}
-                    className="text-xs text-muted-foreground underline hover:text-destructive"
+            <div className="divide-y divide-border/60">
+              {/* Header with icon badge, help tip, and switch */}
+              <div className="flex items-center justify-between gap-3 p-4">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span
+                    className={cn(
+                      'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors',
+                      enabled
+                        ? 'border-primary/30 bg-primary/12 text-primary'
+                        : 'border-border/60 bg-muted/60 text-muted-foreground',
+                    )}
                   >
-                    {t('botMemory.clearApiKey')}
-                  </button>
-                )}
-              </div>
-              <input
-                id="bot-embedding-apikey"
-                type="password"
-                autoComplete="off"
-                value={apiKeyInput}
-                onChange={(event) => {
-                  setApiKeyInput(event.target.value);
-                  if (event.target.value) {
-                    setClearApiKey(false);
-                  }
-                }}
-                placeholder={
-                  serverSettings?.hasApiKey && !clearApiKey
-                    ? t('botMemory.apiKeyStoredPlaceholder', { preview: serverSettings.apiKeyPreview })
-                    : t('botMemory.apiKeyPlaceholder')
-                }
-                disabled={isSaving}
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary"
-              />
-              {clearApiKey && (
-                <p className="text-xs text-amber-600 dark:text-amber-400">
-                  {t('botMemory.apiKeyWillClear')}
-                </p>
-              )}
-            </div>
-
-            {/* Min Cosine & Timeout */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <label htmlFor="bot-embedding-cosine" className="block text-xs font-medium text-foreground">
-                  {t('botMemory.minCosineLabel')}
-                </label>
-                <input
-                  id="bot-embedding-cosine"
-                  type="number"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={minCosineDraft}
-                  onChange={(event) => setMinCosineDraft(event.target.value)}
+                    <Sparkles className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <h3 className="truncate text-sm font-semibold text-foreground">
+                        {t('botMemory.sectionTitle')}
+                      </h3>
+                      <HelpTip content={`${t('botMemory.sectionDescription')} ${t('botMemory.hotReloadNote')}`} />
+                    </div>
+                    <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                      <span
+                        className={cn(
+                          'h-1.5 w-1.5 rounded-full',
+                          enabled ? 'bg-emerald-500' : 'bg-muted-foreground/50',
+                        )}
+                      />
+                      <span className="truncate">{sourceLabel}</span>
+                    </div>
+                  </div>
+                </div>
+                <SettingsToggle
+                  ariaLabel={t('botMemory.enableLabel')}
+                  checked={enabled}
                   disabled={isSaving}
-                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary"
+                  onChange={setEnabled}
                 />
-                <p className="text-xs text-muted-foreground">{t('botMemory.minCosineHint')}</p>
               </div>
-              <div className="space-y-1.5">
-                <label htmlFor="bot-embedding-timeout" className="block text-xs font-medium text-foreground">
-                  {t('botMemory.timeoutLabel')}
-                </label>
-                <input
-                  id="bot-embedding-timeout"
-                  type="number"
-                  min={1000}
-                  max={60000}
-                  step={500}
-                  value={timeoutMsDraft}
-                  onChange={(event) => setTimeoutMsDraft(event.target.value)}
-                  disabled={isSaving}
-                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary"
-                />
-                <p className="text-xs text-muted-foreground">{t('botMemory.timeoutHint')}</p>
-              </div>
-            </div>
 
-            {/* Action bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={isSaving || isTesting}
-                  onClick={() => void handleTest()}
-                  className="gap-1.5"
-                >
-                  {isTesting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  {t('botMemory.testConnection')}
-                </Button>
-                {(serverSettings?.source === 'ui' || serverSettings?.source === 'disabled') && (
+              {/* Quick presets strip (always reachable for one-click enable) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-muted/15 px-4 py-2.5">
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  {t('botMemory.presetsLabel')}
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
                   <Button
                     type="button"
-                    variant="ghost"
+                    variant="outline"
                     size="sm"
                     disabled={isSaving}
-                    onClick={() => void handleResetToEnv()}
-                    className="gap-1.5 text-muted-foreground"
+                    onClick={() => applyPreset(OMLX_PRESET)}
+                    className="h-7 rounded-lg px-2.5 text-xs"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    {t('botMemory.resetToEnv')}
+                    {t('botMemory.presetOmlx')}
                   </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isSaving}
+                    onClick={() => applyPreset(OLLAMA_PRESET)}
+                    className="h-7 rounded-lg px-2.5 text-xs"
+                  >
+                    {t('botMemory.presetOllama')}
+                  </Button>
+                </div>
+              </div>
+
+              {enabled && (
+                <div className="space-y-3.5 p-4">
+                  {/* Endpoint URL */}
+                  <div className="space-y-1.5">
+                    <label htmlFor="bot-embedding-url" className="block text-xs font-medium text-foreground">
+                      {t('botMemory.endpointUrlLabel')}
+                    </label>
+                    <input
+                      id="bot-embedding-url"
+                      type="url"
+                      value={endpointUrl}
+                      onChange={(event) => setEndpointUrl(event.target.value)}
+                      placeholder={OMLX_PRESET.endpointUrl}
+                      disabled={isSaving}
+                      className="h-9 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+                    />
+                  </div>
+
+                  {/* Model name + discovery */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="bot-embedding-model" className="block text-xs font-medium text-foreground">
+                        {t('botMemory.modelLabel')}
+                      </label>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={isSaving || isFetchingModels || !endpointUrl.trim()}
+                        onClick={() => void handleFetchModels()}
+                        className="h-7 gap-1 px-2 text-xs"
+                      >
+                        {isFetchingModels ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        )}
+                        {t('botMemory.fetchModels')}
+                      </Button>
+                    </div>
+                    <input
+                      id="bot-embedding-model"
+                      type="text"
+                      value={model}
+                      onChange={(event) => setModel(event.target.value)}
+                      placeholder={OMLX_PRESET.model}
+                      disabled={isSaving}
+                      className="h-9 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+                    />
+                    {discoveredModels.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {discoveredModels.map((item) => (
+                          <button
+                            key={item}
+                            type="button"
+                            onClick={() => setModel(item)}
+                            className={`rounded-full border px-2.5 py-0.5 text-xs transition-colors ${
+                              model === item
+                                ? 'border-primary bg-primary/10 text-primary'
+                                : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground'
+                            }`}
+                          >
+                            {item}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Optional API Key */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="bot-embedding-apikey" className="block text-xs font-medium text-foreground">
+                        {t('botMemory.apiKeyLabel')}
+                      </label>
+                      {serverSettings?.hasApiKey && !clearApiKey && (
+                        <button
+                          type="button"
+                          disabled={isSaving}
+                          onClick={() => {
+                            setClearApiKey(true);
+                            setApiKeyInput('');
+                          }}
+                          className="text-xs text-muted-foreground underline hover:text-destructive"
+                        >
+                          {t('botMemory.clearApiKey')}
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      id="bot-embedding-apikey"
+                      type="password"
+                      autoComplete="off"
+                      value={apiKeyInput}
+                      onChange={(event) => {
+                        setApiKeyInput(event.target.value);
+                        if (event.target.value) {
+                          setClearApiKey(false);
+                        }
+                      }}
+                      placeholder={
+                        serverSettings?.hasApiKey && !clearApiKey
+                          ? t('botMemory.apiKeyStoredPlaceholder', { preview: serverSettings.apiKeyPreview })
+                          : t('botMemory.apiKeyPlaceholder')
+                      }
+                      disabled={isSaving}
+                      className="h-9 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-primary"
+                    />
+                    {clearApiKey && (
+                      <p className="text-xs text-amber-600 dark:text-amber-400">
+                        {t('botMemory.apiKeyWillClear')}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Min Cosine & Timeout */}
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <label htmlFor="bot-embedding-cosine" className="block text-xs font-medium text-foreground">
+                          {t('botMemory.minCosineLabel')}
+                        </label>
+                        <HelpTip content={t('botMemory.minCosineHint')} />
+                      </div>
+                      <input
+                        id="bot-embedding-cosine"
+                        type="number"
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={minCosineDraft}
+                        onChange={(event) => setMinCosineDraft(event.target.value)}
+                        disabled={isSaving}
+                        className="h-9 w-full rounded-lg border border-border bg-background px-3 text-sm tabular-nums text-foreground outline-none focus:border-primary"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <label htmlFor="bot-embedding-timeout" className="block text-xs font-medium text-foreground">
+                          {t('botMemory.timeoutLabel')}
+                        </label>
+                        <HelpTip content={t('botMemory.timeoutHint')} />
+                      </div>
+                      <input
+                        id="bot-embedding-timeout"
+                        type="number"
+                        min={1000}
+                        max={60000}
+                        step={500}
+                        value={timeoutMsDraft}
+                        onChange={(event) => setTimeoutMsDraft(event.target.value)}
+                        disabled={isSaving}
+                        className="h-9 w-full rounded-lg border border-border bg-background px-3 text-sm tabular-nums text-foreground outline-none focus:border-primary"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Footer action bar + test/notice feedback */}
+              <div className="space-y-2.5 bg-muted/20 px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {enabled && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isSaving || isTesting}
+                        onClick={() => void handleTest()}
+                        className="h-8 gap-1.5 text-xs"
+                      >
+                        {isTesting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        {t('botMemory.testConnection')}
+                      </Button>
+                    )}
+                    {(serverSettings?.source === 'ui' || serverSettings?.source === 'disabled') && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={isSaving}
+                        onClick={() => void handleResetToEnv()}
+                        className="h-8 gap-1.5 text-xs text-muted-foreground"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        {t('botMemory.resetToEnv')}
+                      </Button>
+                    )}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={isSaving}
+                    onClick={() => void handleSave()}
+                    className="h-8 gap-1.5 text-xs"
+                  >
+                    {isSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    {t('botMemory.saveButton')}
+                  </Button>
+                </div>
+
+                {testResult && (
+                  <div
+                    role="status"
+                    className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+                      testResult.ok
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                        : 'border-destructive/40 bg-destructive/10 text-destructive'
+                    }`}
+                  >
+                    {testResult.ok ? (
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                    ) : (
+                      <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    )}
+                    <span>
+                      {testResult.ok
+                        ? t('botMemory.testSuccess', {
+                            dimensions: testResult.dimensions ?? 0,
+                            latencyMs: testResult.latencyMs,
+                          })
+                        : t('botMemory.testErrorDetail', {
+                            error: testResult.error || t('botMemory.testFailed'),
+                          })}
+                    </span>
+                  </div>
+                )}
+
+                {notice && (
+                  <p
+                    role={notice.kind === 'error' ? 'alert' : 'status'}
+                    className={`text-xs ${
+                      notice.kind === 'error'
+                        ? 'text-destructive'
+                        : 'text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {notice.text}
+                  </p>
                 )}
               </div>
-              <Button
-                type="button"
-                size="sm"
-                disabled={isSaving}
-                onClick={() => void handleSave()}
-                className="gap-1.5"
-              >
-                {isSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                {t('botMemory.saveButton')}
-              </Button>
             </div>
-
-            {/* Test result banner */}
-            {testResult && (
-              <div
-                role="status"
-                className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
-                  testResult.ok
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                    : 'border-destructive/40 bg-destructive/10 text-destructive'
-                }`}
-              >
-                {testResult.ok ? (
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 flex-shrink-0" />
-                ) : (
-                  <XCircle className="mt-0.5 h-4 w-4 flex-shrink-0" />
-                )}
-                <span>
-                  {testResult.ok
-                    ? t('botMemory.testSuccess', {
-                        dimensions: testResult.dimensions ?? 0,
-                        latencyMs: testResult.latencyMs,
-                      })
-                    : t('botMemory.testErrorDetail', {
-                        error: testResult.error || t('botMemory.testFailed'),
-                      })}
-                </span>
-              </div>
-            )}
-
-            {/* Save/error notice */}
-            {notice && (
-              <p
-                role={notice.kind === 'error' ? 'alert' : 'status'}
-                className={`text-xs ${
-                  notice.kind === 'error'
-                    ? 'text-destructive'
-                    : 'text-emerald-700 dark:text-emerald-300'
-                }`}
-              >
-                {notice.text}
-              </p>
-            )}
-
-            <p className="text-xs text-muted-foreground">{t('botMemory.hotReloadNote')}</p>
-          </div>
-        </SettingsCard>
-      </SettingsSection>
+          </section>
           )}
           <BotExternalMemorySection />
         </div>
