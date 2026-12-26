@@ -52,6 +52,10 @@ import { botsService } from './bots.service.js';
 export const DEFAULT_BOT_IDLE_CONSOLIDATION_MS = 5 * 60 * 1000;
 export const MAX_IDLE_EXTRACTION_FAILURES_BEFORE_FALLBACK = 3;
 
+// History and persistence failures must be bounded independently of extraction.
+const MAX_OTHER_BOUNDARY_FAILURES = 3;
+type BoundaryAttempts = { extraction: number; other: number };
+
 const MAX_FACT_CHARS = 220;
 const MAX_GOALS_PER_STATE = 8;
 const MAX_BLOCKERS_PER_STATE = 6;
@@ -716,14 +720,15 @@ export function createBotAutoConsolidator(
     || (!allowWhileBotLocked && runRegistry.isBotRunning(botId))
   );
 
-  const shouldRetry = (result: BotConsolidationResult): boolean => (
-    !disposed && !idleTimersBySessionId.has(result.sessionId)
+  const shouldRetry = (result: BotConsolidationResult, remaining: BoundaryAttempts): boolean => (
+    remaining.extraction > 0 && remaining.other > 0
+    && !disposed && !idleTimersBySessionId.has(result.sessionId)
     && (result.status === 'failed'
       || (result.status === 'preempted' && result.reason !== 'session_cancelled')
       || (result.status === 'skipped' && result.reason === 'bot_or_session_busy'))
   );
 
-  const scheduleIdleTimerInternal = (botId: string, sessionId: string, delayMs: number, attemptsLeft?: number): void => {
+  const scheduleIdleTimerInternal = (botId: string, sessionId: string, delayMs: number, remaining?: BoundaryAttempts): void => {
     clearSessionIdleTimer(sessionId);
     const timer = setTimeout(() => {
       idleTimersBySessionId.delete(sessionId);
@@ -734,16 +739,13 @@ export function createBotAutoConsolidator(
         || activeRunsByBotId.has(botId)
         || isSessionBusy(sessionId)
       ) {
-        scheduleIdleTimerInternal(botId, sessionId, Math.max(idleDelayMs, 50), attemptsLeft);
+        scheduleIdleTimerInternal(botId, sessionId, Math.max(idleDelayMs, 50), remaining);
         return;
       }
-      void runConsolidation(botId, sessionId, 'idle').then((result) => {
+      void runConsolidation(botId, sessionId, 'idle', { remaining }).then((result) => {
         // A replaced IM session may never receive another turn. Keep boundary retries
         // bounded, without replacing a newer debounce or reviving a cancelled session.
-        if (attemptsLeft === undefined || !shouldRetry(result)) return;
-        // Foreground work may interrupt even the final fallback attempt.
-        const remaining = result.status === 'failed' ? attemptsLeft - 1 : attemptsLeft;
-        if (remaining > 0) {
+        if (remaining && shouldRetry(result, remaining)) {
           scheduleIdleTimerInternal(botId, sessionId, idleDelayMs, remaining);
         }
       });
@@ -758,7 +760,7 @@ export function createBotAutoConsolidator(
     botId: string,
     sessionId: string,
     trigger: BotConsolidationTrigger,
-    runOptions: { allowWhileBotLocked?: boolean } = {},
+    runOptions: { allowWhileBotLocked?: boolean; remaining?: BoundaryAttempts } = {},
   ): Promise<BotConsolidationResult> => {
     const allowWhileBotLocked = runOptions.allowWhileBotLocked === true;
     clearSessionIdleTimer(sessionId);
@@ -986,6 +988,7 @@ export function createBotAutoConsolidator(
       };
     };
 
+    let failureKind: keyof BoundaryAttempts = 'other';
     try {
       const allMessages = await fetchSessionMessages(sessionId);
       if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
@@ -1129,6 +1132,7 @@ export function createBotAutoConsolidator(
             controller.signal,
           );
         } catch (extractError) {
+          failureKind = 'extraction';
           if (
             !allowFallback
             && !isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)
@@ -1309,6 +1313,7 @@ export function createBotAutoConsolidator(
       if (controller.signal.aborted || generationByBotId.get(botId) !== myGeneration) {
         return emitPreempted('aborted_on_preempt');
       }
+      if (runOptions.remaining) runOptions.remaining[failureKind] -= 1;
       const message = error instanceof Error ? error.message : String(error);
       console.warn('[BotAutoConsolidator] Consolidation failed:', {
         botId,
@@ -1360,10 +1365,12 @@ export function createBotAutoConsolidator(
       trigger: 'clear' | 'rotation' | 'compact',
       triggerOptions?: { allowWhileBotLocked?: boolean; rescheduleOnDefer?: boolean },
     ): Promise<BotConsolidationResult> {
-      return runConsolidation(botId, sessionId, trigger, triggerOptions).then((result) => {
-        if (triggerOptions?.rescheduleOnDefer && shouldRetry(result)) {
-          const attempts = result.status === 'failed' ? 1 : 0;
-          scheduleIdleTimerInternal(botId, sessionId, idleDelayMs, MAX_IDLE_EXTRACTION_FAILURES_BEFORE_FALLBACK - attempts);
+      const remaining = triggerOptions?.rescheduleOnDefer
+        ? { extraction: MAX_IDLE_EXTRACTION_FAILURES_BEFORE_FALLBACK, other: MAX_OTHER_BOUNDARY_FAILURES }
+        : undefined;
+      return runConsolidation(botId, sessionId, trigger, { ...triggerOptions, remaining }).then((result) => {
+        if (remaining && shouldRetry(result, remaining)) {
+          scheduleIdleTimerInternal(botId, sessionId, idleDelayMs, remaining);
         }
         return result;
       });

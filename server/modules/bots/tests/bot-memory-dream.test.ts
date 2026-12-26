@@ -1493,3 +1493,10 @@ test('Astra review P1/P2/P3 hardening: replace dedup, full input hash, 12-note i
     }
   });
 });
+
+test('dream JSON accepts a trailing explanation and bounds the trimmed summary', () => {
+  const bundle = { allowedRecordIds: new Set<string>(), memoryBullets: [], knowledgeNotes: [], episodeFiles: [] };
+  const raw = JSON.stringify({ skip: true, summary: '  ' + '甲'.repeat(241) + '  ' });
+  assert.equal(parseAndGuardDreamPlan(raw + '\nDone', bundle).summary, '甲'.repeat(239) + '…');
+  assert.throws(() => parseAndGuardDreamPlan('{invalid}', bundle), SyntaxError);
+});

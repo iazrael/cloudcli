@@ -15,6 +15,7 @@
 
 import { wrapWithBotContextEnvelope } from '@/shared/bot-context-envelope.js';
 import type { BotMemoryRecallHit, BotRecord } from '@/shared/types.js';
+import { truncateText } from '@/shared/utils.js';
 
 import { formatBotAgendaPromptSection } from './bot-agenda.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
@@ -133,14 +134,6 @@ const BOT_BEHAVIOR_GUIDANCE = [
 
 const BOT_BOOTSTRAP_GUIDANCE =
   'Bootstrap note: your persona & operating rules are currently empty. Clarify the user\'s goals, boundaries, and preferred style in 1–2 concise questions (or draft immediately if they gave enough detail), then submit a profile proposal for the user to review and apply with one click.';
-
-function truncateText(text: string, maxChars: number): string {
-  const trimmed = text.trim();
-  if (trimmed.length <= maxChars) {
-    return trimmed;
-  }
-  return `${trimmed.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
-}
 
 function isExternalMemoryHit(hit: BotMemoryRecallHit): boolean {
   return (

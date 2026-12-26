@@ -3700,6 +3700,19 @@ export function readBotProfileProposal(message: NormalizedMessage) {
 
 //----------------- BOT MEMORY TEXT NORMALIZATION ------------
 /**
+ * Trims Bot context and dream-plan text to a positive UTF-16 code unit limit.
+ * When clipped, the final ellipsis counts toward the limit. Used by
+ * bot-context.service.ts and bot-memory-dream.service.ts for prompt and summary bounds.
+ */
+export function truncateText(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) {
+    return trimmed;
+  }
+  return `${trimmed.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+/**
  * Normalizes a Bot semantic memory fact body into its canonical single-line lowercase key
  * by stripping HTML comments (e.g. `<!-- mem:<recordId> -->`) and collapsing line breaks.
  * Consumed by `bot-workspace.store.ts` and `bot-memory-manager.service.ts`.

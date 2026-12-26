@@ -47,6 +47,7 @@ import {
   isExistingDirectory,
   isTimeWithinWallClockWindow,
   isValidKnowledgeNoteSlug,
+  truncateText,
 } from '@/shared/utils.js';
 
 import { appendBotActivity } from './bot-activity.store.js';
@@ -297,24 +298,9 @@ function resolveDreamEffort(
   return trimmed;
 }
 
-function truncateText(text: string, maxChars: number): string {
-  const trimmed = text.trim();
-  if (trimmed.length <= maxChars) {
-    return trimmed;
-  }
-  return `${trimmed.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
-}
-
 function extractJsonObjectText(rawText: string): string {
   const trimmed = rawText.trim();
-  if (trimmed.startsWith('{')) {
-    try {
-      JSON.parse(trimmed);
-      return trimmed;
-    } catch {
-      // Fall through to outer-fence / brace-slice extraction.
-    }
-  }
+  // Slice only the outer braces. The caller parses once and validates the plan.
   const fullFenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
   if (fullFenced?.[1]) {
     return fullFenced[1].trim();

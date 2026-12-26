@@ -2789,37 +2789,70 @@ test('contextCleared boundary markers are ignored as consolidation noise', async
   });
 });
 
-test('interrupted boundary retry still reaches the third extraction fallback', async () => {
+for (const interruption of ['preemption', 'history failure']) {
+  test(`boundary retry after ${interruption} still reaches the third extraction fallback`, async () => {
+    await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
+      const memoryManager = createBotMemoryManager({ externalProviders: [] });
+      const bot = botsService.createBot({ projectPath, name: '抢占重试 Bot', defaultProvider: 'claude' });
+      const events: BotConsolidationResult[] = [];
+      let reads = 0;
+      const consolidator = createBotAutoConsolidator({
+        idleDelayMs: 30,
+        runRegistry: createBotRunRegistry(),
+        memoryManager,
+        fetchSessionMessages: async () => {
+          if (++reads === 2) {
+            if (interruption === 'history failure') throw new Error('temporary history failure');
+            consolidator.preempt(bot.botId, 'new-session');
+          }
+          return [
+            makeMessage('m1', 'user', '排查日志。以后默认先跑 typecheck 再提交。'),
+            makeMessage('m2', 'assistant', '已确认，稍后一起提交并验证。'),
+          ];
+        },
+        runAgentPrompt: async () => { throw new Error('temporary extraction failure'); },
+        onConsolidated: (result) => { events.push(result); },
+      });
+      try {
+        await consolidator.triggerImmediate(bot.botId, 'old-session', 'clear', { rescheduleOnDefer: true });
+        const deadline = Date.now() + 2000;
+        while (events.length < 4 && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 15));
+        }
+        assert.deepEqual(events.map(event => event.status), [
+          'failed', interruption === 'history failure' ? 'failed' : 'preempted', 'failed', 'consolidated',
+        ]);
+        assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, 'old-session')?.processedCount, 2);
+      } finally {
+        consolidator.shutdown();
+        memoryManager.close();
+      }
+    });
+  });
+}
+
+test('a persistent history failure stops after three boundary attempts', async () => {
   await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
-    const memoryManager = createBotMemoryManager({ externalProviders: [] });
-    const bot = botsService.createBot({ projectPath, name: '抢占重试 Bot', defaultProvider: 'claude' });
-    const events: BotConsolidationResult[] = [];
+    const bot = botsService.createBot({ projectPath, name: '历史异常 Bot', defaultProvider: 'claude' });
     let reads = 0;
     const consolidator = createBotAutoConsolidator({
-      idleDelayMs: 30,
+      idleDelayMs: 20,
       runRegistry: createBotRunRegistry(),
-      memoryManager,
       fetchSessionMessages: async () => {
-        if (++reads === 2) consolidator.preempt(bot.botId, 'new-session');
-        return [
-          makeMessage('m1', 'user', '排查日志。以后默认先跑 typecheck 再提交。'),
-          makeMessage('m2', 'assistant', '已确认，稍后一起提交并验证。'),
-        ];
+        reads++;
+        throw new Error('history unavailable');
       },
-      runAgentPrompt: async () => { throw new Error('temporary extraction failure'); },
-      onConsolidated: (result) => { events.push(result); },
     });
     try {
-      await consolidator.triggerImmediate(bot.botId, 'old-session', 'clear', { rescheduleOnDefer: true });
+      await consolidator.triggerImmediate(bot.botId, 'unreadable', 'clear', { rescheduleOnDefer: true });
       const deadline = Date.now() + 2000;
-      while (events.length < 4 && Date.now() < deadline) {
+      while (reads < 3 && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 15));
       }
-      assert.deepEqual(events.map(event => event.status), ['failed', 'preempted', 'failed', 'consolidated']);
-      assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, 'old-session')?.processedCount, 2);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(reads, 3);
     } finally {
       consolidator.shutdown();
-      memoryManager.close();
     }
   });
 });
