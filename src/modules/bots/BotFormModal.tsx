@@ -147,6 +147,17 @@ function BotFormModalContent({
 
   // Active settings tab when editing an existing Bot (`general` | `automation` | `im`).
   const [activeSettingsTab, setActiveSettingsTab] = useState<'general' | 'automation' | 'im'>('general');
+  // Tracks which edit tabs have been visited so mounted tabs stay alive (no unmount/refetch flicker when switching).
+  const [visitedTabs, setVisitedTabs] = useState<Record<'general' | 'automation' | 'im', boolean>>({
+    general: true,
+    automation: false,
+    im: false,
+  });
+
+  const handleSelectSettingsTab = (tabKey: 'general' | 'automation' | 'im') => {
+    setActiveSettingsTab(tabKey);
+    setVisitedTabs((prev) => (prev[tabKey] ? prev : { ...prev, [tabKey]: true }));
+  };
 
   const initialOccupiedPaths = new Set((existingBots ?? []).map((entry) => entry.projectPath));
   const initialProjectPath = bot?.projectPath
@@ -583,16 +594,16 @@ function BotFormModalContent({
     >
       <div
         className={cn(
-          'flex max-h-[90vh] w-full flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl',
-          isEditing && activeSettingsTab !== 'general' ? 'max-w-2xl' : 'max-w-lg',
+          'flex w-full min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl',
+          isEditing ? 'h-[min(680px,88dvh)] max-w-2xl' : 'max-h-[90vh] max-w-lg',
         )}
       >
-        <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
-          <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+        <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3.5 sm:px-5">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
               <Bot className="h-4 w-4" />
             </span>
-            <h2 className="text-base font-semibold text-foreground">
+            <h2 className="truncate text-base font-semibold text-foreground">
               {isEditing ? t('form.editTitle') : t('form.createTitle')}
             </h2>
           </div>
@@ -601,7 +612,7 @@ function BotFormModalContent({
             onClick={onClose}
             disabled={saving}
             aria-label={t('actions.close')}
-            className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="shrink-0 rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             <X className="h-4 w-4" />
           </button>
@@ -611,7 +622,7 @@ function BotFormModalContent({
           <div
             role="tablist"
             aria-label={t('form.editTitle')}
-            className="flex items-center gap-1 border-b border-border/70 bg-muted/20 px-5 pt-2"
+            className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/70 bg-muted/20 px-4 pt-2 sm:px-5"
           >
             {(['general', 'automation', 'im'] as const).map((tabKey) => {
               const selected = activeSettingsTab === tabKey;
@@ -621,9 +632,9 @@ function BotFormModalContent({
                   type="button"
                   role="tab"
                   aria-selected={selected}
-                  onClick={() => setActiveSettingsTab(tabKey)}
+                  onClick={() => handleSelectSettingsTab(tabKey)}
                   className={cn(
-                    'inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors',
+                    'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors',
                     selected
                       ? 'border-primary text-primary'
                       : 'border-transparent text-muted-foreground hover:text-foreground',
@@ -637,17 +648,36 @@ function BotFormModalContent({
           </div>
         )}
 
-        {isEditing && bot && activeSettingsTab === 'im' ? (
-          <div className="min-h-0 flex-1 overflow-y-auto">
+        {isEditing && bot && visitedTabs.im && (
+          <div
+            className={cn(
+              'min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto',
+              activeSettingsTab !== 'im' && 'hidden',
+            )}
+          >
             <BotImChannelsTab bot={bot} isReadOnly={isReadOnly} />
           </div>
-        ) : isEditing && bot && activeSettingsTab === 'automation' ? (
-          <div className="min-h-0 flex-1 overflow-y-auto">
+        )}
+
+        {isEditing && bot && visitedTabs.automation && (
+          <div
+            className={cn(
+              'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
+              activeSettingsTab !== 'automation' && 'hidden',
+            )}
+          >
             <BotAutomationTab bot={bot} isReadOnly={isReadOnly} />
           </div>
-        ) : (
-        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-          <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+        )}
+
+        <form
+          onSubmit={handleSubmit}
+          className={cn(
+            'flex min-h-0 min-w-0 flex-1 flex-col',
+            isEditing && activeSettingsTab !== 'general' && 'hidden',
+          )}
+        >
+          <div className="flex-1 space-y-4 overflow-y-auto overflow-x-hidden px-4 py-4 sm:px-5">
             {isReadOnly && (
               <div className="flex items-start gap-2 rounded-md border border-amber-200/80 bg-amber-50/80 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
                 <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-amber-600 dark:text-amber-400" />
@@ -857,7 +887,7 @@ function BotFormModalContent({
             )}
           </div>
 
-          <div className="flex items-center justify-end gap-2 border-t border-border bg-muted/30 px-5 py-3">
+          <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-muted/30 px-4 py-3 sm:px-5">
             <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
               {isReadOnly ? t('actions.close') : t('actions.cancel')}
             </Button>
@@ -872,7 +902,6 @@ function BotFormModalContent({
             )}
           </div>
         </form>
-        )}
       </div>
 
       {/* Unified multi-provider model picker filtered to Bot coordinator providers */}

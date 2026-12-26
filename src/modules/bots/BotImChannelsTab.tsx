@@ -377,9 +377,9 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
   };
 
   return (
-    <div className="space-y-4 px-5 py-4 text-sm">
+    <div className="min-w-0 space-y-4 overflow-x-hidden px-4 py-4 text-sm sm:px-5">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="space-y-1">
+        <div className="min-w-0 space-y-1">
           <h3 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
             <MessageSquare className="h-4 w-4 text-primary" />
             <span>{t('im.title')}</span>
@@ -616,10 +616,10 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
             return (
               <div
                 key={conn.connectionId}
-                className="space-y-3 rounded-lg border border-border bg-card p-3.5"
+                className="min-w-0 space-y-3 overflow-hidden rounded-lg border border-border bg-card p-3.5"
               >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="flex items-start gap-2.5">
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
                     <div
                       className={cn(
                         'mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border',
@@ -630,12 +630,14 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                     >
                       <ImPlatformIcon platform={conn.platform} className="h-4 w-4" />
                     </div>
-                    <div className="space-y-0.5">
+                    <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-semibold text-foreground">{conn.displayName}</span>
+                        <span className="min-w-0 truncate font-semibold text-foreground" title={conn.displayName}>
+                          {conn.displayName}
+                        </span>
                         <span
                           className={cn(
-                            'rounded-full border px-2 py-0.5 text-[10px] font-medium',
+                            'shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-medium',
                             weixin
                               ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
                               : 'border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-900 dark:bg-violet-950/40 dark:text-violet-300',
@@ -645,7 +647,7 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                         </span>
                         <span
                           className={cn(
-                            'rounded-full px-2 py-0.5 text-[10px] font-medium',
+                            'shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium',
                             conn.status === 'connected'
                               ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
                               : conn.status === 'error'
@@ -656,11 +658,14 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                           {t(`im.status.${conn.status}`, { defaultValue: conn.status })}
                         </span>
                       </div>
-                      <p className="font-mono text-[11px] text-muted-foreground">
+                      <p
+                        className="truncate font-mono text-[11px] text-muted-foreground"
+                        title={`${weixin ? t('im.wxAccount') : 'Workspace'}: ${conn.workspaceId} · ${conn.credentialMask}`}
+                      >
                         {weixin ? t('im.wxAccount') : 'Workspace'}: {conn.workspaceId} · {conn.credentialMask}
                       </p>
                       {conn.lastError && (
-                        <p className="text-[11px] text-red-600 dark:text-red-400">{conn.lastError}</p>
+                        <p className="break-words text-[11px] text-red-600 dark:text-red-400">{conn.lastError}</p>
                       )}
                     </div>
                   </div>
@@ -769,16 +774,18 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                       {details.bindings.map((binding) => (
                         <span
                           key={binding.bindingId}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1 font-mono text-xs"
+                          className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-1 font-mono text-xs"
                         >
-                          <span>{binding.externalUserId}</span>
+                          <span className="min-w-0 truncate" title={binding.externalUserId}>
+                            {binding.externalUserId}
+                          </span>
                           {!weixin && !isReadOnly && (
                             <button
                               type="button"
                               aria-label={`${t('im.removeBinding')} ${binding.externalUserId}`}
                               disabled={busyActionKey === `unbind:${binding.bindingId}`}
                               onClick={() => void handleRemoveBinding(conn.connectionId, binding.bindingId)}
-                              className="text-muted-foreground hover:text-destructive"
+                              className="shrink-0 text-muted-foreground hover:text-destructive"
                             >
                               ×
                             </button>
@@ -822,19 +829,25 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                       {details.conversations.map((conv) => (
                         <div
                           key={conv.conversationId}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-xs"
+                          className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-2 text-xs"
                         >
-                          <div className="min-w-0">
-                            <span className="font-mono text-foreground">{conv.canonicalThreadKey}</span>
-                            <span className="ml-2 font-mono text-[11px] text-muted-foreground">
+                          <div className="min-w-0 flex-1 space-y-0.5 overflow-hidden">
+                            <div
+                              className="truncate font-mono text-[11px] text-foreground"
+                              title={conv.canonicalThreadKey}
+                            >
+                              {conv.canonicalThreadKey}
+                            </div>
+                            <div className="truncate font-mono text-[10px] text-muted-foreground">
                               → {conv.sessionId.slice(0, 8)} ({conv.status})
-                            </span>
+                            </div>
                           </div>
                           {!isReadOnly && conv.status === 'active' && (
                             <Button
                               type="button"
                               size="sm"
                               variant="ghost"
+                              className="shrink-0 whitespace-nowrap"
                               disabled={busyActionKey === `reset:${conv.conversationId}`}
                               onClick={() => void handleResetConversation(conn.connectionId, conv.conversationId)}
                             >
@@ -861,12 +874,12 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                           key={item.inboxId}
                           className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300/70 bg-amber-50/70 px-2.5 py-1.5 text-xs dark:border-amber-800/60 dark:bg-amber-950/30"
                         >
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="font-medium text-amber-900 dark:text-amber-200">
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="truncate font-medium text-amber-900 dark:text-amber-200">
                               {t('im.reconciliationBadge')}
                               {item.sessionId ? ` · ${item.sessionId.slice(0, 8)}` : ''}
                             </div>
-                            <p className="text-[11px] text-amber-800/90 dark:text-amber-200/80">
+                            <p className="break-words text-[11px] text-amber-800/90 dark:text-amber-200/80">
                               {item.errorMessage || item.errorCode || t('im.reconciliationDefaultHint')}
                             </p>
                           </div>
@@ -895,20 +908,21 @@ export function BotImChannelsTab({ bot, isReadOnly = false }: BotImChannelsTabPr
                                 : 'border-red-300/70 bg-red-50/70 dark:border-red-900/60 dark:bg-red-950/30',
                             )}
                           >
-                            <div className="min-w-0 space-y-0.5">
+                            <div className="min-w-0 flex-1 space-y-0.5">
                               <div
                                 className={cn(
-                                  'font-medium',
+                                  'truncate font-medium',
                                   isUncertain
                                     ? 'text-amber-900 dark:text-amber-200'
                                     : 'text-red-900 dark:text-red-200',
                                 )}
+                                title={item.segmentKey}
                               >
                                 {t(isUncertain ? 'im.uncertainOutboxBadge' : 'im.failedOutboxBadge')} · {item.segmentKey}
                               </div>
                               <p
                                 className={cn(
-                                  'text-[11px]',
+                                  'break-words text-[11px]',
                                   isUncertain
                                     ? 'text-amber-800/90 dark:text-amber-200/80'
                                     : 'text-red-800/90 dark:text-red-300/80',
