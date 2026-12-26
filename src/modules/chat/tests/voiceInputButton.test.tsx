@@ -1,4 +1,3 @@
-import type { ButtonHTMLAttributes } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
 
@@ -6,9 +5,7 @@ import VoiceInputButton from '@/modules/chat/composer/VoiceInputButton';
 import type { VoiceInputState } from '@/shared/types';
 
 vi.mock('react-i18next',()=>({useTranslation:()=>({t:(key:string)=>key})}));
-vi.mock('@/modules/chat/composer/PromptInput',()=>({
-  PromptInputButton: ({tooltip: _tooltip,...props}:ButtonHTMLAttributes<HTMLButtonElement> & {tooltip: unknown})=><button {...props}/>,
-}));
+
 
 function setup(state:VoiceInputState='idle'){
   const callbacks={onStart:vi.fn(),onFinish:vi.fn(),onCancel:vi.fn(),onToggle:vi.fn()};
@@ -60,4 +57,18 @@ test('keyboard/assistive click is a toggle and pointercancel cancels',()=>{
   v.pointer('pointercancel');
   expect(v.onCancel).toHaveBeenCalledTimes(1);
   expect(v.onFinish).not.toHaveBeenCalled();
+});
+
+test('exposes a standalone stable control with state semantics, including non-spinning uncertain state', () => {
+  const v=setup();
+  expect(v.button.className).toContain('h-12 w-12');
+  v.rerender('connecting');
+  expect(v.button.getAttribute('aria-busy')).toBe('true');
+  v.rerender('recording');
+  expect(v.button.getAttribute('data-voice-state')).toBe('recording');
+  expect(v.button.getAttribute('aria-pressed')).toBe('true');
+  v.rerender('uncertain');
+  expect(v.button.getAttribute('aria-pressed')).toBe('false');
+  expect(v.button.getAttribute('aria-label')).toBe('voice.checkStatus');
+  expect(v.button.querySelector('.animate-spin')).toBeNull();
 });

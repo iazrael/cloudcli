@@ -43,6 +43,9 @@ export function useVoiceInput(
   const [state, setState] = useState<VoiceInputState>('idle');
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // The meter is an ephemeral visual sink, not transcript or React state.
+  const meterRef = useRef<HTMLSpanElement>(null);
+  const meterClock = useRef(-Infinity);
   const turnRef = useRef<Turn | null>(null);
   const scopeRef = useRef(scope);
   const accountRef = useRef(account);
@@ -54,6 +57,8 @@ export function useVoiceInput(
   }, [scope,account,onAccepted]);
 
   const stopAudio = useCallback((turn: Turn) => {
+    meterRef.current?.style.setProperty('--voice-level', '0');
+    meterClock.current = -Infinity;
     turn.stream?.getTracks().forEach((track) => {track.onended = null; track.onmute = null; track.stop();});
     if (turn.capture) {turn.capture.port.onmessage = null; turn.capture.disconnect(); turn.capture = undefined;}
     if (turn.source) {turn.source.disconnect(); turn.source = undefined;}
@@ -260,7 +265,19 @@ export function useVoiceInput(
                 const view = new DataView(binary);
                 view.setUint32(0, VOICE_VERSION, true);
                 view.setUint32(4, turn.seq++, true);
-                for (let i = 0; i < samples.length; i++) view.setInt16(VOICE_HEADER_BYTES + i * 2, samples[i], true);
+                const now = performance.now();
+                const sampleMeter = turn.intent === 'record' && now - meterClock.current >= 100;
+                let squares = 0;
+                for (let i = 0; i < samples.length; i++) {
+                  view.setInt16(VOICE_HEADER_BYTES + i * 2, samples[i], true);
+                  if (sampleMeter) squares += (samples[i] / 32768) ** 2;
+                }
+                if (sampleMeter) {
+                  meterClock.current = now;
+                  const rms = Math.sqrt(squares / samples.length);
+                  const level = Math.min(1, Math.max(0, (20 * Math.log10(Math.max(rms, 0.00001)) + 50) / 38));
+                  meterRef.current?.style.setProperty('--voice-level', level.toFixed(3));
+                }
                 try {socket.send(binary);} catch {fail('connection');}
               } else if (frame.type === 'flushed' && turn.intent === 'flush') {
                 if (!turn.seq) { dispose(turn, 'empty'); return; }
@@ -303,6 +320,7 @@ export function useVoiceInput(
     if (!turn || turn.intent !== 'record') return;
     // Release while permission, setup, or network is pending: never submit unseen audio.
     if (!turn.capture) { cancel(); return; }
+    meterRef.current?.style.setProperty('--voice-level', '0');
     turn.intent = 'flush';
     setState('finalizing');
     clearTimeout(turn.timer);
@@ -316,5 +334,5 @@ export function useVoiceInput(
     else if (state === 'uncertain' && turnRef.current) void checkReceipt(turnRef.current);
   }, [state, start, finish, checkReceipt]);
 
-  return {state, text, error, start, finish, cancel, toggle, dismiss: () => {setText(''); setError(null);}};
+  return {state, text, error, meterRef, start, finish, cancel, toggle, dismiss: () => {setText(''); setError(null);}};
 }
