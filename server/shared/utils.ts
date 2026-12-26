@@ -3859,8 +3859,11 @@ export function isTimeWithinWallClockWindow(
       if (Number.isFinite(hourPart) && Number.isFinite(minPart)) {
         nowMins = (hourPart % 24) * 60 + minPart;
       }
-    } catch {
-      // Fall back to server local wall-clock time on invalid timezone strings.
+    } catch (error) {
+      console.warn('[WallClockWindow] Invalid timezone; falling back to server local time:', {
+        timeZone: timeZone.trim(),
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }
   if (startMins < endMins) {

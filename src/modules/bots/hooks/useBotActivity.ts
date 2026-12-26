@@ -165,60 +165,18 @@ export function useBotActivity(
     if (!enabled || !botId) {
       return;
     }
-    const targetBotId = botId;
-    const seq = ++reqSeqRef.current;
+    let active = true;
     offsetRef.current = 0;
-    void (async () => {
-      try {
-        const response = await api.bots.listActivity(targetBotId, {
-          type: typeFilter === 'all' ? undefined : typeFilter,
-          limit: ACTIVITY_PAGE_SIZE,
-          offset: 0,
-        });
-        if (seq !== reqSeqRef.current || activeBotIdRef.current !== targetBotId) {
-          return;
-        }
-        if (!response.ok) {
-          const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
-          setSnapshot((prev) => ({
-            botId: targetBotId,
-            entries: prev?.botId === targetBotId ? prev.entries : [],
-            total: prev?.botId === targetBotId ? prev.total : 0,
-            hasMore: prev?.botId === targetBotId ? prev.hasMore : false,
-            error: message,
-          }));
-          setSettledKey(filterKey);
-          return;
-        }
-        const payload = (await response.json()) as { data?: BotActivityListResponse };
-        if (seq !== reqSeqRef.current || activeBotIdRef.current !== targetBotId) {
-          return;
-        }
-        const nextEntries = Array.isArray(payload.data?.entries) ? payload.data.entries : [];
-        offsetRef.current = nextEntries.length;
-        setSnapshot({
-          botId: targetBotId,
-          entries: nextEntries,
-          total: Number(payload.data?.total ?? nextEntries.length),
-          hasMore: Boolean(payload.data?.hasMore),
-          error: null,
-        });
-        setSettledKey(filterKey);
-      } catch (err) {
-        if (seq === reqSeqRef.current && activeBotIdRef.current === targetBotId) {
-          const message = err instanceof Error ? err.message : 'Failed to load activity log.';
-          setSnapshot((prev) => ({
-            botId: targetBotId,
-            entries: prev?.botId === targetBotId ? prev.entries : [],
-            total: prev?.botId === targetBotId ? prev.total : 0,
-            hasMore: prev?.botId === targetBotId ? prev.hasMore : false,
-            error: message,
-          }));
-          setSettledKey(filterKey);
-        }
+    queueMicrotask(() => {
+      if (active) {
+        void fetchPage(0, false);
       }
-    })();
-  }, [botId, enabled, filterKey, typeFilter]);
+    });
+    return () => {
+      active = false;
+      reqSeqRef.current += 1;
+    };
+  }, [botId, enabled, fetchPage]);
 
   useEffect(() => {
     if (!enabled || !botId || typeof window === 'undefined') {

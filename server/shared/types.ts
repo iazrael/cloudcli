@@ -3138,6 +3138,12 @@ export type BotDreamLastRunStats = {
  * Persisted metadata saved in `<projectPath>/.bot/dream-state.json` for dirty-gating,
  * cooldown enforcement, and surfacing last-dream summaries in the UI.
  */
+export type BotDreamPendingDeleteNote = {
+  slug: string;
+  contentSha256: string;
+  updatedAtMs: number;
+};
+
 export type BotDreamState = {
   lastDreamAtMs: number | null;
   lastTrigger: BotDreamTrigger | null;
@@ -3147,6 +3153,8 @@ export type BotDreamState = {
   lastBackupDir: string | null;
   lastStatus: 'completed' | 'skipped' | 'failed' | null;
   lastError: string | null;
+  /** Deferred old topic deletions recorded if a dreaming run is interrupted after ledger mutations start. */
+  pendingDeleteSlugs?: BotDreamPendingDeleteNote[];
 };
 
 /**

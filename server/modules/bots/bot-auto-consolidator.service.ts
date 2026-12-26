@@ -902,28 +902,53 @@ export function createBotAutoConsolidator(
         }))
         .filter((fact) => fact.content.length > 0 && (fact.importance ?? 4) >= 4);
 
+      const freshPersonaText = botsService.getMemoryPersona(freshBot);
+
       let durableFactsWritten = 0;
-      const factCount = Math.max(durableFacts.length, committed?.facts.length ?? 0);
-      for (let idx = 0; idx < factCount; idx++) {
+      const committedFacts = committed?.facts ?? [];
+      for (const committedFact of committedFacts) {
         if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
           return { preempted: true, reason: 'preempted_during_fact_persist' };
         }
-        const committedFact = committed?.facts[idx];
-        const fact = durableFacts[idx];
+        await memoryManager.retain(committedFact);
+        durableFactsWritten += 1;
+      }
+      // Allocate contiguous `fact:<slot>` opIds so skipping a duplicate never leaves a gap
+      // that would truncate `readCommittedBatch` on cursorless crash recovery.
+      let nextFactSlot = committedFacts.length;
+      for (let idx = committedFacts.length; idx < durableFacts.length; idx++) {
+        if (isStale(botId, myGeneration, controller.signal, allowWhileBotLocked)) {
+          return { preempted: true, reason: 'preempted_during_fact_persist' };
+        }
+        const fact = durableFacts[idx]!;
         // `memoryManager.retain` atomically appends to `ledger.jsonl`, mirrors `semantic` facts
         // into `MEMORY.md` with `<!-- mem:<recordId> -->`, and refreshes `.bot/index.db`.
-        await memoryManager.retain(committedFact ?? {
-          botId: freshBot.botId,
-          opId: `${baseOpKey}:fact:${idx}`,
-          tier: 'semantic',
-          category: fact!.category,
-          content: truncateInline(fact!.content, 480),
-          importance: fact!.importance ?? 4,
-          tags: fact!.tags ?? ['auto-consolidated', effectiveTrigger],
-          sourceSessionId: sessionId,
-          ...(fact!.supersedesRecordId ? { supersedesRecordId: fact!.supersedesRecordId } : {}),
-        });
-        durableFactsWritten += 1;
+        try {
+          await memoryManager.retain({
+            botId: freshBot.botId,
+            opId: `${baseOpKey}:fact:${nextFactSlot}`,
+            tier: 'semantic',
+            category: fact.category,
+            content: truncateInline(fact.content, 480),
+            importance: fact.importance ?? 4,
+            tags: fact.tags ?? ['auto-consolidated', effectiveTrigger],
+            sourceSessionId: sessionId,
+            ...(fact.supersedesRecordId ? { supersedesRecordId: fact.supersedesRecordId } : {}),
+            rejectNearDuplicates: true,
+            personaText: freshPersonaText,
+          });
+          nextFactSlot += 1;
+          durableFactsWritten += 1;
+        } catch (error) {
+          if (
+            error instanceof AppError
+            && (error.code === 'BOT_MEMORY_DUPLICATE_FACT' || error.code === 'BOT_MEMORY_DUPLICATES_PERSONA')
+          ) {
+            // Skip duplicate or persona-polluting fact without consuming a slot or aborting remaining facts.
+            continue;
+          }
+          throw error;
+        }
       }
 
       const invalidatedIds = (plan.invalidatedRecordIds ?? [])
@@ -1149,16 +1174,23 @@ export function createBotAutoConsolidator(
             if (!cleanedContent) {
               continue;
             }
-            if (!rawFact.supersedesRecordId) {
-              const dup = findSemanticMemoryDuplicateReason(cleanedContent, {
-                personaText,
-                activeRecords: trackedActive,
-              });
-              if (dup) {
-                continue;
-              }
+            const compareRecords = rawFact.supersedesRecordId
+              ? trackedActive.filter((rec) => rec.recordId !== rawFact.supersedesRecordId)
+              : trackedActive;
+            const dup = findSemanticMemoryDuplicateReason(cleanedContent, {
+              personaText,
+              activeRecords: compareRecords,
+            });
+            if (dup) {
+              continue;
             }
             acceptedFacts.push({ ...rawFact, content: cleanedContent });
+            if (rawFact.supersedesRecordId) {
+              const supersededIdx = trackedActive.findIndex((rec) => rec.recordId === rawFact.supersedesRecordId);
+              if (supersededIdx >= 0) {
+                trackedActive.splice(supersededIdx, 1);
+              }
+            }
             trackedActive.push({
               recordId: `pending:${acceptedFacts.length}`,
               content: cleanedContent,

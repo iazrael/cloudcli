@@ -163,7 +163,11 @@ function buildInitialMemoryArchiveContent(botName: string): string {
   ].join('\n');
 }
 
-function atomicWriteUtf8(filePath: string, content: string): void {
+/**
+ * Atomically writes UTF-8 text via a sibling temporary file + rename.
+ * Consumed by `bot-workspace.store.ts` and `bot-activity.store.ts`.
+ */
+export function atomicWriteUtf8(filePath: string, content: string): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`;
   try {
@@ -172,8 +176,14 @@ function atomicWriteUtf8(filePath: string, content: string): void {
   } catch (error) {
     try {
       fs.unlinkSync(tempPath);
-    } catch {
-      // Best-effort temp cleanup.
+    } catch (unlinkError) {
+      const code = (unlinkError as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT') {
+        console.warn('[BotWorkspaceStore] Failed to remove temporary file after atomic write failure:', {
+          tempPath,
+          error: unlinkError instanceof Error ? unlinkError.message : String(unlinkError),
+        });
+      }
     }
     throw error;
   }
@@ -2063,6 +2073,19 @@ export const botWorkspaceStore = {
         || parsed.lastStatus === 'failed'
         ? parsed.lastStatus
         : null;
+      const pendingDeleteSlugs = Array.isArray(parsed.pendingDeleteSlugs)
+        ? parsed.pendingDeleteSlugs
+            .filter(
+              (entry): entry is Record<string, unknown> =>
+                Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry),
+            )
+            .map((entry) => ({
+              slug: typeof entry.slug === 'string' ? entry.slug.trim().toLowerCase() : '',
+              contentSha256: typeof entry.contentSha256 === 'string' ? entry.contentSha256 : '',
+              updatedAtMs: typeof entry.updatedAtMs === 'number' ? entry.updatedAtMs : 0,
+            }))
+            .filter((entry) => isValidKnowledgeNoteSlug(entry.slug) && Boolean(entry.contentSha256))
+        : [];
       return {
         lastDreamAtMs: typeof parsed.lastDreamAtMs === 'number' ? parsed.lastDreamAtMs : null,
         lastTrigger,
@@ -2072,6 +2095,7 @@ export const botWorkspaceStore = {
         lastBackupDir: typeof parsed.lastBackupDir === 'string' ? parsed.lastBackupDir : null,
         lastStatus,
         lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null,
+        ...(pendingDeleteSlugs.length > 0 ? { pendingDeleteSlugs } : {}),
       };
     } catch (error) {
       throw new Error('Unable to read dream state', { cause: error });

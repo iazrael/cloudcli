@@ -1124,13 +1124,13 @@ export function BotMemoryPanel({
                   const durationText = formatDurationCompact(entry.durationMs);
                   const details = entry.details;
                   const upsertedNotes = Array.isArray(details?.upsertedNotes)
-                    ? (details.upsertedNotes as string[])
+                    ? details.upsertedNotes.filter((item): item is string => typeof item === 'string')
                     : [];
                   const cleanedEpisodes = Array.isArray(details?.cleanedEpisodes)
-                    ? (details.cleanedEpisodes as string[])
+                    ? details.cleanedEpisodes.filter((item): item is string => typeof item === 'string')
                     : [];
                   const upsertedFacts = Array.isArray(details?.upsertedFacts)
-                    ? (details.upsertedFacts as string[])
+                    ? details.upsertedFacts.filter((item): item is string => typeof item === 'string')
                     : [];
                   const backupDir = typeof details?.backupDir === 'string' ? details.backupDir : null;
                   const hasRichDetails = upsertedNotes.length > 0

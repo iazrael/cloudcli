@@ -221,8 +221,10 @@ export type RetainBotMemoryInput = {
   opId?: string;
   recordId?: string;
   nowMs?: number;
-  /** Enforces strict long-term memory deduplication against active semantic memories and persona text (used by MCP `bot_memory_retain`). */
+  /** Enforces strict long-term memory deduplication against active semantic memories and persona text. */
   rejectNearDuplicates?: boolean;
+  /** Optional record IDs excluded from near-duplicate checks during multi-record merges (in addition to `supersedesRecordId`). */
+  ignoreDuplicateRecordIds?: string[];
   /** Optional current Bot persona (`AGENTS.md` / `soulPrompt`) used when `rejectNearDuplicates` is enabled. */
   personaText?: string;
 };
@@ -1899,14 +1901,27 @@ export function createBotMemoryManager(options: {
           return { record: existingOp, deduplicated: true };
         }
 
-        if (input.rejectNearDuplicates && !supersedesRecordId && effectiveTier === 'semantic') {
+        if (input.rejectNearDuplicates && effectiveTier === 'semantic') {
           const activeSemantic = await listAllRecordsUnlocked(workspaceTarget.projectPath, {
             includeInvalidated: false,
             tiers: ['semantic'],
           });
+          const excludedIds = new Set<string>();
+          if (supersedesRecordId) {
+            excludedIds.add(supersedesRecordId);
+          }
+          for (const extraId of input.ignoreDuplicateRecordIds ?? []) {
+            const trimmed = extraId.trim();
+            if (trimmed) {
+              excludedIds.add(trimmed);
+            }
+          }
+          const candidateActive = excludedIds.size > 0
+            ? activeSemantic.filter((rec) => !excludedIds.has(rec.recordId))
+            : activeSemantic;
           const dupReason = findSemanticMemoryDuplicateReason(content, {
             personaText: input.personaText,
-            activeRecords: activeSemantic,
+            activeRecords: candidateActive,
           });
           if (dupReason?.kind === 'persona') {
             throw new AppError(

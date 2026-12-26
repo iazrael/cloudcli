@@ -7,7 +7,7 @@
  * `bot-agenda.service.ts`, `bot-memory-manager.service.ts`, `bots.routes.ts`, and tests.
  */
 
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -20,12 +20,19 @@ import type {
 } from '@/shared/types.js';
 import { AppError, isExistingDirectory } from '@/shared/utils.js';
 
-import { ensureGitExcludeForBotDir } from './bot-workspace.store.js';
+import { atomicWriteUtf8, ensureGitExcludeForBotDir } from './bot-workspace.store.js';
 import { botsService } from './bots.service.js';
 
 const ACTIVITY_FILENAME = 'activity.jsonl';
 const MAX_STORED_ACTIVITY_ENTRIES = 200;
-const MAX_SCHEDULED_RUNS_PER_JOB = 25;
+
+const STRING_ARRAY_DETAIL_KEYS = new Set([
+  'upsertedNotes',
+  'cleanedEpisodes',
+  'upsertedFacts',
+  'deletedNotes',
+  'items',
+]);
 
 const VALID_TYPES: ReadonlySet<string> = new Set([
   'dream',
@@ -55,20 +62,28 @@ function assertSafeActivityFilePath(projectPath: string): string {
   return filePath;
 }
 
-function atomicWriteUtf8(filePath: string, content: string): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tempPath = `${filePath}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`;
-  try {
-    fs.writeFileSync(tempPath, content, 'utf8');
-    fs.renameSync(tempPath, filePath);
-  } catch (error) {
-    try {
-      fs.unlinkSync(tempPath);
-    } catch {
-      // Best-effort temp cleanup.
-    }
-    throw error;
+function sanitizeActivityDetails(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
   }
+  const source = raw as Record<string, unknown>;
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (STRING_ARRAY_DETAIL_KEYS.has(key)) {
+      if (Array.isArray(value)) {
+        cleaned[key] = value.filter((item): item is string => typeof item === 'string');
+      }
+      continue;
+    }
+    if (key === 'backupDir') {
+      if (typeof value === 'string' || value === null) {
+        cleaned[key] = value;
+      }
+      continue;
+    }
+    cleaned[key] = value;
+  }
+  return cleaned;
 }
 
 function parseActivityLine(line: string): BotActivityEntry | null {
@@ -106,9 +121,7 @@ function parseActivityLine(line: string): BotActivityEntry | null {
       summary: parsed.summary,
       sessionId: typeof parsed.sessionId === 'string' ? parsed.sessionId : null,
       error: typeof parsed.error === 'string' ? parsed.error : null,
-      details: parsed.details && typeof parsed.details === 'object' && !Array.isArray(parsed.details)
-        ? (parsed.details as Record<string, unknown>)
-        : null,
+      details: sanitizeActivityDetails(parsed.details),
     };
   } catch {
     return null;
@@ -126,11 +139,23 @@ function readWorkspaceBotActivitiesStrict(projectPath: string): BotActivityEntry
   }
   const raw = fs.readFileSync(filePath, 'utf8');
   const entries: BotActivityEntry[] = [];
+  let corruptedLines = 0;
   for (const line of raw.split(/\r?\n/)) {
+    if (!line.trim()) {
+      continue;
+    }
     const parsed = parseActivityLine(line);
     if (parsed) {
       entries.push(parsed);
+    } else {
+      corruptedLines += 1;
     }
+  }
+  if (corruptedLines > 0) {
+    console.warn('[BotActivity] Encountered malformed lines while reading activity log:', {
+      filePath,
+      corruptedLines,
+    });
   }
   entries.sort((a, b) => b.atMs - a.atMs);
   return entries;
@@ -232,46 +257,43 @@ function parseIsoMs(raw: string | null | undefined): number {
 }
 
 function readBoundScheduledJobActivities(botId: string): BotActivityEntry[] {
-  const jobs = scheduledJobsDb.listByBotId(botId);
-  if (jobs.length === 0) {
+  const runs = scheduledJobsDb.listRunsByBotId(botId);
+  if (runs.length === 0) {
     return [];
   }
   const items: BotActivityEntry[] = [];
-  for (const job of jobs) {
-    const runs = scheduledJobsDb.listRuns(job.id, MAX_SCHEDULED_RUNS_PER_JOB);
-    for (const run of runs) {
-      const startedMs = parseIsoMs(run.started_at);
-      const finishedMs = parseIsoMs(run.finished_at);
-      const durationMs = startedMs > 0 && finishedMs >= startedMs ? finishedMs - startedMs : null;
-      const status = mapScheduledRunStatus(run.status);
-      const statusLabel = run.status === 'running'
-        ? '运行中'
-        : status === 'completed'
-          ? '执行完成'
-          : status === 'failed'
-            ? '执行失败'
-            : `已跳过 (${run.status})`;
-      items.push({
-        id: `job-run:${run.id}`,
-        botId,
-        type: 'scheduled_job',
-        status,
-        trigger: run.trigger,
-        atMs: finishedMs > 0 ? finishedMs : startedMs,
-        durationMs,
-        provider: job.provider,
-        model: null,
-        summary: `定时任务「${job.name}」${statusLabel}`,
-        sessionId: run.session_id,
-        error: run.error,
-        details: {
-          jobId: job.id,
-          jobName: job.name,
-          cronExpression: job.cron_expression,
-          rawStatus: run.status,
-        },
-      });
-    }
+  for (const run of runs) {
+    const startedMs = parseIsoMs(run.started_at);
+    const finishedMs = parseIsoMs(run.finished_at);
+    const durationMs = startedMs > 0 && finishedMs >= startedMs ? finishedMs - startedMs : null;
+    const status = mapScheduledRunStatus(run.status);
+    const statusLabel = run.status === 'running'
+      ? '运行中'
+      : status === 'completed'
+        ? '执行完成'
+        : status === 'failed'
+          ? '执行失败'
+          : `已跳过 (${run.status})`;
+    items.push({
+      id: `job-run:${run.id}`,
+      botId,
+      type: 'scheduled_job',
+      status,
+      trigger: run.trigger,
+      atMs: finishedMs > 0 ? finishedMs : startedMs,
+      durationMs,
+      provider: run.job_provider,
+      model: null,
+      summary: `定时任务「${run.job_name}」${statusLabel}`,
+      sessionId: run.session_id,
+      error: run.error,
+      details: {
+        jobId: run.job_id,
+        jobName: run.job_name,
+        cronExpression: run.job_cron_expression,
+        rawStatus: run.status,
+      },
+    });
   }
   return items;
 }

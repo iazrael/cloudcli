@@ -878,6 +878,31 @@ function resolveOptionalProvider(raw: string | null | undefined): BotCoordinator
   return null;
 }
 
+type BotDreamAutomationFields = {
+  dreamEnabled: boolean;
+  dreamWindowStart: string;
+  dreamWindowEnd: string;
+  timezone: string;
+  dreamModelMode: BotDreamModelMode;
+  dreamProvider: BotCoordinatorProvider | null;
+  dreamModel: string | null;
+  dreamEffort: string | null;
+};
+
+function mapRowToDreamAutomationFields(row: AgendaSettingsRow | undefined): BotDreamAutomationFields {
+  const dreamModelMode = resolveDreamModelMode(row?.dream_model_mode);
+  return {
+    dreamEnabled: row?.dream_enabled === 1,
+    dreamWindowStart: row?.dream_window_start || '04:00',
+    dreamWindowEnd: row?.dream_window_end || '06:00',
+    timezone: row?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    dreamModelMode,
+    dreamProvider: dreamModelMode === 'custom' ? resolveOptionalProvider(row?.dream_provider) : null,
+    dreamModel: dreamModelMode === 'custom' ? (row?.dream_model?.trim() || null) : null,
+    dreamEffort: dreamModelMode === 'custom' ? (row?.dream_effort?.trim() || null) : null,
+  };
+}
+
 /**
  * Returns the Bot's unified automation & dreaming configuration (`GET /api/bots/:botId/automation`).
  * Consumed by `bots.routes.ts` and tests.
@@ -892,10 +917,9 @@ export function getBotAutomationSettings(
   }
   const now = options.now ?? Date.now();
   const settings = ensureSettingsRow(botId, options.userId);
-  const effectiveZone = settings.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  const todayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: effectiveZone }).format(new Date(now));
+  const dreamFields = mapRowToDreamAutomationFields(settings);
+  const todayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: dreamFields.timezone }).format(new Date(now));
   const dailyRunsToday = settings.daily_day === todayKey ? settings.daily_runs : 0;
-  const dreamModelMode = resolveDreamModelMode(settings.dream_model_mode);
   const boundJobs = scheduledJobsDb.listByBotId(botId).map((job) => ({
     id: job.id,
     name: job.name,
@@ -910,19 +934,19 @@ export function getBotAutomationSettings(
     botId,
     schedulerEnabled: scheduledJobsSettingsService.isEnabled(),
     agendaEnabled: settings.enabled === 1,
-    timezone: effectiveZone,
+    timezone: dreamFields.timezone,
     quietStart: settings.quiet_start || '22:00',
     quietEnd: settings.quiet_end || '08:00',
     maxDailyChecks: Math.max(1, Math.min(48, settings.max_daily_checks || MAX_DAILY_AGENDA_CHECKS)),
     dailyRuns: dailyRunsToday,
     lastCheckAt: settings.last_check_at,
-    dreamEnabled: settings.dream_enabled === 1,
-    dreamWindowStart: settings.dream_window_start || '04:00',
-    dreamWindowEnd: settings.dream_window_end || '06:00',
-    dreamModelMode,
-    dreamProvider: dreamModelMode === 'custom' ? resolveOptionalProvider(settings.dream_provider) : null,
-    dreamModel: dreamModelMode === 'custom' ? (settings.dream_model?.trim() || null) : null,
-    dreamEffort: dreamModelMode === 'custom' ? (settings.dream_effort?.trim() || null) : null,
+    dreamEnabled: dreamFields.dreamEnabled,
+    dreamWindowStart: dreamFields.dreamWindowStart,
+    dreamWindowEnd: dreamFields.dreamWindowEnd,
+    dreamModelMode: dreamFields.dreamModelMode,
+    dreamProvider: dreamFields.dreamProvider,
+    dreamModel: dreamFields.dreamModel,
+    dreamEffort: dreamFields.dreamEffort,
     boundJobs,
   };
 }
@@ -931,34 +955,16 @@ export function getBotAutomationSettings(
  * Returns one Bot's persisted dreaming schedule & model configuration for `BotMemoryDreamService`.
  * Consumed by `bot-memory-dream.service.ts` and tests.
  */
-export function getBotDreamAutomationConfig(botId: string): {
-  dreamEnabled: boolean;
-  dreamWindowStart: string;
-  dreamWindowEnd: string;
-  timezone: string;
-  dreamModelMode: BotDreamModelMode;
-  dreamProvider: BotCoordinatorProvider | null;
-  dreamModel: string | null;
-  dreamEffort: string | null;
-} {
+export function getBotDreamAutomationConfig(botId: string): BotDreamAutomationFields {
   const existing = getConnection()
     .prepare('SELECT * FROM bot_agenda_settings WHERE bot_id = ?')
     .get(botId) as AgendaSettingsRow | undefined;
-  const dreamModelMode = resolveDreamModelMode(existing?.dream_model_mode);
-  return {
-    dreamEnabled: existing?.dream_enabled === 1,
-    dreamWindowStart: existing?.dream_window_start || '04:00',
-    dreamWindowEnd: existing?.dream_window_end || '06:00',
-    timezone: existing?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-    dreamModelMode,
-    dreamProvider: dreamModelMode === 'custom' ? resolveOptionalProvider(existing?.dream_provider) : null,
-    dreamModel: dreamModelMode === 'custom' ? (existing?.dream_model?.trim() || null) : null,
-    dreamEffort: dreamModelMode === 'custom' ? (existing?.dream_effort?.trim() || null) : null,
-  };
+  return mapRowToDreamAutomationFields(existing);
 }
 
 /**
  * Updates a Bot's unified automation & dreaming configuration (`PUT /api/bots/:botId/automation`).
+ * Pass `{ validated: true }` when the caller (e.g. `bots.routes.ts`) already validated via `botAutomationSettingsUpdateSchema`.
  * Consumed by `bots.routes.ts` and tests.
  */
 export function updateBotAutomationSettings(
@@ -966,8 +972,11 @@ export function updateBotAutomationSettings(
   userId: number,
   rawInput: unknown,
   now = Date.now(),
+  options: { validated?: boolean } = {},
 ): BotAutomationSettingsView {
-  const parsed = botAutomationSettingsUpdateSchema.parse(rawInput);
+  const parsed = options.validated
+    ? (rawInput as z.infer<typeof botAutomationSettingsUpdateSchema>)
+    : botAutomationSettingsUpdateSchema.parse(rawInput);
   const bot = botsDb.getById(botId);
   if (!bot) {
     throw new AppError(`Bot not found: ${botId}`, { code: 'BOT_NOT_FOUND', statusCode: 404 });

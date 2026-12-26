@@ -27,11 +27,13 @@ import type {
   EphemeralAgentPromptRequest,
   EphemeralAgentPromptResult,
 } from '@/modules/providers/index.js';
+import { scheduledJobsSettingsService } from '@/modules/scheduled-jobs/index.js';
 import { broadcastBotsChanged } from '@/modules/websocket/index.js';
 import type {
   BotConsolidationSettingsView,
   BotCoordinatorProvider,
   BotDreamLastRunStats,
+  BotDreamPendingDeleteNote,
   BotDreamRunResult,
   BotDreamState,
   BotDreamTrigger,
@@ -95,6 +97,7 @@ type BotMemoryDreamServiceOptions = {
   timeoutMs?: number;
   getBotDreamConfig?: (botId: string) => BotDreamAutomationConfig;
   getConsolidationSettings?: () => BotConsolidationSettingsView;
+  isSchedulerEnabled?: () => boolean;
   now?: () => Date;
   minIdleMs?: number;
   pollIntervalMs?: number;
@@ -406,6 +409,7 @@ function collectDreamInputs(bot: BotRecord, now: Date): DreamInputBundle {
   const workspaceDocs = botWorkspaceStore.listWorkspaceDocIndex(bot.projectPath, 40);
 
   const hash = createHash('sha256');
+  hash.update(`persona:${createHash('sha256').update(personaText).digest('hex')}\n`);
   hash.update(`mem:${parsedMemory?.sha256 ?? 'none'}\n`);
   for (const note of knowledgeNotes) {
     hash.update(`kn:${note.slug}:${note.content.length}:${createHash('sha256').update(note.content).digest('hex').slice(0, 12)}\n`);
@@ -414,7 +418,10 @@ function collectDreamInputs(bot: BotRecord, now: Date): DreamInputBundle {
     hash.update(`ep:${ep.dateKey}:${ep.hasEntries ? '1' : '0'}:${ep.protectedRecent ? 'p' : 'e'}:${ep.updatedAtMs}:${createHash('sha256').update(ep.content).digest('hex')}\n`);
   }
   for (const item of resolvedAgenda) {
-    hash.update(`ag:${item.id}:${item.status}:${item.resolvedAtMs}\n`);
+    hash.update(`ag:${item.id}:${item.status}:${item.resolvedAtMs}:${createHash('sha256').update(`${item.title}\0${item.resolutionNote}`).digest('hex').slice(0, 12)}\n`);
+  }
+  for (const doc of workspaceDocs) {
+    hash.update(`doc:${doc.relPath}:${doc.title}\n`);
   }
   const inputHash = hash.digest('hex').slice(0, 24);
 
@@ -702,6 +709,7 @@ export function createBotMemoryDreamService(
   const timeoutMs = options.timeoutMs ?? DEFAULT_DREAM_TIMEOUT_MS;
   const getBotDreamConfig = options.getBotDreamConfig ?? getBotDreamAutomationConfig;
   const getConsolidationSettings = options.getConsolidationSettings ?? getBotConsolidationSettingsView;
+  const isSchedulerEnabled = options.isSchedulerEnabled ?? (() => true);
   const now = options.now ?? (() => new Date());
   const minIdleMs = options.minIdleMs ?? AUTO_DREAM_MIN_IDLE_MS;
   const pollIntervalMs = options.pollIntervalMs ?? AUTO_DREAM_POLL_INTERVAL_MS;
@@ -789,6 +797,52 @@ export function createBotMemoryDreamService(
       throw new AppError('Knowledge note not found.', { code: 'KNOWLEDGE_NOTE_NOT_FOUND', statusCode: 404 });
     }
     return note;
+  };
+
+  const hashContent = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+  const reconcilePendingDeletes = (projectPath: string): number => {
+    botWorkspaceStore.assertDreamPaths(projectPath);
+    const state = botWorkspaceStore.readDreamState(projectPath);
+    const pending = state.pendingDeleteSlugs;
+    if (!pending || pending.length === 0) {
+      return 0;
+    }
+    let deletedCount = 0;
+    const failedPending: BotDreamPendingDeleteNote[] = [];
+    for (const item of pending) {
+      try {
+        const current = botWorkspaceStore.readKnowledgeNote(projectPath, item.slug);
+        if (!current) {
+          continue;
+        }
+        if (current.updatedAtMs === item.updatedAtMs && hashContent(current.content) === item.contentSha256) {
+          if (botWorkspaceStore.deleteKnowledgeNote(projectPath, item.slug)) {
+            deletedCount += 1;
+          }
+        }
+      } catch (deleteError) {
+        console.warn('[BotDream] Deferred topic deletion failed; keeping entry for retry:', {
+          projectPath,
+          slug: item.slug,
+          error: deleteError instanceof Error ? deleteError.message : String(deleteError),
+        });
+        failedPending.push(item);
+      }
+    }
+    try {
+      const { pendingDeleteSlugs: _cleared, ...cleanedState } = state;
+      botWorkspaceStore.writeDreamState(
+        projectPath,
+        failedPending.length > 0 ? { ...cleanedState, pendingDeleteSlugs: failedPending } : cleanedState,
+      );
+    } catch (stateError) {
+      console.warn('[BotDream] Failed to update pendingDeleteSlugs after reconciliation:', {
+        projectPath,
+        error: stateError instanceof Error ? stateError.message : String(stateError),
+      });
+    }
+    return deletedCount;
   };
 
   const runDream = async (
@@ -879,6 +933,9 @@ export function createBotMemoryDreamService(
     let commitStarted = false;
     let backupDir: string | null = null;
     const stats = { ...EMPTY_STATS };
+    const createdNotes: Array<{ slug: string; contentSha256: string }> = [];
+    let pendingDeletes: BotDreamPendingDeleteNote[] = [];
+    const deletedSlugsDone = new Set<string>();
     const ensureActive = () => {
       if (isStale(botId, generation, controller.signal) || runRegistry.isBotRunning(botId)) {
         throw new Error('Dream preempted');
@@ -887,6 +944,10 @@ export function createBotMemoryDreamService(
 
     try {
       botWorkspaceStore.assertDreamPaths(bot.projectPath);
+      if (reconcilePendingDeletes(bot.projectPath) > 0) {
+        await memoryManager.syncWorkspaceIndex(botId);
+        ensureActive();
+      }
       await memoryManager.reconcileWorkspaceMemoryFile(botId);
       ensureActive();
 
@@ -1014,8 +1075,9 @@ export function createBotMemoryDreamService(
         };
       }
 
-      // Check workspace changes after the model returns.
-      const current = collectDreamInputs(bot, now());
+      // Check workspace & Bot persona changes after the model returns.
+      const latestBot = botsService.getBotById(botId) ?? bot;
+      const current = collectDreamInputs(latestBot, now());
       if (current.memorySha256 !== bundle.memorySha256) {
         return {
           status: 'skipped',
@@ -1046,9 +1108,22 @@ export function createBotMemoryDreamService(
       );
 
       // Publish destinations before writing references, defer deletions until replacements succeed.
+      pendingDeletes = plan.deleteKnowledgeSlugs
+        .map((slug) => {
+          const before = bundle.knowledgeNotes.find((note) => note.slug === slug);
+          return before
+            ? { slug, contentSha256: hashContent(before.content), updatedAtMs: before.updatedAtMs }
+            : null;
+        })
+        .filter((entry): entry is BotDreamPendingDeleteNote => entry !== null);
+
+      const existingSlugSet = new Set(bundle.knowledgeNotes.map((entry) => entry.slug));
       for (const note of plan.upsertKnowledgeNotes) {
         botWorkspaceStore.writeKnowledgeNote(bot.projectPath, note.slug, note.content);
         stats.knowledgeUpserted += 1;
+        if (!existingSlugSet.has(note.slug)) {
+          createdNotes.push({ slug: note.slug, contentSha256: hashContent(`${note.content.trim()}\n`) });
+        }
       }
 
       // Each ledger update commits independently.
@@ -1066,10 +1141,11 @@ export function createBotMemoryDreamService(
           category: fact.category,
           content: fact.content,
           importance: fact.importance,
-          tags: ['dream-consolidated'],
+          tags: ['dream-consolidated', 'dream'],
           evidenceNote: `梦境整理 (${trigger}): ${plan.summary}`,
           ...(primaryReplaceId ? { supersedesRecordId: primaryReplaceId } : {}),
-          rejectNearDuplicates: fact.replacesRecordIds.length === 0,
+          rejectNearDuplicates: true,
+          ignoreDuplicateRecordIds: fact.replacesRecordIds,
           personaText: bundle.personaText,
         });
         stats.coreUpserted += 1;
@@ -1122,6 +1198,7 @@ export function createBotMemoryDreamService(
         if (botWorkspaceStore.deleteKnowledgeNote(bot.projectPath, slug)) {
           stats.knowledgeDeleted += 1;
         }
+        deletedSlugsDone.add(slug);
       }
 
       // Recheck handoffs after asynchronous ledger writes.
@@ -1193,6 +1270,52 @@ export function createBotMemoryDreamService(
         ranAtMs: startedAtMs,
       };
     } catch (error) {
+      // Preserve the 12-note capacity invariant across mid-commit failures and preemptions:
+      // - If no ledger mutation happened yet, roll back newly created topic notes.
+      // - If ledger mutations already committed, record remaining deferred deletes so the next
+      //   scheduled poll or dream run cleans them up safely (only if unmodified by the user).
+      const remainingDeletes = pendingDeletes.filter((item) => !deletedSlugsDone.has(item.slug));
+      if (commitStarted && stats.coreUpserted === 0 && stats.coreRetired === 0) {
+        if (createdNotes.length > 0) {
+          for (const created of createdNotes) {
+            try {
+              const currentNote = botWorkspaceStore.readKnowledgeNote(bot.projectPath, created.slug);
+              if (currentNote && hashContent(currentNote.content) === created.contentSha256) {
+                if (botWorkspaceStore.deleteKnowledgeNote(bot.projectPath, created.slug)) {
+                  stats.knowledgeUpserted = Math.max(0, stats.knowledgeUpserted - 1);
+                }
+              }
+            } catch (rollbackError) {
+              console.warn('[BotDream] Failed to roll back newly created topic note:', {
+                botId,
+                slug: created.slug,
+                error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+              });
+            }
+          }
+        }
+      } else if (commitStarted && (stats.coreUpserted > 0 || stats.coreRetired > 0) && remainingDeletes.length > 0) {
+        try {
+          const prevState = botWorkspaceStore.readDreamState(bot.projectPath);
+          const mergedPending = new Map<string, BotDreamPendingDeleteNote>();
+          for (const item of prevState.pendingDeleteSlugs ?? []) {
+            mergedPending.set(item.slug, item);
+          }
+          for (const item of remainingDeletes) {
+            mergedPending.set(item.slug, item);
+          }
+          botWorkspaceStore.writeDreamState(bot.projectPath, {
+            ...prevState,
+            pendingDeleteSlugs: Array.from(mergedPending.values()),
+          });
+        } catch (pendingError) {
+          console.warn('[BotDream] Failed to persist deferred topic deletions:', {
+            botId,
+            error: pendingError instanceof Error ? pendingError.message : String(pendingError),
+          });
+        }
+      }
+
       if (isStale(botId, generation, controller.signal) || runRegistry.isBotRunning(botId)) {
         appendBotActivity(bot.projectPath, {
           botId,
@@ -1262,23 +1385,26 @@ export function createBotMemoryDreamService(
   };
 
   const pollScheduledDreams = async (): Promise<void> => {
-    if (disposed || pollInFlight) {
+    if (disposed || pollInFlight || !isSchedulerEnabled()) {
       return;
     }
-    const currentDate = now();
-    const currentMs = currentDate.getTime();
-    if (lastPollAtMs > 0 && currentMs - lastPollAtMs < pollIntervalMs) {
+    const pollStartMs = now().getTime();
+    if (lastPollAtMs > 0 && pollStartMs - lastPollAtMs < pollIntervalMs) {
       return;
     }
     pollInFlight = true;
-    lastPollAtMs = currentMs;
+    lastPollAtMs = pollStartMs;
 
     try {
       const activeBots = botsService.listBotsByProjectWithSummary(undefined, { includeArchived: false });
       for (const bot of activeBots) {
-        if (disposed) {
+        if (disposed || !isSchedulerEnabled()) {
           break;
         }
+        // Re-read current time per Bot so a long-running dream on an earlier Bot never
+        // causes subsequent Bots to launch outside their configured window or idle threshold.
+        const botNowDate = now();
+        const botNowMs = botNowDate.getTime();
         if (bot.status !== 'active' || runRegistry.isBotRunning(bot.botId) || inFlightByBot.has(bot.botId)) {
           continue;
         }
@@ -1288,7 +1414,7 @@ export function createBotMemoryDreamService(
         }
         if (
           !isTimeWithinWallClockWindow(
-            currentDate,
+            botNowDate,
             dreamConfig.dreamWindowStart,
             dreamConfig.dreamWindowEnd,
             dreamConfig.timezone,
@@ -1297,11 +1423,11 @@ export function createBotMemoryDreamService(
           continue;
         }
         const lastActivityMs = lastActivityAtMsByBot.get(bot.botId) ?? serviceStartedAtMs;
-        if (currentMs - lastActivityMs < minIdleMs) {
+        if (botNowMs - lastActivityMs < minIdleMs) {
           continue;
         }
         const lastFailMs = lastFailureAtMsByBot.get(bot.botId);
-        if (lastFailMs !== undefined && currentMs - lastFailMs < AUTO_DREAM_FAILURE_BACKOFF_MS) {
+        if (lastFailMs !== undefined && botNowMs - lastFailMs < AUTO_DREAM_FAILURE_BACKOFF_MS) {
           continue;
         }
         const project = projectsDb.getProjectPath(bot.projectPath);
@@ -1309,11 +1435,14 @@ export function createBotMemoryDreamService(
           continue;
         }
         try {
+          if (reconcilePendingDeletes(bot.projectPath) > 0) {
+            await memoryManager.syncWorkspaceIndex(bot.botId);
+          }
           const dreamState = botWorkspaceStore.readDreamState(bot.projectPath);
           if (
             dreamState.lastDreamAtMs !== null
             && dreamState.lastStatus !== 'failed'
-            && currentMs - dreamState.lastDreamAtMs < AUTO_DREAM_COOLDOWN_MS
+            && botNowMs - dreamState.lastDreamAtMs < AUTO_DREAM_COOLDOWN_MS
           ) {
             continue;
           }
@@ -1354,4 +1483,6 @@ export function createBotMemoryDreamService(
  * Default singleton Bot memory dreaming service shared by `bots-runtime.service.ts`
  * and `bots.routes.ts`.
  */
-export const botMemoryDreamService: BotMemoryDreamService = createBotMemoryDreamService();
+export const botMemoryDreamService: BotMemoryDreamService = createBotMemoryDreamService({
+  isSchedulerEnabled: () => scheduledJobsSettingsService.isEnabled(),
+});

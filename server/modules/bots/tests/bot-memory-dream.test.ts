@@ -1114,3 +1114,382 @@ test('Review hardening: QMD probe fails on HTTP 500, status defaults to lex with
     assert.equal(existsSync(path.join(tempDir, 'activity.jsonl')), false);
   });
 });
+
+test('Astra review P1/P2/P3 hardening: replace dedup, full input hash, 12-note interruption recovery, multi-bot live clock, 35+ scheduled runs, and details sanitization', async () => {
+  await withIsolatedDreamEnv(async ({ projectPath, tempDir }) => {
+    const personaRule = '回答一律使用中文大白话，禁用空洞黑话。';
+    const bot = botsService.createBot({
+      projectPath,
+      name: 'AstraBot',
+      soulPrompt: personaRule,
+      defaultProvider: 'codex',
+    });
+    const user = userDb.getUserByUsername('dream-tester');
+    assert.ok(user);
+
+    const memoryManager = createBotMemoryManager();
+    try {
+      // 1) P1: Replacing record A with existing B or persona content MUST be rejected,
+      // while merging A + B into a brand-new consolidated fact with `ignoreDuplicateRecordIds` succeeds.
+      const recA = await memoryManager.retain({
+        botId: bot.botId,
+        tier: 'semantic',
+        category: 'preference',
+        content: '用户希望代码评审直接给结论和行号。',
+        importance: 5,
+      });
+      const recB = await memoryManager.retain({
+        botId: bot.botId,
+        tier: 'semantic',
+        category: 'preference',
+        content: '发布前必须核对数据库增量迁移与回滚方案。',
+        importance: 5,
+      });
+
+      await assert.rejects(
+        memoryManager.retain({
+          botId: bot.botId,
+          tier: 'semantic',
+          category: 'preference',
+          content: '发布前必须核对数据库增量迁移与回滚方案。',
+          importance: 5,
+          supersedesRecordId: recA.record.recordId,
+          rejectNearDuplicates: true,
+          personaText: personaRule,
+        }),
+        (err: unknown) => err instanceof AppError && err.code === 'BOT_MEMORY_DUPLICATE_FACT',
+      );
+      await assert.rejects(
+        memoryManager.retain({
+          botId: bot.botId,
+          tier: 'semantic',
+          category: 'preference',
+          content: personaRule,
+          importance: 5,
+          supersedesRecordId: recA.record.recordId,
+          rejectNearDuplicates: true,
+          personaText: personaRule,
+        }),
+        (err: unknown) => err instanceof AppError && err.code === 'BOT_MEMORY_DUPLICATES_PERSONA',
+      );
+
+      // Merging A + B into a combined rule succeeds when both A and B are excluded.
+      const merged = await memoryManager.retain({
+        botId: bot.botId,
+        tier: 'semantic',
+        category: 'preference',
+        content: '评审直给结论行号，发布前必查增量迁移与回滚。',
+        importance: 5,
+        supersedesRecordId: recA.record.recordId,
+        ignoreDuplicateRecordIds: [recA.record.recordId, recB.record.recordId],
+        rejectNearDuplicates: true,
+        personaText: personaRule,
+      });
+      assert.ok(merged.record.recordId);
+
+      // 2) P1: Dream input hash includes AGENTS.md and workspace docs; concurrent AGENTS.md edit aborts commit.
+      let dreamCalls = 0;
+      let editAgentsMidRun = false;
+      let hashClockMs = new Date(2026, 11, 26, 4, 30, 0).getTime();
+      const distinctDreamFacts = [
+        '每周五下午导出数据库慢查询日志用于性能复盘。',
+        '前端构建产物体积超过阈限时优先检查依赖分包。',
+        '外部知识库接口仅限本机回环地址访问。',
+      ];
+      const hashService = createBotMemoryDreamService({
+        memoryManager,
+        runRegistry: createBotRunRegistry(),
+        now: () => new Date(hashClockMs),
+        runAgentPrompt: async ({ provider }) => {
+          const content = distinctDreamFacts[dreamCalls] ?? `独立规则 #${dreamCalls}`;
+          dreamCalls += 1;
+          if (editAgentsMidRun) {
+            writeFileSync(path.join(projectPath, 'AGENTS.md'), '# Updated Persona\n新的协作要求\n', 'utf8');
+          }
+          return {
+            provider,
+            mode: 'codex-auxiliary-worker',
+            text: JSON.stringify({
+              skip: false,
+              summary: '确认指纹更新',
+              coreMemory: {
+                upsertFacts: [{
+                  category: 'decision',
+                  content,
+                  importance: 4,
+                  replacesRecordIds: [],
+                }],
+                retireRecordIds: [],
+              },
+            }),
+          };
+        },
+      });
+      const firstRun = await hashService.runDream(bot.botId, { trigger: 'auto' });
+      assert.equal(firstRun.status, 'completed');
+      // Verify unified dream tags (`dream-consolidated` + `dream`).
+      const inspected = await memoryManager.listRecords(bot.botId, { limit: 20 });
+      const dreamFact = inspected.records.find((r) => r.content.includes('慢查询日志'));
+      assert.ok(dreamFact);
+      assert.deepEqual(dreamFact.tags, ['dream-consolidated', 'dream']);
+
+      // Without changes, auto trigger skips via inputHash dirty gate.
+      hashClockMs += 60_000;
+      assert.equal((await hashService.runDream(bot.botId, { trigger: 'auto' })).reason, 'no_changes');
+
+      // Adding a workspace markdown doc changes inputHash -> auto dream runs again.
+      writeFileSync(path.join(projectPath, 'RELEASE_NOTES.md'), '# Release Guide\n', 'utf8');
+      hashClockMs += 60_000;
+      assert.equal((await hashService.runDream(bot.botId, { trigger: 'auto' })).status, 'completed');
+
+      // Editing AGENTS.md mid-run triggers concurrent workspace change guard.
+      writeFileSync(path.join(projectPath, 'SECOND_DOC.md'), '# Second\n', 'utf8');
+      hashClockMs += 60_000;
+      editAgentsMidRun = true;
+      const concurrentResult = await hashService.runDream(bot.botId, { trigger: 'auto' });
+      assert.equal(concurrentResult.status, 'skipped');
+      assert.equal(concurrentResult.reason, 'workspace_changed_concurrently');
+
+      // 3) P2: 12-note capacity preserved across failure rollback & mid-commit preemption recovery.
+      for (let i = 1; i <= 12; i += 1) {
+        botWorkspaceStore.writeKnowledgeNote(projectPath, `topic-${String(i).padStart(2, '0')}`, `# Topic ${i}\nBody ${i}\n`);
+      }
+      assert.equal(botWorkspaceStore.listKnowledgeNotes(projectPath).length, 12);
+
+      // Case A: First ledger retain fails (duplicate fact) -> newly created topic-13 is rolled back.
+      const rollbackService = createBotMemoryDreamService({
+        memoryManager,
+        runRegistry: createBotRunRegistry(),
+        now: () => new Date(2026, 11, 26, 4, 40, 0),
+        runAgentPrompt: async ({ provider }) => ({
+          provider,
+          mode: 'codex-auxiliary-worker',
+          text: JSON.stringify({
+            skip: false,
+            summary: '测试回滚超额专题',
+            knowledgeNotes: {
+              upsert: [{ slug: 'topic-13', content: '# Topic 13\nNew content' }],
+              deleteSlugs: ['topic-01'],
+            },
+            coreMemory: {
+              upsertFacts: [{
+                category: 'preference',
+                content: '发布前必须核对数据库增量迁移与回滚方案。',
+                importance: 5,
+                replacesRecordIds: [],
+              }],
+              retireRecordIds: [],
+            },
+          }),
+        }),
+      });
+      await assert.rejects(rollbackService.runDream(bot.botId, { trigger: 'manual' }), { code: 'BOT_MEMORY_DUPLICATE_FACT' });
+      assert.equal(botWorkspaceStore.listKnowledgeNotes(projectPath).length, 12);
+      assert.equal(botWorkspaceStore.readKnowledgeNote(projectPath, 'topic-13'), null);
+      assert.equal(botWorkspaceStore.readDreamState(projectPath).pendingDeleteSlugs, undefined);
+
+      // Case A2 (Blocker regression): Updating an existing topic (no newly created notes) + planning
+      // to delete an old topic, when first retain fails -> MUST NOT enqueue pendingDeleteSlugs!
+      const updateExistingRollbackService = createBotMemoryDreamService({
+        memoryManager,
+        runRegistry: createBotRunRegistry(),
+        now: () => new Date(2026, 11, 26, 4, 42, 0),
+        runAgentPrompt: async ({ provider }) => ({
+          provider,
+          mode: 'codex-auxiliary-worker',
+          text: JSON.stringify({
+            skip: false,
+            summary: '合并旧专题到已有专题但账本失败',
+            knowledgeNotes: {
+              upsert: [{ slug: 'topic-02', content: '# Topic 2\nUpdated body' }],
+              deleteSlugs: ['topic-01'],
+            },
+            coreMemory: {
+              upsertFacts: [{
+                category: 'preference',
+                content: '发布前必须核对数据库增量迁移与回滚方案。',
+                importance: 5,
+                replacesRecordIds: [],
+              }],
+              retireRecordIds: [],
+            },
+          }),
+        }),
+      });
+      await assert.rejects(
+        updateExistingRollbackService.runDream(bot.botId, { trigger: 'manual' }),
+        { code: 'BOT_MEMORY_DUPLICATE_FACT' },
+      );
+      assert.equal(botWorkspaceStore.readDreamState(projectPath).pendingDeleteSlugs, undefined);
+      assert.ok(botWorkspaceStore.readKnowledgeNote(projectPath, 'topic-01'));
+
+      // Case B: Ledger mutation commits, then preemption happens before deleteKnowledgeSlugs ->
+      // pendingDeleteSlugs is persisted and reconciled automatically on next run.
+      const preemptRegistry = createBotRunRegistry();
+      let preemptService!: ReturnType<typeof createBotMemoryDreamService>;
+      const originalInvalidate = memoryManager.invalidate.bind(memoryManager);
+      const preemptManager = {
+        ...memoryManager,
+        invalidate: async (input: Parameters<typeof memoryManager.invalidate>[0]) => {
+          preemptService.preempt(bot.botId);
+          return originalInvalidate(input);
+        },
+      };
+      preemptService = createBotMemoryDreamService({
+        memoryManager: preemptManager,
+        runRegistry: preemptRegistry,
+        now: () => new Date(2026, 11, 26, 4, 45, 0),
+        runAgentPrompt: async ({ provider }) => ({
+          provider,
+          mode: 'codex-auxiliary-worker',
+          text: JSON.stringify({
+            skip: false,
+            summary: '测试中断后补删旧专题',
+            knowledgeNotes: {
+              upsert: [{ slug: 'topic-13', content: '# Topic 13\nCommitted content' }],
+              deleteSlugs: ['topic-01'],
+            },
+            coreMemory: {
+              upsertFacts: [{
+                category: 'decision',
+                content: '中断补删测试新规则，参见 topic-13。',
+                importance: 4,
+                replacesRecordIds: [],
+              }],
+              retireRecordIds: [recB.record.recordId],
+            },
+          }),
+        }),
+      });
+      const preemptedRes = await preemptService.runDream(bot.botId, { trigger: 'manual' });
+      assert.equal(preemptedRes.status, 'preempted');
+      assert.equal(botWorkspaceStore.readDreamState(projectPath).pendingDeleteSlugs?.[0]?.slug, 'topic-01');
+
+      // Reconcile automatically on the next dream run (even if noop) -> back to 12 notes.
+      const reconcileService = createBotMemoryDreamService({
+        memoryManager,
+        runRegistry: createBotRunRegistry(),
+        now: () => new Date(2026, 11, 26, 4, 50, 0),
+        runAgentPrompt: async ({ provider }) => ({
+          provider,
+          mode: 'codex-auxiliary-worker',
+          text: JSON.stringify({ skip: true, summary: 'noop' }),
+        }),
+      });
+      await reconcileService.runDream(bot.botId, { trigger: 'manual' });
+      assert.equal(botWorkspaceStore.listKnowledgeNotes(projectPath).length, 12);
+      assert.equal(botWorkspaceStore.readKnowledgeNote(projectPath, 'topic-01'), null);
+      assert.ok(botWorkspaceStore.readKnowledgeNote(projectPath, 'topic-13'));
+      assert.equal(botWorkspaceStore.readDreamState(projectPath).pendingDeleteSlugs, undefined);
+
+      // 4) P2: Multi-bot polling re-reads live clock & scheduler flag per Bot.
+      const secondWs = path.join(tempDir, 'second-bot-ws');
+      mkdirSync(secondWs, { recursive: true });
+      projectsDb.createProjectPath(secondWs, 'second-bot-ws');
+      const bot2 = botsService.createBot({ projectPath: secondWs, name: 'SecondBot', defaultProvider: 'codex' });
+      await memoryManager.retain({
+        botId: bot2.botId,
+        tier: 'semantic',
+        category: 'preference',
+        content: '第二个 Bot 的长期偏好记录。',
+        importance: 5,
+      });
+
+      let simulatedNow = new Date(2026, 11, 26, 5, 58, 0);
+      const ranBotIds: string[] = [];
+      const multiPollService = createBotMemoryDreamService({
+        memoryManager,
+        runRegistry: createBotRunRegistry(),
+        now: () => simulatedNow,
+        minIdleMs: 0,
+        pollIntervalMs: 0,
+        getBotDreamConfig: () => ({
+          dreamEnabled: true,
+          dreamWindowStart: '04:00',
+          dreamWindowEnd: '06:00',
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+          dreamModelMode: 'bot_default',
+          dreamProvider: null,
+          dreamModel: null,
+          dreamEffort: null,
+        }),
+        runAgentPrompt: async ({ provider, userPrompt }) => {
+          ranBotIds.push(userPrompt.includes('AstraBot') ? bot.botId : bot2.botId);
+          // First Bot takes 5 minutes -> clock advances to 06:03 (outside 04:00-06:00 window).
+          simulatedNow = new Date(2026, 11, 26, 6, 3, 0);
+          return { provider, mode: 'codex-auxiliary-worker', text: JSON.stringify({ skip: true, summary: 'noop' }) };
+        },
+      });
+      await multiPollService.pollScheduledDreams();
+      assert.equal(ranBotIds.length, 1);
+
+      // 5) P2: Activity timeline returns all 35 retained scheduled job runs (no 25-item truncation)
+      // and sanitizes malformed non-string elements inside `details` arrays.
+      const manyRunsJob = scheduledJobsDb.create({
+        userId: Number(user.id),
+        projectPath,
+        provider: 'codex',
+        sessionId: null,
+        sessionMode: 'new',
+        rotateAfterDays: null,
+        name: '高频巡检任务',
+        prompt: '巡检',
+        options: {},
+        cronExpression: '*/15 * * * *',
+        timezone: 'UTC',
+        runAt: null,
+        nextRunAt: new Date(Date.now() + 900_000),
+        botId: bot.botId,
+      });
+      const baseMs = Date.now() - 3600_000;
+      for (let i = 0; i < 35; i += 1) {
+        const run = scheduledJobsDb.insertRun({
+          jobId: manyRunsJob.id,
+          sessionId: null,
+          trigger: 'schedule',
+          status: 'running',
+          startedAt: new Date(baseMs + i * 1000),
+        });
+        scheduledJobsDb.finishRun(run.id, 'succeeded', null, new Date(baseMs + i * 1000 + 500));
+      }
+      const page1 = listBotActivities(bot.botId, { types: ['scheduled_job'], limit: 25, offset: 0 });
+      const page2 = listBotActivities(bot.botId, { types: ['scheduled_job'], limit: 25, offset: 25 });
+      assert.equal(page1.total, 35);
+      assert.equal(page1.hasMore, true);
+      assert.equal(page2.entries.length, 10);
+      assert.equal(page2.hasMore, false);
+
+      // Inject malformed non-string detail items + corrupted line into activity.jsonl.
+      const actPath = path.join(projectPath, '.bot', 'activity.jsonl');
+      writeFileSync(
+        actPath,
+        [
+          '{not valid json',
+          JSON.stringify({
+            id: 'sanitized-1',
+            botId: bot.botId,
+            type: 'dream',
+            status: 'completed',
+            trigger: 'manual',
+            atMs: Date.now(),
+            summary: '带异常明细的记录',
+            details: {
+              upsertedFacts: ['合法要点', { bad: true }, 123],
+              upsertedNotes: ['topic-13', null],
+              cleanedEpisodes: ['2026-12-20', { broken: 1 }],
+            },
+          }),
+        ].join('\n') + '\n',
+        'utf8',
+      );
+      const sanitizedList = listBotActivities(bot.botId, { types: ['dream'], limit: 10, offset: 0 });
+      const targetEntry = sanitizedList.entries.find((e) => e.id === 'sanitized-1');
+      assert.ok(targetEntry);
+      assert.deepEqual(targetEntry.details?.upsertedFacts, ['合法要点']);
+      assert.deepEqual(targetEntry.details?.upsertedNotes, ['topic-13']);
+      assert.deepEqual(targetEntry.details?.cleanedEpisodes, ['2026-12-20']);
+    } finally {
+      memoryManager.close();
+    }
+  });
+});

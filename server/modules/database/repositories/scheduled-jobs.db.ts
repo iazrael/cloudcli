@@ -589,6 +589,32 @@ export const scheduledJobsDb = {
       .all(jobId, limit) as ScheduledJobRunRow[];
   },
 
+  /**
+   * Lists all retained runs across every scheduled job bound to `botId` in a single JOIN query,
+   * eliminating per-job N+1 lookups and avoiding premature per-job truncation in the Bot Activity feed.
+   */
+  listRunsByBotId(botId: string): Array<ScheduledJobRunRow & {
+    job_name: string;
+    job_provider: string;
+    job_cron_expression: string;
+  }> {
+    return getConnection()
+      .prepare(
+        `SELECT r.id, r.job_id, r.session_id, r.trigger, r.status, r.error,
+                r.started_at, r.launched_at, r.finished_at,
+                j.name AS job_name, j.provider AS job_provider, j.cron_expression AS job_cron_expression
+         FROM scheduled_job_runs r
+         INNER JOIN scheduled_jobs j ON j.id = r.job_id
+         WHERE j.bot_id = ?
+         ORDER BY COALESCE(r.finished_at, r.started_at) DESC, r.rowid DESC`
+      )
+      .all(botId) as Array<ScheduledJobRunRow & {
+      job_name: string;
+      job_provider: string;
+      job_cron_expression: string;
+    }>;
+  },
+
   /** Bounds one job's history so a per-minute job cannot grow the DB forever. */
   pruneRuns(jobId: string, keep: number): void {
     getConnection()

@@ -310,7 +310,7 @@ export function createBotsRouter(options: {
     }
     const botId = readRequiredParam(req.params.botId, 'botId');
     const body = parseBody(botAutomationSettingsUpdateSchema, req.body);
-    const settings = updateBotAutomationSettings(botId, userId, body);
+    const settings = updateBotAutomationSettings(botId, userId, body, Date.now(), { validated: true });
     res.json(createApiSuccessResponse({ settings }));
   }));
 
