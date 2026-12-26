@@ -372,7 +372,8 @@ function ChatComposer({
     }
   }, [selectedFileIndex, showFileDropdown]);
 
-  const modelStatus = useAsrModel(Boolean(prepareVoiceTarget));
+  const voiceOriginSupported = Boolean(globalThis.isSecureContext);
+  const modelStatus = useAsrModel(Boolean(voiceAccount && voiceOriginSupported));
   const voice = useVoiceInput(voiceScope, prepareVoiceTarget, onVoiceAccepted, voiceAccount);
   const voiceActive = voice.state !== 'idle';
   const voiceBusy = voiceActive && voice.state !== 'uncertain';
@@ -380,8 +381,8 @@ function ChatComposer({
     // Avoid restoring the keyboard on stop/cancel; the existing draft remains untouched.
     if (voiceBusy && document.activeElement === textareaRef.current) textareaRef.current?.blur();
   }, [voiceBusy, textareaRef]);
-  const showVoiceAction = voiceActive || Boolean(voiceAccount && prepareVoiceTarget && modelStatus?.status === 'ready');
-  const voiceActionDisabled = !voiceActive && Boolean(isLoading || isInputBlocked ||
+  const showVoiceAction = voiceOriginSupported && (voiceActive || Boolean(voiceAccount && modelStatus?.status === 'ready'));
+  const voiceActionDisabled = !voiceActive && Boolean(!prepareVoiceTarget || isLoading || isInputBlocked ||
     pendingPermissionRequests.length || openAsyncQuestions?.length || isEditingSentMessage || isSubmitting);
   useEffect(() => {
     if ((voice.state === 'connecting' || voice.state === 'recording') && (!prepareVoiceTarget || pendingPermissionRequests.length ||

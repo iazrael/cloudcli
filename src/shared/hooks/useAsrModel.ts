@@ -38,7 +38,8 @@ export function useAsrModel(enabled = true, poll = false) {
       if (timer) clearTimeout(timer);
       const result = await fetchModel();
       if (!active || id !== revision) return;
-      setModel(result);
+      // Preserve the last known model capability across transient offline polls so the mic button stays mounted.
+      setModel((previous) => result ?? previous);
       // Keep the composer responsive while a model is changing, then return
       // to the low-rate health check. Settings always displays live progress.
       const transitioning = result?.status === 'downloading' || result?.status === 'warming';

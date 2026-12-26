@@ -380,7 +380,7 @@ test('recovery requires a matching acceptance, not just launch permission', asyn
   } finally { await env.stop(); }
 });
 
-test('burst audio frames above 25 succeed and exceeding 150 reports audio_overload instead of invalid_audio_frame', async () => {
+test('burst audio frames above 25 succeed and exceeding 300 reports audio_overload instead of invalid_audio_frame', async () => {
   const env = await setup();
   try {
     env.blockPush = true;
@@ -399,7 +399,7 @@ test('burst audio frames above 25 succeed and exceeding 150 reports audio_overlo
     env.blockPush = true;
     const overloaded = await env.connect();
     await env.start(overloaded, 'session-overload');
-    for (let seq = 0; seq <= 150; seq++) overloaded.ws.send(frame(seq));
+    for (let seq = 0; seq <= 300; seq++) overloaded.ws.send(frame(seq));
     const failed = await overloaded.waitFor(m => m.type === 'receipt' && m.status === 'failed') as VoiceReceipt;
     assert.equal(failed.code, 'audio_overload');
     env.blockPush = false;

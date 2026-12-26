@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { api } from '@/shared/api';
 import { AUTH_SESSION_EXPIRED_EVENT, AUTH_TOKEN_REFRESHED_EVENT, getAuthTokenAccountScope } from '@/shared/authToken';
 import { AUTH_ACCOUNT_CHANGED_EVENT, VOICE_WAVE_HISTORY_SIZE } from '@/shared/constants';
+import { recordVoiceDiagnostic } from '@/shared/diagnostics/voiceDiagnostics';
 import { IS_PLATFORM } from '@/shared/utils';
 import { getChatDraftSessionGeneration, subscribeToChatDrafts } from '@/shared/chatDrafts';
 import { clearVoiceReceipts, forgetVoiceReceipt, readVoiceReceipt, rememberVoiceReceipt } from '@/shared/voiceReceipts';
@@ -22,6 +23,7 @@ type Turn = {
   capture?: AudioWorkletNode;
   source?: MediaStreamAudioSourceNode;
   turnId?: string;
+  startedAt: number;
   seq: number;
   preBuffer: Int16Array[];
   flushed?: boolean;
@@ -33,8 +35,10 @@ type Turn = {
   confirmedUnknown?: boolean;
 };
 
-// Bounded local buffer for PCM frames captured between mic grant and server ready (~6s at 40ms/frame).
-const MAX_PREBUFFER_FRAMES = 150;
+// Bounded local buffer for PCM frames captured between mic grant and server ready (~12s at 40ms/frame).
+const MAX_PREBUFFER_FRAMES = 300;
+// Must exceed full preBuffer drain (~300 * 1288B = 386KB) so ready burst never trips false overload.
+const MAX_SOCKET_BUFFERED_BYTES = 512 * 1024;
 const CONNECT_TIMEOUT_MS = 15_000;
 const FLUSH_TIMEOUT_MS = 2_000;
 const RECEIPT_TIMEOUT_MS = 8_000;
@@ -158,6 +162,11 @@ export function useVoiceInput(
   }, [stopAudio]);
   const receiveReceipt = useCallback((turn: Turn, receipt: {status?: string; code?: string; sessionId?: string; clientRequestId?: string}) => {
     if (turnRef.current !== turn || accountRef.current !== turn.account || receipt.clientRequestId !== turn.requestId || receipt.sessionId !== turn.target?.sessionId) return false;
+    recordVoiceDiagnostic('receipt', {
+      elapsedMs: Math.round(performance.now() - turn.startedAt),
+      code: receipt.code || receipt.status,
+      seq: turn.seq,
+    });
     if (receipt.status === 'accepted') {
       if (turn.target) forgetVoiceReceipt(turn.account,turn.target.sessionId,turn.requestId);
       const original = turn.target?.sessionId;
@@ -205,10 +214,19 @@ export function useVoiceInput(
   }, [receiveReceipt, stopAudio]);
   const sendFinish = useCallback((turn: Turn) => {
     if (turnRef.current !== turn || turn.intent === 'finished') return;
-    if (!turn.seq) { dispose(turn, 'empty'); return; }
+    if (!turn.seq) {
+      recordVoiceDiagnostic('finish_empty', { elapsedMs: Math.round(performance.now() - turn.startedAt) });
+      dispose(turn, 'empty');
+      return;
+    }
     turn.intent = 'finished';
     if (turn.target) rememberVoiceReceipt(turn.account,turn.target.sessionId,turn.requestId);
     clearTimeout(turn.timer);
+    recordVoiceDiagnostic('finish_sent', {
+      elapsedMs: Math.round(performance.now() - turn.startedAt),
+      seq: turn.seq,
+      bufferedAmount: turn.socket?.bufferedAmount,
+    });
     try {
       turn.socket?.send(JSON.stringify({type:'finish', turnId:turn.turnId,lastSeq:turn.seq - 1}));
     } catch { void checkReceipt(turn); return; }
@@ -237,6 +255,11 @@ export function useVoiceInput(
   const cancel = useCallback(() => {
     const turn = turnRef.current;
     if (!turn || turn.intent === 'finished') return;
+    recordVoiceDiagnostic('cancel', {
+      elapsedMs: Math.round(performance.now() - turn.startedAt),
+      seq: turn.seq,
+      preBuffer: turn.preBuffer.length,
+    });
     if (turn.turnId && turn.socket?.readyState === WebSocket.OPEN) {
       try { turn.socket.send(JSON.stringify({type:'cancel', turnId:turn.turnId})); } catch { /* closing socket also cancels unsubmitted capture */ }
     }
@@ -257,7 +280,7 @@ export function useVoiceInput(
     if (!account || !scope || !pending) return;
     const recovery: Turn = {
       requestId:pending.clientRequestId, account, scope, target:{sessionId:scope,options:{}},
-      abort:new AbortController(),intent:'finished',seq:0,preBuffer:[],segments:new Map(),
+      abort:new AbortController(),intent:'finished',startedAt:performance.now(),seq:0,preBuffer:[],segments:new Map(),
     };
     turnRef.current = recovery;
     void checkReceipt(recovery);
@@ -311,19 +334,31 @@ export function useVoiceInput(
       requestId: `${Date.now()}-${crypto.randomUUID()}`,
       scope: scopeRef.current,
       account: accountRef.current,
-      abort: new AbortController(), intent: 'record', seq: 0, preBuffer: [], segments: new Map(),
+      abort: new AbortController(), intent: 'record', startedAt: performance.now(), seq: 0, preBuffer: [], segments: new Map(),
     };
     turnRef.current = turn;
     const live = () => turnRef.current === turn && accountRef.current === turn.account && !turn.abort.signal.aborted;
     const fail = (code: string) => {
+      recordVoiceDiagnostic('fail', {
+        elapsedMs: Math.round(performance.now() - turn.startedAt),
+        code,
+        seq: turn.seq,
+        preBuffer: turn.preBuffer.length,
+        bufferedAmount: turn.socket?.bufferedAmount,
+        contextState: turn.context?.state,
+      });
       if (turn.intent === 'finished') void checkReceipt(turn);
       else dispose(turn, code, true);
     };
     const sendSamples = (samples: Int16Array): boolean => {
       const socket = turn.socket;
       if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-      if (socket.bufferedAmount > 64000 || samples.length > VOICE_FRAME_SAMPLES || !samples.length) {
-        fail('overload');
+      if (!samples.length || samples.length > VOICE_FRAME_SAMPLES) {
+        fail('frame_size_invalid');
+        return false;
+      }
+      if (socket.bufferedAmount > MAX_SOCKET_BUFFERED_BYTES) {
+        fail('socket_overload');
         return false;
       }
       try {
@@ -338,12 +373,14 @@ export function useVoiceInput(
       turn.timer = setTimeout(() => fail('connect_timeout'), CONNECT_TIMEOUT_MS);
       // Reuse the AudioContext (and loaded worklet) while resuming inside the original user gesture.
       let context = sharedContextRef.current;
+      const reusedContext = Boolean(context && context.state !== 'closed');
       if (!context || context.state === 'closed') {
         context = new AudioContext();
         sharedContextRef.current = context;
         workletReadyRef.current = null;
       }
       turn.context = context;
+      recordVoiceDiagnostic('start', { reusedContext, contextState: context.state });
       const resume = context.resume();
       void resume.catch(() => { if (live()) { closeSharedContext(); fail('microphone'); } });
       const workletReady = (workletReadyRef.current ??= context.audioWorklet.addModule('/asr-pcm-worklet.js').catch((err) => {
@@ -360,6 +397,29 @@ export function useVoiceInput(
       turn.stream = stream;
       await resume;
       if (!live()) return;
+      // iOS Safari can occasionally fail to resume a previously suspended AudioContext; recreate cleanly.
+      if (context.state !== 'running') {
+        recordVoiceDiagnostic('context_recreate', {
+          elapsedMs: Math.round(performance.now() - turn.startedAt),
+          contextState: context.state,
+        });
+        closeSharedContext();
+        context = new AudioContext();
+        sharedContextRef.current = context;
+        turn.context = context;
+        await context.resume();
+        workletReadyRef.current = context.audioWorklet.addModule('/asr-pcm-worklet.js').catch((err) => {
+          workletReadyRef.current = null;
+          throw err;
+        });
+        await workletReadyRef.current;
+        if (!live()) return;
+      }
+      recordVoiceDiagnostic('mic_ready', {
+        elapsedMs: Math.round(performance.now() - turn.startedAt),
+        contextState: context.state,
+        sampleRate: context.sampleRate,
+      });
       stream.getTracks().forEach(track => {track.onended = () => fail('microphone'); track.onmute = () => fail('microphone');});
 
       // Start local capture immediately on mic grant so users can speak without waiting for WS ready.
@@ -370,15 +430,20 @@ export function useVoiceInput(
         if (frame.type === 'pcm') {
           if (turn.intent === 'finished') return;
           const samples = frame.samples as Int16Array;
-          if (!samples.length || samples.length > VOICE_FRAME_SAMPLES) { fail('overload'); return; }
+          if (!samples.length || samples.length > VOICE_FRAME_SAMPLES) { fail('frame_size_invalid'); return; }
           if (turn.intent === 'record') updateMeter(samples);
           if (turn.turnId && turn.socket?.readyState === WebSocket.OPEN) {
             sendSamples(samples);
           } else {
-            if (turn.preBuffer.length >= MAX_PREBUFFER_FRAMES) { fail('overload'); return; }
+            if (turn.preBuffer.length >= MAX_PREBUFFER_FRAMES) { fail('prebuffer_overload'); return; }
             turn.preBuffer.push(samples);
           }
         } else if (frame.type === 'flushed' && turn.intent === 'flush') {
+          recordVoiceDiagnostic('flush_done', {
+            elapsedMs: Math.round(performance.now() - turn.startedAt),
+            seq: turn.seq,
+            preBuffer: turn.preBuffer.length,
+          });
           completeFlush(turn);
         }
       };
@@ -424,10 +489,22 @@ export function useVoiceInput(
             }
             clearTimeout(turn.timer);
             turn.turnId = message.turnId;
-            // Drain locally captured pre-buffer frames in order before live frames continue.
             const buffered = turn.preBuffer.splice(0, turn.preBuffer.length);
+            recordVoiceDiagnostic('ws_ready', {
+              elapsedMs: Math.round(performance.now() - turn.startedAt),
+              preBuffer: buffered.length,
+              bufferedAmount: socket.bufferedAmount,
+            });
+            // Drain locally captured pre-buffer frames in order before live frames continue.
             for (const samples of buffered) {
               if (!sendSamples(samples)) return;
+            }
+            if (buffered.length) {
+              recordVoiceDiagnostic('drain_done', {
+                elapsedMs: Math.round(performance.now() - turn.startedAt),
+                seq: turn.seq,
+                bufferedAmount: socket.bufferedAmount,
+              });
             }
             if (turn.flushedPendingReady) {
               turn.flushedPendingReady = false;
@@ -462,6 +539,11 @@ export function useVoiceInput(
     clearTimeout(turn.timer);
     turn.timer = setTimeout(() => {
       if (turnRef.current !== turn || turn.flushed) return;
+      recordVoiceDiagnostic('flush_fallback', {
+        elapsedMs: Math.round(performance.now() - turn.startedAt),
+        seq: turn.seq,
+        preBuffer: turn.preBuffer.length,
+      });
       // If audio frames were already captured, finalize with what we have instead of discarding speech.
       if (turn.seq > 0 || turn.preBuffer.length > 0) {
         completeFlush(turn);

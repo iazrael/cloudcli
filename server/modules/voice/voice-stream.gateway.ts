@@ -46,8 +46,8 @@ type Turn<T> = {
 const REQUEST_TTL_MS = 24 * 60 * 60 * 1000;
 const IDLE_MS = 10_000;
 const FINISH_MS = 5_000;
-// Allows pre-recorded burst drain on ready (~6s at 40ms/frame) and mobile jitter without false overload.
-const MAX_QUEUE = 150;
+// Allows pre-recorded burst drain on ready (~12s at 40ms/frame) and mobile jitter without false overload.
+const MAX_QUEUE = 300;
 const MAX_SOCKET_BYTES = 64 * 1024;
 
 function validRequestId(value: unknown): value is string {

@@ -5,6 +5,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
+import { clearVoiceDiagnostics, readVoiceDiagnostics } from '@/shared/diagnostics/voiceDiagnostics';
 
 const api = vi.hoisted(() => ({ asrTicket: vi.fn(), asrStatus: vi.fn() }));
 vi.mock('@/shared/api', () => ({api:{voice:api}}));
@@ -55,6 +56,7 @@ const ok = (value:unknown)=>new Response(JSON.stringify(value));
 beforeEach(() => {
   vi.clearAllMocks();
   FakeContext.instances.length = 0;
+  clearVoiceDiagnostics();
   localStorage.clear();
   permission = Promise.resolve(stream);
   api.asrTicket.mockImplementation(async () => ok({ticket:'single-use'}));
@@ -333,4 +335,32 @@ test('finish falls back to already-sent frames when worklet flush stalls instead
     expect(hook.result.current.error).toBeNull();
     hook.unmount();
   } finally { vi.useRealTimers(); }
+});
+
+test('draining >64KB of pre-buffered frames on ready succeeds and records privacy-safe diagnostics', async () => {
+  let resolveTicket!: (response: Response) => void;
+  api.asrTicket.mockImplementationOnce(() => new Promise(done => { resolveTicket = done; }));
+  const hook = renderHook(() => useVoiceInput('session-1', target, vi.fn(), '1'));
+  await act(async () => { void hook.result.current.start(); await Promise.resolve(); });
+  await waitFor(() => expect(hook.result.current.state).toBe('recording'));
+  // 60 frames * 1288B = 77,280B (> old 64KB limit).
+  for (let i = 0; i < 60; i++) {
+    act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(i) }));
+  }
+  await act(async () => { resolveTicket(ok({ ticket: 'single-use' })); await Promise.resolve(); });
+  await waitFor(() => expect(sockets.length).toBeGreaterThan(0));
+  const sock = latest();
+  // Simulate browser accumulating bufferedAmount synchronously during burst sends.
+  const origSend = sock.send.bind(sock);
+  sock.send = (data: unknown) => {
+    if (data instanceof ArrayBuffer) sock.bufferedAmount += data.byteLength;
+    origSend(data);
+  };
+  act(() => sock.open());
+  await act(async () => sock.deliver({ type: 'ready', turnId: 'turn-burst', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+  expect(hook.result.current.error).toBeNull();
+  expect(sock.sent).toHaveLength(61); // 1 start + 60 frames
+  const events = readVoiceDiagnostics().map(e => e.event);
+  expect(events).toEqual(expect.arrayContaining(['start', 'mic_ready', 'ws_ready', 'drain_done']));
+  act(() => hook.result.current.cancel());
 });

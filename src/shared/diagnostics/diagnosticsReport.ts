@@ -28,6 +28,8 @@ import {
   recordViewportSample,
 } from '@/shared/diagnostics/viewportDiagnostics';
 import type { ViewportDiagnosticSample } from '@/shared/diagnostics/viewportDiagnostics';
+import { readVoiceDiagnostics } from '@/shared/diagnostics/voiceDiagnostics';
+import type { VoiceDiagnosticEvent } from '@/shared/diagnostics/voiceDiagnostics';
 import type { NormalizedMessage, RunOutcomeRecord, TimelineSnapshot } from '@/shared/types';
 import { saveOrShareBlob } from '@/shared/utils';
 
@@ -63,6 +65,8 @@ export type DiagnosticsReport = {
   scrollScreenings: ScrollScreening[];
   /** Live viewport, virtual-keyboard and composer geometry samples (pure numbers, no chat text). */
   viewportTrace: ViewportDiagnosticSample[];
+  /** Voice input lifecycle timings, buffer counts, and protocol error codes (no audio or transcripts). */
+  voiceTrace: VoiceDiagnosticEvent[];
   /**
    * How the server says recent runs ended, or why it could not be asked. The
    * report is still worth having when this fails — an unreachable server is
@@ -127,6 +131,7 @@ export function buildDiagnosticsReport(input: {
     startup: input.startup,
     scrollScreenings: [...readScrollScreenings()],
     viewportTrace: [...readViewportDiagnostics()],
+    voiceTrace: [...readVoiceDiagnostics()],
     serverRuns: input.serverRuns,
     privacy: {
       includesChatContent: false,
