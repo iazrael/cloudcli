@@ -64,52 +64,47 @@
 }
 
 
-/* Full-size real RMS history, visually behind the transcript, inside composer body. */
+/* The voice view overlays the existing body; its bottom row never grows the editor. */
 .voice-surface {
   --voice-level: 0;
   position: absolute;
   inset: 0;
-  isolation: isolate;
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  padding: 10px 14px;
+  padding: 5px 12px;
   color: hsl(var(--foreground));
 }
-.voice-surface::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: radial-gradient(ellipse at 70% 90%, #0d9488, transparent 75%);
-  opacity: calc(.035 + var(--voice-level) * .08);
-  transition: opacity 100ms linear;
+.voice-control-row {
+  display: flex;
+  flex: 0 0 24px;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
 }
 .voice-history {
   pointer-events: none;
-  position: absolute;
-  z-index: -1;
-  inset: 28px 10px 4px;
+  flex: 1;
+  min-width: 0;
+  height: 20px;
   display: flex;
   align-items: center;
   justify-content: space-around;
-  gap: 3px;
+  gap: 2px;
 }
 .voice-history i {
   width: 100%;
-  max-width: 10px;
-  height: calc(5% + var(--wave, 0) * 90%);
+  max-width: 5px;
+  height: calc(18% + var(--wave, 0) * 82%);
   border-radius: 999px;
-  background: #0f8b80;
-  opacity: .15;
+  background: #0d9488;
+  opacity: .72;
   transition: height 100ms linear;
 }
-.dark .voice-history i { background: #5eead4; opacity: .18; }
+.dark .voice-history i { background: #5eead4; opacity: .8; }
 .voice-surface[data-voice-state="connecting"] .voice-history,
 .voice-surface[data-voice-state="finalizing"] .voice-history { visibility: hidden; }
-.voice-surface[data-voice-state="recording"] { box-shadow: inset 3px 0 #0d9488; }
-.dark .voice-surface[data-voice-state="recording"] { box-shadow: inset 3px 0 #2dd4bf; }
 .voice-transcript {
   min-height: 0;
   flex: 1;
@@ -120,9 +115,9 @@
   line-height: 1.5;
 }
 @media (prefers-reduced-motion: reduce) {
-  .voice-history i, .voice-surface::before { transition: none; }
-  .voice-history i { height: 5%; }
+  .voice-history i { transition: none; }
+  .voice-history i { height: 18%; }
 }
 @media (forced-colors: active) {
-  .voice-surface::before, .voice-history { display: none; }
+  .voice-history { visibility: hidden; }
 }
