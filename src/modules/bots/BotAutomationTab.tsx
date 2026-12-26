@@ -363,19 +363,26 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
                 >
                   {t('automation.dreamWindowStartLabel')}
                 </label>
-                <input
-                  id="bot-auto-dream-start"
-                  type="time"
-                  value={dreamWindowStart}
-                  disabled={isReadOnly || saving}
-                  onChange={(event) => {
-                    setDreamWindowStart(event.target.value);
-                    setNotice(null);
-                  }}
-                  className="box-border block h-9 w-full min-w-0 max-w-full appearance-none rounded-lg border border-border bg-background px-2.5 text-center text-sm tabular-nums text-foreground outline-none focus:border-primary disabled:opacity-60"
-                />
+                <div
+                  className={cn(
+                    'flex h-9 min-w-0 items-center justify-center rounded-lg border border-border bg-background px-2.5 transition-colors focus-within:border-primary',
+                    (isReadOnly || saving) && 'opacity-60',
+                  )}
+                >
+                  <input
+                    id="bot-auto-dream-start"
+                    type="time"
+                    value={dreamWindowStart}
+                    disabled={isReadOnly || saving}
+                    onChange={(event) => {
+                      setDreamWindowStart(event.target.value);
+                      setNotice(null);
+                    }}
+                    className="w-full min-w-0 max-w-full appearance-none border-0 bg-transparent p-0 text-center text-sm leading-none tabular-nums text-foreground outline-none [&::-webkit-date-and-time-value]:m-0 [&::-webkit-date-and-time-value]:text-center"
+                  />
+                </div>
               </div>
-              <span aria-hidden="true" className="pb-2 text-xs text-muted-foreground">
+              <span aria-hidden="true" className="flex h-9 items-center text-xs text-muted-foreground">
                 –
               </span>
               <div className="min-w-0 space-y-1">
@@ -385,17 +392,24 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
                 >
                   {t('automation.dreamWindowEndLabel')}
                 </label>
-                <input
-                  id="bot-auto-dream-end"
-                  type="time"
-                  value={dreamWindowEnd}
-                  disabled={isReadOnly || saving}
-                  onChange={(event) => {
-                    setDreamWindowEnd(event.target.value);
-                    setNotice(null);
-                  }}
-                  className="box-border block h-9 w-full min-w-0 max-w-full appearance-none rounded-lg border border-border bg-background px-2.5 text-center text-sm tabular-nums text-foreground outline-none focus:border-primary disabled:opacity-60"
-                />
+                <div
+                  className={cn(
+                    'flex h-9 min-w-0 items-center justify-center rounded-lg border border-border bg-background px-2.5 transition-colors focus-within:border-primary',
+                    (isReadOnly || saving) && 'opacity-60',
+                  )}
+                >
+                  <input
+                    id="bot-auto-dream-end"
+                    type="time"
+                    value={dreamWindowEnd}
+                    disabled={isReadOnly || saving}
+                    onChange={(event) => {
+                      setDreamWindowEnd(event.target.value);
+                      setNotice(null);
+                    }}
+                    className="w-full min-w-0 max-w-full appearance-none border-0 bg-transparent p-0 text-center text-sm leading-none tabular-nums text-foreground outline-none [&::-webkit-date-and-time-value]:m-0 [&::-webkit-date-and-time-value]:text-center"
+                  />
+                </div>
               </div>
             </div>
             <p className="text-[11px] leading-relaxed text-muted-foreground">
@@ -528,19 +542,26 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
                   <BellOff className="h-3 w-3 shrink-0" />
                   <span className="truncate">{t('automation.quietStartLabel')}</span>
                 </label>
-                <input
-                  id="bot-auto-quiet-start"
-                  type="time"
-                  value={quietStart}
-                  disabled={isReadOnly || saving}
-                  onChange={(event) => {
-                    setQuietStart(event.target.value);
-                    setNotice(null);
-                  }}
-                  className="box-border block h-9 w-full min-w-0 max-w-full appearance-none rounded-lg border border-border bg-background px-2.5 text-center text-sm tabular-nums text-foreground outline-none focus:border-primary disabled:opacity-60"
-                />
+                <div
+                  className={cn(
+                    'flex h-9 min-w-0 items-center justify-center rounded-lg border border-border bg-background px-2.5 transition-colors focus-within:border-primary',
+                    (isReadOnly || saving) && 'opacity-60',
+                  )}
+                >
+                  <input
+                    id="bot-auto-quiet-start"
+                    type="time"
+                    value={quietStart}
+                    disabled={isReadOnly || saving}
+                    onChange={(event) => {
+                      setQuietStart(event.target.value);
+                      setNotice(null);
+                    }}
+                    className="w-full min-w-0 max-w-full appearance-none border-0 bg-transparent p-0 text-center text-sm leading-none tabular-nums text-foreground outline-none [&::-webkit-date-and-time-value]:m-0 [&::-webkit-date-and-time-value]:text-center"
+                  />
+                </div>
               </div>
-              <span aria-hidden="true" className="pb-2 text-xs text-muted-foreground">
+              <span aria-hidden="true" className="flex h-9 items-center text-xs text-muted-foreground">
                 –
               </span>
               <div className="min-w-0 space-y-1">
@@ -550,17 +571,24 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
                 >
                   {t('automation.quietEndLabel')}
                 </label>
-                <input
-                  id="bot-auto-quiet-end"
-                  type="time"
-                  value={quietEnd}
-                  disabled={isReadOnly || saving}
-                  onChange={(event) => {
-                    setQuietEnd(event.target.value);
-                    setNotice(null);
-                  }}
-                  className="box-border block h-9 w-full min-w-0 max-w-full appearance-none rounded-lg border border-border bg-background px-2.5 text-center text-sm tabular-nums text-foreground outline-none focus:border-primary disabled:opacity-60"
-                />
+                <div
+                  className={cn(
+                    'flex h-9 min-w-0 items-center justify-center rounded-lg border border-border bg-background px-2.5 transition-colors focus-within:border-primary',
+                    (isReadOnly || saving) && 'opacity-60',
+                  )}
+                >
+                  <input
+                    id="bot-auto-quiet-end"
+                    type="time"
+                    value={quietEnd}
+                    disabled={isReadOnly || saving}
+                    onChange={(event) => {
+                      setQuietEnd(event.target.value);
+                      setNotice(null);
+                    }}
+                    className="w-full min-w-0 max-w-full appearance-none border-0 bg-transparent p-0 text-center text-sm leading-none tabular-nums text-foreground outline-none [&::-webkit-date-and-time-value]:m-0 [&::-webkit-date-and-time-value]:text-center"
+                  />
+                </div>
               </div>
             </div>
             <p className="text-[11px] leading-relaxed text-muted-foreground">
