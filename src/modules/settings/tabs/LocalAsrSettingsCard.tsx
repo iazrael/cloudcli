@@ -173,7 +173,7 @@ export default function LocalAsrSettingsCard() {
           {status === 'error' && <Button type="button" size="lg" className="w-full rounded-lg" disabled={busy} onClick={() => void action('retry')}><RotateCw/>{t('voiceSettings.asrAction.retry')}</Button>}
           {active && <Button type="button" size="lg" variant="outline" className="w-full rounded-lg" disabled={busy} onClick={() => void action('cancel')}><X/>{t(status === 'warming' ? 'voiceSettings.asrAction.cancelWarmup' : 'voiceSettings.asrAction.cancel')}</Button>}
           {status === 'ready' && different && <Button type="button" size="lg" className="w-full rounded-lg" disabled={busy || model?.active} onClick={() => void action('enable')}><Download/>{t('voiceSettings.asrSwitch')}</Button>}
-          {status === 'ready' && <Button type="button" size="lg" variant="outline" className="w-full rounded-lg" disabled={busy} onClick={() => void action('disable')}><Pause/>{t('voiceSettings.asrAction.disable')}</Button>}
+          {status === 'ready' && <Button type="button" size="lg" variant="outline" className="w-full rounded-lg border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive active:text-destructive" disabled={busy} onClick={() => void action('disable')}><Pause/>{t('voiceSettings.asrAction.disable')}</Button>}
         </div>
         {model && (
           <details className="group border-t border-border">
@@ -191,7 +191,7 @@ export default function LocalAsrSettingsCard() {
                 <div className="grid gap-2">
                   <Button type="button" variant="outline" size="lg" className="justify-start" disabled={busy} onClick={() => void action('import')}><FolderInput/>{t('voiceSettings.asrAction.import')}</Button>
                   {target?.importDirectory && <p className="break-all text-xs text-muted-foreground">{t('voiceSettings.asrImportPath')} {target.importDirectory}</p>}
-                  {status === 'error' && <Button type="button" variant="outline" size="lg" className="justify-start" disabled={busy} onClick={() => void action('disable')}><Pause/>{t('voiceSettings.asrAction.disable')}</Button>}
+                  {status === 'error' && <Button type="button" variant="outline" size="lg" className="justify-start border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive active:text-destructive" disabled={busy} onClick={() => void action('disable')}><Pause/>{t('voiceSettings.asrAction.disable')}</Button>}
                   <Button type="button" variant="ghost" size="lg" className="justify-start text-destructive" disabled={busy} onClick={() => void remove()}><Trash2/>{t('voiceSettings.asrAction.remove')}</Button>
                 </div>
               )}
