@@ -233,6 +233,11 @@ export function BotMemoryPanel({
 
   const handleJumpToSession = (targetSessionId: string) => {
     onNavigateToSession?.(targetSessionId);
+    // Same as quoting: below `lg` the panel is a full-width drawer that would
+    // keep covering the conversation just jumped to, so close it.
+    if (typeof window !== 'undefined' && window.matchMedia?.('(max-width: 1023px)').matches) {
+      onClose();
+    }
   };
 
   const handleQuoteItem = (label: string, title: string, detail?: string) => {

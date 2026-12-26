@@ -639,6 +639,8 @@ describe('BotMemoryPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Source session' }));
     expect(onNavigateToSession).toHaveBeenCalledWith('sess-bot-1');
+    // Desktop viewport (setup default): the docked panel stays open after a jump.
+    expect(onClose).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Invalidate' }));
     await waitFor(() => expect(invalidateSpy).toHaveBeenCalledTimes(1));
@@ -647,6 +649,36 @@ describe('BotMemoryPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Rebuild index' }));
     await waitFor(() => expect(rebuildSpy).toHaveBeenCalledTimes(1));
     expect(screen.getByText('Index rebuilt from ledger (1 active records).')).toBeTruthy();
+  });
+
+  test('closes the drawer after a source-session jump on narrow viewports only', async () => {
+    vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }));
+    vi.spyOn(api.bots, 'listMemory').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: { records: [SAMPLE_MEMORY], total: 1, limit: 20, offset: 0, hasMore: false },
+      }),
+    );
+    // Narrow viewport: the panel renders as a full-width drawer over the chat.
+    const matchMediaSpy = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
+    const onNavigateToSession = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <BotMemoryPanel
+        botId={SAMPLE_BOT.botId}
+        initialBot={SAMPLE_BOT}
+        onClose={onClose}
+        onNavigateToSession={onNavigateToSession}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: /Memory/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Source session' }));
+    expect(onNavigateToSession).toHaveBeenCalledWith('sess-bot-1');
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    matchMediaSpy.mockRestore();
   });
 
   test('keeps workbench and memory read-only for archived Bot (hides auto-check switch and quote action) while preserving inspection and source jump', async () => {
