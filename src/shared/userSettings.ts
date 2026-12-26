@@ -32,6 +32,8 @@ export type UserPreferences = {
   selectedProvider: string;
   /** The font names the user typed for chat messages; empty means the default. */
   chatFontFamily: string;
+  /** The terminal font size in CSS pixels chosen via pinch-to-zoom; defaults to 14. */
+  terminalFontSize?: number;
 };
 
 export type UserPreferenceKey = keyof UserPreferences;
@@ -75,6 +77,8 @@ const LEGACY_STORAGE_KEYS: Record<UserPreferenceKey, string> = {
   selectedProvider: 'selected-provider',
   // Unused: this preference was never kept in localStorage.
   chatFontFamily: '',
+  // Unused: terminal font size was never stored under a standalone legacy key.
+  terminalFontSize: '',
 };
 
 const PREFERENCE_KEYS = Object.keys(LEGACY_STORAGE_KEYS) as UserPreferenceKey[];
@@ -211,9 +215,14 @@ export function subscribeToUserPreferences(listener: () => void): () => void {
  * `claudePermissions` are pulled out of it separately.
  */
 function readLegacyPreference(key: UserPreferenceKey): unknown {
+  const legacyKey = LEGACY_STORAGE_KEYS[key];
+  if (!legacyKey) {
+    return undefined;
+  }
+
   let raw: string | null = null;
   try {
-    raw = localStorage.getItem(LEGACY_STORAGE_KEYS[key]);
+    raw = localStorage.getItem(legacyKey);
   } catch {
     return undefined;
   }

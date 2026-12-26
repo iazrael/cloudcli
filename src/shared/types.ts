@@ -1757,10 +1757,53 @@ export type ShellExitState = {
   signal: number | null;
 };
 
-/** Handle returned when touch text-selection is installed on an xterm terminal; call updateHandles after the terminal reflows and dispose when tearing the terminal down. */
-export type MobileTerminalSelectionManager = {
-  dispose: () => void;
-  updateHandles: () => void;
+/** Sticky modifier key flags armed from the mobile terminal TouchBar and consumed by the next virtual or hardware keystroke. */
+export type ShellModifiers = {
+  ctrl: boolean;
+  alt: boolean;
+  shift: boolean;
+};
+
+/** Point-in-time identity of the connected PTY target captured before asynchronous clipboard operations so delayed resolves never cross projects or reconnects. */
+export type ShellTargetSnapshot = {
+  projectKey: string;
+  mode: ShellLaunchMode;
+  socket: WebSocket;
+  generation: number;
+};
+
+/** Modal state queued by the terminal paste gateway when clipboard text needs multiline/control-character review or native manual paste fallback. */
+export type ShellPendingPasteState =
+  | {
+      kind: 'confirm';
+      text: string;
+      snapshot: ShellTargetSnapshot;
+    }
+  | {
+      kind: 'manual';
+      reason: 'permission-denied' | 'empty-clipboard' | 'image-rejected';
+      snapshot: ShellTargetSnapshot;
+    };
+
+/** Paginated slice of the active xterm scrollback buffer displayed inside the native text-selection copy overlay. */
+export type ShellCopyBufferSnapshot = {
+  totalLines: number;
+  loadedFrom: number;
+  text: string;
+  pages: number;
+};
+
+/** Imperative terminal interaction callbacks bridged from Shell into useShellTerminal without re-creating the xterm instance on state changes. */
+export type ShellTerminalInteractionHandlers = {
+  onTerminalData?: (
+    data: string,
+    isComposing: boolean,
+    applicationCursorKeysMode: boolean,
+  ) => void;
+  onNativePaste?: (event: ClipboardEvent) => void;
+  onLongPressCopy?: () => void;
+  onOscClipboardWrite?: (text: string) => void;
+  onTerminalBlur?: (relatedTarget: HTMLElement | null) => void;
 };
 
 // ---------------------------

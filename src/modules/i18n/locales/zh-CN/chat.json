@@ -361,7 +361,46 @@
     "openInteractive": "在 {{projectName}} 中打开交互式终端",
     "connectingInteractive": "正在 {{projectName}} 中启动交互式终端",
     "startCli": "在 {{projectName}} 中启动 {{provider}} CLI",
-    "defaultCommand": "命令"
+    "defaultCommand": "命令",
+    "scrollToBottom": "回到底部",
+    "oscClipboard": {
+      "prompt": "终端请求复制文本",
+      "copy": "复制",
+      "dismiss": "忽略"
+    },
+    "touchBar": {
+      "copy": "复制终端文本",
+      "copyShort": "复制",
+      "paste": "粘贴纯文本",
+      "pasteShort": "粘贴",
+      "keyboard": "切换软键盘",
+      "more": "更多终端按键",
+      "collapse": "收起快捷键栏",
+      "expand": "展开终端快捷键",
+      "expandLabel": "快捷键"
+    },
+    "copyOverlay": {
+      "title": "复制终端输出",
+      "lineSummary": "选择与复制（{{loaded}}/{{total}} 行）",
+      "copySelection": "复制选中内容",
+      "copyAll": "复制全部",
+      "copied": "已复制",
+      "done": "完成",
+      "loadMore": "▲ 加载更早输出（上方还有 {{count}} 行）"
+    },
+    "pasteModal": {
+      "title": "确认终端粘贴",
+      "confirmTitle": "确认粘贴内容（共 {{count}} 行）",
+      "manualTitle": "粘贴纯文本",
+      "controlCharsWarning": "包含控制字符序列（{{tokens}}），发送前请确认内容安全。",
+      "bracketedNote": "文本将按原样发送且不会自动追加回车（支持时保留括号粘贴模式）。",
+      "permissionDenied": "无法直接读取系统剪贴板，请在下方输入框中使用系统粘贴。",
+      "emptyClipboard": "剪贴板为空，请在下方粘贴或输入纯文本。",
+      "imageRejected": "终端已禁用图片粘贴与隐式上传，请在下方粘贴纯文本。",
+      "placeholder": "在此粘贴纯文本…",
+      "cancel": "取消",
+      "confirmAction": "粘贴到终端"
+    }
   },
   "claudeStatus": {
     "actions": {

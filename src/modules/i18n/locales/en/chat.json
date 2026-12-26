@@ -362,7 +362,46 @@
     "openInteractive": "Open interactive shell in {{projectName}}",
     "connectingInteractive": "Starting interactive shell in {{projectName}}",
     "startCli": "Starting {{provider}} CLI in {{projectName}}",
-    "defaultCommand": "command"
+    "defaultCommand": "command",
+    "scrollToBottom": "Scroll to bottom",
+    "oscClipboard": {
+      "prompt": "Terminal requested to copy text",
+      "copy": "Copy",
+      "dismiss": "Dismiss"
+    },
+    "touchBar": {
+      "copy": "Copy terminal text",
+      "copyShort": "Copy",
+      "paste": "Paste plain text",
+      "pasteShort": "Paste",
+      "keyboard": "Toggle soft keyboard",
+      "more": "More terminal keys",
+      "collapse": "Collapse shortcuts bar",
+      "expand": "Expand terminal shortcuts",
+      "expandLabel": "Shortcuts"
+    },
+    "copyOverlay": {
+      "title": "Copy Terminal Output",
+      "lineSummary": "Select & Copy ({{loaded}}/{{total}} lines)",
+      "copySelection": "Copy Selection",
+      "copyAll": "Copy All",
+      "copied": "Copied",
+      "done": "Done",
+      "loadMore": "▲ Load earlier lines ({{count}} above)"
+    },
+    "pasteModal": {
+      "title": "Confirm Terminal Paste",
+      "confirmTitle": "Review Paste ({{count}} lines)",
+      "manualTitle": "Paste Plain Text",
+      "controlCharsWarning": "Contains control sequences ({{tokens}}). Verify before sending to the shell.",
+      "bracketedNote": "Text is sent without appending an extra Enter key (bracketed paste preserved when supported).",
+      "permissionDenied": "Clipboard read permission was denied or unavailable. Use your system paste inside the box below.",
+      "emptyClipboard": "Clipboard is empty. Paste or type plain text below.",
+      "imageRejected": "Image paste and implicit uploads are disabled. Paste plain text below to send it to the terminal.",
+      "placeholder": "Paste plain text here…",
+      "cancel": "Cancel",
+      "confirmAction": "Paste to Terminal"
+    }
   },
   "claudeStatus": {
     "actions": {

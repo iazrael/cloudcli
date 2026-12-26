@@ -24,7 +24,7 @@ React 18 + TypeScript + Vite 7（`vite.config.js`，别名 `@` → `src/`，`@sh
 | --- | --- | --- |
 | `WebSocketContext` | `src/shared/context/WebSocketContext.tsx` | WS 单例；帧同步分发给订阅者，**帧不进 React state**；帧类型 `ServerEvent` 定义在 `src/shared/types.ts`，此处只 re-export |
 | `AuthContext` | `src/modules/auth/context/AuthContext.tsx` | token、登录态 |
-| `ThemeContext` / `UiPreferencesContext` | `src/shared/context/` | 主题与 UI 偏好（`userSettings.ts` 统一读写：服务端 `auth.db` 是 source of truth，localStorage 只做首屏镜像；主题、语言、六家引擎权限、代码编辑器设置、`uiPreferences` 开关包、聊天消息字体偏好 `chatFontFamily` 都归它） |
+| `ThemeContext` / `UiPreferencesContext` | `src/shared/context/` | 主题与 UI 偏好（`userSettings.ts` 统一读写：服务端 `auth.db` 是 source of truth，localStorage 只做首屏镜像；主题、语言、六家引擎权限、代码编辑器设置、`uiPreferences` 开关包、聊天消息字体偏好 `chatFontFamily`、内置终端字号 `terminalFontSize` 都归它） |
 | `SessionProtectionContext` | `src/shared/context/SessionProtectionContext.tsx` | 会话保护 / PWA 冷启动恢复 |
 | `ProjectsStateContext` | `src/modules/project-workspace/context/ProjectsStateContext.tsx` | 项目/会话列表（消费 `session_upserted` 等侧边栏 WS 帧） |
 | `PermissionContext` | `src/modules/chat/context/PermissionContext.tsx` | 聊天权限批准 |
@@ -245,7 +245,8 @@ HTML、PDF 导出通过 assets API 顺序读取引用的资源并内嵌 data URL
 
 微信私聊在 Bot 的 IM 设置中单独授权。仅安装所有者可以查看本次二维码，扫码后确认连接；关闭、取消或过期均不会自动绑定。仅支持本人文字私聊，不支持修改消息或表情回应。
 
-## 内置终端前端生命周期（`src/modules/shell/` · `standalone-shell`）
+## 内置终端前端生命周期与移动端交互（`src/modules/shell/` · `standalone-shell`）
 
 - 工作区 `Shell` 标签页固定以 `mode="interactive"` 启动项目/工作树目录的普通交互式终端，与聊天 `selectedSession` 解耦；首次访问后在当前项目内以 `block / hidden` 容器保活 xterm 实例与 `/shell` 连接（隐藏态跳过 `FitAddon.fit()` 与 `resize` 上报，切回激活时同步尺寸），同项目切换聊天会话不断连、不清屏，切换项目/工作树按路径 `key` 隔离；`ProviderLoginModal` 走 `mode="command"`。
 - 收到服务端 `exit` 帧后保留终端缓冲区输出并展示显式重开状态条，仅在用户主动点击重开/重启时以 `forceRestart: true` 新建进程，禁止后台自动重连循环。
+- 移动端/窄屏交互与剪贴板安全：底部常驻 8 列免横滑双排 `ShellTouchBar`（支持 `Ctrl`/`Alt` 黏滞修饰键、中文 IME `compositionstart/end` 挂起保护、`applicationCursorKeysMode` 方向键动态切换、按需唤起软键盘与 iOS 700ms 防闪退护栏）；画布捕获阶段仲裁单指惯性滚动、`alternate` 备用屏幕滚轮合成、双指捏合字号缩放（持久化至 `userSettings.ts` 的 `terminalFontSize`）、静止长按呼出 200 行分页原生选择 `ShellCopyOverlay` 以及离底未读悬浮回底按钮；粘贴统一收口至绑定 `(projectKey, mode, socket, generation)` 快照的纯文本网关（拒绝隐式图片上传，多行或含控制字符文本必须经 `ShellPasteModal` 预览确认，保留 bracketed paste 且不追加回车），`oscClipboardProvider.readText` 恒返回空串阻断 OSC 52 读取剪贴板。

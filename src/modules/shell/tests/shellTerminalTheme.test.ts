@@ -74,9 +74,6 @@ vi.mock('@xterm/addon-fit', () => ({
 vi.mock('@xterm/addon-clipboard', () => ({ ClipboardAddon: class {} }));
 vi.mock('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }));
 vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class {} }));
-vi.mock('@/modules/shell/utils/mobileTerminalSelection', () => ({
-  installMobileTerminalSelection: () => ({ dispose() {} }),
-}));
 // Only the URL builder is stubbed: it reads a stored auth token and would bail
 // before a socket is ever constructed.
 vi.mock('@/modules/shell/utils/socket', async (importOriginal) => ({

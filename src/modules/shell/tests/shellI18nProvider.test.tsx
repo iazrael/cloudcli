@@ -13,7 +13,7 @@ vi.mock('@/modules/shell/hooks/useShellRuntime', () => ({
 }));
 
 // Mock child components that might touch canvas/DOM
-vi.mock('@/modules/shell/TerminalShortcutsPanel', () => ({
+vi.mock('@/modules/shell/ShellTouchBar', () => ({
   default: () => <div data-testid="terminal-shortcuts" />,
 }));
 vi.mock('@/modules/shell/ShellHeader', () => ({

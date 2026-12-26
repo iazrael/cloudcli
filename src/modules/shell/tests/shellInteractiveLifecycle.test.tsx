@@ -64,9 +64,6 @@ vi.mock('@xterm/addon-fit', () => ({
 vi.mock('@xterm/addon-clipboard', () => ({ ClipboardAddon: class {} }));
 vi.mock('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }));
 vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class {} }));
-vi.mock('@/modules/shell/utils/mobileTerminalSelection', () => ({
-  installMobileTerminalSelection: () => ({ dispose() {}, updateHandles() {} }),
-}));
 vi.mock('@/modules/shell/utils/socket', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   getShellWebSocketUrl: () => 'ws://localhost/shell',

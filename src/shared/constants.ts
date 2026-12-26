@@ -10,7 +10,14 @@ import {
 } from 'lucide-react';
 import type { ComponentType } from 'react';
 
-import type { FileStatusCode, LLMProvider, McpProvider, McpTransport, SettingsMainTab } from '@/shared/types';
+import type {
+  FileStatusCode,
+  LLMProvider,
+  McpProvider,
+  McpTransport,
+  SettingsMainTab,
+  ShellModifiers,
+} from '@/shared/types';
 import type { UserPreferenceKey } from '@/shared/userSettings';
 
 /** The four buckets the git changes view sorts working-tree files into. */
@@ -213,6 +220,13 @@ export const SETTING_ROW_CLASS =
  * layout pass so the initial fit and the resize message sent to the backend use real dimensions.
  */
 export const TERMINAL_INIT_DELAY_MS = 100;
+
+/** Default unarmed state for the mobile terminal's sticky virtual modifier keys. */
+export const EMPTY_SHELL_MODIFIERS: ShellModifiers = {
+  ctrl: false,
+  alt: false,
+  shift: false,
+};
 
 // ---------------------------
 

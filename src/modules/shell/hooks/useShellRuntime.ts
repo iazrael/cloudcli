@@ -3,10 +3,16 @@ import type { MutableRefObject, RefObject } from 'react';
 import type { FitAddon } from '@xterm/addon-fit';
 import type { Terminal } from '@xterm/xterm';
 
-import { useTheme } from '@/shared/context/ThemeContext';
-import type { Project, ProjectSession, ShellExitState, ShellLaunchMode } from '@/shared/types';
 import { useShellConnection } from '@/modules/shell/hooks/useShellConnection';
 import { useShellTerminal } from '@/modules/shell/hooks/useShellTerminal';
+import { useTheme } from '@/shared/context/ThemeContext';
+import type {
+  Project,
+  ProjectSession,
+  ShellExitState,
+  ShellLaunchMode,
+  ShellTerminalInteractionHandlers,
+} from '@/shared/types';
 
 type UseShellRuntimeOptions = {
   selectedProject: Project | null | undefined;
@@ -19,6 +25,8 @@ type UseShellRuntimeOptions = {
   autoConnect: boolean;
   isRestarting: boolean;
   isActive?: boolean;
+  keyboardOpen?: boolean;
+  interactionHandlersRef?: MutableRefObject<ShellTerminalInteractionHandlers | null>;
   onProcessComplete?: ((exitCode: number) => void) | null;
   onOutputRef?: MutableRefObject<(() => void) | null>;
 };
@@ -34,6 +42,12 @@ type UseShellRuntimeResult = {
   // A live Claude CLI was launched in the other theme and keeps those colours
   // until it is restarted.
   isClaudeThemeOutdated: boolean;
+  showScrollToBottom?: boolean;
+  hasUnreadScrollOutput?: boolean;
+  inTouchFocusWindow?: () => boolean;
+  scrollToBottom?: () => void;
+  focusTerminalFromUserGesture?: () => void;
+  blurTerminalInput?: () => void;
   connectToShell: (options?: { forceRestart?: boolean }) => void;
   disconnectFromShell: (options?: { suppressAutoConnect?: boolean }) => void;
 };
@@ -49,6 +63,8 @@ export function useShellRuntime({
   autoConnect,
   isRestarting,
   isActive = true,
+  keyboardOpen = false,
+  interactionHandlersRef,
   onProcessComplete,
   onOutputRef,
 }: UseShellRuntimeOptions): UseShellRuntimeResult {
@@ -60,6 +76,7 @@ export function useShellRuntime({
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const combinedOutputRef = useRef<(() => void) | null>(null);
 
   const selectedProjectRef = useRef(selectedProject);
   const selectedSessionRef = useRef(selectedSession);
@@ -81,7 +98,16 @@ export function useShellRuntime({
     bypassPermissionsRef.current = bypassPermissions;
     isDarkModeRef.current = isDarkMode;
     onProcessCompleteRef.current = onProcessComplete;
-  }, [selectedProject, selectedSession, initialCommand, isPlainShell, resolvedMode, bypassPermissions, isDarkMode, onProcessComplete]);
+  }, [
+    selectedProject,
+    selectedSession,
+    initialCommand,
+    isPlainShell,
+    resolvedMode,
+    bypassPermissions,
+    isDarkMode,
+    onProcessComplete,
+  ]);
 
   const closeSocket = useCallback(() => {
     const activeSocket = wsRef.current;
@@ -99,7 +125,18 @@ export function useShellRuntime({
     wsRef.current = null;
   }, []);
 
-  const { isInitialized, clearTerminalScreen, disposeTerminal } = useShellTerminal({
+  const {
+    isInitialized,
+    showScrollToBottom,
+    hasUnreadScrollOutput,
+    inTouchFocusWindow,
+    clearTerminalScreen,
+    disposeTerminal,
+    scrollToBottom,
+    focusTerminalFromUserGesture,
+    blurTerminalInput,
+    notifyTerminalOutput,
+  } = useShellTerminal({
     terminalContainerRef,
     terminalRef,
     fitAddonRef,
@@ -108,8 +145,18 @@ export function useShellRuntime({
     minimal,
     isRestarting,
     isActive,
+    mode: resolvedMode,
+    keyboardOpen,
+    interactionHandlersRef,
     closeSocket,
   });
+
+  useEffect(() => {
+    combinedOutputRef.current = () => {
+      notifyTerminalOutput();
+      onOutputRef?.current?.();
+    };
+  }, [notifyTerminalOutput, onOutputRef]);
 
   const projectTargetKey = selectedProject?.fullPath || selectedProject?.path || '';
   const targetKey =
@@ -143,7 +190,7 @@ export function useShellRuntime({
     targetKey,
     closeSocket,
     clearTerminalScreen,
-    onOutputRef,
+    onOutputRef: combinedOutputRef,
   });
 
   const isClaudeThemeOutdated =
@@ -191,6 +238,12 @@ export function useShellRuntime({
     isConnecting,
     exitState,
     isClaudeThemeOutdated,
+    showScrollToBottom,
+    hasUnreadScrollOutput,
+    inTouchFocusWindow,
+    scrollToBottom,
+    focusTerminalFromUserGesture,
+    blurTerminalInput,
     connectToShell,
     disconnectFromShell,
   };

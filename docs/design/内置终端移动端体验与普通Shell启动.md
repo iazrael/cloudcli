@@ -1,6 +1,6 @@
 # 内置终端移动端体验重构与项目目录普通 Shell 启动（Issue #102）
 
-- **状态**：阶段 A 已完成（阶段 B 待实施）
+- **状态**：阶段 A 与阶段 B 已完成
 - **关联 Issue**：#102
 - **分支 / 工作树**：`feat/mobile-shell`（`.worktrees/mobile-shell`）
 
@@ -40,7 +40,37 @@
 - `WorkspaceMain.tsx`：记录当前项目下是否已打开过 `shell` 标签页，首次打开后采用 `block / hidden` 容器保活（以项目路径为 `key` 隔离不同项目/工作树），传入 `mode="interactive"` 与 `session={null}`，使同项目内切回聊天或切换聊天会话不卸载终端、不断开 WebSocket。
 - `useShellRuntime.ts` & `useShellConnection.ts`：`interactive` 与 `command` 模式下忽略 `selectedSession` 变化；`useShellTerminal.ts` 在容器隐藏（宽高为 0）时跳过 `fit()` 与 `resize` 上报，重新激活（`isActive` 变为 `true`）时补做一次 `fit()` 同步尺寸。
 
-## 三、验证与风险控制
+## 三、阶段 B 方案设计（TermBeam v1.25.5 交互移植与安全收口）
+
+### 1. 移植来源、许可证与清理清单
+
+- **上游来源**：`TermBeam v1.25.5`（commit `efd979abcebe20991686219940e6f1f9917f2726`，MIT License，`Copyright (c) 2025 TermBeam Contributors`）。所有移植/改编文件头部完整保留 MIT 版权声明、源文件路径与本地安全裁剪说明。
+- **零新增外部依赖**：不引入 TermBeam 的 `@use-gesture/react`、`zustand`、`sonner`、`@dnd-kit/*` 或打包字体，`package.json` 保持零新增依赖。
+- **彻底移除旧交互实现**：删除 `src/modules/shell/utils/mobileTerminalSelection.ts` 与 `src/modules/shell/TerminalShortcutsPanel.tsx`（及 `src/shared/types.ts` 中仅供旧模块使用的 `MobileTerminalSelectionManager`），确保全局仅有一套触摸手势与快捷键事件链路。
+
+### 2. 模块映射与移动端体验改造
+
+- **终端视图、触控手势与按需软键盘（`hooks/useShellTerminal.ts`、`utils/terminalStyles.ts`）**：
+  - 移植自 TermBeam `hooks/useXTerm.ts` 与 `components/TerminalPane/TerminalPane.tsx`。
+  - `.xterm-screen > * { pointer-events: none; }` 修复 `xterm.js #3613` 跨字符 `<span>` 断触；小屏触控设备使用无闪烁 DOM 渲染器、隐藏内置滚动条并按容器全宽计算列数。
+  - **按需软键盘 + iOS 700ms 防闪退护栏**：触屏设备打开终端不自动 `focus()`；仅在画布内短距轻点（`< 10px`）或点击工具栏「键盘」按钮时聚焦 `.xterm-helper-textarea`，并在 700ms 护栏期内抑制程序化重聚焦与合成 `click`；退出 TUI 备用屏幕时若原已打开键盘则自动恢复隐藏 `textarea` 焦点（`xterm.js #789`）。
+  - **单指惯性滚动、备用屏幕滚轮合成与长按复制**：父容器捕获阶段 `4px` 懒认领单指滑动；`normal` 缓冲执行 `0.96` 阻尼惯性滚动并维护离底状态（离底回看历史时不强行跳底，新输出到达时在 `↓` 悬浮回底按钮展示未读提示点）；`alternate` 备用屏幕（`vim` / `less` / `tmux`）派发合成 `WheelEvent` 交由 xterm 转义；单指静止长按 `550ms` 呼出原生文本选择复制层。
+  - **双指缩放与偏好持久化**：捕获阶段双指捏合实时缩放字号（范围 `8..32` px，50ms 节流，`preventDefault` 阻止整页缩放与误选区/误发键），通过 `src/shared/userSettings.ts` 的 `terminalFontSize` 持久化。
+- **视口避让与 resize 合并（`hooks/useMobileKeyboard.ts`、`Shell.tsx`）**：
+  - 移植自 TermBeam `hooks/useMobileKeyboard.ts`（`VisualViewport` 高度差与横竖屏旋转 500ms 护栏），结合容器底部与 `visualViewport.offsetTop + visualViewport.height` 的实际遮挡差值动态补偿底部内边距，兼容 `WorkspaceMain`（已收缩视口，零双重位移）与 `ProviderLoginModal`（固定全屏弹窗）。
+  - `ResizeObserver`（跳过 0 宽高隐藏态与 `±1px` 抖动，120ms 防抖）、屏幕旋转（150ms）与键盘动画（弹起 320ms / 收起 32ms）统一合并 `fit()`，且仅在 `{ cols, rows }` 实际变化时向服务端发送 `resize`。
+- **免横滑 8 列双层快捷键与修饰键/IME 编码（`ShellTouchBar.tsx`、`utils/shellKeyEncoding.ts`）**：
+  - 移植自 TermBeam `components/TouchBar/TouchBar.tsx`、`defaultKeys.ts` 与 `components/CustomKeysModal/keyCombo.ts`，彻底剔除 `SpeechRecognition` 语音识别与图片上传。
+  - 采用 `repeat(8, minmax(0, 1fr))` 响应式网格（`320px ~ 430px` 零横向溢出，触控目标 `min-h-[44px]`）：
+    - 第一行：`Esc`、`Tab`、`Ctrl`、`Alt`、`←`、`↓`、`↑`、`→`（方向键支持 400ms 长按 80ms 连发与 10px 滑动取消防误触，实时读取 `terminal.modes.applicationCursorKeysMode` 切换 `SS3`/`CSI` 序列）。
+    - 第二行：`复制`、`粘贴`、`^C`、`⇧Tab`、`↵`（双列宽主按键）、`键盘`（显隐软键盘）、`⋯`（展开第三行 `^D`、`^Z`、`^L`、`Home`、`End`、`PgUp`、`PgDn` 与工具栏折叠）。
+  - `Ctrl` / `Alt` 激活态同时作用于虚拟键与下一次系统键盘输入；监听 `.xterm-helper-textarea` 的 `compositionstart` / `compositionend`，中文 IME 组合输入期间不拦截、不篡改字符；切换终端、断线、取消或失焦时自动复位修饰键。
+- **复制弹层与安全纯文本粘贴网关（`modals/ShellCopyOverlay.tsx`、`modals/ShellPasteModal.tsx`、`hooks/useShellInputGateway.ts`）**：
+  - 剔除 TermBeam「选中文本自动写剪贴板」与「粘贴图片自动上传」。
+  - `oscClipboardProvider.readText` 恒返回 `''`，彻底封堵 OSC 52 程序输出读取系统剪贴板；`oscClipboardProvider.writeText` 在 `interactive` 模式下默认拒绝静默覆盖剪贴板，仅在 `command` / 登录模式下以显式用户点击条（「复制认证码」）授权复制。
+  - 统一输入与粘贴网关在异步开始前捕获 `{ projectKey, mode, socket, generation }` 快照；`readText()` 返回与用户确认发送前双重校验目标未变且 WS 处于 `OPEN`（切换目录、关闭、重连或断线立即作废，绝不错投或重放）。单行无控制字符纯文本直接粘贴；含换行或控制字符的文本弹出 `ShellPasteModal` 展示转义高亮预览，确认后按 `terminal.modes.bracketedPasteMode` 包裹 `\x1b[200~...\x1b[201~`（清洗内嵌闭合标记防逃逸，且不追加 Enter）；剪贴板权限拒绝或不支持时自动降级为模态框内原生粘贴文本框。
+
+## 四、验证与风险控制
 
 - **阶段 A 自动化验证**：
   - 服务端单测 + 真实 `node-pty` 集成测试：含空格与中文目录名下启动 `interactive` 模式验证真实 `pwd`/`Get-Location` 输出且进程保持交互存活；模拟 `cd` 子目录后断线重连验证内核 `cwd` 保持、强制重启（`forceRestart`）恢复项目初始目录；同项目切换 10 个不同 `sessionId` 验证复用同一 PTY；不同用户主体、不同工作树目录、软链接真实路径及 `interactive`/`command`/`agent` 三模式互不串用；旧连接迟到 `input`/`resize` 被拒绝；目录删除后重连被拒绝；`exit` 结构化帧正常送达。

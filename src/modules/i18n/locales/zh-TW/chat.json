@@ -295,7 +295,46 @@
     "openInteractive": "在 {{projectName}} 中開啟互動式終端機",
     "connectingInteractive": "正在 {{projectName}} 中啟動互動式終端機",
     "startCli": "在 {{projectName}} 中啟動 {{provider}} CLI",
-    "defaultCommand": "指令"
+    "defaultCommand": "指令",
+    "scrollToBottom": "回到最底部",
+    "oscClipboard": {
+      "prompt": "終端機請求複製文字",
+      "copy": "複製",
+      "dismiss": "忽略"
+    },
+    "touchBar": {
+      "copy": "複製終端機文字",
+      "copyShort": "複製",
+      "paste": "貼上純文字",
+      "pasteShort": "貼上",
+      "keyboard": "切換軟鍵盤",
+      "more": "更多終端機按鍵",
+      "collapse": "收合快速鍵列",
+      "expand": "展開終端機快速鍵",
+      "expandLabel": "快速鍵"
+    },
+    "copyOverlay": {
+      "title": "複製終端機輸出",
+      "lineSummary": "選取與複製（{{loaded}}/{{total}} 行）",
+      "copySelection": "複製選取內容",
+      "copyAll": "複製全部",
+      "copied": "已複製",
+      "done": "完成",
+      "loadMore": "▲ 載入更早輸出（上方還有 {{count}} 行）"
+    },
+    "pasteModal": {
+      "title": "確認終端機貼上",
+      "confirmTitle": "確認貼上內容（共 {{count}} 行）",
+      "manualTitle": "貼上純文字",
+      "controlCharsWarning": "包含控制字元序列（{{tokens}}），傳送前請確認內容安全。",
+      "bracketedNote": "文字將按原樣傳送且不會自動附加 Enter（支援時保留括號貼上模式）。",
+      "permissionDenied": "無法直接讀取系統剪貼簿，請在下方輸入框中使用系統貼上。",
+      "emptyClipboard": "剪貼簿為空，請在下方貼上或輸入純文字。",
+      "imageRejected": "終端機已停用圖片貼上與隱式上傳，請在下方貼上純文字。",
+      "placeholder": "在此貼上純文字…",
+      "cancel": "取消",
+      "confirmAction": "貼上至終端機"
+    }
   },
   "claudeStatus": {
     "actions": {
