@@ -73,7 +73,7 @@
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  padding: 5px 12px;
+  padding: 2px 12px;
   color: hsl(var(--foreground));
 }
 .voice-control-row {
@@ -112,7 +112,7 @@
   scrollbar-width: thin;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  line-height: 1.5;
+  line-height: 18px;
 }
 @media (prefers-reduced-motion: reduce) {
   .voice-history i { transition: none; }
