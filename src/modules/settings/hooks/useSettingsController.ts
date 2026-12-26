@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { SetStateAction } from 'react';
 
 import { useTheme } from '@/shared/context/ThemeContext';
 import { authenticatedFetch } from '@/shared/api';
@@ -151,6 +152,50 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     checkProviderAuthStatus,
     refreshProviderAuthStatuses,
   } = useProviderAuthStatus();
+
+  // Tracks whether the user mutated any persisted setting since the dialog opened,
+  // so sync and async hydration inside loadSettings never triggers auto-save.
+  const isDirtyRef = useRef(false);
+
+  const handleSetProjectSortOrder = useCallback((value: SetStateAction<ProjectSortOrder>) => {
+    isDirtyRef.current = true;
+    setProjectSortOrder(value);
+  }, []);
+
+  const handleSetClaudePermissions = useCallback((value: SetStateAction<ClaudePermissionsState>) => {
+    isDirtyRef.current = true;
+    setClaudePermissions(value);
+  }, []);
+
+  const handleSetCursorPermissions = useCallback((value: SetStateAction<CursorPermissionsState>) => {
+    isDirtyRef.current = true;
+    setCursorPermissions(value);
+  }, []);
+
+  const handleSetNotificationPreferences = useCallback((value: SetStateAction<NotificationPreferencesState>) => {
+    isDirtyRef.current = true;
+    setNotificationPreferences(value);
+  }, []);
+
+  const handleSetCodexPermissionMode = useCallback((value: SetStateAction<CodexPermissionMode>) => {
+    isDirtyRef.current = true;
+    setCodexPermissionMode(value);
+  }, []);
+
+  const handleSetAntigravityPermissionMode = useCallback((value: SetStateAction<AntigravityPermissionMode>) => {
+    isDirtyRef.current = true;
+    setAntigravityPermissionMode(value);
+  }, []);
+
+  const handleSetOpencodePermissionMode = useCallback((value: SetStateAction<OpencodePermissionMode>) => {
+    isDirtyRef.current = true;
+    setOpencodePermissionMode(value);
+  }, []);
+
+  const handleSetZcodePermissionMode = useCallback((value: SetStateAction<ZcodePermissionMode>) => {
+    isDirtyRef.current = true;
+    setZcodePermissionMode(value);
+  }, []);
 
   const loadSettings = useCallback(async () => {
     try {
@@ -328,14 +373,11 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     writeCodeEditorSettings(codeEditorSettings);
   }, [codeEditorSettings]);
 
-  // Auto-save permissions and sort order with debounce
+  // Auto-save permissions and sort order with debounce after user edits only
   const autoSaveTimerRef = useRef<number | null>(null);
-  const isInitialLoadRef = useRef(true);
 
   useEffect(() => {
-    // Skip auto-save on initial load (settings are being loaded from localStorage)
-    if (isInitialLoadRef.current) {
-      isInitialLoadRef.current = false;
+    if (!isDirtyRef.current) {
       return;
     }
 
@@ -344,7 +386,8 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     }
 
     autoSaveTimerRef.current = window.setTimeout(() => {
-      saveSettings();
+      isDirtyRef.current = false;
+      void saveSettings();
     }, 500);
 
     return () => {
@@ -364,10 +407,14 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     return () => window.clearTimeout(timer);
   }, [saveStatus]);
 
-  // Reset initial load flag when settings dialog opens
+  // Reset dirty flag when settings dialog opens
   useEffect(() => {
     if (isOpen) {
-      isInitialLoadRef.current = true;
+      isDirtyRef.current = false;
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
     }
   }, [isOpen]);
 
@@ -389,23 +436,23 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     toggleDarkMode,
     saveStatus,
     projectSortOrder,
-    setProjectSortOrder,
+    setProjectSortOrder: handleSetProjectSortOrder,
     codeEditorSettings,
     updateCodeEditorSetting,
     claudePermissions,
-    setClaudePermissions,
+    setClaudePermissions: handleSetClaudePermissions,
     cursorPermissions,
-    setCursorPermissions,
+    setCursorPermissions: handleSetCursorPermissions,
     notificationPreferences,
-    setNotificationPreferences,
+    setNotificationPreferences: handleSetNotificationPreferences,
     codexPermissionMode,
-    setCodexPermissionMode,
+    setCodexPermissionMode: handleSetCodexPermissionMode,
     antigravityPermissionMode,
-    setAntigravityPermissionMode,
+    setAntigravityPermissionMode: handleSetAntigravityPermissionMode,
     opencodePermissionMode,
-    setOpencodePermissionMode,
+    setOpencodePermissionMode: handleSetOpencodePermissionMode,
     zcodePermissionMode,
-    setZcodePermissionMode,
+    setZcodePermissionMode: handleSetZcodePermissionMode,
     providerAuthStatus,
     openLoginForProvider,
     showLoginModal,

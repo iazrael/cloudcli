@@ -10,6 +10,18 @@ import type {
 
 const CLI_PROVIDERS: LLMProvider[] = ['claude', 'cursor', 'codex', 'opencode', 'zcode', 'antigravity'];
 
+// Module-level cache of the last successful probe per provider so remounted
+// dialogs (e.g. Settings) start with the real installed set instead of
+// flashing all 6 providers while probes are in flight.
+const cachedProviderAuthStatus: Partial<Record<LLMProvider, ProviderAuthStatus>> = {};
+
+/** Clears the module-level provider auth cache; intended for unit test isolation. */
+export function resetProviderAuthStatusCache(): void {
+  for (const provider of CLI_PROVIDERS) {
+    delete cachedProviderAuthStatus[provider];
+  }
+}
+
 const createInitialProviderAuthStatus = (loading = true) => ({
   // Optimistic until the first check lands: pickers filter on `installed`, so a
   // pessimistic default hid every provider whose probe was still running and
@@ -23,13 +35,22 @@ const createInitialProviderAuthStatus = (loading = true) => ({
   loading,
 });
 
+const createInitialProviderAuthStatusFor = (
+  provider: LLMProvider,
+  loading: boolean,
+): ProviderAuthStatus => (
+  cachedProviderAuthStatus[provider]
+    ? { ...cachedProviderAuthStatus[provider] }
+    : createInitialProviderAuthStatus(loading)
+);
+
 const createInitialProviderAuthStatusMap = (loading = true): ProviderAuthStatusMap => ({
-  claude: createInitialProviderAuthStatus(loading),
-  cursor: createInitialProviderAuthStatus(loading),
-  codex: createInitialProviderAuthStatus(loading),
-  opencode: createInitialProviderAuthStatus(loading),
-  zcode: createInitialProviderAuthStatus(loading),
-  antigravity: createInitialProviderAuthStatus(loading),
+  claude: createInitialProviderAuthStatusFor('claude', loading),
+  cursor: createInitialProviderAuthStatusFor('cursor', loading),
+  codex: createInitialProviderAuthStatusFor('codex', loading),
+  opencode: createInitialProviderAuthStatusFor('opencode', loading),
+  zcode: createInitialProviderAuthStatusFor('zcode', loading),
+  antigravity: createInitialProviderAuthStatusFor('antigravity', loading),
 });
 
 type ProviderAuthStatusPayload = {
@@ -112,7 +133,7 @@ export function useProviderAuthStatus(
 
       if (!response.ok) {
         const status: ProviderAuthStatus = {
-          installed: true,
+          installed: cachedProviderAuthStatus[provider]?.installed ?? true,
           authenticated: false,
           email: null,
           method: null,
@@ -126,12 +147,13 @@ export function useProviderAuthStatus(
 
       const payload = (await response.json()) as ProviderAuthStatusApiResponse;
       const status = toProviderAuthStatus(payload.data);
+      cachedProviderAuthStatus[provider] = status;
       setProviderStatus(provider, status);
       return status;
     } catch (caughtError) {
       console.error(`Error checking ${provider} auth status:`, caughtError);
       const status: ProviderAuthStatus = {
-        installed: true,
+        installed: cachedProviderAuthStatus[provider]?.installed ?? true,
         authenticated: false,
         email: null,
         method: null,

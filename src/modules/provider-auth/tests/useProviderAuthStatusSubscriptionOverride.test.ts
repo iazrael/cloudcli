@@ -1,7 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 
-import { useProviderAuthStatus } from '@/modules/provider-auth/hooks/useProviderAuthStatus';
+import {
+  resetProviderAuthStatusCache,
+  useProviderAuthStatus,
+} from '@/modules/provider-auth/hooks/useProviderAuthStatus';
 
 // Issue #568: the server reports `subscriptionOverride` on the Claude auth
 // status when an API key is bypassing a valid `claude /login` subscription. The
@@ -22,6 +25,10 @@ vi.mock('@/shared/api', () => ({
 }));
 
 describe('useProviderAuthStatus subscription override', () => {
+  afterEach(() => {
+    resetProviderAuthStatusCache();
+  });
+
   it('keeps the override the server reports for Claude', async () => {
     payloads.claude = {
       installed: true,

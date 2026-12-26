@@ -182,3 +182,26 @@ test('editor setting changes land in the preference store, not legacy keys', asy
   );
   assert.equal(localStorage.getItem('codeEditorFontSize'), null);
 });
+
+test('opening settings without edits does not auto-save or show save success', async () => {
+  const { useSettingsController, userSettings } = await load();
+  const { authenticatedFetch } = await import('@/shared/api');
+  const fetchMock = vi.mocked(authenticatedFetch);
+  fetchMock.mockClear();
+
+  // Seed a non-default preference so loadSettings triggers both the synchronous
+  // preference hydration and the asynchronous notification-preferences fetch.
+  userSettings.writeUserPreference('projectSortOrder', 'date');
+
+  const { result } = renderHook(() => useSettingsController({ isOpen: true, initialTab: 'agents' }));
+  await waitFor(() => assert.equal(result.current.projectSortOrder, 'date'));
+
+  // Wait past the 500ms auto-save debounce window.
+  await new Promise((resolve) => setTimeout(resolve, 800));
+
+  const putCalls = fetchMock.mock.calls.filter(
+    ([url, init]) => url === '/api/settings/notification-preferences' && init?.method === 'PUT',
+  );
+  assert.equal(putCalls.length, 0);
+  assert.equal(result.current.saveStatus, null);
+});
