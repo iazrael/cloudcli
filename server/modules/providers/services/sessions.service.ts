@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
-import { botsDb, projectsDb, sessionsDb, sessionWorkDb } from '@/modules/database/index.js';
+import { botsDb, projectsDb, scheduledJobsDb, sessionsDb, sessionWorkDb } from '@/modules/database/index.js';
 import { broadcastSessionRemoved, broadcastSessionUpserted, chatRunRegistry } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { providerRuntimeService } from '@/modules/providers/services/provider-runtime.service.js';
@@ -157,6 +157,8 @@ type RecentSessionListItem = Pick<
   isPinned: boolean;
   /** IM platform bound through an active IM conversation; null for non-IM sessions. */
   imChannelType: ImPlatform | null;
+  /** Scheduled job this session belongs to (bound `reuse` target or a run's session); null otherwise. */
+  scheduledJobId: string | null;
 };
 
 type RecentSessionsPage = {
@@ -724,9 +726,11 @@ export const sessionsService = {
    */
   listRecentSessions(limit: number, offset: number): RecentSessionsPage {
     const page = sessionsDb.getRecentSessionsPage(limit, offset);
+    const sessionIds = page.sessions.map((session) => session.session_id);
     const sessionPlatforms = imSessionPlatformLookup
-      ? imSessionPlatformLookup(page.sessions.map((session) => session.session_id))
+      ? imSessionPlatformLookup(sessionIds)
       : new Map<string, ImPlatform>();
+    const scheduledJobIds = scheduledJobsDb.getScheduledJobSessionIds(sessionIds);
     const projectCache = new Map<string, ReturnType<typeof projectsDb.getProjectPath>>();
     const conversations = page.sessions.map((session) => {
       const projectPath = session.project_path?.trim() ? session.project_path : null;
@@ -749,6 +753,7 @@ export const sessionsService = {
         isPinned: Boolean(session.isPinned),
         botId: session.bot_id ?? null,
         imChannelType: sessionPlatforms.get(session.session_id) ?? null,
+        scheduledJobId: scheduledJobIds.get(session.session_id) ?? null,
       };
     });
 

@@ -365,6 +365,9 @@ export type ProjectSession = {
   // IM platform this conversation is bound to through an active IM conversation;
   // absent/null for non-IM sessions, so Bot sessions can be marked with their origin channel.
   imChannelType?: ImPlatform | null;
+  // Scheduled job this session belongs to (a `reuse` job's bound target or a run's
+  // session); absent/null for sessions unrelated to scheduled jobs.
+  scheduledJobId?: string | null;
   [key: string]: unknown;
 }
 
@@ -1950,12 +1953,14 @@ export type ArchivedSessionListItem = {
   botId?: string | null;
   /** IM platform bound through an active IM conversation; absent/null for non-IM sessions. */
   imChannelType?: ImPlatform | null;
+  /** Scheduled job this session belongs to; absent/null for unrelated sessions. */
+  scheduledJobId?: string | null;
 };
 
 /** The subset of archived-session fields needed to render a recent-conversations row and reopen the session it points at. */
 export type RecentConversationListItem = Pick<
   ArchivedSessionListItem,
-  'sessionId' | 'provider' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'lastActivity' | 'botId' | 'imChannelType'
+  'sessionId' | 'provider' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'lastActivity' | 'botId' | 'imChannelType' | 'scheduledJobId'
 > & {
   /** True when the user pinned the session; the feed lists pinned rows first. */
   isPinned?: boolean;

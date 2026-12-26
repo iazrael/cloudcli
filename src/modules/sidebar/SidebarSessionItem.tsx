@@ -1,6 +1,6 @@
 import { memo, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import { Archive, Bot, Check, CheckSquare, Edit2, GitBranch, Loader2, MoreHorizontal, Pin, PinOff, Square, Trash2, X } from 'lucide-react';
+import { Archive, Bot, Check, CheckSquare, Clock, Edit2, GitBranch, Loader2, MoreHorizontal, Pin, PinOff, Square, Trash2, X } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
 import { Badge, Dialog, DialogContent, DialogTitle, ImPlatformIcon, LLMProviderLogo, Tooltip, buttonVariants } from '@/shared/ui';
@@ -107,9 +107,10 @@ function SidebarSessionItem({
   const pinIndicator = isPinned ? (
     <Pin aria-label={t('sessions.pinned')} className="h-3 w-3 flex-shrink-0 text-muted-foreground" />
   ) : null;
-  // Origin marker for Bot sessions: an IM-channel session shows its platform
-  // icon instead of the generic Bot icon. Rendered in the Projects tree and
-  // inside Bot cards alike, so unlike before it ignores `nested`.
+  // Origin marker for Bot sessions, by specificity: an IM-channel session shows
+  // its platform icon, a scheduled-job session the clock, other Bot sessions the
+  // generic Bot icon. Rendered in the Projects tree and inside Bot cards alike,
+  // so unlike before it ignores `nested`.
   const botIndicator = session.botId ? (
     session.imChannelType ? (
       <ImPlatformIcon
@@ -117,6 +118,8 @@ function SidebarSessionItem({
         className="h-3 w-3 flex-shrink-0"
         ariaLabel={session.imChannelType === 'weixin' ? 'WeChat' : 'Slack'}
       />
+    ) : session.scheduledJobId ? (
+      <Clock aria-label="Scheduled job" className="h-3 w-3 flex-shrink-0 text-muted-foreground" />
     ) : (
       <Bot aria-label="Bot" className="h-3 w-3 flex-shrink-0 text-primary/75" />
     )

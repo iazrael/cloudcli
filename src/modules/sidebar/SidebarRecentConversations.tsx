@@ -1,4 +1,4 @@
-import { Bot, Loader2, MessageSquare, Pin } from 'lucide-react';
+import { Bot, Clock, Loader2, MessageSquare, Pin } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { MouseEvent } from 'react';
 import type { TFunction } from 'i18next';
@@ -239,6 +239,8 @@ export default function SidebarRecentConversations({
                             className="h-2.5 w-2.5 flex-shrink-0"
                             ariaLabel={conversation.imChannelType === 'weixin' ? 'WeChat' : 'Slack'}
                           />
+                        ) : conversation.scheduledJobId ? (
+                          <Clock aria-label="Scheduled job" className="h-2.5 w-2.5 flex-shrink-0" />
                         ) : (
                           <Bot aria-label="Bot" className="h-2.5 w-2.5 flex-shrink-0" />
                         )}

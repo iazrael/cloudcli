@@ -4,7 +4,7 @@ import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { closeConnection, initializeDatabase, projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { closeConnection, initializeDatabase, projectsDb, scheduledJobsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import {
   getArchivedProjectsWithSessions,
   getProjectsWithSessions,
@@ -88,12 +88,38 @@ test('project session summaries label IM-bound sessions with their platform via 
     );
 
     setImSessionPlatformLookup(() => new Map<string, ImPlatform>([['im-bound-session', 'slack']]));
+    sessionsDb.createSession(
+      'scheduled-session',
+      'claude',
+      projectPath,
+      '每日05:00系统健康巡检',
+      '2026-08-01T06:00:00.000Z',
+      '2026-08-01T07:30:00.000Z',
+    );
+    const job = scheduledJobsDb.create({
+      userId: Number(userDb.createUser('fetch-scheduler', 'hash').id),
+      name: 'Nightly checks',
+      provider: 'claude',
+      projectPath,
+      sessionId: 'scheduled-session',
+      sessionMode: 'reuse',
+      rotateAfterDays: null,
+      prompt: 'run the nightly checks',
+      options: {},
+      cronExpression: '* * * * *',
+      timezone: 'Asia/Shanghai',
+      runAt: null,
+      nextRunAt: new Date(Date.now() + 60_000),
+    });
     try {
       const projects = await getProjectsWithSessions({ skipSynchronization: true });
       const project = projects.find((entry) => entry.fullPath === projectPath);
       const summaries = new Map((project?.sessions ?? []).map((session) => [session.id, session]));
       assert.equal(summaries.get('im-bound-session')?.imChannelType, 'slack');
       assert.equal(summaries.get('plain-session')?.imChannelType, null);
+      assert.equal(summaries.get('scheduled-session')?.scheduledJobId, job.id);
+      assert.equal(summaries.get('scheduled-session')?.imChannelType, null);
+      assert.equal(summaries.get('im-bound-session')?.scheduledJobId, null);
     } finally {
       setImSessionPlatformLookup(null);
     }

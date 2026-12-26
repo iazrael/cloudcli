@@ -194,3 +194,15 @@ test('an IM-bound conversation marks its bot badge with the platform icon, other
   assert.ok(badges[2].querySelector('[aria-label="Bot"]'), 'non-IM bot sessions keep the generic Bot icon');
   assert.equal(badges[2].querySelector('[role="img"]'), null);
 });
+
+test('a scheduled-job conversation marks its bot badge with the clock icon', () => {
+  const { container } = renderList(
+    [conversation('s-cron', { projectDisplayName: 'cloudcli', botId: 'bot-faye', scheduledJobId: 'job-1' })],
+    makeActions(),
+  );
+
+  const badges = container.querySelectorAll('[data-testid="recent-conversation-bot-badge"]');
+  assert.equal(badges.length, 1);
+  assert.ok(badges[0].querySelector('[aria-label="Scheduled job"]'));
+  assert.equal(badges[0].querySelector('[aria-label="Bot"]'), null);
+});

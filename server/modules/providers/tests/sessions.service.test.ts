@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { mkdir } from 'node:fs/promises';
-import { botsDb, closeConnection, initializeDatabase, projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { botsDb, closeConnection, initializeDatabase, projectsDb, scheduledJobsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { chatRunRegistry } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { sessionsService, setImSessionPlatformLookup } from '@/modules/providers/services/sessions.service.js';
@@ -209,6 +209,7 @@ test('recent sessions map project metadata and preserve database pagination', { 
         isPinned: false,
         botId: null,
         imChannelType: null,
+        scheduledJobId: null,
       }],
       total: 2,
       hasMore: true,
@@ -245,6 +246,59 @@ test('recent sessions label IM-bound conversations with their platform via the l
     } finally {
       setImSessionPlatformLookup(null);
     }
+  });
+});
+
+test('recent sessions label scheduled-job sessions with their owning job id', { concurrency: false }, async () => {
+  await withIsolatedDatabase(() => {
+    const user = userDb.createUser('recent-scheduler', 'hash');
+    sessionsDb.createSession(
+      'scheduled-job-session',
+      'claude',
+      '/tmp/recent-project',
+      '每日05:00系统健康巡检',
+      '2026-08-01T06:00:00.000Z',
+      '2026-08-01T07:00:00.000Z',
+    );
+    sessionsDb.createSession(
+      'plain-session',
+      'claude',
+      '/tmp/recent-project',
+      'Plain conversation',
+      '2026-08-01T05:00:00.000Z',
+      '2026-08-01T06:00:00.000Z',
+    );
+    const job = scheduledJobsDb.create({
+      userId: Number(user.id),
+      name: 'Nightly checks',
+      provider: 'claude',
+      projectPath: '/tmp/recent-project',
+      sessionId: 'scheduled-job-session',
+      sessionMode: 'reuse',
+      rotateAfterDays: null,
+      prompt: 'run the nightly checks',
+      options: {},
+      cronExpression: '* * * * *',
+      timezone: 'Asia/Shanghai',
+      runAt: null,
+      nextRunAt: new Date(Date.now() + 60_000),
+    });
+    // A `new`-mode occurrence is answered by its run row, not by a bound session.
+    sessionsDb.createSession(
+      'run-created-session',
+      'claude',
+      '/tmp/recent-project',
+      'Fresh run',
+      '2026-08-01T06:30:00.000Z',
+      '2026-08-01T06:40:00.000Z',
+    );
+    scheduledJobsDb.insertRun({ jobId: job.id, sessionId: 'run-created-session', trigger: 'schedule', status: 'succeeded' });
+
+    const page = sessionsService.listRecentSessions(10, 0);
+    const byId = new Map(page.conversations.map((conversation) => [conversation.sessionId, conversation]));
+    assert.equal(byId.get('scheduled-job-session')?.scheduledJobId, job.id);
+    assert.equal(byId.get('run-created-session')?.scheduledJobId, job.id);
+    assert.equal(byId.get('plain-session')?.scheduledJobId, null);
   });
 });
 

@@ -371,6 +371,40 @@ export const scheduledJobsDb = {
   },
 
   /**
+   * Resolves the owning scheduled job id for each given session: the bound
+   * session of a `reuse` job (`scheduled_jobs.session_id`) and every session
+   * an occurrence ran in, including the fresh sessions `new` jobs create
+   * (`scheduled_job_runs.session_id`). Absent keys mean the session is not
+   * tied to a scheduled job. Run rows are read after job rows so a recorded
+   * occurrence wins over a still-bound session.
+   */
+  getScheduledJobSessionIds(sessionIds: string[]): Map<string, string> {
+    const map = new Map<string, string>();
+    if (sessionIds.length === 0) {
+      return map;
+    }
+    const placeholders = sessionIds.map(() => '?').join(',');
+    const db = getConnection();
+    const boundRows = db
+      .prepare(`SELECT id, session_id FROM scheduled_jobs WHERE session_id IN (${placeholders})`)
+      .all(...sessionIds) as Array<{ id: string; session_id: string | null }>;
+    for (const row of boundRows) {
+      if (row.session_id) {
+        map.set(row.session_id, row.id);
+      }
+    }
+    const runRows = db
+      .prepare(`SELECT job_id, session_id FROM scheduled_job_runs WHERE session_id IN (${placeholders})`)
+      .all(...sessionIds) as Array<{ job_id: string; session_id: string | null }>;
+    for (const row of runRows) {
+      if (row.session_id) {
+        map.set(row.session_id, row.job_id);
+      }
+    }
+    return map;
+  },
+
+  /**
    * Marks any claimed-but-unstarted (`status = 'running' AND launched_at IS NULL`)
    * run rows for `jobId` as `skipped` inside a single transaction (e.g. when a
    * one-off or recurring job is manually disabled after `claimDue` but before its

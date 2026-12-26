@@ -1377,3 +1377,35 @@ test('manual runs store ISO UTC timestamps and normalize legacy SQLite UTC times
     assert.equal(iso.finishedAt, null);
   });
 });
+
+test('getScheduledJobSessionIds maps reuse-bound sessions and per-run sessions to their job', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    const reuseJob = createReuseJob(userId);
+    const newJob = scheduledJobsDb.create({
+      userId,
+      name: 'Fresh session job',
+      provider: 'claude',
+      projectPath: '/tmp/fresh-session-project',
+      sessionId: null,
+      sessionMode: 'new',
+      rotateAfterDays: null,
+      prompt: 'fresh run',
+      options: {},
+      cronExpression: CRON_EVERY_MINUTE,
+      timezone: TIMEZONE,
+      runAt: null,
+      nextRunAt: new Date(Date.now() + 60_000),
+    });
+    scheduledJobsDb.insertRun({
+      jobId: newJob.id,
+      sessionId: 'run-created-session',
+      trigger: 'schedule',
+      status: 'succeeded',
+    });
+
+    const map = scheduledJobsDb.getScheduledJobSessionIds([SESSION_ID, 'run-created-session', 'unrelated-session']);
+    assert.equal(map.get(SESSION_ID), reuseJob.id, 'a reuse job answers for its bound session');
+    assert.equal(map.get('run-created-session'), newJob.id, 'a run row answers for the fresh session it created');
+    assert.equal(map.has('unrelated-session'), false);
+  });
+});
