@@ -118,17 +118,3 @@ describe('ComposerOverflowMenu', () => {
     expect(document.activeElement).toBe(trigger);
   });
 });
-
-it('moves clear-input into mobile overflow and blocks it during voice capture', () => {
-  const onClearInput = vi.fn();
-  const props = makeProps();
-  const {rerender} = render(<ComposerOverflowMenu {...props} onClearInput={onClearInput} clearInputDisabled />);
-  openPanel();
-  const blocked = screen.getByRole('menuitem', {name:'Clear input'});
-  expect((blocked as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(blocked);
-  expect(onClearInput).not.toHaveBeenCalled();
-  rerender(<ComposerOverflowMenu {...props} onClearInput={onClearInput} clearInputDisabled={false} />);
-  fireEvent.click(screen.getByRole('menuitem', {name:'Clear input'}));
-  expect(onClearInput).toHaveBeenCalledTimes(1);
-});

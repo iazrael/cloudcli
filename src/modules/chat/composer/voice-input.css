@@ -121,3 +121,11 @@
 @media (forced-colors: active) {
   .voice-history { visibility: hidden; }
 }
+
+
+/* Reserve the editor's action strip in both empty and populated states, so the
+   text, mention highlighting and scrollbar never run underneath clear/expand. */
+[data-slot="prompt-input-textarea"].composer-text-column,
+.chat-input-placeholder.composer-text-column {
+  width: calc(100% - 44px);
+}

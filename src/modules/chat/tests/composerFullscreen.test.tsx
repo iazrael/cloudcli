@@ -217,13 +217,15 @@ describe('ChatComposer fullscreen editor', () => {
       fireEvent.keyDown(textarea,{key:'Enter'});
       fireEvent.change(textarea,{target:{value:'overwritten'}});
       fireEvent.paste(textarea);
-      fireEvent.click(screen.getByRole('button',{name:'Clear input'}));
+      assert.equal(screen.queryByRole('button',{name:'Clear input'}),null);
+      if (state === 'recording') fireEvent.click(screen.getByRole('button',{name:'voice.cancel'}));
       fireEvent.submit(container.querySelector('form')!);
     }
     assert.equal((props.onInputChange as ReturnType<typeof vi.fn>).mock.calls.length,0);
     assert.equal((props.onTextareaKeyDown as ReturnType<typeof vi.fn>).mock.calls.length,0);
     assert.equal((props.onTextareaPaste as ReturnType<typeof vi.fn>).mock.calls.length,0);
     assert.equal((props.onClearInput as ReturnType<typeof vi.fn>).mock.calls.length,0);
+    assert.equal(voiceFixture.cancel.mock.calls.length,1);
     assert.equal((props.onSubmit as ReturnType<typeof vi.fn>).mock.calls.length,0);
     voiceFixture.state='uncertain'; voiceFixture.text=''; voiceFixture.error='uncertain';
     rerender(<ChatComposer {...props} providerLabel='uncertain'/>);
@@ -235,6 +237,19 @@ describe('ChatComposer fullscreen editor', () => {
     rerender(<ChatComposer {...props}/>);
     assert.equal(screen.getByPlaceholderText('Type a message...'),textarea);
     assert.equal(textarea.value,'keep draft');
+  });
+  test('clear-text is an editor action even without ASR, disappears on empty draft and does not submit', () => {
+    const {container, props, rerender} = renderComposer({input:'draft text', hasInput:true});
+    const body = container.querySelector('[data-slot="prompt-input-body"]')!;
+    const button = screen.getByRole('button',{name:'Clear input'});
+    assert.ok(body.contains(button));
+    assert.ok(button.className.includes('size-10'));
+    assert.ok(screen.getByPlaceholderText('Type a message...').className.includes('composer-text-column'));
+    fireEvent.click(button);
+    assert.equal((props.onClearInput as ReturnType<typeof vi.fn>).mock.calls.length,1);
+    assert.equal((props.onSubmit as ReturnType<typeof vi.fn>).mock.calls.length,0);
+    rerender(<ChatComposer {...props} input="" hasInput={false}/>);
+    assert.equal(screen.queryByRole('button',{name:'Clear input'}),null);
   });
   test('exits fullscreen on submit, but stays fullscreen when user clicks Clear', () => {
     const { container, rerender, props } = renderComposer({ isTextareaExpanded: true });
