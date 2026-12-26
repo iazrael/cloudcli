@@ -931,7 +931,7 @@ function ChatComposer({
             {!voiceBusy && hasInput && (
               <button
                 type="button"
-                className="absolute bottom-0 right-1 z-10 inline-flex size-10 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+                className="composer-corner-action"
                 aria-label={t('input.clearInput', {defaultValue:'Clear input'})}
                 title={t('input.clearInput', {defaultValue:'Clear input'})}
                 onMouseDown={event => event.preventDefault()}

@@ -218,7 +218,11 @@ describe('ChatComposer fullscreen editor', () => {
       fireEvent.change(textarea,{target:{value:'overwritten'}});
       fireEvent.paste(textarea);
       assert.equal(screen.queryByRole('button',{name:'Clear input'}),null);
-      if (state === 'recording') fireEvent.click(screen.getByRole('button',{name:'voice.cancel'}));
+      if (state === 'recording') {
+        const cancel = screen.getByRole('button',{name:'voice.cancel'});
+        assert.ok(cancel.className.includes('composer-corner-action'));
+        fireEvent.click(cancel);
+      }
       fireEvent.submit(container.querySelector('form')!);
     }
     assert.equal((props.onInputChange as ReturnType<typeof vi.fn>).mock.calls.length,0);
@@ -243,7 +247,7 @@ describe('ChatComposer fullscreen editor', () => {
     const body = container.querySelector('[data-slot="prompt-input-body"]')!;
     const button = screen.getByRole('button',{name:'Clear input'});
     assert.ok(body.contains(button));
-    assert.ok(button.className.includes('size-10'));
+    assert.ok(button.className.includes('composer-corner-action'));
     assert.ok(screen.getByPlaceholderText('Type a message...').className.includes('composer-text-column'));
     fireEvent.click(button);
     assert.equal((props.onClearInput as ReturnType<typeof vi.fn>).mock.calls.length,1);

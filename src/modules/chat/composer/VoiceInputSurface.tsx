@@ -46,12 +46,13 @@ export default function VoiceInputSurface({ state, text, waveformRef, onCancel }
             <i key={i} style={{ '--wave': `var(--wave-${i}, 0)` } as CSSProperties} />
           ))}
         </div>
-        {state !== 'finalizing' ? (
-          <button type="button" className="shrink-0 rounded px-1 py-0.5 text-xs text-muted-foreground underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring" onClick={onCancel}>
-            {t('voice.cancel')}
-          </button>
-        ) : <span className="shrink-0 text-xs text-muted-foreground">{t('voice.transcribing')}</span>}
+        {state === 'finalizing' && <span className="shrink-0 text-xs text-muted-foreground">{t('voice.transcribing')}</span>}
       </div>
+      {state !== 'finalizing' && (
+        <button type="button" className="composer-corner-action text-xs underline" aria-label={t('voice.cancel')} title={t('voice.cancel')} onClick={onCancel}>
+          {t('voice.cancelShort', {defaultValue:'Cancel'})}
+        </button>
+      )}
     </div>
   );
 }
