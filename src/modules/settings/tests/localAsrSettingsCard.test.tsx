@@ -1,0 +1,97 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+
+import { initI18n } from '@/modules/i18n';
+import LocalAsrSettingsCard from '@/modules/settings/tabs/LocalAsrSettingsCard';
+import type { AsrModelStatus } from '@/shared/types';
+
+await initI18n();
+
+let state: AsrModelStatus;
+let writes: string[];
+let rejectAction = false;
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {status});
+
+beforeEach(() => {
+  writes = [];
+  rejectAction = false;
+  state = { status: 'disabled', bytes: 0, totalBytes: 100 * 1048576, language:'zh-en',
+    modelId:'test-model', license:'Apache-2.0', source:'https://example.com/model', revision:'abc123', importDirectory:'/test/import' };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === '/api/voice/asr/model' && (!options?.method || options.method === 'GET')) return json(state);
+    if (url.startsWith('/api/voice/asr/model/') && options?.method === 'POST') {
+      const action = url.split('/').at(-1)!;
+      writes.push(action);
+      if (rejectAction) return json({error:'owner-required'},403);
+      state = {...state, status: action === 'enable' || action === 'retry' || action === 'import' ? 'downloading' : 'disabled'};
+      return json(state);
+    }
+    return json({},404);
+  }));
+});
+afterEach(() => vi.unstubAllGlobals());
+
+test('uses actual host size, enable/download and cancel; cached models are not promised another download', async () => {
+  render(<LocalAsrSettingsCard />);
+  const enable=await screen.findByRole('button',{name:'Enable and download'});
+  expect(screen.getByText('100.0')).toBeTruthy();
+  expect(screen.getByText('Existing cached models are reused.')).toBeTruthy();
+  fireEvent.click(enable);
+  await screen.findByRole('progressbar');
+  expect(writes).toEqual(['enable']);
+  fireEvent.click(await screen.findByRole('button',{name:'Cancel download'}));
+  await screen.findByRole('button',{name:'Enable and download'});
+  expect(writes).toEqual(['enable','cancel']);
+});
+
+test('progress uses bytes and omits numeric value for unknown total',async()=>{
+  state={...state,status:'downloading',bytes:42*1048576};
+  const {unmount}=render(<LocalAsrSettingsCard/>);
+  expect((await screen.findByRole('progressbar')).getAttribute('aria-valuenow')).toBe('42');
+  expect(screen.getByText('42.0 / 100.0 MiB')).toBeTruthy();
+  unmount();
+  state={...state,totalBytes:0};
+  render(<LocalAsrSettingsCard/>);
+  expect((await screen.findByRole('progressbar')).hasAttribute('aria-valuenow')).toBe(false);
+  expect(screen.getByText('42.0 / — MiB')).toBeTruthy();
+});
+
+test('warming is not downloading; ready can disable and unsupported is noninteractive', async()=>{
+  state={...state,status:'warming'};
+  const view=render(<LocalAsrSettingsCard/>);
+  expect(await screen.findByRole('button',{name:'Cancel warmup'})).toBeTruthy();
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  view.unmount();
+  state={...state,status:'ready'};
+  const ready=render(<LocalAsrSettingsCard/>);
+  expect(await screen.findByText('Ready to speak')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Disable voice input'}));
+  await screen.findByRole('button',{name:'Enable and download'});
+  ready.unmount();
+  state={...state,status:'unsupported',error:'unsupported-platform'};
+  render(<LocalAsrSettingsCard/>);
+  expect(await screen.findByText('This model currently supports Apple Silicon Mac hosts only.')).toBeTruthy();
+  expect(screen.queryByRole('button',{name:'Enable and download'})).toBeNull();
+});
+
+test('details include source, path and explicit remove confirmation; import and owner errors surface', async()=>{
+  state={...state,status:'error',error:'disk-space'};
+  const {container}=render(<LocalAsrSettingsCard/>);
+  await screen.findByRole('button',{name:'Retry'});
+  const details=container.querySelector('details')!;
+  expect(details.open).toBe(false);
+  fireEvent.click(screen.getByText('Model and more actions'));
+  expect(details.open).toBe(true);
+  expect(screen.getByText('test-model')).toBeTruthy();
+  expect(screen.getByText(/\/test\/import/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Delete model'}));
+  await screen.findByText('Delete the local model?');
+  expect(writes).toEqual([]);
+  fireEvent.click(screen.getAllByRole('button',{name:'Delete model'}).at(-1)!);
+  await waitFor(()=>expect(writes).toEqual(['remove']));
+  await screen.findByRole('button',{name:'Enable and download'});
+  rejectAction=true;
+  fireEvent.click(screen.getByRole('button',{name:'Import on host'}));
+  expect(await screen.findByText('Only the host owner can manage the model.')).toBeTruthy();
+  expect(writes).toEqual(['remove','import']);
+});
