@@ -152,6 +152,10 @@
     "restartRequired": "已安裝更新 — 請重新啟動伺服器以套用",
     "commitsBehind": "{{count}} 個新提交",
     "rebuildAvailable": "本機程式碼待建置",
+    "deployAvailable": "本地有新建置可部署",
+    "deployUpToDate": "已是最新建置",
+    "deployActionHint": "點擊部署並重新啟動",
+    "deployOpenHint": "點擊查看部署狀態",
     "updating": "正在更新…",
     "viewProgress": "查看進度"
   },

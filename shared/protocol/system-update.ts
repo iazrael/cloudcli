@@ -2,15 +2,26 @@
  * Self-update contract served by `GET /api/system/update/status` and started
  * by `POST /api/system/update`.
  *
- * Only a git checkout supervised by PM2 can update itself: the server pulls the
- * branch's upstream, rebuilds, and has PM2 restart it. Every other install gets
- * `supported: false` and a reason, and the UI offers no update action.
+ * A git checkout supervised by PM2 updates itself: the server pulls the
+ * branch's upstream (`pull` mode) or rebuilds past it (`rebuild` mode). An npm
+ * runtime install with `CLOUDCLI_SOURCE_REPO` pointing at a source checkout
+ * deploys from it instead (`deploy` mode): the runner hands the work to that
+ * checkout's scripts/deploy.mjs. Every other install gets `supported: false`
+ * and a reason, and the UI offers no update action.
+ *
+ * Field meaning depends on the offered mode. For `deploy` (the status of an
+ * npm install): `branch`, `headCommit` and `dirtyFiles` describe the SOURCE
+ * repository, `builtCommit` the running build, and the upstream/behind/ahead
+ * counters and fetch metadata are all empty because nothing is compared to a
+ * remote. For `pull`/`rebuild` (a git checkout): the fields keep the meanings
+ * documented on each field below.
  */
 
 /** Why this install cannot update itself; absent when it can. */
 export type SystemUpdateUnsupportedReason =
   | 'platform'
-  | 'not-git'
+  | 'not-configured'
+  | 'repo-invalid'
   | 'not-pm2'
   | 'no-upstream';
 
@@ -23,9 +34,10 @@ export type SystemUpdateCommit = {
 /**
  * Which update the server would run now: `pull` fast-forwards to the upstream
  * and rebuilds; `rebuild` only rebuilds, for a checkout whose HEAD moved past
- * the build the server is running (commits made on this machine).
+ * the build the server is running (commits made on this machine); `deploy`
+ * builds the configured source repository and swaps the npm runtime install.
  */
-export type SystemUpdateMode = 'pull' | 'rebuild';
+export type SystemUpdateMode = 'pull' | 'rebuild' | 'deploy';
 
 /** Where a started update currently is. `restarting` lasts until the updater has confirmed the new server, or gone back. */
 export type SystemUpdateJobState = 'running' | 'restarting' | 'succeeded' | 'failed';
@@ -69,6 +81,10 @@ export type SystemUpdateStatus = {
   diverged: boolean;
   lastFetchedAt: string | null;
   fetchError: string | null;
+  /** Whether this install has a deployable source repository configured (`CLOUDCLI_SOURCE_REPO`); the UI keeps a standing deploy entry for such installs. */
+  deployConfigured: boolean;
+  /** Version the source repository would deploy, parsed from its package.json; null outside `deploy` mode. */
+  repoVersion: string | null;
   job: SystemUpdateJob | null;
 };
 

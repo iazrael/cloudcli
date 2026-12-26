@@ -402,9 +402,13 @@
       "checkNow": "Check now",
       "checking": "Checking…",
       "pullAndRestart": "Update & restart",
-      "rebuildAndRestart": "Rebuild & restart"
+      "rebuildAndRestart": "Rebuild & restart",
+      "deploy": "Deploy & restart"
     },
     "rebuildTitle": "Local code changed",
+    "deployTitle": "A new build is ready to deploy",
+    "deployHint": "Builds the configured source repository, swaps the runtime, and restarts the server once. A failed health check rolls back automatically.",
+    "deployUpToDate": "The running build matches the source repository.",
     "updatingTitle": "Updating",
     "succeededTitle": "Update complete",
     "failedTitle": "Update failed",
@@ -413,12 +417,16 @@
     "rebuildHint": "This checkout has commits the running build doesn't include yet.",
     "runningBuild": "Running build",
     "localHead": "Local HEAD",
+    "sourceRepo": "Source repository",
     "remote": "Remote",
     "lastChecked": "Last checked: {{time}}",
     "fetchFailed": "Could not reach the remote: {{error}}",
     "incomingCommits": "Commits to pull",
     "blocked": {
       "dirty": "The checkout has uncommitted changes. Commit or stash them before updating:"
+    },
+    "deploy": {
+      "dirtyHint": "The source repository has uncommitted changes; the deploy builds it as it is:"
     },
     "runningSessionsWarning_one": "{{count}} session is running; restarting will interrupt it.",
     "runningSessionsWarning_other": "{{count}} sessions are running; restarting will interrupt them.",
@@ -435,7 +443,8 @@
       "build-server": "Building the server…",
       "promote-client": "Swapping in the new build…",
       "restart": "Restarting…",
-      "rollback": "Update failed; restoring the previous version…"
+      "rollback": "Update failed; restoring the previous version…",
+      "deploy": "Building and swapping the runtime…"
     },
     "waitingForServer": "Waiting for the server to come back…",
     "updateSucceeded": "Updated. Reloading the page…",
@@ -445,6 +454,8 @@
       "diverged": "Local and remote history have diverged.",
       "up-to-date": "Already up to date.",
       "already-running": "An update is already running.",
+      "not-configured": "No source repository is configured for web deploys (CLOUDCLI_SOURCE_REPO).",
+      "repo-invalid": "The configured source repository is missing .git, scripts/deploy.mjs or package.json.",
       "unknown": "The update could not start (HTTP {{status}})."
     },
     "ariaLabels": {

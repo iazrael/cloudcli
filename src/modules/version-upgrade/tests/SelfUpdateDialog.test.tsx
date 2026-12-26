@@ -22,7 +22,7 @@ function makeStatus(overrides: Partial<SystemUpdateStatus> = {}): SystemUpdateSt
         headCommit: 'aaaaaaa1', builtCommit: 'aaaaaaa1', remoteCommit: 'bbbbbbb2',
         ahead: 0, behind: 1, diverged: false, dirtyFiles: [], availableMode: 'pull',
         commits: [{ hash: 'bbbbbbb', subject: 'fix: incoming commit' }],
-        lastFetchedAt: null, fetchError: null, job: null,
+        lastFetchedAt: null, fetchError: null, deployConfigured: false, repoVersion: null, job: null,
         ...overrides,
     };
 }
@@ -31,6 +31,7 @@ function makeController(status: SystemUpdateStatus | null): SystemUpdateControll
     return {
         status,
         updateAvailable: Boolean(status?.supported && status.availableMode),
+        deployConfigured: Boolean(status?.deployConfigured),
         isUpdating: status?.job?.state === 'running' || status?.job?.state === 'restarting',
         isChecking: false,
         checkNow: vi.fn(async () => status),
@@ -90,4 +91,34 @@ it('shows why the server refused to start', async () => {
     render(modal(makeController(makeStatus())));
     fireEvent.click(screen.getByText('versionUpdate.buttons.pullAndRestart'));
     expect(await screen.findByText('versionUpdate.refusal.already-running')).toBeTruthy();
+});
+
+it('offers deploy for an npm install with a newer source repository', () => {
+    render(modal(makeController(makeStatus({
+        branch: 'main', upstream: null, remoteCommit: null, behind: 0, commits: [],
+        headCommit: 'eeeeeee4', repoVersion: '2.40.0', availableMode: 'deploy', deployConfigured: true,
+    }))));
+    expect(screen.getByText('versionUpdate.deployHint')).toBeTruthy();
+    expect(screen.getByText('main @ eeeeeee · v2.40.0')).toBeTruthy();
+    expect(screen.queryByText('versionUpdate.remote')).toBeNull();
+    expect(screen.getByText('versionUpdate.buttons.deploy')).toBeTruthy();
+});
+
+it('warns about dirty files without blocking a deploy', () => {
+    render(modal(makeController(makeStatus({
+        branch: 'main', upstream: null, remoteCommit: null, behind: 0, commits: [],
+        headCommit: 'eeeeeee4', availableMode: 'deploy', deployConfigured: true,
+        dirtyFiles: ['src/local.ts'],
+    }))));
+    expect(screen.getByText('versionUpdate.deploy.dirtyHint')).toBeTruthy();
+    expect((screen.getByText('versionUpdate.buttons.deploy') as HTMLButtonElement).disabled).toBe(false);
+});
+
+it('tells a configured deploy install when it already runs the source HEAD', () => {
+    render(modal(makeController(makeStatus({
+        supported: true, availableMode: null, behind: 0, commits: [],
+        deployConfigured: true, repoVersion: '2.39.0',
+    }))));
+    expect(screen.getByText('versionUpdate.deployUpToDate')).toBeTruthy();
+    expect(screen.queryByText('release note')).toBeNull();
 });

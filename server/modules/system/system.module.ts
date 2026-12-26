@@ -38,6 +38,12 @@ function resolvePm2AppName(): string | null {
   return name && SAFE_PM2_APP_NAME.test(name) ? name : null;
 }
 
+/** Source checkout a web deploy builds from; unset or empty means this install cannot deploy. */
+function resolveSourceRepository(): string | null {
+  const configured = process.env.CLOUDCLI_SOURCE_REPO?.trim();
+  return configured ? configured : null;
+}
+
 function writeTextFile(filePath: string, content: string): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const temporaryPath = `${filePath}.${process.pid}.tmp`;
@@ -124,15 +130,18 @@ export function createSystemModule(options: SystemModuleOptions): Router {
   const statePath = path.join(updateDirectory, 'state.json');
   const logPath = path.join(updateDirectory, 'update.log');
   const lockPath = path.join(updateDirectory, 'update.lock');
+  const repoRoot = resolveSourceRepository();
 
   const systemUpdateService = createSystemUpdateService({
     ...options,
     pm2AppName,
     statePath,
     logPath,
-    runGit: (args) => new Promise((resolve) => {
+    repoRoot,
+    pathExists: (filePath) => fs.existsSync(filePath),
+    runGit: (args, cwd) => new Promise((resolve) => {
       execFile('git', args, {
-        cwd: options.appRoot,
+        cwd: cwd ?? options.appRoot,
         env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
         timeout: GIT_TIMEOUT_MS,
         windowsHide: true,
@@ -147,8 +156,14 @@ export function createSystemModule(options: SystemModuleOptions): Router {
     claimUpdateLock: () => claimProcessLock(lockPath),
     releaseUpdateLock: () => releaseProcessLock(lockPath),
     launchUpdater: (mode: SystemUpdateMode) => {
+      // A deploy runs the source repository's own runner copy: the runtime
+      // install ships none, and the repo version matches what gets deployed.
+      const fromRepo = mode === 'deploy' && repoRoot !== null;
+      const runnerScript = fromRepo
+        ? path.join(repoRoot, 'scripts', 'self-update.mjs')
+        : path.join(options.appRoot, 'scripts', 'self-update.mjs');
       const launcher = spawn(process.execPath, [
-        path.join(options.appRoot, 'scripts', 'self-update.mjs'),
+        runnerScript,
         'launch',
         '--root', options.appRoot,
         '--mode', mode,
@@ -156,6 +171,7 @@ export function createSystemModule(options: SystemModuleOptions): Router {
         '--state', statePath,
         '--log', logPath,
         '--deploy-lock', DEPLOY_LOCK_PATH,
+        ...(fromRepo ? ['--repo', repoRoot] : []),
       ], {
         cwd: options.appRoot,
         detached: true,

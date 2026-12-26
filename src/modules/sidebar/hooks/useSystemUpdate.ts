@@ -63,5 +63,5 @@ export function useSystemUpdate(): SystemUpdateController {
   const isUpdating = job?.state === 'running' || job?.state === 'restarting';
   const updateAvailable = Boolean(status?.supported && status.availableMode);
 
-  return { status, updateAvailable, isUpdating, isChecking, checkNow, reload };
+  return { status, updateAvailable, deployConfigured: Boolean(status?.deployConfigured), isUpdating, isChecking, checkNow, reload };
 }

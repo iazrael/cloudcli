@@ -402,9 +402,13 @@
       "checkNow": "检查更新",
       "checking": "检查中…",
       "pullAndRestart": "更新并重启",
-      "rebuildAndRestart": "构建并重启"
+      "rebuildAndRestart": "构建并重启",
+      "deploy": "部署并重启"
     },
     "rebuildTitle": "本机代码已更新",
+    "deployTitle": "有新构建可部署",
+    "deployHint": "从配置的源仓库构建并切换运行时，服务会重启一次；健康检查失败会自动回滚。",
+    "deployUpToDate": "运行中的构建已是源仓库当前代码。",
     "updatingTitle": "正在更新",
     "succeededTitle": "更新完成",
     "failedTitle": "更新失败",
@@ -412,12 +416,16 @@
     "rebuildHint": "本机有已提交但尚未构建的代码，运行中的服务还是旧构建。",
     "runningBuild": "运行中的构建",
     "localHead": "本地 HEAD",
+    "sourceRepo": "源仓库",
     "remote": "远端",
     "lastChecked": "上次检查：{{time}}",
     "fetchFailed": "连接远端失败：{{error}}",
     "incomingCommits": "将要拉取的提交",
     "blocked": {
       "dirty": "工作区有未提交的改动，请先提交或暂存再更新："
+    },
+    "deploy": {
+      "dirtyHint": "源仓库有未提交的改动，将按当前现状构建："
     },
     "runningSessionsWarning": "当前有 {{count}} 个会话正在运行，重启会中断它们。",
     "restartWarning": "构建完成后服务会重启，页面会短暂断开并自动刷新。",
@@ -433,7 +441,8 @@
       "build-server": "构建服务端…",
       "promote-client": "替换为新构建…",
       "restart": "重启服务…",
-      "rollback": "更新失败，正在恢复之前的版本…"
+      "rollback": "更新失败，正在恢复之前的版本…",
+      "deploy": "正在构建并切换运行时…"
     },
     "waitingForServer": "等待服务重启…",
     "updateSucceeded": "更新完成，正在刷新页面…",
@@ -443,6 +452,8 @@
       "diverged": "本地与远端历史已分叉。",
       "up-to-date": "已是最新。",
       "already-running": "已有更新正在进行。",
+      "not-configured": "此安装未配置源仓库（CLOUDCLI_SOURCE_REPO），无法从页面部署。",
+      "repo-invalid": "配置的源仓库缺少 .git、scripts/deploy.mjs 或 package.json。",
       "unknown": "更新没能启动（HTTP {{status}}）。"
     },
     "ariaLabels": {

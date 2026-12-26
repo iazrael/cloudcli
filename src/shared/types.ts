@@ -419,6 +419,8 @@ export type { SystemUpdateRefusal, SystemUpdateStatus };
 export type SystemUpdateController = {
   status: SystemUpdateStatus | null;
   updateAvailable: boolean;
+  /** Whether this install has a deployable source repository; the sidebar keeps a standing deploy entry for it. */
+  deployConfigured: boolean;
   isUpdating: boolean;
   isChecking: boolean;
   checkNow: () => Promise<SystemUpdateStatus | null>;

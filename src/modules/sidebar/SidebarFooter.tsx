@@ -25,15 +25,31 @@ export default function SidebarFooter({
   onShowSettings,
   t,
 }: SidebarFooterProps) {
-  // A checkout that can update itself says what the update does; others name the release.
+  // An install with a deployable source repository keeps a standing entry, so
+  // "merge to main, then deploy from the phone" always has a place to click;
+  // it highlights only when there is something to deploy or a job is running.
+  const deployEntry = selfUpdate.deployConfigured;
+  const showUpdateEntry = updateAvailable || deployEntry;
+  const highlighted = updateAvailable || selfUpdate.updateAvailable || selfUpdate.isUpdating;
+  const deployMode = selfUpdate.status?.availableMode === 'deploy';
+  // A checkout that can update itself says what the update does; a deploy
+  // install names its deploy state; others name the release.
   const updateTitle = selfUpdate.isUpdating
     ? t('version.updating')
     : selfUpdate.updateAvailable
-      ? selfUpdate.status?.availableMode === 'pull'
-        ? t('version.commitsBehind', { count: selfUpdate.status.behind })
-        : t('version.rebuildAvailable')
-      : releaseInfo?.title || `v${latestVersion}`;
-  const updateHint = t(selfUpdate.isUpdating ? 'version.viewProgress' : 'version.updateAvailable');
+      ? deployMode
+        ? t('version.deployAvailable')
+        : selfUpdate.status?.availableMode === 'pull'
+          ? t('version.commitsBehind', { count: selfUpdate.status.behind })
+          : t('version.rebuildAvailable')
+      : deployEntry
+        ? t('version.deployUpToDate', { version: selfUpdate.status?.repoVersion ?? '' })
+        : releaseInfo?.title || `v${latestVersion}`;
+  const updateHint = t(selfUpdate.isUpdating
+    ? 'version.viewProgress'
+    : selfUpdate.updateAvailable
+      ? deployMode ? 'version.deployActionHint' : 'version.updateAvailable'
+      : deployEntry ? 'version.deployOpenHint' : 'version.updateAvailable');
 
   return (
     <div className="flex-shrink-0" style={{ paddingBottom: 'var(--safe-area-inset-bottom)' }}>
@@ -53,25 +69,25 @@ export default function SidebarFooter({
         </>
       )}
 
-      {/* Update banner */}
-      {updateAvailable && (
+      {/* Update / deploy entry */}
+      {showUpdateEntry && (
         <>
           <div className="nav-divider" />
           {/* Desktop update */}
           <div className="hidden px-2 py-1.5 md:block">
             <button
-              className="group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-blue-50/80 dark:hover:bg-blue-900/15"
+              className={`group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${highlighted ? 'hover:bg-blue-50/80 dark:hover:bg-blue-900/15' : 'hover:bg-accent/60'}`}
               onClick={onShowVersionModal}
             >
               <div className="relative flex-shrink-0">
-                <ArrowUpCircle className="h-4 w-4 text-blue-500 dark:text-blue-400" />
-                <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500" />
+                <ArrowUpCircle className={`h-4 w-4 ${highlighted ? 'text-blue-500 dark:text-blue-400' : 'text-muted-foreground'}`} />
+                {highlighted && <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500" />}
               </div>
               <div className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-normal text-blue-600 dark:text-blue-300">
+                <span className={`block truncate text-sm font-normal ${highlighted ? 'text-blue-600 dark:text-blue-300' : 'text-muted-foreground'}`}>
                   {updateTitle}
                 </span>
-                <span className="text-[10px] text-blue-500/70 dark:text-blue-400/60">
+                <span className={`text-[10px] ${highlighted ? 'text-blue-500/70 dark:text-blue-400/60' : 'text-muted-foreground/70'}`}>
                   {updateHint}
                 </span>
               </div>
@@ -81,18 +97,18 @@ export default function SidebarFooter({
           {/* Mobile update */}
           <div className="px-3 py-2 md:hidden">
             <button
-              className="flex h-11 w-full items-center gap-3 rounded-xl border border-blue-200/60 bg-blue-50/80 px-3.5 transition-all active:scale-[0.98] dark:border-blue-700/40 dark:bg-blue-900/15"
+              className={`flex h-11 w-full items-center gap-3 rounded-xl border px-3.5 transition-all active:scale-[0.98] ${highlighted ? 'border-blue-200/60 bg-blue-50/80 dark:border-blue-700/40 dark:bg-blue-900/15' : 'border-border/60 bg-muted/40'}`}
               onClick={onShowVersionModal}
             >
               <div className="relative flex-shrink-0">
-                <ArrowUpCircle className="h-4 w-4 text-blue-500 dark:text-blue-400" />
-                <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500" />
+                <ArrowUpCircle className={`h-4 w-4 ${highlighted ? 'text-blue-500 dark:text-blue-400' : 'text-muted-foreground'}`} />
+                {highlighted && <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500" />}
               </div>
               <div className="min-w-0 flex-1 text-left">
-                <span className="block truncate text-sm font-normal text-blue-600 dark:text-blue-300">
+                <span className={`block truncate text-sm font-normal ${highlighted ? 'text-blue-600 dark:text-blue-300' : 'text-foreground'}`}>
                   {updateTitle}
                 </span>
-                <span className="text-xs text-blue-500/70 dark:text-blue-400/60">
+                <span className={`text-xs ${highlighted ? 'text-blue-500/70 dark:text-blue-400/60' : 'text-muted-foreground'}`}>
                   {updateHint}
                 </span>
               </div>

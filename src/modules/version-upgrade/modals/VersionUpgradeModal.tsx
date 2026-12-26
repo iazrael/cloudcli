@@ -19,7 +19,7 @@ type VersionUpgradeModalProps = {
     selfUpdate?: SystemUpdateController;
 };
 
-/** Used by the sidebar to show GitHub release notes, or the self-update dialog on a PM2-supervised git checkout. */
+/** Used by the sidebar to show GitHub release notes, or the self-update dialog on a PM2-supervised install (git checkout or configured deploy source). */
 export function VersionUpgradeModal({
     isOpen, onClose, releaseInfo, currentVersion, latestVersion, updateAvailable, selfUpdate,
 }: VersionUpgradeModalProps) {
@@ -29,7 +29,9 @@ export function VersionUpgradeModal({
     const [startedJobId, setStartedJobId] = useState<string | null>(null);
     if (!isOpen) return null;
 
-    if (selfUpdate && (selfUpdate.updateAvailable || selfUpdate.isUpdating || startedJobId)) {
+    // An install with a deployable source repository always opens the update
+    // dialog: its standing sidebar entry may only want to look at the state.
+    if (selfUpdate && (selfUpdate.deployConfigured || selfUpdate.updateAvailable || selfUpdate.isUpdating || startedJobId)) {
         return (
             <SelfUpdateDialog onClose={onClose} selfUpdate={selfUpdate}
                 startedJobId={startedJobId} onJobStarted={setStartedJobId} />

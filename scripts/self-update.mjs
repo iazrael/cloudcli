@@ -1,7 +1,10 @@
 #!/usr/bin/env node
-// Self-update runner behind the UI's "update and restart" button, for a git
-// checkout supervised by PM2. The server writes the initial job state and
-// spawns `launch`; everything else happens here, outside the server process.
+// Self-update runner behind the UI's "update and restart" button. For a git
+// checkout supervised by PM2 it pulls (`pull`) or rebuilds (`rebuild`); an npm
+// runtime install with a configured source repository hands the work to that
+// checkout's scripts/deploy.mjs (`deploy`). The server writes the initial job
+// state and spawns `launch`; everything else happens here, outside the server
+// process.
 //
 // Why two phases: PM2 restarts with tree-kill, which walks parent/child
 // process links from the server's pid. `launch` spawns the real `run` phase
@@ -11,11 +14,14 @@
 // Failure policy: the running installation must never be left broken. The
 // commit, the dependencies and both builds the update replaces are kept until
 // the restarted server has proven itself on the new build. Any failure before
-// that, a restart that cannot be verified included, puts them back.
+// that, a restart that cannot be verified included, puts them back. A `deploy`
+// delegates the same policy to scripts/deploy.mjs, which keeps the previous
+// runtime around and restores it when its own health check fails.
 //
 // Only this runner records the outcome. The server claims the installation's
 // `update.lock` before it launches the runner, which takes the lock over, and
-// `deploy.lock` keeps an update and `scripts/deploy.mjs` apart.
+// `deploy.lock` keeps a pull/rebuild update and `scripts/deploy.mjs` apart (a
+// deploy lets deploy.mjs hold that lock instead).
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -51,6 +57,12 @@ for (const required of ['root', 'mode', 'app', 'state', 'log']) {
     console.error(`self-update: missing --${required}`);
     process.exit(64);
   }
+}
+
+// A deploy runs the source checkout's deploy.mjs, so the checkout must be named.
+if (options.mode === 'deploy' && !options.repo) {
+  console.error('self-update: deploy mode requires --repo');
+  process.exit(64);
 }
 
 if (phase === 'launch') {
@@ -110,6 +122,36 @@ writeState({ pid: process.pid, state: 'running', step: 'start' });
 log(`self-update ${options.mode} started (pid ${process.pid}) in ${root}`);
 
 try {
+  if (options.mode === 'deploy') {
+    await deployFromSourceRepository();
+  } else {
+    await updateFromCheckout();
+  }
+} catch (error) {
+  let message = error instanceof Error ? error.message : String(error);
+  log(`FAILED: ${message}`);
+  if (fromCommit) {
+    writeState({ state: 'running', step: 'rollback' });
+    const problem = await rollBack();
+    if (problem) message += ` Rolling back failed too: ${problem}`;
+  }
+  writeState({ state: 'failed', step: null, error: message, finishedAt: new Date().toISOString() });
+}
+
+// The outcome is recorded; nothing below may change it. A deploy already
+// saved the pm2 list and kept its rollback copy inside deploy.mjs.
+if (readState().state === 'succeeded' && options.mode !== 'deploy') {
+  await attempt('save the pm2 process list', async () => {
+    await runShell('pm2 save');
+    log('pm2 process list saved');
+  });
+  await attempt('remove the previous version', removePreviousVersion);
+}
+fs.closeSync(logFd);
+
+// The pull/rebuild path: bring a git checkout to what it should run, rebuild
+// it, and let PM2 restart the server on it.
+async function updateFromCheckout() {
   if (!claimProcessLock(deployLockPath)) {
     throw new Error(`a deployment or another update is running (${deployLockPath})`);
   }
@@ -168,26 +210,30 @@ try {
 
   writeState({ state: 'succeeded', step: null, finishedAt: new Date().toISOString() });
   log('update succeeded');
-} catch (error) {
-  let message = error instanceof Error ? error.message : String(error);
-  log(`FAILED: ${message}`);
-  if (fromCommit) {
-    writeState({ state: 'running', step: 'rollback' });
-    const problem = await rollBack();
-    if (problem) message += ` Rolling back failed too: ${problem}`;
-  }
-  writeState({ state: 'failed', step: null, error: message, finishedAt: new Date().toISOString() });
 }
 
-// The outcome is recorded; nothing below may change it.
-if (readState().state === 'succeeded') {
-  await attempt('save the pm2 process list', async () => {
-    await runShell('pm2 save');
-    log('pm2 process list saved');
+// Deploys the running installation from the configured source repository by
+// handing the work to that checkout's scripts/deploy.mjs, which owns the
+// pack/install/cutover pipeline, its health check, the rollback to
+// `runtime-previous` and ~/.cloudcli/deploy.lock. Its output reaches this
+// log through the foreground phase's `tail` relay, so the UI's log tail
+// shows the deploy progress.
+async function deployFromSourceRepository() {
+  const deployScript = path.join(options.repo, 'scripts', 'deploy.mjs');
+  if (!fs.existsSync(deployScript)) {
+    throw new Error(`scripts/deploy.mjs is missing in ${options.repo}`);
+  }
+  step('deploy');
+  // PM2 daemons are rarely started from a login shell, so pnpm is often off
+  // the inherited PATH; the default home matches this project's install layout.
+  const pnpmHome = process.env.PNPM_HOME || path.join(os.homedir(), 'Library', 'pnpm');
+  await runShell(`"${process.execPath}" "${deployScript}"`, {
+    PNPM_HOME: pnpmHome,
+    PATH: `${pnpmHome}${path.delimiter}${pnpmHome}/bin${path.delimiter}${childEnvironment.PATH ?? ''}`,
   });
-  await attempt('remove the previous version', removePreviousVersion);
+  writeState({ state: 'succeeded', step: null, finishedAt: new Date().toISOString() });
+  log('deploy succeeded');
 }
-fs.closeSync(logFd);
 
 // Returns null once the restarted server answers from the expected build and
 // keeps doing so, else why it does not. Without a commit any healthy answer

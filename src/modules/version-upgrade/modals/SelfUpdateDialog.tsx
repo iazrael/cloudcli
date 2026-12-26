@@ -21,7 +21,7 @@ const JOB_POLL_MS = 2000;
 
 const shortHash = (hash: string | null | undefined) => (hash ? hash.slice(0, 7) : '—');
 
-/** Used by VersionUpgradeModal on PM2-supervised git checkouts to run "update and restart" and follow its progress. */
+/** Used by VersionUpgradeModal on PM2-supervised installs to run "update and restart" (git checkouts: pull/rebuild; npm runtime installs: deploy) and follow its progress. */
 export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStarted }: SelfUpdateDialogProps) {
     const { t } = useTranslation('common');
     const { status, isUpdating: jobActive, isChecking, checkNow, reload } = selfUpdate;
@@ -35,8 +35,10 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
     const ownJob = job && startedJobId === job.id ? job : null;
     const showJob = jobActive || ownJob !== null;
     const mode = status?.availableMode ?? null;
+    const isDeploy = mode === 'deploy';
     const isDirty = Boolean(status?.dirtyFiles.length);
-    const canStart = Boolean(mode) && !isDirty && !jobActive && !isStarting;
+    // A deploy ships the source repository as it is, so uncommitted changes only warn.
+    const canStart = Boolean(mode) && (!isDirty || isDeploy) && !jobActive && !isStarting;
 
     // Follow the job closely while it runs; the status request simply fails
     // while PM2 restarts the server, and polling resumes once it answers.
@@ -88,10 +90,12 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
             : job?.state === 'succeeded'
                 ? t('versionUpdate.succeededTitle')
                 : t('versionUpdate.updatingTitle')
-        : mode === 'rebuild' ? t('versionUpdate.rebuildTitle') : t('versionUpdate.title');
+        : mode === 'deploy' ? t('versionUpdate.deployTitle')
+            : mode === 'rebuild' ? t('versionUpdate.rebuildTitle') : t('versionUpdate.title');
     const subtitle = mode === 'pull'
         ? t('versionUpdate.commitsBehind', { count: status?.behind ?? 0, upstream: status?.upstream ?? '' })
-        : mode === 'rebuild' ? t('versionUpdate.rebuildHint') : null;
+        : mode === 'rebuild' ? t('versionUpdate.rebuildHint')
+            : isDeploy ? t('versionUpdate.deployHint') : null;
 
     return (
         <UpdateDialogFrame title={title} onClose={onClose}>
@@ -109,9 +113,17 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
 
                     <dl className="space-y-1 text-sm text-gray-700 dark:text-gray-300">
                         <InfoRow label={t('versionUpdate.runningBuild')} value={BUILD_INFO.describe || shortHash(status?.builtCommit)} />
-                        <InfoRow label={t('versionUpdate.localHead')} value={`${status?.branch ?? '—'} @ ${shortHash(status?.headCommit)}`} />
-                        <InfoRow label={t('versionUpdate.remote')} value={`${status?.upstream ?? '—'} @ ${shortHash(status?.remoteCommit)}`} />
+                        <InfoRow
+                            label={t(isDeploy ? 'versionUpdate.sourceRepo' : 'versionUpdate.localHead')}
+                            value={`${status?.branch ?? '—'} @ ${shortHash(status?.headCommit)}${isDeploy && status?.repoVersion ? ` · v${status.repoVersion}` : ''}`}
+                        />
+                        {!isDeploy && (
+                            <InfoRow label={t('versionUpdate.remote')} value={`${status?.upstream ?? '—'} @ ${shortHash(status?.remoteCommit)}`} />
+                        )}
                     </dl>
+                    {status?.deployConfigured && !mode && !showJob && (
+                        <Notice tone="blue">{t('versionUpdate.deployUpToDate')}</Notice>
+                    )}
                     {status?.lastFetchedAt && (
                         <p className="text-right text-[11px] text-gray-400">
                             {t('versionUpdate.lastChecked', { time: new Date(status.lastFetchedAt).toLocaleString() })}
@@ -136,8 +148,8 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                     )}
 
                     {isDirty && !showJob && (
-                        <Notice tone="red">
-                            <p>{t('versionUpdate.blocked.dirty')}</p>
+                        <Notice tone={isDeploy ? 'amber' : 'red'}>
+                            <p>{t(isDeploy ? 'versionUpdate.deploy.dirtyHint' : 'versionUpdate.blocked.dirty')}</p>
                             <ul className="mt-1 list-inside list-disc font-mono text-[11px]">
                                 {status?.dirtyFiles.map((file) => <li key={file}>{file}</li>)}
                             </ul>
@@ -186,7 +198,7 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                     {mode && !showJob && (
                         <button onClick={() => void handleStart()} disabled={!canStart}
                             className="rounded-lg bg-blue-600 px-4 py-3 text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-400">
-                            {t(mode === 'pull' ? 'versionUpdate.buttons.pullAndRestart' : 'versionUpdate.buttons.rebuildAndRestart')}
+                            {t(isDeploy ? 'versionUpdate.buttons.deploy' : mode === 'pull' ? 'versionUpdate.buttons.pullAndRestart' : 'versionUpdate.buttons.rebuildAndRestart')}
                         </button>
                     )}
                 </footer>

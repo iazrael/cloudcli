@@ -157,6 +157,10 @@
     "restartRequired": "已安装更新 — 请重启服务器以生效",
     "commitsBehind": "{{count}} 个新提交",
     "rebuildAvailable": "本地代码待构建",
+    "deployAvailable": "本地有新构建可部署",
+    "deployUpToDate": "已是最新构建",
+    "deployActionHint": "点击部署并重启",
+    "deployOpenHint": "点击查看部署状态",
     "updating": "正在更新…",
     "viewProgress": "查看进度"
   },

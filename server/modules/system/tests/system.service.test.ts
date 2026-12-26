@@ -12,11 +12,17 @@ const APP_ROOT = '/app/cloudcli';
 const STATE_PATH = '/home/u/.cloudcli/update-state.json';
 const LOG_PATH = '/home/u/.cloudcli/update.log';
 const BUILD_INFO_PATH = path.join(APP_ROOT, 'dist', 'build-info.json');
+const REPO_ROOT = '/home/u/workspaces/cloudcli';
+const REPO_PACKAGE_JSON = path.join(REPO_ROOT, 'package.json');
 
 type Harness = {
   dependencies: SystemUpdateDependencies;
   files: Map<string, string>;
+  /** Paths `pathExists` answers true for (directories and scripts of the source repository). */
+  paths: Set<string>;
   gitCalls: string[];
+  /** The cwd of the last git call; deploy status reads the source repository. */
+  gitState: { lastCwd: string | undefined };
   launched: string[];
   lock: { held: boolean };
 };
@@ -46,9 +52,16 @@ function createHarness({
   };
   const fileMap = new Map(Object.entries({
     [BUILD_INFO_PATH]: JSON.stringify({ commit: 'aaaa', dirty: false }),
+    [REPO_PACKAGE_JSON]: JSON.stringify({ version: '2.40.0' }),
     ...files,
   }));
+  const paths = new Set([
+    path.join(REPO_ROOT, '.git'),
+    path.join(REPO_ROOT, 'scripts', 'deploy.mjs'),
+    REPO_PACKAGE_JSON,
+  ]);
   const gitCalls: string[] = [];
+  const gitState = { lastCwd: undefined as string | undefined };
   const launched: string[] = [];
   const lock = { held: false };
 
@@ -59,9 +72,12 @@ function createHarness({
     pm2AppName: 'cloudcli',
     statePath: STATE_PATH,
     logPath: LOG_PATH,
-    runGit: async (args) => {
+    repoRoot: null,
+    pathExists: (filePath) => paths.has(filePath) || fileMap.has(filePath),
+    runGit: async (args, cwd) => {
       const key = args.join(' ');
       gitCalls.push(key);
+      gitState.lastCwd = cwd;
       const stdout = gitTable[key];
       return stdout === undefined || stdout === null
         ? { exitCode: 1, stdout: '', stderr: `no answer for git ${key}` }
@@ -87,7 +103,7 @@ function createHarness({
     ...overrides,
   };
 
-  return { dependencies, files: fileMap, gitCalls, launched, lock };
+  return { dependencies, files: fileMap, paths, gitCalls, gitState, launched, lock };
 }
 
 function readState(harness: Harness) {
@@ -174,7 +190,8 @@ test('installs that cannot update themselves say why', async () => {
     createHarness({ overrides: { installMode: 'npm' } }).dependencies,
   ).getStatus();
   assert.equal(npm.supported, false);
-  assert.equal(npm.reason, 'not-git');
+  assert.equal(npm.reason, 'not-configured');
+  assert.equal(npm.deployConfigured, false);
 
   const platform = await createSystemUpdateService(
     createHarness({ overrides: { isPlatform: true } }).dependencies,
@@ -376,4 +393,99 @@ test('unverified git checks block the update before launching the runner', async
     await assert.rejects(createSystemUpdateService(harness.dependencies).startUpdate(), /git check failed/i);
     assert.deepEqual(harness.launched, []);
   }
+});
+
+test('an npm install with a deployable source repository offers a deploy', async () => {
+  const harness = createHarness({
+    git: { 'rev-parse HEAD': 'eeee', 'status --porcelain --untracked-files=no': ' M src/app.ts' },
+    overrides: { installMode: 'npm', repoRoot: REPO_ROOT },
+  });
+  const service = createSystemUpdateService(harness.dependencies);
+
+  const status = await service.getStatus();
+
+  assert.equal(status.supported, true);
+  assert.equal(status.availableMode, 'deploy');
+  assert.equal(status.deployConfigured, true);
+  assert.equal(status.repoVersion, '2.40.0');
+  assert.equal(status.headCommit, 'eeee');
+  assert.equal(status.branch, 'main');
+  assert.equal(status.upstream, null);
+  assert.deepEqual(status.dirtyFiles, ['src/app.ts']);
+  assert.equal(harness.gitState.lastCwd, REPO_ROOT, 'git answers from the source repository');
+});
+
+test('an npm install running the repository HEAD offers nothing', async () => {
+  const status = await createSystemUpdateService(
+    createHarness({ overrides: { installMode: 'npm', repoRoot: REPO_ROOT } }).dependencies,
+  ).getStatus();
+
+  assert.equal(status.supported, true);
+  assert.equal(status.availableMode, null);
+  assert.equal(status.deployConfigured, true);
+});
+
+test('a configured repository that cannot deploy stays visible with its reason', async () => {
+  const missing = createHarness({ overrides: { installMode: 'npm', repoRoot: REPO_ROOT } });
+  missing.paths.delete(path.join(REPO_ROOT, 'scripts', 'deploy.mjs'));
+  const missingStatus = await createSystemUpdateService(missing.dependencies).getStatus();
+  assert.equal(missingStatus.supported, false);
+  assert.equal(missingStatus.reason, 'repo-invalid');
+  assert.equal(missingStatus.deployConfigured, true);
+
+  // A repository that exists but cannot answer git is a configuration problem,
+  // not a server failure.
+  const broken = createHarness({
+    git: { 'rev-parse HEAD': null },
+    overrides: { installMode: 'npm', repoRoot: REPO_ROOT },
+  });
+  const brokenStatus = await createSystemUpdateService(broken.dependencies).getStatus();
+  assert.equal(brokenStatus.reason, 'repo-invalid');
+  assert.equal(brokenStatus.supported, false);
+
+  const unsupervised = await createSystemUpdateService(
+    createHarness({ overrides: { installMode: 'npm', repoRoot: REPO_ROOT, pm2AppName: null } }).dependencies,
+  ).getStatus();
+  assert.equal(unsupervised.reason, 'not-pm2');
+  assert.equal(unsupervised.deployConfigured, true);
+});
+
+test('a git install keeps its own status even with a source repository configured', async () => {
+  const harness = createHarness({
+    git: { 'rev-parse @{u}': 'cccc', 'rev-list --left-right --count HEAD...@{u}': '0\t1', 'log --format=%h%x09%s -n30 HEAD..@{u}': 'cccc\tx' },
+    overrides: { repoRoot: REPO_ROOT },
+  });
+
+  const status = await createSystemUpdateService(harness.dependencies).getStatus();
+
+  assert.equal(status.availableMode, 'pull');
+  assert.equal(status.deployConfigured, false);
+  assert.equal(status.repoVersion, null);
+});
+
+test('starting a deploy ships the dirty source repository as it is', async () => {
+  const harness = createHarness({
+    git: { 'rev-parse HEAD': 'eeee', 'status --porcelain --untracked-files=no': ' M src/app.ts' },
+    overrides: { installMode: 'npm', repoRoot: REPO_ROOT },
+  });
+  const service = createSystemUpdateService(harness.dependencies);
+
+  const result = await service.startUpdate();
+
+  assert.equal(result.mode, 'deploy');
+  assert.deepEqual(harness.launched, ['deploy']);
+  const state = readState(harness);
+  assert.equal(state.fromCommit, 'eeee');
+  assert.equal(state.targetCommit, 'eeee', 'a deploy already knows what it ships');
+
+  await assertRefused(service.startUpdate(), 'already-running');
+});
+
+test('a deploy of the running build is refused as up to date', async () => {
+  await assertRefused(
+    createSystemUpdateService(
+      createHarness({ overrides: { installMode: 'npm', repoRoot: REPO_ROOT } }).dependencies,
+    ).startUpdate(),
+    'up-to-date',
+  );
 });

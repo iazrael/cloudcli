@@ -37,6 +37,10 @@ type Scenario = {
   leftoversWithServerOn?: 'the installed build' | 'the installed build, crash-looping' | 'another build' | 'no build';
   /** Holds the deployment lock with this process's pid. */
   deploying?: boolean;
+  /** Runs the deploy branch against a stub scripts/deploy.mjs exiting with this code. */
+  deployExitCode?: number;
+  /** Deploy scenario whose source repository has no scripts/deploy.mjs. */
+  deployMissingScript?: boolean;
 };
 
 const STUB = `
@@ -64,6 +68,20 @@ if (process.env.CLOUDCLI_KEEP_PREVIOUS_BUILD) process.exit(1);
 const restarted = fs.readFileSync(process.env.STUB_PM2_CALLS, 'utf8').includes('restart');
 if (args[0] === 'stop' && restarted && scenario.stopAfterRestart === 'exits with an error') process.exit(1);
 process.exit(args[0] === 'save' ? scenario.saveExitCode ?? 0 : 0);
+`;
+
+// Stands in for a source repository's scripts/deploy.mjs: records the
+// environment the runner handed it and exits with the scripted code.
+const DEPLOY_STUB = `
+import fs from 'node:fs';
+import path from 'node:path';
+fs.writeFileSync(process.env.DEPLOY_STUB_OUT, JSON.stringify({
+  pnpmHome: process.env.PNPM_HOME ?? null,
+  pathHead: (process.env.PATH ?? '').split(path.delimiter)[0],
+  pmId: process.env.pm_id ?? null,
+  pmName: process.env.name ?? null,
+}));
+process.exit(Number(process.env.DEPLOY_STUB_EXIT ?? 0));
 `;
 
 async function runUpdate(context: TestContext, scenario: Scenario) {
@@ -169,11 +187,20 @@ async function runUpdate(context: TestContext, scenario: Scenario) {
   writeFileSync(updateLockPath, JSON.stringify({ pid: process.pid }));
   if (scenario.deploying) writeFileSync(deployLockPath, JSON.stringify({ pid: process.pid }));
 
+  // The deploy branch runs the source repository's own deploy.mjs instead of
+  // the checkout update; the stub records the environment it was handed.
+  const deploying = scenario.deployExitCode !== undefined || scenario.deployMissingScript === true;
+  const sourceRepo = path.join(base, 'source');
+  const deployRecordPath = path.join(base, 'deploy-record.json');
+  mkdirSync(path.join(sourceRepo, 'scripts'), { recursive: true });
+  if (!scenario.deployMissingScript) writeFileSync(path.join(sourceRepo, 'scripts', 'deploy.mjs'), DEPLOY_STUB);
+
   // Windows spells the variable "Path"; two spellings would race each other.
   const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PATH'));
   const child = spawn(process.execPath, [
-    SCRIPT_PATH, 'run', '--root', root, '--mode', scenario.pull ? 'pull' : 'rebuild', '--app', 'test-app',
+    SCRIPT_PATH, 'run', '--root', root, '--mode', deploying ? 'deploy' : scenario.pull ? 'pull' : 'rebuild', '--app', 'test-app',
     '--state', statePath, '--log', logPath, '--deploy-lock', deployLockPath,
+    ...(deploying ? ['--repo', sourceRepo] : []),
   ], {
     cwd: root,
     env: {
@@ -187,6 +214,12 @@ async function runUpdate(context: TestContext, scenario: Scenario) {
       STUB_SCENARIO: JSON.stringify(scenario),
       STUB_PROMOTE: path.join(APP_ROOT, 'scripts', 'promote-dist-server.mjs'),
       STUB_PM2_CALLS: callsPath,
+      ...(deploying ? {
+        // The runner must strip the supervisor's own keys before spawning.
+        pm_id: '42', name: 'cloudcli',
+        DEPLOY_STUB_OUT: deployRecordPath,
+        DEPLOY_STUB_EXIT: String(scenario.deployExitCode ?? 0),
+      } : {}),
     },
     stdio: 'inherit',
     windowsHide: true,
@@ -201,9 +234,12 @@ async function runUpdate(context: TestContext, scenario: Scenario) {
   assert.equal(existsSync(deployLockPath), scenario.deploying === true, 'only the own deployment lock is released');
   return {
     pm2Calls: pm2Calls(),
-    state: JSON.parse(readFileSync(statePath, 'utf8')) as { id: string; state: string; error: string | null },
+    state: JSON.parse(readFileSync(statePath, 'utf8')) as { id: string; state: string; error: string | null; step?: string | null; pid?: number | null },
     log: readFileSync(logPath, 'utf8'),
     healthRequests,
+    deployRecord: deploying && existsSync(deployRecordPath)
+      ? JSON.parse(readFileSync(deployRecordPath, 'utf8')) as Record<string, string | null>
+      : null,
     installed: Object.fromEntries(Object.entries(installed).map(([name, file]) => [name, readFileSync(file, 'utf8')])),
     commit: git('rev-parse', 'HEAD') === fromCommit ? 'old' : 'new',
     dirty: git('status', '--porcelain'),
@@ -309,4 +345,35 @@ test('a failing save neither fails nor rolls back the update', async (context) =
   assert.equal(result.state.state, 'succeeded');
   assert.equal(result.state.error, null);
   assert.match(result.log, /could not save the pm2 process list/);
+});
+
+test('a deploy hands the work to the source repository and records success', async (context) => {
+  const result = await runUpdate(context, { deployExitCode: 0 });
+  assert.equal(result.state.state, 'succeeded');
+  assert.equal(result.state.error, null);
+  assert.equal(result.state.step, null);
+  assert.equal(typeof result.state.pid, 'number', 'the runner takes the job state over');
+  assert.match(result.log, /--- deploy/);
+  assert.match(result.log, /deploy succeeded/);
+  assert.deepEqual(result.pm2Calls, [], 'the runner itself touches no pm2');
+
+  const expectedPnpmHome = process.env.PNPM_HOME || path.join(os.homedir(), 'Library', 'pnpm');
+  assert.equal(result.deployRecord?.pnpmHome, expectedPnpmHome);
+  assert.equal(result.deployRecord?.pathHead, expectedPnpmHome, 'the pnpm home leads PATH');
+  assert.equal(result.deployRecord?.pmId, null, 'the supervisor pid key is stripped');
+  assert.equal(result.deployRecord?.pmName, null, 'the supervisor name key is stripped');
+});
+
+test('a failing deploy.mjs records the failure without any rollback', async (context) => {
+  const result = await runUpdate(context, { deployExitCode: 3 });
+  assert.equal(result.state.state, 'failed');
+  assert.equal(result.state.step, null);
+  assert.match(result.state.error ?? '', /exited with code 3/);
+  assert.doesNotMatch(result.log, /rollback/i, 'nothing was rebuilt, so there is nothing to put back');
+});
+
+test('a source repository without deploy.mjs fails the deploy before starting', async (context) => {
+  const result = await runUpdate(context, { deployMissingScript: true });
+  assert.equal(result.state.state, 'failed');
+  assert.match(result.state.error ?? '', /deploy\.mjs is missing/);
 });
