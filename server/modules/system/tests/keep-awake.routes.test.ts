@@ -149,3 +149,12 @@ test('a fixed-runtime deploy accepts POST /api/system/update with HTTP 202 and s
     { jobId: 'job-deploy-1', mode: 'deploy', installStrategy: 'fixed-runtime' },
   );
 });
+
+test('the update route rejects malformed version confirmations', async () => {
+  await withSystemServer(async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/system/update`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: ['2.40.0'] }),
+    });
+    assert.equal(response.status, 400);
+  }, true);
+});

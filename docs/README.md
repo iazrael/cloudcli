@@ -16,6 +16,8 @@
 
 ## 需求
 
+- [版本升级](requirements/版本升级.md) 安装方式、升级来源、重启和失败恢复。
+
 - [Markdown 预览](requirements/Markdown预览.md) 文件预览中的文章信息和视频链接。
 - [Bot 自动记忆](requirements/Bot自动记忆.md) 自动整理时保留和跳过哪些内容。
 - [定时任务](requirements/定时任务.md) Bot 创建独立会话任务时的身份继承规则。
@@ -27,6 +29,8 @@
 
 
 ## 存档（按模块合并）
+
+- [Web 部署与 npm 升级](archive/WebDeploy按钮_2026-12-26.md) 升级执行器和安装策略设计。
 
 - [Bot 整理计数写入失败](archive/Bot整理计数写入失败_2026-12-26.md) 保留本轮提取失败次数和消息游标。
 - [Bot 整理异常重试](archive/Bot整理异常重试_2026-12-26.md) 提取与其他异常分别限次、梦境解析与文本截断。

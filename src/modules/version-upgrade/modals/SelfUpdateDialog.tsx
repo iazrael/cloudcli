@@ -10,6 +10,9 @@ import type { SystemUpdateController, SystemUpdateRefusal } from '@/shared/types
 
 type SelfUpdateDialogProps = {
     onClose: () => void;
+    currentVersion: string;
+    changelog: ReactNode;
+    releaseUrl?: string;
     selfUpdate: SystemUpdateController;
     /** Id of the job this page started; only its outcome reloads the page. */
     startedJobId: string | null;
@@ -22,7 +25,7 @@ const JOB_POLL_MS = 2000;
 const shortHash = (hash: string | null | undefined) => (hash ? hash.slice(0, 7) : '—');
 
 /** Used by VersionUpgradeModal on PM2-supervised installs to run "update and restart" (git checkouts: pull/rebuild; npm runtime installs: deploy) and follow its progress. */
-export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStarted }: SelfUpdateDialogProps) {
+export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStarted, currentVersion, changelog, releaseUrl }: SelfUpdateDialogProps) {
     const { t } = useTranslation('common');
     const { status, isUpdating: jobActive, isChecking, checkNow, reload } = selfUpdate;
     const runningSessionCount = useBusySessionIdSet().size;
@@ -35,6 +38,8 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
     const ownJob = job && startedJobId === job.id ? job : null;
     const showJob = jobActive || ownJob !== null;
     const mode = status?.availableMode ?? null;
+    const npm = mode === 'npm' || (showJob && job?.mode === 'npm');
+    const target = mode === 'npm' ? status?.npmVersion : mode === 'pull' ? status?.remoteCommit : status?.headCommit;
     const isFixedRuntime = (job?.installStrategy ?? status?.installStrategy) === 'fixed-runtime'
         || Boolean(status?.deployConfigured);
     const isDirty = Boolean(status?.dirtyFiles.length);
@@ -66,7 +71,7 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
         setIsStarting(true);
         setStartError(null);
         try {
-            const response = await api.system.update();
+            const response = await api.system.update(target ?? undefined);
             const body = await response.json() as
                 | { jobId?: string; error?: string | { code?: SystemUpdateRefusal; message?: string } }
                 | null;
@@ -88,7 +93,7 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
         } finally {
             setIsStarting(false);
         }
-    }, [onJobStarted, reload, t]);
+    }, [onJobStarted, reload, t, target]);
 
     const title = showJob
         ? job?.state === 'failed'
@@ -96,6 +101,7 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
             : job?.state === 'succeeded'
                 ? t('versionUpdate.succeededTitle')
                 : t('versionUpdate.updatingTitle')
+        : npm ? t('versionUpdate.title')
         : isFixedRuntime
             ? (mode === 'deploy' && status?.supported ? t('versionUpdate.deployTitle') : t('versionUpdate.deployStatusTitle'))
             : mode === 'rebuild' ? t('versionUpdate.rebuildTitle') : t('versionUpdate.title');
@@ -121,7 +127,19 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                         </button>
                     </header>
 
-                    <dl className="space-y-1 text-sm text-gray-700 dark:text-gray-300">
+                    {npm ? (
+                        <>
+                            <p className="text-sm text-gray-600 dark:text-gray-300">
+                                CloudCLI {currentVersion} → <strong className="text-blue-600 dark:text-blue-400">{showJob ? job?.targetVersion : status?.npmVersion}</strong>
+                            </p>
+                            {!showJob && changelog}
+                            {!showJob && releaseUrl && (
+                                <a className="inline-block text-sm text-blue-600 dark:text-blue-400" href={releaseUrl} target="_blank" rel="noopener noreferrer">
+                                    {t('versionUpdate.viewFullRelease')} ↗
+                                </a>
+                            )}
+                        </>
+                    ) : <dl className="space-y-1 text-sm text-gray-700 dark:text-gray-300">
                         <InfoRow label={t('versionUpdate.runningBuild')} value={BUILD_INFO.describe || shortHash(status?.builtCommit)} />
                         <InfoRow
                             label={t(isFixedRuntime ? 'versionUpdate.sourceRepo' : 'versionUpdate.localHead')}
@@ -130,7 +148,7 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                         {!isFixedRuntime && (
                             <InfoRow label={t('versionUpdate.remote')} value={`${status?.upstream ?? '—'} @ ${shortHash(status?.remoteCommit)}`} />
                         )}
-                    </dl>
+                    </dl>}
                     {!showJob && status && !status.supported && (
                         <Notice tone="red">
                             <p>{t(`versionUpdate.refusal.${status.reason ?? 'unknown'}`, { status: 410 })}</p>
@@ -181,7 +199,7 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                             {runningSessionCount > 0 && (
                                 <p className="font-medium">{t('versionUpdate.runningSessionsWarning', { count: runningSessionCount })}</p>
                             )}
-                            <p>{t('versionUpdate.restartWarning')}</p>
+                            <p>{t(npm ? 'versionUpdate.npmRestart' : 'versionUpdate.restartWarning')}</p>
                         </Notice>
                     )}
 
@@ -208,7 +226,7 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                     <button onClick={onClose} className="rounded-lg px-4 py-3 text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-700">
                         {t(showJob || !mode || !status?.supported ? 'versionUpdate.buttons.close' : 'versionUpdate.buttons.later')}
                     </button>
-                    {!jobActive && (
+                    {!jobActive && !npm && (
                         <button onClick={() => void checkNow()} disabled={isChecking}
                             className="rounded-lg px-4 py-3 text-gray-700 hover:bg-gray-100 disabled:opacity-60 dark:text-gray-200 dark:hover:bg-gray-700">
                             {t(isChecking ? 'versionUpdate.buttons.checking' : 'versionUpdate.buttons.checkNow')}
@@ -217,7 +235,7 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                     {Boolean(status?.supported && mode) && !showJob && (
                         <button onClick={() => void handleStart()} disabled={!canStart}
                             className="rounded-lg bg-blue-600 px-4 py-3 text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-400">
-                            {t(isFixedRuntime ? 'versionUpdate.buttons.deploy' : mode === 'pull' ? 'versionUpdate.buttons.pullAndRestart' : 'versionUpdate.buttons.rebuildAndRestart')}
+                            {t(npm ? 'versionUpdate.buttons.upgrade' : isFixedRuntime ? 'versionUpdate.buttons.deploy' : mode === 'pull' ? 'versionUpdate.buttons.pullAndRestart' : 'versionUpdate.buttons.rebuildAndRestart')}
                         </button>
                     )}
                 </footer>

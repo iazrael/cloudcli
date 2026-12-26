@@ -17,10 +17,10 @@
  */
 
 /** How the running installation updates its files on disk. */
-export type SystemUpdateInstallStrategy = 'git-checkout' | 'fixed-runtime';
+export type SystemUpdateInstallStrategy = 'git-checkout' | 'fixed-runtime' | 'npm-global';
 
 /** Where the planned update obtains its target commit. */
-export type SystemUpdateVersionSource = 'upstream' | 'local-head';
+export type SystemUpdateVersionSource = 'upstream' | 'local-head' | 'npm';
 
 /** Why this install cannot update itself; absent when it can. */
 export type SystemUpdateUnsupportedReason =
@@ -28,6 +28,7 @@ export type SystemUpdateUnsupportedReason =
   | 'not-configured'
   | 'repo-invalid'
   | 'not-pm2'
+  | 'registry-unavailable'
   | 'no-upstream';
 
 /** One commit on the upstream branch that the local checkout does not have yet. */
@@ -40,9 +41,10 @@ export type SystemUpdateCommit = {
  * Public action shorthand derived from `(installStrategy, versionSource)`:
  * - `pull`: `git-checkout` + `upstream`
  * - `rebuild`: `git-checkout` + `local-head`
+ * - `npm`: install a pinned stable release into a fixed runtime or global npm directory.
  * - `deploy`: `fixed-runtime` + `local-head`
  */
-export type SystemUpdateMode = 'pull' | 'rebuild' | 'deploy';
+export type SystemUpdateMode = 'pull' | 'rebuild' | 'deploy' | 'npm';
 
 /** Where a started update currently is. `restarting` lasts until the updater has confirmed the new server, or gone back. */
 export type SystemUpdateJobState = 'running' | 'restarting' | 'succeeded' | 'failed';
@@ -59,6 +61,8 @@ export type SystemUpdateJob = {
   finishedAt: string | null;
   fromCommit: string;
   targetCommit: string | null;
+  /** Exact npm version approved by the user. */
+  targetVersion?: string;
   error: string | null;
   /** Last lines of the update log. */
   logTail: string[];
@@ -101,6 +105,10 @@ export type SystemUpdateStatus = {
   deployConfigured: boolean;
   /** Version the source repository would deploy, parsed from its package.json; null outside `fixed-runtime`. */
   repoVersion: string | null;
+  /** Published stable version, independent of GitHub release timing. */
+  npmVersion?: string;
+  /** Manual instructions are specific to the detected installation. */
+  manualInstall?: 'npm' | 'npx';
   job: SystemUpdateJob | null;
 };
 
@@ -109,5 +117,6 @@ export type SystemUpdateRefusal =
   | SystemUpdateUnsupportedReason
   | 'dirty'
   | 'diverged'
+  | 'target-changed'
   | 'up-to-date'
   | 'already-running';

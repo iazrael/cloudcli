@@ -15,6 +15,7 @@ import {
   releaseProcessLock,
   resolveUpdateDirectory,
 } from '../../../shared/processLock.js';
+import { isGlobalNpmInstall, parseUpdateManifest, runtimeHome } from '../../../shared/updatePackage.js';
 
 import { createKeepAwakeService } from './keep-awake.service.js';
 import { createSystemRouter } from './system.routes.js';
@@ -26,7 +27,7 @@ type SystemModuleOptions = {
   isPlatform: boolean;
 };
 
-const CLOUDCLI_HOME = path.join(os.homedir(), '.cloudcli');
+const CLOUDCLI_HOME = runtimeHome();
 /** Held by `scripts/deploy.mjs`, which builds in the same checkout and restarts PM2 too. */
 const DEPLOY_LOCK_PATH = path.join(CLOUDCLI_HOME, 'deploy.lock');
 /** A hung fetch (credential prompt, dead network) must not stall the status route. */
@@ -123,11 +124,37 @@ export function createSystemModule(options: SystemModuleOptions): Router {
   const statePath = path.join(updateDirectory, 'state.json');
   const logPath = path.join(updateDirectory, 'update.log');
   const lockPath = path.join(updateDirectory, 'update.lock');
-  const repoRoot = resolveSourceRepository();
+  const fixed = options.appRoot === path.join(CLOUDCLI_HOME, 'runtime/node_modules/@azrael/cloudcli');
+  const repoRoot = fixed ? resolveSourceRepository() : null;
+  const supervised = Boolean(process.send && process.connected && process.env.CLOUDCLI_CLI_PARENT === String(process.ppid));
+  const npmInstall = options.installMode === 'npm' && !options.isPlatform && !repoRoot;
+  const globalInstall = npmInstall && !fixed && isGlobalNpmInstall(options.appRoot);
+  // A mutable database must never move along with a replaceable package.
+  const database = process.env.DATABASE_PATH;
+  const dataInPackage = database && path.resolve(database).startsWith(options.appRoot + path.sep);
+  const strategy = npmInstall && !dataInPackage && process.platform !== 'win32' && process.env.SERVER_PORT !== '0'
+    ? fixed && pm2AppName ? 'fixed-runtime' : globalInstall && (pm2AppName || supervised) ? 'npm-global' : null
+    : null;
+  const manualInstall = options.appRoot.split(path.sep).includes('_npx') ? 'npx'
+    : globalInstall || options.appRoot.endsWith(path.join('lib', 'node_modules', '@azrael', 'cloudcli')) ? 'npm' : undefined;
 
   const systemUpdateService = createSystemUpdateService({
     ...options,
     pm2AppName,
+    manualInstall,
+    npm: strategy ? {
+      strategy,
+      current: parseUpdateManifest(fs.readFileSync(path.join(options.appRoot, 'package.json'), 'utf8')).version,
+      latest: async () => {
+        const response = await fetch('https://registry.npmjs.org/@azrael%2fcloudcli/latest', {
+          signal: AbortSignal.timeout(8000), redirect: 'error',
+        });
+        if (!response.ok) throw new Error(`npm registry returned HTTP ${response.status}`);
+        const data = await response.json() as { name?: string; version?: string };
+        if (data.name !== '@azrael/cloudcli' || !data.version) throw new Error('Unexpected npm metadata');
+        return data.version;
+      },
+    } : undefined,
     statePath,
     logPath,
     repoRoot,
@@ -148,7 +175,7 @@ export function createSystemModule(options: SystemModuleOptions): Router {
     isProcessAlive,
     claimUpdateLock: () => claimProcessLock(lockPath),
     releaseUpdateLock: () => releaseProcessLock(lockPath),
-    launchUpdater: (mode: SystemUpdateMode, installStrategy) => {
+    launchUpdater: (mode: SystemUpdateMode, installStrategy, target) => {
       // Always execute the runner bundled with the currently running installation
       // so the server and its updater share one protocol version; the source
       // checkout only supplies the code to build via `--repo`.
@@ -156,23 +183,28 @@ export function createSystemModule(options: SystemModuleOptions): Router {
       if (!fs.existsSync(runnerScript)) {
         throw new Error(`Bundled update runner is missing: ${runnerScript}`);
       }
-      const launcher = spawn(process.execPath, [
-        runnerScript,
-        'launch',
+      const args = [
+        mode === 'npm' ? '--version' : '--target', target,
         '--root', options.appRoot,
         '--strategy', installStrategy,
         '--mode', mode,
-        '--app', pm2AppName ?? '',
+        '--app', pm2AppName ?? 'cloudcli',
         '--state', statePath,
         '--log', logPath,
         '--deploy-lock', DEPLOY_LOCK_PATH,
         ...(installStrategy === 'fixed-runtime' && repoRoot ? ['--repo', repoRoot] : []),
-      ], {
+      ];
+      if (supervised && !pm2AppName && installStrategy === 'npm-global') {
+        process.send!({ updateArgs: args });
+        return;
+      }
+      const launcher = spawn(process.execPath, [runnerScript, 'launch', ...args], {
         cwd: options.appRoot,
         detached: true,
         stdio: 'ignore',
         windowsHide: true,
       });
+      launcher.on('error', (error) => console.error('[SystemUpdate] Launcher failed:', error));
       launcher.unref();
     },
     now: () => new Date(),

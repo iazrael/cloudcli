@@ -171,3 +171,43 @@ it('hides the deploy action button when the server is not supervised by PM2', ()
     expect(screen.getByText('versionUpdate.refusal.not-pm2')).toBeTruthy();
     expect(screen.queryByText('versionUpdate.buttons.deploy')).toBeNull();
 });
+
+it('shows matching notes and submits the exact npm version', async () => {
+    vi.mocked(api.system.update).mockResolvedValue(new Response(JSON.stringify({ jobId: 'npm-1' }), { status: 202 }));
+    const status = makeStatus({ availableMode: 'npm', installStrategy: 'npm-global', npmVersion: '2.38.0' });
+    render(modal(makeController(status)));
+    expect(screen.getByText('release note')).toBeTruthy();
+    expect(screen.getByText('versionUpdate.npmRestart')).toBeTruthy();
+    fireEvent.click(screen.getByText('versionUpdate.buttons.upgrade'));
+    await waitFor(() => expect(api.system.update).toHaveBeenCalledWith('2.38.0'));
+});
+
+it('does not mix GitHub notes with another npm release', () => {
+    render(modal(makeController(makeStatus({ availableMode: 'npm', npmVersion: '2.39.0' }))));
+    expect(screen.queryByText('release note')).toBeNull();
+    expect(screen.getByText('2.39.0')).toBeTruthy();
+});
+
+it('keeps npx manual and offers a copyable command', () => {
+    render(modal(makeController(makeStatus({ supported: false, availableMode: null, manualInstall: 'npx' }))));
+    expect(screen.getByText('npx @azrael/cloudcli@latest')).toBeTruthy();
+    expect(screen.queryByText('versionUpdate.buttons.upgrade')).toBeNull();
+});
+
+it('allows another attempt after closing a failed npm job', async () => {
+    vi.mocked(api.system.update).mockResolvedValue(new Response(JSON.stringify({ jobId: 'npm-2' }), { status: 202 }));
+    const status = makeStatus({ availableMode: 'npm', installStrategy: 'npm-global', npmVersion: '2.38.0' });
+    const controller = makeController(status);
+    const { rerender } = render(modal(controller));
+    fireEvent.click(screen.getByText('versionUpdate.buttons.upgrade'));
+    await waitFor(() => expect(controller.reload).toHaveBeenCalledOnce());
+    const failed = makeController({ ...status, job: {
+        id: 'npm-2', mode: 'npm', installStrategy: 'npm-global', state: 'failed', step: null,
+        error: 'failed', logTail: [], startedAt: '', finishedAt: '', fromCommit: 'abc', targetCommit: null,
+    } });
+    rerender(modal(failed));
+    expect(screen.getByText('versionUpdate.failedTitle')).toBeTruthy();
+    fireEvent.click(screen.getByText('versionUpdate.buttons.close'));
+    rerender(modal(failed));
+    expect(screen.getByText('versionUpdate.buttons.upgrade')).toBeTruthy();
+});

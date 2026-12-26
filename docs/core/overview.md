@@ -125,13 +125,15 @@ docs/
 
 ## 构建与部署
 
-Web 端默认只通知新版本。两类由 **PM2 托管**的安装支持一键升级/部署：① git 仓库目录安装（`git-checkout` 策略，支持拉取上游或原地重构建）；② 配置了 `CLOUDCLI_SOURCE_REPO` 指向同机源仓库的固定运行目录安装（`fixed-runtime` 策略，构建源仓库并切换 runtime）。其他安装（未配置源仓库的 npm 安装、非 PM2 进程、平台托管等）的 `GET /api/system/update/status` 返回 `supported: false` 及具体原因，`POST /api/system/update` 返回 HTTP 410 和可读错误，不执行安装或重启命令。
+Web 端按安装方式选择升级来源。PM2 托管的 Git 仓库支持拉取和重建。固定运行目录优先部署 `CLOUDCLI_SOURCE_REPO` 指向的同机源码，未配置时可安装 npm 稳定版。POSIX 下的可写 npm 全局安装由 PM2 或 CLI 监督进程负责重启，后者通过 IPC 协调服务子进程和执行器。其他安装只显示发布说明及适用的手动命令。
 
-**统一升级规划与执行器**：`server/modules/system` 负责探测环境并输出统一升级计划（`installStrategy`、`versionSource`、`availableMode`、`canStart`、`blockReason`、`statusError`），前端只按计划展示。点击升级或部署后，服务端同步占用本安装的 `update.lock`、写入 `state.json`（按安装目录隔离在 `~/.cloudcli/updates/<目录名>-<哈希>/`，路径派生函数 `resolveUpdateDirectory` 由 `shared/processLock.js` 统一提供给服务端与 CLI），并拉起**当前运行安装自身携带**的 `scripts/self-update.mjs`（随 `package.json` `files` 一并打入运行包，不由待部署源仓库提供执行器）。执行器先二次 detach 脱离服务进程树，接管 `update.lock` 并抢占全局 `~/.cloudcli/deploy.lock`，所有外部命令均在独立进程组与超时守卫下运行，且在修改运行环境或停机后对终止信号执行回滚恢复保护：
+**统一升级规划与执行器**：`server/modules/system` 负责探测环境并输出统一升级计划（`installStrategy`、`versionSource`、`availableMode`、`canStart`、`blockReason`、`statusError`），前端只按计划展示。点击升级或部署后，服务端同步占用本安装的 `update.lock`、写入 `state.json`（按安装目录隔离在 `~/.cloudcli/updates/<目录名>-<哈希>/`，路径派生函数 `resolveUpdateDirectory` 由 `shared/processLock.js` 统一提供给服务端与 CLI），并拉起**当前运行安装自身携带**的 `scripts/self-update.mjs`（随 `package.json` `files` 一并打入运行包，不由待部署源仓库提供执行器）。PM2 场景下执行器先二次 detach 脱离服务进程树，接管 `update.lock` 并抢占全局 `~/.cloudcli/deploy.lock`，所有外部命令均在独立进程组与超时守卫下运行，且在修改运行环境或停机后对终止信号执行回滚恢复保护：
 
 - **`git-checkout` 策略**：`ff-only` 拉取（`pull`）→ 依赖变更时先硬链接备份 `node_modules.old` 再停机装依赖 → 前端构建到 `dist.next`、服务端原子晋升 → 替换 `dist`；失败或健康检查未通过时先停掉可能在跑的新服务，再回退提交与 `*.old` 并拉起旧版（停不掉则保留 `*.old` 并阻断后续更新直至人工确认），验证成功后清理 `*.old`。
 - **`fixed-runtime` 策略**：在源仓库构建（`pnpm build`，从产物 `dist/build-info.json` 读取实际目标提交）并打包（`pnpm pack` 落入 `~/.cloudcli/deploy`）→ 在独立的 `~/.cloudcli/runtime-next-<pid>` 完成两档源回退的生产依赖安装（剥离代理直连默认源 → 失败后显式走官方源 + 代理）及 `better-sqlite3` / `node-pty` 原生兜底 → 校验 `ecosystem.config.cjs` 固定入口后原子切换 `~/.cloudcli/runtime`（旧版移至 `~/.cloudcli/runtime-previous`）；失败或健康检查未通过时自动换回 `runtime-previous` 并重新校验就绪，验证成功后原子更新全局 `cloudcli` CLI 软链并只保留最新 2 个历史部署包。
-- **统一重启与健康判定**：两种策略共用 PM2 启动/重启（首次迁移自动重建固定路径条目，后续原地 `--update-env` 重启）、`/health` **连续三次以目标 `commit` 应答**的成功判定以及成功后的 `pm2 save`；执行器中途死亡时由服务端在下次读状态时收敛为失败。
+- **npm 发布包**：服务端查询官方 registry 中 `@azrael/cloudcli` 的稳定版，提交时重新校验用户确认的版本。执行器在独立目录安装精确版本，验证包名、版本、入口与原生依赖后再切换。全局安装只替换包目录，保留其外部的命令链接。健康检查同时匹配版本和构建提交，失败时恢复旧目录并重启。
+- **执行边界**：`scripts/self-update.mjs` 负责持锁、阶段、信号和回滚，`scripts/update/` 提供安装策略、进程与服务控制。服务端和 CLI 共用 `CLOUDCLI_RUNTIME_HOME`（默认 `~/.cloudcli`）。未取得锁不得清理构建目录，状态或日志写入失败不能阻断恢复。
+- **统一重启与健康判定**：PM2 托管的安装共用启动/重启（首次迁移自动重建固定路径条目，后续原地 `--update-env` 重启）、`/health` **连续三次以目标 `commit` 应答**的成功判定以及成功后的 `pm2 save`；执行器中途死亡时由服务端在下次读状态时收敛为失败。
 
 ```bash
 npm run build        # build:client (vite → dist/) + build:server (tsc → dist-server 原子晋升)

@@ -396,7 +396,14 @@
     "upToDate": "You’re up to date",
     "viewFullRelease": "View GitHub release",
     "serverHint": "Update CloudCLI on the server where it runs.",
+    "npmRestart": "The service will restart briefly after installation. This page will reload automatically.",
+    "npmHint": "Update the global package on the server, then restart CloudCLI.",
+    "npxHint": "Stop the current service and run this command to start the latest version.",
+    "copyCommand": "Copy command",
+    "copied": "Copied",
+    "selectCommand": "Select and copy the command manually",
     "buttons": {
+      "upgrade": "Upgrade and restart",
       "close": "Close",
       "later": "Later",
       "checkNow": "Check now",
@@ -446,7 +453,7 @@
       "build": "Building the source repository…",
       "pack": "Packing release tarball…",
       "stage-install": "Installing production runtime in staging…",
-      "cutover": "Swapping fixed runtime directory…",
+      "cutover": "Switching installation directories…",
       "restart": "Restarting…",
       "rollback": "Update failed; restoring the previous version…",
       "deploy": "Building and swapping the runtime…"
@@ -455,6 +462,7 @@
     "updateSucceeded": "Updated. Reloading the page…",
     "failedWith": "Update failed: {{error}}",
     "refusal": {
+      "target-changed": "The target changed. Check again and confirm the new version.",
       "dirty": "The checkout has uncommitted changes.",
       "diverged": "Local and remote history have diverged.",
       "up-to-date": "Already up to date.",

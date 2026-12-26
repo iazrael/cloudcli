@@ -41,12 +41,16 @@ type Scenario = {
   leftoversWithServerOn?: 'the installed build' | 'the installed build, crash-looping' | 'another build' | 'no build';
   /** Holds the deployment lock with this process's pid. */
   deploying?: boolean;
+  failStateWrite?: boolean;
+  signalOnRestart?: boolean;
   /** Sends a termination signal to the runner while the server is stopped inside `npm install`. */
   signalDuringInstall?: NodeJS.Signals;
   expectedExitCode?: number;
 };
 
 type FixedRuntimeScenario = {
+  registry?: boolean;
+  wrongVersion?: boolean;
   healthStatuses?: number[];
   bootedCommit?: string;
   /** Fails the first direct staging install so the runner must fall back to the official registry. */
@@ -83,10 +87,16 @@ if (tool === 'npm') {
   if (args.includes('build:server')) {
     write('dist-server.next/server/index.js', 'new');
     spawnSync(process.execPath, [process.env.STUB_PROMOTE], { stdio: 'inherit' });
+    if (scenario.failStateWrite) {
+      const file = path.resolve('../state.json');
+      fs.mkdirSync(file + '.' + JSON.parse(fs.readFileSync(file)).pid + '.tmp');
+      process.exit(1);
+    }
   }
   process.exit(scenario.failingCommand && args.includes(scenario.failingCommand) ? 1 : 0);
 }
 fs.appendFileSync(process.env.STUB_PM2_CALLS, args[0] + '\\n');
+if (scenario.signalOnRestart && args[0] === 'restart') process.kill(JSON.parse(fs.readFileSync('../state.json')).pid, 'SIGTERM');
 if (process.env.CLOUDCLI_KEEP_PREVIOUS_BUILD) process.exit(1);
 const restarted = fs.readFileSync(process.env.STUB_PM2_CALLS, 'utf8').includes('restart');
 if (args[0] === 'stop' && restarted && scenario.stopAfterRestart === 'exits with an error') process.exit(1);
@@ -195,6 +205,8 @@ async function runUpdate(context: TestContext, scenario: Scenario) {
   writeFileSync(statePath, JSON.stringify({ id: JOB_ID, state: 'running', error: null }));
   // The server that launched the runner holds the claim.
   writeFileSync(updateLockPath, JSON.stringify({ pid: process.pid }));
+  const staged = ['dist.next', 'dist-server.next'].map((name) => path.join(root, name));
+  if (scenario.deploying) staged.forEach((dir) => mkdirSync(dir));
   if (scenario.deploying) writeFileSync(deployLockPath, JSON.stringify({ pid: process.pid }));
 
   // Windows spells the variable "Path"; two spellings would race each other.
@@ -233,6 +245,7 @@ async function runUpdate(context: TestContext, scenario: Scenario) {
     child.kill(scenario.signalDuringInstall);
   }
   const exitCode = await closedPromise;
+  if (scenario.deploying) assert.ok(staged.every((dir) => existsSync(dir)), 'leave other builds intact');
 
   assert.equal(exitCode, scenario.expectedExitCode ?? 0);
   assert.equal(existsSync(updateLockPath), false, 'the update lock is released');
@@ -378,6 +391,21 @@ const write = (file, content) => {
   fs.writeFileSync(file, content);
 };
 
+if (tool === 'npm') {
+  if (!args.includes('@azrael/cloudcli@2.40.0')) process.exit(1);
+  const root = path.join(process.cwd(), 'node_modules/@azrael/cloudcli');
+  const cli = 'dist-server/server/modules/cli/cli.js';
+  write(path.join(root, 'package.json'), JSON.stringify({ name: '@azrael/cloudcli', version: '2.40.0', bin: {cloudcli:cli} }));
+  write(path.join(root, 'dist/build-info.json'), JSON.stringify({commit:cfg.targetCommit}));
+  write(path.join(root, 'dist/index.html'), 'new-client');
+  write(path.join(root, 'dist-server/server/index.js'), 'new-server');
+  write(path.join(root, 'scripts/self-update.mjs'), '');
+  write(path.join(root, cli), '');
+  fs.chmodSync(path.join(root, cli), 0o755);
+  write(path.join(root, 'node_modules/better-sqlite3/index.js'), 'module.exports = class { close() {} }');
+  write(path.join(root, 'node_modules/node-pty/index.js'), '');
+  process.exit(0);
+}
 if (tool === 'pnpm') {
   fs.appendFileSync(cfg.recordPath, JSON.stringify({
     cmd: args[0],
@@ -506,6 +534,7 @@ async function runFixedRuntimeDeploy(context: TestContext, scenario: FixedRuntim
   writeFileSync(path.join(expectedRuntimePath, 'dist', 'build-info.json'), JSON.stringify({ commit: fromCommit }));
   writeFileSync(path.join(expectedRuntimePath, 'dist', 'index.html'), 'old-client');
   writeFileSync(expectedServerEntry, 'old-server');
+  writeFileSync(path.join(expectedRuntimePath, 'package.json'), JSON.stringify({ version: '2.39.0' }));
 
   const orphanStaging = path.join(runtimeHome, 'runtime-next-999999');
   mkdirSync(orphanStaging, { recursive: true });
@@ -528,6 +557,7 @@ async function runFixedRuntimeDeploy(context: TestContext, scenario: FixedRuntim
     response.statusCode = isOldBuild ? 200 : statuses[Math.min(healthRequests, statuses.length - 1)];
     if (!isOldBuild) healthRequests += 1;
     response.end(JSON.stringify({
+      version: isOldBuild || scenario.wrongVersion ? '2.39.0' : '2.40.0',
       commit: isOldBuild ? fromCommit : (scenario.bootedCommit ?? targetCommit),
     }));
   });
@@ -576,6 +606,7 @@ async function runFixedRuntimeDeploy(context: TestContext, scenario: FixedRuntim
   };
   // Place `pm2` on PATH, and `pnpm` ONLY inside `pnpmHome` (off PATH) to prove PNPM_HOME injection.
   installStub(bin, 'pm2');
+  installStub(bin, 'npm');
   installStub(pnpmHome, 'pnpm');
 
   const statePath = path.join(base, 'updates', 'state.json');
@@ -597,8 +628,7 @@ async function runFixedRuntimeDeploy(context: TestContext, scenario: FixedRuntim
     SCRIPT_PATH, 'run',
     '--root', expectedRuntimePath,
     '--strategy', 'fixed-runtime',
-    '--mode', 'deploy',
-    '--repo', sourceRepo,
+    ...(scenario.registry ? ['--mode', 'npm', '--version', '2.40.0'] : ['--mode', 'deploy', '--repo', sourceRepo]),
     '--app', 'test-app',
     '--state', statePath,
     '--log', logPath,
@@ -764,4 +794,29 @@ test('scripts/deploy.mjs refuses immediately when deploy.lock is held without tr
   assert.equal(outcome.status, 1);
   assert.match(outcome.stderr, /已有部署或升级正在运行/);
   assert.equal(readFileSync(path.join(tempHome, 'deploy.log'), 'utf8'), 'active deploy output\n');
+});
+
+test('rolls back even when the state file becomes unwritable', async (context) => {
+  const result = await runUpdate(context, { failStateWrite: true });
+  assert.equal(result.installed.server, 'old');
+  assert.match(result.log, /state/i);
+});
+
+test('a signal during verification still lets pm2 save finish', async (context) => {
+  const result = await runUpdate(context, { signalOnRestart: true });
+  assert.deepEqual(result.pm2Calls, ['restart', 'save']);
+});
+
+test('fixed runtime installs a pinned registry version without a source build', async (context) => {
+  const result = await runFixedRuntimeDeploy(context, { registry: true });
+  assert.equal(result.state.state, 'succeeded', result.log);
+  assert.equal(result.liveServer, 'new-server');
+  assert.deepEqual(result.pnpmRecords, []);
+});
+
+test('fixed runtime rejects a matching commit with the wrong npm version', async (context) => {
+  const result = await runFixedRuntimeDeploy(context, { registry: true, wrongVersion: true });
+  assert.equal(result.state.state, 'failed');
+  assert.equal(result.liveServer, 'old-server');
+  assert.match(result.log, /rollback/);
 });

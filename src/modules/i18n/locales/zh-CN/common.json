@@ -396,7 +396,14 @@
     "upToDate": "已是最新版本",
     "viewFullRelease": "查看 GitHub 发布页",
     "serverHint": "请在部署 CloudCLI 的服务器上更新。",
+    "npmRestart": "安装后服务会短暂重启，页面将自动刷新。",
+    "npmHint": "在服务器上更新全局包，然后重新启动 CloudCLI。",
+    "npxHint": "停止当前服务，再用以下命令启动最新版。",
+    "copyCommand": "复制命令",
+    "copied": "已复制",
+    "selectCommand": "请长按或选中命令复制",
     "buttons": {
+      "upgrade": "升级并重启",
       "close": "关闭",
       "later": "稍后",
       "checkNow": "检查更新",
@@ -444,7 +451,7 @@
       "build": "正在构建源仓库…",
       "pack": "正在打包部署产物…",
       "stage-install": "正在独立暂存目录安装生产依赖…",
-      "cutover": "正在原子切换固定运行目录…",
+      "cutover": "正在切换安装目录…",
       "restart": "重启服务…",
       "rollback": "更新失败，正在恢复之前的版本…",
       "deploy": "正在构建并切换运行时…"
@@ -453,6 +460,7 @@
     "updateSucceeded": "更新完成，正在刷新页面…",
     "failedWith": "更新失败：{{error}}",
     "refusal": {
+      "target-changed": "目标版本已变化，请重新检查并确认。",
       "dirty": "工作区有未提交的改动。",
       "diverged": "本地与远端历史已分叉。",
       "up-to-date": "已是最新。",

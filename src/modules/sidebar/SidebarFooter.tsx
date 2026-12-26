@@ -29,31 +29,27 @@ export default function SidebarFooter({
   // "merge to main, then deploy from the phone" always has a place to click;
   // it highlights only when there is something to deploy or a job is running.
   const deployEntry = selfUpdate.deployConfigured;
-  const showUpdateEntry = updateAvailable || deployEntry;
-  const highlighted = updateAvailable || selfUpdate.updateAvailable || selfUpdate.isUpdating;
-  const isFixedRuntime = selfUpdate.status?.installStrategy === 'fixed-runtime' || deployEntry;
-  const deployUnsupported = deployEntry && selfUpdate.status !== null && !selfUpdate.status.supported;
-  // A checkout that can update itself says what the update does; a configured
-  // fixed-runtime install names its deploy state (or configuration issue);
-  // others name the upstream release.
-  const updateTitle = selfUpdate.isUpdating
-    ? t('version.updating')
-    : selfUpdate.updateAvailable
-      ? isFixedRuntime
-        ? t('version.deployAvailable')
-        : selfUpdate.status?.availableMode === 'pull'
-          ? t('version.commitsBehind', { count: selfUpdate.status.behind })
-          : t('version.rebuildAvailable')
-      : deployUnsupported
-        ? t('version.deployUnavailable')
-        : deployEntry
-          ? t('version.deployUpToDate', { version: selfUpdate.status?.repoVersion ?? '—' })
-          : releaseInfo?.title || `v${latestVersion}`;
-  const updateHint = t(selfUpdate.isUpdating
-    ? 'version.viewProgress'
-    : selfUpdate.updateAvailable
-      ? isFixedRuntime ? 'version.deployActionHint' : 'version.updateAvailable'
-      : deployEntry ? 'version.deployOpenHint' : 'version.updateAvailable');
+  const highlighted = selfUpdate.updateAvailable || selfUpdate.isUpdating || (!deployEntry && updateAvailable);
+  const showUpdateEntry = highlighted || deployEntry;
+  const status = selfUpdate.status;
+  const [updateTitle, updateHint] = (() => {
+    if (selfUpdate.isUpdating) return [t('version.updating'), t('version.viewProgress')];
+    if (deployEntry) {
+      if (selfUpdate.updateAvailable) return [t('version.deployAvailable'), t('version.deployActionHint')];
+      return [
+        status && !status.supported ? t('version.deployUnavailable')
+          : t('version.deployUpToDate', { version: status?.repoVersion ?? '—' }),
+        t('version.deployOpenHint'),
+      ];
+    }
+    const hint = t('version.updateAvailable');
+    if (selfUpdate.updateAvailable) {
+      if (status?.availableMode === 'npm') return [`CloudCLI ${status.npmVersion}`, hint];
+      if (status?.availableMode === 'pull') return [t('version.commitsBehind', { count: status.behind }), hint];
+      return [t('version.rebuildAvailable'), hint];
+    }
+    return [releaseInfo?.title || `v${latestVersion}`, hint];
+  })();
 
   return (
     <div className="flex-shrink-0" style={{ paddingBottom: 'var(--safe-area-inset-bottom)' }}>

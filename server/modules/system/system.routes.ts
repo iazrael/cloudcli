@@ -26,14 +26,18 @@ export function createSystemRouter(
     }
   });
 
-  router.post('/update', async (_request, response, next) => {
+  router.post('/update', async (request, response, next) => {
     try {
+      const target: unknown = request.body?.target;
+      if (target !== undefined && (typeof target !== 'string' || target.length > 64 || !/^[0-9a-f.]+$/.test(target))) {
+        throw new AppError('Invalid update target', { code: 'INVALID_UPDATE_TARGET', statusCode: 400 });
+      }
       const { supported } = await systemUpdateService.getStatus();
       if (!supported) {
         response.status(410).json(SYSTEM_UPDATE_DISABLED);
         return;
       }
-      response.status(202).json({ success: true, ...(await systemUpdateService.startUpdate()) });
+      response.status(202).json({ success: true, ...(await systemUpdateService.startUpdate(target)) });
     } catch (error) {
       next(error);
     }

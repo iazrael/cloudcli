@@ -10,6 +10,8 @@ import type {
 } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
+import { parseUpdateManifest, stableVersion } from '../../../shared/updatePackage.js';
+
 type SystemUpdateInstallStrategy = SystemUpdateJob['installStrategy'];
 type SystemUpdateVersionSource = NonNullable<SystemUpdateStatus['versionSource']>;
 
@@ -38,7 +40,13 @@ type SystemUpdateDependencies = {
   /** Gives the claim back unless the updater has taken it over. */
   releaseUpdateLock(): void;
   /** Starts the detached updater carried by this installation; it takes over the job state from here. */
-  launchUpdater(mode: SystemUpdateMode, installStrategy: SystemUpdateInstallStrategy): void;
+  launchUpdater(mode: SystemUpdateMode, installStrategy: SystemUpdateInstallStrategy, target: string): void;
+  npm?: {
+    strategy: 'fixed-runtime' | 'npm-global';
+    current: string;
+    latest(): Promise<string>;
+  };
+  manualInstall?: 'npm' | 'npx';
   now(): Date;
 };
 
@@ -103,7 +111,7 @@ function resolveBlockReason(
   ) {
     return 'dirty';
   }
-  if (!draft.availableMode || !draft.headCommit) {
+  if (!draft.availableMode || (draft.availableMode !== 'npm' && !draft.headCommit)) {
     return 'up-to-date';
   }
   return null;
@@ -276,7 +284,35 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
     if (dependencies.installMode === 'git') {
       return getGitCheckoutUpdateStatus({ refresh });
     }
+    if (!dependencies.repoRoot && dependencies.npm) return getNpmStatus(dependencies.npm, refresh);
     return getFixedRuntimeUpdateStatus();
+  }
+
+  let npmLookup: Promise<string> | undefined;
+  let npmCheckedAt = 0;
+
+  async function getNpmStatus(npm: NonNullable<SystemUpdateDependencies['npm']>, refresh: boolean) {
+    const base = emptyStatusDraft('registry-unavailable', npm.strategy);
+    const now = dependencies.now().getTime();
+    if (!npmLookup || refresh || now - npmCheckedAt > FETCH_INTERVAL_MS) {
+      npmCheckedAt = now;
+      npmLookup = npm.latest();
+    }
+    try {
+      const version = await npmLookup;
+      if (!stableVersion(version) || !stableVersion(npm.current)) throw new Error('Expected stable npm versions');
+      const available = version.localeCompare(npm.current, 'en', { numeric: true }) > 0;
+      return finalizeStatus({
+        ...base, supported: true, reason: null, npmVersion: version,
+        versionSource: available ? 'npm' : null, availableMode: available ? 'npm' : null,
+      });
+    } catch (error) {
+      npmLookup = undefined;
+      return finalizeStatus({
+        ...base, statusError: error instanceof Error ? error.message : String(error),
+        manualInstall: dependencies.manualInstall,
+      });
+    }
   }
 
   /** Plans an in-place update (`git-checkout` strategy) against upstream and the running build. */
@@ -356,27 +392,22 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
   async function getFixedRuntimeUpdateStatus(): Promise<SystemUpdateStatus> {
     const repoRoot = dependencies.repoRoot;
     if (!repoRoot) {
-      return finalizeStatus(emptyStatusDraft('not-configured', 'fixed-runtime'));
+      return finalizeStatus({ ...emptyStatusDraft('not-configured', null), manualInstall: dependencies.manualInstall });
     }
 
+    const invalidRepo = (statusError: string) => finalizeStatus({
+      ...emptyStatusDraft('repo-invalid', 'fixed-runtime'), deployConfigured: true, statusError,
+    });
     const missingEntries = ['.git', 'package.json'].filter(
       (entry) => !dependencies.pathExists(path.join(repoRoot, entry)),
     );
     if (missingEntries.length > 0) {
-      return finalizeStatus({
-        ...emptyStatusDraft('repo-invalid', 'fixed-runtime'),
-        deployConfigured: true,
-        statusError: `Source repository ${repoRoot} is missing ${missingEntries.join(', ')}.`,
-      });
+      return invalidRepo(`Source repository ${repoRoot} is missing ${missingEntries.join(', ')}.`);
     }
 
     const packageMetadata = readRepoPackageMetadata(repoRoot);
     if (!packageMetadata.ok) {
-      return finalizeStatus({
-        ...emptyStatusDraft('repo-invalid', 'fixed-runtime'),
-        deployConfigured: true,
-        statusError: packageMetadata.error,
-      });
+      return invalidRepo(packageMetadata.error);
     }
 
     let branch: string | null;
@@ -391,19 +422,11 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
         throw error;
       }
       console.warn(`[SystemUpdate] Source repository check failed: ${error.message}`);
-      return finalizeStatus({
-        ...emptyStatusDraft('repo-invalid', 'fixed-runtime'),
-        deployConfigured: true,
-        statusError: error.message,
-      });
+      return invalidRepo(error.message);
     }
 
     if (!branch || !headCommit) {
-      return finalizeStatus({
-        ...emptyStatusDraft('repo-invalid', 'fixed-runtime'),
-        deployConfigured: true,
-        statusError: `Source repository ${repoRoot} returned incomplete git revision metadata.`,
-      });
+      return invalidRepo(`Source repository ${repoRoot} returned incomplete git revision metadata.`);
     }
 
     // Any commit difference — upgrading, rolling back to an older commit, or
@@ -458,20 +481,7 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
       return { ok: false, error: `Cannot read ${packageJsonPath}.` };
     }
     try {
-      const parsed: unknown = JSON.parse(raw);
-      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-        return {
-          ok: false,
-          error: `Invalid package.json in ${repoRoot}: expected a JSON object.`,
-        };
-      }
-      const record = parsed as { name?: unknown; version?: unknown };
-      if (record.name !== undefined && (typeof record.name !== 'string' || !record.name.trim())) {
-        return {
-          ok: false,
-          error: `Invalid package.json in ${repoRoot}: "name" must be a non-empty string.`,
-        };
-      }
+      const record = parseUpdateManifest(raw);
       const version = typeof record.version === 'string' && record.version.trim()
         ? record.version.trim()
         : null;
@@ -487,7 +497,7 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
     throw new AppError(message, { code, statusCode: 409 });
   }
 
-  async function startUpdate(): Promise<{
+  async function startUpdate(expectedTarget?: string): Promise<{
     jobId: string;
     mode: SystemUpdateMode;
     installStrategy: SystemUpdateInstallStrategy;
@@ -500,14 +510,14 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
       refuse('already-running', 'An update is already running.');
     }
     try {
-      return await launchClaimedUpdate();
+      return await launchClaimedUpdate(expectedTarget);
     } catch (error) {
       dependencies.releaseUpdateLock();
       throw error;
     }
   }
 
-  async function launchClaimedUpdate(): Promise<{
+  async function launchClaimedUpdate(expectedTarget?: string): Promise<{
     jobId: string;
     mode: SystemUpdateMode;
     installStrategy: SystemUpdateInstallStrategy;
@@ -516,7 +526,12 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
     if (status.blockReason) {
       refuse(status.blockReason, refusalMessageFor(status, status.blockReason));
     }
-    if (!status.canStart || !status.availableMode || !status.installStrategy || !status.headCommit) {
+    const target = status.availableMode === 'npm' ? status.npmVersion
+      : status.availableMode === 'pull' ? status.remoteCommit : status.headCommit;
+    if ((expectedTarget !== undefined || status.availableMode === 'npm') && expectedTarget !== target) {
+      refuse('target-changed', 'The update target changed. Check again before confirming.');
+    }
+    if (!status.canStart || !status.availableMode || !status.installStrategy || !target) {
       refuse('up-to-date', 'Already up to date.');
     }
 
@@ -524,9 +539,9 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
     // A fixed-runtime install is currently running `builtCommit` and deploying
     // `status.headCommit` from the source checkout; a git-checkout update
     // starts from its own checkout HEAD and resolves targetCommit after fetch/build.
-    const fromCommit = status.installStrategy === 'fixed-runtime'
+    const fromCommit = status.installStrategy !== 'git-checkout'
       ? (status.builtCommit ?? 'unknown')
-      : status.headCommit;
+      : status.headCommit ?? 'unknown';
     const targetCommit = status.installStrategy === 'fixed-runtime' ? status.headCommit : null;
 
     const job: PersistedJob = {
@@ -539,6 +554,7 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
       finishedAt: null,
       fromCommit,
       targetCommit,
+      ...(status.availableMode === 'npm' ? { targetVersion: target } : {}),
       error: null,
       pid: null,
     };
@@ -547,7 +563,7 @@ export function createSystemUpdateService(dependencies: SystemUpdateDependencies
     writeJob(job);
     dependencies.writeTextFile(dependencies.logPath, '');
     try {
-      dependencies.launchUpdater(job.mode, status.installStrategy);
+      dependencies.launchUpdater(job.mode, status.installStrategy, target);
     } catch (error) {
       failJob(job, `Could not start the updater: ${error instanceof Error ? error.message : String(error)}`);
       throw error;

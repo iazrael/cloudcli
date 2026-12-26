@@ -21,6 +21,8 @@
     "!dist-server/**/tests/**",
     "scripts/fix-node-pty.js",
     "scripts/self-update.mjs",
+    "scripts/update/",
+    "shared/updatePackage.js",
     "shared/networkHosts.js",
     "shared/processLock.js",
     "README.md"

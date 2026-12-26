@@ -8,6 +8,9 @@ import spawn from 'cross-spawn';
 import type { CliApplication, CliPackageMetadata } from '@/shared/types.js';
 import { findApplicationRoot, getModuleDirectory } from '@/shared/utils.js';
 
+import { isGlobalNpmInstall } from '../../../shared/updatePackage.js';
+
+import { superviseGlobalInstall } from './update-supervisor.js';
 import { createCliService } from './cli.service.js';
 import { createSandboxCommandService } from './sandbox.service.js';
 
@@ -74,14 +77,19 @@ export function createCliApplication(): CliApplication {
       // before this best-effort npm registry check runs.
       await new Promise<void>((resolve) => setImmediate(resolve));
       return execSync(
-        'npm show @cloudcli-ai/cloudcli version',
+        'npm show @azrael/cloudcli version',
         { encoding: 'utf8' },
       ).trim();
     },
     updateGlobalPackage: () => {
-      execSync('npm update -g @cloudcli-ai/cloudcli', { stdio: 'inherit' });
+      execSync('npm update -g @azrael/cloudcli', { stdio: 'inherit' });
     },
     startServer: async () => {
+      // Keep a restartable parent only for a real, writable POSIX npm global install.
+      if (!process.env.pm_id && !process.send && isGlobalNpmInstall(applicationRoot)) {
+        superviseGlobalInstall(applicationRoot);
+        return;
+      }
       // The server executable is an entrypoint rather than a feature module,
       // so it has no barrel contract to import through.
       // eslint-disable-next-line boundaries/no-unknown

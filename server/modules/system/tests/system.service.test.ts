@@ -579,3 +579,44 @@ test('a deploy of the running build is refused as up to date', async () => {
     'up-to-date',
   );
 });
+
+test('npm plans pin the approved version and never use the git checkout', async () => {
+  for (const strategy of ['npm-global', 'fixed-runtime'] as const) {
+    let latest = '2.10.0';
+    const harness = createHarness({ overrides: {
+      installMode: 'npm',
+      npm: { strategy, current: '2.9.0', latest: async () => latest },
+    } });
+    const service = createSystemUpdateService(harness.dependencies);
+    const status = await service.getStatus();
+    assert.equal(status.canStart, true);
+    assert.equal(status.npmVersion, latest);
+    await assertRefused(service.startUpdate(), 'target-changed');
+    latest = '2.11.0';
+    await assertRefused(service.startUpdate('2.10.0'), 'target-changed');
+    assert.deepEqual(harness.launched, []);
+    await service.startUpdate(latest);
+    assert.deepEqual(harness.launched, [`npm:${strategy}`]);
+    assert.deepEqual(harness.gitCalls, []);
+  }
+});
+
+test('npm rejects prereleases, unavailable or older versions and supports manual npx', async () => {
+  for (const version of ['2.11.0-beta', '2.9.0', '2.10.0', 'latest']) {
+    const harness = createHarness({ overrides: {
+      installMode: 'npm',
+      npm: { strategy: 'npm-global', current: '2.10.0', latest: async () => version },
+    } });
+    assert.equal((await createSystemUpdateService(harness.dependencies).getStatus()).canStart, false);
+  }
+  const manual = createHarness({ overrides: { installMode: 'npm', manualInstall: 'npx' } });
+  const status = await createSystemUpdateService(manual.dependencies).getStatus();
+  assert.equal(status.manualInstall, 'npx');
+  assert.equal(status.canStart, false);
+});
+
+test('a different source commit needs confirmation again', async () => {
+  const harness = createHarness({ git: { 'rev-parse HEAD': 'eeee' }, overrides: { installMode: 'npm', repoRoot: REPO_ROOT } });
+  await assertRefused(createSystemUpdateService(harness.dependencies).startUpdate('dddd'), 'target-changed');
+  assert.deepEqual(harness.launched, []);
+});

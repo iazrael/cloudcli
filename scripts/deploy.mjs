@@ -20,12 +20,12 @@ import {
   resolveUpdateDirectory,
 } from '../shared/processLock.js';
 
+import { parseUpdateManifest, runtimeHome } from '../shared/updatePackage.js';
+
 const APP_NAME = 'cloudcli';
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 const RUNNER_SCRIPT = path.join(REPO_ROOT, 'scripts', 'self-update.mjs');
-const CLOUDCLI_HOME = path.resolve(
-  process.env.CLOUDCLI_RUNTIME_HOME || path.join(os.homedir(), '.cloudcli'),
-);
+const CLOUDCLI_HOME = runtimeHome();
 const DEPLOY_LOCK = path.join(CLOUDCLI_HOME, 'deploy.lock');
 const DEPLOY_LOG = path.join(CLOUDCLI_HOME, 'deploy.log');
 const args = process.argv.slice(2);
@@ -46,22 +46,16 @@ function readRequiredPackageName(pkgJsonPath) {
   }
   let parsed;
   try {
-    parsed = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+    parsed = parseUpdateManifest(fs.readFileSync(pkgJsonPath, 'utf8'));
   } catch (error) {
     fail(`无法解析 package.json（${pkgJsonPath}）：${formatError(error)}`);
   }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    fail(`package.json 内容无效（期望 JSON 对象）：${pkgJsonPath}`);
-  }
-  if (parsed.name !== undefined && (typeof parsed.name !== 'string' || !parsed.name.trim())) {
-    fail(`package.json 的 name 字段必须是非空字符串：${pkgJsonPath}`);
-  }
-  return typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : APP_NAME;
+  return parsed.name || APP_NAME;
 }
 
 function readExistingBuildCommit(buildInfoPath) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(buildInfoPath, 'utf8'));
+    const parsed = parseUpdateManifest(fs.readFileSync(buildInfoPath, 'utf8'));
     const commit = parsed?.commit;
     return typeof commit === 'string' && commit ? commit : null;
   } catch (error) {

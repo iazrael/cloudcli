@@ -27,16 +27,25 @@ export function VersionUpgradeModal({
     // Id of the update job this page started. Kept above the dialog because a finished
     // job clears the "update available" flags that would otherwise keep it on screen.
     const [startedJobId, setStartedJobId] = useState<string | null>(null);
+    // Report clipboard failure on browsers that block copying over LAN HTTP.
+    const [copyStatus, setCopyStatus] = useState<string | null>(null);
     if (!isOpen) return null;
-
-    // An install with a deployable source repository always opens the update
-    // dialog: its standing sidebar entry may only want to look at the state.
-    if (selfUpdate && (selfUpdate.deployConfigured || selfUpdate.updateAvailable || selfUpdate.isUpdating || startedJobId)) {
-        return (
-            <SelfUpdateDialog onClose={onClose} selfUpdate={selfUpdate}
-                startedJobId={startedJobId} onJobStarted={setStartedJobId} />
-        );
-    }
+    const close = () => {
+        setStartedJobId(null);
+        setCopyStatus(null);
+        onClose();
+    };
+    const manual = selfUpdate?.status?.manualInstall;
+    const command = manual === 'npx' ? 'npx @azrael/cloudcli@latest' : 'npm install -g @azrael/cloudcli@latest';
+    const copyCommand = async () => {
+        try {
+            await navigator.clipboard.writeText(command);
+            setCopyStatus('versionUpdate.copied');
+        } catch (error) {
+            console.warn('[SystemUpdate] Clipboard unavailable', error);
+            setCopyStatus('versionUpdate.selectCommand');
+        }
+    };
 
     const hasUpdate = updateAvailable && Boolean(latestVersion);
     // A local build can be ahead of GitHub. Only show notes for the versions named here.
@@ -49,8 +58,22 @@ export function VersionUpgradeModal({
         .replace(/^\s*(?:\[[^\]]+\]\()?https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/compare\/\S+\s*$/gim, '')
         .trim();
 
+    const changelog = notes && (
+        <div className="prose prose-sm mt-4 max-w-none border-t border-gray-200 pt-4 dark:prose-invert dark:border-gray-700">
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={changelogComponents}>{notes}</ReactMarkdown>
+        </div>
+    );
+    if (selfUpdate && (selfUpdate.deployConfigured || selfUpdate.updateAvailable || selfUpdate.isUpdating || startedJobId)) {
+        const matches = latestVersion === selfUpdate.status?.npmVersion;
+        return (
+            <SelfUpdateDialog onClose={close} selfUpdate={selfUpdate} currentVersion={currentVersion}
+                releaseUrl={matches ? release?.htmlUrl : undefined} changelog={matches ? changelog : null}
+                startedJobId={startedJobId} onJobStarted={setStartedJobId} />
+        );
+    }
+
     return (
-        <UpdateDialogFrame title={title} onClose={onClose}>
+        <UpdateDialogFrame title={title} onClose={close}>
                 <div className="overflow-y-auto overscroll-contain p-5 [overflow-wrap:anywhere]">
                     <header className="flex items-start justify-between gap-2">
                         <div>
@@ -63,20 +86,25 @@ export function VersionUpgradeModal({
                                 </>}
                             </div>
                         </div>
-                        <button onClick={onClose} aria-label={t('versionUpdate.buttons.close')}
+                        <button onClick={close} aria-label={t('versionUpdate.buttons.close')}
                             className="-mr-2 -mt-2 rounded-lg p-2 text-gray-500 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700">
                             <X size={20} />
                         </button>
                     </header>
-                    {notes && (
-                        <div className="prose prose-sm mt-4 max-w-none border-t border-gray-200 pt-4 dark:prose-invert dark:border-gray-700">
-                            <ReactMarkdown remarkPlugins={[remarkGfm]} components={changelogComponents}>{notes}</ReactMarkdown>
+                    {changelog}
+                    {hasUpdate && manual && (
+                        <div className="mt-4 space-y-2 text-sm">
+                            <p>{t(manual === 'npx' ? 'versionUpdate.npxHint' : 'versionUpdate.npmHint')}</p>
+                            <code className="block select-all rounded bg-gray-100 p-3 dark:bg-gray-900">{command}</code>
+                            <button className="text-blue-600 dark:text-blue-400" onClick={copyCommand}>
+                                {t(copyStatus ?? 'versionUpdate.copyCommand')}
+                            </button>
                         </div>
                     )}
-                    {hasUpdate && <p className="mt-5 text-sm text-gray-600 dark:text-gray-300">{t('versionUpdate.serverHint')}</p>}
+                    {hasUpdate && !manual && <p className="mt-5 text-sm text-gray-600 dark:text-gray-300">{t('versionUpdate.serverHint')}</p>}
                 </div>
                 <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-gray-200 p-3 text-sm font-medium dark:border-gray-700">
-                    <button onClick={onClose} className="rounded-lg px-4 py-3 text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-700">
+                    <button onClick={close} className="rounded-lg px-4 py-3 text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-700">
                         {t(hasUpdate ? 'versionUpdate.buttons.later' : 'versionUpdate.buttons.close')}
                     </button>
                     {release?.htmlUrl && (
