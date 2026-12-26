@@ -72,7 +72,8 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  overflow: hidden;
+  /* Corner hitbox extends 6px into the passive usage area, not the toolbar. */
+  overflow: visible;
   padding: 2px 48px 2px 12px;
   color: hsl(var(--foreground));
 }
@@ -135,7 +136,8 @@
 .composer-corner-action {
   position: absolute;
   right: 4px;
-  bottom: 0;
+  /* Row center is 2px bottom padding + half the 24px meter row = 14px. */
+  bottom: -6px;
   z-index: 10;
   display: inline-flex;
   align-items: center;
@@ -145,5 +147,14 @@
   border-radius: 8px;
   color: hsl(var(--muted-foreground));
 }
-.composer-corner-action:hover { background: hsl(var(--muted)); }
-.composer-corner-action:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: -2px; }
+/* Keep hover/focus decoration inside the body even though the hitbox is larger. */
+.composer-corner-action::before {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border-radius: 6px;
+  z-index: -1;
+}
+.composer-corner-action:hover::before { background: hsl(var(--muted)); }
+.composer-corner-action:focus-visible { outline: none; }
+.composer-corner-action:focus-visible::before { outline: 2px solid hsl(var(--ring)); }
