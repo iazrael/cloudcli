@@ -1,6 +1,6 @@
 import { memo, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import { Archive, Bot, Check, CheckSquare, Clock, Edit2, GitBranch, Loader2, MoreHorizontal, Pin, PinOff, Square, Trash2, X } from 'lucide-react';
+import { Archive, Bot, CalendarClock, Check, CheckSquare, Edit2, GitBranch, Loader2, MoreHorizontal, Pin, PinOff, Square, Trash2, X } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
 import { Badge, Dialog, DialogContent, DialogTitle, ImPlatformIcon, LLMProviderLogo, Tooltip, buttonVariants } from '@/shared/ui';
@@ -119,7 +119,7 @@ function SidebarSessionItem({
         ariaLabel={session.imChannelType === 'weixin' ? 'WeChat' : 'Slack'}
       />
     ) : session.scheduledJobId ? (
-      <Clock aria-label="Scheduled job" className="h-3 w-3 flex-shrink-0 text-muted-foreground" />
+      <CalendarClock aria-label="Scheduled job" className="h-3 w-3 flex-shrink-0 text-amber-500" />
     ) : (
       <Bot aria-label="Bot" className="h-3 w-3 flex-shrink-0 text-primary/75" />
     )
