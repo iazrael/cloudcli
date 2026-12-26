@@ -73,7 +73,7 @@
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  padding: 2px 12px;
+  padding: 2px 48px 2px 12px;
   color: hsl(var(--foreground));
 }
 .voice-control-row {
@@ -129,3 +129,21 @@
 .chat-input-placeholder.composer-text-column {
   width: calc(100% - 44px);
 }
+
+
+/* Both editor modes use exactly the same corner action and hitbox. */
+.composer-corner-action {
+  position: absolute;
+  right: 4px;
+  bottom: 0;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  color: hsl(var(--muted-foreground));
+}
+.composer-corner-action:hover { background: hsl(var(--muted)); }
+.composer-corner-action:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: -2px; }
