@@ -556,6 +556,8 @@ export function createImConnectionManager(dependencies: {
         console.warn('[ImConnectionManager] Failed to start connection:', {
           connectionId,
           error: message,
+          // Weixin keeps the stored status generic, so the original failure is only visible here.
+          cause: error instanceof Error ? error.message : String(error),
         });
       }
     });

@@ -113,9 +113,16 @@ export function createWeixinLoginService(deps: {
         if (!alive(c)) return;
         if (!result?.userId || !result.accountId || !result.token) fail('IM_WEIXIN_OWNER_MISSING', 400);
         c.qr = undefined; c.pin = undefined; c.result = result; c.phase = 'verified';
-      }).catch(() => {
+      }).catch((error: unknown) => {
+        // An abandoned or cancelled challenge is no longer alive and returns above,
+        // so a rejection that lands here is a real login failure worth a log line.
         if (!alive(c)) return;
         c.result = undefined; c.pin = undefined; c.qr = undefined; c.phase = 'failed'; c.error = 'IM_WEIXIN_LOGIN_FAILED';
+        console.warn('[ImWeixinLogin] QR/PIN login failed:', {
+          botId: bot,
+          challengeId: c.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
       });
       return view(c);
     },

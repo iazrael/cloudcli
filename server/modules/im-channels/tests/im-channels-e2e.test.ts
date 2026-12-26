@@ -609,14 +609,20 @@ test('a throttled control reply is claimable only when the initial Retry-After e
   });
 });
 
-test('Weixin startup failure is isolated from Slack; ambiguous sends stay blocked across restart', async () => {
+test('Weixin startup failure is isolated from Slack; ambiguous sends stay blocked across restart', async (t) => {
   await withImTestHarness(async ({imModule:m,userId,botId,connectionId}) => {
     const saved = m.credentials.saveWeixinCredentials({accountId:'acct',ownerId:'owner',token:'test-secret',baseUrl:'https://ilinkai.weixin.qq.com'});
     const conn = m.db.createWeixinOwnerConnection({botId,displayName:'wx',accountId:'acct',ownerId:'owner',principalUserId:userId,...saved});
     assert.equal(m.db.listBindingsByConnectionId(conn.connection_id).length,1);
+    const warn = t.mock.method(console, 'warn');
     await m.connectionManager.startConnection(conn.connection_id);
     assert.equal(m.db.getConnectionById(conn.connection_id)?.status,'error');
     assert.doesNotMatch(m.db.getConnectionById(conn.connection_id)?.last_error ?? '',/test-secret/);
+    // The stored status stays generic, so the original failure must reach the log instead of vanishing.
+    assert.deepEqual(
+      warn.mock.calls.map((call) => call.arguments).find((args) => args[0] === '[ImConnectionManager] Failed to start connection:'),
+      ['[ImConnectionManager] Failed to start connection:', { connectionId: conn.connection_id, error: '微信连接启动失败。', cause: 'test-secret' }],
+    );
     assert.ok(m.connectionManager.getActiveTransport(connectionId));
     const enqueue = (i:number) => m.db.enqueueOutboxIdempotent({inboxId:'wx-fixture',connectionId:conn.connection_id,
       segmentKey:'final:'+i,channelId:'fixture',threadTs:null,contentMarkdown:'chunk'}).row;

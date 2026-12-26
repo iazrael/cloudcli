@@ -51,6 +51,22 @@ test('abandoned challenge cannot persist a late grant; missing owner never becom
   missing.service.cancel('b',1,c.id);
 });
 
+test('a login that fails on its own logs the SDK error; an abandoned challenge stays silent', async (t) => {
+  const warn = t.mock.method(console, 'warn');
+  const failing = fixture(async () => { throw new Error('sdk exploded'); });
+  const {id} = await failing.service.start('b',1); await flush();
+  assert.equal(failing.service.status('b',1,id).phase,'failed');
+  const logged = JSON.stringify(warn.mock.calls.map(call => call.arguments));
+  assert.match(logged, /sdk exploded/);
+  assert.doesNotMatch(logged, /not-public/);
+  warn.mock.resetCalls();
+  let fail!: (e:Error) => void;
+  const cancelled = fixture(() => new Promise((_,rej) => {fail=rej;}));
+  const k = await cancelled.service.start('b',1); cancelled.service.cancel('b',1,k.id);
+  fail(new Error('cancelled')); await flush();
+  assert.equal(warn.mock.calls.length,0);
+});
+
 test('Bot settings HTTP flow rejects absent identity, isolates QR, and consumes verification once', async () => {
   const {default:express} = await import('express');
   const {closeConnection,initializeDatabase,userDb,getConnection}=await import('@/modules/database/index.js');
