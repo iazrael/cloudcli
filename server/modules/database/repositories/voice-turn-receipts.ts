@@ -57,12 +57,13 @@ export const voiceTurnReceiptsDb = {
 
   /** Never replay a possibly-launched run after a process restart. */
   recover(): void {
-    getConnection().exec(`
+    const db = getConnection();
+    db.transaction(() => db.exec(`
       UPDATE voice_turn_receipts SET status='failed', code='server_restarted'
       WHERE status IN ('active','finalizing') OR (status='submitting' AND run_id IS NULL);
       UPDATE voice_turn_receipts SET status='uncertain', code='check_history'
       WHERE status='submitting';
-    `);
+    `)).immediate();
   },
 
   /** Expired client request IDs are rejected at admission forever. */

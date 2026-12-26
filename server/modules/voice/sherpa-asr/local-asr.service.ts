@@ -22,6 +22,14 @@ const knownErrors = new Set([
   'busy',
   'aborted',
 ]);
+function localCapabilityError(): 'unsupported-platform' | 'native-addon-missing' | undefined {
+  if (process.platform !== 'darwin' || process.arch !== 'arm64') return 'unsupported-platform';
+  try {
+    installedNativeDirectory();
+  } catch {
+    return 'native-addon-missing';
+  }
+}
 /** Only verified native targets are advertised. A missing addon is a local capability error, not a server startup error. */
 export class LocalAsrService {
   private stage: Stage = 'disabled';
@@ -41,34 +49,35 @@ export class LocalAsrService {
       this.code = 'worker-circuit-open';
       return;
     }
-    this.recovery = setTimeout(() => {
-      this.recovery = undefined;
-      if (!this.stopping && !this.job && this.stage === 'error') this.begin(false, false);
+    const timer = setTimeout(() => {
+      const resume = () => {
+        if (this.recovery !== timer) return; // superseded by a manual command
+        this.recovery = undefined;
+        if (!this.stopping && this.stage === 'error') this.begin(false, false);
+      };
+      if (this.job) void this.job.then(resume);
+      else resume();
     }, delay);
-    this.recovery.unref();
+    this.recovery = timer;
+    timer.unref();
   });
-  constructor(private readonly root = path.join(os.homedir(), '.cloudcli', 'models', 'sherpa-asr')) {}
+  constructor(
+    private readonly root = path.join(os.homedir(), '.cloudcli', 'models', 'sherpa-asr'),
+    private readonly model = { verify: verifyModel, commitMarker: rename },
+    private readonly capabilityError = localCapabilityError,
+  ) {}
   private get directory() {
     return path.join(this.root, modelRevision);
   }
   private get marker() {
     return path.join(this.root, 'enabled');
   }
-  private get supported() {
-    return process.platform === 'darwin' && process.arch === 'arm64';
-  }
   private init() {
     return (this.initialized ??= (async () => {
-      if (!this.supported) {
+      const error = this.capabilityError();
+      if (error) {
         this.stage = 'unsupported';
-        this.code = 'unsupported-platform';
-        return;
-      }
-      try {
-        installedNativeDirectory();
-      } catch {
-        this.stage = 'unsupported';
-        this.code = 'native-addon-missing';
+        this.code = error;
         return;
       }
       try {
@@ -113,7 +122,7 @@ export class LocalAsrService {
       let verified = false;
       if (exists && !importing) {
         try {
-          await verifyModel(await canonicalDirectory());
+          await this.model.verify(await canonicalDirectory());
           verified = true;
         } catch (error) {
           if (!allowDownload) throw error;
@@ -129,7 +138,7 @@ export class LocalAsrService {
         });
       }
       ctl.signal.throwIfAborted();
-      if (!verified) await verifyModel(await canonicalDirectory());
+      if (!verified) await this.model.verify(await canonicalDirectory());
       ctl.signal.throwIfAborted();
       this.stage = 'warming';
       this.bytes = totalBytes;
@@ -139,18 +148,30 @@ export class LocalAsrService {
       const tmp = this.marker + '.' + randomUUID();
       try {
         await writeFile(tmp, modelRevision, { flag: 'wx', mode: 0o600 });
-        await rename(tmp, this.marker);
+        await this.model.commitMarker(tmp, this.marker);
       } finally {
         await rm(tmp, { force: true });
       }
+      // cancel may arrive while the atomic enabled marker is being committed.
+      // The command then waits for this job and removes the marker.
+      ctl.signal.throwIfAborted();
+      if (!this.host.warm) throw new Error('worker-unavailable');
       this.stage = 'ready';
     })()
       .catch((e: unknown) => {
         this.host.stop();
         const raw = e instanceof Error ? e.message : '';
-        this.code = ctl.signal.aborted ? 'aborted' : knownErrors.has(raw) ? raw : 'model-unavailable';
+        this.code = ctl.signal.aborted
+          ? 'aborted'
+          : knownErrors.has(raw)
+            ? raw
+            : 'model-unavailable';
         this.stage =
-          this.code === 'aborted' ? 'disabled' : this.code === 'missing-model' ? 'missing' : 'error';
+          this.code === 'aborted'
+            ? 'disabled'
+            : this.code === 'missing-model'
+              ? 'missing'
+              : 'error';
       })
       .finally(() => {
         this.aborter = undefined;
@@ -167,11 +188,13 @@ export class LocalAsrService {
       if (['enable', 'retry', 'import'].includes(action)) {
         if (this.host.active) throw new Error('busy');
         if (this.job || this.stage === 'ready') return this.status();
+        this.clearRecovery();
         this.host.stop();
         this.host.resetFailures();
         this.begin(true, action === 'import');
       } else if (['cancel', 'disable', 'remove'].includes(action)) {
         if (action === 'remove' && this.host.active) throw new Error('busy');
+        this.clearRecovery();
         this.aborter?.abort();
         await this.job;
         if (action === 'cancel' && this.stage === 'ready') return this.status();
@@ -192,9 +215,13 @@ export class LocalAsrService {
     if (this.stage !== 'ready') throw new Error('not-ready');
     await this.host.open(turn, sub, error);
   }
+  private clearRecovery() {
+    clearTimeout(this.recovery);
+    this.recovery = undefined;
+  }
   shutdown() {
     this.stopping = true;
-    clearTimeout(this.recovery);
+    this.clearRecovery();
     this.aborter?.abort();
     this.host.stop();
   }

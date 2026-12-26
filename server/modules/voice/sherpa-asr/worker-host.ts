@@ -4,14 +4,27 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-type Subtitle = { type: 'partial' | 'segmentFinal'; segment: number; revision: number; text: string };
+type Subtitle = {
+  type: 'partial' | 'segmentFinal';
+  segment: number;
+  revision: number;
+  text: string;
+};
 type Call = {
   turn: string;
   resolve: (text: string) => void;
   reject: (e: Error) => void;
   timeout: ReturnType<typeof setTimeout>;
 };
-type Session = { onSubtitle: (e: Subtitle) => void; onError: (code: string) => void; pending: number };
+type Session = {
+  onSubtitle: (e: Subtitle) => void;
+  onError: (code: string) => void;
+  pending: number;
+};
+
+function backoffMs(failures: number) {
+  return 300 * 2 ** failures;
+}
 
 /** Resolve the npm packages without evaluating native code in the server. */
 export function installedNativeDirectory(entry = import.meta.url): string {
@@ -31,9 +44,24 @@ export class WorkerHost {
   private waiting = new Map<number, Call>();
   private sessions = new Map<string, Session>();
   private failures: number[] = [];
+  private cancelling = new Set<string>();
+  private retiring = false;
+  private reported = new Set<string>();
+  private phase: 'launch' | 'addon-load' | 'model-init' | 'recognizing' = 'launch';
   private starting?: Promise<void>;
   private onStartup?: { ok: () => void; bad: () => void };
-  constructor(private readonly crashed: () => void) {}
+  constructor(
+    private readonly crashed: () => void,
+    private readonly launch: typeof fork = fork,
+    private readonly nativeDirectory = installedNativeDirectory,
+  ) {}
+
+  // Only call with fixed internal classifications. No stderr, paths, audio or subtitles.
+  private diagnostic(code: string) {
+    if (this.reported.has(code)) return;
+    this.reported.add(code);
+    console.warn('[local-asr]', this.phase, code);
+  }
   get active() {
     return this.sessions.size;
   }
@@ -42,7 +70,7 @@ export class WorkerHost {
   }
   recoveryDelay(): number | null {
     const n = this.failures.filter((t) => Date.now() - t < 60_000).length;
-    return n >= 3 ? null : 300 * 2 ** n;
+    return n >= 3 ? null : backoffMs(n);
   }
   resetFailures() {
     this.failures = [];
@@ -53,9 +81,12 @@ export class WorkerHost {
     this.failures = this.failures.filter((t) => Date.now() - t < 60_000);
     if (this.failures.length >= 3) throw new Error('worker-circuit-open');
     const last = this.failures.at(-1);
-    if (last && Date.now() - last < 250 * 2 ** this.failures.length) throw new Error('worker-backoff');
-    const generation = (this.generation = randomUUID());
-    const loader = installedNativeDirectory();
+    if (last && Date.now() - last < backoffMs(this.failures.length))
+      throw new Error('worker-backoff');
+    const loader = this.nativeDirectory();
+    const generation = randomUUID();
+    this.phase = 'launch';
+    this.reported.clear();
     const env: NodeJS.ProcessEnv = {};
     if (process.platform === 'win32') {
       env.PATH = loader;
@@ -67,7 +98,7 @@ export class WorkerHost {
     // (inspect ports, --require hooks, or a user's loader) in either mode.
     const sourceMode = import.meta.url.endsWith('.ts');
     const workerEntry = sourceMode ? './recognizer-worker.ts' : './recognizer-worker.js';
-    const child = (this.child = fork(
+    const child = (this.child = this.launch(
       fileURLToPath(new URL(workerEntry, import.meta.url)),
       [dir, generation],
       {
@@ -81,8 +112,15 @@ export class WorkerHost {
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       },
     ));
-    child.on('error', () => this.fail(generation));
-    child.on('exit', () => this.fail(generation));
+    this.generation = generation;
+    child.on('error', () => this.fail(generation, 'child-error'));
+    child.on('exit', (_code, signal) => {
+      const reason =
+        signal === 'SIGABRT' || signal === 'SIGSEGV' || signal === 'SIGKILL'
+          ? signal
+          : 'child-exit';
+      this.fail(generation, reason);
+    });
     child.on(
       'message',
       (m: {
@@ -92,9 +130,19 @@ export class WorkerHost {
         id: number;
         event: Subtitle;
         text?: string;
+        phase?: string;
       }) => {
         if (this.generation !== generation || m.generation !== generation) return;
+        if (m.kind === 'phase' && (m.phase === 'addon-load' || m.phase === 'model-init')) {
+          this.phase = m.phase;
+          return;
+        }
+        if (m.kind === 'startup-error') {
+          this.fail(generation, 'initialization-failed');
+          return;
+        }
         if (m.kind === 'ready') {
+          this.phase = 'recognizing';
           this.onStartup?.ok();
           return;
         }
@@ -107,11 +155,14 @@ export class WorkerHost {
         clearTimeout(call.timeout);
         this.waiting.delete(m.id);
         if (m.kind === 'ack') call.resolve(m.text || '');
-        else call.reject(new Error('inference-error'));
+        else {
+          this.diagnostic('inference-error');
+          call.reject(new Error('inference-error'));
+        }
       },
     );
     this.starting = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => this.fail(generation), 20_000);
+      const timer = setTimeout(() => this.fail(generation, 'startup-timeout'), 20_000);
       this.onStartup = {
         ok: () => {
           clearTimeout(timer);
@@ -130,14 +181,17 @@ export class WorkerHost {
       this.onStartup = undefined;
     }
   }
-  private fail(generation: string) {
-    if (generation !== this.generation) return;
+  private fail(generation: string, reason: string) {
+    if (!generation || generation !== this.generation) return;
+    this.diagnostic(reason);
     this.failures.push(Date.now());
     this.stop();
     this.crashed();
   }
   stop() {
     this.generation = '';
+    this.retiring = false;
+    this.cancelling.clear();
     const c = this.child;
     this.child = undefined;
     c?.kill('SIGKILL');
@@ -158,24 +212,38 @@ export class WorkerHost {
     if (!child?.connected) return Promise.reject(new Error('worker-unavailable'));
     const id = ++this.serial;
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => this.fail(generation), 5000);
+      const failed = (reason: string) => {
+        if (this.generation !== generation || !this.waiting.has(id)) return;
+        if (operation !== 'cancel') return this.fail(generation, reason);
+        clearTimeout(timeout);
+        this.waiting.delete(id);
+        reject(new Error('cancel-unconfirmed'));
+      };
+      const timeout = setTimeout(() => failed('ipc-timeout'), 5000);
       this.waiting.set(id, { turn: turnId, resolve, reject, timeout });
       try {
         child.send({ id, operation, turnId, pcm }, (error) => {
-          if (error) this.fail(generation);
+          if (error) failed('ipc-send');
         });
       } catch {
-        this.fail(generation);
+        failed('ipc-send');
       }
     });
   }
   async open(turn: string, onSubtitle: (e: Subtitle) => void, onError: (code: string) => void) {
-    if (this.sessions.has(turn) || this.sessions.size >= 2) throw new Error('busy');
-    this.sessions.set(turn, { onSubtitle, onError, pending: 0 });
+    if (
+      this.retiring ||
+      this.cancelling.has(turn) ||
+      this.sessions.has(turn) ||
+      this.sessions.size + this.cancelling.size >= 2
+    )
+      throw new Error('busy');
+    const session = { onSubtitle, onError, pending: 0 };
+    this.sessions.set(turn, session);
     try {
       await this.request('open', turn);
     } catch (e) {
-      this.sessions.delete(turn);
+      this.release(turn, session);
       throw e;
     }
   }
@@ -194,14 +262,44 @@ export class WorkerHost {
     }
   }
   async finish(turn: string) {
-    if (!this.sessions.has(turn)) throw new Error('unknown-turn');
+    const session = this.sessions.get(turn);
+    if (!session) throw new Error('unknown-turn');
     try {
       return await this.request('finish', turn);
     } finally {
-      this.sessions.delete(turn);
+      this.release(turn, session);
     }
   }
+  private release(turn: string, session: Session) {
+    if (this.sessions.get(turn) === session) this.sessions.delete(turn);
+    this.recycleIfIdle();
+  }
+  private recycleIfIdle() {
+    if (this.retiring && this.sessions.size === 0) this.fail(this.generation, 'cancel-unconfirmed');
+  }
   cancel(turn: string) {
-    if (this.sessions.delete(turn)) void this.request('cancel', turn).catch(() => {});
+    if (!this.sessions.delete(turn)) return;
+    const generation = this.generation;
+    this.cancelling.add(turn);
+    // Late audio/open ACKs and send callbacks from this turn cannot fail its neighbour.
+    for (const [id, call] of this.waiting) {
+      if (call.turn !== turn) continue;
+      clearTimeout(call.timeout);
+      this.waiting.delete(id);
+      call.reject(new Error('turn-cancelled'));
+    }
+    void this.request('cancel', turn).then(
+      () => {
+        if (this.generation === generation) this.cancelling.delete(turn);
+      },
+      () => {
+        if (this.generation !== generation) return;
+        // The native slot may still exist. Stop admitting new users until the
+        // unaffected stream finishes; a genuine global failure retains its watchdog.
+        this.retiring = true;
+        this.recycleIfIdle();
+      },
+    );
+    this.recycleIfIdle();
   }
 }
