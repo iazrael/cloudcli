@@ -2,7 +2,7 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
-import { files } from './model-manifest.js';
+import { defaultModel, findModel } from './model-manifest.js';
 
 type Stream = {
   acceptWaveform(input: { samples: Float32Array; sampleRate: number }): void;
@@ -33,7 +33,9 @@ function startWorker() {
   const { OnlineRecognizer } = createRequire(import.meta.url)('sherpa-onnx-node') as {
     OnlineRecognizer: new (config: unknown) => Recognizer;
   };
-  const [encoder, decoder, joiner, tokens] = files.map(([name]) => path.join(modelDir, name));
+  const spec = process.argv[4] ? findModel(process.argv[4]) : defaultModel;
+  if (!spec) throw new Error('unknown-model');
+  const [encoder, decoder, joiner, tokens] = spec.files.map(([name]) => path.join(modelDir, name));
   send({ kind: 'phase', phase: 'model-init' });
   const recognizer = new OnlineRecognizer({
     featConfig: { sampleRate: 16000, featureDim: 80 },
@@ -108,7 +110,7 @@ function startWorker() {
           a.lastPartial = '';
         }
       } else if (operation === 'finish') {
-        a.stream.acceptWaveform({ samples: new Float32Array(8000), sampleRate: 16000 });
+        a.stream.acceptWaveform({ samples: new Float32Array(16 * (spec.tailPaddingMs ?? 500)), sampleRate: 16000 });
         a.stream.inputFinished();
         drain(a.stream);
         const tail = recognizer.getResult(a.stream).text.trim();

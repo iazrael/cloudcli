@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import type { fork } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, mkdir, readFile, rename, rm } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -210,4 +210,107 @@ test('manual retry cancels a scheduled recovery instead of making a second model
   await new Promise((resolve) => setImmediate(resolve));
   await asr['job'];
   assert.equal(attempts, 2);
+});
+
+test('catalog switch stages independent worker, rejects active turn and preserves marker on failure/cancel', async (t) => {
+  const { catalog, cacheName } = await import('../sherpa-asr/model-manifest.js');
+  const [old, next] = catalog;
+  const root = await mkdtemp(path.join(os.tmpdir(), 'asr-catalog-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const spec of [old, next]) await mkdir(path.join(root, cacheName(spec)));
+  await writeFile(path.join(root, 'enabled'), cacheName(old));
+  const warmed = new Map<WorkerHost, string>();
+  const marker = path.join(root, 'enabled');
+  let failNext = false, holdNext: undefined | Promise<void>;
+  let recording = false;
+  t.mock.method(WorkerHost.prototype, 'warmup', async function (this: WorkerHost, _dir: string, id: string) {
+    if (id === next.id) {
+      if (holdNext) await holdNext;
+      if (failNext) throw new Error('invalid-model');
+    }
+    warmed.set(this, id);
+  });
+  t.mock.getter(WorkerHost.prototype, 'warm', function(this: WorkerHost) { return warmed.has(this); });
+  t.mock.getter(WorkerHost.prototype, 'active', () => recording ? 1 : 0);
+  t.mock.method(WorkerHost.prototype, 'stop', function(this: WorkerHost) { warmed.delete(this); });
+  const config = { verify: async () => {}, commitMarker: rename };
+  const asr = new LocalAsrService(root, config, () => undefined);
+  t.after(() => asr.shutdown());
+  await asr.status(); await asr['job'];
+  assert.equal((await asr.status()).modelId, old.id);
+  assert.equal((await asr.status()).status, 'ready');
+  const originalHost = asr['host'];
+  recording = true;
+  await assert.rejects(asr.command('enable', next.id), /busy/);
+  recording = false;
+  await assert.rejects(asr.command('enable', '../bad'), /unknown-model/);
+  failNext = true;
+  await asr.command('enable', next.id); await asr['job'];
+  assert.equal((await asr.status()).status, 'ready');
+  assert.equal((await asr.status()).modelId, old.id);
+  assert.equal((await asr.status()).error, 'invalid-model');
+  assert.equal(await readFile(marker, 'utf8'), cacheName(old));
+  assert.equal(asr['host'], originalHost);
+  failNext = false;
+  let release!: () => void;
+  holdNext = new Promise(resolve => { release = resolve; });
+  await asr.command('enable', next.id);
+  assert.equal((await asr.status()).pendingModel?.modelId, next.id);
+  await assert.rejects(asr.open('another', noop, noop), /not-ready/);
+  await assert.rejects(asr.command('enable', next.id), /busy/);
+  const cancel = asr.command('cancel');
+  await tick(); release(); await cancel;
+  assert.equal((await asr.status()).status, 'ready');
+  assert.equal(await readFile(marker, 'utf8'), cacheName(old));
+  assert.equal(warmed.size, 1);
+  holdNext = undefined;
+  await asr.command('enable', next.id); await asr['job'];
+  assert.equal((await asr.status()).modelId, next.id);
+  assert.equal(await readFile(marker, 'utf8'), cacheName(next));
+  assert.notEqual(asr['host'], originalHost);
+  assert.equal(warmed.size, 1);
+  const restarted = new LocalAsrService(root, config, () => undefined);
+  t.after(() => restarted.shutdown());
+  await restarted.status(); await restarted['job'];
+  assert.equal((await restarted.status()).modelId, next.id);
+  assert.equal((await restarted.status()).status, 'ready');
+  await asr.command('enable', old.id); await asr['job'];
+  assert.equal((await asr.status()).modelId, old.id);
+  await asr.command('remove', next.id);
+  assert.equal((await asr.status()).status, 'ready');
+  await assert.rejects(access(path.join(root, cacheName(next))));
+});
+
+test('cancelling a switch while marker rename is pending restores the original marker and worker', async (t) => {
+  const { catalog, cacheName } = await import('../sherpa-asr/model-manifest.js');
+  const [old, next] = catalog;
+  const root = await mkdtemp(path.join(os.tmpdir(), 'asr-switch-marker-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const spec of [old, next]) await mkdir(path.join(root, cacheName(spec)));
+  await writeFile(path.join(root, 'enabled'), cacheName(old));
+  const warm = new Set<WorkerHost>();
+  t.mock.method(WorkerHost.prototype,'warmup',async function(this: WorkerHost) { warm.add(this); });
+  t.mock.getter(WorkerHost.prototype,'warm',function(this: WorkerHost) { return warm.has(this); });
+  t.mock.method(WorkerHost.prototype,'stop',function(this: WorkerHost) { warm.delete(this); });
+  let enter!: () => void, release!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const asr = new LocalAsrService(root, {
+    verify:async()=>{},
+    commitMarker:async(from,to)=>{
+      if ((await readFile(from,'utf8')) === cacheName(next)) { enter(); await gate; }
+      await rename(from,to);
+    },
+  },()=>undefined);
+  t.after(()=>asr.shutdown());
+  await asr.status(); await asr['job'];
+  const originalHost = asr['host'];
+  await asr.command('enable',next.id); await entered;
+  const cancel = asr.command('cancel');
+  await tick(); release(); await cancel;
+  assert.equal((await asr.status()).status,'ready');
+  assert.equal((await asr.status()).modelId,old.id);
+  assert.equal(asr['host'],originalHost);
+  assert.equal(warm.size,1);
+  assert.equal(await readFile(path.join(root,'enabled'),'utf8'),cacheName(old));
 });

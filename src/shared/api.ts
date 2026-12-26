@@ -1020,7 +1020,7 @@ export const api = {
   voice: {
     health: () => get('/api/voice/health'),
     asrModel: () => get('/api/voice/asr/model'),
-    asrModelAction: (action: string) => post('/api/voice/asr/model/' + action, {}),
+    asrModelAction: (action: string, modelId?: string) => post('/api/voice/asr/model/' + action, modelId ? { modelId } : {}),
     asrTicket: () => post('/api/voice/stream/ticket', {}),
     asrStatus: (clientRequestId: string) => get('/api/voice/stream/status?clientRequestId=' + encodeURIComponent(clientRequestId)),
     tts: (text: string, options: ApiRequestOptions = {}) => post('/api/voice/tts', { text }, options),

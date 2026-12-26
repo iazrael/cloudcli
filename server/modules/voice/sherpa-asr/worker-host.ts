@@ -75,7 +75,7 @@ export class WorkerHost {
   resetFailures() {
     this.failures = [];
   }
-  async warmup(dir: string) {
+  async warmup(dir: string, modelId?: string) {
     if (this.starting) return this.starting;
     if (this.warm) return;
     this.failures = this.failures.filter((t) => Date.now() - t < 60_000);
@@ -100,7 +100,7 @@ export class WorkerHost {
     const workerEntry = sourceMode ? './recognizer-worker.ts' : './recognizer-worker.js';
     const child = (this.child = this.launch(
       fileURLToPath(new URL(workerEntry, import.meta.url)),
-      [dir, generation],
+      [dir, generation, ...(modelId ? [modelId] : [])],
       {
         execPath: process.execPath,
         execArgv: sourceMode

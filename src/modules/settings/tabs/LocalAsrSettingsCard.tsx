@@ -31,6 +31,8 @@ export default function LocalAsrSettingsCard() {
   // Serialize local mutation clicks until the host has acknowledged the action.
   const [busy, setBusy] = useState(false);
   const actionLock = useRef(false);
+  // An explicit UI selection does not activate/download anything until confirmed.
+  const [selectedId, setSelectedId] = useState<string>();
   // Only user-relevant errors are exposed, never raw native exceptions or paths.
   const [error, setError] = useState<'owner-required' | 'busy' | 'generic' | null>(null);
   // Match the existing nested Settings modal layer; do not change default Dialog z-index.
@@ -40,13 +42,16 @@ export default function LocalAsrSettingsCard() {
     escapeLayer: true,
   });
 
+  const selected = model?.catalog?.find((option) => option.modelId === selectedId);
+  const target = model?.pendingModel ?? selected ?? model;
+  const different = !!target && target.modelId !== model?.modelId;
   const action = async (name: ModelAction) => {
     if (actionLock.current) return;
     actionLock.current = true;
     setBusy(true);
     setError(null);
     try {
-      const response = await api.voice.asrModelAction(name);
+      const response = await api.voice.asrModelAction(name, ['enable', 'retry', 'import', 'remove'].includes(name) ? target?.modelId : undefined);
       if (!response.ok) {
         const body = await response.json().catch(() => null) as {error?: string} | null;
         setError(body?.error === 'owner-required' ? 'owner-required' : body?.error === 'busy' ? 'busy' : 'generic');
@@ -62,7 +67,7 @@ export default function LocalAsrSettingsCard() {
   const remove = async () => {
     if (await confirm({
       title: t('voiceSettings.asrConfirmRemove'),
-      description: t('voiceSettings.asrConfirmRemoveDescription'),
+      description: t('voiceSettings.asrConfirmRemoveDescription', { model: target?.label ?? target?.modelId }),
       confirmLabel: t('voiceSettings.asrAction.remove'),
       danger: true,
     })) await action('remove');
@@ -73,11 +78,12 @@ export default function LocalAsrSettingsCard() {
   const StateIcon = appearance.icon;
   const available = status === 'disabled' || status === 'missing';
   const active = status === 'downloading' || status === 'warming';
-  const detailActions = available || status === 'error';
-  const total = model && Number.isFinite(model.totalBytes) && model.totalBytes > 0 ? model.totalBytes : null;
+  const detailActions = available || status === 'error' || (status === 'ready' && different);
+  const totalValue = active ? model?.transferBytes ?? target?.downloadBytes ?? target?.totalBytes : target?.downloadBytes ?? target?.totalBytes;
+  const total = totalValue && Number.isFinite(totalValue) && totalValue > 0 ? totalValue : null;
   const bytes = model && Number.isFinite(model.bytes) && model.bytes >= 0 ? model.bytes : null;
   const percentage = total !== null && bytes !== null ? Math.min(100, Math.floor(bytes / total * 100)) : null;
-  const safeSource = model?.source && /^https:\/\//i.test(model.source) ? model.source : null;
+  const safeSource = target?.source && /^https:\/\//i.test(target.source) ? target.source : null;
   const modelSize = total !== null ? `${sizeMiB(total)} MiB` : t('voiceSettings.asrUnknownSize');
   const statusText = status ? t('voiceSettings.asrState.' + status) : t('voiceSettings.asrUnavailableShort');
   return (
@@ -104,6 +110,15 @@ export default function LocalAsrSettingsCard() {
             </span>
           </div>
 
+          {model?.catalog && status !== 'unsupported' && (
+            <div className="space-y-1.5">
+              <label htmlFor="asr-model-choice" className="text-xs font-medium text-muted-foreground">{t('voiceSettings.asrModel')}</label>
+              <select id="asr-model-choice" className="min-h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground" value={target?.modelId ?? model.modelId} disabled={busy || active || model.active} onChange={(event) => setSelectedId(event.target.value)}>
+                {model.catalog.map(option => <option key={option.modelId} value={option.modelId}>{option.label} · {sizeMiB(option.downloadBytes)} MiB</option>)}
+              </select>
+              {(status === 'ready' || active) && different && <p className="text-xs text-muted-foreground">{t('voiceSettings.asrCurrentModel', { model: model.label ?? model.modelId })}</p>}
+            </div>
+          )}
           {available && (
             <div className="space-y-1 rounded-lg border border-border/70 bg-background/60 px-3 py-3">
               <div className="flex items-center justify-between gap-3">
@@ -128,13 +143,14 @@ export default function LocalAsrSettingsCard() {
                   ? <div className="h-full rounded-full bg-teal-600 motion-safe:transition-[width] motion-safe:duration-300 dark:bg-teal-400" style={{width:`${percentage}%`}}/>
                   : <div className="h-full w-1/3 rounded-full bg-teal-600 motion-safe:animate-pulse dark:bg-teal-400"/>}
               </div>
+              {percentage === 100 && <p className="text-xs text-muted-foreground">{t('voiceSettings.asrVerifying')}</p>}
             </div>
           )}
           {status === 'warming' && <p className="rounded-lg border border-border/70 bg-background/60 p-3 text-sm text-muted-foreground">{t('voiceSettings.asrWarming')}</p>}
           {status === 'ready' && (
             <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-3">
               <span className="flex items-center gap-2 text-sm font-medium text-teal-700 dark:text-teal-300"><Check size={15} aria-hidden="true"/>{t('voiceSettings.asrReadyHint')}</span>
-              <span className="shrink-0 text-sm tabular-nums text-muted-foreground">{modelSize}</span>
+              <span className="shrink-0 text-sm tabular-nums text-muted-foreground">{model ? `${sizeMiB(model.totalBytes)} MiB` : modelSize}</span>
             </div>
           )}
           {status === 'error' && <p className="text-sm text-destructive">{t('voiceSettings.asrErrorHint')}</p>}
@@ -143,10 +159,11 @@ export default function LocalAsrSettingsCard() {
             {t(model?.error === 'unsupported-platform' ? 'voiceSettings.asrUnsupportedPlatform' : model?.error === 'native-addon-missing' ? 'voiceSettings.asrNativeUnavailable' : 'voiceSettings.asrUnavailable')}
           </p>}
           {error && <p role="alert" className="text-sm text-destructive">{t(error === 'owner-required' ? 'voiceSettings.asrOwnerRequired' : error === 'busy' ? 'voiceSettings.asrBusy' : 'voiceSettings.asrError')}</p>}
-          {model?.error && status !== 'unsupported' && <p role="alert" className="text-sm text-destructive">{t('voiceSettings.asrError')}</p>}
+          {model?.error && status !== 'unsupported' && <p role="alert" className="text-sm text-destructive">{t(status === 'ready' ? 'voiceSettings.asrSwitchFailed' : 'voiceSettings.asrError')}</p>}
           {available && <Button type="button" size="lg" className="w-full rounded-lg" disabled={busy} onClick={() => void action('enable')}><Download/>{t('voiceSettings.asrAction.enable')}</Button>}
           {status === 'error' && <Button type="button" size="lg" className="w-full rounded-lg" disabled={busy} onClick={() => void action('retry')}><RotateCw/>{t('voiceSettings.asrAction.retry')}</Button>}
           {active && <Button type="button" size="lg" variant="outline" className="w-full rounded-lg" disabled={busy} onClick={() => void action('cancel')}><X/>{t(status === 'warming' ? 'voiceSettings.asrAction.cancelWarmup' : 'voiceSettings.asrAction.cancel')}</Button>}
+          {status === 'ready' && different && <Button type="button" size="lg" className="w-full rounded-lg" disabled={busy || model?.active} onClick={() => void action('enable')}><Download/>{t('voiceSettings.asrSwitch')}</Button>}
           {status === 'ready' && <Button type="button" size="lg" variant="outline" className="w-full rounded-lg" disabled={busy} onClick={() => void action('disable')}><Pause/>{t('voiceSettings.asrAction.disable')}</Button>}
         </div>
         {model && (
@@ -157,14 +174,14 @@ export default function LocalAsrSettingsCard() {
             </summary>
             <div className="space-y-3 border-t border-border p-4">
               <dl className="space-y-2 text-xs text-muted-foreground">
-                <div><dt className="font-medium text-foreground">{t('voiceSettings.asrModel')}</dt><dd className="break-all">{model.modelId}</dd></div>
-                <div className="flex flex-wrap gap-2"><div><dt className="sr-only">{t('voiceSettings.asrLicense')}</dt><dd>{model.license}</dd></div><div><dt className="sr-only">{t('voiceSettings.asrRevision')}</dt><dd title={model.revision}>{model.revision?.slice(0, 12)}</dd></div></div>
-                <div><dt className="font-medium text-foreground">{t('voiceSettings.asrSource')}</dt><dd className="break-all">{safeSource ? <a href={safeSource} target="_blank" rel="noreferrer" className="text-primary underline">{model.source}</a> : model.source}</dd></div>
+                <div><dt className="font-medium text-foreground">{t('voiceSettings.asrModel')}</dt><dd className="break-all">{target?.modelId}</dd></div>
+                <div className="flex flex-wrap gap-2"><div><dt className="sr-only">{t('voiceSettings.asrLicense')}</dt><dd>{model.license}</dd></div><div><dt className="sr-only">{t('voiceSettings.asrRevision')}</dt><dd title={target?.revision}>{target?.revision?.slice(0, 12)}</dd></div></div>
+                <div><dt className="font-medium text-foreground">{t('voiceSettings.asrSource')}</dt><dd className="break-all">{safeSource ? <a href={safeSource} target="_blank" rel="noreferrer" className="text-primary underline">{target?.source}</a> : target?.source}</dd></div>
               </dl>
               {detailActions && (
                 <div className="grid gap-2">
                   <Button type="button" variant="outline" size="lg" className="justify-start" disabled={busy} onClick={() => void action('import')}><FolderInput/>{t('voiceSettings.asrAction.import')}</Button>
-                  {model.importDirectory && <p className="break-all text-xs text-muted-foreground">{t('voiceSettings.asrImportPath')} {model.importDirectory}</p>}
+                  {target?.importDirectory && <p className="break-all text-xs text-muted-foreground">{t('voiceSettings.asrImportPath')} {target.importDirectory}</p>}
                   {status === 'error' && <Button type="button" variant="outline" size="lg" className="justify-start" disabled={busy} onClick={() => void action('disable')}><Pause/>{t('voiceSettings.asrAction.disable')}</Button>}
                   <Button type="button" variant="ghost" size="lg" className="justify-start text-destructive" disabled={busy} onClick={() => void remove()}><Trash2/>{t('voiceSettings.asrAction.remove')}</Button>
                 </div>

@@ -93,3 +93,38 @@ env -i HOME=/tmp/native-asr-poc-home DYLD_LIBRARY_PATH=/path/to/installed/sherpa
 测试 runner 输出 JSON 含每个本地合成音频的参考及实际文本供离线核查；应用本身不得记录这些内容。脚本 `scripts/dev/native-asr-model-compare.mjs` 可单独比较直接 native API 解码设置（参数 `all beam 300,0` 或 `all greedy 0,300,600,1000`），`native-asr-stress.mjs` 可使用一个固定 WAV 做 100 条 stream 的并发回收测试。还须补充真人普通话/英语/句内混合各 10 条（明确授权或许可、人工参考稿），真实网络、iPhone Safari/PWA、桌面 Safari/Chrome/Electron 的端到端，以及其余 native 平台。
 
 补充固定运行目录验证：对完整 CloudCLI npm tarball 以 npm nested 策略、仅生产依赖、关闭 install scripts 安装，再以最终构建产物配同一份实际安装的嵌套依赖运行；空 HOME、无父进程 DYLD_LIBRARY_PATH、无外部 Agent 凭据。通过包内 LocalAsrService 导入校验官方模型并预热；官方 0.wav 产出 18 个中间事件及非空定稿。两条并发可用、第三条拒绝、100 次取消及禁用均符合预期。这验证发布包 ASR worker，不代表完整 Electron 分发包或真人浏览器验收。
+
+## 追加：原生流式 ASR 模型对比
+
+2026-12-26。Apple M2 8核、16GB；Node 26.13.1 arm64、sherpa-onnx-node 2.0.4；30条合成语音，共406.27秒；中、英、混合各10条。实际原生产 recognizer-worker IPC、16kHz PCM S16LE、40ms帧、2 CPU 线程、greedy_search、endpoint；原benchmark相同 normalization/参考文本。第一字幕估计基于10ms RMS≥0.01检测起点的虚拟音频时长+触发帧处理耗时，不含真实设备/网络；stop-final为 IPC finish 实际耗时。1000ms 仅为计算中的数字静音填充，不是真实等待。
+
+| 模型/补帧 | 中文CER | 混合CER | 英文WER | 首字P50/P95(ms) | stop-final P50/P95(ms) | 相对近似语音结束final P50/P95(ms) | RTF P50/P95 | worker RSS P50/P95(MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Zipformer (500ms) | 23.60% | 37.92% | 13.04% | 750/2310 | 20/25 | 60/120 | 0.033/0.043 | 484/516 |
+| X-ASR 160ms (500ms) | 1.87% | 5.76% | 1.67% | 812/1113 | 37/57 | 77/149 | 0.078/0.088 | 556/621 |
+| X-ASR 480ms (500ms) | 1.31% | 7.58% | 2.34% | 1119/1139 | 18/30 | 58/118 | 0.038/0.048 | 543/608 |
+| X-ASR 160ms (1000ms) | 0.75% | 5.06% | 1.67% | 812/1112 | 76/95 | 116/197 | 0.079/0.092 | 552/621 |
+| X-ASR 480ms (1000ms) | 0.19% | 6.04% | 1.34% | 1118/1139 | 35/54 | 76/136 | 0.038/0.047 | 558/627 |
+
+- 160ms：低中位首字延迟、混合词更准确；适合交互型输入。
+- 480ms：更低计算开销、纯中文/英文略准；适合资源敏感场景。
+- 官方单条公开参考混合语音（10.053 秒）验证：参考“昨天是 Monday，today is 礼拜二，the day after tomorrow 是星期三”；旧模型误判礼拜二为LIBR；160+1000ms误判为礼八二；480+1000ms完全正确。单条不是统计结论。
+- 160/480 完整下载，官方 GitHub release digest 与本地 sha256一致；两款使用相同 OnlineRecognizer 配置成功加载。现实现通过内置 catalog 切换，禁止手动覆盖固定模型缓存。
+- 合成语音样本不代表真实用户环境，尚未测物理iPhone/实际麦克风、背景噪声、口音及公网时延。
+
+官方资料：https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html
+
+权重与合成 WAV/原始识别文本均不提交；固定版本、下载包及逐文件哈希位于 `server/modules/voice/sherpa-asr/model-manifest.ts`。
+
+
+复测（macOS，已安装当前仓库依赖；使用隔离目录中的四个已校验文件，三次命令顺序跑以避免 CPU 互相干扰）：
+
+```sh
+npm run build:server
+python3 scripts/dev/native-asr-corpus.py /tmp/asr-comparison-corpus
+node scripts/dev/native-asr-benchmark.mjs . /path/to/verified/model /tmp/asr-comparison-corpus \
+  dist-server/server/modules/voice/sherpa-asr/recognizer-worker.js warm-only \
+  sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05
+```
+
+用 `...480ms...` 或旧 catalog ID 分别复测，模型目录随 ID 对应；脚本使用实际选择的补帧、原生 worker IPC、口语起终点的近似阈值和同样的误差规范。原模型 500ms 与新模型调整前的 500ms 数据用于公平控制变量，默认配置的新模型使用 1000ms。不会自动下载或访问真实会话。
