@@ -1366,7 +1366,6 @@ export class ClaudeSessionsProvider implements IProviderSessions {
 
     if (raw.type === 'system' && raw.subtype === 'compact_boundary') {
       this.sessionsAwaitingCompactSummary.add(compactBoundaryKey(sessionId));
-      return [];
     }
 
     if (raw.type === 'content_block_delta' && raw.delta?.text) {

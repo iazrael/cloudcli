@@ -564,6 +564,8 @@ test('Agent route keeps whole text frames instead of doubling a provider that al
   const { status, body } = await collectFrames('claude', [
     { kind: 'stream_delta', role: 'assistant', provider: 'claude', content: 'done' },
     { kind: 'text', role: 'assistant', provider: 'claude', content: 'done' },
+    // A compaction reports itself as an assistant row, but it is not a reply.
+    { kind: 'text', role: 'assistant', provider: 'claude', content: 'Compacted · auto', compact: { phase: 'done' } },
   ]);
 
   assert.equal(status, 200);
