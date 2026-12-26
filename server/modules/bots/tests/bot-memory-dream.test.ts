@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { symlinkSync, utimesSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -12,25 +13,33 @@ import {
   closeConnection,
   initializeDatabase,
   projectsDb,
+  scheduledJobsDb,
   userDb,
 } from '@/modules/database/index.js';
-import { AppError } from '@/shared/utils.js';
+import { scheduledJobsSettingsService } from '@/modules/scheduled-jobs/index.js';
+import { AppError, isTimeWithinWallClockWindow } from '@/shared/utils.js';
 
+import {
+  appendBotActivity,
+  listBotActivities,
+} from '../bot-activity.store.js';
+import {
+  getBotAutomationSettings,
+  updateBotAutomationSettings,
+} from '../bot-agenda.service.js';
 import {
   buildDetachedWakeupPrompt,
   buildInteractiveFirstTurnCommand,
 } from '../bot-context.service.js';
 import {
-  getBotDreamSettingsView,
-  isTimeWithinDreamWindow,
-  resetBotDreamSettings,
-  updateBotDreamSettings,
-} from '../bot-dream-settings.service.js';
-import {
   createBotMemoryDreamService,
   parseAndGuardDreamPlan,
 } from '../bot-memory-dream.service.js';
-import { createBotMemoryManager } from '../bot-memory-manager.service.js';
+import {
+  createBotMemoryManager,
+  getBotExternalMemoryStatus,
+  testBotExternalMemoryConnection,
+} from '../bot-memory-manager.service.js';
 import { createBotRunRegistry } from '../bot-run-registry.service.js';
 import {
   botWorkspaceStore,
@@ -79,47 +88,67 @@ async function withIsolatedDreamEnv(
   }
 }
 
-test('bot-dream-settings validates wall-clock windows (including overnight wrap) and persists changes', async () => {
-  await withIsolatedDreamEnv(() => {
-    const initial = getBotDreamSettingsView();
-    assert.deepEqual(initial, {
-      enabled: false,
-      windowStart: '04:00',
-      windowEnd: '06:00',
+test('per-Bot automation settings validate quiet hours, dream windows (including overnight wrap), and custom dream model', async () => {
+  await withIsolatedDreamEnv(({ projectPath }) => {
+    const bot = botsService.createBot({
+      projectPath,
+      name: 'AutoBot',
+      defaultProvider: 'codex',
     });
+    const user = userDb.getUserByUsername('dream-tester');
+    assert.ok(user);
 
-    assert.equal(isTimeWithinDreamWindow(new Date(2026, 11, 26, 4, 30), initial), true);
-    assert.equal(isTimeWithinDreamWindow(new Date(2026, 11, 26, 6, 0), initial), false);
-    assert.equal(isTimeWithinDreamWindow(new Date(2026, 11, 26, 3, 59), initial), false);
+    const initial = getBotAutomationSettings(bot.botId, { userId: Number(user.id) });
+    assert.equal(initial.dreamEnabled, false);
+    assert.equal(initial.dreamWindowStart, '04:00');
+    assert.equal(initial.dreamWindowEnd, '06:00');
+    assert.equal(initial.dreamModelMode, 'follow_consolidation');
+    assert.equal(initial.quietStart, '22:00');
+    assert.equal(initial.quietEnd, '08:00');
+    assert.equal(initial.maxDailyChecks, 12);
 
-    const overnight = updateBotDreamSettings({
-      enabled: true,
-      windowStart: '23:00',
-      windowEnd: '02:00',
+    assert.equal(isTimeWithinWallClockWindow(new Date(2026, 11, 26, 4, 30), '04:00', '06:00'), true);
+    assert.equal(isTimeWithinWallClockWindow(new Date(2026, 11, 26, 6, 0), '04:00', '06:00'), false);
+    assert.equal(isTimeWithinWallClockWindow(new Date(2026, 11, 26, 23, 15), '23:00', '02:00'), true);
+    assert.equal(isTimeWithinWallClockWindow(new Date(2026, 11, 26, 1, 59), '23:00', '02:00'), true);
+    assert.equal(isTimeWithinWallClockWindow(new Date(2026, 11, 26, 2, 0), '23:00', '02:00'), false);
+
+    const updated = updateBotAutomationSettings(bot.botId, Number(user.id), {
+      quietStart: '03:30',
+      quietEnd: '10:00',
+      maxDailyChecks: 20,
+      dreamEnabled: true,
+      dreamWindowStart: '23:00',
+      dreamWindowEnd: '02:00',
+      dreamModelMode: 'custom',
+      dreamProvider: 'claude',
+      dreamModel: 'claude-sonnet-4-6',
+      dreamEffort: 'medium',
     });
-    assert.deepEqual(overnight, {
-      enabled: true,
-      windowStart: '23:00',
-      windowEnd: '02:00',
-    });
-    assert.deepEqual(getBotDreamSettingsView(), overnight);
-
-    assert.equal(isTimeWithinDreamWindow(new Date(2026, 11, 26, 23, 15), overnight), true);
-    assert.equal(isTimeWithinDreamWindow(new Date(2026, 11, 26, 1, 59), overnight), true);
-    assert.equal(isTimeWithinDreamWindow(new Date(2026, 11, 26, 2, 0), overnight), false);
-    assert.equal(isTimeWithinDreamWindow(new Date(2026, 11, 26, 12, 0), overnight), false);
+    assert.equal(updated.dreamEnabled, true);
+    assert.equal(updated.dreamWindowStart, '23:00');
+    assert.equal(updated.dreamWindowEnd, '02:00');
+    assert.equal(updated.dreamModelMode, 'custom');
+    assert.equal(updated.dreamProvider, 'claude');
+    assert.equal(updated.dreamModel, 'claude-sonnet-4-6');
+    assert.equal(updated.quietStart, '03:30');
+    assert.equal(updated.quietEnd, '10:00');
+    assert.equal(updated.maxDailyChecks, 20);
 
     assert.throws(
-      () => updateBotDreamSettings({ enabled: true, windowStart: '04:00', windowEnd: '04:00' }),
-      /cannot be identical/i,
+      () => updateBotAutomationSettings(bot.botId, Number(user.id), {
+        dreamWindowStart: '04:00',
+        dreamWindowEnd: '04:00',
+      }),
+      /不能相同/,
     );
     assert.throws(
-      () => updateBotDreamSettings({ enabled: true, windowStart: '25:00', windowEnd: '06:00' }),
-      /HH:MM/i,
+      () => updateBotAutomationSettings(bot.botId, Number(user.id), {
+        quietStart: '25:00',
+        quietEnd: '08:00',
+      }),
+      /HH:MM/,
     );
-
-    const reset = resetBotDreamSettings();
-    assert.deepEqual(reset, initial);
   });
 });
 
@@ -257,7 +286,16 @@ test('BotMemoryDreamService merges fragmented memories, splits topic notes, back
         memoryManager,
         runRegistry,
         now: () => todayDate,
-        getDreamSettings: () => ({ enabled: true, windowStart: '04:00', windowEnd: '06:00' }),
+        getBotDreamConfig: () => ({
+          dreamEnabled: true,
+          dreamWindowStart: '04:00',
+          dreamWindowEnd: '06:00',
+          timezone: '',
+          dreamModelMode: 'follow_consolidation',
+          dreamProvider: null,
+          dreamModel: null,
+          dreamEffort: null,
+        }),
         runAgentPrompt: async (req) => {
           promptCallCount += 1;
           capturedUserPrompt = req.userPrompt;
@@ -453,7 +491,16 @@ test('BotMemoryDreamService pollScheduledDreams respects enabled toggle, window,
         now: () => fakeNow,
         pollIntervalMs: 1,
         minIdleMs: 30 * 60 * 1000,
-        getDreamSettings: () => ({ enabled, windowStart: '04:00', windowEnd: '06:00' }),
+        getBotDreamConfig: () => ({
+          dreamEnabled: enabled,
+          dreamWindowStart: '04:00',
+          dreamWindowEnd: '06:00',
+          timezone: '',
+          dreamModelMode: 'follow_consolidation',
+          dreamProvider: null,
+          dreamModel: null,
+          dreamEffort: null,
+        }),
         runAgentPrompt: async (req) => {
           dreamCalls += 1;
           return {
@@ -499,13 +546,51 @@ test('BotMemoryDreamService pollScheduledDreams respects enabled toggle, window,
   });
 });
 
-test('bots REST routes expose /settings/dream, /:botId/memory/dream, and /:botId/knowledge endpoints', async () => {
+test('bots REST routes expose /:botId/automation, /:botId/activity, /:botId/memory/dream, /:botId/knowledge (incl. cold archive), and /settings/external-memory', async () => {
   await withIsolatedDreamEnv(async ({ projectPath }) => {
     const bot = botsService.createBot({
       projectPath,
       name: 'RouteBot',
       defaultProvider: 'codex',
     });
+    const user = userDb.getUserByUsername('dream-tester');
+    assert.ok(user);
+
+    // Seed a bound scheduled job + run to verify activity timeline merges scheduled_job_runs.
+    const job = scheduledJobsDb.create({
+      userId: Number(user.id),
+      projectPath,
+      provider: 'codex',
+      sessionId: null,
+      sessionMode: 'new',
+      rotateAfterDays: null,
+      name: '每日系统巡检',
+      prompt: '巡检状态',
+      options: {},
+      cronExpression: '0 5 * * *',
+      timezone: 'Asia/Shanghai',
+      runAt: null,
+      nextRunAt: new Date(Date.now() + 3600_000),
+      botId: bot.botId,
+    });
+    const jobRun = scheduledJobsDb.insertRun({
+      jobId: job.id,
+      sessionId: null,
+      trigger: 'schedule',
+      status: 'running',
+      startedAt: new Date(Date.now() - 120_000),
+    });
+    scheduledJobsDb.finishRun(jobRun.id, 'succeeded', null, new Date(Date.now() - 100_000));
+    assert.ok(jobRun);
+
+    // Seed a cold archive file to verify read-only archiveNote exposure.
+    mkdirSync(path.join(projectPath, '.bot', 'knowledge'), { recursive: true });
+    writeFileSync(
+      path.join(projectPath, '.bot', 'knowledge', 'memory-archive.md'),
+      '# Archived Core Memory — RouteBot\n\n- 旧冷记忆条目\n',
+      'utf8',
+    );
+
     const memoryManager = createBotMemoryManager();
     const dreamService = createBotMemoryDreamService({
       memoryManager,
@@ -535,6 +620,10 @@ test('bots REST routes expose /settings/dream, /:botId/memory/dream, and /:botId
 
     const app = express();
     app.use(express.json());
+    app.use((req: Request, _res: Response, next: NextFunction) => {
+      (req as Request & { user?: { id: number } }).user = { id: Number(user.id) };
+      next();
+    });
     app.use('/api/bots', createBotsRouter({ memoryManager, dreamService }));
     app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
       if (err instanceof AppError) {
@@ -552,21 +641,38 @@ test('bots REST routes expose /settings/dream, /:botId/memory/dream, and /:botId
     const baseUrl = `http://127.0.0.1:${addr.port}/api/bots`;
 
     try {
-      // Settings GET / PUT / DELETE
-      const getRes = await fetch(`${baseUrl}/settings/dream`);
-      assert.equal(getRes.status, 200);
-      const getJson = (await getRes.json()) as { data: { settings: { enabled: boolean } } };
-      assert.equal(getJson.data.settings.enabled, false);
+      // External memory status endpoint
+      const extRes = await fetch(`${baseUrl}/settings/external-memory`);
+      assert.equal(extRes.status, 200);
+      const extJson = (await extRes.json()) as { data: { status: { qmd: { configured: boolean } } } };
+      assert.equal(typeof extJson.data.status.qmd.configured, 'boolean');
 
-      const putRes = await fetch(`${baseUrl}/settings/dream`, {
+      // Per-Bot automation GET / PUT
+      const autoGet = await fetch(`${baseUrl}/${bot.botId}/automation`);
+      assert.equal(autoGet.status, 200);
+      const autoGetJson = (await autoGet.json()) as { data: { settings: { dreamEnabled: boolean; boundJobs: Array<{ name: string }> } } };
+      assert.equal(autoGetJson.data.settings.dreamEnabled, false);
+      assert.equal(autoGetJson.data.settings.boundJobs.length, 1);
+
+      const autoPut = await fetch(`${baseUrl}/${bot.botId}/automation`, {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ enabled: true, windowStart: '03:30', windowEnd: '05:30' }),
+        body: JSON.stringify({
+          dreamEnabled: true,
+          dreamWindowStart: '03:00',
+          dreamWindowEnd: '04:30',
+          dreamModelMode: 'bot_default',
+          quietStart: '03:30',
+          quietEnd: '10:00',
+          maxDailyChecks: 16,
+        }),
       });
-      assert.equal(putRes.status, 200);
-      const putJson = (await putRes.json()) as { data: { settings: { enabled: boolean; windowStart: string } } };
-      assert.equal(putJson.data.settings.enabled, true);
-      assert.equal(putJson.data.settings.windowStart, '03:30');
+      assert.equal(autoPut.status, 200);
+      const autoPutJson = (await autoPut.json()) as { data: { settings: { dreamEnabled: boolean; dreamWindowStart: string; quietStart: string; maxDailyChecks: number } } };
+      assert.equal(autoPutJson.data.settings.dreamEnabled, true);
+      assert.equal(autoPutJson.data.settings.dreamWindowStart, '03:00');
+      assert.equal(autoPutJson.data.settings.quietStart, '03:30');
+      assert.equal(autoPutJson.data.settings.maxDailyChecks, 16);
 
       // Manual dream trigger
       const dreamRes = await fetch(`${baseUrl}/${bot.botId}/memory/dream`, { method: 'POST' });
@@ -575,12 +681,25 @@ test('bots REST routes expose /settings/dream, /:botId/memory/dream, and /:botId
       assert.equal(dreamJson.data.result.status, 'completed');
       assert.equal(dreamJson.data.result.stats.knowledgeUpserted, 1);
 
-      // List knowledge notes & read detail
+      // Unified activity timeline includes both dream entry and bound scheduled_job run
+      const actRes = await fetch(`${baseUrl}/${bot.botId}/activity`);
+      assert.equal(actRes.status, 200);
+      const actJson = (await actRes.json()) as { data: { entries: Array<{ type: string; summary: string }>; total: number } };
+      assert.ok(actJson.data.entries.some((e) => e.type === 'dream' && e.summary.includes('路由测试整理完成')));
+      assert.ok(actJson.data.entries.some((e) => e.type === 'scheduled_job' && e.summary.includes('每日系统巡检')));
+
+      const dreamOnlyRes = await fetch(`${baseUrl}/${bot.botId}/activity?type=dream`);
+      assert.equal(dreamOnlyRes.status, 200);
+      const dreamOnlyJson = (await dreamOnlyRes.json()) as { data: { entries: Array<{ type: string }> } };
+      assert.equal(dreamOnlyJson.data.entries.every((e) => e.type === 'dream'), true);
+
+      // List knowledge notes & read detail + read-only memory-archive
       const listRes = await fetch(`${baseUrl}/${bot.botId}/knowledge`);
       assert.equal(listRes.status, 200);
-      const listJson = (await listRes.json()) as { data: { notes: Array<{ slug: string }>; dreamState: { lastStatus: string } } };
+      const listJson = (await listRes.json()) as { data: { notes: Array<{ slug: string }>; archiveNote: { slug: string } | null; dreamState: { lastStatus: string } } };
       assert.equal(listJson.data.notes.length, 1);
       assert.equal(listJson.data.notes[0]?.slug, 'env-map');
+      assert.equal(listJson.data.archiveNote?.slug, 'memory-archive');
       assert.equal(listJson.data.dreamState.lastStatus, 'completed');
 
       const detailRes = await fetch(`${baseUrl}/${bot.botId}/knowledge/env-map`);
@@ -589,8 +708,14 @@ test('bots REST routes expose /settings/dream, /:botId/memory/dream, and /:botId
       assert.equal(detailJson.data.note.title, '环境地图');
       assert.match(detailJson.data.note.content, /Mac mini/);
 
+      const archiveRes = await fetch(`${baseUrl}/${bot.botId}/knowledge/memory-archive`);
+      assert.equal(archiveRes.status, 200);
+      const archiveJson = (await archiveRes.json()) as { data: { note: { slug: string; content: string } } };
+      assert.equal(archiveJson.data.note.slug, 'memory-archive');
+      assert.match(archiveJson.data.note.content, /旧冷记忆条目/);
+
       // Rejects invalid slug
-      const badSlugRes = await fetch(`${baseUrl}/${bot.botId}/knowledge/memory-archive`);
+      const badSlugRes = await fetch(`${baseUrl}/${bot.botId}/knowledge/BAD_SLUG!`);
       assert.equal(badSlugRes.status, 400);
 
       // Verify backup dir exists and rolls properly
@@ -879,5 +1004,113 @@ test('Dream backup rotation preserves unrelated directories and refuses linked p
     symlinkSync(tempDir, path.join(projectPath, '.bot/knowledge'), 'dir');
     assert.throws(() => botWorkspaceStore.writeKnowledgeNote(projectPath, 'test', 'blocked'));
     assert.equal(existsSync(path.join(tempDir, 'test.md')), false);
+  });
+});
+
+test('Review hardening: QMD probe fails on HTTP 500, status defaults to lex with credential-stripped URLs, scheduler-off allows dream edits, and running jobs map to running status', async () => {
+  await withIsolatedDreamEnv(async ({ projectPath, tempDir }) => {
+    const bot = botsService.createBot({ projectPath, name: 'HardeningBot', defaultProvider: 'codex' });
+    const user = userDb.getUserByUsername('dream-tester');
+    assert.ok(user);
+
+    // 1) QMD status matches runtime defaults (`lex`) and strips embedded URL credentials/query params.
+    const prevQmdUrl = process.env.CLOUDCLI_BOT_QMD_URL;
+    const prevQmdMode = process.env.CLOUDCLI_BOT_QMD_SEARCH_MODE;
+    const prevHttpUrl = process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL;
+    const server = http.createServer((_req, res) => {
+      res.statusCode = 500;
+      res.end('boom');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    try {
+      process.env.CLOUDCLI_BOT_QMD_URL = `http://secretUser:secretPass@127.0.0.1:${addr.port}/api?token=raw`;
+      delete process.env.CLOUDCLI_BOT_QMD_SEARCH_MODE;
+      delete process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL;
+
+      const status = getBotExternalMemoryStatus();
+      assert.equal(status.qmd.configured, true);
+      assert.equal(status.qmd.searchMode, 'lex');
+      assert.equal(status.qmd.url, `http://127.0.0.1:${addr.port}/api`);
+      assert.equal(status.qmd.url?.includes('secretPass'), false);
+      assert.equal(status.qmd.url?.includes('token='), false);
+
+      // Probe MUST fail (not fail-open ok:true) when QMD returns HTTP 500.
+      process.env.CLOUDCLI_BOT_QMD_URL = `http://127.0.0.1:${addr.port}`;
+      const probe = await testBotExternalMemoryConnection();
+      assert.equal(probe.ok, false);
+      assert.equal(probe.provider, 'qmd');
+      assert.match(probe.error ?? '', /500/);
+    } finally {
+      server.close();
+      if (prevQmdUrl === undefined) delete process.env.CLOUDCLI_BOT_QMD_URL;
+      else process.env.CLOUDCLI_BOT_QMD_URL = prevQmdUrl;
+      if (prevQmdMode === undefined) delete process.env.CLOUDCLI_BOT_QMD_SEARCH_MODE;
+      else process.env.CLOUDCLI_BOT_QMD_SEARCH_MODE = prevQmdMode;
+      if (prevHttpUrl === undefined) delete process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL;
+      else process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL = prevHttpUrl;
+    }
+
+    // 2) Scheduler-disabled guard allows editing dream/quiet hours on an already-enabled Bot,
+    // while still blocking enabling agenda checks from off -> on.
+    await scheduledJobsSettingsService.updateSettings({ enabled: true });
+    updateBotAutomationSettings(bot.botId, Number(user.id), { agendaEnabled: true });
+    await scheduledJobsSettingsService.updateSettings({ enabled: false });
+    const updatedWhileOff = updateBotAutomationSettings(bot.botId, Number(user.id), {
+      dreamEnabled: true,
+      dreamWindowStart: '02:00',
+      dreamWindowEnd: '04:00',
+    });
+    assert.equal(updatedWhileOff.dreamEnabled, true);
+    assert.equal(updatedWhileOff.dreamWindowStart, '02:00');
+    // Turning agenda checks off then trying to turn back on while scheduler is disabled must fail.
+    updateBotAutomationSettings(bot.botId, Number(user.id), { agendaEnabled: false });
+    assert.throws(
+      () => updateBotAutomationSettings(bot.botId, Number(user.id), { agendaEnabled: true }),
+      (err: unknown) => err instanceof AppError && err.code === 'SCHEDULER_DISABLED',
+    );
+
+    // 3) Running scheduled_job_runs maps to `status: 'running'` instead of `'completed'`.
+    const job = scheduledJobsDb.create({
+      userId: Number(user.id),
+      projectPath,
+      provider: 'codex',
+      sessionId: null,
+      sessionMode: 'new',
+      rotateAfterDays: null,
+      name: '长跑任务',
+      prompt: '检查',
+      options: {},
+      cronExpression: '0 6 * * *',
+      timezone: 'UTC',
+      runAt: null,
+      nextRunAt: new Date(Date.now() + 3600_000),
+      botId: bot.botId,
+    });
+    scheduledJobsDb.insertRun({
+      jobId: job.id,
+      sessionId: null,
+      trigger: 'schedule',
+      status: 'running',
+      startedAt: new Date(),
+    });
+    const activities = listBotActivities(bot.botId, { types: ['scheduled_job'] });
+    assert.equal(activities.entries.length, 1);
+    assert.equal(activities.entries[0]?.status, 'running');
+
+    // 4) Symlinked `.bot` directory is refused by appendBotActivity.
+    const symlinkWs = path.join(tempDir, 'symlink-activity-ws');
+    mkdirSync(symlinkWs, { recursive: true });
+    symlinkSync(tempDir, path.join(symlinkWs, '.bot'), 'dir');
+    const refused = appendBotActivity(symlinkWs, {
+      botId: bot.botId,
+      type: 'dream',
+      status: 'completed',
+      trigger: 'manual',
+      summary: 'should not write through symlink',
+    });
+    assert.equal(refused, null);
+    assert.equal(existsSync(path.join(tempDir, 'activity.jsonl')), false);
   });
 });

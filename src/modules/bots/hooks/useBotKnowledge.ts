@@ -3,34 +3,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/shared/api';
 import { BOTS_CHANGED_EVENT } from '@/shared/constants';
 import type {
-  BotDreamLastRunStats,
+  BotDreamRunResult,
   BotDreamState,
+  BotKnowledgeListResponse,
   BotKnowledgeNoteDetail,
   BotKnowledgeNoteSummary,
 } from '@/shared/types';
 import { readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 
-/** Response payload returned by `GET /api/bots/:botId/knowledge`. */
-type BotKnowledgeListResponse = {
-  notes: BotKnowledgeNoteSummary[];
-  dreamState: BotDreamState;
-  isDreaming: boolean;
-};
-
-/** Result returned by `POST /api/bots/:botId/memory/dream`. */
-type BotDreamRunResult = {
-  status: 'completed' | 'skipped' | 'preempted' | 'failed';
-  botId: string;
-  trigger: 'auto' | 'manual';
-  summary: string;
-  stats: BotDreamLastRunStats;
-  backupDir: string | null;
-  reason?: string;
-  ranAtMs: number;
-};
-
 type UseBotKnowledgeResult = {
   notes: BotKnowledgeNoteSummary[];
+  archiveNote: BotKnowledgeNoteSummary | null;
   dreamState: BotDreamState | null;
   dreaming: boolean;
   error: string | null;
@@ -41,23 +24,28 @@ type UseBotKnowledgeResult = {
   triggerDream: () => Promise<BotDreamRunResult | null>;
 };
 
+type BotKnowledgeSnapshot = {
+  botId: string;
+  notes: BotKnowledgeNoteSummary[];
+  archiveNote: BotKnowledgeNoteSummary | null;
+  dreamState: BotDreamState | null;
+  serverDreaming: boolean;
+  error: string | null;
+};
+
 /**
- * Manages topic knowledge note inspection and on-demand memory dreaming ("Dream")
- * inside `BotMemoryPanel`, guarding all async mutations against Bot-switch races.
+ * Manages topic knowledge note inspection, read-only cold archive viewing, and on-demand
+ * memory dreaming ("Dream") inside `BotMemoryPanel`, guarding all async mutations against Bot-switch races.
  */
 export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledgeResult {
-  // List of structured topic notes under `.bot/knowledge/*.md`.
-  const [notes, setNotes] = useState<BotKnowledgeNoteSummary[]>([]);
-  // Persisted last-dream metadata surfaced in the memory tab header.
-  const [dreamState, setDreamState] = useState<BotDreamState | null>(null);
-  // True while a manual or server-side dreaming run is active for this Bot.
-  const [dreaming, setDreaming] = useState(false);
-  // Latest API error surfaced inside the knowledge/dream bar.
-  const [error, setError] = useState<string | null>(null);
+  // Per-Bot knowledge & dream list snapshot keyed by botId so switching Bots never leaks stale rows.
+  const [snapshot, setSnapshot] = useState<BotKnowledgeSnapshot | null>(null);
+  // Bot id currently executing a manual `triggerDream()` request so switching Bots never locks the new Bot.
+  const [manualDreamingBotId, setManualDreamingBotId] = useState<string | null>(null);
   // Currently expanded topic note body keyed by botId so switching Bots clears it without synchronous setState in effects.
   const [openNoteEntry, setOpenNoteEntry] = useState<{ botId: string; note: BotKnowledgeNoteDetail } | null>(null);
-  // Slug currently being fetched for preview so its card can show a spinner.
-  const [loadingNoteSlug, setLoadingNoteSlug] = useState<string | null>(null);
+  // Slug currently being fetched for preview keyed by botId so its card shows a spinner only for the active Bot.
+  const [loadingNoteEntry, setLoadingNoteEntry] = useState<{ botId: string; slug: string } | null>(null);
 
   const activeBotIdRef = useRef(botId);
   const listSeqRef = useRef(0);
@@ -67,7 +55,14 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
     activeBotIdRef.current = botId;
   }, [botId]);
 
+  const activeSnapshot = snapshot?.botId === botId ? snapshot : null;
+  const notes = activeSnapshot?.notes ?? [];
+  const archiveNote = activeSnapshot?.archiveNote ?? null;
+  const dreamState = activeSnapshot?.dreamState ?? null;
+  const error = activeSnapshot?.error ?? null;
+  const dreaming = Boolean(activeSnapshot?.serverDreaming || manualDreamingBotId === botId);
   const openNote = openNoteEntry?.botId === botId ? openNoteEntry.note : null;
+  const loadingNoteSlug = loadingNoteEntry?.botId === botId ? loadingNoteEntry.slug : null;
 
   const fetchList = useCallback(async (targetBotId: string) => {
     if (!enabled || !targetBotId) {
@@ -82,7 +77,14 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       if (!response.ok) {
         const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
         if (seq === listSeqRef.current && activeBotIdRef.current === targetBotId) {
-          setError(message);
+          setSnapshot((prev) => ({
+            botId: targetBotId,
+            notes: prev?.botId === targetBotId ? prev.notes : [],
+            archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
+            dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
+            serverDreaming: false,
+            error: message,
+          }));
         }
         return;
       }
@@ -92,13 +94,25 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       if (seq !== listSeqRef.current || activeBotIdRef.current !== targetBotId) {
         return;
       }
-      setNotes(Array.isArray(payload.data?.notes) ? payload.data.notes : []);
-      setDreamState(payload.data?.dreamState ?? null);
-      setDreaming(Boolean(payload.data?.isDreaming));
-      setError(null);
+      setSnapshot({
+        botId: targetBotId,
+        notes: Array.isArray(payload.data?.notes) ? payload.data.notes : [],
+        archiveNote: payload.data?.archiveNote ?? null,
+        dreamState: payload.data?.dreamState ?? null,
+        serverDreaming: Boolean(payload.data?.isDreaming),
+        error: null,
+      });
     } catch (err) {
       if (seq === listSeqRef.current && activeBotIdRef.current === targetBotId) {
-        setError(err instanceof Error ? err.message : 'Failed to load knowledge notes.');
+        const message = err instanceof Error ? err.message : 'Failed to load knowledge notes.';
+        setSnapshot((prev) => ({
+          botId: targetBotId,
+          notes: prev?.botId === targetBotId ? prev.notes : [],
+          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
+          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
+          serverDreaming: false,
+          error: message,
+        }));
       }
     }
   }, [enabled]);
@@ -146,8 +160,8 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
     }
     const targetBotId = botId;
     const seq = ++noteSeqRef.current;
-    setLoadingNoteSlug(slug);
-    setError(null);
+    setLoadingNoteEntry({ botId: targetBotId, slug });
+    setSnapshot((prev) => (prev?.botId === targetBotId ? { ...prev, error: null } : prev));
     try {
       const response = await api.bots.getKnowledgeNote(targetBotId, slug);
       if (seq !== noteSeqRef.current || activeBotIdRef.current !== targetBotId) {
@@ -155,7 +169,14 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       }
       if (!response.ok) {
         const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
-        setError(message);
+        setSnapshot((prev) => ({
+          botId: targetBotId,
+          notes: prev?.botId === targetBotId ? prev.notes : [],
+          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
+          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
+          serverDreaming: prev?.botId === targetBotId ? prev.serverDreaming : false,
+          error: message,
+        }));
         return;
       }
       const payload = (await response.json()) as {
@@ -167,11 +188,19 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       setOpenNoteEntry(payload.data?.note ? { botId: targetBotId, note: payload.data.note } : null);
     } catch (err) {
       if (seq === noteSeqRef.current && activeBotIdRef.current === targetBotId) {
-        setError(err instanceof Error ? err.message : 'Failed to read knowledge note.');
+        const message = err instanceof Error ? err.message : 'Failed to read knowledge note.';
+        setSnapshot((prev) => ({
+          botId: targetBotId,
+          notes: prev?.botId === targetBotId ? prev.notes : [],
+          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
+          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
+          serverDreaming: prev?.botId === targetBotId ? prev.serverDreaming : false,
+          error: message,
+        }));
       }
     } finally {
       if (seq === noteSeqRef.current) {
-        setLoadingNoteSlug(null);
+        setLoadingNoteEntry(null);
       }
     }
   }, [botId, openNote?.slug]);
@@ -181,8 +210,8 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       return null;
     }
     const targetBotId = botId;
-    setDreaming(true);
-    setError(null);
+    setManualDreamingBotId(targetBotId);
+    setSnapshot((prev) => (prev?.botId === targetBotId ? { ...prev, error: null } : prev));
     try {
       const response = await api.bots.runDream(targetBotId);
       if (activeBotIdRef.current !== targetBotId) {
@@ -190,7 +219,14 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       }
       if (!response.ok) {
         const message = await readBotApiErrorMessage(response, `HTTP ${response.status}`);
-        setError(message);
+        setSnapshot((prev) => ({
+          botId: targetBotId,
+          notes: prev?.botId === targetBotId ? prev.notes : [],
+          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
+          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
+          serverDreaming: false,
+          error: message,
+        }));
         return null;
       }
       const payload = (await response.json()) as {
@@ -204,18 +240,25 @@ export function useBotKnowledge(botId: string, enabled: boolean): UseBotKnowledg
       return payload.data?.result ?? null;
     } catch (err) {
       if (activeBotIdRef.current === targetBotId) {
-        setError(err instanceof Error ? err.message : 'Memory dreaming failed.');
+        const message = err instanceof Error ? err.message : 'Memory dreaming failed.';
+        setSnapshot((prev) => ({
+          botId: targetBotId,
+          notes: prev?.botId === targetBotId ? prev.notes : [],
+          archiveNote: prev?.botId === targetBotId ? prev.archiveNote : null,
+          dreamState: prev?.botId === targetBotId ? prev.dreamState : null,
+          serverDreaming: false,
+          error: message,
+        }));
       }
       return null;
     } finally {
-      if (activeBotIdRef.current === targetBotId) {
-        setDreaming(false);
-      }
+      setManualDreamingBotId((prev) => (prev === targetBotId ? null : prev));
     }
   }, [botId, fetchList]);
 
   return {
     notes,
+    archiveNote,
     dreamState,
     dreaming,
     error,

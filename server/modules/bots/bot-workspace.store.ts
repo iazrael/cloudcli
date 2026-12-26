@@ -1776,6 +1776,40 @@ export const botWorkspaceStore = {
   },
 
   /**
+   * Reads the read-only overflow cold archive (`.bot/knowledge/memory-archive.md`) if present.
+   * Returns `null` when absent, empty, or a symlink.
+   */
+  readMemoryArchiveNote(projectPath: string): BotKnowledgeNoteDetail | null {
+    if (!isExistingDirectory(projectPath)) {
+      return null;
+    }
+    try {
+      const fullPath = checkedDreamPath(
+        projectPath,
+        BOT_DIR_NAME,
+        KNOWLEDGE_DIR_NAME,
+        MEMORY_ARCHIVE_FILENAME,
+      );
+      const stat = fs.lstatSync(fullPath, { throwIfNoEntry: false });
+      if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.size === 0) {
+        return null;
+      }
+      const content = fs.readFileSync(fullPath, 'utf8');
+      return {
+        slug: 'memory-archive',
+        relPath: `.bot/knowledge/${MEMORY_ARCHIVE_FILENAME}`,
+        title: (extractFirstMarkdownHeading(content) ?? '冷归档长期记忆').slice(0, 120),
+        sizeBytes: stat.size,
+        updatedAtMs: Math.round(stat.mtimeMs),
+        content,
+      };
+    } catch (error) {
+      console.warn('[BotWorkspaceStore] Failed to read cold memory archive:', error);
+      return null;
+    }
+  },
+
+  /**
    * Atomically writes a topic knowledge note to `<projectPath>/.bot/knowledge/<slug>.md`.
    */
   writeKnowledgeNote(

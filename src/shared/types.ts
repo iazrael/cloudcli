@@ -2514,13 +2514,120 @@ export type UpdateBotConsolidationSettingsPayload = {
   effort?: string | null;
 };
 
-//----------------- BOT MEMORY DREAMING & KNOWLEDGE NOTES ------------
+//----------------- BOT MEMORY DREAMING, AUTOMATION & ACTIVITY ------------
 
-/** Global schedule settings for periodic Bot memory dreaming (`/api/bots/settings/dream`). */
-export type BotDreamSettingsView = {
+/** Per-Bot dreaming model selection mode. */
+export type BotDreamModelMode = 'follow_consolidation' | 'bot_default' | 'custom';
+
+/** Lightweight summary of a scheduled job bound to a Bot. */
+export type BotBoundScheduledJobSummary = {
+  id: string;
+  name: string;
+  cronExpression: string;
+  timezone: string;
   enabled: boolean;
-  windowStart: string;
-  windowEnd: string;
+  lastRunAt: string | null;
+  lastStatus: string | null;
+};
+
+/** Unified per-Bot automation & dreaming settings returned by `/api/bots/:botId/automation`. */
+export type BotAutomationSettingsView = {
+  botId: string;
+  schedulerEnabled: boolean;
+  agendaEnabled: boolean;
+  timezone: string;
+  quietStart: string;
+  quietEnd: string;
+  maxDailyChecks: number;
+  dailyRuns: number;
+  lastCheckAt: number | null;
+  dreamEnabled: boolean;
+  dreamWindowStart: string;
+  dreamWindowEnd: string;
+  dreamModelMode: BotDreamModelMode;
+  dreamProvider: BotCoordinatorProvider | null;
+  dreamModel: string | null;
+  dreamEffort: string | null;
+  boundJobs: BotBoundScheduledJobSummary[];
+};
+
+/** Payload accepted by `PUT /api/bots/:botId/automation`. */
+export type UpdateBotAutomationSettingsPayload = {
+  agendaEnabled?: boolean;
+  timezone?: string;
+  quietStart?: string;
+  quietEnd?: string;
+  maxDailyChecks?: number;
+  dreamEnabled?: boolean;
+  dreamWindowStart?: string;
+  dreamWindowEnd?: string;
+  dreamModelMode?: BotDreamModelMode;
+  dreamProvider?: BotCoordinatorProvider | null;
+  dreamModel?: string | null;
+  dreamEffort?: string | null;
+};
+
+/** Category of one Bot background activity entry. */
+export type BotActivityType =
+  | 'dream'
+  | 'consolidation'
+  | 'agenda_check'
+  | 'archive'
+  | 'scheduled_job';
+
+/** Outcome status of one Bot background activity entry. */
+export type BotActivityStatus = 'running' | 'completed' | 'skipped' | 'preempted' | 'failed';
+
+/** Single timeline entry returned by `GET /api/bots/:botId/activity`. */
+export type BotActivityEntry = {
+  id: string;
+  botId: string;
+  type: BotActivityType;
+  status: BotActivityStatus;
+  trigger: string;
+  atMs: number;
+  durationMs?: number | null;
+  provider?: string | null;
+  model?: string | null;
+  summary: string;
+  sessionId?: string | null;
+  error?: string | null;
+  details?: Record<string, unknown> | null;
+};
+
+/** Paginated response payload returned by `GET /api/bots/:botId/activity`. */
+export type BotActivityListResponse = {
+  entries: BotActivityEntry[];
+  total: number;
+  hasMore: boolean;
+};
+
+/** Secret-masked read-only view of external knowledge bases (`/api/bots/settings/external-memory`). */
+export type BotExternalMemoryStatusView = {
+  qmd: {
+    configured: boolean;
+    url: string | null;
+    collections: string[];
+    searchMode: 'lex' | 'hybrid' | 'deep';
+    timeoutMs: number;
+    scoreDiscount: number;
+    hasApiKey: boolean;
+  };
+  httpBridge: {
+    configured: boolean;
+    url: string | null;
+    timeoutMs: number;
+    hasApiKey: boolean;
+  };
+};
+
+/** Connectivity probe result returned by `POST /api/bots/settings/external-memory/test`. */
+export type TestBotExternalMemoryResult = {
+  ok: boolean;
+  provider: 'qmd' | 'http' | 'none';
+  latencyMs: number;
+  hitsCount?: number;
+  error?: string;
 };
 
 /** Metadata summary of one topic knowledge note under `.bot/knowledge/<slug>.md`. */
@@ -2556,6 +2663,26 @@ export type BotDreamState = {
   lastBackupDir: string | null;
   lastStatus: 'completed' | 'skipped' | 'failed' | null;
   lastError: string | null;
+};
+
+/** Response payload returned by `GET /api/bots/:botId/knowledge`. */
+export type BotKnowledgeListResponse = {
+  notes: BotKnowledgeNoteSummary[];
+  archiveNote: BotKnowledgeNoteSummary | null;
+  dreamState: BotDreamState;
+  isDreaming: boolean;
+};
+
+/** Result returned by `POST /api/bots/:botId/memory/dream`. */
+export type BotDreamRunResult = {
+  status: 'completed' | 'skipped' | 'preempted' | 'failed';
+  botId: string;
+  trigger: 'auto' | 'manual';
+  summary: string;
+  stats: BotDreamLastRunStats;
+  backupDir: string | null;
+  reason?: string;
+  ranAtMs: number;
 };
 
 // ---------------------------

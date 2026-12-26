@@ -2977,30 +2977,128 @@ export type UpdateBotConsolidationSettingsInput = {
   effort?: string | null;
 };
 
-//----------------- BOT MEMORY DREAMING & KNOWLEDGE NOTES ------------
+//----------------- BOT MEMORY DREAMING, AUTOMATION & ACTIVITY ------------
 
 /**
- * Global schedule settings for periodic Bot memory dreaming (`app_config` key `bot_dream_settings`).
- * Shared across `bot-dream-settings.service.ts`, `bot-memory-dream.service.ts`, `bots.routes.ts`,
- * and backend tests.
+ * Model resolution strategy for per-Bot memory dreaming:
+ * - `'follow_consolidation'`: reuse the global background consolidation engine (or Bot default).
+ * - `'bot_default'`: always use this Bot's own foreground engine/model.
+ * - `'custom'`: use a Bot-specific provider/model/effort configured for dreaming.
  */
-export type BotDreamSettingsView = {
-  /** Whether automatic scheduled dreaming is enabled globally across active Bots. */
+export type BotDreamModelMode = 'follow_consolidation' | 'bot_default' | 'custom';
+
+/**
+ * Lightweight summary of a scheduled job bound to a Bot, surfaced inside the Bot
+ * automation settings tab so users can avoid schedule overlaps with dreaming windows.
+ */
+export type BotBoundScheduledJobSummary = {
+  id: string;
+  name: string;
+  cronExpression: string;
+  timezone: string;
   enabled: boolean;
-  /** Local wall-clock window start in `HH:MM` 24-hour format (default `'04:00'`). */
-  windowStart: string;
-  /** Local wall-clock window end in `HH:MM` 24-hour format (default `'06:00'`). Supports overnight wrap. */
-  windowEnd: string;
+  lastRunAt: string | null;
+  lastStatus: string | null;
 };
 
 /**
- * Typed payload accepted by `updateBotDreamSettings` from `PUT /api/bots/settings/dream`.
- * Shared across `bot-dream-settings.service.ts` and `bots.routes.ts`.
+ * Unified per-Bot automation & memory dreaming settings returned by
+ * `GET /api/bots/:botId/automation` and `PUT /api/bots/:botId/automation`.
+ * Shared across `bot-agenda.service.ts`, `bot-memory-dream.service.ts`, `bots.routes.ts`,
+ * and backend tests.
  */
-export type UpdateBotDreamSettingsInput = {
-  enabled: boolean;
-  windowStart: string;
-  windowEnd: string;
+export type BotAutomationSettingsView = {
+  botId: string;
+  schedulerEnabled: boolean;
+  agendaEnabled: boolean;
+  timezone: string;
+  quietStart: string;
+  quietEnd: string;
+  maxDailyChecks: number;
+  dailyRuns: number;
+  lastCheckAt: number | null;
+  dreamEnabled: boolean;
+  dreamWindowStart: string;
+  dreamWindowEnd: string;
+  dreamModelMode: BotDreamModelMode;
+  dreamProvider: BotCoordinatorProvider | null;
+  dreamModel: string | null;
+  dreamEffort: string | null;
+  boundJobs: BotBoundScheduledJobSummary[];
+};
+
+/**
+ * Category of a Bot background activity record surfaced in the Activity timeline.
+ * Shared across `bot-activity.store.ts`, `bot-memory-dream.service.ts`,
+ * `bot-auto-consolidator.service.ts`, `bot-agenda.service.ts`, `bot-memory-manager.service.ts`,
+ * and `bots.routes.ts`.
+ */
+export type BotActivityType =
+  | 'dream'
+  | 'consolidation'
+  | 'agenda_check'
+  | 'archive'
+  | 'scheduled_job';
+
+/** Outcome status recorded for one Bot background activity entry. */
+export type BotActivityStatus = 'running' | 'completed' | 'skipped' | 'preempted' | 'failed';
+
+/**
+ * Single structured activity entry stored in `<projectPath>/.bot/activity.jsonl`
+ * or synthesized from `scheduled_job_runs` when querying `GET /api/bots/:botId/activity`.
+ */
+export type BotActivityEntry = {
+  id: string;
+  botId: string;
+  type: BotActivityType;
+  status: BotActivityStatus;
+  trigger: string;
+  atMs: number;
+  durationMs?: number | null;
+  provider?: string | null;
+  model?: string | null;
+  summary: string;
+  sessionId?: string | null;
+  error?: string | null;
+  details?: Record<string, unknown> | null;
+};
+
+/** Paginated response payload returned by `GET /api/bots/:botId/activity`. */
+export type BotActivityListResponse = {
+  entries: BotActivityEntry[];
+  total: number;
+  hasMore: boolean;
+};
+
+/**
+ * Read-only, secret-masked status view of configured external read-only knowledge bases
+ * (QMD daemon and/or generic HTTP memory bridge) returned by `GET /api/bots/settings/external-memory`.
+ */
+export type BotExternalMemoryStatusView = {
+  qmd: {
+    configured: boolean;
+    url: string | null;
+    collections: string[];
+    searchMode: 'lex' | 'hybrid' | 'deep';
+    timeoutMs: number;
+    scoreDiscount: number;
+    hasApiKey: boolean;
+  };
+  httpBridge: {
+    configured: boolean;
+    url: string | null;
+    timeoutMs: number;
+    hasApiKey: boolean;
+  };
+};
+
+/** Result of `POST /api/bots/settings/external-memory/test`. */
+export type TestBotExternalMemoryResult = {
+  ok: boolean;
+  provider: 'qmd' | 'http' | 'none';
+  latencyMs: number;
+  hitsCount?: number;
+  error?: string;
 };
 
 /**
@@ -3077,9 +3175,10 @@ export type BotMemoryDreamService = {
   preempt(botId: string): boolean;
   /** Returns true when a dreaming run is currently in flight for `botId`. */
   isDreaming(botId: string): boolean;
-  /** Lists a Bot's topic knowledge notes together with its persisted dreaming metadata. */
+  /** Lists a Bot's topic knowledge notes, optional cold archive summary, and dreaming metadata. */
   listKnowledge(botId: string): {
     notes: BotKnowledgeNoteSummary[];
+    archiveNote: BotKnowledgeNoteSummary | null;
     dreamState: BotDreamState;
     isDreaming: boolean;
   };

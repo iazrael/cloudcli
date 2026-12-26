@@ -33,22 +33,23 @@ import type {
   BotCoordinatorProvider,
   BotDreamLastRunStats,
   BotDreamRunResult,
-  BotMemoryDreamService,
-  BotDreamSettingsView,
   BotDreamState,
   BotDreamTrigger,
   BotKnowledgeNoteDetail,
-  BotKnowledgeNoteSummary,
   BotMemoryCategory,
+  BotMemoryDreamService,
   BotRecord,
 } from '@/shared/types.js';
-import { AppError, isExistingDirectory, isValidKnowledgeNoteSlug } from '@/shared/utils.js';
-
-import { getBotConsolidationSettingsView } from './bot-consolidation-settings.service.js';
 import {
-  getBotDreamSettingsView,
-  isTimeWithinDreamWindow,
-} from './bot-dream-settings.service.js';
+  AppError,
+  isExistingDirectory,
+  isTimeWithinWallClockWindow,
+  isValidKnowledgeNoteSlug,
+} from '@/shared/utils.js';
+
+import { appendBotActivity } from './bot-activity.store.js';
+import { getBotDreamAutomationConfig } from './bot-agenda.service.js';
+import { getBotConsolidationSettingsView } from './bot-consolidation-settings.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import {
   botMemoryManager,
@@ -85,12 +86,14 @@ type BotDreamPromptRunner = (
   request: EphemeralAgentPromptRequest,
 ) => Promise<EphemeralAgentPromptResult>;
 
+type BotDreamAutomationConfig = ReturnType<typeof getBotDreamAutomationConfig>;
+
 type BotMemoryDreamServiceOptions = {
   runRegistry?: BotRunRegistry;
   memoryManager?: BotMemoryManager;
   runAgentPrompt?: BotDreamPromptRunner;
   timeoutMs?: number;
-  getDreamSettings?: () => BotDreamSettingsView;
+  getBotDreamConfig?: (botId: string) => BotDreamAutomationConfig;
   getConsolidationSettings?: () => BotConsolidationSettingsView;
   now?: () => Date;
   minIdleMs?: number;
@@ -697,7 +700,7 @@ export function createBotMemoryDreamService(
   const memoryManager = options.memoryManager ?? botMemoryManager;
   const runAgentPrompt = options.runAgentPrompt ?? runEphemeralAgentPrompt;
   const timeoutMs = options.timeoutMs ?? DEFAULT_DREAM_TIMEOUT_MS;
-  const getDreamSettings = options.getDreamSettings ?? getBotDreamSettingsView;
+  const getBotDreamConfig = options.getBotDreamConfig ?? getBotDreamAutomationConfig;
   const getConsolidationSettings = options.getConsolidationSettings ?? getBotConsolidationSettingsView;
   const now = options.now ?? (() => new Date());
   const minIdleMs = options.minIdleMs ?? AUTO_DREAM_MIN_IDLE_MS;
@@ -751,8 +754,19 @@ export function createBotMemoryDreamService(
     if (!bot) {
       throw new AppError('Bot not found.', { code: 'BOT_NOT_FOUND', statusCode: 404 });
     }
+    const archiveDetail = botWorkspaceStore.readMemoryArchiveNote(bot.projectPath);
+    const archiveNote = archiveDetail
+      ? {
+          slug: archiveDetail.slug,
+          relPath: archiveDetail.relPath,
+          title: archiveDetail.title,
+          sizeBytes: archiveDetail.sizeBytes,
+          updatedAtMs: archiveDetail.updatedAtMs,
+        }
+      : null;
     return {
       notes: botWorkspaceStore.listKnowledgeNotes(bot.projectPath),
+      archiveNote,
       dreamState: botWorkspaceStore.readDreamState(bot.projectPath),
       isDreaming: inFlightByBot.has(botId),
     };
@@ -760,14 +774,17 @@ export function createBotMemoryDreamService(
 
   const getKnowledgeNote = (botId: string, rawSlug: string): BotKnowledgeNoteDetail => {
     const slug = rawSlug.trim().toLowerCase();
-    if (!isValidKnowledgeNoteSlug(slug)) {
+    const isArchiveRead = slug === 'memory-archive';
+    if (!isArchiveRead && !isValidKnowledgeNoteSlug(slug)) {
       throw new AppError('Invalid knowledge note slug.', { code: 'INVALID_BOT_REQUEST', statusCode: 400 });
     }
     const bot = botsService.getBotById(botId);
     if (!bot) {
       throw new AppError('Bot not found.', { code: 'BOT_NOT_FOUND', statusCode: 404 });
     }
-    const note = botWorkspaceStore.readKnowledgeNote(bot.projectPath, slug);
+    const note = isArchiveRead
+      ? botWorkspaceStore.readMemoryArchiveNote(bot.projectPath)
+      : botWorkspaceStore.readKnowledgeNote(bot.projectPath, slug);
     if (!note) {
       throw new AppError('Knowledge note not found.', { code: 'KNOWLEDGE_NOTE_NOT_FOUND', statusCode: 404 });
     }
@@ -917,13 +934,23 @@ export function createBotMemoryDreamService(
       }
 
       const { systemPrompt, userPrompt, readOnlySlugs } = buildDreamPrompts(bundle);
+      const dreamConfig = getBotDreamConfig(botId);
       const consolidationSettings = getConsolidationSettings();
-      const useGlobal = consolidationSettings.mode === 'custom' && consolidationSettings.provider !== null;
-      const provider: BotCoordinatorProvider = useGlobal && consolidationSettings.provider
-        ? consolidationSettings.provider
-        : bot.defaultProvider;
-      const model = useGlobal ? consolidationSettings.model : bot.defaultModel;
-      const rawEffort = useGlobal ? consolidationSettings.effort : bot.defaultEffort;
+      let provider: BotCoordinatorProvider = bot.defaultProvider;
+      let model: string | null = bot.defaultModel;
+      let rawEffort: string | null = bot.defaultEffort;
+
+      if (dreamConfig.dreamModelMode === 'custom' && dreamConfig.dreamProvider) {
+        provider = dreamConfig.dreamProvider;
+        model = dreamConfig.dreamModel;
+        rawEffort = dreamConfig.dreamEffort;
+      } else if (dreamConfig.dreamModelMode === 'follow_consolidation') {
+        if (consolidationSettings.mode === 'custom' && consolidationSettings.provider) {
+          provider = consolidationSettings.provider;
+          model = consolidationSettings.model;
+          rawEffort = consolidationSettings.effort;
+        }
+      }
       const effort = resolveDreamEffort(provider, rawEffort);
 
       const promptResult = await runAgentPrompt({
@@ -962,6 +989,18 @@ export function createBotMemoryDreamService(
           lastError: null,
         };
         botWorkspaceStore.writeDreamState(bot.projectPath, nextState);
+        appendBotActivity(bot.projectPath, {
+          botId,
+          type: 'dream',
+          status: 'skipped',
+          trigger,
+          atMs: now().getTime(),
+          durationMs: Math.max(0, now().getTime() - startedAtMs),
+          provider,
+          model,
+          summary: plan.summary,
+          details: { reason: 'model_noop' },
+        });
         broadcastBotsChanged(botId, 'memory_dream');
         return {
           status: 'skipped',
@@ -1123,6 +1162,25 @@ export function createBotMemoryDreamService(
         lastError: null,
       };
       botWorkspaceStore.writeDreamState(bot.projectPath, nextState);
+      appendBotActivity(bot.projectPath, {
+        botId,
+        type: 'dream',
+        status: 'completed',
+        trigger,
+        atMs: now().getTime(),
+        durationMs: Math.max(0, now().getTime() - startedAtMs),
+        provider,
+        model,
+        summary: plan.summary,
+        details: {
+          stats,
+          backupDir,
+          upsertedFacts: plan.upsertFacts.map((fact) => fact.content.slice(0, 120)).slice(0, 6),
+          upsertedNotes: plan.upsertKnowledgeNotes.map((note) => note.slug),
+          deletedNotes: plan.deleteKnowledgeSlugs,
+          cleanedEpisodes: plan.cleanupEpisodeDateKeys,
+        },
+      });
       broadcastBotsChanged(botId, 'memory_dream');
 
       return {
@@ -1136,6 +1194,16 @@ export function createBotMemoryDreamService(
       };
     } catch (error) {
       if (isStale(botId, generation, controller.signal) || runRegistry.isBotRunning(botId)) {
+        appendBotActivity(bot.projectPath, {
+          botId,
+          type: 'dream',
+          status: 'preempted',
+          trigger,
+          atMs: now().getTime(),
+          durationMs: Math.max(0, now().getTime() - startedAtMs),
+          summary: commitStarted ? '整理被前台打断，已完成变更已保留' : '被前台对话打断，未写入变更',
+          details: { commitStarted, stats, backupDir },
+        });
         return {
           status: 'preempted',
           botId,
@@ -1161,6 +1229,16 @@ export function createBotMemoryDreamService(
         console.warn('[BotDream] Could not save failure state:', stateError);
         // Best-effort failure metadata recording.
       }
+      appendBotActivity(bot.projectPath, {
+        botId,
+        type: 'dream',
+        status: 'failed',
+        trigger,
+        atMs: now().getTime(),
+        durationMs: Math.max(0, now().getTime() - startedAtMs),
+        summary: '梦境整理执行失败',
+        error: message,
+      });
       if (trigger === 'manual') {
         throw error;
       }
@@ -1196,20 +1274,26 @@ export function createBotMemoryDreamService(
     lastPollAtMs = currentMs;
 
     try {
-      const settings = getDreamSettings();
-      if (!settings.enabled) {
-        return;
-      }
-      if (!isTimeWithinDreamWindow(currentDate, settings)) {
-        return;
-      }
-
       const activeBots = botsService.listBotsByProjectWithSummary(undefined, { includeArchived: false });
       for (const bot of activeBots) {
         if (disposed) {
           break;
         }
         if (bot.status !== 'active' || runRegistry.isBotRunning(bot.botId) || inFlightByBot.has(bot.botId)) {
+          continue;
+        }
+        const dreamConfig = getBotDreamConfig(bot.botId);
+        if (!dreamConfig.dreamEnabled) {
+          continue;
+        }
+        if (
+          !isTimeWithinWallClockWindow(
+            currentDate,
+            dreamConfig.dreamWindowStart,
+            dreamConfig.dreamWindowEnd,
+            dreamConfig.timezone,
+          )
+        ) {
           continue;
         }
         const lastActivityMs = lastActivityAtMsByBot.get(bot.botId) ?? serviceStartedAtMs;

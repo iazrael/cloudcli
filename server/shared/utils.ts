@@ -3810,4 +3810,63 @@ export function extractFirstMarkdownHeading(content: string): string | undefined
   return undefined;
 }
 
+const WALL_CLOCK_HHMM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+/**
+ * Parses a 24-hour `HH:MM` wall-clock string (`00:00`–`23:59`) into minutes since midnight,
+ * returning `null` for any invalid input.
+ * Consumed by `bot-agenda.service.ts` and `bot-memory-dream.service.ts`.
+ */
+export function parseWallClockMinutes(raw: unknown): number | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const match = WALL_CLOCK_HHMM_REGEX.exec(raw.trim());
+  if (!match?.[1] || !match[2]) {
+    return null;
+  }
+  return Number.parseInt(match[1], 10) * 60 + Number.parseInt(match[2], 10);
+}
+
+/**
+ * Returns true when `date` falls within the half-open wall-clock window `[start, end)` in
+ * `timeZone` (or server local time when omitted), supporting overnight windows where
+ * `start > end` (e.g. `22:00`–`08:00` or `23:00`–`02:00`).
+ * Consumed by `bot-agenda.service.ts` and `bot-memory-dream.service.ts`.
+ */
+export function isTimeWithinWallClockWindow(
+  date: Date,
+  start: string,
+  end: string,
+  timeZone?: string | null,
+): boolean {
+  const startMins = parseWallClockMinutes(start);
+  const endMins = parseWallClockMinutes(end);
+  if (startMins === null || endMins === null || startMins === endMins) {
+    return false;
+  }
+  let nowMins = date.getHours() * 60 + date.getMinutes();
+  if (timeZone && timeZone.trim()) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+        timeZone: timeZone.trim(),
+      }).formatToParts(date);
+      const hourPart = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+      const minPart = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+      if (Number.isFinite(hourPart) && Number.isFinite(minPart)) {
+        nowMins = (hourPart % 24) * 60 + minPart;
+      }
+    } catch {
+      // Fall back to server local wall-clock time on invalid timezone strings.
+    }
+  }
+  if (startMins < endMins) {
+    return nowMins >= startMins && nowMins < endMins;
+  }
+  return nowMins >= startMins || nowMins < endMins;
+}
+
 // ---------------------------

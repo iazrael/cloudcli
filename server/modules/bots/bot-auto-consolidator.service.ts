@@ -35,6 +35,7 @@ import type {
 } from '@/shared/types.js';
 import { AppError, isBotConsolidationCompactionNoise } from '@/shared/utils.js';
 
+import { appendBotActivity } from './bot-activity.store.js';
 import type { BotAgentPromptRunner } from './bot-agent-extractor.service.js';
 import { createAgentConsolidationExtractor } from './bot-agent-extractor.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
@@ -1238,6 +1239,26 @@ export function createBotAutoConsolidator(
         || totals.invalidatedFactsCount > 0
       ) {
         broadcastBotsChanged(botId, `consolidated:${trigger}`);
+        const parts: string[] = [];
+        if (totals.durableFactsWritten > 0) parts.push(`沉淀 ${totals.durableFactsWritten} 条长期记忆`);
+        if (totals.invalidatedFactsCount > 0) parts.push(`淘汰 ${totals.invalidatedFactsCount} 条旧记忆`);
+        if (totals.stateUpdated) parts.push('更新工作台');
+        if (totals.episodeWritten) parts.push('写入会话交接');
+        appendBotActivity(extractionBot.projectPath, {
+          botId,
+          type: 'consolidation',
+          status: 'completed',
+          trigger,
+          atMs: nowFn().getTime(),
+          summary: `后台增量整理：${parts.join('、')}`,
+          sessionId,
+          details: {
+            episodeWritten: totals.episodeWritten,
+            stateUpdated: totals.stateUpdated,
+            durableFactsWritten: totals.durableFactsWritten,
+            invalidatedFactsCount: totals.invalidatedFactsCount,
+          },
+        });
       }
 
       const consolidated: BotConsolidationResult = {
@@ -1260,6 +1281,19 @@ export function createBotAutoConsolidator(
         trigger,
         error: message,
       });
+      const currentBot = botsService.getBotById(botId);
+      if (currentBot) {
+        appendBotActivity(currentBot.projectPath, {
+          botId,
+          type: 'consolidation',
+          status: 'failed',
+          trigger,
+          atMs: nowFn().getTime(),
+          summary: `后台增量整理失败（${trigger}）`,
+          sessionId,
+          error: message,
+        });
+      }
       const failed: BotConsolidationResult = {
         status: 'failed',
         botId,

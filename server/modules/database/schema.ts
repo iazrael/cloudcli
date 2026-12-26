@@ -637,6 +637,16 @@ CREATE TABLE IF NOT EXISTS bot_agenda_settings (
   daily_day TEXT NOT NULL DEFAULT '',
   daily_runs INTEGER NOT NULL DEFAULT 0,
   last_check_at INTEGER,
+  quiet_start TEXT NOT NULL DEFAULT '22:00',
+  quiet_end TEXT NOT NULL DEFAULT '08:00',
+  max_daily_checks INTEGER NOT NULL DEFAULT 12,
+  dream_enabled INTEGER NOT NULL DEFAULT 0,
+  dream_window_start TEXT NOT NULL DEFAULT '04:00',
+  dream_window_end TEXT NOT NULL DEFAULT '06:00',
+  dream_model_mode TEXT NOT NULL DEFAULT 'follow_consolidation',
+  dream_provider TEXT,
+  dream_model TEXT,
+  dream_effort TEXT,
   updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS bot_agenda_items (
@@ -687,12 +697,12 @@ CREATE INDEX IF NOT EXISTS idx_bot_agenda_events_retry
   WHERE retry_at IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS suspend_project_agenda AFTER UPDATE OF isArchived ON projects
 WHEN NEW.isArchived = 1 BEGIN
-  UPDATE bot_agenda_settings SET enabled = 0
+  UPDATE bot_agenda_settings SET enabled = 0, dream_enabled = 0
     WHERE bot_id IN (SELECT bot_id FROM bots WHERE project_path = NEW.project_path);
 END;
 CREATE TRIGGER IF NOT EXISTS suspend_bot_agenda AFTER UPDATE OF status ON bots
 WHEN NEW.status <> 'active' BEGIN
-  UPDATE bot_agenda_settings SET enabled = 0 WHERE bot_id = NEW.bot_id;
+  UPDATE bot_agenda_settings SET enabled = 0, dream_enabled = 0 WHERE bot_id = NEW.bot_id;
 END;
 CREATE TRIGGER IF NOT EXISTS suspend_user_agenda AFTER UPDATE OF is_active ON users
 WHEN NEW.is_active = 0 BEGIN

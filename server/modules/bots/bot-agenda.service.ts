@@ -27,15 +27,29 @@ import {
   botsDb,
   getConnection,
   projectsDb,
+  scheduledJobsDb,
   sessionsDb,
 } from '@/modules/database/index.js';
 import { deliverAgendaNotice } from '@/modules/notifications/index.js';
 import { scheduledJobsSettingsService } from '@/modules/scheduled-jobs/index.js';
 import { broadcastBotsChanged, chatRunRegistry, runDetachedChatTurn } from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
-import type { BotWorkingState, LLMProvider } from '@/shared/types.js';
-import { AppError } from '@/shared/utils.js';
+import type {
+  BotAutomationSettingsView,
+  BotCoordinatorProvider,
+  BotDreamModelMode,
+  BotWorkingState,
+  LLMProvider,
+} from '@/shared/types.js';
+import {
+  AppError,
+  isTimeWithinWallClockWindow,
+  parseWallClockMinutes,
+} from '@/shared/utils.js';
 
+import { BOT_COORDINATOR_PROVIDERS } from '../../../shared/protocol/capabilities.js';
+
+import { appendBotActivity } from './bot-activity.store.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
 import type { BotRunRegistry } from './bot-run-registry.service.js';
@@ -142,6 +156,16 @@ type AgendaSettingsRow = {
   daily_day: string;
   daily_runs: number;
   last_check_at: number | null;
+  quiet_start: string;
+  quiet_end: string;
+  max_daily_checks: number;
+  dream_enabled: number;
+  dream_window_start: string;
+  dream_window_end: string;
+  dream_model_mode: string;
+  dream_provider: string | null;
+  dream_model: string | null;
+  dream_effort: string | null;
   updated_at: number;
 };
 
@@ -190,6 +214,34 @@ export const botAgendaSettingsUpdateSchema = z
   .object({
     enabled: z.boolean(),
     timezone: z.string().trim().min(1).max(80).optional(),
+  })
+  .strict();
+
+const VALID_DREAM_MODEL_MODES: ReadonlySet<string> = new Set([
+  'follow_consolidation',
+  'bot_default',
+  'custom',
+]);
+const VALID_COORDINATOR_PROVIDERS: ReadonlySet<string> = new Set(BOT_COORDINATOR_PROVIDERS);
+
+/**
+ * Strict REST input schema for `PUT /api/bots/:botId/automation`.
+ * Consumed by `bots.routes.ts`.
+ */
+export const botAutomationSettingsUpdateSchema = z
+  .object({
+    agendaEnabled: z.boolean().optional(),
+    timezone: z.string().trim().min(1).max(80).optional(),
+    quietStart: z.string().trim().min(1).max(16).optional(),
+    quietEnd: z.string().trim().min(1).max(16).optional(),
+    maxDailyChecks: z.number().int().min(1).max(48).optional(),
+    dreamEnabled: z.boolean().optional(),
+    dreamWindowStart: z.string().trim().min(1).max(16).optional(),
+    dreamWindowEnd: z.string().trim().min(1).max(16).optional(),
+    dreamModelMode: z.enum(['follow_consolidation', 'bot_default', 'custom']).optional(),
+    dreamProvider: z.enum(BOT_COORDINATOR_PROVIDERS).nullable().optional(),
+    dreamModel: z.string().trim().max(200).nullable().optional(),
+    dreamEffort: z.string().trim().max(64).nullable().optional(),
   })
   .strict();
 
@@ -791,6 +843,8 @@ export function getBotAgendaBoard(
   const todayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: effectiveZone }).format(new Date(now));
   const dailyRunsToday = settings.daily_day === todayKey ? settings.daily_runs : 0;
 
+  const effectiveDailyLimit = Math.max(1, Math.min(48, settings.max_daily_checks || MAX_DAILY_AGENDA_CHECKS));
+
   return {
     schedulerEnabled: scheduledJobsSettingsService.isEnabled(),
     now,
@@ -800,7 +854,7 @@ export function getBotAgendaBoard(
       checkSessionId: settings.check_session_id,
       dailyDay: todayKey,
       dailyRuns: dailyRunsToday,
-      dailyLimit: MAX_DAILY_AGENDA_CHECKS,
+      dailyLimit: effectiveDailyLimit,
       lastCheckAt: settings.last_check_at,
       nextDueAt,
     },
@@ -808,6 +862,229 @@ export function getBotAgendaBoard(
     activeItems,
     resolvedItems,
   };
+}
+
+function resolveDreamModelMode(raw: string | null | undefined): BotDreamModelMode {
+  if (raw && VALID_DREAM_MODEL_MODES.has(raw)) {
+    return raw as BotDreamModelMode;
+  }
+  return 'follow_consolidation';
+}
+
+function resolveOptionalProvider(raw: string | null | undefined): BotCoordinatorProvider | null {
+  if (raw && VALID_COORDINATOR_PROVIDERS.has(raw)) {
+    return raw as BotCoordinatorProvider;
+  }
+  return null;
+}
+
+/**
+ * Returns the Bot's unified automation & dreaming configuration (`GET /api/bots/:botId/automation`).
+ * Consumed by `bots.routes.ts` and tests.
+ */
+export function getBotAutomationSettings(
+  botId: string,
+  options: { userId?: number | null; now?: number } = {},
+): BotAutomationSettingsView {
+  const bot = botsDb.getById(botId);
+  if (!bot) {
+    throw new AppError(`Bot not found: ${botId}`, { code: 'BOT_NOT_FOUND', statusCode: 404 });
+  }
+  const now = options.now ?? Date.now();
+  const settings = ensureSettingsRow(botId, options.userId);
+  const effectiveZone = settings.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const todayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: effectiveZone }).format(new Date(now));
+  const dailyRunsToday = settings.daily_day === todayKey ? settings.daily_runs : 0;
+  const dreamModelMode = resolveDreamModelMode(settings.dream_model_mode);
+  const boundJobs = scheduledJobsDb.listByBotId(botId).map((job) => ({
+    id: job.id,
+    name: job.name,
+    cronExpression: job.cron_expression,
+    timezone: job.timezone,
+    enabled: job.enabled === 1,
+    lastRunAt: job.last_run_at,
+    lastStatus: job.last_status,
+  }));
+
+  return {
+    botId,
+    schedulerEnabled: scheduledJobsSettingsService.isEnabled(),
+    agendaEnabled: settings.enabled === 1,
+    timezone: effectiveZone,
+    quietStart: settings.quiet_start || '22:00',
+    quietEnd: settings.quiet_end || '08:00',
+    maxDailyChecks: Math.max(1, Math.min(48, settings.max_daily_checks || MAX_DAILY_AGENDA_CHECKS)),
+    dailyRuns: dailyRunsToday,
+    lastCheckAt: settings.last_check_at,
+    dreamEnabled: settings.dream_enabled === 1,
+    dreamWindowStart: settings.dream_window_start || '04:00',
+    dreamWindowEnd: settings.dream_window_end || '06:00',
+    dreamModelMode,
+    dreamProvider: dreamModelMode === 'custom' ? resolveOptionalProvider(settings.dream_provider) : null,
+    dreamModel: dreamModelMode === 'custom' ? (settings.dream_model?.trim() || null) : null,
+    dreamEffort: dreamModelMode === 'custom' ? (settings.dream_effort?.trim() || null) : null,
+    boundJobs,
+  };
+}
+
+/**
+ * Returns one Bot's persisted dreaming schedule & model configuration for `BotMemoryDreamService`.
+ * Consumed by `bot-memory-dream.service.ts` and tests.
+ */
+export function getBotDreamAutomationConfig(botId: string): {
+  dreamEnabled: boolean;
+  dreamWindowStart: string;
+  dreamWindowEnd: string;
+  timezone: string;
+  dreamModelMode: BotDreamModelMode;
+  dreamProvider: BotCoordinatorProvider | null;
+  dreamModel: string | null;
+  dreamEffort: string | null;
+} {
+  const existing = getConnection()
+    .prepare('SELECT * FROM bot_agenda_settings WHERE bot_id = ?')
+    .get(botId) as AgendaSettingsRow | undefined;
+  const dreamModelMode = resolveDreamModelMode(existing?.dream_model_mode);
+  return {
+    dreamEnabled: existing?.dream_enabled === 1,
+    dreamWindowStart: existing?.dream_window_start || '04:00',
+    dreamWindowEnd: existing?.dream_window_end || '06:00',
+    timezone: existing?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    dreamModelMode,
+    dreamProvider: dreamModelMode === 'custom' ? resolveOptionalProvider(existing?.dream_provider) : null,
+    dreamModel: dreamModelMode === 'custom' ? (existing?.dream_model?.trim() || null) : null,
+    dreamEffort: dreamModelMode === 'custom' ? (existing?.dream_effort?.trim() || null) : null,
+  };
+}
+
+/**
+ * Updates a Bot's unified automation & dreaming configuration (`PUT /api/bots/:botId/automation`).
+ * Consumed by `bots.routes.ts` and tests.
+ */
+export function updateBotAutomationSettings(
+  botId: string,
+  userId: number,
+  rawInput: unknown,
+  now = Date.now(),
+): BotAutomationSettingsView {
+  const parsed = botAutomationSettingsUpdateSchema.parse(rawInput);
+  const bot = botsDb.getById(botId);
+  if (!bot) {
+    throw new AppError(`Bot not found: ${botId}`, { code: 'BOT_NOT_FOUND', statusCode: 404 });
+  }
+  if (bot.status !== 'active') {
+    throw new AppError('当前 Bot 已归档，无法修改自动化设置。', {
+      code: 'BOT_INACTIVE',
+      statusCode: 409,
+    });
+  }
+  const project = projectsDb.getProjectPath(bot.project_path);
+  if (!project || project.isArchived) {
+    throw new AppError('Bot 所属项目已归档或不可用。', {
+      code: 'BOT_PROJECT_INACTIVE',
+      statusCode: 409,
+    });
+  }
+
+  const existing = ensureSettingsRow(botId, userId, parsed.timezone);
+  const nextAgendaEnabled = parsed.agendaEnabled ?? (existing.enabled === 1);
+  // Only block turning autonomous checks ON while the global scheduler switch is off;
+  // allow editing dreaming/quiet hours or disabling checks on already-enabled Bots.
+  if (existing.enabled !== 1 && parsed.agendaEnabled === true && !scheduledJobsSettingsService.isEnabled()) {
+    throw new AppError('请先在系统设置中开启定时任务总开关。', {
+      code: 'SCHEDULER_DISABLED',
+      statusCode: 400,
+    });
+  }
+
+  const timezone = parsed.timezone ? resolveValidTimezone(parsed.timezone) : existing.timezone;
+  const quietStart = (parsed.quietStart ?? existing.quiet_start ?? '22:00').trim();
+  const quietEnd = (parsed.quietEnd ?? existing.quiet_end ?? '08:00').trim();
+  if (parseWallClockMinutes(quietStart) === null || parseWallClockMinutes(quietEnd) === null) {
+    throw new AppError('免打扰时间段必须使用 24 小时制 HH:MM 格式。', {
+      code: 'INVALID_BOT_AUTOMATION_SETTINGS',
+      statusCode: 400,
+    });
+  }
+  if (quietStart === quietEnd) {
+    throw new AppError('免打扰开始与结束时间不能相同。', {
+      code: 'INVALID_BOT_AUTOMATION_SETTINGS',
+      statusCode: 400,
+    });
+  }
+
+  const maxDailyChecks = parsed.maxDailyChecks
+    ?? Math.max(1, Math.min(48, existing.max_daily_checks || MAX_DAILY_AGENDA_CHECKS));
+
+  const nextDreamEnabled = parsed.dreamEnabled ?? (existing.dream_enabled === 1);
+  const dreamWindowStart = (parsed.dreamWindowStart ?? existing.dream_window_start ?? '04:00').trim();
+  const dreamWindowEnd = (parsed.dreamWindowEnd ?? existing.dream_window_end ?? '06:00').trim();
+  if (parseWallClockMinutes(dreamWindowStart) === null || parseWallClockMinutes(dreamWindowEnd) === null) {
+    throw new AppError('梦境整理时间段必须使用 24 小时制 HH:MM 格式。', {
+      code: 'INVALID_BOT_AUTOMATION_SETTINGS',
+      statusCode: 400,
+    });
+  }
+  if (dreamWindowStart === dreamWindowEnd) {
+    throw new AppError('梦境整理开始与结束时间不能相同。', {
+      code: 'INVALID_BOT_AUTOMATION_SETTINGS',
+      statusCode: 400,
+    });
+  }
+
+  const nextDreamModelMode: BotDreamModelMode = parsed.dreamModelMode
+    ?? resolveDreamModelMode(existing.dream_model_mode);
+  let nextDreamProvider: string | null = null;
+  let nextDreamModel: string | null = null;
+  let nextDreamEffort: string | null = null;
+
+  if (nextDreamModelMode === 'custom') {
+    const candidateProvider = parsed.dreamProvider !== undefined
+      ? parsed.dreamProvider
+      : resolveOptionalProvider(existing.dream_provider);
+    if (!candidateProvider) {
+      throw new AppError('自定义梦境模型时必须选择有效的引擎。', {
+        code: 'INVALID_BOT_AUTOMATION_SETTINGS',
+        statusCode: 400,
+      });
+    }
+    nextDreamProvider = candidateProvider;
+    const rawModel = parsed.dreamModel !== undefined ? parsed.dreamModel : existing.dream_model;
+    nextDreamModel = rawModel?.trim() || null;
+    const rawEffort = parsed.dreamEffort !== undefined ? parsed.dreamEffort : existing.dream_effort;
+    nextDreamEffort = rawEffort?.trim() || null;
+  }
+
+  getConnection()
+    .prepare(
+      `UPDATE bot_agenda_settings
+       SET enabled = ?, timezone = ?, notify_user_id = ?,
+           quiet_start = ?, quiet_end = ?, max_daily_checks = ?,
+           dream_enabled = ?, dream_window_start = ?, dream_window_end = ?,
+           dream_model_mode = ?, dream_provider = ?, dream_model = ?, dream_effort = ?,
+           updated_at = ?
+       WHERE bot_id = ?`,
+    )
+    .run(
+      nextAgendaEnabled ? 1 : 0,
+      timezone,
+      userId,
+      quietStart,
+      quietEnd,
+      maxDailyChecks,
+      nextDreamEnabled ? 1 : 0,
+      dreamWindowStart,
+      dreamWindowEnd,
+      nextDreamModelMode,
+      nextDreamProvider,
+      nextDreamModel,
+      nextDreamEffort,
+      now,
+      botId,
+    );
+
+  broadcastBotsChanged(botId, 'automation_settings');
+  return getBotAutomationSettings(botId, { userId, now });
 }
 
 /**
@@ -1368,7 +1645,8 @@ async function deliverPendingAgendaNotices(
     .prepare(
       `SELECT e.seq, e.attempts, e.summary, e.bot_id AS botId,
               i.title AS itemTitle, i.status AS itemStatus,
-              s.timezone, u.id AS notifyUserId
+              s.timezone, s.quiet_start AS quietStart, s.quiet_end AS quietEnd,
+              u.id AS notifyUserId
        FROM bot_agenda_events e
        JOIN bot_agenda_items i ON i.id = e.item_id
        JOIN bot_agenda_settings s ON s.bot_id = e.bot_id
@@ -1390,6 +1668,8 @@ async function deliverPendingAgendaNotices(
     itemTitle: string;
     itemStatus: BotAgendaStatus;
     timezone: string;
+    quietStart: string | null;
+    quietEnd: string | null;
     notifyUserId: number | null;
   }>;
 
@@ -1407,10 +1687,9 @@ async function deliverPendingAgendaNotices(
       continue;
     }
     const zone = row.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-    const hour = Number(
-      new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hour12: false, timeZone: zone }).format(new Date(now)),
-    );
-    if (hour < 8 || hour >= 22) {
+    const quietStart = row.quietStart || '22:00';
+    const quietEnd = row.quietEnd || '08:00';
+    if (isTimeWithinWallClockWindow(new Date(now), quietStart, quietEnd, zone)) {
       continue;
     }
     const key = `${recipientId}:${row.botId}`;
@@ -1531,12 +1810,28 @@ export async function pollAgendaChecks(options: {
         const zone = settings.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
         const todayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(new Date(now));
 
-        if (settings.daily_day === todayKey && settings.daily_runs >= MAX_DAILY_AGENDA_CHECKS) {
-          db.prepare(
+        const dailyLimit = Math.max(1, Math.min(48, settings.max_daily_checks || MAX_DAILY_AGENDA_CHECKS));
+        if (settings.daily_day === todayKey && settings.daily_runs >= dailyLimit) {
+          const capMsg = `今日自动复查已达上限（${dailyLimit} 次），明日自动恢复`;
+          const markedCap = db.prepare(
             `UPDATE bot_agenda_items
-             SET last_error = '今日自动复查已达上限（12 次），明日自动恢复'
+             SET last_error = ?
              WHERE bot_id = ? AND status = 'active' AND next_check_at <= ? AND last_error = ''`,
-          ).run(botId, now);
+          ).run(capMsg, botId, now);
+          if (markedCap.changes > 0) {
+            const capBot = botsDb.getById(botId);
+            if (capBot) {
+              appendBotActivity(capBot.project_path, {
+                botId,
+                type: 'agenda_check',
+                status: 'skipped',
+                trigger: 'scheduled',
+                atMs: now,
+                summary: capMsg,
+                details: { dailyRuns: settings.daily_runs, dailyLimit },
+              });
+            }
+          }
           return;
         }
 
@@ -1674,6 +1969,7 @@ export async function pollAgendaChecks(options: {
           }
 
           const sessionId = resolvedSessionId;
+          const turnStartedAtMs = Date.now();
           let outcome: AgendaCheckTurnOutcome;
           try {
             lease.updateSessionId(sessionId);
@@ -1795,6 +2091,33 @@ export async function pollAgendaChecks(options: {
               });
             }
           })();
+
+          const checkedBot = botsDb.getById(botId);
+          if (checkedBot) {
+            const latestSettings = ensureSettingsRow(botId);
+            const latestRuns = latestSettings.daily_day === todayKey ? latestSettings.daily_runs : 0;
+            appendBotActivity(checkedBot.project_path, {
+              botId,
+              type: 'agenda_check',
+              status: turnFailed ? 'failed' : 'completed',
+              trigger: 'scheduled',
+              atMs: Date.now(),
+              durationMs: Math.max(0, Date.now() - turnStartedAtMs),
+              provider: checkedBot.default_provider,
+              model: checkedBot.default_model,
+              summary: turnFailed
+                ? `自主复查失败（涉及 ${claimedRows.length} 项议程）`
+                : `完成 ${claimedRows.length} 项工作台议程自主复查（今日 ${latestRuns}/${dailyLimit}）`,
+              sessionId: sessionId || null,
+              error: turnFailed ? (outcome.error || '复查回合未正常完成') : null,
+              details: {
+                itemCount: claimedRows.length,
+                items: claimedRows.map((it) => it.title).slice(0, 6),
+                dailyRuns: latestRuns,
+                dailyLimit,
+              },
+            });
+          }
 
           syncDerivedWorkingStateFromAgenda(botId);
           broadcastBotsChanged(botId, 'agenda_checked');

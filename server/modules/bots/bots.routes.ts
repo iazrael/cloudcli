@@ -14,19 +14,24 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 
 import type {
+  BotActivityType,
   BotCoordinatorProvider,
   BotMemoryCategory,
-  BotMemoryTier,
   BotMemoryDreamService,
+  BotMemoryTier,
 } from '@/shared/types.js';
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
 
 import { BOT_COORDINATOR_PROVIDERS } from '../../../shared/protocol/capabilities.js';
 
+import { listBotActivities } from './bot-activity.store.js';
 import {
   botAgendaSettingsUpdateSchema,
+  botAutomationSettingsUpdateSchema,
   getBotAgendaBoard,
+  getBotAutomationSettings,
   updateBotAgendaSettings,
+  updateBotAutomationSettings,
   withAgendaUnreadCounts,
 } from './bot-agenda.service.js';
 import {
@@ -34,11 +39,6 @@ import {
   resetBotConsolidationSettings,
   updateBotConsolidationSettings,
 } from './bot-consolidation-settings.service.js';
-import {
-  getBotDreamSettingsView,
-  resetBotDreamSettings,
-  updateBotDreamSettings,
-} from './bot-dream-settings.service.js';
 import {
   fetchBotEmbeddingModels,
   getBotEmbeddingSettingsView,
@@ -48,7 +48,11 @@ import {
 } from './bot-embedding-settings.service.js';
 import { botMemoryDreamService } from './bot-memory-dream.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
-import { botMemoryManager } from './bot-memory-manager.service.js';
+import {
+  botMemoryManager,
+  getBotExternalMemoryStatus,
+  testBotExternalMemoryConnection,
+} from './bot-memory-manager.service.js';
 import { botsService } from './bots.service.js';
 
 const VALID_TIERS: ReadonlySet<BotMemoryTier> = new Set(['episodic', 'semantic']);
@@ -57,6 +61,13 @@ const VALID_CATEGORIES: ReadonlySet<BotMemoryCategory> = new Set([
   'experience',
   'decision',
   'preference',
+]);
+const VALID_ACTIVITY_TYPES: ReadonlySet<BotActivityType> = new Set([
+  'dream',
+  'consolidation',
+  'agenda_check',
+  'archive',
+  'scheduled_job',
 ]);
 
 const workingStatePatchSchema = z.object({
@@ -133,12 +144,6 @@ const updateConsolidationSettingsBodySchema = z.object({
   provider: z.enum(BOT_COORDINATOR_PROVIDERS).nullable().optional(),
   model: z.string().trim().max(200).nullable().optional(),
   effort: z.string().trim().max(64).nullable().optional(),
-}).strict();
-
-const updateDreamSettingsBodySchema = z.object({
-  enabled: z.boolean(),
-  windowStart: z.string().trim().min(1).max(16),
-  windowEnd: z.string().trim().min(1).max(16),
 }).strict();
 
 function parseBody<T>(schema: z.ZodType<T>, rawBody: unknown): T {
@@ -289,6 +294,35 @@ export function createBotsRouter(options: {
     res.json(createApiSuccessResponse(board));
   }));
 
+  router.get('/:botId/automation', asyncHandler(async (req: Request, res: Response) => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const userId = ownerId(req);
+    const settings = getBotAutomationSettings(botId, {
+      userId: Number.isSafeInteger(userId) && userId > 0 ? userId : null,
+    });
+    res.json(createApiSuccessResponse({ settings }));
+  }));
+
+  router.put('/:botId/automation', asyncHandler(async (req: Request, res: Response) => {
+    const userId = ownerId(req);
+    if (!Number.isSafeInteger(userId) || userId <= 0) {
+      throw new AppError('需要登录', { code: 'UNAUTHORIZED', statusCode: 401 });
+    }
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const body = parseBody(botAutomationSettingsUpdateSchema, req.body);
+    const settings = updateBotAutomationSettings(botId, userId, body);
+    res.json(createApiSuccessResponse({ settings }));
+  }));
+
+  router.get('/:botId/activity', asyncHandler(async (req: Request, res: Response) => {
+    const botId = readRequiredParam(req.params.botId, 'botId');
+    const types = parseEnumListQuery(req.query.type, req.query.types, VALID_ACTIVITY_TYPES, 'type');
+    const limit = parseOptionalIntQuery(req.query.limit, 'limit', { min: 1, max: 100 });
+    const offset = parseOptionalIntQuery(req.query.offset, 'offset', { min: 0, max: 10_000 });
+    const result = listBotActivities(botId, { types, limit, offset });
+    res.json(createApiSuccessResponse(result));
+  }));
+
   router.get(
     '/',
     asyncHandler(async (req: Request, res: Response) => {
@@ -390,29 +424,20 @@ export function createBotsRouter(options: {
     }),
   );
 
-  // Static `/settings/dream` routes MUST precede `/:botId`.
+  // Static `/settings/external-memory*` routes MUST precede `/:botId`.
   router.get(
-    '/settings/dream',
+    '/settings/external-memory',
     asyncHandler(async (_req: Request, res: Response) => {
-      const settings = getBotDreamSettingsView();
-      res.json(createApiSuccessResponse({ settings }));
+      const status = getBotExternalMemoryStatus();
+      res.json(createApiSuccessResponse({ status }));
     }),
   );
 
-  router.put(
-    '/settings/dream',
-    asyncHandler(async (req: Request, res: Response) => {
-      const body = parseBody(updateDreamSettingsBodySchema, req.body);
-      const settings = updateBotDreamSettings(body);
-      res.json(createApiSuccessResponse({ settings }));
-    }),
-  );
-
-  router.delete(
-    '/settings/dream',
+  router.post(
+    '/settings/external-memory/test',
     asyncHandler(async (_req: Request, res: Response) => {
-      const settings = resetBotDreamSettings();
-      res.json(createApiSuccessResponse({ settings }));
+      const result = await testBotExternalMemoryConnection();
+      res.json(createApiSuccessResponse({ result }));
     }),
   );
 

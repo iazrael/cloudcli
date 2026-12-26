@@ -1,7 +1,9 @@
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
+  Activity,
   AlertTriangle,
+  Archive,
   Ban,
   BellRing,
   BookOpen,
@@ -27,10 +29,13 @@ import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
 import { ActionMenu, Button, Input } from '@/shared/ui';
 import { cn } from '@/shared/utils';
 import type {
+  BotActivityEntry,
+  BotActivityType,
   BotAgendaItem,
   BotMemoryCategory,
   BotSummary,
 } from '@/shared/types';
+import { useBotActivity } from '@/modules/bots/hooks/useBotActivity';
 import { useBotAgenda } from '@/modules/bots/hooks/useBotAgenda';
 import { useBotDetail } from '@/modules/bots/hooks/useBotDetail';
 import { useBotKnowledge } from '@/modules/bots/hooks/useBotKnowledge';
@@ -46,7 +51,18 @@ type BotMemoryPanelProps = {
   onQuoteAgendaItem?: (quoteText: string) => void;
 };
 
-type PanelTab = 'workbench' | 'memory';
+type PanelTab = 'workbench' | 'memory' | 'activity';
+
+function formatDurationCompact(durationMs: number | null | undefined): string {
+  if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs <= 0) {
+    return '';
+  }
+  if (durationMs < 1000) {
+    return `${durationMs}ms`;
+  }
+  const sec = durationMs / 1000;
+  return sec < 60 ? `${sec.toFixed(1)}s` : `${Math.floor(sec / 60)}m${Math.round(sec % 60)}s`;
+}
 
 function formatMemoryTimestamp(recordedAtMs: number): string {
   try {
@@ -91,8 +107,10 @@ export function BotMemoryPanel({
   const { bot: loadedBot } = useBotDetail(botId);
   const bot = loadedBot ?? initialBot;
 
-  // Active sub-tab inside the docked panel (`workbench` for read-only agenda, `memory` for long-term memory).
+  // Active sub-tab inside the docked panel (`workbench`, `memory`, or `activity`).
   const [activeTab, setActiveTab] = useState<PanelTab>('workbench');
+  // Active type filter inside the Activity timeline tab.
+  const [activityFilter, setActivityFilter] = useState<BotActivityType | 'all'>('all');
   // Live text inside the memory search box before submission.
   const [searchDraft, setSearchDraft] = useState('');
   // Committed query sent to `GET /api/bots/:botId/memory`.
@@ -101,8 +119,9 @@ export function BotMemoryPanel({
   const [categoryFilter, setCategoryFilter] = useState<BotMemoryCategory | 'all'>('all');
   // Whether invalidated ledger entries should also be displayed for audit.
   const [includeInvalidated, setIncludeInvalidated] = useState(false);
-  // Informational notice after invalidating a memory or rebuilding the FTS5 index.
-  const [memoryNotice, setMemoryNotice] = useState<string | null>(null);
+  // Informational notice after invalidating a memory or rebuilding the FTS5 index, scoped per botId.
+  const [memoryNoticeEntry, setMemoryNoticeEntry] = useState<{ botId: string; text: string } | null>(null);
+  const memoryNotice = memoryNoticeEntry?.botId === botId ? memoryNoticeEntry.text : null;
 
   const isReadOnly = Boolean(bot && bot.status !== 'active');
 
@@ -144,6 +163,7 @@ export function BotMemoryPanel({
 
   const {
     notes: knowledgeNotes,
+    archiveNote,
     dreamState,
     dreaming,
     error: knowledgeError,
@@ -152,6 +172,17 @@ export function BotMemoryPanel({
     selectNote,
     triggerDream,
   } = useBotKnowledge(botId, Boolean(botId) && activeTab === 'memory');
+
+  const {
+    entries: activityEntries,
+    total: activityTotal,
+    hasMore: activityHasMore,
+    loading: activityLoading,
+    loadingMore: activityLoadingMore,
+    error: activityError,
+    reload: reloadActivity,
+    loadMore: loadMoreActivity,
+  } = useBotActivity(botId, activityFilter, Boolean(botId) && activeTab === 'activity');
 
   const handleSearchSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -164,14 +195,14 @@ export function BotMemoryPanel({
     }
     const ok = await invalidateRecord(recordId);
     if (ok) {
-      setMemoryNotice(t('notices.memoryInvalidatedHint'));
+      setMemoryNoticeEntry({ botId, text: t('notices.memoryInvalidatedHint') });
     }
   };
 
   const handleRebuild = async () => {
     const indexedCount = await rebuildIndex();
     if (indexedCount !== null) {
-      setMemoryNotice(t('notices.indexRebuilt', { count: indexedCount }));
+      setMemoryNoticeEntry({ botId, text: t('notices.indexRebuilt', { count: indexedCount }) });
     }
   };
 
@@ -185,17 +216,18 @@ export function BotMemoryPanel({
     }
     await reloadMemory();
     if (result.status === 'completed') {
-      setMemoryNotice(
-        t('notices.dreamCompleted', {
+      setMemoryNoticeEntry({
+        botId,
+        text: t('notices.dreamCompleted', {
           summary: result.summary,
           notes: result.stats.knowledgeUpserted,
           retired: result.stats.coreRetired,
         }),
-      );
+      });
     } else if (result.status === 'skipped') {
-      setMemoryNotice(t('notices.dreamSkipped', { summary: result.summary }));
+      setMemoryNoticeEntry({ botId, text: t('notices.dreamSkipped', { summary: result.summary }) });
     } else if (result.status === 'preempted') {
-      setMemoryNotice(t('notices.dreamPreempted'));
+      setMemoryNoticeEntry({ botId, text: t('notices.dreamPreempted') });
     }
   };
 
@@ -433,14 +465,14 @@ export function BotMemoryPanel({
 
       {/* Segmented switcher */}
       <div className="border-b border-border/60 px-3 py-2">
-        <div role="tablist" className="grid grid-cols-2 rounded-lg bg-muted/60 p-0.5">
+        <div role="tablist" className="grid grid-cols-3 rounded-lg bg-muted/60 p-0.5">
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === 'workbench'}
             onClick={() => setActiveTab('workbench')}
             className={cn(
-              'rounded-md px-2.5 py-1.5 text-xs font-medium transition-all',
+              'rounded-md px-2 py-1.5 text-xs font-medium transition-all',
               activeTab === 'workbench'
                 ? 'bg-background text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground',
@@ -454,7 +486,7 @@ export function BotMemoryPanel({
             aria-selected={activeTab === 'memory'}
             onClick={() => setActiveTab('memory')}
             className={cn(
-              'flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-all',
+              'flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium transition-all',
               activeTab === 'memory'
                 ? 'bg-background text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground',
@@ -464,6 +496,21 @@ export function BotMemoryPanel({
             <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
               {total}
             </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'activity'}
+            onClick={() => setActiveTab('activity')}
+            className={cn(
+              'flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium transition-all',
+              activeTab === 'activity'
+                ? 'bg-background text-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <Activity className="h-3 w-3" />
+            <span>{t('drawer.tabActivity')}</span>
           </button>
         </div>
       </div>
@@ -602,7 +649,7 @@ export function BotMemoryPanel({
               </details>
             )}
           </div>
-        ) : (
+        ) : activeTab === 'memory' ? (
           <div className="space-y-3">
             {/* Dreaming status & manual trigger */}
             <div className="rounded-lg border border-border/75 bg-muted/20 px-3 py-2.5 text-xs">
@@ -646,8 +693,8 @@ export function BotMemoryPanel({
               )}
             </div>
 
-            {/* Topic knowledge notes (.bot/knowledge/*.md) */}
-            {knowledgeNotes.length > 0 && (
+            {/* Topic knowledge notes (.bot/knowledge/*.md) & read-only cold archive */}
+            {(knowledgeNotes.length > 0 || archiveNote) && (
               <details className="rounded-lg border border-border/70 bg-card/60 px-3 py-2 text-xs">
                 <summary className="flex cursor-pointer select-none items-center justify-between text-xs font-medium text-foreground">
                   <span className="inline-flex items-center gap-1.5">
@@ -655,7 +702,7 @@ export function BotMemoryPanel({
                     <span>{t('drawer.knowledgeNotesTitle')}</span>
                   </span>
                   <span className="text-[11px] tabular-nums text-muted-foreground">
-                    {knowledgeNotes.length}
+                    {knowledgeNotes.length + (archiveNote ? 1 : 0)}
                   </span>
                 </summary>
                 <ul className="mt-2 space-y-1.5">
@@ -689,6 +736,35 @@ export function BotMemoryPanel({
                       </li>
                     );
                   })}
+                  {archiveNote && (
+                    <li className="rounded-md border border-dashed border-border/70 bg-muted/20">
+                      <button
+                        type="button"
+                        onClick={() => void selectNote(archiveNote.slug)}
+                        className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-accent/50"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 truncate font-medium text-foreground">
+                            <Archive className="h-3 w-3 flex-shrink-0 text-muted-foreground" />
+                            <span className="truncate">{t('drawer.coldArchiveTitle')}</span>
+                          </div>
+                          <div className="truncate text-[10px] text-muted-foreground">{archiveNote.relPath}</div>
+                        </div>
+                        {loadingNoteSlug === archiveNote.slug ? (
+                          <Loader2 className="h-3.5 w-3.5 flex-shrink-0 animate-spin text-muted-foreground" />
+                        ) : openNote?.slug === archiveNote.slug ? (
+                          <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
+                        )}
+                      </button>
+                      {openNote?.slug === archiveNote.slug && (
+                        <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words border-t border-border/50 bg-muted/25 px-2.5 py-2 font-sans text-[11px] leading-relaxed text-foreground">
+                          {openNote.content}
+                        </pre>
+                      )}
+                    </li>
+                  )}
                 </ul>
               </details>
             )}
@@ -805,7 +881,7 @@ export function BotMemoryPanel({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setMemoryNotice(null)}
+                  onClick={() => setMemoryNoticeEntry(null)}
                   className="flex-shrink-0 text-blue-600/70 hover:text-blue-800 dark:text-blue-300"
                 >
                   <X className="h-3 w-3" />
@@ -941,6 +1017,223 @@ export function BotMemoryPanel({
                     className="w-full text-xs"
                   >
                     {loadingMore ? t('sidebar.loading') : t('drawer.loadMore')}
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {/* Activity filter pills & refresh */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1">
+                {(
+                  [
+                    { key: 'all', label: t('activity.filterAll') },
+                    { key: 'dream', label: t('activity.typeDream') },
+                    { key: 'consolidation', label: t('activity.typeConsolidation') },
+                    { key: 'agenda_check', label: t('activity.typeAgendaCheck') },
+                    { key: 'scheduled_job', label: t('activity.typeScheduledJob') },
+                    { key: 'archive', label: t('activity.typeArchive') },
+                  ] as const
+                ).map(({ key, label }) => {
+                  const selected = activityFilter === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setActivityFilter(key)}
+                      className={cn(
+                        'rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                        selected
+                          ? 'border-primary/40 bg-primary/10 text-primary'
+                          : 'border-border/70 bg-background text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={() => void reloadActivity()}
+                disabled={activityLoading}
+                className="inline-flex items-center gap-1 rounded-md border border-border/70 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+              >
+                <RefreshCw className={cn('h-3 w-3', activityLoading && 'animate-spin')} />
+                <span>{t('activity.refresh')}</span>
+              </button>
+            </div>
+
+            {activityError && (
+              <div className="rounded-md border border-red-200 bg-red-50 px-2.5 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                {activityError}
+              </div>
+            )}
+
+            <div className="text-[11px] text-muted-foreground">
+              {t('activity.totalCount', { count: activityTotal })}
+            </div>
+
+            {activityLoading && activityEntries.length === 0 ? (
+              <div className="flex items-center justify-center py-8 text-xs text-muted-foreground">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                {t('activity.loading')}
+              </div>
+            ) : activityEntries.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-border/80 bg-muted/20 px-4 py-8 text-center text-xs text-muted-foreground">
+                {t('activity.empty')}
+              </div>
+            ) : (
+              <div
+                aria-busy={activityLoading}
+                className={cn(
+                  'space-y-2.5 transition-opacity',
+                  activityLoading && 'pointer-events-none opacity-50',
+                )}
+              >
+                {activityEntries.map((entry: BotActivityEntry) => {
+                  const typeLabel = entry.type === 'dream'
+                    ? t('activity.typeDream')
+                    : entry.type === 'consolidation'
+                      ? t('activity.typeConsolidation')
+                      : entry.type === 'agenda_check'
+                        ? t('activity.typeAgendaCheck')
+                        : entry.type === 'scheduled_job'
+                          ? t('activity.typeScheduledJob')
+                          : t('activity.typeArchive');
+                  const statusClass = entry.status === 'running'
+                    ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                    : entry.status === 'completed'
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : entry.status === 'failed'
+                        ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+                        : entry.status === 'preempted'
+                          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          : 'bg-muted text-muted-foreground';
+                  const statusLabel = entry.status === 'running'
+                    ? t('activity.statusRunning')
+                    : entry.status === 'completed'
+                      ? t('activity.statusCompleted')
+                      : entry.status === 'failed'
+                        ? t('activity.statusFailed')
+                        : entry.status === 'preempted'
+                          ? t('activity.statusPreempted')
+                          : t('activity.statusSkipped');
+                  const durationText = formatDurationCompact(entry.durationMs);
+                  const details = entry.details;
+                  const upsertedNotes = Array.isArray(details?.upsertedNotes)
+                    ? (details.upsertedNotes as string[])
+                    : [];
+                  const cleanedEpisodes = Array.isArray(details?.cleanedEpisodes)
+                    ? (details.cleanedEpisodes as string[])
+                    : [];
+                  const upsertedFacts = Array.isArray(details?.upsertedFacts)
+                    ? (details.upsertedFacts as string[])
+                    : [];
+                  const backupDir = typeof details?.backupDir === 'string' ? details.backupDir : null;
+                  const hasRichDetails = upsertedNotes.length > 0
+                    || cleanedEpisodes.length > 0
+                    || upsertedFacts.length > 0
+                    || Boolean(backupDir);
+
+                  return (
+                    <article
+                      key={entry.id}
+                      className="space-y-1.5 rounded-lg border border-border/80 bg-card p-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                            {typeLabel}
+                          </span>
+                          <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-medium', statusClass)}>
+                            {statusLabel}
+                          </span>
+                          {durationText && (
+                            <span className="text-[10px] tabular-nums text-muted-foreground">
+                              {durationText}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[10px] tabular-nums text-muted-foreground">
+                          {formatMemoryTimestamp(entry.atMs)}
+                        </span>
+                      </div>
+
+                      <p className="break-words leading-relaxed text-foreground">{entry.summary}</p>
+
+                      {entry.error && (
+                        <p className="break-words text-[11px] text-destructive">{entry.error}</p>
+                      )}
+
+                      {(entry.provider || entry.model) && (
+                        <div className="text-[10px] text-muted-foreground">
+                          {[entry.provider, entry.model].filter(Boolean).join(' · ')}
+                        </div>
+                      )}
+
+                      {hasRichDetails && (
+                        <details className="rounded-md bg-muted/35 px-2 py-1.5 text-[11px] text-muted-foreground">
+                          <summary className="cursor-pointer select-none font-medium text-foreground/85">
+                            {t('activity.detailsToggle')}
+                          </summary>
+                          <div className="mt-1.5 space-y-1">
+                            {upsertedNotes.length > 0 && (
+                              <div>
+                                <span className="font-medium text-foreground">{t('activity.detailNotes')}</span>{' '}
+                                <span className="font-mono text-[10px]">{upsertedNotes.join(', ')}</span>
+                              </div>
+                            )}
+                            {cleanedEpisodes.length > 0 && (
+                              <div>
+                                <span className="font-medium text-foreground">{t('activity.detailEpisodes')}</span>{' '}
+                                <span className="font-mono text-[10px]">{cleanedEpisodes.join(', ')}</span>
+                              </div>
+                            )}
+                            {upsertedFacts.length > 0 && (
+                              <ul className="list-disc space-y-0.5 pl-4">
+                                {upsertedFacts.map((fact, idx) => (
+                                  <li key={idx} className="break-words">{fact}</li>
+                                ))}
+                              </ul>
+                            )}
+                            {backupDir && (
+                              <div className="truncate font-mono text-[10px]">
+                                {t('activity.detailBackup', { path: backupDir })}
+                              </div>
+                            )}
+                          </div>
+                        </details>
+                      )}
+
+                      {entry.sessionId && onNavigateToSession && (
+                        <div className="border-t border-border/50 pt-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleJumpToSession(entry.sessionId as string)}
+                            className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            <span>{t('drawer.sourceSession')}</span>
+                          </button>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+
+                {activityHasMore && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void loadMoreActivity()}
+                    disabled={activityLoadingMore || activityLoading}
+                    className="w-full text-xs"
+                  >
+                    {activityLoadingMore ? t('sidebar.loading') : t('drawer.loadMore')}
                   </Button>
                 )}
               </div>

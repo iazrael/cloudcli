@@ -38,6 +38,8 @@ type QmdExternalMemoryProviderConfig = {
   scoreDiscount?: number;
   apiKey?: string;
   fetchImpl?: typeof fetch;
+  /** When true, propagate HTTP/network/schema errors instead of degrading fail-open to `[]` (used by connectivity probes). */
+  throwOnError?: boolean;
 };
 
 /** Default per-request timeout (ms) for QMD and external recall sub-budgets (< 1200ms auto-recall cap). */
@@ -971,6 +973,7 @@ export function createQmdExternalMemoryProvider(
   const scoreDiscount = parseScoreDiscount(config.scoreDiscount);
   const apiKey = config.apiKey?.trim() || '';
   const fetchImpl = config.fetchImpl ?? fetch;
+  const throwOnError = Boolean(config.throwOnError);
   let lastWarningAtMs = 0;
   let mcpRequestId = 0;
   const leadBodyCache = new Map<string, { body: string; expiresAtMs: number }>();
@@ -1115,6 +1118,9 @@ export function createQmdExternalMemoryProvider(
           signal: querySignal,
         });
         if (!response.ok) {
+          if (throwOnError) {
+            throw new Error(`QMD /query returned HTTP ${response.status}`);
+          }
           warnThrottled('QMD /query returned non-OK HTTP status; degrading to empty hits.', {
             status: response.status,
             baseUrl,
@@ -1125,6 +1131,9 @@ export function createQmdExternalMemoryProvider(
         const payload: unknown = await response.json();
         const rawItems = extractQmdRawItems(payload);
         if (!rawItems) {
+          if (throwOnError) {
+            throw new Error('QMD /query returned an unrecognized response payload.');
+          }
           warnThrottled('QMD /query returned an unrecognized payload shape; degrading to empty hits.', {
             baseUrl,
           });
@@ -1274,6 +1283,9 @@ export function createQmdExternalMemoryProvider(
           .sort((left, right) => right.score - left.score || right.recordedAtMs - left.recordedAtMs)
           .slice(0, input.limit);
       } catch (error) {
+        if (throwOnError) {
+          throw error;
+        }
         if (!signal?.aborted) {
           warnThrottled('QMD /query failed; degrading to local-only recall.', {
             baseUrl,
@@ -1353,27 +1365,55 @@ export function createQmdExternalMemoryProvider(
 }
 
 /**
+ * Parsed environment configuration for the read-only QMD external knowledge base.
+ * Single source of truth shared between provider construction and status reporting.
+ * Consumed by `bot-memory-manager.service.ts` and `qmd-external-memory.provider.ts`.
+ */
+export function readEnvQmdExternalMemoryConfig(): {
+  baseUrl: string | null;
+  collections: string[];
+  searchMode: QmdSearchMode;
+  timeoutMs: number;
+  scoreDiscount: number;
+  hasApiKey: boolean;
+} {
+  const baseUrl = process.env.CLOUDCLI_BOT_QMD_URL?.trim() || null;
+  const collections = parseCollectionsList(process.env.CLOUDCLI_BOT_QMD_COLLECTIONS);
+  const searchMode = parseQmdSearchMode(process.env.CLOUDCLI_BOT_QMD_SEARCH_MODE);
+  const timeoutMs = resolveEnvQmdTimeoutMs();
+  const scoreDiscount = parseScoreDiscount(process.env.CLOUDCLI_BOT_QMD_SCORE_DISCOUNT);
+  const hasApiKey = Boolean(process.env.CLOUDCLI_BOT_QMD_API_KEY?.trim());
+  return {
+    baseUrl,
+    collections,
+    searchMode,
+    timeoutMs,
+    scoreDiscount,
+    hasApiKey,
+  };
+}
+
+/**
  * Instantiates a read-only `QmdExternalMemoryProvider` from `CLOUDCLI_BOT_QMD_*` env vars,
  * returning `null` when `CLOUDCLI_BOT_QMD_URL` is unset.
  * Consumed by `bot-memory-manager.service.ts` and tests.
  */
-export function createEnvQmdExternalMemoryProvider(): BotExternalMemoryProvider | null {
-  const baseUrl = process.env.CLOUDCLI_BOT_QMD_URL?.trim();
-  if (!baseUrl) {
+export function createEnvQmdExternalMemoryProvider(
+  options: { throwOnError?: boolean } = {},
+): BotExternalMemoryProvider | null {
+  const envCfg = readEnvQmdExternalMemoryConfig();
+  if (!envCfg.baseUrl) {
     return null;
   }
-  const collections = parseCollectionsList(process.env.CLOUDCLI_BOT_QMD_COLLECTIONS);
-  const searchMode = parseQmdSearchMode(process.env.CLOUDCLI_BOT_QMD_SEARCH_MODE);
-  const timeoutMs = parsePositiveTimeoutMs(process.env.CLOUDCLI_BOT_QMD_TIMEOUT_MS, DEFAULT_QMD_TIMEOUT_MS);
-  const scoreDiscount = parseScoreDiscount(process.env.CLOUDCLI_BOT_QMD_SCORE_DISCOUNT);
   const apiKey = process.env.CLOUDCLI_BOT_QMD_API_KEY?.trim();
 
   return createQmdExternalMemoryProvider({
-    baseUrl,
-    ...(collections.length > 0 ? { collections } : {}),
-    searchMode,
-    timeoutMs,
-    scoreDiscount,
+    baseUrl: envCfg.baseUrl,
+    ...(envCfg.collections.length > 0 ? { collections: envCfg.collections } : {}),
+    searchMode: envCfg.searchMode,
+    timeoutMs: envCfg.timeoutMs,
+    scoreDiscount: envCfg.scoreDiscount,
     ...(apiKey ? { apiKey } : {}),
+    ...(options.throwOnError ? { throwOnError: true } : {}),
   });
 }

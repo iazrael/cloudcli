@@ -3,6 +3,7 @@ import type {
   ScheduledJobCreatePayload,
   ScheduledJobUpdatePayload,
   SignedMediaRequest,
+  UpdateBotAutomationSettingsPayload,
 } from '@/shared/types';
 import {
   expireAuthSession,
@@ -525,12 +526,20 @@ export const api = {
       put('/api/bots/settings/consolidation', body),
     resetConsolidationSettings: () =>
       del('/api/bots/settings/consolidation'),
-    getDreamSettings: (options: ApiRequestOptions = {}) =>
-      get('/api/bots/settings/dream', options),
-    updateDreamSettings: (body: { enabled: boolean; windowStart: string; windowEnd: string }) =>
-      put('/api/bots/settings/dream', body),
-    resetDreamSettings: () =>
-      del('/api/bots/settings/dream'),
+    getExternalMemoryStatus: (options: ApiRequestOptions = {}) =>
+      get('/api/bots/settings/external-memory', options),
+    testExternalMemory: () =>
+      post('/api/bots/settings/external-memory/test'),
+    getAutomationSettings: (botId: string, options: ApiRequestOptions = {}) =>
+      get(`/api/bots/${encodeURIComponent(botId)}/automation`, options),
+    updateAutomationSettings: (botId: string, body: UpdateBotAutomationSettingsPayload) =>
+      put(`/api/bots/${encodeURIComponent(botId)}/automation`, body),
+    listActivity: (
+      botId: string,
+      params: { type?: string; limit?: number; offset?: number } = {},
+      options: ApiRequestOptions = {},
+    ) =>
+      get(`/api/bots/${encodeURIComponent(botId)}/activity${query(params)}`, options),
     runDream: (botId: string) =>
       post(`/api/bots/${encodeURIComponent(botId)}/memory/dream`),
     listKnowledgeNotes: (botId: string, options: ApiRequestOptions = {}) =>

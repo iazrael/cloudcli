@@ -43,14 +43,26 @@ describe('BotMemorySettingsTab', () => {
         },
       }),
     );
-    vi.spyOn(api.bots, 'getDreamSettings').mockResolvedValue(
+    vi.spyOn(api.bots, 'getExternalMemoryStatus').mockResolvedValue(
       jsonResponse({
         success: true,
         data: {
-          settings: {
-            enabled: false,
-            windowStart: '04:00',
-            windowEnd: '06:00',
+          status: {
+            qmd: {
+              configured: false,
+              url: null,
+              collections: [],
+              searchMode: 'lex',
+              timeoutMs: 8000,
+              scoreDiscount: 0.72,
+              hasApiKey: false,
+            },
+            httpBridge: {
+              configured: false,
+              url: null,
+              timeoutMs: 8000,
+              hasApiKey: false,
+            },
           },
         },
       }),
@@ -130,6 +142,7 @@ describe('BotMemorySettingsTab', () => {
     );
 
     render(<BotMemorySettingsTab />);
+    fireEvent.click(screen.getByRole('tab', { name: /botsSubTabs\.retrieval/i }));
 
     const modelInput = (await screen.findByLabelText(/botMemory\.modelLabel/i)) as HTMLInputElement;
     expect(modelInput.value).toBe('bge-m3-mlx-8bit');
@@ -199,6 +212,7 @@ describe('BotMemorySettingsTab', () => {
     );
 
     render(<BotMemorySettingsTab />);
+    fireEvent.click(screen.getByRole('tab', { name: /botsSubTabs\.retrieval/i }));
     const ollamaBtn = await screen.findByRole('button', { name: /botMemory\.presetOllama/i });
     fireEvent.click(ollamaBtn);
 
@@ -369,7 +383,7 @@ describe('BotMemorySettingsTab', () => {
     });
   });
 
-  it('configures scheduled memory dreaming toggle, window times, and resets to defaults', async () => {
+  it('displays external knowledge base status and runs live connectivity probe in Retrieval sub-tab', async () => {
     vi.spyOn(api.bots, 'getEmbeddingSettings').mockResolvedValue(
       jsonResponse({
         success: true,
@@ -388,55 +402,55 @@ describe('BotMemorySettingsTab', () => {
         },
       }),
     );
-
-    const updateDreamSpy = vi.spyOn(api.bots, 'updateDreamSettings').mockResolvedValue(
+    vi.spyOn(api.bots, 'getExternalMemoryStatus').mockResolvedValue(
       jsonResponse({
         success: true,
         data: {
-          settings: {
-            enabled: true,
-            windowStart: '03:30',
-            windowEnd: '05:30',
+          status: {
+            qmd: {
+              configured: true,
+              url: 'http://127.0.0.1:8181/mcp',
+              collections: ['notes', 'docs'],
+              searchMode: 'hybrid',
+              timeoutMs: 8000,
+              scoreDiscount: 0.72,
+              hasApiKey: true,
+            },
+            httpBridge: {
+              configured: false,
+              url: null,
+              timeoutMs: 8000,
+              hasApiKey: false,
+            },
           },
         },
       }),
     );
-    const resetDreamSpy = vi.spyOn(api.bots, 'resetDreamSettings').mockResolvedValue(
+    const probeSpy = vi.spyOn(api.bots, 'testExternalMemory').mockResolvedValue(
       jsonResponse({
         success: true,
         data: {
-          settings: {
-            enabled: false,
-            windowStart: '04:00',
-            windowEnd: '06:00',
+          result: {
+            ok: true,
+            provider: 'qmd',
+            latencyMs: 24,
+            hitsCount: 3,
           },
         },
       }),
     );
 
     render(<BotMemorySettingsTab />);
+    fireEvent.click(screen.getByRole('tab', { name: /botsSubTabs\.retrieval/i }));
 
-    const dreamToggle = await screen.findByRole('switch', { name: /botDream\.enableLabel/i });
-    fireEvent.click(dreamToggle);
+    expect(await screen.findByText('http://127.0.0.1:8181/mcp')).toBeTruthy();
+    expect(screen.getByText('notes')).toBeTruthy();
 
-    const startInput = screen.getByLabelText(/botDream\.windowStartLabel/i);
-    const endInput = screen.getByLabelText(/botDream\.windowEndLabel/i);
-    fireEvent.change(startInput, { target: { value: '03:30' } });
-    fireEvent.change(endInput, { target: { value: '05:30' } });
-
-    fireEvent.click(screen.getByRole('button', { name: /botDream\.saveButton/i }));
+    fireEvent.click(screen.getByRole('button', { name: /botExternalMemory\.testButton/i }));
     await waitFor(() => {
-      expect(updateDreamSpy).toHaveBeenCalledWith({
-        enabled: true,
-        windowStart: '03:30',
-        windowEnd: '05:30',
-      });
+      expect(probeSpy).toHaveBeenCalledTimes(1);
     });
-
-    const resetDreamBtn = await screen.findByRole('button', { name: /botDream\.resetButton/i });
-    fireEvent.click(resetDreamBtn);
-    await waitFor(() => {
-      expect(resetDreamSpy).toHaveBeenCalledTimes(1);
-    });
+    const statusBanner = await screen.findByRole('status');
+    expect(statusBanner.textContent).toContain('botExternalMemory.testSuccess');
   });
 });

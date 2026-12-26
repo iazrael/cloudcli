@@ -6,6 +6,7 @@ import { botsDb } from '@/modules/database/index.js';
 import type {
   BotExternalDocumentReadResult,
   BotExternalMemoryProvider,
+  BotExternalMemoryStatusView,
   BotMemoryCategory,
   BotMemoryInspectRecord,
   BotMemoryLedgerRecord,
@@ -13,9 +14,11 @@ import type {
   BotMemoryTier,
   BotStatus,
   BotWorkspaceMarkdownIndex,
+  TestBotExternalMemoryResult,
 } from '@/shared/types.js';
 import { AppError, extractFirstMarkdownHeading, isExistingDirectory, isValidKnowledgeNoteSlug, normalizeMemoryFactBody } from '@/shared/utils.js';
 
+import { appendBotActivity } from './bot-activity.store.js';
 import {
   resolveBotEmbeddingMinCosine,
   resolveBotEmbeddingProvider,
@@ -34,9 +37,11 @@ import {
   createEnvExternalMemoryProvider,
   createWorkspaceMarkdownIndex,
   getBotKnowledgeDirPath,
+  readEnvExternalHttpMemoryConfig,
 } from './markdown-hybrid-index.service.js';
 import {
   createEnvQmdExternalMemoryProvider,
+  readEnvQmdExternalMemoryConfig,
   resolveEnvQmdTimeoutMs,
 } from './qmd-external-memory.provider.js';
 
@@ -381,6 +386,7 @@ function retainPayloadMatchesExisting(
 }
 
 type ResolvedWorkspaceTarget = {
+  botId: string;
   projectPath: string;
   name: string;
   status: BotStatus;
@@ -397,6 +403,7 @@ function resolveWorkspaceTargetSafely(
       return null;
     }
     return {
+      botId,
       projectPath,
       name: resolved?.name?.trim() || 'Bot',
       status: resolved?.status ?? 'active',
@@ -868,7 +875,7 @@ export function createBotMemoryManager(options: {
   };
 
   const compactWorkspaceMemoryFileUnlocked = (
-    workspaceTarget: { projectPath: string; name: string },
+    workspaceTarget: { botId?: string; projectPath: string; name: string },
     recordsMeta?: ReadonlyArray<{
       recordId: string;
       importance: number;
@@ -963,11 +970,26 @@ export function createBotMemoryManager(options: {
       name,
       toArchiveIds,
     );
+    if (archived.archivedCount > 0) {
+      appendBotActivity(projectPath, {
+        botId: workspaceTarget.botId ?? '',
+        type: 'archive',
+        status: 'completed',
+        trigger: 'watermark',
+        atMs: nowMs,
+        summary: `核心记忆超水位，已将 ${archived.archivedCount} 条旧记忆冷归档至 memory-archive.md`,
+        details: {
+          archivedCount: archived.archivedCount,
+          totalItemsBefore: totalItems,
+          totalCharsBefore: totalChars,
+        },
+      });
+    }
     return archived.archivedCount > 0;
   };
 
   const rebuildFromLedgerUnlocked = async (
-    workspaceTarget: { projectPath: string; name: string },
+    workspaceTarget: { botId?: string; projectPath: string; name: string },
     rebuildOptions: { restoreMemoryFile?: boolean; stampReconciledSha?: boolean } = {},
   ): Promise<{ indexedCount: number; appliedOffset: number; workspaceChunkCount: number }> => {
     const { projectPath, name } = workspaceTarget;
@@ -1132,7 +1154,7 @@ export function createBotMemoryManager(options: {
 
   const syncRetainedSemanticToWorkspaceUnlocked = async (
     botId: string,
-    workspaceTarget: { projectPath: string; name: string },
+    workspaceTarget: { botId?: string; projectPath: string; name: string },
     committed: BotMemoryLedgerRecord,
   ): Promise<void> => {
     if (committed.tier !== 'semantic') {
@@ -2471,3 +2493,120 @@ export function createBotMemoryManager(options: {
  * Consumed by `bots.service.ts`, `bots.routes.ts`, `bots-mcp.routes.ts`, and `bots-runtime.service.ts`.
  */
 export const botMemoryManager: BotMemoryManager = createBotMemoryManager();
+
+function sanitizeExternalUrlForDisplay(rawUrl: string | null): string | null {
+  if (!rawUrl) {
+    return null;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return rawUrl.replace(/\/\/[^/@]+@/, '//').replace(/[?#].*$/, '');
+  }
+}
+
+/**
+ * Returns a secret-masked read-only overview of external knowledge base providers
+ * configured via environment variables (`CLOUDCLI_BOT_QMD_*` and `CLOUDCLI_BOT_EXTERNAL_MEMORY_*`).
+ * Consumed by `bots.routes.ts` and tests.
+ */
+export function getBotExternalMemoryStatus(): BotExternalMemoryStatusView {
+  const qmdCfg = readEnvQmdExternalMemoryConfig();
+  const httpCfg = readEnvExternalHttpMemoryConfig();
+
+  return {
+    qmd: {
+      configured: Boolean(qmdCfg.baseUrl),
+      url: sanitizeExternalUrlForDisplay(qmdCfg.baseUrl),
+      collections: qmdCfg.collections,
+      searchMode: qmdCfg.searchMode,
+      timeoutMs: qmdCfg.timeoutMs,
+      scoreDiscount: qmdCfg.scoreDiscount,
+      hasApiKey: qmdCfg.hasApiKey,
+    },
+    httpBridge: {
+      configured: Boolean(httpCfg.baseUrl),
+      url: sanitizeExternalUrlForDisplay(httpCfg.baseUrl),
+      timeoutMs: httpCfg.timeoutMs,
+      hasApiKey: httpCfg.hasApiKey,
+    },
+  };
+}
+
+/**
+ * Runs a lightweight live connectivity probe against the configured external knowledge base
+ * (prioritizing QMD when enabled, falling back to the generic HTTP bridge).
+ * Consumed by `bots.routes.ts` and tests.
+ */
+export async function testBotExternalMemoryConnection(): Promise<TestBotExternalMemoryResult> {
+  const startedAt = Date.now();
+  const qmdProvider = createEnvQmdExternalMemoryProvider({ throwOnError: true });
+  if (qmdProvider) {
+    try {
+      const hits = await qmdProvider.recall({
+        botId: '__health_probe__',
+        projectPath: process.cwd(),
+        query: 'health check',
+        tiers: ['semantic'],
+        limit: 1,
+        nowMs: startedAt,
+      });
+      return {
+        ok: true,
+        provider: 'qmd',
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        hitsCount: hits.length,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        provider: 'qmd',
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        error: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      qmdProvider.close?.();
+    }
+  }
+
+  const httpProvider = createEnvExternalMemoryProvider();
+  if (httpProvider) {
+    try {
+      const hits = await httpProvider.recall({
+        botId: '__health_probe__',
+        projectPath: process.cwd(),
+        query: 'health check',
+        tiers: ['semantic'],
+        limit: 1,
+        nowMs: startedAt,
+      });
+      return {
+        ok: true,
+        provider: 'http',
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        hitsCount: hits.length,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        provider: 'http',
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        error: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      httpProvider.close?.();
+    }
+  }
+
+  return {
+    ok: false,
+    provider: 'none',
+    latencyMs: 0,
+    error: '未配置外部知识库（QMD 或 HTTP 记忆桥环境变量为空）。',
+  };
+}

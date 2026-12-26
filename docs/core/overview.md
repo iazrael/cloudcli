@@ -1,6 +1,6 @@
 # 系统全景（Overview）
 
-> 基准：c482b358 / 2026-12-25
+> 基准：2cf6212c5 / 2026-12-26
 
 > **核心文档**：本文描述整个系统的进程拓扑、目录地图、数据分布与部署方式。
 > 改动 `server/index.ts`、数据库 schema、构建产物结构或部署方式时**必须同步更新本文**。
@@ -98,7 +98,7 @@ docs/
 | 回合失败最终错误（每会话一行） | `session_turn_failures` 表 | 通知编排层 `notifyRunFailed` 落库（引擎转录普遍只留逐次重试行、不留最终错误）；agy 历史读取用它把重载后时间线末尾的折叠错误行改写为用户在推送里看到的最终错误（`antigravity-sessions.provider.ts` 的 `overlayStoredTurnFailure`，仅末行为错误且记录更新时生效）；会话删除不级联清理，孤儿行无害 |
 | 进行中的会话工作与重启中断记录 | `session_work` 表 | 工作结束即删；服务启动时仍未结束的行记为中断，历史在该处显示提示（见 providers.md「服务重启中断提示」）；随会话级联删除 |
 | 执行编排索引与发件箱 | `execution_batches` / `execution_tasks` / `execution_runs` / `execution_cancellation_tombstones` / `execution_callbacks`（`auth.db`） + 事件流 `~/.cloudcli/executions/<runId>/events.jsonl` | 详见 [execution.md](./execution.md) |
-| Bot 工作台议程与自主复查 | `auth.db` 的 `bot_agenda_settings`、`bot_agenda_items`、`bot_agenda_events` | 详见 [bots.md](./bots.md) |
+| Bot 工作台议程、自主复查与单 Bot 梦境配置 | `auth.db` 的 `bot_agenda_settings`（含单 Bot 免打扰、每日上限、定时梦境窗口与模型配置及归档停用触发器）、`bot_agenda_items`、`bot_agenda_events` | 详见 [bots.md](./bots.md) |
 | 多实例 Bot 控制面与工作区记忆 | `bots` / `bot_profile_proposals` + `sessions.{bot_id,bot_l0_snapshot}` + `scheduled_jobs.bot_id` + `scheduled_job_runs.launched_at` + 工作区 `{AGENTS.md, MEMORY.md, .bot/}` | 严格「一工作目录一专属 Bot」，记忆收归工作区，详见 [bots.md](./bots.md) |
 | Bot IM 通道状态与凭据 | `im.db`（`IM_DATABASE_PATH` 或 `DATABASE_PATH` 同目录）+ `im-credentials.json`（`0600`） | 物理隔离于 `auth.db`，带独立运行时锁与 `CLOUDCLI_ENABLE_IM` / `CLOUDCLI_DISABLE_IM` 守卫，详见 [bots.md](./bots.md#im-通道servermodulesim-channels) |
 | 前端构建产物 | `dist/`（vite build） | Express 静态托管 + SPA fallback |

@@ -622,12 +622,12 @@ describe('BotMemoryPanel', () => {
 
     // Switch to Long-term Memory tab and verify absence of mid-term tier pills, source jump, invalidate, rebuild.
     expect(screen.getByRole('tab', { name: 'Workbench' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('tab', { name: /Long-term Memory/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /Memory/ }));
     await waitFor(() => expect(screen.getByText('优先校验数据库增量迁移回滚')).toBeTruthy());
     expect(screen.queryByRole('button', { name: 'All tiers' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Mid-term' })).toBeNull();
 
-    fireEvent.click(await screen.findByText('Topic Knowledge Notes'));
+    fireEvent.click(await screen.findByText('Topic Notes & Cold Archive'));
     fireEvent.click(screen.getByText('Deployment'));
     expect(await screen.findByText('Deploy after verification')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Dream Now' }));
@@ -677,7 +677,7 @@ describe('BotMemoryPanel', () => {
     expect(screen.queryByRole('button', { name: /Quote agenda item/ })).toBeNull();
 
     // Switch to Long-term Memory tab: records & source jump stay readable, Invalidate button is hidden.
-    fireEvent.click(screen.getByRole('tab', { name: /Long-term Memory/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /Memory/ }));
     await waitFor(() => expect(screen.getByText('优先校验数据库增量迁移回滚')).toBeTruthy());
     expect(screen.queryByRole('button', { name: 'Invalidate' })).toBeNull();
 
@@ -730,7 +730,7 @@ describe('BotMemoryPanel', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: /Long-term Memory/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /Memory/ }));
     await waitFor(() => expect(screen.getByText('全部第 1 页')).toBeTruthy());
 
     // Start delayed loadMore on unfiltered category list.
@@ -795,7 +795,7 @@ describe('BotMemoryPanel', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: /Long-term Memory/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /Memory/ }));
     await waitFor(() => expect(screen.getByText('优先校验数据库增量迁移回滚')).toBeTruthy());
     expect(listSpy).toHaveBeenCalledWith(
       SAMPLE_BOT.botId,
@@ -1770,7 +1770,7 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: /Long-term Memory/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /Memory/ }));
     await waitFor(() => expect(screen.getByText('优先校验数据库增量迁移回滚')).toBeTruthy());
 
     // Trigger a category filter switch whose response stays pending.
@@ -1794,6 +1794,213 @@ describe('BotProfileProposalCard & BotBootstrapEmptyState', () => {
       data: { records: [SAMPLE_MEMORY], total: 1, limit: 20, offset: 0, hasMore: false },
     }));
     await waitFor(() => expect((screen.getByRole('button', { name: 'Invalidate' }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  test('renders Activity timeline tab with type filter, expandable dream breakdown, source jump, and read-only cold archive preview', async () => {
+    vi.spyOn(api.bots, 'get').mockResolvedValue(jsonResponse({ success: true, data: { bot: SAMPLE_BOT } }));
+    vi.mocked(api.bots.getAgenda).mockResolvedValue(jsonResponse({ success: true, data: SAMPLE_AGENDA_BOARD }));
+    vi.spyOn(api.bots, 'listMemory').mockResolvedValue(
+      jsonResponse({ success: true, data: { records: [], total: 0, limit: 20, offset: 0, hasMore: false } }),
+    );
+    vi.spyOn(api.bots, 'listKnowledgeNotes').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          notes: [],
+          archiveNote: {
+            slug: 'memory-archive',
+            title: 'Archived Core Memory',
+            relPath: '.bot/knowledge/memory-archive.md',
+            updatedAtMs: Date.now(),
+            sizeBytes: 120,
+          },
+          dreamState: null,
+          isDreaming: false,
+        },
+      }),
+    );
+    vi.spyOn(api.bots, 'getKnowledgeNote').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          note: {
+            slug: 'memory-archive',
+            title: 'Archived Core Memory',
+            relPath: '.bot/knowledge/memory-archive.md',
+            updatedAtMs: Date.now(),
+            sizeBytes: 120,
+            content: '# Archived\n- 早期已归档记忆',
+          },
+        },
+      }),
+    );
+    const listActivitySpy = vi.spyOn(api.bots, 'listActivity').mockImplementation(async (_botId, params) => {
+      const allItems = [
+        {
+          id: 'act-dream-1',
+          botId: SAMPLE_BOT.botId,
+          type: 'dream',
+          status: 'completed',
+          trigger: 'scheduled',
+          atMs: Date.now() - 60_000,
+          durationMs: 4200,
+          provider: 'claude',
+          model: 'claude-sonnet-4-6',
+          summary: '精简了 3 条冗余规则并拆分出 1 篇专题笔记',
+          details: {
+            upsertedFacts: ['发版前先核对迁移脚本'],
+            upsertedNotes: ['deployment-notes'],
+            cleanedEpisodes: ['2026-12-20'],
+            backupDir: '.bot/backups/dream-20261226',
+          },
+        },
+        {
+          id: 'act-job-1',
+          botId: SAMPLE_BOT.botId,
+          type: 'scheduled_job',
+          status: 'completed',
+          trigger: 'scheduled',
+          atMs: Date.now() - 120_000,
+          summary: '每日系统巡检',
+          sessionId: 'sess-job-1',
+        },
+      ];
+      const filtered = params?.type ? allItems.filter((item) => item.type === params.type) : allItems;
+      return jsonResponse({
+        success: true,
+        data: { entries: filtered, total: filtered.length, hasMore: false },
+      });
+    });
+
+    const onNavigateToSession = vi.fn();
+    render(
+      <BotMemoryPanel
+        botId={SAMPLE_BOT.botId}
+        initialBot={SAMPLE_BOT}
+        onClose={vi.fn()}
+        onNavigateToSession={onNavigateToSession}
+      />,
+    );
+
+    // 1) Inspect cold archive under Memory tab
+    fireEvent.click(screen.getByRole('tab', { name: /Memory/ }));
+    fireEvent.click(await screen.findByText('Topic Notes & Cold Archive'));
+    fireEvent.click(await screen.findByText(/Cold Archive \(Read-only\)/));
+    expect(await screen.findByText(/早期已归档记忆/)).toBeTruthy();
+
+    // 2) Switch to Activity tab, expand dream breakdown, jump to scheduled job session, and filter by Dreaming
+    fireEvent.click(screen.getByRole('tab', { name: /Activity/ }));
+    expect(await screen.findByText('精简了 3 条冗余规则并拆分出 1 篇专题笔记')).toBeTruthy();
+    expect(screen.getByText('每日系统巡检')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Source session' }));
+    expect(onNavigateToSession).toHaveBeenCalledWith('sess-job-1');
+
+    fireEvent.click(screen.getByText('View change details'));
+    expect(await screen.findByText(/deployment-notes/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dreaming' }));
+    await waitFor(() => expect(listActivitySpy).toHaveBeenCalledWith(SAMPLE_BOT.botId, expect.objectContaining({ type: 'dream' })));
+    await waitFor(() => expect(screen.queryByText('每日系统巡检')).toBeNull());
+  });
+
+  test('BotFormModal Automation & Memory tab loads and saves per-Bot dreaming and autonomous check settings', async () => {
+    vi.spyOn(api.bots, 'getAutomationSettings').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          settings: {
+            botId: SAMPLE_BOT.botId,
+            schedulerEnabled: true,
+            agendaEnabled: true,
+            timezone: 'Asia/Shanghai',
+            quietStart: '22:00',
+            quietEnd: '08:00',
+            maxDailyChecks: 12,
+            dailyRuns: 2,
+            lastCheckAt: null,
+            dreamEnabled: false,
+            dreamWindowStart: '04:00',
+            dreamWindowEnd: '06:00',
+            dreamModelMode: 'follow_consolidation',
+            dreamProvider: null,
+            dreamModel: null,
+            dreamEffort: null,
+            boundJobs: [
+              {
+                id: 'job-1',
+                name: '每日磁盘巡检',
+                cronExpression: '0 9 * * *',
+                timezone: 'Asia/Shanghai',
+                enabled: true,
+                lastStatus: 'succeeded',
+                lastRunAt: '2026-12-26T01:00:00.000Z',
+                nextRunAt: '2026-12-27T01:00:00.000Z',
+              },
+            ],
+          },
+        },
+      }),
+    );
+    const updateAutomationSpy = vi.spyOn(api.bots, 'updateAutomationSettings').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          settings: {
+            botId: SAMPLE_BOT.botId,
+            schedulerEnabled: true,
+            agendaEnabled: true,
+            timezone: 'Asia/Shanghai',
+            quietStart: '22:00',
+            quietEnd: '08:00',
+            maxDailyChecks: 8,
+            dailyRuns: 2,
+            lastCheckAt: null,
+            dreamEnabled: true,
+            dreamWindowStart: '03:00',
+            dreamWindowEnd: '05:00',
+            dreamModelMode: 'bot_default',
+            dreamProvider: null,
+            dreamModel: null,
+            dreamEffort: null,
+            boundJobs: [],
+          },
+        },
+      }),
+    );
+
+    render(
+      <BotFormModal
+        isOpen
+        bot={SAMPLE_BOT}
+        projects={[SAMPLE_PROJECT]}
+        existingBots={[SAMPLE_BOT]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Automation & Memory' }));
+    expect(await screen.findByText('每日磁盘巡检')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable scheduled dreaming for this Bot' }));
+    fireEvent.change(screen.getByLabelText('Window start'), { target: { value: '03:00' } });
+    fireEvent.change(screen.getByLabelText('Window end'), { target: { value: '05:00' } });
+    fireEvent.click(screen.getByRole('button', { name: "Follow this Bot's engine" }));
+    fireEvent.change(screen.getByLabelText('Daily check cap'), { target: { value: '8' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Automation Settings' }));
+    await waitFor(() =>
+      expect(updateAutomationSpy).toHaveBeenCalledWith(
+        SAMPLE_BOT.botId,
+        expect.objectContaining({
+          dreamEnabled: true,
+          dreamWindowStart: '03:00',
+          dreamWindowEnd: '05:00',
+          dreamModelMode: 'bot_default',
+          maxDailyChecks: 8,
+        }),
+      ),
+    );
   });
 });
 

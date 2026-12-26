@@ -55,6 +55,7 @@ import type {
   Project,
   UpdateBotPayload,
 } from '@/shared/types';
+import { BotAutomationTab } from '@/modules/bots/BotAutomationTab';
 import { BotImChannelsTab } from '@/modules/bots/BotImChannelsTab';
 import { dispatchBotsChanged, readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 import { useProviderAuthStatus } from '@/modules/provider-auth';
@@ -144,8 +145,8 @@ function BotFormModalContent({
   const isEditing = Boolean(bot);
   const isReadOnly = Boolean(bot && bot.status !== 'active');
 
-  // Active settings tab when editing an existing Bot (`general` | `im`).
-  const [activeSettingsTab, setActiveSettingsTab] = useState<'general' | 'im'>('general');
+  // Active settings tab when editing an existing Bot (`general` | `automation` | `im`).
+  const [activeSettingsTab, setActiveSettingsTab] = useState<'general' | 'automation' | 'im'>('general');
 
   const initialOccupiedPaths = new Set((existingBots ?? []).map((entry) => entry.projectPath));
   const initialProjectPath = bot?.projectPath
@@ -612,7 +613,7 @@ function BotFormModalContent({
             aria-label={t('form.editTitle')}
             className="flex items-center gap-1 border-b border-border/70 bg-muted/20 px-5 pt-2"
           >
-            {(['general', 'im'] as const).map((tabKey) => {
+            {(['general', 'automation', 'im'] as const).map((tabKey) => {
               const selected = activeSettingsTab === tabKey;
               return (
                 <button
@@ -639,6 +640,10 @@ function BotFormModalContent({
         {isEditing && bot && activeSettingsTab === 'im' ? (
           <div className="min-h-0 flex-1 overflow-y-auto">
             <BotImChannelsTab bot={bot} isReadOnly={isReadOnly} />
+          </div>
+        ) : isEditing && bot && activeSettingsTab === 'automation' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <BotAutomationTab bot={bot} isReadOnly={isReadOnly} />
           </div>
         ) : (
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">

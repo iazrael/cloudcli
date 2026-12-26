@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Loader2, RefreshCw, RotateCcw, Sparkles, XCircle } from 'lucide-react';
+import { CheckCircle2, Cpu, Database, Info, Loader2, RefreshCw, RotateCcw, Sparkles, XCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import SettingsCard from '@/modules/settings/SettingsCard';
@@ -7,7 +7,7 @@ import SettingsRow from '@/modules/settings/SettingsRow';
 import SettingsSection from '@/modules/settings/SettingsSection';
 import SettingsToggle from '@/modules/settings/SettingsToggle';
 import { BotConsolidationSettingsSection } from '@/modules/settings/tabs/BotConsolidationSettingsSection';
-import { BotDreamSettingsSection } from '@/modules/settings/tabs/BotDreamSettingsSection';
+import { BotExternalMemorySection } from '@/modules/settings/tabs/BotExternalMemorySection';
 import { api, readApiPayload } from '@/shared/api';
 import type {
   BotEmbeddingSettingsView,
@@ -15,6 +15,7 @@ import type {
   TestBotEmbeddingResult,
 } from '@/shared/types';
 import { Button } from '@/shared/ui';
+import { cn } from '@/shared/utils';
 
 const LOCAL_LOOPBACK = '127.0.0.1';
 const OMLX_PRESET = {
@@ -30,10 +31,14 @@ const OLLAMA_PRESET = {
   timeoutMs: '8000',
 };
 
-/** Rendered by Settings for the "bots" tab to configure Bot memory vector embedding retrieval. */
+type BotsSettingsSubTab = 'models' | 'retrieval';
+
+/** Rendered by Settings for the "bots" tab, split into Background Models and Retrieval & Knowledge sub-tabs. */
 export function BotMemorySettingsTab() {
   const { t } = useTranslation('settings');
 
+  // Active sub-tab inside the global Bots settings page (`models` vs `retrieval`).
+  const [subTab, setSubTab] = useState<BotsSettingsSubTab>('models');
   // Persisted/effective server view from `/api/bots/settings/embedding`, needed to show source badges and API key state.
   const [serverSettings, setServerSettings] = useState<BotEmbeddingSettingsView | null>(null);
   // Tracks initial load spinner while fetching current embedding settings.
@@ -254,15 +259,6 @@ export function BotMemorySettingsTab() {
     }
   };
 
-  if (isLoading) {
-    return (
-      <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
-        <Loader2 className="h-4 w-4 animate-spin" />
-        <span>{t('botMemory.loading')}</span>
-      </div>
-    );
-  }
-
   const sourceLabel = serverSettings?.source === 'env'
     ? t('botMemory.sourceEnv')
     : serverSettings?.source === 'ui'
@@ -273,13 +269,59 @@ export function BotMemorySettingsTab() {
 
   return (
     <div className="space-y-6 text-sm">
-      <BotConsolidationSettingsSection />
-      <BotDreamSettingsSection />
-
-      <SettingsSection
-        title={t('botMemory.sectionTitle')}
-        description={t('botMemory.sectionDescription')}
+      <div
+        role="tablist"
+        aria-label={t('tabs.bots')}
+        className="inline-flex rounded-lg border border-border bg-muted/40 p-1"
       >
+        {(
+          [
+            { key: 'models', label: t('botsSubTabs.models'), Icon: Cpu },
+            { key: 'retrieval', label: t('botsSubTabs.retrieval'), Icon: Database },
+          ] as const
+        ).map(({ key, label, Icon }) => {
+          const selected = subTab === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              onClick={() => setSubTab(key)}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
+                selected
+                  ? 'bg-background text-foreground shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {subTab === 'models' ? (
+        <div className="space-y-4">
+          <BotConsolidationSettingsSection />
+          <div className="flex items-start gap-2 rounded-lg border border-border/75 bg-muted/25 px-3.5 py-2.5 text-xs text-muted-foreground">
+            <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-primary" />
+            <span>{t('botsSubTabs.perBotAutomationHint')}</span>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-6">
+          {isLoading ? (
+            <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span>{t('botMemory.loading')}</span>
+            </div>
+          ) : (
+          <SettingsSection
+            title={t('botMemory.sectionTitle')}
+            description={t('botMemory.sectionDescription')}
+          >
         <SettingsCard divided>
           <SettingsRow
             label={t('botMemory.enableLabel')}
@@ -560,6 +602,10 @@ export function BotMemorySettingsTab() {
           </div>
         </SettingsCard>
       </SettingsSection>
+          )}
+          <BotExternalMemorySection />
+        </div>
+      )}
     </div>
   );
 }

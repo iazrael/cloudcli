@@ -1072,6 +1072,30 @@ export const runMigrations = (db: Database) => {
     ensureProjectsForSessionPaths(db);
     db.exec(BOTS_TABLE_SCHEMA_SQL);
     db.exec(BOT_AGENDA_SCHEMA_SQL);
+    const agendaSettingsCols = getTableInfo(db, 'bot_agenda_settings').map(({ name }) => name);
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'quiet_start', "TEXT NOT NULL DEFAULT '22:00'");
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'quiet_end', "TEXT NOT NULL DEFAULT '08:00'");
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'max_daily_checks', 'INTEGER NOT NULL DEFAULT 12');
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'dream_enabled', 'INTEGER NOT NULL DEFAULT 0');
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'dream_window_start', "TEXT NOT NULL DEFAULT '04:00'");
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'dream_window_end', "TEXT NOT NULL DEFAULT '06:00'");
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'dream_model_mode', "TEXT NOT NULL DEFAULT 'follow_consolidation'");
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'dream_provider', 'TEXT');
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'dream_model', 'TEXT');
+    addColumnToTableIfNotExists(db, 'bot_agenda_settings', agendaSettingsCols, 'dream_effort', 'TEXT');
+    db.exec(`
+      DROP TRIGGER IF EXISTS suspend_project_agenda;
+      DROP TRIGGER IF EXISTS suspend_bot_agenda;
+      CREATE TRIGGER IF NOT EXISTS suspend_project_agenda AFTER UPDATE OF isArchived ON projects
+      WHEN NEW.isArchived = 1 BEGIN
+        UPDATE bot_agenda_settings SET enabled = 0, dream_enabled = 0
+          WHERE bot_id IN (SELECT bot_id FROM bots WHERE project_path = NEW.project_path);
+      END;
+      CREATE TRIGGER IF NOT EXISTS suspend_bot_agenda AFTER UPDATE OF status ON bots
+      WHEN NEW.status <> 'active' BEGIN
+        UPDATE bot_agenda_settings SET enabled = 0, dream_enabled = 0 WHERE bot_id = NEW.bot_id;
+      END;
+    `);
     migrateLegacyFollowupsAndWorkbenchToAgenda(db);
     db.exec(SCHEDULED_MESSAGES_TABLE_SCHEMA_SQL);
     db.exec(SCHEDULED_JOBS_TABLE_SCHEMA_SQL);

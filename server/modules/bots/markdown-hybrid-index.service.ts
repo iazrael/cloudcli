@@ -2360,19 +2360,37 @@ export function createExternalHttpMemoryProvider(config: {
 }
 
 /**
+ * Parsed environment configuration for the optional generic HTTP external memory bridge.
+ * Single source of truth shared between provider construction and status reporting.
+ * Consumed by `bot-memory-manager.service.ts` and `markdown-hybrid-index.service.ts`.
+ */
+export function readEnvExternalHttpMemoryConfig(): {
+  baseUrl: string | null;
+  timeoutMs: number;
+  hasApiKey: boolean;
+} {
+  const baseUrl = process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL?.trim() || null;
+  const rawTimeout = Number(process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_TIMEOUT_MS);
+  const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0
+    ? Math.max(50, Math.round(rawTimeout))
+    : DEFAULT_EXTERNAL_MEMORY_TIMEOUT_MS;
+  const hasApiKey = Boolean(process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_API_KEY?.trim());
+  return { baseUrl, timeoutMs, hasApiKey };
+}
+
+/**
  * Instantiates an optional external memory HTTP provider from `CLOUDCLI_BOT_EXTERNAL_MEMORY_URL`,
  * returning `null` when unconfigured.
  */
 export function createEnvExternalMemoryProvider(): BotExternalMemoryProvider | null {
-  const baseUrl = process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_URL?.trim();
-  if (!baseUrl) {
+  const envCfg = readEnvExternalHttpMemoryConfig();
+  if (!envCfg.baseUrl) {
     return null;
   }
   const apiKey = process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_API_KEY?.trim();
-  const rawTimeout = Number(process.env.CLOUDCLI_BOT_EXTERNAL_MEMORY_TIMEOUT_MS);
   return createExternalHttpMemoryProvider({
-    baseUrl,
+    baseUrl: envCfg.baseUrl,
     ...(apiKey ? { apiKey } : {}),
-    ...(Number.isFinite(rawTimeout) && rawTimeout > 0 ? { timeoutMs: rawTimeout } : {}),
+    timeoutMs: envCfg.timeoutMs,
   });
 }
