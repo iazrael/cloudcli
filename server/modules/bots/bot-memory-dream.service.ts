@@ -1040,39 +1040,33 @@ export function createBotMemoryDreamService(
           ranAtMs: startedAtMs,
         };
       };
+      // A skip that still counts as a finished run: the summary shows on the status card and
+      // `lastDreamAtMs` starts the cooldown, so polling does not re-prompt the model over the same
+      // input. Transient skips (concurrent edits) stay unsaved and retry on the next poll.
+      const skipAndPersist = (reason: string, summary: string): BotDreamRunResult => {
+        const nextState: BotDreamState = {
+          ...prevState,
+          lastDreamAtMs: startedAtMs,
+          lastTrigger: trigger,
+          lastInputHash: bundle.inputHash,
+          lastSummary: summary,
+          lastStats: { ...EMPTY_STATS },
+          lastStatus: 'skipped',
+          lastError: null,
+        };
+        botWorkspaceStore.writeDreamState(bot.projectPath, nextState);
+        return skipAfterPrompt(reason, summary);
+      };
       const affectedSlugs = [
         ...plan.upsertKnowledgeNotes.map((note) => note.slug),
         ...plan.deleteKnowledgeSlugs,
       ];
       // Reject the whole plan: retirement may depend on a proposed note write.
       if (affectedSlugs.some((slug) => readOnlySlugs.has(slug))) {
-        // Save it like any other finished run: the reason shows on the status card, and the cooldown
-        // keeps later polls from re-prompting the model over the same oversized note.
-        botWorkspaceStore.writeDreamState(bot.projectPath, {
-          ...prevState,
-          lastDreamAtMs: startedAtMs,
-          lastTrigger: trigger,
-          lastInputHash: bundle.inputHash,
-          lastSummary: '专题未完整加载，已跳过整理',
-          lastStats: { ...EMPTY_STATS },
-          lastStatus: 'skipped',
-          lastError: null,
-        });
-        return skipAfterPrompt('incomplete_note', '专题未完整加载，已跳过整理');
+        return skipAndPersist('incomplete_note', '专题未完整加载，已跳过整理');
       }
       if (plan.skip) {
-        const nextState: BotDreamState = {
-          ...prevState,
-          lastDreamAtMs: startedAtMs,
-          lastTrigger: trigger,
-          lastInputHash: bundle.inputHash,
-          lastSummary: plan.summary,
-          lastStats: { ...EMPTY_STATS },
-          lastStatus: 'skipped',
-          lastError: null,
-        };
-        botWorkspaceStore.writeDreamState(bot.projectPath, nextState);
-        return skipAfterPrompt('model_noop', plan.summary);
+        return skipAndPersist('model_noop', plan.summary);
       }
 
       // Check workspace & Bot persona changes after the model returns.

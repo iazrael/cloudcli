@@ -544,6 +544,14 @@ test('BotMemoryDreamService pollScheduledDreams respects enabled toggle, window,
       await dreamService.pollScheduledDreams();
       assert.equal(dreamCalls, 1);
 
+      // A model-noop skip is saved as a finished run.
+      const savedState = botWorkspaceStore.readDreamState(projectPath);
+      assert.equal(savedState.lastStatus, 'skipped');
+      assert.equal(savedState.lastSummary, '无需调整');
+      assert.equal(savedState.lastTrigger, 'auto');
+      assert.equal(savedState.lastDreamAtMs, fakeNow.getTime());
+      assert.ok(savedState.lastInputHash);
+
       // Second poll inside cooldown -> skipped
       fakeNow = new Date(fakeNow.getTime() + 5 * 60 * 1000);
       await dreamService.pollScheduledDreams();
