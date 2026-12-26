@@ -510,32 +510,82 @@ test('splitMarkdownSegments keeps fenced code blocks balanced across <=3500-char
 
 test('maskCredentialLikeText hides common credential spellings and leaves ordinary commands alone', () => {
   const mask = maskCredentialLikeText;
-  // Ordinary commands, including keys that merely look similar, stay readable.
+  // Ordinary commands, including keys and words that merely look similar, stay readable.
   assert.equal(mask('git status --short'), 'git status --short');
   assert.equal(
     mask('npm run build -- --author=azrael --tokenizer=bert --key-mode=strict http://localhost:3030/api'),
     'npm run build -- --author=azrael --tokenizer=bert --key-mode=strict http://localhost:3030/api',
   );
+  assert.equal(mask('git commit -m "feat: add token refresh"'), 'git commit -m "feat: add token refresh"');
+  assert.equal(mask('docker run --rm -u 1000:1000 -p 8080:80 alpine'), 'docker run --rm -u 1000:1000 -p 8080:80 alpine');
+  assert.equal(
+    mask('ssh -p 22 deploy@example.invalid && mkdir -p src/app'),
+    'ssh -p 22 deploy@example.invalid && mkdir -p src/app',
+  );
+  // A keyword in the middle of an option name does not make its value a credential.
+  assert.equal(
+    mask('ssh -o StrictHostKeyChecking=no -o PasswordAuthentication=no -p 2222 deploy@example.invalid'),
+    'ssh -o StrictHostKeyChecking=no -o PasswordAuthentication=no -p 2222 deploy@example.invalid',
+  );
+  // A variable in quotes is not a quoted JSON key, even when it is named like one.
+  assert.equal(
+    mask('docker run --rm -v "$PWD":/work -w /work golang:1.22 go build ./...'),
+    'docker run --rm -v "$PWD":/work -w /work golang:1.22 go build ./...',
+  );
+  assert.equal(mask('gh auth login --with-token < token.txt'), 'gh auth login --with-token < token.txt');
+  assert.equal(
+    mask('ddb put-item --table t --primary-key=id --sort-key=ts'),
+    'ddb put-item --table t --primary-key=id --sort-key=ts',
+  );
   // key=value / key: value, any casing, quoted or bare, including a JSON-shaped input.
   assert.equal(
-    mask('GITHUB_TOKEN=ghp_x deploy --api-key="a b" AWS_ACCESS_KEY_ID:AKIAIOSFODNN7 PGPASSWORD=hunter2'),
-    'GITHUB_TOKEN=*** deploy --api-key="***" AWS_ACCESS_KEY_ID:*** PGPASSWORD=***',
+    mask('GITHUB_TOKEN=ghp_x deploy --api-key="a b" awsSecretAccessKey:wJalrXUtnFEMI PGPASSWORD=hunter2'),
+    'GITHUB_TOKEN=*** deploy --api-key="***" awsSecretAccessKey:*** PGPASSWORD=***',
+  );
+  // A key id or key name is not the credential itself, so it stays readable.
+  assert.equal(
+    mask('AWS_ACCESS_KEY_ID=ASIAEXAMPLE aws kms decrypt --key-id alias/prod --query Plaintext'),
+    'AWS_ACCESS_KEY_ID=ASIAEXAMPLE aws kms decrypt --key-id alias/prod --query Plaintext',
   );
   assert.equal(mask('{"password": "hunter2", "path": "a.md"}'), '{"password": "***", "path": "a.md"}');
-  // A space-separated flag value, but never the next flag.
+  assert.equal(mask('terraform plan --upload-key=KEY'), 'terraform plan --upload-key=***');
+  assert.equal(mask('AZURE_STORAGE_KEY=abc123'), 'AZURE_STORAGE_KEY=***');
+  // A space-separated flag value, but never the next flag or a redirection.
   assert.equal(
     mask('curl --password hunter2 https://example.invalid && docker login --password-stdin -i my-image'),
     'curl --password *** https://example.invalid && docker login --password-stdin -i my-image',
   );
-  // Header values with an auth scheme, and a bare scheme token.
+  // Header values with an auth scheme in any casing, and a bare scheme token.
   assert.equal(
     mask('curl -H "Authorization: Bearer abc.def.ghi" https://example.invalid && echo Basic dXNlcjpwYXNz'),
     'curl -H "Authorization: ***" https://example.invalid && echo Basic ***',
   );
-  // URL passwords and `curl -u user:password`.
+  assert.equal(
+    mask('curl -H "authorization: bearer abc.def.ghi" https://example.invalid'),
+    'curl -H "authorization: ***" https://example.invalid',
+  );
+  // URL passwords and `-u` / `--user user:password`; a numeric uid:gid is not a password.
   assert.equal(
     mask('git clone https://user:hunter2@github.com/x.git; curl -u admin:hunter2 https://example.invalid'),
     'git clone https://user:***@github.com/x.git; curl -u admin:*** https://example.invalid',
+  );
+  assert.equal(mask('curl --user=admin:hunter2 https://example.invalid'), 'curl --user=admin:*** https://example.invalid');
+  // A bare `-p` is a password only for the few tools where it always is one.
+  assert.equal(
+    mask('docker login -u user -p hunter2 registry.example.invalid'),
+    'docker login -u user -p *** registry.example.invalid',
+  );
+  assert.equal(
+    mask('MYSQL_PWD=hunter2 mysql -u admin -phunter2 -h db.internal | mysqldump -pSecret db > dump.sql'),
+    'MYSQL_PWD=*** mysql -u admin -p*** -h db.internal | mysqldump -p*** db > dump.sql',
+  );
+  assert.equal(
+    mask('sshpass -p hunter2 scp a.txt deploy@example.invalid:/tmp/'),
+    'sshpass -p *** scp a.txt deploy@example.invalid:/tmp/',
+  );
+  assert.equal(
+    mask('redis-cli -a hunter2 --no-auth-warning info'),
+    'redis-cli -a *** --no-auth-warning info',
   );
   // A nested pair must not be swallowed by the outer one.
   assert.equal(mask('kubectl create secret generic db --from-literal=password=abc'), 'kubectl create secret generic db --from-literal=password=***');

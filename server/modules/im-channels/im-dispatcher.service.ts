@@ -57,20 +57,43 @@ const APPROVAL_PRIMARY_KEYS = [
 
 const MASKED_CREDENTIAL = '***';
 // Segment names that mark a key as carrying a credential. `GITHUB_TOKEN`, `--db-password`,
-// `apiKey`, `PGPASSWORD` and `Authorization` resolve to one of these; `author` and
-// `tokenizer` do not.
+// `apiKey`, `PGPASSWORD` and `Authorization` resolve to one of these (or end with a suffix);
+// `author` and `tokenizer` do not.
 const CREDENTIAL_KEY_SEGMENTS = [
   'token', 'password', 'passwd', 'pwd', 'secret', 'auth', 'authorization', 'credential',
-  'signature', 'apikey', 'accesskey', 'privatekey', 'sessionkey',
+  'signature', 'apikey', 'accesskey', 'privatekey', 'sessionkey', 'pass',
 ] as const;
-const CREDENTIAL_KEY_PREFIXES = ['api', 'access', 'private', 'secret', 'client', 'signing', 'session'] as const;
+const CREDENTIAL_KEY_SUFFIXES = ['password', 'token', 'secret', 'credential', 'signature', 'apikey', 'privatekey', 'accesskey'] as const;
+// A bare `key` counts as a credential unless the segment before it plainly names something
+// else, so `AZURE_STORAGE_KEY` and `--upload-key` are masked while `--sort-key` and
+// `--host-key` stay readable.
+const PLAIN_KEY_PREFIXES = [
+  'mode', 'file', 'path', 'format', 'map', 'ring', 'board', 'space', 'chain', 'layout',
+  'primary', 'foreign', 'sort', 'partition', 'public', 'exchange', 'escape', 'host',
+] as const;
+// Tools whose short flag always is a password, plus `docker login -p`. Everywhere else a bare
+// `-p` or `-a` is a port, a path flag or an archive flag, so that rule is keyed on the command
+// word of each simple command.
+const SHORT_PASSWORD_FLAGS: Record<string, string> = {
+  sshpass: 'p', mysql: 'p', mysqldump: 'p', mongo: 'p', mongosh: 'p', 'redis-cli': 'a',
+};
 
+/**
+ * Whether a key's name marks its value as a credential. Only the final segment counts:
+ * `dbPassword`, `X-Auth` and `--api-key` carry the credential itself, while
+ * `PasswordAuthentication`, `--no-auth-warning` and `--token-file` name something else.
+ */
 function isCredentialKey(key: string): boolean {
-  const segments = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/);
-  return segments.some((segment, index) => (
-    CREDENTIAL_KEY_SEGMENTS.some((name) => segment === name || (name.length > 3 && segment.endsWith(name)))
-    || (segment === 'key' && (CREDENTIAL_KEY_PREFIXES as readonly string[]).includes(segments[index - 1] ?? ''))
-  ));
+  const segments = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const last = segments[segments.length - 1];
+  if (!last) {
+    return false;
+  }
+  if (last === 'key') {
+    return !(PLAIN_KEY_PREFIXES as readonly string[]).includes(segments[segments.length - 2] ?? '');
+  }
+  return (CREDENTIAL_KEY_SEGMENTS as readonly string[]).includes(last)
+    || CREDENTIAL_KEY_SUFFIXES.some((suffix) => last.endsWith(suffix));
 }
 
 function unquote(value: string): string {
@@ -90,8 +113,9 @@ function maskValue(value: string, masked: string): string {
  * A plain outer key can wrap a real one (`--from-literal=password=abc`), so its value is scanned again.
  */
 function maskCredentialPairs(text: string): string {
+  // A quoted key only counts between its own quotes (a JSON key), so `"$PWD":/work` is not one.
   const masked = text.replace(
-    /([A-Za-z0-9_.-]+)(["']?\s*[=:]\s*)("[^"]*"|'[^']*'|(?:Bearer|Basic|Token)\s+[^\s"']+|[^\s"'&,;|]+)/g,
+    /((?:(?<=["'])[A-Za-z0-9_.-]+["'])|[A-Za-z0-9_.-]+)(\s*[=:]\s*)("[^"]*"|'[^']*'|(?:Bearer|Basic|Token)\s+[^\s"']+|[^\s"'&,;|]+)/gi,
     (match, key: string, separator: string, value: string) => {
       if (isCredentialKey(key)) {
         return `${key}${separator}${maskValue(value, MASKED_CREDENTIAL)}`;
@@ -102,7 +126,7 @@ function maskCredentialPairs(text: string): string {
     },
   );
   return masked.replace(
-    /(--?[A-Za-z0-9][A-Za-z0-9_-]*)(\s+)("[^"]*"|'[^']*'|[^\s-][^\s]*)/g,
+    /(--?[A-Za-z0-9][A-Za-z0-9_-]*)(\s+)("[^"]*"|'[^']*'|[^\s<>-][^\s]*)/g,
     (match, flag: string, gap: string, value: string) => (
       isCredentialKey(flag) ? `${flag}${gap}${maskValue(value, MASKED_CREDENTIAL)}` : match
     ),
@@ -110,18 +134,52 @@ function maskCredentialPairs(text: string): string {
 }
 
 /**
+ * Masks the always-password short flag (`mysql -p<password>`, `redis-cli -a <password>`,
+ * `docker login -p`) for the tools that have one. The command word is read per simple
+ * command, after any `VAR=value` prefix.
+ */
+function maskShortPasswordFlags(text: string): string {
+  return text.split(/(\|\||&&|[|;])/).map((part) => {
+    const words = part.match(/[^\s]+/g) ?? [];
+    let first = 0;
+    while (first < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[first]!)) first += 1;
+    const command = (words[first] ?? '').split('/').pop()!.toLowerCase();
+    const flag = SHORT_PASSWORD_FLAGS[command]
+      ?? (command === 'docker' && words[first + 1]?.toLowerCase() === 'login' ? 'p' : '');
+    if (!flag) {
+      return part;
+    }
+    // The flag has to start a word, so the `-a` inside `--no-auth-warning` is left alone.
+    return part.replace(new RegExp(`(?<=^|\\s)(-${flag})(\\s*)([^\\s-][^\\s]*)`, 'g'), `$1$2${MASKED_CREDENTIAL}`);
+  }).join('');
+}
+
+// `Bearer dXNlcjpwYXNz` carries a credential; `Token refresh` is prose.
+function looksLikeCredential(value: string): boolean {
+  return value.length >= 20 || /\d/.test(value) || /[A-Z]/.test(value.slice(1));
+}
+
+/**
  * Replaces credential-shaped fragments of a command summary with `***`, so an IM approval
  * notice rarely carries a live secret. Rule-based and conservative by design: common
  * `key=value` / `key: value` / `--flag value` spellings, `Bearer`/`Basic`/`Token` schemes,
- * URL passwords, `curl -u user:password` and a few well-known token prefixes. Whatever it does
- * not recognise passes through unchanged, so it is a guard rail, not a guarantee.
+ * URL passwords, `-u`/`--user user:password`, the bare `-p` of a few database and SSH tools,
+ * and a few well-known token prefixes. Whatever it does not recognise passes through
+ * unchanged, so it is a guard rail, not a guarantee.
  * Consumers: `formatApprovalInputSummary` in this file and unit tests.
  */
 export function maskCredentialLikeText(text: string): string {
-  return maskCredentialPairs(text)
-    .replace(/\b(Bearer|Basic|Token)\s+[A-Za-z0-9\-._~+/=]{4,}/gi, `$1 ${MASKED_CREDENTIAL}`)
+  // The bare `-p` pass runs first: once `-pSecret` is `-p***`, the pair rule can no longer
+  // misread it as a long option named `psecret` and mask the argument after it.
+  return maskCredentialPairs(maskShortPasswordFlags(text))
+    // Outside a `key:` context the scheme word counts only when capitalised and the value looks
+    // encoded, so prose such as "token refresh" is left alone.
+    .replace(/\b(Bearer|Basic|Token)\s+([A-Za-z0-9\-._~+/=]{4,})/g, (match, scheme: string, credential: string) => (
+      looksLikeCredential(credential) ? `${scheme} ${MASKED_CREDENTIAL}` : match
+    ))
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:)([^\s@/]+)@/gi, `$1${MASKED_CREDENTIAL}@`)
-    .replace(/(\s-u\s+[^\s:]+:)[^\s@]+(?=\s|@|$)/g, `$1${MASKED_CREDENTIAL}`)
+    // A numeric user is a uid:gid pair (`docker run -u 1000:1000`), not a password.
+    .replace(/(\s(?:-u|--user)\s*[= ]\s*)([^\s:0-9][^\s:]*):([^\s@]+)(?=\s|@|$)/g, `$1$2:${MASKED_CREDENTIAL}`)
     .replace(
       /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{5,})/g,
       MASKED_CREDENTIAL,
