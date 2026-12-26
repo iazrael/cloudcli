@@ -117,7 +117,7 @@ test('selecting a catalog entry is inert until explicitly switched and uses the 
   fireEvent.change(select, {target:{value:next.modelId}});
   expect(writes).toEqual([]);
   expect(screen.getByText('Current: Zipformer')).toBeTruthy();
-  expect(screen.getByText('100.0 MiB')).toBeTruthy();
+  expect(screen.getByText('Installed 100.0 MiB')).toBeTruthy();
   fireEvent.click(screen.getByRole('button',{name:'Switch model'}));
   await waitFor(() => expect(requested).toEqual(['x-asr']));
   expect(writes).toEqual(['enable']);

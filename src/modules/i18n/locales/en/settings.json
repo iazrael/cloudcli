@@ -75,6 +75,8 @@
     "cancelChanges": "Cancel Changes"
   },
   "voiceSettings": {
+    "asrDownloadSize": "Download {{size}} MiB",
+    "asrInstalledSize": "Installed {{size}} MiB",
     "asrVerifying": "Verifying model files…",
     "asrCurrentModel": "Current: {{model}}",
     "asrSwitch": "Switch model",
