@@ -27,7 +27,13 @@ beforeEach(() => {
       writes.push(action);
       requested.push(JSON.parse(String(options.body ?? '{}')).modelId);
       if (rejectAction) return json({error:rejectAction},403);
-      state = {...state, status: action === 'enable' || action === 'retry' || action === 'import' ? 'downloading' : 'disabled'};
+      if (action === 'enable-punctuation') {
+        state = { ...state, punctuation: { enabled: true, status: 'ready', bytes: 75519198, downloadBytes: 64717756, totalBytes: 75519198 } };
+      } else if (action === 'disable-punctuation') {
+        state = { ...state, punctuation: { enabled: false, status: 'disabled', bytes: 0, downloadBytes: 64717756, totalBytes: 75519198 } };
+      } else {
+        state = {...state, status: action === 'enable' || action === 'retry' || action === 'import' ? 'downloading' : 'disabled'};
+      }
       return json(state);
     }
     return json({},404);
@@ -141,4 +147,19 @@ test('insecure non-HTTPS origin shows a concise HTTPS-required notice without co
   expect(screen.getByText('Voice input requires HTTPS.')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Enable and download' })).toBeNull();
   expect(globalThis.fetch).not.toHaveBeenCalled();
+});
+
+test('auto punctuation switch triggers enable-punctuation and disable-punctuation actions', async () => {
+  state = {
+    ...state,
+    status: 'ready',
+    punctuation: { enabled: false, status: 'disabled', bytes: 0, downloadBytes: 64717756, totalBytes: 75519198 },
+  };
+  render(<LocalAsrSettingsCard />);
+  const toggle = await screen.findByRole('switch', { name: 'Auto punctuation' });
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+  fireEvent.click(toggle);
+  await waitFor(() => expect(writes).toEqual(['enable-punctuation', 'disable-punctuation']));
 });

@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import type { ModelSpec } from '@/shared/types.js';
 
 import { installModel, verifyModel } from './model-cache.js';
-import { cacheName, catalog, defaultModel, findModel, modelBytes } from './model-manifest.js';
+import { cacheName, catalog, defaultModel, findModel, modelBytes, punctuationModel } from './model-manifest.js';
 import { WorkerHost, installedNativeDirectory } from './worker-host.js';
 
 type Stage = 'disabled' | 'missing' | 'downloading' | 'warming' | 'ready' | 'error' | 'unsupported';
@@ -47,6 +47,11 @@ export class LocalAsrService {
   private transferBytes?: number;
   private candidate?: WorkerHost;
   private host = this.createHost();
+  private punctEnabled = false;
+  private punctStage: 'disabled' | 'downloading' | 'warming' | 'ready' | 'error' = 'disabled';
+  private punctBytes = 0;
+  private punctError?: string;
+  private punctJob?: Promise<void>;
   private createHost() {
     const host = new WorkerHost(() => {
       if (this.host !== host) return;
@@ -83,6 +88,19 @@ export class LocalAsrService {
   private get marker() {
     return path.join(this.root, 'enabled');
   }
+  private get punctMarker() {
+    return path.join(this.root, 'punctuation-enabled');
+  }
+  private async resolvedPunctModelPath(): Promise<string | undefined> {
+    if (!this.punctEnabled) return undefined;
+    try {
+      const dir = path.join(await realpath(this.root), cacheName(punctuationModel));
+      await this.model.verify(dir, punctuationModel);
+      return path.join(dir, punctuationModel.files[0][0]);
+    } catch {
+      return undefined;
+    }
+  }
   private init() {
     return (this.initialized ??= (async () => {
       const error = this.capabilityError();
@@ -90,6 +108,17 @@ export class LocalAsrService {
         this.stage = 'unsupported';
         this.code = error;
         return;
+      }
+      try {
+        await access(this.punctMarker);
+        const punctDir = path.join(await realpath(this.root), cacheName(punctuationModel));
+        await this.model.verify(punctDir, punctuationModel);
+        this.punctEnabled = true;
+        this.punctStage = 'ready';
+        this.punctBytes = modelBytes(punctuationModel);
+      } catch {
+        this.punctEnabled = false;
+        this.punctStage = 'disabled';
       }
       try {
         const marker = (await readFile(this.marker, 'utf8')).trim();
@@ -118,6 +147,14 @@ export class LocalAsrService {
       pendingModel: this.pending ? present(this.pending) : undefined,
       active: this.host.active > 0,
       transferBytes: this.transferBytes,
+      punctuation: {
+        enabled: this.punctEnabled,
+        status: this.punctStage,
+        bytes: this.punctBytes,
+        downloadBytes: punctuationModel.archive?.bytes ?? modelBytes(punctuationModel),
+        totalBytes: modelBytes(punctuationModel),
+        error: this.punctError,
+      },
     };
   }
   private begin(allowDownload: boolean, importing: boolean, spec = this.current) {
@@ -167,7 +204,7 @@ export class LocalAsrService {
       ctl.signal.throwIfAborted();
       this.stage = 'warming';
       this.bytes = spec.archive?.bytes ?? modelBytes(spec);
-      await target.warmup(await canonicalDirectory(), spec.id);
+      await target.warmup(await canonicalDirectory(), spec.id, await this.resolvedPunctModelPath());
       ctl.signal.throwIfAborted();
       await mkdir(this.root, { recursive: true, mode: 0o700 });
       const tmp = this.marker + '.' + randomUUID();
@@ -282,6 +319,101 @@ export class LocalAsrService {
         this.stage = 'disabled';
         this.code = undefined;
         this.bytes = 0;
+      } else if (action === 'enable-punctuation') {
+        if (this.host.active || this.job || this.punctJob) throw new Error('busy');
+        if (this.punctEnabled && this.punctStage === 'ready') return this.status();
+        this.punctError = undefined;
+        this.punctBytes = 0;
+        this.punctStage = 'warming';
+        this.punctJob = (async () => {
+          let verified = false;
+          try {
+            const punctDir = path.join(await realpath(this.root), cacheName(punctuationModel));
+            await this.model.verify(punctDir, punctuationModel);
+            verified = true;
+          } catch {
+            verified = false;
+          }
+          if (!verified) {
+            this.punctStage = 'downloading';
+            await installModel(
+              this.root,
+              false,
+              AbortSignal.timeout(30 * 60 * 1000),
+              (n) => { this.punctBytes = n; },
+              undefined,
+              punctuationModel,
+            );
+            const punctDir = path.join(await realpath(this.root), cacheName(punctuationModel));
+            await this.model.verify(punctDir, punctuationModel);
+          }
+          await mkdir(this.root, { recursive: true, mode: 0o700 });
+          const tmp = this.punctMarker + '.' + randomUUID();
+          try {
+            await writeFile(tmp, cacheName(punctuationModel), { flag: 'wx', mode: 0o600 });
+            await this.model.commitMarker(tmp, this.punctMarker);
+          } finally {
+            await rm(tmp, { force: true });
+          }
+          this.punctEnabled = true;
+          if (this.stage === 'ready') {
+            this.punctStage = 'warming';
+            const previous = this.host;
+            const next = this.createHost();
+            const dir = path.join(await realpath(this.root), cacheName(this.current));
+            const punctPath = await this.resolvedPunctModelPath();
+            try {
+              await next.warmup(dir, this.current.id, punctPath);
+              if (!next.warm) throw new Error('worker-unavailable');
+              this.host = next;
+              previous.stop();
+            } catch (err) {
+              next.stop();
+              throw err;
+            }
+          }
+          this.punctBytes = modelBytes(punctuationModel);
+          this.punctStage = 'ready';
+          this.punctError = undefined;
+        })()
+          .catch((e: unknown) => {
+            const raw = e instanceof Error ? e.message : '';
+            this.punctStage = 'error';
+            this.punctError = knownErrors.has(raw) ? raw : 'model-unavailable';
+          })
+          .finally(() => {
+            this.punctJob = undefined;
+          });
+      } else if (action === 'disable-punctuation') {
+        if (this.host.active || this.job || this.punctJob) throw new Error('busy');
+        this.punctEnabled = false;
+        this.punctError = undefined;
+        this.punctBytes = 0;
+        await rm(this.punctMarker, { force: true });
+        if (this.stage === 'ready') {
+          this.punctStage = 'warming';
+          this.punctJob = (async () => {
+            const previous = this.host;
+            const next = this.createHost();
+            const dir = path.join(await realpath(this.root), cacheName(this.current));
+            try {
+              await next.warmup(dir, this.current.id, undefined);
+              if (!next.warm) throw new Error('worker-unavailable');
+              this.host = next;
+              previous.stop();
+              this.punctStage = 'disabled';
+            } catch (err) {
+              next.stop();
+              const raw = err instanceof Error ? err.message : '';
+              this.punctStage = 'error';
+              this.punctError = knownErrors.has(raw) ? raw : 'model-unavailable';
+            }
+          })().finally(() => {
+            this.punctJob = undefined;
+          });
+        } else {
+          this.punctStage = 'disabled';
+        }
       } else throw new Error('unknown-action');
       return this.status();
     } finally {

@@ -16,6 +16,9 @@ type Recognizer = {
   reset(stream: Stream): void;
   getResult(stream: Stream): { text: string };
 };
+type Punctuator = {
+  addPunct(text: string): string;
+};
 type Command = {
   operation: 'open' | 'audio' | 'finish' | 'cancel';
   id: number;
@@ -30,8 +33,9 @@ function send(message: Record<string, unknown>) {
 }
 function startWorker() {
   send({ kind: 'phase', phase: 'addon-load' });
-  const { OnlineRecognizer } = createRequire(import.meta.url)('sherpa-onnx-node') as {
+  const { OnlineRecognizer, OfflinePunctuation } = createRequire(import.meta.url)('sherpa-onnx-node') as {
     OnlineRecognizer: new (config: unknown) => Recognizer;
+    OfflinePunctuation: new (config: unknown) => Punctuator;
   };
   const spec = process.argv[4] ? findModel(process.argv[4]) : defaultModel;
   if (!spec) throw new Error('unknown-model');
@@ -49,6 +53,23 @@ function startWorker() {
     decodingMethod: 'greedy_search',
     enableEndpoint: 1,
   });
+  const punctModelPath = process.argv[5];
+  const punctuator = punctModelPath
+    ? new OfflinePunctuation({
+        model: { ctTransformer: punctModelPath, numThreads: 1, provider: 'cpu', debug: 0 },
+      })
+    : null;
+  function punctuate(raw: string): string {
+    if (!punctuator || !raw.trim()) return raw;
+    // Strip sparse ASR punctuation first so ct-transformer does not emit doubled marks like "？？".
+    const stripped = raw.replace(/[，。！？、,.!?]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!stripped) return raw;
+    try {
+      return punctuator.addPunct(stripped).trim() || raw;
+    } catch {
+      return raw;
+    }
+  }
   type Active = {
     stream: Stream;
     texts: string[];
@@ -89,7 +110,8 @@ function startWorker() {
         drain(a.stream);
         const partial = recognizer.getResult(a.stream).text.trim();
         const endpoint = recognizer.isEndpoint(a.stream);
-        if (partial !== a.lastPartial || (endpoint && partial)) {
+        const emitted = endpoint && partial ? punctuate(partial) : partial;
+        if (emitted !== a.lastPartial || (endpoint && emitted)) {
           send({
             kind: 'subtitle',
             turnId,
@@ -97,10 +119,10 @@ function startWorker() {
               type: endpoint ? 'segmentFinal' : 'partial',
               segment: a.segment,
               revision: ++a.revision,
-              text: partial,
+              text: emitted,
             },
           });
-          a.lastPartial = partial;
+          a.lastPartial = emitted;
         }
         if (endpoint) {
           if (partial) a.texts.push(partial);
@@ -114,13 +136,15 @@ function startWorker() {
         a.stream.inputFinished();
         drain(a.stream);
         const tail = recognizer.getResult(a.stream).text.trim();
-        if (tail || a.lastPartial)
+        const emittedTail = tail ? punctuate(tail) : tail;
+        if (emittedTail || a.lastPartial)
           send({
             kind: 'subtitle',
             turnId,
-            event: { type: 'segmentFinal', segment: a.segment, revision: ++a.revision, text: tail },
+            event: { type: 'segmentFinal', segment: a.segment, revision: ++a.revision, text: emittedTail },
           });
-        text = [...a.texts, tail].filter(Boolean).join(' ');
+        const joined = [...a.texts, tail].filter(Boolean).join(' ');
+        text = punctuator ? punctuate(joined) : joined;
         active.delete(turnId);
       } else throw new Error('unknown-command');
       send({ kind: 'ack', turnId, id, text });

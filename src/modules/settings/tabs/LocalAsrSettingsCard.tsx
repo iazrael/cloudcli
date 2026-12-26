@@ -9,7 +9,7 @@ import type { AsrModelStatus } from '@/shared/types';
 import { Button, useConfirmDialog } from '@/shared/ui';
 import { cn } from '@/shared/utils';
 
-type ModelAction = 'enable' | 'retry' | 'import' | 'cancel' | 'disable' | 'remove';
+type ModelAction = 'enable' | 'retry' | 'import' | 'cancel' | 'disable' | 'remove' | 'enable-punctuation' | 'disable-punctuation';
 const stateAppearance = {
   disabled: { icon: Mic, color: 'bg-muted text-muted-foreground' },
   missing: { icon: Download, color: 'bg-muted text-muted-foreground' },
@@ -150,6 +150,46 @@ export default function LocalAsrSettingsCard() {
             <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-3">
               <span className="flex items-center gap-2 text-sm font-medium text-teal-700 dark:text-teal-300"><Check size={15} aria-hidden="true"/>{t('voiceSettings.asrReadyHint')}</span>
               <span className="shrink-0 text-sm tabular-nums text-muted-foreground">{model ? t('voiceSettings.asrInstalledSize', { size: sizeMiB(model.totalBytes) }) : modelSize}</span>
+            </div>
+          )}
+          {model?.punctuation && status !== 'unsupported' && (
+            <div className="space-y-1.5 rounded-lg border border-border/70 bg-background/60 px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium">{t('voiceSettings.asrPunctuationTitle')}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {model.punctuation.status === 'downloading'
+                      ? t('voiceSettings.asrPunctuationDownloading', {
+                        progress: model.punctuation.downloadBytes > 0
+                          ? Math.min(100, Math.floor((model.punctuation.bytes / model.punctuation.downloadBytes) * 100))
+                          : 0,
+                      })
+                      : model.punctuation.status === 'warming'
+                        ? t('voiceSettings.asrPunctuationWarming')
+                        : t('voiceSettings.asrPunctuationDesc', { size: sizeMiB(model.punctuation.downloadBytes) })}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label={t('voiceSettings.asrPunctuationTitle')}
+                  aria-checked={model.punctuation.enabled}
+                  disabled={busy || active || Boolean(model.active) || model.punctuation.status === 'downloading' || model.punctuation.status === 'warming'}
+                  onClick={() => void action(model.punctuation?.enabled ? 'disable-punctuation' : 'enable-punctuation')}
+                  className={cn(
+                    'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50',
+                    model.punctuation.enabled ? 'bg-teal-600 dark:bg-teal-500' : 'bg-muted',
+                  )}
+                >
+                  <span className={cn(
+                    'pointer-events-none inline-block size-5 transform rounded-full bg-white shadow transition-transform',
+                    model.punctuation.enabled ? 'translate-x-5' : 'translate-x-0.5',
+                  )}/>
+                </button>
+              </div>
+              {model.punctuation.status === 'error' && (
+                <p role="alert" className="text-xs text-destructive">{t('voiceSettings.asrPunctuationError')}</p>
+              )}
             </div>
           )}
           {status === 'error' && <p className="text-sm text-destructive">{t('voiceSettings.asrErrorHint')}</p>}

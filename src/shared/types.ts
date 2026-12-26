@@ -1109,6 +1109,15 @@ export type AsrModelStatus = {
   active?: boolean;
   downloadBytes?: number;
   transferBytes?: number;
+  /** Optional punctuation restoration model state managed independently from the ASR weights. */
+  punctuation?: {
+    enabled: boolean;
+    status: 'disabled' | 'downloading' | 'warming' | 'ready' | 'error';
+    bytes: number;
+    downloadBytes: number;
+    totalBytes: number;
+    error?: string;
+  };
 };
 
 /** A concrete authorized chat target for a local ASR turn. */

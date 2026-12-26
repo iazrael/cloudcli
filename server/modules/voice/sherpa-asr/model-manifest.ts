@@ -49,6 +49,17 @@ const x480: ModelSpec = {
     ...x160.files.slice(1),
   ],
 };
+/** Optional pinned bilingual punctuation restoration model (ct-transformer int8). */
+export const punctuationModel: ModelSpec = {
+  id: 'sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8',
+  label: 'CT-Transformer',
+  revision: '2024-04-12',
+  source: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8.tar.bz2',
+  archive: { bytes: 64717756, digest: 'c0d5aa5f8eeb686032345e180bedf39319dc2e0556781c6264bcadba8328a6e1' },
+  files: [
+    ['model.int8.onnx', 75519198, '65a3fb9f5ad7bfb96bf69e0dc4481df97f6ee60513c1d94ce981ba6effd524b1'],
+  ],
+};
 /** All models are pinned; only this list may be selected by an authenticated owner. */
 export const catalog: readonly ModelSpec[] = [original, x160, x480];
 /** Internal default; the existing revision-only cache/marker remains valid. */
