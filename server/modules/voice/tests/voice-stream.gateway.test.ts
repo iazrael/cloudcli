@@ -258,6 +258,28 @@ test('one stream per user; uncertain receipts survive recovery and cannot repeat
   } finally { await env.stop(); }
 });
 
+test('failed recovery rolls back BOTH updates and a clean retry never relaunches', async () => {
+  const env = await setup();
+  try {
+    const db = getConnection();
+    const receipt = (status: 'active' | 'submitting'): VoiceReceipt => ({
+      type: 'receipt', turnId: randomUUID(), clientRequestId: requestId(), sessionId: 's', status,
+    });
+    const a = receipt('active'), b = receipt('submitting');
+    voiceTurnReceiptsDb.create(env.userId, a, Date.now()); voiceTurnReceiptsDb.create(env.userId, b, Date.now());
+    voiceTurnReceiptsDb.claimLaunch(env.userId, b.turnId, 'already-launched');
+    db.exec(`CREATE TEMP TRIGGER reject_uncertain BEFORE UPDATE OF status ON voice_turn_receipts
+      WHEN NEW.status = 'uncertain' BEGIN SELECT RAISE(ABORT,'fixture interrupt'); END;`);
+    assert.throws(() => env.gateway.recover(), /fixture interrupt/);
+    assert.equal(voiceTurnReceiptsDb.find(env.userId, a.clientRequestId)?.status, 'active');
+    assert.equal(voiceTurnReceiptsDb.find(env.userId, b.clientRequestId)?.status, 'submitting');
+    db.exec('DROP TRIGGER reject_uncertain'); env.gateway.recover(); env.gateway.recover();
+    assert.equal(voiceTurnReceiptsDb.find(env.userId, a.clientRequestId)?.status, 'failed');
+    assert.equal(voiceTurnReceiptsDb.find(env.userId, b.clientRequestId)?.status, 'uncertain');
+    assert.equal(env.submitCount, 0);
+  } finally { await env.stop(); }
+});
+
 test('pending async validation is reserved, disconnect cancels before native admission, and expired IDs cannot reopen', async () => {
   const env = await setup();
   try {
