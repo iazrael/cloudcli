@@ -210,7 +210,7 @@ describe('ChatComposer fullscreen editor', () => {
       voiceFixture.state=state; voiceFixture.text='real subtitle';
       rerender(<ChatComposer {...props} providerLabel={state}/>);
       assert.ok(body.querySelector('.voice-inline-row'));
-      assert.ok(textarea.disabled && textarea.readOnly);
+      assert.ok(textarea.readOnly && !textarea.disabled);
       assert.equal(textarea.value,'keep draft');
       assert.notEqual(document.activeElement,textarea);
       fireEvent.keyDown(textarea,{key:'Enter'});

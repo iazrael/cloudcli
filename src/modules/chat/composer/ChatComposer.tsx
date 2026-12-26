@@ -942,7 +942,8 @@ function ChatComposer({
 
           <input {...getInputProps()} />
 
-          <PromptInputBody className={cn(isFullscreen && 'flex min-h-0 flex-1 flex-col', showVoiceAction && !isFullscreen && 'min-h-16')}>
+          <PromptInputBody className={cn(isFullscreen && 'flex min-h-0 flex-1 flex-col', showVoiceAction && !isFullscreen && 'min-h-16',
+            voiceBusy && 'voice-dictating')}>
             {!voiceBusy && showExpandTrigger && (
               <div className="absolute right-2 top-2 z-10">
                 <PromptInputButton
@@ -983,7 +984,8 @@ function ChatComposer({
               data-fullscreen-editor={isFullscreen ? 'true' : undefined}
               dir="auto"
               value={input}
-              disabled={voiceBusy}
+              // readOnly, not disabled: disabled textareas get the UA's graytext
+              // -webkit-text-fill-color, which would tint the dictated transcript gray.
               readOnly={voiceBusy}
               tabIndex={voiceBusy ? -1 : undefined}
               className={cn('composer-text-column', voiceBusy && 'pointer-events-none')}

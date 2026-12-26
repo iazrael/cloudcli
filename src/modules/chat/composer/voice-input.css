@@ -78,9 +78,14 @@
   min-width: 0;
   align-items: center;
   gap: 8px;
+  /* Align the timer with the textarea text above (px-4). */
+  padding-left: 16px;
   /* Keep the bars clear of the absolute cancel hitbox at the body's right edge. */
   padding-right: 48px;
 }
+/* While dictating the expand/clear corner buttons are hidden, so the 44px column
+   reserved for them is pure dead space — let the transcript use the full width. */
+.voice-dictating .composer-text-column { width: 100%; }
 .voice-cancel-badge {
   display: inline-flex;
   align-items: center;
