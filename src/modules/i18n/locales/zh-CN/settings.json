@@ -75,6 +75,10 @@
     "cancelChanges": "取消更改"
   },
   "voiceSettings": {
+    "asrVerifying": "正在校验模型文件…",
+    "asrCurrentModel": "当前使用：{{model}}",
+    "asrSwitch": "切换模型",
+    "asrSwitchFailed": "切换失败，原模型仍可使用。",
     "asrLocalRecognition": "本地识别",
     "asrLocalPrivacy": "中英双语 · 不发往第三方",
     "asrFirstDownload": "首次下载（若无缓存）",
@@ -93,7 +97,7 @@
     "asrModel": "模型",
     "asrSource": "来源",
     "asrConfirmRemove": "删除本地模型？",
-    "asrConfirmRemoveDescription": "这将删除服务端缓存的模型，继续使用时需重新下载或导入。",
+    "asrConfirmRemoveDescription": "这将删除服务端缓存的 {{model}}，继续使用时需重新下载或导入。",
     "asrLicense": "许可证",
     "asrRevision": "版本",
     "asrImportPath": "离线导入：将模型文件放入服务端目录：",

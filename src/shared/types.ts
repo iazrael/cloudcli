@@ -1080,6 +1080,17 @@ type CommandModalKind = 'help' | 'models' | 'cost' | 'status';
 /** State of the independent ASR turn; the normal composer owns its draft separately. */
 export type VoiceInputState = 'idle' | 'connecting' | 'recording' | 'finalizing' | 'uncertain';
 
+/** Public metadata of a pinned built-in ASR model; never contains a disk absolute path. */
+export type AsrModelOption = {
+  modelId: string;
+  label: string;
+  revision: string;
+  source: string;
+  totalBytes: number;
+  downloadBytes: number;
+  importDirectory: string;
+};
+
 /** Authenticated host ASR model status, shared by chat and settings. */
 export type AsrModelStatus = {
   status: 'disabled' | 'missing' | 'downloading' | 'warming' | 'ready' | 'error' | 'unsupported';
@@ -1092,6 +1103,12 @@ export type AsrModelStatus = {
   revision?: string;
   importDirectory?: string;
   error?: string;
+  label?: string;
+  catalog?: AsrModelOption[];
+  pendingModel?: AsrModelOption;
+  active?: boolean;
+  downloadBytes?: number;
+  transferBytes?: number;
 };
 
 /** A concrete authorized chat target for a local ASR turn. */

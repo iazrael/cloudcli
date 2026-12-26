@@ -321,7 +321,7 @@ test('oversized voice frames terminate the socket rather than buffering a genera
   } finally { await env.stop(); }
 });
 
-test('model mutation rejects cross-origin and non-owner, and explicit HTTPS proxy origins do not trust forwarded headers', async () => {
+test('model mutation rejects cross-origin and non-owner, and model activity is visible only to the owner', async (t) => {
   const env = await setup();
   try {
     for (const [token, origin, expected] of [
@@ -334,6 +334,18 @@ test('model mutation rejects cross-origin and non-owner, and explicit HTTPS prox
       assert.equal(response.status, 403);
       assert.deepEqual(await response.json(), { error: expected });
     }
+    const { localAsr } = await import('../sherpa-asr/local-asr.service.js');
+    t.mock.method(localAsr, 'status', async () => ({ status: 'ready', active: true }));
+    for (const [token, expected] of [[env.jwt, true], [env.secondJwt, undefined]] as const) {
+      const response = await fetch(env.origin + '/api/voice/asr/model', { headers: { Authorization: 'Bearer ' + token } });
+      assert.equal(response.status, 200);
+      assert.equal((await response.json() as {active?:boolean}).active, expected);
+    }
+    const invalid = await fetch(env.origin + '/api/voice/asr/model/enable', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + env.jwt, Origin: env.origin, 'Content-Type': 'application/json' }, body: JSON.stringify({modelId:{url:'invalid'}}),
+    });
+    assert.equal(invalid.status, 400);
+    assert.deepEqual(await invalid.json(), { error: 'unknown-model' });
     assert.equal(getSecureSameOriginRequestOrigin({ host: 'localhost:3030', origin: 'https://main.example' }, 'https://main.example/foo'), 'https://main.example');
     assert.equal(getSecureSameOriginRequestOrigin({ host: 'localhost:3030', origin: 'https://evil.invalid', 'x-forwarded-host': 'evil.invalid' }, 'https://main.example'), null);
     assert.equal(getSecureSameOriginRequestOrigin({ host: '192.168.1.100:3030', origin: 'http://192.168.1.100:3030' }, ''), null);

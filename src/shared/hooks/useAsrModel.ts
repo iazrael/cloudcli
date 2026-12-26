@@ -35,8 +35,10 @@ export function useAsrModel(enabled = true, poll = false) {
       const result = await fetchModel();
       if (!active || id !== revision) return;
       setModel(result);
-      // Settings polls progress; composer also observes cross-tab changes.
-      timer = setTimeout(read, poll ? 1000 : 10000);
+      // Keep the composer responsive while a model is changing, then return
+      // to the low-rate health check. Settings always displays live progress.
+      const transitioning = result?.status === 'downloading' || result?.status === 'warming';
+      timer = setTimeout(read, poll || transitioning ? 1000 : 10000);
     };
     void read();
     window.addEventListener(MODEL_CHANGED, read);

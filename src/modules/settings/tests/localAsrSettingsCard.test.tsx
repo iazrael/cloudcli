@@ -9,11 +9,13 @@ await initI18n();
 
 let state: AsrModelStatus;
 let writes: string[];
+let requested: Array<string | undefined>;
 let rejectAction = false;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {status});
 
 beforeEach(() => {
   writes = [];
+  requested = [];
   rejectAction = false;
   state = { status: 'disabled', bytes: 0, totalBytes: 100 * 1048576, language:'zh-en',
     modelId:'test-model', license:'Apache-2.0', source:'https://example.com/model', revision:'abc123', importDirectory:'/test/import' };
@@ -22,6 +24,7 @@ beforeEach(() => {
     if (url.startsWith('/api/voice/asr/model/') && options?.method === 'POST') {
       const action = url.split('/').at(-1)!;
       writes.push(action);
+      requested.push(JSON.parse(String(options.body ?? '{}')).modelId);
       if (rejectAction) return json({error:'owner-required'},403);
       state = {...state, status: action === 'enable' || action === 'retry' || action === 'import' ? 'downloading' : 'disabled'};
       return json(state);
@@ -102,4 +105,28 @@ test('details include source, path and explicit remove confirmation; import and 
   fireEvent.click(screen.getByRole('button',{name:'Import on host'}));
   expect(await screen.findByText('Only the host owner can manage the model.')).toBeTruthy();
   expect(writes).toEqual(['remove','import']);
+});
+
+
+test('selecting a catalog entry is inert until explicitly switched and uses the selected model id', async () => {
+  const original = { modelId: 'test-model', label:'Zipformer', revision:'abc123', source:'https://example.com/model', totalBytes:100*1048576, downloadBytes:100*1048576, importDirectory:'/test/import' };
+  const next = { ...original, modelId:'x-asr', label:'X-ASR 160ms', totalBytes:120*1048576, downloadBytes:80*1048576 };
+  state = {...state, ...original, status:'ready', catalog:[original,next]};
+  render(<LocalAsrSettingsCard/>);
+  const select = await screen.findByRole('combobox', {name:'Model'});
+  fireEvent.change(select, {target:{value:next.modelId}});
+  expect(writes).toEqual([]);
+  expect(screen.getByText('Current: Zipformer')).toBeTruthy();
+  expect(screen.getByText('100.0 MiB')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Switch model'}));
+  await waitFor(() => expect(requested).toEqual(['x-asr']));
+  expect(writes).toEqual(['enable']);
+});
+
+test('pending archive uses actual transfer size rather than unpacked model size', async () => {
+  const pending = {modelId:'x-asr', label:'X-ASR 160ms', revision:'new', source:'https://example.com/asset', totalBytes:120*1048576, downloadBytes:80*1048576, importDirectory:'/test/new'};
+  state = {...state,status:'downloading',bytes:40*1048576,transferBytes:pending.downloadBytes,pendingModel:pending};
+  render(<LocalAsrSettingsCard/>);
+  expect((await screen.findByRole('progressbar')).getAttribute('aria-valuenow')).toBe('50');
+  expect(screen.getByText('40.0 / 80.0 MiB')).toBeTruthy();
 });

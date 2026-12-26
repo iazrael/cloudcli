@@ -98,3 +98,43 @@ test('native binary is found beside its owning package even in a non-hoisted ins
   await writeFile(path.join(binary, 'package.json'), '{}');
   assert.equal(installedNativeDirectory(path.join(root, 'entry.js')), binary);
 });
+
+test('pinned archive installs only verified model members and unknown archive redirects fail closed', async (t) => {
+  if (process.platform === 'win32') return t.skip('fixture requires the POSIX tar command');
+  const { createHash } = await import('node:crypto');
+  const { execFileSync } = await import('node:child_process');
+  const { cacheName } = await import('../sherpa-asr/model-manifest.js');
+  const root = await sandbox(t);
+  const source = path.join(root, 'source');
+  const archive = path.join(root, 'fixture.tar.bz2');
+  await mkdir(path.join(source, 'test-fixture'), {recursive:true});
+  const bytes = Buffer.from('small verified model file');
+  const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+  await writeFile(path.join(source, 'test-fixture', 'tokens.txt'), bytes);
+  await writeFile(path.join(source, 'test-fixture', 'ignored.txt'), 'not installed');
+  execFileSync('/usr/bin/tar', ['-cjf',archive,'-C',source,'test-fixture']);
+  const body = await readFile(archive);
+  const spec = {
+    id:'test-fixture', label:'fixture', revision:'v1',
+    source:'https://github.com/example/model/releases/download/v1/model.tar.bz2',
+    archive:{ bytes:body.length, digest:sha(body) },
+    files:[['tokens.txt',bytes.length,sha(bytes)] as const],
+  };
+  const cache = path.join(root,'cached');
+  const calls: string[] = [];
+  let count = 0;
+  await assert.rejects(installModel(cache,false,new AbortController().signal,()=>{},async()=>new Response(null,{status:302,headers:{location:'https://huggingface.co/untrusted'}}),spec), /model-origin/);
+  await assert.rejects(installModel(cache,false,new AbortController().signal,()=>{},async()=>new Response(new Uint8Array(body.length)),spec), /invalid-model/);
+  await installModel(cache,false,new AbortController().signal,n=>{count=n;},async (url)=>{
+    calls.push(url.hostname);
+    if (url.hostname==='github.com') return new Response(null,{status:302,headers:{location:'https://release-assets.githubusercontent.com/asset'}});
+    return new Response(body);
+  },spec);
+  assert.deepEqual(calls,['github.com','release-assets.githubusercontent.com']);
+  assert.equal(count,body.length);
+  const dest = path.join(cache,cacheName(spec));
+  await verifyModel(dest,spec);
+  assert.deepEqual(await readFile(path.join(dest,'tokens.txt')),bytes);
+  await assert.rejects(readFile(path.join(dest,'ignored.txt')));
+  await assert.rejects(readFile(path.join(dest,'weights.tar.bz2')));
+});

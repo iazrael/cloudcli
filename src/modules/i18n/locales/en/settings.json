@@ -75,6 +75,10 @@
     "cancelChanges": "Cancel Changes"
   },
   "voiceSettings": {
+    "asrVerifying": "Verifying model files…",
+    "asrCurrentModel": "Current: {{model}}",
+    "asrSwitch": "Switch model",
+    "asrSwitchFailed": "Switch failed. The current model is still available.",
     "asrLocalRecognition": "Local recognition",
     "asrLocalPrivacy": "Chinese & English · No third-party audio",
     "asrFirstDownload": "First download if not cached",
@@ -93,7 +97,7 @@
     "asrModel": "Model",
     "asrSource": "Source",
     "asrConfirmRemove": "Delete the local model?",
-    "asrConfirmRemoveDescription": "This removes the cached model from the host. It will need to be downloaded or imported again.",
+    "asrConfirmRemoveDescription": "This removes cached {{model}} weights from the host. Download or import them again to reuse the model.",
     "asrLicense": "License",
     "asrRevision": "Revision",
     "asrImportPath": "Import files from this host directory:",
