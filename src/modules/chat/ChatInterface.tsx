@@ -622,6 +622,18 @@ function ChatInterface({
   // hint in the repeat entry, not a disabled feature.
   const supportsNativeScheduling = providerCapabilities?.[provider]?.supportsNativeScheduling ?? false;
 
+  // Voice dictation replaces the draft with the dictated text and restores the
+  // pre-voice draft when the turn settles (ChatComposer's choreography). A turn that
+  // outlives its session writes into the old session's stored draft only, never
+  // into the box of whatever session the person switched to meanwhile.
+  const handleVoiceDraftReplace = useCallback((text: string, scope: string | null) => {
+    if (scope && composerScopeRef.current !== scope) {
+      writeDraftText(scope, text);
+      return;
+    }
+    setInput(text);
+  }, [setInput]);
+
   const handleScheduleMessage = useCallback(async (scheduledFor: Date) => {
     const content = input.trim();
     if (!content) return;
@@ -967,6 +979,7 @@ function ChatInterface({
           prepareVoiceTarget={isConnected && (!routeSessionId || routeSessionId === (selectedSession?.id || currentSessionId)) ? prepareVoiceTarget : undefined}
           voiceAccount={voiceAccount}
           voiceScope={routeSessionId || selectedSession?.id || currentSessionId || (selectedProject ? `project:${selectedProject.projectId}` : null)}
+          onVoiceDraftReplace={handleVoiceDraftReplace}
           onVoiceAccepted={(sessionId, attachmentIds) => {
             if (attachmentIds?.length) {
               for (const id of attachmentIds) attachmentQueue.remove(id);

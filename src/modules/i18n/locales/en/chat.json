@@ -160,8 +160,6 @@
     "uncertain": "Delivery uncertain; do not resend",
     "cancel": "Cancel recording",
     "error": "Voice operation did not complete ({{code}})",
-    "copy": "Copy transcript",
-    "toDraft": "Add to draft",
     "dismiss": "Dismiss",
     "checkStatus": "Check delivery",
     "input": "Voice input",

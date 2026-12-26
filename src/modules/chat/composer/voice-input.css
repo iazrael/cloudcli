@@ -69,30 +69,17 @@
 }
 
 
-/* The voice view overlays the existing body; its bottom row never grows the editor. */
-.voice-surface {
+/* Inline voice strip under the textarea: the dictated text lives in the textarea itself,
+   so the strip only carries the timer, the live waveform and the cancel hitbox. */
+.voice-inline-row {
   --voice-level: 0;
-  position: absolute;
-  inset: 0;
   display: flex;
-  flex-direction: column;
-  min-height: 0;
-  /* Corner hitbox extends 6px into the passive usage area, not the toolbar. */
-  overflow: visible;
-  padding: 2px 48px 2px 12px;
-  color: hsl(var(--foreground));
-  transition: background 120ms;
-}
-/* WeChat-style release-to-cancel: the surface tints red while the gesture sits in the slide-cancel zone. */
-.voice-surface[data-cancel-zone="true"] { background: hsl(var(--destructive) / .08); }
-.voice-cancel-zone {
-  flex: 1;
-  min-height: 0;
-  display: flex;
+  flex: 0 0 24px;
+  min-width: 0;
   align-items: center;
-  justify-content: center;
-  gap: 10px;
-  color: hsl(var(--destructive));
+  gap: 8px;
+  /* Keep the bars clear of the absolute cancel hitbox at the body's right edge. */
+  padding-right: 48px;
 }
 .voice-cancel-badge {
   display: inline-flex;
@@ -104,12 +91,19 @@
   border: 2px solid hsl(var(--destructive) / .55);
   background: hsl(var(--destructive) / .12);
 }
-.voice-control-row {
+/* WeChat-style release-to-cancel: covers the composer body while the gesture sits in the slide-cancel zone. */
+.voice-cancel-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  border-radius: inherit;
   display: flex;
-  flex: 0 0 24px;
-  min-width: 0;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  gap: 10px;
+  color: hsl(var(--destructive));
+  /* Opaque card base under the red tint, so the draft text underneath never bleeds through. */
+  background: linear-gradient(hsl(var(--destructive) / .12), hsl(var(--destructive) / .12)), hsl(var(--card));
 }
 .voice-history {
   pointer-events: none;
@@ -131,17 +125,8 @@
   transition: height 100ms linear;
 }
 .dark .voice-history i { background: #5eead4; opacity: .8; }
-.voice-surface[data-voice-state="connecting"] .voice-history,
-.voice-surface[data-voice-state="finalizing"] .voice-history { visibility: hidden; }
-.voice-transcript {
-  min-height: 0;
-  flex: 1;
-  overflow: auto;
-  scrollbar-width: thin;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-  line-height: 18px;
-}
+.voice-inline-row[data-voice-state="connecting"] .voice-history,
+.voice-inline-row[data-voice-state="finalizing"] .voice-history { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .voice-history i { transition: none; }
   .voice-history i { height: 18%; }

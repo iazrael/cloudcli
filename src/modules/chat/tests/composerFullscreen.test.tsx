@@ -198,7 +198,7 @@ describe('ChatComposer fullscreen editor', () => {
     }
   });
 
-  test('voice uses the original composer body, locks draft editing and restores the same textarea on cancel or uncertainty', () => {
+  test('voice keeps the composer body editable-locked, keeps subtitles out of the surface and restores the same textarea on cancel or uncertainty', () => {
     const {container, props, rerender} = renderComposer({
       voiceScope:'session-1', voiceAccount:'1', prepareVoiceTarget:async()=>({sessionId:'session-1',options:{}}),
       openAsyncQuestions:[], input:'keep draft', hasInput:true,
@@ -209,8 +209,7 @@ describe('ChatComposer fullscreen editor', () => {
     for (const state of ['connecting','recording','finalizing']) {
       voiceFixture.state=state; voiceFixture.text='real subtitle';
       rerender(<ChatComposer {...props} providerLabel={state}/>);
-      assert.ok(body.querySelector('.voice-surface'));
-      assert.ok(body.textContent?.includes('real subtitle'));
+      assert.ok(body.querySelector('.voice-inline-row'));
       assert.ok(textarea.disabled && textarea.readOnly);
       assert.equal(textarea.value,'keep draft');
       assert.notEqual(document.activeElement,textarea);
@@ -233,7 +232,7 @@ describe('ChatComposer fullscreen editor', () => {
     assert.equal((props.onSubmit as ReturnType<typeof vi.fn>).mock.calls.length,0);
     voiceFixture.state='uncertain'; voiceFixture.text=''; voiceFixture.error='uncertain';
     rerender(<ChatComposer {...props} providerLabel='uncertain'/>);
-    assert.equal(body.querySelector('.voice-surface'),null);
+    assert.equal(body.querySelector('.voice-inline-row'),null);
     assert.equal(textarea.disabled,false);
     assert.equal(textarea.value,'keep draft');
     assert.ok(screen.getAllByText('voice.checkStatus').length);
@@ -243,6 +242,56 @@ describe('ChatComposer fullscreen editor', () => {
     rerender(<ChatComposer {...props}/>);
     assert.equal(screen.getByPlaceholderText('Type a message...'),textarea);
     assert.equal(textarea.value,'keep draft');
+  });
+  test('voice dictation writes into the draft after the original text and settles the draft per outcome', () => {
+    // Simulates the ChatInterface side: onVoiceDraftReplace becomes the new draft value.
+    let input = 'keep draft';
+    const replace = vi.fn((text: string, _scope: string | null) => { input = text; });
+    const {props, rerender} = renderComposer({
+      voiceScope:'session-1', voiceAccount:'1', prepareVoiceTarget:async()=>({sessionId:'session-1',options:{}}),
+      openAsyncQuestions:[], input, hasInput:true, onVoiceDraftReplace: replace,
+    });
+    const textarea=screen.getByPlaceholderText('Type a message...') as HTMLTextAreaElement;
+    // ChatComposer is memoized; the external voice fixture mutates invisibly to it, so each
+    // sync nudges a benign prop to get past the memo bail-out (the real hook re-renders internally).
+    let bump = 0;
+    const sync=() => { bump += 1; rerender(<ChatComposer {...props} input={input} hasInput={Boolean(input.trim())} placeholder={`Type a message...${' '.repeat(bump)}`}/>); };
+
+    voiceFixture.state='connecting';
+    sync();
+    voiceFixture.state='recording'; voiceFixture.text='你好';
+    sync();
+    assert.equal(replace.mock.calls[0]?.[0], 'keep draft\n你好');
+    assert.equal(replace.mock.calls[0]?.[1], 'session-1');
+    sync();
+    assert.equal(textarea.value, 'keep draft\n你好');
+    voiceFixture.text='你好世界';
+    sync();
+    assert.equal(input, 'keep draft\n你好世界');
+
+    // Accepted: the transcript became the sent message, so the draft returns to the original.
+    voiceFixture.state='idle'; voiceFixture.text=''; voiceFixture.error=null;
+    sync();
+    assert.equal(input, 'keep draft');
+    sync();
+    assert.equal(textarea.value, 'keep draft');
+
+    // Recoverable failure after speaking: the dictated text stays as the draft.
+    voiceFixture.state='recording'; voiceFixture.text='内容';
+    sync();
+    voiceFixture.state='idle'; voiceFixture.text='内容'; voiceFixture.error='connection';
+    sync();
+    assert.equal(input, 'keep draft\n内容');
+
+    // Uncertain parks the draft without the transcript; a later failure writes it back.
+    voiceFixture.state='recording'; voiceFixture.text='口语';
+    sync();
+    voiceFixture.state='uncertain'; voiceFixture.text=''; voiceFixture.error='uncertain';
+    sync();
+    assert.equal(input, 'keep draft\n内容');
+    voiceFixture.state='idle'; voiceFixture.text='口语'; voiceFixture.error='connection';
+    sync();
+    assert.equal(input, 'keep draft\n内容\n口语');
   });
   test('clear-text is an editor action even without ASR, disappears on empty draft and does not submit', () => {
     const {container, props, rerender} = renderComposer({input:'draft text', hasInput:true});

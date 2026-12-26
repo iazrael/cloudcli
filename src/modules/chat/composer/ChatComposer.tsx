@@ -170,6 +170,9 @@ type ChatComposerProps = {
   voiceAccount?: string | null;
   prepareVoiceTarget?: (signal: AbortSignal, bindTarget: (target: VoiceTurnTarget) => void) => Promise<VoiceTurnTarget>;
   onVoiceAccepted?: (sessionId: string, attachmentIds?: string[]) => void;
+  /** Replaces the composer draft while voice dictation runs and restores it when the turn settles;
+   * `scope` is the session the turn started in, so a turn that outlives its session writes to that session's stored draft only. */
+  onVoiceDraftReplace?: (text: string, scope: string | null) => void;
   onInputChange: (event: ChangeEvent<HTMLTextAreaElement>) => void;
   onTextareaClick: (event: MouseEvent<HTMLTextAreaElement>) => void;
   onTextareaKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
@@ -295,6 +298,7 @@ function ChatComposer({
   voiceAccount = null,
   prepareVoiceTarget,
   onVoiceAccepted,
+  onVoiceDraftReplace,
   onInputChange,
   onTextareaClick,
   onTextareaKeyDown,
@@ -392,6 +396,40 @@ function ChatComposer({
       openAsyncQuestions.length || isLoading || isInputBlocked || isEditingSentMessage || modelStatus?.status !== 'ready')) voice.cancel();
   }, [voice.state, voice.cancel, prepareVoiceTarget, pendingPermissionRequests.length, openAsyncQuestions.length,
       isLoading, isInputBlocked, isEditingSentMessage, modelStatus?.status]);
+
+  // The pre-voice draft (and its session), remembered so the transcript can be appended
+  // after it and removed again when the turn settles.
+  const voiceDraftOriginRef = useRef<{scope: string | null; text: string} | null>(null);
+  useEffect(() => {
+    const active = voice.state === 'connecting' || voice.state === 'recording' || voice.state === 'finalizing';
+    if (!active) {
+      if (voice.state === 'uncertain') {
+        // The submission outcome is unknown: park the draft without the transcript until the receipt settles.
+        const origin = voiceDraftOriginRef.current;
+        if (origin) onVoiceDraftReplace?.(origin.text, origin.scope);
+        return;
+      }
+      if (voice.state !== 'idle' || voiceDraftOriginRef.current === null) return;
+      const origin = voiceDraftOriginRef.current;
+      voiceDraftOriginRef.current = null;
+      // Recoverable failures keep the dictated text as the draft; accepted, cancelled and empty turns restore the original.
+      const kept = voice.error && voice.text ? `${origin.text}${origin.text && voice.text ? '\n' : ''}${voice.text}` : origin.text;
+      onVoiceDraftReplace?.(kept, origin.scope);
+      return;
+    }
+    if (voiceDraftOriginRef.current === null) {
+      voiceDraftOriginRef.current = {scope: voiceScope, text: input};
+      return;
+    }
+    const origin = voiceDraftOriginRef.current;
+    const next = `${origin.text}${origin.text && voice.text ? '\n' : ''}${voice.text}`;
+    if (input !== next) onVoiceDraftReplace?.(next, origin.scope);
+  }, [voice.state, voice.text, voice.error, input, voiceScope, onVoiceDraftReplace]);
+  useLayoutEffect(() => {
+    // The readonly textarea cannot be scrolled by pointer; pin it to the newest dictated line.
+    const el = textareaRef.current;
+    if (voiceBusy && el) el.scrollTop = el.scrollHeight;
+  }, [voiceBusy, voice.text, textareaRef]);
 
   // Detect if an interactive panel that takes the person's answer is active:
   // a question from the agent, or an MCP server's request for input.
@@ -808,17 +846,15 @@ function ChatComposer({
           frequentCommands={frequentCommands}
         />
 
-        {!voiceBusy && (voiceActive || voice.text || voice.error) && (
+        {!voiceBusy && (voiceActive || voice.error) && (
           <div className={cn("voice-status mb-2 rounded-xl border bg-card px-3 py-2 text-sm", voice.error && "border-destructive/60")} data-voice-state={voice.state}>
             <div className="flex items-center justify-between gap-2">
               <span role="status" className="font-medium">{voice.state === 'uncertain' ? t('voice.uncertain') : t('voice.input')}</span>
             </div>
-            {voice.text && <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words text-foreground">{voice.text}</p>}
+            {/* Dictated text lives in the draft itself now; the banner only reports errors. */}
             {voice.error && <p role="alert" className="text-destructive">{t('voice.error', {code: voice.error})}</p>}
             {voice.state === 'idle' && (
               <div className="mt-2 flex flex-wrap gap-3">
-                {voice.text && <button type="button" className="underline" onClick={() => void navigator.clipboard?.writeText(voice.text)}>{t('voice.copy')}</button>}
-                {voice.text && onInsertIntoComposer && <button type="button" className="underline" onClick={() => {onInsertIntoComposer(voice.text); voice.dismiss();}}>{t('voice.toDraft')}</button>}
                 <button type="button" className="underline" onClick={voice.dismiss}>{t('voice.dismiss')}</button>
               </div>
             )}
@@ -870,13 +906,7 @@ function ChatComposer({
 
           <input {...getInputProps()} />
 
-          <PromptInputBody className={cn(isFullscreen && 'flex min-h-0 flex-1 flex-col', showVoiceAction && !isFullscreen && 'min-h-16',
-            // While recording the body must be tall enough for three visible subtitle lines
-            // (24px wave row + 4px surface padding + 3×18px line height ≈ 84px).
-            voiceBusy && !isFullscreen && 'min-h-[84px]')}>
-            {voiceBusy && (
-              <VoiceInputSurface state={voice.state} text={voice.text} waveformRef={voice.waveformRef} onCancel={voice.cancel} cancelZone={voiceCancelZone} />
-            )}
+          <PromptInputBody className={cn(isFullscreen && 'flex min-h-0 flex-1 flex-col', showVoiceAction && !isFullscreen && 'min-h-16')}>
             {!voiceBusy && showExpandTrigger && (
               <div className="absolute right-2 top-2 z-10">
                 <PromptInputButton
@@ -899,7 +929,6 @@ function ChatComposer({
                   ? 'pointer-events-none absolute inset-0 overflow-hidden'
                   : 'pointer-events-none absolute inset-0 overflow-hidden rounded-xl'
               }
-              style={voiceBusy ? {visibility: 'hidden'} : undefined}
             >
               <div
                 className={[
@@ -921,8 +950,7 @@ function ChatComposer({
               disabled={voiceBusy}
               readOnly={voiceBusy}
               tabIndex={voiceBusy ? -1 : undefined}
-              aria-hidden={voiceBusy ? true : undefined}
-              className={cn('composer-text-column', voiceBusy && 'invisible pointer-events-none')}
+              className={cn('composer-text-column', voiceBusy && 'pointer-events-none')}
               onChange={handleComposerInputChange}
               onClick={onTextareaClick}
               onKeyDown={(event) => {
@@ -942,8 +970,11 @@ function ChatComposer({
               onFocus={() => onInputFocusChange?.(true)}
               onBlur={() => onInputFocusChange?.(false)}
               onInput={event => {if (!voiceBusy) onTextareaInput(event);}}
-              placeholder={placeholder}
+              placeholder={voiceBusy ? '' : placeholder}
             />
+            {voiceBusy && (
+              <VoiceInputSurface state={voice.state} waveformRef={voice.waveformRef} onCancel={voice.cancel} cancelZone={voiceCancelZone} />
+            )}
             {!voiceBusy && hasInput && (
               <button
                 type="button"
