@@ -394,6 +394,27 @@ test('delays uncertain receipt check while socket.bufferedAmount is actively dra
   } finally { vi.useRealTimers(); }
 });
 
+test('forwards options.attachments on start without leaking attachmentIds and passes attachmentIds to onAccepted', async () => {
+  const accepted = vi.fn();
+  const targetWithAttachments = async () => ({
+    sessionId: 'session-1',
+    options: { model: 'test', attachments: [{ path: 'a.png', name: 'a.png', mimeType: 'image/png' }] },
+    attachmentIds: ['att-1'],
+  });
+  const hook = renderHook(() => useVoiceInput('session-1', targetWithAttachments, accepted, '1'));
+  await act(async () => hook.result.current.start());
+  act(() => latest().open());
+  const startMsg = JSON.parse(latest().sent[0] as string);
+  expect(startMsg.attachmentIds).toBeUndefined();
+  expect(startMsg.options.attachments).toEqual([{ path: 'a.png', name: 'a.png', mimeType: 'image/png' }]);
+  await act(async () => latest().deliver({ type: 'ready', turnId: 'turn-att', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+  act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(9) }));
+  act(() => hook.result.current.finish());
+  act(() => node().emit({ type: 'flushed' }));
+  act(() => latest().deliver({ type: 'receipt', turnId: 'turn-att', clientRequestId: startMsg.clientRequestId, sessionId: 'session-1', status: 'accepted' }));
+  await waitFor(() => expect(accepted).toHaveBeenCalledExactlyOnceWith('session-1', ['att-1']));
+});
+
 test('does not create or cache AudioContext when the first start is cancelled during mic permission', async () => {
   let grantFirst!: (value: unknown) => void;
   permission = new Promise(resolve => { grantFirst = resolve; });

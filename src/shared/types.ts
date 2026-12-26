@@ -1121,7 +1121,7 @@ export type AsrModelStatus = {
 };
 
 /** A concrete authorized chat target for a local ASR turn. */
-export type VoiceTurnTarget = { sessionId: string; options: Record<string, unknown> };
+export type VoiceTurnTarget = { sessionId: string; options: Record<string, unknown>; attachmentIds?: string[] };
 
 
 /** Immutable snapshot of the app-level text-to-speech player for one utterance — its play state plus any error message — read by components so read-aloud state survives re-renders and chat switches. */

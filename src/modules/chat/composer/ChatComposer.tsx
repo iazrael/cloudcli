@@ -169,7 +169,7 @@ type ChatComposerProps = {
   voiceScope?: string | null;
   voiceAccount?: string | null;
   prepareVoiceTarget?: (signal: AbortSignal, bindTarget: (target: VoiceTurnTarget) => void) => Promise<VoiceTurnTarget>;
-  onVoiceAccepted?: (sessionId: string) => void;
+  onVoiceAccepted?: (sessionId: string, attachmentIds?: string[]) => void;
   onInputChange: (event: ChangeEvent<HTMLTextAreaElement>) => void;
   onTextareaClick: (event: MouseEvent<HTMLTextAreaElement>) => void;
   onTextareaKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
@@ -382,7 +382,7 @@ function ChatComposer({
     if (voiceBusy && document.activeElement === textareaRef.current) textareaRef.current?.blur();
   }, [voiceBusy, textareaRef]);
   const showVoiceAction = voiceOriginSupported && (voiceActive || Boolean(voiceAccount && modelStatus?.status === 'ready'));
-  const voiceActionDisabled = !voiceActive && Boolean(!prepareVoiceTarget || isLoading || isInputBlocked ||
+  const voiceActionDisabled = !voiceActive && Boolean(!prepareVoiceTarget || attachmentBlock || isLoading || isInputBlocked ||
     pendingPermissionRequests.length || openAsyncQuestions?.length || isEditingSentMessage || isSubmitting);
   useEffect(() => {
     if ((voice.state === 'connecting' || voice.state === 'recording') && (!prepareVoiceTarget || pendingPermissionRequests.length ||

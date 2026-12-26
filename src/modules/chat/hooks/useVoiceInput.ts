@@ -62,7 +62,7 @@ function packFrame(seq: number, samples: Int16Array): ArrayBuffer {
 export function useVoiceInput(
   scope: string | null,
   prepareTarget?: (signal: AbortSignal, bindTarget: (target: VoiceTurnTarget) => void) => Promise<VoiceTurnTarget>,
-  onAccepted?: (sessionId: string) => void,
+  onAccepted?: (sessionId: string, attachmentIds?: string[]) => void,
   account: string | null = null,
 ) {
   // Recording phase determines which gestures are available.
@@ -168,8 +168,12 @@ export function useVoiceInput(
     if (receipt.status === 'accepted') {
       if (turn.target) forgetVoiceReceipt(turn.account,turn.target.sessionId,turn.requestId);
       const original = turn.target?.sessionId;
+      const attachmentIds = turn.target?.attachmentIds;
       dispose(turn);
-      if (original) acceptedRef.current?.(original);
+      if (original) {
+        if (attachmentIds?.length) acceptedRef.current?.(original, attachmentIds);
+        else acceptedRef.current?.(original);
+      }
       return true;
     }
     if (receipt.status === 'uncertain') {
@@ -496,7 +500,7 @@ export function useVoiceInput(
       const socket = turn.socket = new WebSocket(`${protocol}//${location.host}/ws/voice`, [VOICE_PROTOCOL, `ticket.${ticket}`]);
       socket.onopen = () => {
         if (!live()) return;
-        try {socket.send(JSON.stringify({type:'start', v:VOICE_VERSION, clientRequestId:turn.requestId,...target}));} catch {fail('connection');}
+        try {socket.send(JSON.stringify({type:'start', v:VOICE_VERSION, clientRequestId:turn.requestId, sessionId:target.sessionId, options:target.options}));} catch {fail('connection');}
       };
       socket.onerror = () => fail('connection');
       socket.onclose = () => fail('connection');

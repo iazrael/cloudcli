@@ -967,7 +967,10 @@ function ChatInterface({
           prepareVoiceTarget={isConnected && (!routeSessionId || routeSessionId === (selectedSession?.id || currentSessionId)) ? prepareVoiceTarget : undefined}
           voiceAccount={voiceAccount}
           voiceScope={routeSessionId || selectedSession?.id || currentSessionId || (selectedProject ? `project:${selectedProject.projectId}` : null)}
-          onVoiceAccepted={(sessionId) => {
+          onVoiceAccepted={(sessionId, attachmentIds) => {
+            if (attachmentIds?.length) {
+              for (const id of attachmentIds) attachmentQueue.remove(id);
+            }
             if (composerScopeRef.current === sessionId) void requestLatestMessages(sessionId, true);
           }}
           onInputChange={handleInputChange}

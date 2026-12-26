@@ -306,3 +306,41 @@ test('gateway-accepted voice turns also broadcast the user message and do not em
     await waitForRunToEnd();
   });
 });
+
+test('voice turn validates and forwards uploaded attachments while stripping paths outside the upload store', async () => {
+  await fixture(async (userId) => {
+    const received: Array<Record<string, unknown>> = [];
+    const deps = {
+      runtime: gateway(async (_provider, _command, options) => {
+        received.push(options as Record<string, unknown>);
+      }, false),
+    };
+
+    const stripped = await validateInteractiveVoiceTurn({
+      userId,
+      sessionId,
+      options: { attachments: [{ path: '../../etc/passwd', name: 'passwd', mimeType: 'text/plain' }] },
+    }, deps);
+    assert.ok(stripped.allowed);
+    assert.equal(stripped.options.attachments, undefined);
+
+    const validated = await validateInteractiveVoiceTurn({
+      userId,
+      sessionId,
+      options: { attachments: [{ path: 'voice-test-image.png', name: 'shot.png', mimeType: 'image/png' }] },
+    }, deps);
+    assert.ok(validated.allowed);
+    assert.equal(Array.isArray(validated.options.attachments), true);
+    assert.equal((validated.options.attachments as Array<{ path: string }>)[0].path, 'voice-test-image.png');
+
+    const accepted = await submitInteractiveVoiceTurn({
+      userId, sessionId, content: 'check this image', ...validated,
+      onBeforeEngineLaunch: () => true,
+    }, deps);
+    assert.equal(accepted.accepted, true);
+    await waitForRunToEnd();
+    assert.equal(received.length, 1);
+    assert.equal(Array.isArray(received[0].attachments), true);
+    assert.equal((received[0].attachments as Array<{ path: string }>)[0].path, 'voice-test-image.png');
+  });
+});

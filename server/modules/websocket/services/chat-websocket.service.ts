@@ -818,6 +818,15 @@ export async function validateInteractiveVoiceTurn(
     permitted.skipPermissions = options.permissionMode === 'bypassPermissions' && tools.skipPermissions === true;
     options.toolsSettings = permitted;
   }
+  if (record.attachments !== undefined) {
+    if (!Array.isArray(record.attachments) || record.attachments.length > 20) {
+      return { allowed: false, reason: 'Invalid voice attachments.' };
+    }
+    const verified = filterAttachmentsToUploadStore(record.attachments);
+    if (verified.length > 0) {
+      options.attachments = verified;
+    }
+  }
   options.skipPermissions = options.permissionMode === 'bypassPermissions' && record.skipPermissions === true;
   return { ...resolved, options, historyStamp };
 }

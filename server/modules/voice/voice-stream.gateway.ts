@@ -383,7 +383,7 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
       try {
         if (!Buffer.isBuffer(raw)) { ws.close(1003); return; }
         if (isBinary) { audio(raw); return; }
-        if (raw.length > 8192) { ws.close(1009); return; }
+        if (raw.length > 32768) { ws.close(1009); return; }
         const data = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
         if (!data || typeof data !== 'object' || Array.isArray(data)) { ws.close(1003); return; }
         if (data.type === 'start') {

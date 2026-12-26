@@ -1854,16 +1854,29 @@ export function useChatComposerState({
     }
   }, [canForceSendQueuedDraft, queuedDraft, sessionKey, clearQueuedDraftOnServer, restoreComposerAfterFailedSubmit, addMessage]);
 
-  // Voice never consumes the text/attachment draft. Use the existing session
-  // allocation endpoint for a new conversation and transfer that draft intact.
+  // Voice preserves the text draft, while carrying already-uploaded draft attachments.
   const prepareVoiceTarget = useCallback(async (
     signal: AbortSignal,
     bindTarget: (target: VoiceTurnTarget) => void,
   ): Promise<VoiceTurnTarget> => {
     if (!selectedProject || isConnected === false || refuseUnresolvedRouteSession()) throw new Error('session');
     const originalScope = draftScopeRef.current;
+    if (originalScope && !attachmentQueue.isReady(originalScope)) throw new Error('attachments_not_ready');
     const generation = getChatDraftSessionGeneration();
-    const options = buildSendOptions('');
+    const composerAttachments = originalScope ? attachmentQueue.getItems(originalScope) : [];
+    const uploadedAttachments = composerAttachments
+      .map(({ uploaded }) => uploaded)
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+    const attachmentIds = composerAttachments.map(({ id }) => id);
+    const options = {
+      ...buildSendOptions(''),
+      ...(uploadedAttachments.length > 0 ? { attachments: uploadedAttachments } : {}),
+    };
+    const buildVoiceTarget = (sessionId: string): VoiceTurnTarget => ({
+      sessionId,
+      options,
+      ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+    });
     let targetId = sessionKeyRef.current;
     if (!targetId) {
       const response = await api.providers.createSession({
@@ -1876,7 +1889,7 @@ export function useChatComposerState({
       if (signal.aborted || draftScopeRef.current !== originalScope || generation !== getChatDraftSessionGeneration()) throw new Error('cancelled');
       targetId = body?.data?.sessionId;
       if (!targetId) throw new Error('session');
-      bindTarget({sessionId: targetId, options});
+      bindTarget(buildVoiceTarget(targetId));
       if (originalScope) {
         writeDraftText(targetId, inputValueRef.current);
         writeDraftText(originalScope, '');
@@ -1889,7 +1902,7 @@ export function useChatComposerState({
       });
     }
     if (signal.aborted) throw new Error('cancelled');
-    return {sessionId: targetId, options};
+    return buildVoiceTarget(targetId);
   }, [selectedProject, isConnected, refuseUnresolvedRouteSession, buildSendOptions, provider, attachmentQueue, onSessionEstablished]);
 
   // Replaces composer input with a structured prompt and submits immediately (used by
