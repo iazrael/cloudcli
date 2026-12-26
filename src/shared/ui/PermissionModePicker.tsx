@@ -21,7 +21,7 @@ import {
 } from '@/shared/ui/ComposerMenuPrimitives';
 import { cn } from '@/shared/utils';
 
-export type PermissionModeAppearance = {
+type PermissionModeAppearance = {
   icon: LucideIcon;
   /** English fallback label when no translation exists for the mode. */
   fallbackLabel: string;

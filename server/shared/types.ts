@@ -3269,6 +3269,13 @@ export type FetchBotEmbeddingModelsResult = {
 // ---------------------------
 
 //----------------- IM CHANNELS ----------------
+/**
+ * Verified self-login credentials shared by IM credential storage and the Weixin
+ * transport. Never construct from client-submitted identity data, log the token,
+ * or expose this object in connection summaries.
+ */
+export type WeixinCredentials = { accountId: string; ownerId: string; token: string; baseUrl: string };
+
 /** Supported IM platform identifier for Bot IM channel connections (V1: Slack; extensible to Lark/Weixin). */
 export type ImPlatform = 'slack' | 'weixin';
 

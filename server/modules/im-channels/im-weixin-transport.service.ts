@@ -1,10 +1,9 @@
 /** Thin host boundary for the optional standalone Chat SDK Weixin package. No iLink protocol lives here. */
 import { Chat, type Adapter, type Message } from 'chat';
 
-import type { ImConnectionRow, ImConnectionStatus, ImInboundEvent } from '@/shared/types.js';
+import type { ImConnectionRow, ImConnectionStatus, ImInboundEvent, WeixinCredentials } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 import type { ImPlatformTransport } from './im-connection-manager.service.js';
-import type { WeixinCredentials } from './im-credentials.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
 import { SqliteImStateAdapter } from './im-state-adapter.service.js';
 

@@ -1111,7 +1111,13 @@ export function createBotAutoConsolidator(
           return emitPreempted('preempted_before_extraction');
         }
 
-        const priorFailures = committedCursor?.consecutiveFailures ?? 0;
+        // A failed counter write must not erase an attempt or advance the message cursor.
+        const remaining = runOptions.remaining;
+        const priorFailures = Math.max(
+          committedCursor?.consecutiveFailures ?? 0,
+          remaining ? MAX_IDLE_EXTRACTION_FAILURES_BEFORE_FALLBACK - remaining.extraction : 0,
+        );
+        if (remaining) remaining.extraction = MAX_IDLE_EXTRACTION_FAILURES_BEFORE_FALLBACK - priorFailures;
         const allowFallback = trigger === 'rotation'
           || priorFailures + 1 >= MAX_IDLE_EXTRACTION_FAILURES_BEFORE_FALLBACK;
 
@@ -1146,7 +1152,7 @@ export function createBotAutoConsolidator(
                 consecutiveFailures: priorFailures + 1,
               });
             } catch {
-              // Best-effort retry counter persistence; preserve the original extraction failure.
+              console.warn('[BotAutoConsolidator] Could not persist the extraction failure count.');
             }
           }
           throw extractError;

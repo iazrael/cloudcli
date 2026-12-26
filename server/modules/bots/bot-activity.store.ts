@@ -18,9 +18,9 @@ import type {
   BotActivityStatus,
   BotActivityType,
 } from '@/shared/types.js';
-import { AppError, isExistingDirectory } from '@/shared/utils.js';
+import { AppError, atomicWriteUtf8, isExistingDirectory } from '@/shared/utils.js';
 
-import { atomicWriteUtf8, ensureGitExcludeForBotDir } from './bot-workspace.store.js';
+import { ensureGitExcludeForBotDir } from './bot-workspace.store.js';
 import { botsService } from './bots.service.js';
 
 const ACTIVITY_FILENAME = 'activity.jsonl';

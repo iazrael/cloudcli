@@ -1,4 +1,4 @@
-import { createHash, randomUUID, timingSafeEqual, type Hash } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual, type Hash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import {
@@ -3696,6 +3696,34 @@ export function readBotProfileProposal(message: NormalizedMessage) {
     ?? readObjectRecord(normalizeMcpToolResult(result.content).toolUseResult);
 }
 
+// ---------------------------
+
+//----------------- ATOMIC TEXT FILE WRITES ------------
+/**
+ * Atomically writes UTF-8 text via a sibling temporary file + rename.
+ * Consumed by `bot-workspace.store.ts` and `bot-activity.store.ts`.
+ */
+export function atomicWriteUtf8(filePath: string, content: string): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tempPath = `${filePath}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tempPath, content, 'utf8');
+    fs.renameSync(tempPath, filePath);
+  } catch (error) {
+    try {
+      fs.unlinkSync(tempPath);
+    } catch (unlinkError) {
+      const code = (unlinkError as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT') {
+        console.warn('[BotWorkspaceStore] Failed to remove temporary file after atomic write failure:', {
+          tempPath,
+          error: unlinkError instanceof Error ? unlinkError.message : String(unlinkError),
+        });
+      }
+    }
+    throw error;
+  }
+}
 // ---------------------------
 
 //----------------- BOT MEMORY TEXT NORMALIZATION ------------

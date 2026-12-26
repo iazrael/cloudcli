@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { getDatabasePath, isInMemoryDatabasePath } from '@/modules/database/index.js';
+import type { WeixinCredentials } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
 export type SlackCredentialInput = {
@@ -41,9 +42,6 @@ type StoredSlackCredentialEntry = {
   signingSecret?: string;
   updatedAt: string;
 };
-
-/** Verified self-login result consumed by the Weixin transport. Never construct from client-submitted identity data. */
-export type WeixinCredentials = { accountId: string; ownerId: string; token: string; baseUrl: string };
 
 type StoredCredentialEntry = StoredSlackCredentialEntry | (WeixinCredentials & {platform: 'weixin'; updatedAt: string});
 

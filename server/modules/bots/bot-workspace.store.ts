@@ -14,7 +14,7 @@ import type {
   PersistedConsolidationCursor,
   PersistedPendingConsolidation,
 } from '@/shared/types.js';
-import { getErrorCode, extractFirstMarkdownHeading, isExistingDirectory, isValidKnowledgeNoteSlug, normalizeMemoryFactBody } from '@/shared/utils.js';
+import { atomicWriteUtf8, getErrorCode, extractFirstMarkdownHeading, isExistingDirectory, isValidKnowledgeNoteSlug, normalizeMemoryFactBody } from '@/shared/utils.js';
 
 const PERSONA_START_MARKER = '<!-- cloudcli-bot:persona:start -->';
 const PERSONA_END_MARKER = '<!-- cloudcli-bot:persona:end -->';
@@ -161,32 +161,6 @@ function buildInitialMemoryArchiveContent(botName: string): string {
     '## 关键决策与原则',
     '',
   ].join('\n');
-}
-
-/**
- * Atomically writes UTF-8 text via a sibling temporary file + rename.
- * Consumed by `bot-workspace.store.ts` and `bot-activity.store.ts`.
- */
-export function atomicWriteUtf8(filePath: string, content: string): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tempPath = `${filePath}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`;
-  try {
-    fs.writeFileSync(tempPath, content, 'utf8');
-    fs.renameSync(tempPath, filePath);
-  } catch (error) {
-    try {
-      fs.unlinkSync(tempPath);
-    } catch (unlinkError) {
-      const code = (unlinkError as NodeJS.ErrnoException)?.code;
-      if (code !== 'ENOENT') {
-        console.warn('[BotWorkspaceStore] Failed to remove temporary file after atomic write failure:', {
-          tempPath,
-          error: unlinkError instanceof Error ? unlinkError.message : String(unlinkError),
-        });
-      }
-    }
-    throw error;
-  }
 }
 
 type GitExcludeTarget = {

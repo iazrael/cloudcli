@@ -2789,7 +2789,7 @@ test('contextCleared boundary markers are ignored as consolidation noise', async
   });
 });
 
-for (const interruption of ['preemption', 'history failure']) {
+for (const interruption of ['preemption', 'history failure', 'counter write failure']) {
   test(`boundary retry after ${interruption} still reaches the third extraction fallback`, async () => {
     await withIsolatedConsolidatorEnv(async ({ projectPath }) => {
       const memoryManager = createBotMemoryManager({ externalProviders: [] });
@@ -2801,7 +2801,7 @@ for (const interruption of ['preemption', 'history failure']) {
         runRegistry: createBotRunRegistry(),
         memoryManager,
         fetchSessionMessages: async () => {
-          if (++reads === 2) {
+          if (++reads === 2 && interruption !== 'counter write failure') {
             if (interruption === 'history failure') throw new Error('temporary history failure');
             consolidator.preempt(bot.botId, 'new-session');
           }
@@ -2813,17 +2813,34 @@ for (const interruption of ['preemption', 'history failure']) {
         runAgentPrompt: async () => { throw new Error('temporary extraction failure'); },
         onConsolidated: (result) => { events.push(result); },
       });
+      const originalWrite = botWorkspaceStore.writeConsolidationCursor;
+      let rejected = false;
+      if (interruption === 'counter write failure') {
+        botWorkspaceStore.writeConsolidationCursor = (path, id, cursor, options) => {
+          if (!rejected && id === 'old-session' && cursor.consecutiveFailures === 1) {
+            rejected = true;
+            return false;
+          }
+          return originalWrite(path, id, cursor, options);
+        };
+      }
       try {
         await consolidator.triggerImmediate(bot.botId, 'old-session', 'clear', { rescheduleOnDefer: true });
         const deadline = Date.now() + 2000;
-        while (events.length < 4 && Date.now() < deadline) {
+        const expected = ['failed', 'failed', 'consolidated'];
+        if (interruption === 'counter write failure') {
+          assert.equal(rejected, true);
+          assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, 'old-session')?.processedCount ?? 0, 0);
+        } else {
+          expected.splice(1, 0, interruption === 'preemption' ? 'preempted' : 'failed');
+        }
+        while (events.length < expected.length && Date.now() < deadline) {
           await new Promise((resolve) => setTimeout(resolve, 15));
         }
-        assert.deepEqual(events.map(event => event.status), [
-          'failed', interruption === 'history failure' ? 'failed' : 'preempted', 'failed', 'consolidated',
-        ]);
+        assert.deepEqual(events.map(event => event.status), expected);
         assert.equal(botWorkspaceStore.readConsolidationCursor(projectPath, 'old-session')?.processedCount, 2);
       } finally {
+        botWorkspaceStore.writeConsolidationCursor = originalWrite;
         consolidator.shutdown();
         memoryManager.close();
       }

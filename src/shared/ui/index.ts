@@ -32,7 +32,6 @@ export { ImPlatformIcon } from '@/shared/ui/ImPlatformIcon';
 export { Input } from '@/shared/ui/Input';
 export { LLMProviderLogo } from '@/shared/ui/LLMProviderLogo';
 export { PermissionModePicker, getPermissionModeAppearance } from '@/shared/ui/PermissionModePicker';
-export type { PermissionModeAppearance } from '@/shared/ui/PermissionModePicker';
 export { PillBar, Pill } from '@/shared/ui/PillBar';
 export { ScrollArea } from '@/shared/ui/ScrollArea';
 export { Shimmer } from '@/shared/ui/Shimmer';
