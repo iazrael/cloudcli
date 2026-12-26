@@ -3,7 +3,7 @@ import { AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import qrcode from 'qrcode-generator';
 
-import { ImPlatformIcon } from '@/modules/bots/ImPlatformIcon';
+import { ImPlatformIcon } from '@/shared/ui';
 import { api } from '@/shared/api';
 import { Button, Input } from '@/shared/ui';
 

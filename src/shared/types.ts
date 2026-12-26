@@ -362,6 +362,9 @@ export type ProjectSession = {
   orchestrationParentSessionId?: string | null;
   // Owning project Bot id when this session belongs to a Bot; null for plain sessions.
   botId?: string | null;
+  // IM platform this conversation is bound to through an active IM conversation;
+  // absent/null for non-IM sessions, so Bot sessions can be marked with their origin channel.
+  imChannelType?: ImPlatform | null;
   [key: string]: unknown;
 }
 
@@ -1945,12 +1948,14 @@ export type ArchivedSessionListItem = {
   isProjectArchived: boolean;
   /** Owning project Bot id when this session belongs to a Bot; null for plain sessions. */
   botId?: string | null;
+  /** IM platform bound through an active IM conversation; absent/null for non-IM sessions. */
+  imChannelType?: ImPlatform | null;
 };
 
 /** The subset of archived-session fields needed to render a recent-conversations row and reopen the session it points at. */
 export type RecentConversationListItem = Pick<
   ArchivedSessionListItem,
-  'sessionId' | 'provider' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'lastActivity' | 'botId'
+  'sessionId' | 'provider' | 'projectId' | 'projectDisplayName' | 'sessionTitle' | 'lastActivity' | 'botId' | 'imChannelType'
 > & {
   /** True when the user pinned the session; the feed lists pinned rows first. */
   isPinned?: boolean;

@@ -797,6 +797,37 @@ export function createImDatabaseService(options: ImDatabaseOptions = {}) {
       return row ?? null;
     },
 
+    /**
+     * Resolves the IM platform each given session is bound to through an
+     * active IM conversation (`im_conversations × im_connections`). Sessions
+     * without an active conversation are absent from the result. Never
+     * throws: callers run on every session list request, so an unavailable
+     * `im.db` degrades to "no platform label" instead of failing the list.
+     */
+    getActiveSessionPlatforms(sessionIds: string[]): Map<string, ImPlatform> {
+      const platforms = new Map<string, ImPlatform>();
+      if (sessionIds.length === 0) {
+        return platforms;
+      }
+      try {
+        const placeholders = sessionIds.map(() => '?').join(',');
+        const rows = ensureOpen()
+          .prepare(
+            `SELECT c.session_id AS session_id, conn.platform AS platform
+             FROM im_conversations c
+             JOIN im_connections conn ON conn.connection_id = c.connection_id
+             WHERE c.status = 'active' AND c.session_id IN (${placeholders})`,
+          )
+          .all(...sessionIds) as Array<{ session_id: string; platform: ImPlatform }>;
+        for (const row of rows) {
+          platforms.set(row.session_id, row.platform);
+        }
+      } catch (err) {
+        console.warn('[ImDatabase] Active session platform lookup failed:', err);
+      }
+      return platforms;
+    },
+
     createConversation(input: {
       connectionId: string;
       workspaceId: string;

@@ -28,6 +28,7 @@ export { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, Command
 export { DarkModeToggle } from '@/shared/ui/DarkModeToggle';
 export { Dialog, DialogTrigger, DialogContent, DialogTitle } from '@/shared/ui/Dialog';
 export { HelpTip } from '@/shared/ui/HelpTip';
+export { ImPlatformIcon } from '@/shared/ui/ImPlatformIcon';
 export { Input } from '@/shared/ui/Input';
 export { LLMProviderLogo } from '@/shared/ui/LLMProviderLogo';
 export { PermissionModePicker, getPermissionModeAppearance } from '@/shared/ui/PermissionModePicker';

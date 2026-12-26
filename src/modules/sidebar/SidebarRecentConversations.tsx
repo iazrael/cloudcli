@@ -3,7 +3,7 @@ import { useEffect, useRef } from 'react';
 import type { MouseEvent } from 'react';
 import type { TFunction } from 'i18next';
 
-import { Button, LLMProviderLogo, Tooltip } from '@/shared/ui';
+import { Button, ImPlatformIcon, LLMProviderLogo, Tooltip } from '@/shared/ui';
 import { cn } from '@/shared/utils';
 import type { ProjectSession, RecentConversationListItem, SessionRowActions } from '@/shared/types';
 import { formatCompactAge } from '@/modules/sidebar/utils/sidebarProjectFormatting';
@@ -233,7 +233,15 @@ export default function SidebarRecentConversations({
                         data-testid="recent-conversation-bot-badge"
                         className="inline-flex min-w-0 items-center gap-1 rounded bg-primary/10 px-1 py-0.5 font-medium text-primary"
                       >
-                        <Bot aria-label="Bot" className="h-2.5 w-2.5 flex-shrink-0" />
+                        {conversation.imChannelType ? (
+                          <ImPlatformIcon
+                            platform={conversation.imChannelType}
+                            className="h-2.5 w-2.5 flex-shrink-0"
+                            ariaLabel={conversation.imChannelType === 'weixin' ? 'WeChat' : 'Slack'}
+                          />
+                        ) : (
+                          <Bot aria-label="Bot" className="h-2.5 w-2.5 flex-shrink-0" />
+                        )}
                         <span className="truncate">{conversation.projectDisplayName}</span>
                       </span>
                     ) : (

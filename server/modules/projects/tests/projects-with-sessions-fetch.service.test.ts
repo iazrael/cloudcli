@@ -4,11 +4,13 @@ import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { closeConnection, initializeDatabase, projectsDb } from '@/modules/database/index.js';
+import { closeConnection, initializeDatabase, projectsDb, sessionsDb } from '@/modules/database/index.js';
 import {
   getArchivedProjectsWithSessions,
   getProjectsWithSessions,
 } from '@/modules/projects/services/projects-with-sessions-fetch.service.js';
+import { setImSessionPlatformLookup } from '@/modules/providers/index.js';
+import type { ImPlatform } from '@/shared/types.js';
 
 async function withIsolatedDatabase(runTest: (scratchDir: string) => void | Promise<void>): Promise<void> {
   const previousDatabasePath = process.env.DATABASE_PATH;
@@ -61,5 +63,39 @@ test('archived-project listing omits workspaces inside operating-system temporar
     const projects = await getArchivedProjectsWithSessions({ skipSynchronization: true });
 
     assert.deepEqual(projects.map((project) => project.fullPath), [realProject]);
+  });
+});
+
+test('project session summaries label IM-bound sessions with their platform via the lookup hook', async () => {
+  await withIsolatedDatabase(async () => {
+    const projectPath = path.join(os.homedir(), 'Projects', 'im-origin-project');
+    projectsDb.ensureProjectPath(projectPath);
+    sessionsDb.createSession(
+      'im-bound-session',
+      'claude',
+      projectPath,
+      'WeChat · DM',
+      '2026-08-01T08:00:00.000Z',
+      '2026-08-01T09:00:00.000Z',
+    );
+    sessionsDb.createSession(
+      'plain-session',
+      'claude',
+      projectPath,
+      'Plain conversation',
+      '2026-08-01T07:00:00.000Z',
+      '2026-08-01T08:00:00.000Z',
+    );
+
+    setImSessionPlatformLookup(() => new Map<string, ImPlatform>([['im-bound-session', 'slack']]));
+    try {
+      const projects = await getProjectsWithSessions({ skipSynchronization: true });
+      const project = projects.find((entry) => entry.fullPath === projectPath);
+      const summaries = new Map((project?.sessions ?? []).map((session) => [session.id, session]));
+      assert.equal(summaries.get('im-bound-session')?.imChannelType, 'slack');
+      assert.equal(summaries.get('plain-session')?.imChannelType, null);
+    } finally {
+      setImSessionPlatformLookup(null);
+    }
   });
 });

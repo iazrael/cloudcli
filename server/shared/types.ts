@@ -3272,6 +3272,17 @@ export type FetchBotEmbeddingModelsResult = {
 /** Supported IM platform identifier for Bot IM channel connections (V1: Slack; extensible to Lark/Weixin). */
 export type ImPlatform = 'slack' | 'weixin';
 
+/**
+ * Resolves the IM platform each given session is bound to through an active IM
+ * conversation. Sessions without an active IM conversation are absent from the
+ * result, so an absent key means "not an IM session". Registered once at the
+ * composition root (`server/index.ts`) against the `im-channels` database and
+ * consumed by the providers recent-sessions service and the projects sessions
+ * fetch service, which could otherwise not reach `im.db` without a reverse
+ * import into `im-channels`.
+ */
+export type ImSessionPlatformLookup = (sessionIds: string[]) => Map<string, ImPlatform>;
+
 /** Live lifecycle status of one configured IM channel connection. */
 export type ImConnectionStatus = 'unconfigured' | 'disconnected' | 'connecting' | 'connected' | 'error' | 'disabled';
 

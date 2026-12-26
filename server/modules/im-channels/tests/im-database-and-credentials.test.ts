@@ -200,3 +200,52 @@ test('after a crash only the new exclusive im.db owner can retire abandoned Weix
     assert.equal(await recovered.acquireLock('adapter-poll',180_000),null);
   } finally {db.close();await rm(root,{recursive:true,force:true});}
 });
+
+test('getActiveSessionPlatforms resolves active conversation platforms and drops invalidated ones', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'im-session-platforms-'));
+  const db = createImDatabaseService({ imDatabasePath: path.join(root, 'im.db') });
+  try {
+    assert.equal(db.initialize().ok, true);
+    const weixin = db.createConnection({
+      platform: 'weixin', botId: 'bot-1', displayName: 'WeChat', workspaceId: 'ws-wx',
+      externalInstallationId: 'install-wx', credentialRef: 'ref', credentialMask: 'mask',
+    });
+    const slack = db.createConnection({
+      platform: 'slack', botId: 'bot-1', displayName: 'Slack', workspaceId: 'ws-slack',
+      externalInstallationId: 'install-slack', credentialRef: 'ref', credentialMask: 'mask',
+    });
+    db.createConversation({
+      connectionId: weixin.connection_id, workspaceId: 'ws-wx', channelId: 'c-wx',
+      conversationKind: 'dm', canonicalThreadKey: 'dm:key-wx', botId: 'bot-1', sessionId: 's-weixin',
+    });
+    db.createConversation({
+      connectionId: slack.connection_id, workspaceId: 'ws-slack', channelId: 'c-slack',
+      conversationKind: 'dm', canonicalThreadKey: 'dm:key-slack', botId: 'bot-1', sessionId: 's-slack',
+    });
+
+    const platforms = db.getActiveSessionPlatforms(['s-weixin', 's-slack', 's-plain']);
+    assert.equal(platforms.get('s-weixin'), 'weixin');
+    assert.equal(platforms.get('s-slack'), 'slack');
+    assert.equal(platforms.has('s-plain'), false, 'sessions without an IM conversation stay absent');
+
+    db.invalidateConversationsBySessionId('s-weixin');
+    assert.equal(db.getActiveSessionPlatforms(['s-weixin']).has('s-weixin'), false);
+  } finally {
+    db.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('getActiveSessionPlatforms degrades to an empty map on an unavailable im.db instead of throwing', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'im-session-platforms-degraded-'));
+  const corruptPath = path.join(root, 'corrupt-im.db');
+  fs.writeFileSync(corruptPath, 'NOT A VALID SQLITE DATABASE FILE');
+  const db = createImDatabaseService({ imDatabasePath: corruptPath, skipRuntimeLock: true });
+  try {
+    assert.equal(db.initialize().ok, false);
+    assert.equal(db.getActiveSessionPlatforms(['s1']).size, 0);
+  } finally {
+    db.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

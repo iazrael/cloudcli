@@ -176,3 +176,21 @@ test('a bot conversation renders a bot badge around its project name while plain
   assert.equal(badges[0].textContent, 'Faye');
   assert.ok(badges[0].querySelector('[aria-label="Bot"]'));
 });
+
+test('an IM-bound conversation marks its bot badge with the platform icon, others keep the Bot icon', () => {
+  const { container } = renderList(
+    [
+      conversation('s-weixin', { projectDisplayName: 'Faye', botId: 'bot-faye', imChannelType: 'weixin' }),
+      conversation('s-slack', { projectDisplayName: 'Faye', botId: 'bot-faye', imChannelType: 'slack' }),
+      conversation('s-bot', { projectDisplayName: 'cloudcli', botId: 'bot-faye' }),
+    ],
+    makeActions(),
+  );
+
+  const badges = container.querySelectorAll('[data-testid="recent-conversation-bot-badge"]');
+  assert.equal(badges.length, 3);
+  assert.ok(badges[0].querySelector('[role="img"][aria-label="WeChat"]'));
+  assert.ok(badges[1].querySelector('[role="img"][aria-label="Slack"]'));
+  assert.ok(badges[2].querySelector('[aria-label="Bot"]'), 'non-IM bot sessions keep the generic Bot icon');
+  assert.equal(badges[2].querySelector('[role="img"]'), null);
+});

@@ -8,10 +8,10 @@ import { mkdir } from 'node:fs/promises';
 import { botsDb, closeConnection, initializeDatabase, projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { chatRunRegistry } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
-import { sessionsService } from '@/modules/providers/services/sessions.service.js';
+import { sessionsService, setImSessionPlatformLookup } from '@/modules/providers/services/sessions.service.js';
 import { connectedClients } from '@/modules/websocket/index.js';
 import type { IProvider } from '@/shared/interfaces.js';
-import type { BackgroundTaskSummary, LLMProvider } from '@/shared/types.js';
+import type { BackgroundTaskSummary, ImPlatform, LLMProvider } from '@/shared/types.js';
 
 class FakeConnection {
   readyState = 1; // WS_OPEN_STATE
@@ -208,10 +208,43 @@ test('recent sessions map project metadata and preserve database pagination', { 
         lastActivity: '2026-08-01T11:00:00.000Z',
         isPinned: false,
         botId: null,
+        imChannelType: null,
       }],
       total: 2,
       hasMore: true,
     });
+  });
+});
+
+test('recent sessions label IM-bound conversations with their platform via the lookup hook', { concurrency: false }, async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createSession(
+      'im-bound-session',
+      'claude',
+      '/tmp/recent-project',
+      'WeChat · DM',
+      '2026-08-01T08:00:00.000Z',
+      '2026-08-01T09:00:00.000Z',
+    );
+    sessionsDb.createSession(
+      'plain-session',
+      'claude',
+      '/tmp/recent-project',
+      'Plain conversation',
+      '2026-08-01T07:00:00.000Z',
+      '2026-08-01T08:00:00.000Z',
+    );
+
+    setImSessionPlatformLookup(() => new Map<string, ImPlatform>([['im-bound-session', 'weixin']]));
+    try {
+      const page = sessionsService.listRecentSessions(10, 0);
+      const byId = new Map(page.conversations.map((conversation) => [conversation.sessionId, conversation]));
+      assert.equal(byId.get('im-bound-session')?.imChannelType, 'weixin');
+      // Rows without an active IM conversation stay null so the UI keeps the generic Bot icon.
+      assert.equal(byId.get('plain-session')?.imChannelType, null);
+    } finally {
+      setImSessionPlatformLookup(null);
+    }
   });
 });
 

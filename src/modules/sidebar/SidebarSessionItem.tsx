@@ -3,7 +3,7 @@ import type { KeyboardEvent } from 'react';
 import { Archive, Bot, Check, CheckSquare, Edit2, GitBranch, Loader2, MoreHorizontal, Pin, PinOff, Square, Trash2, X } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
-import { Badge, Dialog, DialogContent, DialogTitle, LLMProviderLogo, Tooltip, buttonVariants } from '@/shared/ui';
+import { Badge, Dialog, DialogContent, DialogTitle, ImPlatformIcon, LLMProviderLogo, Tooltip, buttonVariants } from '@/shared/ui';
 import { cn, getSessionWorktreeLabel } from '@/shared/utils';
 import type { LLMProvider, Project, ProjectSession, SessionWithProvider } from '@/shared/types';
 import { createSessionViewModel, formatCompactAge } from '@/modules/sidebar/utils/sidebarProjectFormatting';
@@ -43,7 +43,7 @@ type SidebarSessionItemProps = {
   isChecked: boolean;
   /** Takes the owning projectId so this memoized row binds itself without the list making a closure per row. */
   onToggleSessionSelected: (projectId: string, sessionId: string) => void;
-  /** True when rendered inside a Bot card so outer mobile margins and redundant Bot badge stay compact. */
+  /** True when rendered inside a Bot card so outer mobile margins stay compact. */
   nested?: boolean;
   t: TFunction;
 };
@@ -107,8 +107,19 @@ function SidebarSessionItem({
   const pinIndicator = isPinned ? (
     <Pin aria-label={t('sessions.pinned')} className="h-3 w-3 flex-shrink-0 text-muted-foreground" />
   ) : null;
-  const botIndicator = !nested && session.botId ? (
-    <Bot aria-label="Bot" className="h-3 w-3 flex-shrink-0 text-primary/75" />
+  // Origin marker for Bot sessions: an IM-channel session shows its platform
+  // icon instead of the generic Bot icon. Rendered in the Projects tree and
+  // inside Bot cards alike, so unlike before it ignores `nested`.
+  const botIndicator = session.botId ? (
+    session.imChannelType ? (
+      <ImPlatformIcon
+        platform={session.imChannelType}
+        className="h-3 w-3 flex-shrink-0"
+        ariaLabel={session.imChannelType === 'weixin' ? 'WeChat' : 'Slack'}
+      />
+    ) : (
+      <Bot aria-label="Bot" className="h-3 w-3 flex-shrink-0 text-primary/75" />
+    )
   ) : null;
 
   // The desktop controls live in SessionOptions, which owns the rename panel and

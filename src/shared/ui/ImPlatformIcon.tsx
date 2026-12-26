@@ -4,17 +4,25 @@ import { cn } from '@/shared/utils';
 type ImPlatformIconProps = {
   platform: ImPlatform;
   className?: string;
+  /** Accessible name; when set the svg is exposed as an image (role="img") instead of hidden from the a11y tree. */
+  ariaLabel?: string;
 };
 
 /**
  * Brand icons for supported Bot IM channel platforms (Slack and WeChat).
- * Consumers: `BotImChannelsTab` and `WeixinLoginCard` in `src/modules/bots/`.
+ * Consumers: the bots module (`BotImChannelsTab`, `WeixinLoginCard`) and the
+ * sidebar module's session lists, which mark IM-originated sessions with the
+ * platform their conversation is bound to.
  */
-export function ImPlatformIcon({ platform, className }: ImPlatformIconProps) {
+export function ImPlatformIcon({ platform, className, ariaLabel }: ImPlatformIconProps) {
+  const accessibilityProps = ariaLabel
+    ? { role: 'img' as const, 'aria-label': ariaLabel }
+    : { 'aria-hidden': true as const };
+
   if (platform === 'weixin') {
     return (
       <svg
-        aria-hidden="true"
+        {...accessibilityProps}
         viewBox="0 0 24 24"
         fill="#07C160"
         className={cn('h-4 w-4 shrink-0', className)}
@@ -27,7 +35,7 @@ export function ImPlatformIcon({ platform, className }: ImPlatformIconProps) {
 
   return (
     <svg
-      aria-hidden="true"
+      {...accessibilityProps}
       viewBox="0 0 24 24"
       fill="none"
       className={cn('h-4 w-4 shrink-0', className)}

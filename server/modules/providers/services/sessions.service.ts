@@ -17,6 +17,8 @@ import type {
   ClearedContextSegment,
   FetchHistoryOptions,
   FetchHistoryResult,
+  ImPlatform,
+  ImSessionPlatformLookup,
   LLMProvider,
   NormalizedMessage,
   SessionInterruption,
@@ -51,6 +53,32 @@ let sessionInvalidationHook: SessionInvalidationHook | null = null;
  */
 export function setSessionInvalidationHook(hook: SessionInvalidationHook | null): void {
   sessionInvalidationHook = hook;
+}
+
+/**
+ * Optional composition-root lookup resolving the IM platform each session is
+ * bound to through an active IM conversation, so session list payloads can
+ * label their origin channel without reverse-importing `im-channels`. Shared
+ * by this service (recent conversations) and the projects sessions fetch
+ * service, which reads it through `getImSessionPlatformLookup`.
+ */
+let imSessionPlatformLookup: ImSessionPlatformLookup | null = null;
+
+/**
+ * Registers (or clears with `null`) the IM session platform lookup.
+ * Consumed by `server/index.ts` and tests.
+ */
+export function setImSessionPlatformLookup(hook: ImSessionPlatformLookup | null): void {
+  imSessionPlatformLookup = hook;
+}
+
+/**
+ * Reads the registered IM session platform lookup, or `null` before the
+ * composition root has wired one (e.g. isolated tests).
+ * Consumed by the projects sessions fetch service.
+ */
+export function getImSessionPlatformLookup(): ImSessionPlatformLookup | null {
+  return imSessionPlatformLookup;
 }
 
 /**
@@ -127,6 +155,8 @@ type RecentSessionListItem = Pick<
 > & {
   /** True when the user pinned the session; the feed already lists pinned rows first. */
   isPinned: boolean;
+  /** IM platform bound through an active IM conversation; null for non-IM sessions. */
+  imChannelType: ImPlatform | null;
 };
 
 type RecentSessionsPage = {
@@ -694,6 +724,9 @@ export const sessionsService = {
    */
   listRecentSessions(limit: number, offset: number): RecentSessionsPage {
     const page = sessionsDb.getRecentSessionsPage(limit, offset);
+    const sessionPlatforms = imSessionPlatformLookup
+      ? imSessionPlatformLookup(page.sessions.map((session) => session.session_id))
+      : new Map<string, ImPlatform>();
     const projectCache = new Map<string, ReturnType<typeof projectsDb.getProjectPath>>();
     const conversations = page.sessions.map((session) => {
       const projectPath = session.project_path?.trim() ? session.project_path : null;
@@ -715,6 +748,7 @@ export const sessionsService = {
         lastActivity: session.updated_at ?? session.created_at ?? null,
         isPinned: Boolean(session.isPinned),
         botId: session.bot_id ?? null,
+        imChannelType: sessionPlatforms.get(session.session_id) ?? null,
       };
     });
 

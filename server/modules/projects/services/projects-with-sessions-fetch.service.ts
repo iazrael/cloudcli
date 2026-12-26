@@ -2,9 +2,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { executionsDb, hasConnection, projectsDb, sessionsDb } from '@/modules/database/index.js';
-import { sessionSynchronizerService } from '@/modules/providers/index.js';
+import { getImSessionPlatformLookup, sessionSynchronizerService } from '@/modules/providers/index.js';
 import { WS_OPEN_STATE, connectedClients } from '@/modules/websocket/index.js';
-import type { RealtimeClientConnection, SessionForkAncestor } from '@/shared/types.js';
+import type { ImPlatform, RealtimeClientConnection, SessionForkAncestor } from '@/shared/types.js';
 import { AppError, isSystemTemporaryWorkspacePath } from '@/shared/utils.js';
 
 type SessionSummary = {
@@ -27,6 +27,8 @@ type SessionSummary = {
   orchestrationParentSessionId: string | null;
   /** Owning project Bot id when this session belongs to a Bot; null for plain sessions. */
   botId: string | null;
+  /** IM platform bound through an active IM conversation; null for non-IM sessions. */
+  imChannelType: ImPlatform | null;
 };
 
 type SessionRepositoryRow = {
@@ -48,6 +50,14 @@ type ProjectRepositoryRow = {
   custom_project_name?: string | null;
   isStarred?: number;
 };
+
+/** Batch-resolves the IM origin platform for one page of session rows before mapping them into summaries. */
+function collectImSessionPlatforms(rows: SessionRepositoryRow[]): Map<string, ImPlatform> {
+  const lookup = getImSessionPlatformLookup();
+  return lookup
+    ? lookup(rows.map((row) => row.session_id))
+    : new Map<string, ImPlatform>();
+}
 
 function isVisibleProjectRow(project: ProjectRepositoryRow): boolean {
   return !isSystemTemporaryWorkspacePath(project.project_path);
@@ -147,7 +157,7 @@ function normalizeSessionPagination(options: SessionPaginationOptions = {}): { l
   };
 }
 
-function mapSessionRowToSummary(row: SessionRepositoryRow): SessionSummary {
+function mapSessionRowToSummary(row: SessionRepositoryRow, sessionPlatforms: Map<string, ImPlatform>): SessionSummary {
   return {
     id: row.session_id,
     provider: row.provider,
@@ -163,14 +173,17 @@ function mapSessionRowToSummary(row: SessionRepositoryRow): SessionSummary {
       ? (executionsDb.getTaskByWorkerSessionId(row.session_id)?.coordinator_session_id ?? null)
       : null,
     botId: row.bot_id ?? null,
+    imChannelType: sessionPlatforms.get(row.session_id) ?? null,
   };
 }
 
 function readProjectSessionsIncludingArchived(projectPath: string): ProjectSessionsPageResult {
   const rows = sessionsDb.getSessionsByProjectPathIncludingArchived(projectPath) as SessionRepositoryRow[];
 
+  const sessionPlatforms = collectImSessionPlatforms(rows);
+
   return {
-    sessions: rows.map(mapSessionRowToSummary),
+    sessions: rows.map((row) => mapSessionRowToSummary(row, sessionPlatforms)),
     total: rows.length,
     hasMore: false,
   };
@@ -190,9 +203,10 @@ function readProjectSessionsPageByPath(
     pagination.offset,
   ) as SessionRepositoryRow[];
   const total = sessionsDb.countSessionsByProjectPath(projectPath);
+  const sessionPlatforms = collectImSessionPlatforms(rows);
 
   return {
-    sessions: rows.map(mapSessionRowToSummary),
+    sessions: rows.map((row) => mapSessionRowToSummary(row, sessionPlatforms)),
     total,
     hasMore: pagination.offset + rows.length < total,
   };

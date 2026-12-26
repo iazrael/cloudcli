@@ -19,6 +19,7 @@ import {
     providerRuntimeService,
     sessionsAutoArchiveService,
     sessionsStorageCleanupService,
+    setImSessionPlatformLookup,
     setSessionInvalidationHook,
     setSessionWorktreeHomeResolver,
     closeClaudeResidentSessions,
@@ -321,6 +322,8 @@ const imChannelsModule = createImChannelsModule({
     runtime: providerRuntimeService,
     installMode,
 });
+// 会话列表（项目会话 + 最近对话）用来源渠道标记 IM 会话；im.db 不可用时返回空映射，列表照常。
+setImSessionPlatformLookup((sessionIds) => imChannelsModule.db.getActiveSessionPlatforms(sessionIds));
 setBotDeactivationHook(async (botId, reason) => {
     await botsRuntime.onBotDeactivated(botId, reason);
     await imChannelsModule.onBotDeactivated(botId, reason);
