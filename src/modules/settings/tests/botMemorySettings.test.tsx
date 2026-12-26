@@ -43,6 +43,18 @@ describe('BotMemorySettingsTab', () => {
         },
       }),
     );
+    vi.spyOn(api.bots, 'getDreamSettings').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          settings: {
+            enabled: false,
+            windowStart: '04:00',
+            windowEnd: '06:00',
+          },
+        },
+      }),
+    );
   });
 
   it('loads env-backed settings, supports oMLX preset, tests connectivity, saves without overwriting apiKey, and resets', async () => {
@@ -354,6 +366,77 @@ describe('BotMemorySettingsTab', () => {
     fireEvent.click(resetBtn);
     await waitFor(() => {
       expect(resetSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('configures scheduled memory dreaming toggle, window times, and resets to defaults', async () => {
+    vi.spyOn(api.bots, 'getEmbeddingSettings').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          settings: {
+            enabled: false,
+            endpointUrl: '',
+            model: '',
+            timeoutMs: 8000,
+            minVectorCosine: 0.3,
+            hasApiKey: false,
+            apiKeyPreview: null,
+            source: 'none',
+            envConfigured: false,
+          },
+        },
+      }),
+    );
+
+    const updateDreamSpy = vi.spyOn(api.bots, 'updateDreamSettings').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          settings: {
+            enabled: true,
+            windowStart: '03:30',
+            windowEnd: '05:30',
+          },
+        },
+      }),
+    );
+    const resetDreamSpy = vi.spyOn(api.bots, 'resetDreamSettings').mockResolvedValue(
+      jsonResponse({
+        success: true,
+        data: {
+          settings: {
+            enabled: false,
+            windowStart: '04:00',
+            windowEnd: '06:00',
+          },
+        },
+      }),
+    );
+
+    render(<BotMemorySettingsTab />);
+
+    const dreamToggle = await screen.findByRole('switch', { name: /botDream\.enableLabel/i });
+    fireEvent.click(dreamToggle);
+
+    const startInput = screen.getByLabelText(/botDream\.windowStartLabel/i);
+    const endInput = screen.getByLabelText(/botDream\.windowEndLabel/i);
+    fireEvent.change(startInput, { target: { value: '03:30' } });
+    fireEvent.change(endInput, { target: { value: '05:30' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /botDream\.saveButton/i }));
+    await waitFor(() => {
+      expect(updateDreamSpy).toHaveBeenCalledWith({
+        enabled: true,
+        windowStart: '03:30',
+        windowEnd: '05:30',
+      });
+    });
+
+    const resetDreamBtn = await screen.findByRole('button', { name: /botDream\.resetButton/i });
+    fireEvent.click(resetDreamBtn);
+    await waitFor(() => {
+      expect(resetDreamSpy).toHaveBeenCalledTimes(1);
     });
   });
 });

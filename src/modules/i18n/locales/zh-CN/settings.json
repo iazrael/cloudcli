@@ -229,6 +229,27 @@
     "resetError": "恢复默认配置失败。",
     "hotReloadNote": "保存后无需重启 CloudCLI，下一次后台记忆整理即刻生效。"
   },
+  "botDream": {
+    "sectionTitle": "梦境整理",
+    "sectionDescription": "在设定时间段且 Bot 空闲时做一次全局深度记忆整理：合并零散流水账、按主题拆出专题笔记（.bot/knowledge/），并清理过期交接记录。",
+    "enableLabel": "开启定时梦境整理",
+    "enableDescription": "开启后，在下方时间段内且 Bot 连续空闲 ≥ 30 分钟、距上次整理有新增变动时自动执行（每天最多一次，前台对话到来会立即让路）。",
+    "loading": "加载梦境整理配置中…",
+    "loadError": "加载梦境整理配置失败。",
+    "statusEnabled": "已开启 · 每日 {{start}} – {{end}}",
+    "statusDisabled": "未开启定时（仍可在 Bot 长期记忆面板随时点「立即做梦」）",
+    "windowStartLabel": "开始时间",
+    "windowEndLabel": "结束时间",
+    "windowHint": "按本机本地时间匹配，支持跨午夜区间（例如 23:00 – 02:00）。复用上方「自动记忆整理引擎」配置。",
+    "invalidWindow": "请设置有效的开始和结束时间，且两者不能相同。",
+    "saveButton": "保存梦境配置",
+    "saveSuccess": "梦境整理配置已保存并立即生效。",
+    "saveError": "保存梦境整理配置失败。",
+    "resetButton": "恢复默认",
+    "resetSuccess": "已恢复默认梦境整理配置。",
+    "resetError": "恢复默认梦境整理配置失败。",
+    "hotReloadNote": "保存后无需重启 CloudCLI；每次整理落盘前会自动备份到 .bot/dream-backups/。"
+  },
   "scheduledJobsSettings": {
     "sectionTitle": "定时任务",
     "sectionDescription": "按 cron 周期运行的提示词，可绑定会话，也可每次运行新建会话。",

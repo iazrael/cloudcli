@@ -6,6 +6,9 @@ import type {
   BotConsolidationFact,
   BotConsolidationPlan,
   BotConsolidationTrigger,
+  BotDreamState,
+  BotKnowledgeNoteDetail,
+  BotKnowledgeNoteSummary,
   BotWorkingState,
   PatchBotWorkingStateInput,
   PersistedConsolidationCursor,
@@ -27,6 +30,10 @@ const CONSOLIDATION_CURSORS_FILENAME = 'consolidation-cursors.json';
 const EPISODES_DIR_NAME = 'episodes';
 const KNOWLEDGE_DIR_NAME = 'knowledge';
 const MEMORY_ARCHIVE_FILENAME = 'memory-archive.md';
+const DREAM_STATE_FILENAME = 'dream-state.json';
+const DREAM_BACKUPS_DIR_NAME = 'dream-backups';
+const MAX_DREAM_BACKUPS = 5;
+const KNOWLEDGE_SLUG_REGEX = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const MEMORY_ARCHIVE_HINT_LINE = '> 更早的长期记忆已自动归档至 .bot/knowledge/memory-archive.md，对话时按语义自动召回。';
 const MEMORY_RECORD_TAG_REGEX = /\s*<!--\s*mem:([^\s>]+)\s*-->\s*$/;
 
@@ -117,6 +124,47 @@ function getBotConsolidationCursorsPath(projectPath: string): string {
 
 function getBotMemoryArchiveFilePath(projectPath: string): string {
   return path.join(projectPath, BOT_DIR_NAME, KNOWLEDGE_DIR_NAME, MEMORY_ARCHIVE_FILENAME);
+}
+
+function getKnowledgeDirPath(projectPath: string): string {
+  return path.join(projectPath, BOT_DIR_NAME, KNOWLEDGE_DIR_NAME);
+}
+
+/**
+ * Validates a topic knowledge note slug (lowercase ASCII alphanumerics + hyphens, max 48 chars,
+ * excluding the reserved `memory-archive` file).
+ * Consumed by `bot-workspace.store.ts`, `bot-memory-manager.service.ts`, and `bot-memory-dream.service.ts`.
+ */
+export function isValidKnowledgeNoteSlug(slug: string): boolean {
+  return KNOWLEDGE_SLUG_REGEX.test(slug) && slug !== 'memory-archive';
+}
+
+function getBotDreamStateFilePath(projectPath: string): string {
+  return path.join(projectPath, BOT_DIR_NAME, DREAM_STATE_FILENAME);
+}
+
+function getBotDreamBackupsDirPath(projectPath: string): string {
+  return path.join(projectPath, BOT_DIR_NAME, DREAM_BACKUPS_DIR_NAME);
+}
+
+function extractFirstMarkdownHeading(content: string, fallback: string): string {
+  const lines = content.split(/\r?\n/);
+  let inFence = false;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) {
+      continue;
+    }
+    const h1 = /^#\s+(.+)$/.exec(trimmed);
+    if (h1?.[1]) {
+      return h1[1].trim().slice(0, 120);
+    }
+  }
+  return fallback;
 }
 
 function buildInitialMemoryArchiveContent(botName: string): string {
@@ -1550,6 +1598,516 @@ export const botWorkspaceStore = {
       total += formatted.length + 1;
     }
     return lines.join('\n');
+  },
+
+  /**
+   * Reads `<projectPath>/MEMORY.md` with progressive disclosure for session warm context:
+   * - When total bullet content fits within `fullMaxChars` (default 1200), returns `mode: 'full'`
+   *   with every bullet intact (anchors stripped).
+   * - When it exceeds `fullMaxChars`, returns `mode: 'outline'` grouped by section with item counts
+   *   and compact single-line previews so the Agent knows what is in `MEMORY.md` and can read it
+   *   directly when full details are needed.
+   */
+  readMemoryForWarmContext(
+    projectPath: string,
+    fullMaxChars = 1_200,
+  ): {
+    mode: 'empty' | 'full' | 'outline';
+    text: string;
+    totalBullets: number;
+    totalChars: number;
+    includedRecordIds: string[];
+    includedBodies: string[];
+  } {
+    const doc = this.parseMemoryDocument(projectPath);
+    if (!doc || doc.bullets.length === 0) {
+      return {
+        mode: 'empty',
+        text: '',
+        totalBullets: 0,
+        totalChars: 0,
+        includedRecordIds: [],
+        includedBodies: [],
+      };
+    }
+
+    const fullLines = doc.bullets.map((bullet) => `- ${bullet.body}`);
+    const fullText = fullLines.join('\n');
+    const totalChars = fullText.length;
+
+    if (totalChars <= fullMaxChars) {
+      return {
+        mode: 'full',
+        text: fullText,
+        totalBullets: doc.bullets.length,
+        totalChars,
+        includedRecordIds: doc.bullets
+          .map((bullet) => bullet.recordId)
+          .filter((id): id is string => Boolean(id)),
+        includedBodies: doc.bullets.map((bullet) => bullet.body),
+      };
+    }
+
+    const prefBullets = doc.bullets.filter((bullet) => bullet.category === 'preference');
+    const decisionBullets = doc.bullets.filter((bullet) => bullet.category !== 'preference');
+    const outlineBudget = Math.min(800, Math.max(400, Math.floor(fullMaxChars * 0.65)));
+    const outlineLines: string[] = [];
+    let usedChars = 0;
+
+    const appendSectionOutline = (title: string, bullets: ParsedMemoryBullet[]) => {
+      if (bullets.length === 0) {
+        return;
+      }
+      const header = `### ${title} (${bullets.length})`;
+      outlineLines.push(header);
+      usedChars += header.length + 1;
+      for (let idx = 0; idx < bullets.length; idx += 1) {
+        const bullet = bullets[idx]!;
+        const preview = bullet.body.length > 72
+          ? `${bullet.body.slice(0, 71).trimEnd()}…`
+          : bullet.body;
+        const line = `- ${preview}`;
+        if (usedChars + line.length + 1 > outlineBudget && idx > 0) {
+          const remaining = bullets.length - idx;
+          if (remaining > 0) {
+            outlineLines.push(`- …(${remaining} more items in MEMORY.md)`);
+          }
+          break;
+        }
+        outlineLines.push(line);
+        usedChars += line.length + 1;
+      }
+    };
+
+    appendSectionOutline('Preferences & Principles', prefBullets);
+    appendSectionOutline('Decisions & Knowledge', decisionBullets);
+
+    return {
+      mode: 'outline',
+      text: outlineLines.join('\n'),
+      totalBullets: doc.bullets.length,
+      totalChars,
+      includedRecordIds: [],
+      includedBodies: [],
+    };
+  },
+
+  /**
+   * Lists structured topic knowledge notes under `<projectPath>/.bot/knowledge/*.md`,
+   * excluding the automatic overflow archive `memory-archive.md`.
+   */
+  listKnowledgeNotes(projectPath: string): BotKnowledgeNoteSummary[] {
+    if (!isExistingDirectory(projectPath)) {
+      return [];
+    }
+    const knowledgeDir = getKnowledgeDirPath(projectPath);
+    if (!fs.existsSync(knowledgeDir)) {
+      return [];
+    }
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(knowledgeDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const notes: BotKnowledgeNoteSummary[] = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith('.md')) {
+        continue;
+      }
+      const slug = entry.name.slice(0, -3);
+      if (!isValidKnowledgeNoteSlug(slug)) {
+        continue;
+      }
+      const fullPath = path.join(knowledgeDir, entry.name);
+      try {
+        const stat = fs.lstatSync(fullPath);
+        if (!stat.isFile() || stat.isSymbolicLink()) {
+          continue;
+        }
+        const content = fs.readFileSync(fullPath, 'utf8');
+        notes.push({
+          slug,
+          relPath: `.bot/knowledge/${entry.name}`,
+          title: extractFirstMarkdownHeading(content, slug),
+          sizeBytes: stat.size,
+          updatedAtMs: Math.round(stat.mtimeMs),
+        });
+      } catch {
+        // Ignore transient unreadable note files.
+      }
+    }
+    notes.sort((a, b) => a.slug.localeCompare(b.slug));
+    return notes;
+  },
+
+  /**
+   * Reads a single topic knowledge note by validated slug (returns `null` if absent, invalid, or symlink).
+   */
+  readKnowledgeNote(projectPath: string, slug: string): BotKnowledgeNoteDetail | null {
+    const safeSlug = slug.trim();
+    if (!isExistingDirectory(projectPath) || !isValidKnowledgeNoteSlug(safeSlug)) {
+      return null;
+    }
+    const fullPath = path.join(getKnowledgeDirPath(projectPath), `${safeSlug}.md`);
+    if (!fs.existsSync(fullPath)) {
+      return null;
+    }
+    try {
+      const stat = fs.lstatSync(fullPath);
+      if (!stat.isFile() || stat.isSymbolicLink()) {
+        return null;
+      }
+      const content = fs.readFileSync(fullPath, 'utf8');
+      return {
+        slug: safeSlug,
+        relPath: `.bot/knowledge/${safeSlug}.md`,
+        title: extractFirstMarkdownHeading(content, safeSlug),
+        sizeBytes: stat.size,
+        updatedAtMs: Math.round(stat.mtimeMs),
+        content,
+      };
+    } catch {
+      return null;
+    }
+  },
+
+  /**
+   * Atomically writes a topic knowledge note to `<projectPath>/.bot/knowledge/<slug>.md`.
+   */
+  writeKnowledgeNote(
+    projectPath: string,
+    slug: string,
+    content: string,
+  ): BotKnowledgeNoteSummary {
+    const safeSlug = slug.trim();
+    if (!isExistingDirectory(projectPath)) {
+      throw new Error(`Workspace directory is unavailable: ${projectPath}`);
+    }
+    if (!isValidKnowledgeNoteSlug(safeSlug)) {
+      throw new Error(`Invalid knowledge note slug: "${slug}"`);
+    }
+    ensureGitExcludeForBotDir(projectPath);
+    const fullPath = path.join(getKnowledgeDirPath(projectPath), `${safeSlug}.md`);
+    const normalized = `${content.trim()}\n`;
+    atomicWriteUtf8(fullPath, normalized);
+    const stat = fs.lstatSync(fullPath);
+    return {
+      slug: safeSlug,
+      relPath: `.bot/knowledge/${safeSlug}.md`,
+      title: extractFirstMarkdownHeading(normalized, safeSlug),
+      sizeBytes: stat.size,
+      updatedAtMs: Math.round(stat.mtimeMs),
+    };
+  },
+
+  /**
+   * Removes a topic knowledge note by validated slug. Returns `true` when deleted.
+   */
+  deleteKnowledgeNote(projectPath: string, slug: string): boolean {
+    const safeSlug = slug.trim();
+    if (!isExistingDirectory(projectPath) || !isValidKnowledgeNoteSlug(safeSlug)) {
+      return false;
+    }
+    const fullPath = path.join(getKnowledgeDirPath(projectPath), `${safeSlug}.md`);
+    if (!fs.existsSync(fullPath)) {
+      return false;
+    }
+    const stat = fs.lstatSync(fullPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      return false;
+    }
+    fs.unlinkSync(fullPath);
+    return true;
+  },
+
+  /**
+   * Lists all daily episode files under `<projectPath>/.bot/episodes/YYYY-MM-DD.md`
+   * (newest first) with content and mtime metadata for dreaming inspection & cleanup.
+   */
+  listEpisodeFiles(projectPath: string): Array<{
+    dateKey: string;
+    filePath: string;
+    content: string;
+    hasEntries: boolean;
+    updatedAtMs: number;
+  }> {
+    if (!isExistingDirectory(projectPath)) {
+      return [];
+    }
+    const episodesDir = getBotEpisodesDirPath(projectPath);
+    if (!fs.existsSync(episodesDir)) {
+      return [];
+    }
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(episodesDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const result: Array<{
+      dateKey: string;
+      filePath: string;
+      content: string;
+      hasEntries: boolean;
+      updatedAtMs: number;
+    }> = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.md')) {
+        continue;
+      }
+      const dateKey = entry.name.slice(0, -3);
+      if (!isRealEpisodeDateKey(dateKey)) {
+        continue;
+      }
+      const filePath = path.join(episodesDir, entry.name);
+      try {
+        const stat = fs.statSync(filePath);
+        const content = fs.readFileSync(filePath, 'utf8');
+        const hasEntries = /^##\s+/m.test(content);
+        result.push({
+          dateKey,
+          filePath,
+          content,
+          hasEntries,
+          updatedAtMs: Math.round(stat.mtimeMs),
+        });
+      } catch {
+        // Ignore transient unreadable episode files.
+      }
+    }
+    result.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+    return result;
+  },
+
+  /**
+   * Deletes a single daily episode file by validated `YYYY-MM-DD` key.
+   */
+  deleteEpisodeFile(projectPath: string, dateKey: string): boolean {
+    if (!isExistingDirectory(projectPath) || !isRealEpisodeDateKey(dateKey)) {
+      return false;
+    }
+    const filePath = getBotEpisodeFilePath(projectPath, dateKey);
+    if (!fs.existsSync(filePath)) {
+      return false;
+    }
+    const stat = fs.lstatSync(filePath);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      return false;
+    }
+    fs.unlinkSync(filePath);
+    return true;
+  },
+
+  /**
+   * Scans up to 2 directory levels of `<projectPath>` for non-Bot Markdown files (excluding
+   * `.git`, `.bot`, `node_modules`, `MEMORY.md`, `AGENTS.md`) and returns `(relPath, H1 title)`
+   * pairs so dreaming can avoid duplicating authoritative workspace docs in `MEMORY.md`.
+   */
+  listWorkspaceDocIndex(
+    projectPath: string,
+    maxDocs = 40,
+  ): Array<{ relPath: string; title: string }> {
+    if (!isExistingDirectory(projectPath)) {
+      return [];
+    }
+    const SKIP_DIRS = new Set(['.git', '.bot', 'node_modules', 'dist', 'build', '.next', '.worktrees']);
+    const results: Array<{ relPath: string; title: string }> = [];
+
+    const walk = (dirPath: string, relPrefix: string, depth: number) => {
+      if (results.length >= maxDocs || depth > 2) {
+        return;
+      }
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dirPath, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (results.length >= maxDocs) {
+          break;
+        }
+        if (entry.name.startsWith('.') && SKIP_DIRS.has(entry.name)) {
+          continue;
+        }
+        if (entry.isDirectory()) {
+          if (SKIP_DIRS.has(entry.name)) {
+            continue;
+          }
+          walk(
+            path.join(dirPath, entry.name),
+            relPrefix ? `${relPrefix}/${entry.name}` : entry.name,
+            depth + 1,
+          );
+          continue;
+        }
+        if (!entry.isFile() || !entry.name.endsWith('.md')) {
+          continue;
+        }
+        const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+        if (relPath === AGENTS_FILENAME || relPath === MEMORY_FILENAME) {
+          continue;
+        }
+        try {
+          const fullPath = path.join(dirPath, entry.name);
+          const fd = fs.openSync(fullPath, 'r');
+          try {
+            const buf = Buffer.alloc(1024);
+            const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+            const snippet = buf.subarray(0, bytesRead).toString('utf8');
+            const title = extractFirstMarkdownHeading(snippet, entry.name);
+            results.push({ relPath, title });
+          } finally {
+            fs.closeSync(fd);
+          }
+        } catch {
+          // Ignore unreadable docs.
+        }
+      }
+    };
+
+    walk(projectPath, '', 0);
+    return results;
+  },
+
+  /**
+   * Reads persisted dreaming metadata from `<projectPath>/.bot/dream-state.json`.
+   */
+  readDreamState(projectPath: string): BotDreamState {
+    const emptyState: BotDreamState = {
+      lastDreamAtMs: null,
+      lastTrigger: null,
+      lastInputHash: null,
+      lastSummary: null,
+      lastStats: null,
+      lastBackupDir: null,
+      lastStatus: null,
+      lastError: null,
+    };
+    if (!isExistingDirectory(projectPath)) {
+      return emptyState;
+    }
+    const statePath = getBotDreamStateFilePath(projectPath);
+    if (!fs.existsSync(statePath)) {
+      return emptyState;
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8')) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object') {
+        return emptyState;
+      }
+      const statsRaw = parsed.lastStats && typeof parsed.lastStats === 'object'
+        ? (parsed.lastStats as Record<string, unknown>)
+        : null;
+      const lastStats = statsRaw
+        ? {
+            coreUpserted: typeof statsRaw.coreUpserted === 'number' ? statsRaw.coreUpserted : 0,
+            coreRetired: typeof statsRaw.coreRetired === 'number' ? statsRaw.coreRetired : 0,
+            knowledgeUpserted: typeof statsRaw.knowledgeUpserted === 'number' ? statsRaw.knowledgeUpserted : 0,
+            knowledgeDeleted: typeof statsRaw.knowledgeDeleted === 'number' ? statsRaw.knowledgeDeleted : 0,
+            episodesCleaned: typeof statsRaw.episodesCleaned === 'number' ? statsRaw.episodesCleaned : 0,
+          }
+        : null;
+      const lastTrigger = parsed.lastTrigger === 'auto' || parsed.lastTrigger === 'manual'
+        ? parsed.lastTrigger
+        : null;
+      const lastStatus = parsed.lastStatus === 'completed'
+        || parsed.lastStatus === 'skipped'
+        || parsed.lastStatus === 'failed'
+        ? parsed.lastStatus
+        : null;
+      return {
+        lastDreamAtMs: typeof parsed.lastDreamAtMs === 'number' ? parsed.lastDreamAtMs : null,
+        lastTrigger,
+        lastInputHash: typeof parsed.lastInputHash === 'string' ? parsed.lastInputHash : null,
+        lastSummary: typeof parsed.lastSummary === 'string' ? parsed.lastSummary : null,
+        lastStats,
+        lastBackupDir: typeof parsed.lastBackupDir === 'string' ? parsed.lastBackupDir : null,
+        lastStatus,
+        lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null,
+      };
+    } catch {
+      return emptyState;
+    }
+  },
+
+  /**
+   * Atomically persists dreaming metadata into `<projectPath>/.bot/dream-state.json`.
+   */
+  writeDreamState(projectPath: string, state: BotDreamState): void {
+    if (!isExistingDirectory(projectPath)) {
+      return;
+    }
+    ensureGitExcludeForBotDir(projectPath);
+    atomicWriteUtf8(getBotDreamStateFilePath(projectPath), `${JSON.stringify(state, null, 2)}\n`);
+  },
+
+  /**
+   * Creates a rolling pre-mutation snapshot under `<projectPath>/.bot/dream-backups/<stamp>/`
+   * containing `MEMORY.md` and any existing knowledge notes about to be updated/deleted,
+   * pruning older backup directories beyond `MAX_DREAM_BACKUPS` (5).
+   */
+  createDreamBackup(
+    projectPath: string,
+    targetKnowledgeSlugs: readonly string[],
+    now: Date = new Date(),
+  ): string | null {
+    if (!isExistingDirectory(projectPath)) {
+      return null;
+    }
+    ensureGitExcludeForBotDir(projectPath);
+    const backupsRoot = getBotDreamBackupsDirPath(projectPath);
+    const stamp = `${now.toISOString().replace(/[:.]/g, '-')}-${randomBytes(2).toString('hex')}`;
+    const backupDir = path.join(backupsRoot, stamp);
+    fs.mkdirSync(backupDir, { recursive: true });
+
+    const memoryPath = getBotMemoryFilePath(projectPath);
+    if (fs.existsSync(memoryPath)) {
+      const memStat = fs.lstatSync(memoryPath);
+      if (memStat.isFile() && !memStat.isSymbolicLink()) {
+        fs.copyFileSync(memoryPath, path.join(backupDir, MEMORY_FILENAME));
+      }
+    }
+
+    const knowledgeDir = getKnowledgeDirPath(projectPath);
+    const uniqueSlugs = Array.from(new Set(targetKnowledgeSlugs)).filter(isValidKnowledgeNoteSlug);
+    if (uniqueSlugs.length > 0 && fs.existsSync(knowledgeDir)) {
+      const backupKnowledgeDir = path.join(backupDir, KNOWLEDGE_DIR_NAME);
+      let createdKnowledgeDir = false;
+      for (const slug of uniqueSlugs) {
+        const src = path.join(knowledgeDir, `${slug}.md`);
+        if (fs.existsSync(src)) {
+          const noteStat = fs.lstatSync(src);
+          if (!noteStat.isFile() || noteStat.isSymbolicLink()) {
+            continue;
+          }
+          if (!createdKnowledgeDir) {
+            fs.mkdirSync(backupKnowledgeDir, { recursive: true });
+            createdKnowledgeDir = true;
+          }
+          fs.copyFileSync(src, path.join(backupKnowledgeDir, `${slug}.md`));
+        }
+      }
+    }
+
+    // Prune oldest backups beyond MAX_DREAM_BACKUPS.
+    try {
+      const dirs = fs.readdirSync(backupsRoot, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort();
+      if (dirs.length > MAX_DREAM_BACKUPS) {
+        for (const stale of dirs.slice(0, dirs.length - MAX_DREAM_BACKUPS)) {
+          fs.rmSync(path.join(backupsRoot, stale), { recursive: true, force: true });
+        }
+      }
+    } catch {
+      // Best-effort pruning.
+    }
+
+    return `.bot/${DREAM_BACKUPS_DIR_NAME}/${stamp}`;
   },
 
   /**

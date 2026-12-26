@@ -2514,6 +2514,71 @@ export type UpdateBotConsolidationSettingsPayload = {
   effort?: string | null;
 };
 
+//----------------- BOT MEMORY DREAMING & KNOWLEDGE NOTES ------------
+
+/** Global schedule settings for periodic Bot memory dreaming (`/api/bots/settings/dream`). */
+export type BotDreamSettingsView = {
+  enabled: boolean;
+  windowStart: string;
+  windowEnd: string;
+};
+
+/** Metadata summary of one topic knowledge note under `.bot/knowledge/<slug>.md`. */
+export type BotKnowledgeNoteSummary = {
+  slug: string;
+  relPath: string;
+  title: string;
+  sizeBytes: number;
+  updatedAtMs: number;
+};
+
+/** Full topic knowledge note payload returned by `GET /api/bots/:botId/knowledge/:slug`. */
+export type BotKnowledgeNoteDetail = BotKnowledgeNoteSummary & {
+  content: string;
+};
+
+/** Mutation counts recorded by a completed Bot memory dreaming run. */
+export type BotDreamLastRunStats = {
+  coreUpserted: number;
+  coreRetired: number;
+  knowledgeUpserted: number;
+  knowledgeDeleted: number;
+  episodesCleaned: number;
+};
+
+/** Persisted dreaming metadata surfaced in `BotMemoryPanel`. */
+export type BotDreamState = {
+  lastDreamAtMs: number | null;
+  lastTrigger: 'auto' | 'manual' | null;
+  lastInputHash: string | null;
+  lastSummary: string | null;
+  lastStats: BotDreamLastRunStats | null;
+  lastBackupDir: string | null;
+  lastStatus: 'completed' | 'skipped' | 'failed' | null;
+  lastError: string | null;
+};
+
+/** Response payload returned by `GET /api/bots/:botId/knowledge`. */
+export type BotKnowledgeListResponse = {
+  notes: BotKnowledgeNoteSummary[];
+  dreamState: BotDreamState;
+  isDreaming: boolean;
+};
+
+/** Result returned by `POST /api/bots/:botId/memory/dream`. */
+export type BotDreamRunResult = {
+  status: 'completed' | 'skipped' | 'preempted' | 'failed';
+  botId: string;
+  trigger: 'auto' | 'manual';
+  summary: string;
+  stats: BotDreamLastRunStats;
+  backupDir: string | null;
+  reason?: string;
+  ranAtMs: number;
+};
+
+// ---------------------------
+
 /** Payload accepted by `PUT /api/bots/settings/embedding`. */
 export type UpdateBotEmbeddingSettingsPayload = {
   enabled: boolean;

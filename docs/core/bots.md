@@ -1,6 +1,6 @@
 # 工作区 Bot、记忆系统与 IM 通道
 
-> 基准：c482b358 / 2026-12-25
+> 基准：05b55da84 / 2026-12-26
 > **核心文档**：本文描述多实例 Bot 控制面、工作区记忆与双向对账、工作台议程与自主复查、后台整理以及 IM 通道。改动 `server/modules/bots/**`、`server/modules/im-channels/**` 或 `src/modules/bots/**` 时**必须同步更新本文**。
 > 普通 bug 修复不动架构的不需要更新（提交时走 `--no-verify`，见 `AGENTS.md`）。
 
@@ -24,7 +24,7 @@
 | `bot_agenda_settings` / `bot_agenda_items` / `bot_agenda_events` | 工作台议程与自主复查单一事实源（含触发器：项目归档、Bot 失活、用户停用或 `enabled=0` 时自动停用并撤销待发重试） |
 | `sessions.{bot_id, bot_l0_snapshot}` | 会话与 Bot 的绑定及冻结的交互指引快照 |
 | `scheduled_jobs.bot_id` / `scheduled_job_runs.launched_at` | Bot 定时任务归属与启动许可盖戳 |
-| `app_config` 键 `bot_memory_embedding_settings` / `bot_consolidation_settings` | 全局 Embedding 检索与后台整理引擎配置 |
+| `app_config` 键 `bot_memory_embedding_settings` / `bot_consolidation_settings` / `bot_dream_settings` | 全局 Embedding 检索、后台整理引擎与定时梦境整理窗口配置 |
 
 ### 工作区文件（`<projectPath>/`）
 
@@ -34,7 +34,9 @@
 | `MEMORY.md` | 可人工编辑的长期记忆（带 `<!-- mem:<recordId> -->` 锚点） |
 | `.bot/STATE.md` | 与 `bots.working_state_json` 同源派生与对账的工作台状态 |
 | `.bot/episodes/` | 近 3 天未完会话交接摘要（`YYYY-MM-DD.md`） |
+| `.bot/knowledge/<slug>.md` | 梦境整理按主题拆分的长期专题笔记（最多 12 篇，slug 严格正则校验，由 `.bot/index.db` 按 H1/H2/H3 增量切片召回） |
 | `.bot/knowledge/memory-archive.md` | 超出高水位（28 条或 3200 字）滞回归档至 20 条 / 2200 字以内的冷记忆 |
+| `.bot/dream-state.json` / `.bot/dream-backups/` | 梦境整理上次运行状态/输入指纹脏度门控，及落盘前滚动保留 5 份的回滚备份 |
 | `.bot/ledger.jsonl` | 追加式事件原件（幂等 `opId`、`supersedesRecordId` 单事件替换、循环写满 `fsync`、崩溃尾行截断恢复与 Fail-Stop 损坏检测；不按 `botId` 拒收旧条目，删 Bot 保留 `.bot/` 后新建 Bot 可无缝继承） |
 | `.bot/index.db` | schema v3 唯一派生 SQLite 索引（账本混合视图 + 工作区 Markdown H1/H2/H3 增量切片，含 CJK 2/3-gram FTS5 与可选向量余弦 RRF 重排） |
 | `.bot/consolidation-cursors.json` | 按 `sessionId` 持久化的后台整理增量游标与重试检查点 |
@@ -54,11 +56,11 @@
 ## 运行时接线、上下文信封与 MCP
 
 - **MCP 端点 `/mcp/bots`**：在通用 `/api` 鉴权之外挂载（`parsePublicBody` 1MB），仅接受本机非浏览器直连请求；使用绑定 `(botId, sessionId, generation)` 的内存态不透明 Bearer 令牌（同一交互用户直接发送与排队发送复用常驻令牌，切换用户或非交互身份轮换）与三合一忙态校验。
-- **8 个受管工具**（入参严格模式，不接受 `botId` 或令牌）：`bot_agenda`、`bot_state_get`、`bot_state_patch`、`bot_memory_recall`、`bot_memory_read`、`bot_memory_retain`（仅 `semantic`、`importance` 4/5、剥离前导日记日期并拦截人设副本与近似重复）、`bot_memory_invalidate`、`bot_profile_propose`。`cloudcli-bot` 仅在活跃 Bot 会话动态注入（经 `cloudcli bots-mcp` stdio 桥转发），在 Claude / ZCode / Antigravity 自动放行。
-- **REST 端点 `/api/bots`**（`authenticateToken` + `parseAuthenticatedBody`）：含 Bot CRUD、`/:botId/working-state`、`/:botId/resume`、`/:botId/archive`、`DELETE /:botId`（仅允许删除已归档 Bot，默认保留 `AGENTS.md`/`MEMORY.md`，`cleanWorkspaceMeta=true` 才删 `.bot/`）、`/:botId/sessions`、`/:botId/memory`（默认 `semantic`）、`/:botId/memory/rebuild`、`/:botId/memory/:recordId/invalidate`、`GET /:botId/agenda`、`PUT /:botId/agenda/settings`、`/settings/embedding*`、`/settings/consolidation`。已无 `/pause` 路由。
+- **8 个受管工具**（入参严格模式，不接受 `botId` 或令牌）：`bot_agenda`、`bot_state_get`、`bot_state_patch`、`bot_memory_recall`、`bot_memory_read`（除外部 `qmd://` 文档外，亦支持受白名单与防穿越校验约束的本工作区 `MEMORY.md` 与 `.bot/knowledge/<slug>.md` 分段只读）、`bot_memory_retain`（仅 `semantic`、`importance` 4/5、剥离前导日记日期并拦截人设副本与近似重复）、`bot_memory_invalidate`、`bot_profile_propose`。`cloudcli-bot` 仅在活跃 Bot 会话动态注入（经 `cloudcli bots-mcp` stdio 桥转发），在 Claude / ZCode / Antigravity 自动放行。
+- **REST 端点 `/api/bots`**（`authenticateToken` + `parseAuthenticatedBody`）：含 Bot CRUD、`/:botId/working-state`、`/:botId/resume`、`/:botId/archive`、`DELETE /:botId`（仅允许删除已归档 Bot，默认保留 `AGENTS.md`/`MEMORY.md`，`cleanWorkspaceMeta=true` 才删 `.bot/`）、`/:botId/sessions`、`/:botId/memory`（默认 `semantic`）、`/:botId/memory/rebuild`、`/:botId/memory/dream`（手动立即触发梦境整理）、`/:botId/memory/:recordId/invalidate`、`GET /:botId/knowledge` / `/:botId/knowledge/:slug`、`GET /:botId/agenda`、`PUT /:botId/agenda/settings`、`/settings/embedding*`、`/settings/consolidation`、`/settings/dream`。已无 `/pause` 路由。
 - **上下文信封与动态 MCP 透传**：
   - `Claude`（`sdkOptions.systemPrompt` append）、`Codex`（`developerInstructions`）与 `OpenCode`（会话指令条目 `cloudcli-bot`）经服务端保留字段 `options.botSystemPrompt` 透传冻结的静态指引快照（首轮写入 `sessions.bot_l0_snapshot`，`/clear` 后刷新，绝不固化易变的工作台、交接与记忆快照）。
-  - `ZCode` 与 `Antigravity` 交互首轮、各引擎续轮按需联想（`mode=recall`：`1200ms` 超时、去重、`score >= 0.50`）与定时/回调唤醒（`mode=wakeup`）附加 `[CloudCLI Bot Context]` 信封；`server/shared/bot-context-envelope.ts` 在实时出站、历史读取与标题提取边界统一剥离为 `NormalizedMessage.botContextBadge`（含可选 `contextBody`），前端零引擎分支。
+  - `ZCode` 与 `Antigravity` 交互首轮、各引擎续轮按需联想（`mode=recall`：`1200ms` 超时、去重、`score >= 0.50`）与定时/回调唤醒（`mode=wakeup`）附加 `[CloudCLI Bot Context]` 信封；其中 `MEMORY.md` 采用自适应渐进加载（≤1200 字全量注入，超出切为章节大纲并提示按需直读原文件），同时附一行 `.bot/knowledge/*.md` 专题笔记目录索引；`server/shared/bot-context-envelope.ts` 在实时出站、历史读取与标题提取边界统一剥离为 `NormalizedMessage.botContextBadge`（含可选 `contextBody`），前端零引擎分支。
   - 五家引擎的会话级动态 MCP（`options.sessionMcpServers`）均不写全局用户配置，具体注入机制见 [providers.md](./providers.md)。
 - **生命周期钩子**：组合根在启动时调用 `botsRuntime.startup()` 挂接工作区文件监听（变更推送 `bots_changed` WS 帧），并通过 `setBotSessionTurnHook`、`setScheduledJobBotHook`、`setScheduledJobRotationHook`、`setBotDeactivationHook`、`setSessionInvalidationHook`、`setProjectDeleteLifecycleHook` 完成单 Bot 互斥、起跑前二次校验、原子会话初始化与归档/强删清理。
 
@@ -67,6 +69,7 @@
 - **工作台议程与自主复查**：自主复查默认关闭，仅用户可在工作台顶栏切换总开关；Web 对话、IM 通道、定时巡检与复查回合共用 `bot_agenda`（禁止工具改总开关）。`resolve(outcome='dropped')` 自动联动 `BotMemoryManager.retain` 沉淀 `decision` 记忆。到期项合并到专用复查复用会话（7 天自动轮转），经 `runDetachedChatTurn` 在无人值守权限上限内只读取证，支持每日 12 次配额、忙时退让、5/15/60 分钟失败退避熔断与 22:00–08:00 免打扰通知重试。
 - **自动标题（`BotTitleGenerator`）**：交互首轮同步以剥离信封后的首句种好回落标题；后台复用 `bot_consolidation_settings` 整理模型且强制 `effort=low` 经 `runEphemeralAgentPrompt` 生成短标题，尊重 `name_locked`，失败静默保留回落标题。
 - **后台自动整理（`BotAutoConsolidator`）**：按 `sessionId` 维护 5 分钟空闲队列，在空闲、`/clear`、定时轮转、上下文压缩完成（手动 `/compact` 与自动压缩）四处触发（跳过压缩噪声与纯 `/compact`，压缩成功后重置联想去重集）；经 `runEphemeralAgentPrompt` 按留头保尾双窗口分别判断未完交接（仅写入 `.bot/episodes/`，不双写 `episodic` 账本）、工作台与长期事实（支持按白名单 `recordId` 替换冲突旧记忆与作废过期规则）。待重试计划必须带提取时工作台快照；前台抢占通过同步 `preempt` + 每步 `await` 代次复核 + 工作台 CAS 比对保证零脏写且绝不改写 `AGENTS.md`。
+- **梦境整理（`BotMemoryDreamService`）**：全局视角的周期/手动深度整理，互补白天的单会话增量整理。收集 `AGENTS.md`（只读）、完整 `MEMORY.md`、现有 `.bot/knowledge/*.md`、近期 `.bot/episodes/*.md`、近 14 天已结项 `bot_agenda_items` 及工作区 Markdown 文档清单，复用 `bot_consolidation_settings`（effort 上限 `medium`）经无工具结构化 `runEphemeralAgentPrompt` 生成整理计划：支持 N 合 1 归并、下沉拆分专题笔记至 `.bot/knowledge/<slug>.md`、在账本中作废旧条目防复活、清理过期/空壳/已结项 episodes（硬保护今天及昨天 24 小时内非空交接）并立即刷 `.bot/index.db`。定时调度由 `bot_dream_settings`（默认关闭、时间窗 `04:00–06:00`，支持跨午夜）+ 空闲 ≥30 分钟 + 20 小时冷却 + 输入指纹脏度门控驱动；落盘前自动备份至 `.bot/dream-backups/`（滚动 5 份），若原 ≥3 条核心记忆被计划清空则 Fail-Closed 拒收，前台对话到来毫秒级 `preempt` 中断零写入。
 
 ## IM 通道（`server/modules/im-channels/`）
 
@@ -85,6 +88,6 @@
 
 - **共享契约与缓存**：类型与常量收口于 `src/shared/types.ts`、`src/shared/constants.ts`（`BOT_COORDINATOR_PROVIDERS`、`BOTS_CHANGED_EVENT`、`BOT_SOUL_PROMPT_MAX_CHARS`、`BOT_WORKING_STATE_MAX_BYTES`），API 收口于 `src/shared/api.ts`（`api.bots.*`、`api.imChannels.*`）；`useBotsList` 提供按 `projectPath + includeArchived` 键控的 SWR 内存缓存并在账号变更/失效时清空代次。
 - **侧栏 `Bots` Tab（`SidebarBotsList`）**：平铺卡片展示所属工作区与引擎图标、`agendaUnread` 未读提醒数（由 `bots_changed` 刷新）；普通「项目」列表中的 Bot 会话显示轻量徽章。
-- **聊天融合与停靠工作台**：`BotSessionBar`（身份、权限上限、归档只读/恢复/删除、配置入口）+ `BotMemoryPanel`（只读「工作台」议程观察窗：顶栏自主复查开关、展开检查记录、引用到输入框；以及 `semantic`「长期记忆」面板：搜索、分类筛选、显示已失效、来源跳转、标失效与原子重建索引；窄屏切抽屉）。`MessageComponent` 渲染可展开的 `botContextBadge`；`BotReplyAvatarHeader` 按回合聚合展示 `bot_memory_recall` / `bot_memory_read` / `bot_state_get` 查阅徽章。
+- **聊天融合与停靠工作台**：`BotSessionBar`（身份、权限上限、归档只读/恢复/删除、配置入口）+ `BotMemoryPanel`（只读「工作台」议程观察窗：顶栏自主复查开关、展开检查记录、引用到输入框；以及 `semantic`「长期记忆」面板：顶部梦境整理状态卡与「立即做梦」按钮、可展开查阅正文的专题笔记区、搜索、分类筛选、显示已失效、来源跳转、标失效与原子重建索引；窄屏切抽屉）。`MessageComponent` 渲染可展开的 `botContextBadge`；`BotReplyAvatarHeader` 按回合聚合展示 `bot_memory_recall` / `bot_memory_read` / `bot_state_get` 查阅徽章。
 - **配置弹窗与安全护栏**：`BotFormModal` 创建态轻量弹窗，编辑态为「基本与人设 / IM 连接」双标签（`BotImChannelsTab` + `ImPlatformIcon` + `WeixinLoginCard`：顶栏平级互斥展开 Slack 表单与微信扫码流、连接卡片带平台图标与状态色标、微信重授权收进卡片操作栏、`uncertain` 出件以琥珀色「待手机核对 / 放弃此回复」与永久失败区分），展示 `AGENTS.md` 只读摘要与打开编辑器入口，开启 `bypassPermissions` 须显式确认，对 Codex `acceptEdits` 提示无命令审批；`BotDeleteConfirmDialog` 区分默认保留 `.bot/` 与勾选清理 `.bot/`；`ProjectDeleteBotsWarning` 提示项目删除影响范围。
-- **全局设置**：设置页「Bot 记忆」（`BotMemorySettingsTab` + `BotConsolidationSettingsSection`）配置 Embedding 服务与全局后台整理引擎/模型（`UnifiedModelPicker` Portal 层级须高于设置弹窗 `z-[9999]`）。
+- **全局设置**：设置页「Bot 记忆」（`BotMemorySettingsTab` + `BotConsolidationSettingsSection` + `BotDreamSettingsSection`）配置全局后台整理引擎/模型、定时梦境整理开关与时间段以及 Embedding 服务（`UnifiedModelPicker` Portal 层级须高于设置弹窗 `z-[9999]`）。

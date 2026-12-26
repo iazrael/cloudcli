@@ -62,6 +62,8 @@ import {
     buildInteractiveFirstTurnCommand,
     isLeadingCliSlashCommand,
 } from './bot-context.service.js';
+import type { BotMemoryDreamService } from './bot-memory-dream.service.js';
+import { botMemoryDreamService } from './bot-memory-dream.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
 import type { BotRunLease, BotRunRegistry } from './bot-run-registry.service.js';
@@ -226,6 +228,7 @@ export type BotsRuntimeDependencies = {
     runRegistry?: BotRunRegistry;
     memoryManager?: BotMemoryManager;
     autoConsolidator?: BotAutoConsolidator;
+    dreamService?: BotMemoryDreamService;
     titleGenerator?: BotTitleGenerator | null;
     workspaceWatcher?: BotWorkspaceWatcher;
     watcherOptions?: {
@@ -271,6 +274,7 @@ export type BotsRuntime = {
     runRegistry: BotRunRegistry;
     memoryManager: BotMemoryManager;
     autoConsolidator: BotAutoConsolidator;
+    dreamService: BotMemoryDreamService;
     prepareSessionTurn: BotSessionTurnHook;
     createVerifiedBotSession(input: CreateVerifiedBotSessionInput): { sessionId: string; provider: LLMProvider };
     scheduledJobBotHook: ScheduledJobBotHook;
@@ -301,6 +305,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         memoryManager,
         isSessionBusy: dependencies.isSessionBusy,
     });
+    const dreamService = dependencies.dreamService ?? botMemoryDreamService;
     const titleGenerator = dependencies.titleGenerator === undefined
         ? createBotTitleGenerator()
         : dependencies.titleGenerator;
@@ -407,6 +412,8 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         // Synchronously yield any in-flight background consolidation (preserving other sessions'
         // pending idle timers on the same Bot) so foreground turns acquire the lock in <1ms.
         autoConsolidator.preempt(bot.botId, input.sessionId);
+        dreamService.preempt(bot.botId);
+        dreamService.noteBotActivity(bot.botId);
 
         let ownedLease: BotRunLease | null = null;
         if (input.existingBotRunToken) {
@@ -721,6 +728,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
                 isBotAllowed: (id) => verifyBotActiveForRun(id).allowed,
                 preemptConsolidation: (botId) => {
                     autoConsolidator.preempt(botId, null);
+                    dreamService.preempt(botId);
                 },
                 onCheckSessionRotated: (previousSessionId) => {
                     authService.revokeSessionToken(previousSessionId);
@@ -741,6 +749,9 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
             }).catch((error: unknown) => {
                 console.error('[BotAgenda] Autonomous check polling failed:', error);
             });
+            void dreamService.pollScheduledDreams().catch((error: unknown) => {
+                console.error('[BotDream] Scheduled dreaming polling failed:', error);
+            });
         },
         verifyBotRunAllowed(botId: string): ScheduledJobBotAuthorizationResult {
             const verification = verifyBotActiveForRun(botId);
@@ -752,6 +763,8 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
 
         tryAcquireBotRun(botId: string, sessionId: string) {
             autoConsolidator.preempt(botId, null);
+            dreamService.preempt(botId);
+            dreamService.noteBotActivity(botId);
             return runRegistry.tryAcquire(botId, {
                 sessionId,
                 source: 'scheduled',
@@ -830,6 +843,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
     ): Promise<void> => {
         workspaceWatcher.unwatchBot(botId);
         autoConsolidator.preempt(botId);
+        dreamService.preempt(botId);
         authService.revokeBotTokens(botId);
 
         const sessionsToAbort = new Map<string, LLMProvider>();
@@ -925,6 +939,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         workspaceWatcher.close();
         titleGenerator?.shutdown();
         autoConsolidator.shutdown();
+        dreamService.shutdown();
         authService.clearAll();
         runRegistry.clearAll();
         memoryManager.close();
@@ -936,6 +951,7 @@ export function createBotsRuntime(dependencies: BotsRuntimeDependencies): BotsRu
         runRegistry,
         memoryManager,
         autoConsolidator,
+        dreamService,
         prepareSessionTurn,
         createVerifiedBotSession,
         scheduledJobBotHook,

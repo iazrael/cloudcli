@@ -4,14 +4,18 @@ import {
   AlertTriangle,
   Ban,
   BellRing,
+  BookOpen,
   Bot,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   ExternalLink,
   Info,
   Loader2,
   MessageSquareQuote,
+  MoonStar,
   RefreshCw,
   Search,
   Target,
@@ -29,6 +33,7 @@ import type {
 } from '@/shared/types';
 import { useBotAgenda } from '@/modules/bots/hooks/useBotAgenda';
 import { useBotDetail } from '@/modules/bots/hooks/useBotDetail';
+import { useBotKnowledge } from '@/modules/bots/hooks/useBotKnowledge';
 import { useBotMemory } from '@/modules/bots/hooks/useBotMemory';
 
 type BotMemoryPanelProps = {
@@ -124,6 +129,7 @@ export function BotMemoryPanel({
     error: memoryError,
     invalidatingId,
     rebuilding,
+    reload: reloadMemory,
     loadMore,
     invalidateRecord,
     rebuildIndex,
@@ -135,6 +141,17 @@ export function BotMemoryPanel({
     includeInvalidated,
     enabled: Boolean(botId),
   });
+
+  const {
+    notes: knowledgeNotes,
+    dreamState,
+    dreaming,
+    error: knowledgeError,
+    openNote,
+    loadingNoteSlug,
+    selectNote,
+    triggerDream,
+  } = useBotKnowledge(botId, Boolean(botId) && activeTab === 'memory');
 
   const handleSearchSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -155,6 +172,30 @@ export function BotMemoryPanel({
     const indexedCount = await rebuildIndex();
     if (indexedCount !== null) {
       setMemoryNotice(t('notices.indexRebuilt', { count: indexedCount }));
+    }
+  };
+
+  const handleRunDream = async () => {
+    if (isReadOnly || dreaming) {
+      return;
+    }
+    const result = await triggerDream();
+    if (!result) {
+      return;
+    }
+    await reloadMemory();
+    if (result.status === 'completed') {
+      setMemoryNotice(
+        t('notices.dreamCompleted', {
+          summary: result.summary,
+          notes: result.stats.knowledgeUpserted,
+          retired: result.stats.coreRetired,
+        }),
+      );
+    } else if (result.status === 'skipped') {
+      setMemoryNotice(t('notices.dreamSkipped', { summary: result.summary }));
+    } else if (result.status === 'preempted') {
+      setMemoryNotice(t('notices.dreamPreempted'));
     }
   };
 
@@ -563,6 +604,95 @@ export function BotMemoryPanel({
           </div>
         ) : (
           <div className="space-y-3">
+            {/* Dreaming status & manual trigger */}
+            <div className="rounded-lg border border-border/75 bg-muted/20 px-3 py-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 font-medium text-foreground">
+                    <MoonStar className="h-3.5 w-3.5 flex-shrink-0 text-indigo-500 dark:text-indigo-400" />
+                    <span>{t('drawer.dreamTitle')}</span>
+                    {dreamState?.lastDreamAtMs && (
+                      <span className="text-[10px] font-normal tabular-nums text-muted-foreground">
+                        · {formatMemoryTimestamp(dreamState.lastDreamAtMs)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">
+                    {dreamState?.lastStatus === 'failed' && dreamState.lastError
+                      ? t('drawer.dreamLastError', { error: dreamState.lastError })
+                      : dreamState?.lastSummary
+                        ? dreamState.lastSummary
+                        : t('drawer.dreamNeverRun')}
+                  </p>
+                </div>
+                {!isReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRunDream()}
+                    disabled={dreaming || rebuilding}
+                    className="inline-flex flex-shrink-0 items-center gap-1 rounded-md border border-indigo-300/70 bg-indigo-50/70 px-2.5 py-1 text-[11px] font-medium text-indigo-700 transition-colors hover:bg-indigo-100/80 disabled:opacity-50 dark:border-indigo-700/60 dark:bg-indigo-950/40 dark:text-indigo-300 dark:hover:bg-indigo-950/70"
+                  >
+                    {dreaming ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <MoonStar className="h-3 w-3" />
+                    )}
+                    <span>{dreaming ? t('drawer.dreamingAction') : t('drawer.dreamNowAction')}</span>
+                  </button>
+                )}
+              </div>
+              {knowledgeError && (
+                <p className="mt-1.5 text-[11px] text-destructive">{knowledgeError}</p>
+              )}
+            </div>
+
+            {/* Topic knowledge notes (.bot/knowledge/*.md) */}
+            {knowledgeNotes.length > 0 && (
+              <details className="rounded-lg border border-border/70 bg-card/60 px-3 py-2 text-xs">
+                <summary className="flex cursor-pointer select-none items-center justify-between text-xs font-medium text-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <BookOpen className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span>{t('drawer.knowledgeNotesTitle')}</span>
+                  </span>
+                  <span className="text-[11px] tabular-nums text-muted-foreground">
+                    {knowledgeNotes.length}
+                  </span>
+                </summary>
+                <ul className="mt-2 space-y-1.5">
+                  {knowledgeNotes.map((note) => {
+                    const isOpen = openNote?.slug === note.slug;
+                    const isLoadingNote = loadingNoteSlug === note.slug;
+                    return (
+                      <li key={note.slug} className="rounded-md border border-border/60 bg-background/80">
+                        <button
+                          type="button"
+                          onClick={() => void selectNote(note.slug)}
+                          className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-accent/50"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-medium text-foreground">{note.title}</div>
+                            <div className="truncate text-[10px] text-muted-foreground">{note.relPath}</div>
+                          </div>
+                          {isLoadingNote ? (
+                            <Loader2 className="h-3.5 w-3.5 flex-shrink-0 animate-spin text-muted-foreground" />
+                          ) : isOpen ? (
+                            <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
+                          )}
+                        </button>
+                        {isOpen && openNote && (
+                          <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words border-t border-border/50 bg-muted/25 px-2.5 py-2 font-sans text-[11px] leading-relaxed text-foreground">
+                            {openNote.content}
+                          </pre>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </details>
+            )}
+
             {/* Search & rebuild row */}
             <form onSubmit={handleSearchSubmit} className="flex items-center gap-1.5">
               <div className="relative flex-1">

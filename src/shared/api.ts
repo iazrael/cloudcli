@@ -525,6 +525,18 @@ export const api = {
       put('/api/bots/settings/consolidation', body),
     resetConsolidationSettings: () =>
       del('/api/bots/settings/consolidation'),
+    getDreamSettings: (options: ApiRequestOptions = {}) =>
+      get('/api/bots/settings/dream', options),
+    updateDreamSettings: (body: { enabled: boolean; windowStart: string; windowEnd: string }) =>
+      put('/api/bots/settings/dream', body),
+    resetDreamSettings: () =>
+      del('/api/bots/settings/dream'),
+    runDream: (botId: string) =>
+      post(`/api/bots/${encodeURIComponent(botId)}/memory/dream`),
+    listKnowledgeNotes: (botId: string, options: ApiRequestOptions = {}) =>
+      get(`/api/bots/${encodeURIComponent(botId)}/knowledge`, options),
+    getKnowledgeNote: (botId: string, slug: string, options: ApiRequestOptions = {}) =>
+      get(`/api/bots/${encodeURIComponent(botId)}/knowledge/${encodeURIComponent(slug)}`, options),
   },
 
   // Bot IM Channels management (`/api/im-channels`)

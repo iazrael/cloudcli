@@ -2977,6 +2977,97 @@ export type UpdateBotConsolidationSettingsInput = {
   effort?: string | null;
 };
 
+//----------------- BOT MEMORY DREAMING & KNOWLEDGE NOTES ------------
+
+/**
+ * Global schedule settings for periodic Bot memory dreaming (`app_config` key `bot_dream_settings`).
+ * Shared across `bot-dream-settings.service.ts`, `bot-memory-dream.service.ts`, `bots.routes.ts`,
+ * and backend tests.
+ */
+export type BotDreamSettingsView = {
+  /** Whether automatic scheduled dreaming is enabled globally across active Bots. */
+  enabled: boolean;
+  /** Local wall-clock window start in `HH:MM` 24-hour format (default `'04:00'`). */
+  windowStart: string;
+  /** Local wall-clock window end in `HH:MM` 24-hour format (default `'06:00'`). Supports overnight wrap. */
+  windowEnd: string;
+};
+
+/**
+ * Typed payload accepted by `updateBotDreamSettings` from `PUT /api/bots/settings/dream`.
+ * Shared across `bot-dream-settings.service.ts` and `bots.routes.ts`.
+ */
+export type UpdateBotDreamSettingsInput = {
+  enabled: boolean;
+  windowStart: string;
+  windowEnd: string;
+};
+
+/**
+ * Lightweight descriptor for a topic knowledge note stored in `<projectPath>/.bot/knowledge/<slug>.md`.
+ * Shared across `bot-workspace.store.ts`, `bot-context.service.ts`, `bot-memory-dream.service.ts`,
+ * and `bots.routes.ts`.
+ */
+export type BotKnowledgeNoteSummary = {
+  slug: string;
+  relPath: string;
+  title: string;
+  sizeBytes: number;
+  updatedAtMs: number;
+};
+
+/**
+ * Full contents of a topic knowledge note returned by `GET /api/bots/:botId/knowledge/:slug`.
+ * Shared across `bot-workspace.store.ts` and `bot-memory-dream.service.ts`.
+ */
+export type BotKnowledgeNoteDetail = BotKnowledgeNoteSummary & {
+  content: string;
+};
+
+/** Trigger source recorded for a Bot memory dreaming run. */
+export type BotDreamTrigger = 'auto' | 'manual';
+
+/** Change counters recorded for the most recent completed dreaming run. */
+export type BotDreamLastRunStats = {
+  coreUpserted: number;
+  coreRetired: number;
+  knowledgeUpserted: number;
+  knowledgeDeleted: number;
+  episodesCleaned: number;
+};
+
+/**
+ * Persisted metadata saved in `<projectPath>/.bot/dream-state.json` for dirty-gating,
+ * cooldown enforcement, and surfacing last-dream summaries in the UI.
+ */
+export type BotDreamState = {
+  lastDreamAtMs: number | null;
+  lastTrigger: BotDreamTrigger | null;
+  lastInputHash: string | null;
+  lastSummary: string | null;
+  lastStats: BotDreamLastRunStats | null;
+  lastBackupDir: string | null;
+  lastStatus: 'completed' | 'skipped' | 'failed' | null;
+  lastError: string | null;
+};
+
+/**
+ * Structured outcome returned by `BotMemoryDreamService.runDream()` and
+ * `POST /api/bots/:botId/memory/dream`.
+ */
+export type BotDreamRunResult = {
+  status: 'completed' | 'skipped' | 'preempted' | 'failed';
+  botId: string;
+  trigger: BotDreamTrigger;
+  summary: string;
+  stats: BotDreamLastRunStats;
+  backupDir: string | null;
+  reason?: string;
+  ranAtMs: number;
+};
+
+// ---------------------------
+
 /**
  * Typed payload accepted by `updateBotEmbeddingSettings` from `PUT /api/bots/settings/embedding`.
  * Omitting `apiKey` preserves any previously stored key; setting `clearApiKey: true` removes it.

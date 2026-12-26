@@ -34,12 +34,19 @@ import {
   updateBotConsolidationSettings,
 } from './bot-consolidation-settings.service.js';
 import {
+  getBotDreamSettingsView,
+  resetBotDreamSettings,
+  updateBotDreamSettings,
+} from './bot-dream-settings.service.js';
+import {
   fetchBotEmbeddingModels,
   getBotEmbeddingSettingsView,
   resetBotEmbeddingSettings,
   testBotEmbeddingConnection,
   updateBotEmbeddingSettings,
 } from './bot-embedding-settings.service.js';
+import type { BotMemoryDreamService } from './bot-memory-dream.service.js';
+import { botMemoryDreamService } from './bot-memory-dream.service.js';
 import type { BotMemoryManager } from './bot-memory-manager.service.js';
 import { botMemoryManager } from './bot-memory-manager.service.js';
 import { botsService } from './bots.service.js';
@@ -126,6 +133,12 @@ const updateConsolidationSettingsBodySchema = z.object({
   provider: z.enum(BOT_COORDINATOR_PROVIDERS).nullable().optional(),
   model: z.string().trim().max(200).nullable().optional(),
   effort: z.string().trim().max(64).nullable().optional(),
+}).strict();
+
+const updateDreamSettingsBodySchema = z.object({
+  enabled: z.boolean(),
+  windowStart: z.string().trim().min(1).max(16),
+  windowEnd: z.string().trim().min(1).max(16),
 }).strict();
 
 function parseBody<T>(schema: z.ZodType<T>, rawBody: unknown): T {
@@ -247,8 +260,10 @@ function parseEnumListQuery<T extends string>(
  */
 export function createBotsRouter(options: {
   memoryManager?: BotMemoryManager;
+  dreamService?: BotMemoryDreamService;
 } = {}): express.Router {
   const memoryManager = options.memoryManager ?? botMemoryManager;
+  const dreamService = options.dreamService ?? botMemoryDreamService;
   const router = express.Router();
   const ownerId = (req: Request) => Number((req as Request & { user?: { id?: number } }).user?.id);
 
@@ -375,6 +390,32 @@ export function createBotsRouter(options: {
     }),
   );
 
+  // Static `/settings/dream` routes MUST precede `/:botId`.
+  router.get(
+    '/settings/dream',
+    asyncHandler(async (_req: Request, res: Response) => {
+      const settings = getBotDreamSettingsView();
+      res.json(createApiSuccessResponse({ settings }));
+    }),
+  );
+
+  router.put(
+    '/settings/dream',
+    asyncHandler(async (req: Request, res: Response) => {
+      const body = parseBody(updateDreamSettingsBodySchema, req.body);
+      const settings = updateBotDreamSettings(body);
+      res.json(createApiSuccessResponse({ settings }));
+    }),
+  );
+
+  router.delete(
+    '/settings/dream',
+    asyncHandler(async (_req: Request, res: Response) => {
+      const settings = resetBotDreamSettings();
+      res.json(createApiSuccessResponse({ settings }));
+    }),
+  );
+
   router.get(
     '/:botId',
     asyncHandler(async (req: Request, res: Response) => {
@@ -493,6 +534,34 @@ export function createBotsRouter(options: {
       const botId = readRequiredParam(req.params.botId, 'botId');
       const result = await botsService.rebuildBotMemoryIndex(botId, memoryManager);
       res.json(createApiSuccessResponse(result));
+    }),
+  );
+
+  router.post(
+    '/:botId/memory/dream',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const result = await dreamService.runDream(botId, { trigger: 'manual' });
+      res.json(createApiSuccessResponse({ result }));
+    }),
+  );
+
+  router.get(
+    '/:botId/knowledge',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const result = dreamService.listKnowledge(botId);
+      res.json(createApiSuccessResponse(result));
+    }),
+  );
+
+  router.get(
+    '/:botId/knowledge/:slug',
+    asyncHandler(async (req: Request, res: Response) => {
+      const botId = readRequiredParam(req.params.botId, 'botId');
+      const slug = readRequiredParam(req.params.slug, 'slug');
+      const note = dreamService.getKnowledgeNote(botId, slug);
+      res.json(createApiSuccessResponse({ note }));
     }),
   );
 

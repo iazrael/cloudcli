@@ -229,6 +229,27 @@
     "resetError": "Failed to reset memory consolidation settings.",
     "hotReloadNote": "Changes take effect immediately without restarting CloudCLI."
   },
+  "botDream": {
+    "sectionTitle": "Memory Dreaming",
+    "sectionDescription": "Periodically run a global deep memory consolidation while Bots are idle: merge fragmented entries, split domain details into topic notes (.bot/knowledge/), and clean expired handoffs.",
+    "enableLabel": "Enable scheduled dreaming",
+    "enableDescription": "When enabled, active Bots that have been idle for at least 30 minutes with new memory changes run dreaming once per day inside the window below (yields immediately to foreground chats).",
+    "loading": "Loading memory dreaming settings...",
+    "loadError": "Failed to load memory dreaming settings.",
+    "statusEnabled": "Enabled · Daily {{start}} – {{end}}",
+    "statusDisabled": "Scheduled dreaming disabled (you can still trigger Dream Now in any Bot's memory panel)",
+    "windowStartLabel": "Window start",
+    "windowEndLabel": "Window end",
+    "windowHint": "Evaluated in local server time; overnight windows (e.g. 23:00 – 02:00) are supported. Reuses the consolidation engine configured above.",
+    "invalidWindow": "Please choose valid start and end times that are not identical.",
+    "saveButton": "Save Dream Settings",
+    "saveSuccess": "Memory dreaming settings saved and applied immediately.",
+    "saveError": "Failed to save memory dreaming settings.",
+    "resetButton": "Reset to Default",
+    "resetSuccess": "Reset memory dreaming settings to defaults.",
+    "resetError": "Failed to reset memory dreaming settings.",
+    "hotReloadNote": "Takes effect immediately without restarting CloudCLI. Previous files are backed up to .bot/dream-backups/ before every run."
+  },
   "sessions": {
     "title": "Sessions",
     "autoArchive": {

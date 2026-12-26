@@ -26,10 +26,15 @@ import {
   readCommittedLedgerFromOffset,
 } from './bot-ledger.store.js';
 import type { LedgerAppendFileHandle } from './bot-ledger.store.js';
-import { botWorkspaceStore, getBotMemoryFilePath } from './bot-workspace.store.js';
+import {
+  botWorkspaceStore,
+  getBotMemoryFilePath,
+  isValidKnowledgeNoteSlug,
+} from './bot-workspace.store.js';
 import {
   createEnvExternalMemoryProvider,
   createWorkspaceMarkdownIndex,
+  getBotKnowledgeDirPath,
 } from './markdown-hybrid-index.service.js';
 import {
   createEnvQmdExternalMemoryProvider,
@@ -312,6 +317,8 @@ export type BotMemoryManager = {
     appliedOffset: number;
     rebuilt: boolean;
   }>;
+  /** Explicitly refreshes the workspace Markdown hybrid index (`.bot/knowledge/`, `MEMORY.md`, `episodes/`). */
+  syncWorkspaceIndex(botId: string): Promise<void>;
   rebuildFromLedger(botId: string): Promise<{
     indexedCount: number;
     appliedOffset: number;
@@ -2209,6 +2216,132 @@ export function createBotMemoryManager(options: {
           statusCode: 400,
         });
       }
+
+      const target = resolveTarget(botId);
+      const projectPath = target?.projectPath ?? null;
+
+      // Support reading the Bot's own `MEMORY.md` and `.bot/knowledge/<slug>.md` (or `memory-archive.md`)
+      // directly without requiring an external QMD server.
+      const normalizedLocal = uri.replace(/^bot:\/\//i, '').replace(/^\.\//, '');
+      const looksLikeLocalBotMemory = /^bot:\/\//i.test(uri)
+        || normalizedLocal === 'MEMORY.md'
+        || normalizedLocal.startsWith('.bot/knowledge/')
+        || normalizedLocal.startsWith('knowledge/');
+      const isLocalMemoryUri = normalizedLocal === 'MEMORY.md';
+      const localKnowledgeMatch = /^(?:\.bot\/)?knowledge\/([a-z0-9][a-z0-9-]{0,47})\.md$/.exec(normalizedLocal);
+      if (looksLikeLocalBotMemory && !isLocalMemoryUri && !localKnowledgeMatch) {
+        throw new AppError('Invalid workspace memory path.', {
+          code: 'INVALID_BOT_MEMORY_INPUT',
+          statusCode: 400,
+        });
+      }
+      if (isLocalMemoryUri || localKnowledgeMatch) {
+        if (!projectPath || !isExistingDirectory(projectPath)) {
+          return null;
+        }
+        let targetFilePath: string | null = null;
+        let canonicalUri = uri;
+        if (isLocalMemoryUri) {
+          targetFilePath = getBotMemoryFilePath(projectPath);
+          canonicalUri = 'MEMORY.md';
+        } else if (localKnowledgeMatch?.[1]) {
+          const slug = localKnowledgeMatch[1];
+          if (slug !== 'memory-archive' && !isValidKnowledgeNoteSlug(slug)) {
+            return null;
+          }
+          const knowledgeRoot = path.resolve(getBotKnowledgeDirPath(projectPath));
+          const candidate = path.resolve(knowledgeRoot, `${slug}.md`);
+          if (!candidate.startsWith(`${knowledgeRoot}${path.sep}`)) {
+            return null;
+          }
+          targetFilePath = candidate;
+          canonicalUri = `.bot/knowledge/${slug}.md`;
+        }
+        if (!targetFilePath || !fs.existsSync(targetFilePath)) {
+          return null;
+        }
+        const stat = fs.lstatSync(targetFilePath);
+        if (!stat.isFile() || stat.isSymbolicLink()) {
+          throw new AppError('Invalid workspace memory path.', {
+            code: 'INVALID_BOT_MEMORY_INPUT',
+            statusCode: 400,
+          });
+        }
+        const realProjectRoot = fs.realpathSync(projectPath);
+        const realTargetPath = fs.realpathSync(targetFilePath);
+        if (
+          realTargetPath !== realProjectRoot
+          && !realTargetPath.startsWith(`${realProjectRoot}${path.sep}`)
+        ) {
+          throw new AppError('Invalid workspace memory path.', {
+            code: 'INVALID_BOT_MEMORY_INPUT',
+            statusCode: 400,
+          });
+        }
+        const raw = fs.readFileSync(realTargetPath, 'utf8');
+        const allLines = raw.split(/\r?\n/);
+        const fromLine = Math.max(1, Math.floor(input.fromLine ?? 1));
+        const maxLines = Math.max(1, Math.min(300, Math.floor(input.maxLines ?? 200)));
+        const maxChars = Math.max(256, Math.min(32_000, Math.floor(input.maxChars ?? 12_000)));
+        const startIdx = fromLine - 1;
+        if (startIdx >= allLines.length) {
+          return {
+            uri: canonicalUri,
+            content: '',
+            fromLine,
+            returnedLines: 0,
+            truncated: false,
+          };
+        }
+        const selectedLines: string[] = [];
+        let usedChars = 0;
+        let truncated = false;
+        for (let idx = startIdx; idx < allLines.length; idx += 1) {
+          if (selectedLines.length >= maxLines) {
+            truncated = true;
+            break;
+          }
+          const line = allLines[idx] ?? '';
+          const nextCost = usedChars + (selectedLines.length > 0 ? 1 : 0) + line.length;
+          if (selectedLines.length === 0 && line.length > maxChars) {
+            selectedLines.push(`${line.slice(0, maxChars - 1)}…`);
+            truncated = true;
+            break;
+          }
+          if (selectedLines.length > 0 && nextCost > maxChars) {
+            truncated = true;
+            break;
+          }
+          selectedLines.push(line);
+          usedChars = nextCost;
+        }
+        let headingTitle: string | undefined;
+        let inFence = false;
+        for (const rawLine of allLines) {
+          const trimmedLine = rawLine.trim();
+          if (/^(`{3,}|~{3,})/.test(trimmedLine)) {
+            inFence = !inFence;
+            continue;
+          }
+          if (inFence) {
+            continue;
+          }
+          const h1 = /^#\s+(.+)$/.exec(trimmedLine);
+          if (h1?.[1]) {
+            headingTitle = h1[1].trim();
+            break;
+          }
+        }
+        return {
+          uri: canonicalUri,
+          title: headingTitle,
+          content: selectedLines.join('\n'),
+          fromLine,
+          returnedLines: selectedLines.length,
+          truncated,
+        };
+      }
+
       const readableProviders = Array.from(externalProviders.values()).filter(
         (provider): provider is BotExternalMemoryProvider & Required<Pick<BotExternalMemoryProvider, 'readDocument'>> =>
           typeof provider.readDocument === 'function',
@@ -2219,8 +2352,6 @@ export function createBotMemoryManager(options: {
           statusCode: 404,
         });
       }
-      const target = resolveTarget(botId);
-      const projectPath = target?.projectPath ?? null;
       for (const provider of readableProviders) {
         const doc = await provider.readDocument(
           {
@@ -2256,6 +2387,12 @@ export function createBotMemoryManager(options: {
         { appliedCount: 0, skippedDuplicateCount: 0, appliedOffset: 0, rebuilt: false },
         (currentTarget) => syncFromCursorUnlocked(currentTarget),
       );
+    },
+
+    syncWorkspaceIndex(botId: string) {
+      return withOptionalWorkspaceQueue(botId, undefined, async (currentTarget) => {
+        await workspaceIndex.syncWorkspace(currentTarget.projectPath);
+      });
     },
 
     rebuildFromLedger(botId: string) {

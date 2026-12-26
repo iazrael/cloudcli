@@ -83,7 +83,10 @@
     "deletedWithJobs_other": "Bot deleted ({{count}} scheduled tasks removed; historical chats kept as regular project sessions).",
     "l0SavedHint": "Persona & rules updated. Existing sessions keep their initial snapshot until you run /clear or start a new chat.",
     "memoryInvalidatedHint": "Memory marked invalidated. If it was already referenced in this session, run /clear or start a new chat to drop stale context.",
-    "indexRebuilt": "Index rebuilt from ledger ({{count}} active records)."
+    "indexRebuilt": "Index rebuilt from ledger ({{count}} active records).",
+    "dreamCompleted": "Dreaming complete: {{summary}} ({{notes}} topic notes updated, {{retired}} old entries merged/retired).",
+    "dreamSkipped": "Dreaming skipped: {{summary}}",
+    "dreamPreempted": "Dreaming yielded to an active foreground turn with no files changed."
   },
   "form": {
     "createTitle": "New Bot",
@@ -166,6 +169,12 @@
     "workspaceSyncFailedHint": "Check workspace folder permissions or conflicts (for example a file named .bot), then refresh.",
     "tabWorkbench": "Workbench",
     "tabMemory": "Long-term Memory",
+    "dreamTitle": "Memory Dreaming",
+    "dreamNowAction": "Dream Now",
+    "dreamingAction": "Dreaming...",
+    "dreamNeverRun": "No dreaming run yet. Trigger manually here or schedule an overnight window in Settings → Bot Memory.",
+    "dreamLastError": "Last run failed: {{error}}",
+    "knowledgeNotesTitle": "Topic Knowledge Notes",
     "byteUsage": "{{used}} / {{max}} Bytes",
     "byteFooterCompact": "Workbench {{percent}}% ({{used}}/{{max}} B)",
     "byteOverLimit": "Exceeds the {{max}}-byte workbench ceiling. Shorten entries before saving.",
