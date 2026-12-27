@@ -14,6 +14,11 @@
 3. 回主仓单独运行 `npm run worktree:merge <branch>`。快进合入后会按 [nexus.config.json](nexus.config.json) 同步依赖并构建。若命令失败，保留工作树，用 `git merge-base --is-ancestor <branch> main` 确认是否已合入，再排查对应步骤。修复仍走工作树。
 4. 确认已合入且合入后验证通过，再从主仓运行 `npm run worktree:rm <name>` 回收本次工作树。
 
+## 模块规范
+
+- 新建、修改、重构或评审 `server/` 下的后端代码时，必须先阅读并遵循[后端模块规范](.agents/skills/backend-module-standards/SKILL.md)。该规范仅适用于后端。
+- 新建、修改、重构或评审 `src/` 下的前端代码时，必须先阅读并遵循[前端模块规范](.agents/skills/frontend-module-standards/SKILL.md)。该规范仅适用于前端。
+
 ## 文档
 
 - 需要单独跟踪的需求先写入 `docs/requirements/`，需要设计的改动先写入 `docs/design/`。进度只记在设计文档头部的「状态」。简单修复无需另建文档。
