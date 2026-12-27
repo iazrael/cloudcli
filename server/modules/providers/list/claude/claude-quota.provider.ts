@@ -29,7 +29,6 @@ import path from 'node:path';
 
 import spawn from 'cross-spawn';
 import { HttpsProxyAgent } from 'https-proxy-agent';
-
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
 import { resolveClaudeCodeExecutablePath } from '@/shared/claude-cli-path.js';
@@ -38,13 +37,8 @@ import type {
   ProviderQuotaData,
   ProviderQuotaResetConsumeInput,
   ProviderQuotaResetConsumeResult,
-  ProviderQuotaResetCredit,
-} from '@/shared/types.js';
-import {
-  createProviderQuotaCache,
-  readObjectRecord,
-  readOptionalString,
-} from '@/shared/utils.js';
+  ProviderQuotaResetCredit } from '@/shared/types.js';
+import { createProviderQuotaCache, readObjectRecord, readOptionalString } from '@/shared/utils.js';
 
 /** The direct OAuth usage body plus the plan label the endpoint omits. */
 export type ClaudeDirectUsage = {

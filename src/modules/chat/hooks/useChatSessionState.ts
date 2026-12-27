@@ -2,18 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import type { MarkSessionIdle, SessionActivityMap } from '@/shared/types';
+import type { MarkSessionIdle, SessionActivityMap,Project,ProjectSession,LLMProvider,ChatMessage,DiffCalculator } from '@/shared/types';
 import type { SessionSlot, SessionStore, NormalizedMessage } from '@/modules/chat/hooks/useSessionStore';
 import { SESSION_MESSAGES_PAGE_SIZE } from '@/modules/chat/utils/sessionMessagePagination';
-import type { Project, ProjectSession, LLMProvider } from '@/shared/types';
 import { authenticatedFetch } from '@/shared/api';
-import type { ChatMessage } from '@/shared/types';
 import { createMessageHistoryRefreshCoordinator } from '@/modules/chat/utils/messageHistoryRefreshCoordinator';
 import { mergeSideQuestions } from '@/modules/chat/utils/sideQuestions';
 import { sideQuestionStore, useSideQuestions } from '@/modules/chat/hooks/useSideQuestions';
-import type { DiffCalculator } from '@/shared/types';
 import { createCachedDiffCalculator } from '@/modules/chat/utils/messageTransforms';
-
 import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 import { useTranscriptViewport } from '@/modules/chat/hooks/useTranscriptViewport';
 import { groupConsecutiveTools } from '@/modules/chat/utils/toolGrouping';

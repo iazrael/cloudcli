@@ -1,20 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Loader2,
-  MessageSquare,
-  RefreshCw,
-  ShieldCheck,
-  Trash2,
-  UserPlus,
-} from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Loader2, MessageSquare, RefreshCw, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { BotSettingsSwitch } from '@/modules/bots/BotSettingsPrimitives';
-import { ImPlatformIcon } from '@/shared/ui';
+import { ImPlatformIcon, Button, HelpTip, Input } from '@/shared/ui';
 import { WeixinLoginCard } from '@/modules/bots/WeixinLoginCard';
 import { api } from '@/shared/api';
 import type {
@@ -25,9 +14,7 @@ import type {
   ImIdentityBindingRecord,
   ImInboxIssueRecord,
   ImModuleHealthStatus,
-  ImOutboxIssueRecord,
-} from '@/shared/types';
-import { Button, HelpTip, Input } from '@/shared/ui';
+  ImOutboxIssueRecord } from '@/shared/types';
 import { cn } from '@/shared/utils';
 import { readBotApiErrorMessage } from '@/modules/bots/utils/workingStateBytes';
 

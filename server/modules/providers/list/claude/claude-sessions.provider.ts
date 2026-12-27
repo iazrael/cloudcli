@@ -17,41 +17,18 @@ import type {
   WorkflowAgentActivity,
   WorkflowAgentInfo,
   WorkflowAgentProgress,
-  WorkflowInfo,
-} from '@/shared/types.js';
+  WorkflowInfo } from '@/shared/types.js';
 import { parseFilesInputTag } from '@/shared/image-attachments.js';
 import { prepareTranscriptMessages, truncateNestedOutput } from '@/shared/message-unification.js';
-import {
-  ProviderDisplayAssetError,
-  readJsonlRecords,
-  compactProviderPayload,
-  AppError,
-  canonicalClaudeSubagentToolName,
-  createCompactionMessage,
-  createNormalizedMessage,
-  generateMessageId,
-  isClaudeNonTurnMessageRow,
-  isPlaceholderProviderModel,
-  normalizeProjectPath,
-  readObjectRecord,
-  removePathIfExists,
-  sanitizeLeafDirectoryName,
-  sliceTailPage,
-  stripAnsiSequences,
-  MAX_TRANSMITTED_SUBAGENT_ACTIVITIES,
-  truncateSubagentActivity,
-} from '@/shared/utils.js';
+import { ProviderDisplayAssetError, readJsonlRecords, compactProviderPayload, AppError, canonicalClaudeSubagentToolName, createCompactionMessage, createNormalizedMessage, generateMessageId, isClaudeNonTurnMessageRow, isPlaceholderProviderModel, normalizeProjectPath, readObjectRecord, removePathIfExists, sanitizeLeafDirectoryName, sliceTailPage, stripAnsiSequences, MAX_TRANSMITTED_SUBAGENT_ACTIVITIES, truncateSubagentActivity } from '@/shared/utils.js';
 import { sessionsDb } from '@/modules/database/index.js';
-import { getClaudeConfigDir } from './claude-data-root.js';
 import { createTranscriptCache, detachFromSource } from '@/modules/providers/list/claude/claude-transcript-cache.js';
 import { getClaudeSDKSessionStartTime } from '@/modules/providers/list/claude/claude-runtime.provider.js';
-import {
-  getReportedClaudeContextWindow,
-  readClaudeTranscriptTokenUsage,
-  summarizeClaudeTokenUsage,
-} from '@/modules/providers/services/claude-usage.js';
+import { getReportedClaudeContextWindow, readClaudeTranscriptTokenUsage, summarizeClaudeTokenUsage } from '@/modules/providers/services/claude-usage.js';
 import { liftMemoryCitations } from '@/modules/providers/shared/memory-citations.js';
 import { isClaudeConversationRecord } from '@/shared/index.js';
+
+import { getClaudeConfigDir } from './claude-data-root.js';
 
 const PROVIDER = 'claude';
 

@@ -1,23 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  AlertTriangle,
-  BellOff,
-  CalendarClock,
-  ChevronDown,
-  Clock,
-  Loader2,
-  MoonStar,
-  Sparkles,
-} from 'lucide-react';
+import { AlertTriangle, BellOff, CalendarClock, ChevronDown, Clock, Loader2, MoonStar, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { BotSettingsSwitch } from '@/modules/bots/BotSettingsPrimitives';
 import { useProviderAuthStatus } from '@/modules/provider-auth';
 import { api, readApiPayload } from '@/shared/api';
-import {
-  BOT_COORDINATOR_PROVIDERS,
-  DEFAULT_EFFORT_VALUE,
-} from '@/shared/constants';
+import { BOT_COORDINATOR_PROVIDERS, DEFAULT_EFFORT_VALUE } from '@/shared/constants';
 import { useProviderModelCatalog } from '@/shared/hooks/useProviderModelCatalog';
 import { PROVIDER_FALLBACK_CATALOG } from '@/shared/providerCatalogFallback';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
@@ -26,8 +14,7 @@ import type {
   BotCoordinatorProvider,
   BotDreamModelMode,
   BotSummary,
-  LLMProvider,
-} from '@/shared/types';
+  LLMProvider } from '@/shared/types';
 import { Button, HelpTip, LLMProviderLogo, ReasoningEffortControl, UnifiedModelPicker } from '@/shared/ui';
 import { cn, findCatalogModelOption } from '@/shared/utils';
 
@@ -341,7 +328,7 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
                         setDreamWindowStart(event.target.value);
                         setNotice(null);
                       }}
-                      className="w-[74px] appearance-none border-0 bg-transparent p-0 text-center text-xs leading-none font-medium text-foreground tabular-nums outline-none [&::-webkit-date-and-time-value]:m-0 [&::-webkit-date-and-time-value]:text-center"
+                      className="w-[74px] appearance-none border-0 bg-transparent p-0 text-center text-xs font-medium tabular-nums leading-none text-foreground outline-none [&::-webkit-date-and-time-value]:m-0 [&::-webkit-date-and-time-value]:text-center"
                     />
                   </div>
                   <span aria-hidden="true" className="text-xs text-muted-foreground">–</span>
@@ -361,7 +348,7 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
                         setDreamWindowEnd(event.target.value);
                         setNotice(null);
                       }}
-                      className="w-[74px] appearance-none border-0 bg-transparent p-0 text-center text-xs leading-none font-medium text-foreground tabular-nums outline-none [&::-webkit-date-and-time-value]:m-0 [&::-webkit-date-and-time-value]:text-center"
+                      className="w-[74px] appearance-none border-0 bg-transparent p-0 text-center text-xs font-medium tabular-nums leading-none text-foreground outline-none [&::-webkit-date-and-time-value]:m-0 [&::-webkit-date-and-time-value]:text-center"
                     />
                   </div>
                 </div>
@@ -517,7 +504,7 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
                         setQuietStart(event.target.value);
                         setNotice(null);
                       }}
-                      className="w-[74px] appearance-none border-0 bg-transparent p-0 text-center text-xs leading-none font-medium text-foreground tabular-nums outline-none [&::-webkit-date-and-time-value]:m-0 [&::-webkit-date-and-time-value]:text-center"
+                      className="w-[74px] appearance-none border-0 bg-transparent p-0 text-center text-xs font-medium tabular-nums leading-none text-foreground outline-none [&::-webkit-date-and-time-value]:m-0 [&::-webkit-date-and-time-value]:text-center"
                     />
                   </div>
                   <span aria-hidden="true" className="text-xs text-muted-foreground">–</span>
@@ -537,7 +524,7 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
                         setQuietEnd(event.target.value);
                         setNotice(null);
                       }}
-                      className="w-[74px] appearance-none border-0 bg-transparent p-0 text-center text-xs leading-none font-medium text-foreground tabular-nums outline-none [&::-webkit-date-and-time-value]:m-0 [&::-webkit-date-and-time-value]:text-center"
+                      className="w-[74px] appearance-none border-0 bg-transparent p-0 text-center text-xs font-medium tabular-nums leading-none text-foreground outline-none [&::-webkit-date-and-time-value]:m-0 [&::-webkit-date-and-time-value]:text-center"
                     />
                   </div>
                 </div>
@@ -569,7 +556,7 @@ export function BotAutomationTab({ bot, isReadOnly }: BotAutomationTabProps) {
                     setMaxDailyChecksDraft(event.target.value);
                     setNotice(null);
                   }}
-                  className="box-border h-8 w-16 shrink-0 rounded-lg border border-border bg-background px-2 text-center text-xs font-medium text-foreground tabular-nums outline-none [appearance:textfield] focus:border-primary disabled:opacity-60 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                  className="box-border h-8 w-16 shrink-0 rounded-lg border border-border bg-background px-2 text-center text-xs font-medium tabular-nums text-foreground outline-none [appearance:textfield] focus:border-primary disabled:opacity-60 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 />
               </div>
             </div>

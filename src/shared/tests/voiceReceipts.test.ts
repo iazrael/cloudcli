@@ -1,6 +1,6 @@
-import {beforeEach,expect,test,vi} from 'vitest';
+import { beforeEach, expect, test, vi } from 'vitest';
 
-import {clearVoiceReceipts,forgetVoiceReceipt,readVoiceReceipt,rememberVoiceReceipt,retainVoiceReceipts} from '@/shared/voiceReceipts';
+import { clearVoiceReceipts, forgetVoiceReceipt, readVoiceReceipt, rememberVoiceReceipt, retainVoiceReceipts } from '@/shared/voiceReceipts';
 
 beforeEach(()=>localStorage.clear());
 

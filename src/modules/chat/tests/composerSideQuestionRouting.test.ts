@@ -4,13 +4,13 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import { initI18n } from '@/modules/i18n';
-
-// The refusal toasts assert on real translated wording.
-await initI18n();
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import { clearQueuedMessage } from '@/shared/chatDrafts';
 import type * as ChatDrafts from '@/shared/chatDrafts';
 import type { PermissionMode, Project, ProjectSession, SessionActivityMap } from '@/shared/types';
+
+// The refusal toasts assert on real translated wording.
+await initI18n();
 
 /**
  * The send menu's choices and `/btw` route through the composer state:

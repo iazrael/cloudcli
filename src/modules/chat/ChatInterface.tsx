@@ -9,7 +9,7 @@ import { useAuth } from '@/modules/auth';
 import { IS_PLATFORM } from '@/shared/utils';
 import { BotProposalActionsContext } from '@/modules/chat/context/BotProposalActionsContext';
 import PermissionContext from '@/modules/chat/context/PermissionContext';
-import type { ChatInterfaceProps, PermissionMode } from '@/shared/types';
+import type { ChatInterfaceProps, PermissionMode,AsyncQuestion,ChatMessage,QuoteReference,ScheduledMessage } from '@/shared/types';
 import { readDraftText, writeDraftText } from '@/shared/chatDrafts';
 import { useConfirmDialog } from '@/shared/ui';
 import { appendQuoteToDraft, buildQuoteBlock, setPendingQuoteJump } from '@/modules/chat/utils/quoteReply';
@@ -24,7 +24,6 @@ import { useSessionStore } from '@/modules/chat/hooks/useSessionStore';
 import { useChatFontFamily } from '@/modules/chat/hooks/useChatFontFamily';
 import { getProviderDisplayName } from '@/shared/providerDisplay';
 import { useProviderAuthStatus } from '@/modules/provider-auth';
-
 import { useScheduledMessages } from '@/modules/chat/composer/useScheduledMessages';
 import { useQueuedMessageSync } from '@/modules/chat/hooks/useQueuedMessageSync';
 import { useScheduledJobs } from '@/modules/scheduled-jobs';
@@ -32,7 +31,6 @@ import { useProviderCapabilitiesMap } from '@/shared/hooks/useProviderCapabiliti
 import ChatMessagesPane from '@/modules/chat/transcript/ChatMessagesPane';
 import ProviderSelectionEmptyState from '@/modules/chat/transcript/ProviderSelectionEmptyState';
 import { collectAsyncQuestions } from '@/modules/chat/utils/asyncQuestions';
-import type { AsyncQuestion, ChatMessage, QuoteReference, ScheduledMessage } from '@/shared/types';
 import { api } from '@/shared/api';
 import ChatComposer from '@/modules/chat/composer/ChatComposer';
 import CommandResultModal from '@/modules/chat/modals/CommandResultModal';

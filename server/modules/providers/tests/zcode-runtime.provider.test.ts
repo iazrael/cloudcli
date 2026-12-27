@@ -17,13 +17,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 
+import Database from 'better-sqlite3';
+
 import type {
   NormalizedMessage,
   ProviderRuntimeContext,
-  ProviderRuntimeWriter,
-} from '@/shared/types.js';
+  ProviderRuntimeWriter } from '@/shared/types.js';
 import { closeConnection, initializeDatabase } from '@/modules/database/index.js';
-import Database from 'better-sqlite3';
 import { clearSessionReplyPreview, getSessionReplyPreview } from '@/modules/notifications/index.js';
 
 import { protocolClient } from '../list/zcode/zcode-protocol.client.js';

@@ -5,6 +5,7 @@
  */
 
 import assert from 'node:assert/strict';
+
 import { test } from 'vitest';
 
 import { isThinkingRowEchoOnServer, upsertThinkingRow } from '@/modules/chat/utils/sessionThinkingRows';

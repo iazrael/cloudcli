@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
-
 import { I18nextProvider } from 'react-i18next';
 
 import type * as UiPreferencesContext from '@/shared/context/UiPreferencesContext';

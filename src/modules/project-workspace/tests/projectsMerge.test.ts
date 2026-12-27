@@ -1,12 +1,8 @@
 import assert from 'node:assert/strict';
+
 import { test } from 'vitest';
 
-import {
-  countLoadedProjectSessions,
-  mergeExpandedSessionPages,
-  projectsHaveChanges,
-  removeSessionFromProject,
-} from '@/modules/project-workspace/utils/projectsMerge';
+import { countLoadedProjectSessions, mergeExpandedSessionPages, projectsHaveChanges, removeSessionFromProject } from '@/modules/project-workspace/utils/projectsMerge';
 import type { Project } from '@/shared/types';
 
 /**

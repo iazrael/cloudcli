@@ -7,13 +7,11 @@ import type {
   KeyboardEvent,
   MouseEvent,
   SetStateAction,
-  TouchEvent,
-} from 'react';
+  TouchEvent } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { useTranslation } from 'react-i18next';
 
 import { useAskSideQuestion } from '@/modules/chat/hooks/useSideQuestions';
-
 import { api, ApiRequestError, authenticatedFetch } from '@/shared/api';
 import { MAX_ATTACHMENT_COUNT } from '@/shared/constants';
 import { useConfirmDialog } from '@/shared/ui';
@@ -22,17 +20,7 @@ import { uploadAttachmentFiles } from '@/modules/chat/utils/attachmentUpload';
 import { createAttachmentUploadQueue } from '@/modules/chat/utils/attachmentUploadQueue';
 import { grantClaudeToolPermission } from '@/modules/chat/utils/chatPermissions';
 import { readProviderToolsSettings, safeLocalStorage } from '@/modules/chat/utils/chatStorage';
-import {
-  appendQueuedMessage,
-  clearQueuedMessage,
-  getChatDraftSessionGeneration,
-  hydrateChatDrafts,
-  readDraftText,
-  readQueuedMessage,
-  subscribeToChatDrafts,
-  writeDraftText,
-  type StoredQueuedMessage,
-} from '@/shared/chatDrafts';
+import { appendQueuedMessage, clearQueuedMessage, getChatDraftSessionGeneration, hydrateChatDrafts, readDraftText, readQueuedMessage, subscribeToChatDrafts, writeDraftText, type StoredQueuedMessage } from '@/shared/chatDrafts';
 import type {
   ActiveBackgroundTask,
   AnsweredQuestion,
@@ -50,21 +38,17 @@ import type {
   SteerOutcome,
   SessionEstablishedContext,
   UploadedComposerAttachment,
-} from '@/shared/types';
-import type {
   CostCommandData,
   MarkSessionProcessing,
   Project,
   ProjectSession,
   LLMProvider,
   ProviderModelOption,
-  SessionActivityMap,
+  SessionActivityMap,SlashCommand,VoiceTurnTarget
 } from '@/shared/types';
 import { describeBackgroundTask, ownBackgroundTasks } from '@/modules/chat/utils/backgroundTasks';
 import { escapeRegExp } from '@/modules/chat/utils/chatFormatting';
-
 import { useFileMentions } from '@/modules/chat/hooks/useFileMentions';
-import type { SlashCommand, VoiceTurnTarget } from '@/shared/types';
 import { useInputHistory } from '@/modules/chat/hooks/useInputHistory';
 import { useSlashCommands } from '@/modules/chat/hooks/useSlashCommands';
 
@@ -173,8 +157,7 @@ export type {
   ProviderQuotaBucket as QuotaBucket,
   ProviderQuotaData,
   ProviderQuotaGroup as QuotaGroup,
-  ProviderQuotaResetCredit,
-} from '@/shared/types';
+  ProviderQuotaResetCredit } from '@/shared/types';
 
 export type StatusCommandData = {
   version?: string;

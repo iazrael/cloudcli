@@ -130,7 +130,7 @@ export function SidebarTasksHubDialog({
               <Clock className="h-3.5 w-3.5" />
               <span>{t('sidebar:tasksHub.scheduledTab')}</span>
               {pendingScheduledMessagesCount > 0 && (
-                <span className="rounded-full bg-sky-600 px-1.5 text-[10px] font-semibold leading-4 tabular-nums text-white">
+                <span className="rounded-full bg-sky-600 px-1.5 text-[10px] font-semibold tabular-nums leading-4 text-white">
                   <span className="sr-only">{t('sidebar:tasksHub.pendingMessages')}</span>
                   {pendingScheduledMessagesCount}
                 </span>
@@ -154,7 +154,7 @@ export function SidebarTasksHubDialog({
               <Workflow className="h-3.5 w-3.5" />
               <span>{t('sidebar:tasksHub.executionsTab')}</span>
               {pendingApprovalsCount > 0 && (
-                <span className="rounded-full bg-orange-600 px-1.5 text-[10px] font-semibold leading-4 tabular-nums text-white">
+                <span className="rounded-full bg-orange-600 px-1.5 text-[10px] font-semibold tabular-nums leading-4 text-white">
                   <span className="sr-only">{t('common:execution.waiting_approval')}</span>
                   {pendingApprovalsCount}
                 </span>

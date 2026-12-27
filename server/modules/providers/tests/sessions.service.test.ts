@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
-import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { mkdir } from 'node:fs/promises';
 import { botsDb, closeConnection, initializeDatabase, projectsDb, scheduledJobsDb, sessionsDb, userDb } from '@/modules/database/index.js';
-import { chatRunRegistry } from '@/modules/websocket/index.js';
+import { chatRunRegistry, connectedClients } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { sessionsService, setImSessionPlatformLookup } from '@/modules/providers/services/sessions.service.js';
-import { connectedClients } from '@/modules/websocket/index.js';
 import type { IProvider } from '@/shared/interfaces.js';
 import type { BackgroundTaskSummary, ImPlatform, LLMProvider } from '@/shared/types.js';
 

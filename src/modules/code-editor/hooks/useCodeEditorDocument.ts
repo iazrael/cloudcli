@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { api, readApiJson } from '@/shared/api';
-import { readExternalFile } from '@/shared/api';
+import { api, readApiJson, readExternalFile } from '@/shared/api';
 import type { CodeEditorFile } from '@/shared/types';
 import { saveOrShareBlob } from '@/shared/utils';
 import { isBinaryFile } from '@/modules/code-editor/utils/binaryFile';

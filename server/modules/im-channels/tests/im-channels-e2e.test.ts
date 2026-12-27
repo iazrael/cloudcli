@@ -13,29 +13,22 @@
  */
 
 import assert from 'node:assert/strict';
-import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import express from 'express';
+
 import { botsService, createBotsRuntime } from '@/modules/bots/index.js';
-import {
-  closeConnection,
-  getConnection,
-  initializeDatabase,
-  projectsDb,
-  sessionsDb,
-  userDb,
-} from '@/modules/database/index.js';
+import { closeConnection, getConnection, initializeDatabase, projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { chatRunRegistry, setBotSessionTurnHook } from '@/modules/websocket/index.js';
 import type { AnyRecord, ImInboundEvent, LLMProvider } from '@/shared/types.js';
 
 import type {
   ImOutboundSendInput,
-  ImOutboundSendResult,
-} from '../im-connection-manager.service.js';
+  ImOutboundSendResult } from '../im-connection-manager.service.js';
 import { maskCredentialLikeText, splitMarkdownSegments } from '../im-dispatcher.service.js';
 import { createImChannelsModule } from '../index.js';
 import { loadWeixinPackage } from '../im-weixin-transport.service.js';

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, Copy, Check } from 'lucide-react';
 
-import { cn,copyTextToClipboard } from '@/shared/utils';
+import { cn, copyTextToClipboard } from '@/shared/utils';
 import { ToolStatusBadge } from '@/modules/chat/tools/ToolStatusBadge';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
 import type { ToolStatus } from '@/shared/types';

@@ -5,8 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { api, readApiPayload } from '@/shared/api';
 import type {
   BotExternalMemoryStatusView,
-  TestBotExternalMemoryResult,
-} from '@/shared/types';
+  TestBotExternalMemoryResult } from '@/shared/types';
 import { Button, HelpTip } from '@/shared/ui';
 
 /**
@@ -87,7 +86,7 @@ export function BotExternalMemorySection() {
             <span
               className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
                 hasAnyConfigured
-                  ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                  ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
                   : 'border-border/60 bg-muted/60 text-muted-foreground'
               }`}
             >
@@ -200,7 +199,7 @@ export function BotExternalMemorySection() {
               <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/15 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-foreground">{t('botExternalMemory.httpBridgeTitle')}</span>
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                  <span className="bg-emerald-500/12 inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                     {t('botExternalMemory.configuredBadge')}
                   </span>

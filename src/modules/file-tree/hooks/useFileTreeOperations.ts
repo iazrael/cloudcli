@@ -5,8 +5,7 @@ import JSZip from 'jszip';
 import { DownloadContext } from '@/modules/downloads';
 import { api } from '@/shared/api';
 import type { FileTreeNode,Project } from '@/shared/types';
-import { copyTextToClipboard } from '@/shared/utils';
-import { saveOrShareBlob } from '@/shared/utils';
+import { copyTextToClipboard, saveOrShareBlob } from '@/shared/utils';
 
 // Invalid filename characters
 const INVALID_FILENAME_CHARS = /[<>:"/\\|?*\x00-\x1f]/;

@@ -1,28 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Activity,
-  BadgeCheck,
-  Calendar,
-  ChevronDown,
-  ChevronRight,
-  CircleHelp,
-  Clock,
-  Coins,
-  Cpu,
-  Gauge,
-  Package,
-  Plus,
-  RotateCw,
-  Search,
-  Server,
-  Sparkles,
-  TerminalSquare,
-  Ticket,
-  Timer,
-  Loader2,
-  X,
-} from 'lucide-react';
-
+import { Activity, BadgeCheck, Calendar, ChevronDown, ChevronRight, CircleHelp, Clock, Coins, Cpu, Gauge, Package, Plus, RotateCw, Search, Server, Sparkles, TerminalSquare, Ticket, Timer, Loader2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 
@@ -32,8 +9,7 @@ import type {
   ProviderAuthStatusMap,
   ProviderModelActions,
   ProviderModelOption,
-  ProviderModelsDefinition,
-} from '@/shared/types';
+  ProviderModelsDefinition } from '@/shared/types';
 import type {
   CommandModalPayload,
   CostCommandData,
@@ -43,18 +19,11 @@ import type {
   ProviderQuotaResetCredit,
   QuotaBucket,
   QuotaGroup,
-  StatusCommandData,
-} from '@/modules/chat/hooks/useChatComposerState';
+  StatusCommandData } from '@/modules/chat/hooks/useChatComposerState';
 import { authenticatedFetch } from '@/shared/api';
 import { useProviderCapabilitiesMap } from '@/shared/hooks/useProviderCapabilities';
-import {
-  buildProviderQuotaResetUrl,
-  buildProviderQuotaUrl,
-  resolveIsActiveQuotaGroup,
-  sortQuotaGroupsForModel,
-} from '@/modules/chat/utils/providerQuota';
+import { buildProviderQuotaResetUrl, buildProviderQuotaUrl, resolveIsActiveQuotaGroup, sortQuotaGroupsForModel } from '@/modules/chat/utils/providerQuota';
 import { getProviderDisplayName, PROVIDER_DISPLAY_NAMES } from '@/shared/providerDisplay';
-
 import ModelLibraryPanel from '@/modules/chat/modals/ModelLibraryPanel';
 
 type CommandResultModalProps = {

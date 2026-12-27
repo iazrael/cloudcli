@@ -1,28 +1,6 @@
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import {
-  Activity,
-  AlertTriangle,
-  Archive,
-  Ban,
-  BellRing,
-  BookOpen,
-  Bot,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Clock,
-  ExternalLink,
-  Info,
-  Loader2,
-  MessageSquareQuote,
-  MoonStar,
-  RefreshCw,
-  Search,
-  Target,
-  X,
-} from 'lucide-react';
+import { Activity, AlertTriangle, Archive, Ban, BellRing, BookOpen, Bot, Check, CheckCircle2, ChevronDown, ChevronRight, Clock, ExternalLink, Info, Loader2, MessageSquareQuote, MoonStar, RefreshCw, Search, Target, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { useTopEscapeLayer } from '@/shared/hooks/useTopEscapeLayer';
@@ -33,8 +11,7 @@ import type {
   BotActivityType,
   BotAgendaItem,
   BotMemoryCategory,
-  BotSummary,
-} from '@/shared/types';
+  BotSummary } from '@/shared/types';
 import { useBotActivity } from '@/modules/bots/hooks/useBotActivity';
 import { useBotAgenda } from '@/modules/bots/hooks/useBotAgenda';
 import { useBotDetail } from '@/modules/bots/hooks/useBotDetail';
@@ -331,7 +308,7 @@ export function BotMemoryPanel({
         )}
       >
         <div className="flex items-start justify-between gap-2">
-          <span className="min-w-0 flex-1 font-medium leading-relaxed break-words">
+          <span className="min-w-0 flex-1 break-words font-medium leading-relaxed">
             {item.title}
           </span>
           <div className="flex flex-shrink-0 items-center gap-1">

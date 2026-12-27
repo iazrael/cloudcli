@@ -2,14 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
-import '@/modules/i18n';
 import { initI18n } from '@/modules/i18n';
-
-// Copy assertions need real translations; bundles load per language.
-await initI18n();
 import AccountContent from '@/modules/settings/tabs/agents-settings/sections/content/AccountContent';
 import ProviderCliVersion from '@/modules/settings/tabs/agents-settings/sections/content/ProviderCliVersion';
 import type { ProviderCliStatus, ProviderCliUpdateResult } from '@/shared/types';
+
+// Copy assertions need real translations; bundles load per language.
+await initI18n();
 
 // Issue #1529: Settings -> Agents -> Account shows which CLI version the server
 // runs, whether npm has a newer one, and runs the CLI's own updater.

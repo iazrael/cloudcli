@@ -1,13 +1,9 @@
 import assert from 'node:assert/strict';
+
 import { test } from 'vitest';
 
 import type { ChatMessage } from '@/shared/types';
-
-import {
-  groupConsecutiveTools,
-  getNormalizedToolGroupKey,
-  isToolGroupItem,
-} from '@/modules/chat/utils/toolGrouping';
+import { groupConsecutiveTools, getNormalizedToolGroupKey, isToolGroupItem } from '@/modules/chat/utils/toolGrouping';
 
 function createMockToolMessage(toolName: string, id: string): ChatMessage {
   return {

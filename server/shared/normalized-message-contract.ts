@@ -14,10 +14,11 @@
  * log so the adapter that invented it can be fixed.
  */
 
-import { isValidReplaySeq, isValidStreamEpoch } from '../../shared/protocol/frameNarrowing.js';
-import { isVolatileMessageId, TRANSCRIPT_ROW_KINDS } from '../../shared/protocol/messageKinds.js';
 import type { NormalizedMessage } from '@/shared/types.js';
 import { readObjectRecord } from '@/shared/utils.js';
+
+import { isValidReplaySeq, isValidStreamEpoch } from '../../shared/protocol/frameNarrowing.js';
+import { isVolatileMessageId, TRANSCRIPT_ROW_KINDS } from '../../shared/protocol/messageKinds.js';
 
 const TRANSCRIPT_ROW_KIND_SET: ReadonlySet<string> = new Set(TRANSCRIPT_ROW_KINDS);
 

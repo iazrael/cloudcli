@@ -163,7 +163,7 @@ export default function WorkspaceTabs({
                   {displayLabel}
                 </span>
                 {tab.id === 'scheduled' && scheduledMessagesCount > 0 && (
-                  <span className="rounded-full bg-sky-600 px-1.5 text-[10px] font-semibold leading-4 tabular-nums text-white">
+                  <span className="rounded-full bg-sky-600 px-1.5 text-[10px] font-semibold tabular-nums leading-4 text-white">
                     <span className="sr-only">{t('tabs.pendingMessages')}</span>
                     {scheduledMessagesCount}
                   </span>

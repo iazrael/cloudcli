@@ -4,25 +4,13 @@ import { randomUUID } from 'node:crypto';
 
 import type { WebSocket } from 'ws';
 
-import { isValidReplaySeq, isValidStreamEpoch } from '../../../../shared/protocol/frameNarrowing.js';
 
 import { botsDb, projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { isProjectForceDeleting } from '@/modules/projects/index.js';
-import {
-  MAX_CONCURRENT_SIDE_QUESTIONS_PER_SESSION,
-  providerCapabilitiesService,
-  providerModelsService,
-  sessionsService,
-  sideQuestionsService,
-} from '@/modules/providers/index.js';
+import { MAX_CONCURRENT_SIDE_QUESTIONS_PER_SESSION, providerCapabilitiesService, providerModelsService, sessionsService, sideQuestionsService } from '@/modules/providers/index.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
 import { connectedClients, WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
-import {
-  getGlobalImageAssetsDir,
-  isImageAttachmentDescriptor,
-  normalizeAttachmentDescriptors,
-  type ChatAttachmentDescriptor,
-} from '@/shared/image-attachments.js';
+import { getGlobalImageAssetsDir, isImageAttachmentDescriptor, normalizeAttachmentDescriptors, type ChatAttachmentDescriptor } from '@/shared/image-attachments.js';
 import type {
   ActiveBackgroundTask,
   AnyRecord,
@@ -38,11 +26,12 @@ import type {
   SideQuestionEvent,
   SideQuestionOutcome,
   SideQuestionRequest,
-  SideQuestionSink,
-} from '@/shared/types.js';
+  SideQuestionSink } from '@/shared/types.js';
 import { createNormalizedMessage, parseIncomingJsonObject, readObjectRecord, SIDE_QUESTION_ID_PATTERN } from '@/shared/utils.js';
 import { AppError, resolveCodexExecutionPolicy } from '@/shared/index.js';
 import { notifyRunFailed } from '@/modules/notifications/index.js';
+
+import { isValidReplaySeq, isValidStreamEpoch } from '../../../../shared/protocol/frameNarrowing.js';
 
 /**
  * Trust boundary for client-supplied image attachments: chat.send options come

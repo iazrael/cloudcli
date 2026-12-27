@@ -4,6 +4,7 @@ import { Chat, type Adapter, type Message } from 'chat';
 import type { WeixinCredentials } from '@/shared/index.js';
 import type { ImConnectionRow, ImConnectionStatus, ImInboundEvent } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
+
 import type { ImPlatformTransport } from './im-connection-manager.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
 import { SqliteImStateAdapter } from './im-state-adapter.service.js';

@@ -1,26 +1,16 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual, type Hash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import {
-  access,
-  lstat,
-  mkdir,
-  readFile,
-  readdir,
-  readlink,
-  realpath,
-  rm,
-  stat,
-  writeFile,
-} from 'node:fs/promises';
-import spawn from 'cross-spawn';
+import { access, lstat, mkdir, readFile, readdir, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { Transform } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
+import spawn from 'cross-spawn';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
+
 import type { CliVersionProbe, PermissionDecisionReceipt } from '@/shared/types.js';
 
 import type { MessageInputForKind, VolatileMessageId } from '../../shared/protocol/messageKinds.js';
@@ -43,8 +33,7 @@ import type {
   ProviderSkillSource,
   QueuedChatMessage,
   SubagentActivity,
-  WorkspacePathValidationResult,
-} from './types.js';
+  WorkspacePathValidationResult } from './types.js';
 
 /**
  * Voice ticket/upgrade and model mutation guard. Browser Origin must exactly

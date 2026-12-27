@@ -1,13 +1,12 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import '@/modules/i18n';
 import { initI18n } from '@/modules/i18n';
 import NotificationWebhookCard from '@/modules/settings/tabs/NotificationWebhookCard';
+import type { NotificationWebhookDelivery, NotificationWebhookState } from '@/shared/types';
 
 // Copy assertions need real translations; bundles load per language.
 await initI18n();
-import type { NotificationWebhookDelivery, NotificationWebhookState } from '@/shared/types';
 
 /**
  * Drives the webhook card against an in-memory stand-in for the

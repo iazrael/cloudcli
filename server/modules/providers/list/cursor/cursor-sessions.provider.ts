@@ -1,21 +1,12 @@
 import crypto from 'node:crypto';
-import { getCursorDataDir } from './cursor-data-root.js';
 import path from 'node:path';
 
 import { parseFilesInputTag, parseImagesInputTag } from '@/shared/image-attachments.js';
 import type { IProviderSessions } from '@/shared/interfaces.js';
 import type { AnyRecord, FetchHistoryOptions, FetchHistoryResult, NormalizedMessage } from '@/shared/types.js';
-import {
-  ProviderDisplayAssetError,
-  compactProviderPayload,
-  createNormalizedMessage,
-  generateMessageId,
-  normalizeProjectPath,
-  readObjectRecord,
-  removePathIfExists,
-  sanitizeLeafDirectoryName,
-  sliceTailPage,
-} from '@/shared/utils.js';
+import { ProviderDisplayAssetError, compactProviderPayload, createNormalizedMessage, generateMessageId, normalizeProjectPath, readObjectRecord, removePathIfExists, sanitizeLeafDirectoryName, sliceTailPage } from '@/shared/utils.js';
+
+import { getCursorDataDir } from './cursor-data-root.js';
 
 const PROVIDER = 'cursor';
 

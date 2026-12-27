@@ -14,17 +14,17 @@
  */
 
 import assert from 'node:assert/strict';
-
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 
+import { closeConnection, initializeDatabase } from '@/modules/database/index.js';
+
 import type { ProviderCapabilities } from '../services/provider-capabilities.service.js';
 import { providerCapabilitiesService } from '../services/provider-capabilities.service.js';
 import { PROVIDER_CATALOG } from '../services/provider-capabilities.catalog.js';
 import { providerRegistry } from '../provider.registry.js';
-import { closeConnection, initializeDatabase } from '@/modules/database/index.js';
 
 // The suite's shell may export DATABASE_PATH for the real install; keep the
 // migrations and reads on a throwaway file.

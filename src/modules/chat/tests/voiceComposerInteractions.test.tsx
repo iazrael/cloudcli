@@ -4,9 +4,13 @@ import { createRef } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
+import ChatComposer from '@/modules/chat/composer/ChatComposer';
+import VoiceInputSurface from '@/modules/chat/composer/VoiceInputSurface';
+import { createAttachmentUploadQueue } from '@/modules/chat/utils/attachmentUploadQueue';
 import enChat from '@/modules/i18n/locales/en/chat.json';
 import zhCNChat from '@/modules/i18n/locales/zh-CN/chat.json';
 import zhTWChat from '@/modules/i18n/locales/zh-TW/chat.json';
+import type { ComposerAttachmentQueue } from '@/shared/types';
 
 vi.mock('react-i18next', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -73,11 +77,6 @@ vi.mock('@/modules/chat/hooks/useVoiceInput', () => ({
 vi.mock('@/modules/chat/utils/approvalNoteStatusStore', () => ({
   useApprovalNoteStatuses: () => [],
 }));
-
-import ChatComposer from '@/modules/chat/composer/ChatComposer';
-import VoiceInputSurface from '@/modules/chat/composer/VoiceInputSurface';
-import { createAttachmentUploadQueue } from '@/modules/chat/utils/attachmentUploadQueue';
-import type { ComposerAttachmentQueue } from '@/shared/types';
 
 function createAttachmentQueueStub(): ComposerAttachmentQueue {
   return createAttachmentUploadQueue(async () => {

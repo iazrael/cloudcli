@@ -4,28 +4,19 @@
  * Consumers: `server/index.ts` and `server/modules/execution/tests/`.
  */
 
-import { getCloudCliDataDir } from '@/shared/index.js';
 import path from 'node:path';
 
+import { getCloudCliDataDir } from '@/shared/index.js';
 import { projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { providerModelsService, providerRuntimeService, sessionsService } from '@/modules/providers/index.js';
-import {
-  broadcastSessionUpserted,
-  chatRunRegistry,
-  emitRuntimeFailureFallback,
-  runDetachedChatTurn,
-} from '@/modules/websocket/index.js';
+import { broadcastSessionUpserted, chatRunRegistry, emitRuntimeFailureFallback, runDetachedChatTurn } from '@/modules/websocket/index.js';
 import type { LLMProvider, NormalizedMessage } from '@/shared/types.js';
 
 import { getExecutionSettings } from './execution-settings.service.js';
 import { createExecutionCallbackDispatcher } from './execution-callback-dispatcher.service.js';
 import { createExecutionKernel } from './execution-kernel.service.js';
 import { getManagedMcpToken, syncManagedMcpRegistration } from './execution-managed-mcp.service.js';
-import {
-  createExecutionMcpRouter,
-  createExecutionRestRouter,
-  createExecutionSettingsRouter,
-} from './execution.routes.js';
+import { createExecutionMcpRouter, createExecutionRestRouter, createExecutionSettingsRouter } from './execution.routes.js';
 
 const STOP_CONFIRMATION_MS = 5_000;
 

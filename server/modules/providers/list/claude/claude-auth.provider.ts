@@ -6,16 +6,13 @@ import { hasKeychainItem } from '@/modules/providers/shared/credentials/macos-ke
 import { createCliInstallationProbe } from '@/modules/providers/shared/installation/cli-installation-probe.js';
 import { resolveClaudeCodeExecutablePath } from '@/shared/claude-cli-path.js';
 import type { IProviderAuth } from '@/shared/interfaces.js';
-import type { CliVersionProbe } from '@/shared/types.js';
-import type {
+import type { CliVersionProbe,
   ProviderAuthStatus,
   ProviderAuthSubscriptionOverride,
   ProviderQuotaData,
   ProviderQuotaResetConsumeInput,
-  ProviderQuotaResetConsumeResult,
-} from '@/shared/types.js';
-import {
-  probeCliVersion, readObjectRecord, readOptionalString } from '@/shared/utils.js';
+  ProviderQuotaResetConsumeResult } from '@/shared/types.js';
+import { probeCliVersion, readObjectRecord, readOptionalString } from '@/shared/utils.js';
 
 import { consumeClaudeQuotaReset, fetchClaudeQuota } from './claude-quota.provider.js';
 

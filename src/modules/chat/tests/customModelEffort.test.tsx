@@ -3,21 +3,18 @@ import assert from 'node:assert/strict';
 import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { beforeEach, test, vi } from 'vitest';
 
-import '@/modules/i18n';
+import { initI18n } from '@/modules/i18n';
 import ModelLibraryPanel from '@/modules/chat/modals/ModelLibraryPanel';
 import { resetUserPreferences } from '@/shared/userSettings';
-import { initI18n } from '@/modules/i18n';
-
-// Copy assertions need real translations; bundles load per language (see docs/archive/侧栏-Git-插件-PWA与移动端_2026-12-25.md).
-await initI18n();
-
 import type {
   CustomProviderModelInput,
   LLMProvider,
   ProviderModelActions,
   ProviderModelOption,
-  ProviderModelsDefinition,
-} from '@/shared/types';
+  ProviderModelsDefinition } from '@/shared/types';
+
+// Copy assertions need real translations; bundles load per language (see docs/archive/侧栏-Git-插件-PWA与移动端_2026-12-25.md).
+await initI18n();
 
 /**
  * Custom models used to carry no effort metadata, so the composer hid its

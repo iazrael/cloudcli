@@ -212,8 +212,8 @@ export default function FolderBrowserModal({
         </div>
 
         {availableDrives.length > 0 && (
-          <div className="flex items-center gap-1.5 border-b border-gray-200 bg-gray-50/75 px-4 py-2 dark:border-gray-700 dark:bg-gray-800/75 overflow-x-auto overflow-y-hidden">
-            <span className="text-xs font-medium text-gray-500 dark:text-gray-400 mr-1 shrink-0">
+          <div className="flex items-center gap-1.5 overflow-x-auto overflow-y-hidden border-b border-gray-200 bg-gray-50/75 px-4 py-2 dark:border-gray-700 dark:bg-gray-800/75">
+            <span className="mr-1 shrink-0 text-xs font-medium text-gray-500 dark:text-gray-400">
               {t('folderBrowser.drives', 'Drives')}:
             </span>
             {availableDrives.map((drive) => {
@@ -228,7 +228,7 @@ export default function FolderBrowserModal({
                     setSelectedFolderPath(null);
                     void loadFolders(drive);
                   }}
-                  className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors shrink-0 ${
+                  className={`flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
                     isActive
                       ? 'border border-blue-600 bg-blue-600 text-white shadow-sm'
                       : 'border border-gray-200 bg-white text-gray-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-600 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600 dark:hover:text-blue-400'
@@ -312,7 +312,7 @@ export default function FolderBrowserModal({
                       className={`flex items-center gap-2 rounded-lg transition-colors ${
                         isSelected
                           ? 'bg-blue-600 text-white shadow-sm'
-                          : 'hover:bg-gray-100 dark:hover:bg-gray-700/60 text-gray-900 dark:text-white'
+                          : 'text-gray-900 hover:bg-gray-100 dark:text-white dark:hover:bg-gray-700/60'
                       }`}
                     >
                       <button
@@ -341,7 +341,7 @@ export default function FolderBrowserModal({
                         onClick={() => selectFolder(folder.path, autoAdvanceOnSelect)}
                         className={`mr-2 px-3 text-xs ${
                           isSelected
-                            ? 'bg-white text-blue-600 hover:bg-blue-50 font-semibold shadow-sm'
+                            ? 'bg-white font-semibold text-blue-600 shadow-sm hover:bg-blue-50'
                             : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
                         }`}
                       >
@@ -357,7 +357,7 @@ export default function FolderBrowserModal({
 
         <div className="border-t border-gray-200 dark:border-gray-700">
           <div className="flex items-center gap-2 bg-gray-50 px-4 py-2.5 dark:bg-gray-900/50">
-            <span className="text-sm font-medium text-gray-600 dark:text-gray-400 shrink-0">
+            <span className="shrink-0 text-sm font-medium text-gray-600 dark:text-gray-400">
               {t('folderBrowser.pathLabel')}
             </span>
             <Input

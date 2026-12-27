@@ -440,7 +440,7 @@ function ChatMessagesPane({
           The hook also feeds the same value to virtua's end-alignment offset,
           since virtua's viewport cannot see this wrapper's padding. */}
       <div
-        className="mx-auto w-full chat-transcript-width px-4"
+        className="chat-transcript-width mx-auto w-full px-4"
         style={{ paddingBottom: bottomClearance }}
       >
         <MarkdownWorkspaceContext.Provider value={markdownWorkspace}>

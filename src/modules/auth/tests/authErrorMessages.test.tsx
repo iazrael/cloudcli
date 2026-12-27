@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
-import '@/modules/i18n';
+import { initI18n } from '@/modules/i18n';
 import { AuthProvider } from '@/modules/auth/context/AuthContext';
 import LoginForm from '@/modules/auth/LoginForm';
 import SetupForm from '@/modules/auth/SetupForm';
-import { initI18n } from '@/modules/i18n';
 
 // Copy assertions need real translations; bundles load per language (see docs/archive/侧栏-Git-插件-PWA与移动端_2026-12-25.md).
 await initI18n();

@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
+
 import { test } from 'vitest';
 
-import {
-  buildProviderQuotaUrl,
-  resolveIsActiveQuotaGroup,
-  sortQuotaGroupsForModel,
-} from '@/modules/chat/utils/providerQuota';
+import { buildProviderQuotaUrl, resolveIsActiveQuotaGroup, sortQuotaGroupsForModel } from '@/modules/chat/utils/providerQuota';
 
 test('buildProviderQuotaUrl addresses the active provider and optional refresh', () => {
   assert.equal(buildProviderQuotaUrl('codex'), '/api/providers/quota?provider=codex');

@@ -5,19 +5,17 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { closeConnection } from '@/modules/database/index.js';
-// A namespace import, so the one test on the cap constant fails on its own
-// while the constant is missing, instead of failing the whole file to load.
-import * as sideQuestionsServiceModule from '@/modules/providers/services/side-questions.service.js';
-const { createSideQuestionsService } = sideQuestionsServiceModule;
-
 import type {
   LLMProvider,
   SideQuestionEvent,
   SideQuestionOutcome,
   SideQuestionRequest,
   SideQuestionRuntime,
-  SideQuestionSink,
-} from '@/shared/types.js';
+  SideQuestionSink } from '@/shared/types.js';
+// A namespace import, so the one test on the cap constant fails on its own
+// while the constant is missing, instead of failing the whole file to load.
+import * as sideQuestionsServiceModule from '@/modules/providers/services/side-questions.service.js';
+const { createSideQuestionsService } = sideQuestionsServiceModule;
 
 const SESSION_ID = 'side-question-service-session';
 const OTHER_SESSION_ID = 'side-question-service-other-session';

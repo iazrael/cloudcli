@@ -15,11 +15,11 @@
  * Consumers: `server/modules/im-channels/` services and tests.
  */
 
-import { AppError } from '@/shared/utils.js';
 import { Chat } from 'chat';
 import { createSlackAdapter } from '@chat-adapter/slack';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 
+import { AppError } from '@/shared/utils.js';
 import type { ImConnectionRow, ImConnectionTestResult, ImInboundEvent } from '@/shared/types.js';
 
 import type { ImCredentialsService, ResolvedSlackCredentials } from './im-credentials.service.js';

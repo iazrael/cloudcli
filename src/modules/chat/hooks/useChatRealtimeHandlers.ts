@@ -3,12 +3,11 @@ import { useTranslation } from 'react-i18next';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 
 import type { ServerEvent } from '@/shared/context/WebSocketContext';
-import type { ApprovalNoteStatus, SteerOutcome, SideQuestionEvent } from '@/shared/types';
+import type { ApprovalNoteStatus, SteerOutcome, SideQuestionEvent,MarkSessionIdle,MarkSessionProcessing,SessionActivityMap,PendingPermissionRequest,ProjectSession,LLMProvider } from '@/shared/types';
 import { showCompletionTitleIndicator } from '@/shared/utils';
 import { approvalNoteStatusStore } from '@/modules/chat/utils/approvalNoteStatusStore';
 import { sideQuestionStore } from '@/modules/chat/hooks/useSideQuestions';
 import { playSessionNotification } from '@/shared/spokenSessionNames';
-import type { MarkSessionIdle, MarkSessionProcessing, SessionActivityMap, PendingPermissionRequest, ProjectSession, LLMProvider } from '@/shared/types';
 import type { ServerEventDirective } from '@/modules/chat/utils/sessionTimelineStore';
 import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
 

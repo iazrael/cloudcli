@@ -4,15 +4,8 @@ import { useTranslation } from 'react-i18next';
 import { BotProfileProposalCard } from '@/modules/bots';
 import { useBotProposalActions } from '@/modules/chat/context/BotProposalActionsContext';
 import { PluginToolRenderer, findToolRendererPlugin, useOptionalPlugins } from '@/modules/plugins';
-
 import type { DiffLine, Project,ToolStatus } from '@/shared/types';
-import {
-  isBotProfileProposalTool,
-  isScheduledTaskCreation,
-  resolveMcpToolPresentation,
-  unwrapAntigravityMcpCall,
-  unwrapBotProfileProposalInput,
-} from '@/modules/chat/tools/configs/managedMcpTools';
+import { isBotProfileProposalTool, isScheduledTaskCreation, resolveMcpToolPresentation, unwrapAntigravityMcpCall, unwrapBotProfileProposalInput } from '@/modules/chat/tools/configs/managedMcpTools';
 import { extractToolResultText, formatToolDisplayName, getMcpExecHint, getToolConfig, shouldHideToolResult } from '@/modules/chat/tools/configs/toolConfigs';
 import { ScheduledTaskReceipt } from '@/modules/chat/tools/ScheduledTaskReceipt';
 import { OneLineDisplay } from '@/modules/chat/tools/OneLineDisplay';

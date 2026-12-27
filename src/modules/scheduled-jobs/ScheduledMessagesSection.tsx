@@ -32,7 +32,7 @@ export function ScheduledMessagesSection({
       <div className="flex items-center gap-2 pb-1.5">
         <Send className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <h3 className="text-xs font-medium text-muted-foreground">{t('messages.heading')}</h3>
-        <span className="rounded-full bg-orange-600 px-1.5 text-[10px] font-semibold leading-4 tabular-nums text-white">
+        <span className="rounded-full bg-orange-600 px-1.5 text-[10px] font-semibold tabular-nums leading-4 text-white">
           <span className="sr-only">{t('messages.heading')}</span>
           {messages.length}
         </span>

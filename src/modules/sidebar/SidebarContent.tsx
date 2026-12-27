@@ -663,7 +663,7 @@ export default function SidebarContent({
                         <RotateCcw className="h-3.5 w-3.5" />
                       </button>
                       <button
-                        className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg border border-red-200 bg-red-500/10 text-red-600 transition-all hover:bg-red-500/20 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 dark:border-red-800 dark:bg-red-900/30 dark:text-red-400"
+                        className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg border border-red-200 bg-red-500/10 text-red-600 transition-all hover:bg-red-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 active:scale-90 dark:border-red-800 dark:bg-red-900/30 dark:text-red-400"
                         onClick={() => onDeleteArchivedProject(project)}
                         title={t('archived.deleteProjectPermanently', 'Delete permanently')}
                         aria-label={`${t('archived.deleteProjectPermanently', 'Delete permanently')}: ${project.displayName}`}

@@ -1,16 +1,10 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import { getCursorDataDir } from './cursor-data-root.js';
 import path from 'node:path';
 import readline from 'node:readline';
 
 import { sessionsDb } from '@/modules/database/index.js';
-import {
-  extractFirstValidJsonlData,
-  findFilesRecursivelyCreatedAfter,
-  normalizeSessionName,
-  readFileTimestamps,
-} from '@/shared/utils.js';
+import { extractFirstValidJsonlData, findFilesRecursivelyCreatedAfter, normalizeSessionName, readFileTimestamps } from '@/shared/utils.js';
 import type { IProviderSessionSynchronizer } from '@/shared/interfaces.js';
 import type { ProviderSessionWatchTarget } from '@/shared/types.js';
 
@@ -18,6 +12,8 @@ import { admitsWorkspacePath } from '../../shared/sessions/workspace-admission.j
 import { applySessionWorktreePlacement } from '../../shared/sessions/session-worktree-placement.js';
 import { canonicalizeSessionProjectPath } from '../../shared/sessions/session-project-path-canonicalization.js';
 import { resolveSessionTitle } from '../../shared/sessions/session-title-resolution.js';
+
+import { getCursorDataDir } from './cursor-data-root.js';
 
 type ParsedSession = {
   sessionId: string;

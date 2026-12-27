@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { OpenCodeSessionEventTranslator } from '@/modules/providers/list/opencode/opencode-event-translator.js';
 import type { OpenCodeEventEnvelope } from '@/modules/providers/list/opencode/opencode-event-stream.js';
+
 import { isVolatileMessageId } from '../../../../shared/protocol/messageKinds.js';
 
 const SESSION = 'app-session-1';

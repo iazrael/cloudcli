@@ -153,13 +153,13 @@ export default function SidebarHeader({
               >
                 <CalendarClock className="h-3.5 w-3.5" />
                 {pendingApprovalsCount > 0 && (
-                  <span className="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-orange-600 px-1 text-[9px] font-semibold leading-none tabular-nums text-white">
+                  <span className="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-orange-600 px-1 text-[9px] font-semibold tabular-nums leading-none text-white">
                     <span className="sr-only">{t('common:execution.waiting_approval')}</span>
                     {pendingApprovalsCount}
                   </span>
                 )}
                 {pendingScheduledMessagesCount > 0 && (
-                  <span className="absolute -left-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-sky-600 px-1 text-[9px] font-semibold leading-none tabular-nums text-white">
+                  <span className="absolute -left-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-sky-600 px-1 text-[9px] font-semibold tabular-nums leading-none text-white">
                     <span className="sr-only">{t('tasksHub.pendingMessages')}</span>
                     {pendingScheduledMessagesCount}
                   </span>
@@ -289,13 +289,13 @@ export default function SidebarHeader({
               >
                 <CalendarClock className="h-4 w-4" />
                 {pendingApprovalsCount > 0 && (
-                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-orange-600 px-1 text-[10px] font-semibold leading-none tabular-nums text-white">
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-orange-600 px-1 text-[10px] font-semibold tabular-nums leading-none text-white">
                     <span className="sr-only">{t('common:execution.waiting_approval')}</span>
                     {pendingApprovalsCount}
                   </span>
                 )}
                 {pendingScheduledMessagesCount > 0 && (
-                  <span className="absolute -left-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-sky-600 px-1 text-[10px] font-semibold leading-none tabular-nums text-white">
+                  <span className="absolute -left-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-sky-600 px-1 text-[10px] font-semibold tabular-nums leading-none text-white">
                     <span className="sr-only">{t('tasksHub.pendingMessages')}</span>
                     {pendingScheduledMessagesCount}
                   </span>

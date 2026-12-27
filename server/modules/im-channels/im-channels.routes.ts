@@ -9,29 +9,17 @@
  */
 
 import express from 'express';
-
 import { z } from 'zod';
 
 import type { BotsRuntime } from '@/modules/bots/index.js';
 import type { ImInboxRow, ImModuleHealthStatus } from '@/shared/types.js';
 import { AppError, IS_PLATFORM } from '@/shared/utils.js';
-import { createWeixinLoginService } from './im-weixin-login.service.js';
 
-import {
-  createBindingSchema,
-  createConnectionSchema,
-  createImConnectionService,
-  resolveDefaultImUserId,
-  testDraftSchema,
-  updateConnectionSchema,
-} from './im-connection.service.js';
+import { createWeixinLoginService } from './im-weixin-login.service.js';
+import { createBindingSchema, createConnectionSchema, createImConnectionService, resolveDefaultImUserId, testDraftSchema, updateConnectionSchema } from './im-connection.service.js';
 import type { ImConnectionManager } from './im-connection-manager.service.js';
 import type { ImCredentialsService } from './im-credentials.service.js';
-import {
-  mapImConnectionRow,
-  mapImConversationRow,
-  mapImIdentityBindingRow,
-} from './im-database.service.js';
+import { mapImConnectionRow, mapImConversationRow, mapImIdentityBindingRow } from './im-database.service.js';
 import type { ImDatabaseService } from './im-database.service.js';
 
 function mapInboxItem(row: ImInboxRow) {

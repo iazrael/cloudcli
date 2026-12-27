@@ -8,8 +8,7 @@ import type {
   MouseEvent,
   ReactNode,
   RefObject,
-  TouchEvent,
-} from 'react';
+  TouchEvent } from 'react';
 import { ActivityIcon, XIcon, Loader2, ArrowUpIcon, PencilIcon, Maximize2Icon, Minimize2Icon } from 'lucide-react';
 
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
@@ -22,17 +21,7 @@ import type { LLMProvider, SessionActivity, ScheduledMessage,AsyncQuestion,Backg
 import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
 import { cn } from '@/shared/utils';
 import { recordViewportSample } from '@/shared/diagnostics/viewportDiagnostics';
-import {
-  PromptInput,
-  PromptInputHeader,
-  PromptInputBody,
-  PromptInputTextarea,
-  PromptInputFooter,
-  PromptInputTools,
-  PromptInputButton,
-  PromptInputSubmit,
-} from '@/modules/chat/composer/PromptInputFork';
-
+import { PromptInput, PromptInputHeader, PromptInputBody, PromptInputTextarea, PromptInputFooter, PromptInputTools, PromptInputButton, PromptInputSubmit } from '@/modules/chat/composer/PromptInputFork';
 import CommandMenu from '@/modules/chat/composer/CommandMenu';
 import ActivityIndicator from '@/modules/chat/composer/ActivityIndicator';
 import ComposerOverflowMenu from '@/modules/chat/composer/ComposerOverflowMenu';

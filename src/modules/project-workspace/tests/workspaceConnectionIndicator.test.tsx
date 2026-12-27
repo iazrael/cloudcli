@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, test, vi } from 'vitest';
 
-import '@/modules/i18n';
-import type { AppTab, Project } from '@/shared/types';
 import { initI18n } from '@/modules/i18n';
+import type { AppTab, Project } from '@/shared/types';
 
 // Copy assertions need real translations; bundles load per language (see docs/archive/侧栏-Git-插件-PWA与移动端_2026-12-25.md).
 await initI18n();

@@ -1,4 +1,5 @@
 import { AlertCircle } from 'lucide-react';
+
 import { resolveApiErrorMessage } from '@/modules/auth/utils';
 
 type AuthErrorAlertProps = {

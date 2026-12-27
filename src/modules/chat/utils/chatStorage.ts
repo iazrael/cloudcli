@@ -1,7 +1,6 @@
 import { PROVIDER_PERMISSION_PREFERENCE_KEYS } from '@/shared/constants';
 import type { ClaudeSettings, LLMProvider, PermissionMode } from '@/shared/types';
 import { readUserPreference, writeUserPreference } from '@/shared/userSettings';
-
 import { safeLocalStorage } from '@/shared/utils';
 
 export { safeLocalStorage };

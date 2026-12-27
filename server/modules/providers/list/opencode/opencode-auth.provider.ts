@@ -1,12 +1,22 @@
 import { readFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+import Database from 'better-sqlite3';
 
 import {
   getOpenCodeDataDir,
   hasFileCredential,
   listConfiguredProviders,
   readOpenCodeConfigs,
-  type OpenCodeCredential,
-} from '@/modules/providers/list/opencode/opencode-config.js';
+  type OpenCodeCredential } from '@/modules/providers/list/opencode/opencode-config.js';
+import { getOpenCodeDatabasePath } from '@/modules/providers/list/opencode/opencode-data-root.js';
+import { tryResolveOpenCodeEnginePath } from '@/modules/providers/list/opencode/opencode-engine-path.js';
+import { fetchOpenCodeQuota } from '@/modules/providers/list/opencode/opencode-quota.provider.js';
+import { createCliInstallationProbe } from '@/modules/providers/shared/installation/cli-installation-probe.js';
+import type { IProviderAuth } from '@/shared/interfaces.js';
+import type { CliVersionProbe, ProviderAuthStatus, ProviderQuotaData } from '@/shared/types.js';
+import { probeCliVersion, readObjectRecord, readOptionalString } from '@/shared/utils.js';
 
 /**
  * Whether a configured `apiKey` resolves to a key. Only presence is checked:
@@ -25,20 +35,6 @@ const isCredentialPresent = async (credential: OpenCodeCredential): Promise<bool
       return false;
   }
 };
-import os from 'node:os';
-import path from 'node:path';
-
-import Database from 'better-sqlite3';
-
-import { getOpenCodeDatabasePath } from '@/modules/providers/list/opencode/opencode-data-root.js';
-import { tryResolveOpenCodeEnginePath } from '@/modules/providers/list/opencode/opencode-engine-path.js';
-import { fetchOpenCodeQuota } from '@/modules/providers/list/opencode/opencode-quota.provider.js';
-import { createCliInstallationProbe } from '@/modules/providers/shared/installation/cli-installation-probe.js';
-import type { IProviderAuth } from '@/shared/interfaces.js';
-import type {
-  CliVersionProbe, ProviderAuthStatus, ProviderQuotaData } from '@/shared/types.js';
-import {
-  probeCliVersion, readObjectRecord, readOptionalString } from '@/shared/utils.js';
 
 type OpenCodeCredentialsStatus = {
   authenticated: boolean;

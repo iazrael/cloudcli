@@ -51,7 +51,7 @@ export default function QueuedMessageCard({
     : t('input.queue.collapse', { defaultValue: 'Collapse' });
 
   return (
-    <div className="settings-content-enter mx-auto mb-2 chat-content-width rounded-xl rounded-t-none border border-dashed border-primary/25 bg-primary/[0.04] px-3 py-2">
+    <div className="settings-content-enter chat-content-width mx-auto mb-2 rounded-xl rounded-t-none border border-dashed border-primary/25 bg-primary/[0.04] px-3 py-2">
       {/*
         Mobile: content and actions stack (the action row drops below the text so
         the header and preview keep the full width instead of feeding the buttons);

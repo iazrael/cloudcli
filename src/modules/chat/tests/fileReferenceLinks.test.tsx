@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 
 import { fireEvent, render, screen } from '@testing-library/react';
 import { test, vi } from 'vitest';
+
 import { ThemeProvider } from '@/shared/context/ThemeContext';
 
 /**

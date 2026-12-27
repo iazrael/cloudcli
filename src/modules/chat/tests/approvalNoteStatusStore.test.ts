@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { ApprovalNoteStatus } from '@/shared/types';
-
 import { approvalNoteStatusStore } from '@/modules/chat/utils/approvalNoteStatusStore';
 
 const buildStatus = (sessionId: string, noteId: string): ApprovalNoteStatus => ({

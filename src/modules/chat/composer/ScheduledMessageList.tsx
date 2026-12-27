@@ -31,7 +31,7 @@ export function ScheduledMessageList({
   }
 
   return (
-    <div className="mx-auto mb-2 flex chat-content-width flex-col gap-1.5">
+    <div className="chat-content-width mx-auto mb-2 flex flex-col gap-1.5">
       {visible.map((message) => {
         const isFailed = message.status === 'failed';
 

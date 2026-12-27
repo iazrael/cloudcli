@@ -1,18 +1,12 @@
 import assert from 'node:assert/strict';
-
-import Database from 'better-sqlite3';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import {
-  closeConnection,
-  getConnection,
-  initializeDatabase,
-  providerModelsDb,
-  sessionsDb,
-} from '@/modules/database/index.js';
+import Database from 'better-sqlite3';
+
+import { closeConnection, getConnection, initializeDatabase, providerModelsDb, sessionsDb } from '@/modules/database/index.js';
 import { runMigrations } from '@/modules/database/migrations.js';
 
 test('provider model repository stores custom rows only and maintains session references', async () => {

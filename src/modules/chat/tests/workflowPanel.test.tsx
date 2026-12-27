@@ -2,13 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
-import '@/modules/i18n';
+import { initI18n } from '@/modules/i18n';
 import { TranscriptSessionContext } from '@/modules/chat/context/TranscriptSessionContext';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
 import type { LiveTaskStatus, SubagentActivity, ToolResult, WorkflowAgentProgress, WorkflowInfo } from '@/shared/types';
 import { ThemeProvider } from '@/shared/context/ThemeContext';
-import { initI18n } from '@/modules/i18n';
 
 // Copy assertions need real translations; bundles load per language (see docs/archive/侧栏-Git-插件-PWA与移动端_2026-12-25.md).
 await initI18n();

@@ -8,12 +8,9 @@ import test from 'node:test';
 
 import express, { type Request, type Response } from 'express';
 
-import {
-  authenticateTokenOrApiKey,
-  authenticateTokenOrApiKeyWhen,
-  generateToken,
-} from '../auth.middleware.js';
 import { apiKeysDb, closeConnection, initializeDatabase, userDb } from '@/modules/database/index.js';
+
+import { authenticateTokenOrApiKey, authenticateTokenOrApiKeyWhen, generateToken } from '../auth.middleware.js';
 
 /**
  * Points the database at a throwaway file for one test. The shell that runs the

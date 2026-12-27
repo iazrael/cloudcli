@@ -20,9 +20,7 @@ import { after, before, test } from 'node:test';
 import type {
   NormalizedMessage,
   ProviderRuntimeContext,
-  ProviderRuntimeWriter,
-} from '@/shared/types.js';
-
+  ProviderRuntimeWriter } from '@/shared/types.js';
 import { closeConnection, initializeDatabase } from '@/modules/database/index.js';
 
 import { protocolClient } from '../list/zcode/zcode-protocol.client.js';

@@ -1,13 +1,12 @@
 import { WS_OPEN_STATE, connectedClients } from '@/modules/websocket/index.js';
-
 import type {
   InMemorySideQuestionsStore,
   LLMProvider,
   RealtimeClientConnection,
   SideQuestion,
   SideQuestionEvent,
-  SideQuestionRuntime,
-} from '@/shared/types.js';
+  SideQuestionRuntime } from '@/shared/types.js';
+
 import { createInMemorySideQuestionsStore } from './side-questions.store.js';
 
 type SideQuestionsServiceDependencies = {

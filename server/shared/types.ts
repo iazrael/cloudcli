@@ -1,7 +1,47 @@
 import type { IncomingMessage } from 'node:http';
 import type { Readable } from 'node:stream';
-import type { SignedMediaSource } from '../../shared/protocol/signedMedia.js';
+
 import type { PathExistenceRequest, PathExistenceResult } from '../../shared/protocol/pathExistence.js';
+import type { SignedMediaSource } from '../../shared/protocol/signedMedia.js';
+import type { BotCoordinatorProvider, McpScope, McpTransport } from '../../shared/protocol/capabilities.js';
+import type {
+  ProviderQuotaBucket as QuotaBucketShape,
+  ProviderQuotaData as QuotaDataShape,
+  ProviderQuotaGroup as QuotaGroupShape } from '../../shared/protocol/quota.js';
+// The wire contract lives in `shared/protocol/chatEvents.ts` so the client
+// cannot declare a second, drifting copy of it. Imported as well as re-exported
+// because the declarations below refer to these types by name.
+import type {
+  ActiveBackgroundTask,
+  AnsweredQuestion,
+  ApprovalNoteStatus,
+  AsyncQuestion,
+  BackgroundTaskSummary,
+  BotContextBadge,
+  CompactionInfo,
+  GatewayEventKind,
+  LLMProvider,
+  MemoryCitation,
+  MessageKind,
+  NormalizedMessage,
+  PermissionDecisionReceipt,
+  PermissionNoteDeliveryStage,
+  PermissionNoteTiming,
+  ServerEventKind,
+  SessionForkAncestor,
+  ScheduledJobsChangedEvent,
+  SessionRemovedEvent,
+  SessionUpsertedEvent,
+  SessionUpsertedProject,
+  SideQuestion,
+  SideQuestionEvent,
+  SubagentActivity,
+  SubagentInfo,
+  TaskUsage,
+  WorkflowAgentActivity,
+  WorkflowAgentInfo,
+  WorkflowAgentProgress,
+  WorkflowInfo } from '../../shared/protocol/chatEvents.js';
 
 //----------------- HTTP RESPONSE SHAPES ------------
 /**
@@ -62,49 +102,6 @@ export type AuthenticatedWebSocketRequest = IncomingMessage & {
 
 // ---------------------------
 //----------------- PROVIDER MESSAGE MODEL ------------
-/**
- * The wire contract lives in `shared/protocol/chatEvents.ts` so the client
- * cannot declare a second, drifting copy of it. Imported as well as re-exported
- * because the declarations below refer to these types by name.
- */
-import type { BotCoordinatorProvider, McpScope, McpTransport } from '../../shared/protocol/capabilities.js';
-import type {
-  ProviderQuotaBucket as QuotaBucketShape,
-  ProviderQuotaData as QuotaDataShape,
-  ProviderQuotaGroup as QuotaGroupShape,
-} from '../../shared/protocol/quota.js';
-import type {
-  ActiveBackgroundTask,
-  AnsweredQuestion,
-  ApprovalNoteStatus,
-  AsyncQuestion,
-  BackgroundTaskSummary,
-  BotContextBadge,
-  CompactionInfo,
-  GatewayEventKind,
-  LLMProvider,
-  MemoryCitation,
-  MessageKind,
-  NormalizedMessage,
-  PermissionDecisionReceipt,
-  PermissionNoteDeliveryStage,
-  PermissionNoteTiming,
-  ServerEventKind,
-  SessionForkAncestor,
-  ScheduledJobsChangedEvent,
-  SessionRemovedEvent,
-  SessionUpsertedEvent,
-  SessionUpsertedProject,
-  SideQuestion,
-  SideQuestionEvent,
-  SubagentActivity,
-  SubagentInfo,
-  TaskUsage,
-  WorkflowAgentActivity,
-  WorkflowAgentInfo,
-  WorkflowAgentProgress,
-  WorkflowInfo,
-} from '../../shared/protocol/chatEvents.js';
 
 export type {
   ActiveBackgroundTask,
@@ -161,8 +158,7 @@ export type {
   McpScope,
   McpTransport,
   ProviderCapabilities,
-  ProviderMcpCapabilities,
-} from '../../shared/protocol/capabilities.js';
+  ProviderMcpCapabilities } from '../../shared/protocol/capabilities.js';
 
 export type {
   ProviderQuotaBucket,
@@ -172,8 +168,7 @@ export type {
   ProviderQuotaResetConsumeInput,
   ProviderQuotaResetConsumeResult,
   ProviderQuotaResetCredit,
-  ProviderQuotaResetCredits,
-} from '../../shared/protocol/quota.js';
+  ProviderQuotaResetCredits } from '../../shared/protocol/quota.js';
 
 /** Backwards-compatible aliases for Antigravity-specific callers */
 export type AntigravityQuotaBucket = QuotaBucketShape;
@@ -1913,8 +1908,7 @@ export type {
   SystemUpdateMode,
   SystemUpdateRefusal,
   SystemUpdateStatus,
-  SystemUpdateUnsupportedReason,
-} from '../../shared/protocol/system-update.js';
+  SystemUpdateUnsupportedReason } from '../../shared/protocol/system-update.js';
 
 //----------------- ASYNC TASK CONTINUATION TYPES ------------
 

@@ -16,9 +16,6 @@ import type {
   MemoryCitation,
   MessageKind,
   NormalizedMessage as WireNormalizedMessage,
-} from '@shared/protocol/chatEvents';
-
-import type {
   AnsweredQuestion,
   AsyncQuestion,
   BackgroundTaskStatus,
@@ -31,9 +28,8 @@ import type {
   WorkflowAgentActivity,
   WorkflowAgentInfo,
   WorkflowAgentProgress,
-  WorkflowInfo,
+  WorkflowInfo
 } from '@shared/protocol/chatEvents';
-
 import type { ProviderQuotaData } from '@shared/protocol/quota';
 import type { SystemUpdateRefusal, SystemUpdateStatus } from '@shared/protocol/system-update';
 
@@ -52,16 +48,14 @@ export type {
   LoadingProgressEvent as LoadingProgress,
   ProtocolErrorEvent,
   ServerEvent,
-  WebsocketReconnectedEvent,
-} from '@shared/protocol/frames';
+  WebsocketReconnectedEvent } from '@shared/protocol/frames';
 
 export type {
   BotCoordinatorProvider,
   McpScope,
   McpTransport,
   ProviderCapabilities,
-  ProviderMcpCapabilities,
-} from '@shared/protocol/capabilities';
+  ProviderMcpCapabilities } from '@shared/protocol/capabilities';
 
 export type {
   ProviderQuotaBucket,
@@ -71,8 +65,7 @@ export type {
   ProviderQuotaResetConsumeInput,
   ProviderQuotaResetConsumeResult,
   ProviderQuotaResetCredit,
-  ProviderQuotaResetCredits,
-} from '@shared/protocol/quota';
+  ProviderQuotaResetCredits } from '@shared/protocol/quota';
 
 export type {
   ActiveBackgroundTask,
@@ -104,8 +97,7 @@ export type {
   WorkflowAgentActivity,
   WorkflowAgentInfo,
   WorkflowAgentProgress,
-  WorkflowInfo,
-} from '@shared/protocol/chatEvents';
+  WorkflowInfo } from '@shared/protocol/chatEvents';
 
 /**
  * Kinds a timeline row can carry: the wire kinds plus the ones the client

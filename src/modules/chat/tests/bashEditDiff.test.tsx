@@ -2,13 +2,12 @@ import React from 'react';
 import { fireEvent, render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import '@/modules/i18n';
+import { initI18n } from '@/modules/i18n';
 import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 import MessageComponent from '@/modules/chat/transcript/MessageComponent';
 import { ToolRenderer } from '@/modules/chat/tools/ToolRenderer';
 import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
 import type { NormalizedMessage } from '@/shared/types';
-import { initI18n } from '@/modules/i18n';
 
 // Copy assertions need real translations; bundles load per language (see docs/archive/侧栏-Git-插件-PWA与移动端_2026-12-25.md).
 await initI18n();

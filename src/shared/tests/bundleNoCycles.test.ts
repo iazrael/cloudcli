@@ -1,6 +1,7 @@
-import { describe, it, expect } from 'vitest';
 import fs from 'fs';
 import path from 'path';
+
+import { describe, it, expect } from 'vitest';
 
 describe('Production bundle integrity', () => {
   it('should not contain circular dependencies between JS bundle chunks', () => {

@@ -4,13 +4,13 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import { initI18n } from '@/modules/i18n';
+import MessageComponent from '@/modules/chat/transcript/MessageComponent';
+import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
+import type { ChatMessage, SideQuestionStatus } from '@/shared/types';
 
 // The aside label, pending shimmer and dismiss control all come from real
 // translations; wait for the language packs before the first render.
 await initI18n();
-import MessageComponent from '@/modules/chat/transcript/MessageComponent';
-import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
-import type { ChatMessage, SideQuestionStatus } from '@/shared/types';
 
 /**
  * A side question is drawn where it was asked, marked as an aside: a label

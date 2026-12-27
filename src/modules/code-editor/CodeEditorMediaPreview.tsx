@@ -399,7 +399,7 @@ export default function CodeEditorMediaPreview({
           type="button"
           onClick={() => void handleDownloadMedia()}
           disabled={isDownloadingMedia}
-          className="flex items-center justify-center rounded-md p-1.5 text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white disabled:cursor-wait disabled:opacity-40"
+          className="flex items-center justify-center rounded-md p-1.5 text-gray-600 hover:bg-gray-100 hover:text-gray-900 disabled:cursor-wait disabled:opacity-40 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white"
           aria-label={isDownloadingMedia ? labels.downloading : labels.download}
           title={isDownloadingMedia ? labels.downloading : labels.download}
         >
