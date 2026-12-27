@@ -165,12 +165,27 @@ test('selecting a catalog entry is inert until explicitly switched and shows mod
   expect(writes).toEqual(['enable']);
 });
 
-test('pending archive uses actual transfer size rather than unpacked model size', async () => {
+test('pending archive uses actual transfer size and orders model, progress, cancel, then punctuation', async () => {
   const pending = {modelId:'x-asr', label:'X-ASR 160ms', revision:'new', source:'https://example.com/asset', totalBytes:120*1048576, downloadBytes:80*1048576, importDirectory:'/test/new'};
-  state = {...state,status:'downloading',bytes:40*1048576,transferBytes:pending.downloadBytes,pendingModel:pending};
+  state = {
+    ...state,
+    status:'downloading',
+    bytes:40*1048576,
+    transferBytes:pending.downloadBytes,
+    pendingModel:pending,
+    catalog:[pending],
+    punctuation:{ enabled:false, status:'disabled', bytes:0, downloadBytes:64717756, totalBytes:75519198 },
+  };
   render(<LocalAsrSettingsCard/>);
-  expect((await screen.findByRole('progressbar')).getAttribute('aria-valuenow')).toBe('50');
+  const progress = await screen.findByRole('progressbar');
+  expect(progress.getAttribute('aria-valuenow')).toBe('50');
   expect(screen.getByText('40.0 / 80.0 MiB')).toBeTruthy();
+  const select = screen.getByRole('combobox', { name: 'Model' });
+  const cancel = screen.getByRole('button', { name: 'Cancel download' });
+  const punct = screen.getByRole('switch', { name: 'Auto punctuation' });
+  expect(select.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(progress.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(cancel.compareDocumentPosition(punct) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 test('insecure non-HTTPS origin shows a concise HTTPS-required notice without controls', () => {
