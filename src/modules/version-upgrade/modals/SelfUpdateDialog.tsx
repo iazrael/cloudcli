@@ -145,7 +145,7 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                                 </a>
                             )}
                         </>
-                    ) : <dl className="space-y-1 text-sm text-gray-700 dark:text-gray-300">
+                    ) : <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm text-gray-700 dark:text-gray-300">
                         <InfoRow label={t('versionUpdate.runningBuild')} value={BUILD_INFO.describe || shortHash(status?.builtCommit)} />
                         {BUILD_INFO.buildTime && (
                             <InfoRow label={t('versionUpdate.buildTime')} value={BUILD_INFO.buildTime} />
@@ -269,10 +269,11 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
 
 function InfoRow({ label, value }: { label: string; value: string }) {
     return (
-        <div className="flex items-center justify-between gap-3">
-            <dt className="font-medium">{label}</dt>
-            <dd className="font-mono text-gray-900 dark:text-white">{value}</dd>
-        </div>
+        <>
+            {/* Labels stay on one line so narrow screens shrink the value column, never the label ("源仓库" → "源仓/库"). */}
+            <dt className="whitespace-nowrap font-medium">{label}</dt>
+            <dd className="min-w-0 font-mono text-gray-900 dark:text-white">{value}</dd>
+        </>
     );
 }
 
