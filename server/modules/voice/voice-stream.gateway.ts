@@ -360,7 +360,9 @@ export function createVoiceStreamGateway<T>(dependencies: GatewayDeps<T>) {
       let draftText: string | undefined;
       if (draft !== undefined) {
         if (typeof draft !== 'string') { fail(current, 'draft_invalid'); return; }
-        if (draft.trim().length > VOICE_MAX_DRAFT_CHARS) { fail(current, 'draft_too_long'); return; }
+        // The raw length is the bound: a whitespace-padded draft could otherwise slip
+        // past a trimmed check while still carrying more characters than allowed.
+        if (draft.length > VOICE_MAX_DRAFT_CHARS) { fail(current, 'draft_too_long'); return; }
         // Keep the raw draft: composition must preserve Markdown indentation and
         // trailing newlines; only all-whitespace drafts mean "transcript only".
         if (draft.trim()) draftText = draft;

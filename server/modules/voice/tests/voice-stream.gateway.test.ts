@@ -406,6 +406,28 @@ test('a finish draft merges into one plain message; invalid drafts fail without 
     const silent = await terminal(client, 'rejected');
     assert.equal(silent.code, 'empty_audio');
     assert.equal(env.submitCount, 2);
+
+    // The raw length is the bound: whitespace padding cannot smuggle extra characters
+    // past a trimmed check.
+    client = await env.connect();
+    ({ turnId } = await env.start(client, 'session-draft'));
+    client.ws.send(frame(0));
+    client.send({ type: 'finish', turnId, lastSeq: 0, draft: `${' '.repeat(32_768)}x` });
+    const padded = await terminal(client, 'failed');
+    assert.equal(padded.code, 'draft_too_long');
+    assert.equal(env.submitCount, 2);
+    client.ws.close();
+
+    // A draft of exactly the cap in raw characters passes the entry check.
+    env.nativeFinal = 'hello 世界';
+    env.expectSubmitText = `${'a'.repeat(32_768)}\nhello 世界`;
+    client = await env.connect();
+    ({ turnId } = await env.start(client, 'session-draft'));
+    client.ws.send(frame(0));
+    client.send({ type: 'finish', turnId, lastSeq: 0, draft: 'a'.repeat(32_768) });
+    await terminal(client, 'accepted');
+    assert.equal(env.submitTexts.at(-1), `${'a'.repeat(32_768)}\nhello 世界`);
+    assert.equal(env.submitCount, 3);
   } finally { await env.stop(); }
 });
 

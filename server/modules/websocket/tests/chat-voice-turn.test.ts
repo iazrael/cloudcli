@@ -146,6 +146,32 @@ test('launch claim denial, archived session, deactivated user and slash transcri
   });
 });
 
+test('the submitted message keeps composer spacing while validation reads the trimmed text', async () => {
+  await fixture(async (userId) => {
+    let launched: string | undefined;
+    const deps = { runtime: gateway(async (_provider, command) => { launched = command; }) };
+    const validate = await validateInteractiveVoiceTurn({ userId, sessionId }, deps);
+    assert.ok(validate.allowed);
+    // A merged draft's first-line indentation must survive into the launched prompt.
+    const indented = await submitInteractiveVoiceTurn({
+      userId, sessionId, content: '    缩进草稿\n转写内容', ...validate, onBeforeEngineLaunch: () => true,
+    }, deps);
+    assert.ok(indented.accepted);
+    await waitForRunToEnd();
+    assert.equal(launched, '    缩进草稿\n转写内容');
+    // Slash detection still reads the normalized text, not the raw bytes.
+    const paddedSlash = await submitInteractiveVoiceTurn({
+      userId, sessionId, content: '   /clear', ...validate, onBeforeEngineLaunch: () => true,
+    }, deps);
+    assert.equal(paddedSlash.accepted, false);
+    // Pure-whitespace content is still rejected as empty.
+    const blank = await submitInteractiveVoiceTurn({
+      userId, sessionId, content: '   \n  ', ...validate, onBeforeEngineLaunch: () => true,
+    }, deps);
+    assert.equal(blank.accepted, false);
+  });
+});
+
 test('archive during async execution hook is checked again at the engine gate', async () => {
   await fixture(async (userId) => {
     let claims = 0;

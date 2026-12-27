@@ -9,7 +9,7 @@ import { closeNotificationAudioContext, IS_PLATFORM, setVoiceCaptureActive } fro
 import { getChatDraftSessionGeneration, subscribeToChatDrafts } from '@/shared/chatDrafts';
 import { clearVoiceReceipts, forgetVoiceReceipt, readVoiceReceipt, rememberVoiceReceipt } from '@/shared/voiceReceipts';
 import type { VoiceInputState, VoiceTurnTarget } from '@/shared/types';
-import { VOICE_PROTOCOL, VOICE_VERSION, VOICE_FRAME_SAMPLES, VOICE_HEADER_BYTES, VOICE_SAMPLE_RATE, VOICE_MAX_AUDIO_SECONDS } from '@shared/protocol/voice';
+import { VOICE_PROTOCOL, VOICE_VERSION, VOICE_FRAME_SAMPLES, VOICE_HEADER_BYTES, VOICE_SAMPLE_RATE, VOICE_MAX_AUDIO_SECONDS, VOICE_MAX_DRAFT_CHARS } from '@shared/protocol/voice';
 import type { VoiceServerMessage } from '@shared/protocol/voice';
 
 type Turn = {
@@ -463,6 +463,13 @@ export function useVoiceInput(
     }
     // The frozen draft rides only to hosts that advertised the capability; without the
     // flag (older host) the turn stays transcript-only and the composer keeps its draft.
+    // A draft past the character cap would overflow the socket's frame limit and close the
+    // connection as a plain cancel, losing the already-shown transcript — fail the turn
+    // locally instead so the transcript and draft both land back in the composer.
+    if (turn.supportsDraft && turn.draftText && turn.draftText.length > VOICE_MAX_DRAFT_CHARS) {
+      dispose(turn, 'draft_too_long', true);
+      return;
+    }
     const draftText = turn.supportsDraft && turn.draftText ? turn.draftText : undefined;
     turn.intent = 'finished';
     if (turn.target) rememberVoiceReceipt(turn.account,turn.target.sessionId,turn.requestId);

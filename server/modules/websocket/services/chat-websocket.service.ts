@@ -845,10 +845,13 @@ export async function submitInteractiveVoiceTurn(
   const validated = await validateInteractiveVoiceTurn(input, dependencies);
   if (!validated.allowed) return { accepted: false, reason: validated.reason };
   if (!matchesVoiceTarget(input.target, validated.target)) return { accepted: false, reason: 'The conversation destination changed.' };
-  const content = input.content.trim();
+  // Validation reads the normalized text; the submitted message keeps the composer's
+  // original spacing so a merged draft's first-line indentation survives.
+  const content = input.content;
+  const normalized = content.trim();
   // Slash-prefixed input can invoke provider commands. A transcript is not a
   // control frame: reject this ambiguous case rather than silently executing it.
-  if (!content || content.length > 32_768 || content.startsWith('/')) {
+  if (!normalized || normalized.length > 32_768 || normalized.startsWith('/')) {
     return { accepted: false, reason: 'Voice must contain plain message text.' };
   }
 

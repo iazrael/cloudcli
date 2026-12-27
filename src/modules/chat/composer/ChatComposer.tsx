@@ -408,7 +408,10 @@ function ChatComposer({
     };
   }, [prepareVoiceTarget]);
   const wrappedOnVoiceAccepted = useCallback((sessionId: string, attachmentIds?: string[]) => {
-    if (voiceDraftOriginRef.current) voiceDraftOriginRef.current.accepted = true;
+    // Only this turn's own session may stamp the origin: a receipt recovered for a
+    // different session (switched while parked) must never clear another scope's draft.
+    const origin = voiceDraftOriginRef.current;
+    if (origin && origin.scope === sessionId) origin.accepted = true;
     onVoiceAccepted?.(sessionId, attachmentIds);
   }, [onVoiceAccepted]);
   // Read at the hook's release freeze so the finish frame carries the pre-voice draft.
@@ -512,10 +515,17 @@ function ChatComposer({
         // receipt confirmed it, so the draft left with the turn. Clear the box only when
         // it still holds exactly what went out: edits parked during the uncertain wait and
         // foreign writes re-based after the freeze are newer than the submission and stay.
-        const unchanged = voiceDraftParkedRef.current ? input === submittedDraft : origin.text === submittedDraft;
+        // A foreign write batched into this same render never ran the re-base above, so
+        // an out-of-sync `input` also counts as newer content and is kept whole.
+        const pendingForeignWrite = !voiceDraftParkedRef.current && input !== voiceDraftSyncedRef.current;
+        const unchanged = pendingForeignWrite
+          ? false
+          : voiceDraftParkedRef.current
+            ? input === submittedDraft
+            : origin.text === submittedDraft;
         if (unchanged) {
           replaceVoiceDraft('', origin.scope, true);
-        } else if (!voiceDraftParkedRef.current) {
+        } else if (!voiceDraftParkedRef.current && !pendingForeignWrite) {
           // Only the frozen copy was submitted; the newer re-based draft just loses the
           // transcript it was mapped with.
           replaceVoiceDraft(origin.text, origin.scope, true);
@@ -562,8 +572,18 @@ function ChatComposer({
     // the stored draft back to the old session only).
     if (origin.scope !== voiceScope) return;
     if (input !== voiceDraftSyncedRef.current) {
-      // A foreign write landed in the draft (quote recall): re-base onto it instead of clobbering it.
-      origin.text = input;
+      // A foreign write landed in the draft (quote recall): re-base onto it instead of
+      // clobbering it, with the live transcript stripped back out — the box it was
+      // appended to holds a transient subtitle, not yet-final text, and freezing it
+      // would send the partial recognition twice (once as draft, once as transcript).
+      let rebased = input;
+      if (voice.text) {
+        const mapped = `\n${voice.text}`;
+        const at = rebased.indexOf(mapped);
+        if (at >= 0) rebased = rebased.slice(0, at) + rebased.slice(at + mapped.length);
+        else if (rebased.startsWith(voice.text)) rebased = rebased.slice(voice.text.length);
+      }
+      origin.text = rebased;
       voiceDraftSyncedRef.current = input;
     }
     const next = `${origin.text}${origin.text && voice.text ? '\n' : ''}${voice.text}`;

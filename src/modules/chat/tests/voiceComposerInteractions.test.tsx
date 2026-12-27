@@ -455,6 +455,98 @@ describe('ChatComposer voice draft migration, persistence, and send gating', () 
     expect(replace).toHaveBeenLastCalledWith('original text\nspoken words', 'session-1', { persist: true });
   });
 
+  test('a quote appended during recording re-bases without the transient transcript', () => {
+    let input = '请检查';
+    const replace = vi.fn((text: string) => {
+      input = text;
+    });
+    const { props, rerender } = renderComposer({
+      input,
+      onVoiceDraftReplace: replace,
+    });
+
+    let bump = 0;
+    const sync = () => {
+      bump += 1;
+      rerender(<ChatComposer {...props} input={input} placeholder={`Type a message...${' '.repeat(bump)}`} />);
+    };
+
+    voiceFixture.state = 'recording';
+    voiceFixture.text = '这段代码';
+    sync();
+    expect(input).toBe('请检查\n这段代码');
+
+    // appendQuoteToDraft appends onto the whole mapped box, transient subtitle included.
+    input = '请检查\n这段代码\n\n> 引用内容\n\n';
+    sync();
+    // The re-base strips the live subtitle back out of the frozen draft, then remaps it
+    // as the live tail, so the partial recognition can never be sent as draft text too.
+    expect(input).toBe('请检查\n\n> 引用内容\n\n\n这段代码');
+    expect(replace).toHaveBeenLastCalledWith('请检查\n\n> 引用内容\n\n\n这段代码', 'session-1', { persist: false });
+  });
+
+  test('an accepted receipt for another session never clears this turn draft', () => {
+    let input = 'original text';
+    const replace = vi.fn((text: string) => {
+      input = text;
+    });
+    const { props, rerender } = renderComposer({
+      input,
+      onVoiceDraftReplace: replace,
+    });
+
+    let bump = 0;
+    const sync = () => {
+      bump += 1;
+      rerender(<ChatComposer {...props} input={input} placeholder={`Type a message...${' '.repeat(bump)}`} />);
+    };
+
+    voiceFixture.state = 'recording';
+    voiceFixture.text = 'spoken words';
+    sync();
+    voiceFixture.submittedDraftRef.current = 'original text';
+
+    // A receipt recovered for a different session must not stamp this origin: the
+    // settled draft is restored instead of cleared.
+    voiceFixture.lastAccepted?.('session-2');
+    voiceFixture.state = 'idle';
+    voiceFixture.text = '';
+    sync();
+    expect(input).toBe('original text');
+    expect(replace).toHaveBeenLastCalledWith('original text', 'session-1', { persist: true });
+  });
+
+  test('a foreign write batched with the acceptance is kept whole', () => {
+    let input = 'original text';
+    const replace = vi.fn((text: string) => {
+      input = text;
+    });
+    const { props, rerender } = renderComposer({
+      input,
+      onVoiceDraftReplace: replace,
+    });
+
+    let bump = 0;
+    const sync = () => {
+      bump += 1;
+      rerender(<ChatComposer {...props} input={input} placeholder={`Type a message...${' '.repeat(bump)}`} />);
+    };
+
+    voiceFixture.state = 'recording';
+    voiceFixture.text = 'spoken words';
+    sync();
+    voiceFixture.submittedDraftRef.current = 'original text';
+    voiceFixture.lastAccepted?.('session-1');
+
+    // One rerender carries both the acceptance and a foreign write: the write never ran
+    // the re-base, so it is treated as newer content and kept instead of cleared.
+    input = 'original text\nspoken words\n\n> 批量到达的新引用\n\n';
+    voiceFixture.state = 'idle';
+    voiceFixture.text = '';
+    sync();
+    expect(input).toBe('original text\nspoken words\n\n> 批量到达的新引用\n\n');
+  });
+
   test('disables send menu, overflow menu, and schedule controls during active voice recording', () => {
     voiceFixture.state = 'recording';
     const onScheduleMessage = vi.fn();

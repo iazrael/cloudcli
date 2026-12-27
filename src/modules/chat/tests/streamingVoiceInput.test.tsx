@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { clearVoiceDiagnostics, readVoiceDiagnostics } from '@/shared/diagnostics/voiceDiagnostics';
+import { VOICE_MAX_DRAFT_CHARS } from '@shared/protocol/voice';
 
 const api = vi.hoisted(() => ({ asrTicket: vi.fn(), asrStatus: vi.fn() }));
 vi.mock('@/shared/api', () => ({api:{voice:api}}));
@@ -135,6 +136,23 @@ test('release freezes the draft; only a draft-capable host receives it in the fi
   act(()=>node().emit({type:'flushed'}));
   expect(JSON.parse(latest().sent.at(-1) as string)).toEqual({type:'finish',turnId:'turn-legacy',lastSeq:0});
   expect(legacy.result.current.submittedDraftRef.current).toBeNull();
+});
+test('a draft past the character cap fails locally instead of overflowing the socket', async()=>{
+  const hook=renderHook(()=>useVoiceInput('session-1',target,undefined,'1',()=>'超'.repeat(VOICE_MAX_DRAFT_CHARS+1)));
+  await act(async()=>hook.result.current.start());
+  act(()=>latest().open());
+  await act(async()=>latest().deliver({type:'ready',turnId:'turn',codec:'pcm_s16le',rate:16000,channels:1,supportsDraft:true}));
+  await waitFor(()=>expect(hook.result.current.state).toBe('recording'));
+  act(()=>latest().deliver({type:'partial',turnId:'turn',segment:0,revision:1,text:'已经显示的转写'}));
+  act(()=>node().emit({type:'pcm',samples:new Int16Array(640).fill(123)}));
+  act(()=>hook.result.current.finish());
+  act(()=>node().emit({type:'flushed'}));
+  // No finish frame may leave: an oversized draft would close the socket as a plain
+  // cancel (1009) and silently drop the already-shown transcript.
+  expect(latest().sent.every(frame=>typeof frame!=='string'||!frame.includes('"finish"'))).toBe(true);
+  expect(hook.result.current.error).toBe('draft_too_long');
+  // The recognized text is preserved for the composer's failure restore.
+  expect(hook.result.current.text).toBe('已经显示的转写');
 });
 test('existing PCM updates an ephemeral RMS meter at most every 100ms without changing wire frames', async () => {
   const hook = await ready();
