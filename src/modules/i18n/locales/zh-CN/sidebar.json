@@ -164,7 +164,9 @@
     "deployActionHint": "点击部署并重启",
     "deployOpenHint": "点击查看部署状态",
     "updating": "正在更新…",
-    "viewProgress": "查看进度"
+    "viewProgress": "查看进度",
+    "reloadReady": "新版本已就绪",
+    "reloadHint": "点击刷新页面"
   },
   "search": {
     "modeProjects": "项目",

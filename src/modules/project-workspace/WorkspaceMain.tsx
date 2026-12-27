@@ -1,4 +1,6 @@
+import { RefreshCw, X } from 'lucide-react';
 import React, { useCallback, useEffect, type Dispatch, type SetStateAction, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import { ChatInterface } from '@/modules/chat';
 import { FileTree } from '@/modules/file-tree';
@@ -11,6 +13,7 @@ import { ScheduledJobsPanel, useScheduledJobsEnabled } from '@/modules/scheduled
 import { usePendingScheduledMessages } from '@/shared/hooks/usePendingScheduledMessages';
 import { usePaletteOpsRegister } from '@/modules/command-palette';
 import type { AppTab, DirectoryRevealRequest, Project, ProjectSession, SessionEstablishedContext, SessionNavigationOptions, SettingsMainTab } from '@/shared/types';
+import { hardReloadPage } from '@/shared/utils';
 import { useUiPreferences } from '@/shared/context/UiPreferencesContext';
 import {
   useProcessingSessions,
@@ -48,6 +51,8 @@ type WorkspaceMainProps = {
   onProjectsRefresh: () => void;
   /** Persists a new title for a session; resolves false when the backend refuses it. Used by the header's inline rename. */
   onRenameSession: (sessionId: string, summary: string) => Promise<boolean>;
+  /** True once the running server serves a newer build commit than this loaded page. */
+  updateReloadAvailable?: boolean;
 };
 
 /** Rendered by ProjectMainRegion to show the selected project's active tab: chat, files, shell, git, browser or a plugin. */
@@ -71,7 +76,11 @@ function WorkspaceMain({
   onProjectSelect,
   onProjectsRefresh,
   onRenameSession,
+  updateReloadAvailable = false,
 }: WorkspaceMainProps) {
+  const { t } = useTranslation('common');
+  // Lets mobile users dismiss the top reload strip without hiding the sidebar footer entry.
+  const [reloadBannerDismissed, setReloadBannerDismissed] = useState(false);
   const preferences = useUiPreferences();
   const { showRawParameters, showThinking, sendByCtrlEnter } = preferences;
   // Wiring the session-activity map in here is what makes the composer's
@@ -215,6 +224,35 @@ function WorkspaceMain({
         onMenuClick={onMenuClick}
         onRenameSession={onRenameSession}
       />
+
+      {isMobile && updateReloadAvailable && !reloadBannerDismissed && (
+        <div
+          role="status"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-blue-200/70 bg-blue-50/90 px-3 py-1.5 text-xs text-blue-800 dark:border-blue-800/50 dark:bg-blue-950/60 dark:text-blue-200"
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <RefreshCw className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+            <span className="truncate font-medium">{t('versionUpdate.reloadBanner')}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={hardReloadPage}
+              className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-medium text-white active:bg-blue-700"
+            >
+              {t('versionUpdate.buttons.reloadNow')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setReloadBannerDismissed(true)}
+              aria-label={t('versionUpdate.buttons.close')}
+              className="rounded p-1 text-blue-600/80 hover:bg-blue-100 dark:text-blue-300/80 dark:hover:bg-blue-900/50"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className={`flex min-h-0 min-w-[200px] flex-col overflow-hidden ${editorExpanded ? 'hidden' : ''} flex-1`}>

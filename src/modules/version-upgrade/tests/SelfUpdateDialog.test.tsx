@@ -56,15 +56,20 @@ function makeStatus(overrides: Partial<SystemUpdateStatus> = {}): SystemUpdateSt
     return base;
 }
 
-function makeController(status: SystemUpdateStatus | null): SystemUpdateController {
+function makeController(
+    status: SystemUpdateStatus | null,
+    overrides: Partial<SystemUpdateController> = {},
+): SystemUpdateController {
     return {
         status,
         updateAvailable: Boolean(status?.supported && status.availableMode),
         deployConfigured: Boolean(status?.deployConfigured),
         isUpdating: status?.job?.state === 'running' || status?.job?.state === 'restarting',
+        reloadAvailable: false,
         isChecking: false,
         checkNow: vi.fn(async () => status),
         reload: vi.fn(async () => status),
+        ...overrides,
     };
 }
 
@@ -272,4 +277,35 @@ it('shows build time in self-update info rows and npm mode when available', () =
     }))));
     expect(screen.getByText(/v2\.40\.0-3-gabc1234/)).toBeTruthy();
     expect(screen.getByText(/versionUpdate\.buildTime.*2026-12-27 11:20/)).toBeTruthy();
+});
+
+it('highlights the source repo target version only while an update is pending or running', () => {
+    const { rerender } = render(modal(makeController(makeStatus({
+        branch: 'main', upstream: null, remoteCommit: null, behind: 1, commits: [],
+        headCommit: '56d78425a', builtCommit: '38de75b50', repoVersion: '2.41.0',
+        availableMode: 'deploy', deployConfigured: true,
+    }))));
+    const highlighted = screen.getByText('main@56d7842·v2.41.0');
+    expect(highlighted.className).toContain('text-blue-700');
+
+    rerender(modal(makeController(makeStatus({
+        branch: 'main', upstream: null, remoteCommit: null, behind: 0, commits: [],
+        headCommit: '38de75b50', builtCommit: '38de75b50', repoVersion: '2.41.0',
+        availableMode: null, deployConfigured: true,
+    }))));
+    const calm = screen.getByText('main@38de75b·v2.41.0');
+    expect(calm.className).not.toContain('text-blue-700');
+});
+
+it('shows a manual reload action when reopened after a newer build is live', () => {
+    render(modal(makeController(
+        makeStatus({
+            branch: 'main', upstream: null, remoteCommit: null, behind: 0, commits: [],
+            headCommit: '56d78425a', builtCommit: '56d78425a', repoVersion: '2.41.0',
+            availableMode: null, deployConfigured: true,
+        }),
+        { reloadAvailable: true },
+    )));
+    expect(screen.getByText('versionUpdate.reloadBanner')).toBeTruthy();
+    expect(screen.getByText('versionUpdate.buttons.reloadNow')).toBeTruthy();
 });

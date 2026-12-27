@@ -402,13 +402,15 @@ export type Project = {
  */
 export type { SystemUpdateRefusal, SystemUpdateStatus };
 
-/** What `useSystemUpdate` hands to the sidebar and the version modal. */
+/** What `useSystemUpdate` hands to the workspace shell, sidebar and version modal. */
 export type SystemUpdateController = {
   status: SystemUpdateStatus | null;
   updateAvailable: boolean;
   /** Whether this install has a deployable source repository; the sidebar keeps a standing deploy entry for it. */
   deployConfigured: boolean;
   isUpdating: boolean;
+  /** True once the running server serves a different build commit than this page loaded. */
+  reloadAvailable: boolean;
   isChecking: boolean;
   checkNow: () => Promise<SystemUpdateStatus | null>;
   reload: (refresh?: boolean) => Promise<SystemUpdateStatus | null>;

@@ -28,15 +28,20 @@ function makeStatus(overrides: Partial<SystemUpdateStatus> = {}): SystemUpdateSt
     };
 }
 
-function makeController(status: SystemUpdateStatus | null): SystemUpdateController {
+function makeController(
+    status: SystemUpdateStatus | null,
+    overrides: Partial<SystemUpdateController> = {},
+): SystemUpdateController {
     return {
         status,
         updateAvailable: Boolean(status?.supported && status.availableMode),
         deployConfigured: Boolean(status?.deployConfigured),
         isUpdating: status?.job?.state === 'running' || status?.job?.state === 'restarting',
+        reloadAvailable: false,
         isChecking: false,
         checkNow: vi.fn(async () => status),
         reload: vi.fn(async () => status),
+        ...overrides,
     };
 }
 
@@ -115,5 +120,24 @@ describe('SidebarFooter deploy entry', () => {
         renderFooter(makeController(makeStatus({ deployConfigured: false })));
         expect(screen.queryByText('version.deployUpToDate')).toBeNull();
         expect(screen.queryByText('version.deployAvailable')).toBeNull();
+    });
+
+    it('offers a reload entry when a newer build is already live', () => {
+        const replaceSpy = vi.fn();
+        const originalLocation = window.location;
+        Object.defineProperty(window, 'location', {
+            configurable: true,
+            value: { ...originalLocation, href: 'http://localhost:3030/session/s1', replace: replaceSpy },
+        });
+        try {
+            renderFooter(makeController(makeStatus(), { reloadAvailable: true }));
+            expect(screen.getAllByText('version.reloadReady').length).toBeGreaterThan(0);
+            expect(screen.getAllByText('version.reloadHint').length).toBeGreaterThan(0);
+            fireEvent.click(screen.getAllByText('version.reloadReady')[0]);
+            expect(replaceSpy).toHaveBeenCalledOnce();
+            expect(replaceSpy.mock.calls[0][0]).toContain('_hardReload=');
+        } finally {
+            Object.defineProperty(window, 'location', { configurable: true, value: originalLocation });
+        }
     });
 });

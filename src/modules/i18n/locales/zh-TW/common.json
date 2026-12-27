@@ -372,7 +372,8 @@
       "checking": "檢查中…",
       "pullAndRestart": "更新並重新啟動",
       "rebuildAndRestart": "建置並重新啟動",
-      "deploy": "部署並重新啟動"
+      "deploy": "部署並重新啟動",
+      "reloadNow": "重新整理"
     },
     "rebuildTitle": "本機程式碼已更新",
     "deployTitle": "有新建置可部署",
@@ -424,6 +425,7 @@
     },
     "waitingForServer": "等待服務重新啟動…",
     "updateSucceeded": "更新完成，正在重新整理頁面…",
+    "reloadBanner": "新版本已就緒",
     "failedWith": "更新失敗：{{error}}",
     "refusal": {
       "target-changed": "目標版本已變更，請重新檢查並確認。",

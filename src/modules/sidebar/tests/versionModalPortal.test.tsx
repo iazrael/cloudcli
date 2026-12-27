@@ -26,7 +26,7 @@ it('portals the version modal to document.body, out of any transformed sidebar a
             onConfirmDeleteSession={noop} onArchiveSession={noop} onConfirmDeleteSessions={noop}
             showVersionModal={true} onCloseVersionModal={noop} releaseInfo={null}
             currentVersion="2.40.0" latestVersion={null} updateAvailable={false}
-            selfUpdate={{ status: null, updateAvailable: false, deployConfigured: false, isUpdating: false, isChecking: false, checkNow: async () => null, reload: async () => null }}
+            selfUpdate={{ status: null, updateAvailable: false, deployConfigured: false, isUpdating: false, reloadAvailable: false, isChecking: false, checkNow: async () => null, reload: async () => null }}
             t={i18next.t}
         />,
         { container: host },

@@ -1,7 +1,8 @@
-import { Settings, ArrowUpCircle, AlertTriangle } from 'lucide-react';
+import { Settings, ArrowUpCircle, AlertTriangle, RefreshCw } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
 import type { ReleaseInfo, SystemUpdateController } from '@/shared/types';
+import { hardReloadPage } from '@/shared/utils';
 
 type SidebarFooterProps = {
   updateAvailable: boolean;
@@ -32,9 +33,13 @@ export default function SidebarFooter({
   const deployEntry = selfUpdate.deployConfigured;
   const status = selfUpdate.status;
   const deployUnavailable = deployEntry && status != null && !status.supported;
-  const highlighted = selfUpdate.updateAvailable || selfUpdate.isUpdating || (!deployEntry && updateAvailable);
+  const reloadReady = selfUpdate.reloadAvailable;
+  const highlighted = reloadReady || selfUpdate.updateAvailable || selfUpdate.isUpdating || (!deployEntry && updateAvailable);
   const showUpdateEntry = highlighted || deployUnavailable;
+  const handleEntryClick = reloadReady ? hardReloadPage : onShowVersionModal;
+  const EntryIcon = reloadReady ? RefreshCw : ArrowUpCircle;
   const [updateTitle, updateHint] = (() => {
+    if (reloadReady) return [t('version.reloadReady'), t('version.reloadHint')];
     if (selfUpdate.isUpdating) return [t('version.updating'), t('version.viewProgress')];
     if (deployEntry) {
       if (selfUpdate.updateAvailable) return [t('version.deployAvailable'), t('version.deployActionHint')];
@@ -76,10 +81,10 @@ export default function SidebarFooter({
           <div className="hidden px-2 py-1.5 md:block">
             <button
               className={`group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${highlighted ? 'hover:bg-blue-50/80 dark:hover:bg-blue-900/15' : 'hover:bg-accent/60'}`}
-              onClick={onShowVersionModal}
+              onClick={handleEntryClick}
             >
               <div className="relative flex-shrink-0">
-                <ArrowUpCircle className={`h-4 w-4 ${highlighted ? 'text-blue-500 dark:text-blue-400' : 'text-muted-foreground'}`} />
+                <EntryIcon className={`h-4 w-4 ${highlighted ? 'text-blue-500 dark:text-blue-400' : 'text-muted-foreground'}`} />
                 {highlighted && <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500" />}
               </div>
               <div className="min-w-0 flex-1">
@@ -97,10 +102,10 @@ export default function SidebarFooter({
           <div className="px-3 py-2 md:hidden">
             <button
               className={`flex h-11 w-full items-center gap-3 rounded-xl border px-3.5 transition-all active:scale-[0.98] ${highlighted ? 'border-blue-200/60 bg-blue-50/80 dark:border-blue-700/40 dark:bg-blue-900/15' : 'border-border/60 bg-muted/40'}`}
-              onClick={onShowVersionModal}
+              onClick={handleEntryClick}
             >
               <div className="relative flex-shrink-0">
-                <ArrowUpCircle className={`h-4 w-4 ${highlighted ? 'text-blue-500 dark:text-blue-400' : 'text-muted-foreground'}`} />
+                <EntryIcon className={`h-4 w-4 ${highlighted ? 'text-blue-500 dark:text-blue-400' : 'text-muted-foreground'}`} />
                 {highlighted && <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500" />}
               </div>
               <div className="min-w-0 flex-1 text-left">

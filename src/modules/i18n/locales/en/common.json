@@ -412,7 +412,8 @@
       "checking": "Checking…",
       "pullAndRestart": "Update & restart",
       "rebuildAndRestart": "Rebuild & restart",
-      "deploy": "Deploy & restart"
+      "deploy": "Deploy & restart",
+      "reloadNow": "Reload"
     },
     "rebuildTitle": "Local code changed",
     "deployTitle": "A new build is ready to deploy",
@@ -467,6 +468,7 @@
     },
     "waitingForServer": "Waiting for the server to come back…",
     "updateSucceeded": "Updated. Reloading the page…",
+    "reloadBanner": "New version ready",
     "failedWith": "Update failed: {{error}}",
     "refusal": {
       "target-changed": "The target changed. Check again and confirm the new version.",

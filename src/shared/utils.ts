@@ -547,6 +547,46 @@ export function formatBuildVersion(version: string, commit: string): string {
   return `v${version}(${commit})`;
 }
 
+/**
+ * Normalizes a git commit hash for cross-source comparison between the server's
+ * full `dist/build-info.json` commit and the client's short `BUILD_INFO.commit`
+ * (which may include a `-dirty` suffix). Returns null for unknown/non-hex values.
+ */
+function normalizeGitHash(value: string | null | undefined): string | null {
+  if (!value) {
+    return null;
+  }
+  const normalized = value.trim().replace(/-dirty$/i, '').toLowerCase();
+  return /^[0-9a-f]{7,40}$/.test(normalized) ? normalized : null;
+}
+
+/**
+ * Reports whether two git commit identifiers refer to different builds. Returns
+ * false when either side is missing or non-hex (dev servers, release tarballs)
+ * so callers never show a bogus reload or highlight state.
+ */
+export function isDifferentBuildCommit(
+  first: string | null | undefined,
+  second: string | null | undefined,
+): boolean {
+  const normalizedFirst = normalizeGitHash(first);
+  const normalizedSecond = normalizeGitHash(second);
+  if (!normalizedFirst || !normalizedSecond) {
+    return false;
+  }
+  return !normalizedFirst.startsWith(normalizedSecond) && !normalizedSecond.startsWith(normalizedFirst);
+}
+
+/**
+ * Reloads the current page while bypassing cached assets from the previous
+ * build. Used after a self-update completes or when the user accepts a reload prompt.
+ */
+export function hardReloadPage(): void {
+  const url = new URL(window.location.href);
+  url.searchParams.set('_hardReload', Date.now().toString());
+  window.location.replace(url.toString());
+}
+
 // ---------------------------
 
 //----------------- FILE DOWNLOAD HAND-OFF ------------

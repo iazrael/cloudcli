@@ -4,13 +4,19 @@ import { useProjectMainState } from '@/modules/project-workspace/context/Project
 import type { SessionEstablishedContext, SessionNavigationOptions,ProjectWorkspaceShellProps } from '@/shared/types';
 import WorkspaceMain from '@/modules/project-workspace/WorkspaceMain';
 
+type ProjectMainRegionProps = ProjectWorkspaceShellProps & {
+  /** True once the server runs a newer build commit than this loaded page. */
+  updateReloadAvailable?: boolean;
+};
+
 /** Rendered by ProjectWorkspaceShell to bind this module's project state to WorkspaceMain. */
 function ProjectMainRegion({
   isMobile,
   ws,
   sendMessage,
   navigate,
-}: ProjectWorkspaceShellProps) {
+  updateReloadAvailable = false,
+}: ProjectMainRegionProps) {
   const {
     selectedProject,
     selectedSession,
@@ -78,6 +84,7 @@ function ProjectMainRegion({
       onProjectSelect={handleProjectSelect}
       onProjectsRefresh={handleProjectsRefresh}
       onRenameSession={renameSession}
+      updateReloadAvailable={updateReloadAvailable}
     />
   );
 }

@@ -78,7 +78,19 @@ function renderSidebarRegion(sidebarOpen: boolean) {
   };
   return (
     <MockSidebarStateContext.Provider value={value}>
-      <ProjectSidebarRegion isMobile={true} />
+      <ProjectSidebarRegion
+        isMobile={true}
+        selfUpdate={{
+          status: null,
+          updateAvailable: false,
+          deployConfigured: false,
+          isUpdating: false,
+          reloadAvailable: false,
+          isChecking: false,
+          checkNow: async () => null,
+          reload: async () => null,
+        }}
+      />
     </MockSidebarStateContext.Provider>
   );
 }

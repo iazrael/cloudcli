@@ -1,5 +1,7 @@
-import { CalendarClock, Settings, Sparkles, PanelLeftOpen, AlertTriangle } from 'lucide-react';
+import { CalendarClock, Settings, Sparkles, PanelLeftOpen, AlertTriangle, RefreshCw } from 'lucide-react';
 import type { TFunction } from 'i18next';
+
+import { hardReloadPage } from '@/shared/utils';
 
 type SidebarCollapsedProps = {
   onExpand: () => void;
@@ -10,6 +12,7 @@ type SidebarCollapsedProps = {
   pendingScheduledMessagesCount?: number;
   onOpenTasksHub?: () => void;
   updateAvailable: boolean;
+  reloadAvailable?: boolean;
   restartRequired: boolean;
   onShowVersionModal: () => void;
   t: TFunction;
@@ -24,6 +27,7 @@ export default function SidebarCollapsed({
   pendingScheduledMessagesCount = 0,
   onOpenTasksHub,
   updateAvailable,
+  reloadAvailable = false,
   restartRequired,
   onShowVersionModal,
   t,
@@ -88,8 +92,18 @@ export default function SidebarCollapsed({
         </div>
       )}
 
-      {/* Update indicator */}
-      {updateAvailable && (
+      {/* Reload-ready or update indicator */}
+      {reloadAvailable ? (
+        <button
+          onClick={hardReloadPage}
+          className="relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-accent/80"
+          aria-label={t('version.reloadReady')}
+          title={t('version.reloadReady')}
+        >
+          <RefreshCw className="h-4 w-4 text-blue-500" />
+          <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500" />
+        </button>
+      ) : updateAvailable && (
         <button
           onClick={onShowVersionModal}
           className="relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-accent/80"

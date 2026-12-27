@@ -412,7 +412,8 @@
       "checking": "检查中…",
       "pullAndRestart": "更新并重启",
       "rebuildAndRestart": "构建并重启",
-      "deploy": "部署并重启"
+      "deploy": "部署并重启",
+      "reloadNow": "刷新"
     },
     "rebuildTitle": "本机代码已更新",
     "deployTitle": "有新构建可部署",
@@ -464,6 +465,7 @@
     },
     "waitingForServer": "等待服务重启…",
     "updateSucceeded": "更新完成，正在刷新页面…",
+    "reloadBanner": "新版本已就绪",
     "failedWith": "更新失败：{{error}}",
     "refusal": {
       "target-changed": "目标版本已变化，请重新检查并确认。",

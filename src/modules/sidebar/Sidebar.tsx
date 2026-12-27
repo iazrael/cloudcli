@@ -2,14 +2,13 @@ import { memo, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useDeviceSettings } from '@/shared/hooks/useDeviceSettings';
-import { useSystemUpdate } from '@/modules/sidebar/hooks/useSystemUpdate';
 import { useVersionCheck } from '@/shared/hooks/useVersionCheck';
 import { useUiPreferences, useSetUiPreference } from '@/shared/context/UiPreferencesContext';
 import { GITHUB_REPO_NAME, GITHUB_REPO_OWNER } from '@/shared/constants';
 import { useSidebarController } from '@/modules/sidebar/hooks/useSidebarController';
 import { usePaletteOps } from '@/modules/command-palette';
 import { useBackgroundSessionIdSet, useBusySessionIdSet } from '@/shared/context/SessionProtectionContext';
-import type { LLMProvider, LoadingProgress, Project, ProjectSession, SidebarProjectListProps } from '@/shared/types';
+import type { LLMProvider, LoadingProgress, Project, ProjectSession, SidebarProjectListProps, SystemUpdateController } from '@/shared/types';
 import SidebarCollapsed from '@/modules/sidebar/SidebarCollapsed';
 import SidebarContent from '@/modules/sidebar/SidebarContent';
 import SidebarModals from '@/modules/sidebar/SidebarModals';
@@ -38,6 +37,8 @@ type SidebarProps = {
   settingsInitialTab: string;
   onCloseSettings: () => void;
   isMobile: boolean;
+  /** Owned by the workspace shell so the mobile reload strip and sidebar share one status poll. */
+  selfUpdate: SystemUpdateController;
 };
 
 /** Exported through the sidebar barrel; the project-workspace module renders it as the app's project and session navigation panel. */
@@ -61,6 +62,7 @@ function Sidebar({
   settingsInitialTab,
   onCloseSettings,
   isMobile,
+  selfUpdate,
 }: SidebarProps) {
   const { t } = useTranslation(['sidebar', 'common']);
   const { isPWA } = useDeviceSettings({ trackMobile: false });
@@ -68,8 +70,7 @@ function Sidebar({
     GITHUB_REPO_OWNER,
     GITHUB_REPO_NAME,
   );
-  const selfUpdate = useSystemUpdate();
-  const showUpdateNotice = updateAvailable || selfUpdate.updateAvailable || selfUpdate.isUpdating;
+  const showUpdateNotice = updateAvailable || selfUpdate.updateAvailable || selfUpdate.isUpdating || selfUpdate.reloadAvailable;
   const preferences = useUiPreferences();
   const setPreference = useSetUiPreference();
   const { sidebarVisible } = preferences;
@@ -316,6 +317,7 @@ function Sidebar({
           pendingScheduledMessagesCount={tasksHub.pendingScheduledMessagesCount}
           onOpenTasksHub={tasksHub.openTasksHub}
           updateAvailable={showUpdateNotice}
+          reloadAvailable={selfUpdate.reloadAvailable}
           restartRequired={restartRequired}
           onShowVersionModal={() => setShowVersionModal(true)}
           t={t}

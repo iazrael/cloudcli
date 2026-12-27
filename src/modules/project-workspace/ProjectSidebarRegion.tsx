@@ -17,15 +17,21 @@ import {
   SIDEBAR_WIDTH_MIN,
   useSidebarWidth,
 } from '@/shared/hooks/useSidebarWidth';
-import type { ProjectWorkspaceShellProps } from '@/shared/types';
+import type { ProjectWorkspaceShellProps, SystemUpdateController } from '@/shared/types';
 
 /** Keeps the mobile drawer mounted during its 150ms close animation before dropping to `display: none`. */
 const MOBILE_DRAWER_CLOSE_TRANSITION_MS = 180;
 
+type ProjectSidebarRegionProps = Pick<ProjectWorkspaceShellProps, 'isMobile'> & {
+  /** Shared self-update controller owned by ProjectWorkspaceShell. */
+  selfUpdate: SystemUpdateController;
+};
+
 /** Rendered by ProjectWorkspaceShell to host the sidebar module, docked on desktop and as a drawer on mobile. */
 function ProjectSidebarRegion({
   isMobile,
-}: Pick<ProjectWorkspaceShellProps, 'isMobile'>) {
+  selfUpdate,
+}: ProjectSidebarRegionProps) {
   const { t } = useTranslation('common');
   const { sidebarOpen, setSidebarOpen, sidebarSharedProps } = useProjectSidebarState();
   // Retains layout display solely across the 150ms close animation; once settled closed,
@@ -169,7 +175,7 @@ function ProjectSidebarRegion({
         className="relative h-full flex-shrink-0 border-r border-border/50"
         style={isSidebarResizable ? { width: sidebarWidth } : undefined}
       >
-        <Sidebar {...sidebarSharedProps} />
+        <Sidebar {...sidebarSharedProps} selfUpdate={selfUpdate} />
         {isSidebarResizable && (
           <div
             role="separator"
@@ -221,7 +227,7 @@ function ProjectSidebarRegion({
         onClick={(event) => event.stopPropagation()}
         onTouchStart={(event) => event.stopPropagation()}
       >
-        <Sidebar {...sidebarSharedProps} />
+        <Sidebar {...sidebarSharedProps} selfUpdate={selfUpdate} />
       </div>
     </div>
   );

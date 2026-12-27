@@ -163,7 +163,9 @@
     "deployActionHint": "Click to deploy and restart",
     "deployOpenHint": "Click to view deploy status",
     "updating": "Updating…",
-    "viewProgress": "View progress"
+    "viewProgress": "View progress",
+    "reloadReady": "New version ready",
+    "reloadHint": "Click to reload the page"
   },
   "search": {
     "modeProjects": "Projects",

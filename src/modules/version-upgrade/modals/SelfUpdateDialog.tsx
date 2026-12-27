@@ -7,7 +7,7 @@ import { api } from '@/shared/api';
 import { BUILD_INFO } from '@/shared/constants';
 import { useBusySessionIdSet } from '@/shared/context/SessionProtectionContext';
 import type { SystemUpdateController, SystemUpdateRefusal } from '@/shared/types';
-import { formatBuildVersion } from '@/shared/utils';
+import { hardReloadPage, isDifferentBuildCommit, formatBuildVersion } from '@/shared/utils';
 
 type SelfUpdateDialogProps = {
     onClose: () => void;
@@ -28,7 +28,7 @@ const shortHash = (hash: string | null | undefined) => (hash ? hash.slice(0, 7) 
 /** Used by VersionUpgradeModal on PM2-supervised installs to run "update and restart" (git checkouts: pull/rebuild; npm runtime installs: deploy) and follow its progress. */
 export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStarted, currentVersion, changelog, releaseUrl }: SelfUpdateDialogProps) {
     const { t } = useTranslation('common');
-    const { status, isUpdating: jobActive, isChecking, checkNow, reload } = selfUpdate;
+    const { status, isUpdating: jobActive, reloadAvailable, isChecking, checkNow, reload } = selfUpdate;
     const runningSessionCount = useBusySessionIdSet().size;
     // The POST is refused synchronously for reasons the status may not show yet.
     const [startError, setStartError] = useState<string | null>(null);
@@ -48,10 +48,11 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
     // the backend planner so the UI never re-derives PM2 or dirty-tree policy.
     const canStart = Boolean(status?.canStart) && !jobActive && !isStarting;
 
-    // Follow the job closely while it runs; the status request simply fails
-    // while PM2 restarts the server, and polling resumes once it answers.
+    // `useSystemUpdate` already polls at job speed while `jobActive` is true;
+    // keep this fallback interval only for the brief window after POST returns
+    // `jobId` before the server snapshot includes that job.
     useEffect(() => {
-        if (!jobActive && (!startedJobId || ownJob)) return;
+        if (jobActive || !startedJobId || ownJob) return;
         const interval = window.setInterval(() => void reload(), JOB_POLL_MS);
         return () => window.clearInterval(interval);
     }, [jobActive, startedJobId, ownJob, reload]);
@@ -60,11 +61,7 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
     // bypassing any cached assets from the previous build.
     useEffect(() => {
         if (ownJob?.state !== 'succeeded') return;
-        const timeout = window.setTimeout(() => {
-            const url = new URL(window.location.href);
-            url.searchParams.set('_hardReload', Date.now().toString());
-            window.location.replace(url.toString());
-        }, 1500);
+        const timeout = window.setTimeout(hardReloadPage, 1500);
         return () => window.clearTimeout(timeout);
     }, [ownJob?.state]);
 
@@ -145,20 +142,51 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
                                 </a>
                             )}
                         </>
-                    ) : <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm text-gray-700 dark:text-gray-300">
-                        <InfoRow label={t('versionUpdate.runningBuild')} value={BUILD_INFO.describe || shortHash(status?.builtCommit)} />
-                        {BUILD_INFO.buildTime && (
-                            <InfoRow label={t('versionUpdate.buildTime')} value={BUILD_INFO.buildTime} />
-                        )}
-                        <InfoRow
-                            label={t(isFixedRuntime ? 'versionUpdate.sourceRepo' : 'versionUpdate.localHead')}
-                            // Compact "branch@hash·v1.2.3" (no spaces) so 20 mono chars still fit the value column on narrow phones.
-                            value={`${status?.branch ?? '—'}@${shortHash(status?.headCommit)}${isFixedRuntime && status?.repoVersion ? `·v${status.repoVersion}` : ''}`}
-                        />
-                        {!isFixedRuntime && (
-                            <InfoRow label={t('versionUpdate.remote')} value={`${status?.upstream ?? '—'}@${shortHash(status?.remoteCommit)}`} />
-                        )}
-                    </dl>}
+                    ) : (() => {
+                        const targetDiffersFromRunning = isDifferentBuildCommit(status?.headCommit, status?.builtCommit);
+                        const highlightSourceRepo = isFixedRuntime && (
+                            mode === 'deploy'
+                            || (showJob && job?.state !== 'failed' && job?.state !== 'succeeded')
+                            || targetDiffersFromRunning
+                        );
+                        const highlightLocalHead = !isFixedRuntime && mode === 'rebuild';
+                        const highlightRemote = !isFixedRuntime && mode === 'pull';
+                        return (
+                            <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1.5 text-sm text-gray-700 dark:text-gray-300">
+                                <InfoRow label={t('versionUpdate.runningBuild')} value={BUILD_INFO.describe || shortHash(status?.builtCommit)} />
+                                {BUILD_INFO.buildTime && (
+                                    <InfoRow label={t('versionUpdate.buildTime')} value={BUILD_INFO.buildTime} />
+                                )}
+                                <InfoRow
+                                    label={t(isFixedRuntime ? 'versionUpdate.sourceRepo' : 'versionUpdate.localHead')}
+                                    // Compact "branch@hash·v1.2.3" (no spaces) so 20 mono chars still fit the value column on narrow phones.
+                                    value={`${status?.branch ?? '—'}@${shortHash(status?.headCommit)}${isFixedRuntime && status?.repoVersion ? `·v${status.repoVersion}` : ''}`}
+                                    highlight={highlightSourceRepo || highlightLocalHead}
+                                />
+                                {!isFixedRuntime && (
+                                    <InfoRow
+                                        label={t('versionUpdate.remote')}
+                                        value={`${status?.upstream ?? '—'}@${shortHash(status?.remoteCommit)}`}
+                                        highlight={highlightRemote}
+                                    />
+                                )}
+                            </dl>
+                        );
+                    })()}
+                    {!showJob && reloadAvailable && (
+                        <Notice tone="blue">
+                            <div className="flex items-center justify-between gap-2">
+                                <span>{t('versionUpdate.reloadBanner')}</span>
+                                <button
+                                    type="button"
+                                    onClick={hardReloadPage}
+                                    className="shrink-0 rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700"
+                                >
+                                    {t('versionUpdate.buttons.reloadNow')}
+                                </button>
+                            </div>
+                        </Notice>
+                    )}
                     {!showJob && status && !status.supported && (
                         <Notice tone="red">
                             <p>{t(`versionUpdate.refusal.${status.reason ?? 'unknown'}`, { status: 410 })}</p>
@@ -268,12 +296,18 @@ export function SelfUpdateDialog({ onClose, selfUpdate, startedJobId, onJobStart
     );
 }
 
-function InfoRow({ label, value }: { label: string; value: string }) {
+function InfoRow({ label, value, highlight = false }: { label: string; value: string; highlight?: boolean }) {
     return (
         <>
             {/* Labels stay on one line so narrow screens shrink the value column, never the label ("源仓库" → "源仓/库"). */}
             <dt className="whitespace-nowrap font-medium">{label}</dt>
-            <dd className="min-w-0 font-mono text-gray-900 dark:text-white">{value}</dd>
+            <dd className="min-w-0 font-mono text-gray-900 dark:text-white">
+                {highlight ? (
+                    <span className="inline-block max-w-full rounded bg-blue-50 px-1.5 py-0.5 font-semibold text-blue-700 dark:bg-blue-900/30 dark:text-blue-300">
+                        {value}
+                    </span>
+                ) : value}
+            </dd>
         </>
     );
 }
