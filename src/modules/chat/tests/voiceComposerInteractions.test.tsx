@@ -327,6 +327,10 @@ describe('ChatComposer voice draft migration, persistence, and send gating', () 
     rerender(<ChatComposer {...props} providerLabel="e2" />);
     expect(screen.getByRole('alert').textContent).toBe('voice.errors.interrupted');
 
+    voiceFixture.error = 'capture_stalled';
+    rerender(<ChatComposer {...props} providerLabel="e2b" />);
+    expect(screen.getByRole('alert').textContent).toBe('voice.captureStalled:capture_stalled');
+
     voiceFixture.error = 'unknown_future_code';
     rerender(<ChatComposer {...props} providerLabel="e3" />);
     expect(screen.getByRole('alert').textContent).toBe('voice.error:unknown_future_code');
