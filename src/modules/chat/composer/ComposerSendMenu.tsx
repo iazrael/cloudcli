@@ -55,6 +55,8 @@ type ComposerSendMenuProps = {
   recurringEnabled?: boolean;
   /** `attached` renders the trigger as a narrow strip flush with the send button's right edge (the composer joins them into one control); default `standalone` keeps the round icon button. */
   variant?: 'standalone' | 'attached';
+  /** Disables opening the menu (for example while voice dictation owns the composer). */
+  disabled?: boolean;
   /** Extra classes for the trigger, e.g. the caller's responsive visibility. */
   className?: string;
   onSelect: (choice: ComposerSendMenuChoice) => void;
@@ -94,6 +96,7 @@ export default function ComposerSendMenu({
   supportsNativeScheduling = false,
   recurringEnabled = false,
   variant = 'standalone',
+  disabled = false,
   className,
   onSelect,
 }: ComposerSendMenuProps) {
@@ -105,6 +108,11 @@ export default function ComposerSendMenu({
     setIsOpen(false);
     setView('menu');
   }, []);
+  useEffect(() => {
+    if (disabled && isOpen) {
+      close();
+    }
+  }, [close, disabled, isOpen]);
   const { triggerRef, menuRef, anchor, isPhone, updateAnchor } = useComposerMenuAnchor(isOpen, close, 320);
 
   // Lock background scroll while the mobile bottom sheet is open so dragging
@@ -243,7 +251,9 @@ export default function ComposerSendMenu({
         type="button"
         variant="default"
         size="icon"
+        disabled={disabled}
         onClick={() => {
+          if (disabled) return;
           updateAnchor();
           setIsOpen((current) => !current);
         }}

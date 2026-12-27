@@ -23,12 +23,14 @@ type Props = {
   onToggle: () => void;
   /** Reports whether the held gesture sits in the slide-cancel zone, so VoiceInputSurface can show the release-to-cancel view. */
   onCancelZoneChange?: (inZone: boolean) => void;
+  /** Reports whether a pointer is actively held down on the voice control, so VoiceInputSurface can show hold vs tap hints. */
+  onGestureHoldChange?: (holding: boolean) => void;
 };
 
 /** ChatComposer's single voice action supports tap-toggle, hold-release, and a
  * WeChat-style upward slide into a cancel zone (release inside it cancels).
  * Keyboard and assistive click share tap-toggle. */
-export default function VoiceInputButton({state,disabled = false,meterRef,error,onStart,onFinish,onCancel,onToggle,onCancelZoneChange}: Props) {
+export default function VoiceInputButton({state,disabled = false,meterRef,error,onStart,onFinish,onCancel,onToggle,onCancelZoneChange,onGestureHoldChange}: Props) {
   const {t} = useTranslation('chat');
   const pointer = useRef<{id:number;started:number;y:number;startedIdle:boolean;inZone:boolean} | null>(null);
   // Mirrors pointer.current.inZone so the button keeps its cancel look while the zone is armed.
@@ -40,6 +42,7 @@ export default function VoiceInputButton({state,disabled = false,meterRef,error,
   const releasePointer = () => {
     pointer.current = null;
     setZone(false);
+    onGestureHoldChange?.(false);
   };
   const active = state === 'connecting' || state === 'recording';
   const isDisabled = disabled || state === 'finalizing';
@@ -58,6 +61,7 @@ export default function VoiceInputButton({state,disabled = false,meterRef,error,
         if (isDisabled || event.button !== 0 || !event.isPrimary || pointer.current) return;
         event.currentTarget.setPointerCapture?.(event.pointerId);
         setZone(false);
+        onGestureHoldChange?.(true);
         pointer.current = {id:event.pointerId, started:performance.now(),y:event.clientY, startedIdle:state === 'idle', inZone:false};
         if (state === 'idle') onStart();
       }}
@@ -81,6 +85,7 @@ export default function VoiceInputButton({state,disabled = false,meterRef,error,
         if (!current || current.id !== event.pointerId) return;
         pointer.current = null;
         setZone(false);
+        onGestureHoldChange?.(false);
         if (current.inZone) {onCancel(); return;}
         if (!current.startedIdle) onToggle();
         else if (performance.now() - current.started >= 300) onFinish();

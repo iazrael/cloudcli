@@ -14,6 +14,7 @@ import { ActivityIcon, XIcon, Loader2, ArrowUpIcon, PencilIcon, Maximize2Icon, M
 
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useAsrModel } from '@/shared/hooks/useAsrModel';
+import { readVoiceReceipt } from '@/shared/voiceReceipts';
 import type { QueuedDraft } from '@/modules/chat/hooks/useChatComposerState';
 import { createFakeSubmitEvent } from '@/modules/chat/hooks/useChatComposerState';
 import { readTokenUsageTotals } from '@/modules/chat/composer/tokenUsage';
@@ -173,8 +174,13 @@ type ChatComposerProps = {
   prepareVoiceTarget?: (signal: AbortSignal, bindTarget: (target: VoiceTurnTarget) => void) => Promise<VoiceTurnTarget>;
   onVoiceAccepted?: (sessionId: string, attachmentIds?: string[]) => void;
   /** Replaces the composer draft while voice dictation runs and restores it when the turn settles;
-   * `scope` is the session the turn started in, so a turn that outlives its session writes to that session's stored draft only. */
-  onVoiceDraftReplace?: (text: string, scope: string | null) => void;
+   * `scope` is the session the turn started in, so a turn that outlives its session writes to that session's stored draft only.
+   * Passing `{ persist: false }` updates only the visible input without overwriting persisted drafts. */
+  onVoiceDraftReplace?: (text: string, scope: string | null, options?: { persist?: boolean }) => void;
+  /** Reports whether an active voice turn currently owns the composer, so outer send triggers stay gated. */
+  onVoiceBusyChange?: (busy: boolean) => void;
+  /** Notifies the composer state when a voice turn settles without acceptance and no pending receipt remains. */
+  onVoiceSettleWithoutAccept?: (scope: string | null) => void;
   onInputChange: (event: ChangeEvent<HTMLTextAreaElement>) => void;
   onTextareaClick: (event: MouseEvent<HTMLTextAreaElement>) => void;
   onTextareaKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
@@ -302,6 +308,8 @@ function ChatComposer({
   prepareVoiceTarget,
   onVoiceAccepted,
   onVoiceDraftReplace,
+  onVoiceBusyChange,
+  onVoiceSettleWithoutAccept,
   onInputChange,
   onTextareaClick,
   onTextareaKeyDown,
@@ -330,7 +338,7 @@ function ChatComposer({
   onAskSideQuestion,
   sideQuestionSessionId = null,
 }: ChatComposerProps) {
-  const { t } = useTranslation('chat');
+  const { t, i18n } = useTranslation('chat');
   const fileDropdownRef = useRef<HTMLDivElement | null>(null);
   const selectedFileRef = useRef<HTMLDivElement | null>(null);
   // Expands the composer in-place into a full-viewport editing layer for long drafts
@@ -381,12 +389,53 @@ function ChatComposer({
 
   const voiceOriginSupported = Boolean(globalThis.isSecureContext);
   const modelStatus = useAsrModel(Boolean(voiceAccount && voiceOriginSupported));
-  const voice = useVoiceInput(voiceScope, prepareVoiceTarget, onVoiceAccepted, voiceAccount);
+  // Tracks project-draft -> newly created session migration for the active voice turn so
+  // live subtitles continue updating and settlement writes to the new session rather than `project:*`.
+  const voiceMigratedScopeRef = useRef<{ from: string; to: string } | null>(null);
+  const voiceScopeRef = useRef(voiceScope);
+  voiceScopeRef.current = voiceScope;
+  // The pre-voice draft (and its session), remembered so the transcript can be appended
+  // after it and removed again when the turn settles.
+  const voiceDraftOriginRef = useRef<{scope: string | null; text: string} | null>(null);
+  const wrappedPrepareVoiceTarget = useMemo(() => {
+    if (!prepareVoiceTarget) return undefined;
+    return async (signal: AbortSignal, bindTarget: (target: VoiceTurnTarget) => void) => {
+      const startScope = voiceScopeRef.current;
+      const recordMigration = (sessionId: string) => {
+        if (startScope && startScope !== sessionId && startScope.startsWith('project:')) {
+          voiceMigratedScopeRef.current = { from: startScope, to: sessionId };
+          if (voiceDraftOriginRef.current?.scope === startScope) {
+            voiceDraftOriginRef.current.scope = sessionId;
+          }
+        }
+      };
+      const boundTarget = await prepareVoiceTarget(signal, (target) => {
+        recordMigration(target.sessionId);
+        bindTarget(target);
+      });
+      recordMigration(boundTarget.sessionId);
+      return boundTarget;
+    };
+  }, [prepareVoiceTarget]);
+  const voice = useVoiceInput(voiceScope, wrappedPrepareVoiceTarget, onVoiceAccepted, voiceAccount);
   const voiceActive = voice.state !== 'idle';
   const voiceBusy = voiceActive && voice.state !== 'uncertain';
   // Whether the held gesture currently sits in the slide-cancel zone; drives the
   // voice surface's WeChat-style release-to-cancel view.
   const [voiceCancelZone, setVoiceCancelZone] = useState(false);
+  // Whether the user is actively holding the voice button down (hold-release vs tap mode);
+  // drives the inline gesture hint on VoiceInputSurface.
+  const [voiceGestureHold, setVoiceGestureHold] = useState(false);
+  useEffect(() => {
+    onVoiceBusyChange?.(voiceBusy);
+    if (!voiceBusy) {
+      setVoiceCancelZone(false);
+      setVoiceGestureHold(false);
+    }
+    return () => {
+      onVoiceBusyChange?.(false);
+    };
+  }, [onVoiceBusyChange, voiceBusy]);
   useLayoutEffect(() => {
     // Avoid restoring the keyboard on stop/cancel; the existing draft remains untouched.
     if (voiceBusy && document.activeElement === textareaRef.current) textareaRef.current?.blur();
@@ -401,9 +450,6 @@ function ChatComposer({
   }, [voice.state, voice.cancel, prepareVoiceTarget, pendingPermissionRequests.length, openAsyncQuestions.length,
       isLoading, isInputBlocked, isEditingSentMessage, modelStatus?.status]);
 
-  // The pre-voice draft (and its session), remembered so the transcript can be appended
-  // after it and removed again when the turn settles.
-  const voiceDraftOriginRef = useRef<{scope: string | null; text: string} | null>(null);
   // The draft value the voice choreography last produced, so foreign draft writes (quote
   // recall, edits during the uncertain window) can be detected and re-based onto.
   const voiceDraftSyncedRef = useRef<string | null>(null);
@@ -412,35 +458,42 @@ function ChatComposer({
   const voiceDraftParkedRef = useRef(false);
   // Voice-driven draft writes that land on an empty draft must not trigger the
   // fullscreen auto-exit (dictation never used to dismiss the fullscreen editor).
-  const replaceVoiceDraft = (text: string, scope: string | null) => {
+  const replaceVoiceDraft = useCallback((text: string, scope: string | null, persist = true) => {
     if (text === '') userClearedToEmptyRef.current = true;
-    onVoiceDraftReplace?.(text, scope);
-  };
+    onVoiceDraftReplace?.(text, scope, { persist });
+  }, [onVoiceDraftReplace]);
   useEffect(() => {
     const active = voice.state === 'connecting' || voice.state === 'recording' || voice.state === 'finalizing';
     if (!active) {
       const origin = voiceDraftOriginRef.current;
+      if (origin && voiceMigratedScopeRef.current?.from === origin.scope) {
+        origin.scope = voiceMigratedScopeRef.current.to;
+      }
       if (voice.state === 'uncertain') {
         // The submission outcome is unknown: park the draft without the transcript until the receipt settles.
         if (origin && !voiceDraftParkedRef.current) {
           voiceDraftParkedRef.current = true;
           voiceDraftSyncedRef.current = origin.text;
-          replaceVoiceDraft(origin.text, origin.scope);
+          replaceVoiceDraft(origin.text, origin.scope, true);
         }
         return;
       }
       if (voice.state !== 'idle' || origin === null) return;
       voiceDraftOriginRef.current = null;
+      voiceMigratedScopeRef.current = null;
       const sameScope = origin.scope === voiceScope;
       if (voice.error && voice.text) {
         // Recoverable failure: the dictated text goes back into the draft. While parked it
         // was already removed, so append it to whatever the draft holds now.
         const base = voiceDraftParkedRef.current ? (sameScope ? input : origin.text) : origin.text;
-        replaceVoiceDraft(`${base}${base && voice.text ? '\n' : ''}${voice.text}`, origin.scope);
+        replaceVoiceDraft(`${base}${base && voice.text ? '\n' : ''}${voice.text}`, origin.scope, true);
       } else if (!voiceDraftParkedRef.current) {
         // Accepted, cancelled or empty: strip the transcript again. A parked draft is already
         // clean, and edits made during the uncertain window must survive untouched.
-        replaceVoiceDraft(origin.text, origin.scope);
+        replaceVoiceDraft(origin.text, origin.scope, true);
+      }
+      if (origin.scope && !readVoiceReceipt(voiceAccount, origin.scope)) {
+        onVoiceSettleWithoutAccept?.(origin.scope);
       }
       voiceDraftParkedRef.current = false;
       return;
@@ -451,6 +504,9 @@ function ChatComposer({
       // Fall through: map immediately when subtitles already exist (tests, fast partials).
     }
     const origin = voiceDraftOriginRef.current;
+    if (voiceMigratedScopeRef.current?.from === origin.scope) {
+      origin.scope = voiceMigratedScopeRef.current.to;
+    }
     // Session switched mid-turn: stop mapping (the hook cancels the turn; the settle routes
     // the stored draft back to the old session only).
     if (origin.scope !== voiceScope) return;
@@ -462,9 +518,29 @@ function ChatComposer({
     const next = `${origin.text}${origin.text && voice.text ? '\n' : ''}${voice.text}`;
     if (input !== next) {
       voiceDraftSyncedRef.current = next;
-      replaceVoiceDraft(next, origin.scope);
+      // Keep live subtitles transient so reloading during recording/finalizing restores the original draft.
+      replaceVoiceDraft(next, origin.scope, false);
     }
-  }, [voice.state, voice.text, voice.error, input, voiceScope, onVoiceDraftReplace]);
+  }, [voice.state, voice.text, voice.error, input, voiceScope, voiceAccount, replaceVoiceDraft, onVoiceSettleWithoutAccept]);
+
+  const voiceErrorText = useMemo(() => {
+    if (!voice.error) return null;
+    if (voice.error === 'capture_stalled') {
+      return t('voice.captureStalled', { code: voice.error });
+    }
+    const normalized = voice.error.replace(/-/g, '_');
+    const key = `voice.errors.${normalized}`;
+    if (i18n?.exists?.(`chat:${key}`)) {
+      return t(key);
+    }
+    return t('voice.error', { code: voice.error });
+  }, [i18n, t, voice.error]);
+
+  const voicePlaceholder = voice.state === 'connecting'
+    ? t('voice.connecting')
+    : voice.state === 'finalizing'
+      ? (voice.text ? '' : t('voice.transcribing'))
+      : (voice.text ? '' : t('voice.waitingForSpeech'));
   useLayoutEffect(() => {
     // The readonly textarea cannot be scrolled by pointer; pin it to the newest dictated line.
     const el = textareaRef.current;
@@ -732,7 +808,7 @@ function ChatComposer({
       {!isFullscreen && (
         <ScheduledMessageList
           scheduledMessages={scheduledMessages}
-          onRecall={onRecallScheduledMessage}
+          onRecall={voiceBusy ? () => {} : onRecallScheduledMessage}
           onCancel={onCancelScheduledMessage}
         />
       )}
@@ -787,9 +863,9 @@ function ChatComposer({
           attachmentCount={
             queuedDraft.uploadedAttachments?.length ?? queuedDraft.attachments.length
           }
-          onEdit={onEditQueuedDraft}
+          onEdit={voiceBusy ? () => {} : onEditQueuedDraft}
           onDelete={onDeleteQueuedDraft}
-          onForceSend={onForceSendQueuedDraft}
+          onForceSend={voiceBusy ? undefined : onForceSendQueuedDraft}
           isWaitingForBackgroundTasks={Boolean(hasActiveBackgroundTasks) && !isReplyInFlight}
         />
       )}
@@ -891,14 +967,14 @@ function ChatComposer({
             <div className="flex items-center justify-between gap-2">
               <span role="status" className="font-medium">{voice.state === 'uncertain' ? t('voice.uncertain') : t('voice.input')}</span>
             </div>
-            {/* Dictated text lives in the draft itself now; the banner only reports errors. */}
-            {voice.error && (
-              <p role="alert" className="text-destructive">
-                {voice.error === 'capture_stalled'
-                  ? t('voice.captureStalled', { code: voice.error })
-                  : t('voice.error', { code: voice.error })}
+            {voice.state === 'uncertain' && !voice.error && (
+              <p role="status" className="mt-1 flex items-center gap-1.5 text-muted-foreground">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+                <span>{t('voice.checkingStatus')}</span>
               </p>
             )}
+            {/* Dictated text lives in the draft itself now; the banner only reports errors. */}
+            {voiceErrorText && <p role="alert" className="mt-1 text-destructive">{voiceErrorText}</p>}
             {voice.state === 'idle' && (
               <div className="mt-2 flex flex-wrap gap-3">
                 <button type="button" className="underline" onClick={voice.dismiss}>{t('voice.dismiss')}</button>
@@ -1018,10 +1094,16 @@ function ChatComposer({
               onFocus={() => onInputFocusChange?.(true)}
               onBlur={() => onInputFocusChange?.(false)}
               onInput={event => {if (!voiceBusy) onTextareaInput(event);}}
-              placeholder={voiceBusy ? (voice.text ? '' : t('voice.waitingForSpeech')) : placeholder}
+              placeholder={voiceBusy ? voicePlaceholder : placeholder}
             />
             {voiceBusy && (
-              <VoiceInputSurface state={voice.state} waveformRef={voice.waveformRef} onCancel={voice.cancel} cancelZone={voiceCancelZone} />
+              <VoiceInputSurface
+                state={voice.state}
+                waveformRef={voice.waveformRef}
+                onCancel={voice.cancel}
+                cancelZone={voiceCancelZone}
+                isHolding={voiceGestureHold}
+              />
             )}
             {!voiceBusy && hasInput && (
               <button
@@ -1063,13 +1145,14 @@ function ChatComposer({
                 input. Send-related actions live in the send-options menu beside
                 the submit. */}
             <ComposerOverflowMenu
+              disabled={voiceBusy}
               onOpenAttachmentPicker={openAttachmentPicker}
               slashCommandsCount={slashCommandsCount}
               onToggleCommandMenu={onToggleCommandMenu}
               onCompactContext={onCompactContext}
-              canCompactContext={Boolean(sessionId) && !isEditingSentMessage}
+              canCompactContext={Boolean(sessionId) && !isEditingSentMessage && !voiceBusy}
               onClearContext={onClearContext}
-              canClearContext={Boolean(sessionId) && canClearContext && !isEditingSentMessage}
+              canClearContext={Boolean(sessionId) && canClearContext && !isEditingSentMessage && !voiceBusy}
               isTurnRunning={isLoading}
             />
 
@@ -1119,7 +1202,18 @@ function ChatComposer({
           </div>
           <div className={cn("flex shrink-0 items-center sm:gap-2", showVoiceAction ? "gap-1" : "gap-2")}>
             {showVoiceAction && (
-              <VoiceInputButton state={voice.state} disabled={voiceActionDisabled} meterRef={voice.meterRef} error={voice.error} onStart={voice.start} onFinish={voice.finish} onCancel={voice.cancel} onToggle={voice.toggle} onCancelZoneChange={setVoiceCancelZone} />
+              <VoiceInputButton
+                state={voice.state}
+                disabled={voiceActionDisabled}
+                meterRef={voice.meterRef}
+                error={voice.error}
+                onStart={voice.start}
+                onFinish={voice.finish}
+                onCancel={voice.cancel}
+                onToggle={voice.toggle}
+                onCancelZoneChange={setVoiceCancelZone}
+                onGestureHoldChange={setVoiceGestureHold}
+              />
             )}
             <div className="flex shrink-0 items-center">
               <PromptInputSubmit
@@ -1156,16 +1250,17 @@ function ChatComposer({
 
               <ComposerSendMenu
                 variant="attached"
+                disabled={voiceBusy}
                 state={isReplyInFlight ? 'responding' : hasActiveBackgroundTasks ? 'background' : 'idle'}
-                hasInput={canSendDraft}
-                hasText={Boolean(input.trim()) && !isSubmitting && !attachmentBlock}
+                hasInput={canSendDraft && !voiceBusy}
+                hasText={Boolean(input.trim()) && !isSubmitting && !attachmentBlock && !voiceBusy}
                 canAbortSession={canAbortSession}
                 supportsSteering={canOfferSteer}
                 supportsSideQuestions={supportsSideQuestions && !hasPendingPermissions && Boolean(sideQuestionSessionId) && Boolean(onAskSideQuestion)}
                 sendByCtrlEnter={sendByCtrlEnter}
-                canSchedule={Boolean(input.trim())}
-                onScheduleMessage={onScheduleMessage}
-                onScheduleTask={onScheduleTask}
+                canSchedule={Boolean(input.trim()) && !voiceBusy}
+                onScheduleMessage={(scheduledFor) => { if (!voiceBusy) onScheduleMessage(scheduledFor); }}
+                onScheduleTask={(schedule) => { if (!voiceBusy) onScheduleTask(schedule); }}
                 supportsNativeScheduling={supportsNativeScheduling}
                 recurringEnabled={scheduledJobsEnabled}
                 onSelect={(choice) => {if (!voiceBusy) handleSendMenuSelect(choice);}}

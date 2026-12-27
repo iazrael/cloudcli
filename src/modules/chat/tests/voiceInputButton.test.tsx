@@ -133,3 +133,26 @@ test('lostpointercapture while connecting does not cancel an in-flight permissio
   v.pointer('lostpointercapture');
   expect(v.onCancel).not.toHaveBeenCalled();
 });
+
+test('reports hold state via onGestureHoldChange without changing tap/hold/cancel semantics', () => {
+  const onGestureHoldChange = vi.fn();
+  const callbacks = {
+    onStart: vi.fn(),
+    onFinish: vi.fn(),
+    onCancel: vi.fn(),
+    onToggle: vi.fn(),
+    onCancelZoneChange: vi.fn(),
+    onGestureHoldChange,
+  };
+  render(<VoiceInputButton state="idle" {...callbacks} />);
+  const button = screen.getByRole('button');
+  const fire = (type: string) => {
+    const event = new MouseEvent(type, { bubbles: true, button: 0, clientY: 100 });
+    Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true } });
+    fireEvent(button, event);
+  };
+  fire('pointerdown');
+  expect(onGestureHoldChange).toHaveBeenLastCalledWith(true);
+  fire('pointerup');
+  expect(onGestureHoldChange).toHaveBeenLastCalledWith(false);
+});

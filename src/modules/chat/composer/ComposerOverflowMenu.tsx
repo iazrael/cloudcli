@@ -20,6 +20,8 @@ type ComposerOverflowMenuProps = {
   canClearContext?: boolean;
   /** A running turn is still writing to the context being compacted or cleared. */
   isTurnRunning: boolean;
+  /** Disables opening the overflow tools (for example while voice dictation owns the composer). */
+  disabled?: boolean;
 };
 
 const PANEL_PREFERRED_WIDTH = 340;
@@ -51,6 +53,7 @@ export function ComposerOverflowMenu({
   onClearContext,
   canClearContext = true,
   isTurnRunning,
+  disabled = false,
 }: ComposerOverflowMenuProps) {
   const { t } = useTranslation('chat');
   const [isOpen, setIsOpen] = useState(false);
@@ -61,6 +64,12 @@ export function ComposerOverflowMenu({
   const close = useCallback(() => {
     setIsOpen(false);
   }, []);
+
+  useEffect(() => {
+    if (disabled && isOpen) {
+      close();
+    }
+  }, [close, disabled, isOpen]);
 
   const updateAnchor = useCallback(() => {
     const rect = triggerRef.current?.getBoundingClientRect();
@@ -115,8 +124,10 @@ export function ComposerOverflowMenu({
     <>
       <PromptInputButton
         ref={triggerRef}
+        disabled={disabled}
         title={isOpen ? undefined : t('input.moreTools')}
         onClick={() => {
+          if (disabled) return;
           updateAnchor();
           setIsOpen((current) => !current);
         }}
