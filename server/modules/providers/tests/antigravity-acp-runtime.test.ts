@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { closeConnection, initializeDatabase } from '@/modules/database/index.js';
 import { getSessionReplyPreview } from '@/modules/notifications/index.js';
 import type {
   NormalizedMessage,
@@ -31,6 +32,7 @@ import { AntigravityRuntimeProvider, closeAntigravityAcpSessions } from '../list
 const fixtureHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-rt-home-'));
 process.env.HOME = fixtureHome;
 process.env.USERPROFILE = fixtureHome;
+process.env.DATABASE_PATH = path.join(fixtureHome, 'auth.db');
 
 const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-rt-'));
 const stubPath = path.join(stubDir, 'agy');
@@ -357,9 +359,16 @@ const createWriter = (): { messages: NormalizedMessage[]; writer: ProviderRuntim
 
 const runtime = new AntigravityRuntimeProvider();
 
+test.before(async () => {
+  await initializeDatabase();
+});
+
 // The resident engines hold the event loop open; reclaim them when the file's
 // tests are done so the runner can exit.
-test.after(closeAntigravityAcpSessions);
+test.after(async () => {
+  await closeAntigravityAcpSessions();
+  closeConnection();
+});
 
 const waitFor = async (predicate: () => boolean, timeoutMs = 3000): Promise<void> => {
   const deadline = Date.now() + timeoutMs;
