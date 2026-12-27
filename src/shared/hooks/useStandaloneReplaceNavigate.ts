@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { NavigateFunction, NavigateOptions, To } from 'react-router-dom';
 
-import { getIsPWA } from '@/shared/hooks/useDeviceSettings';
+import { getIsPWA } from '@/shared/utils';
 
 /**
  * Wraps React Router's `useNavigate` so in-app route transitions inside an installed

@@ -1,9 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 
-import { safeLocalStorage } from '@/shared/utils';
+import { getIsPWA, safeLocalStorage } from '@/shared/utils';
 import { api } from '@/shared/api';
-import { getIsPWA } from '@/shared/hooks/useDeviceSettings';
 
 export const LAST_SESSION_STORAGE_KEY = 'last-session-id';
 

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 
+import { getIsPWA } from '@/shared/utils';
+
 type UseDeviceSettingsOptions = {
   mobileBreakpoint?: number;
   trackMobile?: boolean;
@@ -12,21 +14,6 @@ const getIsMobile = (mobileBreakpoint: number): boolean => {
   }
 
   return window.innerWidth < mobileBreakpoint;
-};
-
-/** Detects whether the app runs inside an installed standalone PWA shell (standard display-mode, iOS navigator.standalone, or Android TWA). */
-export const getIsPWA = (): boolean => {
-  if (typeof window === 'undefined') {
-    return false;
-  }
-
-  const navigatorWithStandalone = window.navigator as (Navigator & { standalone?: boolean }) | undefined;
-
-  return (
-    window.matchMedia?.('(display-mode: standalone)')?.matches === true ||
-    Boolean(navigatorWithStandalone?.standalone) ||
-    (typeof document !== 'undefined' && document.referrer.includes('android-app://'))
-  );
 };
 
 export function useDeviceSettings(options: UseDeviceSettingsOptions = {}) {

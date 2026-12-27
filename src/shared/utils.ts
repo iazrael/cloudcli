@@ -23,6 +23,21 @@ import type {
  */
 export const IS_PLATFORM = import.meta.env?.VITE_IS_PLATFORM === 'true';
 
+/** Detects whether the app runs inside an installed standalone PWA shell (standard display-mode, iOS navigator.standalone, or Android TWA). */
+export const getIsPWA = (): boolean => {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+
+  const navigatorWithStandalone = window.navigator as (Navigator & { standalone?: boolean }) | undefined;
+
+  return (
+    window.matchMedia?.('(display-mode: standalone)')?.matches === true ||
+    Boolean(navigatorWithStandalone?.standalone) ||
+    (typeof document !== 'undefined' && document.referrer.includes('android-app://'))
+  );
+};
+
 //----------------- STORED OUTPUT REFERENCES ------------
 /** Chat output previews and export builders recognize only content-addressed display assets. */
 export function collectStoredOutputAssets(content: string): string[] {

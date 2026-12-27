@@ -36,6 +36,7 @@ type SwipeGestureState = {
   startX: number;
   startY: number;
   startTime: number;
+  suppressedTap: boolean;
   startClockMs: number;
   lastX: number;
   lastTime: number;
@@ -86,7 +87,7 @@ function activateTappedElement(rawTarget: Element): void {
     target instanceof HTMLSelectElement ||
     target.isContentEditable ||
     (target instanceof HTMLInputElement &&
-      !['button', 'checkbox', 'radio', 'submit', 'reset'].includes(target.type))
+      !['button', 'file', 'image', 'color', 'checkbox', 'radio', 'submit', 'reset'].includes(target.type))
   ) {
     target.focus();
     return;
@@ -139,6 +140,7 @@ export function useSidebarSwipeToOpen({
     startX: 0,
     startY: 0,
     startTime: 0,
+    suppressedTap: false,
     startClockMs: 0,
     lastX: 0,
     lastTime: 0,
@@ -147,7 +149,9 @@ export function useSidebarSwipeToOpen({
     locked: false,
     cancelled: false,
   });
+  // Preserve the candidate until child touchend handlers have had a chance to prevent activation.
   const pendingTapRef = useRef<PendingTapCandidate | null>(null);
+  // Ignore the cancellation we dispatch to the child while taking over its gesture.
   const syntheticCancelEventRef = useRef<Event | null>(null);
   const cleanupTimerRef = useRef<number | null>(null);
 
@@ -250,9 +254,7 @@ export function useSidebarSwipeToOpen({
       const state = gestureRef.current;
       if (event.touches.length !== 1) {
         if (state.touchId !== null && !state.locked) {
-          state.touchId = null;
-          state.startTarget = null;
-          state.cancelled = true;
+          teardownGesture();
         }
         return;
       }
@@ -269,10 +271,6 @@ export function useSidebarSwipeToOpen({
       if (!isSwipeEdgeOrigin(touch.clientX, measureSafeAreaLeft())) {
         return;
       }
-      if (cleanupTimerRef.current !== null) {
-        window.clearTimeout(cleanupTimerRef.current);
-        cleanupTimerRef.current = null;
-      }
       // Preempt iOS WebKit's native UIScreenEdgePanGestureRecognizer on touchstart;
       // waiting until touchmove is too late because WebKit claims edge-back at touchstart.
       if (event.cancelable) {
@@ -283,6 +281,7 @@ export function useSidebarSwipeToOpen({
       state.startX = touch.clientX;
       state.startY = touch.clientY;
       state.startTime = event.timeStamp;
+      state.suppressedTap = event.defaultPrevented;
       state.startClockMs = Date.now();
       state.lastX = touch.clientX;
       state.lastTime = event.timeStamp;
@@ -298,9 +297,7 @@ export function useSidebarSwipeToOpen({
         return;
       }
       if (event.touches.length > 1 && !state.locked) {
-        state.touchId = null;
-        state.startTarget = null;
-        state.cancelled = true;
+        teardownGesture();
         return;
       }
       const touch = findTouch(event.touches, state.touchId);
@@ -334,6 +331,11 @@ export function useSidebarSwipeToOpen({
           state.cancelled = true;
           resetInlineStyles();
           return;
+        }
+        // A tap during snap-back still needs the pending cleanup. Only a new drag supersedes it.
+        if (cleanupTimerRef.current !== null) {
+          window.clearTimeout(cleanupTimerRef.current);
+          cleanupTimerRef.current = null;
         }
         const targetToCancel = state.startTarget;
         state.startTarget = null;
@@ -380,7 +382,7 @@ export function useSidebarSwipeToOpen({
       state.touchId = null;
       state.startTarget = null;
       if (!locked) {
-        if (allowOpen && !cancelled && startTarget instanceof Element) {
+        if (allowOpen && state.suppressedTap && !cancelled && startTarget instanceof Element) {
           const movedPx = Math.hypot(ended.clientX - startX, ended.clientY - startY);
           const elapsedMs = Math.max(event.timeStamp - startTime, Date.now() - startClockMs);
           if (movedPx < TAP_SLOP_PX && elapsedMs <= TAP_MAX_DURATION_MS) {

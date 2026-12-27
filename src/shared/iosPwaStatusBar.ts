@@ -1,5 +1,4 @@
-import { getIsPWA } from '@/shared/hooks/useDeviceSettings';
-import { getDeepActiveElement, isEditableElement } from '@/shared/utils';
+import { getDeepActiveElement, getIsPWA, isEditableElement } from '@/shared/utils';
 
 const MAX_IPHONE_PORTRAIT_WIDTH_PX = 460;
 const MIN_STUCK_HALF_SCREEN_DEFICIT_PX = 180;

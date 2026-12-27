@@ -21,10 +21,9 @@ import {
 
 import { requestDownloadLink } from '@/shared/api';
 import { DownloadContext } from '@/modules/downloads/context/DownloadContext';
-import { getIsPWA } from '@/shared/hooks/useDeviceSettings';
 import type { SignedMediaSource } from '@/shared/types';
 import { UnifiedImageViewer } from '@/shared/ui';
-import { downloadBlob, randomUuid } from '@/shared/utils';
+import { downloadBlob, getIsPWA, randomUuid } from '@/shared/utils';
 import {
   cleanDownloads,
   LARGE_FILE_BYTES,

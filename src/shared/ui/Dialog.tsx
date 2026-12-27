@@ -189,6 +189,7 @@ export const DialogContent = React.forwardRef<HTMLDivElement, DialogContentProps
       <div className={cn('fixed inset-0 z-50', wrapperClassName)}>
         {/* Overlay */}
         <div
+          data-sheet-backdrop="true"
           className="fixed inset-0 animate-dialog-overlay-show bg-black/50 backdrop-blur-sm"
           onClick={() => {
             onPointerDownOutside?.();

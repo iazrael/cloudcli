@@ -44,6 +44,7 @@ vi.mock('@/shared/hooks/useSidebarWidth', () => ({
   }),
 }));
 
+import { Dialog, DialogContent } from '@/shared/ui/Dialog';
 import { useSidebarSwipeToOpen } from '@/modules/project-workspace/hooks/useSidebarSwipeToOpen';
 import ProjectSidebarRegion from '@/modules/project-workspace/ProjectSidebarRegion';
 
@@ -237,6 +238,70 @@ describe('ProjectSidebarRegion mobile compositing teardown & swipe wake-up', () 
       changedTouches: [{ identifier: 4, clientX: 10, clientY: 120 }],
     });
     expect(document.activeElement).toBe(edgeInput);
+  });
+
+  test('restores file picker clicks only when the native tap was suppressed', () => {
+    const onClick = vi.fn((event) => event.preventDefault());
+    const { getByTestId } = render(
+      <SwipeHarness onOpen={vi.fn()}>
+        <input type="file" data-testid="file" onClick={onClick} />
+      </SwipeHarness>,
+    );
+    const input = getByTestId('file');
+    const touch = { identifier: 5, clientX: 12, clientY: 100 };
+    fireEvent.touchStart(input, { touches: [touch], cancelable: false });
+    fireEvent.touchEnd(input, { changedTouches: [touch] });
+    expect(onClick).not.toHaveBeenCalled();
+
+    fireEvent.touchStart(input, { touches: [touch] });
+    fireEvent.touchEnd(input, { changedTouches: [touch] });
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  test('leaves native clicks alone after a non-cancelable start', () => {
+    const onClick = vi.fn();
+    const { getByRole } = render(
+      <SwipeHarness onOpen={vi.fn()}>
+        <button type="button" onClick={onClick}>Tap</button>
+      </SwipeHarness>,
+    );
+    const button = getByRole('button', { name: 'Tap' });
+    const touch = { identifier: 6, clientX: 12, clientY: 100 };
+    fireEvent.touchStart(button, { touches: [touch], cancelable: false });
+    fireEvent.touchEnd(button, { changedTouches: [touch] });
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  test('cleans up a cancelled drag even when another edge tap starts during snap-back', () => {
+    vi.useFakeTimers();
+    const { getByTestId } = render(<SwipeHarness onOpen={vi.fn()} />);
+    const drawer = getByTestId('drawer');
+    vi.spyOn(drawer, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 700));
+    const start = { identifier: 7, clientX: 10, clientY: 100 };
+    const moved = { ...start, clientX: 80 };
+    fireEvent.touchStart(window, { touches: [start] });
+    fireEvent.touchMove(window, { touches: [moved] });
+    fireEvent.touchCancel(window, { changedTouches: [moved] });
+    expect(drawer.parentElement?.style.display).toBe('flex');
+
+    fireEvent.touchStart(window, { touches: [start] });
+    fireEvent.touchEnd(window, { changedTouches: [start] });
+    vi.advanceTimersByTime(210);
+    expect(drawer.parentElement?.style.display).toBe('');
+  });
+
+  test('leaves the dialog backdrop outside the edge gesture', () => {
+    const { getByRole } = render(
+      <SwipeHarness onOpen={vi.fn()}>
+        <Dialog open>
+          <DialogContent>Dialog</DialogContent>
+        </Dialog>
+      </SwipeHarness>,
+    );
+    const backdrop = getByRole('dialog').previousElementSibling!;
+    expect(fireEvent.touchStart(backdrop, {
+      touches: [{ identifier: 8, clientX: 10, clientY: 100 }],
+    })).toBe(true);
   });
 
   test('intercepts left-edge swipes in capture phase even above containers that stop touch propagation and cancels child hold state', () => {
