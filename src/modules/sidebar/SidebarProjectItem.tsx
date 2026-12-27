@@ -154,7 +154,7 @@ function SidebarProjectItem({
 
   return (
     <div className={cn('md:space-y-1', isDeleting && 'opacity-50 pointer-events-none')}>
-      <div className="md:group group sticky top-0 z-10">
+      <div className={cn('md:group group', isExpanded && 'sticky top-0 z-10')}>
         {isCompact && (
         <div className="bg-background">
           <div
@@ -305,7 +305,8 @@ function SidebarProjectItem({
         <Button
           variant="ghost"
           className={cn(
-            'sticky top-0 z-10 flex w-full justify-between p-2 h-auto font-normal hover:bg-accent/50',
+            'flex w-full justify-between p-2 h-auto font-normal hover:bg-accent/50',
+            isExpanded && 'sticky top-0 z-10',
             isSelected
               ? 'bg-accent text-accent-foreground'
               : isStarred

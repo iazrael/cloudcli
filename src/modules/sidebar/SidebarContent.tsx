@@ -254,7 +254,7 @@ export default function SidebarContent({
 
   return (
     <div
-      className="flex h-full flex-col bg-background/80 backdrop-blur-sm md:w-full md:select-none"
+      className="flex h-full flex-col bg-background md:w-full md:select-none md:bg-background/80 md:backdrop-blur-sm"
       style={{}}
     >
       <SidebarHeader

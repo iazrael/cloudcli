@@ -19,7 +19,7 @@ import { createFakeSubmitEvent } from '@/modules/chat/hooks/useChatComposerState
 import { readTokenUsageTotals } from '@/modules/chat/composer/tokenUsage';
 import type { LLMProvider, SessionActivity, ScheduledMessage,AsyncQuestion,BackgroundSendChoice,BackgroundSendPrompt,PendingPermissionRequest,PendingSteer,PermissionMode,ComposerAttachmentBlock,ComposerAttachmentItem,ComposerAttachmentQueue,ProviderModelOption,ActiveBackgroundTask, VoiceButtonMode, VoiceTurnTarget } from '@/shared/types';
 import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
-import { cn } from '@/shared/utils';
+import { cn, resizeComposerTextarea } from '@/shared/utils';
 import { recordViewportSample } from '@/shared/diagnostics/viewportDiagnostics';
 import { PromptInput, PromptInputHeader, PromptInputBody, PromptInputTextarea, PromptInputFooter, PromptInputTools, PromptInputButton, PromptInputSubmit } from '@/modules/chat/composer/PromptInputFork';
 import CommandMenu from '@/modules/chat/composer/CommandMenu';
@@ -467,7 +467,7 @@ function ChatComposer({
     if (text === '') userClearedToEmptyRef.current = true;
     onVoiceDraftReplace?.(text, scope, { persist });
   }, [onVoiceDraftReplace]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const active = voice.state === 'connecting' || voice.state === 'recording' || voice.state === 'finalizing';
     if (!active) {
       const origin = voiceDraftOriginRef.current;
@@ -594,13 +594,43 @@ function ChatComposer({
       : (voice.text ? '' : t('voice.waitingForSpeech'));
   // Auto-follow the newest dictated line unless the user actively scrolled up to inspect earlier sentences.
   const voiceFollowTailRef = useRef(true);
+  const voiceLineHeightRef = useRef<number | null>(null);
+  const wasVoiceBusyRef = useRef(false);
   useLayoutEffect(() => {
     if (voiceBusy) voiceFollowTailRef.current = true;
   }, [voiceBusy]);
   useLayoutEffect(() => {
     const el = textareaRef.current;
-    if (voiceBusy && el && voiceFollowTailRef.current) el.scrollTop = el.scrollHeight;
-  }, [voiceBusy, voice.text, textareaRef]);
+    if (!el) {
+      wasVoiceBusyRef.current = voiceBusy;
+      return;
+    }
+    if (voiceBusy) {
+      wasVoiceBusyRef.current = true;
+      if (!isFullscreen) {
+        const { lineHeight } = resizeComposerTextarea(el, voiceLineHeightRef.current);
+        voiceLineHeightRef.current = lineHeight;
+      }
+      if (voiceFollowTailRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+      onTextareaScrollSync(el);
+      return;
+    }
+    if (wasVoiceBusyRef.current) {
+      wasVoiceBusyRef.current = false;
+      if (!isFullscreen) {
+        if (el.value.trim()) {
+          const { lineHeight } = resizeComposerTextarea(el, voiceLineHeightRef.current);
+          voiceLineHeightRef.current = lineHeight;
+        } else {
+          el.style.height = 'auto';
+          el.scrollTop = 0;
+        }
+      }
+      onTextareaScrollSync(el);
+    }
+  }, [voiceBusy, input, isFullscreen, onTextareaScrollSync, textareaRef]);
 
   // Detect if an interactive panel that takes the person's answer is active:
   // a question from the agent, or an MCP server's request for input.
@@ -791,10 +821,36 @@ function ChatComposer({
   const voiceButtonMode: VoiceButtonMode = voiceBusy ? 'dock' : showSubmitCluster ? 'secondary' : 'primary';
   const showVoiceStatusBanner = !voiceBusy && (voiceActive || (Boolean(voice.error) && !isSoftEmptyVoiceError));
 
-  const showVoiceMirror = voiceBusy && input.length > 0;
   const dictatedFull = voice.text;
-  const hasSyncedDictation = showVoiceMirror && Boolean(dictatedFull) && input.endsWith(dictatedFull);
-  const mirrorDraftPrefix = hasSyncedDictation ? input.slice(0, input.length - dictatedFull.length) : input;
+  const activeOrigin = voiceDraftOriginRef.current;
+  const syncedOriginText =
+    voiceBusy
+    && Boolean(dictatedFull)
+    && (
+      activeOrigin !== null
+        ? (
+            (
+              activeOrigin.scope === voiceScope
+              || voiceMigratedScopeRef.current?.to === voiceScope
+            )
+            && input === voiceDraftSyncedRef.current
+              ? activeOrigin.text
+              : null
+          )
+        : input
+    );
+  const inputEndsWithDictation =
+    voiceBusy
+    && Boolean(dictatedFull)
+    && input.endsWith(dictatedFull)
+    && (activeOrigin !== null || input !== dictatedFull || input.length > 0);
+  const hasSyncedDictation = inputEndsWithDictation || syncedOriginText !== null;
+  const showVoiceMirror = voiceBusy && (input.length > 0 || hasSyncedDictation);
+  const mirrorDraftPrefix = inputEndsWithDictation && activeOrigin !== null
+    ? input.slice(0, input.length - dictatedFull.length)
+    : syncedOriginText !== null
+      ? (syncedOriginText && dictatedFull ? `${syncedOriginText}\n` : syncedOriginText)
+      : input;
   const rawFinalDictation = voice.state === 'finalizing' ? dictatedFull : (voice.finalText ?? '');
   const settledDictation = hasSyncedDictation
     ? (rawFinalDictation && dictatedFull.startsWith(rawFinalDictation)
@@ -1068,7 +1124,7 @@ function ChatComposer({
           className={[
             !isFullscreen && isTextareaExpanded ? 'chat-input-expanded' : '',
             !isFullscreen && hasActivityIndicator ? 'rounded-t-none' : '',
-            !isFullscreen && voiceBusy ? 'rounded-2xl border-border/60 bg-card shadow-md' : '',
+            !isFullscreen && voiceBusy ? 'voice-composer-active rounded-2xl border-border/60 bg-card shadow-md' : '',
           ].filter(Boolean).join(' ')}
           {...getRootProps()}
         >

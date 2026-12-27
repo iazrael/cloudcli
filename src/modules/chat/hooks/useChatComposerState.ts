@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type {
   ChangeEvent,
   ClipboardEvent,
@@ -1986,19 +1986,20 @@ export function useChatComposerState({
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!textareaRef.current) {
       return;
     }
     if (lastAutosizedInputRef.current === input) {
       return;
     }
-    // Re-run for restored drafts and programmatic input changes. User typing is
-    // already resized in onInput, so this avoids doing the same forced layout twice.
+    // Re-run synchronously before paint for restored drafts and programmatic input
+    // changes (including live voice previews). User typing is already resized in
+    // onInput, so lastAutosizedInputRef avoids doing the same layout twice.
     resizeTextarea(textareaRef.current);
   }, [input, resizeTextarea]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!textareaRef.current || input.trim()) {
       return;
     }

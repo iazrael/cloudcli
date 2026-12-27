@@ -522,6 +522,92 @@ describe('VoiceInputSurface dock & 90s last-15s amber cue', () => {
       vi.useRealTimers();
     }
   });
+
+  test('keeps streaming cursor mounted without frame tearing and syncs multiline mirror scrollTop in the same layout commit', () => {
+    let liveInput = '原草稿第一行';
+    const onVoiceDraftReplace = vi.fn((nextText: string) => {
+      liveInput = nextText;
+    });
+    const onTextareaScrollSync = vi.fn((target: HTMLTextAreaElement) => {
+      if (props.inputHighlightRef.current) {
+        props.inputHighlightRef.current.scrollTop = target.scrollTop;
+      }
+    });
+
+    const { container, props, rerender } = renderComposer({
+      input: liveInput,
+      hasInput: true,
+      onVoiceDraftReplace,
+      onTextareaScrollSync,
+    });
+
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+    Object.defineProperty(textarea, 'scrollHeight', { configurable: true, get: () => 168 });
+    Object.defineProperty(textarea, 'clientHeight', { configurable: true, get: () => 88 });
+
+    voiceFixture.state = 'recording';
+    voiceFixture.text = '第一句定稿。正在说第二句';
+    voiceFixture.finalText = '第一句定稿。';
+    voiceFixture.partialText = '正在说第二句';
+
+    // First render with fresh voice.text BEFORE parent feeds updated `input` back:
+    // mirror contrast and cursor must already be synced without a single torn frame.
+    rerender(
+      <ChatComposer
+        {...props}
+        input="原草稿第一行"
+        hasInput={true}
+        providerLabel="rec-1"
+        onVoiceDraftReplace={onVoiceDraftReplace}
+        onTextareaScrollSync={onTextareaScrollSync}
+      />,
+    );
+    expect(liveInput).toBe('原草稿第一行\n第一句定稿。正在说第二句');
+    const firstCursor = container.querySelector('.voice-stream-cursor');
+    expect(firstCursor).not.toBeNull();
+    expect(container.querySelector('.voice-dictated-final')?.textContent).toBe('第一句定稿。');
+    expect(container.querySelector('.voice-dictated-partial')?.textContent).toBe('正在说第二句');
+    expect(container.querySelector('form')?.className).toContain('voice-composer-active');
+
+    // Parent passes updated `input` and subsequent partial arrives: cursor DOM node stays identical (zero unmount/remount flicker)
+    // and highlight mirror scrollTop matches textarea scrollTop synchronously.
+    rerender(
+      <ChatComposer
+        {...props}
+        input={liveInput}
+        hasInput={true}
+        providerLabel="rec-2"
+        onVoiceDraftReplace={onVoiceDraftReplace}
+        onTextareaScrollSync={onTextareaScrollSync}
+      />,
+    );
+    voiceFixture.text = '第一句定稿。正在说第二句更长的内容跨越多行';
+    voiceFixture.partialText = '正在说第二句更长的内容跨越多行';
+    rerender(
+      <ChatComposer
+        {...props}
+        input={liveInput}
+        hasInput={true}
+        providerLabel="rec-3"
+        onVoiceDraftReplace={onVoiceDraftReplace}
+        onTextareaScrollSync={onTextareaScrollSync}
+      />,
+    );
+    rerender(
+      <ChatComposer
+        {...props}
+        input={liveInput}
+        hasInput={true}
+        providerLabel="rec-4"
+        onVoiceDraftReplace={onVoiceDraftReplace}
+        onTextareaScrollSync={onTextareaScrollSync}
+      />,
+    );
+    expect(container.querySelector('.voice-stream-cursor')).toBe(firstCursor);
+    expect(container.querySelector('.voice-dictated-partial')?.textContent).toBe('正在说第二句更长的内容跨越多行');
+    expect(textarea.scrollTop).toBe(168);
+    expect(props.inputHighlightRef.current?.scrollTop).toBe(168);
+  });
 });
 
 describe('Voice locale coverage for common error codes and hints', () => {

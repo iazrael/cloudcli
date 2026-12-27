@@ -124,3 +124,11 @@ test('delete from the menu goes to the caller-owned confirmation flow', () => {
   fireEvent.click(menu.getByRole('menuitem', { name: 'Remove project' }));
   assert.deepEqual(onDeleteProject.mock.calls, [[PROJECT]]);
 });
+
+test('only mounts sticky positioning while the project row is expanded to avoid idle WebKit sticky compositing layers', () => {
+  const { container, rerender } = render(<SidebarProjectItem {...rowProps({ isExpanded: false })} />);
+  assert.equal(container.querySelector('.sticky'), null);
+
+  rerender(<SidebarProjectItem {...rowProps({ isExpanded: true })} />);
+  assert.notEqual(container.querySelector('.sticky'), null);
+});

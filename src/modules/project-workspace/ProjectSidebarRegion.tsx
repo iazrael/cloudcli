@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import type {
   KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
@@ -19,12 +19,41 @@ import {
 } from '@/shared/hooks/useSidebarWidth';
 import type { ProjectWorkspaceShellProps } from '@/shared/types';
 
+/** Keeps the mobile drawer mounted during its 150ms close animation before dropping to `display: none`. */
+const MOBILE_DRAWER_CLOSE_TRANSITION_MS = 180;
+
 /** Rendered by ProjectWorkspaceShell to host the sidebar module, docked on desktop and as a drawer on mobile. */
 function ProjectSidebarRegion({
   isMobile,
 }: Pick<ProjectWorkspaceShellProps, 'isMobile'>) {
   const { t } = useTranslation('common');
   const { sidebarOpen, setSidebarOpen, sidebarSharedProps } = useProjectSidebarState();
+  // Retains layout display solely across the 150ms close animation; once settled closed,
+  // dropping to `hidden` (`display: none`) tears down iOS WebKit CABackdropLayer / sticky compositing layers.
+  const [isMobileClosing, setIsMobileClosing] = useState(false);
+  const wasMobileSidebarOpenRef = useRef(sidebarOpen);
+
+  useEffect(() => {
+    if (!isMobile) {
+      wasMobileSidebarOpenRef.current = false;
+      setIsMobileClosing(false);
+      return undefined;
+    }
+    if (sidebarOpen) {
+      wasMobileSidebarOpenRef.current = true;
+      setIsMobileClosing(false);
+      return undefined;
+    }
+    if (!wasMobileSidebarOpenRef.current) {
+      return undefined;
+    }
+    wasMobileSidebarOpenRef.current = false;
+    setIsMobileClosing(true);
+    const timer = window.setTimeout(() => {
+      setIsMobileClosing(false);
+    }, MOBILE_DRAWER_CLOSE_TRANSITION_MS);
+    return () => window.clearTimeout(timer);
+  }, [isMobile, sidebarOpen]);
   const { width: sidebarWidth, setWidth: setSidebarWidth, resetWidth: resetSidebarWidth } = useSidebarWidth();
   // Hide sidebar leaves a 48px icon rail behind, which sizes itself — the stored
   // width and the drag handle only apply while the full sidebar is on screen.
@@ -163,16 +192,23 @@ function ProjectSidebarRegion({
     );
   }
 
+  const showMobileDrawerShell = sidebarOpen || isMobileClosing;
+
   return (
     <div
       ref={containerRef}
-      className={`fixed inset-0 z-50 flex transition-all duration-150 ease-out ${
-        sidebarOpen ? 'visible opacity-100' : 'invisible opacity-0'
+      aria-hidden={!sidebarOpen || undefined}
+      className={`fixed inset-0 z-50 transition-opacity duration-150 ease-out ${
+        showMobileDrawerShell ? 'flex' : 'hidden'
+      } ${
+        sidebarOpen ? 'visible opacity-100' : 'pointer-events-none invisible opacity-0'
       }`}
     >
       <button
         ref={backdropRef}
-        className="fixed inset-0 bg-background/60 backdrop-blur-sm transition-opacity duration-150 ease-out"
+        type="button"
+        tabIndex={sidebarOpen ? 0 : -1}
+        className="absolute inset-0 bg-background/60 backdrop-blur-sm transition-opacity duration-150 ease-out"
         onClick={handleBackdropClick}
         onTouchStart={handleBackdropTouch}
         aria-label={t('versionUpdate.ariaLabels.closeSidebar')}

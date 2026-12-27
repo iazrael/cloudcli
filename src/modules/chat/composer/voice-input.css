@@ -249,6 +249,7 @@
   min-width: 0;
   height: 28px;
   align-items: center;
+  contain: layout paint;
 }
 
 .voice-history {
@@ -270,12 +271,15 @@
   flex: 0 1 4px;
   width: 4px;
   min-width: 2.5px;
-  /* Quiet frames rest as crisp 4px dots; speech smoothly expands them into rounded emerald pills. */
-  height: calc(4px + var(--wave, 0) * 18px);
+  height: 22px;
   border-radius: 9999px;
   background: #14b888;
+  /* Pure GPU transform/opacity scaling avoids 60fps flex layout thrashing across long recordings. */
+  transform-origin: center;
+  transform: scaleY(calc(0.2 + var(--wave, 0) * 0.8));
   opacity: calc(0.58 + var(--wave, 0) * 0.42);
-  transition: height 90ms linear, opacity 90ms linear, background-color 180ms ease;
+  will-change: transform, opacity;
+  transition: transform 90ms linear, opacity 90ms linear, background-color 180ms ease;
 }
 .dark .voice-history i {
   background: #34d399;
@@ -289,11 +293,11 @@
 
 @keyframes voice-wake-ripple {
   0%, 100% {
-    height: 4px;
+    transform: scaleY(0.2);
     opacity: 0.35;
   }
   45% {
-    height: 13px;
+    transform: scaleY(0.62);
     opacity: 0.92;
   }
 }
@@ -306,7 +310,7 @@
   opacity: 0.55;
 }
 .voice-dock-row[data-voice-state="finalizing"] .voice-history i {
-  height: 5px;
+  transform: scaleY(0.23);
 }
 
 /* Final 15 seconds: timer and waveform shift to warm amber breathing without text clutter. */
@@ -348,6 +352,12 @@
 .dark .voice-cancel-pill > span {
   color: #fda4af;
   background: rgba(244, 63, 94, 0.2);
+}
+
+/* Tear down the root form's backdrop-filter CABackdropLayer while the opaque voice dock owns the composer. */
+.voice-composer-active {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }
 
 /* ─── Streaming Transcript Contrast & Breathing Emerald Tail Cursor ─── */
@@ -393,14 +403,24 @@
   height: 8px;
   border-radius: 9999px;
   background: #14b888;
-  box-shadow: 0 0 0 calc(3.5px + var(--voice-level, 0) * 4px) rgba(20, 184, 136, 0.24);
-  transform: translateY(-42%) scale(calc(0.92 + var(--voice-level, 0) * 0.34));
-  transition: transform 90ms linear, box-shadow 90ms linear;
+  transform: translateY(-42%) scale(calc(0.92 + var(--voice-level, 0) * 0.28));
+  transition: transform 90ms linear;
   animation: voice-cursor-idle-breathe 1.8s ease-in-out infinite;
+}
+.voice-stream-cursor-dot::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border-radius: 9999px;
+  background: rgba(20, 184, 136, 0.24);
+  transform: scale(calc(0.78 + var(--voice-level, 0) * 0.45));
+  transition: transform 90ms linear;
 }
 .dark .voice-stream-cursor-dot {
   background: #34d399;
-  box-shadow: 0 0 0 calc(3.5px + var(--voice-level, 0) * 4px) rgba(52, 211, 153, 0.26);
+}
+.dark .voice-stream-cursor-dot::before {
+  background: rgba(52, 211, 153, 0.26);
 }
 
 @keyframes voice-cursor-idle-breathe {

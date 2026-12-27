@@ -109,6 +109,8 @@ export function useSidebarSwipeToOpen({
         backdrop.style.opacity = '';
       }
       if (container) {
+        container.style.display = '';
+        container.style.pointerEvents = '';
         container.style.visibility = '';
         container.style.opacity = '';
       }
@@ -127,6 +129,8 @@ export function useSidebarSwipeToOpen({
       if (!panel || !backdrop || !container) {
         return;
       }
+      container.style.display = 'flex';
+      container.style.pointerEvents = 'auto';
       container.style.visibility = 'visible';
       container.style.opacity = '1';
       panel.style.transition = 'none';
@@ -148,6 +152,8 @@ export function useSidebarSwipeToOpen({
       }
       panel.style.transition = `transform ${SNAP_TRANSITION_CSS}`;
       backdrop.style.transition = `opacity ${SNAP_TRANSITION_CSS}`;
+      container.style.display = 'flex';
+      container.style.pointerEvents = open ? 'auto' : 'none';
       container.style.visibility = 'visible';
       container.style.opacity = open ? '1' : '0';
       panel.style.transform = open ? 'translateX(0)' : 'translateX(-100%)';
@@ -209,8 +215,20 @@ export function useSidebarSwipeToOpen({
         if (lock !== 'horizontal') {
           return;
         }
+        // When the closed mobile drawer rests at `display: none`, wake it synchronously on
+        // horizontal lock so `getBoundingClientRect().width` measures the live panel width.
+        if (state.drawerWidthPx <= 0) {
+          const container = containerRef.current;
+          const panel = drawerRef.current;
+          if (container && panel) {
+            container.style.display = 'flex';
+            container.style.visibility = 'hidden';
+            state.drawerWidthPx = panel.getBoundingClientRect().width;
+          }
+        }
         if (state.drawerWidthPx <= 0) {
           state.cancelled = true;
+          resetInlineStyles();
           return;
         }
         state.locked = true;
