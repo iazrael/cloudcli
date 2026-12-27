@@ -230,15 +230,16 @@ test('the rename the runtime applied is not announced a second time', { concurre
         'The name the engine chose',
       );
 
-      // The engine names the session and writes it into its own row; the
-      // runtime applies the name and announces it as a name-only update.
+      // The engine names the session and writes it into its own row. The scan
+      // already stored that same name, so the rename changes nothing: nothing
+      // is announced, and the engine's state is still recorded as applied.
       const renameTime = SESSION_UPDATED_AT + 1000;
       const applied = applyEngineRename({
         providerSessionId: 'ses-renamed',
         title: 'The name the engine chose',
         engineUpdatedAtMs: renameTime,
       });
-      assert.equal(applied.applied, true);
+      assert.equal(applied.applied, false, 'the same name is already stored');
       assert.equal(applied.recorded, true);
       writeEngineSessionTitle(homeDir, {
         id: 'ses-renamed',
@@ -271,7 +272,7 @@ test('a session the app is behind on is announced even when the engine named it'
         title: 'The name the engine chose',
         engineUpdatedAtMs: renameTime,
       });
-      assert.equal(applied.applied, true);
+      assert.equal(applied.applied, false, 'the same name is already stored');
       assert.equal(applied.recorded, false, 'the scan must still announce the session');
       writeEngineSessionTitle(homeDir, {
         id: 'ses-behind',
