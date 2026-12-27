@@ -27,6 +27,22 @@ type Command = {
   turnId: string;
   pcm?: Buffer;
 };
+const CJK_OR_FULLWIDTH = /[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff01-\uff60]/;
+function joinSegments(parts: string[]): string {
+  let result = '';
+  for (const raw of parts) {
+    const segment = raw.trim();
+    if (!segment) continue;
+    if (!result) {
+      result = segment;
+      continue;
+    }
+    const prevChar = result.at(-1)!;
+    const nextChar = segment[0];
+    result += CJK_OR_FULLWIDTH.test(prevChar) || CJK_OR_FULLWIDTH.test(nextChar) ? segment : ` ${segment}`;
+  }
+  return result;
+}
 
 /**
  * Strips sparse streaming-ASR sentence marks so CT-Transformer does not emit
@@ -41,13 +57,18 @@ export function stripSparseAsrPunctuation(raw: string): string {
     .trim();
 }
 
-function punctuateSegment(raw: string, punctuator: Punctuator | null): string {
+function punctuateSegment(
+  raw: string,
+  punctuator: Punctuator | null,
+  send: (message: Record<string, unknown>) => void,
+): string {
   if (!punctuator || !raw.trim()) return raw;
   const stripped = stripSparseAsrPunctuation(raw);
   if (!stripped) return raw;
   try {
     return punctuator.addPunct(stripped).trim() || raw;
   } catch {
+    send({ kind: 'diagnostic', code: 'punctuation-inference-error' });
     return raw;
   }
 }
@@ -103,7 +124,7 @@ export function createWorkerCommandHandler(options: {
         drain(a.stream);
         const partial = recognizer.getResult(a.stream).text.trim();
         const endpoint = recognizer.isEndpoint(a.stream);
-        const emitted = endpoint && partial ? punctuateSegment(partial, punctuator) : partial;
+        const emitted = endpoint && partial ? punctuateSegment(partial, punctuator, send) : partial;
         if (emitted !== a.lastPartial || (endpoint && emitted)) {
           send({
             kind: 'subtitle',
@@ -129,14 +150,14 @@ export function createWorkerCommandHandler(options: {
         a.stream.inputFinished();
         drain(a.stream);
         const tail = recognizer.getResult(a.stream).text.trim();
-        const emittedTail = tail ? punctuateSegment(tail, punctuator) : '';
+        const emittedTail = tail ? punctuateSegment(tail, punctuator, send) : '';
         if (emittedTail || a.lastPartial)
           send({
             kind: 'subtitle',
             turnId,
             event: { type: 'segmentFinal', segment: a.segment, revision: ++a.revision, text: emittedTail },
           });
-        text = [...a.texts, emittedTail].filter(Boolean).join(' ');
+        text = joinSegments([...a.texts, emittedTail]);
         active.delete(turnId);
       } else throw new Error('unknown-command');
       send({ kind: 'ack', turnId, id, text });

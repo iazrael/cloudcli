@@ -129,13 +129,14 @@ test('existing PCM updates an ephemeral RMS meter at most every 100ms without ch
     expect(wave.style.getPropertyValue('--wave-23')).toBe('0');
   } finally {clock.mockRestore();}
 });
-test('release during microphone permission never sends and closes a late mic grant',async()=>{
+test('release during microphone permission never sends, reports mic_not_ready, and closes a late mic grant',async()=>{
   let grant:(value:unknown)=>void=()=>{};
   permission=new Promise(resolve=>{grant=resolve;});
   const hook=renderHook(()=>useVoiceInput('session-1',target,undefined,'1'));
   act(()=>{void hook.result.current.start();});
   act(()=>hook.result.current.finish());
   expect(hook.result.current.state).toBe('idle');
+  expect(hook.result.current.error).toBe('mic_not_ready');
   await act(async()=>grant(stream));
   expect(api.asrTicket).not.toHaveBeenCalled();
   expect(stop).toHaveBeenCalled();
@@ -646,4 +647,160 @@ test('production worklet reports process_started and process/emptyInput counts o
   processor2.port.onmessage({ data: 'flush' });
   expect(nonEmptyPosted[0]).toEqual({ type: 'process_started', emptyInput: false });
   expect(nonEmptyPosted.at(-1)).toEqual({ type: 'flushed', processCalls: 1, emptyInputCalls: 0 });
+});
+
+test('ready arriving after finish and before flushed keeps 2s flush fallback and submits only once', async () => {
+  vi.useFakeTimers();
+  try {
+    let resolveTicket!: (response: Response) => void;
+    api.asrTicket.mockImplementationOnce(() => new Promise(done => { resolveTicket = done; }));
+    const hook = renderHook(() => useVoiceInput('session-1', target, vi.fn(), '1'));
+    await act(async () => { void hook.result.current.start(); await Promise.resolve(); });
+    expect(hook.result.current.state).toBe('recording');
+    act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(42) }));
+    // User releases before WS ready arrives; finish arms 2s flush fallback.
+    act(() => hook.result.current.finish());
+    expect(hook.result.current.state).toBe('finalizing');
+    // Ticket and WS ready arrive before worklet emits 'flushed'.
+    await act(async () => { resolveTicket(ok({ ticket: 'single-use' })); await Promise.resolve(); });
+    act(() => latest().open());
+    await act(async () => latest().deliver({ type: 'ready', turnId: 'turn-race', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+    // Worklet stalls and never emits 'flushed': 2s fallback must still fire (not overwritten by 120s audio_timeout).
+    await act(async () => { await vi.advanceTimersByTimeAsync(2001); });
+    const finishes = latest().sent.filter(item => typeof item === 'string' && JSON.parse(item).type === 'finish');
+    expect(finishes).toHaveLength(1);
+    expect(JSON.parse(finishes[0] as string)).toEqual({ type: 'finish', turnId: 'turn-race', lastSeq: 0 });
+    // A late 'flushed' after fallback must not send a second finish.
+    act(() => node().emit({ type: 'flushed' }));
+    const finishesAfter = latest().sent.filter(item => typeof item === 'string' && JSON.parse(item).type === 'finish');
+    expect(finishesAfter).toHaveLength(1);
+    hook.unmount();
+  } finally { vi.useRealTimers(); }
+});
+
+test('unexpected blur, visibility hide, and track end preserve recoverable subtitles while user cancel clears them', async () => {
+  // 1. Unexpected window blur preserves subtitles with interrupted error.
+  let hook = await ready();
+  act(() => latest().deliver({ type: 'partial', turnId: 'turn', segment: 0, revision: 1, text: '你好世界' }));
+  act(() => { window.dispatchEvent(new Event('blur')); });
+  expect(hook.result.current.state).toBe('idle');
+  expect(hook.result.current.error).toBe('interrupted');
+  expect(hook.result.current.text).toBe('你好世界');
+  hook.unmount();
+
+  // 2. Unexpected visibility hide preserves subtitles with interrupted error.
+  hook = await ready();
+  act(() => latest().deliver({ type: 'partial', turnId: 'turn', segment: 0, revision: 1, text: '切到后台了' }));
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+  try {
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  } finally {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+  }
+  expect(hook.result.current.state).toBe('idle');
+  expect(hook.result.current.error).toBe('interrupted');
+  expect(hook.result.current.text).toBe('切到后台了');
+  hook.unmount();
+
+  // 3. Device track end preserves subtitles with microphone error.
+  const track = { stop, onended: null as null | (() => void), onmute: null as null | (() => void) };
+  permission = Promise.resolve({ getTracks: () => [track] });
+  hook = await ready();
+  act(() => latest().deliver({ type: 'partial', turnId: 'turn', segment: 0, revision: 1, text: '耳机断开了' }));
+  act(() => { track.onended?.(); });
+  expect(hook.result.current.state).toBe('idle');
+  expect(hook.result.current.error).toBe('microphone');
+  expect(hook.result.current.text).toBe('耳机断开了');
+  hook.unmount();
+
+  // 4. Explicit user cancel clears subtitles and error.
+  permission = Promise.resolve(stream);
+  hook = await ready();
+  act(() => latest().deliver({ type: 'partial', turnId: 'turn', segment: 0, revision: 1, text: '不要这条' }));
+  act(() => hook.result.current.cancel());
+  expect(hook.result.current.state).toBe('idle');
+  expect(hook.result.current.error).toBeNull();
+  expect(hook.result.current.text).toBe('');
+  hook.unmount();
+});
+
+test('unconfirmed receipt blocks dismiss and duplicate start until server confirms', async () => {
+  vi.useFakeTimers();
+  try {
+    const accepted = vi.fn();
+    const hook = renderHook(() => useVoiceInput('session-1', target, accepted, '1'));
+    await act(async () => { await hook.result.current.start(); });
+    act(() => latest().open());
+    await act(async () => latest().deliver({ type: 'ready', turnId: 'turn-unconfirmed', codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+    act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(5) }));
+    act(() => hook.result.current.finish());
+    act(() => node().emit({ type: 'flushed' }));
+    const { clientRequestId } = JSON.parse(latest().sent[0] as string);
+    const beforeSockets = sockets.length;
+
+    // All 10 status polls fail (network error): server never confirmed uncertain/accepted/failed.
+    api.asrStatus.mockRejectedValue(new Error('offline'));
+    await act(async () => { latest().close(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(hook.result.current.state).toBe('uncertain');
+    expect(hook.result.current.error).toBe('uncertain');
+
+    // Dismissing an unconfirmed receipt must NOT unlock a new recording or drop the receipt.
+    act(() => hook.result.current.dismiss());
+    expect(hook.result.current.state).toBe('uncertain');
+    await act(async () => { await hook.result.current.start(); });
+    expect(sockets.length).toBe(beforeSockets);
+
+    // Retrying via toggle resolves once the server responds with accepted.
+    api.asrStatus.mockResolvedValueOnce(ok({ status: 'accepted', sessionId: 'session-1', clientRequestId }));
+    await act(async () => { hook.result.current.toggle(); await Promise.resolve(); });
+    expect(accepted).toHaveBeenCalledExactlyOnceWith('session-1');
+    expect(hook.result.current.state).toBe('idle');
+    hook.unmount();
+  } finally { vi.useRealTimers(); }
+});
+
+test('joins Chinese segments without extra spaces while preserving spaces between English segments', async () => {
+  const hook = await ready();
+  act(() => latest().deliver({ type: 'segmentFinal', turnId: 'turn', segment: 0, revision: 1, text: '你好。' }));
+  act(() => latest().deliver({ type: 'segmentFinal', turnId: 'turn', segment: 1, revision: 1, text: '今天天气不错' }));
+  expect(hook.result.current.text).toBe('你好。今天天气不错');
+  act(() => latest().deliver({ type: 'segmentFinal', turnId: 'turn', segment: 2, revision: 1, text: 'hello' }));
+  act(() => latest().deliver({ type: 'segmentFinal', turnId: 'turn', segment: 3, revision: 1, text: 'world' }));
+  expect(hook.result.current.text).toBe('你好。今天天气不错hello world');
+  act(() => hook.result.current.cancel());
+  hook.unmount();
+});
+
+test('consecutive recordings reuse AudioContext and record first-frame and tail-finish diagnostics', async () => {
+  const accepted = vi.fn();
+  const hook = renderHook(() => useVoiceInput('session-1', target, accepted, '1'));
+
+  for (let round = 1; round <= 2; round++) {
+    await act(async () => { await hook.result.current.start(); });
+    expect(hook.result.current.state).toBe('recording');
+    // Speak immediately before WS ready (zero wait for first frame).
+    act(() => node().emit({ type: 'pcm', samples: new Int16Array(640).fill(round * 10) }));
+    act(() => latest().open());
+    await act(async () => latest().deliver({ type: 'ready', turnId: `turn-${round}`, codec: 'pcm_s16le', rate: 16000, channels: 1 }));
+    act(() => node().emit({ type: 'pcm', samples: new Int16Array(320).fill(round * 20) }));
+    act(() => hook.result.current.finish());
+    act(() => node().emit({ type: 'flushed' }));
+    const { clientRequestId } = JSON.parse(latest().sent[0] as string);
+    expect(JSON.parse(latest().sent.at(-1) as string)).toEqual({ type: 'finish', turnId: `turn-${round}`, lastSeq: 1 });
+    act(() => latest().deliver({ type: 'receipt', turnId: `turn-${round}`, clientRequestId, sessionId: 'session-1', status: 'accepted' }));
+    await waitFor(() => expect(accepted).toHaveBeenCalledTimes(round));
+    expect(hook.result.current.state).toBe('idle');
+    expect(hook.result.current.error).toBeNull();
+  }
+
+  // Context and worklet were reused across both consecutive recordings.
+  expect(FakeContext.instances).toHaveLength(1);
+  expect(FakeContext.instances[0].audioWorklet.addModule).toHaveBeenCalledTimes(1);
+  const events = readVoiceDiagnostics().map(entry => entry.event);
+  expect(events.filter(e => e === 'mic_ready')).toHaveLength(2);
+  expect(events.filter(e => e === 'drain_done')).toHaveLength(2);
+  expect(events.filter(e => e === 'finish_sent')).toHaveLength(2);
+  expect(events.filter(e => e === 'receipt')).toHaveLength(2);
+  hook.unmount();
 });
